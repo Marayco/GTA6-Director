@@ -141,6 +141,9 @@ const KnobRow kRows[] = {
     {Page::Look, "Light", Knob::LookReflections, "Reflections", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldFrozen, "Frozen", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.05f, 1.0f, "%.2f\xC3\x97", kNone},
+    {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
+    {Page::World, "Sky", Knob::WorldClock, "Clock runs", 0, 0, nullptr, kNone},
+    {Page::World, "Sky", Knob::WorldWeather, "Weather", 0, 0, nullptr, kNone},   // a choice: Host::Weathers
     {Page::World, "Light", Knob::WorldNight, "Night", 0, 0, nullptr, kNone},
     {Page::World, "Light", Knob::WorldSun, "Sun", 0, 0, nullptr, kNone},
     {Page::World, "Interface", Knob::WorldInterface, "Game interface", 0, 0, nullptr, kNone},
@@ -1120,6 +1123,12 @@ void DirectorUi::DrawClearLevel() {
   }
   if (!now.can) {
     clear_armed_ = false;
+    // A game whose people cannot be taken away may still have a mission to hold (GTA VI: the button
+    // was never drawn there, because this page's end stopped here; seen in the game 2026-12-15).
+    if (host_->MissionState().can) {
+      Section("Game", false);
+      DrawMissionHold();
+    }
     return;
   }
   if (calm) clear_armed_ = false;
@@ -1219,6 +1228,23 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     const int count = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
     const int chosen = ChoiceField(row.label, kTones, count, host_->Get(row.knob));
     if (chosen >= 0) host_->Set(row.knob, kTones[chosen].value);
+  } else if (row.knob == Knob::WorldWeather) {
+    std::vector<DropdownOption> options{{-1, "The game's own", "Changes as the game has it"}};
+    for (DropdownOption& option : host_->Weathers()) options.push_back(std::move(option));
+    const int current = static_cast<int>(std::lround(host_->Get(row.knob)));
+    int chosen = current;
+    if (DropdownField("weather", row.label, options, current,
+                      "The weather, set at once and kept until you choose another or give it back to the game", &chosen)) {
+      host_->Set(row.knob, static_cast<float>(chosen));
+    }
+  } else if (row.knob == Knob::WorldHour) {
+    float value = host_->Get(row.knob);
+    const int minutes = static_cast<int>(std::lround(value * 60.0f)) % (24 * 60);
+    char clock[16];
+    std::snprintf(clock, sizeof(clock), "%02d:%02d", minutes / 60, minutes % 60);
+    if (SliderField(row.label, &value, row.low, row.high, clock)) {
+      host_->Set(row.knob, value);
+    }
   } else if (row.format) {
     float value = host_->Get(row.knob);
     const bool levels_own = value < row.low;
@@ -1244,7 +1270,7 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   if (!live) Fade(list, first, 0.4f);
 
   // An effect with settings: the button that opens them, at the right end of its switch's row.
-  if (!settings_button || row.format || row.knob == Knob::LookTone || !HasSettings(row.knob)) return;
+  if (!settings_button || row.format || row.knob == Knob::LookTone || row.knob == Knob::WorldWeather || !HasSettings(row.knob)) return;
   const ImVec2 after = ImGui::GetCursorScreenPos();
   const float size = px(26);
   const ImVec2 pos(at.x + row_width_ - size, at.y + std::round((px(28) - size) * 0.5f));

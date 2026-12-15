@@ -94,6 +94,9 @@ enum class Knob {
   WorldNight,         // switch: night: the sun off and the exposure shift 1.5 EV lower (core/night.h)
   WorldSoldiers,      // switch: the level's soldiers that are not the film's actors are drawn
   WorldOwnSoldier,    // switch: the person's own soldier is drawn; the director starts with it hidden, Reset hides it
+  WorldHour,          // the game's time of day, in hours: 0 midnight, 13.5 half past one
+  WorldClock,         // switch: the game's clock runs; off, the time of day stands
+  WorldWeather,       // which of Host::Weathers() the sky has; below 0: the game's own, as it changes
   Count,
 };
 
@@ -427,6 +430,8 @@ class Host {
   // The game's mission: held, it is ended and not started again, so no cutscene, objective or
   // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
+  // The weathers Knob::WorldWeather chooses from, by their place in this list (`value` is that place).
+  virtual std::vector<DropdownOption> Weathers() const { return {}; }
   virtual bool SetCalm(bool on, std::string* error) {
     *error = "The stage cannot be kept calm here";
     return false;

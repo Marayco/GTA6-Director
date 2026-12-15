@@ -82,6 +82,18 @@ void ClearFocus();
 // The world's speed: 1 its own. The game takes it for one frame: asked every frame while not 1.
 void TimeScale(float scale);
 
+// The game's clock: its time of day, in hours (13.5 is half past one). It runs about 18 times as
+// fast as a real one; stopped, the time of day stands.
+float ClockHours();
+void SetClockHours(float hours);
+void StopClock(bool stopped);
+// The weather, by the hash of the game's name for it (core/weather_kinds.h): set at once and kept,
+// the game's own cycle of weathers stopped. WeatherNow is the hash of the one the sky is going to.
+void KeepWeather(uint32_t name);
+uint32_t WeatherNow();
+// The weather back to the game: its cycle goes on, from `before` (the weather it had) where it can.
+void FreeWeather(uint32_t before);
+
 // The director's own camera: a script camera of the game's, placed every frame.
 namespace camera {
 // Makes it at `view` and has the game draw from it. False, with the reason, when the game made none.

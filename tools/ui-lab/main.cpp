@@ -75,6 +75,7 @@
 
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
+#include "core/weather_kinds.h"
 #include "core/anim_names.h"
 #include "core/cast.h"
 #include "core/chord_reader.h"
@@ -487,7 +488,8 @@ class LabHost : public ui::Host {
                               0.0f, 0.0f, 1.0f, 1.0f, 1.0f,           // interface, canvas, ground, particles, sky
                               1.0f, 0.0f,                             // sun, night
                               0.0f,                                   // level soldiers: as the director starts
-                              0.0f};                                  // the person's own soldier: hidden, as the director starts
+                              0.0f,                                   // the person's own soldier: hidden, as the director starts
+                              14.0f, 1.0f, -1.0f};                    // the time of day, the clock running, the game's own weather
     static_assert(sizeof(defaults) / sizeof(defaults[0]) == static_cast<size_t>(ui::Knob::Count), "one default a knob");
     for (size_t i = 0; i < kCount; ++i) defaults_[i] = values_[i] = defaults[i];
     view_.position[0] = 12.0f;
@@ -567,6 +569,11 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool Has(ui::Knob) const override { return true; }
+  std::vector<ui::DropdownOption> Weathers() const override {
+    std::vector<ui::DropdownOption> weathers;
+    for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
+    return weathers;
+  }
   float Get(ui::Knob knob) const override { return values_[Index(knob)]; }
   void Set(ui::Knob knob, float value) override { values_[Index(knob)] = value; }
   void Reset(ui::Knob knob) override { values_[Index(knob)] = defaults_[Index(knob)]; }
@@ -1033,6 +1040,13 @@ class LabHost : public ui::Host {
     return now;
   }
   bool clear_refused_ = false;   // the stand-in is at work on something else: it takes no request
+  bool mission_can_ = false;     // the stand-in's game has a mission that can be held
+  ui::MissionNow MissionState() const override {
+    ui::MissionNow now;
+    now.can = mission_can_;
+    now.wish = now.held = settings_.hold_mission;
+    return now;
+  }
   bool ClearLevel(std::string* error) override {
     if (level_soldiers_ < 0 || clearing_ > 0 || clear_refused_) {
       *error = "The game is at work on its soldiers: try again in a moment";
@@ -1411,6 +1425,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state.rfind("world-level", 0) == 0) host->level_soldiers_ = 12;
   if (state == "world-level-stay") host->level_stays_ = 3;
   if (state == "world-level-refused") host->clear_refused_ = true;
+  // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
+  if (state == "world-mission") host->mission_can_ = true;
   // "world-level-calm": the calm stage switched on before the editor's first frame, as a command does.
   if (state == "world-level-calm") {
     std::string error;
@@ -2314,7 +2330,7 @@ int wmain(int argc, wchar_t** argv) {
                       "\"undo\":\"%s\",\"redo\":\"%s\",\"actors\":[%s],\"placing\":%s,\"catalog\":%s,\"chosen\":%d,"
                       "\"catalog_at\":%s,\"cards_at\":%s,\"chosen_at\":%s,\"status_at\":%s,"
                       "\"booth\":%s,\"made\":%d,\"catalog_preview\":%s,"
-                      "\"clear_at\":%s,\"clears\":%d,\"level_soldiers\":%d,\"calm\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
+                      "\"clear_at\":%s,\"mission_at\":%s,\"hold_mission\":%s,\"clears\":%d,\"level_soldiers\":%d,\"calm\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
                       "\"clip_speed_at\":%s,\"clip_reverse_at\":%s,\"clip_in_at\":%s,\"clip_hold_at\":%s,\"clip_fit_at\":%s,"
                       "\"record_take_at\":%s,\"took_for\":%d,\"recorded\":%s,"
                       "\"perform_at\":%s,\"cues_at\":%s,\"perform_open\":%s,"
@@ -2332,7 +2348,8 @@ int wmain(int argc, wchar_t** argv) {
                       place(editor.catalog_rect()).c_str(), place(editor.catalog_cards()).c_str(),
                       place(editor.catalog_chosen()).c_str(), place(editor.layout().status).c_str(), flag(host.booth_open_),
                       static_cast<int>(host.made()), flag(kept.catalog_preview),
-                      place(editor.clear_button()).c_str(), host.clears_, host.level_soldiers_, flag(host.calm_),
+                      place(editor.clear_button()).c_str(), place(editor.mission_button()).c_str(),
+                      flag(host.GetSettings().hold_mission), host.clears_, host.level_soldiers_, flag(host.calm_),
                       place(editor.monitor()).c_str(), protocol::Escape(editor.last_notice()).c_str(),
                       protocol::Escape(host.played_clip_).c_str(), place(editor.clip_timing().speed).c_str(),
                       place(editor.clip_timing().reverse).c_str(), place(editor.clip_timing().in).c_str(),

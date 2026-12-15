@@ -25,8 +25,10 @@
 #include "core/json.h"
 #include "core/lens.h"
 #include "core/look_track.h"
+#include "core/model_key.h"
 #include "core/still_settings.h"
 #include "core/video_writer.h"
+#include "core/weather_kinds.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/cast_list.h"
@@ -243,6 +245,17 @@ float g_told_speed = 1.0f;
 bool g_hide_player = false;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 bool g_player_hidden = false;
+
+// The World page's sky. The time of day is the game's clock: read every frame, set when the page
+// asks (g_hour_wish, below 0 for nothing asked), and stopped when the page says so. The weather is
+// one of core/weather_kinds.h the game is kept on, or below 0 the game's own.
+float g_hour = 12.0f;
+float g_hour_wish = -1.0f;
+bool g_clock_runs = true;
+bool g_clock_stopped = false;            // what the game was last told
+int g_weather = -1;
+int g_weather_told = -1;
+uint32_t g_weather_before = 0;           // the game's own weather when the director first set one
 
 // The Look page's depth of field: the script camera's lens (game::camera::Lens). The film's keys and
 // its auto-focus go over what the page has, and turn the lens on (KeepLens).
@@ -470,6 +483,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed:
       case Knob::WorldFrozen:
       case Knob::WorldOwnSoldier:
+      case Knob::WorldHour:
+      case Knob::WorldClock:
+      case Knob::WorldWeather:
         return script_tick::Get().hooked;
       case Knob::LookDof:
       case Knob::LookDofFocus:
@@ -490,6 +506,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed: return g_world_speed;
       case Knob::WorldFrozen: return g_world_frozen ? 1.0f : 0.0f;
       case Knob::WorldOwnSoldier: return g_hide_player ? 0.0f : 1.0f;
+      case Knob::WorldHour: return g_hour_wish >= 0 ? g_hour_wish : g_hour;
+      case Knob::WorldClock: return g_clock_runs ? 1.0f : 0.0f;
+      case Knob::WorldWeather: return static_cast<float>(g_weather);
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
       case Knob::LookDofBlur: return g_lens_now.blur;
@@ -522,6 +541,17 @@ class GtaHost : public ui::Host {
       case Knob::WorldOwnSoldier:
         g_hide_player = value < 0.5f;
         return;
+      case Knob::WorldHour:
+        g_hour_wish = std::max(0.0f, std::min(23.999f, value));
+        return;
+      case Knob::WorldClock:
+        g_clock_runs = value > 0.5f;
+        return;
+      case Knob::WorldWeather: {
+        const int kind = static_cast<int>(std::lround(value));
+        g_weather = kind >= 0 && kind < kWeatherKindCount ? kind : -1;
+        return;
+      }
       case Knob::LookDof:
         g_lens.on = g_lens_now.on = value > 0.5f;
         return;
@@ -544,6 +574,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed: g_world_speed = 1.0f; return;
       case Knob::WorldFrozen: g_world_frozen = false; return;
       case Knob::WorldOwnSoldier: g_hide_player = false; return;
+      case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
+      case Knob::WorldClock: g_clock_runs = true; return;
+      case Knob::WorldWeather: g_weather = -1; return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
@@ -586,6 +619,12 @@ class GtaHost : public ui::Host {
   }
   void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
   void CancelVideo() override { g_video_cancel.store(true); }
+  std::vector<ui::DropdownOption> Weathers() const override {
+    std::vector<ui::DropdownOption> weathers;
+    for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
+    return weathers;
+  }
+
   ui::MissionNow MissionState() const override {
     const mission::State state = mission::Get();
     ui::MissionNow now;
@@ -831,6 +870,28 @@ float TakeOwed() {
   return seconds;
 }
 
+// On the script thread: the game's clock and weather as the World page has them.
+void KeepSky() {
+  if (g_hour_wish >= 0) {
+    game::SetClockHours(g_hour_wish);
+    g_hour_wish = -1.0f;
+  }
+  if (g_clock_runs == g_clock_stopped) {
+    game::StopClock(!g_clock_runs);
+    g_clock_stopped = !g_clock_runs;
+  }
+  g_hour = game::ClockHours();
+  if (g_weather == g_weather_told) return;
+  if (g_weather >= 0) {
+    if (g_weather_told < 0) g_weather_before = game::WeatherNow();
+    game::KeepWeather(Joaat(kWeatherKinds[g_weather].id));
+  } else {
+    game::FreeWeather(g_weather_before);
+    g_weather_before = 0;
+  }
+  g_weather_told = g_weather;
+}
+
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
@@ -844,6 +905,7 @@ void KeepWorld() {
     game::Show(game::Player(), !g_hide_player);
     g_player_hidden = g_hide_player;
   }
+  KeepSky();
 }
 
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
@@ -1530,6 +1592,16 @@ void Init() {
 
 void Shutdown() {
   StopExports();
+  // The game gets its clock and its weather back: the plugin leaves nothing held.
+  std::string ignored;
+  script_tick::Run(
+      [] {
+        if (g_clock_stopped) game::StopClock(false);
+        g_clock_stopped = false;
+        if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
+        g_weather_told = g_weather = -1;
+      },
+      1500, &ignored);
   fly::SetTick(nullptr);
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_doc) g_doc->Stop();
@@ -1601,6 +1673,10 @@ void FlightEnded() {
         if (g_player_hidden) game::Show(game::Player(), true);
         g_player_hidden = false;
         g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
+        // The game's clock runs again; the time of day and the weather stay as they were set.
+        if (g_clock_stopped) game::StopClock(false);
+        g_clock_stopped = false;
+        g_clock_runs = true;
       },
       1500, &ignored);
 }
@@ -1762,6 +1838,7 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"fov", Knob::CameraFov},           {"roll", Knob::CameraRoll},        {"fly-speed", Knob::FlySpeed},
     {"world-speed", Knob::WorldSpeed},  {"frozen", Knob::WorldFrozen},     {"own-character", Knob::WorldOwnSoldier},
     {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
+    {"hour", Knob::WorldHour},          {"clock", Knob::WorldClock},       {"weather", Knob::WorldWeather},
 };
 
 }  // namespace

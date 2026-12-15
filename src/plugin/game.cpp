@@ -47,6 +47,17 @@ constexpr uint64_t kSetCamActive = 0x9EC7FF3778D6A435ull;
 constexpr uint64_t kSetCamCoord = 0x611B6219061182BEull;
 constexpr uint64_t kSetCamRot = 0xF52878E69C20597Eull;
 constexpr uint64_t kSetCamFov = 0x77262BD6D89991A6ull;
+constexpr uint64_t kGetClockHours = 0x3D4E6E6637D30DF7ull;
+constexpr uint64_t kGetClockMinutes = 0x47DC2440B1E9DDCEull;
+constexpr uint64_t kGetClockSeconds = 0x9D4A0F7F49EFE541ull;
+constexpr uint64_t kSetClockTime = 0x04D21127C5AD3A60ull;
+constexpr uint64_t kPauseClock = 0x6D40C881B2E5A6F3ull;
+constexpr uint64_t kSetWeatherType = 0x01F6A4A5A6E8B0E5ull;
+constexpr uint64_t kGetNextWeatherType = 0x09D5557CAEFDE2C9ull;
+constexpr uint64_t kClearOverrideWeather = 0x9001C33C7F5C670Eull;
+constexpr uint64_t kClearWeatherTypePersist = 0xECE1B51627A201A3ull;
+constexpr uint64_t kGetForcedWeather = 0x0A2C87B322A9F541ull;
+constexpr uint64_t kSetRandomWeatherType = 0x1354C38D91A58041ull;
 constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
 constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
 }  // namespace id
@@ -257,6 +268,58 @@ void Focus(const float position[3]) { Call(id::kSetFocusPosAndVel, Args().V(ToGa
 void ClearFocus() { Call(id::kClearFocus); }
 
 void TimeScale(float scale) { Call(id::kSetTimeScale, Args().F(scale)); }
+
+float ClockHours() {
+  const int hours = Call(id::kGetClockHours).Int();
+  const int minutes = Call(id::kGetClockMinutes).Int();
+  const int seconds = Call(id::kGetClockSeconds).Int();
+  return static_cast<float>(hours) + static_cast<float>(minutes) / 60.0f + static_cast<float>(seconds) / 3600.0f;
+}
+
+void SetClockHours(float hours) {
+  if (!std::isfinite(hours)) return;
+  int seconds = static_cast<int>(std::lround(hours * 3600.0f)) % (24 * 3600);
+  if (seconds < 0) seconds += 24 * 3600;
+  Call(id::kSetClockTime, Args().I(seconds / 3600).I(seconds / 60 % 60).I(seconds % 60).B(false));
+}
+
+void StopClock(bool stopped) { Call(id::kPauseClock, Args().B(stopped).B(false)); }
+
+namespace {
+
+// The weather the game is kept on, 0 for none.
+uint32_t KeptWeather() {
+  uint64_t kept[2] = {};
+  uint64_t other[2] = {};
+  Call(id::kGetForcedWeather, Args().U(reinterpret_cast<uint64_t>(kept)).U(reinterpret_cast<uint64_t>(other)));
+  return static_cast<uint32_t>(kept[0]);
+}
+
+// The game's way of setting a weather (Kerosene's reading of its handler, research/weather): the
+// name's hash, now, kept, over a time, that time, flags (2: the clouds change at once), and one
+// more cell.
+void SetWeather(uint32_t name, bool kept) {
+  Call(id::kSetWeatherType, Args().U(name).B(true).B(kept).B(false).F(0.0f).I(kept ? 2 : 0).B(false));
+}
+
+}  // namespace
+
+void KeepWeather(uint32_t name) { SetWeather(name, true); }
+
+uint32_t WeatherNow() { return static_cast<uint32_t>(Call(id::kGetNextWeatherType).cells[0]); }
+
+void FreeWeather(uint32_t before) {
+  Call(id::kClearOverrideWeather);
+  Call(id::kClearWeatherTypePersist);
+  // A kept weather that is not one of the cycle's stays kept after that. Setting one of the cycle's
+  // the cycle's way ends it: the weather from before, or the one the game just moved to.
+  if (KeptWeather() && before) SetWeather(before, false);
+  if (KeptWeather()) SetWeather(WeatherNow(), false);
+  if (KeptWeather()) {
+    Call(id::kSetRandomWeatherType, Args().B(false).B(false));
+    SetWeather(WeatherNow(), false);
+  }
+}
 
 namespace camera {
 

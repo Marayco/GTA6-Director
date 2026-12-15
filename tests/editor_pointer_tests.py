@@ -579,40 +579,60 @@ def test_the_catalogs_cards() -> None:
 
 
 def test_removing_the_levels_soldiers() -> None:
+    # The World page is longer than its panel at this size, and its buttons stand at its end: the
+    # wheel brings them up, as a person would (the gate of 2026-12-15 clicked the timeline instead,
+    # after the Sky rows had pushed the buttons under the panel's lower edge).
+    reach = "move 1400,400; wheel -12; wait; wait"
+
+    def seen(result: dict, name: str) -> bool:
+        return within(box(result, name), box(result, "properties_at")) and box(result, name)[2] - box(result, name)[0] > 150
+
     # A game that cannot take the level's soldiers away has no button for it.
-    without = lab("wait; wait", state="world")
+    without = lab(reach, state="world")
     check("no button where the game cannot take them away", box(without, "clear_at")[2] == 0)
 
+    # A game with a mission to hold has that button whether or not its people can be taken away. In
+    # GTA VI they cannot, and the button was never drawn there (seen in the game, 2026-12-15).
+    check("no mission button where the game has no mission to hold", box(without, "mission_at")[2] == 0)
+    mission = lab(reach, state="world-mission")
+    hold = box(mission, "mission_at")
+    check("the World page has the mission's button without the level's",
+          box(mission, "clear_at")[2] == 0 and seen(mission, "mission_at"))
+    check("the mission is not held until asked", mission.get("hold_mission") is False)
+    held = lab(f"{reach}; move {(hold[0] + hold[2]) / 2:.0f},{(hold[1] + hold[3]) / 2:.0f}; down; up; wait; wait",
+               state="world-mission")
+    check("a click on it holds the mission, and says so",
+          held.get("hold_mission") is True and "mission is held" in held.get("said", ""))
+
     # "world-level": the stand-in can, and its level has twelve soldiers.
-    shown = lab("wait; wait", state="world-level")
+    shown = lab(reach, state="world-level")
     button = box(shown, "clear_at")
-    check("the World page ends with the button",
-          within(button, (1272, 60, 1551, box(shown, "status_at")[1])) and button[2] - button[0] > 150)
+    check("the World page ends with the button, in view after the wheel", seen(shown, "clear_at"))
     check("the level has its soldiers and nothing was asked", shown.get("level_soldiers") == 12 and shown.get("clears") == 0)
     on = f"{(button[0] + button[2]) / 2:.0f},{(button[1] + button[3]) / 2:.0f}"
 
-    once = lab(f"move {on}; down; up; wait; wait", state="world-level")
+    once = lab(f"{reach}; move {on}; down; up; wait; wait", state="world-level")
     check("one click takes nobody away: it asks first", once.get("clears") == 0 and once.get("level_soldiers") == 12)
 
-    away = lab(f"move {on}; down; up; wait; move {GROUND_A}; wait; move {on}; wait; down; up; wait; wait",
+    away = lab(f"{reach}; move {on}; down; up; wait; move {GROUND_A}; wait; move {on}; wait; down; up; wait; wait",
                state="world-level")
     check("the pointer leaving lets go, and the next click asks again", away.get("clears") == 0)
 
-    twice = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level")
+    twice = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level")
     check("a second click takes them away", twice.get("clears") == 1 and twice.get("level_soldiers") == 0)
     check("and the editor says how many went", "12 people" in twice.get("said", ""))
     # It is the Calm stage: the second click switches it on.
     check("the stage is calm after the second click", twice.get("calm") is True and once.get("calm") is False)
-    stopped = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait; down; up; wait; wait", state="world-level")
+    stopped = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait; down; up; wait; wait", state="world-level")
     check("one click on a calm stage stops it, and asks nothing", stopped.get("calm") is False and stopped.get("clears") == 1
           and "Calm stage is off" in stopped.get("said", ""))
 
     # Some stay (the stand-in's "world-level-stay": three have no spawner): the editor says so.
-    some = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-stay")
+    some = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-stay")
     check("soldiers that stay are told of", some.get("level_soldiers") == 3 and "3 people stay" in some.get("said", ""))
 
     # The game is at work on something else ("world-level-refused"): nothing is asked, and it is said.
-    refused = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-refused")
+    refused = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-refused")
     check("a request the game cannot take is told of, and nobody goes",
           refused.get("level_soldiers") == 12 and "try again" in refused.get("said", ""))
     check("and the stage is not calm", refused.get("calm") is False)
