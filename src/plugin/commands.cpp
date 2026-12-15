@@ -16,7 +16,9 @@
 #include "core/model_key.h"
 #include "core/png_writer.h"
 #include "core/protocol.h"
+#include "core/hands.h"
 #include "plugin/actors.h"
+#include "plugin/vehicles.h"
 #include "plugin/cast_list.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
@@ -708,7 +710,21 @@ const char* UnitsName(game::Units units) {
 // game [state]: the player, the game's camera and the view the frame is drawn from.
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
-  const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z>";
+  const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> | "
+                            "game key <name> [milliseconds]";
+  // game key: a key held down for the game with nobody at the keyboard (plugin/game_input.h Press): R
+  // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
+  if ((t.size() == 3 || t.size() == 4) && t[1] == "key") {
+    const int key = HandKey(t[2]);
+    float milliseconds = 200.0f;
+    if (!key || (t.size() == 4 && (!ParseNumber(t[3], &milliseconds) || milliseconds < 1.0f))) return protocol::Error(usage);
+    std::string error;
+    const uint64_t before = game_input::PressedReads();
+    if (!game_input::Press(key, static_cast<uint32_t>(milliseconds), &error)) return protocol::Error(error);
+    Sleep(static_cast<DWORD>(std::min(milliseconds, 30000.0f)) + 50);
+    // How many of the game's reads saw it down: none means the game was not reading its keys.
+    return Reply().Bool("ok", true).U64("key", static_cast<uint64_t>(key)).U64("reads", game_input::PressedReads() - before).Done();
+  }
   // game go: the player's character stands at that place (the director's space), on the ground under
   // it once the world there has streamed in.
   if (t.size() == 5 && t[1] == "go") {
@@ -982,6 +998,108 @@ std::string ActorCommand(const Tokens& t) {
   return protocol::Error(usage);
 }
 
+std::string VehiclesReply() {
+  const vehicles::Making making = vehicles::State();
+  std::string list = "[";
+  for (const vehicles::Vehicle& v : vehicles::List()) {
+    if (list.size() > 1) list.push_back(',');
+    list += Reply()
+                .U64("id", v.id)
+                .Str("model", v.model)
+                .U64("preset", v.preset)
+                .Raw("mark", Floats(v.mark, 3))
+                .Raw("position", Floats(v.position, 3))
+                .Raw("heading", Number(v.heading))
+                .Raw("lift", Number(v.lift))
+                .Raw("floor", Number(v.floor))
+                .Raw("length", Number(v.length))
+                .Raw("width", Number(v.width))
+                .Bool("landed", v.landed)
+                .Bool("settled", v.settled)
+                .Bool("visible", v.visible)
+                .Bool("there", v.there)
+                .Done();
+  }
+  list.push_back(']');
+  return Reply()
+      .Bool("ok", true)
+      .Bool("can", making.can)
+      .U64("waiting", making.waiting)
+      .U64("serial", making.serial)
+      .Bool("failed", making.failed)
+      .Str("note", making.note)
+      .U64("vehicle_token", spawn::Get().vehicle_token)
+      .Raw("vehicles", list)
+      .Done();
+}
+
+// car list | car make <model> <x> <y> <z> [heading [preset]] | car move <id> <x> <y> <z> [heading] |
+// car show <id> on|off | car remove <id>: the vehicles this director made. A place is the ground
+// under the vehicle's middle; the heading is in radians.
+std::string CarCommand(const Tokens& t) {
+  const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
+                            "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id>";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  if (t[1] == "list" && t.size() == 2) return VehiclesReply();
+  // car engine <id> on|off
+  if (t[1] == "engine" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id) || !vehicles::SetEngine(id, t[3] == "on")) return protocol::Error("no such vehicle");
+    return VehiclesReply();
+  }
+  // car size <model>: the model's box as the game has it, without making one.
+  if (t[1] == "size" && t.size() == 3) {
+    float length = 0, width = 0, floor = 0;
+    if (!vehicles::Size(t[2], &length, &width, &floor, &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).Str("model", t[2]).Raw("length", Number(length)).Raw("width", Number(width)).Raw("floor", Number(floor)).Done();
+  }
+  if (t[1] == "make" && t.size() >= 6 && t.size() <= 8) {
+    float place[3] = {};
+    float heading = 0;
+    uint64_t preset = 0;
+    if (!ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
+    if (t.size() >= 7 && !ParseNumber(t[6], &heading)) return protocol::Error(usage);
+    if (t.size() == 8 && !protocol::ParseU64(t[7], &preset)) return protocol::Error(usage);
+    const uint64_t before = vehicles::State().serial;
+    if (!vehicles::Make(t[2], static_cast<uint32_t>(preset), place, heading, 0, &error)) return protocol::Error(error);
+    const ULONGLONG deadline = GetTickCount64() + 30000;
+    while (GetTickCount64() < deadline) {
+      const vehicles::Making making = vehicles::State();
+      if (making.serial != before) {
+        if (making.failed) return protocol::Error(making.note);
+        return VehiclesReply();
+      }
+      Sleep(20);
+    }
+    return protocol::Error("the vehicle did not come within 30 seconds");
+  }
+  if (t[1] == "move" && (t.size() == 6 || t.size() == 7)) {
+    uint64_t id = 0;
+    float place[3] = {};
+    vehicles::Vehicle vehicle;
+    if (!protocol::ParseU64(t[2], &id) || !ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
+    if (!vehicles::Find(id, &vehicle)) return protocol::Error("no such vehicle");
+    float heading = vehicle.heading;
+    if (t.size() == 7 && !ParseNumber(t[6], &heading)) return protocol::Error(usage);
+    vehicles::Move(id, place, heading);
+    return VehiclesReply();
+  }
+  if (t[1] == "show" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    if (!vehicles::SetVisible(id, t[3] == "on")) return protocol::Error("no such vehicle");
+    return VehiclesReply();
+  }
+  if (t[1] == "remove" && t.size() == 3) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    if (!vehicles::Remove(id)) return protocol::Error("no such vehicle");
+    return VehiclesReply();
+  }
+  return protocol::Error(usage);
+}
+
 // look <player|actor id>: how many looks (whole outfits) its model has and how the last ask went |
 // look <player|actor id> wear <n> [model]: puts look n on, of another model when one is named |
 // look model <name>: how many looks a model has.
@@ -1103,7 +1221,8 @@ std::string TimingJson(const overlay::Timing& timing) {
 
 // ui show | hide | state | page <name> | action <id> | fault: the editor over the game's picture.
 std::string UiCommand(const Tokens& t) {
-  const std::string usage = "usage: ui show | ui hide | ui state | ui page <name> | ui action <id> | ui fault";
+  const std::string usage = "usage: ui show | ui hide | ui state | ui page <name> | ui action <id> | ui fault | "
+                            "ui do <steps; of; the; hands> | ui hands off";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if ((t[1] == "show" || t[1] == "hide") && t.size() == 2) {
@@ -1115,6 +1234,22 @@ std::string UiCommand(const Tokens& t) {
     if (!director::RunAction(t[2], &error)) return protocol::Error(error);
   } else if (t[1] == "fault" && t.size() == 2) {
     director::FaultNextFrame();
+  } else if (t[1] == "do" && t.size() >= 3) {
+    // The hands (core/hands.h): the editor's pointer and keys worked from here, with nobody at the
+    // machine and nothing of its mouse, its keyboard or its windows touched. Answers once every step
+    // was carried out.
+    std::string script;
+    for (size_t i = 2; i < t.size(); ++i) script += (i > 2 ? " " : "") + t[i];
+    if (!overlay::Get().visible) return protocol::Error("the editor is not shown (ui show)");
+    if (!overlay::HandsDo(script, &error)) return protocol::Error(error);
+    const ULONGLONG deadline = GetTickCount64() + 60000;
+    while (overlay::Hands().waiting > 0) {
+      if (GetTickCount64() > deadline) return protocol::Error("the steps were not carried out within a minute");
+      Sleep(10);
+    }
+    Sleep(80);   // the frames that show what the last step did
+  } else if (t[1] == "hands" && t.size() == 3 && t[2] == "off") {
+    overlay::HandsOff();
   } else if (t[1] != "state" || t.size() != 2) {
     return protocol::Error(usage);
   }
@@ -1141,6 +1276,7 @@ std::string UiCommand(const Tokens& t) {
       .Raw("monitor", Floats(s.monitor, 4))
       .Str("pointer", s.pointer)
       .Raw("pointer_at", Floats(s.pointer_at, 2))
+      .Bool("hands", overlay::Hands().on)
       .Str("page", director::PageName())
       .Str("notice", director::LastNotice())
       .Bool("typing", director::Typing())
@@ -1380,6 +1516,8 @@ std::string InputCommand(const Tokens& t) {
       .U64("moves_kept", s.moves_kept)
       .U64("registrations", s.registrations)
       .U64("registrations_kept", s.registrations_kept)
+      .U64("front_reads", s.front_reads)
+      .U64("front_reads_answered", s.front_reads_answered)
       .Str("problem", s.problem)
       .Done();
 }
@@ -1770,6 +1908,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "game") return GameCommand(t);
   if (name == "cam") return CamCommand(t);
   if (name == "actor") return ActorCommand(t);
+  if (name == "car") return CarCommand(t);
   if (name == "look") return LookCommand(t);
   if (name == "freecam") return FreeCamCommand(t);
   if (name == "ui") return UiCommand(t);

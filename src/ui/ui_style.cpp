@@ -417,7 +417,12 @@ Icon VehicleIcon(const std::string& kit) {
     case VehicleGroup::Tanks: return Icon::Tank;
     case VehicleGroup::Helicopters: return Icon::Helicopter;
     case VehicleGroup::Jets: return Icon::Jet;
-    case VehicleGroup::Cars: return Icon::Car;
+    case VehicleGroup::Cars:
+    case VehicleGroup::Trucks:
+    case VehicleGroup::Service: return Icon::Car;
+    case VehicleGroup::Boats: return Icon::Boat;
+    case VehicleGroup::Planes: return Icon::Jet;
+    case VehicleGroup::Bikes: return Icon::Vehicle;
     case VehicleGroup::Guns: return Icon::Stationary;
     case VehicleGroup::Other:
       if (kind.model == "Drone") return Icon::Drone;

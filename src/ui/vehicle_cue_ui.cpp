@@ -121,12 +121,14 @@ void DirectorUi::DrawReactionQuestion() {
 }
 
 void DirectorUi::DrawCueSection(int item_id) {
+  if (!host_->CanBlowUp()) return;
   const Item* found = VehicleItemOf(*doc_, item_id);
   if (!found) return;
   const Item vehicle = *found;   // a copy: the edits below change the document it lies in
   const int fps = std::max(1, doc_->film().fps);
   const int playhead = doc_->playhead();
   Section("Explosion", false);
+  boxes_["vehicle:explosion"] = Rect{ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y, row_width_, 1.0f};
   ImDrawList* list = ImGui::GetWindowDrawList();
   ImVec2 at = ImGui::GetCursorScreenPos();
   if (vehicle.cues.empty()) {

@@ -329,7 +329,7 @@ void DirectorUi::BuildActions() {
   add("place-vehicle", "Place the vehicle chosen in the picker", "Vehicle", ImGuiKey_None, 0, false, [this] {
     if (!vehicle_picker_open_) OpenVehiclePicker();
     if (!vehicle_picker_open_) return;
-    const std::vector<VehicleModel> models = ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+    const std::vector<VehicleModel> models = PickerModels();
     if (vehicle_model_ < 0 || vehicle_model_ >= static_cast<int>(models.size())) return;
     const VehicleModel& model = models[static_cast<size_t>(vehicle_model_)];
     if (vehicle_version_ < 0 || vehicle_version_ >= static_cast<int>(model.versions.size())) return;

@@ -14,6 +14,7 @@
 
 #include "core/game_build.h"
 #include "plugin/actors.h"
+#include "plugin/vehicles.h"
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
 #include "plugin/director.h"
@@ -131,6 +132,7 @@ DWORD WINAPI Worker(LPVOID) {
     script_tick::AddFrame(&LearnStep);
     cast_list::Init();
     actors::Init();
+    vehicles::Init();
     looks::Init();
     scenes::Init();
     fly::Init();
@@ -163,6 +165,7 @@ DWORD WINAPI Worker(LPVOID) {
   if (game) {
     Leaving("the cast");
     actors::RemoveAllNow();
+    vehicles::RemoveAllNow();
     Leaving("the script camera");
     std::string error;
     script_tick::Run(

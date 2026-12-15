@@ -1,6 +1,6 @@
 #pragma once
 
-// Making a ped.
+// Making a ped or a vehicle.
 //
 // GTA VI has no CREATE_PED: a script asks for a ped with an asynchronous native that hands back a
 // task, and the ped is there when the task is done, some frames later. The call needs a token for
@@ -24,15 +24,18 @@ enum class Stage { kNone, kRunning, kDone, kFailed };
 
 struct Ticket {
   Stage stage = Stage::kNone;
-  natives::Entity ped;      // when done
+  natives::Entity entity;   // when done: the ped or the vehicle
   std::string error;        // when failed
   int frames = 0;           // the task ran for
 };
 
 // Asks the game for a ped of this model (core/model_key.h) at a place in the GAME's space, with a
-// heading in radians. Returns a ticket's number, or 0 with the reason. One ped at a time: a second
-// ask while one runs is refused.
+// heading in radians. Returns a ticket's number, or 0 with the reason. One thing at a time: a second
+// ask while one runs is refused (Busy).
 uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
+// The same for a vehicle.
+uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
+bool Busy();
 // Every frame: looks whether the task is done.
 void Step();
 // How the ask stands. A ticket that is done or failed is forgotten once read with `take`.
@@ -43,6 +46,7 @@ struct Facts {
   int tls_slot = -1;
   uint64_t program = 0;
   uint32_t ped_token = 0;
+  uint32_t vehicle_token = 0;
   uint32_t asked = 0;
   uint32_t made = 0;
   uint32_t failed = 0;

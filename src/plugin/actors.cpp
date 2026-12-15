@@ -93,7 +93,9 @@ void Step(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 
-  if (g_ask.waiting) {
+  if (g_ask.waiting && spawn::Busy()) {
+    // The game is making something else (a vehicle): this ask's turn comes.
+  } else if (g_ask.waiting) {
     g_ask.waiting = false;
     float place[3] = {g_ask.place[0], g_ask.place[1], g_ask.place[2]};
     if (!g_ask.grounded) {
@@ -113,11 +115,11 @@ void Step(float) {
     if (ticket.stage == spawn::Stage::kFailed || ticket.stage == spawn::Stage::kNone) {
       Fail(ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error);
     } else if (ticket.stage == spawn::Stage::kDone) {
-      Settle(ticket.ped);
+      Settle(ticket.entity);
       Actor actor;
       actor.id = ++g_ids;
       actor.model = g_ask.model;
-      actor.ped = ticket.ped;
+      actor.ped = ticket.entity;
       actor.heading = g_ask.heading;
       for (int i = 0; i < 3; ++i) actor.mark[i] = actor.position[i] = g_ask.place[i];
       actor.there = true;

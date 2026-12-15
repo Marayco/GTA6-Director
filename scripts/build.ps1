@@ -234,7 +234,8 @@ if ($wantPlugin -or $wantUi) {
   $data = Join-Path $root 'data'
   $peds = Join-Path $data 'peds.txt'
   $scenes = Join-Path $data 'scenarios.txt'
-  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes)
+  $vehicleList = Join-Path $data 'vehicles.txt'
+  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes, $vehicleList)
 }
 
 # Dear ImGui is third-party code, built with its own warning level. The plugin draws with the

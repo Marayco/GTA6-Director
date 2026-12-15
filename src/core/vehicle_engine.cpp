@@ -10,7 +10,7 @@ namespace gta6d {
 bool TurnsRotors(const std::string& path) {
   VehicleKind kind;
   if (!ParseVehicleKind(path, &kind)) return false;
-  return MoverOf(kind) == VehicleMover::Air && kind.group != VehicleGroup::Jets;
+  return MoverOf(kind) == VehicleMover::Air && kind.group != VehicleGroup::Jets && kind.group != VehicleGroup::Planes;
 }
 
 float EngineRpmAfter(float now, float target, double seconds) {

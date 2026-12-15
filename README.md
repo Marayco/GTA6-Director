@@ -19,13 +19,13 @@ Press F2 in the game and the editor comes up over the picture. Your character st
 
 ## Status
 
-Checked in the running game (Xbox Series 1.0.2.1, started through Vodka), with real mouse and keyboard input and without restarting it:
+Checked in the running game (Xbox Series 1.0.2.1, started through Vodka) without restarting it, with real mouse and keyboard input and, since 2026-12-15, with the plugin's own hands on the editor and the game's window in the background (see [Working without the desktop](#working-without-the-desktop)):
 
 | | |
 |---|---|
-| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Depth of field on the Look page: the camera's lens with a focus distance and a blur amount, both of which can be keyed on the timeline (a focus pull) and come out in stills and videos. The sky on the World page: the time of day, the game's clock stopped or running, and one of the game's 33 kinds of weather kept until you give it back. Outfits: your character (World page) and every actor (Actor page) can be put in any of the whole outfits their model has in the game (272 for Lucia in this build), by a list or by stepping through them; an actor's outfit is kept in the film. Scenes for actors: the animation browser (Actor page) lists 1,065 of the game's scenes for people (dancing, sitting, leaning, smoking, drinking, phone calls, workouts and so on), searched by words and chips; a scene chosen there is played on the actor at once, or put on his row of the timeline as a clip, and he goes into it where the clip starts and out of it where it ends. Holding the game's mission (World > Hold the mission): the mission that has your character is ended and kept from starting again, so the game goes on in free play with no cutscene or objective in the way. Exporting a still (File > Export still: PNG at 8 or 16 bits a channel) and a video of the camera's move (File > Export video: MP4 encoded on the graphics card, or a folder of PNG frames with a `timing.json`), frame by frame, without the editor in the picture and with the world moving at its own speed in the video. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
+| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Depth of field on the Look page: the camera's lens with a focus distance and a blur amount, both of which can be keyed on the timeline (a focus pull) and come out in stills and videos. The sky on the World page: the time of day, the game's clock stopped or running, and one of the game's 33 kinds of weather kept until you give it back. Outfits: your character (World page) and every actor (Actor page) can be put in any of the whole outfits their model has in the game (272 for Lucia in this build), by a list or by stepping through them; an actor's outfit is kept in the film. Scenes for actors: the animation browser (Actor page) lists 1,065 of the game's scenes for people (dancing, sitting, leaning, smoking, drinking, phone calls, workouts and so on), searched by words and chips; a scene chosen there is played on the actor at once, or put on his row of the timeline as a clip, and he goes into it where the clip starts and out of it where it ends. Vehicles (Vehicle page): a picker with the game's 327 models in eight tabs and a search, and the versions of those that have them (police cars, taxis, wrapped ones: 60 in all); the one chosen is carried over the ground with the pointer and put down, stands on its wheels where it is put, and can be dragged, turned, hidden, made another version, removed and brought back by undo; a helicopter's rotor turns with its Engine switch; two of the film's vehicles are never put inside each other. Holding the game's mission (World > Hold the mission): the mission that has your character is ended and kept from starting again, so the game goes on in free play with no cutscene or objective in the way. Exporting a still (File > Export still: PNG at 8 or 16 bits a channel) and a video of the camera's move (File > Export video: MP4 encoded on the graphics card, or a folder of PNG frames with a `timing.json`), frame by frame, without the editor in the picture and with the world moving at its own speed in the video. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
 | **Known gaps** | A message of the game's own (a mission's subtitle, a full-screen autosave notice) is drawn into the director's picture when the game shows one, and so into stills and videos; in free play with the mission held it drew none. The free camera goes through walls. World speed cannot go above 1×: the game clamps it. A plugin swap (`gta6 reload`) starts an empty film. |
-| **Not there yet** | Recording takes and replaying them. Single animation clips for actors (the game plays its scenes at its own pace: a scene has no speed, direction or freeze frame, and it cannot be scrubbed), walks, weapons, vehicles, lights, the other people of the world and the rest of the Look page (exposure, fade, grain and the like): their parts of the editor came over from BF6 Director and say that the game cannot reach them, or are hidden. Animals as actors. |
+| **Not there yet** | Recording takes and replaying them. Single animation clips for actors (the game plays its scenes at its own pace: a scene has no speed, direction or freeze frame, and it cannot be scrubbed), walks, weapons, vehicles that drive or blow up (they stand where they are put), people in vehicles, lights, the other people of the world and the rest of the Look page (exposure, fade, grain and the like): their parts of the editor came over from BF6 Director and say that the game cannot reach them, or are hidden. Animals as actors. |
 
 ## Keys
 
@@ -49,6 +49,20 @@ Vodka keeps F5 to F10 for itself, so the director uses none of them. Every key c
 - **The picture.** The editor is drawn into the frames the game presents, on its own Direct3D 12 queue, behind Vodka's frame generation.
 - **Input.** Under Vodka the host reads the keyboard and the mouse itself. While the editor is up the plugin answers those reads with "nothing pressed", keeps the pointer free, and reads its own input.
 - **Commands.** The plugin answers commands over a named pipe; the live workflow and its checks drive it that way.
+
+## Working without the desktop
+
+Everything can be done with the game's window behind other windows and nobody at its mouse or keyboard:
+
+| | |
+|---|---|
+| `gta6d cmd ui show`, `ui page <name>`, `ui action <id>` | The editor, a page of it, any action of its search |
+| `gta6d cmd ui do "move 580,243; click; type techno; key Enter"` | The editor's pointer and keys, a step each frame: `move X,Y` (pixels of the game's picture), `down`, `up`, `click` (`right`, `middle`), `wheel N`, `wait N` frames, `key Ctrl+Z`, `hold` and `release` a key, `type` text. While these hands are on, the machine's own mouse and keyboard are not read by the editor; `ui hands off` gives them back, and so do two idle minutes |
+| `gta6d cmd frame save <name> editor` | A PNG of the frame the game presented, with the editor in it, in `build\live\shots` |
+| `gta6d cmd game key W 1500` | A key held down for the game itself for that many milliseconds; the reply says how many of the host's reads saw it |
+| `gta6d cmd car ...`, `film ...`, `fly to ...`, `knob ...` | Vehicles, the film, the camera and the editor's values directly |
+
+None of them moves the machine's pointer, presses a key on it or brings a window to the front. `gta6 drive` and `gta6 shot` are the other way (real input, a capture of the window) and need the game in front.
 
 It refuses any executable but the one build it was made for.
 
@@ -74,11 +88,11 @@ Start the game through Vodka, then double-click **GTA6 Director.cmd** at the roo
 | Path | Contents |
 |---|---|
 | `src/core` | Portable code shared by everything: the film and its files, camera paths, keys, layout, the command protocol |
-| `src/plugin` | The in-game DLL: natives, the script thread, the free camera, actors, their outfits and their scenes, the mission's hold, the editor's host, input, the command pipe |
+| `src/plugin` | The in-game DLL: natives, the script thread, the free camera, actors, their outfits and their scenes, vehicles, the mission's hold, the editor's host, input, the command pipe |
 | `src/ui` | The editor's interface, drawn with Dear ImGui |
 | `src/tool` | `gta6d`: inject, eject, commands, screenshots, input |
 | `tools/ui-lab` | Runs the interface in a window of its own, without the game |
-| `data` | The list of ped models the actor list is made from, and the list of the game's scenes |
+| `data` | The list of ped models the actor list is made from, the list of the game's scenes, and the list of its vehicle models with their versions and sizes |
 | `tests` | Offline tests, one program per file |
 | `scripts` | Build and live-session scripts |
 | `docs` | [What was learned about this build of the game](docs/GAME.md), and [the bugs found in it](docs/REGRESSIONS.md) |

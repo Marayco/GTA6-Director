@@ -51,12 +51,15 @@ bool Exists(const Entity& entity);
 bool Where(const Entity& entity, float position[3], float* heading);
 // Puts it there, exactly (no settling on the ground).
 void Put(const Entity& entity, const float position[3], float heading);
+// Puts its origin there: no offset of the game's own (a ped's Put goes by its feet).
+void PutOrigin(const Entity& entity, const float position[3], float heading);
 void Freeze(const Entity& entity, bool frozen);
 void Show(const Entity& entity, bool visible);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.
 void DeletePed(Entity* ped);
+void DeleteVehicle(Entity* vehicle);
 
 // The game's own camera (the one behind the player), and the view the frame is drawn from.
 bool GameplayView(View* out);

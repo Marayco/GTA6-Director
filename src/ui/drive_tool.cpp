@@ -197,6 +197,10 @@ void DirectorUi::FollowDrawnDrive() {
 }
 
 void DirectorUi::StartDriveTool(int item_id) {
+  if (!host_->CanDrive()) {
+    Notify("Vehicles stay where they are put in this game: there are no drives yet.", 2);
+    return;
+  }
   const Item* vehicle = VehicleOf(*doc_, item_id);
   if (!vehicle) {
     Notify("Add a vehicle first: a drive is a vehicle's.", 2);
@@ -825,6 +829,7 @@ void DirectorUi::DrawDriveTool(ImDrawList* list) {
 // --- the page -------------------------------------------------------------------------------------------
 
 void DirectorUi::DrawDriveSection(int item_id) {
+  if (!host_->CanDrive()) return;
   FollowDrawnDrive();
   const Item* found = VehicleOf(*doc_, item_id);
   if (!found) return;
@@ -832,6 +837,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
   const DriveTiming timing = DriveTimingOf(vehicle.kit);
   const bool air = timing.mover == VehicleMover::Air;
   Section(air ? "Flight" : "Drive", false);
+  boxes_["vehicle:drive"] = Rect{ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y, row_width_, 1.0f};
   ImDrawList* list = ImGui::GetWindowDrawList();
   ImVec2 at = ImGui::GetCursorScreenPos();
   if (timing.mover == VehicleMover::Fixed) {

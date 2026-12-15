@@ -86,6 +86,18 @@ void SetRecording(bool on);
 uint64_t PresentCount();
 State Get();
 
+// The editor's hands (core/hands.h): a script of pointer and key steps carried out a frame at a
+// time, in place of the machine's mouse and keyboard, which are not read while the hands are on.
+// They stay on until HandsOff, or until nothing was asked of them for two minutes.
+struct HandsNow {
+  bool on = false;
+  size_t waiting = 0;        // steps not yet carried out
+  uint64_t done = 0;         // steps carried out since the plugin came
+};
+bool HandsDo(const std::string& script, std::string* error);
+void HandsOff();
+HandsNow Hands();
+
 // The parts of the editor's work that are timed, for `ui state`.
 enum class Cost {
   Frame,      // director::Frame, the reading of the game's values in it included

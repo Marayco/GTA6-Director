@@ -19,6 +19,8 @@ constexpr uintptr_t kPinRva = 0x381A110;           // (holder[4], task): holds t
 constexpr uintptr_t kUnpinRva = 0x205D410;         // (holder, 0): lets it go; only once it is done
 constexpr uint64_t kPedTask = 0x50C400F33D4A0D55ull;
 constexpr uint64_t kCreatePed = 0x84FAC91ED5FE7B56ull;   // VI_CREATE_PED_ASYNC
+constexpr uint64_t kVehicleTask = 0xB160382E3F59FF92ull;
+constexpr uint64_t kCreateVehicle = 0xE964952958DEF7B3ull;   // VI_CREATE_VEHICLE_ASYNC
 constexpr int kMaxFrames = 600;
 
 int g_slot = -1;
@@ -29,6 +31,7 @@ struct Pending {
   uint32_t number = 0;
   uint64_t holder[4] = {};
   uint32_t handle = 0;
+  const char* what = "ped";
   Ticket ticket;
 };
 Pending g_pending;
@@ -138,14 +141,18 @@ void Finish(Stage stage, const std::string& error) {
 
 }  // namespace
 
-uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error) {
+namespace {
+
+// One ask: the task type's token is found, the create native called with the cells as the game's own
+// scripts fill them (the token last), and the task it hands back held until Step sees it done.
+uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t cells[14], std::string* error) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) {
-    *error = "peds can only be made on Xbox Series 1.0.2.1";
+    *error = std::string(what) + "s can only be made on Xbox Series 1.0.2.1";
     return 0;
   }
-  if (g_pending.ticket.stage == Stage::kRunning) {
-    *error = "another ped is still being made";
+  if (g_pending.number != 0) {
+    *error = "something else is still being made";
     return 0;
   }
   const uint64_t program = CurrentProgram();
@@ -153,28 +160,24 @@ uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::
     *error = "no script program found on any TLS slot of the script thread";
     return 0;
   }
-  const uint32_t token = TokenFor(program, kPedTask);
+  const uint32_t token = TokenFor(program, type);
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_facts.tls_slot = g_slot;
     g_facts.program = program;
-    g_facts.ped_token = token;
+    (type == kPedTask ? g_facts.ped_token : g_facts.vehicle_token) = token;
     ++g_facts.asked;
   }
   if (!token) {
-    *error = "this script program has no ped task type";
+    *error = std::string("this script program has no ") + what + " task type";
     return 0;
   }
-  // The game's own calls: model, position, heading, true, false, true, (unread), a per-call value
-  // (0 works), -15793149, true, two cells (0 work), the type's token.
+  cells[13] = token;
   natives::Args args;
-  uint64_t cells[14] = {model, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, token};
-  std::memcpy(&cells[1], &place, 16);
-  std::memcpy(&cells[3], &heading, 4);
-  for (const uint64_t cell : cells) args.U(cell);
-  const natives::Result result = natives::Call(kCreatePed, args);
+  for (int i = 0; i < 14; ++i) args.U(cells[i]);
+  const natives::Result result = natives::Call(native, args);
   if (!result.ok) {
-    *error = "VI_CREATE_PED_ASYNC is not in this build, or faulted";
+    *error = std::string("the native that makes a ") + what + " is not in this build, or faulted";
     return 0;
   }
   const uint64_t task = result.cells[0];
@@ -195,15 +198,41 @@ uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::
     return 0;
   }
   pending.number = ++g_numbers;
+  pending.what = what;
   pending.ticket.stage = Stage::kRunning;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_pending = pending;
   }
-  log::Line("spawn: asked for a ped, model 0x%016llX, token %u, task 0x%llX, handle 0x%X",
-            static_cast<unsigned long long>(model), token, static_cast<unsigned long long>(task), pending.handle);
+  log::Line("spawn: asked for a %s, model 0x%016llX, token %u, task 0x%llX, handle 0x%X", what,
+            static_cast<unsigned long long>(cells[0]), token, static_cast<unsigned long long>(task), pending.handle);
   return pending.number;
 }
+
+}  // namespace
+
+uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error) {
+  // The game's own calls: model, position, heading, true, false, true, (unread), a per-call value
+  // (0 works), -15793149, true, two cells (0 work), the type's token.
+  uint64_t cells[14] = {model, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, 0};
+  std::memcpy(&cells[1], &place, 16);
+  std::memcpy(&cells[3], &heading, 4);
+  return Ask("ped", kPedTask, kCreatePed, cells, error);
+}
+
+uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error) {
+  // A 96-byte block, then a cancel token (0) and the type's token (ViceHook's spawn.cpp, as Kerosene
+  // calls it): the model at +0x00, -1 at +0x1C, the position at +0x20, the heading at +0x30, the
+  // flags 0x10100 at +0x38, -1.0f at +0x54. Kerosene found that a kit's hash at +0x08 leaves the task
+  // running for ever: a version is a preset put on the new vehicle (plugin/cars.cpp).
+  uint64_t cells[14] = {model, 0, 0, 0xFFFFFFFF00000000ull, 0, 0, 0, 0x10100, 0, 0, 0xBF80000000000000ull, 0, 0, 0};
+  std::memcpy(&cells[4], &place, 12);
+  std::memcpy(&cells[6], &heading, 4);
+  return Ask("vehicle", kVehicleTask, kCreateVehicle, cells, error);
+}
+
+// Until the ticket was read with `take`: a finished one not yet taken must not be written over.
+bool Busy() { return g_pending.number != 0; }
 
 void Step() {
   if (g_pending.ticket.stage != Stage::kRunning) return;
@@ -213,22 +242,22 @@ void Step() {
     const uint64_t* q = reinterpret_cast<const uint64_t*>(at);
     if (((q[2] >> 16) & 0xFF) == 5) {
       const uint64_t refused = q[4];
-      const natives::Entity ped{q[5], q[6]};
+      const natives::Entity entity{q[5], q[6]};
       // Only now: letting go of a task that still runs corrupted the heap in ViceHook's tests.
       Guarded2(game_image::Get().base + kUnpinRva, g_pending.holder, nullptr);
       if (refused) {
-        log::Line("spawn: the game refused the ped (0x%llX) after %d frames", static_cast<unsigned long long>(refused),
-                  g_pending.ticket.frames);
+        log::Line("spawn: the game refused the %s (0x%llX) after %d frames", g_pending.what,
+                  static_cast<unsigned long long>(refused), g_pending.ticket.frames);
         Finish(Stage::kFailed, "the game refused it (is the model's name right?)");
-      } else if (!ped.valid()) {
-        Finish(Stage::kFailed, "the task finished with no ped");
+      } else if (!entity.valid()) {
+        Finish(Stage::kFailed, "the task finished with nothing made");
       } else {
         {
           std::lock_guard<std::mutex> lock(g_mutex);
-          g_pending.ticket.ped = ped;
+          g_pending.ticket.entity = entity;
         }
-        log::Line("spawn: the ped is there after %d frames (%llX:%llX)", g_pending.ticket.frames,
-                  static_cast<unsigned long long>(ped.a), static_cast<unsigned long long>(ped.b));
+        log::Line("spawn: the %s is there after %d frames (%llX:%llX)", g_pending.what, g_pending.ticket.frames,
+                  static_cast<unsigned long long>(entity.a), static_cast<unsigned long long>(entity.b));
         Finish(Stage::kDone, "");
       }
       return;

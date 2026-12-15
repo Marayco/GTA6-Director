@@ -28,6 +28,7 @@
 #include "core/look_track.h"
 #include "core/model_key.h"
 #include "core/still_settings.h"
+#include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
 #include "core/weather_kinds.h"
 #include "imgui.h"
@@ -39,6 +40,7 @@
 #include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/scenes.h"
+#include "plugin/vehicles.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -130,8 +132,25 @@ void KeepRay(const Ray& ray) {
 
 // On the script thread.
 void CastNow(Ray* ray) {
-  // The player's own ped is no ground: the camera often starts inside him.
-  ray->found = game::Probe(ray->from, ray->to, ray->hit, game::Player(), game::kProbeStanding);
+  // The player's own ped is no ground: the camera often starts inside him. Nor is a vehicle of the
+  // film's: the one carried by the pointer stood on its own bonnet, a metre up (2026-12-15). The line
+  // goes on through it.
+  float from[3] = {ray->from[0], ray->from[1], ray->from[2]};
+  natives::Entity ignore = game::Player();
+  for (int pass = 0; pass < 4; ++pass) {
+    uint64_t struck[2] = {};
+    ray->found = game::Probe(from, ray->to, ray->hit, ignore, game::kProbeStanding, struck);
+    natives::Entity met;
+    met.a = struck[0];
+    met.b = struck[1];
+    if (!ray->found || !met.valid() || !vehicles::Owns(met)) break;
+    ray->found = false;
+    float along[3] = {ray->to[0] - from[0], ray->to[1] - from[1], ray->to[2] - from[2]};
+    const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+    if (!(length > 1e-4f)) break;
+    for (int i = 0; i < 3; ++i) from[i] = ray->hit[i] + along[i] / length * 0.02f;
+    ignore = met;
+  }
   g_rays_cast.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -435,6 +454,193 @@ void DropSpares() {
   }
 }
 
+
+// --- the film's vehicles ---------------------------------------------------------------------------
+
+// A vehicle of the film and the game's vehicle that is it (plugin/vehicles.h).
+struct Parked {
+  uint64_t vehicle = 0;       // 0 while the game is making it
+  std::string kit;            // the kind it was asked as: another kind is another vehicle
+  uint64_t take = 0;          // g_vehicle_takes when it was asked for: Refresh makes another
+  float mark[3] = {};
+  float heading = 0;          // radians
+  bool visible = true;
+  bool engine = false;
+};
+struct VehicleFailure {
+  std::string kit;
+  uint64_t take = 0;
+  std::string note;
+};
+std::map<int, Parked> g_parked;                    // by the film's vehicle item
+std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until its kind changes or it is refreshed
+std::map<int, uint64_t> g_vehicle_takes;
+std::vector<VehicleSpot> g_vehicle_spots;          // the places given at the last pass (core/vehicle_kinds.h)
+std::vector<VehicleWait> g_vehicle_waits;
+
+const Item* VehicleItem(int id) {
+  if (!g_doc) return nullptr;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.id == id && item.kind == ItemKind::Vehicle) return &item;
+  }
+  return nullptr;
+}
+
+uint64_t VehicleTake(int item) {
+  const auto found = g_vehicle_takes.find(item);
+  return found == g_vehicle_takes.end() ? 0 : found->second;
+}
+
+// The film's vehicles and the game's are brought together, on the script thread: a vehicle whose
+// item left the film (or became another kind, or is to be made anew) goes, an item with no vehicle
+// has one made on its mark, and each is kept where the film has it, shown or not, its engine on or
+// off. Two of the film's are never put inside each other: the one moved into the other waits where
+// it was (core/vehicle_kinds.h ClearVehicleSpots), as the Vehicle page says.
+void KeepVehicles() {
+  if (!g_doc) return;
+  std::vector<VehicleSpot> wanted;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr)) continue;
+    VehicleSpot spot;
+    spot.item = item.id;
+    std::memcpy(spot.position, item.position, sizeof(spot.position));
+    spot.heading = Radians(item.heading);
+    spot.size = VehicleSizeOf(item.kit);
+    wanted.push_back(spot);
+  }
+  g_vehicle_waits.clear();
+  g_vehicle_spots = ClearVehicleSpots(wanted, g_vehicle_spots, &g_vehicle_waits);
+
+  for (auto it = g_parked.begin(); it != g_parked.end();) {
+    const Item* item = VehicleItem(it->first);
+    Parked& parked = it->second;
+    const bool wanted_still = item && item->kit == parked.kit && VehicleTake(it->first) == parked.take;
+    vehicles::Vehicle vehicle;
+    const bool in_game = parked.vehicle == 0 || (vehicles::Find(parked.vehicle, &vehicle) && vehicle.there);
+    if (wanted_still && in_game) {
+      ++it;
+      continue;
+    }
+    if (parked.vehicle != 0) {
+      vehicles::Remove(parked.vehicle);
+    } else {
+      vehicles::Forget(static_cast<uint64_t>(it->first));
+    }
+    log::Line("vehicles: the film's vehicle %d goes (%s)", it->first,
+              !item ? "it left the film" : !in_game ? "the game took it away" : "another is made in its place");
+    it = g_parked.erase(it);
+  }
+  for (auto it = g_vehicle_failed.begin(); it != g_vehicle_failed.end();) {
+    const Item* item = VehicleItem(it->first);
+    const bool same = item && item->kit == it->second.kit && VehicleTake(it->first) == it->second.take;
+    it = same ? std::next(it) : g_vehicle_failed.erase(it);
+  }
+
+  const std::vector<vehicles::Vehicle> fleet = vehicles::List();
+  for (const Item& item : g_doc->shot().items) {
+    std::string model;
+    uint32_t preset = 0;
+    if (item.kind != ItemKind::Vehicle || !CityVehicle(item.kit, &model, &preset)) continue;
+    const VehicleSpot* spot = nullptr;
+    for (const VehicleSpot& given : g_vehicle_spots) {
+      if (given.item == item.id) spot = &given;
+    }
+    auto found = g_parked.find(item.id);
+    if (found == g_parked.end()) {
+      // Made once it is shown and has a clear place.
+      if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
+      std::string error;
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error)) {
+        g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
+        log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
+        continue;
+      }
+      Parked parked;
+      parked.kit = item.kit;
+      parked.take = VehicleTake(item.id);
+      std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
+      parked.heading = spot->heading;
+      g_parked[item.id] = parked;
+      continue;
+    }
+    Parked& parked = found->second;
+    if (parked.vehicle == 0) {
+      for (const vehicles::Vehicle& vehicle : fleet) {
+        if (vehicle.tag == static_cast<uint64_t>(item.id) && vehicle.model == model && vehicle.preset == preset) {
+          parked.vehicle = vehicle.id;
+        }
+      }
+      if (parked.vehicle == 0) {
+        std::string note;
+        if (vehicles::Failed(static_cast<uint64_t>(item.id), &note)) {
+          g_vehicle_failed[item.id] = VehicleFailure{item.kit, parked.take, note};
+          g_parked.erase(found);
+        }
+        continue;
+      }
+      log::Line("vehicles: the film's vehicle %d is vehicle %llu", item.id, static_cast<unsigned long long>(parked.vehicle));
+    }
+    const bool visible = !item.hidden;
+    if (visible != parked.visible) {
+      vehicles::SetVisible(parked.vehicle, visible);
+      parked.visible = visible;
+    }
+    if (item.engine != parked.engine) {
+      vehicles::SetEngine(parked.vehicle, item.engine);
+      parked.engine = item.engine;
+    }
+    if (!spot) continue;   // hidden, or waiting where it is
+    const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
+                       parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
+    if (!moved) continue;
+    vehicles::Move(parked.vehicle, spot->position, spot->heading);
+    std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
+    parked.heading = spot->heading;
+  }
+  // A vehicle made for an item that has since gone, or become another kind: out again.
+  for (const vehicles::Vehicle& vehicle : fleet) {
+    if (vehicle.tag == 0) continue;   // made by command, not for the film
+    const auto owner = g_parked.find(static_cast<int>(vehicle.tag));
+    if (owner != g_parked.end() && (owner->second.vehicle == vehicle.id || owner->second.vehicle == 0)) continue;
+    vehicles::Remove(vehicle.id);
+  }
+}
+
+// How the keeper has the film's vehicle `item` (Host::FilmVehicle).
+ui::FilmVehicleNow FilmVehicleOf(int item_id) {
+  ui::FilmVehicleNow now;
+  const Item* item = VehicleItem(item_id);
+  if (!item) return now;
+  for (const VehicleWait& wait : g_vehicle_waits) {
+    if (wait.item == item_id) now.waiting = wait.inside;
+  }
+  const auto failed = g_vehicle_failed.find(item_id);
+  if (failed != g_vehicle_failed.end()) {
+    now.looked = true;
+    now.failed = true;
+    now.note = failed->second.note;
+    return now;
+  }
+  const auto found = g_parked.find(item_id);
+  if (found == g_parked.end()) return now;
+  now.looked = true;
+  vehicles::Vehicle vehicle;
+  if (found->second.vehicle == 0 || !vehicles::Find(found->second.vehicle, &vehicle)) return now;
+  now.made = true;
+  now.placed = vehicle.settled && now.waiting == 0;
+  std::memcpy(now.position, vehicle.position, sizeof(now.position));
+  const fly::State camera = fly::Get();
+  if (camera.flying) {
+    now.distance = std::sqrt((vehicle.position[0] - camera.position[0]) * (vehicle.position[0] - camera.position[0]) +
+                             (vehicle.position[1] - camera.position[1]) * (vehicle.position[1] - camera.position[1]) +
+                             (vehicle.position[2] - camera.position[2]) * (vehicle.position[2] - camera.position[2]));
+  }
+  if (vehicle.settled && !vehicle.landed) {
+    now.note = "it did not come to rest on its wheels here (something is in its place), so it was stood on its mark as it is";
+  }
+  return now;
+}
+
 std::vector<ui::ActorInfo> ActorsLocked() {
   std::vector<ui::ActorInfo> out;
   const fly::State camera = fly::Get();
@@ -731,6 +937,15 @@ class GtaHost : public ui::Host {
   // Not in this game yet: an actor stands on his mark, unarmed.
   bool CanArm() const override { return false; }
   bool CanWalk() const override { return false; }
+
+  // The film's vehicles: the game's own models and their versions, made on their marks and kept
+  // there. They do not go along drives or blow up yet.
+  bool CanVehicle() const override { return !vehicles::Kinds().empty(); }
+  std::vector<VehicleKind> VehicleKinds() const override { return vehicles::Kinds(); }
+  ui::FilmVehicleNow FilmVehicle(int item) const override { return FilmVehicleOf(item); }
+  void RemakeVehicle(int item) override { ++g_vehicle_takes[item]; }
+  bool CanDrive() const override { return false; }
+  bool CanBlowUp() const override { return false; }
   // Not here: the editor is drawn inside the present call, and taking it down from there would
   // wait on the very call it is in. The free camera's watcher does it.
   void Fly() override { g_fly_request.store(true); }
@@ -1143,6 +1358,7 @@ void Tick(float seconds) {
   KeepCast();
   KeepOutfits();
   KeepScenes();
+  KeepVehicles();
   Apply();
   KeepLens();
 }

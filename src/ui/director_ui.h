@@ -471,6 +471,10 @@ class Host {
   // made by the game and held at its position, turned to its heading, for as long as the film has it
   // and it is not hidden. CanVehicle: the host makes them at all. VehicleKinds: what it can make.
   virtual bool CanVehicle() const { return false; }
+  // What a game may not have for its vehicles yet: going along drives drawn in the picture, and
+  // blowing up at a cue. The editor leaves out what it cannot have.
+  virtual bool CanDrive() const { return true; }
+  virtual bool CanBlowUp() const { return true; }
   virtual std::vector<VehicleKind> VehicleKinds() const { return {}; }
   virtual FilmVehicleNow FilmVehicle(int item) const { return {}; }
   // A new one of the same in the vehicle's place (a wreck replaced): the film does not change.
@@ -707,6 +711,9 @@ class DirectorUi {
   // The model chosen in the picker (of its tab's), and its list of models as it stood in the last
   // frame and how far that list was scrolled; empty while the picker is closed.
   int vehicle_model() const { return vehicle_model_; }
+  const char* vehicle_search() const { return vehicle_filter_; }
+  int vehicle_tab() const { return vehicle_tab_; }
+  int vehicle_listed() const { return static_cast<int>(PickerModels().size()); }
   const Rect& vehicle_models() const { return vehicle_models_rect_; }
   float vehicle_models_scroll() const { return vehicle_models_scroll_; }
   // The vehicle the Vehicle page shows, and whether R turns it with the mouse.
@@ -1191,6 +1198,11 @@ class DirectorUi {
   int vehicle_model_ = 0;                // of the tab's models
   int vehicle_version_ = 0;              // of the model's versions
   bool vehicle_scroll_to_ = false;       // the model just chosen is brought into view in the list, once
+  // A game with many models (the city's hundreds) has a search in the picker: what is typed there, and
+  // the models the picker lists (the tab's, or with something typed every model with it in its name).
+  char vehicle_filter_[48] = {};
+  std::string vehicle_filter_was_;
+  std::vector<VehicleModel> PickerModels() const;
   std::vector<VehicleKind> vehicle_kinds_;   // as last read for the picker
   double vehicle_kinds_at_ = -1;
   int vehicle_ = 0;                      // the vehicle the Vehicle page shows

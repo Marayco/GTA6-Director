@@ -41,7 +41,9 @@
 // makes soldiers and has lights), vehicles-drag-turn (apart, and R switches a drag to turning, as
 // Settings > Editor can have it), vehicle-walk (an actor on his mark and a tank beside where his
 // walk goes), vehicle-picker (the Vehicles' picker open on the tanks), vehicle-picker-helis (on the
-// helicopters), vehicle-picker-many (on eleven tanks, more than it shows at once), vehicle-drive (a
+// helicopters), vehicle-picker-many (on eleven tanks, more than it shows at once), vehicle-city-picker
+// (the city's picker: hundreds of models, a search, eight tabs), vehicle-city (a police car of the
+// city's on the Vehicle page; the city's vehicles neither drive nor blow up), vehicle-drive (a
 // tank with a drive of three points, the playhead partway along it), vehicle-drive-tool (the same, the
 // drive tool drawing it another), vehicle-flight (a helicopter with a flight of three points 20 m up),
 // vehicle-drive-lanes (a tank with one drive and a car with two, as bars on the timeline),
@@ -741,8 +743,27 @@ class LabHost : public ui::Host {
   // The game's vehicles, as the plugin reads them from its catalog (plugin/vehicles.h): some of the
   // campaign's own, and the film's are made at once.
   bool vehicles_ = false;
+  // "vehicle-city...": the game is the city (GTA VI): its vehicles are the list the editor carries
+  // (data/vehicles.txt), hundreds of models in eight tabs, and they neither drive nor blow up.
+  bool city_ = false;
   bool CanVehicle() const override { return vehicles_; }
+  bool CanDrive() const override { return !city_; }
+  bool CanBlowUp() const override { return !city_; }
+  static std::string_view CityList() {
+    const HRSRC found = FindResourceW(nullptr, L"VEHICLES", MAKEINTRESOURCEW(10));   // RT_RCDATA
+    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    if (!bytes) return {};
+    return std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found));
+  }
   std::vector<VehicleKind> VehicleKinds() const override {
+    if (city_) {
+      static const std::vector<VehicleKind> kCity = [] {
+        KnowVehicleSizes(ParseVehicleSizes(CityList()));
+        return ParseVehicleList(CityList());
+      }();
+      return kCity;
+    }
     static const char* const kPaths[] = {
         "CombatGround/Vehicle_Abrams_SP",          "CombatGround/Vehicle_Abrams_Team_SP",
         "CombatGround/Vehicle_Abrams_Enemy_SP",    "CombatGround/Vehicle_Abrams_Player_SP_M07_NoTurret",
@@ -808,9 +829,9 @@ class LabHost : public ui::Host {
       const Rect row = editor.vehicle_row(item.id);
       char text[640];
       std::snprintf(text, sizeof(text),
-                    "%s{\"id\":%d,\"name\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.3f,\"hidden\":%s,"
+                    "%s{\"id\":%d,\"name\":\"%s\",\"kit\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.3f,\"hidden\":%s,"
                     "\"at\":[%.1f,%.1f],\"row\":[%.1f,%.1f,%.1f,%.1f]",
-                    out.empty() ? "" : ",", item.id, protocol::Escape(item.name).c_str(),
+                    out.empty() ? "" : ",", item.id, protocol::Escape(item.name).c_str(), protocol::Escape(item.kit).c_str(),
                     static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
                     static_cast<double>(item.position[2]), static_cast<double>(item.heading), item.hidden ? "true" : "false",
                     static_cast<double>(x), static_cast<double>(y), static_cast<double>(row.x), static_cast<double>(row.y),
@@ -1726,6 +1747,24 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->RunAction("page-vehicle");
     if (state == "vehicle-drive-tool") editor->RunAction("draw-drive");
   }
+  // "vehicle-city-picker": the city's picker, open (hundreds of models, a search, eight tabs).
+  // "vehicle-city": a police Lowline of the city's on the Vehicle page.
+  if (state == "vehicle-city-picker" || state == "vehicle-city") host->city_ = true;
+  if (state == "vehicle-city-picker") editor->RunAction("add-vehicle");
+  if (state == "vehicle-city") {
+    const int selected = doc->selected_id();
+    const int id = doc->AddItem(ItemKind::Vehicle, "Lowline", "lab-vehicles", false);
+    Item* item = doc->EditItem(id, "Add vehicle", "lab-vehicles");
+    item->kit = "Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7";
+    item->detail = "Police";
+    item->position[0] = -961.0f;
+    item->position[1] = 199.1f;
+    item->position[2] = 160.0f;
+    item->heading = 90.0f;
+    doc->EndGesture();
+    doc->Select(selected);
+    editor->RunAction("page-vehicle");
+  }
   if (state == "vehicle-picker-many") host->more_tanks_ = true;
   if (state == "vehicle-picker" || state == "vehicle-picker-helis" || state == "vehicle-picker-many") {
     editor->RunAction("add-vehicle");
@@ -2374,6 +2413,7 @@ int wmain(int argc, wchar_t** argv) {
                       "\"perform_at\":%s,\"cues_at\":%s,\"perform_open\":%s,"
                       "\"vehicles\":[%s],\"shown_vehicle\":%d,\"vehicle_following\":%s,\"placing_vehicle\":%d,"
                       "\"vehicle_picker\":%s,\"vehicle_model\":%d,\"vehicle_models_at\":%s,\"vehicle_models_scroll\":%.1f,"
+                      "\"vehicle_search\":\"%s\",\"vehicle_tab\":%d,\"vehicle_listed\":%d,\"vehicle_picker_at\":%s,"
                       "\"rig\":\"%s\",\"subject\":%d,\"anchored\":%d,\"rig_mode_at\":%s,\"rig_actor_at\":%s,"
                       "\"rig_list_at\":%s%s,",
                       options.width, options.height, static_cast<double>(scale), options.state.c_str(),
@@ -2397,6 +2437,8 @@ int wmain(int argc, wchar_t** argv) {
                       host.VehiclesJson(editor).c_str(), editor.shown_vehicle(), flag(editor.vehicle_following()),
                       editor.placing_vehicle(), flag(editor.vehicle_picker_open()), editor.vehicle_model(),
                       place(editor.vehicle_models()).c_str(), static_cast<double>(editor.vehicle_models_scroll()),
+                      protocol::Escape(editor.vehicle_search()).c_str(), editor.vehicle_tab(),
+                      editor.vehicle_picker_open() ? editor.vehicle_listed() : 0, place(editor.vehicle_picker()).c_str(),
                       rig.c_str(), subject, anchored, place(editor.rig_mode_well()).c_str(),
                       place(editor.rig_actor_box()).c_str(), place(editor.rig_actor_list()).c_str(), panels.c_str());
           // The actor's own menu and its small windows, the performances copied and the run picked, the

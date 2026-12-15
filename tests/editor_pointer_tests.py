@@ -1350,6 +1350,58 @@ def test_the_vehicle_pickers_list() -> None:
     check("and Up back to the first", back.get("vehicle_model") == 0 and back.get("vehicle_models_scroll", 1) == 0)
 
 
+def test_the_citys_vehicles() -> None:
+    # The city (GTA VI) lists hundreds of models. Its picker is wider, has the city's eight tabs and a search that
+    # looks through all of them; a vehicle of the city's has no drives and no explosion on its page.
+    # "vehicle-city-picker": the picker open; "vehicle-city": a police Lowline on the Vehicle page.
+    tabs = ("Cars", "Trucks", "Service", "Bikes", "Boats", "Helis", "Planes", "Other")
+    start = lab("wait; wait", state="vehicle-city-picker")
+    noted = start.get("boxes") or {}
+    check("the city's picker opens on its cars, nothing searched",
+          start.get("vehicle_picker") is True and start.get("vehicle_listed", 0) > 50 and start.get("vehicle_search") == ""
+          and start.get("vehicle_tab") == 3)
+    check("it has a search and the city's eight tabs",
+          "vehicle:search" in noted and all("vehicle:tab:" + tab in noted for tab in tabs) and "vehicle:tab:Tanks" not in noted)
+    # 2026-12-15, in the game: with the search and eight tabs it reached past the picture into the timeline, and its
+    # buttons were cut off.
+    picker = box(start, "vehicle_picker_at")
+    picture = box(start, "picture_at")
+    check("it stands over the picture, all of it", picker[3] > picker[1] and picker[3] <= picture[3] + 1 and picker[1] >= picture[1] - 1)
+    check("each tab has room for its word", all(named(start, "vehicle:tab:" + tab)[2] - named(start, "vehicle:tab:" + tab)[0] >= 30 for tab in tabs))
+    typed = lab("wait; type lowl; wait; wait", state="vehicle-city-picker")
+    check("what is typed is searched for in every tab", typed.get("vehicle_search") == "lowl" and typed.get("vehicle_listed") == 1
+          and typed.get("vehicle_model") == 0)
+    other = lab("wait; type dinghy; wait; wait", state="vehicle-city-picker")
+    check("a boat is found from the cars' tab", other.get("vehicle_listed", 0) >= 1 and other.get("vehicle_tab") == 3)
+    none = lab("wait; type qqqq; wait; wait", state="vehicle-city-picker")
+    check("a name no vehicle has lists nothing", none.get("vehicle_listed") == 0 and none.get("vehicle_picker") is True)
+    boats = lab(f"wait; type lowl; wait; wait; move {middle_of(named(start, 'vehicle:tab:Boats'))}; down; up; wait; wait",
+                state="vehicle-city-picker")
+    check("a tab clicked ends the search and lists its own", boats.get("vehicle_search") == "" and boats.get("vehicle_tab") == 9
+          and boats.get("vehicle_listed", 0) > 10)
+    placed = lab("wait; type lowl; wait; wait; enter; enter up; wait; wait", state="vehicle-city-picker")
+    made = placed.get("vehicles") or []
+    check("Enter places the one found", placed.get("placing_vehicle", 0) != 0 and len(made) == 1
+          and made[0].get("kit") == "Vehicles/Coupes & Sedans/lowline/Lowline" and placed.get("vehicle_picker") is False)
+    down = lab("wait; arrow-down; arrow-down up; wait; arrow-down; arrow-down up; wait", state="vehicle-city-picker")
+    check("Down goes through the list while the search has the keyboard", down.get("vehicle_model") == 2)
+    closed = lab("wait; type lowl; wait; esc; esc up; wait", state="vehicle-city-picker")
+    check("Esc closes it", closed.get("vehicle_picker") is False)
+
+    page = lab("wait; wait", state="vehicle-city")
+    on_page = page.get("boxes") or {}
+    check("a vehicle of the city's is shown on its page", page.get("shown_vehicle", 0) != 0 and len(page.get("vehicles") or []) == 1)
+    check("with no drive and no explosion, which the city does not have yet",
+          "vehicle:drive" not in on_page and "vehicle:explosion" not in on_page)
+    refused = lab("wait; run draw-drive; wait; wait", state="vehicle-city")
+    check("and the drive tool says so", "no drives" in (refused.get("said") or ""))
+    war = lab("wait; wait", state="vehicle-drive").get("boxes") or {}
+    check("the war game's vehicles keep both", "vehicle:drive" in war and "vehicle:explosion" in war)
+    old = lab("wait; wait", state="vehicle-picker").get("boxes") or {}
+    check("and its picker its six tabs and no search",
+          "vehicle:search" not in old and "vehicle:tab:Tanks" in old and "vehicle:tab:Trucks" not in old)
+
+
 def test_vehicles_give_way() -> None:
     # "vehicles-apart": the stand-in makes soldiers and has lights. Select your actor and picking a light end a
     # vehicle's turn with the mouse and put down one carried (2026-12-09 review: the turn went on under them).
@@ -2404,7 +2456,7 @@ def main() -> int:
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
-             test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_vehicles_give_way, test_drawing_a_drive,
+             test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the

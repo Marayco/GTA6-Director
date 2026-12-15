@@ -5,8 +5,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
 
 #include "core/cast.h"
+#include "core/model_key.h"
 
 namespace gta6d {
 namespace {
@@ -64,9 +68,56 @@ VehicleSize SizeOfGroup(VehicleGroup group) {
     case VehicleGroup::Jets: return {15.0f, 10.0f};
     case VehicleGroup::Cars: return {5.5f, 2.4f};
     case VehicleGroup::Guns: return {3.0f, 2.0f};
+    case VehicleGroup::Trucks: return {5.6f, 2.2f};
+    case VehicleGroup::Service: return {5.5f, 2.2f};
+    case VehicleGroup::Bikes: return {2.2f, 0.9f};
+    case VehicleGroup::Boats: return {8.0f, 2.8f};
+    case VehicleGroup::Planes: return {15.0f, 14.0f};
     case VehicleGroup::Other: break;
   }
   return {6.0f, 3.0f};
+}
+
+// --- the city's vehicles -------------------------------------------------------------------------
+
+constexpr const char* kCityRoot = "Vehicles/";
+
+// The game's own categories, in the picker's tabs.
+struct Category {
+  const char* name;
+  VehicleGroup group;
+};
+constexpr Category kCategories[] = {
+    {"Coupes & Sedans", VehicleGroup::Cars},      {"Muscle", VehicleGroup::Cars},
+    {"Sports", VehicleGroup::Cars},               {"Sports Classics", VehicleGroup::Cars},
+    {"Super", VehicleGroup::Cars},                {"SUVs & Pickups", VehicleGroup::Trucks},
+    {"Off-Road", VehicleGroup::Trucks},           {"Vans & Buses", VehicleGroup::Trucks},
+    {"Industrial & Utility", VehicleGroup::Trucks}, {"Emergency & Military", VehicleGroup::Service},
+    {"Motorcycles & Bicycles", VehicleGroup::Bikes}, {"Boats", VehicleGroup::Boats},
+    {"Helicopters", VehicleGroup::Helicopters},   {"Planes", VehicleGroup::Planes},
+    {"Trailers & Trains", VehicleGroup::Other},
+};
+
+bool IsCityPath(const std::string& path) { return path.rfind(kCityRoot, 0) == 0; }
+
+// The city's helicopters and planes are a little smaller than the war's.
+VehicleSize SizeOfCityGroup(VehicleGroup group) {
+  switch (group) {
+    case VehicleGroup::Cars: return {4.8f, 2.0f};
+    case VehicleGroup::Helicopters: return {13.0f, 11.0f};
+    case VehicleGroup::Other: return {10.0f, 2.6f};
+    default: break;
+  }
+  return SizeOfGroup(group);
+}
+
+bool ParsePreset(const std::string& text, uint32_t* out) {
+  if (text.size() < 3 || text.size() > 10 || text[0] != '0' || (text[1] != 'x' && text[1] != 'X')) return false;
+  char* end = nullptr;
+  const unsigned long long value = std::strtoull(text.c_str() + 2, &end, 16);
+  if (!end || *end != 0 || value == 0 || value > 0xFFFFFFFFull) return false;
+  *out = static_cast<uint32_t>(value);
+  return true;
 }
 
 // The words of a version, in the order the record's name has them. Mission tags ("M05") say only
@@ -127,6 +178,11 @@ VehicleGroup GroupOfFolder(const std::string& path) {
 
 const char* VehicleGroupTitle(VehicleGroup group) {
   switch (group) {
+    case VehicleGroup::Trucks: return "Trucks, vans and utility";
+    case VehicleGroup::Service: return "Emergency and military";
+    case VehicleGroup::Bikes: return "Bikes";
+    case VehicleGroup::Boats: return "Boats";
+    case VehicleGroup::Planes: return "Planes";
     case VehicleGroup::Tanks: return "Tanks";
     case VehicleGroup::Helicopters: return "Helicopters";
     case VehicleGroup::Jets: return "Jets";
@@ -138,10 +194,131 @@ const char* VehicleGroupTitle(VehicleGroup group) {
 }
 
 const char* VehicleGroupTab(VehicleGroup group) {
-  return group == VehicleGroup::Helicopters ? "Helis" : VehicleGroupTitle(group);
+  switch (group) {
+    case VehicleGroup::Helicopters: return "Helis";
+    case VehicleGroup::Trucks: return "Trucks";
+    case VehicleGroup::Service: return "Service";
+    default: break;
+  }
+  return VehicleGroupTitle(group);
+}
+
+std::vector<VehicleGroup> VehicleTabs(const std::vector<VehicleKind>& kinds) {
+  const bool city = std::any_of(kinds.begin(), kinds.end(), [](const VehicleKind& kind) { return IsCityPath(kind.path); });
+  if (city) {
+    return {VehicleGroup::Cars,  VehicleGroup::Trucks,      VehicleGroup::Service, VehicleGroup::Bikes,
+            VehicleGroup::Boats, VehicleGroup::Helicopters, VehicleGroup::Planes,  VehicleGroup::Other};
+  }
+  return {VehicleGroup::Tanks, VehicleGroup::Helicopters, VehicleGroup::Jets,
+          VehicleGroup::Cars,  VehicleGroup::Guns,        VehicleGroup::Other};
+}
+
+namespace {
+
+// "Vehicles/<category>/<model>/<title>[/<version>/0x<preset>]".
+bool ParseCityKind(const std::string& path, VehicleKind* out, uint32_t* preset) {
+  const std::vector<std::string> parts = Split(path, '/');
+  if (parts.size() != 4 && parts.size() != 6) return false;
+  for (const std::string& part : parts) {
+    if (part.empty()) return false;
+  }
+  if (parts[0] + "/" != kCityRoot) return false;
+  VehicleKind kind;
+  bool known = false;
+  for (const Category& category : kCategories) {
+    if (parts[1] != category.name) continue;
+    kind.group = category.group;
+    known = true;
+  }
+  if (!known) return false;
+  uint32_t put = 0;
+  if (parts.size() == 6 && !ParsePreset(parts[5], &put)) return false;
+  kind.path = path;
+  kind.id = Joaat(path);
+  kind.model = parts[2];
+  kind.title = parts[3];
+  kind.version = parts.size() == 6 ? parts[4] : "Standard";
+  *out = kind;
+  if (preset) *preset = put;
+  return true;
+}
+
+}  // namespace
+
+std::vector<VehicleKind> ParseVehicleList(std::string_view text) {
+  std::vector<VehicleKind> kinds;
+  size_t from = 0;
+  while (from < text.size()) {
+    size_t end = text.find('\n', from);
+    if (end == std::string_view::npos) end = text.size();
+    std::string line(text.substr(from, end - from));
+    from = end + 1;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    if (line.empty() || line[0] == '#') continue;
+    const std::vector<std::string> cells = Split(line, '|');
+    if ((cells.size() != 5 && cells.size() != 7) || cells[3].empty() != cells[4].empty()) continue;
+    std::string path = std::string(kCityRoot) + cells[0] + "/" + cells[1] + "/" + cells[2];
+    if (!cells[3].empty()) path += "/" + cells[3] + "/" + cells[4];
+    VehicleKind kind;
+    if (!ParseCityKind(path, &kind, nullptr)) continue;
+    const bool listed = std::any_of(kinds.begin(), kinds.end(), [&](const VehicleKind& k) { return k.path == kind.path; });
+    if (!listed) kinds.push_back(std::move(kind));
+  }
+  return kinds;
+}
+
+namespace {
+
+std::shared_mutex g_sizes_lock;
+std::unordered_map<std::string, VehicleSize> g_city_sizes;   // by model
+
+bool Metres(const std::string& text, float* out) {
+  char* end = nullptr;
+  const double value = std::strtod(text.c_str(), &end);
+  if (text.empty() || !end || *end != 0 || !(value > 0.05 && value < 200.0)) return false;
+  *out = static_cast<float>(value);
+  return true;
+}
+
+}  // namespace
+
+std::vector<VehicleModelSize> ParseVehicleSizes(std::string_view text) {
+  std::vector<VehicleModelSize> sizes;
+  size_t from = 0;
+  while (from < text.size()) {
+    size_t end = text.find('\n', from);
+    if (end == std::string_view::npos) end = text.size();
+    std::string line(text.substr(from, end - from));
+    from = end + 1;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    if (line.empty() || line[0] == '#') continue;
+    const std::vector<std::string> cells = Split(line, '|');
+    VehicleModelSize one;
+    if (cells.size() != 7 || cells[1].empty() || !Metres(cells[5], &one.size.length) || !Metres(cells[6], &one.size.width)) continue;
+    one.model = cells[1];
+    const bool listed = std::any_of(sizes.begin(), sizes.end(), [&](const VehicleModelSize& s) { return s.model == one.model; });
+    if (!listed) sizes.push_back(std::move(one));
+  }
+  return sizes;
+}
+
+void KnowVehicleSizes(const std::vector<VehicleModelSize>& sizes) {
+  std::unique_lock<std::shared_mutex> lock(g_sizes_lock);
+  g_city_sizes.clear();
+  for (const VehicleModelSize& one : sizes) g_city_sizes[one.model] = one.size;
+}
+
+bool CityVehicle(const std::string& path, std::string* model, uint32_t* preset) {
+  VehicleKind kind;
+  uint32_t put = 0;
+  if (!IsCityPath(path) || !ParseCityKind(path, &kind, &put)) return false;
+  if (model) *model = kind.model;
+  if (preset) *preset = put;
+  return true;
 }
 
 bool ParseVehicleKind(const std::string& path, VehicleKind* out) {
+  if (IsCityPath(path)) return ParseCityKind(path, out, nullptr);
   if (path.find(kCampaignFolder) == std::string::npos) return false;
   std::string name = LastPart(path);
   if (name.rfind("Vehicle_", 0) != 0) return false;
@@ -322,6 +499,14 @@ const char* VehicleMoverName(VehicleMover mover) {
 }
 
 VehicleMover MoverOf(const VehicleKind& kind) {
+  if (IsCityPath(kind.path)) {
+    switch (kind.group) {
+      case VehicleGroup::Boats: return VehicleMover::Water;
+      case VehicleGroup::Helicopters:
+      case VehicleGroup::Planes: return VehicleMover::Air;
+      default: return VehicleMover::Ground;
+    }
+  }
   for (const Model& model : kModels) {
     if (kind.model != model.token) continue;
     if (model.goes == Goes::Water) return VehicleMover::Water;
@@ -334,6 +519,11 @@ VehicleMover MoverOf(const VehicleKind& kind) {
     case VehicleGroup::Jets: return VehicleMover::Air;
     case VehicleGroup::Guns: return VehicleMover::Fixed;
     case VehicleGroup::Other: return VehicleMover::Water;
+    case VehicleGroup::Boats: return VehicleMover::Water;
+    case VehicleGroup::Planes: return VehicleMover::Air;
+    case VehicleGroup::Trucks:
+    case VehicleGroup::Service:
+    case VehicleGroup::Bikes: return VehicleMover::Ground;
   }
   return VehicleMover::Ground;
 }
@@ -397,6 +587,11 @@ bool VehicleStrayed(const float wanted[3], float heading, const float place[3], 
 VehicleSize VehicleSizeOf(const std::string& path) {
   VehicleKind kind;
   if (!ParseVehicleKind(path, &kind)) return SizeOfGroup(VehicleGroup::Other);
+  if (IsCityPath(path)) {
+    std::shared_lock<std::shared_mutex> lock(g_sizes_lock);
+    const auto known = g_city_sizes.find(kind.model);
+    return known == g_city_sizes.end() ? SizeOfCityGroup(kind.group) : known->second;
+  }
   for (const Model& model : kModels) {
     if (kind.model == model.token) return {model.length, model.width};
   }

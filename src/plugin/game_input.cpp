@@ -22,6 +22,7 @@ using MoveFn = BOOL(WINAPI*)(int x, int y);
 using WhereFn = BOOL(WINAPI*)(POINT* point);
 using KeyFn = SHORT(WINAPI*)(int virtual_key);
 using RegisterFn = BOOL(WINAPI*)(PCRAWINPUTDEVICE devices, UINT count, UINT size);
+using FrontFn = HWND(WINAPI*)();
 
 constexpr USHORT kUsagePageGeneric = 1;   // raw input: generic desktop controls
 constexpr USHORT kUsageMouse = 2;
@@ -29,6 +30,7 @@ constexpr USHORT kUsageKeyboard = 6;
 
 constexpr DWORD kDrainMs = 3000;
 constexpr DWORD kGraceMs = 50;
+constexpr DWORD kPressTailMs = 250;
 
 // Calls inside any detour of this file, so that Shutdown can wait for them to leave.
 std::atomic<int> g_inside{0};
@@ -47,11 +49,13 @@ enum Import : int {
   kGameWhere,
   kGameAsyncKey,
   kGameRegister,
+  kGameFront,
   kImportCount
 };
 constexpr const char* kImportNames[kImportCount] = {"the host's ClipCursor", "the host's SetCursorPos",
                                                     "the host's GetCursorPos", "the host's GetAsyncKeyState",
-                                                    "the host's RegisterRawInputDevices"};
+                                                    "the host's RegisterRawInputDevices",
+                                                    "the host's GetForegroundWindow"};
 xhook::hooks::IatHook g_import[kImportCount];
 uintptr_t g_import_detour[kImportCount] = {};
 
@@ -74,6 +78,26 @@ std::atomic<uint64_t> g_moves{0};
 std::atomic<uint64_t> g_moves_kept{0};
 std::atomic<uint64_t> g_registrations{0};
 std::atomic<uint64_t> g_registrations_kept{0};
+std::atomic<uint64_t> g_front_reads{0};
+std::atomic<uint64_t> g_front_reads_answered{0};
+
+// Until when (GetTickCount64) the director holds each key down for the game (Press), and until when
+// the last of them is held. While one is, the host is told its own window is in front (it reads no
+// key otherwise: measured 2026-12-15, no GetAsyncKeyState call at all with another program in front),
+// and the cursor is kept from it as in a block, so that it does not take the pointer of whoever is
+// really in front.
+std::atomic<ULONGLONG> g_pressed_until[256];
+std::atomic<ULONGLONG> g_pressing_until{0};
+std::atomic<uint64_t> g_pressed_reads{0};
+
+bool Pressing() {
+  const ULONGLONG until = g_pressing_until.load(std::memory_order_acquire);
+  return until != 0 && GetTickCount64() < until;
+}
+
+// The host's input is kept from the machine's cursor: the editor is up, or a key is being pressed
+// for the game.
+bool Kept() { return g_blocked.load(std::memory_order_acquire) || Pressing(); }
 
 // The plugin's own changes to the cursor's clip (block, unblock, lock), one at a time, and
 // the spot the lock holds the cursor on. A game thread never waits for it: changing the clip
@@ -131,7 +155,7 @@ BOOL WINAPI OnClipCursor(const RECT* rect) {
     g_game_clipped = rect != nullptr;
     if (rect) g_game_clip = *rect;
   }
-  if (g_blocked.load(std::memory_order_acquire)) {
+  if (Kept()) {
     g_clips_kept.fetch_add(1, std::memory_order_relaxed);
     return TRUE;
   }
@@ -145,7 +169,7 @@ template <int I>
 BOOL WINAPI OnSetCursorPos(int x, int y) {
   Inside inside;
   g_moves.fetch_add(1, std::memory_order_relaxed);
-  if (g_blocked.load(std::memory_order_acquire)) {
+  if (Kept()) {
     // The game sees the cursor where it put it.
     StoreStill(x, y);
     g_moves_kept.fetch_add(1, std::memory_order_relaxed);
@@ -157,7 +181,7 @@ BOOL WINAPI OnSetCursorPos(int x, int y) {
 BOOL WINAPI OnGetCursorPos(POINT* point) {
   Inside inside;
   g_cursor_reads.fetch_add(1, std::memory_order_relaxed);
-  if (point && g_blocked.load(std::memory_order_acquire)) {
+  if (point && Kept()) {
     *point = Still();
     g_cursor_reads_kept.fetch_add(1, std::memory_order_relaxed);
     return TRUE;
@@ -165,16 +189,66 @@ BOOL WINAPI OnGetCursorPos(POINT* point) {
   return g_import[kGameWhere].Original<WhereFn>()(point);
 }
 
-// GetAsyncKeyState: no key and no mouse button is down while blocked.
+// GetAsyncKeyState: no key and no mouse button is down while blocked; a key the director presses for
+// the game is down, block or no block.
 template <int I>
 SHORT WINAPI OnKeyState(int virtual_key) {
   Inside inside;
   g_key_reads.fetch_add(1, std::memory_order_relaxed);
+  if (virtual_key > 0 && virtual_key < 256) {
+    const ULONGLONG until = g_pressed_until[virtual_key].load(std::memory_order_acquire);
+    if (until != 0) {
+      if (GetTickCount64() < until) {
+        g_pressed_reads.fetch_add(1, std::memory_order_relaxed);
+        return static_cast<SHORT>(0x8000);
+      }
+      g_pressed_until[virtual_key].store(0, std::memory_order_release);
+    }
+  }
   if (g_blocked.load(std::memory_order_acquire)) {
     g_key_reads_kept.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
   return g_import[I].Original<KeyFn>()(virtual_key);
+}
+
+// The game's own window: the host's top-level window of the class it makes for the game.
+HWND GameWindow() {
+  static std::atomic<HWND> known{nullptr};
+  HWND window = known.load(std::memory_order_acquire);
+  if (window && IsWindow(window)) return window;
+  struct Search {
+    HWND found = nullptr;
+  } search;
+  EnumWindows(
+      [](HWND candidate, LPARAM param) -> BOOL {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(candidate, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        wchar_t name[64] = {};
+        GetClassNameW(candidate, name, 64);
+        if (wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
+        reinterpret_cast<Search*>(param)->found = candidate;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  known.store(search.found, std::memory_order_release);
+  return search.found;
+}
+
+// GetForegroundWindow: the truth, except while the director presses a key for the game: then the
+// game's own window, so that the host reads its keys with another program in front.
+HWND WINAPI OnForegroundWindow() {
+  Inside inside;
+  g_front_reads.fetch_add(1, std::memory_order_relaxed);
+  if (Pressing()) {
+    if (const HWND window = GameWindow()) {
+      g_front_reads_answered.fetch_add(1, std::memory_order_relaxed);
+      return window;
+    }
+  }
+  const FrontFn original = g_import[kGameFront].Original<FrontFn>();
+  return original ? original() : ::GetForegroundWindow();
 }
 
 // --- the raw input registrations ----------------------------------------------------------------
@@ -250,6 +324,7 @@ void InstallLocked() {
                 &problems);
   InstallImport(kGameRegister, host, "RegisterRawInputDevices", reinterpret_cast<uintptr_t>(&OnRegisterRawInputDevices),
                 &problems);
+  InstallImport(kGameFront, host, "GetForegroundWindow", reinterpret_cast<uintptr_t>(&OnForegroundWindow), &problems);
   g_installed.store(true);
   std::lock_guard<std::mutex> lock(g_text);
   g_problem = problems;
@@ -329,6 +404,36 @@ bool Shutdown() {
   return true;
 }
 
+bool Press(int virtual_key, uint32_t milliseconds, std::string* error) {
+  if (virtual_key <= 0 || virtual_key >= 256 || milliseconds == 0 || milliseconds > 30000) {
+    *error = "a key, for up to thirty seconds";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_control);
+  if (!g_supported.load()) {
+    *error = "the game's key reads are only routed on the supported build";
+    return false;
+  }
+  if (!g_tried) InstallLocked();
+  if (!g_import[kGameAsyncKey].installed()) {
+    *error = "the game's key reads do not go through the plugin";
+    return false;
+  }
+  const ULONGLONG until = GetTickCount64() + milliseconds;
+  if (!g_blocked.load(std::memory_order_acquire) && !Pressing()) {
+    POINT here{};
+    if (GetCursorPos(&here)) StoreStill(here.x, here.y);   // the plugin's own import: the real one
+  }
+  g_pressed_until[virtual_key].store(until, std::memory_order_release);
+  // A little longer than the key: the host sees the key come up before it stops reading.
+  ULONGLONG last = g_pressing_until.load(std::memory_order_acquire);
+  while (last < until + kPressTailMs && !g_pressing_until.compare_exchange_weak(last, until + kPressTailMs)) {
+  }
+  return true;
+}
+
+uint64_t PressedReads() { return g_pressed_reads.load(); }
+
 void Block(bool on) {
   std::lock_guard<std::mutex> lock(g_control);
   BlockLocked(on);
@@ -365,6 +470,8 @@ State Get() {
   state.moves_kept = g_moves_kept.load();
   state.registrations = g_registrations.load();
   state.registrations_kept = g_registrations_kept.load();
+  state.front_reads = g_front_reads.load();
+  state.front_reads_answered = g_front_reads_answered.load();
   std::lock_guard<std::mutex> lock(g_text);
   state.problem = g_problem;
   return state;

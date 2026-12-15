@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -21,6 +22,7 @@
 #include "backends/imgui_impl_dx12.h"
 #include "core/director_keys.h"
 #include "core/export_settings.h"
+#include "core/hands.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/ram_preview.h"
@@ -173,7 +175,24 @@ struct Renderer {
   double repeat_at[256] = {};
   // Whether the editor hears the pointer and the keys this frame (core/screen_pointer.h).
   PointerGate gate;
+  // The hands (core/hands.h) as their steps left them: where the pointer is, what is held, and the
+  // frames a wait still has.
+  bool hands_were_on = false;
+  float hand_x = -1, hand_y = -1;
+  uint32_t hand_buttons = 0;
+  bool hand_keys[256] = {};
+  int hand_wait = 0;
 };
+
+// The hands' steps not yet carried out, and since when (GetTickCount64) nothing was asked of them:
+// left alone for kHandsIdleMs they give the pointer and the keys back to the machine's own.
+constexpr ULONGLONG kHandsIdleMs = 120000;
+std::mutex g_hands_mutex;
+std::deque<HandStep> g_hand_steps;
+std::atomic<bool> g_hands_on{false};
+std::atomic<ULONGLONG> g_hands_asked{0};
+std::atomic<uint64_t> g_hand_steps_done{0};
+std::atomic<int> g_hand_wait{0};   // frames the step in hand still waits
 
 // A measurement of the game's frame, asked for by a command and taken on the presenting
 // thread. 0 nothing asked, 1 asked, 2 done, 3 failed.
@@ -1448,10 +1467,104 @@ uint32_t ButtonsDown(const fly::State& flight) {
   return buttons;
 }
 
+// The hands are on: the editor's pointer and keys are what their steps made them, and the machine's
+// mouse and keyboard are not read at all. One step a frame.
+void ReadHands(Renderer& r, ImGuiIO& io) {
+  if (!r.hands_were_on) {
+    // Whatever the machine's keyboard held is let go of first.
+    LetGo(r, io);
+    r.hands_were_on = true;
+    r.hand_buttons = 0;
+    r.hand_wait = 0;
+    std::fill(std::begin(r.hand_keys), std::end(r.hand_keys), false);
+  }
+  float wheel = 0;
+  std::string typed;
+  if (r.hand_wait > 0) {
+    --r.hand_wait;
+    g_hand_wait.store(r.hand_wait);
+  } else {
+    HandStep step;
+    bool any = false;
+    {
+      std::lock_guard<std::mutex> lock(g_hands_mutex);
+      if (!g_hand_steps.empty()) {
+        step = g_hand_steps.front();
+        g_hand_steps.pop_front();
+        any = true;
+      }
+    }
+    if (any) {
+      switch (step.kind) {
+        case HandStep::Kind::Move:
+          r.hand_x = step.x;
+          r.hand_y = step.y;
+          break;
+        case HandStep::Kind::MoveClient: {
+          RECT client{};
+          PicturePoint picture;
+          if (r.window && GetClientRect(r.window, &client) &&
+              ClientToPicture(static_cast<int>(std::lround(step.x)), static_cast<int>(std::lround(step.y)), client.right,
+                              client.bottom, r.width, r.height, &picture)) {
+            r.hand_x = picture.x;
+            r.hand_y = picture.y;
+          }
+          break;
+        }
+        case HandStep::Kind::Down: r.hand_buttons |= 1u << step.n; break;
+        case HandStep::Kind::Up: r.hand_buttons &= ~(1u << step.n); break;
+        case HandStep::Kind::Wait:
+          r.hand_wait = step.n - 1;
+          g_hand_wait.store(r.hand_wait);
+          break;
+        case HandStep::Kind::Wheel: wheel = static_cast<float>(step.n); break;
+        case HandStep::Kind::KeyDown:
+          if (step.n > 0 && step.n < 256) r.hand_keys[step.n] = true;
+          break;
+        case HandStep::Kind::KeyUp:
+          if (step.n > 0 && step.n < 256) r.hand_keys[step.n] = false;
+          break;
+        case HandStep::Kind::Text: typed = step.text; break;
+      }
+      g_hand_steps_done.fetch_add(1, std::memory_order_acq_rel);
+    }
+  }
+  g_pointer_mode.store(static_cast<int>(PointerMode::Cursor));
+  g_pointer_x.store(r.hand_x);
+  g_pointer_y.store(r.hand_y);
+  io.AddMousePosEvent(r.hand_x, r.hand_y);
+  for (int b = 0; b < 5; ++b) io.AddMouseButtonEvent(b, (r.hand_buttons & (1u << b)) != 0);
+  if (wheel != 0) io.AddMouseWheelEvent(0, wheel);
+  io.AddKeyEvent(ImGuiKey_ModCtrl, r.hand_keys[VK_LCONTROL] || r.hand_keys[VK_RCONTROL]);
+  io.AddKeyEvent(ImGuiKey_ModShift, r.hand_keys[VK_LSHIFT] || r.hand_keys[VK_RSHIFT]);
+  io.AddKeyEvent(ImGuiKey_ModAlt, r.hand_keys[VK_LMENU] || r.hand_keys[VK_RMENU]);
+  for (int vk = 1; vk < 256; ++vk) {
+    if (r.hand_keys[vk] == r.down[vk]) continue;
+    const ImGuiKey key = ui::ImGuiKeyOfVk(vk);
+    if (key != ImGuiKey_None) io.AddKeyEvent(key, r.hand_keys[vk]);
+    r.down[vk] = r.hand_keys[vk];
+  }
+  if (!typed.empty()) io.AddInputCharactersUTF8(typed.c_str());
+}
+
 // The mouse and the keyboard, read where the frame is drawn: no window procedure of the
 // host is touched, and Dear ImGui hears about them on the one thread it lives on. Every frame,
 // a take's included: the pointer gate is told what is held in each (PointerAt).
 void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
+  if (g_hands_on.load(std::memory_order_acquire) && !taking) {
+    if (GetTickCount64() - g_hands_asked.load() > kHandsIdleMs) {
+      g_hands_on.store(false, std::memory_order_release);
+      log::Line("overlay: the hands were left alone for two minutes: the pointer and the keys are the machine's again");
+    } else {
+      ReadHands(r, io);
+      return;
+    }
+  }
+  if (r.hands_were_on) {
+    // The hands let go: nothing they held is held on.
+    r.hands_were_on = false;
+    LetGo(r, io);
+  }
   const fly::State flight = fly::Get();
   ImVec2 at;
   PointerGate::Heard heard;
@@ -2345,6 +2458,36 @@ State Get() {
   std::lock_guard<std::mutex> lock(g_text);
   state.problem = g_problem;
   return state;
+}
+
+bool HandsDo(const std::string& script, std::string* error) {
+  std::vector<HandStep> steps;
+  if (!ParseHands(script, &steps, error)) return false;
+  std::lock_guard<std::mutex> lock(g_hands_mutex);
+  if (g_hand_steps.size() + steps.size() > 4096) {
+    *error = "too many steps are waiting";
+    return false;
+  }
+  for (HandStep& step : steps) g_hand_steps.push_back(std::move(step));
+  g_hands_asked.store(GetTickCount64());
+  g_hands_on.store(true, std::memory_order_release);
+  return true;
+}
+
+void HandsOff() {
+  std::lock_guard<std::mutex> lock(g_hands_mutex);
+  g_hand_steps.clear();
+  g_hand_wait.store(0);
+  g_hands_on.store(false, std::memory_order_release);
+}
+
+HandsNow Hands() {
+  HandsNow now;
+  now.on = g_hands_on.load(std::memory_order_acquire);
+  now.done = g_hand_steps_done.load(std::memory_order_acquire);
+  std::lock_guard<std::mutex> lock(g_hands_mutex);
+  now.waiting = g_hand_steps.size() + (g_hand_wait.load() > 0 ? 1 : 0);
+  return now;
 }
 
 bool Shutdown() {

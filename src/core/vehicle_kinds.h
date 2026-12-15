@@ -11,14 +11,16 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gta6d {
 
 struct DriveTrack;   // core/drive_plan.h
 
-enum class VehicleGroup { Tanks, Helicopters, Jets, Cars, Guns, Other };
-inline constexpr int kVehicleGroups = 6;
+// The last five are the city's (GTA VI), whose kinds come from a list (ParseVehicleList below).
+enum class VehicleGroup { Tanks, Helicopters, Jets, Cars, Guns, Other, Trucks, Service, Bikes, Boats, Planes };
+inline constexpr int kVehicleGroups = 11;
 const char* VehicleGroupTitle(VehicleGroup group);   // "Helicopters"
 const char* VehicleGroupTab(VehicleGroup group);     // "Helis": short enough for a tab
 
@@ -47,13 +49,33 @@ struct VehicleModel {
 };
 // The models of `group` among `kinds`, by title. A kind listed twice (one key) is shown once.
 std::vector<VehicleModel> ModelsOf(const std::vector<VehicleKind>& kinds, VehicleGroup group);
+// The picker's tabs for these kinds, in their order: the city's eight when one of the kinds is a
+// city vehicle, else the six of the war game. A tab with nothing in it is still one of them.
+std::vector<VehicleGroup> VehicleTabs(const std::vector<VehicleKind>& kinds);
+
+// The city's vehicles (GTA VI). The game makes a vehicle from its model's name, and a version of
+// it (a police car, a taxi, a wrapped one) by a preset put on the new vehicle. The kinds are a list,
+// one a line (data/vehicles.txt):
+//
+//     <category>|<model>|<title>|<version>|0x<preset>[|<length>|<width>]
+//
+// with the version and the preset empty for the model as it comes, and the model's box in metres
+// when the list has it (ParseVehicleSizes below). A kind's path, which is what a film's vehicle
+// keeps, says all of it: "Vehicles/<category>/<model>/<title>" and, for a version,
+// "Vehicles/<category>/<model>/<title>/<version>/0x<preset>". Its id is a hash of the path. The
+// categories are the game's own; the picker has them in fewer tabs (cars, trucks, service...).
+// Lines that are empty, begin with '#' or cannot be read are left out, and a path listed twice.
+std::vector<VehicleKind> ParseVehicleList(std::string_view text);
+// The model's name and the preset (0 for none) a city vehicle's path names. False for any other path.
+bool CityVehicle(const std::string& path, std::string* model, uint32_t* preset);
 
 // How a kind goes on a drive (core/drive_plan.h): on the ground (it rides the ground's profile and
 // pitches with it), on the water (it keeps to its points' height), in the air (it flies at its points'
 // heights and leans and banks), or not at all (a gun stays where it is put). By its group (tanks and cars
 // on the ground, helicopters and jets in the air, guns fixed, the rest on the water), but for the models
 // the director knows to go otherwise (the RHIB on the water and the drone in the air, both "Other"). A
-// path that does not parse is driven on the ground.
+// path that does not parse is driven on the ground. The city's: boats on the water, helicopters and
+// planes in the air, everything else (its trailers and trains too, which are its "Other") on the ground.
 enum class VehicleMover { Ground, Water, Air, Fixed };
 const char* VehicleMoverName(VehicleMover mover);   // "ground", "water", "air", "fixed"
 VehicleMover MoverOf(const VehicleKind& kind);
@@ -77,6 +99,15 @@ struct VehicleSize {
   float width = 0;
 };
 VehicleSize VehicleSizeOf(const std::string& path);
+// The boxes the list of the city's vehicles gives (ParseVehicleList's lines with a length and a
+// width), by model. Given to KnowVehicleSizes once, when the list is read, VehicleSizeOf answers
+// with them for the city's kinds; a model without one has its group's typical size.
+struct VehicleModelSize {
+  std::string model;
+  VehicleSize size;
+};
+std::vector<VehicleModelSize> ParseVehicleSizes(std::string_view text);
+void KnowVehicleSizes(const std::vector<VehicleModelSize>& sizes);
 // Its four corners on the ground (x z, front left, front right, back right, back left), around the
 // middle at `position`, turned to `heading` (radians).
 void VehicleFootprint(const float position[3], float heading, VehicleSize size, float corners[8]);

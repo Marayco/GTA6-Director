@@ -107,7 +107,18 @@ void VehicleSilhouette(ImDrawList* list, ImVec2 min, ImVec2 max, VehicleGroup gr
     list->AddLine(ImVec2(cx - w * 0.15f, cy), ImVec2(cx - w * 0.36f, cy - h * 0.04f), colour, 5.0f);
     list->AddCircle(ImVec2(cx - w * 0.36f, cy - h * 0.06f), h * 0.08f, colour, 16, 2.0f);
     list->AddLine(ImVec2(cx - w * 0.12f, cy + h * 0.20f), ImVec2(cx + w * 0.16f, cy + h * 0.20f), colour, 2.5f);
-  } else if (group == VehicleGroup::Jets) {
+  } else if (group == VehicleGroup::Boats) {
+    const ImVec2 hull[4] = {ImVec2(cx - w * 0.30f, cy + h * 0.02f), ImVec2(cx + w * 0.34f, cy + h * 0.02f),
+                            ImVec2(cx + w * 0.22f, cy + h * 0.18f), ImVec2(cx - w * 0.24f, cy + h * 0.18f)};
+    list->AddConvexPolyFilled(hull, 4, colour);
+    list->AddRectFilled(ImVec2(cx - w * 0.12f, cy - h * 0.12f), ImVec2(cx + w * 0.08f, cy + h * 0.02f), colour, h * 0.03f);
+  } else if (group == VehicleGroup::Bikes) {
+    list->AddCircle(ImVec2(cx - w * 0.16f, cy + h * 0.10f), h * 0.11f, colour, 24, 4.0f);
+    list->AddCircle(ImVec2(cx + w * 0.16f, cy + h * 0.10f), h * 0.11f, colour, 24, 4.0f);
+    list->AddLine(ImVec2(cx - w * 0.16f, cy + h * 0.10f), ImVec2(cx - w * 0.02f, cy - h * 0.08f), colour, 4.0f);
+    list->AddLine(ImVec2(cx - w * 0.02f, cy - h * 0.08f), ImVec2(cx + w * 0.10f, cy - h * 0.08f), colour, 5.0f);
+    list->AddLine(ImVec2(cx + w * 0.10f, cy - h * 0.14f), ImVec2(cx + w * 0.16f, cy + h * 0.10f), colour, 4.0f);
+  } else if (group == VehicleGroup::Jets || group == VehicleGroup::Planes) {
     const ImVec2 body[4] = {ImVec2(cx + w * 0.34f, cy), ImVec2(cx - w * 0.28f, cy - h * 0.10f),
                             ImVec2(cx - w * 0.34f, cy), ImVec2(cx - w * 0.28f, cy + h * 0.10f)};
     list->AddConvexPolyFilled(body, 4, colour);
@@ -170,15 +181,17 @@ void DirectorUi::OpenVehiclePicker() {
   menu_open_ = -1;
   // The tab shown last, unless it has nothing: then the first that has something.
   if (ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_)).empty()) {
-    for (int tab = 0; tab < kVehicleGroups; ++tab) {
-      if (!ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(tab)).empty()) {
-        vehicle_tab_ = tab;
+    for (const VehicleGroup tab : VehicleTabs(vehicle_kinds_)) {
+      if (!ModelsOf(vehicle_kinds_, tab).empty()) {
+        vehicle_tab_ = static_cast<int>(tab);
         vehicle_model_ = 0;
         vehicle_version_ = 0;
         break;
       }
     }
   }
+  vehicle_filter_[0] = 0;
+  vehicle_filter_was_.clear();
   vehicle_picker_open_ = true;
   vehicle_picker_age_ = 0;
   vehicle_scroll_to_ = true;
@@ -204,6 +217,23 @@ void DirectorUi::ChooseVehicle(int tab, int model, int version) {
   vehicle_scroll_to_ = true;
 }
 
+std::vector<VehicleModel> DirectorUi::PickerModels() const {
+  if (vehicle_filter_[0] == 0) return ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+  const auto lower = [](std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const std::string wanted = lower(vehicle_filter_);
+  std::vector<VehicleModel> found;
+  for (const VehicleGroup tab : VehicleTabs(vehicle_kinds_)) {
+    for (VehicleModel& model : ModelsOf(vehicle_kinds_, tab)) {
+      if (lower(model.title + " " + model.model).find(wanted) != std::string::npos) found.push_back(std::move(model));
+    }
+  }
+  std::stable_sort(found.begin(), found.end(), [](const VehicleModel& a, const VehicleModel& b) { return a.title < b.title; });
+  return found;
+}
+
 void DirectorUi::DrawVehiclePicker() {
   if (!vehicle_picker_open_) return;
   // A film that plays has the camera: the picker gives way, as the catalog does.
@@ -224,8 +254,26 @@ void DirectorUi::DrawVehiclePicker() {
   const bool first = vehicle_picker_age_ == 0;
   vehicle_picker_age_ += std::max(in_->dt, 1e-4f);
 
+  // The tabs this game's kinds have (core/vehicle_kinds.h VehicleTabs), and where the one shown is among them.
+  const std::vector<VehicleGroup> tabs = VehicleTabs(vehicle_kinds_);
+  const int tab_count = static_cast<int>(tabs.size());
   vehicle_tab_ = std::max(0, std::min(kVehicleGroups - 1, vehicle_tab_));
-  std::vector<VehicleModel> models = ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+  int tab_at = 0;
+  for (int i = 0; i < tab_count; ++i) {
+    if (static_cast<int>(tabs[static_cast<size_t>(i)]) == vehicle_tab_) tab_at = i;
+  }
+  vehicle_tab_ = static_cast<int>(tabs[static_cast<size_t>(tab_at)]);
+  // More tabs than six is a game with hundreds of models: its picker is wider and has a search.
+  const bool wide = tab_count > 6;
+  if (!wide) vehicle_filter_[0] = 0;
+  const bool searching = vehicle_filter_[0] != 0;
+  if (vehicle_filter_was_ != vehicle_filter_) {
+    vehicle_filter_was_ = vehicle_filter_;
+    vehicle_model_ = 0;
+    vehicle_version_ = 0;
+    vehicle_scroll_to_ = true;
+  }
+  std::vector<VehicleModel> models = PickerModels();
   const int count = static_cast<int>(models.size());
   vehicle_model_ = count == 0 ? 0 : std::max(0, std::min(count - 1, vehicle_model_));
   const VehicleModel* model = count == 0 ? nullptr : &models[static_cast<size_t>(vehicle_model_)];
@@ -236,22 +284,29 @@ void DirectorUi::DrawVehiclePicker() {
   // Its keys, while nothing is being typed: Left and Right the tabs, Up and Down the models, Enter
   // places, Esc goes back.
   bool place = false;
-  if (!ImGui::GetIO().WantTextInput) {
+  // With a search the keyboard is the search's, but for these: Esc, Enter, Up and Down.
+  if (wide || !ImGui::GetIO().WantTextInput) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       CloseVehiclePicker();
       return;
     }
     if (chosen && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) place = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) && vehicle_tab_ + 1 < kVehicleGroups) ChooseVehicle(vehicle_tab_ + 1, 0, 0);
-    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && vehicle_tab_ > 0) ChooseVehicle(vehicle_tab_ - 1, 0, 0);
+    if (!wide && ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) && tab_at + 1 < tab_count) {
+      ChooseVehicle(static_cast<int>(tabs[static_cast<size_t>(tab_at + 1)]), 0, 0);
+    }
+    if (!wide && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && tab_at > 0) {
+      ChooseVehicle(static_cast<int>(tabs[static_cast<size_t>(tab_at - 1)]), 0, 0);
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true) && vehicle_model_ + 1 < count) ChooseVehicle(vehicle_tab_, vehicle_model_ + 1, 0);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) && vehicle_model_ > 0) ChooseVehicle(vehicle_tab_, vehicle_model_ - 1, 0);
   }
 
   // How big it is: as tall as the most rows of models a tab has (up to kRowsShown, then they scroll)
   // and the most lines of versions a model has, so that it keeps its size from tab to tab.
-  const float width = px(300);
+  const float width = wide ? px(400) : px(300);
   const float inner = width - px(28);
+  const float search_h = wide ? px(30) : 0.0f;
+  const float search_room = wide ? search_h + px(8) : 0.0f;
   const float tab_h = px(28);
   const float row_h = px(28);
   const float chip_h = fonts_.caption->FontSize + px(10);
@@ -272,18 +327,22 @@ void DirectorUi::DrawVehiclePicker() {
   };
   int most_models = 0;
   int most_lines = 1;
-  for (int tab = 0; tab < kVehicleGroups; ++tab) {
-    const std::vector<VehicleModel> of = ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(tab));
+  for (const VehicleGroup tab : tabs) {
+    const std::vector<VehicleModel> of = ModelsOf(vehicle_kinds_, tab);
     most_models = std::max(most_models, static_cast<int>(of.size()));
     for (const VehicleModel& m : of) most_lines = std::max(most_lines, chip_lines(m));
   }
   const int rows_shown = std::max(kRowsLeast, std::min(kRowsShown, most_models));
   const float rows_h = static_cast<float>(rows_shown) * row_h;
-  const float preview_h = std::round(inner * static_cast<float>(kVehiclePreviewHeight) / static_cast<float>(kVehiclePreviewWidth));
+  // The wide picker's card is lower than its pictures' shape would have it: with the search and eight
+  // tabs it would not fit over the picture otherwise.
+  const float preview_h =
+      wide ? px(120) : std::round(inner * static_cast<float>(kVehiclePreviewHeight) / static_cast<float>(kVehiclePreviewWidth));
   const float chips_h = static_cast<float>(most_lines) * (chip_h + chip_gap) - chip_gap;
   const float caption_h = fonts_.caption->FontSize + px(6);
   const float buttons_h = px(32);
-  const float content_h = tab_h + px(10) + rows_h + px(10) + preview_h + px(10) + caption_h + chips_h + px(14) + buttons_h;
+  const float content_h =
+      search_room + tab_h + px(10) + rows_h + px(10) + preview_h + px(10) + caption_h + chips_h + px(14) + buttons_h;
   const float height = px(46) + px(10) + content_h + px(14);
   const float top = layout_.picture.y + px(10);
   const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, top);
@@ -295,27 +354,57 @@ void DirectorUi::DrawVehiclePicker() {
     ImDrawList* list = ImGui::GetWindowDrawList();
     vehicle_picker_rect_ = Rect{ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowSize().x, ImGui::GetWindowSize().y};
 
+    // --- the search (a game with hundreds of models): it has the keyboard while the picker is open ---
+    if (wide) {
+      const ImVec2 min(content.x, content.y);
+      const ImVec2 max(content.x + inner, content.y + search_h);
+      Recessed(list, min, max, px(6), color::kInset);
+      FocusRim(list, min, max, px(6));
+      DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + search_h * 0.5f), px(14), color::kTextDim);
+      if (!searching) {
+        size_t all = 0;
+        for (const VehicleGroup tab : tabs) all += ModelsOf(vehicle_kinds_, tab).size();
+        const std::string hint = "Search " + std::to_string(all) + " vehicles by name";
+        list->AddText(fonts_.body, fonts_.body->FontSize,
+                      ImVec2(min.x + px(30), min.y + std::round((search_h - fonts_.body->FontSize) * 0.5f)), color::kTextFaint,
+                      hint.c_str());
+      }
+      ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
+      PushWellStyle(px(8), search_h);
+      ImGui::SetNextItemWidth(inner - px(22));
+      if (first || (!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))) ImGui::SetKeyboardFocusHere();
+      ImGui::InputText("##vehicle-search", vehicle_filter_, sizeof(vehicle_filter_));
+      PopWellStyle();
+      boxes_["vehicle:search"] = Rect{min.x, min.y, inner, search_h};
+      content.y += search_room;
+      content.h -= search_room;
+    }
     // --- the tabs: a word each, the one shown raised; a tab with nothing in this game is dim ---
     {
       float words[kVehicleGroups] = {};
-      for (int i = 0; i < kVehicleGroups; ++i) words[i] = TextWidth(fonts_.caption, VehicleGroupTab(static_cast<VehicleGroup>(i)));
-      const std::vector<float> cells = TabCells(words, kVehicleGroups, inner, px(14), px(4));
+      for (int i = 0; i < tab_count; ++i) words[i] = TextWidth(fonts_.caption, VehicleGroupTab(tabs[static_cast<size_t>(i)]));
+      // Eight tabs (the city's) have less air around each word than six.
+      const std::vector<float> cells = TabCells(words, tab_count, inner, tab_count > 6 ? px(6) : px(14), px(4));
       const ImVec2 at(content.x, content.y);
       Recessed(list, at, ImVec2(at.x + inner, at.y + tab_h), px(6), color::kInset);
       float x = at.x;
-      for (int i = 0; i < kVehicleGroups; ++i) {
+      for (int i = 0; i < tab_count; ++i) {
         const float cell = cells[static_cast<size_t>(i)];
-        const VehicleGroup group = static_cast<VehicleGroup>(i);
+        const VehicleGroup group = tabs[static_cast<size_t>(i)];
         const bool empty = ModelsOf(vehicle_kinds_, group).empty();
         ImGui::SetCursorScreenPos(ImVec2(x, at.y));
         ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##vehicle-tab", ImVec2(std::max(1.0f, cell), tab_h)) && i != vehicle_tab_) {
-          ChooseVehicle(i, 0, 0);
+        if (ImGui::InvisibleButton("##vehicle-tab", ImVec2(std::max(1.0f, cell), tab_h)) && (i != tab_at || searching)) {
+          // A tab chosen ends the search: its models are listed again.
+          vehicle_filter_[0] = 0;
+          vehicle_filter_was_.clear();
+          ChooseVehicle(static_cast<int>(group), 0, 0);
         }
         const bool hovered = ImGui::IsItemHovered();
+        boxes_[std::string("vehicle:tab:") + VehicleGroupTab(group)] = Rect{x, at.y, cell, tab_h};
         if (hovered) Tooltip(std::string(VehicleGroupTitle(group)) + (empty ? ": none in this game's catalog" : ""), {});
         ImGui::PopID();
-        const bool shown = i == vehicle_tab_;
+        const bool shown = i == tab_at && !searching;
         if (shown) {
           const ImVec2 face_min(std::round(x + px(2)), at.y + px(2));
           const ImVec2 face_max(std::round(x + cell - px(2)), at.y + tab_h - px(2));
@@ -372,7 +461,8 @@ void DirectorUi::DrawVehiclePicker() {
       if (count == 0) {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const std::string none =
-            std::string("No ") + VehicleGroupTitle(static_cast<VehicleGroup>(vehicle_tab_)) + " in the game's catalog here.";
+            searching ? std::string("No vehicle has \"") + vehicle_filter_ + "\" in its name."
+                      : std::string("No ") + VehicleGroupTitle(static_cast<VehicleGroup>(vehicle_tab_)) + " in the game's catalog here.";
         Note(fonts_.caption, at.x + px(4), at.y + px(6), inner - px(8), none.c_str());
       }
       // The one chosen comes into view when it was just chosen (by a key, a tab, a command, or the
@@ -780,7 +870,7 @@ void DirectorUi::DrawVehicleList(ImDrawList* list, float width) {
   if (!any) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
-         "No vehicles yet. Click + to place a tank, a helicopter, a jet or a car of the game's in the picture.");
+         "No vehicles yet. Click + to place one of the game's vehicles in the picture.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
   }
   // Last: both change what the rows were drawn from.
@@ -816,7 +906,7 @@ void DirectorUi::DrawVehiclePage() {
       const ImVec2 button_at = ImGui::GetCursorScreenPos();
       if (TextButton("##add-vehicle", vehicle_picker_open_ ? "Close the picker" : "Add a vehicle",
                      ImVec2(button_at.x, button_at.y + px(8)), ImVec2(button_at.x + row_width_, button_at.y + px(38)),
-                     "Tanks, helicopters, jets, cars and guns of the game's")) {
+                     "A vehicle of the game's, put where you click")) {
         if (vehicle_picker_open_) {
           CloseVehiclePicker();
         } else {

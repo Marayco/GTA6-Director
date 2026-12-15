@@ -26,6 +26,8 @@ constexpr uint64_t kFreezeEntityPosition = 0x294E68AB82610485ull;
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
+constexpr uint64_t kDeleteVehicle = 0x73B58F071DF56F62ull;
+constexpr uint64_t kSetEntityCoordsNoOffset = 0x53E25C7ADC65CCAEull;
 constexpr uint64_t kGetGameplayCamCoord = 0xF467A691A6ACDFDFull;
 constexpr uint64_t kGetGameplayCamRot = 0xA7D6A859FDAD2D4Aull;
 constexpr uint64_t kGetGameplayCamFov = 0x311391AF095691A5ull;
@@ -192,6 +194,12 @@ void Put(const Entity& entity, const float position[3], float heading) {
   Call(id::kSetEntityHeading, Args().E(entity).F(heading));
 }
 
+void PutOrigin(const Entity& entity, const float position[3], float heading) {
+  if (!entity.valid()) return;
+  Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).F(-1.0f));
+  Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+}
+
 void Freeze(const Entity& entity, bool frozen) {
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
 }
@@ -212,6 +220,14 @@ void DeletePed(Entity* ped) {
   alignas(16) uint64_t reference[2] = {ped->a, ped->b};
   Call(id::kDeletePed, Args().U(reinterpret_cast<uint64_t>(reference)));
   *ped = Entity{};
+}
+
+void DeleteVehicle(Entity* vehicle) {
+  if (!vehicle->valid()) return;
+  Call(id::kSetEntityAsMissionEntity, Args().E(*vehicle).B(true).B(true));
+  alignas(16) uint64_t reference[2] = {vehicle->a, vehicle->b};
+  Call(id::kDeleteVehicle, Args().U(reinterpret_cast<uint64_t>(reference)));
+  *vehicle = Entity{};
 }
 
 bool GameplayView(View* out) {

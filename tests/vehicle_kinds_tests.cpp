@@ -1,6 +1,8 @@
 #include "core/vehicle_kinds.h"
 
 #include <cmath>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -101,7 +103,178 @@ void EveryGroupHasNames() {
   for (int i = 0; i < kVehicleGroups; ++i) {
     const VehicleGroup group = static_cast<VehicleGroup>(i);
     CHECK(std::string(VehicleGroupTitle(group)).size() > 0);
-    CHECK(std::string(VehicleGroupTab(group)).size() <= 6);
+    CHECK(std::string(VehicleGroupTab(group)).size() <= 7);
+  }
+}
+
+// --- the city's vehicles (GTA VI) ------------------------------------------------------------------
+
+bool Close(float a, float b) { return std::fabs(a - b) <= 1e-4f; }
+
+const char kCityList[] =
+    "# category|model|title|version|preset|length|width\n"
+    "Super|tempesta|Tempesta|||4.54|2.34\n"
+    "Super|tempesta|Tempesta|Wrapped|0x015C91B5|4.54|2.34\n"
+    "Super|tempesta|Tempesta|Police|0xAA5C6802|4.54|2.34\r\n"
+    "Coupes & Sedans|lowline|Lowline|||5.33|2.38\n"
+    "Coupes & Sedans|lowline|Lowline|Police|0x25A217E7|5.33|2.38\n"
+    "SUVs & Pickups|growler|Growler||\n"
+    "Emergency & Military|riot|Riot|||7.90|2.90\n"
+    "Motorcycles & Bicycles|bati|Bati 801||\n"
+    "Boats|dinghy|Dinghy|||7.99|3.08\n"
+    "Helicopters|maverick|Maverick|||15.60|14.45\n"
+    "Planes|dodo|Dodo||\n"
+    "Trailers & Trains|freight|Freight train||\n"
+    "\n"
+    "Super|tempesta|Tempesta|||4.54|2.34\n"          // listed twice: once
+    "Spaceships|saucer|Saucer||\n"                   // no category of the game's
+    "Super|broken|Broken|Police|\n"                  // a version without its preset
+    "Super|broken|Broken||0x12\n"                    // a preset without its version
+    "Super|broken|Broken|Police|12345678\n"          // a preset that is no hex number
+    "Super|short\n";
+
+// A line of the list is a kind: its path says the category, the model, the title and the version with
+// its preset, and that is all a film keeps of it.
+void TheCitysListGivesItsKinds() {
+  const std::vector<VehicleKind> kinds = ParseVehicleList(kCityList);
+  CHECK_EQ(kinds.size(), 12u);
+  CHECK_EQ(kinds[0].path, "Vehicles/Super/tempesta/Tempesta");
+  CHECK_EQ(kinds[0].model, "tempesta");
+  CHECK_EQ(kinds[0].title, "Tempesta");
+  CHECK_EQ(kinds[0].version, "Standard");
+  CHECK(kinds[0].group == VehicleGroup::Cars);
+  CHECK_EQ(kinds[2].path, "Vehicles/Super/tempesta/Tempesta/Police/0xAA5C6802");
+  CHECK_EQ(kinds[2].version, "Police");
+  for (size_t i = 0; i < kinds.size(); ++i) {
+    CHECK(kinds[i].id != 0);
+    for (size_t j = i + 1; j < kinds.size(); ++j) CHECK(kinds[i].id != kinds[j].id);
+    // The path alone gives the kind back: a film opened later knows what its vehicle is.
+    VehicleKind again;
+    CHECK(ParseVehicleKind(kinds[i].path, &again));
+    CHECK(again.id == kinds[i].id && again.model == kinds[i].model && again.title == kinds[i].title &&
+          again.version == kinds[i].version && again.group == kinds[i].group);
+  }
+  CHECK_EQ(VehicleLabel(kinds[0].path), "Tempesta");
+  CHECK_EQ(VehicleLabel(kinds[2].path), "Tempesta (Police)");
+  CHECK(ParseVehicleList("").empty());
+  CHECK(ParseVehicleList("# nothing\n\n").empty());
+}
+
+// What the game is asked for: the model's name and the preset put on the new vehicle.
+void ACityPathNamesTheModelAndThePreset() {
+  std::string model;
+  uint32_t preset = 7;
+  CHECK(CityVehicle("Vehicles/Coupes & Sedans/lowline/Lowline", &model, &preset));
+  CHECK_EQ(model, "lowline");
+  CHECK_EQ(preset, 0u);
+  CHECK(CityVehicle("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7", &model, &preset));
+  CHECK_EQ(model, "lowline");
+  CHECK_EQ(preset, 0x25A217E7u);
+  CHECK(CityVehicle("Vehicles/Boats/dinghy/Dinghy", nullptr, nullptr));
+  CHECK(!CityVehicle(kRoot + "CombatGround/Vehicle_Abrams_SP", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Coupes & Sedans/lowline", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Coupes & Sedans/lowline/Lowline/Police", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x0", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Coupes & Sedans/lowline/Lowline/Police/25A217E7", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Spaceships/saucer/Saucer", &model, &preset));
+  CHECK(!CityVehicle("Vehicles/Super//Tempesta", &model, &preset));
+  CHECK(!CityVehicle("", &model, &preset));
+}
+
+// The game's fifteen categories are eight tabs, and a version is listed under its model.
+void TheCityHasItsOwnTabs() {
+  const std::vector<VehicleKind> kinds = ParseVehicleList(kCityList);
+  const std::vector<VehicleGroup> tabs = VehicleTabs(kinds);
+  CHECK_EQ(tabs.size(), 8u);
+  CHECK(tabs.front() == VehicleGroup::Cars && tabs.back() == VehicleGroup::Other);
+  size_t models = 0;
+  for (const VehicleGroup tab : tabs) {
+    CHECK(!ModelsOf(kinds, tab).empty());   // this list has something for each
+    models += ModelsOf(kinds, tab).size();
+  }
+  CHECK_EQ(models, 9u);
+  const std::vector<VehicleModel> cars = ModelsOf(kinds, VehicleGroup::Cars);
+  CHECK_EQ(cars.size(), 2u);
+  CHECK_EQ(cars[0].title, "Lowline");
+  CHECK_EQ(cars[1].versions.size(), 3u);
+  CHECK_EQ(cars[1].versions[0].version, "Standard");
+  CHECK_EQ(cars[1].versions[1].version, "Police");
+  CHECK_EQ(cars[1].versions[2].version, "Wrapped");
+  CHECK(ModelsOf(kinds, VehicleGroup::Trucks).front().model == "growler");
+  CHECK(ModelsOf(kinds, VehicleGroup::Service).front().model == "riot");
+  // The war game's kinds keep its six.
+  const std::vector<VehicleGroup> war = VehicleTabs({Parsed(kRoot + "CombatGround/Vehicle_Abrams_SP")});
+  CHECK_EQ(war.size(), 6u);
+  CHECK(war.front() == VehicleGroup::Tanks);
+  CHECK_EQ(VehicleTabs({}).size(), 6u);
+  // A command finds one by its words.
+  CHECK_EQ(FindVehicleKind(kinds, "lowline"), 3);
+  CHECK_EQ(FindVehicleKind(kinds, "lowline:police"), 4);
+  CHECK_EQ(FindVehicleKind(kinds, "tempesta:wrapped"), 1);
+}
+
+// How each goes, and how much ground it covers: the game's own box where the list has it.
+void ACityVehicleHasItsMoverAndItsSize() {
+  CHECK(MoverOf("Vehicles/Coupes & Sedans/lowline/Lowline") == VehicleMover::Ground);
+  CHECK(MoverOf("Vehicles/Motorcycles & Bicycles/bati/Bati 801") == VehicleMover::Ground);
+  CHECK(MoverOf("Vehicles/Trailers & Trains/freight/Freight train") == VehicleMover::Ground);
+  CHECK(MoverOf("Vehicles/Boats/dinghy/Dinghy") == VehicleMover::Water);
+  CHECK(MoverOf("Vehicles/Helicopters/maverick/Maverick") == VehicleMover::Air);
+  CHECK(MoverOf("Vehicles/Planes/dodo/Dodo") == VehicleMover::Air);
+
+  const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(kCityList);
+  CHECK_EQ(sizes.size(), 5u);   // tempesta, lowline, riot, dinghy, maverick: once each
+  CHECK_EQ(sizes[1].model, "lowline");
+  CHECK(Close(sizes[1].size.length, 5.33f) && Close(sizes[1].size.width, 2.38f));
+  KnowVehicleSizes({});
+  const VehicleSize guessed = VehicleSizeOf("Vehicles/Coupes & Sedans/lowline/Lowline");
+  CHECK(Close(guessed.length, 4.8f) && Close(guessed.width, 2.0f));   // a car's typical size
+  KnowVehicleSizes(sizes);
+  const VehicleSize known = VehicleSizeOf("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7");
+  CHECK(Close(known.length, 5.33f) && Close(known.width, 2.38f));     // the version is the model's size
+  const VehicleSize bike = VehicleSizeOf("Vehicles/Motorcycles & Bicycles/bati/Bati 801");
+  CHECK(bike.length > 1.5f && bike.length < 3.0f && bike.width < 1.2f);   // not in the list: a bike's typical size
+  // The war game's sizes are its own, list or no list.
+  CHECK(Close(VehicleSizeOf(kRoot + "CombatGround/Vehicle_Abrams_SP").length, 9.8f));
+  KnowVehicleSizes({});
+  CHECK(ParseVehicleSizes("Super|x|X|||0|2\nSuper|y|Y|||abc|2\nSuper|z|Z||\n").empty());
+}
+
+// The list the plugin carries (data/vehicles.txt; the tests run in the project's folder).
+void TheCarriedListReads() {
+  std::ifstream file("data/vehicles.txt", std::ios::binary);
+  CHECK(file.good());
+  std::stringstream buffer;
+  buffer << file.rdbuf();
+  const std::string text = buffer.str();
+  const std::vector<VehicleKind> kinds = ParseVehicleList(text);
+  size_t lines = 0;
+  size_t from = 0;
+  while (from < text.size()) {
+    size_t end = text.find('\n', from);
+    if (end == std::string::npos) end = text.size();
+    if (end > from && text[from] != '#') ++lines;
+    from = end + 1;
+  }
+  CHECK(lines > 300);
+  CHECK_EQ(kinds.size(), lines);   // every line is a kind: none is left out, none is there twice
+  size_t models = 0;
+  for (const VehicleGroup tab : VehicleTabs(kinds)) {
+    const std::vector<VehicleModel> of = ModelsOf(kinds, tab);
+    CHECK(!of.empty());
+    models += of.size();
+    for (const VehicleModel& model : of) {
+      CHECK(!model.versions.empty() && model.versions.front().version == "Standard");
+    }
+  }
+  const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(text);
+  CHECK_EQ(sizes.size(), models);   // each model has its box
+  for (const VehicleModelSize& size : sizes) CHECK(size.size.length > 0.2f && size.size.width > 0.2f);
+  // The presets Kerosene found to leave a vehicle without its body are not offered.
+  for (const VehicleKind& kind : kinds) {
+    uint32_t preset = 0;
+    CHECK(CityVehicle(kind.path, nullptr, &preset));
+    CHECK(preset != 0x526BC3A0u && preset != 0x6459677Bu && preset != 0x691E2C3Bu);
   }
 }
 
@@ -733,6 +906,11 @@ int main() {
   ALabelSaysModelAndVersion();
   ATabListsItsModelsWithTheirVersions();
   EveryGroupHasNames();
+  TheCitysListGivesItsKinds();
+  ACityPathNamesTheModelAndThePreset();
+  TheCityHasItsOwnTabs();
+  ACityVehicleHasItsMoverAndItsSize();
+  TheCarriedListReads();
   ThePlaceFacesTheHeading();
   ItIsPutBackOnlyWhenItStrayed();
   UnevenGroundLiftsAVehicleWithoutAFight();

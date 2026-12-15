@@ -3125,7 +3125,7 @@ void DirectorUi::DrawTimeline() {
       rows->AddRectFilled(lane_min, lane_max, Hex(0x181818));
     }
     HLine(rows, lane_min.x, lane_max.x, at.y + row - Pixel(), Hex(0x0B0B0B));
-    if (item.drives.empty() && item.cues.empty() && (current || lane_hovered)) {
+    if (item.drives.empty() && item.cues.empty() && (current || lane_hovered) && host_->CanDrive()) {
       const bool fixed = DriveTimingOf(item.kit).mover == VehicleMover::Fixed;
       rows->AddText(fonts_.caption, fonts_.caption->FontSize,
                     ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,

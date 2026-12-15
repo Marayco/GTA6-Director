@@ -43,6 +43,8 @@ struct State {
   uint64_t moves_kept = 0;
   uint64_t registrations = 0;      // the host's RegisterRawInputDevices calls
   uint64_t registrations_kept = 0; // mouse and keyboard wishes in them kept by the flight
+  uint64_t front_reads = 0;          // the host's GetForegroundWindow calls
+  uint64_t front_reads_answered = 0; // ... answered with the game's window during a Press
   std::string problem;           // what could not go in
 };
 
@@ -58,6 +60,14 @@ bool Shutdown();
 // Holds the game's input back, or gives it back. Safe to call at any time, also after
 // Shutdown.
 void Block(bool on);
+// Presses a key for the game with nobody at the keyboard: for `milliseconds` the host's own key
+// reads answer that this key is down, whether the game's input is held back or not, and its
+// question for the window in front is answered with the game's own (it reads no key otherwise),
+// while its cursor calls are kept from the cursor. The machine's keyboard and the window really in
+// front are not touched. False with the reason when the reads cannot be
+// routed. PressedReads: how many of the host's reads were answered so.
+bool Press(int virtual_key, uint32_t milliseconds, std::string* error);
+uint64_t PressedReads();
 // Holds the cursor where it is (the camera is flown with the right button), or lets it go.
 // Only while blocked, and only while a window of the game is in front.
 void Lock(bool on);
