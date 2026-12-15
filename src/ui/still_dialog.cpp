@@ -103,8 +103,10 @@ void DirectorUi::DrawStillDialog() {
     const int size = ChoiceField("Size", sizes.data(), static_cast<int>(sizes.size()), static_cast<float>(chosen.height));
     if (size >= 0) chosen.height = static_cast<int>(sizes[static_cast<size_t>(size)].value);
 
-    row();
-    ToggleField("Hide the HUD", &chosen.hide_interface);
+    if (still.hides_interface) {
+      row();
+      ToggleField("Hide the HUD", &chosen.hide_interface);
+    }
     row_width_ = page_width;
     label_share_ = page_share;
 

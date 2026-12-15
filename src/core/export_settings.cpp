@@ -132,7 +132,7 @@ bool ParseSupersample(std::string_view text, float* out) {
 double ExpectedPresentRate(float supersample) {
   // Measured (see the header), joined by straight lines between.
   const float s = std::clamp(supersample, 1.0f, 2.0f);
-  if (s <= 1.5f) return 50.0 + (s - 1.0f) / 0.5f * (11.0 - 50.0);
+  if (s <= 1.5f) return 30.0 + (s - 1.0f) / 0.5f * (11.0 - 30.0);
   return 11.0 + (s - 1.5f) / 0.5f * (5.0 - 11.0);
 }
 
@@ -265,7 +265,9 @@ ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source
   // game draws far fewer frames a second, and it first takes a while to make its buffers again.
   const float supersample = NearestSupersample(settings.supersample);
   const double rate = ExpectedPresentRate(supersample);
-  const double each = std::max({0.12, settle + 0.045, kExportFramesEach / rate + 0.045}) +
+  // As the host gives each frame its time (plugin/director.cpp, WriteVideo): the settle, then a few of
+  // the game's frames with some room, then reading and writing.
+  const double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045}) +
                       (settings.pass_depth ? 0.015 : 0.0);
   const double passes = settings.pass_matte ? 2.0 : 1.0;
   plan.estimate = plan.frames * each * passes + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);

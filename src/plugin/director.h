@@ -135,4 +135,12 @@ int AddActor(const std::string& model, const float place[3], float degrees, std:
 bool MoveActor(int item, const float place[3], const float* degrees, std::string* error);
 bool RemoveActor(int item, std::string* error);
 
+// File > Export video and Export still, for commands (the editor asks its host). An empty path is a
+// file named by the clock in Documents\GTA6 Director. False, with the reason, when one is under way.
+bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error);
+ui::VideoNow VideoState();
+void CancelVideo();
+bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
+ui::StillNow StillState();
+
 }  // namespace gta6d::director

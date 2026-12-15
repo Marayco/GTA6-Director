@@ -68,7 +68,9 @@ inline constexpr float kSupersamples[] = {1.0f, 1.5f, 2.0f};
 float NearestSupersample(float value);
 // One of those offered, from "1", "1.5", "2" (or with an x after it). False for anything else.
 bool ParseSupersample(std::string_view text, float* out);
-// Frames a second the game drew at a supersample, as measured above: for estimates only.
+// Frames a second the game draws at a supersample, for estimates only. GTA VI draws 30 at its own
+// size (measured 2026-12-15 under Vodka: 29.7 to 30.0) and is not drawn larger yet; the figures above
+// 1x are the ones measured where the editor came from.
 double ExpectedPresentRate(float supersample);
 // Frames the game is given to draw after the supersample changes before a frame is taken: it makes
 // its buffers again (the first frame came 1-2.5 s later) and its anti-aliasing gathers a history.

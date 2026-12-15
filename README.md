@@ -1,10 +1,10 @@
 <h1 align="center">GTA6 Director</h1>
 
 <p align="center"><b>A filmmaking editor inside the running game.</b><br>
-Fly a free camera, key camera paths on a timeline, put actors on their marks and play the move back, in an editor drawn over the game's own picture.</p>
+Fly a free camera, key camera paths on a timeline, put actors on their marks, play the move back and export it as stills and video, in an editor drawn over the game's own picture.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-first_milestone-orange.svg" alt="Status: first milestone">
+  <img src="https://img.shields.io/badge/status-in_progress-orange.svg" alt="Status: in progress">
   <img src="https://img.shields.io/badge/platform-Windows_x64-blue.svg" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/game-Xbox_Series_1.0.2.1_under_Vodka-4b6b3c.svg" alt="Game: Xbox Series 1.0.2.1 under Vodka">
   <img src="https://img.shields.io/badge/graphics-Direct3D_12-555555.svg" alt="Graphics: Direct3D 12">
@@ -23,9 +23,9 @@ Checked in the running game (Xbox Series 1.0.2.1, started through Vodka), with r
 
 | | |
 |---|---|
-| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Holding the game's mission (World > Hold the mission): the mission that has your character is ended and kept from starting again, so the game goes on in free play with no cutscene or objective in the way. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
-| **Known gaps** | The game's own prompts and its depth of field show in the director's picture. The free camera goes through walls. World speed cannot go above 1×: the game clamps it. A plugin swap (`gta6 reload`) starts an empty film. |
-| **Not there yet** | Recording takes and replaying them. Exporting stills and video from the game. Performances and animations for actors, walks, weapons, vehicles, lights and the Look page: their parts of the editor came over from BF6 Director and say that the game cannot reach them, or are hidden. Animals as actors. |
+| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Holding the game's mission (World > Hold the mission): the mission that has your character is ended and kept from starting again, so the game goes on in free play with no cutscene or objective in the way. Exporting a still (File > Export still: PNG at 8 or 16 bits a channel) and a video of the camera's move (File > Export video: MP4 encoded on the graphics card, or a folder of PNG frames with a `timing.json`), frame by frame, without the editor in the picture and with the world moving at its own speed in the video. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
+| **Known gaps** | The game's own prompts and messages and its depth of field show in the director's picture, and so in stills and videos. The free camera goes through walls. World speed cannot go above 1×: the game clamps it. A plugin swap (`gta6 reload`) starts an empty film. |
+| **Not there yet** | Recording takes and replaying them. Performances and animations for actors, walks, weapons, vehicles, lights and the Look page: their parts of the editor came over from BF6 Director and say that the game cannot reach them, or are hidden. Animals as actors. |
 
 ## Keys
 

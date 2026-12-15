@@ -261,6 +261,8 @@ struct RamPreviewNow {
 // How the last video went (Host::VideoState).
 struct VideoNow {
   bool can = false;           // the host can make one at all
+  bool hides_interface = true;   // it can take the game's interface out of the frames
+  bool passes = true;            // it can make a depth pass and a clean plate beside the video
   bool busy = false;
   int frame = 0;              // while busy: frames written, of `frames`
   int frames = 0;
@@ -312,6 +314,7 @@ struct ClearNow {
 struct StillNow {
   bool can = false;           // the host can take one at all
   bool supersample = false;   // and draw it larger (core/still_settings.h)
+  bool hides_interface = true;   // and take the game's interface out of it
   bool busy = false;
   uint64_t serial = 0;        // counts finished stills, so the editor sees a new outcome
   bool failed = false;

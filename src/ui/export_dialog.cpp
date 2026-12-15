@@ -185,12 +185,17 @@ void DirectorUi::DrawExportDialog() {
       const int quality = ChoiceField("Quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
       if (quality >= 0) chosen.quality = static_cast<ExportQuality>(quality);
     }
-    row();
-    ToggleField("Hide the HUD", &chosen.hide_interface);
-    row();
-    ToggleField("Depth pass (DLSS)", &chosen.pass_depth);
-    row();
-    ToggleField("Clean plate pass", &chosen.pass_matte);
+    // What this host cannot do is not offered.
+    if (video.hides_interface) {
+      row();
+      ToggleField("Hide the HUD", &chosen.hide_interface);
+    }
+    if (video.passes) {
+      row();
+      ToggleField("Depth pass (DLSS)", &chosen.pass_depth);
+      row();
+      ToggleField("Clean plate pass", &chosen.pass_matte);
+    }
     row_width_ = page_width;
     label_share_ = page_share;
 

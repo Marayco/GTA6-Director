@@ -4,19 +4,28 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <thread>
 
 #include "core/actor_copy.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/export_settings.h"
 #include "core/film.h"
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
+#include "core/image_file.h"
+#include "core/json.h"
+#include "core/look_track.h"
+#include "core/still_settings.h"
+#include "core/video_writer.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/cast_list.h"
@@ -27,6 +36,7 @@
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
+#include "ui/files.h"
 
 namespace gta6d::director {
 namespace {
@@ -40,6 +50,9 @@ constexpr float kSlowestWorld = 0.05f;     // the World page's speed, at its end
 // The game takes a time scale from 0 to 1 and no more (2026-12-15, its own timer against the
 // clock: 0.25 ran at 0.248, 0 stopped it with the scripts still ticking, 2.0 ran at 0.97).
 constexpr float kFastestWorld = 1.0f;
+// While a video is made the world runs far slower than the World page lets it: one frame of the
+// video in the time a frame takes to make.
+constexpr float kSlowestVideoWorld = 0.002f;
 constexpr float kChest = 1.3f;             // metres above an actor's feet: what Frame looks at
 constexpr float kFrameDistance = 3.5f;
 
@@ -393,6 +406,34 @@ std::vector<ui::ActorInfo> ActorsLocked() {
 
 // --- the editor's host ------------------------------------------------------------------------------
 
+// --- stills and videos (made further down, where the camera's path is) ----------------------------
+
+std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
+std::atomic<bool> g_video_cancel{false};
+// The pose a video holds the camera at, placed on every step of the flight so that the hands do not
+// steer meanwhile. Its own lock: the flight's step never waits for the editor's frame.
+struct Forced {
+  bool on = false;
+  float position[3] = {};
+  float angles[3] = {};
+  float fov = 0;
+};
+std::mutex g_force_mutex;
+Forced g_forced;
+// The world's speed while a video is made, so that it moves on by one frame of the video in the
+// time a frame takes to make; below 0 when no video asks for one.
+std::atomic<float> g_export_scale{-1.0f};
+std::mutex g_still_mutex;
+ui::StillNow g_still;
+std::thread g_still_thread;
+std::mutex g_video_mutex;
+ui::VideoNow g_video;
+std::thread g_video_thread;
+bool StartStill(const std::string& path, const StillSettings& settings);
+bool StartVideo(const std::string& path, const ExportSettings& settings);
+void StopExports();
+
+
 class GtaHost : public ui::Host {
  public:
   bool Has(Knob knob) const override {
@@ -482,6 +523,28 @@ class GtaHost : public ui::Host {
   }
 
   bool CanFly() const override { return fly::Get().flying; }
+  // A still or a video is the game's own frames, read before the editor is drawn into them. The
+  // game's interface cannot be taken out of them and it draws at one size only: the dialogs leave
+  // those choices out.
+  ui::StillNow StillState() const override {
+    std::lock_guard<std::mutex> lock(g_still_mutex);
+    ui::StillNow out = g_still;
+    out.can = true;
+    out.supersample = false;
+    out.hides_interface = false;
+    return out;
+  }
+  void ExportStill(const std::string& path, const StillSettings& settings) override { StartStill(path, settings); }
+  ui::VideoNow VideoState() const override {
+    std::lock_guard<std::mutex> lock(g_video_mutex);
+    ui::VideoNow out = g_video;
+    out.can = true;
+    out.hides_interface = false;
+    out.passes = false;
+    return out;
+  }
+  void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
+  void CancelVideo() override { g_video_cancel.store(true); }
   ui::MissionNow MissionState() const override {
     const mission::State state = mission::Get();
     ui::MissionNow now;
@@ -705,7 +768,8 @@ void Apply(bool place = true) {
   const double time = doc.time();
   if (!changed && time == g_placed_time) return;
   g_placed_time = time;
-  if (!place || g_path.size() == 0 || !FliesThePath(doc)) return;
+  // While a video is made its frames put the camera (Force): the path is only kept up to date.
+  if (!place || g_exporting.load(std::memory_order_acquire) || g_path.size() == 0 || !FliesThePath(doc)) return;
   FlyPose pose;
   float fov = 0;
   if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
@@ -729,7 +793,10 @@ float TakeOwed() {
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
-  const float speed = g_world_frozen ? 0.0f : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
+  const float video = g_export_scale.load(std::memory_order_acquire);
+  const float speed = g_world_frozen ? 0.0f
+                      : video >= 0   ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
+                                     : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
   if (g_hide_player != g_player_hidden) {
@@ -743,6 +810,10 @@ void KeepWorld() {
 // seconds to the next tick that gets it, so a playing film still comes as far as it would have.
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
+  if (g_exporting.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> force(g_force_mutex);
+    if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
+  }
   const int64_t asked = overlay::Now();
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
   overlay::Took(overlay::Cost::TickWait, asked);
@@ -759,6 +830,519 @@ void Tick(float seconds) {
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepCast();
   Apply();
+}
+
+// --- stills and videos ---------------------------------------------------------------------------
+
+void Force(const float position[3], const float angles[3], float fov) {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  g_forced.on = true;
+  std::memcpy(g_forced.position, position, sizeof(g_forced.position));
+  std::memcpy(g_forced.angles, angles, sizeof(g_forced.angles));
+  g_forced.fov = fov;
+}
+
+void Unforce() {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  g_forced.on = false;
+}
+
+// Waits, without a lock, until the game has presented `count` frames since it had presented `since`
+// (overlay::State::presents), at most `most` seconds. False when it drew fewer.
+bool WaitForPresents(uint64_t since, uint64_t count, double most) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
+  while (overlay::Get().presents < since + count) {
+    if (std::chrono::steady_clock::now() >= end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+// How many frames a second the game presents now, measured over a few of them; 0 when it draws none.
+double PresentRate() {
+  // From one frame's arrival to the eighth after it: counted from any other moment, the part of a
+  // frame before the first one makes the rate look higher than it is (34 for 30, seen live).
+  const uint64_t first = overlay::Get().presents;
+  if (!WaitForPresents(first, 1, 2.0)) return 0.0;
+  const auto started = std::chrono::steady_clock::now();
+  const uint64_t counted = overlay::Get().presents;
+  WaitForPresents(counted, 8, 2.0);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  const uint64_t drawn = overlay::Get().presents - counted;
+  return seconds > 0 && drawn > 0 ? drawn / seconds : 0.0;
+}
+
+// The game's own clock in milliseconds (it runs at the world's speed), asked on the script thread;
+// below 0 when the scripts did not answer.
+int64_t GameClock() {
+  static constexpr uint64_t kGetGameTimer = 0x582C0998B0981713ull;
+  int64_t now = -1;
+  std::string ignored;
+  script_tick::Run([&now] { now = natives::Call(kGetGameTimer).Int(); }, 1000, &ignored);
+  return now;
+}
+
+std::string FileNameOf(const std::string& path) {
+  const size_t slash = path.find_last_of("\\/");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// File > Export still (core/still_settings.h): the game's next frame, without the editor, at 16 bits
+// a channel or 8, made smaller when asked. On its own thread.
+void TakeStill(const std::string& path, StillSettings settings) {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point began = Clock::now();
+  std::string error;
+  if (g_exporting.load()) error = "a video is being made";
+  overlay::Stats stats;
+  std::vector<uint16_t> deep;
+  std::string why;
+  if (error.empty() && !overlay::MeasureDeep(&stats, &why, &deep)) error = "the frame could not be read (" + why + ")";
+  uint32_t width = 0, height = 0;
+  if (error.empty()) {
+    ExportSize(stats.width, stats.height, settings.height, false, &width, &height);
+    const uint16_t* pixels = deep.data();
+    uint32_t stride = stats.width;
+    std::vector<uint16_t> smaller;
+    if (width < stats.width || height < stats.height) {
+      ShrinkRgb16(deep.data(), stats.width, stats.height, stats.width, width, height, &smaller);
+      pixels = smaller.data();
+      stride = width;
+    }
+    std::error_code made;
+    const std::filesystem::path file = std::filesystem::u8path(path);
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
+    bool ok = false;
+    if (settings.format == StillFormat::Png16) {
+      ok = WritePng16File(file.wstring(), pixels, width, height, stride, &why);
+    } else {
+      std::vector<uint8_t> narrow;
+      NarrowRgb16(pixels, width, height, stride, &narrow);
+      ok = WritePngFile(file.wstring(), narrow.data(), width, height, width, &why);
+    }
+    if (!ok) error = "it could not be written (" + why + ")";
+  }
+  char detail[160];
+  std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
+                settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
+  std::lock_guard<std::mutex> lock(g_still_mutex);
+  g_still.busy = false;
+  g_still.failed = !error.empty();
+  const std::string where = SavedWhere(path, ui::StillsFolder(), "Documents\\GTA6 Director\\Stills");
+  g_still.note = error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail + "."
+                               : "The still could not be saved: " + error + ".";
+  g_still.path = error.empty() ? path : std::string();
+  ++g_still.serial;
+  log::Line("still: %s", g_still.note.c_str());
+}
+
+// Starts a still on its thread; false when one is being taken.
+bool StartStill(const std::string& path, const StillSettings& settings) {
+  std::lock_guard<std::mutex> lock(g_still_mutex);
+  if (g_still.busy) return false;
+  if (g_still_thread.joinable()) g_still_thread.join();
+  g_still.busy = true;
+  // Not on the caller's: the frame is read on the presenting thread, which may be drawing the call.
+  g_still_thread = std::thread([path, settings]() { TakeStill(path, settings); });
+  return true;
+}
+
+void VideoDone(bool ok, const std::string& note) {
+  std::lock_guard<std::mutex> lock(g_video_mutex);
+  g_video.busy = false;
+  g_video.failed = !ok;
+  g_video.note = note;
+  ++g_video.serial;
+  log::Line("video: %s", note.c_str());
+}
+
+// What each frame of a video takes on the clock: the camera is put on the frame, the game draws it
+// (the settle, ExportSettings::settle_ms, and kExportFramesEach of its frames), the frame is read and
+// encoded. While it lasts the world runs at the speed that moves it one video frame on in that time,
+// so what moves in the world moves at its own speed in the video.
+constexpr double kVideoFrameSeconds = 0.12;      // at least
+constexpr double kVideoAfterSettle = 0.045;      // read, resize and encode, about
+
+// The video's file: "<name>.mp4", or a folder of "<name> 000001.png" ... and timing.json. A path
+// that is a folder of frames has no extension.
+struct VideoOut {
+  bool png = false;
+  bool deep = false;                // png: 16 bits a channel
+  std::string path;
+  VideoWriter mp4;
+  bool opened = false;
+  uint32_t width = 0, height = 0;   // as written
+  std::string stem;                 // png: the frames' name before their number
+};
+
+bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPlan& plan, const ExportSettings& settings,
+                  std::string* error) {
+  out->width = width;
+  out->height = height;
+  std::error_code made;
+  const std::filesystem::path file = std::filesystem::u8path(out->path);
+  if (out->png) {
+    std::filesystem::create_directories(file, made);
+    if (made) {
+      *error = "the folder could not be made (" + made.message() + ")";
+      return false;
+    }
+    out->stem = out->path + "\\" + file.filename().u8string() + " ";
+  } else {
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
+    VideoOptions options;
+    const int quality = settings.quality == ExportQuality::Good ? 0 : settings.quality == ExportQuality::Best ? 2 : 1;
+    options.bits_per_second = VideoBitrate(width, height, static_cast<uint32_t>(plan.fps), quality);
+    options.hardware = true;
+    options.keyframe_every = static_cast<uint32_t>(plan.fps);   // a whole picture every second
+    if (!out->mp4.Open(file.wstring(), width, height, static_cast<uint32_t>(plan.fps), options, error)) return false;
+  }
+  out->opened = true;
+  return true;
+}
+
+bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int index, std::string* error) {
+  if (!out->png) return out->mp4.Write(rgb, stride, error);
+  char number[16];
+  std::snprintf(number, sizeof(number), "%06d", index + 1);
+  return WritePngFile(std::filesystem::u8path(out->stem + number + ".png").wstring(), rgb, out->width, out->height, stride,
+                      error);
+}
+
+bool WriteVideoFrame16(VideoOut* out, const uint16_t* rgb, uint32_t stride, int index, std::string* error) {
+  char number[16];
+  std::snprintf(number, sizeof(number), "%06d", index + 1);
+  return WritePng16File(std::filesystem::u8path(out->stem + number + ".png").wstring(), rgb, out->width, out->height, stride,
+                        error);
+}
+
+bool CloseVideoOut(VideoOut* out, const ExportPlan& plan, int written, double film_fps, double speed, std::string* error) {
+  if (!out->opened) return true;
+  if (!out->png) return out->mp4.Close(error);
+  // timing.json beside the frames, for an editing program.
+  json::Value timing = json::Value::Object();
+  timing.Set("fps", json::Value::Number(plan.fps));
+  timing.Set("width", json::Value::Number(out->width));
+  timing.Set("height", json::Value::Number(out->height));
+  timing.Set("frames", json::Value::Number(written));
+  timing.Set("bits", json::Value::Number(out->deep ? 16 : 8));
+  timing.Set("first_film_frame", json::Value::Number(plan.first));
+  timing.Set("last_film_frame", json::Value::Number(plan.last));
+  timing.Set("film_fps", json::Value::Number(film_fps));
+  timing.Set("film_speed", json::Value::Number(speed));
+  timing.Set("names", json::Value::String(std::filesystem::u8path(out->stem).filename().u8string() + "000001.png"));
+  return ui::WriteText(out->path + "\\timing.json", json::Write(timing), error);
+}
+
+// File > Export video (core/export_settings.h): the film from its first frame to its last, a frame
+// at a time. The camera is put where its path has it at each frame, the game draws that, and the
+// frame is read without the editor and written. On its own thread.
+void WriteVideo(const std::string& path, ExportSettings settings) {
+  using Clock = std::chrono::steady_clock;
+  ExportPlan plan;
+  int film_fps = 60;
+  double speed = 1.0;   // of the film: at 0.25 each frame of the video is a quarter of one of the film
+  double time_before = 0;
+  bool on_path = false; // the camera has keys: it is put on its path at each frame
+  FreePose own;         // the director's own camera, to go back to when the view is not the film's
+  std::vector<SpeedKey> speed_keys;
+  std::string error;
+  bool still_busy = false;
+  {
+    std::lock_guard<std::mutex> lock(g_still_mutex);
+    still_busy = g_still.busy;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Ensure();
+    ExportSource source;
+    source.film_fps = std::max(1, g_doc->film().fps);
+    source.film_speed = g_doc->speed();
+    source.film_length = g_doc->shot().length;
+    const Item* camera = CameraInUse();
+    if (camera) source.camera_keys.assign(camera->keys.begin(), camera->keys.end());
+    std::sort(source.camera_keys.begin(), source.camera_keys.end());
+    plan = PlanExport(settings, source);
+    if (!plan.ok) {
+      error = plan.problem;
+    } else if (!fly::Get().flying) {
+      error = "the free camera is off";
+    } else if (still_busy) {
+      error = "a still is being taken";
+    } else {
+      g_exporting.store(true);   // from here, until everything is put back below
+      film_fps = source.film_fps;
+      speed = source.film_speed;
+      on_path = !source.camera_keys.empty();
+      speed_keys = g_doc->shot().speed_keys;
+      time_before = g_doc->time();
+      g_doc->Stop();
+      Apply(false);   // the path, as the keys are now
+      if (!g_doc->looking_through()) {
+        const fly::State view = fly::Get();
+        own.kept = true;
+        for (int i = 0; i < 3; ++i) own.position[i] = view.position[i];
+        own.angles[0] = view.yaw;
+        own.angles[1] = view.pitch;
+        own.angles[2] = view.roll;
+        own.fov = view.fov;
+      }
+    }
+  }
+  if (!error.empty()) {
+    if (error.back() == '.') error.pop_back();
+    VideoDone(false, "No video: " + error + ".");
+    return;
+  }
+  // The game draws about thirty frames a second here: a frame of the video is given the time for
+  // kExportFramesEach of them after its settle, whatever the rate is now.
+  const double settle_seconds = std::clamp(settings.settle_ms, kExportSettleLeast, kExportSettleMost) / 1000.0;
+  const double rate = PresentRate();
+  double frame_seconds = std::max(kVideoFrameSeconds, settle_seconds + kVideoAfterSettle);
+  if (rate > 0) frame_seconds = std::max(frame_seconds, settle_seconds + kExportFramesEach / rate * 1.15 + kVideoAfterSettle);
+  std::vector<double> ramped_frames;
+  if (!speed_keys.empty()) {
+    ramped_frames = BuildRampedFrames(plan.first, plan.last, film_fps, plan.fps, speed, speed_keys);
+    if (!ramped_frames.empty()) plan.frames = static_cast<int>(ramped_frames.size());
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_video_mutex);
+    g_video.frame = 0;
+    g_video.frames = plan.frames;
+    g_video.fps = plan.fps;
+    g_video.png = settings.format != ExportFormat::Mp4;
+    g_video.seconds_left = plan.frames * frame_seconds;
+    g_video.ms_wait = g_video.ms_read = g_video.ms_resize = g_video.ms_write = 0;
+    g_video.hardware = false;
+  }
+  // The world runs as the World page has it (a frozen one stays frozen), slowed so that it moves on
+  // by `speed` frames' worth of the film in each frame's time.
+  // `world_step`: the seconds of the world one frame of the video shows at that frame of the film.
+  const double world_speed = g_world_speed;
+  const auto world_step = [&](double frame) {
+    const float ramp = speed_keys.empty() ? 1.0f : SampleSpeedRamp(speed_keys, frame);
+    return world_speed * std::clamp(static_cast<float>(speed) * ramp, kMinRampSpeed, kMaxRampSpeed) / plan.fps;
+  };
+  g_export_scale.store(static_cast<float>(world_step(plan.first) / frame_seconds));
+  VideoOut out;
+  out.png = settings.format != ExportFormat::Mp4;
+  out.deep = settings.format == ExportFormat::Png16Sequence;
+  out.path = path;
+  uint32_t picture_width = 0, picture_height = 0;
+  int written = 0;
+  bool cancelled = false;
+  double sum_wait = 0, sum_read = 0, sum_resize = 0, sum_write = 0;
+  std::vector<uint8_t> smaller;
+  std::vector<uint16_t> smaller_deep;
+  const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+  const Clock::time_point began = Clock::now();
+  // The file is started before the first frame: starting the graphics card's encoder took a second
+  // and a half (seen live), which the world would otherwise run through between the first frame and
+  // the second.
+  {
+    overlay::Stats stats;
+    std::string why;
+    if (!overlay::Measure(&stats, &why, nullptr, false)) {
+      error = "the game's frame could not be read (" + why + ")";
+    } else {
+      picture_width = stats.width;
+      picture_height = stats.height;
+      uint32_t w = 0, h = 0;
+      ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
+      if (!OpenVideoOut(&out, w, h, plan, settings, &why)) {
+        error = "the file could not be started (" + why + ")";
+      } else {
+        std::lock_guard<std::mutex> lock(g_video_mutex);
+        g_video.hardware = !out.png && out.mp4.hardware();
+      }
+    }
+  }
+  // The world's clock is read at every frame, and its speed is set so that it has moved on by one
+  // frame of the video when the next is placed: a frame that took longer than its share (seen live:
+  // one in ten, by some hundredths of a second) is made up for at the next.
+  int64_t clock_began = -1;
+  int64_t clock_last = -1;
+  Clock::time_point clock_began_at;
+  double world_wanted = 0;      // seconds the world should have moved when the frame being placed is placed
+  int late = 0;                 // frames that took longer than their share
+  const Clock::time_point frames_began = Clock::now();
+  Clock::time_point due = Clock::now();
+  for (int i = 0; i < plan.frames && error.empty(); ++i) {
+    if (g_video_cancel.load()) {
+      cancelled = true;
+      break;
+    }
+    const double frame = !ramped_frames.empty() ? ramped_frames[static_cast<size_t>(i)]
+                                                : std::min(static_cast<double>(plan.last), plan.first + i * plan.step);
+    const Clock::time_point placed = Clock::now();
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (!fly::Get().flying) {
+        error = "the free camera was left";
+        break;
+      }
+      if (on_path) {
+        FlyPose pose;
+        float fov = 0;
+        if (!g_path.Sample(static_cast<float>(frame / film_fps), &pose, &fov)) {
+          error = "the camera's path could not be read";
+          break;
+        }
+        const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
+        Force(pose.position, angles, fov);
+      } else if (i == 0) {
+        // No keys: the camera stays where it is, and the hands do not move it meanwhile.
+        const fly::State view = fly::Get();
+        const float angles[3] = {view.yaw, view.pitch, view.roll};
+        Force(view.position, angles, view.fov);
+      }
+      g_doc->SetTime(frame);   // the editor's playhead shows how far it is
+      Apply(false);
+    }
+    // The flight's next step takes the pose; the clock is read right after it, on the same tick.
+    const int64_t clock_now = GameClock();
+    const Clock::time_point taken = Clock::now();
+    const double step = world_step(frame);
+    float scale = static_cast<float>(step / frame_seconds);
+    if (clock_now >= 0 && clock_began < 0) {
+      clock_began = clock_now;
+      clock_began_at = taken;
+    } else if (clock_now >= 0 && i > 0) {
+      const double each = std::chrono::duration<double>(taken - clock_began_at).count() / i;
+      const double moved = (clock_now - clock_began) / 1000.0;
+      const double need = world_wanted + step - moved;   // by the time the next frame is placed
+      if (each > 0) scale = std::clamp(static_cast<float>(need / each), scale * 0.25f, scale * 2.0f);
+    }
+    if (clock_now >= 0) clock_last = clock_now;
+    world_wanted += step;
+    g_export_scale.store(scale);
+    const uint64_t placed_presents = overlay::Get().presents;
+    // A frame that took longer than its share starts the clock again from here.
+    if (Clock::now() > due + std::chrono::milliseconds(40)) {
+      due = Clock::now();
+      if (i > 0) ++late;
+    }
+    std::this_thread::sleep_until(due + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(settle_seconds)));
+    // And the game has drawn the new place a few times.
+    if (!WaitForPresents(placed_presents, kExportFramesEach, 5.0)) {
+      error = "no fresh picture for frame " + std::to_string(i + 1);
+      break;
+    }
+    const Clock::time_point settled = Clock::now();
+    overlay::Stats stats;
+    std::vector<uint8_t> pixels;
+    std::vector<uint16_t> deep;
+    std::string why;
+    if (!(out.deep ? overlay::MeasureDeep(&stats, &why, &deep) : overlay::Measure(&stats, &why, &pixels, false))) {
+      error = "the game's frame could not be read (" + why + ")";
+      break;
+    }
+    const Clock::time_point read = Clock::now();
+    if (stats.width != picture_width || stats.height != picture_height) {
+      error = "the picture changed its size";
+      break;
+    }
+    // Smaller than the picture: made so in linear light. An MP4 of the picture's size takes it as it
+    // is (the writer leaves an odd column or row out).
+    const uint8_t* frame_pixels = pixels.data();
+    const uint16_t* frame_deep = deep.data();
+    uint32_t stride = stats.width;
+    const bool resized = out.height < (stats.height & ~1u) || out.width < (stats.width & ~1u);
+    if (resized && out.deep) {
+      ShrinkRgb16(deep.data(), stats.width, stats.height, stats.width, out.width, out.height, &smaller_deep);
+      frame_deep = smaller_deep.data();
+      stride = out.width;
+    } else if (resized) {
+      ShrinkRgb(pixels.data(), stats.width, stats.height, stats.width, out.width, out.height, &smaller);
+      frame_pixels = smaller.data();
+      stride = out.width;
+    }
+    const Clock::time_point shrunk = Clock::now();
+    if (!(out.deep ? WriteVideoFrame16(&out, frame_deep, stride, written, &why)
+                   : WriteVideoFrame(&out, frame_pixels, stride, written, &why))) {
+      error = "a frame could not be written (" + why + ")";
+      break;
+    }
+    const Clock::time_point wrote = Clock::now();
+    ++written;
+    sum_wait += ms(placed, settled);
+    sum_read += ms(settled, read);
+    sum_resize += ms(read, shrunk);
+    sum_write += ms(shrunk, wrote);
+    {
+      std::lock_guard<std::mutex> lock(g_video_mutex);
+      g_video.frame = written;
+      g_video.ms_wait = sum_wait / written;
+      g_video.ms_read = sum_read / written;
+      g_video.ms_resize = sum_resize / written;
+      g_video.ms_write = sum_write / written;
+      const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
+      g_video.seconds_left = each * (plan.frames - written);
+    }
+    due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame_seconds));
+    std::this_thread::sleep_until(due);
+  }
+  // How far the world moved while the frames were made, against how long they play: the two agree
+  // when the world's speed was held.
+  if (clock_began >= 0 && clock_last > clock_began && written > 1) {
+    log::Line("video: the world moved %.3f s from the first frame to the last, which are %.3f s apart in the video "
+              "(%.3f s a frame, %d late, the game at %.1f frames a second)",
+              (clock_last - clock_began) / 1000.0, world_wanted - world_step(plan.first), frame_seconds, late, rate);
+  }
+  std::string closing;
+  const bool closed = CloseVideoOut(&out, plan, written, film_fps, speed, &closing);
+  if (!closed && error.empty()) error = "the file could not be finished (" + closing + ")";
+  // Everything back as it was: the world's speed, the camera, the playhead.
+  g_export_scale.store(-1.0f);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_exporting.store(false);
+    Unforce();
+    if (g_doc) {
+      g_doc->SetTime(time_before);
+      g_placed_time = -1;
+      Apply();
+      if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov);
+    }
+  }
+  const std::string file = FileNameOf(path);
+  const std::string what = out.png ? "frames" : "video";
+  const std::string where = SavedWhere(path, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos");
+  const double took = std::chrono::duration<double>(Clock::now() - began).count();
+  if (!error.empty()) {
+    VideoDone(false, written > 0 ? "The " + what + " stopped at frame " + std::to_string(written) + " of " +
+                                       std::to_string(plan.frames) + ": " + error + ". What was written is in " + file + "."
+                                 : "No video: " + error + ".");
+  } else if (cancelled) {
+    VideoDone(true, written > 0 ? "Stopped. The first " + std::to_string(written) + " of " + std::to_string(plan.frames) +
+                                      " frames are in " + file + " " + where + "."
+                                : "Stopped before the first frame: no video.");
+  } else {
+    char text[240];
+    std::snprintf(text, sizeof(text), " (%d frames, %ux%u, %d fps, %.1f s%s; it took %.0f s)", written, out.width, out.height,
+                  plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
+    VideoDone(true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + ".");
+  }
+}
+
+// Starts a video on its thread; false when one is being written.
+bool StartVideo(const std::string& path, const ExportSettings& settings) {
+  std::lock_guard<std::mutex> lock(g_video_mutex);
+  if (g_video.busy) return false;
+  if (g_video_thread.joinable()) g_video_thread.join();
+  g_video.busy = true;
+  g_video.frame = 0;
+  g_video.frames = 0;
+  g_video_cancel.store(false);
+  g_video_thread = std::thread([path, settings]() { WriteVideo(path, settings); });
+  return true;
+}
+
+// The plugin leaves: a video under way stops at its next frame, and both threads are waited for.
+void StopExports() {
+  g_video_cancel.store(true);
+  if (g_video_thread.joinable()) g_video_thread.join();
+  if (g_still_thread.joinable()) g_still_thread.join();
 }
 
 // --- the editor's frame ---------------------------------------------------------------------------
@@ -860,12 +1444,54 @@ void Init() {
 }
 
 void Shutdown() {
+  StopExports();
   fly::SetTick(nullptr);
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_doc) g_doc->Stop();
   g_leases.clear();
   g_make = Make{};
 }
+
+bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error) {
+  std::string to = path;
+  if (to.empty()) {
+    const std::string folder = ui::VideosFolder();
+    if (folder.empty()) {
+      *error = "Windows did not say where Documents is";
+      return false;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
+    to = folder + "\\Video " + std::to_string(now.count()) + (settings.format == ExportFormat::Mp4 ? ".mp4" : "");
+  }
+  if (!StartVideo(to, settings)) {
+    *error = "a video is being written";
+    return false;
+  }
+  return true;
+}
+
+ui::VideoNow VideoState() { return g_host.VideoState(); }
+void CancelVideo() { g_video_cancel.store(true); }
+
+bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error) {
+  std::string to = path;
+  if (to.empty()) {
+    const std::string folder = ui::StillsFolder();
+    if (folder.empty()) {
+      *error = "Windows did not say where Documents is";
+      return false;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
+    to = folder + "\\Still " + std::to_string(now.count()) + ".png";
+  }
+  if (!StartStill(to, settings)) {
+    *error = "a still is being taken";
+    return false;
+  }
+  return true;
+}
+
+ui::StillNow StillState() { return g_host.StillState(); }
 
 void FlightStarted() {
   std::lock_guard<std::mutex> lock(g_mutex);

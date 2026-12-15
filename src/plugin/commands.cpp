@@ -9,6 +9,10 @@
 #include <cstring>
 #include <vector>
 
+#include "core/export_settings.h"
+#include "core/image_file.h"
+#include "core/still_settings.h"
+#include "core/video_writer.h"
 #include "core/model_key.h"
 #include "core/png_writer.h"
 #include "core/protocol.h"
@@ -1352,6 +1356,130 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
       .Done();
 }
 
+// video export [key=value ...] [path] | video state | video cancel | video info <path> |
+// video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
+// ApplyExportOption), how the last one went, and what a written file holds.
+std::string VideoCommand(const Tokens& t) {
+  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle=<value> ...] [path] | "
+                            "video state | video cancel | video info <path> | video frame <n> <path>";
+  if (t.size() < 2) return protocol::Error(usage);
+  const auto rest = [&t](size_t from) {
+    std::string text;
+    for (size_t i = from; i < t.size(); ++i) {
+      if (!text.empty()) text.push_back(' ');
+      text += t[i];
+    }
+    return text;
+  };
+  std::string error;
+  if (t[1] == "export") {
+    ExportSettings settings;
+    size_t at = 2;
+    for (; at < t.size(); ++at) {
+      const size_t equals = t[at].find('=');
+      if (equals == std::string::npos) break;
+      if (!ApplyExportOption(std::string_view(t[at]).substr(0, equals), std::string_view(t[at]).substr(equals + 1), &settings,
+                             &error)) {
+        return protocol::Error(error);
+      }
+    }
+    if (!director::ExportVideo(rest(at), settings, &error)) return protocol::Error(error);
+  } else if (t[1] == "cancel" && t.size() == 2) {
+    director::CancelVideo();
+  } else if (t[1] == "info" && t.size() >= 3) {
+    VideoInfo info;
+    if (!ReadVideoInfo(Widen(rest(2)), &info, &error)) return protocol::Error(error);
+    return Reply()
+        .Bool("ok", true)
+        .U64("width", info.width)
+        .U64("height", info.height)
+        .Raw("fps", Number(static_cast<float>(info.fps)))
+        .Raw("seconds", Number(static_cast<float>(info.seconds)))
+        .U64("frames", info.frames)
+        .Done();
+  } else if (t[1] == "frame" && t.size() >= 4) {
+    uint64_t index = 0;
+    if (!protocol::ParseU64(t[2], &index)) return protocol::Error(usage);
+    const std::wstring video = Widen(rest(3));
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgb;
+    if (!ReadVideoFrame(video, index, &width, &height, &rgb, &error)) return protocol::Error(error);
+    const std::wstring png = video + L".frame" + std::to_wstring(index) + L".png";
+    if (!WritePngFile(png, rgb.data(), width, height, width, &error)) return protocol::Error(error);
+    double sum[3] = {};
+    for (size_t i = 0; i + 2 < rgb.size(); i += 3) {
+      for (int c = 0; c < 3; ++c) sum[c] += rgb[i + static_cast<size_t>(c)];
+    }
+    const double pixels = std::max<double>(1.0, static_cast<double>(rgb.size() / 3)) * 255.0;
+    return Reply()
+        .Bool("ok", true)
+        .Str("path", Narrow(png))
+        .U64("width", width)
+        .U64("height", height)
+        .Raw("r", Number(static_cast<float>(sum[0] / pixels)))
+        .Raw("g", Number(static_cast<float>(sum[1] / pixels)))
+        .Raw("b", Number(static_cast<float>(sum[2] / pixels)))
+        .Done();
+  } else if (t[1] != "state" || t.size() != 2) {
+    return protocol::Error(usage);
+  }
+  const ui::VideoNow video = director::VideoState();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("busy", video.busy)
+      .U64("frame", static_cast<uint64_t>(video.frame))
+      .U64("frames", static_cast<uint64_t>(video.frames))
+      .U64("serial", video.serial)
+      .Bool("failed", video.failed)
+      .Str("note", video.note)
+      .U64("fps", static_cast<uint64_t>(video.fps))
+      .Bool("png", video.png)
+      .Bool("hardware", video.hardware)
+      .Raw("seconds_left", Number(static_cast<float>(video.seconds_left)))
+      .Raw("ms_wait", Number(static_cast<float>(video.ms_wait)))
+      .Raw("ms_read", Number(static_cast<float>(video.ms_read)))
+      .Raw("ms_resize", Number(static_cast<float>(video.ms_resize)))
+      .Raw("ms_write", Number(static_cast<float>(video.ms_write)))
+      .Done();
+}
+
+// still export [key=value ...] [path] | still state: a still of the game's picture (director.h
+// ExportStill; core/still_settings.h ApplyStillOption), and how the last one went.
+std::string StillCommand(const Tokens& t) {
+  const std::string usage = "usage: still export [preset|format|height=<value> ...] [path] | still state";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  if (t[1] == "export") {
+    StillSettings settings;
+    size_t at = 2;
+    for (; at < t.size(); ++at) {
+      const size_t equals = t[at].find('=');
+      if (equals == std::string::npos) break;
+      if (!ApplyStillOption(std::string_view(t[at]).substr(0, equals), std::string_view(t[at]).substr(equals + 1), &settings,
+                            &error)) {
+        return protocol::Error(error);
+      }
+    }
+    std::string path;
+    for (size_t i = at; i < t.size(); ++i) {
+      if (!path.empty()) path.push_back(' ');
+      path += t[i];
+    }
+    if (!director::ExportStill(path, settings, &error)) return protocol::Error(error);
+  } else if (t[1] != "state" || t.size() != 2) {
+    return protocol::Error(usage);
+  }
+  const ui::StillNow still = director::StillState();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("busy", still.busy)
+      .U64("serial", still.serial)
+      .Bool("failed", still.failed)
+      .Str("note", still.note)
+      .Str("path", still.path)
+      .Done();
+}
+
 // mission [state] | hold | run: the game's mission, held (ended and not started again) or let run.
 std::string MissionCommand(const Tokens& t) {
   const std::string usage = "usage: mission [state] | hold | run";
@@ -1529,6 +1657,8 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "cast") return CastCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);
+  if (name == "video") return VideoCommand(t);
+  if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);
   if (name == "log") {
     if (t.size() != 2) return protocol::Error("usage: log <text>");

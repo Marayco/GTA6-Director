@@ -113,8 +113,8 @@ bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = null
 // video's frames at their best.
 bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16);
 
-// The depth of the frame, as the game tagged it for DLSS (plugin/sl_tap.h, which must be on),
-// copied out on the presenting thread before the frame is presented.
+// The depth of a frame. Not read in this game yet (MeasureDepth says so): frame generation is off
+// under Vodka, so the host hands Streamline no depth to take a copy of.
 struct DepthStats {
   uint32_t width = 0;          // of the part in use (the tag's extent)
   uint32_t height = 0;
