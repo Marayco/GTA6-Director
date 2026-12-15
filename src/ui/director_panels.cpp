@@ -2089,6 +2089,24 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   const bool open = settings_.perform_open;
   const std::vector<StageCue> cues = stage.ready ? host_->StageCues() : std::vector<StageCue>{};
+  // A game with no cues of its own (GTA VI: every scene is in the animation browser) has nothing to
+  // list here. What is left of the section is the one thing wanted at once: the button that ends
+  // what he performs.
+  if (stage.ready && cues.empty()) {
+    perform_at_ = Rect{};
+    cues_at_ = Rect{};
+    if (!host_->Performing(soldier)) return;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    perform_at_ = Rect{at.x, at.y + px(4), row_width_, px(28)};
+    if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + px(4)), ImVec2(at.x + row_width_, at.y + px(32)),
+                   "Ends what " + name + " is performing: he stands as he did") &&
+        !stage.busy) {
+      host_->StageStop(soldier);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(40)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
+    return;
+  }
   const std::string aside = open || !stage.ready ? std::string() : std::to_string(cues.size()) + " cues";
   cues_at_ = Rect{};
   if (FoldSection("Perform", open, aside, &perform_at_)) {
@@ -2190,7 +2208,7 @@ void DirectorUi::DrawAnimations() {
   Section("Animations", false);
   const ImVec2 at = ImGui::GetCursorScreenPos();
   list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(at.x, at.y + px(2)), color::kTextFaint, ClipStatus().c_str());
-  if (anims_.read && !anims_.reading &&
+  if (anims_.read && !anims_.reading && !anims_.scenes &&
       CaptionButton("##find-again", "Find again", ImVec2(at.x + row_width_, at.y - px(2)),
                     "Reads the level's clips again, after the level changed")) {
     ReadClipsAgain();

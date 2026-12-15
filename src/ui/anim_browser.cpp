@@ -19,6 +19,8 @@ namespace {
 
 // While the browser is open the host gives every clip; else only how many there are.
 constexpr size_t kAllClips = 100000;
+// How long a scene is on the timeline when it is put there.
+constexpr float kSceneSeconds = 6.0f;
 
 // A section's or a folder's key among the unfolded ones: folders are folded section by section.
 std::string FoldKey(int section, const std::string& path) { return std::to_string(section) + "|" + path; }
@@ -102,6 +104,7 @@ void DirectorUi::NameCues(const std::vector<StageCue>& cues) {
 std::string DirectorUi::ClipStatus() const {
   if (anims_.reading) return "Finding the level's clips\xE2\x80\xA6 " + Format("%.0f%%", anims_.progress * 100.0);
   if (!anims_.read) return {};
+  if (anims_.scenes) return std::to_string(anims_.total) + (anims_.total == 1 ? " scene" : " scenes");
   return std::to_string(anims_.total) + (anims_.total == 1 ? " clip in this level" : " clips in this level");
 }
 
@@ -197,6 +200,9 @@ void DirectorUi::PutClipOnTimeline(const AnimInfo& clip, int start) {
   StageCue cue;
   cue.name = clip.name;
   cue.seconds = clip.sixtieths > 0 ? static_cast<float>(clip.sixtieths) / 60.0f : 0.0f;
+  // A scene has no length of its own: it plays until it is stopped. It starts with room for its way
+  // in and a little of it, and is made as long as it should be on the timeline.
+  if (cue.seconds <= 0 && IsScenePath(clip.name)) cue.seconds = kSceneSeconds;
   cue.loops = ClipLoops(clip.name);
   AddClip(actor->id, cue, start);
 }
@@ -243,8 +249,8 @@ void DirectorUi::PrepareBrowser() {
   std::fill(std::begin(browser_section_matches_), std::end(browser_section_matches_), size_t{0});
   browser_matching_ = 0;
   const std::string filter = FilterWithChips(anim_filter_, browser_chips_);
-  const bool curated = browser_fit_ == 0;
-  const bool partial = browser_fit_ >= 2, every_rig = browser_fit_ >= 3;
+  const bool curated = browser_fit_ == 0 && !anims_.scenes;
+  const bool partial = browser_fit_ >= 2 || anims_.scenes, every_rig = browser_fit_ >= 3 || anims_.scenes;
   for (size_t i = 0; i < anims_.shown.size(); ++i) {
     const AnimInfo& clip = anims_.shown[i];
     if (curated && !ClipCurated(clip.name, clip.sixtieths)) continue;
@@ -300,7 +306,7 @@ void DirectorUi::DrawAnimBrowser() {
     const float title_end = window_min.x + px(16) + TextWidth(fonts_.title, "Animations") + px(14);
     const std::string status = ClipStatus();
     float right = area.right() - px(36);
-    if (anims_.can_read && anims_.read && !anims_.reading) {
+    if (anims_.can_read && anims_.read && !anims_.reading && !anims_.scenes) {
       const float again = TextWidth(fonts_.caption, "Find again") + px(12);
       if (CaptionButton("##find-again", "Find again", ImVec2(right, window_min.y + std::round((strip - fonts_.caption->FontSize - px(8)) * 0.5f)),
                         "Reads the level's clips again, after the level changed")) {
@@ -330,7 +336,8 @@ void DirectorUi::DrawAnimBrowser() {
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + height * 0.5f), px(14), color::kTextDim);
     if (anim_filter_.empty() && !active) {
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(min.x + px(30), min.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
-                    color::kTextFaint, "Search: reload, idle, vault, HK433\xE2\x80\xA6");
+                    color::kTextFaint,
+                    anims_.scenes ? "Search: dance, sofa, cellphone\xE2\x80\xA6" : "Search: reload, idle, vault, HK433\xE2\x80\xA6");
     }
     ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
     PushWellStyle(px(8), height);
@@ -340,7 +347,8 @@ void DirectorUi::DrawAnimBrowser() {
     PopWellStyle();
     y = max.y + px(8);
   }
-  y += DrawFitChoice(ImVec2(area.x, y), area.w) + px(6);
+  // Scenes are not made for a rig: there is nothing to fit, and every one is offered.
+  if (!anims_.scenes) y += DrawFitChoice(ImVec2(area.x, y), area.w) + px(6);
   y += DrawChips(ImVec2(area.x, y), area.w) + px(8);
 
   // Sections and folders on the left, clips on the right, the chosen clip along the bottom.
@@ -411,6 +419,7 @@ float DirectorUi::DrawFitChoice(ImVec2 min, float width) {
     if (clicked) browser_fit_ = i;
     x += cell;
   }
+  boxes_["browser:fit"] = Rect{min.x, min.y, width, height};
   return height;
 }
 
@@ -422,7 +431,7 @@ float DirectorUi::DrawChips(ImVec2 min, float width) {
   const float gap = px(5);
   float x = min.x, y = min.y;
   int index = 0;
-  for (const std::string& chip : ClipChips()) {
+  for (const std::string& chip : anims_.scenes ? SceneChips() : ClipChips()) {
     const float w = TextWidth(fonts_.caption, chip) + px(16);
     if (x > min.x && x + w > min.x + width) {
       x = min.x;
@@ -435,6 +444,7 @@ float DirectorUi::DrawChips(ImVec2 min, float width) {
     const bool clicked = ImGui::InvisibleButton("##chip", ImVec2(w, height));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
+    NoteBox("chip:" + chip);
     list->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + height), chosen ? color::kRaised : hovered ? color::kInsetHover : color::kInset,
                         height * 0.5f);
     if (chosen) list->AddRect(ImVec2(x, y), ImVec2(x + w, y + height), color::Accent(), height * 0.5f, 0, Pixel());
@@ -514,7 +524,7 @@ void DirectorUi::DrawFolderTree(float width) {
     EtchH(list, first.x + px(8), first.x + width - px(8), after.y + px(4));
     ImGui::Dummy(ImVec2(width, px(9)));
   }
-  row(-1, {}, "Every clip", 0, browser_matching_, false);
+  row(-1, {}, anims_.scenes ? "Every scene" : "Every clip", 0, browser_matching_, false);
   for (int s = 0; s < kClipSections && static_cast<size_t>(s) < browser_trees_.size(); ++s) {
     const std::vector<ClipFolderNode>& tree = browser_trees_[static_cast<size_t>(s)];
     if (tree.empty() && browser_section_matches_[s] == 0) continue;
@@ -763,7 +773,8 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   if (browser_chosen_.id == 0) {
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(2), min.y + px(14)), color::kTextFaint,
-                  "Choose a clip, then play it on the actor or put it on his track.");
+                  anims_.scenes ? "Choose a scene, then play it on the actor or put it on his track."
+                                : "Choose a clip, then play it on the actor or put it on his track.");
     return;
   }
   uint64_t soldier = 0;

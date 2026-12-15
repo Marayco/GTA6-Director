@@ -6,3 +6,5 @@ PORTRAITS RCDATA "portraits.bin"
 VEHICLE_PREVIEWS RCDATA "vehicle_previews.bin"
 // The ped models of the game, by category (data/peds.txt; src/plugin/cast_list.h reads it).
 PEDS RCDATA "peds.txt"
+// The game's scenario animations (data/scenarios.txt; src/core/scene_list.h reads it).
+SCENES RCDATA "scenarios.txt"

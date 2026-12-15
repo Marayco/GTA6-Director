@@ -70,10 +70,14 @@ std::string ClipShortName(const std::string& name) {
   return name.substr(slash + 1);
 }
 
+bool IsScenePath(const std::string& name) { return name.compare(0, 7, "Scenes/") == 0; }
+
 std::string ClipFolder(const std::string& name) {
   const size_t slash = name.rfind('/');
   if (slash == std::string::npos) return {};
   std::string folder = name.substr(0, slash);
+  // A scene's folder is its group: the section is already called Scenes.
+  if (IsScenePath(name)) return folder.size() > 7 ? folder.substr(7) : std::string();
   const std::string root(kRoot, sizeof(kRoot) - 2);   // "Animations", without its slash
   if (folder == root) return {};
   if (folder.compare(0, sizeof(kRoot) - 1, kRoot) == 0) folder.erase(0, sizeof(kRoot) - 1);
@@ -118,6 +122,7 @@ std::string ClipLengthText(int sixtieths) {
 }
 
 ClipSection SectionOf(const std::string& name) {
+  if (IsScenePath(name)) return ClipSection::Scenes;
   const std::string folder = ClipFolder(name) + "/";
   const std::string clip = ClipShortName(name);
   const auto starts = [](const std::string& text, const char* with) { return text.compare(0, std::strlen(with), with) == 0; };
@@ -137,6 +142,7 @@ const char* SectionLabel(ClipSection section) {
     case ClipSection::AiCues: return "AI cues";
     case ClipSection::Weapons: return "Weapons";
     case ClipSection::FirstPerson: return "First person";
+    case ClipSection::Scenes: return "Scenes";
     case ClipSection::Other: break;
   }
   return "Other";
@@ -175,6 +181,14 @@ const std::vector<std::string>& ClipChips() {
       "Stand", "Crouch", "Prone",                                                            // stance
       "Idle", "Walk", "Run", "Sprint", "Reload", "React", "Explosion", "Fire", "Gesture",     // action
       "Fwd", "Bwd", "Left", "Right", "From_Front", "From_Back"};                             // direction
+  return chips;
+}
+
+const std::vector<std::string>& SceneChips() {
+  static const std::vector<std::string> chips = {
+      "Stand", "Sit", "Lean", "Lying", "Kneel",                                         // how
+      "Dance", "Drink", "Smoke", "Eat", "Cellphone", "Carry", "Read", "Drunk",          // what
+      "Chair", "Sofa", "Bench", "Stool", "Bar", "Table", "Wall", "Railing", "Ledge", "Ground"};   // where
   return chips;
 }
 
@@ -234,6 +248,7 @@ std::vector<ClipFolderNode> ClipFolders(const std::vector<std::string>& names) {
 }
 
 bool ClipCurated(const std::string& name, int sixtieths) {
+  if (IsScenePath(name)) return true;
   if (sixtieths > 0 && sixtieths < 24) return false;
   if (SectionOf(name) == ClipSection::FirstPerson) return false;
   const std::string lower_name = LowerCopy(name);
@@ -452,6 +467,11 @@ bool Has(const std::vector<std::string>& words, const char* w) { return std::fin
 // The title, and the game's number (its name's last part, when all digits); -1 without one.
 std::string TitleAndNumber(const std::string& name, int* number) {
   const std::string short_name = ClipShortName(name);
+  // A scene's name is written for a person already.
+  if (IsScenePath(name)) {
+    *number = -1;
+    return short_name;
+  }
   std::vector<std::string> tokens;
   std::string token;
   for (const char c : short_name) {
@@ -666,6 +686,7 @@ std::vector<std::string> ClipTitles(const std::vector<std::string>& names) {
 }
 
 bool ClipLoops(const std::string& name) {
+  if (IsScenePath(name)) return true;
   const std::string clip = LowerCopy(ClipShortName(name));
   // Its words: what lies between the underscores, spaces and other marks of the name.
   size_t begin = 0;

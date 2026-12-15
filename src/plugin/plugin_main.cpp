@@ -26,6 +26,7 @@
 #include "plugin/last_words.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
@@ -131,6 +132,7 @@ DWORD WINAPI Worker(LPVOID) {
     cast_list::Init();
     actors::Init();
     looks::Init();
+    scenes::Init();
     fly::Init();
     director::Init();
     mission::Init();

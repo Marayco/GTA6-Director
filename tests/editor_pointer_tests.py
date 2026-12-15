@@ -1079,6 +1079,34 @@ def test_recording_an_actors_take() -> None:
     check("one undo takes the take away", walks(undone) == [])
 
 
+def test_a_game_without_cues() -> None:
+    # "actor-scenes": the stand-in's game has no cues of its own (GTA VI: every scene is in the
+    # animation browser). The Actor page lists none, and has no Perform section to fold.
+    quiet = lab("wait; wait", state="actor-scenes")
+    check("no Perform section where the game has no cues",
+          box(quiet, "perform_at") == (0, 0, 0, 0) and box(quiet, "cues_at") == (0, 0, 0, 0))
+    # While the actor performs, the button that ends it is all there is of the section.
+    playing = lab("wait; wait", state="actor-scenes-playing")
+    stop = box(playing, "perform_at")
+    check("while he performs, the button that stops him is on his page",
+          within(stop, box(playing, "properties_at")) and stop[2] - stop[0] > 150 and playing.get("performing") == 0x1001)
+    stopped = lab(f"move {(stop[0] + stop[2]) / 2:.0f},{(stop[1] + stop[3]) / 2:.0f}; down; up; wait; wait",
+                  state="actor-scenes-playing")
+    check("a click on it stops him, and the button goes",
+          stopped.get("performing") == 0 and box(stopped, "perform_at") == (0, 0, 0, 0))
+    # The browser of such a game ("browser-scenes"): scenes are not made for a rig, so there is no
+    # choice of fit, and the chips are words of scenes (in the game it offered Crouch, Prone, Reload,
+    # Explosion: the sibling game's words, 2026-12-15).
+    def boxes(result: dict) -> dict:
+        return result.get("boxes") or {}
+    clips = boxes(lab("wait; wait", state="browser-all"))
+    scenes = boxes(lab("wait; wait", state="browser-scenes"))
+    check("a level's clips have the choice of fit and the words of clips",
+          "browser:fit" in clips and "chip:Prone" in clips and "chip:Sofa" not in clips)
+    check("scenes have no choice of fit, and words of their own",
+          "browser:fit" not in scenes and "chip:Sit" in scenes and "chip:Sofa" in scenes and "chip:Prone" not in scenes)
+
+
 def test_folding_perform() -> None:
     # The performance section folds away.
     start = lab("wait", state="actor-mark")
@@ -2369,7 +2397,7 @@ def main() -> int:
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
              test_placing_a_new_actor, test_the_long_cast_list, test_giving_a_new_actor_up, test_the_catalogs_eye,
-             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice,
+             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_folding_perform, test_the_panels_edges,

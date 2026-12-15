@@ -27,6 +27,10 @@ std::string ClipLength(float frames, float fps);
 // them. Every clip is in the empty folder: the top of the tree.
 bool ClipInFolder(const std::string& name, const std::string& folder);
 
+// A scene: one of the game's scenario animations (GTA VI; core/scene_list.h), named
+// "Scenes/<group>/<name>" with the name as a person reads it ("Scenes/Dance/Stand Dance Techno Med
+// (Female, Male)"). It plays until it is told to stop, and its name is shown as it is.
+bool IsScenePath(const std::string& name);
 // Whether a film's clip names a clip of the game by its path rather than a cue of the level by its
 // name (core/film.h Clip::label): a path has a '/', a cue's name (a sequence's) none.
 bool IsClipPath(const std::string& label);
@@ -36,9 +40,9 @@ std::string ClipLengthText(int sixtieths);
 
 // The browser's sections, before its folders: a
 // person looks for a body's motion, a cinematic's, a cue's, before a folder.
-enum class ClipSection { Body, Cinematics, AiCues, Weapons, FirstPerson, Other };
-inline constexpr int kClipSections = 6;
-// By its path: first person (1P), the cinematics (Campaign/Cinematics, Cinematic), the campaign's AI
+enum class ClipSection { Body, Cinematics, AiCues, Weapons, FirstPerson, Other, Scenes };
+inline constexpr int kClipSections = 7;
+// By its path: a scene (Scenes/), first person (1P), the cinematics (Campaign/Cinematics, Cinematic), the campaign's AI
 // cues (AI_3P_...), the body holding a weapon (3P/Weapons), the body (3P), everything else.
 ClipSection SectionOf(const std::string& name);
 const char* SectionLabel(ClipSection section);
@@ -50,6 +54,8 @@ bool ClipNameLess(const std::string& a, const std::string& b);
 // The words the browser offers as chips under its search: stance, action and direction words of the
 // game's names. A chip chosen is another word every name must have (ClipMatches).
 const std::vector<std::string>& ClipChips();
+// The same for a game whose clips are scenes: what the person does in one, and what at or on.
+const std::vector<std::string>& SceneChips();
 std::string FilterWithChips(const std::string& filter, const std::vector<std::string>& chips);
 
 // Whether a clip stretched on the film past its end starts over (an idle, a loop) rather than

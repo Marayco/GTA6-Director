@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "core/actor_copy.h"
+#include "core/anim_names.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/export_settings.h"
@@ -37,6 +38,7 @@
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -288,6 +290,9 @@ struct Lease {
   bool visible = true;
   int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
   int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
+  uint32_t scene_film = 0;    // the scene (its scenario) the film has it play at the playhead; 0 for none
+  uint32_t scene_hand = 0;    // the scene the person had it play from the browser; 0 for none
+  uint32_t scene_told = 0;    // the one the ped was last told to play
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
 
@@ -672,6 +677,57 @@ class GtaHost : public ui::Host {
     now.held = now.wish && state.held;
     return now;
   }
+  // The stage: the game's scenes (plugin/scenes.h). There are no cues of a level here: every scene
+  // is in the animation browser, and the Actor page keeps only the button that stops one.
+  ui::StageNow StageState() const override {
+    ui::StageNow now;
+    now.can = now.ready = !scenes::All().empty();
+    return now;
+  }
+  ui::AnimListing Animations(const std::string& filter, size_t most) const override {
+    ui::AnimListing listing;
+    const std::vector<Scene>& all = scenes::All();
+    listing.can_read = listing.read = !all.empty();
+    listing.scenes = true;
+    listing.generation = 1;
+    for (const Scene& scene : all) {
+      // An animal's scene is no use on a person: left out until an animal can be an actor.
+      if (scene.group == "Animals") continue;
+      ++listing.total;
+      if (!ClipMatches(scene.path, filter)) continue;
+      ++listing.matching;
+      if (listing.shown.size() >= most) continue;
+      ui::AnimInfo info;
+      info.id = scene.hash;
+      info.name = scene.path;
+      listing.shown.push_back(std::move(info));
+    }
+    std::sort(listing.shown.begin(), listing.shown.end(),
+              [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return ClipNameLess(a.name, b.name); });
+    return listing;
+  }
+  // A scene is played where the actor stands.
+  int ClipTravels(const std::string&) const override { return 0; }
+  void StagePlayClip(uint64_t id, const std::string& path) override {
+    const uint32_t scene = scenes::HashOf(path);
+    for (auto& [item, lease] : g_leases) {
+      if (lease.actor != id || !scene) continue;
+      lease.scene_hand = scene;
+      lease.scene_told = 0;   // asked for again starts it again
+    }
+  }
+  bool Performing(uint64_t id) const override {
+    for (const auto& [item, lease] : g_leases) {
+      if (lease.actor == id) return lease.scene_hand != 0;
+    }
+    return false;
+  }
+  void StageStop(uint64_t id) override {
+    for (auto& [item, lease] : g_leases) {
+      if (lease.actor == id) lease.scene_hand = 0;
+    }
+  }
+
   // Not in this game yet: an actor stands on his mark, unarmed.
   bool CanArm() const override { return false; }
   bool CanWalk() const override { return false; }
@@ -989,6 +1045,35 @@ void KeepOutfits() {
   own.told = own.wish;
 }
 
+// On the script thread: each actor's ped plays the scene its row of the timeline has under the
+// playhead, or else the one the person had it play from the browser; with neither it stands still.
+// A scene cannot be posed at a moment of its own: the game plays it at the world's pace, from its
+// way in, and what the film keeps is when it starts and ends.
+void KeepScenes() {
+  if (scenes::All().empty()) return;
+  const int frame = g_doc->playhead();
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const Item* item = ActorItem(item_id);
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    uint32_t film = 0;
+    for (const Clip& clip : item->clips) {
+      if (frame >= clip.start && frame < clip.start + clip.length && IsScenePath(clip.label)) film = scenes::HashOf(clip.label);
+    }
+    // A clip of the film takes over from a scene played by hand, which is over with that.
+    if (film && film != lease.scene_film) lease.scene_hand = 0;
+    lease.scene_film = film;
+    const uint32_t wanted = film ? film : lease.scene_hand;
+    if (wanted == lease.scene_told) continue;
+    if (wanted) {
+      scenes::Play(actor.ped, wanted);
+    } else {
+      scenes::Stop(actor.ped);
+    }
+    lease.scene_told = wanted;
+  }
+}
+
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
 // keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
 // depth of field on. The game is told when something changed, and once for a new camera.
@@ -1057,6 +1142,7 @@ void Tick(float seconds) {
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepCast();
   KeepOutfits();
+  KeepScenes();
   Apply();
   KeepLens();
 }

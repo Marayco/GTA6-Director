@@ -102,6 +102,18 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
   }
   const int index = clip_index_;
   const Clip& clip = actor->clips[static_cast<size_t>(index)];
+  // A scene is the game's own to play, at the world's pace and from its way in: the film keeps when
+  // it starts and when it ends, and there is no speed, direction or moment of it to choose.
+  if (IsScenePath(clip.label)) {
+    Section("Timing", false);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const std::string text = TitleOf(clip.label) + ", " + Format("%.1f s", static_cast<double>(clip.length) / fps) +
+                             ". The game plays a scene at its own pace: " + name +
+                             " goes into it where the clip starts and out of it where the clip ends.";
+    Note(fonts_.caption, at.x, at.y, row_width_, text.c_str());
+    ImGui::Dummy(ImVec2(row_width_, px(6)));
+    return;
+  }
   // Reset: as the game plays it.
   if (Section("Timing", true)) {
     Clip plain = clip;

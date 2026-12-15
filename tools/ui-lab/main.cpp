@@ -910,7 +910,9 @@ class LabHost : public ui::Host {
     out.ready = true;
     return out;
   }
+  bool no_cues_ = false;   // the stand-in's game has no cues of its own: what an actor plays is in the browser
   std::vector<ui::StageCue> StageCues() const override {
+    if (no_cues_) return {};
     return {{"AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash", 3.17f, true},
             {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Back_01", 1.6f, false},
             {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01", 1.5f, false},
@@ -922,6 +924,9 @@ class LabHost : public ui::Host {
   }
   // The actor the lab pretends is performing (the Stop button shows for him).
   bool Performing(uint64_t id) const override { return id == performing_; }
+  void StageStop(uint64_t id) override {
+    if (id == performing_) performing_ = 0;
+  }
   uint64_t performing_ = 0;
   // The catalog: the kinds of soldier a level makes, and a booth that is the lab's own picture.
   // The kinds are the Prologue's, by the names and the kits the game lists them with.
@@ -1266,6 +1271,7 @@ class LabHost : public ui::Host {
     ui::AnimListing out;
     out.can_read = true;
     out.read = true;
+    out.scenes = no_cues_;
     out.total = clips_.size();
     for (const ui::AnimInfo& clip : clips_) {
       if (!ClipMatches(clip.name, filter)) continue;
@@ -1449,7 +1455,12 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     std::string error;
     host->SetCalm(true, &error);
   }
-  if (state == "actor" || state == "actors" || state == "actor-outfits") {
+  // "actor-scenes": the stand-in's game has no cues of its own (GTA VI). "actor-scenes-playing": and
+  // Actor 1 performs something the person started.
+  // "browser-scenes": and the animation browser open, as for a game whose clips are its scenes.
+  if (state == "actor-scenes" || state == "actor-scenes-playing" || state == "browser-scenes") host->no_cues_ = true;
+  if (state == "actor-scenes-playing") host->performing_ = 0x1001;
+  if (state == "actor" || state == "actors" || state == "actor-outfits" || state == "actor-scenes" || state == "actor-scenes-playing") {
     // Two actors taken into the film, the second hidden on its page; the selection stays on the
     // camera, as adding one leaves it.
     const int selected = doc->selected_id();
@@ -1499,7 +1510,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->view_.pitch = -0.12f;
     host->view_.roll = 0.0f;
   }
-  if (state == "actor" || state == "actor-outfits" || state == "actor-empty" || state == "actor-mark" || state == "actor-walk" || state == "actor-walk-keys" || state == "actor-walk-death") editor->ShowPage(ui::DirectorUi::Page::Actor);
+  if (state == "actor" || state == "actor-outfits" || state == "actor-scenes" || state == "actor-scenes-playing" ||
+      state == "actor-empty" || state == "actor-mark" || state == "actor-walk" || state == "actor-walk-keys" || state == "actor-walk-death") editor->ShowPage(ui::DirectorUi::Page::Actor);
   // Cameras that work with an actor (core/camera_rig.h), on the Camera page: Actor 1 on a mark ahead of
   // Camera 1's keys, Actor 2 without one. "camera-watch", "camera-follow", "camera-eyes": Camera 1 works
   // with Actor 1 so. "camera-rig-own": the actors are there, the camera is its own. "camera-rig-empty":
@@ -1846,7 +1858,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->ShowPage(ui::DirectorUi::Page::Actor);
     editor->OpenBrowser("3P/Traversal", host->ClipEndingIn("A_3P_Vault_High_01"));
   }
-  if (state == "browser-all") {
+  if (state == "browser-all" || state == "browser-scenes") {
     editor->ShowPage(ui::DirectorUi::Page::Actor);
     editor->OpenBrowser();
   }
@@ -2348,6 +2360,7 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"catalog_search\":\"" + editor.catalog_search() + "\"" +
                                      ",\"outfit_at\":" + place(editor.outfit_list()) + ",\"outfit_previous_at\":" +
                                      place(editor.outfit_previous()) + ",\"outfit_next_at\":" + place(editor.outfit_next()) +
+                                     ",\"performing\":" + std::to_string(host.performing_) +
                                      ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,"

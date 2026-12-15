@@ -340,6 +340,8 @@ struct AnimListing {
   size_t total = 0;           // clips found
   size_t matching = 0;        // of those, how many match the filter
   uint64_t generation = 0;    // goes up each time a reading's clips are kept
+  bool scenes = false;        // they are the game's scenes (core/scene_list.h), a list that comes with the
+                              // editor: nothing to read again, no rig to fit, and words of their own as chips
   std::vector<AnimInfo> shown;   // the first of the matching ones, in name order
 };
 

@@ -233,7 +233,8 @@ if ($wantPlugin -or $wantUi) {
   # The ped models the catalog lists (data\peds.txt) go in beside them.
   $data = Join-Path $root 'data'
   $peds = Join-Path $data 'peds.txt'
-  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds)
+  $scenes = Join-Path $data 'scenarios.txt'
+  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes)
 }
 
 # Dear ImGui is third-party code, built with its own warning level. The plugin draws with the
