@@ -1,0 +1,59 @@
+#pragma once
+
+// The film's cast in the game: the peds this director made.
+//
+// A ped is asked for from any thread and made on the game's script thread over some frames
+// (plugin/spawn.h). Once it is there it is shown, made the director's own (the game does not take
+// it away), told to stand still and kept on its mark. Places are in the director's space
+// (plugin/game.h), headings in radians.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "plugin/natives.h"
+
+namespace gta6d::actors {
+
+struct Actor {
+  uint64_t id = 0;            // the director's own number for it, never used twice
+  std::string model;          // the model's name, such as "cs_abel"
+  natives::Entity ped;
+  float mark[3] = {};         // where the director keeps it, at the feet
+  float heading = 0;
+  float position[3] = {};     // where the game has it now, at the feet
+  bool visible = true;
+  bool there = false;         // the game still has it
+};
+
+// How the last ask went.
+struct Making {
+  bool can = false;           // the game's scripts run and this build can make peds
+  bool busy = false;
+  uint64_t serial = 0;        // counts finished asks
+  bool failed = false;
+  std::string note;
+  uint64_t actor = 0;         // the actor made
+  std::string model;
+};
+
+// Adds the cast's step to the script tick. Before script_tick::Install.
+void Init();
+// Asks for a ped of this model with its feet at `place`. Returns at once: State says how it went.
+// With `grounded` false the ped is put on the ground under the place.
+bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error);
+Making State();
+std::vector<Actor> List();
+bool Find(uint64_t id, Actor* out);
+// A new mark. False for an actor there is none of.
+bool Move(uint64_t id, const float place[3], float heading);
+bool SetVisible(uint64_t id, bool visible);
+// Takes it out of the game. Done on the next tick.
+bool Remove(uint64_t id);
+// Takes every ped out, on the script thread, waiting for it (the plugin is leaving).
+void RemoveAllNow();
+
+// How far a ped's own place (its middle) is above its feet, as measured on the last ped made.
+float FeetBelow();
+
+}  // namespace gta6d::actors

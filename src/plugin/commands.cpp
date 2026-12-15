@@ -1,0 +1,1402 @@
+#include "plugin/commands.h"
+
+#include <tlhelp32.h>
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "core/model_key.h"
+#include "core/png_writer.h"
+#include "core/protocol.h"
+#include "plugin/actors.h"
+#include "plugin/cast_list.h"
+#include "plugin/director.h"
+#include "plugin/fly.h"
+#include "plugin/free_camera.h"
+#include "plugin/game.h"
+#include "plugin/game_image.h"
+#include "plugin/game_input.h"
+#include "plugin/log.h"
+#include "plugin/natives.h"
+#include "plugin/overlay.h"
+#include "plugin/script_tick.h"
+#include "plugin/spawn.h"
+#include "xhook/core/memory.hpp"
+
+namespace gta6d {
+namespace {
+
+using protocol::Reply;
+using Tokens = std::vector<std::string>;
+
+constexpr size_t kMaxRead = 1u << 20;
+constexpr size_t kMaxString = 4096;
+constexpr size_t kPage = 4096;
+// How long a command waits for the game's scripts to run its part.
+constexpr uint32_t kTickWaitMs = 3000;
+
+std::string Narrow(const std::wstring& wide) {
+  if (wide.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                    nullptr, 0, nullptr, nullptr);
+  std::string out(static_cast<size_t>(n > 0 ? n : 0), '\0');
+  if (n > 0) {
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), n,
+                        nullptr, nullptr);
+  }
+  return out;
+}
+
+std::wstring Widen(const std::string& text) {
+  if (text.empty()) return {};
+  const int n =
+      MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  std::wstring out(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+  if (n > 0) {
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
+  }
+  return out;
+}
+
+// An address is a number, "game+<offset>" for the game's image, "exe+<offset>" for the layer's own
+// executable, or "<module>+<offset>".
+bool ResolveAddress(const Context& context, const std::string& text, uintptr_t* out,
+                    std::string* error) {
+  protocol::AddressExpr expr;
+  if (!protocol::ParseAddress(text, &expr)) {
+    *error = "bad address: " + text;
+    return false;
+  }
+  uintptr_t base = 0;
+  if (!expr.module.empty()) {
+    if (expr.module == "game") {
+      base = context.game.base;
+    } else if (expr.module == "exe") {
+      base = context.exe.base;
+    } else {
+      base = reinterpret_cast<uintptr_t>(GetModuleHandleW(Widen(expr.module).c_str()));
+    }
+    if (!base) {
+      *error = "module not loaded: " + expr.module;
+      return false;
+    }
+  }
+  *out = base + static_cast<uintptr_t>(expr.offset);
+  return true;
+}
+
+bool ParseCount(const Tokens& t, size_t index, uint64_t fallback, uint64_t* out) {
+  if (index >= t.size()) {
+    *out = fallback;
+    return true;
+  }
+  return protocol::ParseU64(t[index], out);
+}
+
+std::string Ping(const Context& context) {
+  return Reply()
+      .Bool("ok", true)
+      .U64("pid", context.pid)
+      .Str("plugin", kPluginVersion)
+      .U64("protocol", protocol::kProtocolVersion)
+      .Done();
+}
+
+std::string Modules() {
+  HANDLE snap = INVALID_HANDLE_VALUE;
+  for (int attempt = 0; attempt < 8 && snap == INVALID_HANDLE_VALUE; ++attempt) {
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
+    if (snap == INVALID_HANDLE_VALUE && GetLastError() != ERROR_BAD_LENGTH) break;
+  }
+  if (snap == INVALID_HANDLE_VALUE) return protocol::Error("module snapshot failed");
+  std::string list = "[";
+  MODULEENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = Module32FirstW(snap, &entry); more; more = Module32NextW(snap, &entry)) {
+    if (list.size() > 1) list.push_back(',');
+    list += Reply()
+                .Str("name", Narrow(entry.szModule))
+                .Addr("base", reinterpret_cast<uintptr_t>(entry.modBaseAddr))
+                .Addr("size", entry.modBaseSize)
+                .Done();
+  }
+  CloseHandle(snap);
+  list.push_back(']');
+  return Reply().Bool("ok", true).Raw("modules", list).Done();
+}
+
+std::string Read(const Context& context, const Tokens& t) {
+  if (t.size() != 3) return protocol::Error("usage: r <address> <length>");
+  uintptr_t address = 0;
+  uint64_t length = 0;
+  std::string error;
+  if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
+  if (!protocol::ParseU64(t[2], &length) || length == 0 || length > kMaxRead) {
+    return protocol::Error("length must be 1..1048576");
+  }
+  std::vector<uint8_t> buffer(static_cast<size_t>(length));
+  if (!xhook::memory::ReadSafe(address, buffer.data(), buffer.size())) {
+    return protocol::Error("memory not readable");
+  }
+  std::string hex = protocol::ToHex(buffer.data(), buffer.size());
+  // Wipe the raw copy before the buffer is freed, so a later `find` for the same bytes does
+  // not report this leftover as if it were game memory.
+  SecureZeroMemory(buffer.data(), buffer.size());
+  return Reply().Bool("ok", true).Addr("addr", address).Str("hex", hex).Done();
+}
+
+std::string Write(const Context& context, const Tokens& t) {
+  if (t.size() != 3) return protocol::Error("usage: w <address> <hex bytes>");
+  uintptr_t address = 0;
+  std::string error;
+  std::vector<uint8_t> bytes;
+  if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
+  if (!protocol::ParseHexBytes(t[2], &bytes)) return protocol::Error("bad hex bytes");
+  if (!xhook::memory::WriteSafe(address, bytes.data(), bytes.size())) {
+    return protocol::Error("memory not writable");
+  }
+  return Reply().Bool("ok", true).Addr("addr", address).U64("written", bytes.size()).Done();
+}
+
+std::string ReadString(const Context& context, const Tokens& t) {
+  if (t.size() < 2 || t.size() > 3) return protocol::Error("usage: str <address> [max]");
+  uintptr_t address = 0;
+  uint64_t limit = 0;
+  std::string error;
+  if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
+  if (!ParseCount(t, 2, 256, &limit) || limit == 0 || limit > kMaxString) {
+    return protocol::Error("max must be 1..4096");
+  }
+  std::string text;
+  bool terminated = false;
+  uintptr_t cursor = address;
+  while (text.size() < limit && !terminated) {
+    // Read up to the end of the current page so a string ending near an unmapped page works.
+    size_t chunk = kPage - (cursor & (kPage - 1));
+    if (chunk > limit - text.size()) chunk = static_cast<size_t>(limit - text.size());
+    char buffer[kPage];
+    if (!xhook::memory::ReadSafe(cursor, buffer, chunk)) {
+      if (text.empty()) return protocol::Error("memory not readable");
+      break;
+    }
+    const void* nul = std::memchr(buffer, 0, chunk);
+    const size_t take = nul ? static_cast<size_t>(static_cast<const char*>(nul) - buffer) : chunk;
+    text.append(buffer, take);
+    terminated = nul != nullptr;
+    cursor += chunk;
+    SecureZeroMemory(buffer, chunk);
+  }
+  std::string reply = Reply()
+                          .Bool("ok", true)
+                          .Addr("addr", address)
+                          .Str("text", text)
+                          .Bool("terminated", terminated)
+                          .Done();
+  SecureZeroMemory(text.data(), text.size());
+  return reply;
+}
+
+const char* StateName(DWORD state) {
+  switch (state) {
+    case MEM_COMMIT: return "commit";
+    case MEM_RESERVE: return "reserve";
+    case MEM_FREE: return "free";
+  }
+  return "unknown";
+}
+
+const char* TypeName(DWORD type) {
+  switch (type) {
+    case MEM_IMAGE: return "image";
+    case MEM_MAPPED: return "mapped";
+    case MEM_PRIVATE: return "private";
+  }
+  return "none";
+}
+
+std::string Query(const Context& context, const Tokens& t) {
+  if (t.size() != 2) return protocol::Error("usage: q <address>");
+  uintptr_t address = 0;
+  std::string error;
+  if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (VirtualQuery(reinterpret_cast<const void*>(address), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+    return protocol::Error("address cannot be queried");
+  }
+  Reply reply;
+  reply.Bool("ok", true)
+      .Addr("addr", address)
+      .Addr("base", reinterpret_cast<uintptr_t>(mbi.BaseAddress))
+      .Addr("alloc_base", reinterpret_cast<uintptr_t>(mbi.AllocationBase))
+      .Addr("size", mbi.RegionSize)
+      .Str("state", StateName(mbi.State))
+      .Str("type", TypeName(mbi.Type))
+      .Addr("protect", mbi.Protect);
+  xhook::target::ModuleInfo owner;
+  if (mbi.Type == MEM_IMAGE && xhook::target::QueryModuleByAddress(address, &owner)) {
+    reply.Str("module", owner.name).Addr("rva", address - owner.base);
+  }
+  return reply.Done();
+}
+
+std::string Scan(const Context& context, const Tokens& t) {
+  if (t.size() < 2 || t.size() > 4) {
+    return protocol::Error("usage: scan <pattern> [section] [max]");
+  }
+  uint64_t max_hits = 0;
+  if (!ParseCount(t, 3, 16, &max_hits) || max_hits == 0 || max_hits > 4096) {
+    return protocol::Error("max must be 1..4096");
+  }
+  std::vector<xhook::target::PatternByte> parsed;
+  if (!xhook::target::ParsePattern(t[1], &parsed) || parsed.empty()) {
+    return protocol::Error("bad pattern");
+  }
+  // The game's image when there is one: that is where the patterns are.
+  xhook::target::ModuleInfo module = context.exe;
+  if (context.game.base && !xhook::target::QueryModuleByAddress(context.game.base, &module)) {
+    return protocol::Error("the game's image cannot be read");
+  }
+  const char* section = t.size() > 2 && t[2] != "*" ? t[2].c_str() : nullptr;
+  const auto hits = xhook::target::ScanModuleSection(module, t[1], section, static_cast<size_t>(max_hits));
+  std::string list = "[";
+  for (const uintptr_t hit : hits) {
+    if (list.size() > 1) list.push_back(',');
+    list += "\"" + xhook::HexAddress(hit) + "\"";
+  }
+  list.push_back(']');
+  return Reply().Bool("ok", true).U64("count", hits.size()).Raw("hits", list).Done();
+}
+
+enum class RegionKind { ReadWrite, Private, Image, Any };
+
+bool RegionWanted(const MEMORY_BASIC_INFORMATION& mbi, RegionKind kind) {
+  if (mbi.State != MEM_COMMIT) return false;
+  if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return false;
+  const DWORD protect = mbi.Protect & 0xFF;
+  const bool writable = protect == PAGE_READWRITE || protect == PAGE_WRITECOPY ||
+                        protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
+  const bool readable = writable || protect == PAGE_READONLY || protect == PAGE_EXECUTE_READ;
+  switch (kind) {
+    case RegionKind::ReadWrite: return writable;
+    case RegionKind::Private: return writable && mbi.Type == MEM_PRIVATE;
+    case RegionKind::Image: return readable && mbi.Type == MEM_IMAGE;
+    case RegionKind::Any: return readable;
+  }
+  return false;
+}
+
+// find <hex> [max] [align] [kind]: searches committed memory for a byte sequence, for
+// example an object's vtable pointer. The needle and the read buffer live in one private
+// allocation that the walk skips, and so is this thread's stack, so the search never reports
+// its own copies. Text replies are the one exception: a `str` reply holds the text it read,
+// so a search for that same text can also find the plugin's recent reply strings.
+std::string Find(const Tokens& t) {
+  if (t.size() < 2 || t.size() > 5) {
+    return protocol::Error("usage: find <hex bytes> [max] [align] [rw|private|image|any]");
+  }
+  uint64_t max_hits = 0;
+  uint64_t align = 0;
+  if (!ParseCount(t, 2, 64, &max_hits) || max_hits == 0 || max_hits > 65536) {
+    return protocol::Error("max must be 1..65536");
+  }
+  if (!ParseCount(t, 3, 1, &align) || align == 0 || align > kPage) {
+    return protocol::Error("align must be 1..4096");
+  }
+  RegionKind kind = RegionKind::ReadWrite;
+  if (t.size() > 4) {
+    if (t[4] == "rw") kind = RegionKind::ReadWrite;
+    else if (t[4] == "private") kind = RegionKind::Private;
+    else if (t[4] == "image") kind = RegionKind::Image;
+    else if (t[4] == "any") kind = RegionKind::Any;
+    else return protocol::Error("kind must be rw, private, image or any");
+  }
+
+  constexpr size_t kChunk = 1u << 20;
+  constexpr size_t kNeedleMax = 256;
+  constexpr ULONGLONG kBudgetMs = 20000;
+  const size_t scratch_size = kPage + kChunk + kNeedleMax;
+  auto* scratch = static_cast<uint8_t*>(
+      VirtualAlloc(nullptr, scratch_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (!scratch) return protocol::Error("out of memory");
+  const uintptr_t scratch_begin = reinterpret_cast<uintptr_t>(scratch);
+  const uintptr_t scratch_end = scratch_begin + scratch_size;
+  ULONG_PTR stack_begin = 0;
+  ULONG_PTR stack_end = 0;
+  GetCurrentThreadStackLimits(&stack_begin, &stack_end);
+
+  size_t needle_size = 0;
+  {
+    std::vector<uint8_t> parsed;
+    if (!protocol::ParseHexBytes(t[1], &parsed) || parsed.size() > kNeedleMax) {
+      VirtualFree(scratch, 0, MEM_RELEASE);
+      return protocol::Error("needle must be 1..256 hex bytes");
+    }
+    needle_size = parsed.size();
+    std::memcpy(scratch, parsed.data(), needle_size);
+    SecureZeroMemory(parsed.data(), parsed.size());  // no second copy left on the heap
+  }
+  const uint8_t* needle = scratch;
+  uint8_t* buffer = scratch + kPage;
+
+  SYSTEM_INFO si{};
+  GetSystemInfo(&si);
+  uintptr_t cursor = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+  const uintptr_t limit = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+  const ULONGLONG deadline = GetTickCount64() + kBudgetMs;
+
+  std::string list = "[";
+  uint64_t count = 0;
+  uint64_t scanned = 0;
+  bool complete = true;
+
+  while (cursor < limit) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<const void*>(cursor), &mbi, sizeof(mbi)) != sizeof(mbi)) break;
+    const uintptr_t region = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    const uintptr_t region_end = region + mbi.RegionSize;
+    const bool is_own = (region < scratch_end && region_end > scratch_begin) ||
+                        (region < stack_end && region_end > stack_begin);
+    if (!is_own && RegionWanted(mbi, kind)) {
+      for (uintptr_t at = region; at < region_end; at += kChunk) {
+        if (count >= max_hits || GetTickCount64() > deadline) {
+          complete = false;
+          break;
+        }
+        // Read a chunk plus enough extra bytes to catch a match that straddles two chunks.
+        size_t want = region_end - at;
+        if (want > kChunk + needle_size - 1) want = kChunk + needle_size - 1;
+        if (want < needle_size) break;
+        if (!xhook::memory::ReadSafe(at, buffer, want)) continue;  // changed under us
+        scanned += want < kChunk ? want : kChunk;
+        const uint8_t* p = buffer;
+        const uint8_t* end = buffer + want - needle_size + 1;
+        while (p < end && count < max_hits) {
+          p = static_cast<const uint8_t*>(std::memchr(p, needle[0], static_cast<size_t>(end - p)));
+          if (!p) break;
+          const uintptr_t hit = at + static_cast<uintptr_t>(p - buffer);
+          if (hit % align == 0 && std::memcmp(p, needle, needle_size) == 0) {
+            if (list.size() > 1) list.push_back(',');
+            list += "\"" + xhook::HexAddress(hit) + "\"";
+            ++count;
+          }
+          ++p;
+        }
+      }
+      if (!complete) break;
+    }
+    if (region_end <= cursor) break;
+    cursor = region_end;
+  }
+  VirtualFree(scratch, 0, MEM_RELEASE);
+  list.push_back(']');
+  return Reply()
+      .Bool("ok", true)
+      .U64("count", count)
+      .Raw("hits", list)
+      .U64("scanned", scanned)
+      .Bool("complete", complete)
+      .Done();
+}
+
+// A number as JSON.
+std::string Number(double value) {
+  char text[48];
+  std::snprintf(text, sizeof(text), "%.4f", value);
+  return text;
+}
+
+// A finite number, the whole of the text.
+bool ParseNumber(const std::string& text, float* out) {
+  char* end = nullptr;
+  const double value = std::strtod(text.c_str(), &end);
+  if (end == text.c_str() || *end != 0 || !std::isfinite(value)) return false;
+  *out = static_cast<float>(value);
+  return true;
+}
+
+// True when `value` is null, or points at committed memory that can be read now. Guard pages
+// count as unreadable: touching one would take the guard off a thread's stack.
+bool PointsAtReadable(uint64_t value) {
+  if (value == 0) return true;
+  MEMORY_BASIC_INFORMATION info{};
+  if (!VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(value)), &info, sizeof(info))) {
+    return false;
+  }
+  if (info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
+  constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                              PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+  return (info.Protect & kReadable) != 0;
+}
+
+enum class WriteKind { kQword, kDword, kByte, kFloat, kPointer };
+
+std::string FloatText(const uint8_t* bytes) {
+  float value = 0;
+  std::memcpy(&value, bytes, sizeof(value));
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.9g", static_cast<double>(value));
+  return text;
+}
+
+// wq, wd, wb, wf, wptr: one value, typed, so no pointer or float is ever encoded by hand. The
+// reply says what was there before (to put it back) and what is there now (read back).
+std::string WriteTyped(const Context& context, const Tokens& t, WriteKind kind) {
+  static const char* const kNames[] = {"wq", "wd", "wb", "wf", "wptr"};
+  const std::string name = kNames[static_cast<int>(kind)];
+  if (t.size() != 3) return protocol::Error("usage: " + name + " <address> <value>");
+  uintptr_t address = 0;
+  std::string error;
+  if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
+
+  size_t width = 8;
+  uint64_t value = 0;
+  if (kind == WriteKind::kFloat) {
+    float number = 0;
+    if (!ParseNumber(t[2], &number)) return protocol::Error("value must be a finite number");
+    width = sizeof(number);
+    std::memcpy(&value, &number, sizeof(number));
+  } else {
+    if (!protocol::ParseU64(t[2], &value)) return protocol::Error("value must be a whole number");
+    if (kind == WriteKind::kDword) width = 4;
+    if (kind == WriteKind::kByte) width = 1;
+    if (width < 8 && value >> (width * 8) != 0) {
+      return protocol::Error("value does not fit in " + std::to_string(width) + (width == 1 ? " byte" : " bytes"));
+    }
+    if (kind == WriteKind::kPointer && !PointsAtReadable(value)) {
+      char text[96];
+      std::snprintf(text, sizeof(text), "0x%llX does not point at readable memory: nothing written",
+                    static_cast<unsigned long long>(value));
+      return protocol::Error(text);
+    }
+  }
+
+  uint8_t before[8]{};
+  uint8_t after[8]{};
+  if (!xhook::memory::ReadSafe(address, before, width)) return protocol::Error("memory not readable");
+  if (!xhook::memory::WriteSafe(address, &value, width)) return protocol::Error("memory not writable");
+  if (!xhook::memory::ReadSafe(address, after, width)) return protocol::Error("memory not readable after the write");
+
+  Reply reply;
+  reply.Bool("ok", true).Addr("addr", address);
+  if (kind == WriteKind::kFloat) {
+    reply.Str("before", FloatText(before)).Str("after", FloatText(after));
+  } else {
+    uint64_t was = 0;
+    uint64_t now = 0;
+    std::memcpy(&was, before, width);
+    std::memcpy(&now, after, width);
+    reply.Addr("before", was).Addr("after", now);
+  }
+  return reply.Done();
+}
+
+
+std::string Floats(const float* values, size_t count) {
+  std::string out = "[";
+  for (size_t i = 0; i < count; ++i) {
+    if (i) out.push_back(',');
+    out += std::isfinite(values[i]) ? Number(values[i]) : "null";
+  }
+  out.push_back(']');
+  return out;
+}
+
+std::string Info(const Context& context) {
+  return Reply()
+      .Bool("ok", true)
+      .U64("pid", context.pid)
+      .Str("exe", context.exe.name)
+      .Str("path", Narrow(context.exe.full_path))
+      .Addr("base", context.exe.base)
+      .Str("game", context.game.name)
+      .Addr("game_base", context.game.base)
+      .Addr("size_of_image", context.game.size)
+      .U64("timestamp", context.game.timestamp)
+      .Bool("supported", context.build != nullptr)
+      .Str("build", context.build ? context.build->version : "unknown")
+      .U64("natives", natives::Count())
+      .Str("plugin", kPluginVersion)
+      .U64("protocol", protocol::kProtocolVersion)
+      .Done();
+}
+
+// tick [state]: the plugin's place on the game's script thread.
+std::string TickCommand(const Tokens& t) {
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state]");
+  const script_tick::State s = script_tick::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("hooked", s.hooked)
+      .U64("ticks", s.ticks)
+      .Raw("frame", std::to_string(s.frame))
+      .Raw("script_thread", std::to_string(s.script_thread))
+      .U64("os_thread", s.os_thread)
+      .Raw("rate", Number(s.rate))
+      .Raw("seconds", Number(s.seconds))
+      .Raw("age_ms", Number(s.age_ms))
+      .U64("jobs", s.jobs)
+      .U64("faults", s.faults)
+      .Addr("last_fault", s.last_fault)
+      .U64("native_faults", natives::Faults())
+      .Addr("last_faulted_native", natives::LastFaulted())
+      .Done();
+}
+
+// One argument of a native, as text: a whole number (a cell), i:<int>, f:<float>, b:0|1,
+// v:<x>,<y>,<z> (two cells) or e:<cell>,<cell> (an entity, two cells).
+bool ParseNativeArg(const std::string& text, natives::Args* args) {
+  const auto split = [](const std::string& list) {
+    std::vector<std::string> parts;
+    size_t from = 0;
+    for (;;) {
+      const size_t comma = list.find(',', from);
+      parts.push_back(list.substr(from, comma == std::string::npos ? std::string::npos : comma - from));
+      if (comma == std::string::npos) break;
+      from = comma + 1;
+    }
+    return parts;
+  };
+  if (text.size() > 2 && text[1] == ':') {
+    const std::string rest = text.substr(2);
+    switch (text[0]) {
+      case 'i': {
+        char* end = nullptr;
+        const long value = std::strtol(rest.c_str(), &end, 0);
+        if (end == rest.c_str() || *end) return false;
+        args->I(static_cast<int32_t>(value));
+        return true;
+      }
+      case 'f': {
+        float value = 0;
+        if (!ParseNumber(rest, &value)) return false;
+        args->F(value);
+        return true;
+      }
+      case 'b':
+        if (rest != "0" && rest != "1") return false;
+        args->B(rest == "1");
+        return true;
+      case 'v': {
+        const auto parts = split(rest);
+        natives::Vec3 v;
+        if (parts.size() != 3 || !ParseNumber(parts[0], &v.x) || !ParseNumber(parts[1], &v.y) ||
+            !ParseNumber(parts[2], &v.z)) {
+          return false;
+        }
+        args->V(v);
+        return true;
+      }
+      case 'e': {
+        const auto parts = split(rest);
+        natives::Entity e;
+        if (parts.size() != 2 || !protocol::ParseU64(parts[0], &e.a) || !protocol::ParseU64(parts[1], &e.b)) return false;
+        args->E(e);
+        return true;
+      }
+      default: return false;
+    }
+  }
+  uint64_t cell = 0;
+  if (!protocol::ParseU64(text, &cell)) return false;
+  args->U(cell);
+  return true;
+}
+
+// native <id> [argument]...: calls a native on the game's script thread and says what came back.
+// native has <id>: whether this build has it, and where.
+std::string NativeCommand(const Context& context, const Tokens& t) {
+  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b>]... | native has <id>";
+  if (t.size() == 3 && t[1] == "has") {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    const uintptr_t handler = natives::HandlerOf(id);
+    Reply reply;
+    reply.Bool("ok", true).Bool("has", handler != 0);
+    if (handler) reply.Addr("handler", handler).Addr("rva", handler - context.game.base);
+    return reply.Done();
+  }
+  if (t.size() < 2) return protocol::Error(usage);
+  uint64_t id = 0;
+  if (!protocol::ParseU64(t[1], &id)) return protocol::Error(usage);
+  if (!natives::HandlerOf(id)) return protocol::Error("this build has no such native");
+  natives::Args args;
+  for (size_t i = 2; i < t.size(); ++i) {
+    if (!ParseNativeArg(t[i], &args)) return protocol::Error("bad argument: " + t[i]);
+  }
+  natives::Result result;
+  std::string error;
+  if (!script_tick::Run([&] { result = natives::Call(id, args); }, kTickWaitMs, &error)) return protocol::Error(error);
+  if (!result.ok) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "the native faulted (0x%08X)", result.fault);
+    return protocol::Error(text);
+  }
+  std::string cells = "[";
+  for (int i = 0; i < 4; ++i) {
+    if (i) cells.push_back(',');
+    cells += "\"" + xhook::HexAddress(result.cells[i]) + "\"";
+  }
+  cells.push_back(']');
+  const natives::Vec3 v = result.Vector();
+  const float vector[3] = {v.x, v.y, v.z};
+  return Reply()
+      .Bool("ok", true)
+      .Raw("cells", cells)
+      .Raw("int", std::to_string(result.Int()))
+      .Raw("float", std::isfinite(result.Float()) ? Number(result.Float()) : "null")
+      .Raw("vector", Floats(vector, 3))
+      .Done();
+}
+
+std::string ViewJson(const game::View& view) {
+  const float angles[3] = {view.yaw, view.pitch, view.roll};
+  const natives::Vec3 in_game = game::ToGame(view.position);
+  const float game_place[3] = {in_game.x, in_game.y, in_game.z};
+  return Reply()
+      .Raw("position", Floats(view.position, 3))
+      .Raw("angles", Floats(angles, 3))
+      .Raw("fov", Number(view.fov))
+      .Raw("game_position", Floats(game_place, 3))
+      .Done();
+}
+
+const char* UnitsName(game::Units units) {
+  switch (units) {
+    case game::Units::kDegrees: return "degrees";
+    case game::Units::kRadians: return "radians";
+    default: return "unknown";
+  }
+}
+
+// game [state]: the player, the game's camera and the view the frame is drawn from.
+// game units degrees|radians|unknown: the unit of the camera natives' rotations.
+std::string GameCommand(const Tokens& t) {
+  const std::string usage = "usage: game [state] | game units degrees|radians|unknown";
+  if (t.size() == 3 && t[1] == "units") {
+    if (t[2] == "degrees") game::SetCameraUnits(game::Units::kDegrees);
+    else if (t[2] == "radians") game::SetCameraUnits(game::Units::kRadians);
+    else if (t[2] == "unknown") game::SetCameraUnits(game::Units::kUnknown);
+    else return protocol::Error(usage);
+    return Reply().Bool("ok", true).Str("units", UnitsName(game::CameraUnits())).Done();
+  }
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error(usage);
+  natives::Entity player;
+  bool there = false;
+  float place[3] = {};
+  float heading = 0;
+  uint64_t model = 0;
+  game::View gameplay;
+  game::View rendered;
+  bool has_gameplay = false;
+  bool has_rendered = false;
+  std::string error;
+  const bool ran = script_tick::Run(
+      [&] {
+        player = game::Player();
+        there = game::Where(player, place, &heading);
+        model = game::ModelOf(player);
+        has_gameplay = game::GameplayView(&gameplay);
+        has_rendered = game::RenderedView(&rendered);
+      },
+      kTickWaitMs, &error);
+  if (!ran) return protocol::Error(error);
+  Reply reply;
+  reply.Bool("ok", true)
+      .Bool("player", there)
+      .Addr("player_a", player.a)
+      .Addr("player_b", player.b)
+      .Addr("model", model)
+      .Raw("position", Floats(place, 3))
+      .Raw("heading", Number(heading))
+      .Str("units", UnitsName(game::CameraUnits()))
+      .Bool("script_camera", game::camera::IsOn());
+  if (has_gameplay) reply.Raw("gameplay", ViewJson(gameplay));
+  if (has_rendered) reply.Raw("rendered", ViewJson(rendered));
+  return reply.Done();
+}
+
+bool ParseFloats(const Tokens& t, size_t from, float* out, size_t count) {
+  if (t.size() < from + count) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!ParseNumber(t[from + i], &out[i])) return false;
+  }
+  return true;
+}
+
+// cam on | cam off | cam state | cam set <x> <y> <z> <yaw> <pitch> <roll> [fov]: the director's
+// script camera, bare: made at the view the frame is drawn from, and placed by hand. Places in the
+// director's space, angles in radians.
+std::string CamCommand(const Tokens& t) {
+  const std::string usage = "usage: cam on | cam off | cam state | cam set <x> <y> <z> <yaw> <pitch> <roll> [fov]";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  std::string failed;
+  if (t[1] == "on" && t.size() == 2) {
+    const bool ran = script_tick::Run(
+        [&] {
+          game::View view;
+          if (!game::RenderedView(&view)) {
+            failed = "the game's view cannot be read";
+            return;
+          }
+          if (!game::camera::On(view, &failed) && failed.empty()) failed = "no script camera";
+        },
+        kTickWaitMs, &error);
+    if (!ran) return protocol::Error(error);
+    if (!failed.empty()) return protocol::Error(failed);
+  } else if (t[1] == "off" && t.size() == 2) {
+    if (!script_tick::Run([] {
+          game::camera::Off();
+          game::ClearFocus();
+        }, kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+  } else if (t[1] == "set" && (t.size() == 8 || t.size() == 9)) {
+    float v[7] = {0, 0, 0, 0, 0, 0, 0};
+    if (!ParseFloats(t, 2, v, t.size() - 2)) return protocol::Error(usage);
+    game::View view;
+    for (int i = 0; i < 3; ++i) view.position[i] = v[i];
+    view.yaw = v[3];
+    view.pitch = v[4];
+    view.roll = v[5];
+    view.fov = t.size() == 9 ? v[6] : 0;
+    if (!script_tick::Run([&] {
+          game::camera::Set(view);
+          game::Focus(view.position);
+        }, kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+  } else if (t[1] != "state" || t.size() != 2) {
+    return protocol::Error(usage);
+  }
+  bool on = false;
+  bool rendering = false;
+  int handle = -1;
+  game::View rendered;
+  bool has = false;
+  if (!script_tick::Run(
+          [&] {
+            on = game::camera::IsOn();
+            handle = game::camera::Handle();
+            rendering = game::camera::Rendering();
+            has = game::RenderedView(&rendered);
+          },
+          kTickWaitMs, &error)) {
+    return protocol::Error(error);
+  }
+  Reply reply;
+  reply.Bool("ok", true).Bool("on", on).Raw("handle", std::to_string(handle)).Bool("rendering", rendering);
+  if (has) reply.Raw("rendered", ViewJson(rendered));
+  return reply.Done();
+}
+
+std::string ActorJson(const actors::Actor& a) {
+  return Reply()
+      .U64("id", a.id)
+      .Str("model", a.model)
+      .Addr("ped_a", a.ped.a)
+      .Addr("ped_b", a.ped.b)
+      .Raw("mark", Floats(a.mark, 3))
+      .Raw("position", Floats(a.position, 3))
+      .Raw("heading", Number(a.heading))
+      .Bool("visible", a.visible)
+      .Bool("there", a.there)
+      .Done();
+}
+
+std::string ActorsReply() {
+  const actors::Making making = actors::State();
+  const spawn::Facts facts = spawn::Get();
+  std::string list = "[";
+  for (const actors::Actor& a : actors::List()) {
+    if (list.size() > 1) list.push_back(',');
+    list += ActorJson(a);
+  }
+  list.push_back(']');
+  return Reply()
+      .Bool("ok", true)
+      .Bool("can", making.can)
+      .Bool("busy", making.busy)
+      .U64("serial", making.serial)
+      .Bool("failed", making.failed)
+      .Str("note", making.note)
+      .U64("made", making.actor)
+      .Raw("tls_slot", std::to_string(facts.tls_slot))
+      .Addr("program", facts.program)
+      .U64("ped_token", facts.ped_token)
+      .U64("left_pinned", facts.left_pinned)
+      .Raw("actors", list)
+      .Done();
+}
+
+// actor list | actor make <model> [<x> <y> <z> [heading]] | actor move <id> <x> <y> <z> [heading] |
+// actor show <id> on|off | actor remove <id>: the peds this director made. Without a place a new
+// one stands two metres in front of the player. `make` waits until the ped is there.
+std::string ActorCommand(const Tokens& t) {
+  const std::string usage = "usage: actor list | actor make <model> [<x> <y> <z> [heading]] | "
+                            "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id>";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  if (t[1] == "list" && t.size() == 2) return ActorsReply();
+  if (t[1] == "make" && (t.size() == 3 || t.size() == 6 || t.size() == 7)) {
+    float place[3] = {};
+    float heading = 0;
+    bool grounded = true;
+    if (t.size() == 3) {
+      bool found = false;
+      if (!script_tick::Run(
+              [&] {
+                float at[3];
+                float facing = 0;
+                if (!game::Where(game::Player(), at, &facing)) return;
+                // Two metres the way the player faces, on the ground there.
+                place[0] = at[0] - std::sin(facing) * 2.0f;
+                place[1] = at[1];
+                place[2] = at[2] - std::cos(facing) * 2.0f;
+                heading = facing + 3.14159265f;
+                found = true;
+              },
+              kTickWaitMs, &error)) {
+        return protocol::Error(error);
+      }
+      if (!found) return protocol::Error("there is no player to stand it in front of");
+      grounded = false;
+    } else {
+      if (!ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
+      if (t.size() == 7 && !ParseNumber(t[6], &heading)) return protocol::Error(usage);
+    }
+    const uint64_t before = actors::State().serial;
+    if (!actors::Make(t[2], place, heading, grounded, &error)) return protocol::Error(error);
+    const ULONGLONG deadline = GetTickCount64() + 30000;
+    while (GetTickCount64() < deadline) {
+      const actors::Making making = actors::State();
+      if (!making.busy && making.serial != before) {
+        if (making.failed) return protocol::Error(making.note);
+        return ActorsReply();
+      }
+      Sleep(20);
+    }
+    return protocol::Error("the ped did not come within 30 seconds");
+  }
+  if (t[1] == "move" && (t.size() == 6 || t.size() == 7)) {
+    uint64_t id = 0;
+    float place[3] = {};
+    actors::Actor actor;
+    if (!protocol::ParseU64(t[2], &id) || !ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
+    if (!actors::Find(id, &actor)) return protocol::Error("no such actor");
+    float heading = actor.heading;
+    if (t.size() == 7 && !ParseNumber(t[6], &heading)) return protocol::Error(usage);
+    actors::Move(id, place, heading);
+    return ActorsReply();
+  }
+  if (t[1] == "show" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    if (!actors::SetVisible(id, t[3] == "on")) return protocol::Error("no such actor");
+    return ActorsReply();
+  }
+  if (t[1] == "remove" && t.size() == 3) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    if (!actors::Remove(id)) return protocol::Error("no such actor");
+    Sleep(150);
+    return ActorsReply();
+  }
+  return protocol::Error(usage);
+}
+
+// --- the director ----------------------------------------------------------------------------------
+
+std::string FlightJson() {
+  const fly::State s = fly::Get();
+  const float angles[3] = {s.yaw, s.pitch, s.roll};
+  return Reply()
+      .Bool("flying", s.flying)
+      .Bool("input", s.input)
+      .Raw("position", Floats(s.position, 3))
+      .Raw("angles", Floats(angles, 3))
+      .Raw("fov", Number(s.fov))
+      .Raw("speed", Number(s.speed))
+      .Bool("held", s.held)
+      .Bool("steering", s.steering)
+      .U64("buttons", s.buttons)
+      .U64("mouse_events", s.mouse_events)
+      .U64("key_events", s.key_events)
+      .U64("retakes", s.retakes)
+      .Bool("mouse_messages", fly::Legacy())
+      .Bool("key_messages", fly::KeyMessages())
+      .Done();
+}
+
+// freecam on | off | state: the free camera with its editor, as its key (F2) turns it on and off.
+std::string FreeCamCommand(const Tokens& t) {
+  if (t.size() != 2 || (t[1] != "on" && t[1] != "off" && t[1] != "state")) {
+    return protocol::Error("usage: freecam on | freecam off | freecam state");
+  }
+  std::string error;
+  if (t[1] == "on" && !free_camera::Enter(&error)) return protocol::Error(error);
+  if (t[1] == "off" && !free_camera::Leave(&error)) return protocol::Error(error);
+  const free_camera::State s = free_camera::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("supported", s.supported)
+      .Bool("on", s.on)
+      .U64("presses", s.presses)
+      .Str("last", s.last)
+      .Raw("flight", FlightJson())
+      .Done();
+}
+
+std::string TimingJson(const overlay::Timing& timing) {
+  return Reply()
+      .Raw("average_ms", Number(static_cast<float>(timing.average_ms)))
+      .Raw("worst_ms", Number(static_cast<float>(timing.worst_ms)))
+      .U64("runs", timing.runs)
+      .Done();
+}
+
+// ui show | hide | state | page <name> | action <id> | fault: the editor over the game's picture.
+std::string UiCommand(const Tokens& t) {
+  const std::string usage = "usage: ui show | ui hide | ui state | ui page <name> | ui action <id> | ui fault";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  if ((t[1] == "show" || t[1] == "hide") && t.size() == 2) {
+    if (!overlay::Show(t[1] == "show", &error)) return protocol::Error(error);
+    fly::Hold(t[1] == "show");
+  } else if (t[1] == "page" && t.size() == 3) {
+    if (!director::ShowPage(t[2], &error)) return protocol::Error(error);
+  } else if (t[1] == "action" && t.size() == 3) {
+    if (!director::RunAction(t[2], &error)) return protocol::Error(error);
+  } else if (t[1] == "fault" && t.size() == 2) {
+    director::FaultNextFrame();
+  } else if (t[1] != "state" || t.size() != 2) {
+    return protocol::Error(usage);
+  }
+  const overlay::State s = overlay::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("hooked", s.hooked)
+      .Bool("bound", s.bound)
+      .Bool("visible", s.visible)
+      .U64("presents", s.presents)
+      .U64("frames", s.frames)
+      .U64("skipped", s.skipped)
+      .U64("editor_faults", s.editor_faults)
+      .Addr("editor_fault", s.editor_fault)
+      .Addr("swap_chain", s.swap_chain)
+      .Addr("queue", s.queue)
+      .U64("width", s.width)
+      .U64("height", s.height)
+      .U64("buffers", s.buffers)
+      .U64("format", s.format)
+      .U64("thread", s.thread)
+      .U64("dpi", s.dpi)
+      .Raw("scale", Number(s.ui_scale))
+      .Raw("monitor", Floats(s.monitor, 4))
+      .Str("pointer", s.pointer)
+      .Raw("pointer_at", Floats(s.pointer_at, 2))
+      .Str("page", director::PageName())
+      .Str("notice", director::LastNotice())
+      .Bool("typing", director::Typing())
+      .Raw("frame", TimingJson(s.frame))
+      .Raw("render", TimingJson(s.render))
+      .U64("ticks_skipped", s.ticks_skipped)
+      .Str("problem", s.problem)
+      .Done();
+}
+
+std::string FilmReply() {
+  const director::State s = director::Get();
+  std::string keys = "[";
+  for (size_t i = 0; i < s.keys.size(); ++i) keys += (i ? "," : "") + std::to_string(s.keys[i]);
+  keys += "]";
+  std::string cast = "[";
+  bool first = true;
+  for (const ui::ActorInfo& actor : director::Actors()) {
+    if (!first) cast += ",";
+    first = false;
+    cast += Reply()
+                .U64("item", static_cast<uint64_t>(actor.item))
+                .U64("ped", actor.id)
+                .Str("name", actor.name)
+                .Bool("visible", actor.visible)
+                .Raw("position", Floats(actor.position, 3))
+                .Raw("heading", Number(actor.heading))
+                .Raw("distance", Number(actor.distance))
+                .Done();
+  }
+  cast += "]";
+  return Reply()
+      .Bool("ok", true)
+      .U64("fps", static_cast<uint64_t>(s.fps))
+      .U64("length", static_cast<uint64_t>(s.length))
+      .U64("playhead", static_cast<uint64_t>(s.playhead))
+      .Raw("time", Number(static_cast<float>(s.time)))
+      .Bool("playing", s.playing)
+      .Bool("paused", s.paused)
+      .Bool("cinematic", s.cinematic)
+      .Raw("speed", Number(s.speed))
+      .Bool("looking_through", s.looking_through)
+      .U64("camera", static_cast<uint64_t>(s.camera))
+      .Str("camera_name", s.camera_name)
+      .U64("cameras", static_cast<uint64_t>(s.cameras))
+      .Raw("keys", keys)
+      .U64("actors", static_cast<uint64_t>(s.actors))
+      .Raw("cast", cast)
+      .Raw("world_speed", Number(s.world_speed))
+      .U64("ticks", s.ticks)
+      .U64("ticks_skipped", s.ticks_skipped)
+      .U64("placed", s.placed)
+      .Done();
+}
+
+// ray <x> <y> <z> <x> <y> <z> [what]: a line through the world, in the director's space; `what` is
+// the game's own mask of the things that stop it (-1 all).
+std::string RayCommand(const Tokens& t) {
+  const std::string usage = "usage: ray <x> <y> <z> <x> <y> <z> [what]";
+  if (t.size() != 7 && t.size() != 8) return protocol::Error(usage);
+  float v[6] = {};
+  float what = -1;
+  if (!ParseFloats(t, 1, v, 6)) return protocol::Error(usage);
+  if (t.size() == 8 && !ParseNumber(t[7], &what)) return protocol::Error(usage);
+  bool found = false;
+  float hit[3] = {};
+  uint64_t entity[2] = {};
+  std::string error;
+  if (!script_tick::Run([&] { found = game::Probe(v, v + 3, hit, natives::Entity{}, static_cast<int>(what), entity); },
+                        kTickWaitMs, &error)) {
+    return protocol::Error(error);
+  }
+  return Reply()
+      .Bool("ok", true)
+      .Bool("hit", found)
+      .Raw("at", Floats(hit, 3))
+      .Str("entity_a", xhook::HexAddress(entity[0]))
+      .Str("entity_b", xhook::HexAddress(entity[1]))
+      .Done();
+}
+
+// film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
+// look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
+// remove <item>: the film, as the editor and the director's keys work it. Places in the director's
+// space; a new actor without a place stands two metres in front of the camera, on the floor there.
+std::string FilmCommand(const Tokens& t) {
+  const std::string usage =
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
+      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item>";
+  if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
+  std::string error;
+  const std::string& verb = t[1];
+  uint64_t number = 0;
+  float value = 0;
+  if (verb == "key" && t.size() == 2) {
+    if (!director::KeyHere(&error)) return protocol::Error(error);
+  } else if (verb == "unkey" && t.size() == 2) {
+    if (!director::UnkeyLast(&error)) return protocol::Error(error);
+  } else if (verb == "unkey" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    if (!director::Unkey(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "play" && t.size() == 2) {
+    if (!director::Play(&error)) return protocol::Error(error);
+  } else if (verb == "cine" && t.size() == 2) {
+    if (!director::PlayCinematic(&error)) return protocol::Error(error);
+  } else if (verb == "pause" && t.size() == 2) {
+    director::TogglePlay();
+  } else if (verb == "stop" && t.size() == 2) {
+    director::Stop();
+  } else if (verb == "seek" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    if (!director::SetPlayhead(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    if (!director::SetSpeed(value, &error)) return protocol::Error(error);
+  } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    director::SetLookingThrough(t[2] == "on");
+  } else if (verb == "length" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    if (!director::SetLength(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "clear" && t.size() == 2) {
+    director::Clear();
+  } else if (verb == "actor" && (t.size() == 3 || t.size() == 6 || t.size() == 7)) {
+    float place[3] = {};
+    float degrees = 0;
+    if (t.size() >= 6) {
+      if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
+    } else {
+      // Two metres in front of the camera, on the floor under that spot, facing the camera.
+      const fly::State camera = fly::Get();
+      if (!camera.flying) return protocol::Error("not flying: say where (x y z), or turn the free camera on");
+      place[0] = camera.position[0] - std::sin(camera.yaw) * 2.0f;
+      place[1] = camera.position[1];
+      place[2] = camera.position[2] - std::cos(camera.yaw) * 2.0f;
+      bool found = false;
+      float floor[3] = {};
+      const float from[3] = {place[0], place[1] + 0.5f, place[2]};
+      const float to[3] = {place[0], place[1] - 30.0f, place[2]};
+      if (!script_tick::Run([&] { found = game::Probe(from, to, floor, game::Player(), game::kProbeStanding); }, kTickWaitMs, &error)) {
+        return protocol::Error(error);
+      }
+      if (!found) return protocol::Error("no floor under the spot two metres in front of the camera: say where (x y z)");
+      place[1] = floor[1];
+      degrees = (camera.yaw + 3.14159265f) * 180.0f / 3.14159265f;
+    }
+    const int item = director::AddActor(t[2], place, degrees, &error);
+    if (item == 0) return protocol::Error(error);
+  } else if (verb == "move" && (t.size() == 6 || t.size() == 7) && protocol::ParseU64(t[2], &number)) {
+    float place[3] = {};
+    float degrees = 0;
+    if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
+    if (!director::MoveActor(static_cast<int>(number), place, t.size() == 7 ? &degrees : nullptr, &error)) {
+      return protocol::Error(error);
+    }
+  } else if (verb == "remove" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    if (!director::RemoveActor(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else {
+    return protocol::Error(usage);
+  }
+  return FilmReply();
+}
+
+// fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | mouse on|off |
+// keys on|off | hold on|off: the flight. `mouse` and `keys` say whether the game's windows still
+// get the mouse's and the keyboard's messages while flying.
+std::string FlyCommand(const Tokens& t) {
+  const std::string usage = "usage: fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | "
+                            "mouse on|off | keys on|off | hold on|off | raw";
+  std::string error;
+  float value = 0;
+  if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) {
+  } else if (t[1] == "raw" && t.size() == 2) {
+    const fly::RawState raw = fly::Raw();
+    std::string devices = "[";
+    for (size_t i = 0; i < raw.devices.size(); ++i) {
+      const fly::RawState::Device& d = raw.devices[i];
+      if (i) devices += ",";
+      devices += Reply()
+                     .U64("page", d.page)
+                     .U64("usage", d.usage)
+                     .Str("flags", xhook::HexAddress(d.flags))
+                     .Str("window", xhook::HexAddress(d.window))
+                     .U64("thread", d.thread)
+                     .Str("class", d.window_class)
+                     .Done();
+    }
+    devices += "]";
+    return Reply()
+        .Bool("ok", true)
+        .U64("messages", raw.messages)
+        .U64("unread", raw.unread)
+        .U64("registered", raw.registered)
+        .Raw("devices", devices)
+        .Raw("flight", FlightJson())
+        .Done();
+  } else if (t[1] == "to" && (t.size() == 5 || t.size() == 8)) {
+    float v[6] = {};
+    if (!ParseFloats(t, 2, v, t.size() - 2)) return protocol::Error(usage);
+    if (!fly::MoveTo(v, t.size() == 8 ? v + 3 : nullptr, &error)) return protocol::Error(error);
+  } else if (t[1] == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    fly::SetSpeed(value);
+  } else if (t[1] == "fov" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    if (!fly::SetFov(value)) return protocol::Error("not flying");
+  } else if (t[1] == "mouse" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    fly::SetLegacy(t[2] == "on");
+  } else if (t[1] == "keys" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    fly::SetKeyMessages(t[2] == "on");
+  } else if (t[1] == "hold" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    fly::Hold(t[2] == "on");
+  } else {
+    return protocol::Error(usage);
+  }
+  return Reply().Bool("ok", true).Raw("flight", FlightJson()).Done();
+}
+
+// input [state] | block on|off: what the game itself reads of the mouse and the keys, held back.
+std::string InputCommand(const Tokens& t) {
+  if (t.size() == 3 && t[1] == "block" && (t[2] == "on" || t[2] == "off")) {
+    game_input::Block(t[2] == "on");
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error("usage: input [state] | input block on|off");
+  }
+  const game_input::State s = game_input::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("supported", s.supported)
+      .Bool("installed", s.installed)
+      .Bool("blocked", s.blocked)
+      .Bool("locked", s.locked)
+      .U64("key_reads", s.key_reads)
+      .U64("key_reads_kept", s.key_reads_kept)
+      .U64("cursor_reads", s.cursor_reads)
+      .U64("cursor_reads_kept", s.cursor_reads_kept)
+      .U64("clips", s.clips)
+      .U64("clips_kept", s.clips_kept)
+      .U64("moves", s.moves)
+      .U64("moves_kept", s.moves_kept)
+      .U64("registrations", s.registrations)
+      .U64("registrations_kept", s.registrations_kept)
+      .Str("problem", s.problem)
+      .Done();
+}
+
+std::wstring PluginFolder(const Context& context) {
+  wchar_t self[MAX_PATH * 2]{};
+  const DWORD length = GetModuleFileNameW(context.self, self, static_cast<DWORD>(std::size(self)));
+  if (!length || length >= std::size(self)) return {};
+  std::wstring path(self, length);
+  const size_t slash = path.find_last_of(L"\\/");
+  return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+}
+
+// A name for a file the plugin writes: letters, digits, '-' and '_' only, so it cannot leave the
+// folder it is written to.
+bool SafeName(const std::string& name) {
+  if (name.empty() || name.size() > 64) return false;
+  for (const char c : name) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') return false;
+  }
+  return true;
+}
+
+// frame stats | frame save <name> [editor]: the next frame the game presents, measured, or as a PNG
+// in the "shots" folder next to the plugin: the game's own picture, with "editor" the picture with
+// the editor drawn over it. Only the game's frame is read: never the screen.
+std::string FrameCommand(const Context& context, const Tokens& t) {
+  const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor]";
+  overlay::Stats stats;
+  std::string error;
+  if (t.size() == 2 && t[1] == "stats") {
+    if (!overlay::Measure(&stats, &error)) return protocol::Error(error);
+    return Reply()
+        .Bool("ok", true)
+        .U64("width", stats.width)
+        .U64("height", stats.height)
+        .U64("format", stats.format)
+        .Raw("mean", Floats(stats.mean, 3))
+        .Raw("detail", Number(stats.detail))
+        .Raw("change", Number(stats.change))
+        .Done();
+  }
+  if ((t.size() != 3 && t.size() != 4) || t[1] != "save" || (t.size() == 4 && t[3] != "editor") || !SafeName(t[2])) {
+    return protocol::Error(usage);
+  }
+  const std::wstring folder = PluginFolder(context);
+  if (folder.empty()) return protocol::Error("the plugin's folder is not known");
+  const std::wstring shots = folder + L"shots";
+  CreateDirectoryW(shots.c_str(), nullptr);
+  const std::wstring path = shots + L"\\" + Widen(t[2]) + L".png";
+  std::vector<uint8_t> pixels;
+  if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4)) return protocol::Error(error);
+  const std::vector<uint8_t> png = EncodePng(stats.width, stats.height, pixels);
+  if (png.empty()) return protocol::Error("the frame came back without its pixels");
+  const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return protocol::Error("cannot write " + Narrow(path));
+  DWORD written = 0;
+  const BOOL ok = WriteFile(file, png.data(), static_cast<DWORD>(png.size()), &written, nullptr);
+  CloseHandle(file);
+  if (!ok || written != png.size()) return protocol::Error("cannot write " + Narrow(path));
+  return Reply()
+      .Bool("ok", true)
+      .Str("path", Narrow(path))
+      .U64("width", stats.width)
+      .U64("height", stats.height)
+      .Raw("mean", Floats(stats.mean, 3))
+      .Raw("detail", Number(stats.detail))
+      .Raw("change", Number(stats.change))
+      .Done();
+}
+
+// cast [state]: the ped models the catalog offers, and how many the game says it can make.
+std::string CastCommand(const Tokens& t) {
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: cast [state]");
+  const cast_list::State s = cast_list::Get();
+  return Reply()
+      .Bool("ok", true)
+      .U64("listed", s.listed)
+      .U64("asked", s.asked)
+      .U64("known", s.known)
+      .U64("offered", cast_list::Offered().size())
+      .Str("problem", s.problem)
+      .Done();
+}
+
+// load <path>: maps a second copy of the plugin (a newer build), so that one can take over from
+// the other without the game leaving. Only a gta6director*.dll from this copy's own folder.
+std::string Load(const Context& context, const Tokens& t) {
+  if (t.size() != 2) return protocol::Error("usage: load <path of a gta6director*.dll next to this one>");
+  wchar_t self[MAX_PATH * 2]{};
+  wchar_t wanted[MAX_PATH * 2]{};
+  const DWORD self_length = GetModuleFileNameW(context.self, self, static_cast<DWORD>(std::size(self)));
+  const DWORD wanted_length =
+      GetFullPathNameW(Widen(t[1]).c_str(), static_cast<DWORD>(std::size(wanted)), wanted, nullptr);
+  if (!self_length || self_length >= std::size(self) || !wanted_length || wanted_length >= std::size(wanted)) {
+    return protocol::Error("bad path");
+  }
+  const std::wstring own(self);
+  const std::wstring other(wanted);
+  const size_t own_slash = own.find_last_of(L"\\/");
+  const size_t other_slash = other.find_last_of(L"\\/");
+  if (own_slash == std::wstring::npos || other_slash == std::wstring::npos ||
+      _wcsicmp(own.substr(0, own_slash).c_str(), other.substr(0, other_slash).c_str()) != 0 ||
+      _wcsnicmp(other.c_str() + other_slash + 1, L"gta6director", 12) != 0 ||
+      other.size() < 4 || _wcsicmp(other.c_str() + other.size() - 4, L".dll") != 0) {
+    return protocol::Error("only a gta6director*.dll from the plugin's own folder can be loaded");
+  }
+  if (_wcsicmp(own.c_str(), other.c_str()) == 0) return protocol::Error("that copy is the one already loaded");
+  if (GetFileAttributesW(other.c_str()) == INVALID_FILE_ATTRIBUTES) return protocol::Error("file not found");
+  const HMODULE module = LoadLibraryW(other.c_str());
+  if (!module) return protocol::Error("LoadLibrary failed (" + std::to_string(GetLastError()) + ")");
+  log::Line("loaded a second copy: %s", Narrow(other).c_str());
+  return Reply().Bool("ok", true).Str("module", Narrow(other)).Done();
+}
+
+}  // namespace
+
+std::string Execute(const Context& context, const std::string& line, bool* unload) {
+  Tokens t;
+  std::string error;
+  if (!protocol::Tokenize(line, &t, &error)) return protocol::Error(error);
+  if (t.empty()) return protocol::Error("empty command");
+  const std::string& name = t[0];
+
+  if (name == "ping") return Ping(context);
+  if (name == "info") return Info(context);
+  if (name == "mods") return Modules();
+  if (name == "r") return Read(context, t);
+  if (name == "w") return Write(context, t);
+  if (name == "wq") return WriteTyped(context, t, WriteKind::kQword);
+  if (name == "wd") return WriteTyped(context, t, WriteKind::kDword);
+  if (name == "wb") return WriteTyped(context, t, WriteKind::kByte);
+  if (name == "wf") return WriteTyped(context, t, WriteKind::kFloat);
+  if (name == "wptr") return WriteTyped(context, t, WriteKind::kPointer);
+  if (name == "str") return ReadString(context, t);
+  if (name == "q") return Query(context, t);
+  if (name == "scan") return Scan(context, t);
+  if (name == "find") return Find(t);
+  if (name == "tick") return TickCommand(t);
+  if (name == "native") return NativeCommand(context, t);
+  if (name == "game") return GameCommand(t);
+  if (name == "cam") return CamCommand(t);
+  if (name == "actor") return ActorCommand(t);
+  if (name == "freecam") return FreeCamCommand(t);
+  if (name == "ui") return UiCommand(t);
+  if (name == "film") return FilmCommand(t);
+  if (name == "ray") return RayCommand(t);
+  if (name == "fly") return FlyCommand(t);
+  if (name == "input") return InputCommand(t);
+  if (name == "frame") return FrameCommand(context, t);
+  if (name == "cast") return CastCommand(t);
+  if (name == "load") return Load(context, t);
+  if (name == "log") {
+    if (t.size() != 2) return protocol::Error("usage: log <text>");
+    log::Line("note: %s", t[1].c_str());
+    return Reply().Bool("ok", true).Done();
+  }
+  if (name == "unload") {
+    if (t.size() != 1) return protocol::Error("usage: unload");
+    *unload = true;
+    return Reply().Bool("ok", true).Bool("unloading", true).Done();
+  }
+  return protocol::Error("unknown command: " + name);
+}
+
+}  // namespace gta6d

@@ -1,0 +1,53 @@
+#pragma once
+
+// The plugin's place on the game's script thread.
+//
+// Natives may only be called where a game script calls them: on a script worker thread, with a
+// game script thread current. Nearly every script calls PLAYER_PED_ID every frame, so that
+// native's handler is routed through the plugin (the method is ViceHook's; the hook is xHook's),
+// and once per game frame the plugin does its own work there: the frame's steps first (the
+// camera, the cast), then whatever was asked for from other threads.
+//
+// Always inside the same game script thread: many ped and entity flags are keyed by the script
+// thread that set them, so the thread that calls PLAYER_PED_ID on the most frames is elected and
+// kept; when it stops, another is elected.
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace gta6d::script_tick {
+
+struct State {
+  bool hooked = false;
+  uint64_t ticks = 0;          // frames the plugin ran on
+  int64_t frame = -1;          // the game's frame count at the last tick
+  int64_t script_thread = -1;  // the elected game script thread's id; -1 while none is
+  uint32_t os_thread = 0;      // the Windows thread the last tick ran on
+  float seconds = 0;           // the last tick's share of time
+  double rate = 0;             // ticks a second, over about the last second
+  uint64_t jobs = 0;           // jobs run
+  uint32_t faults = 0;         // ticks that faulted
+  uint32_t last_fault = 0;
+  double age_ms = -1;          // how long ago the last tick was; below 0 before the first
+};
+
+// Routes PLAYER_PED_ID through the plugin. natives::Scan must have run.
+bool Install(std::string* error);
+// Takes the route out. False when it could not be taken out cleanly: the plugin must stay mapped.
+bool Remove();
+State Get();
+// True on the script thread, inside a tick.
+bool OnThread();
+
+// A step of every frame, with the seconds since the last one. Added before Install, never removed.
+void AddFrame(void (*step)(float seconds));
+
+// Runs `job` inside the next tick and waits for it. False, with the reason, when no tick came in
+// time (the game is loading or paused) or the tick is not installed. Called on the script thread
+// itself it runs at once.
+bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* error);
+// Runs `job` inside the next tick, without waiting.
+void Post(std::function<void()> job);
+
+}  // namespace gta6d::script_tick

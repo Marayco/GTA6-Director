@@ -1,0 +1,135 @@
+#pragma once
+
+// The director in the game: the film being made, the editor that shows it, and what plays it.
+//
+// The film is one timeline with cameras and their keys (core/film.h). The camera in use flies
+// through its keys (core/camera_track.h) whenever the playhead moves while the person looks through
+// it, and while Play cinematic plays. The flight's step on the game's script thread (plugin/fly.h)
+// moves a playing film on, so the camera moves as smoothly as it is flown.
+//
+// The film's actors are peds this director makes (plugin/actors.h), kept on the marks the film
+// gives them.
+//
+// The editor (ui/director_ui.h) is drawn on the thread that presents the game's frames.
+//
+// Every function here may be called from any thread.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/path_preview.h"
+#include "ui/director_ui.h"
+
+namespace gta6d::director {
+
+// Once, before script_tick::Install: the film's steps join the game's frames.
+void Init();
+// Stops playing, takes the film's peds out of the game. Before script_tick::Remove.
+void Shutdown();
+// A flight has started: the camera starts where it is, not where the film was left.
+void FlightStarted();
+// The free camera is left: the film stops, the world runs at its own speed, the player is drawn.
+void FlightEnded();
+
+// Kept for the overlay's passive capture of the picture, which this director never asks for.
+struct ScrubCaptureRequest {
+  bool want = false;
+  uint64_t doc_serial = 0;
+  uint64_t doc_revision = 0;
+  int camera_id = 0;
+  int frame = -1;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint64_t pass_id = 0;
+  int sweep_from = -1;
+};
+
+// One frame of the editor, inside a Dear ImGui frame on the presenting thread.
+struct FrameArgs {
+  bool* retain_picture = nullptr;
+  PathPreview* path_frames = nullptr;
+  ImTextureID path_sheet = nullptr;
+  float width = 0;
+  float height = 0;
+  float scale = 1.0f;
+  float dt = 0;
+  ImTextureID picture = nullptr;
+  float picture_aspect = 16.0f / 9.0f;
+  ImTextureID portraits = nullptr;
+  ImTextureID vehicle_previews = nullptr;
+  ImTextureID ram_preview = nullptr;
+  ScrubCaptureRequest* scrub_capture = nullptr;
+};
+// A fault inside the editor (an access violation: a bug of its own) is caught below the director's
+// lock, so the lock is let go. The editor that faulted is put aside, never touched again, and the
+// next frame makes a new one on the same film. Returns the fault's code, 0 when the editor ran
+// through; after a fault the Dear ImGui frame still has the editor's windows open.
+uint32_t Frame(const ui::Fonts& fonts, const FrameArgs& args);
+// For a test (`ui fault`): the editor's next frame faults inside a window of its own.
+void FaultNextFrame();
+// True while a text field of the editor has the keyboard: letters are letters then.
+bool Typing();
+// The editor asked for the camera to be flown again (its Fly button). Read once.
+bool TakeFlyRequest();
+// Where the editor showed the game's picture in the last frame.
+void Monitor(float* x, float* y, float* w, float* h);
+// The page the editor shows: "camera", "look", "world", "light", "actor" or "vehicle".
+bool ShowPage(const std::string& name, std::string* error);
+std::string PageName();
+// Runs one of the editor's actions by its id (the command palette's), on its next frame.
+bool RunAction(const std::string& id, std::string* error);
+// What the editor said last in its notices.
+std::string LastNotice();
+
+// Keys the camera in use at the playhead with what the flown camera sees.
+bool KeyHere(std::string* error);
+bool UnkeyLast(std::string* error);
+// Looks through the camera and plays its path once, first key to last.
+bool PlayCinematic(std::string* error);
+void Stop();
+// Plays, or pauses where it is. Returns whether the film plays now.
+bool TogglePlay();
+bool SetSpeed(float speed, std::string* error);
+// Whether the view is the film's camera while the film stands (Document::looking_through).
+void SetLookingThrough(bool on);
+
+struct State {
+  int fps = 0;
+  int length = 0;              // frames
+  int playhead = 0;
+  double time = 0;             // frames, with the part of one played
+  bool playing = false;
+  bool paused = false;
+  bool cinematic = false;
+  float speed = 1.0f;
+  bool looking_through = false;
+  int camera = 0;              // id of the camera in use
+  std::string camera_name;
+  int cameras = 0;
+  int actors = 0;              // actors of the film
+  int cast = 0;                // of them, those whose ped stands in the game
+  std::vector<int> keys;       // of the camera in use
+  float world_speed = 1.0f;
+  uint64_t ticks = 0;          // steps of the film on the game's script thread
+  uint64_t ticks_skipped = 0;  // ... that found the editor drawing and left their time to the next
+  uint64_t placed = 0;         // times the film put the camera somewhere
+};
+State Get();
+bool SetPlayhead(int frame, std::string* error);
+bool Play(std::string* error);
+bool Unkey(int frame, std::string* error);
+bool SetLength(int frames, std::string* error);
+// A new, empty film; its peds go out of the game.
+void Clear();
+
+// The film's actors whose peds are in the game.
+std::vector<ui::ActorInfo> Actors();
+// By command: a new actor of the film, a ped of this model with its feet at `place` (the director's
+// space), facing `degrees`. Returns the actor's item, 0 with the reason. The ped comes over the
+// next frames.
+int AddActor(const std::string& model, const float place[3], float degrees, std::string* error);
+bool MoveActor(int item, const float place[3], const float* degrees, std::string* error);
+bool RemoveActor(int item, std::string* error);
+
+}  // namespace gta6d::director

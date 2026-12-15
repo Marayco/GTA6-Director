@@ -1,0 +1,233 @@
+#include "plugin/free_camera.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "core/director_keys.h"
+#include "core/keymap.h"
+#include "plugin/director.h"
+#include "plugin/fly.h"
+#include "plugin/game_input.h"
+#include "plugin/keys.h"
+#include "plugin/log.h"
+#include "plugin/overlay.h"
+
+namespace gta6d::free_camera {
+namespace {
+
+std::mutex g_mutex;   // Enter and Leave, one at a time
+bool g_supported = false;
+std::atomic<bool> g_on{false};
+std::atomic<uint64_t> g_presses{0};
+std::mutex g_text;
+std::string g_last;
+HANDLE g_stop = nullptr;
+std::thread g_watcher;
+
+void Say(const std::string& text) {
+  log::Line("key: %s", text.c_str());
+  std::lock_guard<std::mutex> lock(g_text);
+  g_last = text;
+}
+
+bool InFront() {
+  const HWND front = GetForegroundWindow();
+  if (!front) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(front, &pid);
+  return pid == GetCurrentProcessId();
+}
+
+bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
+
+bool EnterLocked(std::string* error) {
+  if (!g_supported) {
+    *error = "the free camera needs the supported game build";
+    return false;
+  }
+  fly::Stop();
+  if (!fly::Start(error)) return false;
+  // The flight has the raw input; the game's other ways to the mouse and the keys close now, and
+  // its hold on the cursor is let go of.
+  game_input::Block(true);
+  g_on.store(true);
+  director::FlightStarted();
+  log::Line("free camera on");
+  // The editor and its pointer come up with the free camera, and the right mouse button flies.
+  std::string editor_error;
+  const bool shown = overlay::Show(true, &editor_error);
+  fly::Hold(shown);
+  if (!shown) log::Line("free camera on without the editor: %s", editor_error.c_str());
+  return true;
+}
+
+void LeaveLocked() {
+  director::FlightEnded();
+  fly::Stop();
+  game_input::Block(false);
+  g_on.store(false);
+  // The editor goes down with the free camera: outside it the keys are the game's.
+  std::string editor_error;
+  overlay::Show(false, &editor_error);
+  log::Line("free camera off");
+}
+
+// One press of a director key. Everything but the free camera's own toggle belongs to the free
+// camera and does nothing while it is off: the game has those keys then.
+void Act(DirectorAction action) {
+  std::string error;
+  if (action == DirectorAction::ToggleFreeCamera) {
+    const bool on = g_on.load();
+    const bool done = on ? Leave(&error) : Enter(&error);
+    Say(std::string("free camera ") + (on ? "off" : "on") + (done ? "" : " failed: " + error));
+    g_presses.fetch_add(1);
+    return;
+  }
+  if (!g_on.load()) return;
+  // Over the editor, the keys it uses itself are its own, and a key is placed only with the right
+  // mouse button held (core/director_keys.h).
+  const bool editor = overlay::Get().visible;
+  const bool right = Down(VK_RBUTTON) || fly::Steering();
+  if (!DirectorKeyActs(action, editor, editor && director::Typing(), right)) return;
+  bool done = true;
+  switch (action) {
+    case DirectorAction::PlayPause:
+      Say(director::TogglePlay() ? "film playing" : "film paused");
+      break;
+    case DirectorAction::PlaceKey:
+      done = director::KeyHere(&error);
+      if (done) Say("keyed the camera; " + std::to_string(director::Get().keys.size()) + " keys");
+      break;
+    case DirectorAction::RemoveKey:
+      done = director::UnkeyLast(&error);
+      if (done) Say("took the camera's last key away; " + std::to_string(director::Get().keys.size()) + " left");
+      break;
+    case DirectorAction::PlayPath:
+      done = director::PlayCinematic(&error);
+      if (done) Say("playing the cinematic, first key to last");
+      break;
+    case DirectorAction::StopPath:
+      fly::PathStop();
+      director::Stop();
+      Say("film stopped");
+      break;
+    case DirectorAction::ToggleEditor: {
+      // The tools and the pointer go away, and come back; either way the right mouse button flies.
+      const bool show = !overlay::Get().visible;
+      done = overlay::Show(show, &error);
+      if (done) fly::Hold(show);
+      if (done) Say(show ? "tools shown" : "tools hidden");
+      break;
+    }
+    default:
+      // The world's speed has no key yet (the World page has it), and no take is recorded yet.
+      return;
+  }
+  g_presses.fetch_add(1);
+  if (!done) Say("not done: " + error);
+}
+
+// One press of a key some binding of the keymap may have: the binding it is where it was pressed
+// (core/director_keys.h BindingForPress), with the modifiers held at that moment.
+void Press(const Keymap& keymap, int key) {
+  Chord chord;
+  chord.key = key;
+  chord.ctrl = Down(VK_CONTROL);
+  chord.shift = Down(VK_SHIFT);
+  chord.alt = Down(VK_MENU);
+  const bool editor = overlay::Get().visible;
+  // A key that types into the editor's text field is the field's while one has the keyboard.
+  if (editor && TextFieldKey(key) && director::Typing()) return;
+  const bool flying = Down(VK_RBUTTON) || fly::Steering();
+  Act(DirectorActionForChord(keymap, chord, flying, editor));
+}
+
+void Watch() {
+  // The keys the person chose (Settings > Keys), taken again whenever they change.
+  Keymap keymap = keys::Get().keys;
+  uint64_t revision = keys::Revision();
+  std::vector<int> watched = keymap.PressedKeys();
+  bool was_down[256] = {};
+  while (WaitForSingleObject(g_stop, 10) == WAIT_TIMEOUT) {
+    // A flight that ended by itself ends the mode.
+    if (g_on.load() && !fly::Get().flying) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_on.load() && !fly::Get().flying) {
+        LeaveLocked();
+        log::Line("free camera: the flight ended by itself");
+      }
+    }
+    // The editor's Fly button: the tools go down, done here and not in the drawing call that asked.
+    if (director::TakeFlyRequest() && g_on.load() && overlay::Get().visible) Act(DirectorAction::ToggleEditor);
+    if (keys::Revision() != revision) {
+      revision = keys::Revision();
+      keymap = keys::Get().keys;
+      watched = keymap.PressedKeys();
+    }
+    const bool front = InFront();
+    // While Settings > Keys waits for a new key, the press is that wait's.
+    const bool resting = keys::Capturing();
+    for (const int key : watched) {
+      if (key <= 0 || key > 255) continue;
+      const bool down = front && Down(key);
+      if (down && !was_down[key] && !resting) Press(keymap, key);
+      was_down[key] = down;
+    }
+  }
+}
+
+}  // namespace
+
+void Init(bool supported_build) {
+  g_supported = supported_build;
+  if (!supported_build) return;
+  g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (g_stop) g_watcher = std::thread(Watch);
+}
+
+void Shutdown() {
+  if (g_watcher.joinable()) {
+    SetEvent(g_stop);
+    g_watcher.join();
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_on.load()) LeaveLocked();
+  }
+  fly::Stop();
+  // Whatever happened above, the game has its input and its cursor back.
+  game_input::Block(false);
+}
+
+bool Enter(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_on.load()) return true;
+  return EnterLocked(error);
+}
+
+bool Leave(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_supported) {
+    *error = "the free camera needs the supported game build";
+    return false;
+  }
+  if (!g_on.load()) return true;
+  LeaveLocked();
+  return true;
+}
+
+State Get() {
+  State state;
+  state.supported = g_supported;
+  state.on = g_on.load();
+  state.presses = g_presses.load();
+  std::lock_guard<std::mutex> lock(g_text);
+  state.last = g_last;
+  return state;
+}
+
+}  // namespace gta6d::free_camera

@@ -1,0 +1,195 @@
+// GTA6 Director plugin entry point.
+//
+// DllMain only starts a worker thread. The worker looks for the game's image in the process it
+// was loaded into (a compatibility layer that maps the Xbox Series executable), refuses anything
+// that is not the supported build, and then serves the command pipe until it is told to unload.
+// Unloading always happens from the worker with FreeLibraryAndExitThread, never from DllMain and
+// never from another process calling FreeLibrary, so no plugin thread is ever left running in
+// freed code.
+
+#include <windows.h>
+
+#include <atomic>
+#include <string>
+
+#include "core/game_build.h"
+#include "plugin/actors.h"
+#include "plugin/cast_list.h"
+#include "plugin/commands.h"
+#include "plugin/director.h"
+#include "plugin/fly.h"
+#include "plugin/free_camera.h"
+#include "plugin/game.h"
+#include "plugin/game_image.h"
+#include "plugin/game_input.h"
+#include "plugin/keys.h"
+#include "plugin/last_words.h"
+#include "plugin/log.h"
+#include "plugin/natives.h"
+#include "plugin/overlay.h"
+#include "plugin/pipe_server.h"
+#include "plugin/script_tick.h"
+
+namespace {
+
+HMODULE g_self = nullptr;
+
+std::wstring ModuleDirectory(HMODULE module) {
+  wchar_t path[MAX_PATH * 2]{};
+  const DWORD n = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+  std::wstring full(path, n < std::size(path) ? n : 0);
+  const size_t slash = full.find_last_of(L"\\/");
+  return slash == std::wstring::npos ? std::wstring(L".") : full.substr(0, slash);
+}
+
+// A process that holds no supported game is only entered when it asks for it itself, through its
+// own environment. The offline loop test uses this with a stand-in process.
+bool ForeignHostAllowed() {
+  wchar_t value[8]{};
+  const DWORD n = GetEnvironmentVariableW(L"GTA6D_ALLOW_FOREIGN", value, 8);
+  return n == 1 && value[0] == L'1';
+}
+
+// An unload that does not finish says where it stands. Each step of the way out names itself
+// first; a watcher of its own says, every five seconds the unload is still going, which step
+// that is.
+std::atomic<const char*> g_leaving{"nothing yet"};
+HANDLE g_left = nullptr;
+HANDLE g_leaving_watch = nullptr;
+
+DWORD WINAPI WatchLeaving(LPVOID) {
+  for (unsigned waited = 5; WaitForSingleObject(g_left, 5000) == WAIT_TIMEOUT; waited += 5) {
+    gta6d::log::Line("unload: after %u s still at: %s", waited, g_leaving.load(std::memory_order_acquire));
+  }
+  return 0;
+}
+
+void Leaving(const char* step) { g_leaving.store(step, std::memory_order_release); }
+
+void StartWatchingTheWayOut() {
+  g_left = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (g_left) g_leaving_watch = CreateThread(nullptr, 0, &WatchLeaving, nullptr, 0, nullptr);
+}
+
+void StopWatchingTheWayOut() {
+  if (g_left) SetEvent(g_left);
+  if (g_leaving_watch) {
+    WaitForSingleObject(g_leaving_watch, INFINITE);
+    CloseHandle(g_leaving_watch);
+    g_leaving_watch = nullptr;
+  }
+  if (g_left) {
+    CloseHandle(g_left);
+    g_left = nullptr;
+  }
+}
+
+// The game's own camera, every frame: its unit of rotation is learned from it.
+void LearnStep(float) { gta6d::game::LearnCameraUnits(); }
+
+DWORD WINAPI Worker(LPVOID) {
+  using namespace gta6d;
+  log::Open(ModuleDirectory(g_self) + L"\\gta6director.log");
+  // From here an abort in the plugin's code leaves its stack in the log.
+  last_words::Install();
+
+  Context context;
+  context.self = g_self;
+  context.pid = GetCurrentProcessId();
+  xhook::target::QueryMainModule(&context.exe);
+  if (game_image::Find(&context.game)) {
+    context.build = MatchBuild({context.game.timestamp, context.game.size});
+  }
+
+  if (!context.build) {
+    if (!ForeignHostAllowed()) {
+      if (context.game.base) {
+        log::Line("refusing: unsupported game build in %s (%s, timestamp %u, image size 0x%X)", context.exe.name.c_str(),
+                  context.game.name.c_str(), context.game.timestamp, context.game.size);
+      } else {
+        log::Line("refusing: no game image in %s", context.exe.name.c_str());
+      }
+      last_words::Uninstall();
+      log::Close();
+      FreeLibraryAndExitThread(g_self, 0);
+    }
+    log::Line("loaded %s in foreign host %s: probe commands only", kPluginVersion, context.exe.name.c_str());
+  } else {
+    log::Line("loaded %s in %s: game %s, build %s, base 0x%llX", kPluginVersion, context.exe.name.c_str(),
+              context.game.name.c_str(), context.build->version, static_cast<unsigned long long>(context.game.base));
+  }
+
+  const bool game = context.build != nullptr;
+  if (game) {
+    const size_t bound = natives::Scan();
+    log::Line("natives: %zu bound", bound);
+    keys::Load();
+    script_tick::AddFrame(&LearnStep);
+    cast_list::Init();
+    actors::Init();
+    fly::Init();
+    director::Init();
+    std::string error;
+    if (!script_tick::Install(&error)) log::Line("tick: %s", error.c_str());
+  }
+  game_input::Init(game);
+  free_camera::Init(game);
+
+  const bool served = RunPipeServer(context.pid, [&context](const std::string& line, bool* stop) {
+    return Execute(context, line, stop);
+  });
+
+  // Everything comes out before the code it calls into is unmapped. If something will not come out
+  // cleanly, this copy stays mapped (and idle) for the rest of the process's life.
+  StartWatchingTheWayOut();
+  bool clean = true;
+  // The free camera first: the flight ends, the game has its camera, its input and its cursor back,
+  // and the editor is down.
+  Leaving("the free camera");
+  free_camera::Shutdown();
+  Leaving("the film");
+  director::Shutdown();
+  Leaving("the editor's drawing");
+  clean = overlay::Shutdown() && clean;
+  Leaving("the game's input");
+  clean = game_input::Shutdown() && clean;
+  if (game) {
+    Leaving("the cast");
+    actors::RemoveAllNow();
+    Leaving("the script camera");
+    std::string error;
+    script_tick::Run(
+        [] {
+          if (game::camera::IsOn()) {
+            game::camera::Off();
+            game::ClearFocus();
+          }
+        },
+        3000, &error);
+    Leaving("the script tick");
+    clean = script_tick::Remove() && clean;
+  }
+  StopWatchingTheWayOut();
+  if (!clean) {
+    log::Line("a probe could not be removed: staying mapped, no longer serving");
+    log::Close();
+    ExitThread(0);
+  }
+  log::Line(served ? "unloading on request" : "unloading: command pipe unavailable");
+  last_words::Uninstall();
+  log::Close();
+  FreeLibraryAndExitThread(g_self, 0);
+}
+
+}  // namespace
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH) {
+    g_self = module;
+    DisableThreadLibraryCalls(module);
+    const HANDLE thread = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
+    if (!thread) return FALSE;
+    CloseHandle(thread);
+  }
+  return TRUE;
+}

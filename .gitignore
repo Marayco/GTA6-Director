@@ -1,0 +1,23 @@
+# Local workspace
+/re/
+
+# Build output
+/build/
+
+# Machine-specific paths (see local.example.json)
+/local.json
+
+# IDA databases, wherever they land
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+
+# Python
+__pycache__/
+*.pyc
+
+# Local notes

@@ -1,0 +1,98 @@
+#pragma once
+
+// The game, in the director's terms.
+//
+// The film and the editor work in one space whatever the game: Y up, right-handed, a heading of 0
+// looking along -z and growing to the left, angles in radians (core/fly_camera.h). GTA VI's world
+// is Z up with +y north, so a place goes across as
+//
+//     game (x, y, z) = ours (x, -z, y)          ours (x, y, z) = game (x, z, -y)
+//
+// which is a turn of the axes and no mirror: a heading about the up axis is the same number in
+// both, and so are a pitch and a roll. An entity's heading is radians in the game, and on build
+// 1.0.2.1 so is a camera's rotation (seen in the running game; LearnCameraUnits can check it against
+// the game's own camera, the way Kerosene learns it). A ped is put by its feet and read by its
+// middle (plugin/actors.h).
+//
+// Everything here calls natives: on the game's script thread only (plugin/script_tick.h).
+
+#include <string>
+
+#include "plugin/natives.h"
+
+namespace gta6d::game {
+
+using natives::Entity;
+
+// A camera's view, in the director's space.
+struct View {
+  float position[3] = {};
+  float yaw = 0;      // radians
+  float pitch = 0;
+  float roll = 0;     // positive tips the camera to the right
+  float fov = 50;     // degrees, vertical
+};
+
+natives::Vec3 ToGame(const float position[3]);
+void FromGame(const natives::Vec3& game, float position[3]);
+
+// The camera natives' unit of rotation.
+enum class Units { kUnknown, kDegrees, kRadians };
+Units CameraUnits();
+void SetCameraUnits(Units units);
+// While the unit is unknown: compares the gameplay camera's rotation with the way from it to the
+// player; after a dozen frames that agree the unit is known. Until then degrees are assumed.
+void LearnCameraUnits();
+
+// The player's ped; none while there is none (a load, a cutscene of the game's own).
+Entity Player();
+bool Exists(const Entity& entity);
+// Where an entity stands and its heading (radians).
+bool Where(const Entity& entity, float position[3], float* heading);
+// Puts it there, exactly (no settling on the ground).
+void Put(const Entity& entity, const float position[3], float heading);
+void Freeze(const Entity& entity, bool frozen);
+void Show(const Entity& entity, bool visible);
+// The model's 64-bit key (core/model_key.h).
+uint64_t ModelOf(const Entity& entity);
+// Takes a ped this director made out of the world. The reference is none afterwards.
+void DeletePed(Entity* ped);
+
+// The game's own camera (the one behind the player), and the view the frame is drawn from.
+bool GameplayView(View* out);
+bool RenderedView(View* out);
+// The height of the ground under a place (the highest ground below 1,000 m). False for none.
+bool Ground(const float position[3], float* height);
+
+// Where a line from `from` to `to` first meets the world, leaving `ignore` out. `what` says which
+// things stop it (kProbe...). False when it meets nothing, or the game ran no test. `struck`,
+// when given, gets the two cells of the entity met (zero for the map).
+// The mask, as measured in this build (2026-12-15, a line straight down through a spawned ped
+// standing on a floor): 1 met the floor, 4 and 8 met the ped (at its top; 8 a little lower, the
+// body rather than the capsule), 2, 16, 32, 64, 128 and 256 met nothing there. The same layout as
+// the series has had: 1 the map, 2 vehicles, 4 and 8 peds, 16 props.
+constexpr int kProbeAll = -1;
+constexpr int kProbeStanding = 1 | 2 | 16;   // what a person can stand on: the map, vehicles, props
+bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore = Entity{}, int what = kProbeAll,
+           uint64_t struck_entity[2] = nullptr);
+
+// The world streams around this place instead of the player (the camera is far from him).
+void Focus(const float position[3]);
+void ClearFocus();
+// The world's speed: 1 its own. The game takes it for one frame: asked every frame while not 1.
+void TimeScale(float scale);
+
+// The director's own camera: a script camera of the game's, placed every frame.
+namespace camera {
+// Makes it at `view` and has the game draw from it. False, with the reason, when the game made none.
+bool On(const View& view, std::string* error);
+void Set(const View& view);
+// The game draws from its own camera again.
+void Off();
+bool IsOn();
+int Handle();
+// The game says it draws from it.
+bool Rendering();
+}  // namespace camera
+
+}  // namespace gta6d::game

@@ -1,0 +1,1131 @@
+#include "plugin/director.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+
+#include "core/actor_copy.h"
+#include "core/camera_path.h"
+#include "core/camera_track.h"
+#include "core/film.h"
+#include "core/fly_camera.h"
+#include "imgui.h"
+#include "plugin/actors.h"
+#include "plugin/cast_list.h"
+#include "plugin/fly.h"
+#include "plugin/game.h"
+#include "plugin/keys.h"
+#include "plugin/log.h"
+#include "plugin/overlay.h"
+#include "plugin/script_tick.h"
+
+namespace gta6d::director {
+namespace {
+
+using ui::Knob;
+
+constexpr float kPi = 3.14159265358979f;
+constexpr float kLensWithoutOne = 55.0f;   // degrees, for a flight that says no field of view
+constexpr float kDefaultSpeed = 6.0f;      // metres a second: the flight's own
+constexpr float kSlowestWorld = 0.05f;     // the World page's speed, at its ends
+constexpr float kFastestWorld = 4.0f;
+constexpr float kChest = 1.3f;             // metres above an actor's feet: what Frame looks at
+constexpr float kFrameDistance = 3.5f;
+
+float Radians(float degrees) { return degrees * kPi / 180.0f; }
+float Degrees(float radians) { return radians * 180.0f / kPi; }
+
+// --- lines into the world (the editor asks where the pointer meets the ground) ------------------
+//
+// The game answers on its script thread only, and the editor is drawn on the presenting one: the
+// line is handed over and waited for, for a moment only. An answer is kept, so a line asked again
+// (the pointer rests) costs nothing; while the game's scripts do not run (a menu, a load), the
+// editor is told there is no ground rather than made to wait every frame.
+struct Ray {
+  float from[3];
+  float to[3];
+  float hit[3];
+  bool found;
+};
+std::mutex g_ray_mutex;
+std::vector<Ray> g_rays;                   // the last answers, the newest last
+constexpr size_t kRaysKept = 96;
+constexpr uint32_t kRayWaitMs = 45;
+std::atomic<int> g_ray_misses{0};          // waits in a row that got no answer
+std::atomic<ULONGLONG> g_ray_rest_until{0};
+std::atomic<uint64_t> g_rays_cast{0}, g_rays_kept{0}, g_rays_late{0};
+
+bool SameRay(const Ray& ray, const float from[3], const float to[3]) {
+  for (int i = 0; i < 3; ++i) {
+    if (std::fabs(ray.from[i] - from[i]) > 0.002f || std::fabs(ray.to[i] - to[i]) > 0.002f) return false;
+  }
+  return true;
+}
+
+bool CastRay(const float from[3], const float to[3], float hit[3]) {
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(from[i]) || !std::isfinite(to[i])) return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_ray_mutex);
+    for (size_t i = g_rays.size(); i-- > 0;) {
+      if (!SameRay(g_rays[i], from, to)) continue;
+      g_rays_kept.fetch_add(1, std::memory_order_relaxed);
+      if (g_rays[i].found) std::memcpy(hit, g_rays[i].hit, sizeof(float) * 3);
+      return g_rays[i].found;
+    }
+  }
+  if (!script_tick::OnThread() && GetTickCount64() < g_ray_rest_until.load()) return false;
+  Ray ray{};
+  std::memcpy(ray.from, from, sizeof(ray.from));
+  std::memcpy(ray.to, to, sizeof(ray.to));
+  const bool ran = script_tick::Run(
+      [&ray] {
+        // The player's own ped is no ground: the camera often starts inside him.
+        ray.found = game::Probe(ray.from, ray.to, ray.hit, game::Player(), game::kProbeStanding);
+      },
+      kRayWaitMs, nullptr);
+  if (!ran) {
+    g_rays_late.fetch_add(1, std::memory_order_relaxed);
+    if (g_ray_misses.fetch_add(1) + 1 >= 3) g_ray_rest_until.store(GetTickCount64() + 500);
+    return false;
+  }
+  g_ray_misses.store(0);
+  g_rays_cast.fetch_add(1, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(g_ray_mutex);
+    if (g_rays.size() >= kRaysKept) g_rays.erase(g_rays.begin());
+    g_rays.push_back(ray);
+  }
+  if (ray.found) std::memcpy(hit, ray.hit, sizeof(float) * 3);
+  return ray.found;
+}
+
+// --- the film -----------------------------------------------------------------------------------
+
+std::mutex g_mutex;   // everything below, unless it says otherwise
+std::unique_ptr<Document> g_doc;
+std::unique_ptr<ui::DirectorUi> g_ui;
+std::vector<std::string> g_actions;      // asked for by command, run in the editor's next frame
+std::atomic<bool> g_typing{false};
+std::atomic<bool> g_fly_request{false};
+float g_monitor[4] = {};
+float g_picture_aspect = 16.0f / 9.0f;
+std::string g_notice;                    // the editor's last, for commands
+
+// The camera in use as a path, made again when its keys change.
+CameraPath g_path;
+int g_path_camera = 0;
+double g_placed_time = -1;
+bool g_was_cinematic = false;
+bool g_was_looking = false;
+std::atomic<uint64_t> g_placed{0};
+
+// The director's own camera, kept through Play cinematic to go back to.
+struct FreePose {
+  bool kept = false;
+  float position[3] = {};
+  float angles[3] = {};
+  float fov = 0;
+};
+FreePose g_free_pose;
+float g_game_fov = kLensWithoutOne;      // the lens the flight started with: what Reset gives back
+
+// Seconds a tick could not spend because the editor held the lock: the next one spends them.
+std::mutex g_owed_mutex;
+float g_owed = 0;
+std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
+
+// The world's speed as the World page has it, and what the game was last told (the game takes a
+// speed for one frame, so one that is not its own is told again every frame).
+float g_world_speed = 1.0f;
+float g_told_speed = 1.0f;
+// The player's own ped is not drawn (World page), and what the game was last told.
+bool g_hide_player = false;
+bool g_player_hidden = false;
+
+// --- the cast: which ped plays which actor of the film --------------------------------------------
+
+struct Lease {
+  uint64_t actor = 0;         // plugin/actors.h
+  bool placed = false;        // it has been put on the mark below
+  float mark[3] = {};
+  float heading = 0;          // radians
+  bool visible = true;
+};
+std::map<int, Lease> g_leases;            // by the film's actor item
+std::set<int> g_failed;                   // actors whose ped could not be made: not asked for again
+
+// The ped being made: for the editor (it makes the actor of it when it is there), or for an actor
+// the film already has (a film opened, an undo, an actor added by command).
+struct Make {
+  bool active = false;
+  bool ui = false;
+  int item = 0;
+  uint64_t serial = 0;        // actors::State().serial when it was asked for
+  float mark[3] = {};
+  float heading = 0;
+};
+Make g_make;
+ui::NewSoldierNow g_new;                  // how the editor's last ask went
+
+const Item* ActorItem(int id) {
+  if (!g_doc) return nullptr;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.id == id && item.kind == ItemKind::Actor) return &item;
+  }
+  return nullptr;
+}
+
+std::string Sentence(std::string text) {
+  if (text.empty()) return text;
+  text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+  if (text.back() != '.') text += '.';
+  return text;
+}
+
+// The ask under way has ended: the ped is the editor's to give, or the actor's it was made for.
+void PumpMaking() {
+  if (!g_make.active) return;
+  const actors::Making made = actors::State();
+  if (made.busy || made.serial == g_make.serial) return;
+  g_make.active = false;
+  if (g_make.ui) {
+    ++g_new.serial;
+    g_new.failed = made.failed;
+    g_new.note = made.failed ? Sentence("No ped could be made: " + made.note) : std::string();
+    g_new.soldier = made.failed ? 0 : made.actor;
+    g_new.name = cast_list::ShownName(made.model);
+    return;
+  }
+  if (made.failed) {
+    g_failed.insert(g_make.item);
+    log::Line("cast: actor %d has no ped: %s", g_make.item, made.note.c_str());
+    return;
+  }
+  Lease lease;
+  lease.actor = made.actor;
+  lease.placed = true;
+  std::memcpy(lease.mark, g_make.mark, sizeof(lease.mark));
+  lease.heading = g_make.heading;
+  g_leases[g_make.item] = lease;
+  log::Line("cast: actor %d is played by ped %llu", g_make.item, static_cast<unsigned long long>(made.actor));
+}
+
+// The film's actors and the game's peds are brought together: a ped whose actor left the film goes,
+// an actor with a model and a mark but no ped has one made, and each ped is kept on its actor's
+// mark and drawn or not as the film says.
+void KeepCast() {
+  if (!g_doc) return;
+  PumpMaking();
+  for (auto it = g_leases.begin(); it != g_leases.end();) {
+    actors::Actor actor;
+    const bool in_film = ActorItem(it->first) != nullptr;
+    const bool in_game = actors::Find(it->second.actor, &actor) && actor.there;
+    if (in_film && in_game) {
+      ++it;
+      continue;
+    }
+    if (in_game || actors::Find(it->second.actor, &actor)) actors::Remove(it->second.actor);
+    log::Line("cast: actor %d's ped goes (%s)", it->first, in_film ? "the game took it away" : "the actor left the film");
+    it = g_leases.erase(it);
+  }
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor) continue;
+    const auto found = g_leases.find(item.id);
+    const float heading = Radians(item.heading);
+    if (found == g_leases.end()) {
+      if (item.kit.empty() || !item.marked || g_make.active || g_failed.count(item.id) != 0) continue;
+      const actors::Making now = actors::State();
+      if (!now.can || now.busy) continue;
+      std::string error;
+      if (!actors::Make(item.kit, item.position, heading, true, &error)) {
+        g_failed.insert(item.id);
+        log::Line("cast: actor %d has no ped: %s", item.id, error.c_str());
+        continue;
+      }
+      g_make = Make{};
+      g_make.active = true;
+      g_make.item = item.id;
+      g_make.serial = now.serial;
+      std::memcpy(g_make.mark, item.position, sizeof(g_make.mark));
+      g_make.heading = heading;
+      continue;
+    }
+    Lease& lease = found->second;
+    const bool visible = !item.hidden;
+    if (visible != lease.visible) {
+      actors::SetVisible(lease.actor, visible);
+      lease.visible = visible;
+    }
+    if (!item.marked) continue;
+    const bool moved = !lease.placed || lease.heading != heading || lease.mark[0] != item.position[0] ||
+                       lease.mark[1] != item.position[1] || lease.mark[2] != item.position[2];
+    if (!moved) continue;
+    actors::Move(lease.actor, item.position, heading);
+    lease.placed = true;
+    std::memcpy(lease.mark, item.position, sizeof(lease.mark));
+    lease.heading = heading;
+  }
+}
+
+// A ped no actor has goes out of the game: one the editor asked for and then gave up.
+void DropSpares() {
+  if (g_make.active) return;
+  for (const actors::Actor& actor : actors::List()) {
+    bool leased = false;
+    for (const auto& [item, lease] : g_leases) leased = leased || lease.actor == actor.id;
+    if (!leased) actors::Remove(actor.id);
+  }
+}
+
+std::vector<ui::ActorInfo> ActorsLocked() {
+  std::vector<ui::ActorInfo> out;
+  const fly::State camera = fly::Get();
+  for (const auto& [item, lease] : g_leases) {
+    actors::Actor actor;
+    if (!ActorItem(item) || !actors::Find(lease.actor, &actor)) continue;
+    ui::ActorInfo info;
+    info.item = item;
+    info.id = actor.id;
+    info.name = cast_list::ShownName(actor.model);
+    info.visible = actor.visible;
+    info.made = true;
+    // Where the film has it, once it has been put there: the game reads a ped by its middle, and
+    // what it gives back a frame after a move is still the old place.
+    const float* at = lease.placed ? lease.mark : actor.position;
+    for (int i = 0; i < 3; ++i) info.position[i] = at[i];
+    info.heading = lease.placed ? lease.heading : actor.heading;
+    if (camera.flying) {
+      const float dx = at[0] - camera.position[0], dy = at[1] - camera.position[1], dz = at[2] - camera.position[2];
+      info.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    out.push_back(std::move(info));
+  }
+  return out;
+}
+
+// --- the editor's host ------------------------------------------------------------------------------
+
+class GtaHost : public ui::Host {
+ public:
+  bool Has(Knob knob) const override {
+    switch (knob) {
+      case Knob::CameraFov: {
+        const fly::State state = fly::Get();
+        return state.flying && state.fov > 0;
+      }
+      case Knob::CameraRoll:
+        return fly::Get().flying;
+      case Knob::FlySpeed:
+        return true;
+      case Knob::WorldSpeed:
+      case Knob::WorldOwnSoldier:
+        return script_tick::Get().hooked;
+      default:
+        // The Look page and the rest of the World page change nothing in this game yet.
+        return false;
+    }
+  }
+
+  float Get(Knob knob) const override {
+    switch (knob) {
+      case Knob::CameraFov: return fly::Get().fov;
+      case Knob::CameraRoll: return Degrees(fly::Get().roll);
+      case Knob::FlySpeed: return fly::Get().speed;
+      case Knob::WorldSpeed: return g_world_speed;
+      case Knob::WorldOwnSoldier: return g_hide_player ? 0.0f : 1.0f;
+      default: return 0.0f;
+    }
+  }
+
+  void Set(Knob knob, float value) override {
+    if (!std::isfinite(value)) return;
+    switch (knob) {
+      case Knob::CameraFov:
+        fly::SetFov(value);
+        return;
+      case Knob::CameraRoll: {
+        const fly::State state = fly::Get();   // where the camera is now, for it to stay there
+        if (!state.flying) return;
+        const float angles[3] = {state.yaw, state.pitch, Radians(value)};
+        fly::Place(state.position, angles, 0);
+        return;
+      }
+      case Knob::FlySpeed:
+        fly::SetSpeed(value);
+        return;
+      case Knob::WorldSpeed:
+        g_world_speed = std::max(kSlowestWorld, std::min(kFastestWorld, value));
+        return;
+      case Knob::WorldOwnSoldier:
+        g_hide_player = value < 0.5f;
+        return;
+      default:
+        return;
+    }
+  }
+
+  void Reset(Knob knob) override {
+    switch (knob) {
+      case Knob::CameraFov: fly::SetFov(g_game_fov); return;
+      case Knob::CameraRoll: Set(Knob::CameraRoll, 0.0f); return;
+      case Knob::FlySpeed: fly::SetSpeed(kDefaultSpeed); return;
+      case Knob::WorldSpeed: g_world_speed = 1.0f; return;
+      case Knob::WorldOwnSoldier: g_hide_player = false; return;
+      default: return;
+    }
+  }
+
+  bool View(CameraView* view) const override {
+    const fly::State state = fly::Get();
+    if (!state.flying) return false;
+    FlyPose pose;
+    for (int i = 0; i < 3; ++i) pose.position[i] = state.position[i];
+    pose.yaw = state.yaw;
+    pose.pitch = state.pitch;
+    pose.roll = state.roll;
+    *view = ViewOf(pose, state.fov >= 1.0f ? state.fov : kLensWithoutOne);
+    return true;
+  }
+
+  bool CanFly() const override { return fly::Get().flying; }
+  // Not here: the editor is drawn inside the present call, and taking it down from there would
+  // wait on the very call it is in. The free camera's watcher does it.
+  void Fly() override { g_fly_request.store(true); }
+
+  std::vector<ui::ActorInfo> Actors() const override {
+    KeepCast();
+    return ActorsLocked();
+  }
+
+  bool StandsAt(int item, float out[3], float* heading) const override {
+    const auto lease = g_leases.find(item);
+    if (lease == g_leases.end() || !lease->second.placed) return false;
+    for (int i = 0; i < 3; ++i) out[i] = lease->second.mark[i];
+    if (heading) *heading = lease->second.heading;
+    return true;
+  }
+
+  uint64_t SoldierInView(int item, std::string* name, std::string* error) const override {
+    (void)item;
+    (void)name;
+    *error = "The game's own people cannot be taken into the film yet: add an actor with +";
+    return 0;
+  }
+
+  void GiveSoldier(int item, uint64_t soldier) override {
+    actors::Actor actor;
+    if (!ActorItem(item) || !actors::Find(soldier, &actor)) return;
+    for (auto it = g_leases.begin(); it != g_leases.end();) {
+      it = it->second.actor == soldier ? g_leases.erase(it) : std::next(it);
+    }
+    const auto before = g_leases.find(item);
+    if (before != g_leases.end()) actors::Remove(before->second.actor);
+    Lease lease;
+    lease.actor = soldier;
+    lease.visible = actor.visible;
+    g_leases[item] = lease;
+    g_failed.erase(item);
+    log::Line("cast: actor %d is played by ped %llu (%s)", item, static_cast<unsigned long long>(soldier),
+              actor.model.c_str());
+  }
+
+  void LetGoOfSoldier(int item) override {
+    const auto lease = g_leases.find(item);
+    if (lease == g_leases.end()) return;
+    actors::Remove(lease->second.actor);
+    g_leases.erase(lease);
+    g_failed.erase(item);
+    KeepCast();
+  }
+
+  void Recast() override {
+    KeepCast();
+    DropSpares();
+  }
+
+  void MarksChanged() override { KeepCast(); }
+
+  bool Ground(const float from[3], const float to[3], float hit[3]) const override { return CastRay(from, to, hit); }
+
+  ui::NewSoldierNow NewSoldierState() const override {
+    PumpMaking();
+    ui::NewSoldierNow out = g_new;
+    const actors::Making now = actors::State();
+    out.can = now.can && script_tick::Get().hooked;
+    out.busy = g_make.active || now.busy;
+    return out;
+  }
+
+  std::vector<ui::SoldierKind> SoldierKinds() const override {
+    std::vector<ui::SoldierKind> out;
+    for (const cast_list::Kind& kind : cast_list::Offered()) {
+      ui::SoldierKind one;
+      one.id = kind.id;
+      one.name = kind.name;
+      one.kit = kind.model;
+      one.ready = true;
+      if (g_doc) {
+        for (const Item& item : g_doc->shot().items) {
+          one.in_film += item.kind == ItemKind::Actor && item.kit == kind.model ? 1 : 0;
+        }
+      }
+      out.push_back(std::move(one));
+    }
+    return out;
+  }
+
+  bool MakeSoldier(uint64_t kind, const float place[3], float heading, bool grounded, std::string* error) override {
+    cast_list::Kind found;
+    if (!cast_list::Find(kind, &found)) {
+      *error = "Choose an actor from the list";
+      return false;
+    }
+    PumpMaking();
+    const actors::Making now = actors::State();
+    if (g_make.active || now.busy) {
+      *error = "Another actor is still on its way";
+      return false;
+    }
+    std::string why;
+    if (!actors::Make(found.model, place, heading, grounded, &why)) {
+      *error = Sentence(why);
+      if (!error->empty() && error->back() == '.') error->pop_back();
+      return false;
+    }
+    g_make = Make{};
+    g_make.active = true;
+    g_make.ui = true;
+    g_make.serial = now.serial;
+    return true;
+  }
+
+  bool FrameActor(uint64_t id) override {
+    actors::Actor actor;
+    const fly::State camera = fly::Get();
+    if (!camera.flying || !actors::Find(id, &actor)) return false;
+    const float target[3] = {actor.position[0], actor.position[1] + kChest, actor.position[2]};
+    return FramePoint(target, kFrameDistance);
+  }
+
+  // The camera keeps facing the way it does and backs away from the point.
+  bool FramePoint(const float point[3], float metres) override {
+    const fly::State camera = fly::Get();
+    if (!camera.flying || !(metres >= 0)) return false;
+    const float forward[3] = {-std::sin(camera.yaw) * std::cos(camera.pitch), std::sin(camera.pitch),
+                              -std::cos(camera.yaw) * std::cos(camera.pitch)};
+    float position[3];
+    for (int i = 0; i < 3; ++i) position[i] = point[i] - forward[i] * metres;
+    const float angles[3] = {camera.yaw, camera.pitch, camera.roll};
+    fly::Place(position, angles, 0);
+    return true;
+  }
+
+  Settings GetSettings() const override { return keys::Get(); }
+  uint64_t SettingsRevision() const override { return keys::Revision(); }
+  bool SetSettings(const Settings& settings, std::string* error) override { return keys::Set(settings, error); }
+  bool PressedChord(Chord* chord) override { return keys::PollCapture(chord); }
+};
+
+GtaHost g_host;
+
+// --- the camera along the film -----------------------------------------------------------------------
+
+bool SameKeys(const CameraPath& a, const CameraPath& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const PathKey& x = a.keys()[i];
+    const PathKey& y = b.keys()[i];
+    if (x.time != y.time || x.fov != y.fov || x.ease != y.ease || x.pose.yaw != y.pose.yaw || x.pose.pitch != y.pose.pitch ||
+        x.pose.roll != y.pose.roll || x.pose.position[0] != y.pose.position[0] ||
+        x.pose.position[1] != y.pose.position[1] || x.pose.position[2] != y.pose.position[2]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const Item* CameraInUse() { return g_doc ? ViewCamera(g_doc->shot(), g_doc->selected_id()) : nullptr; }
+
+// Whether the view flies the camera's path: while the person looks through the film's camera, and
+// while Play cinematic plays. A film played otherwise leaves the director's own camera where it is.
+bool FliesThePath(const Document& doc) { return doc.looking_through() || (doc.playing() && doc.cinematic()); }
+
+// Play cinematic begins: the director's own camera is remembered to go back to.
+void CinematicBegan(const Document& doc) {
+  g_free_pose.kept = false;
+  if (doc.looking_through()) return;
+  const fly::State camera = fly::Get();
+  if (!camera.flying) return;
+  g_free_pose.kept = true;
+  for (int i = 0; i < 3; ++i) g_free_pose.position[i] = camera.position[i];
+  g_free_pose.angles[0] = camera.yaw;
+  g_free_pose.angles[1] = camera.pitch;
+  g_free_pose.angles[2] = camera.roll;
+  g_free_pose.fov = camera.fov;
+}
+
+// Play cinematic is over (it ended, was stopped, or a plain play took its place): the director's own
+// camera goes back.
+void CinematicOver(const Document& doc) {
+  if (g_free_pose.kept && !doc.looking_through() && fly::Get().flying) {
+    fly::Place(g_free_pose.position, g_free_pose.angles, g_free_pose.fov);
+  }
+  g_free_pose.kept = false;
+}
+
+// Brings the camera to the film: when the playhead or the camera's keys changed since the last
+// time, the camera is put where its path is at the playhead. `place` false only notes where things
+// are, so that a new flight starts where it is.
+void Apply(bool place = true) {
+  if (!g_doc) return;
+  Document& doc = *g_doc;
+  if (!g_was_cinematic && doc.cinematic()) CinematicBegan(doc);
+  if (g_was_cinematic && !doc.cinematic()) CinematicOver(doc);
+  g_was_cinematic = doc.cinematic();
+  // Looking through the camera again: the view goes to the path at once.
+  if (doc.looking_through() != g_was_looking) {
+    g_was_looking = doc.looking_through();
+    if (g_was_looking) g_placed_time = -1;
+  }
+  const Item* camera = CameraInUse();
+  const int fps = std::max(1, doc.film().fps);
+  CameraPath path = camera ? PathOf(*camera, fps) : CameraPath();
+  const int id = camera ? camera->id : 0;
+  const bool changed = id != g_path_camera || !SameKeys(path, g_path);
+  if (changed) {
+    g_path = std::move(path);
+    g_path_camera = id;
+  }
+  const double time = doc.time();
+  if (!changed && time == g_placed_time) return;
+  g_placed_time = time;
+  if (!place || g_path.size() == 0 || !FliesThePath(doc)) return;
+  FlyPose pose;
+  float fov = 0;
+  if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
+  const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
+  fly::Place(pose.position, angles, fov);
+  g_placed.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Ensure() {
+  if (g_doc) return;
+  g_doc = std::make_unique<Document>(GameFilm());
+}
+
+float TakeOwed() {
+  std::lock_guard<std::mutex> owed(g_owed_mutex);
+  const float seconds = g_owed;
+  g_owed = 0;
+  return seconds;
+}
+
+// On the script thread: the world's speed and the player's ped as the World page has them.
+void KeepWorld() {
+  const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
+  const float speed = std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
+  if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
+  g_told_speed = speed;
+  if (g_hide_player != g_player_hidden) {
+    game::Show(game::Player(), !g_hide_player);
+    g_player_hidden = g_hide_player;
+  }
+}
+
+// The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
+// which the editor's frame holds while it is drawn: a tick that finds the lock taken leaves its
+// seconds to the next tick that gets it, so a playing film still comes as far as it would have.
+void Tick(float seconds) {
+  g_ticks.fetch_add(1, std::memory_order_relaxed);
+  const int64_t asked = overlay::Now();
+  std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+  overlay::Took(overlay::Cost::TickWait, asked);
+  if (!lock.owns_lock()) {
+    g_ticks_skipped.fetch_add(1, std::memory_order_relaxed);
+    overlay::TickSkipped();
+    std::lock_guard<std::mutex> owed(g_owed_mutex);
+    g_owed += seconds;
+    return;
+  }
+  seconds += TakeOwed();
+  if (!g_doc) return;
+  KeepWorld();
+  if (g_doc->playing()) g_doc->Advance(seconds);
+  KeepCast();
+  Apply();
+}
+
+// --- the editor's frame ---------------------------------------------------------------------------
+
+std::atomic<bool> g_fault_next{false};
+std::vector<ui::DirectorUi*> g_faulted;  // editors that faulted: never used nor taken apart again
+std::string g_fault_notice;
+
+struct EditorFrameArgs {
+  const ui::Fonts* fonts = nullptr;
+  const FrameArgs* args = nullptr;
+};
+
+void EditorFrame(void* context) {
+  const ui::Fonts& fonts = *static_cast<EditorFrameArgs*>(context)->fonts;
+  const FrameArgs& args = *static_cast<EditorFrameArgs*>(context)->args;
+  if (!g_ui) g_ui = std::make_unique<ui::DirectorUi>(g_doc.get(), &g_host);
+  if (!g_fault_notice.empty()) {
+    g_ui->Notify(g_fault_notice, 2);
+    g_fault_notice.clear();
+  }
+  g_ui->SetFonts(fonts);
+  // Actions asked for by command run here, where the editor runs its own.
+  for (const std::string& id : g_actions) g_ui->RunAction(id);
+  g_actions.clear();
+  const fly::State flight = fly::Get();
+  ui::FrameInput input;
+  input.width = args.width;
+  input.height = args.height;
+  input.scale = args.scale;
+  input.dt = args.dt;
+  input.picture = args.picture;
+  input.retain_picture = args.retain_picture;
+  input.steering = flight.steering;
+  input.path_frames = args.path_frames;
+  input.path_sheet = args.path_sheet;
+  input.picture_aspect = args.picture_aspect;
+  input.portraits = args.portraits;
+  input.vehicle_previews = args.vehicle_previews;
+  if (std::isfinite(args.picture_aspect) && args.picture_aspect > 0.1f) g_picture_aspect = args.picture_aspect;
+  input.connected = true;
+  input.link = flight.flying ? "In the game: hold the right mouse button to fly" : "In the game";
+  input.own_clock = !flight.flying;   // while flying, the flight moves the film on
+  // Minus or plus changed the flight's speed (plugin/fly.cpp): the editor says the new one.
+  static uint32_t speed_keyed_seen = fly::SpeedKeyed();
+  if (const uint32_t keyed = fly::SpeedKeyed(); keyed != speed_keyed_seen) {
+    speed_keyed_seen = keyed;
+    char said[64];
+    std::snprintf(said, sizeof(said), "Fly speed %.1f m/s", fly::Speed());
+    g_ui->NotifyOf("fly-speed", said);
+  }
+  if (g_fault_next.exchange(false)) {
+    // `ui fault`: a fault in the middle of a window, with a colour and a font pushed, as a bug of
+    // the editor's would leave it.
+    ImGui::Begin("##fault-test");
+    ImGui::PushStyleColor(ImGuiCol_Text, 0xFFFFFFFFu);
+    ImGui::PushFont(ImGui::GetFont());
+    volatile int* volatile nowhere = nullptr;
+    *nowhere = 1;
+  }
+  g_ui->Frame(input);
+  if (args.scrub_capture) *args.scrub_capture = ScrubCaptureRequest{};
+  g_typing.store(g_ui->typing() || ImGui::GetIO().WantTextInput);
+  const Rect& monitor = g_ui->monitor();
+  g_monitor[0] = monitor.x;
+  g_monitor[1] = monitor.y;
+  g_monitor[2] = monitor.w;
+  g_monitor[3] = monitor.h;
+  g_notice = g_ui->last_notice();
+  KeepCast();
+  Apply();
+}
+
+// On its own, so the structured exception handling has no C++ objects to unwind around it. Under
+// /EHsc a structured exception runs no destructor in the frames it leaves, so the lock is held by
+// the caller, above the handler, and EditorFrame holds nothing that must be let go.
+uint32_t RunGuarded(void (*body)(void*), void* context) {
+  __try {
+    body(context);
+    return 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return GetExceptionCode();
+  }
+}
+
+constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
+    {ui::DirectorUi::Page::Camera, "camera"}, {ui::DirectorUi::Page::Look, "look"},
+    {ui::DirectorUi::Page::World, "world"},   {ui::DirectorUi::Page::Actor, "actor"},
+    {ui::DirectorUi::Page::Light, "light"},   {ui::DirectorUi::Page::Vehicle, "vehicle"},
+};
+
+}  // namespace
+
+void Init() {
+  fly::SetTick(&Tick);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+}
+
+void Shutdown() {
+  fly::SetTick(nullptr);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_doc) g_doc->Stop();
+  g_leases.clear();
+  g_make = Make{};
+}
+
+void FlightStarted() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const fly::State state = fly::Get();
+  if (state.fov >= 1.0f) g_game_fov = state.fov;
+  TakeOwed();     // seconds a tick left over from an earlier flight are not this one's
+  Apply(false);   // the camera starts where it is, not where the film was left
+}
+
+void FlightEnded() {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_doc) g_doc->Stop();
+  }
+  // The world at its own speed and the player drawn again, on the game's script thread.
+  std::string ignored;
+  script_tick::Run(
+      [] {
+        if (g_told_speed != 1.0f) game::TimeScale(1.0f);
+        g_told_speed = 1.0f;
+        if (g_player_hidden) game::Show(game::Player(), true);
+        g_player_hidden = false;
+      },
+      1500, &ignored);
+}
+
+void FaultNextFrame() { g_fault_next.store(true); }
+
+uint32_t Frame(const ui::Fonts& fonts, const FrameArgs& args) {
+  const int64_t started = overlay::Now();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  EditorFrameArgs pass;
+  pass.fonts = &fonts;
+  pass.args = &args;
+  if (const uint32_t fault = RunGuarded(&EditorFrame, &pass)) {
+    g_faulted.push_back(g_ui.release());
+    g_actions.clear();   // an action asked for by command may have been the cause
+    g_fault_notice = "The editor ran into an error and was started again. The film is as it was.";
+    log::Line("director: the editor faulted (0x%08X); a new one takes its place (%zu so far)", fault, g_faulted.size());
+    return fault;
+  }
+  overlay::Took(overlay::Cost::Frame, started);
+  return 0;
+}
+
+bool Typing() { return g_typing.load(); }
+
+bool TakeFlyRequest() { return g_fly_request.exchange(false); }
+
+void Monitor(float* x, float* y, float* w, float* h) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  *x = g_monitor[0];
+  *y = g_monitor[1];
+  *w = g_monitor[2];
+  *h = g_monitor[3];
+}
+
+bool ShowPage(const std::string& name, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& page : kPages) {
+    if (name != page.second) continue;
+    if (!g_ui) {
+      *error = "the editor has not been drawn yet";
+      return false;
+    }
+    g_ui->ShowPage(page.first);
+    return true;
+  }
+  *error = "no such page: camera, look, world, light, actor or vehicle";
+  return false;
+}
+
+std::string PageName() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_ui) return {};
+  for (const auto& page : kPages) {
+    if (g_ui->page() == page.first) return page.second;
+  }
+  return {};
+}
+
+bool RunAction(const std::string& id, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_ui) {
+    *error = "the editor has not been drawn yet";
+    return false;
+  }
+  if (!g_ui->HasAction(id)) {
+    *error = "no such action: " + id;
+    return false;
+  }
+  if (g_actions.size() >= 16) {
+    *error = "the editor has not run the last actions yet";
+    return false;
+  }
+  g_actions.push_back(id);
+  return true;
+}
+
+std::string LastNotice() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_notice;
+}
+
+bool KeyHere(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  CameraView view;
+  if (!g_host.View(&view)) {
+    *error = "not flying: a key is what the flown camera sees";
+    return false;
+  }
+  const Item* camera = CameraInUse();
+  if (!camera) {
+    *error = "the film has no camera";
+    return false;
+  }
+  const int id = camera->id;
+  Document& doc = *g_doc;
+  // On the playhead; a key already there takes the new view. A playing film plays on.
+  const int frame = doc.playhead();
+  constexpr char kGesture[] = "flight-key";
+  // A key past the end makes the film longer, in the same undo step as the key.
+  if (frame >= doc.shot().length) doc.EditShot("Add key", kGesture)->length = frame + 1;
+  if (!doc.playing()) doc.SetPlayhead(frame);
+  doc.KeyCamera(id, view, kGesture);
+  doc.EndGesture();
+  Apply();
+  return true;
+}
+
+bool UnkeyLast(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* camera = CameraInUse();
+  if (!camera || camera->keys.empty()) {
+    *error = "the camera has no keys";
+    return false;
+  }
+  const int last = camera->keys.back();
+  g_doc->Stop();
+  g_doc->RemoveKey(camera->id, last);
+  g_doc->SetPlayhead(last);   // the next key placed goes where this one was
+  Apply();
+  return true;
+}
+
+bool PlayCinematic(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!g_doc->PlayCinematic()) {
+    *error = "no camera has a path to play: place two keys or more";
+    return false;
+  }
+  Apply();
+  return true;
+}
+
+void Stop() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_doc) g_doc->Stop();
+}
+
+bool TogglePlay() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->TogglePlay();
+  Apply();
+  return g_doc->playing();
+}
+
+bool SetSpeed(float speed, std::string* error) {
+  if (!(speed > 0.0f) || speed > Document::kFastest) {
+    *error = "the speed is a number above 0, 4 at most";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->SetSpeed(speed);
+  return true;
+}
+
+void SetLookingThrough(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->SetLookingThrough(on);
+  Apply();
+}
+
+State Get() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  State state;
+  const Document& doc = *g_doc;
+  state.fps = doc.film().fps;
+  state.length = doc.shot().length;
+  state.playhead = doc.playhead();
+  state.time = doc.time();
+  state.playing = doc.playing();
+  state.paused = doc.paused();
+  state.cinematic = doc.cinematic();
+  state.speed = doc.speed();
+  state.looking_through = doc.looking_through();
+  for (const Item& item : doc.shot().items) {
+    state.cameras += item.kind == ItemKind::Camera ? 1 : 0;
+    state.actors += item.kind == ItemKind::Actor ? 1 : 0;
+  }
+  state.cast = static_cast<int>(g_leases.size());
+  if (const Item* camera = CameraInUse()) {
+    state.camera = camera->id;
+    state.camera_name = camera->name;
+    state.keys = camera->keys;
+  }
+  state.world_speed = g_world_speed;
+  state.ticks = g_ticks.load();
+  state.ticks_skipped = g_ticks_skipped.load();
+  state.placed = g_placed.load();
+  return state;
+}
+
+bool SetPlayhead(int frame, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (frame < 0 || frame >= g_doc->shot().length) {
+    *error = "the film is " + std::to_string(g_doc->shot().length) + " frames long";
+    return false;
+  }
+  g_doc->Stop();
+  g_doc->SetPlayhead(frame);
+  Apply();
+  return true;
+}
+
+bool Play(std::string* error) {
+  (void)error;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->Play();
+  Apply();
+  return true;
+}
+
+bool Unkey(int frame, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* camera = CameraInUse();
+  if (!camera || !g_doc->RemoveKey(camera->id, frame)) {
+    *error = "no key of the camera at frame " + std::to_string(frame);
+    return false;
+  }
+  Apply();
+  return true;
+}
+
+bool SetLength(int frames, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  int last = -1;
+  for (const Item& item : g_doc->shot().items) {
+    if (!item.keys.empty()) last = std::max(last, item.keys.back());
+  }
+  if (frames < 1 || frames <= last) {
+    *error = "the length must be above the last key (frame " + std::to_string(last) + ")";
+    return false;
+  }
+  g_doc->EditShot("Change length")->length = frames;
+  g_doc->SetPlayhead(g_doc->playhead());
+  Apply();
+  return true;
+}
+
+void Clear() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_doc) {
+    *g_doc = Document(GameFilm());
+  } else {
+    Ensure();
+  }
+  g_path = CameraPath();
+  g_path_camera = 0;
+  g_failed.clear();
+  KeepCast();     // the film has no actors: their peds go
+  DropSpares();
+  Apply(false);
+}
+
+std::vector<ui::ActorInfo> Actors() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  KeepCast();
+  return ActorsLocked();
+}
+
+int AddActor(const std::string& model, const float place[3], float degrees, std::string* error) {
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(place[i])) {
+      *error = "the place is not a place";
+      return 0;
+    }
+  }
+  if (model.empty() || !std::isfinite(degrees)) {
+    *error = "which model, and facing where?";
+    return 0;
+  }
+  cast_list::Kind kind;
+  cast_list::FindModel(model, &kind);   // a model the list lacks is tried all the same
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  Document& doc = *g_doc;
+  constexpr char kGesture[] = "add-actor";
+  const int id = doc.AddItem(ItemKind::Actor, FreeActorName(doc.shot()), kGesture, false);
+  if (Item* item = doc.EditItem(id, "Add actor", kGesture)) {
+    item->kit = kind.model;
+    item->detail = kind.name;
+    for (int i = 0; i < 3; ++i) item->position[i] = place[i];
+    item->marked = true;
+    item->heading = degrees;
+    item->faced = true;
+  }
+  doc.EndGesture();
+  KeepCast();
+  return id;
+}
+
+bool MoveActor(int item, const float place[3], const float* degrees, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Move actor")) {
+    for (int i = 0; i < 3; ++i) edit->position[i] = place[i];
+    edit->marked = true;
+    if (degrees) {
+      edit->heading = *degrees;
+      edit->faced = true;
+    }
+  }
+  KeepCast();
+  return true;
+}
+
+bool RemoveActor(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  Shot* shot = g_doc->EditShot("Remove actor");
+  shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
+                                   [&](const Item& one) { return one.id == item && one.kind == ItemKind::Actor; }),
+                    shot->items.end());
+  KeepCast();
+  return true;
+}
+
+}  // namespace gta6d::director

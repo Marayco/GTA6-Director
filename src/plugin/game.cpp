@@ -1,0 +1,314 @@
+#include "plugin/game.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstring>
+
+#include "core/model_key.h"
+#include "plugin/log.h"
+
+namespace gta6d::game {
+namespace {
+
+using natives::Args;
+using natives::Call;
+using natives::Vec3;
+
+namespace id {
+constexpr uint64_t kPlayerPedId = 0x6471F11FF69D8A77ull;
+constexpr uint64_t kDoesEntityExist = 0xD1F0E9882BD42914ull;
+constexpr uint64_t kGetEntityCoords = 0x6C660BB25792A0F9ull;
+constexpr uint64_t kGetEntityHeading = 0x91D0AAF83DCF226Aull;
+constexpr uint64_t kGetEntityModel = 0x6DEF2C9A2589560Cull;
+constexpr uint64_t kSetEntityCoords = 0xF9F5FD94F97BC258ull;
+constexpr uint64_t kSetEntityHeading = 0xBA3B9AE430D463F9ull;
+constexpr uint64_t kFreezeEntityPosition = 0x294E68AB82610485ull;
+constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
+constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
+constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
+constexpr uint64_t kGetGameplayCamCoord = 0xF467A691A6ACDFDFull;
+constexpr uint64_t kGetGameplayCamRot = 0xA7D6A859FDAD2D4Aull;
+constexpr uint64_t kGetGameplayCamFov = 0x311391AF095691A5ull;
+constexpr uint64_t kGetFinalRenderedCamCoord = 0x13D4BE90ACAD1FDAull;
+constexpr uint64_t kGetFinalRenderedCamRot = 0x7A22D9359FD97A42ull;
+constexpr uint64_t kGetFinalRenderedCamFov = 0xE1AF7095FB508868ull;
+constexpr uint64_t kGetGroundZAndNormal = 0x9CE61954D5D63565ull;
+constexpr uint64_t kStartSyncLosProbe = 0x5CE1AA79C886F927ull;
+constexpr uint64_t kGetShapeTestResult = 0xAEF704E212175383ull;
+constexpr uint64_t kSetFocusPosAndVel = 0x99BABF1DDA091077ull;
+constexpr uint64_t kClearFocus = 0x1B6C104179335083ull;
+constexpr uint64_t kSetTimeScale = 0xAF7AB7A9697D509Full;
+constexpr uint64_t kCreateCamera = 0x15B993B9A8320786ull;
+constexpr uint64_t kDestroyCam = 0x2802AEBAB1981F49ull;
+constexpr uint64_t kDoesCamExist = 0x89B028FBEAC52BA8ull;
+constexpr uint64_t kIsCamRendering = 0x3AC92C60BBEA0759ull;
+constexpr uint64_t kRenderScriptCams = 0x1B6BD1B0CCD7EE98ull;
+constexpr uint64_t kSetCamActive = 0x9EC7FF3778D6A435ull;
+constexpr uint64_t kSetCamCoord = 0x611B6219061182BEull;
+constexpr uint64_t kSetCamRot = 0xF52878E69C20597Eull;
+constexpr uint64_t kSetCamFov = 0x77262BD6D89991A6ull;
+}  // namespace id
+
+constexpr float kDegrees = 57.29577951f;
+constexpr int kRotationOrder = 2;
+
+// Radians on build 1.0.2.1, seen in the running game (2026-12-15): a script camera's heading set
+// to 6.2832 drew the same picture as 0, 360 drew another (and read back as 1.858), and the learner
+// below agreed over twelve frames. `game units unknown` has the learner look again.
+std::atomic<int> g_units{static_cast<int>(Units::kRadians)};
+int g_degree_votes = 0;
+int g_radian_votes = 0;
+int g_camera = -1;
+
+float ToRadians(float value) { return CameraUnits() == Units::kRadians ? value : value / kDegrees; }
+float FromRadians(float radians) { return CameraUnits() == Units::kRadians ? radians : radians * kDegrees; }
+
+bool Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// The rotation the camera natives take: pitch about x, roll about y, heading about z.
+Vec3 RotationOf(const View& view) {
+  Vec3 rotation;
+  rotation.x = FromRadians(view.pitch);
+  rotation.y = FromRadians(view.roll);
+  rotation.z = FromRadians(view.yaw);
+  return rotation;
+}
+
+bool ViewFrom(uint64_t coord, uint64_t rot, uint64_t fov, View* out) {
+  const natives::Result place = Call(coord);
+  const natives::Result turn = Call(rot, Args().I(kRotationOrder));
+  const natives::Result lens = Call(fov);
+  if (!place.ok || !turn.ok || !lens.ok) return false;
+  const Vec3 at = place.Vector();
+  const Vec3 angles = turn.Vector();
+  if (!Finite(at) || !Finite(angles)) return false;
+  FromGame(at, out->position);
+  out->pitch = ToRadians(angles.x);
+  out->roll = ToRadians(angles.y);
+  out->yaw = ToRadians(angles.z);
+  out->fov = lens.Float();
+  return true;
+}
+
+// The way a camera with this rotation looks, in the game's space.
+void Facing(const Vec3& rotation, bool degrees, float out[3]) {
+  const float k = degrees ? 1.0f / kDegrees : 1.0f;
+  const float pitch = rotation.x * k;
+  const float heading = rotation.z * k;
+  out[0] = -std::sin(heading) * std::cos(pitch);
+  out[1] = std::cos(heading) * std::cos(pitch);
+  out[2] = std::sin(pitch);
+}
+
+}  // namespace
+
+Vec3 ToGame(const float position[3]) {
+  Vec3 game;
+  game.x = position[0];
+  game.y = -position[2];
+  game.z = position[1];
+  return game;
+}
+
+void FromGame(const Vec3& game, float position[3]) {
+  position[0] = game.x;
+  position[1] = game.z;
+  position[2] = -game.y;
+}
+
+Units CameraUnits() { return static_cast<Units>(g_units.load(std::memory_order_acquire)); }
+
+void SetCameraUnits(Units units) { g_units.store(static_cast<int>(units), std::memory_order_release); }
+
+void LearnCameraUnits() {
+  if (CameraUnits() != Units::kUnknown) return;
+  const Entity player = Player();
+  if (!player.valid()) return;
+  const natives::Result place = Call(id::kGetGameplayCamCoord);
+  const natives::Result turn = Call(id::kGetGameplayCamRot, Args().I(kRotationOrder));
+  const natives::Result stands = Call(id::kGetEntityCoords, Args().E(player).B(true));
+  if (!place.ok || !turn.ok || !stands.ok) return;
+  const Vec3 eye = place.Vector();
+  const Vec3 rotation = turn.Vector();
+  Vec3 target = stands.Vector();
+  target.z += 0.4f;
+  float way[3] = {target.x - eye.x, target.y - eye.y, target.z - eye.z};
+  const float length = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+  if (!(length > 0.5f) || !std::isfinite(length)) return;
+  for (float& part : way) part /= length;
+  float as_degrees[3];
+  float as_radians[3];
+  Facing(rotation, true, as_degrees);
+  Facing(rotation, false, as_radians);
+  const float degrees = as_degrees[0] * way[0] + as_degrees[1] * way[1] + as_degrees[2] * way[2];
+  const float radians = as_radians[0] * way[0] + as_radians[1] * way[1] + as_radians[2] * way[2];
+  if (std::fabs(degrees - radians) < 0.4f) return;   // this angle cannot tell them apart
+  if (degrees > 0.8f && degrees > radians) ++g_degree_votes;
+  if (radians > 0.8f && radians > degrees) ++g_radian_votes;
+  if (g_degree_votes >= 12 && g_degree_votes > g_radian_votes * 4) {
+    SetCameraUnits(Units::kDegrees);
+    log::Line("game: camera rotations are degrees (%d frames against %d)", g_degree_votes, g_radian_votes);
+  } else if (g_radian_votes >= 12 && g_radian_votes > g_degree_votes * 4) {
+    SetCameraUnits(Units::kRadians);
+    log::Line("game: camera rotations are radians (%d frames against %d)", g_radian_votes, g_degree_votes);
+  }
+}
+
+Entity Player() {
+  const natives::Result result = Call(id::kPlayerPedId);
+  return result.ok ? result.Ent() : Entity{};
+}
+
+bool Exists(const Entity& entity) {
+  return entity.valid() && Call(id::kDoesEntityExist, Args().E(entity)).Bool();
+}
+
+bool Where(const Entity& entity, float position[3], float* heading) {
+  if (!entity.valid()) return false;
+  const natives::Result place = Call(id::kGetEntityCoords, Args().E(entity).B(true));
+  if (!place.ok || !Finite(place.Vector())) return false;
+  FromGame(place.Vector(), position);
+  if (heading) *heading = Call(id::kGetEntityHeading, Args().E(entity)).Float();
+  return true;
+}
+
+void Put(const Entity& entity, const float position[3], float heading) {
+  if (!entity.valid()) return;
+  // As Kerosene teleports: no flags, and -1 for the last value.
+  Call(id::kSetEntityCoords, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).B(false).F(-1.0f));
+  Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+}
+
+void Freeze(const Entity& entity, bool frozen) {
+  if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
+}
+
+void Show(const Entity& entity, bool visible) {
+  if (entity.valid()) Call(id::kSetEntityVisible, Args().E(entity).B(visible));
+}
+
+uint64_t ModelOf(const Entity& entity) {
+  if (!entity.valid()) return 0;
+  return Call(id::kGetEntityModel, Args().E(entity)).cells[0];
+}
+
+void DeletePed(Entity* ped) {
+  if (!ped->valid()) return;
+  Call(id::kSetEntityAsMissionEntity, Args().E(*ped).B(true).B(true));
+  // The native takes the reference by address and clears it.
+  alignas(16) uint64_t reference[2] = {ped->a, ped->b};
+  Call(id::kDeletePed, Args().U(reinterpret_cast<uint64_t>(reference)));
+  *ped = Entity{};
+}
+
+bool GameplayView(View* out) {
+  return ViewFrom(id::kGetGameplayCamCoord, id::kGetGameplayCamRot, id::kGetGameplayCamFov, out);
+}
+
+bool RenderedView(View* out) {
+  return ViewFrom(id::kGetFinalRenderedCamCoord, id::kGetFinalRenderedCamRot, id::kGetFinalRenderedCamFov, out);
+}
+
+bool Ground(const float position[3], float* height) {
+  Vec3 from = ToGame(position);
+  from.z = 1000.0f;
+  alignas(16) float found[4] = {};
+  alignas(16) float normal[4] = {};
+  const natives::Result result = Call(id::kGetGroundZAndNormal, Args()
+                                                                   .V(from)
+                                                                   .U(reinterpret_cast<uint64_t>(found))
+                                                                   .U(reinterpret_cast<uint64_t>(normal)));
+  if (!result.ok || !result.Bool() || !std::isfinite(found[0])) return false;
+  *height = found[0];
+  return true;
+}
+
+bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore, int what,
+           uint64_t struck_entity[2]) {
+  // The pair Kerosene uses for its probes, as checked there in the game: everything (-1), one
+  // entity left out, options 7; the result's status is 2 when the test ran.
+  const natives::Result test =
+      Call(id::kStartSyncLosProbe, Args().V(ToGame(from)).V(ToGame(to)).I(what).E(ignore).I(7));
+  if (!test.ok) return false;
+  alignas(16) uint64_t struck[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
+  const natives::Result result = Call(id::kGetShapeTestResult, Args()
+                                                                   .I(test.Int())
+                                                                   .U(reinterpret_cast<uint64_t>(struck))
+                                                                   .U(reinterpret_cast<uint64_t>(end))
+                                                                   .U(reinterpret_cast<uint64_t>(normal))
+                                                                   .U(reinterpret_cast<uint64_t>(entity))
+                                                                   .B(false));
+  if (struck_entity) {
+    struck_entity[0] = entity[0];
+    struck_entity[1] = entity[1];
+  }
+  if (!result.ok || result.Int() != 2 || (struck[0] & 0xFF) == 0) return false;
+  Vec3 at;
+  std::memcpy(&at, end, sizeof(float) * 3);
+  if (!Finite(at)) return false;
+  FromGame(at, hit);
+  return true;
+}
+
+void Focus(const float position[3]) { Call(id::kSetFocusPosAndVel, Args().V(ToGame(position)).V(Vec3{})); }
+
+void ClearFocus() { Call(id::kClearFocus); }
+
+void TimeScale(float scale) { Call(id::kSetTimeScale, Args().F(scale)); }
+
+namespace camera {
+
+bool On(const View& view, std::string* error) {
+  if (g_camera >= 0 && Call(id::kDoesCamExist, Args().I(g_camera)).Bool()) {
+    Set(view);
+    Call(id::kSetCamActive, Args().I(g_camera).B(true));
+    Call(id::kRenderScriptCams, Args().B(true).B(false).I(0).B(true).B(false).I(0));
+    return true;
+  }
+  g_camera = -1;
+  for (const char* kind : {"DEFAULT_SCRIPTED_CAMERA", "DEFAULT_SCRIPTED_FLY_CAMERA"}) {
+    const natives::Result made = Call(id::kCreateCamera, Args().U(Joaat(kind)).B(false));
+    if (!made.ok) {
+      *error = "CREATE_CAMERA is not in this build, or faulted";
+      return false;
+    }
+    if (made.Int() < 0) continue;
+    g_camera = made.Int();
+    log::Line("game: made a %s, handle %d", kind, g_camera);
+    break;
+  }
+  if (g_camera < 0) {
+    *error = "the game made no script camera";
+    return false;
+  }
+  Call(id::kSetCamActive, Args().I(g_camera).B(true));
+  Set(view);
+  Call(id::kRenderScriptCams, Args().B(true).B(false).I(0).B(true).B(false).I(0));
+  return true;
+}
+
+void Set(const View& view) {
+  if (g_camera < 0) return;
+  Call(id::kSetCamCoord, Args().I(g_camera).V(ToGame(view.position)).B(false));
+  Call(id::kSetCamRot, Args().I(g_camera).V(RotationOf(view)).I(kRotationOrder).B(false));
+  if (view.fov > 0) Call(id::kSetCamFov, Args().I(g_camera).F(view.fov));
+}
+
+void Off() {
+  if (g_camera >= 0) {
+    Call(id::kSetCamActive, Args().I(g_camera).B(false));
+    Call(id::kDestroyCam, Args().I(g_camera).B(false));
+    log::Line("game: the script camera %d is gone", g_camera);
+  }
+  g_camera = -1;
+  Call(id::kRenderScriptCams, Args().B(false).B(false).I(0).B(true).B(false).I(0));
+}
+
+bool IsOn() { return g_camera >= 0; }
+int Handle() { return g_camera; }
+
+bool Rendering() { return g_camera >= 0 && Call(id::kIsCamRendering, Args().I(g_camera)).Bool(); }
+
+}  // namespace camera
+
+}  // namespace gta6d::game

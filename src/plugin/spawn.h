@@ -1,0 +1,53 @@
+#pragma once
+
+// Making a ped.
+//
+// GTA VI has no CREATE_PED: a script asks for a ped with an asynchronous native that hands back a
+// task, and the ped is there when the task is done, some frames later. The call needs a token for
+// the task's type in the calling script's own program, found through the game's thread block; the
+// task is held with the engine's own strong handle while it runs. The whole sequence is ViceHook's
+// (docs/SPAWNING.md) with Kerosene's search for the thread block's slot (src/spawn.cpp), both MIT,
+// and its addresses are Xbox Series 1.0.2.1's: on another build nothing here is tried.
+//
+// A new ped is invisible until it is shown, and belongs to the script that made it.
+//
+// On the game's script thread only (plugin/script_tick.h).
+
+#include <cstdint>
+#include <string>
+
+#include "plugin/natives.h"
+
+namespace gta6d::spawn {
+
+enum class Stage { kNone, kRunning, kDone, kFailed };
+
+struct Ticket {
+  Stage stage = Stage::kNone;
+  natives::Entity ped;      // when done
+  std::string error;        // when failed
+  int frames = 0;           // the task ran for
+};
+
+// Asks the game for a ped of this model (core/model_key.h) at a place in the GAME's space, with a
+// heading in radians. Returns a ticket's number, or 0 with the reason. One ped at a time: a second
+// ask while one runs is refused.
+uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
+// Every frame: looks whether the task is done.
+void Step();
+// How the ask stands. A ticket that is done or failed is forgotten once read with `take`.
+Ticket Look(uint32_t ticket, bool take);
+
+// What the search found, for the log and the probe commands.
+struct Facts {
+  int tls_slot = -1;
+  uint64_t program = 0;
+  uint32_t ped_token = 0;
+  uint32_t asked = 0;
+  uint32_t made = 0;
+  uint32_t failed = 0;
+  uint32_t left_pinned = 0;   // tasks that never finished and were left held
+};
+Facts Get();
+
+}  // namespace gta6d::spawn

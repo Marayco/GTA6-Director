@@ -1,0 +1,104 @@
+#include "plugin/game_image.h"
+
+#include <windows.h>
+#include <psapi.h>
+
+#include <cstring>
+
+namespace gta6d::game_image {
+namespace {
+
+Image g_image;
+
+// The layers' names for the images they map (Kerosene research/larp/NOTES.md; ViceHook core.cpp).
+const wchar_t* const kImagePrefixes[] = {L"victory-image-", L"darner-image-", L"larp-image-"};
+constexpr char kGamePdb[] = "game_scarlett_master.pdb";
+constexpr uint32_t kSmallestGame = 64u << 20;   // under 64 MB: only the title's own DLLs so far
+
+struct Headers {
+  uint32_t size = 0;
+  uint32_t timestamp = 0;
+  uint32_t text_rva = 0;
+  uint32_t text_size = 0;
+  bool names_pdb = false;
+};
+
+// Reads a mapped module's headers. In a function of its own: a module unmapped under it is a
+// fault, not a crash.
+bool ReadHeaders(const uint8_t* base, Headers* out) {
+  __try {
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    out->size = nt->OptionalHeader.SizeOfImage;
+    out->timestamp = nt->FileHeader.TimeDateStamp;
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+      if (std::memcmp(section[i].Name, ".text", 6) == 0) {
+        out->text_rva = section[i].VirtualAddress;
+        out->text_size = section[i].Misc.VirtualSize;
+        break;
+      }
+    }
+    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (dir.VirtualAddress && uint64_t(dir.VirtualAddress) + dir.Size <= out->size) {
+      const auto* entry = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + dir.VirtualAddress);
+      for (DWORD i = 0; i < dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY); ++i, ++entry) {
+        // An RSDS record: "RSDS", a GUID, an age, then the PDB's path.
+        const DWORD rva = entry->AddressOfRawData, n = entry->SizeOfData;
+        if (entry->Type != IMAGE_DEBUG_TYPE_CODEVIEW || !rva || n <= 24 || uint64_t(rva) + n > out->size) continue;
+        if (std::memcmp(base + rva, "RSDS", 4) != 0) continue;
+        const char* path = reinterpret_cast<const char*>(base + rva + 24);
+        const size_t length = strnlen(path, n - 24);
+        const size_t want = sizeof(kGamePdb) - 1;
+        if (length >= want && _stricmp(path + length - want, kGamePdb) == 0) out->names_pdb = true;
+      }
+    }
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+std::string Narrow(const wchar_t* wide) {
+  char out[MAX_PATH * 3] = {};
+  WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, sizeof(out) - 1, nullptr, nullptr);
+  return out;
+}
+
+}  // namespace
+
+bool Find(Image* out) {
+  HMODULE modules[2048];
+  DWORD needed = 0;
+  if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return false;
+  const DWORD count = needed / sizeof(HMODULE) < 2048 ? needed / sizeof(HMODULE) : 2048;
+  Image best;
+  for (DWORD i = 0; i < count; ++i) {
+    wchar_t name[MAX_PATH] = {};
+    if (!GetModuleBaseNameW(GetCurrentProcess(), modules[i], name, MAX_PATH)) continue;
+    Headers headers;
+    const auto* base = reinterpret_cast<const uint8_t*>(modules[i]);
+    if (!ReadHeaders(base, &headers)) continue;
+    bool known = headers.names_pdb;
+    for (const wchar_t* prefix : kImagePrefixes) known = known || _wcsnicmp(name, prefix, wcslen(prefix)) == 0;
+    if (!known || headers.size <= best.size || !headers.text_rva) continue;
+    best.base = reinterpret_cast<uintptr_t>(base);
+    best.size = headers.size;
+    best.timestamp = headers.timestamp;
+    best.text_begin = best.base + headers.text_rva;
+    best.text_end = best.text_begin + headers.text_size;
+    best.name = Narrow(name);
+  }
+  if (best.size < kSmallestGame) return false;
+  g_image = best;
+  if (out) *out = best;
+  return true;
+}
+
+const Image& Get() { return g_image; }
+
+bool Contains(uintptr_t address) { return g_image.base && address >= g_image.base && address < g_image.base + g_image.size; }
+
+}  // namespace gta6d::game_image
