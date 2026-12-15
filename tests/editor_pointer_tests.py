@@ -579,7 +579,7 @@ def test_removing_the_levels_soldiers() -> None:
 
     twice = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level")
     check("a second click takes them away", twice.get("clears") == 1 and twice.get("level_soldiers") == 0)
-    check("and the editor says how many went", "12 soldiers" in twice.get("said", ""))
+    check("and the editor says how many went", "12 people" in twice.get("said", ""))
     # It is the Calm stage: the second click switches it on.
     check("the stage is calm after the second click", twice.get("calm") is True and once.get("calm") is False)
     stopped = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait; down; up; wait; wait", state="world-level")
@@ -588,7 +588,7 @@ def test_removing_the_levels_soldiers() -> None:
 
     # Some stay (the stand-in's "world-level-stay": three have no spawner): the editor says so.
     some = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-stay")
-    check("soldiers that stay are told of", some.get("level_soldiers") == 3 and "3 soldiers stay" in some.get("said", ""))
+    check("soldiers that stay are told of", some.get("level_soldiers") == 3 and "3 people stay" in some.get("said", ""))
 
     # The game is at work on something else ("world-level-refused"): nothing is asked, and it is said.
     refused = lab(f"move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-refused")
@@ -601,7 +601,7 @@ def test_removing_the_levels_soldiers() -> None:
     # brought were taken away" right after `stage calm on`).
     commanded = lab(f"{ARRIVE}; wait; wait", state="world-level-calm")
     check("calm by command: the first clear is told of as the level's",
-          commanded.get("calm") is True and "12 soldiers of the level were taken away" in commanded.get("said", "")
+          commanded.get("calm") is True and "12 people of the level were taken away" in commanded.get("said", "")
           and "mission brought" not in commanded.get("said", ""))
 
 
@@ -1990,7 +1990,7 @@ def test_duplicating_an_actor() -> None:
     level = lab(f"move {middle_of(named(start, 'outliner:' + str(two.get('id'))))}; down; up; wait; "
                 "ctrl on; key d; key d up; ctrl off; wait", state="actor-cast")
     check("one of the level's own soldiers is not copied, and the editor says why",
-          len(actors(level)) == 2 and "level's own soldiers" in level.get("said", ""))
+          len(actors(level)) == 2 and "game's own people" in level.get("said", ""))
 
 
 def test_copying_performances() -> None:
@@ -2273,7 +2273,7 @@ def test_workspace_handles() -> None:
 
 def main() -> int:
     if not os.path.exists(LAB):
-        print("SKIP editor_pointer_tests: the UI lab is not built (bf6 build, or scripts/build.ps1 -Target ui)")
+        print("SKIP editor_pointer_tests: the UI lab is not built (gta6 build, or scripts/build.ps1 -Target ui)")
         return 0
     if stale():
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")

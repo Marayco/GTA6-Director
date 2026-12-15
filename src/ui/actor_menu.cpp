@@ -163,7 +163,7 @@ void DirectorUi::DrawActorMenu() {
   // (Its row's box is noted after EndMenu, which gives the row back as the last item drawn.)
   if (ImGui::BeginMenu("Recast as")) {
     recast_kinds_ = host_->SoldierKinds();
-    if (recast_kinds_.empty()) MenuRow("No kinds of soldier read yet", nullptr, false, false);
+    if (recast_kinds_.empty()) MenuRow("No kinds of people read yet", nullptr, false, false);
     for (size_t i = 0; i < recast_kinds_.size(); ++i) {
       const SoldierKind& kind = recast_kinds_[i];
       const bool his = !actor.kit.empty() && kind.kit == actor.kit;
@@ -228,7 +228,7 @@ void DirectorUi::DuplicateActors() {
     if (!found) continue;
     Item source = *found;
     if (source.kit.empty()) {
-      refused = source.name + " is one of the level's own soldiers: a copy needs a kind of soldier. Recast him "
+      refused = source.name + " is one of the game's own people: a copy needs a kind of person. Recast him "
                               "first (right-click him), or add an actor with +.";
       continue;
     }
@@ -269,7 +269,7 @@ void DirectorUi::DuplicateActors() {
   panels_.right = true;
   const Item* first = ActorIn(doc_->shot(), made.front());
   Notify(made.size() == 1 && first
-             ? first->name + " is a copy of " + sources.front().name + ", beside him: his soldier is made on that mark."
+             ? first->name + " is a copy of " + sources.front().name + ", beside him: his person is made on that mark."
              : std::to_string(made.size()) + " copies, each beside the one it copies. Ctrl+Z takes them away.",
          1);
   if (!refused.empty()) Notify(refused, 2);

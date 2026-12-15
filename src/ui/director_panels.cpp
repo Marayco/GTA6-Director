@@ -140,7 +140,7 @@ const KnobRow kRows[] = {
     {Page::Look, "Light", Knob::LookOcclusion, "Ambient occlusion", 0, 0, nullptr, kNone},
     {Page::Look, "Light", Knob::LookReflections, "Reflections", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldFrozen, "Frozen", 0, 0, nullptr, kNone},
-    {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.0f, 2.0f, "%.2f\xC3\x97", kNone},
+    {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.05f, 1.0f, "%.2f\xC3\x97", kNone},
     {Page::World, "Light", Knob::WorldNight, "Night", 0, 0, nullptr, kNone},
     {Page::World, "Light", Knob::WorldSun, "Sun", 0, 0, nullptr, kNone},
     {Page::World, "Interface", Knob::WorldInterface, "Game interface", 0, 0, nullptr, kNone},
@@ -148,8 +148,8 @@ const KnobRow kRows[] = {
     {Page::World, "Scene", Knob::WorldGround, "Ground", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldSky, "Sky", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldParticles, "Particles", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldOwnSoldier, "Your soldier", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldSoldiers, "Level soldiers", 0, 0, nullptr, kNone},
+    {Page::World, "Scene", Knob::WorldOwnSoldier, "Your character", 0, 0, nullptr, kNone},
+    {Page::World, "Scene", Knob::WorldSoldiers, "Game people", 0, 0, nullptr, kNone},
 };
 constexpr size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 
@@ -467,7 +467,7 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
   const std::string count = actors == 0 ? "None" : actors == 1 ? "1 actor" : std::to_string(actors) + " actors";
   if (FoldHeader("Actors", &actors_open_, count, true,
                  makes_soldiers_ ? "Add an actor: select your actor, then click the ground to place it"
-                                 : "Add the soldier in the middle of the picture")) {
+                                 : "Add the person in the middle of the picture")) {
     actors_open_ = true;   // the one added is to be seen
     RunAction("add-actor");
   }
@@ -505,7 +505,7 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
     const float room = width - (text_x - at.x) - (hovered ? px(40) : px(14)) - distance_width;
     const ImU32 name_colour = !drawn ? color::kTextFaint : current ? color::kText : Hex(0xD0D0D0);
     DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, name_colour, item.name);
-    std::string caption = info ? info->name : std::string("No soldier here");
+    std::string caption = info ? info->name : std::string("No person here");
     if (info && info->made) caption += ", new";
     if (info && item.hidden) caption += ", hidden";
     DrawTextFit(list, fonts_.caption, ImVec2(text_x, at.y + px(6) + fonts_.body->FontSize + px(1)), room,
@@ -539,7 +539,7 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
          makes_soldiers_ ? "No actors yet. Click +, select your actor, then click the ground in the picture."
-                         : "No actors yet. Turn the camera to a soldier and click + to take it into the film.");
+                         : "No actors yet. Turn the camera to a person and click + to take it into the film.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
   }
   // Last: both change what the rows were drawn from.
@@ -1094,10 +1094,10 @@ void DirectorUi::DrawClearLevel() {
   clear_rect_ = Rect{};
   const ClearNow now = host_->ClearState();
   const bool calm = host_->CalmOn();
-  const auto soldiers = [](int count) { return count == 1 ? std::string("1 soldier") : std::to_string(count) + " soldiers"; };
+  const auto soldiers = [](int count) { return count == 1 ? std::string("1 person") : std::to_string(count) + " people"; };
   const auto tell = [&] {
     std::string said = now.taken > 0 ? soldiers(now.taken) + " of the level " + (now.taken == 1 ? "was" : "were") + " taken away."
-                                     : std::string("No soldier of the level was taken away.");
+                                     : std::string("No person of the level was taken away.");
     if (now.left > 0) {
       said += " " + soldiers(now.left) + (now.left == 1 ? " stays" : " stay") + (now.note.empty() ? "." : ": " + now.note + ".");
     }
@@ -1132,9 +1132,9 @@ void DirectorUi::DrawClearLevel() {
                       : calm         ? "Calm stage is on: click to stop"
                       : clear_armed_ ? "Click again: they go for good"
                                      : "Calm stage";
-  const char* tip = calm ? "The soldiers the mission brings are taken away as they come. Stopping brings back none "
+  const char* tip = calm ? "The people the mission brings are taken away as they come. Stopping brings back none "
                            "of those that went"
-                         : "Takes every soldier of the level away for good: enemies, friends and bystanders, and "
+                         : "Takes every person of the level away for good: enemies, friends and bystanders, and "
                            "those the mission brings later. The film's actors stay, and the game's interface is "
                            "hidden. They come back when the level is loaded again";
   ImDrawList* list = ImGui::GetWindowDrawList();
@@ -1147,7 +1147,7 @@ void DirectorUi::DrawClearLevel() {
   if (clicked && !now.busy) {
     std::string error;
     if (calm) {
-      if (host_->SetCalm(false, &error)) Notify("Calm stage is off. The soldiers that went stay away.", 1);
+      if (host_->SetCalm(false, &error)) Notify("Calm stage is off. The people that went stay away.", 1);
     } else if (clear_armed_) {
       clear_armed_ = false;
       if (host_->SetCalm(true, &error)) {
@@ -1191,10 +1191,10 @@ void DirectorUi::DrawMissionHold() {
                       : mission.held ? "Mission is held: click to let it run"
                                      : "Mission is held once the level stands";
   const char* tip = mission.wish ? "The mission's own script is stopped: no cinematic, objective, wave or trigger of it goes "
-                                   "on while you direct. The map, its soldiers and your actors stay as they are. Click "
+                                   "on while you direct. The map, its people and your actors stay as they are. Click "
                                    "to let the mission go on from where it stands"
                                  : "Stops the mission's own script: no cinematic, objective, wave or trigger of it goes on "
-                                   "while you direct. The map, its soldiers and your actors stay as they are";
+                                   "while you direct. The map, its people and your actors stay as they are";
   if (TextButton("##mission-hold", label, min, max, tip)) {
     Settings next = settings_;
     next.hold_mission = !mission.wish;
@@ -1381,7 +1381,7 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
   } else if (!actor || shown == CameraRig::Own) {
     about = "Flies its keys as they are.";
   } else if (!actor->marked) {
-    about = actor->name + " has no mark: the editor follows his soldier, a video flies the camera's own keys.";
+    about = actor->name + " has no mark: the editor follows his person, a video flies the camera's own keys.";
   } else if (shown == CameraRig::Watch) {
     about = "Its keys place it; it turns to keep " + actor->name + " framed as each key framed him.";
   } else if (shown == CameraRig::Follow) {
@@ -1660,15 +1660,15 @@ void DirectorUi::DrawActorPage() {
   if (!chosen) {
     Note(fonts_.body, at.x, at.y, row_width_,
          makes_soldiers_
-             ? "No actors yet. Add one: choose a soldier, click the ground in the picture, and the game makes a new "
-               "soldier there. It is drawn in the film whatever the World page does with the level's soldiers."
-             : "No actors yet. Turn the camera to a soldier of the level and add it: it is drawn in the film from then "
+             ? "No actors yet. Add one: choose a person, click the ground in the picture, and the game makes a new "
+               "person there. It is drawn in the film whatever the World page does with the game's people."
+             : "No actors yet. Turn the camera to a person of the level and add it: it is drawn in the film from then "
                "on, whatever the World page does with the others.");
     const ImVec2 button_at = ImGui::GetCursorScreenPos();
-    if (TextButton("##add", makes_soldiers_ ? "Add an actor" : "Add the soldier in the middle",
+    if (TextButton("##add", makes_soldiers_ ? "Add an actor" : "Add the person in the middle",
                    ImVec2(button_at.x, button_at.y + px(8)), ImVec2(button_at.x + row_width_, button_at.y + px(38)),
-                   makes_soldiers_ ? "Choose a soldier, then click the ground in the picture: a new one is made there"
-                                   : "Takes the soldier nearest the middle of the picture into the film as an actor")) {
+                   makes_soldiers_ ? "Choose a person, then click the ground in the picture: a new one is made there"
+                                   : "Takes the person nearest the middle of the picture into the film as an actor")) {
       AddActor();
     }
     ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(46)));
@@ -1700,7 +1700,7 @@ void DirectorUi::DrawActorPage() {
     if (ImGui::IsItemDeactivated()) doc_->EndGesture();
     ImGui::PopFont();
   }
-  const std::string caption = !here         ? "No soldier of this level plays him"
+  const std::string caption = !here         ? "No person of this level plays him"
                               : shown.made ? "Played by " + shown.name + ", made for the film"
                                            : "Played by " + shown.name + " of the level";
   DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(18), at.y + px(32)), row_width_ - px(18), color::kTextFaint, caption);
@@ -1721,11 +1721,11 @@ void DirectorUi::DrawActorPage() {
     ImGui::Dummy(ImVec2(row_width_, px(6)));
   }
   DrawPlayedBy(id, name, here ? &shown : nullptr);
-  DrawWeapon(id, name);   // weapon_ui.cpp
+  if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
   DrawMark(id, name, here ? &shown : nullptr);
   DrawClipTiming(id, name);   // clip_timing.cpp
   if (here) DrawStage(shown.id, name);
-  DrawWalkSection(id, name);   // walk_tool.cpp
+  if (host_->CanWalk()) DrawWalkSection(id, name);   // walk_tool.cpp
   // Dynamic aim / look-at target (tracks moving vehicles, actors, or the active camera).
   const Item* aim_item = nullptr;
   for (const Item& one : doc_->shot().items) {
@@ -1777,7 +1777,7 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
   const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
-  if (hovered && !open) Tooltip("Who plays " + name + ": a soldier of the level, or a new one of a kind", {});
+  if (hovered && !open) Tooltip("Who plays " + name + ": a person of the level, or a new one of a kind", {});
   if (clicked) {
     castable_ = host_->Castable();
     recast_kinds_ = host_->SoldierKinds();
@@ -1792,7 +1792,7 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
   if (shown) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
     ImGui::PushFont(fonts_.body);
-    if (castable_.empty()) MenuRow("No soldiers in this level", nullptr, false, false);
+    if (castable_.empty()) MenuRow("No people in this level", nullptr, false, false);
     for (const SoldierChoice& choice : castable_) {
       std::string row = choice.name;
       const bool other = choice.actor != 0 && choice.actor != item_id;
@@ -1819,7 +1819,7 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
         if (item.id == item_id) kit = item.kit;
       }
       ImGui::Separator();
-      MenuRow("A new soldier of a kind", nullptr, false, false);
+      MenuRow("A new person of a kind", nullptr, false, false);
       for (size_t i = 0; i < recast_kinds_.size(); ++i) {
         const SoldierKind kind = recast_kinds_[i];
         const bool his = !kit.empty() && kind.kit == kit;
@@ -2023,7 +2023,7 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
               row_width_ - TextWidth(fonts_.caption, "Read again") - px(18), color::kTextFaint,
               std::to_string(cues.size()) + " cues: click to play, + for the timeline");
   if (CaptionButton("##cues-again", "Read again", ImVec2(at.x + row_width_, at.y - px(2)),
-                    "Reads the level's soldiers and cues again, after the level changed")) {
+                    "Reads the game's people and cues again, after the level changed")) {
     host_->StageRefresh();
   }
   // Stop is there only while he performs: a cue that loops plays until it is ended, one that plays once for as long

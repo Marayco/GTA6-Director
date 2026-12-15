@@ -123,8 +123,13 @@ void Act(DirectorAction action) {
       if (done) Say(show ? "tools shown" : "tools hidden");
       break;
     }
+    case DirectorAction::FreezeWorld:
+      // The editor's own action, so that its World page and its notice follow.
+      done = director::RunAction("freeze", &error);
+      if (done) Say("world frozen or running again");
+      break;
     default:
-      // The world's speed has no key yet (the World page has it), and no take is recorded yet.
+      // Slower and faster have the World page; no take is recorded yet.
       return;
   }
   g_presses.fetch_add(1);

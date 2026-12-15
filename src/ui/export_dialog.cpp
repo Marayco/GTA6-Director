@@ -64,7 +64,7 @@ float ValueOf(ExportRange range) {
 void DirectorUi::OpenExportDialog() {
   const VideoNow video = host_->VideoState();
   if (!video.can) {
-    Notify("A video can only be made in the game.", 2);
+    Notify("A video cannot be made here yet.", 2);
     return;
   }
   if (video.busy) return;

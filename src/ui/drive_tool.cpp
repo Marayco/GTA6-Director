@@ -1054,7 +1054,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
   if (tracks) {
     for (const DriveClash& clash : tracks->clashes) {
       if (clash.item != item_id) continue;
-      const std::string into = clash.blocker == kOwnSoldier ? std::string("your own soldier") : NameOf(*doc_, clash.blocker);
+      const std::string into = clash.blocker == kOwnSoldier ? std::string("your own character") : NameOf(*doc_, clash.blocker);
       told("drive:clash",
            clash.still ? "It stays on its mark: it would run into " + into + " at once. Move one of them."
                        : "Stops at " + ClockOf(clash.frame, fps) + ": it would run into " + into + ".",

@@ -206,7 +206,7 @@ void DirectorUi::BuildActions() {
   add("catalog-back", "Catalog: back", "Actor", ImGuiKey_None, 0, false, [this] { if (catalog_open_) CloseCatalog(); });
   add("add-actor-here", "Add an actor in the middle of the picture", "Actor", ImGuiKey_None, 0, false,
       [this] { AddActorHere(0); });
-  add("take-actor", "Add the level's soldier in the middle of the picture as an actor", "Actor", ImGuiKey_None, 0,
+  add("take-actor", "Add the level's person in the middle of the picture as an actor", "Actor", ImGuiKey_None, 0,
       false, [this] { TakeActorFromLevel(); });
   // The actor the Actor page shows (the chosen one, else the first), as Remove this camera.
   add("remove-actor", "Remove this actor", "Actor", ImGuiKey_None, 0, false, [this] {
@@ -463,7 +463,7 @@ void DirectorUi::BuildActions() {
     std::string error;
     if (folder.empty() || !ShowFolder(folder, &error)) Notify("The stills folder cannot be shown: " + error, 2);
   });
-  // A video of the film, into Documents\BF6
+  // A video of the film, into Documents\GTA6
   // Director\Videos, as the Export video window says (export_dialog.cpp).
   add("export-video", "Export video", "File", ImGuiKey_None, 0, false, [this] { OpenExportDialog(); });
   add("show-videos", "Show the videos folder", "File", ImGuiKey_None, 0, false, [this] {
@@ -488,7 +488,7 @@ void DirectorUi::BuildActions() {
     }
     host_->Window(WindowAct::FullScreen);
   });
-  add("close-game", "Close Battlefield 6", "Window", ImGuiKey_None, 0, false, [this] {
+  add("close-game", "Close the game", "Window", ImGuiKey_None, 0, false, [this] {
     if (!host_->HasWindow()) {
       Notify("There is no game to close here.");
       return;
@@ -690,7 +690,7 @@ void DirectorUi::AddActor() {
   // its own (it takes away one no actor has) does not: the kind selected is asked for when the
   // host is free (BeginPlacing).
   if (making_soldier_ || ask_when_free_) {
-    Notify("A new soldier is on its way.");
+    Notify("A new person is on its way.");
     return;
   }
   OpenCatalog();
@@ -932,7 +932,7 @@ void DirectorUi::AddActorHere(size_t kind_index) {
   }
   EndPlacing(false);   // one being carried gives way
   if (making_soldier_ || ask_when_free_ || now.busy) {
-    Notify("A new soldier is on its way.");
+    Notify("A new person is on its way.");
     return;
   }
   const std::vector<SoldierKind> kinds = host_->SoldierKinds();
@@ -943,7 +943,7 @@ void DirectorUi::AddActorHere(size_t kind_index) {
   bool grounded = false;
   DefaultPlace(view, place, &grounded);
   if (!RequestSoldier(place, grounded, view)) return;
-  Notify(placing_name_.empty() ? std::string("Making a new soldier there...") : "Making " + placing_name_ + " there...");
+  Notify(placing_name_.empty() ? std::string("Making a new person there...") : "Making " + placing_name_ + " there...");
 }
 
 // The soldier asked for is there (or is not to be had): the actor is added with it, and carried
@@ -968,7 +968,7 @@ void DirectorUi::FollowNewSoldier() {
   if (now.failed || now.soldier == 0) {
     placing_ = false;
     given_up_ = false;
-    Notify(now.note.empty() ? std::string("No new soldier could be made.") : now.note, 2);
+    Notify(now.note.empty() ? std::string("No new person could be made.") : now.note, 2);
     return;
   }
   if (given_up_) {
@@ -3142,7 +3142,7 @@ void DirectorUi::DrawShortcutSheet() {
 // first. Esc, Cancel or a click outside keeps the game.
 void DirectorUi::DrawCloseQuestion() {
   if (!close_question_) return;
-  const char* title = "Close Battlefield 6?";
+  const char* title = "Close the game?";
   const std::string text = doc_->dirty() ? "The game shuts down, and the changes to " + FilmName() +
                                                " that are not saved go with it. File, Save the film keeps them."
                                          : std::string("The game shuts down.");

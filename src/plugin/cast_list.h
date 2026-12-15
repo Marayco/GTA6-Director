@@ -23,14 +23,15 @@ struct Kind {
 void Init();
 // Every model of the list.
 std::vector<Kind> All();
-// The ones the catalog shows: the protagonists and the story's characters the game knows. Before
-// the game has been asked (the first second after the plugin came), every one of those categories.
+// The ones the catalog shows: the people the game knows, every group of them (the animals are left
+// out). Before the game has been asked (the first seconds after the plugin came), all of those listed.
 std::vector<Kind> Offered();
 bool Find(uint64_t id, Kind* out);
 // By its model's name, any case. False for a name the list does not have: `out` then carries the
 // name as given, for a model asked for by hand.
 bool FindModel(const std::string& model, Kind* out);
-// A model's name as the editor shows it: "cs_bailey_moore" is "Bailey Moore".
+// A model's name as the editor shows it: the list's name for it ("Jason (Player Model)"), or one made
+// of the model's own for a model the list does not have ("cs_bailey_moore" is "Bailey Moore").
 std::string ShownName(const std::string& model);
 
 struct State {

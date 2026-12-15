@@ -257,14 +257,14 @@ void DirectorUi::DrawKeysPage(const Rect& area) {
         next.keys.ResetAll();
         StopCapture();
         ChangeSettings(next);
-        keys_note_ = "Every key is back to MGSV Director's.";
+        keys_note_ = "Every key is back to the one it came with.";
         keys_note_level_ = 1;
         reset_keys_armed_ = false;
       } else {
         reset_keys_armed_ = true;
       }
     }
-    if (ImGui::IsItemHovered()) Tooltip("Puts every key back to MGSV Director's keys", "");
+    if (ImGui::IsItemHovered()) Tooltip("Puts every key back to the one it came with", "");
     const ImU32 colour = keys_note_level_ == 2 ? color::Accent() : keys_note_level_ == 1 ? color::kText : color::kTextDim;
     const std::string note =
         keys_note_.empty() ? std::string("Click a key, then press the new one. The \xC3\x97 beside a key takes it away.")
@@ -395,7 +395,7 @@ bool DirectorUi::DrawKeyRow(const KeyBinding& binding, float width) {
   if (!settings_.keys.IsDefault(binding.id)) {
     const float caption_height = fonts_.caption->FontSize + px(8);
     if (CaptionButton("##reset", "Reset", ImVec2(at.x + width - px(4), at.y + std::round((height - caption_height) * 0.5f)),
-                      "Back to MGSV Director's key")) {
+                      "Back to the key it came with")) {
       Settings next = settings_;
       next.keys.Reset(binding.id);
       StopCapture();

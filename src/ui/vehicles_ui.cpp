@@ -990,7 +990,7 @@ void DirectorUi::DrawVehiclePage() {
     note = now.note + ".";
     note[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(note[0])));
   } else if (now.crew > 0) {
-    note = std::to_string(now.crew) + (now.crew == 1 ? " soldier" : " soldiers") +
+    note = std::to_string(now.crew) + (now.crew == 1 ? " person" : " people") +
            " of the level got into it; the director took them out again.";
   }
   if (!note.empty()) {

@@ -369,7 +369,7 @@ if __name__ == "__main__":
     test_a_step_is_recorded_by_the_build_itself()
     folder = last_build_folder()
     if not folder:
-        print("SKIP build_plan_tests' command files: nothing has been built (bf6 build, or scripts/build.ps1)")
+        print("SKIP build_plan_tests' command files: nothing has been built (gta6 build, or scripts/build.ps1)")
     else:
         for plan in sorted(glob.glob(os.path.join(folder, "plan-*.cmd"))) + glob.glob(os.path.join(folder, "build.cmd")):
             test_every_line_fits_wherever_the_tree_sits(plan)

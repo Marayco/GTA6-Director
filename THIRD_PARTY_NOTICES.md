@@ -1,11 +1,15 @@
 # Third-party notices
 
-GTA6 Director includes or builds against the following software. Each keeps its own licence.
+GTA6 Director includes, builds against or was written with the help of the following. Each keeps its own licence.
 
 | Software | Where | Licence |
 |---|---|---|
 | Dear ImGui 1.88, by Omar Cornut and contributors | `third_party/imgui` | MIT, see `third_party/imgui/LICENSE.txt` |
 | xHook | not in this repository; built from its own checkout (`local.json`, `xhookRoot`) | its own |
+| Kerosene, by ACDevkit and the Kerosene contributors (https://github.com/ACDevkit/Kerosene, commit ba9169a) | `data/peds.txt` is its list of ped models, with a header of ours. Its research is also where the model key (`src/core/model_key.h`), the search for the script thread's slot (`src/plugin/spawn.cpp`) and the reading of the game's camera come from; that code is written anew here | MIT, Copyright (c) 2026 ACDevkit and the Kerosene contributors |
+| ViceHook (https://github.com/0x000NULL/vicehook) | no file of it is here. The way natives are bound by their own ids (`src/plugin/natives.cpp`), the place on the script thread (`src/plugin/script_tick.cpp`) and the sequence that makes a ped (`src/plugin/spawn.cpp`) follow its documentation; that code is written anew here | MIT |
+| The native ids | the 64-bit ids and names of the game's script natives, as Kerosene and ViceHook publish them | with those projects |
 
-Battlefield 6 and Frostbite belong to Electronic Arts. This repository contains no game
-files.
+BF6 Director, the sibling project, is where the editor, the timeline, camera paths and film files come from.
+
+Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive. This repository contains no game files.

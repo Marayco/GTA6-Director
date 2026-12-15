@@ -782,7 +782,7 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   if (IconButton("##clip-play", Icon::Play, play_at, button,
                  playable ? "Play it on " + who + " now, from his mark"
                           : !browser_chosen_.loaded ? "Its animation is not loaded: it cannot be played"
-                                                    : "No soldier of the level plays the actor",
+                                                    : "No person of the level plays the actor",
                  {}) &&
       playable) {
     host_->StagePlayClip(soldier, browser_chosen_.name);

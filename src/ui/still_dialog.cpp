@@ -39,7 +39,7 @@ constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p"};
 void DirectorUi::OpenStillDialog() {
   const StillNow still = host_->StillState();
   if (!still.can) {
-    Notify("A still can only be taken from the game.", 2);
+    Notify("A still cannot be taken here yet.", 2);
     return;
   }
   if (still_open_) {   // the menu or the action again closes it, as Export video's does
@@ -139,7 +139,7 @@ void DirectorUi::DrawStillDialog() {
 void DirectorUi::StartStill() {
   const StillNow still = host_->StillState();
   if (!still.can) {
-    Notify("A still can only be taken from the game.", 2);
+    Notify("A still cannot be taken here yet.", 2);
     return;
   }
   if (still.busy) return;

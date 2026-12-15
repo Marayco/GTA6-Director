@@ -35,7 +35,9 @@ constexpr float kPi = 3.14159265358979f;
 constexpr float kLensWithoutOne = 55.0f;   // degrees, for a flight that says no field of view
 constexpr float kDefaultSpeed = 6.0f;      // metres a second: the flight's own
 constexpr float kSlowestWorld = 0.05f;     // the World page's speed, at its ends
-constexpr float kFastestWorld = 4.0f;
+// The game takes a time scale from 0 to 1 and no more (2026-12-15, its own timer against the
+// clock: 0.25 ran at 0.248, 0 stopped it with the scripts still ticking, 2.0 ran at 0.97).
+constexpr float kFastestWorld = 1.0f;
 constexpr float kChest = 1.3f;             // metres above an actor's feet: what Frame looks at
 constexpr float kFrameDistance = 3.5f;
 
@@ -149,6 +151,7 @@ float g_world_speed = 1.0f;
 float g_told_speed = 1.0f;
 // The player's own ped is not drawn (World page), and what the game was last told.
 bool g_hide_player = false;
+bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 bool g_player_hidden = false;
 
 // --- the cast: which ped plays which actor of the film --------------------------------------------
@@ -327,6 +330,7 @@ class GtaHost : public ui::Host {
       case Knob::FlySpeed:
         return true;
       case Knob::WorldSpeed:
+      case Knob::WorldFrozen:
       case Knob::WorldOwnSoldier:
         return script_tick::Get().hooked;
       default:
@@ -341,6 +345,7 @@ class GtaHost : public ui::Host {
       case Knob::CameraRoll: return Degrees(fly::Get().roll);
       case Knob::FlySpeed: return fly::Get().speed;
       case Knob::WorldSpeed: return g_world_speed;
+      case Knob::WorldFrozen: return g_world_frozen ? 1.0f : 0.0f;
       case Knob::WorldOwnSoldier: return g_hide_player ? 0.0f : 1.0f;
       default: return 0.0f;
     }
@@ -365,6 +370,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed:
         g_world_speed = std::max(kSlowestWorld, std::min(kFastestWorld, value));
         return;
+      case Knob::WorldFrozen:
+        g_world_frozen = value > 0.5f;
+        return;
       case Knob::WorldOwnSoldier:
         g_hide_player = value < 0.5f;
         return;
@@ -379,6 +387,7 @@ class GtaHost : public ui::Host {
       case Knob::CameraRoll: Set(Knob::CameraRoll, 0.0f); return;
       case Knob::FlySpeed: fly::SetSpeed(kDefaultSpeed); return;
       case Knob::WorldSpeed: g_world_speed = 1.0f; return;
+      case Knob::WorldFrozen: g_world_frozen = false; return;
       case Knob::WorldOwnSoldier: g_hide_player = false; return;
       default: return;
     }
@@ -397,6 +406,9 @@ class GtaHost : public ui::Host {
   }
 
   bool CanFly() const override { return fly::Get().flying; }
+  // Not in this game yet: an actor stands on his mark, unarmed.
+  bool CanArm() const override { return false; }
+  bool CanWalk() const override { return false; }
   // Not here: the editor is drawn inside the present call, and taking it down from there would
   // wait on the very call it is in. The free camera's watcher does it.
   void Fly() override { g_fly_request.store(true); }
@@ -472,6 +484,7 @@ class GtaHost : public ui::Host {
       one.id = kind.id;
       one.name = kind.name;
       one.kit = kind.model;
+      one.group = kind.category;
       one.ready = true;
       if (g_doc) {
         for (const Item& item : g_doc->shot().items) {
@@ -632,7 +645,7 @@ float TakeOwed() {
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
-  const float speed = std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
+  const float speed = g_world_frozen ? 0.0f : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
   if (g_hide_player != g_player_hidden) {

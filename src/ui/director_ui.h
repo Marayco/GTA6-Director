@@ -227,6 +227,7 @@ struct SoldierKind {
   bool ready = false;         // one can be made now
   int in_film = 0;            // actors of the film played by a soldier of this kind
   int portrait = -1;         // his portrait's cell in FrameInput::portraits (core/portrait.h); -1 before he was seen
+  std::string group;          // what he is listed under, when the host has it ("Story Characters")
 };
 
 // A cue of the level (Host::StageCues): a ready-made performance.
@@ -342,6 +343,10 @@ class Host {
   // Record mode: the person plays in first person while the camera is recorded, and the take
   // comes back as a camera of the film. Only a request: the host does it away from the drawing.
   virtual bool CanRecord() const { return false; }
+  // An actor can be given a weapon (weapon_ui.cpp), and a walk or a take (walk_tool.cpp): the Actor
+  // page shows those rows only then.
+  virtual bool CanArm() const { return true; }
+  virtual bool CanWalk() const { return true; }
   virtual void Record() {}
   // Record mode for an actor (an item of the film): the person plays in first person and the way
   // their soldier goes becomes a take on that actor's track, from the playhead (core/walk.h
@@ -1090,6 +1095,7 @@ class DirectorUi {
   void ChooseInCatalog(int index);
   void SelectFromCatalog();
   void DrawCatalog();
+  void DrawCatalogList(bool first);
   void DrawBoothInPicture();
   bool catalog_open_ = false;
   int catalog_index_ = 0;              // of kinds_: the card chosen
@@ -1189,6 +1195,9 @@ class DirectorUi {
   Rect catalog_cards_;                 // the room its cards show in
   Rect catalog_chosen_;                // the chosen one's card, as laid out
   int catalog_in_view_ = -1;           // the card last brought into view: of kinds_, -1 for none yet
+  // With more kinds than cards can show, the catalog is a list to search (catalog.cpp DrawCatalogList).
+  char catalog_filter_[64] = {};       // what was typed into its search
+  std::vector<int> catalog_rows_;      // of kinds_: the ones the search leaves, in their order
 
   // menus.cpp: the menus at the left of the top bar. DrawMenuBar returns where they end.
   float DrawMenuBar(ImVec2 pos, float height);
@@ -1405,7 +1414,7 @@ class DirectorUi {
   char palette_query_[96] = {};
   int palette_index_ = 0;
   bool shortcuts_open_ = false;
-  bool close_question_ = false;        // "Close Battlefield 6?" is up
+  bool close_question_ = false;        // "Close the game?" is up
   int menu_open_ = -1;                 // the menu of the top bar that is open, -1 none
   int menu_closing_ = -1;              // the menu a press on its own name closed
 

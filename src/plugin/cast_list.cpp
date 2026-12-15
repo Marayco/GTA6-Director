@@ -6,6 +6,7 @@
 #include <cctype>
 #include <mutex>
 #include <string_view>
+#include <unordered_map>
 
 #include "core/model_key.h"
 #include "plugin/log.h"
@@ -22,17 +23,41 @@ constexpr size_t kAskedAFrame = 64;
 
 std::mutex g_mutex;
 std::vector<Kind> g_kinds;
+std::unordered_map<std::string, size_t> g_by_model;   // a model's name in small letters, to its place in g_kinds
 size_t g_next = 0;          // the next one to ask the game about
 size_t g_known = 0;
 std::string g_problem;
 
-bool OfferedCategory(const std::string& category) {
-  return category == "Player & Protagonists" || category == "Story Characters";
-}
+// People, every group of them. The animals are left out until one has been tried as an actor: a
+// ped is put on its mark by its feet, a height measured on a person (plugin/actors.h).
+bool OfferedCategory(const std::string& category) { return category.rfind("Animals", 0) != 0; }
 
 std::string Lower(std::string text) {
   for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return text;
+}
+
+// A name made of a model's: "cs_bailey_moore" is "Bailey Moore".
+std::string Prettied(const std::string& model) {
+  std::string_view name = model;
+  for (const std::string_view prefix : {std::string_view("cs_"), std::string_view("ig_"), std::string_view("a_")}) {
+    if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix) {
+      name.remove_prefix(prefix.size());
+      break;
+    }
+  }
+  std::string shown;
+  bool start = true;
+  for (const char c : name) {
+    if (c == '_') {
+      shown += ' ';
+      start = true;
+      continue;
+    }
+    shown += start ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+    start = false;
+  }
+  return shown;
 }
 
 // The list as it came inside the plugin's file.
@@ -67,8 +92,9 @@ void Parse(std::string_view text) {
     kind.model = std::string(rest.substr(0, next));
     if (kind.model.empty()) continue;
     const size_t named = rest.find("name=");
-    kind.name = named != std::string_view::npos ? std::string(rest.substr(named + 5)) : ShownName(kind.model);
+    kind.name = named != std::string_view::npos ? std::string(rest.substr(named + 5)) : Prettied(kind.model);
     kind.id = g_kinds.size() + 1;
+    g_by_model.emplace(Lower(kind.model), g_kinds.size());
     g_kinds.push_back(std::move(kind));
   }
 }
@@ -100,25 +126,12 @@ void Step(float) {
 }  // namespace
 
 std::string ShownName(const std::string& model) {
-  std::string_view name = model;
-  for (const std::string_view prefix : {std::string_view("cs_"), std::string_view("ig_"), std::string_view("a_")}) {
-    if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix) {
-      name.remove_prefix(prefix.size());
-      break;
-    }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto found = g_by_model.find(Lower(model));
+    if (found != g_by_model.end()) return g_kinds[found->second].name;
   }
-  std::string shown;
-  bool start = true;
-  for (const char c : name) {
-    if (c == '_') {
-      shown += ' ';
-      start = true;
-      continue;
-    }
-    shown += start ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
-    start = false;
-  }
-  return shown;
+  return Prettied(model);
 }
 
 void Init() {
@@ -167,7 +180,7 @@ bool FindModel(const std::string& model, Kind* out) {
   }
   *out = Kind{};
   out->model = wanted;
-  out->name = ShownName(wanted);
+  out->name = Prettied(wanted);
   return false;
 }
 
