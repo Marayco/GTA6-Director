@@ -252,6 +252,61 @@ void AStepIsTakenUntilAllIsWell() {
   CHECK(want.tries == 0);
 }
 
+// The city's weapons (GTA VI, 2026-12-15): the editor's own list, each a path that says its kind, its
+// name in the game and the hash the game knows it by.
+void TheCitysListGivesPaths() {
+  const auto list = ParseWeaponList("# a comment\n"
+                                    "pistol|0x5875B5DC|Klose K17\r\n"
+                                    "rifle|0x77080F3E|Wortham W-14\n"
+                                    "\n"
+                                    "melee|0xEC26DA4A|Diving Knife\n"
+                                    "pistol|0x5875b5dc|Klose K17 again\n"   // the same weapon twice: once
+                                    "boat|0x00000001|Not a kind\n"
+                                    "pistol|K17|No hash\n"
+                                    "pistol|0x12345678|\n"
+                                    "heavy|0x0000ABCD|Launcher .50\n");
+  CHECK(list.size() == 4);
+  CHECK(list.size() == 4 && list[0] == "Weapons/pistol/Klose K17/0x5875B5DC");
+  CHECK(list.size() == 4 && list[3] == "Weapons/heavy/Launcher .50/0x0000ABCD");
+  WeaponName name;
+  CHECK(list.size() == 4 && ParseWeapon(list[1], &name) && name.group == WeaponGroup::AssaultRifles && name.title == "Wortham W-14" &&
+        name.variant.empty());
+  CHECK(list.size() == 4 && ParseWeapon(list[2], &name) && name.group == WeaponGroup::Melee);
+  CHECK(list.size() == 4 && ParseWeapon(list[3], &name) && name.group == WeaponGroup::Heavy);
+  CHECK(list.size() == 4 && WeaponLabel(list[0]) == "Klose K17");
+  CHECK(list.size() == 4 && WeaponChoiceLabel(list[0]) == "Klose K17" && IsWeaponChoice(list[0]));
+  CHECK(list.size() == 4 && WeaponsOf(list, WeaponGroup::Pistols, false).size() == 1);
+  CHECK(list.size() == 4 && FindWeapon(list, "wortham") == 1 && FindWeapon(list, "diving knife") == 2);
+  CHECK(ParseWeaponList("").empty());
+}
+
+void ACityWeaponIsKnownByItsHash() {
+  uint32_t hash = 0;
+  CHECK(CityWeapon("Weapons/pistol/Klose K17/0x5875B5DC", &hash) && hash == 0x5875B5DCu);
+  CHECK(CityWeapon("Weapons/rifle/Wortham W-14/0x77080f3e", &hash) && hash == 0x77080F3Eu);
+  // Neither the other game's paths nor the two choices that are no weapon.
+  CHECK(!CityWeapon("Common/Hardware/Weapons/MG/M250/M250_Ability", &hash));
+  CHECK(!CityWeapon("", &hash));
+  CHECK(!CityWeapon(kUnarmed, &hash));
+  CHECK(!CityWeapon("Weapons/pistol/Klose K17/5875B5DC", &hash));
+  CHECK(!CityWeapon("Weapons/pistol/Klose K17/0x", &hash));
+  CHECK(!CityWeapon("Weapons/boat/Klose K17/0x5875B5DC", &hash));
+  // The other game's kinds are not the city's, and the city's not the other's.
+  WeaponName name;
+  CHECK(!ParseWeapon("Common/Hardware/Weapons/revolver/X/X_Ability", &name));
+}
+
+// Every kind is in the list's order once: a kind left out would never be shown.
+void TheOrderHasEveryKindOnce() {
+  bool seen[kWeaponGroups] = {};
+  for (const WeaponGroup group : kWeaponGroupOrder) {
+    const int g = static_cast<int>(group);
+    CHECK(g >= 0 && g < kWeaponGroups && !seen[g]);
+    if (g >= 0 && g < kWeaponGroups) seen[g] = true;
+  }
+  for (bool one : seen) CHECK(one);
+}
+
 void EveryGroupHasATitle() {
   for (int i = 0; i < kWeaponGroups; ++i) {
     const auto group = static_cast<WeaponGroup>(i);
@@ -277,6 +332,9 @@ int main() {
   ASoldierWithoutAnActorGetsHisOwnBack();
   TheChoiceIsNamedForThePerson();
   AStepIsTakenUntilAllIsWell();
+  TheCitysListGivesPaths();
+  ACityWeaponIsKnownByItsHash();
+  TheOrderHasEveryKindOnce();
   EveryGroupHasATitle();
   return test::Finish("weapon_names_tests");
 }

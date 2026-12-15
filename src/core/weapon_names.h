@@ -10,12 +10,23 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gta6d {
 
-enum class WeaponGroup { AssaultRifles, Carbines, Smgs, MachineGuns, Marksman, Snipers, Shotguns, Pistols, Melee, Other };
-inline constexpr int kWeaponGroups = 10;
+enum class WeaponGroup {
+  AssaultRifles, Carbines, Smgs, MachineGuns, Marksman, Snipers, Shotguns, Pistols, Melee, Other,
+  // The city's further kinds (GTA VI's weapon groups).
+  Revolvers, Rifles, Heavy, Thrown,
+};
+inline constexpr int kWeaponGroups = 14;
+// The order a list shows the kinds in (a kind with no weapon is left out).
+inline constexpr WeaponGroup kWeaponGroupOrder[kWeaponGroups] = {
+    WeaponGroup::Pistols,     WeaponGroup::Revolvers, WeaponGroup::Smgs,     WeaponGroup::AssaultRifles, WeaponGroup::Carbines,
+    WeaponGroup::Rifles,      WeaponGroup::Marksman,  WeaponGroup::Snipers,  WeaponGroup::MachineGuns,   WeaponGroup::Shotguns,
+    WeaponGroup::Heavy,       WeaponGroup::Thrown,    WeaponGroup::Melee,    WeaponGroup::Other,
+};
 const char* WeaponGroupTitle(WeaponGroup group);   // "Machine guns"
 const char* WeaponGroupTab(WeaponGroup group);     // "MGs": short enough for a tab
 
@@ -30,6 +41,15 @@ struct WeaponName {
 // The weapon a record's path names. False for a path that is not a weapon a soldier holds (a gadget,
 // a passive ability, a vehicle's gun).
 bool ParseWeapon(const std::string& path, WeaponName* out);
+// The city's weapons (GTA VI): a list of lines "kind|0xhash|title" (data/weapons.txt; '#' begins a
+// comment) gives a path for each, "Weapons/<kind>/<title>/0x<hash>", which ParseWeapon reads as the
+// others: the kind is the game's own group of it (pistol, revolver, smg, rifle, repeater, sniper, mg,
+// shotgun, heavy, thrown, melee, other), the title its name in the game, and the hash what the game
+// knows it by. A line that cannot be read is left out; a weapon listed twice is given once.
+std::vector<std::string> ParseWeaponList(std::string_view text);
+// The game's hash of a city weapon's path. False for any other path.
+bool CityWeapon(const std::string& path, uint32_t* hash);
+
 // "M250" for the plain weapon, "HK433 + M320HE" for one with something fitted; a path that does not
 // parse gives its last part.
 std::string WeaponLabel(const std::string& path);

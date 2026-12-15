@@ -35,6 +35,13 @@ struct Ticket {
 uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
 // The same for a vehicle.
 uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
+// An inventory item (a weapon is one) for a ped. The ticket is done with no entity.
+enum class Fit {
+  kKeep,         // held or worn if there is room for it
+  kSwapRemove,   // takes the place of one of its kind, which is removed (not dropped)
+  kStore,        // into the inventory only
+};
+uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error);
 bool Busy();
 // Every frame: looks whether the task is done.
 void Step();
@@ -47,6 +54,7 @@ struct Facts {
   uint64_t program = 0;
   uint32_t ped_token = 0;
   uint32_t vehicle_token = 0;
+  uint64_t token_program = 0;   // the program the tokens were last read in
   uint32_t asked = 0;
   uint32_t made = 0;
   uint32_t failed = 0;

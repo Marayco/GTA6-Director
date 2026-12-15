@@ -21,6 +21,7 @@ constexpr uint64_t kPedTask = 0x50C400F33D4A0D55ull;
 constexpr uint64_t kCreatePed = 0x84FAC91ED5FE7B56ull;   // VI_CREATE_PED_ASYNC
 constexpr uint64_t kVehicleTask = 0xB160382E3F59FF92ull;
 constexpr uint64_t kCreateVehicle = 0xE964952958DEF7B3ull;   // VI_CREATE_VEHICLE_ASYNC
+constexpr uint64_t kGiveItem = 0xF6B90B9A3B4F8493ull;        // VI_GIVE_ITEM_TO_PED_ASYNC
 constexpr int kMaxFrames = 600;
 
 int g_slot = -1;
@@ -32,6 +33,7 @@ struct Pending {
   uint64_t holder[4] = {};
   uint32_t handle = 0;
   const char* what = "ped";
+  bool makes = true;   // the task ends with an entity (a give ends with nothing but its state)
   Ticket ticket;
 };
 Pending g_pending;
@@ -145,10 +147,10 @@ namespace {
 
 // One ask: the task type's token is found, the create native called with the cells as the game's own
 // scripts fill them (the token last), and the task it hands back held until Step sees it done.
-uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t cells[14], std::string* error) {
+uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, int count, bool makes, std::string* error) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) {
-    *error = std::string(what) + "s can only be made on Xbox Series 1.0.2.1";
+    *error = std::string("a ") + what + " can only be asked for on Xbox Series 1.0.2.1";
     return 0;
   }
   if (g_pending.number != 0) {
@@ -166,23 +168,24 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t cells[14
     g_facts.tls_slot = g_slot;
     g_facts.program = program;
     (type == kPedTask ? g_facts.ped_token : g_facts.vehicle_token) = token;
+    g_facts.token_program = program;
     ++g_facts.asked;
   }
   if (!token) {
     *error = std::string("this script program has no ") + what + " task type";
     return 0;
   }
-  cells[13] = token;
+  cells[count - 1] = token;
   natives::Args args;
-  for (int i = 0; i < 14; ++i) args.U(cells[i]);
+  for (int i = 0; i < count; ++i) args.U(cells[i]);
   const natives::Result result = natives::Call(native, args);
   if (!result.ok) {
-    *error = std::string("the native that makes a ") + what + " is not in this build, or faulted";
+    *error = std::string("the native for a ") + what + " is not in this build, or faulted";
     return 0;
   }
   const uint64_t task = result.cells[0];
   if (!Readable(task, 0x40)) {
-    *error = "the create native returned no task";
+    *error = std::string("the native for a ") + what + " returned no task";
     return 0;
   }
   Pending pending;
@@ -199,13 +202,14 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t cells[14
   }
   pending.number = ++g_numbers;
   pending.what = what;
+  pending.makes = makes;
   pending.ticket.stage = Stage::kRunning;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_pending = pending;
   }
-  log::Line("spawn: asked for a %s, model 0x%016llX, token %u, task 0x%llX, handle 0x%X", what,
-            static_cast<unsigned long long>(cells[0]), token, static_cast<unsigned long long>(task), pending.handle);
+  log::Line("spawn: asked for a %s, 0x%016llX, token %u, task 0x%llX, handle 0x%X", what,
+            static_cast<unsigned long long>(makes ? cells[0] : cells[4]), token, static_cast<unsigned long long>(task), pending.handle);
   return pending.number;
 }
 
@@ -217,7 +221,7 @@ uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::
   uint64_t cells[14] = {model, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, 0};
   std::memcpy(&cells[1], &place, 16);
   std::memcpy(&cells[3], &heading, 4);
-  return Ask("ped", kPedTask, kCreatePed, cells, error);
+  return Ask("ped", kPedTask, kCreatePed, cells, 14, true, error);
 }
 
 uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error) {
@@ -228,7 +232,23 @@ uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, s
   uint64_t cells[14] = {model, 0, 0, 0xFFFFFFFF00000000ull, 0, 0, 0, 0x10100, 0, 0, 0xBF80000000000000ull, 0, 0, 0};
   std::memcpy(&cells[4], &place, 12);
   std::memcpy(&cells[6], &heading, 4);
-  return Ask("vehicle", kVehicleTask, kCreateVehicle, cells, error);
+  return Ask("vehicle", kVehicleTask, kCreateVehicle, cells, 14, true, error);
+}
+
+uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error) {
+  // The ped, then the 48-byte block the game's scripts fill (Kerosene's src/spawn.cpp giveItemRaw and
+  // research/weapons/NOTES.md): an empty guid, the item, the count with -1 above it, the reason
+  // "default" in the high half, how it lands; then a cancel token (0) and a task type's token (the
+  // vehicle task's is what Kerosene passes: it is only what the task reports as).
+  uint64_t landing = 0;
+  switch (fit) {
+    case Fit::kKeep: landing = 0; break;
+    case Fit::kSwapRemove: landing = 1ull | (2ull << 32); break;
+    case Fit::kStore: landing = 2; break;
+  }
+  uint64_t cells[10] = {ped.a, ped.b, 0, 0, item, static_cast<uint64_t>(count) | (0xFFFFFFFFull << 32),
+                        0xE4DF46D5ull << 32, landing, 0, 0};
+  return Ask("item", kVehicleTask, kGiveItem, cells, 10, false, error);
 }
 
 // Until the ticket was read with `take`: a finished one not yet taken must not be written over.
@@ -240,7 +260,15 @@ void Step() {
   const uint64_t at = Resolve(g_pending.handle);
   if (at && Readable(at, 0x40)) {
     const uint64_t* q = reinterpret_cast<const uint64_t*>(at);
-    if (((q[2] >> 16) & 0xFF) == 5) {
+    const uint32_t state = static_cast<uint32_t>((q[2] >> 16) & 0xFF);
+    if (state >= 5 && !g_pending.makes) {
+      Guarded2(game_image::Get().base + kUnpinRva, g_pending.holder, nullptr);
+      log::Line("spawn: the item's task ended in state %u after %d frames", state, g_pending.ticket.frames);
+      if (state == 5) Finish(Stage::kDone, "");
+      else Finish(Stage::kFailed, "the game did not give it (the task ended in state " + std::to_string(state) + ")");
+      return;
+    }
+    if (state == 5) {
       const uint64_t refused = q[4];
       const natives::Entity entity{q[5], q[6]};
       // Only now: letting go of a task that still runs corrupted the heap in ViceHook's tests.

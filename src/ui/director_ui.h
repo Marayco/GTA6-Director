@@ -506,6 +506,10 @@ class Host {
   // The weapons an actor can be given: the paths of those the game has loaded (core/weapon_names.h).
   // The film keeps an actor's by its path (Item::weapon), and the host hands it to his soldier.
   virtual std::vector<std::string> Weapons() const { return {}; }
+  // A soldier comes with a kit's weapons of its own, which "Kit's own" gives back. False for a game
+  // whose people come with nothing: the Weapon row then offers the weapons and empty hands only, and
+  // an actor nothing was chosen for reads "Unarmed".
+  virtual bool HasKitWeapons() const { return true; }
   // The film's marks changed (an actor placed or moved, Item::marked): the host keeps the soldiers
   // on them from now on, rather than from its next look. The film says where; the host holds them.
   virtual void MarksChanged() {}

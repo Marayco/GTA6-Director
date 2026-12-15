@@ -5,10 +5,12 @@
 #include <mutex>
 #include <vector>
 
+#include "core/load_fade.h"
 #include "plugin/game.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/picture.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 
@@ -33,6 +35,7 @@ uint64_t g_asked_at = 0;
 uint64_t g_settle_until = 0;
 std::vector<uint32_t> g_held;   // what this module holds at the gate
 bool g_said_problem = false;
+LoadFadeWatch g_load_fade;      // the black screen a load leaves when its mission is held
 
 void Tell(const State& state) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -109,6 +112,11 @@ void Step(float) {
       natives::Call(kClearPlayerWantedLevel, natives::Args().E(player));
       log::Line("mission: the wanted level the mission left was cleared");
     }
+  }
+  // The load's fade, which the held mission would have had lifted (plugin/picture.h).
+  const picture::Fade fade = picture::Look();
+  if (LiftLoadFadeNow(&g_load_fade, g_wish && state.can, player.valid(), mission, fade.known && fade.load_out, now)) {
+    picture::LiftLoadFade(800);
   }
   state.held = g_wish && state.can && !mission;
   Tell(state);

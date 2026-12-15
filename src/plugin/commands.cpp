@@ -17,7 +17,10 @@
 #include "core/png_writer.h"
 #include "core/protocol.h"
 #include "core/hands.h"
+#include "core/native_guard.h"
+#include "core/weapon_names.h"
 #include "plugin/actors.h"
+#include "plugin/arms.h"
 #include "plugin/vehicles.h"
 #include "plugin/cast_list.h"
 #include "plugin/director.h"
@@ -32,6 +35,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
+#include "plugin/picture.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -633,6 +637,8 @@ std::string NativeCommand(const Context& context, const Tokens& t) {
   uint64_t id = 0;
   if (!protocol::ParseU64(t[1], &id)) return protocol::Error(usage);
   if (!natives::HandlerOf(id)) return protocol::Error("this build has no such native");
+  // The game's tasks want their whole sequence; one called bare took the game down.
+  if (const char* why = NativeNeedsItsSequence(id)) return protocol::Error(std::string("not by hand: ") + why);
   natives::Args args;
   // p:<hex bytes> is a pointer to those bytes: a native that takes a structure, or fills one in.
   std::vector<std::vector<uint8_t>> memory;
@@ -711,7 +717,7 @@ const char* UnitsName(game::Units units) {
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
   const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> | "
-                            "game key <name> [milliseconds]";
+                            "game key <name> [milliseconds] | game fade [lift]";
   // game key: a key held down for the game with nobody at the keyboard (plugin/game_input.h Press): R
   // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
   if ((t.size() == 3 || t.size() == 4) && t[1] == "key") {
@@ -727,6 +733,30 @@ std::string GameCommand(const Tokens& t) {
   }
   // game go: the player's character stands at that place (the director's space), on the ground under
   // it once the world there has streamed in.
+  // game fade [lift]: how the game's picture stands after a load (plugin/picture.h), and the load's
+  // fade lifted when it was left standing.
+  if ((t.size() == 2 || (t.size() == 3 && t[2] == "lift")) && t[1] == "fade") {
+    picture::Fade fade;
+    bool lifted = false;
+    std::string error;
+    if (!script_tick::Run(
+            [&] {
+              if (t.size() == 3) lifted = picture::LiftLoadFade(800);
+              fade = picture::Look();
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    return Reply()
+        .Bool("ok", true)
+        .Bool("known", fade.known)
+        .Bool("out", fade.out)
+        .Bool("loading", fade.loading)
+        .Raw("place", std::to_string(fade.place))
+        .Bool("load_out", fade.load_out)
+        .Bool("lifted", lifted)
+        .Done();
+  }
   if (t.size() == 5 && t[1] == "go") {
     float place[3] = {};
     for (int i = 0; i < 3; ++i) {
@@ -927,7 +957,8 @@ std::string ActorsReply() {
 // one stands two metres in front of the player. `make` waits until the ped is there.
 std::string ActorCommand(const Tokens& t) {
   const std::string usage = "usage: actor list | actor make <model> [<x> <y> <z> [heading]] | "
-                            "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id>";
+                            "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id> | "
+                            "actor give <id>|me <item> [keep|swap|store]";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return ActorsReply();
@@ -987,6 +1018,46 @@ std::string ActorCommand(const Tokens& t) {
     if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
     if (!actors::SetVisible(id, t[3] == "on")) return protocol::Error("no such actor");
     return ActorsReply();
+  }
+  // actor give <id>|me <item> [keep|swap|store]: an inventory item (a weapon's hash) through the
+  // game's own task, held and waited for (plugin/spawn.h). The reply says how the task ended.
+  if (t[1] == "give" && (t.size() == 4 || t.size() == 5)) {
+    uint64_t id = 0, item = 0;
+    actors::Actor actor;
+    const bool me = t[2] == "me";
+    if ((!me && !protocol::ParseU64(t[2], &id)) || !protocol::ParseU64(t[3], &item) || item > 0xFFFFFFFFull) {
+      return protocol::Error(usage);
+    }
+    if (!me && (!actors::Find(id, &actor) || !actor.there)) return protocol::Error("no such actor");
+    spawn::Fit fit = spawn::Fit::kKeep;
+    if (t.size() == 5) {
+      if (t[4] == "swap") fit = spawn::Fit::kSwapRemove;
+      else if (t[4] == "store") fit = spawn::Fit::kStore;
+      else if (t[4] != "keep") return protocol::Error(usage);
+    }
+    uint32_t ticket = 0;
+    if (!script_tick::Run(
+            [&] {
+              const natives::Entity ped = me ? game::Player() : actor.ped;
+              if (!ped.valid()) {
+                error = "there is no such ped";
+                return;
+              }
+              ticket = spawn::AskItem(ped, static_cast<uint32_t>(item), 1, fit, &error);
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    if (!ticket) return protocol::Error(error);
+    const ULONGLONG deadline = GetTickCount64() + 30000;
+    while (GetTickCount64() < deadline) {
+      const spawn::Ticket look = spawn::Look(ticket, true);
+      if (look.stage == spawn::Stage::kDone) return Reply().Bool("ok", true).Raw("frames", std::to_string(look.frames)).Done();
+      if (look.stage == spawn::Stage::kFailed) return protocol::Error(look.error);
+      if (look.stage == spawn::Stage::kNone) return protocol::Error("the ask was lost");
+      Sleep(20);
+    }
+    return protocol::Error("the game did not answer within 30 seconds");
   }
   if (t[1] == "remove" && t.size() == 3) {
     uint64_t id = 0;
@@ -1713,6 +1784,41 @@ std::string StillCommand(const Tokens& t) {
       .Done();
 }
 
+// arms [state] | arms list [words]: what the film's actors hold (plugin/arms.h), and the game's weapons
+// the editor offers, all of them or those the words name.
+std::string ArmsCommand(const Tokens& t) {
+  if (t.size() >= 2 && t[1] == "list") {
+    const std::vector<std::string>& all = arms::List();
+    std::string words;
+    for (size_t i = 2; i < t.size(); ++i) words += (i > 2 ? " " : "") + t[i];
+    std::string list = "[";
+    if (words.empty()) {
+      for (const std::string& path : all) list += (list.size() > 1 ? "," : "") + ("\"" + protocol::Escape(path) + "\"");
+    } else if (const int found = FindWeapon(all, words); found >= 0) {
+      list += "\"" + protocol::Escape(all[static_cast<size_t>(found)]) + "\"";
+    }
+    list.push_back(']');
+    return Reply().Bool("ok", true).U64("count", static_cast<uint64_t>(all.size())).Raw("weapons", list).Done();
+  }
+  if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) return protocol::Error("usage: arms [state] | arms list [words]");
+  std::string list = "[";
+  for (const arms::Arm& arm : arms::State()) {
+    char wish[16], held[16];
+    std::snprintf(wish, sizeof(wish), "0x%08X", arm.wish);
+    std::snprintf(held, sizeof(held), "0x%08X", arm.held);
+    if (list.size() > 1) list.push_back(',');
+    list += Reply()
+                .Raw("actor", std::to_string(arm.key))
+                .Str("wish", wish)
+                .Str("held", held)
+                .Raw("gives", std::to_string(arm.gives))
+                .Str("problem", arm.problem)
+                .Done();
+  }
+  list.push_back(']');
+  return Reply().Bool("ok", true).Raw("parts", list).Done();
+}
+
 // mission [state] | hold | run: the game's mission, held (ended and not started again) or let run.
 std::string MissionCommand(const Tokens& t) {
   const std::string usage = "usage: mission [state] | hold | run";
@@ -1921,6 +2027,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);
+  if (name == "arms") return ArmsCommand(t);
   if (name == "video") return VideoCommand(t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);

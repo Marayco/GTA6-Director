@@ -14,6 +14,7 @@
 
 #include "core/game_build.h"
 #include "plugin/actors.h"
+#include "plugin/arms.h"
 #include "plugin/vehicles.h"
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
@@ -133,6 +134,7 @@ DWORD WINAPI Worker(LPVOID) {
     cast_list::Init();
     actors::Init();
     vehicles::Init();
+    arms::Init();
     looks::Init();
     scenes::Init();
     fly::Init();

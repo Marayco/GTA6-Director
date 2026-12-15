@@ -51,7 +51,8 @@
 // on his mark), vehicle-gun (an M2 gun on its page: it has no drives), vehicle-placing (the M1 Abrams
 // chosen: with
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
-// of a kind on a mark, with two performances, and one of the level's soldiers), actor-menu (his own
+// of a kind on a mark, with two performances, and one of the level's soldiers), actor-city (the same
+// in the city: its weapons, and no kit's own), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
 // browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses). look-dof-opening,
 // browser-opening and settings-opening catch
@@ -92,6 +93,7 @@
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
+#include "core/weapon_names.h"
 #include "imgui.h"
 #include "ui/director_ui.h"
 #include "ui/record_badge.h"
@@ -956,7 +958,21 @@ class LabHost : public ui::Host {
   int busy_kind_ = -1;   // the kind whose place of the level is busy, for a picture of one; -1 none
   int busy_other_ = 0;   // frames the host is busy with soldiers of its own (it takes one away)
   // The weapons an actor can be given, as the game lists them in the Prologue (a few of each kind).
+  // "actor-city": the game is the city (GTA VI): its weapons are the list the editor carries
+  // (data/weapons.txt), and nobody there has a kit with a weapon of its own.
+  bool city_arms_ = false;
+  bool HasKitWeapons() const override { return !city_arms_; }
   std::vector<std::string> Weapons() const override {
+    if (city_arms_) {
+      static const std::vector<std::string> kCity = [] {
+        const HRSRC found = FindResourceW(nullptr, L"WEAPONS", MAKEINTRESOURCEW(10));   // RT_RCDATA
+        const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+        const void* bytes = loaded ? LockResource(loaded) : nullptr;
+        if (!bytes) return std::vector<std::string>();
+        return ParseWeaponList(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+      }();
+      return kCity;
+    }
     return {"Common/Hardware/Weapons/AssaultRifle/HK433/HK433_Ability", "Common/Hardware/weapons/AssaultRifle/G3A4/G3A4_Ability",
             "Common/Hardware/Weapons/AssaultRifle/SCARL/SCARL_Ability", "Common/Hardware/Weapons/Carbine/M4A1/M4A1_Ability",
             "Common/Hardware/weapons/Carbine/XM7/XM7_Ability",          "Common/Hardware/weapons/SMG/P90/P90_Ability",
@@ -1799,10 +1815,12 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // "browser-shelf" and "browser-poses": the person's shelf (core/pose_shelf.h) with starred and recent
   // clips, one starred clip this level has not, and three poses: of a clip, of a level's cue, and of
   // the door's clip the level has not loaded (greyed, with why); the browser open on Favourites or Poses.
-  const bool cast = state == "actor-cast" || state == "actor-menu" || state == "actor-time" || state == "keep-pose" ||
-                    state == "browser-shelf" || state == "browser-poses";
+  // "actor-city": the same two, in the city: the Weapon row lists the city's weapons.
+  const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-menu" || state == "actor-time" ||
+                    state == "keep-pose" || state == "browser-shelf" || state == "browser-poses";
   if (cast) {
     host->makes_ = true;
+    host->city_arms_ = state == "actor-city";
     const int selected = doc->selected_id();
     const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
     const int second = doc->AddItem(ItemKind::Actor, "Actor 2");
@@ -2108,7 +2126,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
-                 "        actor-cast actor-menu actor-time keep-pose browser-shelf browser-poses\n"
+                 "        actor-cast actor-city actor-menu actor-time keep-pose browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n");
     return 2;

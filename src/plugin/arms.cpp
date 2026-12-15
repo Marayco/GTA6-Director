@@ -1,0 +1,170 @@
+#include "plugin/arms.h"
+
+#include <windows.h>
+
+#include <map>
+#include <mutex>
+
+#include "core/weapon_names.h"
+#include "plugin/log.h"
+#include "plugin/spawn.h"
+
+namespace gta6d::arms {
+namespace {
+
+using natives::Args;
+using natives::Call;
+
+constexpr uint64_t kIsPedCarryingWeapon = 0x2BD74AAD0D65E791ull;   // (ped, weapon) -> bool
+constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;   // (ped, weapon, true, 0, false, false, 0)
+constexpr uint32_t kUnarmed = 0x5595784Fu;                         // the game's "Unarmed"
+constexpr int kMostGives = 4;
+constexpr uint64_t kGiveAgainMs = 1500;   // the game takes some frames to put a given weapon on the body
+
+struct Part {
+  natives::Entity ped;
+  uint32_t wish = 0;
+  uint32_t held = 0;
+  uint32_t ticket = 0;      // the give that runs (plugin/spawn.h)
+  int gives = 0;
+  uint64_t given_at = 0;
+  std::string problem;
+};
+
+std::vector<std::string> g_list;
+std::map<int, Part> g_parts;   // owned by the script thread
+std::vector<uint32_t> g_orphans;   // gives of parts that are gone: taken when they end
+std::mutex g_mutex;            // g_seen is read from other threads
+std::vector<Arm> g_seen;
+
+void Hold(const natives::Entity& ped, uint32_t weapon) {
+  Call(kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
+}
+
+void Tell() {
+  std::vector<Arm> seen;
+  for (const auto& [key, part] : g_parts) {
+    Arm arm;
+    arm.key = key;
+    arm.wish = part.wish;
+    arm.held = part.held;
+    arm.gives = part.gives;
+    arm.problem = part.problem;
+    seen.push_back(arm);
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_seen = std::move(seen);
+}
+
+}  // namespace
+
+void Init() {
+  HMODULE module = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&Init), &module);
+  const HRSRC found = module ? FindResourceW(module, L"WEAPONS", MAKEINTRESOURCEW(10)) : nullptr;
+  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
+  const char* text = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+  if (!text) {
+    log::Line("arms: the list of weapons is not in the plugin");
+    return;
+  }
+  g_list = ParseWeaponList(std::string_view(text, SizeofResource(module, found)));
+  log::Line("arms: %zu weapons listed", g_list.size());
+}
+
+const std::vector<std::string>& List() { return g_list; }
+
+bool Carries(const natives::Entity& ped, uint32_t weapon) {
+  return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
+}
+
+void Keep(int key, const natives::Entity& ped, uint32_t wish) {
+  Part& part = g_parts[key];
+  if (part.ped.a != ped.a || part.ped.b != ped.b) {
+    // Another ped plays the part: it holds what the game gave it.
+    const uint32_t ticket = part.ticket;
+    part = Part{};
+    part.ped = ped;
+    part.ticket = ticket;   // a give that still runs is waited for before the next one
+  }
+  const uint64_t now = GetTickCount64();
+  bool changed = false;
+  if (part.ticket) {
+    const spawn::Ticket look = spawn::Look(part.ticket, true);
+    if (look.stage == spawn::Stage::kRunning) return;
+    part.ticket = 0;
+    if (look.stage == spawn::Stage::kFailed) {
+      part.problem = look.error;
+      log::Line("arms: part %d was not given 0x%08X: %s", key, part.wish, look.error.c_str());
+      changed = true;
+    }
+  }
+  if (part.wish != wish) {
+    part.wish = wish;
+    part.gives = 0;
+    part.given_at = 0;
+    part.problem.clear();
+    changed = true;
+  }
+  if (wish == part.held) {
+    if (changed) Tell();
+    return;
+  }
+  if (wish == 0) {
+    Hold(ped, kUnarmed);
+    part.held = 0;
+    Tell();
+    return;
+  }
+  if (!Carries(ped, wish)) {
+    if (part.gives >= kMostGives) {
+      if (part.problem.empty()) {
+        part.problem = "the game did not put it on the ped";
+        log::Line("arms: part %d does not carry 0x%08X after %d gives", key, wish, part.gives);
+        changed = true;
+      }
+    } else if (now - part.given_at >= kGiveAgainMs && !spawn::Busy()) {
+      // Where there is room first; then in the place of one of its kind, which is removed, not
+      // dropped (Kerosene's order: nothing lands on the ground and no weapon is thrown away).
+      std::string error;
+      part.ticket = spawn::AskItem(ped, wish, 1, part.gives == 0 ? spawn::Fit::kKeep : spawn::Fit::kSwapRemove, &error);
+      part.given_at = now;
+      ++part.gives;
+      if (!part.ticket) part.problem = error;
+      changed = true;
+    }
+    if (changed) Tell();
+    return;
+  }
+  Hold(ped, wish);
+  part.held = wish;
+  part.problem.clear();
+  Tell();
+}
+
+void Forget(int key) {
+  const auto found = g_parts.find(key);
+  if (found == g_parts.end()) return;
+  // A give that still runs is taken when it ends (Step), so the spawner is free for the next ask.
+  if (found->second.ticket) g_orphans.push_back(found->second.ticket);
+  g_parts.erase(found);
+  Tell();
+}
+
+void Step() {
+  for (size_t i = 0; i < g_orphans.size();) {
+    if (spawn::Look(g_orphans[i], true).stage == spawn::Stage::kRunning) {
+      ++i;
+    } else {
+      g_orphans.erase(g_orphans.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+  }
+}
+
+std::vector<Arm> State() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_seen;
+}
+
+}  // namespace gta6d::arms

@@ -30,9 +30,11 @@
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
+#include "core/weapon_names.h"
 #include "core/weather_kinds.h"
 #include "imgui.h"
 #include "plugin/actors.h"
+#include "plugin/arms.h"
 #include "plugin/cast_list.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -934,8 +936,11 @@ class GtaHost : public ui::Host {
     }
   }
 
-  // Not in this game yet: an actor stands on his mark, unarmed.
-  bool CanArm() const override { return false; }
+  // An actor holds one of the game's weapons (plugin/arms.h), or nothing: a ped the game makes has
+  // none of its own, so there is no "kit's own" here. Walks are not in this game yet.
+  bool CanArm() const override { return !arms::List().empty(); }
+  bool HasKitWeapons() const override { return false; }
+  std::vector<std::string> Weapons() const override { return arms::List(); }
   bool CanWalk() const override { return false; }
 
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
@@ -1289,6 +1294,30 @@ void KeepScenes() {
   }
 }
 
+// On the script thread: each actor's ped holds what the film gives its actor (Item::weapon, a path of
+// core/weapon_names.h), or nothing. A part whose actor or ped is gone is forgotten.
+std::set<int> g_armed;   // the parts arms was told of
+void KeepArms() {
+  arms::Step();
+  if (arms::List().empty()) return;
+  std::set<int> now;
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const Item* item = ActorItem(item_id);
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    uint32_t wish = 0;
+    if (!CityWeapon(item->weapon, &wish)) wish = 0;
+    // A ped that never held anything is left as the game made it.
+    if (!wish && g_armed.count(item_id) == 0) continue;
+    arms::Keep(item_id, actor.ped, wish);
+    now.insert(item_id);
+  }
+  for (const int item_id : g_armed) {
+    if (now.count(item_id) == 0) arms::Forget(item_id);
+  }
+  g_armed = std::move(now);
+}
+
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
 // keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
 // depth of field on. The game is told when something changed, and once for a new camera.
@@ -1358,6 +1387,7 @@ void Tick(float seconds) {
   KeepCast();
   KeepOutfits();
   KeepScenes();
+  KeepArms();
   KeepVehicles();
   Apply();
   KeepLens();

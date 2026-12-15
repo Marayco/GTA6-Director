@@ -20,6 +20,8 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
   }
   if (!item) return;
   const std::string choice = item->weapon;
+  const bool kits = host_->HasKitWeapons();
+  const bool unarmed = choice == kUnarmed || (!kits && choice.empty());
   const ImVec2 at = ImGui::GetCursorScreenPos();
   RowLabel("Weapon");
   const ImVec2 box_min = ImGui::GetCursorScreenPos();
@@ -32,16 +34,24 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
   const bool open = ImGui::IsPopupOpen("##weapon-list");
   Recessed(list, box_min, box_max, px(5), hovered || open ? color::kInsetHover : color::kInset);
   DrawTextFit(list, fonts_.body, ImVec2(box_min.x + px(8), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
-              box_max.x - box_min.x - px(30), choice.empty() ? color::kTextDim : color::kText, WeaponChoiceLabel(choice));
+              box_max.x - box_min.x - px(30), choice.empty() ? color::kTextDim : color::kText,
+              unarmed ? WeaponChoiceLabel(kUnarmed) : WeaponChoiceLabel(choice));
   const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
-  if (hovered && !open) Tooltip("What " + name + " holds: one of the game's weapons, his kit's own, or nothing", {});
+  if (hovered && !open) {
+    Tooltip(kits ? "What " + name + " holds: one of the game's weapons, his kit's own, or nothing"
+                 : "What " + name + " holds: one of the game's weapons, or nothing",
+            {});
+  }
   if (clicked) {
     weapons_ = host_->Weapons();
     ImGui::OpenPopup("##weapon-list");
   }
-  ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
+  // Under the box, its right edge at the box's: the page is at the window's right edge, and a kind
+  // that names what is chosen ("Assault rifles  (Wortham W-14)") is wider than the box (seen cut off
+  // in the game, 2026-12-15).
+  ImGui::SetNextWindowPos(ImVec2(box_max.x, box_max.y + px(4)), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
   ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), px(420)));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
   ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
@@ -50,19 +60,22 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     ImGui::PushFont(fonts_.body);
     bool chose = false;
     std::string chosen;
-    if (MenuRow("Kit's own", nullptr, choice.empty())) {
-      chose = true;
+    if (kits) {
+      if (MenuRow("Kit's own", nullptr, choice.empty())) {
+        chose = true;
+      }
+      NoteBox("weapon:kit");
     }
-    NoteBox("weapon:kit");
-    if (MenuRow("Unarmed", nullptr, choice == kUnarmed)) {
-      chose = true;
+    if (MenuRow("Unarmed", nullptr, unarmed)) {
+      // Where nobody has a kit's own, empty hands are what an actor has before anything is chosen.
+      chose = !unarmed;
       chosen = kUnarmed;
     }
     NoteBox("weapon:none");
     ImGui::Separator();
     if (weapons_.empty()) MenuRow("The game has no weapons loaded here", nullptr, false, false);
-    for (int g = 0; g < kWeaponGroups; ++g) {
-      const WeaponGroup group = static_cast<WeaponGroup>(g);
+    for (const WeaponGroup group : kWeaponGroupOrder) {
+      const int g = static_cast<int>(group);
       const std::vector<std::string> of = WeaponsOf(weapons_, group, false);
       if (of.empty()) continue;
       const bool has = std::any_of(of.begin(), of.end(), [&](const std::string& path) { return SameWeapon(path, choice); });

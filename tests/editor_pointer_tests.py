@@ -2307,6 +2307,41 @@ def test_an_actors_weapon() -> None:
     check("and nothing else of him changes", him.get("kit") == one.get("kit") and him.get("soldier") == one.get("soldier"))
 
 
+def test_a_city_actors_weapon() -> None:
+    # The city (GTA VI, 2026-12-15): nobody has a kit with a weapon of its own, so the row begins at
+    # Unarmed and its list is the city's weapons by the game's own kinds (data/weapons.txt).
+    start = lab("wait", state="actor-city")
+    one = actors(start)[0] if actors(start) else {}
+    row = named(start, "weapon")
+    check("in the city the Actor page has the Weapon row, nothing chosen to begin with", row[2] > row[0] and one.get("weapon") == "")
+    open_list = f"move {middle_of(row)}; down; up; wait; wait"
+    listed = lab(open_list, state="actor-city")
+    none, pistols, melee = named(listed, "weapon:none"), named(listed, "weapon-group:7"), named(listed, "weapon-group:8")
+    check("its list has no kit's own: empty hands, then the city's kinds, pistols first",
+          named(listed, "weapon:kit")[2] <= named(listed, "weapon:kit")[0] and pistols[1] > none[3] and melee[1] > pistols[3])
+    check("and the list is inside the picture", named(listed, "weapon-group:9")[3] <= float(SIZE.split("x")[1]))
+    same = lab(f"{open_list}; move {middle_of(none)}; down; up; wait", state="actor-city")
+    check("Unarmed chosen where he holds nothing changes nothing (no undo step)",
+          (actors(same)[0] if actors(same) else {}).get("weapon") == "" and same.get("undo") == start.get("undo"))
+    open_pistols = f"{open_list}; move {middle_of(pistols)}; wait; wait; wait"
+    kind = lab(open_pistols, state="actor-city")
+    gun = named(kind, "weapon-item:7:0")
+    check("a kind opens the city's weapons of it", gun[2] > gun[0])
+    armed = lab(f"{open_pistols}; move {(gun[0] + 20):.0f},{(gun[1] + gun[3]) / 2:.0f}; wait; down; up; wait", state="actor-city")
+    him = actors(armed)[0] if actors(armed) else {}
+    check("a weapon chosen there is the film's for him, by the game's hash of it",
+          him.get("weapon", "").startswith("Weapons/pistol/") and "/0x" in him.get("weapon", "") and armed.get("undo") == "Give actor a weapon")
+    disarm = (f"{open_pistols}; move {(gun[0] + 20):.0f},{(gun[1] + gun[3]) / 2:.0f}; wait; down; up; wait; "
+              f"{open_list}; move {middle_of(none)}; down; up; wait")
+    off = lab(disarm, state="actor-city")
+    check("and Unarmed takes it from him again, one more step",
+          (actors(off)[0] if actors(off) else {}).get("weapon") == "none" and off.get("undo") == "Disarm actor")
+    long_list = lab(f"{open_list}; move {middle_of(melee)}; wait; wait; wait", state="actor-city")
+    last = named(long_list, "weapon-item:8:37")
+    check("the longest kind (38 melee weapons) is listed whole or scrolls inside the picture",
+          named(long_list, "weapon-item:8:0")[2] > 0 and (last[2] <= last[0] or last[3] <= float(SIZE.split("x")[1]) + 1))
+
+
 def test_poses() -> None:
     kept = lab("enter; enter up; wait", state="keep-pose")
     poses = (kept.get("shelf") or {}).get("poses", [])
@@ -2454,7 +2489,7 @@ def main() -> int:
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
-             test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_poses,
+             test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,

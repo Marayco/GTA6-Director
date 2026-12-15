@@ -1,0 +1,122 @@
+# GTA VI weapons: kind|hash|name. The kind is the game's own group of the weapon (GET_WEAPONTYPE_GROUP: pistol,
+# revolver, smg, rifle, sniper, shotgun, heavy, thrown, melee; other for the groups it has no word for here: the
+# tools, the balls, the shocker; the four launchers, a group of their own in the game, are listed with heavy), the
+# hash is what the game knows the weapon by, and the name is the weapon's name in the game. Only what this build's
+# game says is a weapon (IS_WEAPON_VALID, asked 2026-12-15) is listed; "Unarmed" is left out.
+# Weapons of one kind that share a name in the game are numbered here ("Golf Club #2").
+# The hashes and names are from Kerosene's src/weapons_default.inc (https://github.com/ACDevkit/Kerosene, commit
+# ba9169a, MIT License, Copyright (c) 2026 ACDevkit and the Kerosene contributors), which lists the game's English
+# weapon names by hash. See THIRD_PARTY_NOTICES.md.
+pistol|0xCECD88AB|Arras Flasher
+pistol|0x63701876|Duke 1922
+pistol|0x29EB8AE0|Fairview Kalinga .50
+pistol|0xB46F4EFE|Girardi ES18
+pistol|0x362C337E|Girardi ES9
+pistol|0x5875B5DC|Klose K17
+pistol|0x58A6DAA2|Klose K17 MCD
+pistol|0x7F0243FE|Pistol
+pistol|0x9FCAD864|Schlamm DRX
+pistol|0xA0F6D6A7|Scorpio Nipper .38
+revolver|0x63900E61|Duke Mustang .357
+revolver|0xB0942FB7|Hawk & Little .38
+revolver|0x796A1F2A|Hawk & Little Morgan
+revolver|0xA96D4140|Scorpio Akulus
+revolver|0x40C2BFB8|Wortham WCR1
+smg|0x78F78BAD|AdB PD-90
+smg|0x5EA6E528|BZI Vatra
+smg|0x3B209582|Deever Tech DSG
+smg|0x42A2194A|Schlamm DW-9
+smg|0x9B877501|Vom Feuer VF5
+smg|0xEDDA1BF8|Vom Feuer VF5C
+smg|0x241C85A2|Wortham W-10
+smg|0x817F229B|Zhang Wu Type 9
+rifle|0xD20C3144|AdB FRA
+rifle|0xA13BCF8E|Assault Rifle
+rifle|0x298D4E30|Duke 556
+rifle|0xE685E32F|Hawk & Little Mediator
+rifle|0x1CDD313E|Hillinger Heathen
+rifle|0xACBF3E81|Hillinger M306
+rifle|0xCF339C0D|Hillinger M306 TMR
+rifle|0x01B42DD9|Kozlov Hind
+rifle|0x5DD5E66D|Kozlov KZ-59
+rifle|0xB371B958|Vom Feuer VF-G1
+rifle|0x77080F3E|Wortham W-14
+rifle|0x5694B416|Wortham W-22
+sniper|0xF6F083A9|Fairview FF-50
+sniper|0x2F824957|Fairview FF-SR
+sniper|0x13A8DC79|Fortune & Son Laird 350
+sniper|0x3DB03763|Shrewsbury SM-69
+sniper|0xC4E9D4ED|Shrewsbury SMS-01
+shotgun|0x73C0E6BD|Fortune & Son Gorse 425
+shotgun|0xF238661C|Fortune & Son Moreland 850
+shotgun|0x2E40179C|Girardi AZ1200
+shotgun|0xA4C51AAE|Girardi Super400
+shotgun|0x218CBD7D|Girardi Verro
+shotgun|0x8A47693C|Goodwin Comshot 12
+shotgun|0x62315124|Kozlov KVGA-12
+shotgun|0x6EE185AC|Mason & Keen Longshot
+shotgun|0xDD26FA33|Mason & Keen Shortstraw
+shotgun|0xE33BF980|Shotgun
+shotgun|0x3A7F4DE1|Shrewsbury Drifter
+shotgun|0xF6A49C8C|Shrewsbury Hobo
+heavy|0xD1882243|AdB M350
+heavy|0x9C7767FE|Arras Bullhead
+heavy|0x7115D13A|Deever Tech GLR40
+heavy|0xF2FB85F4|Goodwin LMG 6
+heavy|0x1FEF3CBD|Hauners H-AT
+heavy|0x9A605B86|Hillinger Boomer
+thrown|0x82ACE2D4|Flash Grenade
+thrown|0xC24E18BF|Frag Grenade
+thrown|0x517AB3F0|Molotov
+thrown|0x25EAE03C|Sticky Bomb
+melee|0xA856495A|Aluminum Bat
+melee|0x29E48687|Baseball Bat
+melee|0x304358ED|Baton
+melee|0xE9578D10|Brass Knuckles
+melee|0x8D6185FC|Bushcraft Knife
+melee|0x98E79C22|Chef's Knife
+melee|0x3BB4EDF6|Claw Hammer
+melee|0x573FE73A|Claw Hammer #2
+melee|0xF59F9D17|Claw Hammer #3
+melee|0xD5B28DE0|Cleaver
+melee|0x92B24A47|Club Hammer
+melee|0x4969611C|Combat Knife
+melee|0xD39BACD9|Crowbar
+melee|0xEC26DA4A|Diving Knife
+melee|0xBB98E9A9|EDC Knife
+melee|0x1F1A340C|Fillet Knife
+melee|0x0208AC5F|Golf Club
+melee|0x1D1EABBB|Golf Club #2
+melee|0x2B14D923|Golf Club #3
+melee|0x6D3C24F6|Golf Club #4
+melee|0x74FBF8D2|Golf Club #5
+melee|0x6B992EEE|Hunting Knife
+melee|0xED6E6008|Machete
+melee|0x72E7B75C|Mallet
+melee|0x2EDAFB4B|Pipe
+melee|0x2ADA4BA0|Pipe Wrench
+melee|0xDC972F17|Pipe Wrench #2
+melee|0x25DCBACC|Pool Cue
+melee|0xFB1F3128|Shovel
+melee|0x027DF103|Sledgehammer
+melee|0x44B3E022|Spade
+melee|0xA17B7528|Survival Knife
+melee|0x3DEF9F33|Switchblade
+melee|0x7B806ACE|Tennis Racket
+melee|0xC64CC482|Torque Wrench
+melee|0x8A545EC9|Vegetable Knife
+melee|0x535741A4|Wrench
+melee|0x6531E559|Wrench #2
+other|0x665A20B5|Basketball
+other|0x9B1C613C|Binoculars
+other|0xA6023444|Camera
+other|0xF591E1D5|Coil Shocker
+other|0xB77A8708|Easter Egg
+other|0xCCCA787D|Fishing Rod
+other|0xEBA4BBDE|Flashlight
+other|0x300AEA9F|Football
+other|0xA2FB1CAE|Gas Can
+other|0xD17E2826|Metal Detector
+other|0x9BFBEA47|Mini Football
+other|0xC35C9BF1|Volleyball
+other|0x48281305|Wheee Disc

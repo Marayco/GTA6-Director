@@ -10,3 +10,5 @@ PEDS RCDATA "peds.txt"
 SCENES RCDATA "scenarios.txt"
 // The game's vehicle models and their versions (data/vehicles.txt; src/core/vehicle_kinds.h reads it).
 VEHICLES RCDATA "vehicles.txt"
+// The game's weapons by kind (data/weapons.txt; src/core/weapon_names.h reads it).
+WEAPONS RCDATA "weapons.txt"
