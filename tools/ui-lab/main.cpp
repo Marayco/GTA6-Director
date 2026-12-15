@@ -52,7 +52,8 @@
 // chosen: with
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
 // of a kind on a mark, with two performances, and one of the level's soldiers), actor-city (the same
-// in the city: its weapons, and no kit's own), actor-menu (his own
+// in the city: its weapons, and no kit's own), actor-mark-city and actor-walk-city (actor-mark and
+// actor-walk in the city: a walk is a walk or a run, and no take is recorded), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
 // browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses). look-dof-opening,
 // browser-opening and settings-opening catch
@@ -1371,7 +1372,11 @@ class LabHost : public ui::Host {
     return true;
   }
   bool CanFly() const override { return true; }
-  bool CanRecord() const override { return true; }
+  // "actor-mark-city", "actor-walk-city": the game is the city (GTA VI): its people walk and run, but
+  // none walks crouched and no take can be recorded.
+  bool city_walks_ = false;
+  bool CanRecord() const override { return !city_walks_; }
+  bool CanCrouchWalk() const override { return !city_walks_; }
   void Record() override { recorded_ = true; }
   // A take for an actor, as the game's would end: the person walked 3 m straight on from where he
   // stands, in two seconds, and it is his from the playhead (the plugin's director::AddActorTake).
@@ -1508,6 +1513,13 @@ void KeySample(Document* doc, LabHost* host) {
 }
 
 void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::DirectorUi* editor) {
+  // "actor-mark-city", "actor-walk-city": "actor-mark" and "actor-walk" in the city, where a walk is
+  // a walk or a run and nobody records a take.
+  if (state == "actor-mark-city" || state == "actor-walk-city") {
+    host->city_walks_ = true;
+    ApplyState(state == "actor-mark-city" ? "actor-mark" : "actor-walk", doc, host, editor);
+    return;
+  }
   if (state != "empty") KeySample(doc, host);
   doc->SetPlayhead(240);
   if (state == "update") {
@@ -1525,6 +1537,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "look") editor->ShowPage(ui::DirectorUi::Page::Look);
   if (state.rfind("world", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::World);
+  // "world-ramp": a film made before the World page lost its Key speed row, with a speed ramp of two
+  // keys: the page shows what it is and the way to clear it.
+  if (state == "world-ramp") {
+    Shot* shot = doc->EditShot("Key speed ramp");
+    SetSpeedKey(&shot->speed_keys, 60, 1.0f, KeyEase::Ease);
+    SetSpeedKey(&shot->speed_keys, 180, 0.5f, KeyEase::Ease);
+    doc->EndGesture();
+  }
   // "world-level": the stand-in can take the level's soldiers away, and the level has twelve.
   // "world-level-stay": three of them stay whatever is asked. "world-level-refused": it is at work
   // on something else and takes no request.
@@ -2172,12 +2192,13 @@ int wmain(int argc, wchar_t** argv) {
                  "                             and the keys enter esc left right arrow-up arrow-down, each\n"
                  "                             key let go of with ' up' after its name\"]\n"
                  "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
-                 "states: camera onkey eased update look look-dof look-settings look-grain world world-level\n"
+                 "states: camera onkey eased update look look-dof look-settings look-grain world world-ramp world-level\n"
                  "        world-level-stay world-level-refused actor browser browser-all browser-actor\n"
                  "        frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
-                 "        actor-cast actor-city actor-menu actor-time keep-pose browser-shelf browser-poses\n"
+                 "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"
+                 "        browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n");
     return 2;

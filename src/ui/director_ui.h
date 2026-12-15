@@ -364,6 +364,8 @@ class Host {
   // page shows those rows only then.
   virtual bool CanArm() const { return true; }
   virtual bool CanWalk() const { return true; }
+  // A walk can be gone crouched: the game has that gait. Without, the editor offers Walk and Run.
+  virtual bool CanCrouchWalk() const { return true; }
   virtual void Record() {}
   // Record mode for an actor (an item of the film): the person plays in first person and the way
   // their soldier goes becomes a take on that actor's track, from the playhead (core/walk.h

@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "core/cast.h"
+#include "core/game_walk.h"
 #include "core/anim_names.h"
 #include "core/performance.h"
 
@@ -34,6 +35,17 @@ GaitTable Table() {
   table.walk = Timing(1.5f, 0.2f, 0.6f, 0.4f);
   table.run = Timing(4.5f, 0.2f, 0.8f, 0.6f);
   table.crouch = Timing(1.0f, 0.2f, 0.5f, 0.3f);
+  return table;
+}
+
+// The gaits the tests of a glided walk's strides were written with (a walk of 2.16 m/s and a run of
+// 3.06, with short starts and stops): the frames they key and sample are inside walks of those
+// speeds. The game's own (MeasuredGaits) run twice as fast, and a 40 m walk is over before they look.
+GaitTable StrideTable() {
+  GaitTable table;
+  table.walk = Timing(2.16f, 0.1f, 0.35f, 0.70f);
+  table.run = Timing(3.06f, 0.17f, 0.55f, 0.90f);
+  table.crouch = Timing(2.0994f, 0.1f, 0.35f, 0.70f);
   return table;
 }
 
@@ -393,10 +405,46 @@ void AtTheWalksEndHeIsLetGoAfterAMoment() {
   // A moment past the end he may still be arriving: still the game's.
   CHECK(follower.Tick(shot, end + 5, 60, true, Soldier, table).empty());
   CHECK(follower.Walking(7));
-  std::vector<WalkOrder> orders = follower.Tick(shot, end + 60, 60, true, Soldier, table);
+  CHECK(follower.Tick(shot, end + 60, 60, true, Soldier, table).empty());
+  std::vector<WalkOrder> orders = follower.Tick(shot, end + 100, 60, true, Soldier, table);
   CHECK_EQ(orders.size(), size_t{1});
   CHECK(orders[0].what == WalkOrder::What::Halt);
   CHECK(!follower.Walking(7));
+}
+
+// 2026-12-15, in the game: a scene after a walk began a second and a half late, the actor long there.
+// Once the host says he stands at the walk's end he is let go as soon as the walk is over; inside the
+// walk that changes nothing (the plan still has him going).
+void OnceHeStandsHeIsLetGoAtTheWalksEnd() {
+  const GaitTable table = Table();
+  const Shot shot = ShotWith({MakeWalk(0, Gait::Walk, {{3, 0, 0}})});
+  const std::vector<WalkBlock> blocks = WalkBlocks(shot.items[0].walks, {0, 0, 0}, 0.0f, 60, table);
+  const int end = blocks[0].start + blocks[0].frames;
+  WalkFollower follower;
+  // The film plays on, a few frames a tick.
+  const auto play = [&](int from, int to) {
+    size_t orders = 0;
+    for (int frame = from; frame <= to; frame += 5) orders += follower.Tick(shot, frame, 60, true, Soldier, table).size();
+    return orders;
+  };
+  CHECK_EQ(play(1, 1), size_t{1});
+  CHECK_EQ(play(5, end - 20), size_t{0});
+  follower.Arrived(7);
+  CHECK_EQ(play(end - 15, end - 5), size_t{0});
+  CHECK(follower.Walking(7));
+  const std::vector<WalkOrder> orders = follower.Tick(shot, end + 2, 60, true, Soldier, table);
+  CHECK_EQ(orders.size(), size_t{1});
+  CHECK(!orders.empty() && orders[0].what == WalkOrder::What::Halt);
+  CHECK(!follower.Walking(7));
+  // Sent off again (the time moved back into the walk), he is waited for anew.
+  CHECK_EQ(follower.Tick(shot, 1, 60, true, Soldier, table).size(), size_t{1});
+  CHECK_EQ(play(5, end - 5), size_t{0});
+  CHECK(follower.Tick(shot, end + 5, 60, true, Soldier, table).empty());
+  CHECK(follower.Walking(7));
+  // Someone the game does not walk: nothing happens.
+  WalkFollower none;
+  none.Arrived(7);
+  CHECK(!none.Walking(7));
 }
 
 void ATimeMovedByHandSendsHimAgain() {
@@ -470,21 +518,28 @@ void AWalkTheGameGivesUpIsGlided() {
   CHECK(idle.Walking(7));
 }
 
-// The plan's gaits as the game's soldiers went (W4, 2026-12-08, a made Friendlies Assault US on the
-// navmesh, his AI order's speed set to the gait, arrival radius 0.1 m): straight walks of 5, 10 and
-// 15 m took 2.6, 4.93 and 7.3 s walking (2.16 m/s), 2.2, 3.90 and 5.5 s running (3.06 m/s).
+// The gaits as the game's go-to task walks the director's peds (2026-12-15): the
+// plan's lengths are near the times straight walks took in the game, facing the way they went: 4 m
+// walked in 4.7 s and 12 m in 9.4 s; 6 m run in 3.0 s, 10 m in 3.4 s and 14 m in 4.2 s (the plan runs
+// a little under the game's fastest, see MeasuredGaits).
 void TheMeasuredGaitsTakeTheTimesMeasured() {
-  // Smooth cinematic stops (0.70 s walk/crouch, 0.90 s run) with the measured cruise speeds (2.16 / 3.06 m/s).
   const GaitTable gaits = MeasuredGaits();
-  CHECK_NEAR(WalkSeconds(10, gaits.walk), 5.25, 0.1);
-  CHECK_NEAR(WalkSeconds(5, gaits.walk), 2.94, 0.15);
-  CHECK_NEAR(WalkSeconds(15, gaits.walk), 7.57, 0.15);
-  CHECK_NEAR(WalkSeconds(10, gaits.run), 4.16, 0.1);
-  CHECK_NEAR(WalkSeconds(5, gaits.run), 2.53, 0.15);
-  CHECK_NEAR(WalkSeconds(15, gaits.run), 5.80, 0.15);
+  CHECK_NEAR(WalkSeconds(4, gaits.walk), 4.7, 0.5);
+  CHECK_NEAR(WalkSeconds(12, gaits.walk), 9.4, 0.5);
+  CHECK_NEAR(WalkSeconds(6, gaits.run), 3.0, 0.45);
+  CHECK_NEAR(WalkSeconds(10, gaits.run), 3.4, 0.35);
+  CHECK_NEAR(WalkSeconds(14, gaits.run), 4.2, 0.35);
+  CHECK_NEAR(WalkSeconds(16, gaits.run), 4.9, 0.25);
+  // A run sets off quickly: 3.4 m after 1.4 s.
+  CHECK_NEAR(DistanceAt(1.4, 16, gaits.run), 3.4, 0.3);
   CHECK(gaits.run.speed > gaits.walk.speed);
-  CHECK(gaits.walk.slow_down >= 0.65f);
-  CHECK(gaits.run.slow_down >= 0.85f);
+  // The gait the game has no crouch for is its slow walk: slower than the walk, so a walk that goes
+  // into it takes longer.
+  CHECK(gaits.crouch.speed < gaits.walk.speed);
+  // Each gait is one the game can be asked for (core/game_walk.h).
+  for (const Gait gait : {Gait::Walk, Gait::Run, Gait::Crouch}) {
+    CHECK_NEAR(SpeedOfMoveRatio(MoveRatioForSpeed(gaits[gait].speed)), gaits[gait].speed, 0.03);
+  }
 }
 
 // Regression: a walk he is glided along (scrubbed, frozen, slowed, off the navmesh) moved
@@ -590,8 +645,6 @@ void ACrouchedWalkSneaks() {
   const std::vector<WalkBlock> crouched = WalkBlocksOf(shot.items[0], 60, table);
   const std::vector<WalkBlock> upright = WalkBlocksOf(walked.items[0], 60, table);
   CHECK(crouched[0].frames > upright[0].frames);
-  // The speed the sneak's own travel gives, so his feet keep to the ground (5.2484 m a 2.5 s cycle).
-  CHECK_NEAR(MeasuredGaits().crouch.speed, 2.0994, 0.001);
 }
 
 // The walk the game gave up is the one glided while the film plays; the one it walks him on is his.
@@ -1104,7 +1157,7 @@ void AGaitChangeKeepsHisStep() {
 }
 
 void WalkAndRunOverlapInStep() {
-  const GaitTable table = MeasuredGaits();
+  const GaitTable table = StrideTable();
   Strides strides;
   strides.walk = "C_Walk";
   strides.run = "C_Run";
@@ -1157,7 +1210,7 @@ void WalkAndRunOverlapInStep() {
 }
 
 void ExplicitWalkRunKeysBlendBetweenTheDiamonds() {
-  const auto gaits = MeasuredGaits();
+  const auto gaits = StrideTable();
   for (const bool reverse : {false,true}) {
     const Gait a = reverse ? Gait::Run : Gait::Walk, b = reverse ? Gait::Walk : Gait::Run;
     Walk walk = MakeWalk(0,a,{{40,0,0}});
@@ -1277,6 +1330,7 @@ int main() {
   ThePlayingFilmSendsHimOffOnceAtTheStart();
   AFilmThatStopsOrAWorldTooSlowHaltsHim();
   AtTheWalksEndHeIsLetGoAfterAMoment();
+  OnceHeStandsHeIsLetGoAtTheWalksEnd();
   ATimeMovedByHandSendsHimAgain();
   TheNextWalkTakesOverAndLeavingLetsGo();
   AWalkTheGameGivesUpIsGlided();

@@ -145,6 +145,10 @@ std::vector<ui::ActorInfo> Actors();
 int AddActor(const std::string& model, const float place[3], float degrees, std::string* error);
 bool MoveActor(int item, const float place[3], const float* degrees, std::string* error);
 bool RemoveActor(int item, std::string* error);
+// By command: the film's actor `item` gets a walk from `start` (a frame) through the points, as drawn
+// with the walk tool; its walks are settled as the editor settles them. And all its walks go.
+bool AddWalk(int item, const Walk& walk, std::string* error);
+bool ClearWalks(int item, std::string* error);
 // By command: the film's actor `item` plays a scene now, as from the animation browser. `words` are
 // its scenario ("0x77D283F2"), its path, or words of its name; "off" has the actor stand again.
 bool PlayScene(int item, const std::string& words, std::string* error);

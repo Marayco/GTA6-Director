@@ -998,7 +998,7 @@ void DirectorUi::DrawPage(Page page) {
                             : "None of the world's settings can be reached yet.");
   }
   // The look page ends with timeline keyframes & DoF auto-focus; the world page keeps Calm stage
-  // above the fold and places Speed ramp right below it.
+  // above the fold and, for a film that has one, its speed ramp right below it.
   if (page == Page::Look && any) DrawLookCurves();
   if (page == Page::World) {
     DrawClearLevel();
@@ -1055,24 +1055,17 @@ void DirectorUi::DrawLookCurves() {
   }
 }
 
+// A film's speed ramp, where it has one (a film made before 2026-12-15, when the row that keyed it was
+// taken out): what it is now, and
+// the way to take its keys out.
 void DirectorUi::DrawSpeedRamp() {
   const Shot& shot = doc_->shot();
+  if (shot.speed_keys.empty()) return;
   const int f = doc_->playhead();
   const float now_ramp = SampleSpeedRamp(shot.speed_keys, doc_->time());
   Section("Speed ramp", false);
   const auto it = std::find_if(shot.speed_keys.begin(), shot.speed_keys.end(), [f](const SpeedKey& k) { return k.frame == f; });
   const bool keyed = it != shot.speed_keys.end();
-  static constexpr Choice kRampSpeeds[] = {
-      {0.25f, "0.25x", "Key quarter-speed bullet time at this frame"},
-      {0.5f, "0.5x", "Key half-speed slow motion at this frame"},
-      {1.0f, "1x", "Key normal speed at this frame"},
-      {2.0f, "2x", "Key double-speed ramp at this frame"},
-  };
-  const int picked = ChoiceField("Key speed", kRampSpeeds, 4, keyed ? it->speed : NAN);
-  if (picked >= 0) {
-    Shot* edit = doc_->EditShot("Key speed ramp");
-    SetSpeedKey(&edit->speed_keys, f, kRampSpeeds[picked].value, KeyEase::Ease);
-  }
   const ImVec2 at = ImGui::GetCursorScreenPos();
   char info[96];
   std::snprintf(info, sizeof(info), "Now %.2fx  (%zu keys)", now_ramp, shot.speed_keys.size());
@@ -1086,6 +1079,7 @@ void DirectorUi::DrawSpeedRamp() {
                    ImVec2(at.x + row_width_, at.y + px(28)), "Remove all speed ramp keys from this shot")) {
       doc_->EditShot("Clear speed ramp")->speed_keys.clear();
     }
+    NoteBox("speed-ramp:clear");
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
   }
   Note(fonts_.caption, at.x, ImGui::GetCursorScreenPos().y, row_width_, info);

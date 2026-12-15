@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/walk_plan.h"
 #include "core/export_settings.h"
 #include "core/image_file.h"
 #include "core/still_settings.h"
@@ -22,6 +23,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
+#include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
@@ -1440,12 +1442,16 @@ std::string RayCommand(const Tokens& t) {
 // of the camera, on the floor there. `scene` has an actor play one of the game's scenes now (its
 // scenario, its path or words of its name), `scenes` says what each was told and how the game took it.
 // `act` has two actors do something with each other (core/duo_acts.h), the first with its first part.
+// `walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...]`
+// gives an actor a walk from that frame through the points, as the walk tool draws one, with the gait
+// keyed along it; `walk <item> off` takes its walks away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
-      "act <item> off";
+      "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
+      "walk <item> off";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
   if (t.size() == 2 && t[1] == "scenes") {
     std::string list = "[";
@@ -1533,6 +1539,37 @@ std::string FilmCommand(const Tokens& t) {
     std::string words;
     for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];
     if (!director::PlayScene(static_cast<int>(number), words, &error)) return protocol::Error(error);
+  } else if (verb == "walk" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
+    if (!director::ClearWalks(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "walk" && t.size() >= 8 && protocol::ParseU64(t[2], &number)) {
+    // film walk <item> <start> walk|run [pace <share>] [curve <0..1>] <x> <y> <z> [...]
+    Walk walk;
+    uint64_t start = 0;
+    if (!protocol::ParseU64(t[3], &start) || !GaitFromName(t[4], &walk.gait)) return protocol::Error(usage);
+    walk.start = static_cast<int>(start);
+    size_t at = 5;
+    while (at + 1 < t.size() && (t[at] == "pace" || t[at] == "curve" || t[at] == "key")) {
+      if (t[at] == "key") {
+        // key <frames into the walk> walk|run: the gait from there on
+        GaitKey key;
+        uint64_t into = 0;
+        if (at + 2 >= t.size() || !protocol::ParseU64(t[at + 1], &into) || !GaitFromName(t[at + 2], &key.gait)) return protocol::Error(usage);
+        key.at = static_cast<int>(into);
+        walk.gait_keys.push_back(key);
+        at += 3;
+        continue;
+      }
+      if (!ParseNumber(t[at + 1], t[at] == "pace" ? &walk.pace : &walk.curve)) return protocol::Error(usage);
+      at += 2;
+    }
+    SettleGaitKeys(&walk.gait_keys);
+    if (t.size() <= at || (t.size() - at) % 3 != 0) return protocol::Error(usage);
+    for (; at + 2 < t.size(); at += 3) {
+      float p[3];
+      if (!ParseFloats(t, at, p, 3)) return protocol::Error(usage);
+      walk.points.push_back({p[0], p[1], p[2]});
+    }
+    if (!director::AddWalk(static_cast<int>(number), walk, &error)) return protocol::Error(error);
   } else if (verb == "act" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::StopAct(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "act" && t.size() == 5 && protocol::ParseU64(t[2], &number)) {
@@ -1821,6 +1858,75 @@ std::string StillCommand(const Tokens& t) {
 
 // arms [state] | arms list [words]: what the film's actors hold (plugin/arms.h), and the game's weapons
 // the editor offers, all of them or those the words name.
+// walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | ratio <actor> <r>:
+// the walker (plugin/walker.h) on one of the cast's peds (`actor list`), by hand: a path it walks, and
+// how the walk goes.
+std::string WalkCommand(const Tokens& t) {
+  const auto Num = [](float value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.3f", static_cast<double>(value));
+    return std::string(text);
+  };
+  const std::string usage = "usage: walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | "
+                            "speed <actor> <metres a second>";
+  uint64_t actor = 0;
+  if (t.size() >= 6 && t[1] == "go" && protocol::ParseU64(t[2], &actor)) {
+    Gait gait = Gait::Walk;
+    if (!GaitFromName(t[3], &gait)) return protocol::Error(usage);
+    size_t at = 4;
+    float pace = 1.0f;
+    if ((t.size() - at) % 3 == 1) {
+      if (!ParseNumber(t[at], &pace)) return protocol::Error(usage);
+      ++at;
+    }
+    if (t.size() <= at || (t.size() - at) % 3 != 0) return protocol::Error(usage);
+    std::vector<WalkPoint> points;
+    for (; at + 2 < t.size(); at += 3) {
+      float p[3];
+      if (!ParseFloats(t, at, p, 3)) return protocol::Error(usage);
+      points.push_back({p[0], p[1], p[2]});
+    }
+    actors::Actor found;
+    if (!actors::Find(actor, &found) || !found.there) return protocol::Error("no such actor in the game");
+    // From where it stands, as it faces: the walker's own clock and metres are the measure.
+    walker::Go(actor, std::move(points), MeasuredGaits()[gait].speed * ClampedPace(pace),
+               WalkPoint{found.position[0], found.position[1], found.position[2]}, found.heading);
+  } else if (t.size() == 3 && t[1] == "halt" && protocol::ParseU64(t[2], &actor)) {
+    walker::Halt(actor);
+  } else if (t.size() == 4 && t[1] == "speed" && protocol::ParseU64(t[2], &actor)) {
+    float speed = 0;
+    if (!ParseNumber(t[3], &speed) || !(speed > 0)) return protocol::Error(usage);
+    walker::Steer(actor, -1.0f, speed);
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  std::string list = "[";
+  for (const walker::State& state : walker::States()) {
+    if (list.size() > 1) list.push_back(',');
+    list += Reply()
+                .U64("actor", state.actor)
+                .Raw("speed_asked", Num(state.speed_asked))
+                .Raw("ratio", Num(state.ratio))
+                .Raw("pace", Num(state.pace))
+                .U64("points", state.points)
+                .U64("next", state.next)
+                .Raw("to_go", Num(state.to_go))
+                .Raw("gone", Num(state.gone))
+                .Raw("along", Num(state.along))
+                .Raw("wanted", Num(state.wanted))
+                .Raw("worst", Num(state.worst))
+                .Raw("speed", Num(state.speed))
+                .Raw("seconds", Num(state.seconds))
+                .Raw("moved_after", Num(state.moved_after))
+                .Raw("arrived_after", Num(state.arrived_after))
+                .Bool("gave_up", state.gave_up)
+                .U64("retold", static_cast<uint64_t>(state.retold))
+                .Done();
+  }
+  list.push_back(']');
+  return Reply().Bool("ok", true).Raw("walks", list).Done();
+}
+
 std::string ArmsCommand(const Tokens& t) {
   if (t.size() >= 2 && t[1] == "list") {
     const std::vector<std::string>& all = arms::List();
@@ -2063,6 +2169,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);
   if (name == "arms") return ArmsCommand(t);
+  if (name == "walk") return WalkCommand(t);
   if (name == "video") return VideoCommand(t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);

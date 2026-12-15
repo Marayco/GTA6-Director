@@ -1,0 +1,255 @@
+#include "plugin/walker.h"
+
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+
+#include "core/game_walk.h"
+#include "plugin/actors.h"
+#include "plugin/game.h"
+#include "plugin/log.h"
+#include "plugin/natives.h"
+#include "plugin/script_tick.h"
+
+namespace gta6d::walker {
+namespace {
+
+using natives::Args;
+using natives::Call;
+
+constexpr uint64_t kClearPedTasks = 0xE9500D321E10C3EDull;              // (ped, true, false)
+constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;             // (ped, -1 for good)
+// (ped, the place, move blend ratio, no vehicle, false, driving flags, -1): as the game's scripts send
+// a ped somewhere on foot. TASK_GO_STRAIGHT_TO_COORD did nothing for the director's peds.
+constexpr uint64_t kTaskGoToCoordAnyMeans = 0x8705C177A43BB734ull;
+constexpr int kDrivingFlags = 786603;
+
+// A ped that stands where the game stopped it (core/game_walk.h StaysWhereItStopped) and faces
+// within kPutTurn of the plan's way is sent off from where it stands; another is put on the plan's
+// place first.
+constexpr float kPutTurn = 1.2f;
+// Frames between the ped being put and being told: an order of the cast's that was on its way (a
+// mark moved in the same tick) has put it by then, and it is unfrozen after that.
+constexpr int kSettleFrames = 2;
+// Within this of the last point the ped is left to the game's own stop: its speed is not told anew.
+constexpr float kLeaveMetres = 1.2f;
+
+struct Going {
+  State state;
+  WalkedPath path;              // from where the plan has it, through the points (core/game_walk.h)
+  WalkPoint from{};
+  float heading = 0;
+  float ratio_told = 0;
+  float told_at = -1;           // state.seconds when the ratio was last told
+  bool told = false;            // its ped has the task for `target`
+  bool told_end = false;        // and that is the path's end
+  WalkPoint target{};
+  double slow = 0;              // seconds it has stood near the end
+  float pace = 1.0f;            // what its ped makes of a ratio (core/game_walk.h LearntPace)
+  float last[3] = {};           // where it was a frame ago
+  float at[3] = {};
+  float facing = 0;
+  int frames = 0;
+  double still = 0;             // seconds without way made
+  bool halt = false;
+};
+
+std::mutex g_mutex;
+std::vector<Going> g_going;
+
+float Flat(const float a[3], const WalkPoint& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); }
+
+float Turn(float from, float to) {
+  constexpr float kPi = 3.14159265f;
+  float turn = std::fmod(to - from, 2.0f * kPi);
+  if (turn > kPi) turn -= 2.0f * kPi;
+  if (turn < -kPi) turn += 2.0f * kPi;
+  return std::fabs(turn);
+}
+
+void Tell(const natives::Entity& ped, const WalkPoint& point, float ratio) {
+  const float place[3] = {point[0], point[1], point[2]};
+  Call(kTaskGoToCoordAnyMeans,
+       Args().E(ped).V(game::ToGame(place)).F(ratio).E(natives::Entity{}).B(false).I(kDrivingFlags).F(-1.0f));
+}
+
+void Step(float seconds) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (size_t i = 0; i < g_going.size();) {
+    Going& going = g_going[i];
+    actors::Actor actor;
+    const bool there = actors::Find(going.state.actor, &actor) && actor.there;
+    if (going.halt || !there) {
+      if (there) {
+        Call(kClearPedTasks, Args().E(actor.ped).B(true).B(false));
+        Call(kTaskStandStill, Args().E(actor.ped).I(-1));
+      }
+      g_going.erase(g_going.begin() + static_cast<ptrdiff_t>(i));
+      continue;
+    }
+    ++i;
+    State& state = going.state;
+    const float from[3] = {going.from[0], going.from[1], going.from[2]};
+    if (going.frames == 0) {
+      float facing = going.heading;
+      float where[3] = {};
+      game::Where(actor.ped, where, &facing);
+      if (!StaysWhereItStopped(actor.position, from) || Turn(facing, going.heading) > kPutTurn) {
+        game::Put(actor.ped, from, going.heading);
+      }
+      std::copy(actor.position, actor.position + 3, going.at);
+      going.facing = facing;
+    }
+    if (going.frames++ < kSettleFrames) continue;
+    if (going.frames == kSettleFrames + 1) {
+      game::Freeze(actor.ped, false);
+      Call(kClearPedTasks, Args().E(actor.ped).B(true).B(false));
+      std::copy(actor.position, actor.position + 3, going.last);
+    }
+    std::copy(actor.position, actor.position + 3, going.at);
+    float where[3] = {};
+    game::Where(actor.ped, where, &going.facing);
+    state.seconds += seconds;
+    const float step = std::hypot(actor.position[0] - going.last[0], actor.position[2] - going.last[2]);
+    std::copy(actor.position, actor.position + 3, going.last);
+    state.gone += step;
+    if (seconds > 0) state.speed += (step / seconds - state.speed) * std::min(1.0f, seconds * 8.0f);
+    if (state.moved_after < 0 && Flat(actor.position, going.from) > 0.05f) state.moved_after = state.seconds;
+
+    // Where it is along the path, and the place ahead of it to send it to (core/game_walk.h).
+    const Pursuit pursuit = Pursue(going.path, actor.position, state.along, state.speed_asked);
+    state.along = pursuit.along;
+    state.to_go = going.path.metres() - pursuit.along;
+    size_t leg = 0;
+    while (leg + 2 < going.path.points.size() && going.path.reached[leg + 1] <= pursuit.along) ++leg;
+    state.next = leg;
+    const WalkPoint carrot = PlaceOn(going.path, pursuit.carrot);
+    const float from_end = Flat(actor.position, going.path.points.back());
+
+    // The speed for where the plan has it, as a ratio.
+    float speed = state.speed_asked;
+    if (state.wanted >= 0) {
+      const float behind = state.wanted - state.along;
+      if (state.moved_after >= 0) state.worst = std::max(state.worst, std::fabs(behind));
+      speed = SteeredSpeed(speed, behind);
+    }
+    // Near the end it is left to the game's own stop.
+    const bool leave = going.told_end && from_end < kLeaveMetres;
+    // What this ped makes of its ratio, once it is under way with it.
+    if (going.told && !leave && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f) {
+      going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
+    }
+    state.pace = going.pace;
+    const float ratio = MoveRatioForSpeed(speed / going.pace);
+    const bool faster = going.told && !leave && std::fabs(ratio - going.ratio_told) >= kRetellRatio &&
+                        state.seconds - going.told_at >= kRetellSeconds;
+    const float carrot_moved = std::hypot(carrot[0] - going.target[0], carrot[2] - going.target[2]);
+    const bool further = going.told && !going.told_end &&
+                         (carrot_moved >= CarrotStep(state.speed_asked) || (pursuit.to_end && carrot_moved > 0.02f));
+    if (!going.told || faster || further) {
+      if (going.told && faster && !further) ++state.retold;
+      going.told = true;
+      going.told_end = pursuit.to_end;
+      going.target = carrot;
+      going.ratio_told = ratio;
+      going.told_at = state.seconds;
+      state.ratio = ratio;
+      Tell(actor.ped, carrot, ratio);
+    }
+    // It stands at the end: there, or as near as the game brings it.
+    going.slow = going.told_end && from_end < 0.5f && state.speed < 0.08f ? going.slow + seconds : 0;
+    if (going.told_end && state.arrived_after < 0 && ((from_end < 0.12f && state.speed < 0.15f) || going.slow > 0.5)) {
+      state.arrived_after = state.seconds;
+    }
+    // No way made for three seconds, and not there: the game has no way for it.
+    going.still = step > 0.002f || state.arrived_after >= 0 ? 0 : going.still + seconds;
+    if (going.still > 3.0 && !state.gave_up) {
+      state.gave_up = true;
+      log::Line("walker: actor %llu makes no way %.2f m along its path of %.2f m",
+                static_cast<unsigned long long>(state.actor), state.along, going.path.metres());
+    }
+  }
+}
+
+Going* Find(uint64_t actor) {
+  for (Going& going : g_going) {
+    if (going.state.actor == actor && !going.halt) return &going;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+void Init() { script_tick::AddFrame(&Step); }
+
+void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPoint& from, float heading) {
+  if (points.empty()) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Going& going : g_going) {
+    if (going.state.actor == actor) going.halt = true;   // what it did before ends first
+  }
+  Going going;
+  going.state.actor = actor;
+  going.state.speed_asked = speed;
+  going.state.ratio = MoveRatioForSpeed(speed);
+  going.state.points = points.size();
+  going.from = from;
+  going.heading = heading;
+  going.path = MakeWalkedPath(from, points);
+  // After the halted ones: the step ends those first (they are before it in the list).
+  g_going.push_back(std::move(going));
+}
+
+void Steer(uint64_t actor, float metres, float speed) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (Going* going = Find(actor)) {
+    going->state.wanted = metres < 0 ? -1.0f : metres;
+    if (speed > 0) going->state.speed_asked = speed;
+  }
+}
+
+void Halt(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Going& going : g_going) {
+    if (going.state.actor == actor) going.halt = true;
+  }
+}
+
+bool Walking(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return Find(actor) != nullptr;
+}
+
+bool GaveUp(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const Going* going = Find(actor);
+  return going && going->state.gave_up;
+}
+
+bool Arrived(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const Going* going = Find(actor);
+  return going && going->state.arrived_after >= 0;
+}
+
+bool Where(uint64_t actor, float position[3], float* heading) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const Going* going = Find(actor);
+  if (!going) return false;
+  const bool begun = going->frames > kSettleFrames;
+  if (!begun) return false;   // not yet sent off: it stands where the keeper has it
+  for (int i = 0; i < 3; ++i) position[i] = going->at[i];
+  if (heading) *heading = going->facing;
+  return true;
+}
+
+std::vector<State> States() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<State> out;
+  for (const Going& going : g_going) {
+    if (!going.halt) out.push_back(going.state);
+  }
+  return out;
+}
+
+}  // namespace gta6d::walker

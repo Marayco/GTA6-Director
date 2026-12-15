@@ -238,7 +238,10 @@ void DirectorUi::BuildActions() {
     }
   });
   add("toggle-walk-gait", "Walk, run or crouch: the walk being drawn, and the next one", "Actor", ImGuiKey_None, 0, false,
-      [this] { walk_gait_ = NextGait(walk_gait_); });
+      [this] {
+        walk_gait_ = NextGait(walk_gait_);
+        if (walk_gait_ == Gait::Crouch && !host_->CanCrouchWalk()) walk_gait_ = NextGait(walk_gait_);
+      });
   // actor_menu.cpp: copies of actors and of what they do.
   add("duplicate-actor", "Duplicate the picked actor beside him", "Actor", ImGuiKey_D, 1, false, [this] { DuplicateActors(); });
   add("copy-performances", "Copy the picked performances", "Actor", ImGuiKey_C, 1, false,

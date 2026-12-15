@@ -1,0 +1,57 @@
+#pragma once
+
+// The game walks an actor's ped along a path: its own walk and run, with its starts, turns and stops.
+//
+// A ped is sent by the game's go-to task on foot (TASK_GO_TO_COORD_ANY_MEANS) to
+// a place some metres ahead of it along the path, moved on as it goes, so it comes to no stand before
+// the path's end (core/game_walk.h Pursue). How fast it goes is the task's move blend ratio. While it walks, the film says where its plan has the
+// ped (Steer) and the walker asks a little more or less speed of it, so that it is where the timeline
+// shows it. Places are in the director's space, at the feet.
+
+#include <cstdint>
+#include <vector>
+
+#include "core/walk.h"
+
+namespace gta6d::walker {
+
+struct State {
+  uint64_t actor = 0;          // plugin/actors.h
+  float speed_asked = 0;       // metres a second, as the plan has it
+  float ratio = 0;             // the ratio its ped has
+  float pace = 1;              // what its ped makes of a ratio: its speed over the measured one
+  size_t points = 0;
+  size_t next = 0;             // the leg of the path it is on, from 0
+  float to_go = 0;             // metres of the path still ahead
+  float gone = 0;              // metres it has made
+  float along = 0;             // metres along the path, by where it is
+  float wanted = -1;           // metres along the path the plan has it; below 0 when nobody said
+  float worst = 0;             // the most it was off the plan, metres
+  float speed = 0;             // metres a second now
+  float seconds = 0;           // since it was sent off
+  float moved_after = -1;      // seconds until it first moved; below 0 while it has not
+  float arrived_after = -1;    // seconds until it stood at the last point; below 0 while it has not
+  bool gave_up = false;        // it made no way for three seconds
+  int retold = 0;              // how often its speed was told anew
+};
+
+// Adds the walker's step to the script tick. Before script_tick::Install.
+void Init();
+// Sends an actor's ped along the points at `speed` metres a second. `from` and `heading` (radians)
+// are where the plan has it: a ped that stands far from there, or faces quite another way, is put
+// there first (core/game_walk.h StaysWhereItStopped). Whatever it was doing ends.
+void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPoint& from, float heading);
+// Where the plan has it now: `metres` along the points it was sent (below 0: nowhere, it only goes at
+// the speed), going at `speed`.
+void Steer(uint64_t actor, float metres, float speed);
+// It stops and stands where it is. On the next tick.
+void Halt(uint64_t actor);
+bool Walking(uint64_t actor);
+bool GaveUp(uint64_t actor);
+// It stands at the last point of its path.
+bool Arrived(uint64_t actor);
+// Where it is and the way it faces, as the game last had it; false when it is not walked.
+bool Where(uint64_t actor, float position[3], float* heading);
+std::vector<State> States();
+
+}  // namespace gta6d::walker

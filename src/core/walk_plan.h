@@ -3,8 +3,8 @@
 // How an actor's walks (core/walk.h) go: how long each lasts, where he is along it at any moment,
 // and what to ask of the game while the film plays. Nothing here knows the game.
 //
-// The game walks him itself while the film plays (plugin/walker.h: its own path follower, sent the
-// path and the gait, with its own walk and run, starts, turns and stops). A walk's length on the
+// The game walks him itself while the film plays (plugin/walker.h: its go-to task on foot, sent from
+// point to point of the path, with its own walk and run, starts, turns and stops). A walk's length on the
 // timeline is planned from the path and the gait as the game's walk was measured to go (GaitTable),
 // and while the film's time stands (stopped, scrubbed, a frozen world, a pace the game's walk does
 // not keep) he stands where that plan has him (StandAt): the timeline shows a walk where it is.
@@ -40,13 +40,14 @@ struct GaitTable {
   GaitTiming crouch;
   const GaitTiming& operator[](Gait gait) const { return gait == Gait::Run ? run : gait == Gait::Crouch ? crouch : walk; }
 };
-// The game's own, as measured on its soldiers (W4).
+// The game's own, as measured on the director's peds.
 GaitTable MeasuredGaits();
 
 // A walk's pace (core/walk.h Walk::pace) is a share of the gait's own speed, from a slow walk to
-// the gait as the game goes it. The game takes it as the speed scale of his move order
-// (speed = scale x the gait's share x his top speed).
-inline constexpr float kSlowestPace = 0.4f;
+// the gait as the game goes it. The game is asked for that speed as a move ratio (core/game_walk.h).
+// Half the walk's own speed is the slowest the game walks a ped (0.81 m/s at the lowest move ratio that
+// sets it off; core/game_walk.h).
+inline constexpr float kSlowestPace = 0.5f;
 inline constexpr float kFastestPace = 1.0f;
 float ClampedPace(float pace);
 // The gait's timing at a pace: its speed scaled; he still sets off, gathers and loses speed in the
@@ -264,8 +265,9 @@ struct WalkOrder {
 // once. While the game can walk him (`game_walks`: the film plays, the world runs at a pace the
 // game's walk keeps), an actor whose time is inside a walk is sent off on it, from its start or
 // from where the plan has him when the time comes into it part-way, and again when the time is
-// moved by hand; he is the game's until a moment after the walk ends (he may still be arriving),
-// or until the time leaves it otherwise, and is then halted. While the game cannot walk him,
+// moved by hand; he is the game's until a moment after the walk ends (he may still be arriving:
+// kArriving, or less once the host says he stands, Arrived), or until the time leaves it otherwise,
+// and is then halted. While the game cannot walk him,
 // nothing is asked: he stands where StandAt has him, which is the keeper's to see to.
 class WalkFollower {
  public:
@@ -284,8 +286,13 @@ class WalkFollower {
   // The walk the game gave up for him (Refuse), -1 for none: the one he is glided along while the
   // film plays.
   int GaveUp(int item) const;
+  // He stands at the end of the walk he was sent on: past its end he is halted at once, not kept for
+  // the rest of kArriving (what comes after a walk, a scene, begins when he is there).
+  void Arrived(int item);
 
-  static constexpr double kArriving = 0.5;   // seconds past a walk's end he is still the game's
+  // The game's walk comes to a stand at a creep, and round sharp corners it falls behind the plan
+  // (2026-12-15: 0.3 m short half a second past the end of a walk of three short legs).
+  static constexpr double kArriving = 1.5;   // seconds past a walk's end he is still the game's
   static constexpr double kJump = 0.5;       // seconds the time may move in a tick before it was moved by hand
 
  private:
@@ -294,6 +301,7 @@ class WalkFollower {
     int walk = -1;
     int end = 0;       // the walk's last frame + 1
     bool refused = false;
+    bool arrived = false;
   };
   std::map<int, Going> going_;
   double time_ = 0;

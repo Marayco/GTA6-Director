@@ -366,7 +366,8 @@ void DirectorUi::DrawWalkTool(ImDrawList* list) {
     const std::string title = drawing->name + "'s walk";
     const float title_w = TextWidth(fonts_.caption, title);
     const float button_w = px(52);
-    const float width = pad + title_w + pad + button_w * 4 + px(4) * 3 + pad;
+    const int buttons = host_->CanCrouchWalk() ? 4 : 3;
+    const float width = pad + title_w + pad + button_w * buttons + px(4) * (buttons - 1) + pad;
     const ImVec2 box_min(monitor_.x + px(10), monitor_.y + monitor_.h - h - pad * 2 - px(8));
     const ImVec2 box_max(box_min.x + width, box_min.y + h + pad * 2);
     Glass(list, box_min, box_max, px(6), 215);
@@ -382,7 +383,7 @@ void DirectorUi::DrawWalkTool(ImDrawList* list) {
     };
     if (choice("##walk-gait-walk", "Walk", walk_gait_ == Gait::Walk)) walk_gait_ = Gait::Walk;
     if (choice("##walk-gait-run", "Run", walk_gait_ == Gait::Run)) walk_gait_ = Gait::Run;
-    if (choice("##walk-gait-crouch", "Crouch", walk_gait_ == Gait::Crouch)) walk_gait_ = Gait::Crouch;
+    if (host_->CanCrouchWalk() && choice("##walk-gait-crouch", "Crouch", walk_gait_ == Gait::Crouch)) walk_gait_ = Gait::Crouch;
     const bool done = choice("##walk-done", "Done", false);
     // The gait of the walk being drawn follows the choice.
     if (walk_drawn_ >= 0 && drawing->walks[static_cast<size_t>(walk_drawn_)].gait != walk_gait_) {
@@ -421,12 +422,15 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     }
   }
   // A take: the person
-  // plays in first person, and the way they go is his from the playhead.
-  record_take_at_ = Rect{at.x + row_width_ - half, at.y + px(4), half, px(30)};
-  if (TextButton("##record-take", "Record a take", ImVec2(at.x + row_width_ - half, at.y + px(4)),
-                 ImVec2(at.x + row_width_, at.y + px(34)),
-                 "You take " + name + "'s place in first person: the way you go becomes his, from the playhead. F6 ends it")) {
-    StartActorTake(item_id);
+  // plays in first person, and the way they go is his from the playhead. Only where the game can
+  // record one (Host::CanRecord).
+  if (host_->CanRecord()) {
+    record_take_at_ = Rect{at.x + row_width_ - half, at.y + px(4), half, px(30)};
+    if (TextButton("##record-take", "Record a take", ImVec2(at.x + row_width_ - half, at.y + px(4)),
+                   ImVec2(at.x + row_width_, at.y + px(34)),
+                   "You take " + name + "'s place in first person: the way you go becomes his, from the playhead. F6 ends it")) {
+      StartActorTake(item_id);
+    }
   }
   at.y += px(42);
   const std::vector<WalkBlock> blocks = WalkBlocksOf(*actor, fps, MeasuredGaits());
@@ -534,7 +538,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       ImGui::SetCursorScreenPos(at);
       label_indent_ = diamond + px(6);
       Rect gait_well;
-      const int gait = ChoiceField("Gait", kGaits, 3, static_cast<float>(static_cast<int>(now)), &gait_well);
+      const int gait = ChoiceField("Gait", kGaits, host_->CanCrouchWalk() ? 3 : 2, static_cast<float>(static_cast<int>(now)), &gait_well);
       boxes_["walk:gait-well"] = gait_well;
       label_indent_ = 0;
       const Gait chosen = gait == 1 ? Gait::Run : gait == 2 ? Gait::Crouch : Gait::Walk;
@@ -841,6 +845,7 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
         if (key.at == gait_key_at_) now = key.gait;
       }
       for (const Gait gait : {Gait::Walk, Gait::Run, Gait::Crouch}) {
+        if (gait == Gait::Crouch && !host_->CanCrouchWalk()) continue;
         if (ImGui::MenuItem(gait == Gait::Run ? "Run" : gait == Gait::Crouch ? "Crouch" : "Walk", nullptr, now == gait) && now != gait) {
           std::vector<Walk> walks = item.walks;
           for (GaitKey& key : walks[static_cast<size_t>(walk_index)].gait_keys) {

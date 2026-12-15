@@ -1,0 +1,209 @@
+#pragma once
+
+// How fast the game's peds go on foot, and how one that is walked by the game is kept to the film's
+// plan of the walk (core/walk_plan.h). Nothing here knows the game.
+//
+// The game takes the speed of a ped sent somewhere on foot as a "move blend ratio": 1 is its walk,
+// 2 its run, and what lies between is a slower or a brisker walk, a jog. What each ratio gives was
+// measured on 2026-12-15 on straights of 14 and 16 m, the ped facing the way it went: the metres a second it settles
+// at. A run takes two seconds and more to come to its 5.3 m/s
+// and is well under it round a corner; from 1.5 to 1.7 a ped goes from a brisk walk to a run of
+// 4 m/s, and wavers between the two.
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <vector>
+
+#include "core/walk.h"
+
+namespace gta6d {
+
+struct MoveRatio {
+  float ratio;
+  float speed;   // metres a second
+};
+inline constexpr MoveRatio kMoveRatios[] = {
+    {0.25f, 0.81f}, {0.35f, 0.93f}, {0.5f, 1.13f}, {0.75f, 1.38f}, {1.0f, 1.68f}, {1.25f, 2.05f}, {1.5f, 2.29f}, {1.6f, 3.0f}, {1.7f, 4.0f}, {2.0f, 5.3f},
+};
+inline constexpr float kSlowestMoveRatio = 0.25f;  // at 0.1 the ped did not set off
+inline constexpr float kFastestMoveRatio = 2.0f;   // above it a ped goes no faster (2.5 and 3.0 as 2.0)
+
+// The ratio that gives a speed: between two measured ones evenly, never outside what was measured.
+inline float MoveRatioForSpeed(float speed) {
+  const size_t count = sizeof(kMoveRatios) / sizeof(kMoveRatios[0]);
+  if (!(speed > kMoveRatios[0].speed)) return kMoveRatios[0].ratio;
+  for (size_t i = 1; i < count; ++i) {
+    const MoveRatio& a = kMoveRatios[i - 1];
+    const MoveRatio& b = kMoveRatios[i];
+    if (speed <= b.speed) return a.ratio + (b.ratio - a.ratio) * (speed - a.speed) / (b.speed - a.speed);
+  }
+  return kMoveRatios[count - 1].ratio;
+}
+
+// The speed a ratio gives, the other way round.
+inline float SpeedOfMoveRatio(float ratio) {
+  const size_t count = sizeof(kMoveRatios) / sizeof(kMoveRatios[0]);
+  if (!(ratio > kMoveRatios[0].ratio)) return kMoveRatios[0].speed;
+  for (size_t i = 1; i < count; ++i) {
+    const MoveRatio& a = kMoveRatios[i - 1];
+    const MoveRatio& b = kMoveRatios[i];
+    if (ratio <= b.ratio) return a.speed + (b.speed - a.speed) * (ratio - a.ratio) / (b.ratio - a.ratio);
+  }
+  return kMoveRatios[count - 1].speed;
+}
+
+// The speed to ask of a ped the plan has going at `speed` when it is `behind` metres short of where
+// the plan has it (ahead of it: below 0): a little faster or slower, so that it comes back to the
+// plan within a few steps and no one sees it hurry. Within kSteerSlack nothing is changed (the game's
+// own walk wavers by that much), and it is never asked for less than three quarters or more than
+// four thirds of the plan's speed: a walk stays a walk.
+inline constexpr float kSteerSlack = 0.1f;        // metres
+inline constexpr float kSteerGain = 0.3f;         // of the speed, for each metre behind
+inline constexpr float kSteerSlowest = 0.75f;
+inline constexpr float kSteerFastest = 4.0f / 3.0f;
+inline float SteeredSpeed(float speed, float behind) {
+  if (!std::isfinite(behind) || !(speed > 0.0f)) return speed;
+  const float off = behind > kSteerSlack ? behind - kSteerSlack : behind < -kSteerSlack ? behind + kSteerSlack : 0.0f;
+  return speed * std::clamp(1.0f + kSteerGain * off, kSteerSlowest, kSteerFastest);
+}
+
+// Not every ped goes as fast at the same ratio: on 2026-12-15 Jason walked 1.9 m/s at the ratio Lucia
+// walked 1.7 at, and side by side he drew ahead until he was held back. So what a ped makes of its
+// ratio is learnt as it goes: `pace` is its speed over the table's for the ratio it has (1 for a ped
+// that goes as the table says), brought towards what it is seen to do over a second or so, and the
+// ratio asked for is the table's for the speed wanted over that pace. `speed` is the ped's now,
+// `told` the table's speed for the ratio it has; only a ped well under way says anything (one that
+// starts, turns a corner or stops is slower for other reasons).
+inline constexpr float kSlowestPaceLearnt = 0.75f;
+inline constexpr float kFastestPaceLearnt = 1.3f;
+inline float LearntPace(float pace, float speed, float told, float seconds) {
+  if (!(told > 0.0f) || !(seconds > 0.0f) || !std::isfinite(speed)) return pace;
+  const float seen = speed / told;
+  if (seen < 0.6f || seen > 1.6f) return pace;   // not walking as told: starting, stopping, in the way
+  return std::clamp(pace + (seen - pace) * std::min(1.0f, seconds * 0.8f), kSlowestPaceLearnt, kFastestPaceLearnt);
+}
+
+// A ped the game stopped walking (the film was stopped, the walk is over) is left where it came to a
+// stand when that is within kLandMetres of where the plan has it, and at its height: it stops over a
+// step or two of its own, and put onto the plan's place it would jump there. Further off it is put.
+// Sent off again, it goes on from where it stands the same way (plugin/walker.cpp).
+inline constexpr float kLandMetres = 2.0f;
+inline constexpr float kLandHeight = 0.6f;
+inline bool StaysWhereItStopped(const float ped[3], const float plan[3]) {
+  return std::hypot(ped[0] - plan[0], ped[2] - plan[2]) <= kLandMetres && std::fabs(ped[1] - plan[1]) <= kLandHeight;
+}
+
+// --- where a walked ped is sent ---
+//
+// The game's go-to task slows a ped down for the place it is sent to over the last metre or two. Sent
+// from point to point of a path it would creep along a rounded corner, whose points are a step apart
+// (2026-12-15: 0.5 m/s through a corner drawn with Curve, the walk's own being 1.7). So it is sent to
+// a place some metres ahead of it along the path, moved on as it goes, and comes to no stand before
+// the path's end. A sharp corner it is to go through, not past: the place ahead stays on the corner
+// until the ped is near it, and then goes on round it.
+
+// The path a ped is walked on: where it sets off and the points after it, with the metres along it at
+// each, and which of the points are sharp corners.
+struct WalkedPath {
+  std::vector<WalkPoint> points;
+  std::vector<float> reached;
+  std::vector<bool> sharp;
+  float metres() const { return reached.empty() ? 0.0f : reached.back(); }
+};
+inline constexpr float kSharpTurn = 0.52f;   // radians (30 degrees): a rounded corner's pieces turn far less
+
+inline WalkedPath MakeWalkedPath(const WalkPoint& from, const std::vector<WalkPoint>& points) {
+  WalkedPath path;
+  path.points.push_back(from);
+  path.reached.push_back(0.0f);
+  for (const WalkPoint& point : points) {
+    const WalkPoint& before = path.points.back();
+    const float leg = std::hypot(point[0] - before[0], point[2] - before[2]);
+    if (!(leg > 0.01f)) continue;   // the same place twice
+    path.reached.push_back(path.reached.back() + leg);
+    path.points.push_back(point);
+  }
+  path.sharp.assign(path.points.size(), false);
+  for (size_t i = 1; i + 1 < path.points.size(); ++i) {
+    const float ax = path.points[i][0] - path.points[i - 1][0], az = path.points[i][2] - path.points[i - 1][2];
+    const float bx = path.points[i + 1][0] - path.points[i][0], bz = path.points[i + 1][2] - path.points[i][2];
+    path.sharp[i] = std::fabs(std::atan2(ax * bz - az * bx, ax * bx + az * bz)) > kSharpTurn;
+  }
+  return path;
+}
+
+// The place `metres` along it (its height between the points' heights).
+inline WalkPoint PlaceOn(const WalkedPath& path, float metres) {
+  if (path.points.empty()) return WalkPoint{};
+  if (!(metres > 0.0f)) return path.points.front();
+  for (size_t i = 1; i < path.points.size(); ++i) {
+    if (metres > path.reached[i]) continue;
+    const float t = (metres - path.reached[i - 1]) / (path.reached[i] - path.reached[i - 1]);
+    const WalkPoint& a = path.points[i - 1];
+    const WalkPoint& b = path.points[i];
+    return WalkPoint{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
+  }
+  return path.points.back();
+}
+
+// How far ahead of a ped going at `speed` the place it is sent to lies, and how near a sharp corner
+// it has to be for that place to go on round the corner.
+inline float CarrotLead(float speed) { return std::clamp(1.0f + 1.6f * speed, 3.0f, 6.0f); }
+inline float SharpReach(float speed) { return std::clamp(0.9f * speed, 1.2f, 3.5f); }
+// A ped is looked for no further ahead of where it last was than this (a path that comes back near
+// itself is not jumped along).
+inline constexpr float kPursuitWindow = 4.0f;
+
+struct Pursuit {
+  float along = 0;     // metres along the path the ped is, never less than it was
+  float carrot = 0;    // metres along the path of the place to send it to
+  bool to_end = false; // that place is the path's end
+};
+// Where a ped at `ped` is along the path, having been `before` metres along it, and where to send it.
+inline Pursuit Pursue(const WalkedPath& path, const float ped[3], float before, float speed) {
+  Pursuit pursuit;
+  const size_t count = path.points.size();
+  if (count < 2) {
+    pursuit.to_end = true;
+    return pursuit;
+  }
+  before = std::clamp(before, 0.0f, path.metres());
+  size_t first = 0;   // the leg `before` is on: from points[first] to points[first + 1]
+  while (first + 2 < count && path.reached[first + 1] <= before) ++first;
+  // The first sharp corner ahead that the ped is not yet near: nothing past it is looked at.
+  size_t gate = count - 1;
+  const float reach = SharpReach(speed);
+  for (size_t i = first + 1; i + 1 < count; ++i) {
+    if (path.sharp[i] && std::hypot(ped[0] - path.points[i][0], ped[2] - path.points[i][2]) > reach) {
+      gate = i;
+      break;
+    }
+  }
+  float best = -1;
+  pursuit.along = before;
+  for (size_t i = first; i < gate; ++i) {
+    if (i > first && path.reached[i] > before + kPursuitWindow) break;
+    const WalkPoint& a = path.points[i];
+    const WalkPoint& b = path.points[i + 1];
+    const float dx = b[0] - a[0], dz = b[2] - a[2];
+    const float t = std::clamp(((ped[0] - a[0]) * dx + (ped[2] - a[2]) * dz) / (dx * dx + dz * dz), 0.0f, 1.0f);
+    const float off = std::hypot(ped[0] - (a[0] + dx * t), ped[2] - (a[2] + dz * t));
+    if (best >= 0 && !(off < best - 1e-4f)) continue;
+    best = off;
+    pursuit.along = std::max(before, path.reached[i] + (path.reached[i + 1] - path.reached[i]) * t);
+  }
+  pursuit.carrot = std::min(pursuit.along + CarrotLead(speed), path.reached[gate]);
+  pursuit.to_end = pursuit.carrot >= path.metres() - 1e-3f;
+  return pursuit;
+}
+
+// The ped is sent anew when the place ahead has moved this far from where it was last sent.
+inline float CarrotStep(float speed) { return std::clamp(0.35f * speed, 0.5f, 1.5f); }
+
+// A ped is told its ratio anew only when it differs by this much from the one it has, and not more
+// often than every kRetellSeconds: the task is given again for it.
+inline constexpr float kRetellRatio = 0.06f;
+inline constexpr float kRetellSeconds = 0.4f;
+
+}  // namespace gta6d

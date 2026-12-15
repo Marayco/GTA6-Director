@@ -290,21 +290,21 @@ Gait NextGait(Gait gait) {
 // The follower's request has no stance: a crouched walk is never the game's, only glided.
 int GaitMoveSpeed(Gait gait) { return gait == Gait::Run ? 4 : 3; }
 
-// W4, 2026-12-08: a made Friendlies Assault US on the navmesh, sent straight 5, 10 and 15 m with his AI
-// order's speed set to the gait (walker.cpp) and an arrival radius of 0.1 m. Walk: cruise 2.16 m/s,
-// 10 m in 4.93 s (5 m 2.4 s and 15 m 7.1 s at radius 0.5). Run: cruise 3.05 m/s, 10 m in 3.90 s (5 m
-// 2.2 s, 15 m 5.5 s). He moves 0.1 m after 0.13 s walking and 0.20 s running; the rest of the time
-// past L / v (0.30 s and 0.63 s) is split between gathering speed and coming to a stand.
+// 2026-12-15, a ped of the director's sent along straights of 4 to 16 m by the game's go-to task on
+// foot, facing the way it went (plugin/walker.cpp). Walk (move ratio 1): it
+// first moves after 0.45 s, is at 1.7 m/s a second later, and comes to a stand over the last metre and
+// a half, the last of it at a creep: 4 m in 4.7 s, 12 m in 9.4 s. Run (ratio 2): 6 m in 3.0 s, 10 m in
+// 3.4 s, 14 m in 4.2 s, 16 m in 4.7 to 5.1 s; it is at 4 m/s within a second and comes to its 5.3
+// only after two and a half, and round a corner it is well under that. So the plan runs at 4.4, under
+// what the game can do: a ped behind its plan can then be asked for more (core/game_walk.h
+// SteeredSpeed), which at the game's fastest it could not (a runner planned at 6, and then at 5, came
+// in a second late round a rounded corner). It sets off quickly: 3.4 m after 1.4 s. The game has no crouched walk the director can ask for: that gait is its slow walk
+// (ratio 0.5, 1.13 m/s), and the editor does not offer it here.
 GaitTable MeasuredGaits() {
-  // The rifle's sneak forward takes him 5.2484 m in its 150 sixtieths (`stage travel <its path>`,
-  // 2026-12-08), its diagonal as far: 2.10 m/s.
-  constexpr float kCrouchSpeed = 5.2484f / 2.5f;
   GaitTable table;
-  // Smooth cinematic start/stop ramps (S-curve velocity profile, DistanceAt / RunOf): gentler stopping
-  // than the raw AI navmesh walker (0.2 s) so actors ease naturally to rest instead of stopping abruptly.
-  table.walk = GaitTiming{2.16f, 0.1f, 0.35f, 0.70f};
-  table.run = GaitTiming{3.06f, 0.17f, 0.55f, 0.90f};
-  table.crouch = GaitTiming{kCrouchSpeed, 0.1f, 0.35f, 0.70f};
+  table.walk = GaitTiming{1.70f, 0.45f, 1.0f, 2.0f};
+  table.run = GaitTiming{4.4f, 0.35f, 0.6f, 1.2f};
+  table.crouch = GaitTiming{1.13f, 0.45f, 1.0f, 2.0f};
   return table;
 }
 
@@ -818,7 +818,7 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
       if (w == now.walk && !jumped) continue;
       if (w < 0) {
         // He may still be arriving a moment after the walk's end.
-        if (time >= now.end && time < now.end + kArriving * rate) continue;
+        if (!now.arrived && time >= now.end && time < now.end + kArriving * rate) continue;
         halt(item.id, now);
         going_.erase(going);
         continue;
@@ -878,6 +878,11 @@ bool WalkFollower::Walking(int item) const {
 void WalkFollower::Refuse(int item) {
   const auto going = going_.find(item);
   if (going != going_.end()) going->second.refused = true;
+}
+
+void WalkFollower::Arrived(int item) {
+  const auto going = going_.find(item);
+  if (going != going_.end()) going->second.arrived = true;
 }
 
 int WalkFollower::GaveUp(int item) const {

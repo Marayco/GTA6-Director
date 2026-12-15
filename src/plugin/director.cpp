@@ -24,6 +24,7 @@
 #include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/film.h"
+#include "core/game_walk.h"
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
 #include "core/image_file.h"
@@ -35,6 +36,7 @@
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
+#include "core/walk_plan.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
 #include "imgui.h"
@@ -48,6 +50,7 @@
 #include "plugin/looks.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
+#include "plugin/walker.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -340,8 +343,36 @@ struct Lease {
   bool act_leads = false;
   bool act_told = false;
   bool act_ending = false;
+  // The walk the game walks it on (KeepWalks): its index, how far along it the ped was sent off, and
+  // how long it is. `landing`: the game was just told to stop walking it, and KeepCast sees whether it
+  // stays where it stopped; `loose`: it does, a step or two from where the plan has it.
+  int walk = -1;
+  float walk_from = 0;
+  float walk_metres = 0;
+  bool landing = false;
+  bool loose = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+WalkFollower g_walk_follower;             // which actor the game walks now (core/walk_plan.h)
+
+// Where the film has an actor stand at its time: on its mark, or along its walks as their plan has
+// it (core/walk_plan.h StandOf).
+struct Standing {
+  float place[3] = {};
+  float heading = 0;   // radians
+};
+Standing StandingOf(const Item& item) {
+  Standing standing;
+  if (item.walks.empty() || !g_doc) {
+    std::memcpy(standing.place, item.position, sizeof(standing.place));
+    standing.heading = Radians(item.heading);
+    return standing;
+  }
+  const Stand stand = StandOf(item, g_doc->time(), std::max(1, g_doc->film().fps), MeasuredGaits());
+  for (int i = 0; i < 3; ++i) standing.place[i] = stand.position[i];
+  standing.heading = stand.heading;
+  return standing;
+}
 
 // Ends the act an actor is in, for the other too: KeepActs puts both back on their marks.
 void StopActLocked(int item) {
@@ -502,14 +533,29 @@ void KeepCast() {
       lease.visible = visible;
     }
     if (!item.marked) continue;
-    const bool moved = !lease.placed || lease.heading != heading || lease.mark[0] != item.position[0] ||
-                       lease.mark[1] != item.position[1] || lease.mark[2] != item.position[2];
-    if (!moved) continue;
-    actors::Move(lease.actor, item.position, heading);
-    lease.act_told = false;   // put on its mark it stands still: an act begins again from there
+    // The game walks it (KeepWalks): it is where the game has it until that is over.
+    if (g_walk_follower.Walking(item.id)) continue;
+    const Standing stands = StandingOf(item);
+    const bool moved = !lease.placed || lease.heading != stands.heading || lease.mark[0] != stands.place[0] ||
+                       lease.mark[1] != stands.place[1] || lease.mark[2] != stands.place[2];
+    // Just stopped by the game near where the plan has it: it stays where it came to a stand.
+    bool stays = false;
+    if (lease.landing) {
+      actors::Actor actor;
+      stays = lease.placed && actors::Find(lease.actor, &actor) && actor.there && StaysWhereItStopped(actor.position, stands.place);
+      lease.landing = false;
+    }
+    if (!moved && !stays) continue;
+    if (stays) {
+      lease.loose = true;
+    } else {
+      actors::Move(lease.actor, stands.place, stands.heading);
+      lease.loose = false;
+      lease.act_told = false;   // put on its mark it stands still: an act begins again from there
+    }
     lease.placed = true;
-    std::memcpy(lease.mark, item.position, sizeof(lease.mark));
-    lease.heading = heading;
+    std::memcpy(lease.mark, stands.place, sizeof(lease.mark));
+    lease.heading = stands.heading;
   }
 }
 
@@ -725,10 +771,14 @@ std::vector<ui::ActorInfo> ActorsLocked() {
     // Where the film has it, once it has been put there: the game reads a ped by its middle, and
     // what it gives back a frame after a move is still the old place.
     // In an act with another (core/duo_acts.h) it is where the game has taken it.
-    const bool on_mark = lease.placed && lease.act.empty();
-    const float* at = on_mark ? lease.mark : actor.position;
+    // Walked by the game, or left where the game stopped it, it is where the game has it too.
+    float walked[3] = {};
+    float walked_heading = 0;
+    const bool walking = walker::Where(lease.actor, walked, &walked_heading);
+    const bool on_mark = lease.placed && lease.act.empty() && !walking && !lease.loose;
+    const float* at = on_mark ? lease.mark : walking ? walked : actor.position;
     for (int i = 0; i < 3; ++i) info.position[i] = at[i];
-    info.heading = on_mark ? lease.heading : actor.heading;
+    info.heading = on_mark ? lease.heading : walking ? walked_heading : lease.loose ? lease.heading : actor.heading;
     if (camera.flying) {
       const float dx = at[0] - camera.position[0], dy = at[1] - camera.position[1], dz = at[2] - camera.position[2];
       info.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -1023,11 +1073,14 @@ class GtaHost : public ui::Host {
   void StageDuoStop(int item) override { StopActLocked(item); }
 
   // An actor holds one of the game's weapons (plugin/arms.h), or nothing: a ped the game makes has
-  // none of its own, so there is no "kit's own" here. Walks are not in this game yet.
+  // none of its own, so there is no "kit's own" here.
   bool CanArm() const override { return !arms::List().empty(); }
   bool HasKitWeapons() const override { return false; }
   std::vector<std::string> Weapons() const override { return arms::List(); }
-  bool CanWalk() const override { return false; }
+  // An actor walks: the game's own walk and run along the path drawn for it (KeepWalks). It has no
+  // crouched walk the director can ask for, and no takes.
+  bool CanWalk() const override { return true; }
+  bool CanCrouchWalk() const override { return false; }
 
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
   // there. They do not go along drives or blow up yet.
@@ -1049,6 +1102,8 @@ class GtaHost : public ui::Host {
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end() || !lease->second.placed) return false;
+    // Walked by the game it is where the game has it: its name and its ring go with it.
+    if (walker::Where(lease->second.actor, out, heading)) return true;
     for (int i = 0; i < 3; ++i) out[i] = lease->second.mark[i];
     if (heading) *heading = lease->second.heading;
     return true;
@@ -1418,6 +1473,70 @@ void KeepActs() {
   }
 }
 
+// On the script thread: the game walks each actor whose time is inside a walk while the film goes
+// at the world's own pace (played, or made into a video), sent off and stopped as the follower says
+// (core/walk_plan.h), and told each tick where its plan has it, so that it keeps to the timeline
+// (plugin/walker.h Steer). A walk the game makes no way on is the plan's: the ped is moved along it
+// by KeepCast, as it is while the film's time stands or is moved by hand.
+void KeepWalks() {
+  const int fps = std::max(1, g_doc->film().fps);
+  const GaitTable gaits = MeasuredGaits();
+  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool game_walks = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const double time = g_doc->time();
+  const auto ped_of = [](int item) -> uint64_t {
+    const auto lease = g_leases.find(item);
+    // In an act with another (KeepActs) it is not walked.
+    if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
+    return lease->second.actor;
+  };
+  const auto speed_of = [&](const Walk& walk, double seconds) {
+    return gaits[GaitAtSeconds(walk, seconds, fps)].speed * ClampedPace(walk.pace);
+  };
+  for (const WalkOrder& order : g_walk_follower.Tick(g_doc->shot(), time, fps, game_walks, ped_of, gaits)) {
+    const auto lease = g_leases.find(order.item);
+    if (order.what == WalkOrder::What::Halt) {
+      walker::Halt(order.soldier);
+      if (lease != g_leases.end() && lease->second.actor == order.soldier) {
+        lease->second.walk = -1;
+        lease->second.landing = true;
+        lease->second.scene_still = 0;   // a scene waits until it stands again (KeepScenes)
+      }
+      continue;
+    }
+    const Item* item = ActorItem(order.item);
+    if (!item || lease == g_leases.end() || order.walk < 0 || order.walk >= static_cast<int>(item->walks.size())) continue;
+    const Stand stand = StandOf(*item, time, fps, gaits);
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits);
+    Lease& mine = lease->second;
+    mine.walk = order.walk;
+    mine.walk_from = static_cast<float>(stand.metres);
+    mine.walk_metres = order.walk < static_cast<int>(blocks.size()) ? static_cast<float>(blocks[static_cast<size_t>(order.walk)].metres) : 0.0f;
+    mine.landing = false;
+    mine.loose = false;
+    walker::Go(order.soldier, order.points, speed_of(item->walks[static_cast<size_t>(order.walk)], stand.seconds), order.from,
+               order.heading);
+  }
+  for (auto& [item_id, lease] : g_leases) {
+    if (!g_walk_follower.Walking(item_id)) continue;
+    if (walker::GaveUp(lease.actor)) {
+      g_walk_follower.Refuse(item_id);
+      walker::Halt(lease.actor);
+      lease.walk = -1;
+      log::Line("walks: the game made no way for actor %d: it is moved along the walk's plan", item_id);
+      continue;
+    }
+    const Item* item = ActorItem(item_id);
+    if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
+    const Stand stand = StandOf(*item, time, fps, gaits);
+    // Past the walk's end (it may still be arriving) the plan has it at the end.
+    const bool inside = stand.walk == lease.walk;
+    if (walker::Arrived(lease.actor)) g_walk_follower.Arrived(item_id);
+    const float metres = (inside ? static_cast<float>(stand.metres) : lease.walk_metres) - lease.walk_from;
+    walker::Steer(lease.actor, metres, speed_of(item->walks[static_cast<size_t>(lease.walk)], inside ? stand.seconds : 1e9));
+  }
+}
+
 std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
 
 // The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
@@ -1452,7 +1571,8 @@ void KeepScenes() {
     const Item* item = ActorItem(item_id);
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     // In an act with another the ped is the game's: a scene begins anew once the act is over.
-    if (!lease.act.empty() || lease.act_ending) {
+    // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
+    if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id)) {
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
       lease.scene_seated = false;
@@ -1566,7 +1686,9 @@ void KeepLens() {
   } else if (shot.dof_focus_actor > 0) {
     const auto lease = g_leases.find(shot.dof_focus_actor);
     if (lease != g_leases.end() && lease->second.placed) {
-      lens.focus = AutoFocusDistance(fly::Get().position, lease->second.mark);
+      float walked[3] = {};
+      const bool walking = walker::Where(lease->second.actor, walked, nullptr);
+      lens.focus = AutoFocusDistance(fly::Get().position, walking ? walked : lease->second.mark);
       lens.on = true;
     }
   }
@@ -1612,6 +1734,7 @@ void Tick(float seconds) {
   if (!g_doc) return;
   KeepWorld();
   if (g_doc->playing()) g_doc->Advance(seconds);
+  KeepWalks();
   KeepCast();
   KeepOutfits();
   KeepActs();
@@ -2793,6 +2916,41 @@ bool MoveActor(int item, const float place[3], const float* degrees, std::string
       edit->faced = true;
     }
   }
+  KeepCast();
+  return true;
+}
+
+bool AddWalk(int item, const Walk& walk, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* actor = ActorItem(item);
+  if (!actor || !actor->marked) {
+    *error = "the film has no actor " + std::to_string(item) + " on a mark";
+    return false;
+  }
+  if (walk.points.empty()) {
+    *error = "a walk needs a point";
+    return false;
+  }
+  const int fps = std::max(1, g_doc->film().fps);
+  std::vector<Walk> walks = actor->walks;
+  PlaceWalk(&walks, walk, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits());
+  if (Item* edit = g_doc->EditItem(item, "Draw walk")) edit->walks = std::move(walks);
+  // The shot is at least as long as its walks.
+  const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits()));
+  if (end > g_doc->shot().length) g_doc->EditShot("Draw walk")->length = end;
+  KeepCast();
+  return true;
+}
+
+bool ClearWalks(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Remove walk")) edit->walks.clear();
   KeepCast();
   return true;
 }

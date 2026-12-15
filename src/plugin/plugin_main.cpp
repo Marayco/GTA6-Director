@@ -16,6 +16,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
+#include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
 #include "plugin/director.h"
@@ -135,6 +136,7 @@ DWORD WINAPI Worker(LPVOID) {
     actors::Init();
     vehicles::Init();
     arms::Init();
+    walker::Init();
     looks::Init();
     scenes::Init();
     fly::Init();

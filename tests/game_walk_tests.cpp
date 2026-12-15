@@ -1,0 +1,211 @@
+// The game walking a ped (core/game_walk.h): the move ratio a speed takes, how a walked ped is kept to
+// the film's plan, and whether one the game stopped is left where it stands.
+
+#include "core/game_walk.h"
+
+#include <cmath>
+#include <vector>
+
+#include "check.h"
+#include "core/walk_plan.h"
+
+#define CHECK_NEAR(a, b, e) CHECK(std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= (e))
+#define CHECK_EQ(a, b) CHECK((a) == (b))
+
+using namespace gta6d;
+
+namespace {
+
+// The measured ratios, and evenly between them; never outside what was measured.
+void ASpeedTakesARatio() {
+  CHECK_NEAR(MoveRatioForSpeed(1.68f), 1.0, 1e-4);
+  CHECK_NEAR(MoveRatioForSpeed(1.13f), 0.5, 1e-4);
+  CHECK_NEAR(MoveRatioForSpeed(0.81f), 0.25, 1e-4);
+  CHECK_NEAR(MoveRatioForSpeed(5.3f), 2.0, 1e-4);
+  CHECK_NEAR(MoveRatioForSpeed((1.68f + 2.05f) / 2), 1.125, 1e-3);
+  CHECK_NEAR(MoveRatioForSpeed(0.2f), kSlowestMoveRatio, 1e-6);
+  CHECK_NEAR(MoveRatioForSpeed(40.0f), kFastestMoveRatio, 1e-6);
+  CHECK_NEAR(MoveRatioForSpeed(-1.0f), kSlowestMoveRatio, 1e-6);
+  // A faster walk never takes a lower ratio.
+  float before = 0;
+  for (float speed = 0.5f; speed < 7.0f; speed += 0.05f) {
+    const float ratio = MoveRatioForSpeed(speed);
+    CHECK(ratio >= before);
+    before = ratio;
+  }
+  // And back.
+  for (const MoveRatio& one : kMoveRatios) CHECK_NEAR(SpeedOfMoveRatio(one.ratio), one.speed, 1e-4);
+  CHECK_NEAR(SpeedOfMoveRatio(0.1f), 0.81, 1e-4);
+  CHECK_NEAR(SpeedOfMoveRatio(3.0f), 5.3, 1e-4);
+}
+
+// The walk of the plan is the game's own walk, ratio 1. Its run is a little under the game's fastest
+// (2026-12-15: planned at the fastest, a runner who fell behind round a corner could not catch up and
+// came in a second late), so there is more to ask for.
+void ThePlansGaitsAreTheGamesOwn() {
+  const GaitTable gaits = MeasuredGaits();
+  CHECK_NEAR(MoveRatioForSpeed(gaits.walk.speed), 1.0, 0.03);
+  CHECK(MoveRatioForSpeed(gaits.run.speed) > 1.7f);
+  CHECK(MoveRatioForSpeed(gaits.run.speed) < kFastestMoveRatio - 0.03f);
+  CHECK(SpeedOfMoveRatio(kFastestMoveRatio) >= gaits.run.speed * 1.05f);
+  // The slowest pace of a walk is still a walk the game has (2026-12-15: 0.81 m/s is the slowest a
+  // ped goes; a pace under that would have it there before the timeline says).
+  CHECK(PacedTiming(gaits.walk, kSlowestPace).speed >= SpeedOfMoveRatio(kSlowestMoveRatio));
+  CHECK(MoveRatioForSpeed(PacedTiming(gaits.walk, kSlowestPace).speed) < 0.5f);
+}
+
+// A ped behind its plan is asked for a little more speed, one ahead for a little less; one within a
+// hand's width of it for the plan's own.
+void AWalkedPedIsKeptToItsPlan() {
+  CHECK_NEAR(SteeredSpeed(1.7f, 0.0f), 1.7, 1e-6);
+  CHECK_NEAR(SteeredSpeed(1.7f, 0.08f), 1.7, 1e-6);
+  CHECK_NEAR(SteeredSpeed(1.7f, -0.08f), 1.7, 1e-6);
+  CHECK(SteeredSpeed(1.7f, 0.5f) > 1.7f);
+  CHECK(SteeredSpeed(1.7f, -0.5f) < 1.7f);
+  CHECK(SteeredSpeed(1.7f, 0.6f) > SteeredSpeed(1.7f, 0.3f));
+  // Never a walk that turns into a run, or a crawl: within three quarters and four thirds.
+  CHECK_NEAR(SteeredSpeed(1.7f, 30.0f), 1.7 * 4.0 / 3.0, 1e-4);
+  CHECK_NEAR(SteeredSpeed(1.7f, -30.0f), 1.7 * 0.75, 1e-4);
+  CHECK(MoveRatioForSpeed(SteeredSpeed(1.7f, 30.0f)) < 1.5f);
+  // Nothing to steer by.
+  CHECK_NEAR(SteeredSpeed(1.7f, NAN), 1.7, 1e-6);
+  CHECK_NEAR(SteeredSpeed(0.0f, 1.0f), 0.0, 1e-6);
+}
+
+// 2026-12-15, in the game: side by side at the same ratio Jason walked 1.9 m/s and Lucia 1.7. What a
+// ped makes of its ratio is learnt from how fast it is seen to go, over a second or so, and only from
+// a ped that walks as told.
+void APedsOwnPaceIsLearnt() {
+  float pace = 1.0f;
+  for (int i = 0; i < 90; ++i) pace = LearntPace(pace, 1.9f, 1.68f, 1.0f / 30);
+  CHECK_NEAR(pace, 1.9 / 1.68, 0.02);
+  // The ratio for the walk's own speed is then lower for him than for her.
+  CHECK(MoveRatioForSpeed(1.7f / pace) < MoveRatioForSpeed(1.7f) - 0.1f);
+  CHECK_NEAR(SpeedOfMoveRatio(MoveRatioForSpeed(1.7f / pace)) * pace, 1.7, 0.02);
+  // One step of it is small: a moment's speed does not move it far.
+  CHECK(std::fabs(LearntPace(1.0f, 1.9f, 1.68f, 1.0f / 30) - 1.0f) < 0.01f);
+  // Starting, stopping, held up: nothing is learnt.
+  CHECK_NEAR(LearntPace(1.1f, 0.3f, 1.68f, 0.1f), 1.1, 1e-6);
+  CHECK_NEAR(LearntPace(1.1f, 4.0f, 1.68f, 0.1f), 1.1, 1e-6);
+  CHECK_NEAR(LearntPace(1.1f, 1.7f, 0.0f, 0.1f), 1.1, 1e-6);
+  CHECK_NEAR(LearntPace(1.1f, 1.7f, 1.68f, 0.0f), 1.1, 1e-6);
+  // Never far from the table.
+  pace = 1.0f;
+  for (int i = 0; i < 300; ++i) pace = LearntPace(pace, 2.6f, 1.68f, 0.1f);
+  CHECK_NEAR(pace, kFastestPaceLearnt, 1e-6);
+}
+
+// Stopped by the game a step or two from where the plan has it, a ped stays there; far off, or on
+// another floor, it is put on the plan's place.
+void AStoppedPedStaysNearItsPlan() {
+  const float plan[3] = {10, 4, 20};
+  const float near[3] = {10.9f, 4.05f, 20.6f};
+  const float far[3] = {13, 4, 20};
+  const float above[3] = {10, 7, 20};
+  CHECK(StaysWhereItStopped(plan, plan));
+  CHECK(StaysWhereItStopped(near, plan));
+  CHECK(!StaysWhereItStopped(far, plan));
+  CHECK(!StaysWhereItStopped(above, plan));
+}
+
+// A walked ped is sent some metres ahead of where it is along the path, and to the path's end once
+// that is within reach: it comes to no stand on the way.
+void APedIsSentAheadAlongThePath() {
+  const WalkedPath path = MakeWalkedPath({0, 0, 0}, {{20, 0, 0}});
+  CHECK_NEAR(path.metres(), 20.0, 1e-4);
+  const float start[3] = {0, 0, 0};
+  Pursuit pursuit = Pursue(path, start, 0.0f, 1.7f);
+  CHECK_NEAR(pursuit.along, 0.0, 1e-4);
+  CHECK_NEAR(pursuit.carrot, CarrotLead(1.7f), 1e-4);
+  CHECK(!pursuit.to_end);
+  CHECK(CarrotLead(1.7f) >= 3.0f);   // further than the game's own slowing for a place (under 2 m walking)
+  // A little off the line: it is where it is beside the line.
+  const float beside[3] = {7.0f, 0, 0.4f};
+  pursuit = Pursue(path, beside, 6.5f, 1.7f);
+  CHECK_NEAR(pursuit.along, 7.0, 1e-4);
+  CHECK_NEAR(PlaceOn(path, pursuit.carrot)[0], 7.0 + CarrotLead(1.7f), 1e-3);
+  // Near the end the place is the end, and stays it.
+  const float late[3] = {18.5f, 0, 0};
+  pursuit = Pursue(path, late, 18.0f, 1.7f);
+  CHECK(pursuit.to_end);
+  CHECK_NEAR(pursuit.carrot, 20.0, 1e-4);
+  // It never goes back along the path (a step aside, a turn on the spot).
+  const float back[3] = {5.0f, 0, 0};
+  CHECK_NEAR(Pursue(path, back, 9.0f, 1.7f).along, 9.0, 1e-4);
+  // A run is sent further ahead than a walk.
+  CHECK(CarrotLead(6.0f) > CarrotLead(1.7f));
+  // The same place twice in a path is one point.
+  CHECK_EQ(MakeWalkedPath({0, 0, 0}, {{5, 0, 0}, {5, 0, 0}, {5, 0, 5}}).points.size(), size_t{3});
+}
+
+// 2026-12-15, in the game: two actors on a walk with a rounded corner (Curve 0.6) crept through the
+// corner at 0.5 m/s, a metre and more behind the plan: sent from point to point, a step apart there,
+// they were for ever arriving. The place ahead goes round a rounded corner freely.
+void ARoundedCornerIsNotArrivedAt() {
+  const WalkPoint from{0, 0, 0};
+  const std::vector<WalkPoint> rounded = RoundedPath(from, {{8, 0, 0}, {8, 0, 8}}, 0.8f);
+  CHECK(rounded.size() > 6);   // many short pieces
+  const WalkedPath path = MakeWalkedPath(from, rounded);
+  for (size_t i = 0; i < path.sharp.size(); ++i) CHECK(!path.sharp[i]);
+  // Walked along it in small steps, the place ahead is always a good way ahead of the ped until the end.
+  float along = 0;
+  for (float metres = 0; metres < path.metres() - CarrotLead(1.7f) - 0.1f; metres += 0.05f) {
+    const WalkPoint at = PlaceOn(path, metres);
+    const float ped[3] = {at[0], at[1], at[2]};
+    const Pursuit pursuit = Pursue(path, ped, along, 1.7f);
+    CHECK_NEAR(pursuit.along, metres, 0.02);
+    CHECK(pursuit.carrot - pursuit.along > CarrotLead(1.7f) - 0.01f);
+    along = pursuit.along;
+  }
+}
+
+// A sharp corner is gone through: the place ahead waits on the corner until the ped is near it, and
+// only then goes on round it. A path that turns back on itself is not cut short.
+void ASharpCornerIsGoneThrough() {
+  const WalkedPath path = MakeWalkedPath({0, 0, 0}, {{10, 0, 0}, {10, 0, 10}});
+  CHECK(path.sharp[1]);
+  const float far[3] = {7.0f, 0, 0};
+  Pursuit pursuit = Pursue(path, far, 6.5f, 1.7f);
+  CHECK_NEAR(pursuit.carrot, 10.0, 1e-4);   // on the corner, not round it
+  CHECK(!pursuit.to_end);
+  const float near[3] = {10.0f - SharpReach(1.7f) + 0.1f, 0, 0};
+  pursuit = Pursue(path, near, 8.0f, 1.7f);
+  CHECK(pursuit.carrot > 10.5f);             // round it now
+  // There and back along the same line: before the turn it is on the way out, sent to the turn.
+  const WalkedPath back = MakeWalkedPath({0, 0, 0}, {{10, 0, 0}, {0, 0, 0}});
+  CHECK(back.sharp[1]);
+  const float out[3] = {8.0f, 0, 0};
+  pursuit = Pursue(back, out, 7.5f, 1.7f);
+  CHECK_NEAR(pursuit.along, 8.0, 1e-4);
+  CHECK_NEAR(pursuit.carrot, 10.0, 1e-4);
+  // Past it, on the way back.
+  const float home[3] = {7.0f, 0, 0};
+  pursuit = Pursue(back, home, 12.0f, 1.7f);
+  CHECK_NEAR(pursuit.along, 13.0, 1e-4);
+  CHECK(pursuit.carrot > 13.0f);
+}
+
+// A path of nothing but where it stands: there is nowhere to send it but there.
+void APathOfNoLength() {
+  const WalkedPath path = MakeWalkedPath({3, 0, 4}, {});
+  const float ped[3] = {3, 0, 4};
+  const Pursuit pursuit = Pursue(path, ped, 0.0f, 1.7f);
+  CHECK(pursuit.to_end);
+  CHECK_NEAR(PlaceOn(path, pursuit.carrot)[0], 3.0, 1e-6);
+  CHECK_NEAR(PlaceOn(WalkedPath(), 2.0f)[0], 0.0, 1e-6);
+}
+
+}  // namespace
+
+int main() {
+  APedIsSentAheadAlongThePath();
+  ARoundedCornerIsNotArrivedAt();
+  ASharpCornerIsGoneThrough();
+  APathOfNoLength();
+  ASpeedTakesARatio();
+  ThePlansGaitsAreTheGamesOwn();
+  AWalkedPedIsKeptToItsPlan();
+  APedsOwnPaceIsLearnt();
+  AStoppedPedStaysNearItsPlan();
+  return test::Finish("game_walk_tests");
+}

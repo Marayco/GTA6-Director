@@ -1047,6 +1047,60 @@ def test_the_walk_tool() -> None:
           late.get("length", 0) > start.get("length", 0))
 
 
+def test_a_citys_walks() -> None:
+    # The city (GTA VI, 2026-12-15): the game walks and runs its people along the path drawn for them, but
+    # has no crouched walk to ask for and records no take. The editor offers Walk and Run there, and no
+    # Record a take.
+    def tall(script: str, state: str = "actor-walk-city") -> dict:
+        return lab(script, state=state, size="1551x1300")
+
+    start = tall("wait")
+    well = named(start, "walk:gait-well")
+    check("in the city the walk has its Gait row", well[2] > well[0] and len(walks(start)) == 1 and walks(start)[0].get("gait") == "walk")
+    x0, x1, y = well[0], well[2], (well[1] + well[3]) / 2
+    # Two choices, half the row each: where Run is among three (43% along) is still Walk, and the row's
+    # right end, where Crouch is among three, is Run.
+    still = tall(f"move {x0 + (x1 - x0) * 0.43:.0f},{y:.0f}; down; up; wait")
+    check("the row is Walk and Run, half each", walks(still)[0].get("gait") == "walk")
+    run = tall(f"move {x0 + (x1 - x0) * 0.9:.0f},{y:.0f}; down; up; wait")
+    check("its right end is Run: there is no Crouch", walks(run)[0].get("gait") == "run")
+    other = tall(f"move {x0 + (x1 - x0) * 0.9:.0f},{y:.0f}; down; up; wait", state="actor-walk")
+    check("where the game has a crouched walk that end is Crouch", walks(other)[0].get("gait") == "crouch")
+    check("a run of the same path is shorter on the timeline", 1 <= walks(run)[0].get("frames", 0) < walks(start)[0].get("frames", 0))
+
+    # The walk tool's turn of the gait goes from Walk to Run and back.
+    mark = lab("wait", state="actor-mark-city")
+    a, b = in_picture(mark, 0.55, 0.80), in_picture(mark, 0.72, 0.76)
+    draw_two = f"run draw-walk; wait; move {a}; down; up; wait; move {b}; down; up; wait"
+    drawn = walks(lab(draw_two, state="actor-mark-city"))
+    check("a walk is drawn in the city as anywhere", len(drawn) == 1 and drawn[0].get("points") == 2 and drawn[0].get("gait") == "walk")
+    once = walks(lab(f"{draw_two}; run toggle-walk-gait; wait", state="actor-mark-city"))
+    check("a turn of the gait makes it a run", len(once) == 1 and once[0].get("gait") == "run")
+    twice = walks(lab(f"{draw_two}; run toggle-walk-gait; wait; run toggle-walk-gait; wait", state="actor-mark-city"))
+    check("a second turn a walk again, not a crouch", len(twice) == 1 and twice[0].get("gait") == "walk")
+
+    # No take there: no button for it, and the action by its name does nothing.
+    button = box(mark, "record_take_at")
+    check("the Actor page has no Record a take in the city", button[2] <= button[0])
+    check("where the game records one it has", box(lab("wait", state="actor-mark"), "record_take_at")[2] > 0)
+    by_name = lab("run record-take; wait", state="actor-mark-city")
+    check("and the action by its name records nothing", walks(by_name) == [] and by_name.get("took_for") == 0)
+
+
+def test_the_speed_ramp_row_is_gone() -> None:
+    # The World page keys no
+    # speed ramp any more; a film that has one from before still says so there, and it can be cleared.
+    world = lab("wait", state="world")
+    check("the World page has no speed ramp section in a film without one", named(world, "speed-ramp:clear")[2] <= named(world, "speed-ramp:clear")[0])
+    reach = "move 1400,400; wheel -40; wait; wait"   # the section is at the page's end
+    ramp = lab(reach, state="world-ramp")
+    clear = named(ramp, "speed-ramp:clear")
+    check("a film that has a ramp shows the way to clear it", clear[2] > clear[0] and clear[3] > clear[1])
+    cleared = lab(f"{reach}; move {middle_of(clear)}; down; up; wait; wait", state="world-ramp")
+    check("Clear ramp takes its keys away, in one step", cleared.get("undo") == "Clear speed ramp")
+    check("and the section goes with them", named(cleared, "speed-ramp:clear")[2] <= named(cleared, "speed-ramp:clear")[0])
+
+
 def test_recording_an_actors_take() -> None:
     # "Record a take" beside "Draw a walk": the person walks in first person and their moves become the actor's,
     # from the playhead. The lab's host ends every take as a 3 m walk straight on, two seconds long.
@@ -2567,7 +2621,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
