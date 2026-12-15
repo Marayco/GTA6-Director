@@ -646,6 +646,54 @@ def test_removing_the_levels_soldiers() -> None:
           and "mission brought" not in commanded.get("said", ""))
 
 
+def test_the_outfit_choice() -> None:
+    def press(result: dict, name: str) -> str:
+        rect = box(result, name)
+        return f"{(rect[0] + rect[2]) / 2:.0f},{(rect[1] + rect[3]) / 2:.0f}"
+
+    def seen(result: dict, name: str) -> bool:
+        return within(box(result, name), box(result, "properties_at"))
+
+    # "actor": the stand-in's people have no outfits to choose from, and the page has no choice.
+    plain = lab("wait; wait", state="actor")
+    check("no outfit choice where the game has none", box(plain, "outfit_at")[2] == 0 and plain.get("outfits") == [0, 0])
+
+    # "actor-outfits": five each. The first actor's page has the list and the two steps under it.
+    shown = lab("wait; wait", state="actor-outfits")
+    check("the Actor page has the outfits' list and its two steps",
+          all(seen(shown, name) for name in ("outfit_at", "outfit_previous_at", "outfit_next_at")))
+    check("the steps stand under the list, side by side",
+          box(shown, "outfit_previous_at")[1] >= box(shown, "outfit_at")[3]
+          and box(shown, "outfit_previous_at")[2] <= box(shown, "outfit_next_at")[0])
+    check("no actor has an outfit until one is chosen", shown.get("outfits") == [0, 0])
+    forth, back = press(shown, "outfit_next_at"), press(shown, "outfit_previous_at")
+
+    once = lab(f"move {forth}; down; up; wait; wait", state="actor-outfits")
+    check("Next gives the actor the first outfit, in the film", once.get("outfits") == [1, 0])
+    check("as a step of its own that can be undone", "outfit" in once.get("undo", ""))
+    twice = lab(f"move {forth}; down; up; wait; down; up; wait; wait", state="actor-outfits")
+    check("and the one after it at the next click", twice.get("outfits") == [2, 0])
+    around = lab(f"move {forth}; " + "down; up; wait; " * 6 + "wait", state="actor-outfits")
+    check("after the last outfit comes the first", around.get("outfits") == [1, 0])
+    last = lab(f"move {back}; down; up; wait; wait", state="actor-outfits")
+    check("Previous, with none chosen, gives the last", last.get("outfits") == [5, 0])
+    undone = lab(f"move {forth}; down; up; wait; down; up; wait; run undo; wait; wait", state="actor-outfits")
+    check("an undo takes one change back", undone.get("outfits") == [1, 0])
+
+    # "world-outfits": the person's own character has the same choice on the World page, under its
+    # switch. The page is longer than its panel at this size: the wheel brings the rows up.
+    reach = "move 1400,400; wheel -12; wait; wait"
+    without = lab(reach, state="world")
+    check("no outfit choice on the World page where the game has none", box(without, "outfit_at")[2] == 0)
+    own = lab(reach, state="world-outfits")
+    check("the World page has the choice for the person's own character",
+          all(seen(own, name) for name in ("outfit_at", "outfit_previous_at", "outfit_next_at")) and own.get("own_outfit") == 0)
+    worn = lab(f"{reach}; move {press(own, 'outfit_next_at')}; down; up; wait; wait", state="world-outfits")
+    check("Next puts the person's own character in the first outfit, and says so",
+          worn.get("own_outfit") == 1 and "outfit 1" in worn.get("said", ""))
+    check("and no actor's outfit is touched by it", worn.get("outfits") == [])
+
+
 # The animation browser of "browser-actor": open on 3P/Traversal with A_3P_Vault_High_01 chosen, and
 # Actor 1's row of the timeline under the cameras'. The rows of the clips, its two buttons, his row.
 VAULT_HIGH = "520,253"
@@ -2321,7 +2369,7 @@ def main() -> int:
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
              test_placing_a_new_actor, test_the_long_cast_list, test_giving_a_new_actor_up, test_the_catalogs_eye,
-             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers,
+             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_folding_perform, test_the_panels_edges,

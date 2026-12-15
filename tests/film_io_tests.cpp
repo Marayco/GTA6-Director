@@ -1056,6 +1056,36 @@ void TestActorAimTargetRoundTrip() {
   CHECK(find(5) && find(5)->aim_target == 0);
 }
 
+// An actor's outfit is kept by its number; a film without one is written as before actors had any,
+// only an actor has one, and a number below none is none.
+void TestAnActorsOutfitIsWrittenAndRead() {
+  Film film = GameFilm();
+  Shot& shot = film.shots[0];
+  CHECK(FilmToText(film).find("\"outfit\"") == std::string::npos);
+  Item dressed = NewItem(3, ItemKind::Actor, "Actor 1");
+  dressed.outfit = 26;
+  Item plain = NewItem(4, ItemKind::Actor, "Actor 2");
+  shot.items.push_back(dressed);
+  shot.items.push_back(plain);
+  shot.items.front().outfit = 7;   // a camera's is not written
+  const std::string text = FilmToText(film);
+  CHECK(text.find("\"outfit\": 26") != std::string::npos);
+  CHECK(text.find("\"outfit\": 7") == std::string::npos);
+  const Film back = Opened(text);
+  const auto find = [&](int id) -> const Item* {
+    for (const Item& one : back.shots[0].items)
+      if (one.id == id) return &one;
+    return nullptr;
+  };
+  CHECK(find(3) && find(3)->outfit == 26);
+  CHECK(find(4) && find(4)->outfit == 0);
+  CHECK(back.shots[0].items.front().outfit == 0);
+  std::string below = text;
+  below.replace(below.find("\"outfit\": 26"), 12, "\"outfit\": -3");
+  const Film mended = Opened(below);
+  for (const Item& one : mended.shots[0].items) CHECK(one.outfit == 0);
+}
+
 // An actor's weapon (core/weapon_names.h) is kept by its path; a film without one is written as
 // before actors had any, and only an actor has one.
 void TestAnActorsWeaponIsWrittenAndRead() {
@@ -1134,6 +1164,7 @@ int main() {
   TestAnActorsTakeIsWrittenAndRead();
   TestWalksAreReadInOrderAndWhatIsNotAWalkIsLeftOut();
   TestAnActorsWeaponIsWrittenAndRead();
+  TestAnActorsOutfitIsWrittenAndRead();
   TestAVehiclesDrivesAreWrittenAndRead();
   TestAVehiclesCuesAreWrittenAndRead();
   TestAVehiclesEngineIsWrittenOnlyWhenOff();

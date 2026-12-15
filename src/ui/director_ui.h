@@ -294,6 +294,14 @@ struct NewSoldierNow {
   std::string name;           // its name
 };
 
+// The whole outfits a film's actor, or the person's own character, can be put in (Host::Outfit).
+struct OutfitNow {
+  int count = 0;       // how many there are to choose from; with none the editor shows no choice
+  int worn = 0;        // the one worn, counted from 1; 0 as the game dressed it
+  bool busy = false;   // the game is still putting it on
+  std::string note;    // why the last one did not go on, as a sentence; empty when it did
+};
+
 // The game's mission (Host::MissionState).
 struct MissionNow {
   bool can = false;    // a mission can be held here
@@ -430,6 +438,11 @@ class Host {
   // The game's mission: held, it is ended and not started again, so no cutscene, objective or
   // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
+  // The outfits of an actor of the film, by its item; with item 0, of the person's own character.
+  // An actor's choice is the film's (Item::outfit), and the host dresses its person by it.
+  virtual OutfitNow Outfit(int item) const { return {}; }
+  // Puts the person's own character in an outfit, counted from 1.
+  virtual void SetOwnOutfit(int outfit) {}
   // The weathers Knob::WorldWeather chooses from, by their place in this list (`value` is that place).
   virtual std::vector<DropdownOption> Weathers() const { return {}; }
   virtual bool SetCalm(bool on, std::string* error) {
@@ -656,6 +669,11 @@ class DirectorUi {
   // frame; empty when it was not.
   const Rect& clear_button() const { return clear_rect_; }
   const Rect& mission_button() const { return mission_rect_; }
+  // The outfit choice drawn last (the Actor page's, or the World page's for the person's own
+  // character): its list, and the buttons that step back and forth. Empty when none was drawn.
+  const Rect& outfit_list() const { return outfit_rect_; }
+  const Rect& outfit_previous() const { return outfit_prev_rect_; }
+  const Rect& outfit_next() const { return outfit_next_rect_; }
   // The rows of the picked clip's timing on the Actor page (DrawClipTiming), where they were drawn in
   // the last frame; empty when they were not.
   const ClipTimingBoxes& clip_timing() const { return clip_boxes_; }
@@ -1196,6 +1214,13 @@ class DirectorUi {
   void DrawSpeedRamp();
   void DrawClearLevel();
   void DrawMissionHold();
+  // An outfit choice: a list of them, and a step back and forth under it. True, with the choice,
+  // when the person chose another. `who` names whose it is in the tips.
+  bool OutfitRows(const char* id, const OutfitNow& now, int current, const std::string& who, int* chosen);
+  void DrawOwnOutfit();
+  Rect outfit_rect_;
+  Rect outfit_prev_rect_;
+  Rect outfit_next_rect_;
   Rect mission_rect_;                  // World > Level's mission button in the last frame; empty when not drawn
   Rect clear_rect_;                    // the button in the last frame; empty when it was not drawn
   bool clear_armed_ = false;           // clicked once: the next click on it takes them away

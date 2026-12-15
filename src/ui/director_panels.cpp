@@ -911,6 +911,7 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
 
 void DirectorUi::DrawPage(Page page) {
   ImDrawList* list = ImGui::GetWindowDrawList();
+  outfit_rect_ = outfit_prev_rect_ = outfit_next_rect_ = Rect{};
 
   // Labels take the room the longest one on the page needs, within limits: the controls keep
   // more than half of the row.
@@ -981,6 +982,7 @@ void DirectorUi::DrawPage(Page page) {
     }
     any = true;
     DrawKnobRow(i, true);
+    if (row.knob == Knob::WorldOwnSoldier) DrawOwnOutfit();
   }
   // The camera page ends with its path (how the camera comes to a key and leaves it) and the actor it
   // works with, below it so that the path's controls stay where they were.
@@ -1217,6 +1219,65 @@ void DirectorUi::DrawMissionHold() {
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
+
+// An outfit has no name in the game, only its place among its model's: the list counts them, and
+// the two buttons under it step through them, which is how a person finds one (seen in GTA VI,
+// 2026-12-15: 272 on one model).
+bool DirectorUi::OutfitRows(const char* id, const OutfitNow& now, int current, const std::string& who, int* chosen) {
+  std::vector<DropdownOption> options;
+  options.reserve(static_cast<size_t>(now.count) + 1);
+  // Nothing brings the game's own choice back once another is worn, so it is offered only until then.
+  if (current <= 0) options.push_back({0, "The game's own", "As the game dressed " + who});
+  for (int i = 1; i <= now.count; ++i) options.push_back({i, "Outfit " + std::to_string(i), ""});
+  int next = current;
+  bool changed = false;
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float label_width = std::round(row_width_ * label_share_);
+  outfit_rect_ = Rect{at.x + label_width, at.y, row_width_ - label_width, px(28)};
+  if (DropdownField(id, "Outfit", options, current,
+                    "The whole outfit of " + who + ": one of the " + std::to_string(now.count) + " its model has in the game", &next)) {
+    changed = true;
+  }
+  const ImVec2 row = ImGui::GetCursorScreenPos();
+  const float left = row.x + label_width;
+  const float right = row.x + row_width_;
+  const float middle = std::round((left + right) * 0.5f);
+  outfit_prev_rect_ = Rect{left, row.y, middle - px(3) - left, px(26)};
+  outfit_next_rect_ = Rect{middle + px(3), row.y, right - middle - px(3), px(26)};
+  ImGui::PushID(id);
+  if (TextButton("##outfit-previous", "Previous", ImVec2(left, row.y), ImVec2(middle - px(3), row.y + px(26)),
+                 "The outfit before this one")) {
+    next = current <= 1 ? now.count : current - 1;
+    changed = true;
+  }
+  if (TextButton("##outfit-next", "Next", ImVec2(middle + px(3), row.y), ImVec2(right, row.y + px(26)),
+                 "The outfit after this one")) {
+    next = current >= now.count ? 1 : current + 1;
+    changed = true;
+  }
+  ImGui::PopID();
+  ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + px(32)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+  if (!now.note.empty()) {
+    const ImVec2 note_at = ImGui::GetCursorScreenPos();
+    Note(fonts_.caption, note_at.x, note_at.y, row_width_, now.note.c_str());
+    ImGui::Dummy(ImVec2(row_width_, px(6)));
+  }
+  if (changed && chosen) *chosen = next;
+  return changed && next != current;
+}
+
+// The person's own character's outfit, under its switch on the World page.
+void DirectorUi::DrawOwnOutfit() {
+  const OutfitNow now = host_->Outfit(0);
+  if (now.count <= 0) return;
+  int chosen = now.worn;
+  if (OutfitRows("own-outfit", now, now.worn, "your character", &chosen)) {
+    host_->SetOwnOutfit(chosen);
+    Notify("Your character changes into outfit " + std::to_string(chosen) + ".", 1);
+  }
+}
+
 void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   const KnobRow& row = kRows[index];
   ImDrawList* list = ImGui::GetWindowDrawList();
@@ -1741,6 +1802,18 @@ void DirectorUi::DrawActorPage() {
   if (ToggleField("Visible", &visible)) {
     if (Item* item = doc_->EditItem(id, visible ? "Show actor" : "Hide actor")) item->hidden = !visible;
     host_->Recast();
+  }
+
+  // Which of its model's outfits the actor wears: the film's, so it comes back with the film.
+  if (here) {
+    const OutfitNow outfit = host_->Outfit(id);
+    if (outfit.count > 0) {
+      const int current = std::min(chosen->outfit, outfit.count);
+      int next = current;
+      if (OutfitRows("actor-outfit", outfit, current, name, &next)) {
+        if (Item* item = doc_->EditItem(id, "Change " + name + "'s outfit")) item->outfit = next;
+      }
+    }
   }
 
   if (picks_.size() > 1) {

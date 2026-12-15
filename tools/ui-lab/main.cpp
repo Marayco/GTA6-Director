@@ -1047,6 +1047,21 @@ class LabHost : public ui::Host {
     now.wish = now.held = settings_.hold_mission;
     return now;
   }
+  int outfits_ = 0;              // the stand-in's people each have this many outfits to choose from
+  int own_outfit_ = 0;           // the one the person's own character wears; 0 as the game dressed it
+  ui::OutfitNow Outfit(int item) const override {
+    ui::OutfitNow now;
+    now.count = outfits_;
+    if (item == 0) {
+      now.worn = own_outfit_;
+    } else if (film_) {
+      for (const Item& one : film_->shot().items) {
+        if (one.id == item) now.worn = std::min(one.outfit, outfits_);
+      }
+    }
+    return now;
+  }
+  void SetOwnOutfit(int outfit) override { own_outfit_ = outfit; }
   bool ClearLevel(std::string* error) override {
     if (level_soldiers_ < 0 || clearing_ > 0 || clear_refused_) {
       *error = "The game is at work on its soldiers: try again in a moment";
@@ -1427,12 +1442,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "world-level-refused") host->clear_refused_ = true;
   // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
   if (state == "world-mission") host->mission_can_ = true;
+  // "world-outfits", "actor-outfits": the stand-in's people have five outfits each to choose from.
+  if (state == "world-outfits" || state == "actor-outfits") host->outfits_ = 5;
   // "world-level-calm": the calm stage switched on before the editor's first frame, as a command does.
   if (state == "world-level-calm") {
     std::string error;
     host->SetCalm(true, &error);
   }
-  if (state == "actor" || state == "actors") {
+  if (state == "actor" || state == "actors" || state == "actor-outfits") {
     // Two actors taken into the film, the second hidden on its page; the selection stays on the
     // camera, as adding one leaves it.
     const int selected = doc->selected_id();
@@ -1482,7 +1499,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->view_.pitch = -0.12f;
     host->view_.roll = 0.0f;
   }
-  if (state == "actor" || state == "actor-empty" || state == "actor-mark" || state == "actor-walk" || state == "actor-walk-keys" || state == "actor-walk-death") editor->ShowPage(ui::DirectorUi::Page::Actor);
+  if (state == "actor" || state == "actor-outfits" || state == "actor-empty" || state == "actor-mark" || state == "actor-walk" || state == "actor-walk-keys" || state == "actor-walk-death") editor->ShowPage(ui::DirectorUi::Page::Actor);
   // Cameras that work with an actor (core/camera_rig.h), on the Camera page: Actor 1 on a mark ahead of
   // Camera 1's keys, Actor 2 without one. "camera-watch", "camera-follow", "camera-eyes": Camera 1 works
   // with Actor 1 so. "camera-rig-own": the actors are there, the camera is its own. "camera-rig-empty":
@@ -2305,6 +2322,11 @@ int wmain(int argc, wchar_t** argv) {
           // And its actors, with what the editor and the stand-in for the game are doing about a
           // new one: the catalog, the booth, the soldiers made, what an undo and a redo would do.
           const auto flag = [](bool on) { return on ? "true" : "false"; };
+          // The outfit of each actor of the film, in the film's order.
+          std::string outfits;
+          for (const Item& item : document.shot().items) {
+            if (item.kind == ItemKind::Actor) outfits += (outfits.empty() ? "" : ",") + std::to_string(item.outfit);
+          }
           // Where things stood in the last frame, as x, y, width and height in pixels.
           const auto place = [](const Rect& r) {
             char text[96];
@@ -2323,7 +2345,10 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"timeline_at\":" + place(laid.timeline) + ",\"picture_at\":" + place(laid.picture) +
                                      ",\"top_at\":" + place(laid.top) + ",\"cursor\":\"" + CursorName(ImGui::GetMouseCursor()) +
                                      "\",\"catalog_listed\":" + std::to_string(editor.catalog_listed()) +
-                                     ",\"catalog_search\":\"" + editor.catalog_search() + "\"";
+                                     ",\"catalog_search\":\"" + editor.catalog_search() + "\"" +
+                                     ",\"outfit_at\":" + place(editor.outfit_list()) + ",\"outfit_previous_at\":" +
+                                     place(editor.outfit_previous()) + ",\"outfit_next_at\":" + place(editor.outfit_next()) +
+                                     ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

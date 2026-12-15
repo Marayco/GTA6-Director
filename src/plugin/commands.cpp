@@ -26,6 +26,7 @@
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/looks.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
@@ -981,6 +982,75 @@ std::string ActorCommand(const Tokens& t) {
   return protocol::Error(usage);
 }
 
+// look <player|actor id>: how many looks (whole outfits) its model has and how the last ask went |
+// look <player|actor id> wear <n> [model]: puts look n on, of another model when one is named |
+// look model <name>: how many looks a model has.
+std::string LookCommand(const Tokens& t) {
+  const std::string usage = "usage: look <player|actor id> | look <player|actor id> wear <n> [model] | look model <name>";
+  if (t.size() < 2) return protocol::Error(usage);
+  std::string error;
+  if (t[1] == "model" && t.size() == 3) {
+    int count = -1;
+    std::string why;
+    if (!script_tick::Run([&] { count = looks::CountOf(ModelKey(t[2]), &why); }, kTickWaitMs, &error)) return protocol::Error(error);
+    if (count < 0) return protocol::Error(why);
+    return Reply().Bool("ok", true).Str("model", t[2]).U64("looks", static_cast<uint64_t>(count)).Done();
+  }
+  const bool player = t[1] == "player";
+  uint64_t id = 0;
+  actors::Actor actor;
+  if (!player && (!protocol::ParseU64(t[1], &id) || !actors::Find(id, &actor))) return protocol::Error("no such actor");
+  natives::Entity ped = actor.ped;
+  if (t.size() == 2) {
+    int count = -1;
+    std::string why;
+    if (!script_tick::Run(
+            [&] {
+              if (player) ped = game::Player();
+              count = looks::Count(ped, &why);
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    if (count < 0) return protocol::Error(why);
+    const looks::Worn worn = looks::Of(ped);
+    return Reply()
+        .Bool("ok", true)
+        .U64("looks", static_cast<uint64_t>(count))
+        .Raw("worn", std::to_string(worn.index))
+        .Bool("busy", worn.busy)
+        .Bool("failed", worn.failed)
+        .Str("note", worn.note)
+        .Raw("seconds", Number(worn.seconds))
+        .Done();
+  }
+  uint64_t index = 0;
+  if ((t.size() == 4 || t.size() == 5) && t[2] == "wear" && protocol::ParseU64(t[3], &index)) {
+    const uint64_t donor = t.size() == 5 ? ModelKey(t[4]) : 0;
+    bool asked = false;
+    std::string why;
+    if (!script_tick::Run(
+            [&] {
+              if (player) ped = game::Player();
+              asked = looks::Wear(ped, static_cast<int>(index), donor, &why);
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    if (!asked) return protocol::Error(why);
+    // The look's files come from disk the first time: wait for the answer, as `actor make` does.
+    for (int i = 0; i < 120; ++i) {
+      Sleep(100);
+      const looks::Worn worn = looks::Of(ped);
+      if (worn.busy) continue;
+      if (worn.failed) return protocol::Error(worn.note);
+      return Reply().Bool("ok", true).U64("worn", index).Raw("seconds", Number(worn.seconds)).Done();
+    }
+    return protocol::Error("the look did not go on within 12 seconds");
+  }
+  return protocol::Error(usage);
+}
+
 // --- the director ----------------------------------------------------------------------------------
 
 std::string FlightJson() {
@@ -1700,6 +1770,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "game") return GameCommand(t);
   if (name == "cam") return CamCommand(t);
   if (name == "actor") return ActorCommand(t);
+  if (name == "look") return LookCommand(t);
   if (name == "freecam") return FreeCamCommand(t);
   if (name == "ui") return UiCommand(t);
   if (name == "film") return FilmCommand(t);

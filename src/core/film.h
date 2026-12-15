@@ -114,6 +114,10 @@ struct Item {
   int aim_target = 0;
   bool aim_has_point = false;
   float aim_point[3] = {0, 0, 0};
+  // An actor's outfit: which of the whole outfits its model has it wears, counted from 1; 0 leaves it
+  // as the game dressed it. Only a game whose people have outfits to choose from uses it (GTA VI:
+  // a model's looks, plugin/looks.h).
+  int outfit = 0;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

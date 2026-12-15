@@ -36,6 +36,7 @@
 #include "plugin/game.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/looks.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -285,8 +286,20 @@ struct Lease {
   float mark[3] = {};
   float heading = 0;          // radians
   bool visible = true;
+  int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
+  int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+
+// The person's own character's outfit (World page). Kept for the ped the game has now: a new ped
+// (a load, a switch of character) is as the game dressed it.
+struct OwnOutfit {
+  natives::Entity ped;
+  int count = -1;             // how many outfits its model has; below 0 until it has been asked
+  int wish = 0;               // the one the person chose, from 1; 0 for none
+  int told = 0;
+};
+OwnOutfit g_own_outfit;
 std::set<int> g_failed;                   // actors whose ped could not be made: not asked for again
 
 // The ped being made: for the editor (it makes the actor of it when it is there), or for an actor
@@ -315,6 +328,11 @@ std::string Sentence(std::string text) {
   text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
   if (text.back() != '.') text += '.';
   return text;
+}
+
+// What the editor shows of an outfit on its way: why the last one did not go on.
+std::string OutfitNote(const looks::Worn& worn) {
+  return worn.failed ? Sentence("The outfit did not go on: " + worn.note) : std::string();
 }
 
 // The ask under way has ended: the ped is the editor's to give, or the actor's it was made for.
@@ -625,6 +643,27 @@ class GtaHost : public ui::Host {
     return weathers;
   }
 
+  ui::OutfitNow Outfit(int item) const override {
+    ui::OutfitNow now;
+    looks::Worn worn;
+    if (item == 0) {
+      now.count = std::max(0, g_own_outfit.count);
+      now.worn = g_own_outfit.wish;
+      if (g_own_outfit.ped.valid()) worn = looks::Of(g_own_outfit.ped);
+    } else {
+      const auto lease = g_leases.find(item);
+      actors::Actor actor;
+      if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor)) return now;
+      now.count = std::max(0, lease->second.outfits);
+      now.worn = lease->second.outfit_told;
+      worn = looks::Of(actor.ped);
+    }
+    now.busy = worn.busy;
+    now.note = OutfitNote(worn);
+    return now;
+  }
+  void SetOwnOutfit(int outfit) override { g_own_outfit.wish = std::max(0, outfit); }
+
   ui::MissionNow MissionState() const override {
     const mission::State state = mission::Get();
     ui::MissionNow now;
@@ -908,6 +947,48 @@ void KeepWorld() {
   KeepSky();
 }
 
+// On the script thread: each actor's ped in the outfit its actor has in the film, and the person's
+// own character in the one the World page chose. An actor whose outfit goes back to the game's own
+// (an undo) gets a new ped, which the game dresses.
+void KeepOutfits() {
+  if (!looks::Ready(nullptr)) return;
+  std::vector<int> remade;
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const Item* item = ActorItem(item_id);
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (lease.outfits < 0) lease.outfits = std::max(0, looks::Count(actor.ped, nullptr));
+    const int wish = std::min(item->outfit, lease.outfits);
+    if (wish == lease.outfit_told) continue;
+    if (wish == 0) {
+      remade.push_back(item_id);
+      continue;
+    }
+    std::string error;
+    if (!looks::Wear(actor.ped, wish - 1, 0, &error)) log::Line("cast: actor %d's outfit %d: %s", item_id, wish, error.c_str());
+    lease.outfit_told = wish;
+  }
+  for (int item_id : remade) {
+    const auto lease = g_leases.find(item_id);
+    actors::Remove(lease->second.actor);
+    g_leases.erase(lease);
+    log::Line("cast: actor %d is made again, as the game dresses it", item_id);
+  }
+
+  OwnOutfit& own = g_own_outfit;
+  const natives::Entity player = game::Player();
+  if (player.a != own.ped.a || player.b != own.ped.b) {
+    own = OwnOutfit();
+    own.ped = player;
+  }
+  if (!player.valid()) return;
+  if (own.count < 0) own.count = std::max(0, looks::Count(player, nullptr));
+  if (own.wish == own.told || own.wish <= 0 || own.wish > own.count) return;
+  std::string error;
+  if (!looks::Wear(player, own.wish - 1, 0, &error)) log::Line("outfit: your character's outfit %d: %s", own.wish, error.c_str());
+  own.told = own.wish;
+}
+
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
 // keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
 // depth of field on. The game is told when something changed, and once for a new camera.
@@ -975,6 +1056,7 @@ void Tick(float seconds) {
   KeepWorld();
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepCast();
+  KeepOutfits();
   Apply();
   KeepLens();
 }
