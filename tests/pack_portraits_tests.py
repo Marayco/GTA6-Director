@@ -89,7 +89,7 @@ def test_pictures_are_packed_in_name_order() -> None:
             print(done.stdout, done.stderr)
             return
         magic, version, width, height, pictures, left_over = read_pack(out)
-        check("magic", magic == b"GTA6DPORT")
+        check("magic", magic == b"GTA6PORT")
         check("version 1", version == 1)
         check("a picture's size", (width, height) == (WIDTH, HEIGHT))
         check("two pictures, nothing after them", len(pictures) == 2 and left_over == 0)
@@ -145,7 +145,7 @@ def test_no_pictures_make_a_pack_of_none() -> None:
             print(done.stdout, done.stderr)
             return
         magic, version, width, height, pictures, left_over = read_pack(out)
-        check("a pack of none", magic == b"GTA6DPORT" and version == 1 and (width, height) == (WIDTH, HEIGHT) and not pictures and left_over == 0)
+        check("a pack of none", magic == b"GTA6PORT" and version == 1 and (width, height) == (WIDTH, HEIGHT) and not pictures and left_over == 0)
 
 
 def test_a_picture_of_another_size_fails_the_build() -> None:

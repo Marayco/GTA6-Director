@@ -61,18 +61,35 @@ void TestTheCameraPathKeys() {
   CHECK(Press(keys, kF4) == DirectorAction::StopPath);
 }
 
-void TestTheFreeCameraHasTwoKeys() {
-  CHECK(Press(Keymap(), kF8) == DirectorAction::ToggleFreeCamera);
-  CHECK(Press(Keymap(), kF2) == DirectorAction::ToggleFreeCamera);
+// A keymap with one more key given, as the person gives it in Settings > Keys.
+Keymap WithKey(const char* id, int key) {
+  Keymap keys;
+  Chord chord;
+  chord.key = key;
+  keys.Set(id, 0, chord);
+  return keys;
 }
 
-void TestF7SwitchesWhoseEyesTheGameTakesForThePlayers() { CHECK(Press(Keymap(), kF7) == DirectorAction::ToggleEyes); }
+// F2 alone: F5 to F10 belong to the layer that runs the game, and a press of one of them is not the
+// director's.
+void TestTheFreeCameraHasOneKey() {
+  CHECK(Press(Keymap(), kF2) == DirectorAction::ToggleFreeCamera);
+  CHECK(Press(Keymap(), kF8) == DirectorAction::None);
+  CHECK(Press(Keymap(), kF7) == DirectorAction::None);
+  CHECK(Press(Keymap(), kF6) == DirectorAction::None);
+}
 
-// Record mode: F6 starts a take in first person, and ends it, back in the free camera.
-void TestF6StartsAndStopsATake() {
-  CHECK(Press(Keymap(), kF6) == DirectorAction::Record);
-  CHECK(At(Where::Editor, Keymap(), Of(kF6)) == DirectorAction::Record);
-  CHECK(At(Where::Flying, Keymap(), Of(kF6)) == DirectorAction::Record);
+void TestAKeyGivenToTheEyesSwitchesThem() {
+  CHECK(Press(WithKey("eyes", kF7), kF7) == DirectorAction::ToggleEyes);
+}
+
+// Record mode: its key, once given one, starts a take in first person, and ends it, back in the
+// free camera.
+void TestTheRecordKeyStartsAndStopsATake() {
+  const Keymap keys = WithKey("record", kF6);
+  CHECK(Press(keys, kF6) == DirectorAction::Record);
+  CHECK(At(Where::Editor, keys, Of(kF6)) == DirectorAction::Record);
+  CHECK(At(Where::Flying, keys, Of(kF6)) == DirectorAction::Record);
   CHECK(DirectorActionForBinding("record") == DirectorAction::Record);
   CHECK(DirectorKeyActs(DirectorAction::Record, true, true, false));
   CHECK(DirectorKeyActs(DirectorAction::Record, false, false, false));
@@ -108,7 +125,10 @@ void TestEveryActionHasADefaultKey() {
   for (int action = 1; action < kActions; ++action) {
     if (action == static_cast<int>(DirectorAction::ToggleEditor)) continue;
     CHECK(seen[action]);
-    if (action != static_cast<int>(DirectorAction::FreezeWorld)) CHECK(keyed[action]);
+    const bool keyless = action == static_cast<int>(DirectorAction::FreezeWorld) ||
+                         action == static_cast<int>(DirectorAction::ToggleEyes) ||
+                         action == static_cast<int>(DirectorAction::Record);
+    if (!keyless) CHECK(keyed[action]);
   }
   CHECK(!seen[static_cast<int>(DirectorAction::ToggleEditor)]);
   CHECK(!keyed[static_cast<int>(DirectorAction::FreezeWorld)]);
@@ -164,7 +184,7 @@ void TestWhereAKeyIsPressedDecidesWhoseItIs() {
   for (const Where where : {Where::NoEditor, Where::Editor, Where::Flying}) {
     CHECK(At(where, keys, Of('N')) == DirectorAction::PlayPause);
     CHECK(At(where, keys, Of(kF3)) == DirectorAction::PlayPath);
-    CHECK(At(where, keys, Of(kF8)) == DirectorAction::ToggleFreeCamera);
+    CHECK(At(where, keys, Of(kF2)) == DirectorAction::ToggleFreeCamera);
   }
 }
 
@@ -270,9 +290,9 @@ int main() {
   TestFreezingTheWorldHasNoKeyUntilGivenOne();
   TestTheArrowsChangeTheSpeedOfTime();
   TestTheCameraPathKeys();
-  TestTheFreeCameraHasTwoKeys();
-  TestF7SwitchesWhoseEyesTheGameTakesForThePlayers();
-  TestF6StartsAndStopsATake();
+  TestTheFreeCameraHasOneKey();
+  TestAKeyGivenToTheEyesSwitchesThem();
+  TestTheRecordKeyStartsAndStopsATake();
   TestTabDoesNothing();
   TestTheFlightAndEditorKeysAreNotDirectorKeys();
   TestEveryActionHasADefaultKey();

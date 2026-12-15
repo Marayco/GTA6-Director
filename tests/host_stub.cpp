@@ -27,7 +27,7 @@
 
 extern "C" {
 __declspec(dllexport) volatile float g_value = 1.0f;
-__declspec(dllexport) volatile char g_marker[17] = "GTA6D-STUB-MARKER";
+__declspec(dllexport) volatile char g_marker[18] = "GTA6D-STUB-MARKER";
 __declspec(dllexport) volatile unsigned long long g_ticks = 0;
 __declspec(dllexport) volatile unsigned long g_add_thread = 0;
 __declspec(dllexport) volatile unsigned long long g_object_total = 0;

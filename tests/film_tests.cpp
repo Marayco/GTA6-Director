@@ -461,7 +461,7 @@ void TestPlayingAStretch() {
 }
 
 void TestTheCinematicCamera() {
-  // A camera with a path to play, three keys or more, that is not hidden: the selection
+  // A camera with a path to play, two keys or more, that is not hidden: the selection
   // first, then the camera the picture is seen through, then the first in the shot.
   Shot shot = TwoShots().shots[0];
   shot.items[1].keys = {0, 30, 60};                   // A cam, id 3
@@ -475,7 +475,10 @@ void TestTheCinematicCamera() {
   CHECK(camera && camera->id == 9);
   camera = CinematicCamera(shot, 2);                  // an actor selected: the camera seen through
   CHECK(camera && camera->id == 3);
-  shot.items[1].keys = {0, 60};                       // A cam has two keys: not enough to play
+  shot.items[1].keys = {0, 60};                       // two keys are a move: enough to play
+  camera = CinematicCamera(shot, 3);
+  CHECK(camera && camera->id == 3);
+  shot.items[1].keys = {60};                          // A cam has one key: nothing to play
   camera = CinematicCamera(shot, 3);
   CHECK(camera && camera->id == 9);
   shot.items[2].hidden = true;
@@ -484,8 +487,11 @@ void TestTheCinematicCamera() {
 }
 
 void TestPlayingTheCinematic() {
-  Document doc(TwoShots());                           // A cam, id 3, has keys at 0 and 60
-  CHECK(!doc.PlayCinematic() && !doc.playing());      // two keys: nothing to play yet
+  Film one_key = TwoShots();
+  one_key.shots[0].items[1].keys = {60};
+  Document short_doc(one_key);
+  CHECK(!short_doc.PlayCinematic() && !short_doc.playing());   // one key: nothing to play yet
+  Document doc(TwoShots());                           // A cam, id 3, has keys at 0 and 60: a move
   doc.SetPlayhead(30);
   CHECK(doc.KeyCamera(3, Seen(2)));                   // a third
   doc.Select(2);                                      // the actor

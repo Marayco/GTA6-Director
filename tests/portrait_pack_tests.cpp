@@ -20,11 +20,11 @@ void Put32(std::vector<uint8_t>* out, uint32_t value) {
   for (int i = 0; i < 4; ++i) out->push_back(static_cast<uint8_t>(value >> (8 * i)));
 }
 
-// The file as scripts/pack-portraits.ps1 writes it, byte for byte: "GTA6DPORT", the version, how
+// The file as scripts/pack-portraits.ps1 writes it, byte for byte: "GTA6PORT", the version, how
 // many, a picture's width and height, then each picture's name (its length first) and its pixels.
 std::vector<uint8_t> Header(uint32_t count, uint32_t version = 1, uint32_t width = kPortraitWidth,
                             uint32_t height = kPortraitHeight) {
-  std::vector<uint8_t> out = {'B', 'F', '6', 'D', 'P', 'O', 'R', 'T'};
+  std::vector<uint8_t> out = {'G', 'T', 'A', '6', 'P', 'O', 'R', 'T'};
   Put32(&out, version);
   Put32(&out, count);
   Put32(&out, width);
@@ -80,7 +80,7 @@ void WhatIsNotAWholePackIsRefused() {
   };
   CHECK(!ReadPortraitPack(nullptr, 0, &read) && read.empty());
   CHECK(refused({}));
-  CHECK(refused({'B', 'F', '6', 'D'}));
+  CHECK(refused({'G', 'T', 'A', '6'}));
 
   std::vector<uint8_t> good = Header(1);
   Picture(&good, "PDAISC_Enemy_Recon_SP", 1, 2, 3);

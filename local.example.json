@@ -1,6 +1,3 @@
 {
-  "xhookRoot": "C:\\path\\to\\xHook",
-  "gameDir": "C:\\path\\to\\Battlefield 6",
-  "machineLock": "",
-  "machineBusyProcesses": []
+  "xhookRoot": "C:\\path\\to\\xHook"
 }

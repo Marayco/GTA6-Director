@@ -16,7 +16,7 @@ namespace {
 constexpr int kLeftMouse = 0x01, kRightMouse = 0x02, kMiddleMouse = 0x04, kMouse4 = 0x05, kMouse5 = 0x06;
 constexpr int kShift = 0x10, kCtrl = 0x11, kAlt = 0x12, kEsc = 0x1B, kSpace = 0x20, kHome = 0x24, kLeft = 0x25,
               kRight = 0x27, kDel = 0x2E, kLeftWin = 0x5B, kRightWin = 0x5C, kNumPlus = 0x6B, kNumMinus = 0x6D;
-constexpr int kF2 = 0x71, kF3 = 0x72, kF4 = 0x73, kF6 = 0x75, kF7 = 0x76, kF8 = 0x77, kF9 = 0x78, kF11 = 0x7A;
+constexpr int kF2 = 0x71, kF3 = 0x72, kF4 = 0x73, kF5 = 0x74, kF6 = 0x75, kF7 = 0x76, kF8 = 0x77, kF9 = 0x78, kF11 = 0x7A;
 constexpr int kPlus = 0xBB, kComma = 0xBC, kMinus = 0xBD;
 
 Chord Key(int key, bool ctrl = false, bool shift = false, bool alt = false) {
@@ -290,8 +290,9 @@ void TestABindingIsFoundByItsId() {
     CHECK(freeze->chords[0] == Chord() && freeze->chords[1] == Chord());   // no key until given one
   }
   CHECK(keymap.Find("no-such-binding") == nullptr);
-  CHECK(keymap.Get("free-camera") == Key(kF8));
-  CHECK(keymap.Get("free-camera", 1) == Key(kF2));
+  CHECK(keymap.Get("free-camera") == Key(kF2));
+  CHECK(keymap.Get("free-camera", 1) == Chord());
+  CHECK(keymap.Get("fly-up", 1) == Key('E'));
   CHECK(keymap.Get("pause", 1) == Chord());           // no second chord
   CHECK(keymap.Get("free-camera", 2) == Chord());
   CHECK(keymap.Get("free-camera", -1) == Chord());
@@ -308,8 +309,9 @@ void TestAPressMatchesWithTheSameModifiers() {
   CHECK(keymap.Matches("pause", Key('N')));
   CHECK(!keymap.Matches("pause", Key('N', true)));    // Ctrl+N is a new film
   CHECK(keymap.Matches("new-film", Key('N', true)));
-  CHECK(keymap.Matches("free-camera", Key(kF8)));
-  CHECK(keymap.Matches("free-camera", Key(kF2)));      // the second chord
+  CHECK(keymap.Matches("free-camera", Key(kF2)));
+  CHECK(!keymap.Matches("free-camera", Key(kF8)));     // the layer's own key (its vehicle camera), never the director's
+  CHECK(keymap.Matches("fly-up", Key('E')));           // the second chord
   CHECK(!keymap.Matches("free-camera", Key(kF3)));
   CHECK(!keymap.Matches("no-such-binding", Key(kF8)));
   CHECK(!keymap.Matches("pause", Chord()));
@@ -351,10 +353,10 @@ void TestSetGivesASlotAChord() {
 
 void TestSettingAChordTheOtherSlotHasMovesIt() {
   Keymap keymap;
-  CHECK(keymap.Set("free-camera", 1, Key(kF8)));
-  CHECK(keymap.Get("free-camera", 0) == Chord() && keymap.Get("free-camera", 1) == Key(kF8));
-  CHECK(keymap.Set("free-camera", 0, Key(kF8)));
-  CHECK(keymap.Get("free-camera", 0) == Key(kF8) && keymap.Get("free-camera", 1) == Chord());
+  CHECK(keymap.Set("free-camera", 1, Key(kF2)));
+  CHECK(keymap.Get("free-camera", 0) == Chord() && keymap.Get("free-camera", 1) == Key(kF2));
+  CHECK(keymap.Set("free-camera", 0, Key(kF2)));
+  CHECK(keymap.Get("free-camera", 0) == Key(kF2) && keymap.Get("free-camera", 1) == Chord());
   // Over the chord that was there: E moves to the first slot, and Space is gone.
   CHECK(keymap.Set("fly-up", 0, Key('E')));
   CHECK(keymap.Get("fly-up", 0) == Key('E') && keymap.Get("fly-up", 1) == Chord());
@@ -445,14 +447,14 @@ void TestARefusedSetChangesNothing() {
 void TestClearEmptiesOneSlot() {
   Keymap keymap;
   const uint64_t at_start = keymap.revision();
-  keymap.Clear("free-camera", 1);
-  CHECK(keymap.Get("free-camera", 0) == Key(kF8) && keymap.Get("free-camera", 1) == Chord());
+  keymap.Clear("fly-up", 1);
+  CHECK(keymap.Get("fly-up", 0) == Key(kSpace) && keymap.Get("fly-up", 1) == Chord());
   CHECK(keymap.revision() == at_start + 1);
-  CHECK(!keymap.IsDefault("free-camera"));
-  keymap.Clear("free-camera", 1);                       // nothing left to clear
-  keymap.Clear("free-camera", 2);
+  CHECK(!keymap.IsDefault("fly-up"));
+  keymap.Clear("fly-up", 1);                            // nothing left to clear
+  keymap.Clear("fly-up", 2);
   keymap.Clear("no-such-binding", 0);
-  CHECK(keymap.Get("free-camera", 0) == Key(kF8));
+  CHECK(keymap.Get("fly-up", 0) == Key(kSpace));
   CHECK(keymap.revision() == at_start + 1);
 }
 
@@ -471,10 +473,10 @@ void TestResetPutsABindingBack() {
 void TestResetTakesItsDefaultsBack() {
   Keymap keymap;
   std::string taken;
-  CHECK(keymap.Set("pause", 0, Key(kF8), &taken));
+  CHECK(keymap.Set("pause", 0, Key(kF2), &taken));
   CHECK(taken == "free-camera");
   keymap.Reset("free-camera");
-  CHECK(keymap.Get("free-camera", 0) == Key(kF8) && keymap.Get("free-camera", 1) == Key(kF2));
+  CHECK(keymap.Get("free-camera", 0) == Key(kF2) && keymap.Get("free-camera", 1) == Chord());
   CHECK(keymap.Get("pause", 0) == Chord());
   CHECK(keymap.IsDefault("free-camera") && !keymap.IsDefault("pause"));
 }
@@ -495,8 +497,8 @@ void TestResetAllPutsEveryBindingBack() {
 
 void TestTheWatcherPollsTheDirectorKeysAndThePressedFlightKeys() {
   const Keymap keymap;
-  const std::vector<int> expected = {kF8,  kF2,      'N',    kF3,       kF4,          kF7, kF6,  'R',
-                                     kPlus, kNumPlus, kMinus, kNumMinus, kMiddleMouse, 'L', kLeft, kRight};
+  const std::vector<int> expected = {kF2,      'N',    kF3,       kF4,          'R', kPlus,
+                                     kNumPlus, kMinus, kNumMinus, kMiddleMouse, 'L', kLeft, kRight};
   const std::vector<int> keys = keymap.PressedKeys();
   CHECK(keys == expected);
   // The held flight keys are read while flying, not polled for presses.
@@ -529,7 +531,7 @@ void TestTheRevisionMovesOnlyWhenSomethingChanges() {
   CHECK(keymap.revision() == at_start);
   CHECK(keymap.Set("pause", 0, Key('M')));
   CHECK(keymap.revision() == at_start + 1);
-  CHECK(keymap.Set("free-camera", 1, Key(kF8)));        // a move changes two slots: one step
+  CHECK(keymap.Set("free-camera", 1, Key(kF2)));        // a move changes two slots: one step
   CHECK(keymap.revision() == at_start + 2);
   CHECK(keymap.Set("pause", 1, Key(kF3)));             // taken from another binding: one step
   CHECK(keymap.revision() == at_start + 3);
@@ -569,7 +571,11 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(keymap.bindings().size() == defaults.size());
   CHECK(keymap.Get("camera-view") == Key('V'));   // look through the film's camera, or fly your own
   CHECK(keymap.Get("pause") == Key('N') && keymap.Get("cinematic") == Key(kF3) && keymap.Get("stop") == Key(kF4));
-  CHECK(keymap.Get("eyes") == Key(kF7));
+  // No key of the director's is one the layer that runs the game has for itself (F5 to F10).
+  CHECK(keymap.Get("eyes") == Chord() && keymap.Get("record") == Chord());
+  for (const KeyBinding& binding : defaults) {
+    for (const Chord& chord : binding.chords) CHECK(chord.key < kF5 || chord.key > kF5 + 5);
+  }
   CHECK(keymap.Get("fly-down", 0) == Key(kCtrl) && keymap.Get("fly-down", 1) == Key('Q'));   // the key, no flag
   CHECK(keymap.Get("fly-up", 0) == Key(kSpace) && keymap.Get("fly-up", 1) == Key('E'));
   CHECK(keymap.Get("fly-fast") == Key(kShift) && keymap.Get("fly-slow") == Key(kAlt));
@@ -604,8 +610,10 @@ void TestEveryDefaultCanBeShownAndBound() {
     CHECK(!binding.id.empty() && !binding.title.empty());
     CHECK(!binding.held || binding.scope == KeyScope::Flight);
     // Each has a key to begin with, but freezing the world (N plays and pauses the timeline; the
-    // World page and a key of the person's own choosing freeze the world).
-    CHECK(binding.id == "freeze" ? binding.chords[0].key == 0 : binding.chords[0].key != 0);
+    // World page and a key of the person's own choosing freeze the world), and the two this game
+    // has nothing behind yet.
+    const bool keyless = binding.id == "freeze" || binding.id == "eyes" || binding.id == "record";
+    CHECK(keyless ? binding.chords[0].key == 0 : binding.chords[0].key != 0);
     for (const Chord& chord : binding.chords) {
       if (chord.key == 0) continue;
       CHECK(CanBind(binding, chord));
@@ -628,7 +636,7 @@ void TestTheDefaultsHaveNoClashWhereScopesMeet() {
     const KeyBinding& a = defaults[i];
     // Every binding has a key, but freezing the world, which waits for the person to give it one.
     if (a.chords[0].key == 0) {
-      CHECK(a.id == "freeze" && a.chords[1].key == 0);
+      CHECK((a.id == "freeze" || a.id == "eyes" || a.id == "record") && a.chords[1].key == 0);
     } else {
       CHECK(a.chords[0] != a.chords[1]);
     }

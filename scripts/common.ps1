@@ -1,7 +1,7 @@
 # Shared helpers for the GTA6 Director scripts. Dot-source this file.
 #
-# Machine-specific values (game folder, xHook checkout, shared machine lock) live in
-# local.json at the repository root, which git ignores. local.example.json documents the keys.
+# Machine-specific values (the xHook checkout) live in local.json at the repository root, which
+# git ignores. local.example.json documents the keys.
 
 $script:Gta6Root = Split-Path -Parent $PSScriptRoot
 

@@ -7,7 +7,7 @@
 // cards of "Select your actor" have their pictures from the first time it opens.
 //
 // The pack, every number little-endian:
-//   "GTA6DPORT"                        8 bytes
+//   "GTA6PORT"                        8 bytes
 //   version (1), count                2 x u32
 //   width, height of one picture      2 x u32: core/portrait.h kPortraitWidth and kPortraitHeight
 //   count times: name length (u32), the name, width x height pixels of 3 bytes each: blue, green,

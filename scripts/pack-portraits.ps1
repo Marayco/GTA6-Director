@@ -29,7 +29,7 @@ if (Test-Path -LiteralPath $Source -PathType Container) {
 
 $stream = New-Object System.IO.MemoryStream
 $writer = New-Object System.IO.BinaryWriter($stream)
-$writer.Write([Text.Encoding]::ASCII.GetBytes('GTA6DPORT'))
+$writer.Write([Text.Encoding]::ASCII.GetBytes('GTA6PORT'))
 $writer.Write([uint32]1)
 $writer.Write([uint32]$names.Length)
 $writer.Write([uint32]$Width)

@@ -7,7 +7,7 @@
 namespace gta6d {
 namespace {
 
-constexpr char kMagic[] = {'B', 'F', '6', 'D', 'P', 'O', 'R', 'T'};
+constexpr char kMagic[] = {'G', 'T', 'A', '6', 'P', 'O', 'R', 'T'};
 constexpr uint32_t kVersion = 1;
 constexpr size_t kHeader = sizeof(kMagic) + 4 * 4;
 constexpr size_t kLongestName = 255;

@@ -2,7 +2,7 @@
 #
 #   scripts/build.ps1                       build what is out of date, run all offline tests
 #   scripts/build.ps1 -Target tests         unit tests only
-#   scripts/build.ps1 -Target plugin        plugin DLL only (what `bf6 reload` builds)
+#   scripts/build.ps1 -Target plugin        plugin DLL only (what `gta6 reload` builds)
 #   scripts/build.ps1 -Target ui            the editor interface and its stand-alone lab
 #   scripts/build.ps1 -NoTests              build without running tests
 #   scripts/build.ps1 -Clean                compile and link everything again
@@ -392,7 +392,7 @@ if ($NoTests) { Write-Times; Write-Host 'Build finished (tests not run).' -Foreg
 # order (the C++ tests, the Python tests, the loop test), as soon as it and those before it are done.
 $jobs = New-Object Collections.Generic.List[object]
 if ($wantTests) {
-  $exeCopy = Get-ChildItem -Path (Join-Path $root 're') -Filter 'bf6_sp_*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+  $exeCopy = Get-ChildItem -Path (Join-Path $root 're') -Filter 'game_scarlett_*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   foreach ($exe in $testExes) {
     $line = "`"$exe`""
     if ((Split-Path -Leaf $exe) -eq 'game_build_tests.exe' -and $exeCopy) { $line += " `"$($exeCopy.FullName)`"" }

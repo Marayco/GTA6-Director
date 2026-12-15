@@ -374,7 +374,7 @@ void TheNoteNamesTheFolderItWentTo() {
   const std::string shown = "Documents\\GTA6 Director\\Stills";
   CHECK_EQ(SavedWhere(stills + "\\Still 1.png", stills, shown), "in Documents\\GTA6 Director\\Stills");
   // Case and the kind of slash do not matter on Windows.
-  CHECK_EQ(SavedWhere("c:/users/someone/documents/bf6 director/stills/Still 1.png", stills, shown),
+  CHECK_EQ(SavedWhere("c:/users/someone/documents/gta6 director/stills/Still 1.png", stills, shown),
            "in Documents\\GTA6 Director\\Stills");
   // Anywhere else: that folder, whole.
   CHECK_EQ(SavedWhere("D:\\Renders\\shot.png", stills, shown), "in D:\\Renders");

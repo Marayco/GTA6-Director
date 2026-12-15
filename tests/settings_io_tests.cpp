@@ -70,7 +70,7 @@ void TestTheFileNamesTheKeys() {
   const std::string text = SettingsToText(Settings());
   CHECK(text.find("\"format\": \"gta6-director-settings\"") != std::string::npos);
   CHECK(text.find("\"free-camera\"") != std::string::npos);
-  CHECK(text.find("\"F8\"") != std::string::npos);
+  CHECK(text.find("\"F2\"") != std::string::npos);
   CHECK(text.find("\"Ctrl+Shift+S\"") != std::string::npos);
 }
 
