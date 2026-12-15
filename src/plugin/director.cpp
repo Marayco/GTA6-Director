@@ -23,6 +23,7 @@
 #include "core/fly_camera.h"
 #include "core/image_file.h"
 #include "core/json.h"
+#include "core/lens.h"
 #include "core/look_track.h"
 #include "core/still_settings.h"
 #include "core/video_writer.h"
@@ -243,6 +244,26 @@ bool g_hide_player = false;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 bool g_player_hidden = false;
 
+// The Look page's depth of field: the script camera's lens (game::camera::Lens). The film's keys and
+// its auto-focus go over what the page has, and turn the lens on (KeepLens).
+constexpr float kDofFocus = 5.0f;        // metres
+constexpr float kDofBlur = 0.5f;         // f/2.8 (core/lens.h)
+struct Lens {
+  bool on = false;
+  float focus = kDofFocus;
+  float blur = kDofBlur;
+};
+Lens g_lens;                             // as the Look page has it
+Lens g_lens_now;                         // with the film's keys: what the camera has, and the page shows
+// What the game was last told, and for which camera: a new camera has no lens until it is given one.
+struct LensTold {
+  int camera = -1;
+  bool lens = false;
+  float f_number = 0;
+  float focus = 0;
+};
+LensTold g_lens_told;
+
 // --- the cast: which ped plays which actor of the film --------------------------------------------
 
 struct Lease {
@@ -450,8 +471,13 @@ class GtaHost : public ui::Host {
       case Knob::WorldFrozen:
       case Knob::WorldOwnSoldier:
         return script_tick::Get().hooked;
+      case Knob::LookDof:
+      case Knob::LookDofFocus:
+      case Knob::LookDofBlur:
+        // The lens is the script camera's: there is one while the camera is flown.
+        return fly::Get().flying;
       default:
-        // The Look page and the rest of the World page change nothing in this game yet.
+        // The rest of the Look page and of the World page change nothing in this game yet.
         return false;
     }
   }
@@ -464,6 +490,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed: return g_world_speed;
       case Knob::WorldFrozen: return g_world_frozen ? 1.0f : 0.0f;
       case Knob::WorldOwnSoldier: return g_hide_player ? 0.0f : 1.0f;
+      case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
+      case Knob::LookDofFocus: return g_lens_now.focus;
+      case Knob::LookDofBlur: return g_lens_now.blur;
       default: return 0.0f;
     }
   }
@@ -493,6 +522,15 @@ class GtaHost : public ui::Host {
       case Knob::WorldOwnSoldier:
         g_hide_player = value < 0.5f;
         return;
+      case Knob::LookDof:
+        g_lens.on = g_lens_now.on = value > 0.5f;
+        return;
+      case Knob::LookDofFocus:
+        g_lens.focus = g_lens_now.focus = ClampLookValue(LookChannel::DofFocus, value);
+        return;
+      case Knob::LookDofBlur:
+        g_lens.blur = g_lens_now.blur = ClampLookValue(LookChannel::DofBlur, value);
+        return;
       default:
         return;
     }
@@ -506,6 +544,9 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed: g_world_speed = 1.0f; return;
       case Knob::WorldFrozen: g_world_frozen = false; return;
       case Knob::WorldOwnSoldier: g_hide_player = false; return;
+      case Knob::LookDof: Set(knob, 0.0f); return;
+      case Knob::LookDofFocus: Set(knob, kDofFocus); return;
+      case Knob::LookDofBlur: Set(knob, kDofBlur); return;
       default: return;
     }
   }
@@ -805,6 +846,49 @@ void KeepWorld() {
   }
 }
 
+// On the script thread: the script camera's lens as the Look page has it, and over that as the film
+// keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
+// depth of field on. The game is told when something changed, and once for a new camera.
+void KeepLens() {
+  const int camera = game::camera::Handle();
+  if (camera < 0) {
+    g_lens_told = LensTold();
+    g_lens_now = g_lens;
+    return;
+  }
+  Lens lens = g_lens;
+  const Shot& shot = g_doc->shot();
+  const double frame = g_doc->time();
+  float keyed = 0;
+  if (SampleLookCurve(shot.dof_focus_keys, frame, &keyed)) {
+    lens.focus = ClampLookValue(LookChannel::DofFocus, keyed);
+    lens.on = true;
+  } else if (shot.dof_focus_actor > 0) {
+    const auto lease = g_leases.find(shot.dof_focus_actor);
+    if (lease != g_leases.end() && lease->second.placed) {
+      lens.focus = AutoFocusDistance(fly::Get().position, lease->second.mark);
+      lens.on = true;
+    }
+  }
+  if (SampleLookCurve(shot.dof_blur_keys, frame, &keyed)) {
+    lens.blur = ClampLookValue(LookChannel::DofBlur, keyed);
+    lens.on = true;
+  }
+  g_lens_now = lens;
+  if (g_lens_told.camera != camera) {
+    g_lens_told = LensTold();
+    g_lens_told.camera = camera;
+  }
+  // A camera that never had a lens is left as the game made it: all of its picture sharp.
+  if (!lens.on && !g_lens_told.lens) return;
+  const float f_number = lens.on ? FNumberOfBlur(lens.blur) : kSharpFNumber;
+  if (g_lens_told.lens && g_lens_told.f_number == f_number && (!lens.on || g_lens_told.focus == lens.focus)) return;
+  game::camera::Lens(f_number, lens.focus);
+  g_lens_told.lens = true;
+  g_lens_told.f_number = f_number;
+  g_lens_told.focus = lens.focus;
+}
+
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
 // which the editor's frame holds while it is drawn: a tick that finds the lock taken leaves its
 // seconds to the next tick that gets it, so a playing film still comes as far as it would have.
@@ -830,6 +914,7 @@ void Tick(float seconds) {
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepCast();
   Apply();
+  KeepLens();
 }
 
 // --- stills and videos ---------------------------------------------------------------------------
@@ -1515,6 +1600,7 @@ void FlightEnded() {
         g_told_speed = 1.0f;
         if (g_player_hidden) game::Show(game::Player(), true);
         g_player_hidden = false;
+        g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
       },
       1500, &ignored);
 }
@@ -1663,6 +1749,72 @@ bool TogglePlay() {
   g_doc->TogglePlay();
   Apply();
   return g_doc->playing();
+}
+
+namespace {
+
+// The knobs a command can name.
+struct NamedKnob {
+  const char* name;
+  Knob knob;
+};
+constexpr NamedKnob kNamedKnobs[] = {
+    {"fov", Knob::CameraFov},           {"roll", Knob::CameraRoll},        {"fly-speed", Knob::FlySpeed},
+    {"world-speed", Knob::WorldSpeed},  {"frozen", Knob::WorldFrozen},     {"own-character", Knob::WorldOwnSoldier},
+    {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
+};
+
+}  // namespace
+
+std::vector<KnobNow> Knobs() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<KnobNow> knobs;
+  for (const NamedKnob& named : kNamedKnobs) {
+    knobs.push_back({named.name, g_host.Has(named.knob), g_host.Get(named.knob)});
+  }
+  return knobs;
+}
+
+bool SetKnob(const std::string& name, float value, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const NamedKnob& named : kNamedKnobs) {
+    if (name != named.name) continue;
+    if (!g_host.Has(named.knob)) {
+      *error = name + " cannot be changed now";
+      return false;
+    }
+    g_host.Set(named.knob, value);
+    return true;
+  }
+  *error = "no such knob: " + name;
+  return false;
+}
+
+bool SetLookKey(const std::string& channel, int frame, const float* value, std::string* error) {
+  LookChannel which = LookChannel::DofFocus;
+  if (!LookChannelFromName(channel, &which)) {
+    *error = "no such look channel: " + channel;
+    return false;
+  }
+  if (frame < 0) {
+    *error = "a frame is 0 or above";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  Shot* shot = g_doc->EditShot(value ? "Key look" : "Remove look key");
+  std::vector<LookKey>* keys = which == LookChannel::DofFocus   ? &shot->dof_focus_keys
+                               : which == LookChannel::DofBlur  ? &shot->dof_blur_keys
+                               : which == LookChannel::Exposure ? &shot->exposure_keys
+                                                                : &shot->fade_keys;
+  if (!value) {
+    if (RemoveLookKey(keys, frame)) return true;
+    *error = "no key of " + channel + " at that frame";
+    return false;
+  }
+  if (frame >= shot->length) shot->length = frame + 1;
+  gta6d::SetLookKey(keys, frame, ClampLookValue(which, *value));
+  return true;
 }
 
 bool SetSpeed(float speed, std::string* error) {

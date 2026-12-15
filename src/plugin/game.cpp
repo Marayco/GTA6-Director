@@ -47,6 +47,8 @@ constexpr uint64_t kSetCamActive = 0x9EC7FF3778D6A435ull;
 constexpr uint64_t kSetCamCoord = 0x611B6219061182BEull;
 constexpr uint64_t kSetCamRot = 0xF52878E69C20597Eull;
 constexpr uint64_t kSetCamFov = 0x77262BD6D89991A6ull;
+constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
+constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
 }  // namespace id
 
 constexpr float kDegrees = 57.29577951f;
@@ -302,6 +304,35 @@ void Off() {
   }
   g_camera = -1;
   Call(id::kRenderScriptCams, Args().B(false).B(false).I(0).B(true).B(false).I(0));
+}
+
+void Lens(float f_number, float focus) {
+  if (g_camera < 0) return;
+  // What _SET_CAM_DOF_PARAMS reads behind its pointer (its code in build 1.0.2.1):
+  // floats packed four bytes each, then five switches of a byte each.
+  struct Params {
+    float f_number;
+    float f_number_range[2];     // the game's own: 0.5 to 256
+    float focal_length;          // mm, on a frame 24 mm high; used only under its switch
+    float focal_length_range[2]; // the game's own: 35 to 50
+    uint8_t use_f_number;
+    uint8_t use_f_number_range;
+    uint8_t use_focal_length;    // the field of view comes from the focal length, not SET_CAM_FOV
+    uint8_t use_focal_length_range;
+    uint8_t other;
+    uint8_t unused[3];
+  };
+  static_assert(sizeof(Params) == 0x20, "the game reads this structure by its offsets");
+  Params params{};
+  params.f_number = f_number;
+  params.f_number_range[0] = 0.5f;
+  params.f_number_range[1] = 256.0f;
+  params.focal_length = 35.0f;
+  params.focal_length_range[0] = 35.0f;
+  params.focal_length_range[1] = 50.0f;
+  params.use_f_number = 1;
+  Call(id::kSetCamDofParams, Args().I(g_camera).U(reinterpret_cast<uint64_t>(&params)));
+  Call(id::kSetCamFocusDistance, Args().I(g_camera).F(focus));
 }
 
 bool IsOn() { return g_camera >= 0; }

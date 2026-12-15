@@ -91,6 +91,17 @@ void Stop();
 // Plays, or pauses where it is. Returns whether the film plays now.
 bool TogglePlay();
 bool SetSpeed(float speed, std::string* error);
+// The editor's knobs by name, for commands: what each is now, and whether the game can change it.
+struct KnobNow {
+  std::string name;
+  bool has = false;
+  float value = 0;
+};
+std::vector<KnobNow> Knobs();
+bool SetKnob(const std::string& name, float value, std::string* error);
+// A key of the shot's look at a frame ("dof-focus", "dof-blur", "exposure", "fade": core/look_track.h);
+// no value takes the key at that frame away.
+bool SetLookKey(const std::string& channel, int frame, const float* value, std::string* error);
 // Whether the view is the film's camera while the film stands (Document::looking_through).
 void SetLookingThrough(bool on);
 

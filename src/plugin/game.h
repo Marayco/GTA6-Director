@@ -87,6 +87,10 @@ namespace camera {
 // Makes it at `view` and has the game draw from it. False, with the reason, when the game made none.
 bool On(const View& view, std::string* error);
 void Set(const View& view);
+// Its lens: the aperture as an f-number (1.4 wide open, a shallow picture; 16 nearly all of it
+// sharp; core/lens.h for one that blurs nothing) and the distance in metres that is in focus. A
+// camera that was never given a lens has none: the game draws all of its picture sharp.
+void Lens(float f_number, float focus);
 // The game draws from its own camera again.
 void Off();
 bool IsOn();

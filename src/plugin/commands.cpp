@@ -616,7 +616,7 @@ bool ParseNativeArg(const std::string& text, natives::Args* args) {
 // native <id> [argument]...: calls a native on the game's script thread and says what came back.
 // native has <id>: whether this build has it, and where.
 std::string NativeCommand(const Context& context, const Tokens& t) {
-  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b>]... | native has <id>";
+  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b> | p:<hex bytes>]... | native has <id>";
   if (t.size() == 3 && t[1] == "has") {
     uint64_t id = 0;
     if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
@@ -631,7 +631,17 @@ std::string NativeCommand(const Context& context, const Tokens& t) {
   if (!protocol::ParseU64(t[1], &id)) return protocol::Error(usage);
   if (!natives::HandlerOf(id)) return protocol::Error("this build has no such native");
   natives::Args args;
+  // p:<hex bytes> is a pointer to those bytes: a native that takes a structure, or fills one in.
+  std::vector<std::vector<uint8_t>> memory;
   for (size_t i = 2; i < t.size(); ++i) {
+    if (t[i].rfind("p:", 0) == 0) {
+      std::vector<uint8_t> bytes;
+      if (!protocol::ParseHexBytes(t[i].substr(2), &bytes) || bytes.empty()) return protocol::Error("bad argument: " + t[i]);
+      bytes.resize((bytes.size() + 15) / 16 * 16 + 64);   // room for a native that writes past what was given
+      memory.push_back(std::move(bytes));
+      args.U(reinterpret_cast<uint64_t>(memory.back().data()));
+      continue;
+    }
     if (!ParseNativeArg(t[i], &args)) return protocol::Error("bad argument: " + t[i]);
   }
   natives::Result result;
@@ -650,13 +660,28 @@ std::string NativeCommand(const Context& context, const Tokens& t) {
   cells.push_back(']');
   const natives::Vec3 v = result.Vector();
   const float vector[3] = {v.x, v.y, v.z};
-  return Reply()
-      .Bool("ok", true)
+  Reply reply;
+  reply.Bool("ok", true)
       .Raw("cells", cells)
       .Raw("int", std::to_string(result.Int()))
       .Raw("float", std::isfinite(result.Float()) ? Number(result.Float()) : "null")
-      .Raw("vector", Floats(vector, 3))
-      .Done();
+      .Raw("vector", Floats(vector, 3));
+  if (!memory.empty()) {
+    std::string list = "[";
+    for (const auto& bytes : memory) {
+      if (list.size() > 1) list.push_back(',');
+      list.push_back('"');
+      for (size_t at = 0; at + 64 < bytes.size(); ++at) {
+        char two[4];
+        std::snprintf(two, sizeof(two), "%02x", bytes[at]);
+        list += two;
+      }
+      list.push_back('"');
+    }
+    list.push_back(']');
+    reply.Raw("memory", list);
+  }
+  return reply.Done();
 }
 
 std::string ViewJson(const game::View& view) {
@@ -1509,6 +1534,34 @@ std::string MissionCommand(const Tokens& t) {
 
 // scripts [state] | on | off | hold <hash> | free <hash> | exit <thread>: the game's script threads,
 // the starts the gate saw, and the scripts it holds back.
+// knob: the editor's knobs (the Camera, Look and World pages), by name. `knob` lists them,
+// `knob <name> <value>` sets one. `knob key <channel> <frame> [value]` keys the shot's look at a
+// frame (dof-focus, dof-blur, exposure, fade), or takes that key away.
+std::string KnobCommand(const Tokens& t) {
+  const std::string usage = "usage: knob | knob <name> <value> | knob key <channel> <frame> [value]";
+  std::string error;
+  if ((t.size() == 4 || t.size() == 5) && t[1] == "key") {
+    uint64_t frame = 0;
+    float value = 0;
+    if (!protocol::ParseU64(t[3], &frame) || frame > 1000000) return protocol::Error(usage);
+    if (t.size() == 5 && !ParseNumber(t[4], &value)) return protocol::Error(usage);
+    if (!director::SetLookKey(t[2], static_cast<int>(frame), t.size() == 5 ? &value : nullptr, &error)) return protocol::Error(error);
+  } else if (t.size() == 3) {
+    float value = 0;
+    if (!ParseNumber(t[2], &value)) return protocol::Error(usage);
+    if (!director::SetKnob(t[1], value, &error)) return protocol::Error(error);
+  } else if (t.size() != 1) {
+    return protocol::Error(usage);
+  }
+  std::string list = "{";
+  for (const director::KnobNow& knob : director::Knobs()) {
+    if (list.size() > 1) list.push_back(',');
+    list += "\"" + knob.name + "\":" + (knob.has ? Number(knob.value) : std::string("null"));
+  }
+  list.push_back('}');
+  return Reply().Bool("ok", true).Raw("knobs", list).Done();
+}
+
 std::string ScriptsCommand(const Tokens& t) {
   const std::string usage = "usage: scripts [state] | on | off | hold <hash> | free <hash> | exit <thread>";
   const auto hex = [](uint32_t value) {
@@ -1655,6 +1708,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "cast") return CastCommand(t);
+  if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);
   if (name == "video") return VideoCommand(t);
