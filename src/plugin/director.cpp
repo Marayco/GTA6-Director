@@ -15,6 +15,7 @@
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/film.h"
+#include "core/floor_guess.h"
 #include "core/fly_camera.h"
 #include "imgui.h"
 #include "plugin/actors.h"
@@ -48,21 +49,36 @@ float Degrees(float radians) { return radians * 180.0f / kPi; }
 //
 // The game answers on its script thread only, and the editor is drawn on the presenting one: the
 // line is handed over and waited for, for a moment only. An answer is kept, so a line asked again
-// (the pointer rests) costs nothing; while the game's scripts do not run (a menu, a load), the
-// editor is told there is no ground rather than made to wait every frame.
+// (the pointer rests) costs nothing.
+//
+// A line whose answer does not come in time is not "no ground": the editor would then guess a floor
+// under the camera, and an actor put down in that frame stood 29 cm under the floor (seen live,
+// 2026-12-15, with the game at 27 frames a second: three late answers in a row had the lines rest for
+// half a second, and the click fell into it). The line stays asked, so its true answer is kept a frame
+// later, and until then it is answered where it crosses the height of the last ground found: on a
+// floor that is the floor.
 struct Ray {
   float from[3];
   float to[3];
   float hit[3];
   bool found;
 };
-std::mutex g_ray_mutex;
-std::vector<Ray> g_rays;                   // the last answers, the newest last
+struct AskedRay {
+  Ray ray{};
+  bool done = false;
+};
 constexpr size_t kRaysKept = 96;
-constexpr uint32_t kRayWaitMs = 45;
-std::atomic<int> g_ray_misses{0};          // waits in a row that got no answer
-std::atomic<ULONGLONG> g_ray_rest_until{0};
-std::atomic<uint64_t> g_rays_cast{0}, g_rays_kept{0}, g_rays_late{0};
+constexpr size_t kRaysAsked = 8;           // lines waiting for the script thread at once
+constexpr uint32_t kRayWaitMs = 60;        // two of the game's frames at 30 a second
+constexpr double kScriptsAsleepMs = 250;   // no tick for this long: a menu or a load, nothing is waited for
+constexpr ULONGLONG kFloorFreshMs = 5000;  // how long the last ground found says where the floor is
+std::mutex g_ray_mutex;
+std::condition_variable g_ray_answered;
+std::vector<Ray> g_rays;                   // the last answers, the newest last
+std::vector<std::shared_ptr<AskedRay>> g_rays_asked;
+float g_floor_height = 0;                  // the height of the last ground found
+ULONGLONG g_floor_at = 0;                  // ... and when (GetTickCount64); 0 before the first
+std::atomic<uint64_t> g_rays_cast{0}, g_rays_kept{0}, g_rays_late{0}, g_rays_guessed{0};
 
 bool SameRay(const Ray& ray, const float from[3], const float to[3]) {
   for (int i = 0; i < 3; ++i) {
@@ -71,43 +87,102 @@ bool SameRay(const Ray& ray, const float from[3], const float to[3]) {
   return true;
 }
 
+// With g_ray_mutex held.
+bool KeptRay(const float from[3], const float to[3], float hit[3], bool* found) {
+  for (size_t i = g_rays.size(); i-- > 0;) {
+    if (!SameRay(g_rays[i], from, to)) continue;
+    if (g_rays[i].found) std::memcpy(hit, g_rays[i].hit, sizeof(float) * 3);
+    *found = g_rays[i].found;
+    return true;
+  }
+  return false;
+}
+
+// With g_ray_mutex held.
+void KeepRay(const Ray& ray) {
+  if (g_rays.size() >= kRaysKept) g_rays.erase(g_rays.begin());
+  g_rays.push_back(ray);
+  if (ray.found) {
+    g_floor_height = ray.hit[1];
+    g_floor_at = GetTickCount64();
+  }
+}
+
+// On the script thread.
+void CastNow(Ray* ray) {
+  // The player's own ped is no ground: the camera often starts inside him.
+  ray->found = game::Probe(ray->from, ray->to, ray->hit, game::Player(), game::kProbeStanding);
+  g_rays_cast.fetch_add(1, std::memory_order_relaxed);
+}
+
+// On the script thread, every frame: the lines asked for since the last one.
+void AnswerRays(float) {
+  std::vector<std::shared_ptr<AskedRay>> asked;
+  {
+    std::lock_guard<std::mutex> lock(g_ray_mutex);
+    asked.swap(g_rays_asked);
+  }
+  if (asked.empty()) return;
+  for (const std::shared_ptr<AskedRay>& one : asked) CastNow(&one->ray);
+  {
+    std::lock_guard<std::mutex> lock(g_ray_mutex);
+    for (const std::shared_ptr<AskedRay>& one : asked) {
+      KeepRay(one->ray);
+      one->done = true;
+    }
+  }
+  g_ray_answered.notify_all();
+}
+
+// Where the line crosses the height of the last ground found (core/floor_guess.h), if that was lately.
+// With g_ray_mutex held.
+bool GuessedHit(const float from[3], const float to[3], float hit[3]) {
+  if (g_floor_at == 0 || GetTickCount64() - g_floor_at > kFloorFreshMs) return false;
+  if (!CrossesFloor(from, to, g_floor_height, hit)) return false;
+  g_rays_guessed.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
 bool CastRay(const float from[3], const float to[3], float hit[3]) {
   for (int i = 0; i < 3; ++i) {
     if (!std::isfinite(from[i]) || !std::isfinite(to[i])) return false;
   }
-  {
+  if (script_tick::OnThread()) {
+    Ray ray{};
+    std::memcpy(ray.from, from, sizeof(ray.from));
+    std::memcpy(ray.to, to, sizeof(ray.to));
+    CastNow(&ray);
     std::lock_guard<std::mutex> lock(g_ray_mutex);
-    for (size_t i = g_rays.size(); i-- > 0;) {
-      if (!SameRay(g_rays[i], from, to)) continue;
-      g_rays_kept.fetch_add(1, std::memory_order_relaxed);
-      if (g_rays[i].found) std::memcpy(hit, g_rays[i].hit, sizeof(float) * 3);
-      return g_rays[i].found;
-    }
+    KeepRay(ray);
+    if (ray.found) std::memcpy(hit, ray.hit, sizeof(float) * 3);
+    return ray.found;
   }
-  if (!script_tick::OnThread() && GetTickCount64() < g_ray_rest_until.load()) return false;
-  Ray ray{};
-  std::memcpy(ray.from, from, sizeof(ray.from));
-  std::memcpy(ray.to, to, sizeof(ray.to));
-  const bool ran = script_tick::Run(
-      [&ray] {
-        // The player's own ped is no ground: the camera often starts inside him.
-        ray.found = game::Probe(ray.from, ray.to, ray.hit, game::Player(), game::kProbeStanding);
-      },
-      kRayWaitMs, nullptr);
-  if (!ran) {
-    g_rays_late.fetch_add(1, std::memory_order_relaxed);
-    if (g_ray_misses.fetch_add(1) + 1 >= 3) g_ray_rest_until.store(GetTickCount64() + 500);
-    return false;
+  const script_tick::State tick = script_tick::Get();
+  const bool awake = tick.hooked && tick.age_ms >= 0 && tick.age_ms < kScriptsAsleepMs;
+  std::unique_lock<std::mutex> lock(g_ray_mutex);
+  bool found = false;
+  if (KeptRay(from, to, hit, &found)) {
+    g_rays_kept.fetch_add(1, std::memory_order_relaxed);
+    return found;
   }
-  g_ray_misses.store(0);
-  g_rays_cast.fetch_add(1, std::memory_order_relaxed);
-  {
-    std::lock_guard<std::mutex> lock(g_ray_mutex);
-    if (g_rays.size() >= kRaysKept) g_rays.erase(g_rays.begin());
-    g_rays.push_back(ray);
+  // Asked for, unless it is already or too many are: the one asked first is answered first.
+  std::shared_ptr<AskedRay> mine;
+  for (const std::shared_ptr<AskedRay>& one : g_rays_asked) {
+    if (SameRay(one->ray, from, to)) mine = one;
   }
-  if (ray.found) std::memcpy(hit, ray.hit, sizeof(float) * 3);
-  return ray.found;
+  if (!mine && tick.hooked && g_rays_asked.size() < kRaysAsked) {
+    mine = std::make_shared<AskedRay>();
+    std::memcpy(mine->ray.from, from, sizeof(mine->ray.from));
+    std::memcpy(mine->ray.to, to, sizeof(mine->ray.to));
+    g_rays_asked.push_back(mine);
+  }
+  if (mine && awake &&
+      g_ray_answered.wait_for(lock, std::chrono::milliseconds(kRayWaitMs), [&] { return mine->done; })) {
+    if (mine->ray.found) std::memcpy(hit, mine->ray.hit, sizeof(float) * 3);
+    return mine->ray.found;
+  }
+  g_rays_late.fetch_add(1, std::memory_order_relaxed);
+  return GuessedHit(from, to, hit);
 }
 
 // --- the film -----------------------------------------------------------------------------------
@@ -770,6 +845,7 @@ constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
 
 void Init() {
   fly::SetTick(&Tick);
+  script_tick::AddFrame(&AnswerRays);
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
 }
@@ -997,6 +1073,10 @@ State Get() {
     state.keys = camera->keys;
   }
   state.world_speed = g_world_speed;
+  state.rays_cast = g_rays_cast.load();
+  state.rays_kept = g_rays_kept.load();
+  state.rays_late = g_rays_late.load();
+  state.rays_guessed = g_rays_guessed.load();
   state.ticks = g_ticks.load();
   state.ticks_skipped = g_ticks_skipped.load();
   state.placed = g_placed.load();

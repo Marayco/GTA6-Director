@@ -1,0 +1,26 @@
+#pragma once
+
+// Where a line into the world meets a floor of a known height.
+//
+// The game says where a line meets the ground, but only on its script thread and a frame later than
+// the editor asks. A line whose answer has not come yet is answered with this: where it crosses the
+// height of the last ground the game found. On a floor that is the floor itself, which a guess from
+// the camera's own height is not (regression, 2026-12-15: an actor put down in such a frame stood
+// 29 cm under the floor).
+
+namespace gta6d {
+
+// The point of the line from `from` to `to` (x, y up, z) at the height `floor`. False when the line
+// runs level, or does not reach that height between its ends.
+inline bool CrossesFloor(const float from[3], const float to[3], float floor, float hit[3]) {
+  const float fall = to[1] - from[1];
+  if (fall > -1e-4f && fall < 1e-4f) return false;
+  const float along = (floor - from[1]) / fall;
+  if (!(along >= 0.0f && along <= 1.0f)) return false;
+  hit[0] = from[0] + (to[0] - from[0]) * along;
+  hit[1] = floor;
+  hit[2] = from[2] + (to[2] - from[2]) * along;
+  return true;
+}
+
+}  // namespace gta6d

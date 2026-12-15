@@ -338,6 +338,27 @@ def apart(a: tuple, b: tuple) -> float:
     return sum((p - q) ** 2 for p, q in zip(a, b)) ** 0.5
 
 
+def test_the_long_cast_list() -> None:
+    # More kinds than Select your actor has cards for (this game's cast is thousands): it is a list with a search.
+    start = lab("wait", state="catalog-list")
+    total = start.get("catalog_listed")
+    check("a long cast opens as a list of them all",
+          start.get("catalog") is True and isinstance(total, int) and total > 60)
+    some = lab("type extra; wait; wait", state="catalog-list")
+    check("typing leaves the ones the word is in", some.get("catalog_listed") == 60 and some.get("catalog_search") == "extra")
+    one = lab("type extra 60; wait; wait", state="catalog-list")
+    check("every word typed must be there", one.get("catalog_listed") == 1)
+    made = lab(f"type extra 60; wait; wait; {SELECT}; {ARRIVE}", state="catalog-list")
+    there = actors(made)
+    check("Enter selects the one the search left", made.get("catalog") is False and made.get("made") == 1
+          and len(there) == 1 and there[0].get("kit") == "Lab/Extras/Extra_60")
+    # Regression, 2026-12-15 (seen in the game): opened again, the list still held the last search, and
+    # what was typed went after it ("luciaabe": no one by that name).
+    again = lab("type extra 60; wait; wait; run catalog-back; wait; run add-actor; wait; wait", state="catalog-list")
+    check("opened again, the list is whole and its search is empty",
+          again.get("catalog") is True and again.get("catalog_listed") == total and again.get("catalog_search") == "")
+
+
 def test_placing_a_new_actor() -> None:
     # Select your actor is open on its first kind; the stand-in makes the soldiers asked for.
     start = lab("wait", state="catalog")
@@ -2279,7 +2300,7 @@ def main() -> int:
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
-             test_placing_a_new_actor, test_giving_a_new_actor_up, test_the_catalogs_eye,
+             test_placing_a_new_actor, test_the_long_cast_list, test_giving_a_new_actor_up, test_the_catalogs_eye,
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,

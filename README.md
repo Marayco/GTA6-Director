@@ -81,7 +81,7 @@ Start the game through Vodka, then double-click **GTA6 Director.cmd** at the roo
 | `data` | The list of ped models the actor list is made from |
 | `tests` | Offline tests, one program per file |
 | `scripts` | Build and live-session scripts |
-| `docs` | [What was learned about this build of the game](docs/GAME.md) |
+| `docs` | [What was learned about this build of the game](docs/GAME.md), and [the bugs found in it](docs/REGRESSIONS.md) |
 | `third_party` | Dear ImGui, under its own licence ([notices](THIRD_PARTY_NOTICES.md)) |
 
 ## Scope

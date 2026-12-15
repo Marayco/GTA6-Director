@@ -634,6 +634,10 @@ class DirectorUi {
   // The catalog ("Select your actor"), which + opens, and the card chosen in it.
   bool catalog_open() const { return catalog_open_; }
   int catalog_index() const { return catalog_index_; }
+  // The list Select your actor shows when there are too many kinds for cards (catalog.cpp DrawCatalogList):
+  // how many rows its search leaves, as of the last frame, and what is typed into the search.
+  int catalog_listed() const { return static_cast<int>(catalog_rows_.size()); }
+  const char* catalog_search() const { return catalog_filter_; }
   // Where the catalog stood in the last frame: the whole of it, the room its cards show in, and
   // the card of the one chosen as it is laid out (in that room when it is in view). Empty while
   // the catalog is closed.

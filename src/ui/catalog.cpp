@@ -98,6 +98,7 @@ void DirectorUi::OpenCatalog() {
   CloseVehiclePicker();       // one picker beside the outliner at a time
   EndPlacingVehicle(true);
   catalog_open_ = true;
+  catalog_filter_[0] = 0;   // the list opens whole: the last search is not this one's (seen live, 2026-12-15)
   catalog_age_ = 0;
   catalog_asked_at_ = -1;
   catalog_told_ = 0;

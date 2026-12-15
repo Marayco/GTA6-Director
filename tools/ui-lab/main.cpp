@@ -919,6 +919,7 @@ class LabHost : public ui::Host {
   // The catalog: the kinds of soldier a level makes, and a booth that is the lab's own picture.
   // The kinds are the Prologue's, by the names and the kits the game lists them with.
   bool makes_ = false;
+  int extras_ = 0;                // more kinds than the lab's own, "Extra 1" and on: enough of them make Select your actor a list
   int busy_kind_ = -1;   // the kind whose place of the level is busy, for a picture of one; -1 none
   int busy_other_ = 0;   // frames the host is busy with soldiers of its own (it takes one away)
   // The weapons an actor can be given, as the game lists them in the Prologue (a few of each kind).
@@ -974,6 +975,15 @@ class LabHost : public ui::Host {
       if (film_) {
         for (const Item& item : film_->shot().items) kind.in_film += item.kind == ItemKind::Actor && item.kit == kind.kit ? 1 : 0;
       }
+      kinds.push_back(kind);
+    }
+    for (int i = 0; i < extras_; ++i) {
+      ui::SoldierKind kind;
+      kind.id = 0x4001 + static_cast<uint64_t>(i);
+      kind.name = "Extra " + std::to_string(i + 1);
+      kind.kit = "Lab/Extras/Extra_" + std::to_string(i + 1);
+      kind.group = "Extras";
+      kind.ready = true;
       kinds.push_back(kind);
     }
     return kinds;
@@ -1763,8 +1773,10 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // is busy with soldiers of its own for the first frames, as the game is while it takes one away.
   if (state == "makes" || state == "makes-busy") host->makes_ = true;
   if (state == "makes-busy") host->busy_other_ = 8;
-  if (state == "catalog" || state == "catalog-second" || state == "catalog-cast" || state == "catalog-preview") {
+  if (state == "catalog" || state == "catalog-second" || state == "catalog-cast" || state == "catalog-preview" ||
+      state == "catalog-list") {
     host->makes_ = true;
+    if (state == "catalog-list") host->extras_ = 60;   // more than Select your actor has cards for: it is a list
     if (state == "catalog-cast") {
       // A film with three actors of two kinds already, and one kind the level cannot make just now:
       // the numbers in the cards' corners and the dimmed card.
@@ -2294,7 +2306,8 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"outliner_at\":" + place(laid.left) + ",\"properties_at\":" + place(laid.right) +
                                      ",\"timeline_at\":" + place(laid.timeline) + ",\"picture_at\":" + place(laid.picture) +
                                      ",\"top_at\":" + place(laid.top) + ",\"cursor\":\"" + CursorName(ImGui::GetMouseCursor()) +
-                                     "\"";
+                                     "\",\"catalog_listed\":" + std::to_string(editor.catalog_listed()) +
+                                     ",\"catalog_search\":\"" + editor.catalog_search() + "\"";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

@@ -1051,6 +1051,10 @@ std::string FilmReply() {
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
       .U64("placed", s.placed)
+      .U64("rays_cast", s.rays_cast)
+      .U64("rays_kept", s.rays_kept)
+      .U64("rays_late", s.rays_late)
+      .U64("rays_guessed", s.rays_guessed)
       .Done();
 }
 

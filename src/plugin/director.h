@@ -111,6 +111,9 @@ struct State {
   int cast = 0;                // of them, those whose ped stands in the game
   std::vector<int> keys;       // of the camera in use
   float world_speed = 1.0f;
+  // Lines into the world (the pointer's ground): answered by the game, answered from what was kept,
+  // not answered in time, and of those the ones answered from the last floor found.
+  uint64_t rays_cast = 0, rays_kept = 0, rays_late = 0, rays_guessed = 0;
   uint64_t ticks = 0;          // steps of the film on the game's script thread
   uint64_t ticks_skipped = 0;  // ... that found the editor drawing and left their time to the next
   uint64_t placed = 0;         // times the film put the camera somewhere
