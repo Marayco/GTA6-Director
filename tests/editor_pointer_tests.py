@@ -658,26 +658,27 @@ def test_the_outfit_choice() -> None:
     plain = lab("wait; wait", state="actor")
     check("no outfit choice where the game has none", box(plain, "outfit_at")[2] == 0 and plain.get("outfits") == [0, 0])
 
-    # "actor-outfits": five each. The first actor's page has the list and the two steps under it.
+    # "actor-outfits": five each. The first actor's page has the list, and nothing else:
     shown = lab("wait; wait", state="actor-outfits")
-    check("the Actor page has the outfits' list and its two steps",
-          all(seen(shown, name) for name in ("outfit_at", "outfit_previous_at", "outfit_next_at")))
-    check("the steps stand under the list, side by side",
-          box(shown, "outfit_previous_at")[1] >= box(shown, "outfit_at")[3]
-          and box(shown, "outfit_previous_at")[2] <= box(shown, "outfit_next_at")[0])
+    check("the Actor page has the outfits' list", seen(shown, "outfit_at"))
+    check("and no Previous or Next under it", "outfit_previous_at" not in shown and "outfit_next_at" not in shown)
     check("no actor has an outfit until one is chosen", shown.get("outfits") == [0, 0])
-    forth, back = press(shown, "outfit_next_at"), press(shown, "outfit_previous_at")
-
-    once = lab(f"move {forth}; down; up; wait; wait", state="actor-outfits")
-    check("Next gives the actor the first outfit, in the film", once.get("outfits") == [1, 0])
+    open_list = f"move {press(shown, 'outfit_at')}; down; up; wait; wait"
+    listed = lab(open_list, state="actor-outfits")
+    own_row, first_row, last_row = (named(listed, f"actor-outfit:{i}") for i in (0, 1, 5))
+    check("the list has the game's own and the model's five", own_row[2] > own_row[0] and last_row[1] > first_row[3] > own_row[3]
+          and named(listed, "actor-outfit:6")[2] == 0)
+    choose_first = f"{open_list}; move {middle_of(first_row)}; down; up; wait; wait"
+    once = lab(choose_first, state="actor-outfits")
+    check("an outfit chosen from the list is the actor's, in the film", once.get("outfits") == [1, 0])
     check("as a step of its own that can be undone", "outfit" in once.get("undo", ""))
-    twice = lab(f"move {forth}; down; up; wait; down; up; wait; wait", state="actor-outfits")
-    check("and the one after it at the next click", twice.get("outfits") == [2, 0])
-    around = lab(f"move {forth}; " + "down; up; wait; " * 6 + "wait", state="actor-outfits")
-    check("after the last outfit comes the first", around.get("outfits") == [1, 0])
-    last = lab(f"move {back}; down; up; wait; wait", state="actor-outfits")
-    check("Previous, with none chosen, gives the last", last.get("outfits") == [5, 0])
-    undone = lab(f"move {forth}; down; up; wait; down; up; wait; run undo; wait; wait", state="actor-outfits")
+    # With one worn the game's own is not offered any more: the rows are the five outfits.
+    again = lab(f"{choose_first}; {open_list}", state="actor-outfits")
+    fifth = named(again, "actor-outfit:4")
+    check("with one worn the list is the five outfits", fifth[2] > fifth[0] and named(again, "actor-outfit:5")[2] == 0)
+    twice = lab(f"{choose_first}; {open_list}; move {middle_of(fifth)}; down; up; wait; wait", state="actor-outfits")
+    check("and another chosen after it takes its place", twice.get("outfits") == [5, 0])
+    undone = lab(f"{choose_first}; {open_list}; move {middle_of(fifth)}; down; up; wait; run undo; wait; wait", state="actor-outfits")
     check("an undo takes one change back", undone.get("outfits") == [1, 0])
 
     # "world-outfits": the person's own character has the same choice on the World page, under its
@@ -686,11 +687,12 @@ def test_the_outfit_choice() -> None:
     without = lab(reach, state="world")
     check("no outfit choice on the World page where the game has none", box(without, "outfit_at")[2] == 0)
     own = lab(reach, state="world-outfits")
-    check("the World page has the choice for the person's own character",
-          all(seen(own, name) for name in ("outfit_at", "outfit_previous_at", "outfit_next_at")) and own.get("own_outfit") == 0)
-    worn = lab(f"{reach}; move {press(own, 'outfit_next_at')}; down; up; wait; wait", state="world-outfits")
-    check("Next puts the person's own character in the first outfit, and says so",
-          worn.get("own_outfit") == 1 and "outfit 1" in worn.get("said", ""))
+    check("the World page has the choice for the person's own character", seen(own, "outfit_at") and own.get("own_outfit") == 0)
+    open_own = f"{reach}; move {press(own, 'outfit_at')}; down; up; wait; wait"
+    own_first = named(lab(open_own, state="world-outfits"), "own-outfit:1")
+    worn = lab(f"{open_own}; move {middle_of(own_first)}; down; up; wait; wait", state="world-outfits")
+    check("an outfit chosen there puts the person's own character in it, and says so",
+          own_first[2] > own_first[0] and worn.get("own_outfit") == 1 and "outfit 1" in worn.get("said", ""))
     check("and no actor's outfit is touched by it", worn.get("outfits") == [])
 
 
@@ -2342,6 +2344,84 @@ def test_a_city_actors_weapon() -> None:
           named(long_list, "weapon-item:8:0")[2] > 0 and (last[2] <= last[0] or last[3] <= float(SIZE.split("x")[1]) + 1))
 
 
+def test_two_actors_together() -> None:
+    # "actor-duo": two actors in the
+    # city, where the host has acts for two (core/duo_acts.h) and scenes for two (data/duos.txt).
+    width, height = (float(n) for n in SIZE.split("x"))
+    start = lab("wait", state="actor-duo")
+    a, b = (actors(start) + [{}, {}])[0].get("id", 0), (actors(start) + [{}, {}])[1].get("id", 0)
+    check("with one actor picked the Actor page has no Together row", named(start, "duo")[2] == 0)
+    pick = (f"move {middle_of(named(start, f'outliner:{a}'))}; down; up; wait; ctrl on; "
+            f"move {middle_of(named(start, f'outliner:{b}'))}; down; up; ctrl off; wait; wait")
+    picked = lab(pick, state="actor-duo")
+    row = named(picked, "duo")
+    check("with two picked (a click, then Ctrl+click) it has one", row[2] > row[0])
+    open_list = f"{pick}; move {middle_of(row)}; down; up; wait; wait"
+    listed = lab(open_list, state="actor-duo")
+    fight, attack, sofa = named(listed, "duo-act:fight"), named(listed, "duo-act:attack"), named(listed, "duo-group:0")
+    check("its list has what two do with each other, then the scenes for two",
+          fight[2] > fight[0] and attack[1] >= fight[3] and sofa[1] > attack[3] and named(listed, "duo:stop")[2] == 0)
+    last = named(listed, "duo-group:3")
+    check("and the list is inside the picture", last[2] > last[0] and last[3] <= height and last[2] <= width)
+
+    choose_fight = f"{open_list}; move {middle_of(fight)}; down; up; wait; wait"
+    fought = lab(choose_fight, state="actor-duo")
+    duo = fought.get("duo") or {}
+    check("Fight has the two fight, and the film is as it was",
+          duo.get("act") == "fight" and {duo.get("first"), duo.get("second")} == {a, b} and fought.get("undo") == start.get("undo"))
+    reopened = lab(f"{choose_fight}; move {middle_of(row)}; down; up; wait; wait", state="actor-duo")
+    stop = named(reopened, "duo:stop")
+    check("while they fight the list begins with Stop", stop[2] > stop[0] and stop[3] <= named(reopened, "duo-act:fight")[1])
+    stopped = lab(f"{choose_fight}; move {middle_of(row)}; down; up; wait; wait; move {middle_of(stop)}; down; up; wait; wait",
+                  state="actor-duo")
+    check("and Stop ends it", (stopped.get("duo") or {}).get("act") == "")
+
+    # An act with two parts asks who does what: a row each way.
+    open_attack = f"{open_list}; move {middle_of(attack)}; wait; wait; wait"
+    ways = lab(open_attack, state="actor-duo")
+    one_way, other_way = named(ways, "duo-act:attack:1"), named(ways, "duo-act:attack:2")
+    check("Attack opens a row for each way round, inside the picture",
+          one_way[2] > one_way[0] and other_way[1] >= one_way[3] and other_way[2] <= width and one_way[0] >= 0)
+    led = (lab(f"{open_attack}; move {middle_of(one_way)}; wait; down; up; wait; wait", state="actor-duo").get("duo") or {})
+    turned = (lab(f"{open_attack}; move {middle_of(other_way)}; wait; down; up; wait; wait", state="actor-duo").get("duo") or {})
+    check("the first row has the actor the page shows attack the other, the second the other way round",
+          led.get("act") == "attack" and turned.get("act") == "attack" and led.get("first") == turned.get("second")
+          and led.get("second") == turned.get("first") and {led.get("first"), led.get("second")} == {a, b})
+
+    # A scene for two: the two are put beside each other on their line, turned the same way, in one
+    # undo step, and each is told its half.
+    open_sofa = f"{open_list}; move {middle_of(sofa)}; wait; wait; wait"
+    pairs = lab(open_sofa, state="actor-duo")
+    pair = named(pairs, "duo-scene:0:0")
+    check("a group opens its pairs", pair[2] > pair[0] and pair[2] <= width)
+    choose_pair = f"{open_sofa}; move {middle_of(pair)}; wait; down; up; wait; wait"
+    sat = lab(choose_pair, state="actor-duo")
+    before = {actor.get("id"): actor for actor in actors(start)}
+    after = {actor.get("id"): actor for actor in actors(sat)}
+    one, two = after.get(a, {}), after.get(b, {})
+    apart = math.dist(feet(one), feet(two)) if one and two else 0.0
+    middle_before = [(feet(before[a])[i] + feet(before[b])[i]) / 2 for i in range(3)] if a in before and b in before else []
+    middle_after = [(feet(one)[i] + feet(two)[i]) / 2 for i in range(3)] if one and two else []
+    check("the pair's two stand 0.7 m apart around the middle between where they stood",
+          abs(apart - 0.7) < 0.01 and len(middle_before) == 3 and all(abs(middle_before[i] - middle_after[i]) < 0.01 for i in range(3)))
+    check("both turned the same way, as one step",
+          one.get("faced") and two.get("faced") and abs(one.get("heading", 0) - two.get("heading", 1)) < 0.1
+          and sat.get("undo") == "Put two together")
+    played = sorted(((sat.get("duo") or {}).get("played") or {}).values())
+    check("and each plays its half of the scene", len(played) == 2 and played[0].endswith("/left") and played[1].endswith("/right"))
+    undone = {actor.get("id"): actor for actor in actors(lab(f"{choose_pair}; run undo; wait; wait", state="actor-duo"))}
+    check("one undo puts both back",
+          all(math.dist(feet(undone.get(i, {})), feet(before.get(i, {"x": 9e9}))) < 0.01 for i in (a, b)))
+
+    # The same list from an actor's own menu, first of all.
+    menu = lab(f"{pick}; move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-duo")
+    together = named(menu, "menu:duo")
+    check("with two picked an actor's menu begins with Together with the other",
+          together[2] > together[0] and together[3] <= named(menu, "menu:rename")[1])
+    alone = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-duo")
+    check("and has no such row with one picked", named(alone, "menu:duo")[2] == 0 and named(alone, "menu:rename")[2] > 0)
+
+
 def test_poses() -> None:
     kept = lab("enter; enter up; wait", state="keep-pose")
     poses = (kept.get("shelf") or {}).get("poses", [])
@@ -2489,7 +2569,7 @@ def main() -> int:
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
-             test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_poses,
+             test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,

@@ -897,6 +897,7 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
         if (out_value) *out_value = opt.value;
         changed = true;
       }
+      NoteBox(std::string(id) + ":" + std::to_string(i));
       ImGui::PopID();
     }
     ImGui::PopFont();
@@ -911,7 +912,7 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
 
 void DirectorUi::DrawPage(Page page) {
   ImDrawList* list = ImGui::GetWindowDrawList();
-  outfit_rect_ = outfit_prev_rect_ = outfit_next_rect_ = Rect{};
+  outfit_rect_ = Rect{};
 
   // Labels take the room the longest one on the page needs, within limits: the controls keep
   // more than half of the row.
@@ -1220,9 +1221,9 @@ void DirectorUi::DrawMissionHold() {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
-// An outfit has no name in the game, only its place among its model's: the list counts them, and
-// the two buttons under it step through them, which is how a person finds one (seen in GTA VI,
-// 2026-12-15: 272 on one model).
+// An outfit has no name in the game, only its place among its model's: the list counts them (seen
+// in GTA VI, 2026-12-15: 272 on one model). The Previous and Next buttons that stepped through them
+// under the list are gone.
 bool DirectorUi::OutfitRows(const char* id, const OutfitNow& now, int current, const std::string& who, int* chosen) {
   std::vector<DropdownOption> options;
   options.reserve(static_cast<size_t>(now.count) + 1);
@@ -1238,26 +1239,6 @@ bool DirectorUi::OutfitRows(const char* id, const OutfitNow& now, int current, c
                     "The whole outfit of " + who + ": one of the " + std::to_string(now.count) + " its model has in the game", &next)) {
     changed = true;
   }
-  const ImVec2 row = ImGui::GetCursorScreenPos();
-  const float left = row.x + label_width;
-  const float right = row.x + row_width_;
-  const float middle = std::round((left + right) * 0.5f);
-  outfit_prev_rect_ = Rect{left, row.y, middle - px(3) - left, px(26)};
-  outfit_next_rect_ = Rect{middle + px(3), row.y, right - middle - px(3), px(26)};
-  ImGui::PushID(id);
-  if (TextButton("##outfit-previous", "Previous", ImVec2(left, row.y), ImVec2(middle - px(3), row.y + px(26)),
-                 "The outfit before this one")) {
-    next = current <= 1 ? now.count : current - 1;
-    changed = true;
-  }
-  if (TextButton("##outfit-next", "Next", ImVec2(middle + px(3), row.y), ImVec2(right, row.y + px(26)),
-                 "The outfit after this one")) {
-    next = current >= now.count ? 1 : current + 1;
-    changed = true;
-  }
-  ImGui::PopID();
-  ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + px(32)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
   if (!now.note.empty()) {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y, row_width_, now.note.c_str());
@@ -1823,6 +1804,7 @@ void DirectorUi::DrawActorPage() {
              name + ".").c_str());
     ImGui::Dummy(ImVec2(row_width_, px(6)));
   }
+  DrawDuo(id, name);   // duo_ui.cpp: two picked actors together
   DrawPlayedBy(id, name, here ? &shown : nullptr);
   if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
   DrawMark(id, name, here ? &shown : nullptr);

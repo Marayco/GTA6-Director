@@ -145,6 +145,26 @@ std::vector<ui::ActorInfo> Actors();
 int AddActor(const std::string& model, const float place[3], float degrees, std::string* error);
 bool MoveActor(int item, const float place[3], const float* degrees, std::string* error);
 bool RemoveActor(int item, std::string* error);
+// By command: the film's actor `item` plays a scene now, as from the animation browser. `words` are
+// its scenario ("0x77D283F2"), its path, or words of its name; "off" has the actor stand again.
+bool PlayScene(int item, const std::string& words, std::string* error);
+// Two of the film's actors begin an act with each other (core/duo_acts.h: "fight", "chase"), the
+// first with its first part; and the act an actor is in ends, for both. False, with the reason.
+bool PlayAct(int first, int second, const std::string& id, std::string* error);
+bool StopAct(int item, std::string* error);
+// What each of the film's actors was told to play, and how the game took it.
+struct SceneNow {
+  int item = 0;
+  uint32_t scene = 0;      // 0: none
+  std::string name;
+  const char* way = "";    // "place", "seat", or "" while it is on its way in or was refused
+  bool plays = false;      // the game took it
+  bool refused = false;    // the game took the last one asked neither way
+  std::string act;         // the act with another it is in ("" for none), the other's item, and
+  int act_with = 0;        // whether its ped was told its part
+  bool act_told = false;
+};
+std::vector<SceneNow> SceneStates();
 
 // File > Export video and Export still, for commands (the editor asks its host). An empty path is a
 // file named by the clock in Documents\GTA6 Director. False, with the reason, when one is under way.

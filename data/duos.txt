@@ -1,0 +1,18 @@
+# The game's scenes for two (src/core/duo_list.h): pairs of its scenario animations that are two
+# halves of one picture.
+#
+#     <group>|<name>|0x<left scene>|0x<right scene>|<metres apart>|side or face
+#
+# The left scene is played by the one on the left as the pair is seen from behind. Every pair here
+# was seen in the game (2026-12-15).
+Sofa|Talking, turned to each other|0xF4DD2DA1|0x77D283F2|0.7|side
+Sofa|Each on their side|0x6E4D81EE|0xE401DEB2|0.9|side
+Sofa|Bored|0x29CA37CC|0x3934354A|0.9|side
+Sofa|Drinking|0x7AAB3F3A|0x6B7E5292|0.9|side
+Sofa|Smoking|0x7F189239|0x8A3FD5BC|0.9|side
+Sofa|Watching TV|0x6E4D81EE|0x2ED39A75|0.9|side
+Bench|Talking, turned to each other|0x2149B141|0x328D429D|0.7|side
+At a table|Talking, turned to each other|0x8EBFF16B|0xE7B42FE6|0.8|side
+At a table|With drinks, turned to each other|0xCAB26CE5|0x81769ACA|0.8|side
+At a bar|On stools, turned to each other|0x7140C83A|0x4A729802|0.8|side
+At a bar|On stools with drinks, turned to each other|0x65287E0A|0xAE384ECD|0.8|side

@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -18,6 +20,8 @@
 #include "core/anim_names.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/duo_acts.h"
+#include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/film.h"
 #include "core/floor_guess.h"
@@ -27,6 +31,7 @@
 #include "core/lens.h"
 #include "core/look_track.h"
 #include "core/model_key.h"
+#include "core/scene_start.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
@@ -265,10 +270,13 @@ std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
 // speed for one frame, so one that is not its own is told again every frame).
 float g_world_speed = 1.0f;
 float g_told_speed = 1.0f;
-// The player's own ped is not drawn (World page), and what the game was last told.
-bool g_hide_player = false;
+// The player's own ped is not drawn while the director's camera is on (World page, "Your character";
+// Their character stood in every picture), and what the game was last told,
+// and of which ped: a load or a switch of character gives the player another.
+bool g_hide_player = true;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 bool g_player_hidden = false;
+natives::Entity g_hidden_ped;
 
 // The World page's sky. The time of day is the game's clock: read every frame, set when the page
 // asks (g_hour_wish, below 0 for nothing asked), and stopped when the page says so. The weather is
@@ -314,8 +322,66 @@ struct Lease {
   uint32_t scene_film = 0;    // the scene (its scenario) the film has it play at the playhead; 0 for none
   uint32_t scene_hand = 0;    // the scene the person had it play from the browser; 0 for none
   uint32_t scene_told = 0;    // the one the ped was last told to play
+  SceneStart scene_start;     // how that one is being started (core/scene_start.h)
+  uint32_t scene_refused = 0; // the last one the game took neither way; 0 for none
+  // Told at a seat, the ped is off its mark (its middle is at the seat): where the mark was then,
+  // and for how many frames the mark has stood where it is now.
+  bool scene_seated = false;
+  float scene_mark[3] = {};
+  float scene_heading = 0;
+  float scene_seen[3] = {};
+  float scene_seen_heading = 0;
+  int scene_still = 0;
+  // What it does with another actor (core/duo_acts.h): the act's id, the other's item, whether it
+  // has the first part, whether its ped was told, and that the act was stopped and the ped is to go
+  // back onto its mark.
+  std::string act;
+  int act_partner = 0;
+  bool act_leads = false;
+  bool act_told = false;
+  bool act_ending = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+
+// Ends the act an actor is in, for the other too: KeepActs puts both back on their marks.
+void StopActLocked(int item) {
+  const auto lease = g_leases.find(item);
+  if (lease == g_leases.end() || lease->second.act.empty()) return;
+  const auto other = g_leases.find(lease->second.act_partner);
+  if (other != g_leases.end() && other->second.act_partner == item) {
+    other->second.act.clear();
+    other->second.act_ending = true;
+  }
+  lease->second.act.clear();
+  lease->second.act_ending = true;
+}
+
+// Two of the film's actors begin an act (core/duo_acts.h): KeepActs tells their peds. One who was in
+// an act goes on from where that left it; a scene played by hand is over.
+bool StartActLocked(int first, int second, const std::string& id, std::string* error) {
+  if (!FindDuoAct(id)) {
+    *error = "no act of that name: fight, attack, chase, threaten, finish, knock-out";
+    return false;
+  }
+  const auto a = g_leases.find(first);
+  const auto b = g_leases.find(second);
+  if (first == second || a == g_leases.end() || b == g_leases.end()) {
+    *error = "an act needs two of the film's actors with peds in the game";
+    return false;
+  }
+  StopActLocked(first);
+  StopActLocked(second);
+  for (const auto& one : {a, b}) {
+    Lease& lease = one->second;
+    lease.act = id;
+    lease.act_partner = one == a ? second : first;
+    lease.act_leads = one == a;
+    lease.act_told = false;
+    lease.act_ending = false;
+    lease.scene_hand = 0;
+  }
+  return true;
+}
 
 // The person's own character's outfit (World page). Kept for the ped the game has now: a new ped
 // (a load, a switch of character) is as the game dressed it.
@@ -440,6 +506,7 @@ void KeepCast() {
                        lease.mark[1] != item.position[1] || lease.mark[2] != item.position[2];
     if (!moved) continue;
     actors::Move(lease.actor, item.position, heading);
+    lease.act_told = false;   // put on its mark it stands still: an act begins again from there
     lease.placed = true;
     std::memcpy(lease.mark, item.position, sizeof(lease.mark));
     lease.heading = heading;
@@ -657,9 +724,11 @@ std::vector<ui::ActorInfo> ActorsLocked() {
     info.made = true;
     // Where the film has it, once it has been put there: the game reads a ped by its middle, and
     // what it gives back a frame after a move is still the old place.
-    const float* at = lease.placed ? lease.mark : actor.position;
+    // In an act with another (core/duo_acts.h) it is where the game has taken it.
+    const bool on_mark = lease.placed && lease.act.empty();
+    const float* at = on_mark ? lease.mark : actor.position;
     for (int i = 0; i < 3; ++i) info.position[i] = at[i];
-    info.heading = lease.placed ? lease.heading : actor.heading;
+    info.heading = on_mark ? lease.heading : actor.heading;
     if (camera.flying) {
       const float dx = at[0] - camera.position[0], dy = at[1] - camera.position[1], dz = at[2] - camera.position[2];
       info.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -804,7 +873,7 @@ class GtaHost : public ui::Host {
       case Knob::FlySpeed: fly::SetSpeed(kDefaultSpeed); return;
       case Knob::WorldSpeed: g_world_speed = 1.0f; return;
       case Knob::WorldFrozen: g_world_frozen = false; return;
-      case Knob::WorldOwnSoldier: g_hide_player = false; return;
+      case Knob::WorldOwnSoldier: g_hide_player = true; return;
       case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
       case Knob::WorldClock: g_clock_runs = true; return;
       case Knob::WorldWeather: g_weather = -1; return;
@@ -935,6 +1004,23 @@ class GtaHost : public ui::Host {
       if (lease.actor == id) lease.scene_hand = 0;
     }
   }
+
+  // Two actors together: the scenes for two (data/duos.txt) and the game's own behaviour between
+  // two people (core/duo_acts.h; KeepActs).
+  std::vector<Duo> Duos() const override { return scenes::Duos(); }
+  bool CanDuoAct() const override { return true; }
+  void StageDuoAct(int first, int second, const std::string& id) override {
+    std::string error;
+    if (!StartActLocked(first, second, id, &error)) log::Line("acts: %s", error.c_str());
+  }
+  std::string DuoActOf(int item, int* partner, bool* leads) const override {
+    const auto lease = g_leases.find(item);
+    if (lease == g_leases.end() || lease->second.act.empty()) return {};
+    if (partner) *partner = lease->second.act_partner;
+    if (leads) *leads = lease->second.act_leads;
+    return lease->second.act;
+  }
+  void StageDuoStop(int item) override { StopActLocked(item); }
 
   // An actor holds one of the game's weapons (plugin/arms.h), or nothing: a ped the game makes has
   // none of its own, so there is no "kit's own" here. Walks are not in this game yet.
@@ -1216,9 +1302,14 @@ void KeepWorld() {
                                      : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
-  if (g_hide_player != g_player_hidden) {
-    game::Show(game::Player(), !g_hide_player);
-    g_player_hidden = g_hide_player;
+  // Hidden only for the director's own camera: with it off the person plays, and sees their character.
+  const bool hide = g_hide_player && fly::Get().flying;
+  const natives::Entity player = game::Player();
+  if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
+    if (g_player_hidden && g_hidden_ped.valid() && g_hidden_ped != player && game::Exists(g_hidden_ped)) game::Show(g_hidden_ped, true);
+    game::Show(player, !hide);
+    g_player_hidden = hide;
+    g_hidden_ped = hide ? player : natives::Entity{};
   }
   KeepSky();
 }
@@ -1269,13 +1360,105 @@ void KeepOutfits() {
 // playhead, or else the one the person had it play from the browser; with neither it stands still.
 // A scene cannot be posed at a moment of its own: the game plays it at the world's pace, from its
 // way in, and what the film keeps is when it starts and ends.
+// The game's tasks for the parts of an act (core/duo_acts.h), as tried in the game on 2026-12-15.
+constexpr uint64_t kClearPedTasksNow = 0xE9500D321E10C3EDull;        // (ped, true, false)
+constexpr uint64_t kTaskCombatPed = 0xF8453B7B0E991B7Bull;           // (ped, target, 0, 16, 0, 0)
+constexpr uint64_t kTaskCower = 0x716F71EAC14E0161ull;               // (ped, -1 for good, of whom, 0)
+constexpr uint64_t kTaskFleePed = 0x9202831602BAE8A5ull;             // (ped, from whom, 100, -1 for good)
+constexpr uint64_t kTaskIntimidated = 0xE88E5D776CC533E5ull;         // (ped, by whom, 0, true, false, false, false, false)
+constexpr uint64_t kTaskKnockedOut = 0xF5B6A5D706FBD80Full;          // (ped, -1 for good, false)
+constexpr uint64_t kTaskTurnPedToFaceEntity = 0xEEACAC53A52DC2BFull; // (ped, whom, -1 for good, 0, 0, 0)
+
+void TellPart(DuoPart part, const natives::Entity& ped, const natives::Entity& other) {
+  using natives::Args;
+  using natives::Call;
+  game::Freeze(ped, false);
+  Call(kClearPedTasksNow, Args().E(ped).B(true).B(false));
+  switch (part) {
+    case DuoPart::Attack: Call(kTaskCombatPed, Args().E(ped).E(other).U(0).I(16).I(0).I(0)); break;
+    case DuoPart::Cower: Call(kTaskCower, Args().E(ped).I(-1).E(other).I(0)); break;
+    case DuoPart::Flee: Call(kTaskFleePed, Args().E(ped).E(other).I(100).I(-1)); break;
+    case DuoPart::Frightened: Call(kTaskIntimidated, Args().E(ped).E(other).I(0).B(true).B(false).B(false).B(false).B(false)); break;
+    case DuoPart::KnockedOut: Call(kTaskKnockedOut, Args().E(ped).I(-1).B(false)); break;
+    case DuoPart::Watch: Call(kTaskTurnPedToFaceEntity, Args().E(ped).E(other).I(-1).F(0).F(0).F(0)); break;
+  }
+}
+
+// On the script thread: two actors in an act are told their parts once (and again after a mark of
+// theirs moved: put on a mark a ped stands still), and those of an act that was stopped stand on
+// their marks again. An act whose other actor is gone is over.
+void KeepActs() {
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const bool there = actors::Find(lease.actor, &actor) && actor.there;
+    if (!lease.act.empty()) {
+      const auto other = g_leases.find(lease.act_partner);
+      if (other == g_leases.end() || other->second.act != lease.act || other->second.act_partner != item_id) {
+        lease.act.clear();
+        lease.act_ending = true;
+      }
+    }
+    if (lease.act_ending) {
+      lease.act_ending = false;
+      lease.act_told = false;
+      lease.scene_still = -1;   // a scene waits until it stands on its mark again (KeepScenes)
+      if (there) {
+        scenes::Stop(actor.ped);
+        actors::Move(lease.actor, lease.mark, lease.heading);
+      }
+      continue;
+    }
+    if (lease.act.empty() || lease.act_told || !there) continue;
+    const DuoAct* act = FindDuoAct(lease.act);
+    actors::Actor partner;
+    const Lease& other = g_leases[lease.act_partner];
+    if (!act || !actors::Find(other.actor, &partner) || !partner.there) continue;
+    TellPart(lease.act_leads ? act->first : act->second, actor.ped, partner.ped);
+    lease.act_told = true;
+  }
+}
+
+std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
+
+// The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
+// or the mark itself where that is on a seat already (the floor in front of it is lower).
+void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
+  float place[3] = {lease->mark[0], lease->mark[1], lease->mark[2]};
+  const float ahead = 0.55f;
+  const float from[3] = {place[0] - std::sin(lease->heading) * ahead, place[1] + 0.3f, place[2] - std::cos(lease->heading) * ahead};
+  const float to[3] = {from[0], place[1] - 1.5f, from[2]};
+  float hit[3] = {};
+  const bool found = game::Probe(from, to, hit, ped, game::kProbeStanding);
+  if (!MarkIsOnASeat(place[1], found, hit[1])) place[1] += SceneSeatHeight(scenes::NameOf(scene));
+  scenes::PlayAt(ped, scene, place, lease->heading);
+  lease->scene_seated = true;
+  std::memcpy(lease->scene_mark, lease->mark, sizeof(lease->scene_mark));
+  lease->scene_heading = lease->heading;
+}
+
+// The ped of a scene told at a seat goes back onto its mark.
+void OffSeat(Lease* lease) {
+  if (!lease->scene_seated) return;
+  lease->scene_seated = false;
+  actors::Move(lease->actor, lease->mark, lease->heading);
+}
+
 void KeepScenes() {
   if (scenes::All().empty()) return;
   const int frame = g_doc->playhead();
+  const uint64_t now = GetTickCount64();
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    // In an act with another the ped is the game's: a scene begins anew once the act is over.
+    if (!lease.act.empty() || lease.act_ending) {
+      lease.scene_told = 0;
+      lease.scene_start = SceneStart{};
+      lease.scene_seated = false;
+      lease.scene_still = 0;   // it is put back on its mark: a scene waits for that
+      continue;
+    }
     uint32_t film = 0;
     for (const Clip& clip : item->clips) {
       if (frame >= clip.start && frame < clip.start + clip.length && IsScenePath(clip.label)) film = scenes::HashOf(clip.label);
@@ -1284,13 +1467,58 @@ void KeepScenes() {
     if (film && film != lease.scene_film) lease.scene_hand = 0;
     lease.scene_film = film;
     const uint32_t wanted = film ? film : lease.scene_hand;
-    if (wanted == lease.scene_told) continue;
-    if (wanted) {
-      scenes::Play(actor.ped, wanted);
-    } else {
-      scenes::Stop(actor.ped);
+    const bool stands = lease.scene_seen[0] == lease.mark[0] && lease.scene_seen[1] == lease.mark[1] &&
+                        lease.scene_seen[2] == lease.mark[2] && lease.scene_seen_heading == lease.heading;
+    lease.scene_still = stands ? lease.scene_still + 1 : 0;
+    std::memcpy(lease.scene_seen, lease.mark, sizeof(lease.scene_seen));
+    lease.scene_seen_heading = lease.heading;
+    if (!wanted) {
+      if (lease.scene_told) {
+        scenes::Stop(actor.ped);
+        OffSeat(&lease);
+      }
+      lease.scene_told = 0;
+      lease.scene_start = SceneStart{};
+      continue;
+    }
+    // Another scene, or the same one asked for again: it is started anew.
+    if (wanted != lease.scene_told) {
+      lease.scene_start = SceneStart{};
+      lease.scene_refused = 0;
     }
     lease.scene_told = wanted;
+    // A scene at a seat is where it was told: with the mark moved or turned it is told again there,
+    // once the mark stands (a drag moves it every frame).
+    if (lease.scene_seated && lease.scene_start.settled && !lease.scene_start.failed && lease.scene_still >= 10 &&
+        (std::memcmp(lease.scene_mark, lease.mark, sizeof(lease.scene_mark)) != 0 || lease.scene_heading != lease.heading)) {
+      TellAtSeat(&lease, actor.ped, wanted);
+      continue;
+    }
+    // Not before the ped stands on its mark (core/scene_start.h).
+    if (lease.scene_start.scene != wanted && !SceneMayBegin(lease.scene_still)) continue;
+    const auto known = g_scene_ways.find(wanted);
+    const bool asked = lease.scene_start.scene == wanted && !lease.scene_start.settled;
+    const bool active = asked && scenes::Active(actor.ped);
+    switch (NextSceneStep(&lease.scene_start, wanted, active, known == g_scene_ways.end() ? SceneWay::None : known->second,
+                          SceneIsForASeat(scenes::NameOf(wanted)), now)) {
+      case SceneStep::TellInPlace:
+        OffSeat(&lease);
+        scenes::Play(actor.ped, wanted);
+        break;
+      case SceneStep::TellAtSeat:
+        TellAtSeat(&lease, actor.ped, wanted);
+        break;
+      case SceneStep::GiveUp:
+        scenes::Stop(actor.ped);
+        OffSeat(&lease);
+        lease.scene_refused = wanted;
+        if (lease.scene_hand == wanted) lease.scene_hand = 0;
+        log::Line("scenes: the game took \"%s\" neither in place nor at a seat for actor %d", scenes::NameOf(wanted).c_str(), item_id);
+        break;
+      case SceneStep::Nothing:
+        break;
+    }
+    if (lease.scene_start.settled && !lease.scene_start.failed) g_scene_ways[wanted] = lease.scene_start.way;
   }
 }
 
@@ -1386,6 +1614,7 @@ void Tick(float seconds) {
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepCast();
   KeepOutfits();
+  KeepActs();
   KeepScenes();
   KeepArms();
   KeepVehicles();
@@ -2010,6 +2239,9 @@ void Shutdown() {
   std::string ignored;
   script_tick::Run(
       [] {
+        if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Show(g_hidden_ped, true);
+        g_player_hidden = false;
+        g_hidden_ped = natives::Entity{};
         if (g_clock_stopped) game::StopClock(false);
         g_clock_stopped = false;
         if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
@@ -2432,6 +2664,87 @@ std::vector<ui::ActorInfo> Actors() {
   Ensure();
   KeepCast();
   return ActorsLocked();
+}
+
+bool PlayScene(int item, const std::string& words, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const auto lease = g_leases.find(item);
+  if (lease == g_leases.end()) {
+    *error = "the film has no actor " + std::to_string(item) + " with a ped in the game";
+    return false;
+  }
+  if (words == "off") {
+    lease->second.scene_hand = 0;
+    return true;
+  }
+  auto lower = [](std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const std::string wanted = lower(words);
+  uint32_t scene = 0;
+  for (const Scene& one : scenes::All()) {
+    char hash[16];
+    std::snprintf(hash, sizeof(hash), "0x%08x", one.hash);
+    if (wanted == hash || wanted == lower(one.path)) scene = one.hash;
+  }
+  for (const Scene& one : scenes::All()) {
+    if (scene) break;
+    const std::string name = lower(one.name);
+    bool all = !wanted.empty();
+    size_t at = 0;
+    while (all && at < wanted.size()) {
+      size_t end = wanted.find(' ', at);
+      if (end == std::string::npos) end = wanted.size();
+      if (end > at && name.find(wanted.substr(at, end - at)) == std::string::npos) all = false;
+      at = end + 1;
+    }
+    if (all) scene = one.hash;
+  }
+  if (!scene) {
+    *error = "no scene of that name";
+    return false;
+  }
+  lease->second.scene_hand = scene;
+  lease->second.scene_told = 0;   // asked for again starts it again
+  return true;
+}
+
+bool PlayAct(int first, int second, const std::string& id, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  return StartActLocked(first, second, id, error);
+}
+
+bool StopAct(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto lease = g_leases.find(item);
+  if (lease == g_leases.end() || lease->second.act.empty()) {
+    *error = "actor " + std::to_string(item) + " is in no act";
+    return false;
+  }
+  StopActLocked(item);
+  return true;
+}
+
+std::vector<SceneNow> SceneStates() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<SceneNow> out;
+  for (const auto& [item, lease] : g_leases) {
+    SceneNow now;
+    now.item = item;
+    now.scene = lease.scene_told;
+    now.name = scenes::NameOf(lease.scene_told ? lease.scene_told : lease.scene_refused);
+    now.plays = lease.scene_told != 0 && lease.scene_start.settled && !lease.scene_start.failed;
+    now.way = !now.plays ? "" : lease.scene_start.way == SceneWay::AtSeat ? "seat" : "place";
+    now.refused = lease.scene_refused != 0;
+    now.act = lease.act;
+    now.act_with = lease.act.empty() ? 0 : lease.act_partner;
+    now.act_told = lease.act_told;
+    out.push_back(std::move(now));
+  }
+  return out;
 }
 
 int AddActor(const std::string& model, const float place[3], float degrees, std::string* error) {

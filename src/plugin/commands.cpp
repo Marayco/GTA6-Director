@@ -1435,13 +1435,38 @@ std::string RayCommand(const Tokens& t) {
 
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
 // look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
-// remove <item>: the film, as the editor and the director's keys work it. Places in the director's
-// space; a new actor without a place stands two metres in front of the camera, on the floor there.
+// remove <item> | scene <item> <words...>|off | scenes: the film, as the editor and the director's
+// keys work it. Places in the director's space; a new actor without a place stands two metres in front
+// of the camera, on the floor there. `scene` has an actor play one of the game's scenes now (its
+// scenario, its path or words of its name), `scenes` says what each was told and how the game took it.
+// `act` has two actors do something with each other (core/duo_acts.h), the first with its first part.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
-      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item>";
+      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
+      "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
+      "act <item> off";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
+  if (t.size() == 2 && t[1] == "scenes") {
+    std::string list = "[";
+    for (const director::SceneNow& now : director::SceneStates()) {
+      if (list.size() > 1) list += ",";
+      char hash[16];
+      std::snprintf(hash, sizeof(hash), "0x%08X", now.scene);
+      list += Reply()
+                  .U64("actor", static_cast<uint64_t>(now.item))
+                  .Str("scene", hash)
+                  .Str("name", now.name)
+                  .Str("way", now.way)
+                  .Bool("plays", now.plays)
+                  .Bool("refused", now.refused)
+                  .Str("act", now.act)
+                  .U64("act_with", static_cast<uint64_t>(now.act_with))
+                  .Bool("act_told", now.act_told)
+                  .Done();
+    }
+    return Reply().Bool("ok", true).Raw("scenes", list + "]").Done();
+  }
   std::string error;
   const std::string& verb = t[1];
   uint64_t number = 0;
@@ -1504,6 +1529,16 @@ std::string FilmCommand(const Tokens& t) {
     }
   } else if (verb == "remove" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
     if (!director::RemoveActor(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "scene" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
+    std::string words;
+    for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];
+    if (!director::PlayScene(static_cast<int>(number), words, &error)) return protocol::Error(error);
+  } else if (verb == "act" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
+    if (!director::StopAct(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "act" && t.size() == 5 && protocol::ParseU64(t[2], &number)) {
+    uint64_t second = 0;
+    if (!protocol::ParseU64(t[3], &second)) return protocol::Error(usage);
+    if (!director::PlayAct(static_cast<int>(number), static_cast<int>(second), t[4], &error)) return protocol::Error(error);
   } else {
     return protocol::Error(usage);
   }

@@ -36,6 +36,7 @@
 #include "core/camera_rig.h"
 #include "core/clip_fit.h"
 #include "core/drive_plan.h"
+#include "core/duo_list.h"
 #include "core/film.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
@@ -553,6 +554,18 @@ class Host {
   // The soldier plays the clip from its start, as the Actor page's Perform plays a cue: it goes on
   // from where the film has him, and he goes back to his mark when it is over.
   virtual void StagePlayClip(uint64_t id, const std::string& path) {}
+  // Two actors together (duo_ui.cpp). The scenes for two (core/duo_list.h): pairs of scenes that are
+  // two halves of one picture; none where the game has none.
+  virtual std::vector<Duo> Duos() const { return {}; }
+  // What two do with each other by the game's own behaviour (core/duo_acts.h: a fight, a chase).
+  virtual bool CanDuoAct() const { return false; }
+  // The actors `first` and `second` (the film's items) begin the act `id`; both leave what they did.
+  virtual void StageDuoAct(int first, int second, const std::string& id) {}
+  // The act the actor is in ("" for none), with the other's item and whether this one has its first
+  // part.
+  virtual std::string DuoActOf(int item, int* partner = nullptr, bool* leads = nullptr) const { return {}; }
+  // Ends the act the actor is in: the two stand on their marks again.
+  virtual void StageDuoStop(int item) {}
   // The person's settings (Settings: the keys, the editor's size). The host keeps them for the
   // next time and acts on the keys that are its own (the director's and the flight's). A host
   // that keeps none gives the defaults, and the editor keeps its changes until it closes.
@@ -682,8 +695,6 @@ class DirectorUi {
   // The outfit choice drawn last (the Actor page's, or the World page's for the person's own
   // character): its list, and the buttons that step back and forth. Empty when none was drawn.
   const Rect& outfit_list() const { return outfit_rect_; }
-  const Rect& outfit_previous() const { return outfit_prev_rect_; }
-  const Rect& outfit_next() const { return outfit_next_rect_; }
   // The rows of the picked clip's timing on the Actor page (DrawClipTiming), where they were drawn in
   // the last frame; empty when they were not.
   const ClipTimingBoxes& clip_timing() const { return clip_boxes_; }
@@ -1237,8 +1248,6 @@ class DirectorUi {
   bool OutfitRows(const char* id, const OutfitNow& now, int current, const std::string& who, int* chosen);
   void DrawOwnOutfit();
   Rect outfit_rect_;
-  Rect outfit_prev_rect_;
-  Rect outfit_next_rect_;
   Rect mission_rect_;                  // World > Level's mission button in the last frame; empty when not drawn
   Rect clear_rect_;                    // the button in the last frame; empty when it was not drawn
   bool clear_armed_ = false;           // clicked once: the next click on it takes them away
@@ -1563,6 +1572,13 @@ class DirectorUi {
   void DrawStage(uint64_t soldier, const std::string& name);
   void DrawPlayedBy(int item_id, const std::string& name, const ActorInfo* here);
   void DrawWeapon(int item_id, const std::string& name);   // weapon_ui.cpp
+  // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
+  // are the actor menu's "Together with" rows too.
+  void DrawDuo(int item_id, const std::string& name);
+  void DuoRows(int first, int second);
+  int DuoOther(int item_id) const;   // the other of two picked actors, 0 unless two are picked
+  void PlayDuo(const Duo& duo, int first, int second);
+  std::vector<Duo> duos_;            // the host's scenes for two, read when the list opens
   void DrawMark(int item_id, const std::string& name, const ActorInfo* here);
   bool actors_open_ = true;            // the outliner lists them
   std::set<int> picks_;                // the actors picked (in the picture or the outliner); actor_ among them

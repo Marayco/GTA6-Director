@@ -1302,8 +1302,56 @@ class LabHost : public ui::Host {
     }
     return 0;
   }
-  void StagePlayClip(uint64_t, const std::string& path) override { played_clip_ = path; }
+  void StagePlayClip(uint64_t id, const std::string& path) override {
+    played_clip_ = path;
+    played_by_[id] = path;
+  }
   std::string played_clip_;
+  std::map<uint64_t, std::string> played_by_;   // the clip each soldier was last told to play
+  // "actor-duo": two actors together (ui/duo_ui.cpp). The pairs are the list the editor carries
+  // (data/duos.txt), their scenes' paths made up; an act is kept as it was asked.
+  bool duo_ = false;
+  std::string act_;
+  int act_first_ = 0, act_second_ = 0;
+  std::vector<Duo> Duos() const override {
+    if (!duo_) return {};
+    static const std::vector<Duo> kDuos = [] {
+      const HRSRC found = FindResourceW(nullptr, L"DUOS", MAKEINTRESOURCEW(10));   // RT_RCDATA
+      const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+      const void* bytes = loaded ? LockResource(loaded) : nullptr;
+      std::vector<Duo> duos;
+      if (bytes) duos = ParseDuos(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+      for (Duo& duo : duos) {
+        duo.left_path = "Scenes/Two/" + duo.group + "/" + duo.name + "/left";
+        duo.right_path = "Scenes/Two/" + duo.group + "/" + duo.name + "/right";
+      }
+      return duos;
+    }();
+    return kDuos;
+  }
+  bool CanDuoAct() const override { return duo_; }
+  void StageDuoAct(int first, int second, const std::string& id) override {
+    act_ = id;
+    act_first_ = first;
+    act_second_ = second;
+  }
+  std::string DuoActOf(int item, int* partner, bool* leads) const override {
+    if (act_.empty() || (item != act_first_ && item != act_second_)) return {};
+    if (partner) *partner = item == act_first_ ? act_second_ : act_first_;
+    if (leads) *leads = item == act_first_;
+    return act_;
+  }
+  void StageDuoStop(int item) override {
+    if (item == act_first_ || item == act_second_) act_.clear();
+  }
+  std::string DuoJson() const {
+    std::string played;
+    for (const auto& [id, path] : played_by_) {
+      played += (played.empty() ? "" : ",") + ("\"" + std::to_string(id) + "\":\"" + protocol::Escape(path) + "\"");
+    }
+    return "{\"act\":\"" + act_ + "\",\"first\":" + std::to_string(act_.empty() ? 0 : act_first_) + ",\"second\":" +
+           std::to_string(act_.empty() ? 0 : act_second_) + ",\"played\":{" + played + "}}";
+  }
   ui::AnimListing Animations(const std::string& filter, size_t most) const override {
     ui::AnimListing out;
     out.can_read = true;
@@ -1816,11 +1864,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // clips, one starred clip this level has not, and three poses: of a clip, of a level's cue, and of
   // the door's clip the level has not loaded (greyed, with why); the browser open on Favourites or Poses.
   // "actor-city": the same two, in the city: the Weapon row lists the city's weapons.
-  const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-menu" || state == "actor-time" ||
+  // "actor-duo": the same two in the city, where two can do something together (the Together row).
+  const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-duo" || state == "actor-menu" ||
+                    state == "actor-time" ||
                     state == "keep-pose" || state == "browser-shelf" || state == "browser-poses";
   if (cast) {
     host->makes_ = true;
-    host->city_arms_ = state == "actor-city";
+    host->city_arms_ = state == "actor-city" || state == "actor-duo";
+    host->duo_ = state == "actor-duo";
     const int selected = doc->selected_id();
     const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
     const int second = doc->AddItem(ItemKind::Actor, "Actor 2");
@@ -2415,9 +2466,8 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"top_at\":" + place(laid.top) + ",\"cursor\":\"" + CursorName(ImGui::GetMouseCursor()) +
                                      "\",\"catalog_listed\":" + std::to_string(editor.catalog_listed()) +
                                      ",\"catalog_search\":\"" + editor.catalog_search() + "\"" +
-                                     ",\"outfit_at\":" + place(editor.outfit_list()) + ",\"outfit_previous_at\":" +
-                                     place(editor.outfit_previous()) + ",\"outfit_next_at\":" + place(editor.outfit_next()) +
-                                     ",\"performing\":" + std::to_string(host.performing_) +
+                                     ",\"outfit_at\":" + place(editor.outfit_list()) +
+                                     ",\"performing\":" + std::to_string(host.performing_) + ",\"duo\":" + host.DuoJson() +
                                      ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,"

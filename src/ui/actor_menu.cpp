@@ -112,6 +112,22 @@ void DirectorUi::DrawActorMenu() {
     ImGui::PopStyleColor();
     ImGui::PopFont();
   }
+  // With one other actor picked, first of all: what the two do together (duo_ui.cpp).
+  if (const int other = DuoOther(id)) {
+    const Item* with = ActorIn(doc_->shot(), other);
+    // Its lists are windows of their own: padded and rounded as this menu is (seen in the game,
+    // 2026-12-15: their rows began at the very edge, on the arrow of the row that opened them).
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+    if (with && BeginMenuRow(("Together with " + with->name).c_str())) {
+      if (duos_.empty()) duos_ = host_->Duos();
+      DuoRows(id, other);
+      ImGui::EndMenu();
+    }
+    ImGui::PopStyleVar(2);
+    NoteBox("menu:duo");
+    ImGui::Separator();
+  }
   if (MenuRow("Rename")) {
     rename_actor_ = id;
     page_ = Page::Actor;

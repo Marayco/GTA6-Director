@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/duo_list.h"
 #include "core/scene_list.h"
 #include "plugin/natives.h"
 
@@ -21,11 +22,19 @@ namespace gta6d::scenes {
 void Init();
 // Every scene, in the list's order. The same from Init on: read from any thread.
 const std::vector<Scene>& All();
+// The scenes for two (core/duo_list.h; data/duos.txt came inside the plugin's file too): the pairs
+// whose two scenes the list has. The same from Init on.
+const std::vector<Duo>& Duos();
 // A scene's scenario by its path; 0 for a path the list does not have.
 uint32_t HashOf(const std::string& path);
+// A scenario's name in the list ("Sofa Interested Left (Female, Male)"); empty for one it does not have.
+const std::string& NameOf(uint32_t scenario);
 
 // The ped leaves what it does and plays the scenario where it stands.
 void Play(const natives::Entity& ped, uint32_t scenario);
+// The ped leaves what it does and plays the scenario at a place (the director's space; a seat's top
+// for a scene made for a seat: the game puts the ped's middle there), facing `heading` (radians).
+void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3], float heading);
 // The ped leaves the scenario and stands still again.
 void Stop(const natives::Entity& ped);
 // The game says the ped is in a scenario.
