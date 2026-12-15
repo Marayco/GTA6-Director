@@ -25,9 +25,11 @@
 #include "plugin/keys.h"
 #include "plugin/last_words.h"
 #include "plugin/log.h"
+#include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
 #include "plugin/pipe_server.h"
+#include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 
 namespace {
@@ -129,6 +131,7 @@ DWORD WINAPI Worker(LPVOID) {
     actors::Init();
     fly::Init();
     director::Init();
+    mission::Init();
     std::string error;
     if (!script_tick::Install(&error)) log::Line("tick: %s", error.c_str());
   }
@@ -166,6 +169,8 @@ DWORD WINAPI Worker(LPVOID) {
           }
         },
         3000, &error);
+    Leaving("the script gate");
+    clean = script_gate::Remove() && clean;
     Leaving("the script tick");
     clean = script_tick::Remove() && clean;
   }

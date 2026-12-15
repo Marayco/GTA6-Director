@@ -289,11 +289,11 @@ struct NewSoldierNow {
   std::string name;           // its name
 };
 
-// The mission's script (Host::MissionState).
+// The game's mission (Host::MissionState).
 struct MissionNow {
-  bool can = false;    // there is a mission to hold here
+  bool can = false;    // a mission can be held here
   bool wish = false;   // the person wants it held
-  bool held = false;   // it is held now (not while the level still loads)
+  bool held = false;   // it is held now (not while a mission is still being ended)
 };
 
 // The level's own soldiers taken away (Host::ClearState): enemies, friends and bystanders, for
@@ -421,8 +421,8 @@ class Host {
   // off; the game's interface is hidden. Off brings nobody back. False, with the reason as a
   // sentence, when it could not be switched on.
   virtual bool CalmOn() const { return false; }
-  // The mission's script (core/mission_hold.h): held, no cinematic, objective, wave or trigger of
-  // the mission goes on. The wish is the person's setting (Settings::hold_mission).
+  // The game's mission: held, it is ended and not started again, so no cutscene, objective or
+  // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
   virtual bool SetCalm(bool on, std::string* error) {
     *error = "The stage cannot be kept calm here";

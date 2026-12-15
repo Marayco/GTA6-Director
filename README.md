@@ -23,7 +23,7 @@ Checked in the running game (Xbox Series 1.0.2.1, started through Vodka), with r
 
 | | |
 |---|---|
-| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
+| **Works** | Opening and closing the editor (F2). Flying the free camera. Keying the view and playing a camera move from the timeline (Play Cine, or Play while looking through the camera). Adding an actor from a searchable list of 2,234 people, carrying it over the floor with the pointer and putting it down; dragging it to another spot afterwards. Saving a film and opening it again: the camera's keys come back and the actor is made anew on its mark. Freezing the world and slowing it down, with the camera still flying. Holding the game's mission (World > Hold the mission): the mission that has your character is ended and kept from starting again, so the game goes on in free play with no cutscene or objective in the way. Search actions (Ctrl+K), typing in the editor, the changeable keys. Taking the plugin out, or swapping in a new build, with the editor up. |
 | **Known gaps** | The game's own prompts and its depth of field show in the director's picture. The free camera goes through walls. World speed cannot go above 1×: the game clamps it. A plugin swap (`gta6 reload`) starts an empty film. |
 | **Not there yet** | Recording takes and replaying them. Exporting stills and video from the game. Performances and animations for actors, walks, weapons, vehicles, lights and the Look page: their parts of the editor came over from BF6 Director and say that the game cannot reach them, or are hidden. Animals as actors. |
 
@@ -74,7 +74,7 @@ Start the game through Vodka, then double-click **GTA6 Director.cmd** at the roo
 | Path | Contents |
 |---|---|
 | `src/core` | Portable code shared by everything: the film and its files, camera paths, keys, layout, the command protocol |
-| `src/plugin` | The in-game DLL: natives, the script thread, the free camera, actors, the editor's host, input, the command pipe |
+| `src/plugin` | The in-game DLL: natives, the script thread, the free camera, actors, the mission's hold, the editor's host, input, the command pipe |
 | `src/ui` | The editor's interface, drawn with Dear ImGui |
 | `src/tool` | `gta6d`: inject, eject, commands, screenshots, input |
 | `tools/ui-lab` | Runs the interface in a window of its own, without the game |

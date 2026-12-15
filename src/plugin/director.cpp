@@ -24,6 +24,7 @@
 #include "plugin/game.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/mission.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
 
@@ -481,6 +482,14 @@ class GtaHost : public ui::Host {
   }
 
   bool CanFly() const override { return fly::Get().flying; }
+  ui::MissionNow MissionState() const override {
+    const mission::State state = mission::Get();
+    ui::MissionNow now;
+    now.wish = keys::Get().hold_mission;
+    now.can = state.can || state.problem.empty();
+    now.held = now.wish && state.held;
+    return now;
+  }
   // Not in this game yet: an actor stands on his mark, unarmed.
   bool CanArm() const override { return false; }
   bool CanWalk() const override { return false; }

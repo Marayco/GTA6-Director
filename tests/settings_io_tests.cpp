@@ -256,23 +256,23 @@ void TestTheCatalogsPreviewComesBack() {
   CHECK(!Read(R"({"format": "gta6-director-settings", "catalog_preview": "yes"})").catalog_preview);
 }
 
-// The mission is held while the director works unless the person says otherwise (World > Level), and
-// what they said is kept.
-void TestTheMissionIsHeldUnlessSaidOtherwise() {
+// The mission runs unless the person asks for it to be held (World > Hold the mission: holding
+// ends it), and what they said is kept.
+void TestTheMissionIsHeldOnlyWhenAsked() {
   const Settings defaults;
-  CHECK(defaults.hold_mission);
+  CHECK(!defaults.hold_mission);
   bool ok = false;
-  CHECK(Read(SettingsToText(defaults), &ok).hold_mission);
+  CHECK(!Read(SettingsToText(defaults), &ok).hold_mission);
   CHECK(ok);
-  Settings running;
-  running.hold_mission = false;
-  const std::string text = SettingsToText(running);
-  CHECK(text.find("\"hold_mission\": false") != std::string::npos);
-  CHECK(!Read(text, &ok).hold_mission);
+  Settings held;
+  held.hold_mission = true;
+  const std::string text = SettingsToText(held);
+  CHECK(text.find("\"hold_mission\": true") != std::string::npos);
+  CHECK(Read(text, &ok).hold_mission);
   CHECK(ok);
-  // A file from before the setting, or one that says something else than yes or no: held.
-  CHECK(Read(R"({"format": "gta6-director-settings", "version": 1})").hold_mission);
-  CHECK(Read(R"({"format": "gta6-director-settings", "hold_mission": "no"})").hold_mission);
+  // A file from before the setting, or one that says something else than yes or no: not held.
+  CHECK(!Read(R"({"format": "gta6-director-settings", "version": 1})").hold_mission);
+  CHECK(!Read(R"({"format": "gta6-director-settings", "hold_mission": "yes"})").hold_mission);
 }
 
 // The Actor page's Perform section folds away: open at first, and folded it stays folded the next time.
@@ -476,7 +476,7 @@ int main() {
   TestTheAccentComesBack();
   TestHowRTurnsActorsComesBack();
   TestTheCatalogsPreviewComesBack();
-  TestTheMissionIsHeldUnlessSaidOtherwise();
+  TestTheMissionIsHeldOnlyWhenAsked();
   TestPerformStaysFolded();
   TestTheExportsChoicesComeBack();
   TestTheStillsChoicesComeBack();

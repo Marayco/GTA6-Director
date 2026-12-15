@@ -38,8 +38,10 @@ struct Settings {
   // "Select your actor": the soldier chosen also stands in the game's picture, in front of the
   // camera, before he is placed (the eye in its window). Off: the cards' pictures are enough.
   bool catalog_preview = false;
-  // The mission's script is held while the director works (core/mission_hold.h; World > Level).
-  bool hold_mission = true;
+  // The game's mission is held while the director works (World > Hold the mission): the mission
+  // that has the player's character is ended and not started again. Off unless the person asks:
+  // the mission only comes back when the save is loaded.
+  bool hold_mission = false;
   // The Actor page's Perform section is unfolded; folded, only its title (and Stop) is there.
   bool perform_open = true;
   // The last choices of File > Export video (core/export_settings.h), "export" in the file.

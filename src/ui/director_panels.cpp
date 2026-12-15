@@ -1188,18 +1188,22 @@ void DirectorUi::DrawMissionHold() {
   const ImVec2 max(at.x + row_width_, at.y + px(30));
   mission_rect_ = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
   const char* label = !mission.wish ? "Hold the mission"
-                      : mission.held ? "Mission is held: click to let it run"
-                                     : "Mission is held once the level stands";
-  const char* tip = mission.wish ? "The mission's own script is stopped: no cinematic, objective, wave or trigger of it goes "
-                                   "on while you direct. The map, its people and your actors stay as they are. Click "
-                                   "to let the mission go on from where it stands"
-                                 : "Stops the mission's own script: no cinematic, objective, wave or trigger of it goes on "
-                                   "while you direct. The map, its people and your actors stay as they are";
+                      : mission.held ? "Mission is held: click to stop holding it"
+                                     : "Mission is being ended";
+  const char* tip = mission.wish ? "The mission that had your character was ended, and the game is kept from starting it "
+                                   "again: no cutscene, objective or failure of it goes on while you direct. Click to "
+                                   "stop holding it: the mission comes back when you load your save"
+                                 : "Ends the mission that has your character and keeps the game from starting it again: "
+                                   "no cutscene, objective or failure of it goes on while you direct. The game carries "
+                                   "on in free play, at the place the mission starts from. To play the mission "
+                                   "again, stop holding it and load your save";
   if (TextButton("##mission-hold", label, min, max, tip)) {
     Settings next = settings_;
     next.hold_mission = !mission.wish;
     ChangeSettings(next);
-    Notify(next.hold_mission ? "The mission is held: its script goes no further." : "The mission runs again from where it stood.", 1);
+    Notify(next.hold_mission ? "The mission is held: it ends, and the game does not start it again."
+                             : "The mission is no longer held: load your save to play it.",
+           1);
   }
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));

@@ -20,9 +20,12 @@
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
+#include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
+#include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "xhook/core/memory.hpp"
@@ -675,7 +678,47 @@ const char* UnitsName(game::Units units) {
 // game [state]: the player, the game's camera and the view the frame is drawn from.
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
-  const std::string usage = "usage: game [state] | game units degrees|radians|unknown";
+  const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z>";
+  // game go: the player's character stands at that place (the director's space), on the ground under
+  // it once the world there has streamed in.
+  if (t.size() == 5 && t[1] == "go") {
+    float place[3] = {};
+    for (int i = 0; i < 3; ++i) {
+      char* end = nullptr;
+      place[i] = std::strtof(t[2 + i].c_str(), &end);
+      if (end == t[2 + i].c_str() || *end) return protocol::Error(usage);
+    }
+    std::string error;
+    bool found = false;
+    float height = 0;
+    const float above[3] = {place[0], place[1] + 2.0f, place[2]};
+    // The world there streams in first, and the game's scripts may stand still while it does: a
+    // late answer is waited for again (twenty seconds in all).
+    const ULONGLONG until = GetTickCount64() + 20000;
+    while (!found && GetTickCount64() < until) {
+      script_tick::Run(
+          [&] {
+            game::Focus(place);
+            found = game::Ground(above, &height);
+          },
+          kTickWaitMs, &error);
+      if (!found) Sleep(100);
+    }
+    const float feet[3] = {place[0], (found ? height : place[1]) + 1.0f, place[2]};
+    bool there = false;
+    if (!script_tick::Run(
+            [&] {
+              const natives::Entity player = game::Player();
+              there = player.valid();
+              if (there) game::Put(player, feet, 0);
+              if (!game::camera::IsOn()) game::ClearFocus();
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    if (!there) return protocol::Error("there is no player character now");
+    return Reply().Bool("ok", true).Bool("ground", found).Raw("position", Floats(feet, 3)).Done();
+  }
   if (t.size() == 3 && t[1] == "units") {
     if (t[2] == "degrees") game::SetCameraUnits(game::Units::kDegrees);
     else if (t[2] == "radians") game::SetCameraUnits(game::Units::kRadians);
@@ -1309,6 +1352,101 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
       .Done();
 }
 
+// mission [state] | hold | run: the game's mission, held (ended and not started again) or let run.
+std::string MissionCommand(const Tokens& t) {
+  const std::string usage = "usage: mission [state] | hold | run";
+  if (t.size() == 2 && (t[1] == "hold" || t[1] == "run")) {
+    Settings next = keys::Get();
+    next.hold_mission = t[1] == "hold";
+    std::string error;
+    if (!keys::Set(next, &error)) return protocol::Error(error);
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  const mission::State s = mission::Get();
+  char script[16];
+  std::snprintf(script, sizeof(script), "0x%08X", s.script);
+  return Reply()
+      .Bool("ok", true)
+      .Bool("can", s.can)
+      .Bool("wish", keys::Get().hold_mission)
+      .Bool("held", s.held)
+      .U64("thread", static_cast<uint64_t>(s.thread))
+      .Str("script", script)
+      .U64("ended", s.ended)
+      .U64("refused", s.refused)
+      .Str("problem", s.problem)
+      .Done();
+}
+
+// scripts [state] | on | off | hold <hash> | free <hash> | exit <thread>: the game's script threads,
+// the starts the gate saw, and the scripts it holds back.
+std::string ScriptsCommand(const Tokens& t) {
+  const std::string usage = "usage: scripts [state] | on | off | hold <hash> | free <hash> | exit <thread>";
+  const auto hex = [](uint32_t value) {
+    char text[16];
+    std::snprintf(text, sizeof(text), "0x%08X", value);
+    return std::string(text);
+  };
+  std::string error;
+  if (t.size() == 2 && t[1] == "on") {
+    if (!script_gate::Install(&error)) return protocol::Error(error);
+  } else if (t.size() == 2 && t[1] == "off") {
+    if (!script_gate::Remove()) return protocol::Error("a call may still lead into the plugin");
+  } else if (t.size() == 3 && (t[1] == "hold" || t[1] == "free")) {
+    uint64_t hash = 0;
+    if (!protocol::ParseU64(t[2], &hash) || !hash || hash > 0xFFFFFFFFull) return protocol::Error("the script's name hash is a 32-bit number");
+    if (t[1] == "hold" && !script_gate::Install(&error)) return protocol::Error(error);
+    if (!script_gate::Hold(static_cast<uint32_t>(hash), t[1] == "hold")) return protocol::Error("no more scripts can be held");
+  } else if (t.size() == 3 && t[1] == "exit") {
+    uint64_t thread = 0;
+    if (!protocol::ParseU64(t[2], &thread) || !thread || thread > 0x7FFFFFFF) return protocol::Error("which thread?");
+    if (!script_tick::Run([&] { script_gate::AskToExit(static_cast<int32_t>(thread)); }, 2000, &error)) return protocol::Error(error);
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  std::vector<script_gate::Thread> threads;
+  if (!script_tick::Run([&] { threads = script_gate::Threads(); }, 2000, &error)) return protocol::Error(error);
+  const script_gate::State s = script_gate::Get();
+  const uint64_t now = GetTickCount64();
+  std::string list = "[";
+  for (const auto& thread : threads) {
+    if (list.size() > 1) list.push_back(',');
+    list += Reply().U64("id", static_cast<uint64_t>(thread.id)).Str("hash", hex(thread.hash)).Bool("active", thread.active).Done();
+  }
+  list.push_back(']');
+  std::string held = "[";
+  for (const uint32_t hash : s.held) {
+    if (held.size() > 1) held.push_back(',');
+    held += "\"" + hex(hash) + "\"";
+  }
+  held.push_back(']');
+  std::string starts = "[";
+  for (const auto& start : s.last) {
+    if (starts.size() > 1) starts.push_back(',');
+    starts += Reply()
+                  .Str("hash", hex(start.hash))
+                  .U64("by", static_cast<uint64_t>(start.by_thread))
+                  .U64("thread", start.result)
+                  .Bool("refused", start.refused)
+                  .Addr("a1", start.cells[1])
+                  .Addr("a2", start.cells[2])
+                  .Addr("a3", start.cells[3])
+                  .U64("ago_ms", now - start.at)
+                  .Done();
+  }
+  starts.push_back(']');
+  return Reply()
+      .Bool("ok", true)
+      .Bool("gate", s.on)
+      .Raw("threads", list)
+      .Raw("held", held)
+      .U64("starts", s.starts)
+      .U64("refused", s.refused)
+      .Raw("last", starts)
+      .Done();
+}
+
 // cast [state]: the ped models the catalog offers, and how many the game says it can make.
 std::string CastCommand(const Tokens& t) {
   if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: cast [state]");
@@ -1389,6 +1527,8 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "cast") return CastCommand(t);
+  if (name == "scripts") return ScriptsCommand(t);
+  if (name == "mission") return MissionCommand(t);
   if (name == "load") return Load(context, t);
   if (name == "log") {
     if (t.size() != 2) return protocol::Error("usage: log <text>");
