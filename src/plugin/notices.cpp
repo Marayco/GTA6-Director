@@ -30,30 +30,33 @@ std::atomic<uint64_t> g_seen{0};
 std::atomic<bool> g_watching{false};
 HANDLE g_stop = nullptr;
 std::thread g_thread;
+uint64_t g_began = 0;        // when the watch began (GetTickCount64)
 
 const char* Name(int key) { return key == 0x52 ? "R" : key == 0x10 ? "Shift" : key == 0x20 ? "Space" : "a key"; }
 
-// By itself only while the editor has the game's keys, and unless the person switched it off.
-bool May() { return keys::Get().answer_notices && game_input::Get().blocked; }
+// By itself unless the person switched it off, with the editor up or not: a notice that came before the
+// editor was opened keeps the free camera, and so the editor's hold on the keys, from coming at all (its
+// scripts stand), and nobody may be at the keyboard. Only a picture that is a notice gets a key: the
+// game's pause menu and its start screens are none (game_notice.h).
+bool May() { return keys::Get().answer_notices; }
 
 void Step() {
   const script_tick::State tick = script_tick::Get();
   if (!tick.hooked) return;
   const uint64_t now = GetTickCount64();
-  bool asked = false;
+  // No tick since the plugin came in: the scripts stand since then at least (NoticeStood).
+  const double age = NoticeStood(tick.age_ms, now - g_began);
   bool was_up = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     was_up = g_watch.up;
     const int tried = g_watch.tried;
-    const bool look = NoticeLookNow(&g_watch, tick.age_ms, now);
+    const bool look = NoticeLookNow(&g_watch, age, now);
     if (was_up && !g_watch.up) log::Line("notice: gone after %d key%s, the scripts run", tried, tried == 1 ? "" : "s");
     if (!look) return;
-    asked = g_watch.asked > 0;
   }
-  // The frame is taken through the editor's place in the picture: where that never went in, only
-  // when the person asks (it goes in then).
-  if (!asked && !overlay::Get().hooked) return;
+  // The frame is taken through the editor's place in the picture, which goes in for it if it was not
+  // in yet (a plugin swapped in during a notice, with nobody to open the editor).
   overlay::Stats stats;
   std::vector<uint8_t> pixels;
   std::string error;
@@ -77,8 +80,8 @@ void Step() {
       g_busy_until = g_watch.wait_until + kLooksWithinMs;
     }
     if (notice && !was_up) {
-      log::Line("notice: the game shows one, its scripts stood for %.0f ms (%s)", tick.age_ms,
-                press ? "answered" : may ? "left alone" : "the person's: the editor does not have the game's keys, or answering is off");
+      log::Line("notice: the game shows one, its scripts stood for %.0f ms (%s)", age,
+                press ? "answered" : may ? "left alone" : "the person's: answering is off");
     }
     if (g_watch.gave_up && !had_given_up) log::Line("notice: it stands after %d keys: left to the person", g_watch.tried);
   }
@@ -101,6 +104,7 @@ void Init(bool supported_build) {
   g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!g_stop) return;
   g_watching.store(true);
+  g_began = GetTickCount64();
   g_thread = std::thread(Watch);
 }
 
@@ -120,7 +124,7 @@ State Get() {
   State state;
   state.watching = g_watching.load();
   state.wish = keys::Get().answer_notices;
-  state.may = state.wish && game_input::Get().blocked;
+  state.may = state.wish;
   state.looks = g_looks.load(std::memory_order_relaxed);
   state.seen = g_seen.load(std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(g_mutex);

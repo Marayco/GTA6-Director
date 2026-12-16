@@ -53,15 +53,17 @@ std::vector<uint8_t> Picture(const uint8_t* grid, uint32_t width, uint32_t heigh
   return rgb;
 }
 
-// The sign of a key at the bottom right: `bright` of every 100 pixels around its middle are white.
-void Sign(std::vector<uint8_t>* rgb, uint32_t width, uint32_t height, int bright) {
+// The sign of a key at the bottom right: `bright` of every 100 pixels around its middle are white,
+// `dark` black, the rest grey.
+void Sign(std::vector<uint8_t>* rgb, uint32_t width, uint32_t height, int bright, int dark) {
   const int half = static_cast<int>(kNoticeSignHalf * static_cast<float>(width)) + 2;
   const int cx = static_cast<int>(kNoticeSignX * static_cast<float>(width));
   const int cy = static_cast<int>(kNoticeSignY * static_cast<float>(height));
   int n = 0;
   for (int y = cy - half; y <= cy + half; ++y) {
     for (int x = cx - half; x <= cx + half; ++x) {
-      const uint8_t value = (n++ * 37) % 100 < bright ? 255 : 0;
+      const int place = (n++ * 37) % 100;
+      const uint8_t value = place < bright ? 255 : place < bright + dark ? 0 : 150;
       for (int c = 0; c < 3; ++c) (*rgb)[(static_cast<size_t>(y) * width + static_cast<size_t>(x)) * 3 + c] = value;
     }
   }
@@ -94,14 +96,23 @@ void TheNoticesBackdropIsKnownAndAStreetIsNot() {
   }
 }
 
-// R's sign is bright at 41 pixels in 100 and Shift's at 70 (measured on the two notices).
+// R's sign has a big dark letter, Shift's plate only a small word (measured on the notices, game_notice.h).
 void TheSignSaysWhichKeyComesFirst() {
   for (const auto& size : {std::pair<uint32_t, uint32_t>{1680, 1050}, {1920, 1080}, {640, 360}}) {
     std::vector<uint8_t> rgb = Picture(kNotice, size.first, size.second);
-    Sign(&rgb, size.first, size.second, 41);
+    Sign(&rgb, size.first, size.second, 41, 41);   // R on 1680x1050
     CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 0);
-    Sign(&rgb, size.first, size.second, 70);
+    // R on 1920x1080, live 2026-12-16: as bright as Shift's plate is said to be, and still R.
+    Sign(&rgb, size.first, size.second, 55, 34);
+    CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 0);
+    Sign(&rgb, size.first, size.second, 62, 25);
+    CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 0);
+    Sign(&rgb, size.first, size.second, 70, 10);   // Shift on 1680x1050
     CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 1);
+    Sign(&rgb, size.first, size.second, 85, 8);    // Shift on 1920x1080
+    CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 1);
+    Sign(&rgb, size.first, size.second, 0, 0);     // no sign: R, the one that ends "Couldn't autosave"
+    CHECK(NoticeFirstKey(rgb.data(), size.first, size.second) == 0);
   }
   CHECK(NoticeFirstKey(nullptr, 1680, 1050) == 0);
 }
@@ -199,9 +210,26 @@ void NoKeyWhereItMayNotAndNoneAtAMenu() {
   CHECK(!NoticeSeen(&watch, false, 0, true, now));
   CHECK(!watch.up);
   CHECK(!NoticeLookNow(&watch, 6000, now + kNoticeLookAgainMs - 1));
-  // The scripts never ran (the plugin just came): nothing is looked at.
+  // NoticeLookNow itself takes an age below 0 as scripts that run: NoticeStood gives it the real one.
   NoticeWatch fresh;
   CHECK(!NoticeLookNow(&fresh, -1.0, 99999));
+}
+
+// A plugin swapped in while a notice was up saw no tick at all, and its watch never looked (live
+// 2026-12-16): without a tick since it came, the scripts have stood since the watch began.
+void NoTickSinceThePluginCameIsAStandingScript() {
+  CHECK(NoticeStood(12.5, 60000) == 12.5);
+  CHECK(NoticeStood(0, 60000) == 0);
+  CHECK(NoticeStood(-1.0, 700) == 700);
+  CHECK(NoticeStood(-1.0, 6765) == 6765);
+  NoticeWatch watch;
+  CHECK(!NoticeLookNow(&watch, NoticeStood(-1.0, 1000), 1000));
+  CHECK(NoticeLookNow(&watch, NoticeStood(-1.0, 1500), 1500));
+  const NoticeKey* key = NoticeSeen(&watch, true, 0, true, 1500);
+  CHECK(key && key->key == 0x52);
+  // The first tick after R: the notice went, and it counts as answered.
+  CHECK(!NoticeLookNow(&watch, NoticeStood(16.5, 5000), 5000));
+  CHECK(watch.answered == 1 && !watch.up);
 }
 
 }  // namespace
@@ -213,5 +241,6 @@ int main() {
   TheKeysGoRoundWhileTheNoticeStands();
   TheWatchGivesUpAndBeginsAnew();
   NoKeyWhereItMayNotAndNoneAtAMenu();
+  NoTickSinceThePluginCameIsAStandingScript();
   return test::Finish("game_notice_tests");
 }

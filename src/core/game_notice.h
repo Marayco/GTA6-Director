@@ -63,31 +63,41 @@ inline constexpr uint64_t kNoticeLookAgainMs = 2000;
 // Keys pressed at one notice before the watch gives up.
 inline constexpr int kNoticeMostKeys = 10;
 // The sign of the notice's key stands at the bottom right, its middle at these shares of the picture's
-// width and height; in a box this share of the width to each side, R's sign (a dark disc with a white
-// letter) is bright at 41 in 100 pixels and Shift's (a white plate) at 70 (measured on both notices).
+// width and height. In a box this share of the width to each side, R's sign (a white plate with a big
+// black R, in a grey ring) was bright at 41 in 100 pixels and dark at 41 on 1680x1050, bright at 55 and
+// dark at 34 on 1920x1080; Shift's (a white plate with the small word "Shift") bright at 70 on 1680x1050
+// and at 85, dark at 8, on 1920x1080 (2026-12-16). So the dark letter tells R, not the brightness.
 inline constexpr float kNoticeSignX = 0.9714f;
 inline constexpr float kNoticeSignY = 0.9638f;
 inline constexpr float kNoticeSignHalf = 0.004f;
 inline constexpr float kNoticeShiftBright = 0.55f;
+inline constexpr float kNoticeRDark = 0.2f;
 
-// The key a notice wants first, by that sign: 1 (Shift) for a white plate, else 0 (R held). A guess
-// that is wrong costs one key's time: the others follow.
+// The key a notice wants first, by that sign: 1 (Shift) for a bright plate without a big dark letter,
+// else 0 (R held). A guess that is wrong costs one key's time: the others follow.
 inline int NoticeFirstKey(const uint8_t* rgb, uint32_t width, uint32_t height) {
   if (!rgb || width < 64 || height < 64) return 0;
   const int half = static_cast<int>(kNoticeSignHalf * static_cast<float>(width)) < 2 ? 2 : static_cast<int>(kNoticeSignHalf * static_cast<float>(width));
   const int cx = static_cast<int>(kNoticeSignX * static_cast<float>(width));
   const int cy = static_cast<int>(kNoticeSignY * static_cast<float>(height));
   int bright = 0;
+  int dark = 0;
   int all = 0;
   for (int y = cy - half; y <= cy + half; ++y) {
     for (int x = cx - half; x <= cx + half; ++x) {
       if (x < 0 || y < 0 || x >= static_cast<int>(width) || y >= static_cast<int>(height)) continue;
       const uint8_t* pixel = rgb + (static_cast<size_t>(y) * width + static_cast<size_t>(x)) * 3;
       ++all;
-      if (pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200) ++bright;
+      if (pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200) {
+        ++bright;
+      } else if (pixel[0] < 90 && pixel[1] < 90 && pixel[2] < 90) {
+        ++dark;
+      }
     }
   }
-  return all > 0 && static_cast<float>(bright) > kNoticeShiftBright * static_cast<float>(all) ? 1 : 0;
+  if (all == 0) return 0;
+  const float share = static_cast<float>(all);
+  return static_cast<float>(bright) > kNoticeShiftBright * share && static_cast<float>(dark) < kNoticeRDark * share ? 1 : 0;
 }
 
 struct NoticeWatch {
@@ -109,6 +119,12 @@ inline void NoticeAnswer(NoticeWatch* watch) {
   watch->gave_up = false;
   watch->tried = 0;
 }
+
+// How long the scripts have stood, for NoticeLookNow: `age_ms` from the tick hook, below 0 when it saw no
+// tick since the plugin came in, which then counts `watched_ms`, the time since the watch began. A plugin
+// swapped in while the game showed a notice saw no tick at all and so never looked (2026-12-16); the game's
+// start screens, before its scripts ever run, are looked at and are no notice.
+inline double NoticeStood(double age_ms, uint64_t watched_ms) { return age_ms >= 0 ? age_ms : static_cast<double>(watched_ms); }
 
 // Called now and then with how long ago the scripts last ran (`age_ms`, below 0 before they ever
 // did). True when the picture is to be looked at now, and NoticeSeen told what it showed.

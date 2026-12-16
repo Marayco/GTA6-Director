@@ -20,7 +20,7 @@ struct State {
   bool answering = false;  // a key of the watch's is held, or the game has its time after one
   bool gave_up = false;    // every key was tried and it stands: it is the person's
   bool wish = false;       // the person wants notices answered (the setting)
-  bool may = false;        // ... and the editor has the game's keys now, so they are
+  bool may = false;        // the watch answers by itself (the setting, with the editor up or not)
   int tried = 0;           // keys pressed at the notice that is up
   uint64_t answered = 0;   // notices that went after a key of the watch's, since the plugin came
   uint64_t looks = 0;      // frames looked at

@@ -61,15 +61,15 @@ void DirectorUi::DrawNoticeSwitch() {
   boxes_["notice:switch"] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
   const char* label = notice.wish ? "Notices are answered: click to stop" : "Answer the game's notices";
   const char* tip = notice.wish ? "A full-screen notice of the game's (its autosave) stops the game's scripts, and a film that "
-                                  "plays, until its key is pressed. While the editor is up the director presses it. Click to "
+                                  "plays, until its key is pressed. The director presses it, with the editor up or not. Click to "
                                   "leave notices alone: a chip over the picture then offers to answer each"
                                 : "A full-screen notice of the game's (its autosave) stops the game's scripts, and a film that "
-                                  "plays, until its key is pressed. Click and the director presses it while the editor is up";
+                                  "plays, until its key is pressed. Click and the director presses it, with the editor up or not";
   if (TextButton("##notice-switch", label, min, max, tip)) {
     Settings next = settings_;
     next.answer_notices = !notice.wish;
     ChangeSettings(next);
-    Notify(next.answer_notices ? "The game's notices are answered while the editor is up."
+    Notify(next.answer_notices ? "The game's notices are answered by the director."
                                : "The game's notices are left alone: answer one from the chip over the picture.",
            1);
   }
