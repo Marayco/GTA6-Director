@@ -1,0 +1,45 @@
+// What a plugin could not take out of the game as it went, for the next one (core/left_behind.h).
+
+#include "core/left_behind.h"
+
+#include "check.h"
+
+#define CHECK_EQ(a, b) CHECK((a) == (b))
+
+using namespace gta6d;
+
+int main() {
+  CHECK(LeftBehindName(36216) == "left-behind-36216.txt");
+  // The Como and two people of the swap of 2026-12-16 come back as they went.
+  std::vector<LeftEntity> left(3);
+  left[0].vehicle = true;
+  left[0].a = 0xAA3E91E8F9A73287ull;
+  left[0].b = 0x203AB6B22FEEDull;
+  left[0].model = 0xCA0D7CD291657C2Aull;
+  left[1].a = 0xAA3E91E8F9A73287ull;
+  left[1].b = 0x200FB6B22FC45ull;
+  left[1].model = 0x09BA59DF13C72376ull;
+  left[2] = left[1];
+  left[2].b = 0x200FC6B22FC45ull;
+  const std::vector<LeftEntity> read = ReadLeftText(LeftText(left));
+  CHECK_EQ(read.size(), 3u);
+  CHECK(read[0].vehicle && read[0].a == left[0].a && read[0].b == left[0].b && read[0].model == left[0].model);
+  CHECK(!read[1].vehicle && read[1].b == left[1].b && read[1].model == left[1].model);
+  CHECK(!read[2].vehicle && read[2].b == left[2].b);
+  // Lines that are not such, a word too few, no entity, no model, Windows line ends and no last end.
+  const std::vector<LeftEntity> mixed = ReadLeftText(
+      "written 1797\r\n"
+      "vehicle 0x1 0x2\r\n"
+      "boat 0x1 0x2 0x3\n"
+      "person 0x0 0x0 0x5\n"
+      "vehicle 0x1 0x2 0x0\n"
+      "vehicle 0x1 zz 0x3\n"
+      "vehicle 0xA 0xB 0xC\r\n"
+      "person 0x7 0x8 0x9");
+  CHECK_EQ(mixed.size(), 2u);
+  CHECK(mixed[0].vehicle && mixed[0].a == 0xA && mixed[0].b == 0xB && mixed[0].model == 0xC);
+  CHECK(!mixed[1].vehicle && mixed[1].model == 0x9);
+  CHECK(ReadLeftText("").empty());
+  CHECK(LeftText({}).empty());
+  return test::Finish("left_behind_tests");
+}

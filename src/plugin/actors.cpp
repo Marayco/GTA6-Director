@@ -290,7 +290,7 @@ bool Remove(uint64_t id) {
   return false;
 }
 
-void RemoveAllNow() {
+void RemoveAllNow(std::vector<LeftEntity>* left) {
   std::string error;
   const bool ran = script_tick::Run(
       [] {
@@ -304,8 +304,19 @@ void RemoveAllNow() {
         g_puts.clear();
         g_orders.clear();
       },
-      3000, &error);
-  if (!ran) log::Line("actors: the cast stays in the game: %s", error.c_str());
+      script_tick::kLeavingWaitMs, &error);
+  if (ran) return;
+  // The job was given up: it never ran, and the cast is as it was.
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Actor& actor : g_cast) {
+    if (!actor.ped.valid()) continue;
+    LeftEntity one;
+    one.a = actor.ped.a;
+    one.b = actor.ped.b;
+    one.model = ModelKey(actor.model);
+    left->push_back(one);
+  }
+  log::Line("actors: the cast stays in the game (%zu peds, for the next plugin to take out): %s", g_cast.size(), error.c_str());
 }
 
 float FeetBelow() {

@@ -7,6 +7,8 @@
 // height of the last ground the game found. On a floor that is the floor itself, which a guess from
 // the camera's own height is not (regression, 2026-12-15: an actor put down in such a frame stood
 // 29 cm under the floor).
+//
+// And where it meets a water's surface, which the game's lines do not stop at.
 
 namespace gta6d {
 
@@ -21,6 +23,14 @@ inline bool CrossesFloor(const float from[3], const float to[3], float floor, fl
   hit[1] = floor;
   hit[2] = from[2] + (to[2] - from[2]) * along;
   return true;
+}
+
+// The game's lines go through water. One that met the ground at `end` (where it ends, when it met nothing)
+// with a water's surface at `surface` over that ground went into the water there: it stops at the surface,
+// when it came from above it.
+inline bool MeetsWater(const float from[3], const float end[3], float surface, float hit[3]) {
+  if (!(from[1] > surface && end[1] < surface)) return false;
+  return CrossesFloor(from, end, surface, hit);
 }
 
 }  // namespace gta6d

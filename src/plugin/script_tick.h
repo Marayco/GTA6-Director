@@ -50,4 +50,9 @@ bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* err
 // Runs `job` inside the next tick, without waiting.
 void Post(std::function<void()> job);
 
+// How long the plugin, as it goes, waits for a tick to take its people and vehicles out of the game. A notice
+// that stands the game's scripts then is answered by the plugin's watch in some 4 s (plugin/notices.h); a swap
+// that waited 3 s during one left them all in the game (2026-12-16).
+inline constexpr uint32_t kLeavingWaitMs = 10000;
+
 }  // namespace gta6d::script_tick

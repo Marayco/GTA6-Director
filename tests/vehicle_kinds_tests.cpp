@@ -228,7 +228,7 @@ void ACityVehicleHasItsMoverAndItsSize() {
   CHECK(CityDrivenKind("Vehicles/Motorcycles & Bicycles/bati/Bati 801"));
   CHECK(CityDrivenKind("Vehicles/Helicopters/maverick/Maverick"));
   CHECK(!CityDrivenKind("Vehicles/Planes/dodo/Dodo"));
-  CHECK(!CityDrivenKind("Vehicles/Boats/dinghy/Dinghy"));
+  CHECK(CityDrivenKind("Vehicles/Boats/dinghy/Dinghy"));
   CHECK(!CityDrivenKind(""));
 
   const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(kCityList);

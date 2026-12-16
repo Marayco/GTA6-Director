@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/left_behind.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_parts.h"
 #include "plugin/natives.h"
@@ -104,10 +105,17 @@ struct Going {
   // sets off, between two drives, after its end) lets the vehicle arrive and then holds it, as when the
   // film stands: left to the game there it comes to rest, and a vehicle at rest takes no velocity.
   bool rolling = false;
+  // A boat: the game anchors one far from the camera, which then takes no speed (core/drive_hold.h
+  // kDriveAnchoredShare): it is put along its drive tick by tick while that lasts.
+  bool afloat = false;
 };
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
 // given, one with every tick of the game (the latest one stays until the next). Move ends it.
 bool Go(uint64_t id, const Going& going);
+// On the script thread: how fast the game has an entity go (metres a second; -1 when it does not say), and a
+// vehicle's forward speed set as a drive sets it (car push).
+float SpeedOf(const natives::Entity& entity);
+void ForwardSpeed(const natives::Entity& entity, float speed);
 // The person's to drive: no longer held, its brake off and its engine startable, until Move or Go.
 bool Release(uint64_t id);
 // Puts a ped on one of its seats at once (-1 the driver's).
@@ -146,7 +154,9 @@ bool SetEngine(uint64_t id, bool on);
 bool Remove(uint64_t id);
 // An ask not yet made is dropped. False when there is none with this tag.
 bool Forget(uint64_t tag);
-// Takes every vehicle out, on the script thread, waiting for it (the plugin is leaving).
-void RemoveAllNow();
+// Takes every vehicle out, on the script thread, waiting for it (the plugin is leaving). Those it could not take
+// out (the game's scripts stood) are added to `left`, for the next plugin (core/left_behind.h): never one the
+// character sat in, nor the game's own the person drove.
+void RemoveAllNow(std::vector<LeftEntity>* left);
 
 }  // namespace gta6d::vehicles

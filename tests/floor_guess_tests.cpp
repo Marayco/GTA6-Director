@@ -37,5 +37,21 @@ int main() {
   CHECK(!CrossesFloor(above, sky, 5.0f, hit));
   // Up through a ceiling's height from under it does meet that height: the line says, not the way.
   CHECK(CrossesFloor(under, above, 5.0f, hit));
+  // A line from the camera into a canal: the game met its bottom 2.4 m under the surface; the line
+  // stops where it goes into the water, which is where a boat is put.
+  const float bank_camera[3] = {-1830.0f, 40.0f, 1890.0f};
+  const float bottom[3] = {-1863.0f, 1.4f, 1822.0f};
+  CHECK(MeetsWater(bank_camera, bottom, 3.8f, hit));
+  CHECK(Near(hit[1], 3.8f));
+  const float along = (40.0f - 3.8f) / (40.0f - 1.4f);
+  CHECK(Near(hit[0], -1830.0f - 33.0f * along) && Near(hit[2], 1890.0f - 68.0f * along));
+  // Ground over the water's height (a bank, the sea's level under a street), a camera under the
+  // water and a line that ends before it reach no surface.
+  const float bank[3] = {-1863.0f, 4.2f, 1822.0f};
+  CHECK(!MeetsWater(bank_camera, bank, 3.8f, hit));
+  const float diver[3] = {-1860.0f, 2.0f, 1825.0f};
+  CHECK(!MeetsWater(diver, bottom, 3.8f, hit));
+  const float short_line[3] = {-1840.0f, 10.0f, 1870.0f};
+  CHECK(!MeetsWater(bank_camera, short_line, 3.8f, hit));
   return test::Finish("floor_guess_tests");
 }

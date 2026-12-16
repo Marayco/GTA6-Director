@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/drive.h"
+#include "core/left_behind.h"
 #include "core/path_preview.h"
 #include "core/walk_plan.h"
 #include "plugin/record.h"
@@ -30,6 +31,9 @@ namespace gta6d::director {
 void Init();
 // Stops playing, takes the film's peds out of the game. Before script_tick::Remove.
 void Shutdown();
+// What this plugin could not take out of the game as it goes, written for the next one, which takes it out
+// once its scripts run (core/left_behind.h). Nothing written when it is empty.
+void LeaveBehind(const std::vector<LeftEntity>& left);
 // --- record mode (plugin/free_camera.h StartRecording, StopRecording) ---
 // The editor asked for a take (its Record button, an actor's Record a take); true once for each ask.
 bool TakeRecordRequest();

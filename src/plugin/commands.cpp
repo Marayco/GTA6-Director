@@ -1307,7 +1307,7 @@ std::string VehiclesReply() {
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
                             "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
-                            "car free <id> | car seat <id> [seat] | car trace | car look <id>";
+                            "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward]";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
@@ -1354,6 +1354,48 @@ std::string CarCommand(const Tokens& t) {
   }
   // car trace: the drives' last ticks into the log.
   if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
+  // car push <id> <m/s> [hold,put,forward]: a test of whether the game lets a vehicle take a speed (a boat it
+  // anchors takes none): unheld and given the speed ahead once (hold: every tick, as a drive does; forward: its
+  // forward speed too, as a drive gives it), after it is put where it is (put); the speed the game has it at
+  // over the next 40 ticks.
+  if (t[1] == "push" && (t.size() == 4 || t.size() == 5)) {
+    uint64_t id = 0;
+    float speed = 0;
+    if (!protocol::ParseU64(t[2], &id) || !ParseNumber(t[3], &speed)) return protocol::Error(usage);
+    const std::string how = t.size() == 5 ? t[4] : "";
+    const bool hold = how.find("hold") != std::string::npos;
+    const bool put = how.find("put") != std::string::npos, forward = how.find("forward") != std::string::npos;
+    vehicles::Vehicle vehicle;
+    if (!vehicles::Find(id, &vehicle) || !vehicle.there) return protocol::Error("no such vehicle");
+    const natives::Entity entity = vehicle.entity;
+    std::string list;
+    for (int tick = 0; tick <= 40; ++tick) {
+      float read = -1;
+      if (!script_tick::Run(
+              [&] {
+                read = vehicles::SpeedOf(entity);
+                float turn[3] = {};
+                game::Turn(entity, turn);
+                if (tick == 0) {
+                  game::Freeze(entity, false);
+                  float at[3] = {};
+                  if (put && game::Origin(entity, at)) game::PutOrigin(entity, at, turn[2]);
+                }
+                if (tick == 0 || (hold && tick < 40)) {
+                  const float ahead[3] = {-std::sin(turn[2]) * speed, 0.0f, -std::cos(turn[2]) * speed};
+                  if (forward) vehicles::ForwardSpeed(entity, speed);
+                  game::SetVelocity(entity, ahead);
+                }
+              },
+              kTickWaitMs, &error)) {
+        return protocol::Error(error);
+      }
+      if (!list.empty()) list += ",";
+      list += Number(read);
+    }
+    game::Freeze(entity, false);
+    return Reply().Bool("ok", true).Raw("speeds", "[" + list + "]").Done();
+  }
   // car engine <id> on|off
   if (t[1] == "engine" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
     uint64_t id = 0;
@@ -1781,27 +1823,35 @@ std::string FilmReply() {
 // ray <x> <y> <z> <x> <y> <z> [what]: a line through the world, in the director's space; `what` is
 // the game's own mask of the things that stop it (-1 all).
 std::string RayCommand(const Tokens& t) {
-  const std::string usage = "usage: ray <x> <y> <z> <x> <y> <z> [what]";
+  const std::string usage = "usage: ray <x> <y> <z> <x> <y> <z> [what]: where the line meets the world, and the water's surface there";
   if (t.size() != 7 && t.size() != 8) return protocol::Error(usage);
   float v[6] = {};
   float what = -1;
   if (!ParseFloats(t, 1, v, 6)) return protocol::Error(usage);
   if (t.size() == 8 && !ParseNumber(t[7], &what)) return protocol::Error(usage);
-  bool found = false;
+  bool found = false, wet = false;
   float hit[3] = {};
+  float surface = 0;
   uint64_t entity[2] = {};
   std::string error;
-  if (!script_tick::Run([&] { found = game::Probe(v, v + 3, hit, natives::Entity{}, static_cast<int>(what), entity); },
-                        kTickWaitMs, &error)) {
+  if (!script_tick::Run(
+          [&] {
+            found = game::Probe(v, v + 3, hit, natives::Entity{}, static_cast<int>(what), entity);
+            const float* end = found ? hit : v + 3;
+            wet = game::Water(end, end[1], &surface);
+          },
+          kTickWaitMs, &error)) {
     return protocol::Error(error);
   }
-  return Reply()
-      .Bool("ok", true)
+  Reply reply;
+  reply.Bool("ok", true)
       .Bool("hit", found)
       .Raw("at", Floats(hit, 3))
       .Str("entity_a", xhook::HexAddress(entity[0]))
-      .Str("entity_b", xhook::HexAddress(entity[1]))
-      .Done();
+      .Str("entity_b", xhook::HexAddress(entity[1]));
+  // The water's surface over where the line ended (the game's lines go through it).
+  if (wet) reply.Raw("water", Number(surface));
+  return reply.Done();
 }
 
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |

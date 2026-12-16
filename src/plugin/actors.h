@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/left_behind.h"
 #include "plugin/natives.h"
 
 namespace gta6d::actors {
@@ -55,8 +56,9 @@ bool SetVisible(uint64_t id, bool visible);
 bool SetGhost(uint64_t id, bool gone);
 // Takes it out of the game. Done on the next tick.
 bool Remove(uint64_t id);
-// Takes every ped out, on the script thread, waiting for it (the plugin is leaving).
-void RemoveAllNow();
+// Takes every ped out, on the script thread, waiting for it (the plugin is leaving). Those it could not take
+// out (the game's scripts stood) are added to `left`, for the next plugin (core/left_behind.h).
+void RemoveAllNow(std::vector<LeftEntity>* left);
 
 // How far a ped's own place (its middle) is above its feet, as measured on the last ped made.
 float FeetBelow();

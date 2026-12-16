@@ -31,6 +31,7 @@ constexpr uint64_t kSetVehicleForwardSpeed = 0x60ED09180606D50Bull;   // (vehicl
 constexpr uint64_t kGetModelDimensions = 0x2FAB58182347222Aull;         // (model's key, min*, max*): Kerosene's spooner.cpp
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
+constexpr uint64_t kIsEntityInWater = 0x53BB98DC221A3EDAull;   // (entity): as Kerosene's src/vehicles.cpp asks it
 constexpr uint64_t kExplodeVehicle = 0x13A896288A231261ull;   // (vehicle, audible, invisible, culprit): Kerosene's sandbox.cpp
 // A vehicle's look is mod items in slots (core/vehicle_parts.h), as Kerosene's src/vehcustom.cpp and vehshop.cpp
 // call them: the item in a slot (vehicle, slot) -> item, 0 for none, the slot back when it cannot say; one put
@@ -52,6 +53,7 @@ constexpr int kMostDrops = 6;
 constexpr float kSlid = 0.3f;
 constexpr float kLeaning = 0.35f;     // radians
 constexpr float kRestGuess = 0.6f;    // an origin's height over the ground when nothing says it
+constexpr float kAfloatLeast = 0.02f; // the least a boat's origin is held over the water's still surface
 // Frames it is left to the game's physics before it is held: it has landed on its wheels and stopped
 // rocking by then (measured in the game).
 constexpr int kSettleFrames = 45;
@@ -96,6 +98,7 @@ struct Kept {
   bool ghost = false;     // out of the scene (SetGhost)
   bool has_going = false;
   Going going;
+  float given = 0;        // the speed it was given a tick ago, while it is driven
   bool was_moving = false;
   int arriving = 0;       // ticks since its drive stopped under a film that plays on
   bool as_is = false;     // held as it came to rest out of a drive, for the place and turn below
@@ -179,7 +182,13 @@ void Hold(Kept* kept) {
   const float along = std::hypot(vehicle.position[0] - vehicle.mark[0], vehicle.position[2] - vehicle.mark[2]);
   const float lift = vehicle.position[1] - vehicle.mark[1];
   const bool leaning = !(std::fabs(turn.x) < kLeaning && std::fabs(turn.y) < kLeaning);
-  const bool height_wrong = vehicle.floor > 0 ? std::fabs(lift - vehicle.floor) > 0.5f : !(lift > 0.0f && lift < 2.5f);
+  // A boat floats where the water holds it, which its floor does not say: a Como's origin is 0.68 m over its
+  // floor and floated from 0.10 m under the still surface (its mark) to 0.18 m over it, as the waves had it
+  // (2026-12-16).
+  const bool afloat = Call(kIsEntityInWater, Args().E(vehicle.entity)).Bool();
+  const bool height_wrong = afloat ? !(lift > -1.0f && lift < 2.5f)
+                            : vehicle.floor > 0 ? std::fabs(lift - vehicle.floor) > 0.5f
+                                                : !(lift > 0.0f && lift < 2.5f);
   // It hangs where it was let go: the game did not let it fall (every other Banshee made right after a
   // reload stood 6 cm over where it rests, 2026-12-16, and came down those 6 cm when its drive began).
   if (std::fabs(lift - kept->let_go) < kHangs && along < kHangs && kept->drops < kMostDrops) {
@@ -188,13 +197,14 @@ void Hold(Kept* kept) {
   }
   if (leaning || along > kSlid || height_wrong) {
     const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess;
-    log::Line("vehicles: vehicle %llu did not land on its mark (%.2f m off, %.2f m up, leaning %.2f %.2f): stood there",
-              static_cast<unsigned long long>(vehicle.id), along, lift, turn.x, turn.y);
+    log::Line("vehicles: vehicle %llu did not land on its mark (%.2f m off, %.2f m up, leaning %.2f %.2f%s): stood there",
+              static_cast<unsigned long long>(vehicle.id), along, lift, turn.x, turn.y, afloat ? ", afloat" : "");
     game::Freeze(vehicle.entity, true);
     Stand(vehicle, rest);
     vehicle.landed = false;
   } else {
-    vehicle.lift = lift;
+    // A lift is known once it is over 0 (Vehicle::lift): one that floats lower is held a little higher.
+    vehicle.lift = afloat ? std::max(lift, kAfloatLeast) : lift;
     vehicle.landed = true;
     game::Freeze(vehicle.entity, true);
     if (along > 0.02f) {
@@ -318,7 +328,7 @@ void TakeAlong(Kept* kept, float seconds) {
   if (read && going.moving) {
     const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
     if (speed.ok) before = speed.Float();
-    tick.stands = kept->was_moving && speed.ok && before < kDriveStandsSpeed;
+    tick.stands = kept->was_moving && speed.ok && DriveLeftStanding(before, kept->given, going.afloat);
   }
   tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
   const DriveHeld held = DriveHoldOf(tick);
@@ -369,6 +379,7 @@ void TakeAlong(Kept* kept, float seconds) {
     game::SetTurn(entity, going.turn);
     Forward(entity, going.velocity, going.turn[2]);
     game::SetVelocity(entity, going.velocity);
+    kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
     const float spin[3] = {0, 0, going.spin};
     game::SetSpin(entity, spin);
   } else {
@@ -378,6 +389,7 @@ void TakeAlong(Kept* kept, float seconds) {
                                going.velocity[2] + kPull * (going.place[2] - at[2])};
     Forward(entity, velocity, turn[2]);
     game::SetVelocity(entity, velocity);
+    kept->given = std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
     // The game takes a spin about the world's axes: the nose's rise and the lean are about the vehicle's
     // own, which its heading turns (a spin about the vehicle's axes given as the world's turned one that
     // faced the other way onto its roof, 2026-12-15).
@@ -984,6 +996,13 @@ bool Failed(uint64_t tag, std::string* note) {
   return true;
 }
 
+void ForwardSpeed(const natives::Entity& entity, float speed) { Call(kSetVehicleForwardSpeed, Args().E(entity).F(speed).B(false)); }
+
+float SpeedOf(const natives::Entity& entity) {
+  const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
+  return speed.ok ? speed.Float() : -1.0f;
+}
+
 bool SetEngine(uint64_t id, bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
@@ -1019,7 +1038,7 @@ bool Forget(uint64_t tag) {
   return false;
 }
 
-void RemoveAllNow() {
+void RemoveAllNow(std::vector<LeftEntity>* left) {
   std::string error;
   // The person out of a seat and the vehicles sunk first, a while before they are deleted: see kSunkFrames.
   bool sunk = false;
@@ -1034,7 +1053,7 @@ void RemoveAllNow() {
           sunk = true;
         }
       },
-      3000, &error);
+      script_tick::kLeavingWaitMs, &error);
   if (sunk) Sleep(kSunkMs);
   const bool ran = script_tick::Run(
       [] {
@@ -1049,8 +1068,22 @@ void RemoveAllNow() {
         g_fleet.clear();
         g_asks.erase(g_asks.begin() + (g_ticket && !g_asks.empty() ? 1 : 0), g_asks.end());
       },
-      3000, &error);
-  if (!ran) log::Line("vehicles: the vehicles stay in the game: %s", error.c_str());
+      script_tick::kLeavingWaitMs, &error);
+  if (ran) return;
+  // The job was given up: it never ran, and the fleet is as it was.
+  std::lock_guard<std::mutex> lock(g_mutex);
+  size_t count = 0;
+  for (const Kept& kept : g_fleet) {
+    if (kept.adopted || kept.sat || !kept.vehicle.entity.valid()) continue;
+    LeftEntity one;
+    one.vehicle = true;
+    one.a = kept.vehicle.entity.a;
+    one.b = kept.vehicle.entity.b;
+    one.model = ModelKey(kept.vehicle.model);
+    left->push_back(one);
+    ++count;
+  }
+  log::Line("vehicles: the vehicles stay in the game (%zu for the next plugin to take out): %s", count, error.c_str());
 }
 
 }  // namespace gta6d::vehicles

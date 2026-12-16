@@ -36,6 +36,8 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
+// The water's surface over a place, as Kerosene's src/teleport.cpp (waterAt) reads it: (place, out*) -> found.
+constexpr uint64_t kGetWaterHeightNoWaves = 0x5D9D3FC0230C96F5ull;
 // A vehicle's mod items: Kerosene's src/vehpresets.cpp (_GET_MOD_ITEMS_ON_VEHICLE) and src/vehshop.cpp.
 constexpr uint64_t kGetModItemsOnVehicle = 0xA94B764BC661FD57ull;   // (vehicle, out*) -> a managed array in out[0]
 constexpr uint64_t kModItemSlot = 0xAC7E989CA0303B7Aull;            // (item) -> the slot it goes in
@@ -464,6 +466,25 @@ bool Ground(const float position[3], float* height) {
   if (!result.ok || !result.Bool() || !std::isfinite(found[0])) return false;
   *height = found[0];
   return true;
+}
+
+bool Water(const float position[3], float ground, float* height) {
+  // The place's own height chooses which water the game looks at: Kerosene asks just over the ground first,
+  // then higher up, and takes a surface only over the ground and not far over it.
+  const float refs[2] = {ground + 3.0f, std::max(ground, 0.0f) + 40.0f};
+  for (const float ref : refs) {
+    Vec3 at = ToGame(position);
+    at.z = ref;
+    alignas(16) float found[4] = {};
+    const natives::Result result = Call(id::kGetWaterHeightNoWaves, Args().V(at).U(reinterpret_cast<uint64_t>(found)));
+    if (!result.ok || !result.Bool()) continue;
+    const float w = found[0];
+    if (std::isfinite(w) && w > ground + 0.3f && w < ground + 80.0f && w > -20.0f && w < 300.0f) {
+      *height = w;
+      return true;
+    }
+  }
+  return false;
 }
 
 bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore, int what,

@@ -123,9 +123,24 @@ void TestAVehicleTheGameLeavesStandingIsPutAlongItsDrive() {
   CHECK(DriveHoldOf(standing).what == DriveHold::HoldAsIs);
 }
 
+// In the game, 2026-12-16: a Como on the river, its drive going 6 m/s, was at 0.1 to 0.4 m/s a tick after it
+// was given its speed, with the camera 40 m or more away (the game anchors a boat that far off), fell 3 m
+// behind and was put after its drive, again and again. A boat that keeps less than half of what it was given
+// is left standing; a car is left standing only when it has nothing.
+void TestABoatTheGameAnchorsIsLeftStanding() {
+  CHECK(DriveLeftStanding(0.0f, 6.0f, false));
+  CHECK(!DriveLeftStanding(0.3f, 6.0f, false));   // a car slowed by a kerb is still the game's
+  CHECK(DriveLeftStanding(0.3f, 6.0f, true));
+  CHECK(DriveLeftStanding(2.9f, 6.0f, true));
+  CHECK(!DriveLeftStanding(5.97f, 6.27f, true));  // what one near the camera had
+  CHECK(!DriveLeftStanding(0.3f, 0.4f, true));    // a drive that has only just set off
+  CHECK(DriveLeftStanding(0.01f, 0.0f, true));
+}
+
 }  // namespace
 
 int main() {
+  TestABoatTheGameAnchorsIsLeftStanding();
   TestAVehicleIsHeldWhileItsDriveStands();
   TestAVehicleLeftBehindIsPutOnItsDrive();
   TestItIsLetArriveAndThenHeldAsItCameToRest();

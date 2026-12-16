@@ -35,6 +35,7 @@
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
 #include "core/image_file.h"
+#include "core/left_behind.h"
 #include "core/json.h"
 #include "core/lens.h"
 #include "core/look_track.h"
@@ -177,6 +178,16 @@ void CastNow(Ray* ray) {
     if (!(length > 1e-4f)) break;
     for (int i = 0; i < 3; ++i) from[i] = ray->hit[i] + along[i] / length * 0.02f;
     ignore = met;
+  }
+  // The game's lines go through water: one that went into a canal or the sea stops at its surface, where a
+  // boat is put (its mark on the bottom, the boat came up under the water). The surface is asked over where
+  // the line ended and again where it went in, which a dry hollow beside the water is not.
+  const float* end = ray->found ? ray->hit : ray->to;
+  float surface = 0, again = 0, wet[3] = {};
+  if (game::Water(end, end[1], &surface) && MeetsWater(ray->from, end, surface, wet) &&
+      game::Water(wet, end[1], &again) && std::fabs(again - surface) < 0.5f) {
+    std::memcpy(ray->hit, wet, sizeof(wet));
+    ray->found = true;
   }
   g_rays_cast.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1021,6 +1032,7 @@ void KeepDrives() {
     going.turn[0] = pose.pitch;
     going.turn[1] = pose.bank;
     going.turn[2] = pose.heading;
+    going.afloat = MoverOf(item->kit) == VehicleMover::Water;
     // Out of the scene it stands where its drive has it, held, until its take brings it in.
     going.moving = plays && parked.present;
     if (going.moving) {
@@ -3201,6 +3213,65 @@ std::string CarryPath() {
   return home + "\\" + CarriedFilmName(static_cast<uint32_t>(_getpid()));
 }
 
+// Documents\GTA6 Director\left-behind-<this game's pid>.txt (core/left_behind.h); empty as above.
+std::string LeftBehindPath() {
+  const std::string home = ui::HomeFolder();
+  if (home.empty()) return std::string();
+  return home + "\\" + LeftBehindName(static_cast<uint32_t>(_getpid()));
+}
+
+// What a plugin before this one left in the game, read as this one comes, taken out in its first tick.
+std::mutex g_left_mutex;
+std::vector<LeftEntity> g_left;   // guarded by g_left_mutex
+
+void ReadLeftBehind() {
+  const std::string path = LeftBehindPath();
+  if (path.empty() || !ui::FileExists(path)) return;
+  std::string text, error;
+  if (!ui::ReadText(path, &text, &error)) {
+    log::Line("left behind: what the plugin before left cannot be read: %s", error.c_str());
+    return;
+  }
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::u8path(path), ignored);
+  std::lock_guard<std::mutex> lock(g_left_mutex);
+  g_left = ReadLeftText(text);
+  log::Line("left behind: the plugin before left %zu in the game, to be taken out", g_left.size());
+}
+
+// On the script thread: each is taken out if the game still has it as it was (its model the same), never the
+// person's character, nor a vehicle the character is in or was in last (the game keeps such a car: see
+// vehicles::Sink).
+void TakeOutLeftBehind(float) {
+  std::vector<LeftEntity> left;
+  {
+    std::lock_guard<std::mutex> lock(g_left_mutex);
+    if (g_left.empty()) return;
+    left.swap(g_left);
+  }
+  const natives::Entity player = game::Player();
+  const natives::Entity in = game::VehicleOf(player), last = game::LastVehicle();
+  const auto same = [](const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; };
+  int out = 0, gone = 0, kept = 0;
+  for (const LeftEntity& one : left) {
+    natives::Entity entity;
+    entity.a = one.a;
+    entity.b = one.b;
+    if (!game::Exists(entity) || game::ModelOf(entity) != one.model) {
+      ++gone;
+      continue;
+    }
+    if (one.vehicle ? same(entity, in) || same(entity, last) : same(entity, player)) {
+      ++kept;
+      continue;
+    }
+    if (one.vehicle) game::DeleteVehicle(&entity);
+    else game::DeletePed(&entity);
+    ++out;
+  }
+  log::Line("left behind: %d taken out, %d gone already or another now, %d kept (the character's)", out, gone, kept);
+}
+
 // Documents\GTA6 Director\kept-film.json; empty as above.
 std::string KeptPath() {
   const std::string home = ui::HomeFolder();
@@ -3406,11 +3477,25 @@ void Init() {
   fly::SetTick(&Tick);
   script_tick::AddFrame(&AnswerRays);
   script_tick::AddFrame(&FilmFilesStep);
+  script_tick::AddFrame(&TakeOutLeftBehind);
+  ReadLeftBehind();
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   g_carry_watch.Came(SteadySeconds());
   CarryFilmIn();
   KeptFilmIn();
+}
+
+void LeaveBehind(const std::vector<LeftEntity>& left) {
+  if (left.empty()) return;
+  const std::string path = LeftBehindPath();
+  std::string text, error = "Windows did not say where Documents is";
+  if (!path.empty() && ui::FileExists(path)) ui::ReadText(path, &text, &error);   // one a swap before left, not read yet
+  if (path.empty() || !ui::WriteText(path, text + LeftText(left), &error)) {
+    log::Line("left behind: %zu not written down for the next plugin: %s", left.size(), error.c_str());
+    return;
+  }
+  log::Line("left behind: %zu written down for the next plugin to take out", left.size());
 }
 
 void Shutdown() {
@@ -4640,7 +4725,7 @@ bool AddDrive(int item, const Drive& drive, std::string* error) {
     return false;
   }
   if (!DrivenKind(vehicle->kit)) {
-    *error = "only vehicles on wheels and helicopters have drives so far";
+    *error = "only vehicles on wheels, boats and helicopters have drives so far";
     return false;
   }
   const int fps = std::max(1, g_doc->film().fps);

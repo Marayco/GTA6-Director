@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "core/game_build.h"
 #include "plugin/actors.h"
@@ -164,20 +165,28 @@ DWORD WINAPI Worker(LPVOID) {
   bool clean = true;
   // The free camera first: the flight ends, the game has its camera, its input and its cursor back,
   // and the editor is down.
-  Leaving("the notices' watch");
-  notices::Shutdown();
   Leaving("the free camera");
   free_camera::Shutdown();
   Leaving("the film");
   director::Shutdown();
+  // The film's people and vehicles out while the notices' watch still answers the game (it reads the
+  // picture through the editor's drawing and presses its keys through the game's input): a notice that came
+  // up as the camera went back stood the scripts, and the cast stayed in the game (2026-12-16). What still
+  // stays is written down for the next plugin to take out.
+  if (game) {
+    Leaving("the cast");
+    std::vector<LeftEntity> left;
+    actors::RemoveAllNow(&left);
+    vehicles::RemoveAllNow(&left);
+    director::LeaveBehind(left);
+  }
+  Leaving("the notices' watch");
+  notices::Shutdown();
   Leaving("the editor's drawing");
   clean = overlay::Shutdown() && clean;
   Leaving("the game's input");
   clean = game_input::Shutdown() && clean;
   if (game) {
-    Leaving("the cast");
-    actors::RemoveAllNow();
-    vehicles::RemoveAllNow();
     Leaving("the script camera");
     std::string error;
     script_tick::Run(

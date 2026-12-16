@@ -538,7 +538,8 @@ bool CityDrivenKind(const std::string& path) {
   VehicleKind kind;
   if (!ParseVehicleKind(path, &kind)) return false;
   const VehicleMover mover = MoverOf(kind);
-  return mover == VehicleMover::Ground || (mover == VehicleMover::Air && kind.group == VehicleGroup::Helicopters);
+  return mover == VehicleMover::Ground || mover == VehicleMover::Water ||
+         (mover == VehicleMover::Air && kind.group == VehicleGroup::Helicopters);
 }
 
 void VehicleAttitude(float heading, float pitch, float bank, float out[4]) {

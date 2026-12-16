@@ -32,6 +32,16 @@ constexpr float kDriveStands = 0.005f;
 constexpr float kDriveStandsSpeed = 0.02f;
 constexpr float kDriveLeftSpeed = 0.5f;
 constexpr float kDriveLeftBehind = 0.05f;
+// The game anchors a boat that has no one aboard and is more than some 40 m from the camera: it takes no
+// speed (a Como given 5 m/s every tick was at 0.2 a tick later, and slowing, with the camera 40 m away; at
+// 13 m it was at 5.0 every tick, 2026-12-16), though it is left the little it had. A boat that has less
+// than this share of the speed it was given a tick ago is left standing.
+constexpr float kDriveAnchoredShare = 0.5f;
+
+// Whether the game left a vehicle standing: its speed a tick after it was given `given` (metres a second).
+inline bool DriveLeftStanding(float speed, float given, bool afloat) {
+  return speed < kDriveStandsSpeed || (afloat && speed < kDriveAnchoredShare * given);
+}
 
 inline bool DriveRolls(const float velocity[3], float spin) {
   return std::fabs(velocity[0]) + std::fabs(velocity[1]) + std::fabs(velocity[2]) > kDriveRollsSpeed || std::fabs(spin) > kDriveRollsSpin;
