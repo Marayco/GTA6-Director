@@ -240,6 +240,100 @@ void TestASavedFilmKeepsTheDrive() {
   CHECK(you && you->walks.size() == 1 && you->walks[0].take.back().pitch == 0);
 }
 
+// The person's jumps (IS_PED_JUMPING each tick): each jump the moment it began, on the take's clock. Fails if a
+// jump is counted for every tick in it, one under way when the recording began counts, or a sample out of
+// order makes one.
+void TestJumpsAreWhereTheyBegan() {
+  Recording walked = AWalk(7.0);
+  for (BodySample& sample : walked.body) {
+    const double t = sample.seconds - 9.0;
+    sample.jumping = (t >= 2.0 - 1e-9 && t < 2.6) || (t >= 4.5 - 1e-9 && t < 5.1);
+  }
+  const std::vector<float> jumps = JumpsOfBody(walked.body);
+  CHECK(jumps.size() == 2);
+  if (jumps.size() == 2) CHECK(std::fabs(jumps[0] - 2.0f) < 1e-3f && std::fabs(jumps[1] - 4.5f) < 1e-3f);
+  // A jump under way at the start is none; nor is a sample that goes back in time.
+  std::vector<BodySample> begun = walked.body;
+  for (size_t i = 0; i < 6; ++i) begun[i].jumping = true;
+  CHECK(JumpsOfBody(begun).size() == 2);
+  std::vector<BodySample> back = {At(1.0, 0, 0, 0), At(2.0, 1, 0, 0), At(1.5, 1, 0, 0), At(3.0, 2, 0, 0)};
+  back[2].jumping = true;
+  CHECK(JumpsOfBody(back).empty());
+  CHECK(JumpsOfBody({}).empty());
+}
+
+// The film plays a jump when the playhead goes over its moment while playing; put there, or gone back, it
+// plays none. Fails if a jump is played twice, or for a playhead moved by hand.
+void TestAJumpIsPlayedWhenTheFilmGoesOverIt() {
+  const std::vector<float> jumps = {1.0f, 2.0f};
+  CHECK(JumpsPlayed(jumps, 0.95, 1.0) == 1);
+  CHECK(JumpsPlayed(jumps, 1.0, 1.05) == 0);
+  CHECK(JumpsPlayed(jumps, 0.6, 1.0) == 1);
+  CHECK(JumpsPlayed(jumps, 1.5, 2.0) == 1);
+  CHECK(JumpsPlayed(jumps, -1.0, 1.0) == 0);    // nothing played before
+  CHECK(JumpsPlayed(jumps, 0.4, 1.1) == 0);     // leapt there
+  CHECK(JumpsPlayed(jumps, 2.1, 1.9) == 0);     // went back
+  CHECK(JumpsPlayed({}, 0.9, 1.1) == 0);
+}
+
+// A recording on foot keeps its jumps with its walk, and so does a saved film; a file's jumps out of the take
+// or out of order are left out. Fails if the actor's walk loses the jumps, or a bad one is read.
+void TestARecordedWalkKeepsItsJumps() {
+  Document doc(GameFilm());
+  Recording walked = AWalk(4.0);
+  for (BodySample& sample : walked.body) {
+    const double t = sample.seconds - 9.0;
+    sample.jumping = t >= 1.5 - 1e-9 && t < 2.0;
+  }
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  const Item* you = Find(doc, made.item);
+  CHECK(you && you->walks.size() == 1 && you->walks[0].jumps.size() == 1);
+  if (you && !you->walks.empty() && !you->walks[0].jumps.empty()) CHECK(std::fabs(you->walks[0].jumps[0] - 1.5f) < 1e-3f);
+  Film film = doc.film();
+  for (Item& item : film.shots[0].items) {
+    if (item.id == made.item && !item.walks.empty()) item.walks[0].jumps = {-1.0f, 0.5f, 0.4f, 1.5f, 99.0f};
+  }
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &read, &error));
+  const Item* again = nullptr;
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == made.item) again = &item;
+  }
+  CHECK(again && again->walks.size() == 1 && again->walks[0].jumps == std::vector<float>({0.5f, 1.5f}));
+  // A take with no jumps writes none.
+  CHECK(FilmToText(GameFilm()).find("jumps") == std::string::npos);
+}
+
+// A recorded drive's walks, before the person got in and after they got out, keep their jumps, each on its
+// own walk's clock. Fails if a jump lands on the wrong walk or at the recording's time.
+void TestADrivesWalksKeepTheirJumps() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(6.0, 500.0);
+  for (int k = 0; k < 90; ++k) {   // on foot for three seconds before the vehicle, a jump a second in
+    BodySample sample = At(497.0 + k / 30.0, 90 + k * 0.05f, 5, 200);
+    sample.jumping = k >= 30 && k < 45;
+    recording.body.push_back(sample);
+  }
+  for (int k = 1; k <= 90; ++k) {   // and three after it, a jump at 507 s
+    BodySample sample = At(506.0 + k / 30.0, 100 + k * 0.05f, 5, 140);
+    sample.jumping = k >= 30 && k < 45;
+    recording.body.push_back(sample);
+  }
+  recording.seconds = 12;
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  driver.name = "You";
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && you->walks.size() == 2);
+  if (you && you->walks.size() == 2) {
+    CHECK(you->walks[0].jumps.size() == 1 && you->walks[1].jumps.size() == 1);
+    if (!you->walks[0].jumps.empty()) CHECK(std::fabs(you->walks[0].jumps[0] - 1.0f) < 1e-3f);
+    if (!you->walks[1].jumps.empty()) CHECK(std::fabs(you->walks[1].jumps[0] - (1.0f - 1.0f / 30.0f)) < 1e-3f);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -253,5 +347,9 @@ int main() {
   TestAnEarlierRecordingIsNotCutShort();
   TestARecordingWithNothingInItChangesNothing();
   TestASavedFilmKeepsTheDrive();
+  TestJumpsAreWhereTheyBegan();
+  TestAJumpIsPlayedWhenTheFilmGoesOverIt();
+  TestARecordedWalkKeepsItsJumps();
+  TestADrivesWalksKeepTheirJumps();
   return test::Finish("recording_tests");
 }

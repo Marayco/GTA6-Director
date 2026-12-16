@@ -95,6 +95,8 @@ Value WalksValue(const std::vector<Walk>& walks) {
     if (!walk.take.empty()) {
       entry.Set("name", Value::String(walk.name));
       entry.Set("take", BodyKeysValue(walk.take));
+      // Its jumps, seconds into it: only a take with some writes them.
+      if (!walk.jumps.empty()) entry.Set("jumps", Numbers(walk.jumps.data(), walk.jumps.size()));
       list.Push(std::move(entry));
       continue;
     }
@@ -470,6 +472,15 @@ void ReadWalks(const Value& object, Item* item) {
     walk.pace = std::clamp(ToFloat(entry.Find("pace"), 1.0f), 0.4f, 1.0f);   // walk_plan.h kSlowestPace, kFastestPace
     walk.points = ReadPoints(entry);
     if (entry.Find("take") && !ReadTake(entry, &walk.take, &walk.name)) continue;
+    // A take's jumps: within the take, in order, none twice; anything else is left out.
+    if (!walk.take.empty()) {
+      for (const Value& at : ListField(entry, "jumps")) {
+        const float seconds = ToFloat(&at, -1.0f);
+        if (!at.is_number() || !(seconds >= 0.0f) || seconds > walk.take.back().seconds) continue;
+        if (!walk.jumps.empty() && !(seconds > walk.jumps.back())) continue;
+        walk.jumps.push_back(seconds);
+      }
+    }
     item->walks.push_back(std::move(walk));
   }
   std::stable_sort(item->walks.begin(), item->walks.end(), [](const Walk& a, const Walk& b) { return a.start < b.start; });

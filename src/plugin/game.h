@@ -111,6 +111,10 @@ void Ghost(const Entity& entity, bool gone);
 bool Down(const Entity& ped);
 // A person, not an animal (IS_PED_HUMAN; Kerosene's src/peds.cpp asks it the same way).
 bool Human(const Entity& ped);
+// Whether a ped is in a jump (IS_PED_JUMPING, as Kerosene's player.cpp asks it), and the game's own jump for
+// one (TASK_JUMP, as its npc.cpp gives it): from where it stands, or on along where it goes.
+bool Jumping(const Entity& ped);
+void Jump(const Entity& ped);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.

@@ -62,6 +62,9 @@ struct Walk {
   // begins. When it has keys, the walk is the take: gait, points, curve and pace are not used.
   std::string name;
   std::vector<BodyKey> take;
+  // A take's jumps (the person jumped there): the seconds into the take at which each began, in order. The
+  // actor jumps at those moments as the film plays through them.
+  std::vector<float> jumps;
 };
 
 }  // namespace gta6d

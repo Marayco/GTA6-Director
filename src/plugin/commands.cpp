@@ -724,7 +724,7 @@ const char* UnitsName(game::Units units) {
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
   const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> [heading] | "
-                            "game key <name> [milliseconds] | game fade [lift] | game notice [answer|on|off] | game people [on|off]";
+                            "game key <name> [milliseconds] | game press <name> [milliseconds] | game fade [lift] | game notice [answer|on|off] | game people [on|off]";
   // game people: whether the city's own people and traffic are held back (World > Game people,
   // plugin/population.h) and what the sweeps took; on gives them back to the game, off holds them back.
   if ((t.size() == 2 || (t.size() == 3 && (t[2] == "on" || t[2] == "off"))) && t[1] == "people") {
@@ -784,6 +784,16 @@ std::string GameCommand(const Tokens& t) {
   }
   // game key: a key held down for the game with nobody at the keyboard (plugin/game_input.h Press): R
   // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
+  // game press: the same, answered at once, so that another key can be pressed while it is held (the commands
+  // are served one at a time): `game press W 3000`, then `game key Space 300` walks and jumps.
+  if ((t.size() == 3 || t.size() == 4) && t[1] == "press") {
+    const int key = HandKey(t[2]);
+    float milliseconds = 200.0f;
+    if (!key || (t.size() == 4 && (!ParseNumber(t[3], &milliseconds) || milliseconds < 1.0f))) return protocol::Error(usage);
+    std::string error;
+    if (!game_input::Press(key, static_cast<uint32_t>(std::min(milliseconds, 30000.0f)), &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).U64("key", static_cast<uint64_t>(key)).Done();
+  }
   if ((t.size() == 3 || t.size() == 4) && t[1] == "key") {
     const int key = HandKey(t[2]);
     float milliseconds = 200.0f;
@@ -2351,8 +2361,68 @@ std::string WalkCommand(const Tokens& t) {
     return std::string(text);
   };
   const std::string usage = "usage: walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | "
-                            "speed <actor> <metres a second>";
+                            "speed <actor> <metres a second> | jump <actor> [loose|clear|step]";
   uint64_t actor = 0;
+  // walk jump: the game's jump for an actor's ped where it is, measured for 1.8 s: when the game first had it
+  // jumping, when that ended, and how high it rose. `loose`: unfrozen first; `clear`: and its tasks cleared a
+  // tick before; `step`: and sent a metre on (the game's go-to at a walk) a third of a second before.
+  if ((t.size() == 3 || t.size() == 4) && t[1] == "jump" && protocol::ParseU64(t[2], &actor)) {
+    actors::Actor found;
+    if (!actors::Find(actor, &found) || !found.there) return protocol::Error("no such actor in the game");
+    const std::string how = t.size() == 4 ? t[3] : "";
+    const bool loose = !how.empty();
+    if (loose && how != "loose" && how != "clear" && how != "step") return protocol::Error(usage);
+    std::string error;
+    if (how == "clear" || how == "step") {
+      if (!script_tick::Run([&] {
+            game::Freeze(found.ped, false);
+            natives::Call(0xE9500D321E10C3EDull, natives::Args().E(found.ped).B(true).B(false));   // CLEAR_PED_TASKS, as the walker
+            if (how == "step") {
+              const float ahead[3] = {found.position[0] - std::sin(found.heading), found.position[1],
+                                      found.position[2] - std::cos(found.heading)};
+              walker::Go(actor, {WalkPoint{ahead[0], ahead[1], ahead[2]}}, 1.2f,
+                         WalkPoint{found.position[0], found.position[1], found.position[2]}, found.heading);
+            }
+          }, 1500, &error)) {
+        return protocol::Error(error);
+      }
+      Sleep(how == "step" ? 700 : 50);
+    }
+    float base = found.position[1];
+    const auto height = [&](float* y) {
+      float place[3] = {};
+      float heading = 0;
+      if (game::Where(found.ped, place, &heading)) *y = place[1];
+    };
+    if (!script_tick::Run([&] {
+          if (loose) game::Freeze(found.ped, false);
+          height(&base);
+          if (how == "step") {
+            walker::Jump(actor);   // as a take's jump is played
+          } else {
+            game::Jump(found.ped);
+          }
+        }, 1500, &error)) {
+      return protocol::Error(error);
+    }
+    float seen = -1, ended = -1, rose = 0;
+    const ULONGLONG from = GetTickCount64();
+    while (GetTickCount64() - from < 1800) {
+      bool in = false;
+      float y = base;
+      if (!script_tick::Run([&] {
+            in = game::Jumping(found.ped);
+            height(&y);
+          }, 1500, &error)) {
+        break;
+      }
+      const float at = static_cast<float>(GetTickCount64() - from) / 1000.0f;
+      if (in && seen < 0) seen = at;
+      if (!in && seen >= 0 && ended < 0) ended = at;
+      rose = std::max(rose, y - base);
+    }
+    return Reply().Bool("ok", true).Raw("seen_after", Num(seen)).Raw("ended_after", Num(ended)).Raw("rose", Num(rose)).Done();
+  }
   if (t.size() >= 6 && t[1] == "go" && protocol::ParseU64(t[2], &actor)) {
     Gait gait = Gait::Walk;
     if (!GaitFromName(t[3], &gait)) return protocol::Error(usage);
@@ -2406,6 +2476,8 @@ std::string WalkCommand(const Tokens& t) {
                 .Raw("stand_at", Number(state.stand_at))
                 .Bool("held", state.held)
                 .U64("retold", static_cast<uint64_t>(state.retold))
+                .U64("jumps", static_cast<uint64_t>(state.jumps))
+                .Bool("jumping", state.jumping)
                 .Done();
   }
   list.push_back(']');

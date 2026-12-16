@@ -90,9 +90,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     const OtherTrack& track = *kept.track;
     std::vector<BodyKey> keys = KeysOfBody(kept.part);
     if (keys.size() < 2) continue;
+    std::vector<float> jumps = track.vehicle ? std::vector<float>{} : JumpsOfBody(kept.part);
     double from = kept.part.front().seconds;
     if (!track.vehicle && from >= kFromTheStart && from < kFoundLate) {
       for (BodyKey& key : keys) key.seconds += static_cast<float>(from);
+      for (float& at : jumps) at += static_cast<float>(from);
       BodyKey stood = keys.front();
       stood.seconds = 0;
       keys.insert(keys.begin(), stood);
@@ -124,6 +126,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.start = start;
       walk.name = name;
       walk.take = std::move(keys);
+      walk.jumps = std::move(jumps);
       item->walks.push_back(std::move(walk));
     }
     made->push_back(id);
@@ -233,6 +236,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         walk.start = 0;
         walk.name = out.name;   // one recording: the walk and the drive have its name
         walk.take = std::move(walked);
+        walk.jumps = JumpsOfBody(before);
         edit->walks.push_back(std::move(walk));
       }
       edit->rides = item;
@@ -245,6 +249,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         walk.start = edit->rides_until;
         walk.name = out.name;
         walk.take = std::move(walked_on);
+        walk.jumps = JumpsOfBody(after);
         edit->walks.push_back(std::move(walk));
       }
     }
@@ -277,6 +282,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   walk.start = 0;
   walk.name = NextRecordingName(doc->shot());
   walk.take = keys;
+  walk.jumps = JumpsOfBody(recording.body);   // and where they jumped
   out.name = walk.name;
   if (Item* actor = doc->EditItem(item, kLabel, kGesture)) {
     for (int i = 0; i < 3; ++i) actor->position[i] = keys.front().place[static_cast<size_t>(i)];

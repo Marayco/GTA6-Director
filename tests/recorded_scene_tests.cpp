@@ -203,6 +203,25 @@ void SomeoneFoundLateWasThereFromTheStart() {
   CHECK(car && car->drives.size() == 1 && car->drives[0].start == static_cast<int>(std::lround(0.6 * fps)));
 }
 
+// A passer-by's jumps come with its walk, on the walk's clock: one found late jumps as late into it as it was
+// found. Fails if the jump is a tick for every frame in the air, or early by the time it was found.
+void APassersByJumpComesWithItsWalk() {
+  Document doc(GameFilm());
+  Recording recording = AWalk(6.0);
+  recording.others.push_back(APerson(0.6, 5.0, 6));
+  for (OtherSample& sample : recording.others.back().samples) {
+    sample.body.jumping = sample.body.seconds >= 2.0 - 1e-9 && sample.body.seconds < 2.5;
+  }
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const Item* walker = nullptr;
+  for (const int id : made.others) {
+    const Item* item = Find(doc, id);
+    if (item && item->kind == ItemKind::Actor && !item->rides) walker = item;
+  }
+  CHECK(walker && walker->walks.size() == 1 && walker->walks[0].jumps.size() == 1);
+  if (walker && !walker->walks.empty() && !walker->walks[0].jumps.empty()) CHECK(std::fabs(walker->walks[0].jumps[0] - 2.0f) < 1e-3f);
+}
+
 // Traffic recorded queued at a crossing: each car of the queue sets off from the spot the one before it
 // left, so their marks overlap. Each drives all the same, and none holds another (2026-12-16: three such
 // stood held on their marks, each inside the next one's, and the two out of the scene were never made).
@@ -294,6 +313,7 @@ int main() {
   TheSceneComesWithTheRecording();
   QueuedTrafficDrivesOneAfterAnother();
   SomeoneFoundLateWasThereFromTheStart();
+  APassersByJumpComesWithItsWalk();
   ADriveBringsItsSceneAndTheFileKeepsIt();
   TheFilmsOwnAreAlwaysThere();
   return test::Finish("recorded_scene_tests");

@@ -34,6 +34,8 @@ constexpr uint64_t kGetPedInVehicleSeat = 0x8F49AC9944BF22DDull;    // (vehicle,
 constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, vehicle, ms, seat, pace, flag)
 // As Kerosene's src/engine_vicehook.cpp leaveVehicle calls it.
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
+constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
+constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
 // A vehicle's mod items: Kerosene's src/vehpresets.cpp (_GET_MOD_ITEMS_ON_VEHICLE) and src/vehshop.cpp.
 constexpr uint64_t kGetModItemsOnVehicle = 0xA94B764BC661FD57ull;   // (vehicle, out*) -> a managed array in out[0]
 constexpr uint64_t kModItemSlot = 0xAC7E989CA0303B7Aull;            // (item) -> the slot it goes in
@@ -414,6 +416,11 @@ void Ghost(const Entity& entity, bool gone) {
 
 bool Down(const Entity& ped) { return ped.valid() && Call(id::kIsPedDeadOrDying, Args().E(ped).B(true)).Bool(); }
 bool Human(const Entity& ped) { return ped.valid() && Call(id::kIsPedHuman, Args().E(ped)).Bool(); }
+bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
+
+void Jump(const Entity& ped) {
+  if (ped.valid()) Call(id::kTaskJump, Args().E(ped).B(true));
+}
 
 uint64_t ModelOf(const Entity& entity) {
   if (!entity.valid()) return 0;

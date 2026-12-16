@@ -35,6 +35,8 @@ struct State {
   float stand_at = -1;         // metres along the path where the plan next stands; below 0 for nowhere before the end
   bool held = false;           // it waits there, until the plan goes on
   int retold = 0;              // how often its speed was told anew
+  int jumps = 0;               // how many jumps it was given (Jump)
+  bool jumping = false;        // it is in one: its go-to waits until it has landed
 };
 
 // Adds the walker's step to the script tick. Before script_tick::Install.
@@ -48,6 +50,9 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
 // (a take's pause); the ped is sent no further and stands there until that changes. Below 0: nowhere
 // before the end.
 void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f);
+// It jumps where it is, with the game's own jump, and goes on along its path once it has landed (a take's
+// jump, Walk::jumps). On the next tick, or once it has been sent off.
+void Jump(uint64_t actor);
 // It stops and stands where it is. On the next tick.
 void Halt(uint64_t actor);
 bool Walking(uint64_t actor);

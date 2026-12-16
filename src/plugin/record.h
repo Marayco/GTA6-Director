@@ -34,6 +34,7 @@ struct OtherSample {
   float place[3] = {};   // a vehicle's origin; a person's feet
   float turn[3] = {};    // a vehicle's turn (nose up, leaning, heading); a person's heading in turn[2]
   bool seated = false;   // a person: in a vehicle at this tick (not walking)
+  bool jumping = false;  // a person: in a jump (IS_PED_JUMPING)
 };
 struct Other {
   natives::Entity entity;

@@ -151,6 +151,7 @@ struct BodySample {
   float heading = 0;
   float pitch = 0;   // a vehicle's (BodyKey::pitch, roll)
   float roll = 0;
+  bool jumping = false;   // a person's: in a jump at that moment (the game's IS_PED_JUMPING)
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by
 // more than these, and one at least every kTakeMostSeconds.
@@ -160,6 +161,15 @@ inline constexpr float kTakeMostSeconds = 0.5f;
 // The keys of a recording, their seconds from its first sample. A sample that does not come after the
 // one before is left out; fewer than two samples are no take (empty).
 std::vector<BodyKey> KeysOfBody(const std::vector<BodySample>& samples);
+// When the person jumped in those samples (Walk::jumps): the seconds, from the same first sample as KeysOfBody's
+// keys, of each sample where a jump began. A jump already under way at the first sample is none; nothing when
+// they are no take.
+std::vector<float> JumpsOfBody(const std::vector<BodySample>& samples);
+// The film playing through a take from `before` to `now` (seconds into it): how many of its jumps (Walk::jumps)
+// it passed, each to be jumped now. None when it went back, or on by more than kJumpPlayedWithin (the playhead
+// was put there, which plays nothing through), or when `before` is below 0 (nothing of it played yet).
+inline constexpr double kJumpPlayedWithin = 0.5;
+int JumpsPlayed(const std::vector<float>& jumps, double before, double now);
 // An actor's take is played by the person from his body (plugin/director.cpp StepIntoTheActor): the
 // samples from the first within `reach` of `at` (where his body stood), those before being the person
 // on the way there. None that near: all of them.

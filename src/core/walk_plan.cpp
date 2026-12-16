@@ -257,6 +257,28 @@ std::vector<BodySample> FromArrival(const std::vector<BodySample>& samples, cons
   return std::vector<BodySample>(arrived, samples.end());
 }
 
+std::vector<float> JumpsOfBody(const std::vector<BodySample>& samples) {
+  std::vector<const BodySample*> clean;
+  for (const BodySample& s : samples) {
+    if (clean.empty() || s.seconds > clean.back()->seconds) clean.push_back(&s);
+  }
+  std::vector<float> jumps;
+  if (clean.size() < 2) return jumps;
+  for (size_t i = 1; i < clean.size(); ++i) {
+    if (clean[i]->jumping && !clean[i - 1]->jumping) jumps.push_back(static_cast<float>(clean[i]->seconds - clean.front()->seconds));
+  }
+  return jumps;
+}
+
+int JumpsPlayed(const std::vector<float>& jumps, double before, double now) {
+  if (!(before >= 0) || !(now > before) || now - before > kJumpPlayedWithin) return 0;
+  int played = 0;
+  for (const float at : jumps) {
+    if (at > before && at <= now) ++played;
+  }
+  return played;
+}
+
 std::vector<BodyKey> KeysOfBody(const std::vector<BodySample>& samples) {
   std::vector<BodySample> clean;
   clean.reserve(samples.size());

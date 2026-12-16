@@ -392,6 +392,7 @@ struct Lease {
   int walk = -1;
   float walk_from = 0;
   float walk_metres = 0;
+  double take_seconds = -1;   // seconds into its take at the last tick, for the take's jumps; below 0 for none
   bool landing = false;
   bool loose = false;
   // In a seat of one of the film's vehicles (KeepSeats, core/ride.h): the fleet's vehicle and the seat,
@@ -2212,6 +2213,7 @@ void KeepWalks() {
       walker::Halt(order.soldier);
       if (lease != g_leases.end() && lease->second.actor == order.soldier) {
         lease->second.walk = -1;
+        lease->second.take_seconds = -1;
         lease->second.landing = true;
         lease->second.scene_still = 0;   // a scene waits until it stands again (KeepScenes)
       }
@@ -2226,6 +2228,7 @@ void KeepWalks() {
     mine.walk = order.walk;
     mine.walk_from = static_cast<float>(stand.metres);
     mine.walk_metres = order.walk < static_cast<int>(blocks.size()) ? static_cast<float>(blocks[static_cast<size_t>(order.walk)].metres) : 0.0f;
+    mine.take_seconds = -1;
     mine.landing = false;
     mine.loose = false;
     const Walk& walk = item->walks[static_cast<size_t>(order.walk)];
@@ -2258,6 +2261,16 @@ void KeepWalks() {
       stand_at = std::max(0.0f, static_cast<float>(TakeStandAhead(walk.take, stand.seconds + kSetsOffAhead)) - lease.walk_from);
     }
     walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at);
+    // Where the person jumped: the game's own jump as the film plays through the moment.
+    if (inside && IsTake(walk)) {
+      if (JumpsPlayed(walk.jumps, lease.take_seconds, stand.seconds) > 0) {
+        walker::Jump(lease.actor);
+        log::Line("walks: actor %d jumps %.2f s into its take", item_id, stand.seconds);
+      }
+      lease.take_seconds = stand.seconds;
+    } else {
+      lease.take_seconds = -1;
+    }
   }
 }
 
@@ -3700,7 +3713,7 @@ namespace {
 
 // A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
 // place as its mark.
-bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, std::string* error) {
+bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -3716,6 +3729,7 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, s
   take.start = std::max(0, start);
   take.name = NextTakeName(g_doc->shot());
   take.take = keys;
+  take.jumps = jumps;
   if (!actor->marked) {
     Item* marked = g_doc->EditItem(item, kLabel, kGesture);
     for (int i = 0; i < 3; ++i) marked->position[i] = keys.front().place[static_cast<size_t>(i)];
@@ -3828,6 +3842,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
         one.body.roll = sample.turn[1];
       }
       one.seated = sample.seated;
+      one.body.jumping = sample.jumping;
       track.samples.push_back(one);
     }
     out.push_back(std::move(track));
@@ -3995,7 +4010,7 @@ int AddTake(const record::Played& played, std::string* error) {
     // From its place: what came before is the person's character on the way there.
     const WalkPoint at{in.body[0], in.body[1], in.body[2]};
     const std::vector<BodySample> taken = in.actor == actor ? FromArrival(played.body, at, kArrivedWithin) : played.body;
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), error)) return 0;
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), error)) return 0;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     KeepCast();

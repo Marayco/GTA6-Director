@@ -54,7 +54,27 @@ struct Going {
   bool halt = false;
   float sent_at = 0;            // state.seconds when it was last sent off from a stand
   float walked = 1.4f;          // the pace its plan last walked at (core/game_walk.h SpeedForThePlan)
+  bool jump_asked = false;      // Jump: it is to jump on this tick
+  float jump_from = -1;         // state.seconds when it was given its jump; below 0 out of one
+  bool jump_seen = false;       // the game has had it jumping since
+  bool jump_told = false;       // it has the game's jump (a ped that stood is first sent a step)
+  float jump_told_after = -1;   // seconds from the ask until it was given the jump
+  float jump_told_speed = 0;    // and how fast it went then
+  float jump_seen_after = -1;   // seconds from the ask until the game first had it jumping
+  float jump_base = 0;          // its height when it was asked
+  float jump_rose = 0;          // the most it has risen over that since
 };
+
+// A jump the game has not begun within this (the ped could not) is over; and one that lasts longer.
+constexpr float kJumpStartsWithin = 1.0f;   // seconds
+constexpr float kJumpLastsAtMost = 2.5f;
+// The game's jump begins only for a ped under way: given to one that stood, held or loose, with its tasks cleared
+// or not, it did nothing (2026-12-16). One slower than this is sent a step ahead first, and given the jump once it
+// goes this fast, or after kJumpStepAtMost.
+constexpr float kJumpsFrom = 1.1f;          // metres a second
+constexpr float kJumpStepAtMost = 1.5f;     // seconds
+constexpr float kJumpStepMetres = 3.0f;
+constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 
 std::mutex g_mutex;
 std::vector<Going> g_going;
@@ -117,6 +137,47 @@ void Step(float seconds) {
     state.gone += step;
     if (seconds > 0) state.speed += (step / seconds - state.speed) * std::min(1.0f, seconds * 8.0f);
     if (state.moved_after < 0 && Flat(actor.position, going.from) > 0.05f) state.moved_after = state.seconds;
+    // A jump of its take: the game's own, from where it is and on the way it goes. Its go-to waits, and is
+    // told anew once it has landed.
+    if (going.jump_asked) {
+      going.jump_asked = false;
+      going.jump_from = state.seconds;
+      going.jump_told = false;
+      going.jump_told_after = -1;
+      going.jump_seen = false;
+      going.jump_seen_after = -1;
+      going.jump_base = actor.position[1];
+      going.jump_rose = 0;
+      ++state.jumps;
+      if (state.speed < kJumpsFrom) {
+        const WalkPoint ahead{actor.position[0] - std::sin(going.facing) * kJumpStepMetres, actor.position[1],
+                              actor.position[2] - std::cos(going.facing) * kJumpStepMetres};
+        Tell(actor.ped, ahead, MoveRatioForSpeed(kJumpStepSpeed));
+      }
+    }
+    if (going.jump_from >= 0) {
+      const float since = state.seconds - going.jump_from;
+      if (!going.jump_told && (state.speed >= kJumpsFrom || since >= kJumpStepAtMost)) {
+        game::Jump(actor.ped);
+        going.jump_told = true;
+        going.jump_told_after = since;
+        going.jump_told_speed = state.speed;
+      }
+      const bool in_it = going.jump_told && game::Jumping(actor.ped);
+      if (in_it && !going.jump_seen) going.jump_seen_after = since;
+      going.jump_seen = going.jump_seen || in_it;
+      going.jump_rose = std::max(going.jump_rose, actor.position[1] - going.jump_base);
+      const float told_since = going.jump_told ? since - going.jump_told_after : 0.0f;
+      if ((going.jump_seen && !in_it) || (going.jump_told && !going.jump_seen && told_since > kJumpStartsWithin) ||
+          since > kJumpLastsAtMost) {
+        log::Line("walker: actor %llu %s its jump after %.2f s (given it at %.2f s, %.2f m/s; in it from %.2f s), %.2f m up at most",
+                  static_cast<unsigned long long>(state.actor), going.jump_seen ? "landed from" : "was not seen in", since,
+                  going.jump_told_after, going.jump_told_speed, going.jump_seen_after, going.jump_rose);
+        going.jump_from = -1;
+        going.told = false;   // sent on along its path
+      }
+    }
+    state.jumping = going.jump_from >= 0;
 
     // Where it is along the path, and the place ahead of it to send it to (core/game_walk.h).
     const Pursuit pursuit = Pursue(going.path, actor.position, state.along, state.speed_asked);
@@ -147,7 +208,7 @@ void Step(float seconds) {
     // Near the end, and near a place it is to stand at, it is left to the game's own stop.
     const bool leave = (going.told_end && from_end < kLeaveMetres) || (at_stand && carrot_at - pursuit.along < kLeaveMetres);
     // What this ped makes of its ratio, once it is under way with it.
-    if (going.told && !leave && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f &&
+    if (going.told && !leave && !state.jumping && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f &&
         state.seconds - going.sent_at > 1.5f) {
       going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
     }
@@ -158,7 +219,7 @@ void Step(float seconds) {
     const float carrot_moved = std::hypot(carrot[0] - going.target[0], carrot[2] - going.target[2]);
     const bool further = going.told && !going.told_end &&
                          (carrot_moved >= CarrotStep(state.speed_asked) || (to_end && carrot_moved > 0.02f));
-    if (!waiting && (!going.told || faster || further)) {
+    if (!waiting && !state.jumping && (!going.told || faster || further)) {
       if (going.told && faster && !further) ++state.retold;
       if (state.speed < 0.3f) going.sent_at = state.seconds;   // sent off from a stand: it gathers speed first
       going.told = true;
@@ -175,7 +236,7 @@ void Step(float seconds) {
       state.arrived_after = state.seconds;
     }
     // No way made for three seconds, and not there: the game has no way for it.
-    going.still = step > 0.002f || state.arrived_after >= 0 || waiting ? 0 : going.still + seconds;
+    going.still = step > 0.002f || state.arrived_after >= 0 || waiting || state.jumping ? 0 : going.still + seconds;
     if (going.still > 3.0 && !state.gave_up) {
       state.gave_up = true;
       log::Line("walker: actor %llu makes no way %.2f m along its path of %.2f m",
@@ -220,6 +281,11 @@ void Steer(uint64_t actor, float metres, float speed, float stand_at) {
     going->state.stand_at = stand_at < 0 ? -1.0f : stand_at;
     if (speed >= 0) going->state.speed_asked = speed;
   }
+}
+
+void Jump(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (Going* going = Find(actor)) going->jump_asked = true;
 }
 
 void Halt(uint64_t actor) {

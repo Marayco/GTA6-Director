@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "plugin/actors.h"
+#include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/vehicles.h"
 
@@ -110,6 +111,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       sample.place[2] = at[2];
       sample.turn[2] = heading;
       sample.seated = game::VehicleOf(entity).valid();
+      sample.jumping = !sample.seated && game::Jumping(entity);
     }
     read.emplace_back(i, sample);
   }
@@ -133,6 +135,7 @@ void Step(float) {
   if (body_read) {
     // A ped is read by its middle; a recording is of its feet, as a walk's points are.
     body.place = {place[0], place[1] - actors::FeetBelow(), place[2]};
+    body.jumping = game::Jumping(player);
   }
   CarSample car;
   car.seconds = now;
@@ -151,11 +154,17 @@ void Step(float) {
   // flight's), so it is let go here, once (2026-12-16: a second recording with the same car went 0.0 m).
   const uint64_t fleet = car.car.valid() ? vehicles::IdOf(car.car) : 0;
   bool let_go = false;
+  double jumped_at = -1;   // seconds into the recording a jump began in this tick
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     ++g_ticks;
-    if (body_read) g_played.body.push_back(body);
+    if (body_read) {
+      if (body.jumping && (g_played.body.empty() || !g_played.body.back().jumping)) {
+        jumped_at = g_played.body.empty() ? 0.0 : now - g_played.body.front().seconds;
+      }
+      g_played.body.push_back(body);
+    }
     if (car_read) g_played.car.push_back(car);
     if (fleet && std::find(g_played.freed.begin(), g_played.freed.end(), fleet) == g_played.freed.end()) {
       g_played.freed.push_back(fleet);
@@ -167,6 +176,7 @@ void Step(float) {
     }
   }
   if (let_go) vehicles::Release(fleet);
+  if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);
   if (player.valid()) FollowOthers(player, car.car, now);
 }
 
