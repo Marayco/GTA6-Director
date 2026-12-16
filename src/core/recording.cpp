@@ -111,6 +111,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     item->passing = true;
     if (track.vehicle) {
       item->engine = true;
+      item->parts = track.parts;
       Drive drive;
       drive.start = start;
       drive.name = name;

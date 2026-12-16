@@ -32,6 +32,12 @@ constexpr uint64_t kGetModelDimensions = 0x2FAB58182347222Aull;         // (mode
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
 constexpr uint64_t kExplodeVehicle = 0x13A896288A231261ull;   // (vehicle, audible, invisible, culprit): Kerosene's sandbox.cpp
+// A vehicle's look is mod items in slots (core/vehicle_parts.h), as Kerosene's src/vehcustom.cpp and vehshop.cpp
+// call them: the item in a slot (vehicle, slot) -> item, 0 for none, the slot back when it cannot say; one put
+// on (vehicle, item, false); one taken off (vehicle, item).
+constexpr uint64_t kPartIn = 0x5F92584040AFFA8Bull;
+constexpr uint64_t kFitPart = 0xF8D9720AB9633C40ull;
+constexpr uint64_t kRemovePart = 0xBAF45734DD937C4Eull;
 
 // A vehicle is put this far over its mark and let down: its origin is somewhere between its floor
 // and its roof, which no native says. Where it comes to rest is then its `lift`.
@@ -57,6 +63,11 @@ constexpr int kMatureFrames = 60;
 // many frames. Let down at every mark, it was thrown about by its own moves and came to rest a
 // third of a metre off the last one (2026-12-15).
 constexpr int kDropAfter = 10;
+// A part fitted shows in its slot a moment later (Kerosene checks it 0.4 s after): the slots are read again
+// this many frames after a fit, and what did not take is fitted again, this many times at most. A vehicle
+// made with the game's own pick is read this long after it came, its version (a preset) on by then.
+constexpr int kLookCheckFrames = 15;
+constexpr int kLookTries = 3;
 
 struct Ask {
   std::string model;
@@ -65,6 +76,7 @@ struct Ask {
   float heading = 0;
   uint64_t tag = 0;
   bool ghost = false;   // made out of the scene (Make)
+  std::vector<VehiclePart> look;
 };
 
 struct Kept {
@@ -92,6 +104,13 @@ struct Kept {
   float last[3] = {};     // where it was a tick ago, while it is driven
   bool has_last = false;
   Driven drive;
+  // Its look: the one asked for (none: the game's pick), the frame its slots are next read at (-1: not again),
+  // how often it has been fitted, and what was read.
+  std::vector<VehiclePart> want_look;
+  int look_at = -1;
+  int look_tries = 0;
+  bool look_known = false;
+  std::vector<VehiclePart> look;
 };
 
 // How hard a vehicle that is off its drive is pulled back to it: a metre off along the ground adds this
@@ -436,6 +455,44 @@ void Sink(const natives::Entity& vehicle) {
   game::PutOrigin(vehicle, at, 0);
 }
 
+std::vector<VehiclePart> Read(const natives::Entity& entity) {
+  const std::vector<LookSlot>& slots = LookSlots();
+  std::vector<uint32_t> answers(slots.size(), 0);
+  for (size_t i = 0; i < slots.size(); ++i) {
+    const natives::Result result = Call(kPartIn, Args().E(entity).U(slots[i].slot));
+    if (result.ok) answers[i] = static_cast<uint32_t>(result.cells[0] & 0xFFFFFFFFu);
+  }
+  return gta6d::LookOf(answers);
+}
+
+// The look's step for one vehicle that is there: its slots read when it is time, and what differs from the look
+// asked for taken off and put on, to be read again a moment later.
+void KeepLook(Kept* kept) {
+  if (kept->look_at < 0 || g_frame < kept->look_at) return;
+  const natives::Entity entity = kept->vehicle.entity;
+  const std::vector<VehiclePart> now = Read(entity);
+  const std::vector<PartChange> changes = kept->want_look.empty() ? std::vector<PartChange>{} : PartChanges(kept->want_look, now);
+  if (changes.empty() || kept->look_tries >= kLookTries) {
+    if (!changes.empty()) {
+      log::Line("vehicles: vehicle %llu has %zu of its look's %zu parts otherwise after %d fittings",
+                static_cast<unsigned long long>(kept->vehicle.id), changes.size(), kept->want_look.size(), kept->look_tries);
+    } else if (kept->look_tries > 0) {
+      log::Line("vehicles: vehicle %llu has its look (%zu parts, fitted %s)", static_cast<unsigned long long>(kept->vehicle.id),
+                now.size(), kept->look_tries == 1 ? "at once" : "again");
+    }
+    kept->look = now;
+    kept->look_known = true;
+    kept->look_at = -1;
+    return;
+  }
+  for (const PartChange& change : changes) {
+    if (change.remove) Call(kRemovePart, Args().E(entity).U(change.remove));
+    if (change.fit) Call(kFitPart, Args().E(entity).U(change.fit).U(0));
+  }
+  ++kept->look_tries;
+  kept->look_at = g_frame + kLookCheckFrames;
+}
+
 void Step(float seconds) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
@@ -466,6 +523,9 @@ void Step(float seconds) {
         for (int i = 0; i < 3; ++i) kept.vehicle.mark[i] = kept.vehicle.position[i] = ask.mark[i];
         kept.vehicle.there = true;
         kept.made_at = g_frame;
+        // The look asked for is fitted at once (before it is seen), the game's own read once its version is on.
+        kept.want_look = ask.look;
+        kept.look_at = ask.look.empty() ? g_frame + kLookCheckFrames : g_frame;
         float length = 0, width = 0, floor = 0;
         if (Dimensions(ModelKey(ask.model), &length, &width, &floor)) {
           kept.vehicle.length = length;
@@ -553,6 +613,7 @@ void Step(float seconds) {
     }
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
     if (vehicle.wrecked) continue;     // the game's physics have the wreck
+    KeepLook(&kept);
     if (kept.driven) {
       if (kept.has_going) TakeAlong(&kept, seconds);
       continue;
@@ -576,7 +637,8 @@ void Init() {
 
 const std::vector<VehicleKind>& Kinds() { return g_kinds; }
 
-bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error, bool ghost) {
+bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error, bool ghost,
+          const std::vector<VehiclePart>& look) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -593,6 +655,7 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   ask.heading = heading;
   ask.tag = tag;
   ask.ghost = ghost;
+  ask.look = look;
   g_failures.erase(tag);
   g_asks.push_back(ask);
   g_making.waiting = g_asks.size();
@@ -750,6 +813,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.made_at = g_frame;
   kept.driven = true;
   kept.adopted = true;
+  kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
   const uint64_t id = kept.vehicle.id;
   const uint64_t key = ModelKey(model);
@@ -835,6 +899,35 @@ bool SetVisible(uint64_t id, bool visible) {
     return true;
   }
   return false;
+}
+
+bool LookOf(uint64_t id, std::vector<VehiclePart>* look) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (!kept.look_known || kept.vehicle.wrecked) return false;
+    *look = kept.look;
+    return true;
+  }
+  return false;
+}
+
+bool SetLook(uint64_t id, const std::vector<VehiclePart>& look) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (kept.want_look == look) return true;
+    kept.want_look = look;
+    kept.look_tries = 0;
+    kept.look_known = false;
+    kept.look_at = g_frame;
+    return true;
+  }
+  return false;
+}
+
+std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle) {
+  return vehicle.valid() ? Read(vehicle) : std::vector<VehiclePart>{};
 }
 
 bool Wreck(uint64_t id, bool seen) {

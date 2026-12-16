@@ -455,6 +455,23 @@ Film* Document::EditFilm(std::string_view label, std::string_view gesture) {
   return &state_.film;
 }
 
+bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
+  if (!FindItem(item_id) || !amend) return false;
+  const auto in = [&](Film* film) {
+    for (Shot& shot : film->shots) {
+      for (Item& item : shot.items) {
+        if (item.id == item_id) amend(&item);
+      }
+    }
+  };
+  in(&state_.film);
+  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+    for (Step& step : *steps) in(&step.state.film);
+  }
+  state_.revision = ++next_revision_;
+  return true;
+}
+
 void Document::EndGesture() {
   gesture_.clear();
   gesture_redo_.clear();

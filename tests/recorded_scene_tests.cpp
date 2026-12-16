@@ -127,14 +127,15 @@ void TheNearestAreKept() {
 
 // The scene comes with the recording, in its one undo step: a vehicle with its drive and its driver
 // riding it, a person with a walk, each in the scene only while its take plays, the takes named for the
-// recording and starting when each was first seen. Fails if a passer-by stands in the film before it
-// came or after it went, or the undo leaves some of it.
+// recording and starting when each was first seen, a vehicle in the look it was seen in. Fails if a
+// passer-by stands in the film before it came or after it went, or the undo leaves some of it.
 void TheSceneComesWithTheRecording() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
   const size_t items = doc.shot().items.size();
   Recording recording = AWalk(10.0);
   recording.others.push_back(ACar(2.0, 5.0, 4));      // came after 2 s, gone after 7
+  recording.others.back().parts = {{0xFDB508CBu, 0xD03471E1u}, {0xBC96A7E5u, 0x0750AC6Au}};   // red, a hardtop
   recording.others.push_back(APerson(0.0, 10.0, 6));  // there all along
   recording.others.push_back(APerson(4.0, 0.5, 6));   // too short: left out
   const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
@@ -154,6 +155,8 @@ void TheSceneComesWithTheRecording() {
   CHECK(car && car->kit == "Vehicles/Sedans/allander/Allander" && car->drives.size() == 1);
   CHECK(car && car->drives[0].name == made.name && car->drives[0].start == 2 * fps && car->drives[0].take.size() >= 2);
   CHECK(car && std::fabs(car->position[2] - 100) < 1e-3f);
+  // In the colours it was seen in (core/vehicle_parts.h): the film makes it so.
+  CHECK(car && car->parts.size() == 2 && car->parts[0].item == 0xD03471E1u && car->parts[1].item == 0x0750AC6Au);
   CHECK(driver && car && driver->rides == car->id && driver->seat == 0 && driver->rides_from == 0 && driver->kit == "s_m_x_aa_taxidriver_00");
   CHECK(walker && walker->walks.size() == 1 && walker->walks[0].start == 0 && walker->walks[0].name == made.name && walker->marked);
   const GaitTable gaits = MeasuredGaits();

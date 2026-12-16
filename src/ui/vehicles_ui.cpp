@@ -987,6 +987,7 @@ void DirectorUi::DrawVehiclePage() {
         VehicleKind to;
         if (Item* edit = doc_->EditItem(item.id, "Change vehicle version")) {
           edit->kit = swap;
+          edit->parts.clear();   // another model's look: the game's own for it, read once it is made
           if (ParseVehicleKind(swap, &to)) edit->detail = to.version;
         }
       }

@@ -1297,10 +1297,51 @@ std::string VehiclesReply() {
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
                             "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
-                            "car free <id> | car seat <id> [seat] | car trace";
+                            "car free <id> | car seat <id> [seat] | car trace | car look <id>";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
+  // car items <id>: every mod item on it, as the game's own list has them, with the slot each goes in.
+  if (t[1] == "items" && t.size() == 3) {
+    uint64_t id = 0;
+    vehicles::Vehicle vehicle;
+    if (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle)) return protocol::Error("no such vehicle");
+    std::vector<std::pair<uint32_t, uint32_t>> found;
+    bool read = false;
+    if (!script_tick::Run([&] {
+          std::vector<uint32_t> items;
+          read = game::ItemsOn(vehicle.entity, &items);
+          for (uint32_t item : items) found.emplace_back(item, game::SlotOfItem(item));
+        }, kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    std::string list = "[";
+    for (const auto& [item, slot] : found) {
+      char text[96];
+      const char* name = LookSlotName(slot);
+      std::snprintf(text, sizeof(text), "{\"item\":\"%08X\",\"slot\":\"%08X\",\"look\":%s}", item, slot, name ? "true" : "false");
+      list += (list.size() > 1 ? "," : "") + std::string(text);
+    }
+    list += "]";
+    return Reply().Bool("ok", true).Bool("read", read).U64("count", found.size()).Raw("items", list).Done();
+  }
+  // car look <id>: its paint, livery, roof and the rest as the game has them (core/vehicle_parts.h), slot by slot.
+  if (t[1] == "look" && t.size() == 3) {
+    uint64_t id = 0;
+    vehicles::Vehicle vehicle;
+    if (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle)) return protocol::Error("no such vehicle");
+    std::vector<VehiclePart> look;
+    const bool known = vehicles::LookOf(id, &look);
+    std::string list = "[";
+    for (const VehiclePart& part : look) {
+      char item[16];
+      std::snprintf(item, sizeof(item), "%08X", part.item);
+      const char* name = LookSlotName(part.slot);
+      list += (list.size() > 1 ? "," : "") + std::string("{\"slot\":\"") + protocol::Escape(name ? name : "?") + "\",\"item\":\"" + item + "\"}";
+    }
+    list += "]";
+    return Reply().Bool("ok", true).U64("vehicle", id).Bool("known", known).U64("count", look.size()).Raw("parts", list).Done();
+  }
   // car trace: the drives' last ticks into the log.
   if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
   // car engine <id> on|off

@@ -157,6 +157,17 @@ Value CuesValue(const std::vector<VehicleCue>& cues) {
   return list;
 }
 
+Value PartsValue(const std::vector<VehiclePart>& parts) {
+  Value list = Value::Array();
+  for (const VehiclePart& part : parts) {
+    Value pair = Value::Array();
+    pair.Push(Value::Number(static_cast<double>(part.slot)));
+    pair.Push(Value::Number(static_cast<double>(part.item)));
+    list.Push(std::move(pair));
+  }
+  return list;
+}
+
 Value LookKeysValue(const std::vector<LookKey>& keys);
 
 Value ItemValue(const Item& item) {
@@ -251,6 +262,8 @@ Value ItemValue(const Item& item) {
   // The same for drives: a film without any is written as before drives were.
   if (!item.drives.empty()) out.Set("drives", DrivesValue(item.drives));
   if (!item.cues.empty()) out.Set("cues", CuesValue(item.cues));
+  // A vehicle's look, [slot, item] a part: only once it is known (a film from before is written as before).
+  if (!item.parts.empty()) out.Set("parts", PartsValue(item.parts));
   // Written only switched off: a film of on engines is written as before engines were.
   if (item.spin_out >= 0) out.Set("spin_out", Value::Number(item.spin_out));
   if (!item.engine) out.Set("engine", Value::Bool(false));
@@ -499,6 +512,31 @@ void ReadCues(const Value& object, Item* item) {
   SettleVehicleCues(&item->cues);
 }
 
+// A vehicle's look: a pair that is not two whole numbers from 1 to 2^32-1 goes; of two parts in one slot, the
+// later in the file wins, in the place of the first.
+bool HashOf(const Value& value, uint32_t* hash) {
+  if (!value.is_number()) return false;
+  const double number = value.as_number();
+  if (!(number >= 1.0 && number <= 4294967295.0) || number != std::floor(number)) return false;
+  *hash = static_cast<uint32_t>(number);
+  return true;
+}
+
+void ReadParts(const Value& object, Item* item) {
+  for (const Value& entry : ListField(object, "parts")) {
+    if (!entry.is_array() || entry.items().size() != 2) continue;
+    VehiclePart part;
+    if (!HashOf(entry.items()[0], &part.slot) || !HashOf(entry.items()[1], &part.item)) continue;
+    auto same = std::find_if(item->parts.begin(), item->parts.end(),
+                             [&](const VehiclePart& other) { return other.slot == part.slot; });
+    if (same != item->parts.end()) {
+      *same = part;
+    } else {
+      item->parts.push_back(part);
+    }
+  }
+}
+
 // An item's keys: in order of frame, one a frame, none before frame 0. A camera's keys keep the
 // views they came with, the n-th view of the file with the n-th key; a key without a view gets a
 // default one, and a view without a key goes. A light's keys keep their switches the same way; a
@@ -620,6 +658,7 @@ void ReadItem(const Value& object, Item* item) {
   if (item->kind == ItemKind::Vehicle) {
     ReadDrives(object, item);
     ReadCues(object, item);
+    ReadParts(object, item);
     item->spin_out = std::max(-1, IntField(object, "spin_out", -1));
     item->engine = BoolField(object, "engine", true);
   }

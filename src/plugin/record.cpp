@@ -85,6 +85,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
             const float down[3] = {origin[0], origin[1] - 3.0f, origin[2]};
             if (game::Probe(origin, down, hit, entity, 1)) other.lift = origin[1] - hit[1];
           }
+          // Its paint, livery and the rest, so the film makes it again as it was seen.
+          other.parts = vehicles::ReadLook(entity);
         }
         found.push_back(std::move(other));
         followed.emplace_back(entity, vehicles);

@@ -712,6 +712,25 @@ uint64_t VehicleTake(int item) {
   return found == g_vehicle_takes.end() ? 0 : found->second;
 }
 
+// A vehicle's look (paint, livery, roof...: core/vehicle_parts.h): the film's is fitted on it, and one the film
+// does not know yet (a vehicle added, or of a film from before looks were kept, or the person's car recorded) is
+// the one the game gave it, learnt into the film once it is read, so every vehicle made for it again looks the
+// same. Learnt, not edited: no undo step (Document::AmendItem), and a step of another version keeps its own.
+void KeepLook(const Item& item, uint64_t vehicle) {
+  if (!item.parts.empty()) {
+    vehicles::SetLook(vehicle, item.parts);
+    return;
+  }
+  std::vector<VehiclePart> look;
+  if (!vehicles::LookOf(vehicle, &look) || look.empty()) return;
+  const std::string kit = item.kit;
+  const int id = item.id;
+  g_doc->AmendItem(id, [&](Item* one) {
+    if (one->kit == kit && one->parts.empty()) one->parts = look;
+  });
+  log::Line("vehicles: the film's vehicle %d keeps the look the game gave it (%zu parts)", id, look.size());
+}
+
 // The film's vehicles and the game's are brought together, on the script thread: a vehicle whose
 // item left the film (or became another kind, or is to be made anew) goes, an item with no vehicle
 // has one made on its mark, and each is kept where the film has it, shown or not, its engine on or
@@ -782,7 +801,7 @@ void KeepVehicles() {
       if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
       const bool out = !InSceneNow(item);
       std::string error;
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out)) {
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts)) {
         g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
@@ -832,6 +851,7 @@ void KeepVehicles() {
       parked.visible = visible;
     }
     if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
+    KeepLook(item, parked.vehicle);
     if (item.engine != parked.engine) {
       vehicles::SetEngine(parked.vehicle, item.engine);
       parked.engine = item.engine;
@@ -3792,6 +3812,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
         track.driver_detail = cast_list::ShownName(track.driver_kit);
       }
       lift = other.lift > 0.15f && other.lift < 1.5f ? other.lift : 0.6f;
+      track.parts = other.parts;
     } else {
       track.kit = person(other.model);
       track.name = named("Passer-by");

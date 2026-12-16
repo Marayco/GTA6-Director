@@ -65,6 +65,11 @@ Entity InSeat(const Entity& vehicle, int seat);
 // GET_PED_NEARBY_PEDS for people), each once. False when the list could not be read. Kerosene found that
 // these natives hand back the game's own array instead of filling the buffer they are given.
 bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out);
+// The mod items on a vehicle, as the game's own list has them (Kerosene's src/vehpresets.cpp items(): its paint,
+// livery, body, wheels and tuning alike), none 0. False when it could not be read.
+bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out);
+// The slot a mod item goes in (Kerosene's src/vehshop.cpp); 0 when the game does not say.
+uint32_t SlotOfItem(uint32_t item);
 // How the game counts an entity among its population (GET_ENTITY_POPULATION_TYPE, as Kerosene's
 // src/world.cpp reads it; GTA V's numbers: 1 to 5 the street's own random kinds, 7 a mission's); 0 unknown.
 uint32_t PopulationOf(const Entity& entity);

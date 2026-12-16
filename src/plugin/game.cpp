@@ -34,6 +34,9 @@ constexpr uint64_t kGetPedInVehicleSeat = 0x8F49AC9944BF22DDull;    // (vehicle,
 constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, vehicle, ms, seat, pace, flag)
 // As Kerosene's src/engine_vicehook.cpp leaveVehicle calls it.
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
+// A vehicle's mod items: Kerosene's src/vehpresets.cpp (_GET_MOD_ITEMS_ON_VEHICLE) and src/vehshop.cpp.
+constexpr uint64_t kGetModItemsOnVehicle = 0xA94B764BC661FD57ull;   // (vehicle, out*) -> a managed array in out[0]
+constexpr uint64_t kModItemSlot = 0xAC7E989CA0303B7Aull;            // (item) -> the slot it goes in
 // The game's own lists of what a ped knows is around it, as Kerosene's src/game.cpp reads them (Nearby).
 constexpr uint64_t kGetPedNearbyPeds = 0x8173B594DC070A03ull;       // (ped, buffer, -1)
 constexpr uint64_t kGetPedNearbyVehicles = 0x05DEF27D30079634ull;   // (ped, buffer)
@@ -184,6 +187,31 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
     if (entity.valid() && std::find(out->begin(), out->end(), entity) == out->end()) out->push_back(entity);
   }
   return true;
+}
+
+bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) {
+  out->clear();
+  if (!vehicle.valid()) return false;
+  alignas(16) uint64_t buffer[8] = {};
+  if (!Call(id::kGetModItemsOnVehicle, Args().E(vehicle).U(reinterpret_cast<uint64_t>(buffer))).ok) return false;
+  // As Nearby's: a pointer to the game's managed array in the first cell, its count in the third cell, then
+  // 4-byte hashes from +0x28 (Kerosene, seen 2026-12-06). Read at once: the array is gone by the next tick.
+  const uint64_t array = buffer[0];
+  if (!Readable(array, 0x28)) return false;
+  const uint64_t count = reinterpret_cast<const uint64_t*>(array)[2];
+  if (count > 1024) return false;
+  if (count > 0 && !Readable(array + 0x28, static_cast<size_t>(count) * 4)) return false;
+  const uint32_t* items = reinterpret_cast<const uint32_t*>(array + 0x28);
+  for (uint64_t i = 0; i < count; ++i) {
+    if (items[i]) out->push_back(items[i]);
+  }
+  return true;
+}
+
+uint32_t SlotOfItem(uint32_t item) {
+  if (item == 0) return 0;
+  const natives::Result result = Call(id::kModItemSlot, Args().U(item));
+  return result.ok ? static_cast<uint32_t>(result.cells[0] & 0xFFFFFFFFu) : 0;
 }
 
 Vec3 ToGame(const float position[3]) {

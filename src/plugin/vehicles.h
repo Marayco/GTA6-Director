@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_parts.h"
 #include "plugin/natives.h"
 
 namespace gta6d::vehicles {
@@ -54,8 +55,10 @@ const std::vector<VehicleKind>& Kinds();
 // Asks for a vehicle of this model with the ground under its middle at `mark`. Returns at once;
 // asks are made in turn, one at a time. `tag` comes back with it (List, State). A `ghost` is made out of the
 // scene (SetGhost): stood on its mark and held, hidden and hitting nothing, with no drop.
+// `look`: the parts it is to have (core/vehicle_parts.h), fitted once it is made; none: the game's own pick,
+// which LookOf has once it is read.
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error,
-          bool ghost = false);
+          bool ghost = false, const std::vector<VehiclePart>& look = {});
 Making State();
 std::vector<Vehicle> List();
 bool Find(uint64_t id, Vehicle* out);
@@ -69,6 +72,14 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
 // A new mark: it is carried there and, once the mark stays, let down on its wheels and held again.
 bool Move(uint64_t id, const float mark[3], float heading);
 bool SetVisible(uint64_t id, bool visible);
+// Its look as the game has it (paint, livery, roof...; core/vehicle_parts.h): false until it has been read
+// (some frames after it is made or adopted) and while parts asked for are still being fitted. Not for a wreck.
+bool LookOf(uint64_t id, std::vector<VehiclePart>* look);
+// Fits the parts of `look` on it, as the game's mod shop does: what is in a slot off, the part on, checked some
+// frames later and tried again where it did not take. Nothing for the look it was last asked for.
+bool SetLook(uint64_t id, const std::vector<VehiclePart>& look);
+// On the script thread: a vehicle's look read now (one of the game's, a recording's passer-by).
+std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle);
 // Blows the vehicle up (EXPLODE_VEHICLE, as Kerosene's src/sandbox.cpp does): with `seen` the game's own blast
 // and its sound, without it a silent one that only leaves the wreck (the playhead put past an Explode cue).
 // A wreck is the game's from then on: no drive, no mark holds it. It cannot be made whole: Remove it and

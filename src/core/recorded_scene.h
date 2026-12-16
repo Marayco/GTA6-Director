@@ -33,6 +33,7 @@ struct OtherTrack {
   std::string driver_kit;
   std::string driver_name;
   std::string driver_detail;
+  std::vector<VehiclePart> parts;     // a vehicle's look as it was seen (core/vehicle_parts.h); none: unknown
   std::vector<OtherSample> samples;   // in the order of their seconds
 };
 

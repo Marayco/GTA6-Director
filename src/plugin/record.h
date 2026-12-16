@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/film.h"
 #include "core/walk_plan.h"
 #include "plugin/game.h"
 #include "plugin/natives.h"
@@ -41,6 +42,7 @@ struct Other {
   uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
   natives::Entity driver_entity;
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
+  std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<OtherSample> samples;
 };
 // How many others a recording follows at most, and how near the person's character one must be when it is

@@ -4,6 +4,7 @@
 // camera and the cameras themselves. Nothing here knows about the game or about drawing.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -92,6 +93,13 @@ inline constexpr float kFastestClipSpeed = 4.0f;
 // to them.
 float ClipSpeed(float speed);
 
+// A part of a vehicle's look in GTA VI (core/vehicle_parts.h): the game's mod item in one of its slots.
+struct VehiclePart {
+  uint32_t slot = 0;
+  uint32_t item = 0;
+  bool operator==(const VehiclePart& other) const { return slot == other.slot && item == other.item; }
+};
+
 struct Item {
   int id = 0;
   ItemKind kind = ItemKind::Actor;
@@ -152,6 +160,10 @@ struct Item {
   std::vector<Drive> drives;
   // A vehicle's cues (core/vehicle_cue.h): an Explode wrecks it at its frame. In the order of their frames.
   std::vector<VehicleCue> cues;
+  // A vehicle's look as the game first made it, or as it was when it was recorded (core/vehicle_parts.h:
+  // its paint, livery, roof, wheels...): fitted each time it is made, so it keeps its colours. Empty: as the
+  // game makes it. Only a game whose vehicles are dressed so has them (GTA VI).
+  std::vector<VehiclePart> parts;
   // A vehicle's engine (core/vehicle_engine.h): on, a helicopter's rotors turn; off, they run down and
   // stand. Only a helicopter (or a drone) shows it.
   bool engine = true;
@@ -283,6 +295,11 @@ class Document {
   Shot* EditShot(std::string_view label, std::string_view gesture = {});
   Film* EditFilm(std::string_view label, std::string_view gesture = {});
   void EndGesture();
+  // Something the game found out about an item, not the person's edit (a vehicle's look as the game made
+  // it): `amend` is given the item as the film has it and as each step to undo and redo has it, so no undo
+  // brings back a film without it, and no undo step is made. The film counts as changed (it is saved with
+  // it). False for no such item.
+  bool AmendItem(int item_id, const std::function<void(Item*)>& amend);
   // Gives up the step the gesture `gesture` is making: the film is as it was before the step, and
   // what there was to redo then is there to redo again (the step's first edit had ended it). Of a
   // gesture another edit split, only the step made since that edit is given up, and what that edit
