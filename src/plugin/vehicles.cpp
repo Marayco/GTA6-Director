@@ -31,6 +31,7 @@ constexpr uint64_t kSetVehicleForwardSpeed = 0x60ED09180606D50Bull;   // (vehicl
 constexpr uint64_t kGetModelDimensions = 0x2FAB58182347222Aull;         // (model's key, min*, max*): Kerosene's spooner.cpp
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
+constexpr uint64_t kExplodeVehicle = 0x13A896288A231261ull;   // (vehicle, audible, invisible, culprit): Kerosene's sandbox.cpp
 
 // A vehicle is put this far over its mark and let down: its origin is somewhere between its floor
 // and its roof, which no native says. Where it comes to rest is then its `lift`.
@@ -509,6 +510,12 @@ void Step(float seconds) {
     Vehicle& vehicle = kept.vehicle;
     if (kept.leave && (kept.adopted || g_frame - kept.made_at >= kMatureFrames)) {
       natives::Entity entity = vehicle.entity;
+      // The game's own car blown up by the film: let go, it would lie burnt in the street. It is sunk out
+      // of sight and kept there, as the game keeps a car its character sat in.
+      if (kept.adopted && vehicle.wrecked && !kept.sat) {
+        kept.adopted = false;
+        kept.sat = true;
+      }
       // With the person in its seat the game keeps it: they stand beside it first. Then it is sunk, and
       // deleted some frames later (see kSunkFrames).
       if (!kept.adopted && kept.sunk_at < 0) {
@@ -545,6 +552,7 @@ void Step(float seconds) {
       for (int k = 0; k < 3; ++k) vehicle.position[k] = at[k];
     }
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
+    if (vehicle.wrecked) continue;     // the game's physics have the wreck
     if (kept.driven) {
       if (kept.has_going) TakeAlong(&kept, seconds);
       continue;
@@ -824,6 +832,26 @@ bool SetVisible(uint64_t id, bool visible) {
       const bool shown = visible && !kept.ghost;
       script_tick::Post([entity, shown] { game::Show(entity, shown); });
     }
+    return true;
+  }
+  return false;
+}
+
+bool Wreck(uint64_t id, bool seen) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (kept.vehicle.wrecked) return true;
+    kept.vehicle.wrecked = true;
+    const natives::Entity entity = kept.vehicle.entity;
+    script_tick::Post([entity, seen] {
+      if (!game::Exists(entity)) return;
+      // The director's vehicles are made invincible, which nothing blows up.
+      Call(kSetEntityInvincible, Args().E(entity).B(false));
+      game::Freeze(entity, false);
+      Call(kExplodeVehicle, Args().E(entity).B(seen).B(!seen).E(natives::Entity{}));
+    });
+    log::Line("vehicles: vehicle %llu blows up%s", static_cast<unsigned long long>(id), seen ? "" : " (silently: the playhead was put past it)");
     return true;
   }
   return false;

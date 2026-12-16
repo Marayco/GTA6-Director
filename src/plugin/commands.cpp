@@ -1267,6 +1267,7 @@ std::string VehiclesReply() {
                 .Bool("settled", v.settled)
                 .Bool("visible", v.visible)
                 .Bool("there", v.there)
+                .Bool("wrecked", v.wrecked)
                 .Addr("entity_a", v.entity.a)
                 .Addr("entity_b", v.entity.b)
                 .Bool("driven", vehicles::DriveOf(v.id).on)
@@ -1685,6 +1686,12 @@ std::string FilmReply() {
                     .Raw("position", Floats(vehicle.position, 3))
                     .Raw("heading", Number(vehicle.heading))
                     .Raw("drives", drives)
+                    .Raw("explodes", [&] {
+                      std::string frames = "[";
+                      for (size_t i = 0; i < vehicle.explodes.size(); ++i) frames += (i ? "," : "") + std::to_string(vehicle.explodes[i]);
+                      return frames + "]";
+                    }())
+                    .Bool("wrecked", vehicle.wrecked)
                     .Done();
   }
   vehicles += "]";
@@ -1758,6 +1765,7 @@ std::string RayCommand(const Tokens& t) {
 // `light add [<x> <y> <z>]` gives the film a light of its own (core/own_light.h), in front of the camera
 // without a place; `light <item> ...` keys it on or off at the playhead, moves it, and says what it is like.
 // `light state` (the command of that name) lists the film's lights with their items.
+// `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
@@ -1765,7 +1773,7 @@ std::string FilmCommand(const Tokens& t) {
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] <x> <y> <z> [...] | "
-      "drive <item> off | seat <actor> <vehicle> [seat [from <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1817,6 +1825,14 @@ std::string FilmCommand(const Tokens& t) {
     if (!director::SetLength(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "clear" && t.size() == 2) {
     director::Clear();
+  } else if ((verb == "explode" || verb == "unexplode") && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
+    // film explode <vehicle item> <frame>: an Explode cue there; film unexplode takes it away.
+    uint64_t frame = 0;
+    if (!protocol::ParseU64(t[3], &frame)) return protocol::Error("usage: film explode|unexplode <vehicle item> <frame>");
+    const int item = static_cast<int>(number);
+    const bool ok = verb == "explode" ? director::AddVehicleCue(item, static_cast<int>(frame), &error)
+                                      : director::RemoveVehicleCue(item, static_cast<int>(frame), &error);
+    if (!ok) return protocol::Error(error);
   } else if (verb == "actor" && (t.size() == 3 || t.size() == 6 || t.size() == 7)) {
     float place[3] = {};
     float degrees = 0;

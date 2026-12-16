@@ -33,6 +33,7 @@ struct Vehicle {
   bool visible = true;
   bool engine = false;        // its engine runs
   bool there = false;         // the game still has it
+  bool wrecked = false;       // blown up (Wreck): the game's physics have it, nothing holds it
 };
 
 // How the asks went.
@@ -68,6 +69,11 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
 // A new mark: it is carried there and, once the mark stays, let down on its wheels and held again.
 bool Move(uint64_t id, const float mark[3], float heading);
 bool SetVisible(uint64_t id, bool visible);
+// Blows the vehicle up (EXPLODE_VEHICLE, as Kerosene's src/sandbox.cpp does): with `seen` the game's own blast
+// and its sound, without it a silent one that only leaves the wreck (the playhead put past an Explode cue).
+// A wreck is the game's from then on: no drive, no mark holds it. It cannot be made whole: Remove it and
+// make another. False for no such vehicle.
+bool Wreck(uint64_t id, bool seen);
 // Out of the scene without leaving it (a passer-by of a recording outside its take, core/recorded_scene.h):
 // not drawn and met by nothing; and back, drawn as SetVisible has it. Held where it is only by its drive:
 // the director has it stand (Go, not moving) while it is out.

@@ -198,8 +198,14 @@ struct FilmVehicle {
   float position[3] = {};
   float heading = 0;      // degrees
   std::vector<FilmDrive> drives;
+  std::vector<int> explodes;   // the frames of its Explode cues
+  bool wrecked = false;        // blown up now
 };
 std::vector<FilmVehicle> FilmVehicles();
+// A vehicle's Explode cue at `frame` (core/vehicle_cue.h), added or taken away, each one undo step; the
+// editor edits them in the film itself.
+bool AddVehicleCue(int item, int frame, std::string* error);
+bool RemoveVehicleCue(int item, int frame, std::string* error);
 bool AddDrive(int item, const Drive& drive, std::string* error);
 // By command: the film's actor `actor` on a seat of the film's vehicle `vehicle` (core/ride.h: 0 the
 // driver's) from frame `from` on; a vehicle of 0 puts it on foot. And who rides where, for the film's state.

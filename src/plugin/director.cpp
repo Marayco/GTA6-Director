@@ -659,6 +659,7 @@ struct Parked {
   bool engine = false;
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
   bool present = true;        // in the scene (core/recorded_scene.h InScene); out, a ghost (vehicles::SetGhost)
+  bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
 };
 struct VehicleFailure {
   std::string kit;
@@ -819,6 +820,7 @@ void KeepVehicles() {
       vehicles::SetVisible(parked.vehicle, visible);
       parked.visible = visible;
     }
+    if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
     if (item.engine != parked.engine) {
       vehicles::SetEngine(parked.vehicle, item.engine);
       parked.engine = item.engine;
@@ -906,6 +908,51 @@ void ReadDriveGround() {
   g_drive_reader.reset();
 }
 
+// The film's Explode cues (core/vehicle_cue.h): a vehicle is a wreck from its cue's frame on. A film that
+// plays through the frame blows it up with the game's own blast; put past it, it is blown up silently, once
+// the playhead has rested there (WreckWanted); back before the frame, the wreck goes and KeepVehicles makes
+// the vehicle anew on its mark. With g_mutex held.
+double g_cue_time = -1;
+std::chrono::steady_clock::time_point g_cue_rest_from{};
+
+void KeepWrecks() {
+  const double time = g_doc->time();
+  const auto now = std::chrono::steady_clock::now();
+  if (time != g_cue_time) {
+    g_cue_time = time;
+    g_cue_rest_from = now;
+  }
+  const int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_cue_rest_from).count();
+  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
+  for (auto it = g_parked.begin(); it != g_parked.end();) {
+    Parked& parked = it->second;
+    const Item* item = VehicleItem(it->first);
+    if (!item || parked.vehicle == 0) {
+      ++it;
+      continue;
+    }
+    const std::vector<VehicleCue>& cues = PlaybackCues(*item, TrackOf(*tracks, item->id).get());
+    const bool want = WreckWanted(cues, time, plays, parked.wrecked, rested);
+    if (want == parked.wrecked) {
+      ++it;
+      continue;
+    }
+    if (want) {
+      // Once it stands where the film has it: one still falling onto its mark would burn in the air.
+      vehicles::Vehicle vehicle;
+      const bool ready = vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && (vehicle.settled || parked.driving);
+      if (ready && vehicles::Wreck(parked.vehicle, plays)) parked.wrecked = true;
+      ++it;
+      continue;
+    }
+    log::Line("vehicles: the film's vehicle %d is whole again: the wreck goes and another is made", it->first);
+    vehicles::Remove(parked.vehicle);
+    it = g_parked.erase(it);
+  }
+}
+
 void KeepDrives() {
   if (!g_doc) return;
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
@@ -914,7 +961,7 @@ void KeepDrives() {
   const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
   const double frame = g_doc->time();
   for (auto& [item_id, parked] : g_parked) {
-    if (parked.vehicle == 0) continue;
+    if (parked.vehicle == 0 || parked.wrecked) continue;
     const Item* item = VehicleItem(item_id);
     const std::shared_ptr<const DriveTrack> track = item && !item->hidden ? TrackOf(*tracks, item_id) : nullptr;
     if (!track || track->poses.empty()) {
@@ -980,6 +1027,7 @@ ui::FilmVehicleNow FilmVehicleOf(int item_id) {
   vehicles::Vehicle vehicle;
   if (found->second.vehicle == 0 || !vehicles::Find(found->second.vehicle, &vehicle)) return now;
   now.made = true;
+  now.wrecked = found->second.wrecked;
   now.placed = (vehicle.settled || found->second.driving) && now.waiting == 0;
   now.moving = vehicles::DriveOf(vehicle.id).moving;
   std::memcpy(now.position, vehicle.position, sizeof(now.position));
@@ -1445,7 +1493,7 @@ class GtaHost : public ui::Host {
     const auto lease = g_leases.find(actor_item);
     return lease == g_leases.end() ? std::string() : lease->second.seat_problem;
   }
-  bool CanBlowUp() const override { return false; }
+  bool CanBlowUp() const override { return script_tick::Get().hooked; }
   // Not here: the editor is drawn inside the present call, and taking it down from there would
   // wait on the very call it is in. The free camera's watcher does it.
   void Fly() override { g_fly_request.store(true); }
@@ -2430,6 +2478,7 @@ void Tick(float seconds) {
   KeepScenes();
   KeepArms();
   KeepVehicles();
+  KeepWrecks();
   ReadDriveGround();
   KeepDrives();
   KeepLights();
@@ -4416,9 +4465,13 @@ std::vector<FilmVehicle> FilmVehicles() {
     vehicle.item = item.id;
     vehicle.name = item.name;
     const auto parked = g_parked.find(item.id);
-    if (parked != g_parked.end()) vehicle.vehicle = parked->second.vehicle;
+    if (parked != g_parked.end()) {
+      vehicle.vehicle = parked->second.vehicle;
+      vehicle.wrecked = parked->second.wrecked;
+    }
     for (int i = 0; i < 3; ++i) vehicle.position[i] = item.position[i];
     vehicle.heading = item.heading;
+    for (const VehicleCue& cue : item.cues) vehicle.explodes.push_back(cue.frame);
     const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
     // DriveBlocks are in the order of their starts; the drives are found again by their start.
     for (const DriveBlock& block : blocks) {
@@ -4437,6 +4490,44 @@ std::vector<FilmVehicle> FilmVehicles() {
     out.push_back(vehicle);
   }
   return out;
+}
+
+bool AddVehicleCue(int item, int frame, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!VehicleItem(item)) {
+    *error = "no vehicle " + std::to_string(item) + " in the film";
+    return false;
+  }
+  if (frame < 0) {
+    *error = "a frame is 0 or more";
+    return false;
+  }
+  Item* edit = g_doc->EditItem(item, "Add an explosion");
+  edit->cues.push_back(VehicleCue{frame, VehicleCueKind::Explode});
+  SettleVehicleCues(&edit->cues);
+  g_doc->EndGesture();
+  return true;
+}
+
+bool RemoveVehicleCue(int item, int frame, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = VehicleItem(item);
+  if (!found) {
+    *error = "no vehicle " + std::to_string(item) + " in the film";
+    return false;
+  }
+  const bool has = std::any_of(found->cues.begin(), found->cues.end(), [&](const VehicleCue& cue) { return cue.frame == frame; });
+  if (!has) {
+    *error = "that vehicle has no cue at frame " + std::to_string(frame);
+    return false;
+  }
+  Item* edit = g_doc->EditItem(item, "Remove an explosion");
+  edit->cues.erase(std::remove_if(edit->cues.begin(), edit->cues.end(), [&](const VehicleCue& cue) { return cue.frame == frame; }),
+                   edit->cues.end());
+  g_doc->EndGesture();
+  return true;
 }
 
 bool AddDrive(int item, const Drive& drive, std::string* error) {
