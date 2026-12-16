@@ -107,10 +107,25 @@ struct WalkBlock {
   WalkPoint from{};        // where he sets off
   float from_heading = 0;  // and the way he faces then
 };
+// An actor out of a vehicle again (core/ride.h: Item::rides_until) goes on from where he got out, not
+// from where the walks before the ride left him: from `frame` on (-1: never), the first walk that starts
+// there or later sets off from the door, `place` facing `heading` (radians) when `placed` (the host knows
+// where the vehicle is then: core/ride.h RideRestart), else from its own first point; a take from its own
+// first key (it was recorded where he got out: plays where it was). Until that walk, from `frame` on, he
+// stands where it sets off; with none, at `place`.
+struct WalkRestart {
+  int frame = -1;
+  bool placed = false;
+  WalkPoint place{};
+  float heading = 0;
+};
+// The restart an actor's own ride gives, without the place (that needs the vehicle's track).
+WalkRestart RestartOf(const Item& item);
+
 // Each of an actor's walks (in the order of their starts), each setting off where the one before
 // left him; the first from his mark, `heading` the way he faces there (radians).
 std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
-                                  const GaitTable& gaits);
+                                  const GaitTable& gaits, const WalkRestart* restart = nullptr);
 // The walk the time (frames) is in, from its start up to, not including, its end; -1 when none.
 int WalkAt(const std::vector<WalkBlock>& blocks, double time);
 
@@ -124,7 +139,7 @@ struct Stand {
   double metres = 0;    // along it
 };
 Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, double time, int fps,
-              const GaitTable& gaits);
+              const GaitTable& gaits, const WalkRestart* restart = nullptr);
 
 // --- takes (core/walk.h Walk::take) ---
 
@@ -181,17 +196,20 @@ std::vector<WalkPoint> PathOfWalk(const Walk& walk, const WalkBlock& block);
 // Keeps an actor's walks in the order of their starts and apart: one that would set off before the
 // one before it has ended sets off where that ends. A walk that grows pushes those after it along;
 // one that shrinks leaves them where they are.
-void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits);
+void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits,
+                 const WalkRestart* restart = nullptr);
 // Puts a walk among them by its start, settled. Returns its index afterwards, -1 for no list.
-int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits);
+int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits,
+              const WalkRestart* restart = nullptr);
 
 // An actor's (core/film.h Item) mark and facing, where his first walk sets off: his position, and
 // his heading in radians (the film keeps degrees).
 WalkPoint MarkOf(const Item& item);
 float MarkHeading(const Item& item);
-// WalkBlocks and StandAt of an actor's own walks, from his mark.
-std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits);
-Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits);
+// WalkBlocks and StandAt of an actor's own walks, from his mark, going on after a ride as `restart` has it
+// (null: RestartOf the item, no place).
+std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
+Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
 // The frame after the last walk ends (the shot must be at least that long); 0 for none.
 int WalksEnd(const std::vector<WalkBlock>& blocks);
 
@@ -286,8 +304,10 @@ struct WalkOrder {
 class WalkFollower {
  public:
   using SoldierOf = std::function<uint64_t(int item)>;
+  // Where an actor's walks go on after a ride (WalkRestart); none given: RestartOf the item.
+  using RestartFor = std::function<WalkRestart(const Item& item)>;
   std::vector<WalkOrder> Tick(const Shot& shot, double time, int fps, bool game_walks, const SoldierOf& soldier_of,
-                              const GaitTable& gaits);
+                              const GaitTable& gaits, const RestartFor& restart_for = {});
   // The film lets its actors go: everyone the game walks is halted.
   std::vector<WalkOrder> Leave();
   // Whether the game walks him now: the keeper leaves him alone meanwhile.

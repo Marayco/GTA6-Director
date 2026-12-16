@@ -84,7 +84,8 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
 }
 
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits) {
-  const bool riding = item.kind == ItemKind::Actor && item.rides != 0 && frame >= item.rides_from;
+  const bool riding = item.kind == ItemKind::Actor && item.rides != 0 && frame >= item.rides_from &&
+                      (item.rides_until < 0 || frame < item.rides_until);
   if (riding) {
     const Item* vehicle = ItemOf(shot, item.rides);
     if (vehicle && vehicle->kind == ItemKind::Vehicle) return InScene(shot, *vehicle, frame, fps, gaits);

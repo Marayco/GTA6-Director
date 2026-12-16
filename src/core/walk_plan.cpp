@@ -677,14 +677,50 @@ std::vector<WalkPoint> PointsAhead(const WalkPoint& from, const std::vector<Walk
   return ahead;
 }
 
+namespace {
+
+// Where a walk leaves him, set off as `block` has it, and the way he faces then.
+OnPath EndOfWalk(const Walk& walk, const WalkBlock& block) {
+  if (IsTake(walk)) return TakeAt(walk.take, block.from, block.from_heading, block.seconds);
+  OnPath end;
+  end.position = EndOf(block.from, walk.points);
+  end.heading = block.metres > kSamePlace ? AlongPath(block.from, RoundedPath(block.from, walk.points, walk.curve), block.metres).heading
+                                          : block.from_heading;
+  return end;
+}
+
+bool Restarts(const WalkRestart* restart) { return restart && restart->frame >= 0; }
+
+}  // namespace
+
+WalkRestart RestartOf(const Item& item) {
+  WalkRestart restart;
+  if (item.kind == ItemKind::Actor && item.rides != 0 && item.rides_until >= 0) restart.frame = item.rides_until;
+  return restart;
+}
+
 std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
-                                  const GaitTable& gaits) {
+                                  const GaitTable& gaits, const WalkRestart* restart) {
   std::vector<WalkBlock> blocks;
   blocks.reserve(walks.size());
   const int rate = std::max(1, fps);
   WalkPoint at = mark;
   float facing = heading;
+  bool restarted = !Restarts(restart);
   for (const Walk& walk : walks) {
+    if (!restarted && walk.start >= restart->frame) {
+      // The first after the ride: from the door, or a take from where it was recorded.
+      restarted = true;
+      if (IsTake(walk) && !walk.take.empty()) {
+        at = walk.take.front().place;
+        facing = walk.take.front().heading;
+      } else if (restart->placed) {
+        at = restart->place;
+        facing = restart->heading;
+      } else if (!walk.points.empty()) {
+        at = walk.points.front();
+      }
+    }
     WalkBlock block;
     block.start = walk.start;
     block.from = at;
@@ -692,20 +728,15 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
     if (IsTake(walk)) {
       block.seconds = TakeSeconds(walk.take);
       block.metres = TakeMetres(walk.take, block.seconds);
-      block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
-      blocks.push_back(block);
-      const OnPath end = TakeAt(walk.take, at, facing, block.seconds);
-      at = end.position;
-      facing = end.heading;
-      continue;
+    } else {
+      block.metres = PathLength(at, RoundedPath(at, walk.points, walk.curve));
+      block.seconds = WalkSecondsOf(walk, block.metres, gaits, rate);
     }
-    const std::vector<WalkPoint> path = RoundedPath(at, walk.points, walk.curve);
-    block.metres = PathLength(at, path);
-    block.seconds = WalkSecondsOf(walk, block.metres, gaits, rate);
     block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
     blocks.push_back(block);
-    if (block.metres > kSamePlace) facing = AlongPath(at, path, block.metres).heading;
-    at = EndOf(at, walk.points);
+    const OnPath end = EndOfWalk(walk, block);
+    at = end.position;
+    facing = end.heading;
   }
   return blocks;
 }
@@ -720,12 +751,13 @@ int WalkAt(const std::vector<WalkBlock>& blocks, double time) {
 }
 
 Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, double time, int fps,
-              const GaitTable& gaits) {
+              const GaitTable& gaits, const WalkRestart* restart) {
   Stand stand;
   stand.position = mark;
   stand.heading = heading;
-  const std::vector<WalkBlock> blocks = WalkBlocks(walks, mark, heading, fps, gaits);
+  const std::vector<WalkBlock> blocks = WalkBlocks(walks, mark, heading, fps, gaits, restart);
   const int rate = std::max(1, fps);
+  double left = -1;   // the frame the last walk begun by `time` ended at
   for (size_t i = 0; i < blocks.size(); ++i) {
     const WalkBlock& block = blocks[i];
     if (time < block.start) break;
@@ -758,27 +790,32 @@ Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float headi
       return stand;
     }
     // Past it: where it left him, facing the way he went.
-    if (i + 1 < blocks.size()) {
-      stand.position = blocks[i + 1].from;
-      stand.heading = blocks[i + 1].from_heading;
-    } else if (IsTake(walk)) {
-      const OnPath end = TakeAt(walk.take, block.from, block.from_heading, block.seconds);
-      stand.position = end.position;
-      stand.heading = end.heading;
-    } else {
-      stand.position = EndOf(block.from, walk.points);
-      stand.heading = block.metres > kSamePlace
-                          ? AlongPath(block.from, RoundedPath(block.from, walk.points, walk.curve), block.metres).heading
-                          : block.from_heading;
+    const OnPath end = EndOfWalk(walk, block);
+    stand.position = end.position;
+    stand.heading = end.heading;
+    left = static_cast<double>(block.start) + block.frames;
+  }
+  // Out of a vehicle since, with no walk begun after: where the next walk sets off, else at the door.
+  if (Restarts(restart) && time >= restart->frame && left <= restart->frame) {
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      if (walks[i].start < restart->frame) continue;
+      stand.position = blocks[i].from;
+      stand.heading = blocks[i].from_heading;
+      return stand;
+    }
+    if (restart->placed) {
+      stand.position = restart->place;
+      stand.heading = restart->heading;
     }
   }
   return stand;
 }
 
-void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits) {
+void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits,
+                 const WalkRestart* restart) {
   if (!walks) return;
   std::stable_sort(walks->begin(), walks->end(), [](const Walk& a, const Walk& b) { return a.start < b.start; });
-  const std::vector<WalkBlock> blocks = WalkBlocks(*walks, mark, heading, fps, gaits);
+  const std::vector<WalkBlock> blocks = WalkBlocks(*walks, mark, heading, fps, gaits, restart);
   int free_from = 0;
   for (size_t i = 0; i < walks->size(); ++i) {
     Walk& walk = (*walks)[i];
@@ -787,14 +824,15 @@ void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading,
   }
 }
 
-int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits) {
+int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits,
+              const WalkRestart* restart) {
   if (!walks) return -1;
-  SettleWalks(walks, mark, heading, fps, gaits);
+  SettleWalks(walks, mark, heading, fps, gaits, restart);
   const auto at = std::upper_bound(walks->begin(), walks->end(), walk.start,
                                    [](int start, const Walk& w) { return start < w.start; });
   const int index = static_cast<int>(at - walks->begin());
   walks->insert(at, std::move(walk));
-  SettleWalks(walks, mark, heading, fps, gaits);
+  SettleWalks(walks, mark, heading, fps, gaits, restart);
   return index;
 }
 
@@ -802,12 +840,14 @@ WalkPoint MarkOf(const Item& item) { return {item.position[0], item.position[1],
 
 float MarkHeading(const Item& item) { return item.heading * 3.14159265f / 180.0f; }
 
-std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits) {
-  return WalkBlocks(item.walks, MarkOf(item), MarkHeading(item), fps, gaits);
+std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+  const WalkRestart own = restart ? *restart : RestartOf(item);
+  return WalkBlocks(item.walks, MarkOf(item), MarkHeading(item), fps, gaits, &own);
 }
 
-Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits) {
-  return StandAt(item.walks, MarkOf(item), MarkHeading(item), time, fps, gaits);
+Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+  const WalkRestart own = restart ? *restart : RestartOf(item);
+  return StandAt(item.walks, MarkOf(item), MarkHeading(item), time, fps, gaits, &own);
 }
 
 int WalksEnd(const std::vector<WalkBlock>& blocks) {
@@ -838,7 +878,7 @@ WalkPick WalkPointAt(const std::vector<Walk>& walks, const CameraView& view, flo
 // --- the game walking him ---
 
 std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps, bool game_walks,
-                                          const SoldierOf& soldier_of, const GaitTable& gaits) {
+                                          const SoldierOf& soldier_of, const GaitTable& gaits, const RestartFor& restart_for) {
   std::vector<WalkOrder> orders;
   const int rate = std::max(1, fps);
   const bool jumped = ticked_ && std::fabs(time - time_) > kJump * rate;
@@ -866,7 +906,8 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
     if (!game_walks || !soldier) continue;
     const WalkPoint mark{item.position[0], item.position[1], item.position[2]};
     const float heading = static_cast<float>(item.heading * kRadiansPerDegree);
-    const std::vector<WalkBlock> blocks = WalkBlocks(item.walks, mark, heading, rate, gaits);
+    const WalkRestart restart = restart_for ? restart_for(item) : RestartOf(item);
+    const std::vector<WalkBlock> blocks = WalkBlocks(item.walks, mark, heading, rate, gaits, &restart);
     const int w = WalkAt(blocks, time);
     if (going != going_.end()) {
       const Going& now = going->second;
@@ -881,7 +922,7 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
     }
     if (w < 0) continue;
     const Walk& walk = item.walks[static_cast<size_t>(w)];
-    const Stand stand = StandAt(item.walks, mark, heading, time, rate, gaits);
+    const Stand stand = StandAt(item.walks, mark, heading, time, rate, gaits, &restart);
     const WalkPoint& from = blocks[static_cast<size_t>(w)].from;
     // A take's places too: the game walks the way the person went (PathOfWalk).
     std::vector<WalkPoint> ahead = PointsAhead(from, PathOfWalk(walk, blocks[static_cast<size_t>(w)]), stand.metres);

@@ -58,15 +58,17 @@ struct Recorded {
 // (core/ride.h): the actor `driver->item`, or a new one of `driver->kit` when that is no actor of the
 // shot. It wears the recording's outfit and rides in the vehicle from the frame the drive begins at. What
 // the person did on foot before they got in is its walk from the film's start, and it stands where they
-// began; when they were in the vehicle from the start, or only stood, it has no walk. Who rode on that
-// seat before is on foot again.
+// began; when they were in the vehicle from the start, or only stood, it has no walk. When they got out
+// before the recording ended it gets out at that frame (Item::rides_until), and what they walked then is
+// its walk from there. Who rode on that seat before is on foot again.
 struct RecordedDriver {
   int item = 0;
   std::string kit;      // the model of the person's character
   std::string name;     // a new actor's name
   std::string detail;   // and its line
 };
-// How far the person must have gone on foot before they got in for it to be a walk of the film, metres.
+// How far the person must have gone on foot before they got in (or after they got out) for it to be a walk
+// of the film, metres.
 inline constexpr float kWalkedToTheVehicle = 0.5f;
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr);

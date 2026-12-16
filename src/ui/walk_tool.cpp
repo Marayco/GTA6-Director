@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/cast.h"
+#include "core/ride.h"
 #include "core/timeline_snap.h"
 #include "core/walk_plan.h"
 #include "ui/director_ui.h"
@@ -44,6 +45,12 @@ int IndexOfWalk(const std::vector<Walk>& walks, const Walk& walk, int was) {
 
 }  // namespace
 
+WalkRestart DirectorUi::RestartOfActor(const Item& item) const {
+  if (item.kind != ItemKind::Actor || item.rides == 0 || item.rides_until < 0) return WalkRestart{};
+  const std::shared_ptr<const DriveTracks> tracks = host_->DriveTracksNow(*doc_);
+  return RideRestart(doc_->shot(), item, tracks.get());
+}
+
 void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture) {
   const Item* actor = nullptr;
   for (const Item& item : doc_->shot().items) {
@@ -51,10 +58,11 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   }
   if (!actor) return;
   const int fps = std::max(1, doc_->film().fps);
-  SettleWalks(&walks, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits());
+  const WalkRestart restart = RestartOfActor(*actor);
+  SettleWalks(&walks, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
   Item copy = *actor;
   copy.walks = walks;
-  const int end = WalksEnd(WalkBlocksOf(copy, fps, MeasuredGaits()));
+  const int end = WalksEnd(WalkBlocksOf(copy, fps, MeasuredGaits(), &restart));
   // The walks and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-walks";
   if (Item* edit = doc_->EditItem(item_id, label, step)) edit->walks = std::move(walks);
@@ -197,7 +205,9 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
     const bool selected = picks_.count(item.id) > 0 || item.id == walk_actor_;
     if (mode == PathOverlayMode::Selected && !selected) continue;
     const int first_vertex = list->VtxBuffer.Size;
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+    // After a ride his walks set off from the door (core/ride.h RideRestart), where the vehicle is then.
+    const WalkRestart restart = RestartOfActor(item);
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
     for (size_t w = 0; w < item.walks.size(); ++w) {
       const Walk& walk = item.walks[w];
       const bool picked = selected && item.id == walk_item_ && static_cast<int>(w) == walk_index_;
@@ -266,7 +276,8 @@ bool DirectorUi::WalkInput(ImDrawList* list, const CameraView& view, float aspec
           walk.start = doc_->playhead();
           walk.gait = walk_gait_;
           walk.points = {point};
-          walk_drawn_ = PlaceWalk(&walks, walk, MarkOf(*drawing), MarkHeading(*drawing), fps, MeasuredGaits());
+          const WalkRestart restart = RestartOfActor(*drawing);
+          walk_drawn_ = PlaceWalk(&walks, walk, MarkOf(*drawing), MarkHeading(*drawing), fps, MeasuredGaits(), &restart);
         } else {
           walks[static_cast<size_t>(walk_drawn_)].points.push_back(point);
         }
@@ -322,13 +333,18 @@ bool DirectorUi::WalkInput(ImDrawList* list, const CameraView& view, float aspec
         if (walk_drawn_ >= 0) {
           from = drawing->walks[static_cast<size_t>(walk_drawn_)].points.back();
         } else {
-          const std::vector<WalkBlock> blocks = WalkBlocksOf(*drawing, fps, MeasuredGaits());
+          const WalkRestart restart = RestartOfActor(*drawing);
+          const std::vector<WalkBlock> blocks = WalkBlocksOf(*drawing, fps, MeasuredGaits(), &restart);
+          bool after_ride = restart.frame >= 0 && doc_->playhead() >= restart.frame;
           for (size_t i = 0; i < blocks.size(); ++i) {
             // Where that walk (or take) leaves him.
             if (drawing->walks[i].start <= doc_->playhead()) {
-              from = StandOf(*drawing, static_cast<double>(blocks[i].start) + blocks[i].frames, fps, MeasuredGaits()).position;
+              from = StandOf(*drawing, static_cast<double>(blocks[i].start) + blocks[i].frames, fps, MeasuredGaits(), &restart).position;
+              if (drawing->walks[i].start >= restart.frame) after_ride = false;
             }
           }
+          // Out of a vehicle with no walk since: from its door.
+          if (after_ride) from = restart.place;
         }
         float fu = 0, fv = 0, tu = 0, tv = 0;
         if (PictureOf(view, aspect, from.data(), &fu, &fv) && PictureOf(view, aspect, place, &tu, &tv)) {
@@ -433,7 +449,8 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     }
   }
   at.y += px(42);
-  const std::vector<WalkBlock> blocks = WalkBlocksOf(*actor, fps, MeasuredGaits());
+  const WalkRestart restart = RestartOfActor(*actor);
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(*actor, fps, MeasuredGaits(), &restart);
   const float row = px(28);
   int shaped = -1;   // a walk whose Curve or Pace was moved this frame
   Walk shaped_walk;
@@ -634,7 +651,8 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
   const auto frame_of = [&](float x) { return static_cast<int>(std::round((x - lane_x) / lane_w * span)); };
   const auto x_of = [&](double frame) { return lane_x + lane_w * static_cast<float>(frame) / span; };
   if (activated && !clip_under && !item.walks.empty()) {
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+    const WalkRestart restart = RestartOfActor(item);
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
     for (size_t i = 0; i < blocks.size(); ++i) {
       const float x0 = x_of(blocks[i].start), x1 = std::max(x0 + px(3), x_of(blocks[i].start + blocks[i].frames));
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
@@ -658,7 +676,8 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     std::vector<Walk> walks = item.walks;
     // Kept inside the shot as it is: a bar dragged past its end would make it longer, and the
     // timeline under the pointer with it, without end.
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+    const WalkRestart restart = RestartOfActor(item);
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
     const int frames = blocks[static_cast<size_t>(walk_index_)].frames;
     // Near a clip's or another walk's edge, a camera key, the playhead or an end of the film, it lands
     // on it (core/timeline_snap.h); Alt held: where the pointer says.
@@ -685,7 +704,8 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     walk_bar_item_ = 0;
   }
   if (hovered && !clip_under && walk_bar_item_ == 0 && !item.walks.empty()) {
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+    const WalkRestart restart = RestartOfActor(item);
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
     for (size_t i = 0; i < blocks.size(); ++i) {
       const float x0 = x_of(blocks[i].start), x1 = x_of(blocks[i].start + blocks[i].frames);
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
@@ -702,7 +722,8 @@ void DirectorUi::DrawWalkBars(ImDrawList* rows, const Item& item, float top, flo
   const int fps = std::max(1, doc_->film().fps);
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
-  const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+  const WalkRestart restart = RestartOfActor(item);
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
   const ImU32 tape = Tape(item.tape);
   for (size_t i = 0; i < blocks.size(); ++i) {
     const bool picked = walk_item_ == item.id && walk_index_ == static_cast<int>(i);
@@ -756,7 +777,8 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
   const bool right_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
   const auto frame_of = [&](float x) { return static_cast<int>(std::round((x - lane_x) / lane_w * span)); };
-  const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits());
+  const WalkRestart restart = RestartOfActor(item);
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, MeasuredGaits(), &restart);
   const float cy = std::round(at.y + height * 0.5f);
   const ImU32 tape = Tape(item.tape);
 

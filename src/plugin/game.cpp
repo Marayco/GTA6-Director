@@ -32,6 +32,8 @@ constexpr uint64_t kSetPedIntoVehicle = 0x61E3F9C208A4F29Dull;      // (ped, veh
 // Kerosene's sdk/vicehook/inc/natives.h names these three for this build.
 constexpr uint64_t kGetPedInVehicleSeat = 0x8F49AC9944BF22DDull;    // (vehicle, seat)
 constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, vehicle, ms, seat, pace, flag)
+// As Kerosene's src/engine_vicehook.cpp leaveVehicle calls it.
+constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 // The game's own lists of what a ped knows is around it, as Kerosene's src/game.cpp reads them (Nearby).
 constexpr uint64_t kGetPedNearbyPeds = 0x8173B594DC070A03ull;       // (ped, buffer, -1)
 constexpr uint64_t kGetPedNearbyVehicles = 0x05DEF27D30079634ull;   // (ped, buffer)
@@ -312,6 +314,10 @@ void PopulationThisFrame(float people, float traffic) {
 
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace) {
   if (ped.valid() && vehicle.valid()) Call(id::kTaskEnterVehicle, Args().E(ped).E(vehicle).I(ms).I(seat).F(pace).I(1));
+}
+
+void GetOut(const Entity& ped) {
+  if (ped.valid()) Call(id::kTaskLeaveAnyVehicle, Args().E(ped).I(0).I(0));
 }
 
 int PlacesOn(uint64_t model) {

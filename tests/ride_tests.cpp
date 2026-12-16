@@ -165,6 +165,156 @@ void TestASavedFilmKeepsTheSeats() {
   CHECK(riders == 1);
 }
 
+// Out of the vehicle at a frame: from it on he is on foot. Never out before he is in; a later start, or
+// on foot and in again, has him ride to the end.
+void TestHeGetsOutAtAFrame() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(!SetRideEnd(&doc, stage.ann, 150));
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideStart(&doc, stage.ann, 30));
+  CHECK(!SetRideEnd(&doc, stage.ann, 30) && !SetRideEnd(&doc, stage.ann, 10));
+  CHECK(SetRideEnd(&doc, stage.ann, 150) && !SetRideEnd(&doc, stage.ann, 150));
+  const Item* ann = Find(doc, stage.ann);
+  CHECK(ann->rides_until == 150 && doc.UndoLabel() == "Out of the vehicle here");
+  CHECK(!RidesAt(doc.shot(), *ann, 29) && RidesAt(doc.shot(), *ann, 30) && RidesAt(doc.shot(), *ann, 149));
+  CHECK(!RidesAt(doc.shot(), *ann, 150) && !RidesAt(doc.shot(), *ann, 599));
+  // Changing seats keeps it; past the film's end it is the last frame; below 0 he rides to the end.
+  CHECK(SeatActor(&doc, stage.ann, stage.van, 1) && Find(doc, stage.ann)->rides_until == 150);
+  CHECK(SetRideEnd(&doc, stage.ann, 100000) && Find(doc, stage.ann)->rides_until == doc.shot().length - 1);
+  CHECK(SetRideEnd(&doc, stage.ann, -5) && Find(doc, stage.ann)->rides_until == -1 && !SetRideEnd(&doc, stage.ann, -1));
+  CHECK(RidesAt(doc.shot(), *Find(doc, stage.ann), 599));
+  doc.Undo();
+  CHECK(Find(doc, stage.ann)->rides_until == doc.shot().length - 1);
+  // In from after he got out: he rides to the end.
+  CHECK(SetRideEnd(&doc, stage.ann, 200) && SetRideStart(&doc, stage.ann, 250) && Find(doc, stage.ann)->rides_until == -1);
+  CHECK(SetRideEnd(&doc, stage.ann, 300) && SetRideStart(&doc, stage.ann, 100) && Find(doc, stage.ann)->rides_until == 300);
+  // On foot and in again: no end. Who takes his seat leaves it with none either.
+  CHECK(SeatActor(&doc, stage.ann, 0, 0) && Find(doc, stage.ann)->rides_until == -1);
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideEnd(&doc, stage.ann, 300));
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 0) && Find(doc, stage.ann)->rides == 0 && Find(doc, stage.ann)->rides_until == -1);
+}
+
+void TestASavedFilmKeepsWhenHeGetsOut() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 1) && SetRideStart(&doc, stage.ann, 60) && SetRideEnd(&doc, stage.ann, 240));
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 0));
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.rides_from == 60 && item.rides_until == 240);
+    if (item.id == stage.bob) CHECK(item.rides_until == -1);
+  }
+  // An end at or before the start is read as none.
+  Film bad = doc.film();
+  for (Item& item : bad.shots[0].items) {
+    if (item.id == stage.ann) item.rides_until = 60;
+  }
+  CHECK(FilmFromText(FilmToText(bad), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.rides_until == -1);
+  }
+}
+
+bool Near(const WalkPoint& a, float x, float y, float z, float within = 0.01f) {
+  return std::fabs(a[0] - x) < within && std::fabs(a[1] - y) < within && std::fabs(a[2] - z) < within;
+}
+
+// Beside the door of his seat: the driver's on the left, the passenger's on the right, the back seats
+// behind them; facing out of the door.
+void TestHeGetsOutBesideHisDoor() {
+  const float floor[3] = {10, 2, 20};
+  VehicleSize size;
+  size.length = 4.0f;
+  size.width = 2.0f;
+  // Heading 0: the vehicle looks along -z, its right is +x; the front doors 0.8 m behind its middle.
+  const float side = 1.0f + kOutBeside;
+  const float front = 20 + kFrontDoorBack * 4.0f;
+  const float back = front + kRowBack * 4.0f;
+  CHECK(Near(OutBeside(floor, 0, size, 0).position, 10 - side, 2, front));
+  CHECK(Near(OutBeside(floor, 0, size, 1).position, 10 + side, 2, front));
+  CHECK(Near(OutBeside(floor, 0, size, 2).position, 10 - side, 2, back));
+  CHECK(Near(OutBeside(floor, 0, size, 3).position, 10 + side, 2, back));
+  // Out of the left door he faces left (a quarter turn up from the vehicle's heading), out of the right, right.
+  CHECK(std::fabs(OutBeside(floor, 0, size, 0).heading - 1.5707963f) < 1e-6f);
+  CHECK(std::fabs(OutBeside(floor, 0, size, 3).heading + 1.5707963f) < 1e-6f);
+  // Turned a quarter (looking along -x): the driver's door is toward +z, behind the middle toward +x.
+  const OnPath turned = OutBeside(floor, 1.5707963f, size, 0);
+  CHECK(Near(turned.position, 10 + kFrontDoorBack * 4.0f, 2, 20 + side) && std::fabs(turned.heading - 3.1415927f) < 1e-5f);
+  // The Banshee measured in the game, 2026-12-16: its middle at (-1694.17, 2205.78) facing 57.25 degrees,
+  // the driver out at (-1694.24, 2207.49). Its size as data/vehicles.txt has it.
+  const float banshee[3] = {-1694.17f, 3.9f, 2205.78f};
+  VehicleSize sports;
+  sports.length = 4.91f;
+  sports.width = 2.19f;
+  CHECK(Near(OutBeside(banshee, 57.25f * 3.1415927f / 180.0f, sports, 0).position, -1694.24f, 3.9f, 2207.49f, 0.1f));
+}
+
+// After the ride his walks go on from the door; before it, and while he rides, he is where the walk to
+// the vehicle left him; a take after it plays where it was recorded.
+void TestHisWalksGoOnFromTheDoor() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Stage stage = Set(&doc);
+  if (Item* car = doc.EditItem(stage.car, "Place")) {
+    car->position[0] = 6;
+    car->position[1] = 0;
+    car->position[2] = 0;
+    car->heading = 0;
+  }
+  if (Item* ann = doc.EditItem(stage.ann, "Place")) {
+    ann->marked = true;
+    ann->position[0] = ann->position[1] = ann->position[2] = 0;
+    ann->heading = 0;
+    Walk to;
+    to.start = 0;
+    to.points = {{3, 0, 0}};
+    Walk on;
+    on.start = 400;
+    on.points = {{5, 0, 30}};
+    ann->walks = {to, on};
+  }
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideStart(&doc, stage.ann, 200) && SetRideEnd(&doc, stage.ann, 300));
+  const Item* ann = Find(doc, stage.ann);
+  const WalkRestart restart = RideRestart(doc.shot(), *ann, nullptr);
+  const OnPath door = OutBeside(Find(doc, stage.car)->position, 0, VehicleSizeOf(Find(doc, stage.car)->kit), 0);
+  CHECK(restart.frame == 300 && restart.placed && Near(restart.place, door.position[0], door.position[1], door.position[2]));
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(*ann, fps, MeasuredGaits(), &restart);
+  CHECK(blocks.size() == 2 && Near(blocks[1].from, door.position[0], 0, door.position[2]));
+  // Before he got out he is where the first walk left him, not at the door.
+  CHECK(WalksEnd({blocks[0]}) < 250);
+  CHECK(Near(StandOf(*ann, 250, fps, MeasuredGaits(), &restart).position, 3, 0, 0));
+  CHECK(Near(StandOf(*ann, 350, fps, MeasuredGaits(), &restart).position, door.position[0], 0, door.position[2]));
+  // Without the place (the item alone), a drawn walk sets off from its own first point.
+  CHECK(Near(WalkBlocksOf(*ann, fps, MeasuredGaits())[1].from, 5, 0, 30));
+  // He rides to the end: no restart.
+  CHECK(SetRideEnd(&doc, stage.ann, -1) && RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr).frame == -1);
+  CHECK(Near(WalkBlocksOf(*Find(doc, stage.ann), fps, MeasuredGaits())[1].from, 3, 0, 0));
+
+  // A take after the ride sets off where it was recorded, also without the place, and he stands there till it.
+  CHECK(SetRideEnd(&doc, stage.ann, 300));
+  if (Item* edit = doc.EditItem(stage.ann, "Take")) {
+    Walk take;
+    take.start = 400;
+    for (int i = 0; i <= 30; ++i) {
+      BodyKey key;
+      key.seconds = i / 10.0f;
+      key.place = {40 + i * 0.1f, 0, 40};
+      key.heading = -1.5707963f;
+      take.take.push_back(key);
+    }
+    edit->walks[1] = take;
+  }
+  ann = Find(doc, stage.ann);
+  CHECK(Near(WalkBlocksOf(*ann, fps, MeasuredGaits())[1].from, 40, 0, 40));
+  const WalkRestart again = RideRestart(doc.shot(), *ann, nullptr);
+  CHECK(Near(StandOf(*ann, 350, fps, MeasuredGaits(), &again).position, 40, 0, 40));
+  CHECK(Near(StandOf(*ann, 350, fps, MeasuredGaits()).position, 40, 0, 40));
+  CHECK(Near(StandOf(*ann, 400 + 3 * fps + 5, fps, MeasuredGaits(), &again).position, 43, 0, 40));
+  CHECK(Near(StandOf(*ann, 250, fps, MeasuredGaits(), &again).position, 3, 0, 0));
+}
+
 // A recorded drive has an actor at its wheel,
 // and what the person walked before they got in is that actor's walk.
 Recording OnFootThenDriving() {
@@ -222,6 +372,42 @@ void TestARecordedDriveHasItsDriver() {
   CHECK(again.item == made.item && again.driver == made.driver);
   CHECK(you && you->walks.empty() && you->rides == made.item && you->rides_from == 0 && you->outfit == 0);
   CHECK(you && you->position[0] == 100 && you->position[2] == 200);
+}
+
+// They got out before the recording ended: the actor gets out at that frame, and walks on as they did.
+void TestARecordedDriverGetsOut() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnFootThenDriving();
+  recording.seconds = 15.0;
+  // Out at the car's last place (100, 5, 192) on its left, then three seconds along -x.
+  for (int i = 1; i <= 90; ++i) {
+    const double t = i / 30.0;
+    recording.body.push_back(At(62.0 + t, 98 - static_cast<float>(t) * 1.5f, 5, 192, 1.57f));
+  }
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && you->rides_from == 4 * fps && you->rides_until >= 12 * fps && you->rides_until <= 12 * fps + 3);
+  CHECK(you && you->walks.size() == 2 && IsTake(you->walks[1]) && you->walks[1].start == you->rides_until && you->walks[1].name == made.name);
+  CHECK(you && RidesAt(doc.shot(), *you, you->rides_until - 1) && !RidesAt(doc.shot(), *you, you->rides_until));
+  CHECK(you && Near(StandOf(*you, you->rides_until, fps, MeasuredGaits()).position, 98, 5, 192, 0.1f));
+  CHECK(you && Near(StandOf(*you, 15 * fps - 1, fps, MeasuredGaits()).position, 93.5f, 5, 192, 0.2f));
+  CHECK(doc.shot().length >= 15 * fps);
+
+  // Out and only standing there: out at that frame, no walk after.
+  Document still(GameFilm());
+  Recording stood = OnFootThenDriving();
+  stood.seconds = 14.0;
+  for (int i = 1; i <= 60; ++i) stood.body.push_back(At(62.0 + i / 30.0, 98, 5, 192, 1.57f));
+  const Recorded out = AddRecordedDrive(&still, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", stood, MeasuredGaits(), &driver);
+  you = Find(still, out.driver);
+  CHECK(you && you->rides_until >= 12 * fps && you->walks.size() == 1);
+  // In to the end: none.
+  Document in(GameFilm());
+  const Recorded kept = AddRecordedDrive(&in, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", OnFootThenDriving(), MeasuredGaits(), &driver);
+  CHECK(Find(in, kept.driver) && Find(in, kept.driver)->rides_until == -1);
 }
 
 // Standing beside the car and getting in is no walk: he stands there and gets in when the drive begins.
@@ -284,10 +470,15 @@ int main() {
   TestAnActorIsSeatedInAVehicleOfTheFilm();
   TestASeatHasOneActor();
   TestHeRidesFromAFrame();
+  TestHeGetsOutAtAFrame();
+  TestASavedFilmKeepsWhenHeGetsOut();
+  TestHeGetsOutBesideHisDoor();
+  TestHisWalksGoOnFromTheDoor();
   TestARemovedVehicleLeavesItsRidersOnFoot();
   TestSeatsHaveNames();
   TestASavedFilmKeepsTheSeats();
   TestARecordedDriveHasItsDriver();
+  TestARecordedDriverGetsOut();
   TestStandingBeforeGettingInIsNoWalk();
   TestTheRecordingTakesTheWheel();
   TestADriveWithoutADriver();

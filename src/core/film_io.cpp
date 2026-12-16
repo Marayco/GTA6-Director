@@ -240,6 +240,7 @@ Value ItemValue(const Item& item) {
       out.Set("rides", Value::Number(item.rides));
       if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
       if (item.rides_from > 0) out.Set("rides_from", Value::Number(item.rides_from));
+      if (item.rides_until > item.rides_from) out.Set("rides_until", Value::Number(item.rides_until));
     }
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
@@ -603,6 +604,9 @@ void ReadItem(const Value& object, Item* item) {
     item->rides = std::max(0, IntField(object, "rides", 0));
     item->seat = item->rides ? std::min(kMostSeats - 1, std::max(0, IntField(object, "seat", 0))) : 0;
     item->rides_from = item->rides ? std::max(0, IntField(object, "rides_from", 0)) : 0;
+    // Out again only after he got in: an end at or before it is none.
+    item->rides_until = item->rides ? IntField(object, "rides_until", -1) : -1;
+    if (item->rides_until <= item->rides_from) item->rides_until = -1;
     const std::vector<Value>& aim_pt = ListField(object, "aim_point");
     if (aim_pt.size() == 3 && std::all_of(aim_pt.begin(), aim_pt.end(), [](const Value& v) { return v.is_number(); })) {
       item->aim_has_point = true;
@@ -691,7 +695,10 @@ void Rigs(Film* film) {
         const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
           return &other < &item && other.kind == ItemKind::Actor && other.rides == item.rides && other.seat == item.seat;
         });
-        if (!vehicle || taken) item.rides = item.seat = item.rides_from = 0;
+        if (!vehicle || taken) {
+          item.rides = item.seat = item.rides_from = 0;
+          item.rides_until = -1;
+        }
       }
     }
   }

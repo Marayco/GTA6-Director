@@ -78,6 +78,9 @@ void PopulationThisFrame(float people, float traffic);
 // Has a ped go to a vehicle's door and get in with the game's own moves, giving up after `ms`: `pace` 1
 // walks there, 2 runs. It walked 1.3 m and sat at the wheel within four seconds (2026-12-16).
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace);
+// Has a ped get out of the vehicle it sits in with the game's own moves (TASK_LEAVE_ANY_VEHICLE, as
+// Kerosene calls it): the door, the step down. It stands beside the door afterwards.
+void GetOut(const Entity& ped);
 // How many places for people the game counts on a vehicle model (by its key): the cabin's seats and, in
 // this game, places on its roof, its bonnet and its boot (a Banshee has 6, an Asterope 7). 0 unknown.
 int PlacesOn(uint64_t model);

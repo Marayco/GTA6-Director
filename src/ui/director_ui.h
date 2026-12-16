@@ -1035,6 +1035,9 @@ class DirectorUi {
   // Puts an actor's walks in order (SettleWalks), makes the shot long enough for them, and stores
   // them in the edit `label`, part of `gesture`'s step when it has one.
   void StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture);
+  // Where an actor's walks go on after it got out of a vehicle (core/ride.h RideRestart), where the
+  // vehicle's track has it then.
+  WalkRestart RestartOfActor(const Item& item) const;
   // The walk being drawn, found again among his walks when the film changed under the tool (an undo,
   // a redo, a command): -1 when it is gone, and the next click starts a new one. Called before
   // anything reads walk_drawn_ (2026-12-08: Ctrl+Z while drawing read past the end of his walks).

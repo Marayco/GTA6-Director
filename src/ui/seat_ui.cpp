@@ -1,5 +1,6 @@
 // An actor in a vehicle's seat (core/ride.h): the Actor page's Seat row, a list of the seats of the
-// film's vehicles and On foot, and under it, while he rides, the frame he is in the seat from. Only for a
+// film's vehicles and On foot, and under it, while he rides, the frame he is in the seat from and the one
+// he gets out at. Only for a
 // game that seats people (Host::CanSeat), and only in a film that has a vehicle.
 
 #include <algorithm>
@@ -78,6 +79,21 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
                     "From when " + name + " is in the seat: before that he is where his mark and his walks have him, and gets in when the film comes there",
                     &start)) {
     if (SetRideStart(doc_, item_id, start - 1)) host_->Recast();
+    return;
+  }
+  // Until when: the film's end, the frame he gets out at now, or the playhead (after he gets in).
+  const int until = actor->rides_until;
+  std::vector<DropdownOption> ends{{0, "The film's end", ""}};
+  if (until >= 0) ends.push_back({until + 1, "Out at " + FormatTimecode(until, fps), ""});
+  if (playhead > from && playhead != until) ends.push_back({playhead + 1, "Out at the playhead", FormatTimecode(playhead, fps)});
+  int end = until + 1;
+  if (DropdownField("seat-until", "In it until", ends, until + 1,
+                    "When " + name + " gets out: from then on he stands beside the door, and his walks after it set off from there",
+                    &end)) {
+    if (SetRideEnd(doc_, item_id, end - 1)) {
+      host_->Recast();
+      if (end > 0) Notify(name + " gets out at " + FormatTimecode(end - 1, fps) + ".");
+    }
     return;
   }
   const std::string problem = host_->SeatProblem(item_id);

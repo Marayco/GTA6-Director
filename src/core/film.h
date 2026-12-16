@@ -126,11 +126,14 @@ struct Item {
   // a model's looks, plugin/looks.h).
   int outfit = 0;
   // The vehicle of the film an actor rides in (an item of his shot; 0: none), on which of its seats
-  // (core/ride.h: 0 the driver's), and the frame he is in it from: before that he is where his mark and
-  // his walks have him. Only a game whose people can be seated uses it (Host::CanSeat; GTA VI).
+  // (core/ride.h: 0 the driver's), the frame he is in it from (before that he is where his mark and his
+  // walks have him) and the frame he is out of it again from (-1: he rides to the film's end; after it he
+  // stands beside its door, and walks on from there). Only a game whose people can be seated uses it
+  // (Host::CanSeat; GTA VI).
   int rides = 0;
   int seat = 0;
   int rides_from = 0;
+  int rides_until = -1;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

@@ -208,14 +208,17 @@ bool AddVehicleCue(int item, int frame, std::string* error);
 bool RemoveVehicleCue(int item, int frame, std::string* error);
 bool AddDrive(int item, const Drive& drive, std::string* error);
 // By command: the film's actor `actor` on a seat of the film's vehicle `vehicle` (core/ride.h: 0 the
-// driver's) from frame `from` on; a vehicle of 0 puts it on foot. And who rides where, for the film's state.
-bool SeatActorBy(int actor, int vehicle, int seat, int from, std::string* error);
+// driver's) from frame `from` on, until frame `until` (below 0: to the end); a vehicle of 0 puts it on foot.
+// And who rides where, for the film's state.
+bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::string* error);
 struct FilmRide {
   int actor = 0;
   int vehicle = 0;        // the vehicle's item
   int seat = 0;
   int from = 0;
-  std::string state;      // "on foot" (before its frame, or its vehicle is not there), "waiting", "getting in", "in", "finding the seats"
+  int until = -1;         // the frame it gets out at; -1: it rides to the end
+  std::string state;      // "on foot" (before its frame, or its vehicle is not there), "waiting", "getting in", "in",
+                          // "finding the seats", "getting out"
   std::string problem;    // why it is not in a seat the film gives it
 };
 std::vector<FilmRide> FilmRides();

@@ -1649,6 +1649,7 @@ std::string FilmReply() {
                  .U64("vehicle", static_cast<uint64_t>(ride.vehicle))
                  .U64("seat", static_cast<uint64_t>(ride.seat))
                  .U64("from", static_cast<uint64_t>(ride.from))
+                 .Raw("until", std::to_string(ride.until))
                  .Str("state", ride.state)
                  .Str("problem", ride.problem)
                  .Done();
@@ -1773,7 +1774,7 @@ std::string FilmCommand(const Tokens& t) {
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1877,15 +1878,22 @@ std::string FilmCommand(const Tokens& t) {
     if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
     if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
   } else if (verb == "seat" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
-    if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, &error)) return protocol::Error(error);
-  } else if (verb == "seat" && (t.size() == 4 || t.size() == 5 || t.size() == 7) && protocol::ParseU64(t[2], &number)) {
-    // film seat <actor> <vehicle> [seat [from <frame>]]
-    uint64_t vehicle = 0, seat = 0, from = 0;
-    if (!protocol::ParseU64(t[3], &vehicle) || (t.size() >= 5 && !protocol::ParseU64(t[4], &seat)) ||
-        (t.size() == 7 && (t[5] != "from" || !protocol::ParseU64(t[6], &from)))) {
+    if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, -1, &error)) return protocol::Error(error);
+  } else if (verb == "seat" && (t.size() == 4 || t.size() == 5 || t.size() == 7 || t.size() == 9) && protocol::ParseU64(t[2], &number)) {
+    // film seat <actor> <vehicle> [seat [from <frame>] [until <frame>]]: no until, it rides to the end
+    uint64_t vehicle = 0, seat = 0, from = 0, until = 0;
+    bool has_until = false;
+    if (!protocol::ParseU64(t[3], &vehicle) || (t.size() >= 5 && !protocol::ParseU64(t[4], &seat))) return protocol::Error(usage);
+    for (size_t at = 5; at + 1 < t.size(); at += 2) {
+      if (t[at] == "from" && protocol::ParseU64(t[at + 1], &from)) continue;
+      if (t[at] == "until" && protocol::ParseU64(t[at + 1], &until)) {
+        has_until = true;
+        continue;
+      }
       return protocol::Error(usage);
     }
-    if (!director::SeatActorBy(static_cast<int>(number), static_cast<int>(vehicle), static_cast<int>(seat), static_cast<int>(from), &error)) {
+    if (!director::SeatActorBy(static_cast<int>(number), static_cast<int>(vehicle), static_cast<int>(seat), static_cast<int>(from),
+                               has_until ? static_cast<int>(until) : -1, &error)) {
       return protocol::Error(error);
     }
   } else if (verb == "drive" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {

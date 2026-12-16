@@ -68,6 +68,18 @@ const double kFoundLate = 1.0;
 
 namespace {
 
+// What the person walked of these samples, as a take's keys: none for under kWalkedToTheVehicle (standing
+// beside a vehicle and getting in or out is no walk).
+std::vector<BodyKey> WalkedKeys(const std::vector<BodySample>& samples) {
+  std::vector<BodyKey> keys = KeysOfBody(samples);
+  float gone = 0;
+  for (size_t i = 1; i < keys.size(); ++i) {
+    gone += std::hypot(keys[i].place[0] - keys[i - 1].place[0], keys[i].place[2] - keys[i - 1].place[2]);
+  }
+  if (gone < kWalkedToTheVehicle) keys.clear();
+  return keys;
+}
+
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
 // way: each in the scene only while its take plays (Item::passing), the take named for the recording.
 void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, std::vector<int>* made) {
@@ -128,6 +140,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       edit->rides = id;
       edit->seat = 0;
       edit->rides_from = 0;
+      edit->rides_until = -1;
       made->push_back(driver);
     }
   }
@@ -185,14 +198,23 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         if (sample.seconds < recording.car.front().seconds) before.push_back(sample);
       }
     }
-    std::vector<BodyKey> walked = KeysOfBody(before);
-    float gone = 0;
-    for (size_t i = 1; i < walked.size(); ++i) {
-      gone += std::hypot(walked[i].place[0] - walked[i - 1].place[0], walked[i].place[2] - walked[i - 1].place[2]);
+    // And after its last: they got out, and what they did on foot then. The frame they were out at counts
+    // on the recording's clock (the vehicle's first sample was `car_from` into it).
+    std::vector<BodySample> after;
+    if (!recording.car.empty()) {
+      for (const BodySample& sample : recording.body) {
+        if (sample.seconds > recording.car.back().seconds) after.push_back(sample);
+      }
     }
-    if (gone < kWalkedToTheVehicle) walked.clear();
+    const int out_at = after.empty() ? -1
+                                     : static_cast<int>(std::lround((after.front().seconds - recording.car.front().seconds + recording.car_from) * fps));
+    std::vector<BodyKey> walked = WalkedKeys(before);
+    std::vector<BodyKey> walked_on = WalkedKeys(after);
     if (const int other = RiderOn(doc->shot(), item, 0, actor); other != 0) {
-      if (Item* edit = doc->EditItem(other, kLabel, kGesture)) edit->rides = edit->seat = edit->rides_from = 0;
+      if (Item* edit = doc->EditItem(other, kLabel, kGesture)) {
+        edit->rides = edit->seat = edit->rides_from = 0;
+        edit->rides_until = -1;
+      }
     }
     const int start = out.start;
     if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
@@ -215,6 +237,15 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->rides = item;
       edit->seat = 0;
       edit->rides_from = start;
+      // Out of it before the recording ended: out at that frame, and on from there as they went.
+      edit->rides_until = out_at > start ? out_at : -1;
+      if (edit->rides_until >= 0 && !walked_on.empty()) {
+        Walk walk;
+        walk.start = edit->rides_until;
+        walk.name = out.name;
+        walk.take = std::move(walked_on);
+        edit->walks.push_back(std::move(walk));
+      }
     }
     out.driver = actor;
   }
@@ -256,6 +287,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
+    actor->rides_until = -1;
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
   AddOthers(doc, recording, out.name, fps, &out.others);
