@@ -89,6 +89,13 @@ bool Go(uint64_t id, const Going& going);
 bool Release(uint64_t id);
 // Puts a ped on one of its seats at once (-1 the driver's).
 bool Seat(uint64_t id, const natives::Entity& ped, int seat);
+// On the script thread: the person's character out of this vehicle and beside it, when it sits in it (one
+// of the film's people has the seat). True when it was in it. The vehicle is one the character sat in
+// from then on (it is never deleted).
+bool PersonOut(uint64_t id);
+// How fast its drive has it go over the ground at this moment, metres a second: 0 when the film stands,
+// when it is on no drive, and for one that is not the director's.
+float DriveSpeed(uint64_t id);
 // A vehicle of the game's that the person drove becomes one of the director's (a recording's,
 // core/recording.h): kept by the game from now on, not held anywhere until Go or Move. `lift`: how far
 // its origin rests over the ground. It is never taken out of the game by the director: Remove and the
@@ -105,8 +112,12 @@ struct Driven {
   float off = 0;        // metres between where it is and where the drive has it, at the last tick
   float worst = 0;      // the most that was while it moved, since the drive began
   float speed = 0;      // metres a second along the ground, measured from its places
+  int placed = 0;       // ticks it was put along its drive since the drive began (the game took no speed from it)
 };
 Driven DriveOf(uint64_t id);
+// Writes the last ticks of the drives into the log, one line each (what was done, how far off, the
+// drive's speed, the game's speed before and after), and forgets them. How many there were.
+int LogTheTrace();
 bool SetEngine(uint64_t id, bool on);
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits.
 bool Remove(uint64_t id);

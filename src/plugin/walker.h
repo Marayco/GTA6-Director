@@ -51,6 +51,8 @@ void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f);
 // It stops and stands where it is. On the next tick.
 void Halt(uint64_t actor);
 bool Walking(uint64_t actor);
+// Whether the walker still has anything of it: also a walk that was halted and is ended on the next tick.
+bool Busy(uint64_t actor);
 bool GaveUp(uint64_t actor);
 // It stands at the last point of its path.
 bool Arrived(uint64_t actor);

@@ -777,6 +777,15 @@ class LabHost : public ui::Host {
   // The city's drives are its game's physics: for what goes on wheels.
   bool CanDriveKind(const std::string& kit) const override { return !city_ || MoverOf(kit) == VehicleMover::Ground; }
   bool CanBlowUp() const override { return !city_; }
+  // "actor-city-seat": the city seats its people in the film's vehicles (core/ride.h): two seats in what
+  // is a sports car or a motorcycle here, four in the rest; `seat_problem_` is what the game says of a seat.
+  bool city_seats_ = false;
+  std::string seat_problem_;
+  bool CanSeat() const override { return city_seats_; }
+  int SeatsOf(const std::string& kit) const override {
+    return kit.find("/Sports/") != std::string::npos || kit.find("/Motorcycles/") != std::string::npos ? 2 : 4;
+  }
+  std::string SeatProblem(int) const override { return seat_problem_; }
   static std::string_view CityList() {
     const HRSRC found = FindResourceW(nullptr, L"VEHICLES", MAKEINTRESOURCEW(10));   // RT_RCDATA
     const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
@@ -1235,11 +1244,11 @@ class LabHost : public ui::Host {
       char row[768];
       std::snprintf(row, sizeof(row),
                     "%s{\"id\":%d,\"name\":\"%s\",\"kit\":\"%s\",\"weapon\":\"%s\",\"soldier\":\"%s\",\"marked\":%s,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
-                    "\"faced\":%s,\"heading\":%.1f,\"hidden\":%s,\"clips\":[",
+                    "\"faced\":%s,\"heading\":%.1f,\"hidden\":%s,\"rides\":%d,\"seat\":%d,\"rides_from\":%d,\"clips\":[",
                     out.empty() ? "" : ",", item.id, item.name.c_str(), item.kit.c_str(), item.weapon.c_str(), soldier.c_str(), item.marked ? "true" : "false",
                     static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
                     static_cast<double>(item.position[2]), item.faced ? "true" : "false", static_cast<double>(item.heading),
-                    item.hidden ? "true" : "false");
+                    item.hidden ? "true" : "false", item.rides, item.seat, item.rides_from);
       out += row;
       // His performances on the timeline: what each plays, from which frame, for how many.
       for (size_t c = 0; c < item.clips.size(); ++c) {
@@ -1978,12 +1987,17 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // the door's clip the level has not loaded (greyed, with why); the browser open on Favourites or Poses.
   // "actor-city": the same two, in the city: the Weapon row lists the city's weapons.
   // "actor-duo": the same two in the city, where two can do something together (the Together row).
-  const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-duo" || state == "actor-menu" ||
+  // "actor-city-seat": the same two in the city with a Banshee (two seats) and an Asterope (four) in the
+  // film: the Actor page's Seat row. "actor-city-seat-refused": Actor 1 on a back seat the game says the
+  // vehicle has not.
+  const bool seats = state == "actor-city-seat" || state == "actor-city-seat-refused";
+  const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-duo" || state == "actor-menu" || seats ||
                     state == "actor-time" ||
                     state == "keep-pose" || state == "browser-shelf" || state == "browser-poses";
   if (cast) {
     host->makes_ = true;
-    host->city_arms_ = state == "actor-city" || state == "actor-duo";
+    host->city_arms_ = state == "actor-city" || state == "actor-duo" || seats;
+    host->city_seats_ = seats;
     host->duo_ = state == "actor-duo";
     const int selected = doc->selected_id();
     const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
@@ -2003,6 +2017,27 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     placed->clips.push_back({90, 96, "AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01"});
     placed->clips.push_back({260, 190, "AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash"});
     host->GiveSoldier(first, host->MadeNow(0, placed->position));
+    if (seats) {
+      host->city_ = true;
+      const int banshee = doc->AddItem(ItemKind::Vehicle, "Banshee", {}, false);
+      Item* car = doc->EditItem(banshee, "Add vehicle");
+      car->kit = "Vehicles/Sports/banshee/Banshee";
+      car->position[0] = -958.0f;
+      car->position[1] = 199.1f;
+      car->position[2] = 168.0f;
+      const int asterope = doc->AddItem(ItemKind::Vehicle, "Asterope GZ", {}, false);
+      car = doc->EditItem(asterope, "Add vehicle");
+      car->kit = "Vehicles/Coupes & Sedans/asterope2/Asterope GZ";
+      car->position[0] = -968.0f;
+      car->position[1] = 199.1f;
+      car->position[2] = 166.0f;
+      if (state == "actor-city-seat-refused") {
+        Item* rider = doc->EditItem(first, "Seat actor");
+        rider->rides = asterope;
+        rider->seat = 3;
+        host->seat_problem_ = "The Asterope GZ has no such seat: Actor 1 stays on foot.";
+      }
+    }
     doc->Select(selected);
     doc->EndGesture();
     host->MarksChanged();
@@ -2479,6 +2514,8 @@ int wmain(int argc, wchar_t** argv) {
           } else {
             io.AddKeyEvent(key, !up);
           }
+        } else if (int seek_to = 0; sscanf_s(step.c_str(), "seek %d", &seek_to) == 1) {
+          document.SetPlayhead(seek_to);   // the playhead to a frame, as a click on the ruler puts it
         } else if (sscanf_s(step.c_str(), "wheel %f", &x) == 1) {
           io.AddMouseWheelEvent(0, x);
         } else if (sscanf_s(step.c_str(), "scale %f", &x) == 1 && x >= 0.5f && x <= 2.5f) {

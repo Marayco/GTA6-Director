@@ -2143,6 +2143,7 @@ void DirectorUi::DrawActorPage() {
   DrawDuo(id, name);   // duo_ui.cpp: two picked actors together
   DrawPlayedBy(id, name, here ? &shown : nullptr);
   if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
+  DrawSeat(id, name);   // seat_ui.cpp: on a seat of one of the film's vehicles
   DrawMark(id, name, here ? &shown : nullptr);
   DrawClipTiming(id, name);   // clip_timing.cpp
   if (here) DrawStage(shown.id, name);

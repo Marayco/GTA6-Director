@@ -40,6 +40,7 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 
 struct Recorded {
   int item = 0;        // 0, and nothing changed: the recording had nothing to keep
+  int driver = 0;      // the actor at the wheel of a recorded drive (AddRecordedDrive with a driver); 0: none
   int start = 0;       // the frame its bar begins at
   int frames = 0;      // the recording's, which the shot is now at least
   std::string name;    // "Recording 3"
@@ -47,8 +48,23 @@ struct Recorded {
 // Puts a recorded drive in the document, one undo step, the film stopped and the playhead at its start:
 // the vehicle `item` stands where the drive began and has this drive and no other; 0 makes a new vehicle
 // of `kit` named `title` (`version` its detail). The shot gets LengthAfterRecording.
+//
+// With a `driver`, an actor that stands in for the person's character is at its wheel, in the same step
+// (core/ride.h): the actor `driver->item`, or a new one of `driver->kit` when that is no actor of the
+// shot. It wears the recording's outfit and rides in the vehicle from the frame the drive begins at. What
+// the person did on foot before they got in is its walk from the film's start, and it stands where they
+// began; when they were in the vehicle from the start, or only stood, it has no walk. Who rode on that
+// seat before is on foot again.
+struct RecordedDriver {
+  int item = 0;
+  std::string kit;      // the model of the person's character
+  std::string name;     // a new actor's name
+  std::string detail;   // and its line
+};
+// How far the person must have gone on foot before they got in for it to be a walk of the film, metres.
+inline constexpr float kWalkedToTheVehicle = 0.5f;
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                          const Recording& recording, const GaitTable& gaits);
+                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr);
 // The same for a recording on foot: the actor `item` stands where the person began and has this walk and
 // no other; 0 makes a new actor of `kit` named `name` (`detail` its line).
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,

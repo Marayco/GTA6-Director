@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/drive_plan.h"
+#include "core/ride.h"
 
 namespace gta6d {
 namespace {
@@ -62,7 +63,7 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 const double kFromTheStart = 0.25;
 
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                          const Recording& recording, const GaitTable& gaits) {
+                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
   Recorded out;
   const std::vector<BodyKey> keys = KeysOfBody(recording.car);
   if (keys.size() < 2) return out;
@@ -94,6 +95,56 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     vehicle->drives.push_back(std::move(drive));
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
+  if (driver) {
+    int actor = driver->item;
+    const Item* had = ItemOf(doc->shot(), actor, ItemKind::Actor);
+    if (!had || had->kit != driver->kit) {
+      actor = doc->AddItem(ItemKind::Actor, driver->name.empty() ? std::string("You") : driver->name, kGesture, false);
+      if (Item* made = doc->EditItem(actor, kLabel, kGesture)) {
+        made->kit = driver->kit;
+        made->detail = driver->detail;
+      }
+    }
+    // What the person did on foot before the vehicle's first sample.
+    std::vector<BodySample> before;
+    if (!recording.car.empty()) {
+      for (const BodySample& sample : recording.body) {
+        if (sample.seconds < recording.car.front().seconds) before.push_back(sample);
+      }
+    }
+    std::vector<BodyKey> walked = KeysOfBody(before);
+    float gone = 0;
+    for (size_t i = 1; i < walked.size(); ++i) {
+      gone += std::hypot(walked[i].place[0] - walked[i - 1].place[0], walked[i].place[2] - walked[i - 1].place[2]);
+    }
+    if (gone < kWalkedToTheVehicle) walked.clear();
+    if (const int other = RiderOn(doc->shot(), item, 0, actor); other != 0) {
+      if (Item* edit = doc->EditItem(other, kLabel, kGesture)) edit->rides = edit->seat = edit->rides_from = 0;
+    }
+    const int start = out.start;
+    if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
+      // He stands where the person began on foot; with nothing of that, where the vehicle does.
+      const BodyKey& first = keys.front();
+      for (int i = 0; i < 3; ++i) edit->position[i] = before.empty() ? first.place[static_cast<size_t>(i)] : before.front().place[static_cast<size_t>(i)];
+      edit->heading = (before.empty() ? first.heading : before.front().heading) * kDegrees;
+      edit->marked = true;
+      edit->faced = true;
+      edit->hidden = false;
+      edit->outfit = std::max(0, recording.outfit);
+      edit->walks.clear();
+      if (!walked.empty()) {
+        Walk walk;
+        walk.start = 0;
+        walk.name = out.name;   // one recording: the walk and the drive have its name
+        walk.take = std::move(walked);
+        edit->walks.push_back(std::move(walk));
+      }
+      edit->rides = item;
+      edit->seat = 0;
+      edit->rides_from = start;
+    }
+    out.driver = actor;
+  }
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
   doc->SetPlayhead(0);
@@ -130,6 +181,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->outfit = std::max(0, recording.outfit);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
+    actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);

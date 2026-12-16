@@ -368,6 +368,13 @@ class Host {
   // An actor can be given a weapon (weapon_ui.cpp), and a walk or a take (walk_tool.cpp): the Actor
   // page shows those rows only then.
   virtual bool CanArm() const { return true; }
+  // People in vehicles (core/ride.h): whether the game puts an actor on a seat of one of the film's
+  // vehicles, where he goes with it; how many seats for people a vehicle of this kind has, the driver's
+  // counted; and what keeps an actor that rides from his seat ("The Banshee has no back seats."), empty
+  // when nothing does. The Actor page's Seat row is there only for a game that can.
+  virtual bool CanSeat() const { return false; }
+  virtual int SeatsOf(const std::string& kit) const { return 2; }
+  virtual std::string SeatProblem(int actor_item) const { return {}; }
   virtual bool CanWalk() const { return true; }
   // A walk can be gone crouched: the game has that gait. Without, the editor offers Walk and Run.
   virtual bool CanCrouchWalk() const { return true; }
@@ -1625,6 +1632,7 @@ class DirectorUi {
   void DrawStage(uint64_t soldier, const std::string& name);
   void DrawPlayedBy(int item_id, const std::string& name, const ActorInfo* here);
   void DrawWeapon(int item_id, const std::string& name);   // weapon_ui.cpp
+  void DrawSeat(int item_id, const std::string& name);     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.
   void DrawDuo(int item_id, const std::string& name);

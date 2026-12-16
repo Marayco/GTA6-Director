@@ -721,7 +721,7 @@ const char* UnitsName(game::Units units) {
 // game [state]: the player, the game's camera and the view the frame is drawn from.
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
-  const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> | "
+  const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> [heading] | "
                             "game key <name> [milliseconds] | game fade [lift]";
   // game key: a key held down for the game with nobody at the keyboard (plugin/game_input.h Press): R
   // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
@@ -762,12 +762,19 @@ std::string GameCommand(const Tokens& t) {
         .Bool("lifted", lifted)
         .Done();
   }
-  if (t.size() == 5 && t[1] == "go") {
+  if ((t.size() == 5 || t.size() == 6) && t[1] == "go") {
     float place[3] = {};
     for (int i = 0; i < 3; ++i) {
       char* end = nullptr;
       place[i] = std::strtof(t[2 + i].c_str(), &end);
       if (end == t[2 + i].c_str() || *end) return protocol::Error(usage);
+    }
+    // The way the character faces there, radians (0 looks toward -z, as a vehicle's heading).
+    float facing = 0;
+    if (t.size() == 6) {
+      char* end = nullptr;
+      facing = std::strtof(t[5].c_str(), &end);
+      if (end == t[5].c_str() || *end) return protocol::Error(usage);
     }
     std::string error;
     bool found = false;
@@ -785,13 +792,16 @@ std::string GameCommand(const Tokens& t) {
           kTickWaitMs, &error);
       if (!found) Sleep(100);
     }
-    const float feet[3] = {place[0], (found ? height : place[1]) + 1.0f, place[2]};
+    // The game stands a ped that is put somewhere with its feet there (SET_ENTITY_COORDS lifts its middle by
+    // its own height). A metre more, as it was, dropped a character onto the ground; the hidden one, which
+    // is held and cannot be hit, hung 0.94 m up, and a recording begun there began in the air (2026-12-16).
+    const float feet[3] = {place[0], (found ? height : place[1]) + 0.02f, place[2]};
     bool there = false;
     if (!script_tick::Run(
             [&] {
               const natives::Entity player = game::Player();
               there = player.valid();
-              if (there) game::Put(player, feet, 0);
+              if (there) game::Put(player, feet, facing);
               if (!game::camera::IsOn()) game::ClearFocus();
             },
             kTickWaitMs, &error)) {
@@ -1112,6 +1122,7 @@ std::string VehiclesReply() {
                 .Bool("moving", vehicles::DriveOf(v.id).moving)
                 .Raw("off", Number(vehicles::DriveOf(v.id).off))
                 .Raw("worst", Number(vehicles::DriveOf(v.id).worst))
+                .U64("placed", static_cast<uint64_t>(vehicles::DriveOf(v.id).placed))
                 .Raw("speed", Number(vehicles::DriveOf(v.id).speed))
                 .Done();
   }
@@ -1134,10 +1145,12 @@ std::string VehiclesReply() {
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
                             "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
-                            "car free <id> | car seat <id> [seat]";
+                            "car free <id> | car seat <id> [seat] | car trace";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
+  // car trace: the drives' last ticks into the log.
+  if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
   // car engine <id> on|off
   if (t[1] == "engine" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
     uint64_t id = 0;
@@ -1473,6 +1486,29 @@ std::string FilmReply() {
                 .Done();
   }
   cast += "]";
+  std::string rides = "[";
+  first = true;
+  for (const director::FilmRide& ride : director::FilmRides()) {
+    if (!first) rides += ",";
+    first = false;
+    rides += Reply()
+                 .U64("actor", static_cast<uint64_t>(ride.actor))
+                 .U64("vehicle", static_cast<uint64_t>(ride.vehicle))
+                 .U64("seat", static_cast<uint64_t>(ride.seat))
+                 .U64("from", static_cast<uint64_t>(ride.from))
+                 .Str("state", ride.state)
+                 .Str("problem", ride.problem)
+                 .Done();
+  }
+  rides += "]";
+  std::string cabins = "[";
+  first = true;
+  for (const auto& [model, seats] : director::CabinSeatsFound()) {
+    if (!first) cabins += ",";
+    first = false;
+    cabins += Reply().Str("model", model).U64("seats", static_cast<uint64_t>(seats)).Done();
+  }
+  cabins += "]";
   std::string vehicles = "[";
   first = true;
   for (const director::FilmVehicle& vehicle : director::FilmVehicles()) {
@@ -1518,6 +1554,8 @@ std::string FilmReply() {
       .U64("actors", static_cast<uint64_t>(s.actors))
       .Raw("cast", cast)
       .Raw("vehicles", vehicles)
+      .Raw("rides", rides)
+      .Raw("cabin_seats", cabins)
       .Raw("world_speed", Number(s.world_speed))
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
@@ -1575,7 +1613,7 @@ std::string FilmCommand(const Tokens& t) {
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] <x> <y> <z> [...] | "
-      "drive <item> off | light add [<x> <y> <z>] | "
+      "drive <item> off | seat <actor> <vehicle> [seat [from <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1670,6 +1708,18 @@ std::string FilmCommand(const Tokens& t) {
     float place[3], degrees = 0;
     if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
     if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
+  } else if (verb == "seat" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
+    if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, &error)) return protocol::Error(error);
+  } else if (verb == "seat" && (t.size() == 4 || t.size() == 5 || t.size() == 7) && protocol::ParseU64(t[2], &number)) {
+    // film seat <actor> <vehicle> [seat [from <frame>]]
+    uint64_t vehicle = 0, seat = 0, from = 0;
+    if (!protocol::ParseU64(t[3], &vehicle) || (t.size() >= 5 && !protocol::ParseU64(t[4], &seat)) ||
+        (t.size() == 7 && (t[5] != "from" || !protocol::ParseU64(t[6], &from)))) {
+      return protocol::Error(usage);
+    }
+    if (!director::SeatActorBy(static_cast<int>(number), static_cast<int>(vehicle), static_cast<int>(seat), static_cast<int>(from), &error)) {
+      return protocol::Error(error);
+    }
   } else if (verb == "drive" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::ClearDrives(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "drive" && t.size() >= 7 && protocol::ParseU64(t[2], &number)) {

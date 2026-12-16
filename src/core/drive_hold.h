@@ -24,6 +24,14 @@ constexpr float kDriveAsIsAcross = 0.25f;
 constexpr float kDriveAsIsUp = 0.3f;
 // One that was not taken along stays where it stands when it is this near (metres, all three ways).
 constexpr float kDriveStands = 0.005f;
+// A vehicle the game leaves standing: it takes a speed and has lost it a tick later, as one did that stood
+// inside another the eye could not see (src/plugin/vehicles.cpp, Sink). Left to the other rules it fell 3 m
+// behind, was put after its drive, and fell behind again. One that has no more speed than this a tick after
+// it was given one, under a drive that goes this fast and has left it this far behind, is put along its
+// drive tick by tick: it is where the film has it, though its wheels do not turn while that lasts.
+constexpr float kDriveStandsSpeed = 0.02f;
+constexpr float kDriveLeftSpeed = 0.5f;
+constexpr float kDriveLeftBehind = 0.05f;
 
 inline bool DriveRolls(const float velocity[3], float spin) {
   return std::fabs(velocity[0]) + std::fabs(velocity[1]) + std::fabs(velocity[2]) > kDriveRollsSpeed || std::fabs(spin) > kDriveRollsSpin;
@@ -39,10 +47,13 @@ struct DriveTick {
   int arriving = 0;           // ticks it has been let arrive so far
   bool as_is = false;         // it is held as it came to rest out of a drive...
   bool same_pose = false;     // ...for the very place and turn the drive has now
+  bool stands = false;        // the game's own speed for it is none, a tick after it was given one
+  float drive_speed = 0;      // how fast the drive goes over the ground at this moment
 };
 
 enum class DriveHold {
-  Start,      // put where the drive has it, with the drive's speed: it sets off, or it was left behind
+  Start,      // put where the drive has it, with the drive's speed: it sets off, it was left behind, or
+              // the game takes no speed from it
   Along,      // given the drive's speed and more toward where it should be by now
   Arrive,     // the same while the drive stands: it comes to where the drive ended
   HoldAsIs,   // held where it came to rest (not moved)
@@ -82,7 +93,8 @@ inline DriveHeld DriveHoldOf(const DriveTick& tick) {
     else out.what = tick.was_taken || !tick.read || off > kDriveStands ? DriveHold::Put : DriveHold::Stay;
     return out;
   }
-  out.what = !tick.read || off > kDrivePutBackBeyond || !tick.was_taken ? DriveHold::Start : DriveHold::Along;
+  const bool left_standing = tick.stands && tick.drive_speed > kDriveLeftSpeed && off > kDriveLeftBehind;
+  out.what = !tick.read || off > kDrivePutBackBeyond || !tick.was_taken || left_standing ? DriveHold::Start : DriveHold::Along;
   return out;
 }
 

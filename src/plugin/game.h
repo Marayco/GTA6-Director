@@ -58,6 +58,14 @@ void Freeze(const Entity& entity, bool frozen);
 Entity VehicleOf(const Entity& ped);
 // Puts a ped on a seat of a vehicle at once: -1 the driver's, 0 the one beside it, and so on.
 void Seat(const Entity& ped, const Entity& vehicle, int seat);
+// The ped on a seat of a vehicle (the same numbers); not valid for an empty one.
+Entity InSeat(const Entity& vehicle, int seat);
+// Has a ped go to a vehicle's door and get in with the game's own moves, giving up after `ms`: `pace` 1
+// walks there, 2 runs. It walked 1.3 m and sat at the wheel within four seconds (2026-12-16).
+void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace);
+// How many places for people the game counts on a vehicle model (by its key): the cabin's seats and, in
+// this game, places on its roof, its bonnet and its boot (a Banshee has 6, an Asterope 7). 0 unknown.
+int PlacesOn(uint64_t model);
 // An entity's turn as the game has it, in radians: about its side (nose up), about its length
 // (leaning), and its heading.
 bool Turn(const Entity& entity, float turn[3]);
@@ -69,6 +77,8 @@ bool Origin(const Entity& entity, float position[3]);
 void SetVelocity(const Entity& entity, const float velocity[3]);
 void SetSpin(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
+// Whether anything can run into it (SET_ENTITY_COLLISION).
+void Collides(const Entity& entity, bool solid);
 // Out of the scene without leaving it, as Kerosene hides the player's character: not drawn, met by
 // nothing, held where it stands and not to be hurt; and back. Only hidden, the person's character was
 // still a body in the scene: a film vehicle driven over it killed it and the game took the person to

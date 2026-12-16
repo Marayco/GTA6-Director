@@ -95,6 +95,34 @@ void TestADriveRollsWhenItHasSpeedOrTurn() {
   CHECK(DriveRolls(still, -0.5f));
 }
 
+// In the game, 2026-12-16: a Banshee stood for 65 ticks into its drive while the drive's speed was given to
+// it every tick (the game had it at that speed after the call and at none a tick later), was put after its
+// drive when it was 3 m behind, three times over, and then went. It stood inside another Banshee that could
+// not be seen: one the character had sat in, hidden and kept by a reload and brought back up by the drive's
+// own hold. A vehicle the game leaves standing is put along its drive each tick, so it is where the film
+// has it whatever holds it.
+void TestAVehicleTheGameLeavesStandingIsPutAlongItsDrive() {
+  DriveTick tick = Playing(true, true, 0.3f);
+  tick.stands = true;
+  tick.drive_speed = 6.0f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Start);
+  // In the game's physics it has the speed it was given: taken along by speed, its wheels turning.
+  tick.stands = false;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
+  // A drive that has only just set off is as slow as that itself: nothing is wrong yet.
+  tick.stands = true;
+  tick.drive_speed = 0.2f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
+  // Where the drive has it already: no need to put it.
+  tick.drive_speed = 6.0f;
+  tick.across = 0.01f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
+  // And a drive that stands is the other rules' matter.
+  DriveTick standing = Playing(false, true, 0.01f);
+  standing.stands = true;
+  CHECK(DriveHoldOf(standing).what == DriveHold::HoldAsIs);
+}
+
 }  // namespace
 
 int main() {
@@ -104,5 +132,6 @@ int main() {
   TestTheHeightItCameToRestAtIsKept();
   TestAFilmStoppedInADriveHoldsTheVehicle();
   TestADriveRollsWhenItHasSpeedOrTurn();
+  TestAVehicleTheGameLeavesStandingIsPutAlongItsDrive();
   return test::Finish("drive_hold_tests");
 }

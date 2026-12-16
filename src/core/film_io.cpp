@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
+#include "core/ride.h"
 #include "core/walk_plan.h"
 
 namespace gta6d {
@@ -234,6 +235,11 @@ Value ItemValue(const Item& item) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
     if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
     if (item.outfit > 0) out.Set("outfit", Value::Number(item.outfit));
+    if (item.rides > 0) {
+      out.Set("rides", Value::Number(item.rides));
+      if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
+      if (item.rides_from > 0) out.Set("rides_from", Value::Number(item.rides_from));
+    }
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
   }
@@ -592,6 +598,9 @@ void ReadItem(const Value& object, Item* item) {
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));
     item->outfit = std::max(0, IntField(object, "outfit", 0));
+    item->rides = std::max(0, IntField(object, "rides", 0));
+    item->seat = item->rides ? std::min(kMostSeats - 1, std::max(0, IntField(object, "seat", 0))) : 0;
+    item->rides_from = item->rides ? std::max(0, IntField(object, "rides_from", 0)) : 0;
     const std::vector<Value>& aim_pt = ListField(object, "aim_point");
     if (aim_pt.size() == 3 && std::all_of(aim_pt.begin(), aim_pt.end(), [](const Value& v) { return v.is_number(); })) {
       item->aim_has_point = true;
@@ -671,6 +680,16 @@ void Rigs(Film* film) {
                                      other.kind == ItemKind::Camera);
                            });
         if (!valid) item.aim_target = 0;
+      }
+      // An actor rides in a vehicle of his own shot, and no two on one seat: the later one walks.
+      if (item.kind == ItemKind::Actor && item.rides != 0) {
+        const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+          return other.id == item.rides && other.kind == ItemKind::Vehicle;
+        });
+        const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+          return &other < &item && other.kind == ItemKind::Actor && other.rides == item.rides && other.seat == item.seat;
+        });
+        if (!vehicle || taken) item.rides = item.seat = item.rides_from = 0;
       }
     }
   }

@@ -2645,6 +2645,54 @@ def test_a_city_actors_weapon() -> None:
           named(long_list, "weapon-item:8:0")[2] > 0 and (last[2] <= last[0] or last[3] <= float(SIZE.split("x")[1]) + 1))
 
 
+def test_a_city_actor_in_a_seat() -> None:
+    # An actor sits on a seat of one of the film's
+    # vehicles (core/ride.h): the Actor page's Seat row, in a game that seats people. "actor-city-seat": two
+    # actors in the city, a Banshee (two seats) and an Asterope (four) in the film.
+    plain = lab("wait", state="actor-city")
+    check("a film without a vehicle has no Seat row", named(plain, "seat")[2] <= named(plain, "seat")[0])
+    start = lab("wait", state="actor-city-seat")
+    one = actors(start)[0] if actors(start) else {}
+    row = named(start, "seat")
+    check("with vehicles in the film the Actor page has the Seat row, under the Weapon row, and he is on foot",
+          row[2] > row[0] and row[1] >= named(start, "weapon")[3] and one.get("rides") == 0)
+    check("and no row for when he is in it yet", named(start, "seat-from")[2] <= named(start, "seat-from")[0])
+    open_list = f"move {middle_of(row)}; down; up; wait; wait"
+    listed = lab(open_list, state="actor-city-seat")
+    rows = [named(listed, f"seat:{i}") for i in range(8)]
+    check("its list is On foot, the Banshee's two seats and the Asterope's four",
+          all(r[2] > r[0] for r in rows[:7]) and rows[7][2] <= rows[7][0] and all(rows[i + 1][1] >= rows[i][3] - 1 for i in range(6)))
+    check("and the list is inside the picture", rows[6][3] <= float(SIZE.split("x")[1]))
+    drive = f"{open_list}; move {middle_of(rows[1])}; down; up; wait; wait"
+    seated = lab(drive, state="actor-city-seat")
+    him = actors(seated)[0] if actors(seated) else {}
+    check("a seat chosen there is the film's for him: the Banshee's driver's seat, from the start, one undo step",
+          him.get("rides", 0) > 0 and him.get("seat") == 0 and him.get("rides_from") == 0 and
+          seated.get("undo") == "Seat Actor 1 in the Banshee")
+    check("and the page then says from when he is in it", named(seated, "seat-from")[2] > named(seated, "seat-from")[0])
+    back = lab(f"{drive}; run undo; wait", state="actor-city-seat")
+    check("undo puts him on foot again", (actors(back)[0] if actors(back) else {}).get("rides") == 0)
+    # From the playhead: the film is moved to frame 120 first.
+    from_row = named(seated, "seat-from")
+    later = f"{drive}; seek 120; wait; move {middle_of(from_row)}; down; up; wait; wait"
+    choices = lab(later, state="actor-city-seat")
+    here = named(choices, "seat-from:1")
+    check("In it from offers the playhead once the film is somewhere", here[2] > here[0])
+    moved = lab(f"{later}; move {middle_of(here)}; down; up; wait; wait", state="actor-city-seat")
+    him = actors(moved)[0] if actors(moved) else {}
+    check("and chosen, he rides from there", him.get("rides_from") == 120 and moved.get("undo") == "In the vehicle from here")
+    # The back seat of the sedan, then on foot again by the list's first row.
+    rear = lab(f"{open_list}; move {middle_of(rows[6])}; down; up; wait; wait", state="actor-city-seat")
+    him = actors(rear)[0] if actors(rear) else {}
+    check("the Asterope's last seat is its right back seat", him.get("seat") == 3 and rear.get("undo") == "Seat Actor 1 in the Asterope GZ")
+    out = lab(f"{drive}; {open_list}; move {middle_of(rows[0])}; down; up; wait; wait", state="actor-city-seat")
+    him = actors(out)[0] if actors(out) else {}
+    check("On foot takes him out, one more step", him.get("rides") == 0 and out.get("undo") == "Take Actor 1 out of the vehicle")
+    refused = lab("wait", state="actor-city-seat-refused")
+    said = named(refused, "seat:problem")
+    check("what the game says of a seat it has not is under the rows", said[2] > said[0] and said[1] >= named(refused, "seat-from")[3] - 1)
+
+
 def test_two_actors_together() -> None:
     # "actor-duo": two actors in the
     # city, where the host has acts for two (core/duo_acts.h) and scenes for two (data/duos.txt).

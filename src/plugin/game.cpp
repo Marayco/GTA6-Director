@@ -25,6 +25,10 @@ constexpr uint64_t kSetEntityHeading = 0xBA3B9AE430D463F9ull;
 constexpr uint64_t kFreezeEntityPosition = 0x294E68AB82610485ull;
 constexpr uint64_t kGetVehiclePedIsUsing = 0xE5D157829F6B52FEull;   // (ped, bool)
 constexpr uint64_t kSetPedIntoVehicle = 0x61E3F9C208A4F29Dull;      // (ped, vehicle, seat)
+// Kerosene's sdk/vicehook/inc/natives.h names these three for this build.
+constexpr uint64_t kGetPedInVehicleSeat = 0x8F49AC9944BF22DDull;    // (vehicle, seat)
+constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, vehicle, ms, seat, pace, flag)
+constexpr uint64_t kGetVehicleModelNumberOfSeats = 0x00C5E83C65A878C9ull;   // (model's key)
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;      // (entity, order)
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, turn, order, bool)
 constexpr uint64_t kSetEntityVelocity = 0x91692E90E3664484ull;      // (entity, velocity)
@@ -222,6 +226,22 @@ void Seat(const Entity& ped, const Entity& vehicle, int seat) {
   if (ped.valid() && vehicle.valid()) Call(id::kSetPedIntoVehicle, Args().E(ped).E(vehicle).I(seat));
 }
 
+Entity InSeat(const Entity& vehicle, int seat) {
+  if (!vehicle.valid()) return Entity{};
+  const natives::Result result = Call(id::kGetPedInVehicleSeat, Args().E(vehicle).I(seat));
+  return result.ok ? result.Ent() : Entity{};
+}
+
+void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace) {
+  if (ped.valid() && vehicle.valid()) Call(id::kTaskEnterVehicle, Args().E(ped).E(vehicle).I(ms).I(seat).F(pace).I(1));
+}
+
+int PlacesOn(uint64_t model) {
+  if (model == 0) return 0;
+  const natives::Result result = Call(id::kGetVehicleModelNumberOfSeats, Args().U(model));
+  return result.ok ? std::max(0, std::min(16, result.Int())) : 0;
+}
+
 bool Turn(const Entity& entity, float turn[3]) {
   if (!entity.valid()) return false;
   const natives::Result result = Call(id::kGetEntityRotation, Args().E(entity).I(2));
@@ -265,6 +285,10 @@ void SetSpin(const Entity& entity, const float spin[3]) {
 
 void Show(const Entity& entity, bool visible) {
   if (entity.valid()) Call(id::kSetEntityVisible, Args().E(entity).B(visible));
+}
+
+void Collides(const Entity& entity, bool solid) {
+  if (entity.valid()) Call(id::kSetEntityCollision, Args().E(entity).B(solid).B(solid).B(false));
 }
 
 void Ghost(const Entity& entity, bool gone) {

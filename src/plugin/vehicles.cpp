@@ -36,6 +36,8 @@ constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
 // and its roof, which no native says. Where it comes to rest is then its `lift`.
 constexpr float kDropFrom = 1.0f;
 constexpr float kDropAgain = 0.15f;   // over where it rested before, once that is known
+constexpr float kHangs = 0.003f;      // no further than this from where it was let go: it did not fall
+constexpr int kMostDrops = 6;
 // A drop went wrong when the vehicle came to rest further than this from its mark along the ground
 // (it slid off something), leaning more than this (it lies on its side: seen 2026-12-15 with one
 // made where a parked car stood), or at a height its model cannot rest at. It is then stood on its
@@ -67,6 +69,10 @@ struct Kept {
   Vehicle vehicle;
   int made_at = 0;        // the frame it came
   int put_at = -1;        // the frame it was last put over its mark; -1 once it is held
+  // How high over its mark it was let go for its drop, and how often since it was last carried: one that
+  // hangs there when the drop should be over did not fall, and is dropped again.
+  float let_go = 0;
+  int drops = 0;
   int sunk_at = -1;       // the frame it was hidden and sunk at, on its way out of the game; -1 before
   int drop_at = -1;       // the frame it is to be let down at, while it is carried; -1 otherwise
   bool leave = false;     // to be taken out once it is old enough
@@ -118,7 +124,9 @@ void Drop(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
   const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
   game::Freeze(vehicle.entity, false);
-  Stand(vehicle, rest > 0 ? rest + kDropAgain : kDropFrom);
+  kept->let_go = rest > 0 ? rest + kDropAgain : kDropFrom;
+  ++kept->drops;
+  Stand(vehicle, kept->let_go);
   Call(kSetVehicleHandbrake, Args().E(vehicle.entity).B(true));
   Call(kSetVehicleOnGroundProperly, Args().E(vehicle.entity).B(false).I(0).B(false));
   vehicle.settled = false;
@@ -138,6 +146,7 @@ void Carry(Kept* kept) {
   Stand(vehicle, rest);
   vehicle.settled = false;
   kept->put_at = -1;
+  kept->drops = 0;
   kept->drop_at = g_frame + kDropAfter;
 }
 
@@ -149,6 +158,12 @@ void Hold(Kept* kept) {
   const float lift = vehicle.position[1] - vehicle.mark[1];
   const bool leaning = !(std::fabs(turn.x) < kLeaning && std::fabs(turn.y) < kLeaning);
   const bool height_wrong = vehicle.floor > 0 ? std::fabs(lift - vehicle.floor) > 0.5f : !(lift > 0.0f && lift < 2.5f);
+  // It hangs where it was let go: the game did not let it fall (every other Banshee made right after a
+  // reload stood 6 cm over where it rests, 2026-12-16, and came down those 6 cm when its drive began).
+  if (std::fabs(lift - kept->let_go) < kHangs && along < kHangs && kept->drops < kMostDrops) {
+    Drop(kept);
+    return;
+  }
   if (leaning || along > kSlid || height_wrong) {
     const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess;
     log::Line("vehicles: vehicle %llu did not land on its mark (%.2f m off, %.2f m up, leaning %.2f %.2f): stood there",
@@ -223,6 +238,25 @@ void Forward(const natives::Entity& entity, const float velocity[3], float headi
   Call(kSetVehicleForwardSpeed, Args().E(entity).F(along).B(false));
 }
 
+constexpr uint64_t kGetEntitySpeed = 0x5ACC207E04945AEFull;         // (entity): metres a second
+
+// The last ticks of the drives as they went, for `car trace`: what was done (DriveHold), how far the
+// vehicle was from its drive, the drive's speed along the nose, and the game's speed for the vehicle
+// before it was given one and after.
+struct Traced {
+  int frame = 0;
+  int what = 0;
+  float off = 0;
+  float along = 0;
+  float before = 0;
+  float after = 0;
+  float ahead = 0;   // the vehicle from where its drive has it: along the drive's nose, to its side, up
+  float aside = 0;
+  float up = 0;
+};
+std::vector<Traced> g_trace;
+constexpr size_t kTraceTicks = 900;
+
 // One tick of a drive: the vehicle is where the drive has it, or on its way there.
 void TakeAlong(Kept* kept, float seconds) {
   Vehicle& vehicle = kept->vehicle;
@@ -256,6 +290,15 @@ void TakeAlong(Kept* kept, float seconds) {
   for (int i = 0; i < 3 && tick.same_pose; ++i) {
     tick.same_pose = std::fabs(going.place[i] - kept->as_is_place[i]) < 0.001f && std::fabs(Wrapped(going.turn[i] - kept->as_is_turn[i])) < 0.0005f;
   }
+  // What the game made of the speed it was given a tick ago: one it leaves standing is put along its drive
+  // (core/drive_hold.h, kDriveStandsSpeed).
+  float before = -1.0f;
+  if (read && going.moving) {
+    const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
+    if (speed.ok) before = speed.Float();
+    tick.stands = kept->was_moving && speed.ok && before < kDriveStandsSpeed;
+  }
+  tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
   const DriveHeld held = DriveHoldOf(tick);
   kept->arriving = held.arriving;
   switch (held.what) {
@@ -292,10 +335,13 @@ void TakeAlong(Kept* kept, float seconds) {
   if (!kept->was_moving) {
     game::Freeze(entity, false);
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
+    kept->drive.worst = 0;
+    kept->drive.placed = 0;
+  } else if (held.what == DriveHold::Start) {
+    ++kept->drive.placed;
   }
   if (held.what == DriveHold::Start) {
-    // Put there with its speed: the film was moved, or the drive begins somewhere else.
-    kept->drive.worst = 0;
+    // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
     game::SetTurn(entity, going.turn);
     game::PutOrigin(entity, going.place, going.turn[2]);
     game::SetTurn(entity, going.turn);
@@ -319,6 +365,25 @@ void TakeAlong(Kept* kept, float seconds) {
     const float spin[3] = {rise * c - lean * n, rise * n + lean * c, going.spin + kTurnPull * Wrapped(going.turn[2] - turn[2])};
     game::SetSpin(entity, spin);
   }
+  if (going.moving) {
+    Traced traced;
+    traced.frame = g_frame;
+    traced.what = static_cast<int>(held.what);
+    traced.off = kept->drive.off;
+    traced.along = -std::sin(going.turn[2]) * going.velocity[0] - std::cos(going.turn[2]) * going.velocity[2];
+    traced.before = before;
+    if (read) {
+      const float dx = at[0] - going.place[0], dz = at[2] - going.place[2];
+      const float c = std::cos(going.turn[2]), n = std::sin(going.turn[2]);
+      traced.ahead = -n * dx - c * dz;
+      traced.aside = c * dx - n * dz;
+      traced.up = at[1] - going.place[1];
+    }
+    const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
+    traced.after = speed.ok ? speed.Float() : -1.0f;
+    if (g_trace.size() >= kTraceTicks) g_trace.erase(g_trace.begin(), g_trace.begin() + kTraceTicks / 3);
+    g_trace.push_back(traced);
+  }
   kept->was_moving = true;
 }
 
@@ -336,7 +401,7 @@ bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   const float side = std::max(width, 1.5f) * 0.5f + 1.0f;
   const float beside[3] = {at[0] - std::cos(turn[2]) * side, at[1] + 0.6f, at[2] + std::sin(turn[2]) * side};
   game::Put(player, beside, turn[2]);
-  log::Line("vehicles: the person stands beside the vehicle that goes");
+  log::Line("vehicles: the person stands beside the vehicle");
   return true;
 }
 
@@ -359,6 +424,11 @@ void Sink(const natives::Entity& vehicle) {
   if (!game::Origin(vehicle, at)) return;
   game::Show(vehicle, false);
   game::Freeze(vehicle, true);
+  // Nothing can hit it either: one that stays in the game (Kept::sat) was brought back up to its drive's
+  // place by the drive's own hold in the ticks before the plugin went, unseen and solid, and the next car
+  // made there was thrown about by it whenever the camera was near (2026-12-16). A sunk vehicle is not
+  // taken along any more (Step), and this is the second lock on that door.
+  game::Collides(vehicle, false);
   at[1] -= kSunk;
   game::PutOrigin(vehicle, at, 0);
 }
@@ -460,6 +530,7 @@ void Step(float seconds) {
     if (game::Where(vehicle.entity, at, nullptr)) {
       for (int k = 0; k < 3; ++k) vehicle.position[k] = at[k];
     }
+    if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
     if (kept.driven) {
       if (kept.has_going) TakeAlong(&kept, seconds);
       continue;
@@ -613,6 +684,26 @@ bool Seat(uint64_t id, const natives::Entity& ped, int seat) {
   return false;
 }
 
+bool PersonOut(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id) continue;
+    if (!StandThePersonBeside(kept.vehicle.entity, kept.vehicle.width)) return false;
+    kept.sat = true;
+    return true;
+  }
+  return false;
+}
+
+float DriveSpeed(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id) continue;
+    return kept.driven && kept.going.moving ? std::hypot(kept.going.velocity[0], kept.going.velocity[2]) : 0.0f;
+  }
+  return 0.0f;
+}
+
 uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift) {
   if (!entity.valid()) return 0;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -684,6 +775,20 @@ bool SetTag(uint64_t id, uint64_t tag) {
     return true;
   }
   return false;
+}
+
+int LogTheTrace() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  int last = -10;
+  for (const Traced& t : g_trace) {
+    if (t.frame != last + 1) log::Line("trace: ----");
+    last = t.frame;
+    log::Line("trace: %d what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f", t.frame, t.what, t.off, t.along,
+              t.before, t.after, t.ahead, t.aside, t.up);
+  }
+  const int count = static_cast<int>(g_trace.size());
+  g_trace.clear();
+  return count;
 }
 
 Driven DriveOf(uint64_t id) {

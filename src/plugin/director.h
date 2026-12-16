@@ -201,6 +201,20 @@ struct FilmVehicle {
 };
 std::vector<FilmVehicle> FilmVehicles();
 bool AddDrive(int item, const Drive& drive, std::string* error);
+// By command: the film's actor `actor` on a seat of the film's vehicle `vehicle` (core/ride.h: 0 the
+// driver's) from frame `from` on; a vehicle of 0 puts it on foot. And who rides where, for the film's state.
+bool SeatActorBy(int actor, int vehicle, int seat, int from, std::string* error);
+struct FilmRide {
+  int actor = 0;
+  int vehicle = 0;        // the vehicle's item
+  int seat = 0;
+  int from = 0;
+  std::string state;      // "on foot" (before its frame, or its vehicle is not there), "waiting", "getting in", "in", "finding the seats"
+  std::string problem;    // why it is not in a seat the film gives it
+};
+std::vector<FilmRide> FilmRides();
+// How many seats the cabin of each vehicle model has, as far as it was found out (KeepSeats).
+std::vector<std::pair<std::string, int>> CabinSeatsFound();
 bool ClearDrives(int item, std::string* error);
 bool RemoveVehicle(int item, std::string* error);
 // By command: a light of the film's own (core/own_light.h) at `place`, or in front of the camera for

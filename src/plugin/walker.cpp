@@ -234,6 +234,14 @@ bool Walking(uint64_t actor) {
   return Find(actor) != nullptr;
 }
 
+bool Busy(uint64_t actor) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Going& going : g_going) {
+    if (going.state.actor == actor) return true;
+  }
+  return false;
+}
+
 bool GaveUp(uint64_t actor) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const Going* going = Find(actor);
