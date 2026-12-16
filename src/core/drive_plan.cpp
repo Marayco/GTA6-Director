@@ -383,7 +383,9 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
     pose.position[1] = on.position[1] + kVehicleRest;
     pose.position[2] = on.position[2];
     pose.heading = on.heading;
-    VehicleAttitude(pose.heading, 0, 0, pose.rotation);
+    // As the vehicle rose and leaned when it was recorded, tilt or not: it is what it did.
+    TakeTilt(plan.drive->take, std::min(t, plan.block.seconds), &pose.pitch, &pose.bank);
+    VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
     return m;
   }
   const double total = plan.way.total;
@@ -1055,6 +1057,13 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     v.timing = DriveTimingOf(item.kit);
     v.size = VehicleSizeOf(item.kit);
     v.mark = MarkPose(item);
+    if (!item.drives.empty() && IsTakeDrive(item.drives.front())) {
+      // Before a recorded drive sets off the vehicle stands as it stood when the recording began: on a
+      // slope its nose is up, and level it would tip at the first frame of the drive.
+      v.mark.pitch = item.drives.front().take.front().pitch;
+      v.mark.bank = item.drives.front().take.front().roll;
+      VehicleAttitude(v.mark.heading, v.mark.pitch, v.mark.bank, v.mark.rotation);
+    }
     v.moves = !item.drives.empty() && v.timing.mover != VehicleMover::Fixed;
     vehicles.push_back(std::move(v));
   }
@@ -1254,6 +1263,8 @@ uint64_t FingerprintOf(const Document& doc) {
         h = MixFloat(h, key.seconds);
         for (const float v : key.place) h = MixFloat(h, v);
         h = MixFloat(h, key.heading);
+        h = MixFloat(h, key.pitch);
+        h = MixFloat(h, key.roll);
       }
     }
     h = MixInt(h, static_cast<int64_t>(item.walks.size()));

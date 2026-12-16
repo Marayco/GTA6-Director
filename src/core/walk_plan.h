@@ -134,6 +134,8 @@ struct BodySample {
   double seconds = 0;
   WalkPoint place{};
   float heading = 0;
+  float pitch = 0;   // a vehicle's (BodyKey::pitch, roll)
+  float roll = 0;
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by
 // more than these, and one at least every kTakeMostSeconds.
@@ -168,6 +170,9 @@ double TakeStandAhead(const std::vector<BodyKey>& take, double seconds);
 // its places moved so that its first is `from` and turned about it by the turn from its first heading to
 // `facing`.
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds);
+// How a vehicle's nose rises and how it leans `seconds` into its take (BodyKey::pitch, roll), between its
+// keys the short way.
+void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll);
 // The places a walk takes him through after where it sets off (`block`, WalkBlocks): a walk's rounded
 // points; a take's places, moved and turned as he plays it (from where he stands when it begins, turned
 // as he faces then).

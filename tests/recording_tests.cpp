@@ -1,0 +1,257 @@
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "core/drive_plan.h"
+#include "core/film.h"
+#include "core/film_io.h"
+#include "core/recording.h"
+#include "core/walk_plan.h"
+
+using namespace gta6d;
+
+namespace {
+
+BodySample At(double seconds, float x, float y, float z, float heading = 0, float pitch = 0, float roll = 0) {
+  BodySample sample;
+  sample.seconds = seconds;
+  sample.place = {x, y, z};
+  sample.heading = heading;
+  sample.pitch = pitch;
+  sample.roll = roll;
+  return sample;
+}
+
+// A drive of `seconds`: it stands a second, then goes along -z at 10 m/s, sampled 30 times a second, the
+// clock beginning at any number.
+Recording ADrive(double seconds, double clock = 500.0) {
+  Recording recording;
+  recording.seconds = seconds;
+  for (int i = 0; i <= static_cast<int>(seconds * 30); ++i) {
+    const double t = i / 30.0;
+    const float gone = t < 1 ? 0.0f : static_cast<float>((t - 1) * 10);
+    recording.car.push_back(At(clock + t, 100, 5, 200 - gone, 0, t < 1 ? 0.0f : 0.02f, 0));
+  }
+  return recording;
+}
+
+Recording AWalk(double seconds) {
+  Recording recording;
+  recording.seconds = seconds;
+  for (int i = 0; i <= static_cast<int>(seconds * 30); ++i) {
+    const double t = i / 30.0;
+    recording.body.push_back(At(9.0 + t, 10 + static_cast<float>(t) * 1.5f, 2, 20, 1.0f));
+  }
+  return recording;
+}
+
+const Item* Find(const Document& doc, int id) {
+  for (const Item& item : doc.shot().items) {
+    if (item.id == id) return &item;
+  }
+  return nullptr;
+}
+
+int Cameras(const Document& doc) {
+  int count = 0;
+  for (const Item& item : doc.shot().items) count += item.kind == ItemKind::Camera ? 1 : 0;
+  return count;
+}
+
+void TestTheFilmIsAsLongAsTheRecording() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  CHECK(doc.shot().length != 20 * fps);
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(20.0), MeasuredGaits());
+  CHECK(made.item > 0 && made.frames == 20 * fps);
+  CHECK(doc.shot().length == 20 * fps);
+  CHECK(doc.playhead() == 0 && !doc.playing());
+  // A shorter one after it on the same vehicle: the film is that long then.
+  const Recorded again = AddRecordedDrive(&doc, made.item, "", "", "", ADrive(8.0), MeasuredGaits());
+  CHECK(again.item == made.item && doc.shot().length == 8 * fps);
+}
+
+// A recording is not a row of keys: no camera is made, no item gets a key, and the
+// recording is one drive on the vehicle's row.
+void TestARecordingIsOneBarAndNoKeys() {
+  Document doc(GameFilm());
+  const int cameras = Cameras(doc);
+  const size_t items = doc.shot().items.size();
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(12.0), MeasuredGaits());
+  CHECK(doc.shot().items.size() == items + 1 && Cameras(doc) == cameras);
+  const Item* car = Find(doc, made.item);
+  CHECK(car && car->kind == ItemKind::Vehicle && car->kit == "Vehicles/Sports/banshee/Banshee" && car->name == "Banshee");
+  CHECK(car && car->keys.empty() && car->views.empty());
+  CHECK(car && car->drives.size() == 1 && car->drives[0].start == 0 && car->drives[0].name == "Recording 1");
+  CHECK(made.name == "Recording 1" && made.start == 0);
+  const std::vector<DriveBlock> blocks = car ? DriveBlocks(*car, doc.film().fps) : std::vector<DriveBlock>();
+  CHECK(blocks.size() == 1 && blocks[0].start == 0 && blocks[0].frames == 12 * doc.film().fps);
+  // One undo step takes all of it back, and it is named for the recording (the lab said "Add vehicle").
+  const int length = GameFilm().shots[0].length;
+  CHECK(doc.UndoLabel() == "Record");
+  CHECK(doc.Undo());
+  CHECK(doc.shot().items.size() == items && doc.shot().length == length && !doc.CanUndo());
+}
+
+// The vehicle stands where the drive began, and the film has it where the person drove it at each moment,
+// rising and leaning as it did.
+void TestTheVehicleGoesWhereThePersonDroveIt() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(6.0), MeasuredGaits());
+  const Item* car = Find(doc, made.item);
+  CHECK(car && car->position[0] == 100 && car->position[1] == 5 && car->position[2] == 200 && car->heading == 0);
+  DriveBakery bakery;
+  const std::shared_ptr<const DriveTracks> tracks = bakery.Get(doc, DriveWorld());
+  const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, made.item);
+  CHECK(track != nullptr);
+  if (!track) return;
+  const VehiclePose standing = TrackAt(*track, 0.5 * fps);
+  CHECK(std::fabs(standing.position[2] - 200) < 0.01f && standing.pitch == 0);
+  const VehiclePose going = TrackAt(*track, 3.0 * fps);
+  CHECK(std::fabs(going.position[0] - 100) < 0.01f && std::fabs(going.position[2] - 180) < 0.05f);
+  CHECK(std::fabs(going.position[1] - (5 + kVehicleRest)) < 0.01f);
+  CHECK(std::fabs(going.pitch - 0.02f) < 1e-4f && going.bank == 0);
+  float velocity[3] = {}, spin[3] = {};
+  TrackMotion(*track, 3.0 * fps, fps, velocity, spin);
+  CHECK(std::fabs(velocity[2] + 10) < 0.2f && std::fabs(velocity[0]) < 0.05f);
+  const VehiclePose ended = TrackAt(*track, 6.0 * fps);
+  CHECK(std::fabs(ended.position[2] - 150) < 0.05f);
+}
+
+// A drive that began some way into the recording (the person got in then) begins there on the timeline;
+// the film is still as long as the whole recording.
+void TestADriveBegunLaterStartsLater() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = ADrive(5.0);
+  recording.seconds = 9.0;
+  recording.car_from = 4.0;
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  const Item* car = Find(doc, made.item);
+  CHECK(made.start == 4 * fps && car && car->drives.size() == 1 && car->drives[0].start == 4 * fps);
+  CHECK(doc.shot().length == 9 * fps);
+}
+
+// The first sample comes a tick or two after the recording's clock began (in the game: 0.03 s, and the bar
+// began at frame 2 with a gap before it, 2026-12-16). Such a drive begins the film.
+void TestADriveBegunWithTheRecordingStartsTheFilm() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(5.0);
+  recording.car_from = 0.04;
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  const Item* car = Find(doc, made.item);
+  CHECK(made.start == 0 && car && car->drives.size() == 1 && car->drives[0].start == 0);
+}
+
+// A vehicle recorded from a slope stands on it nose up before its drive sets off, as it stood when the
+// recording began: level at the mark it would tip over at the drive's first frame.
+void TestAVehicleStandsAsItStoodBeforeItsDrive() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording;
+  recording.seconds = 8.0;
+  recording.car_from = 3.0;
+  for (int i = 0; i <= 150; ++i) {
+    const double t = i / 30.0;
+    recording.car.push_back(At(70 + t, 100, 5, 200 - static_cast<float>(t) * 8, 0, 0.2f, -0.05f));
+  }
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  CHECK(made.start == 3 * fps);
+  DriveBakery bakery;
+  const std::shared_ptr<const DriveTracks> tracks = bakery.Get(doc, DriveWorld());
+  const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, made.item);
+  CHECK(track != nullptr);
+  if (!track) return;
+  const VehiclePose before = TrackAt(*track, fps);
+  const VehiclePose first = TrackAt(*track, made.start);
+  CHECK(std::fabs(before.pitch - 0.2f) < 1e-3f && std::fabs(before.bank + 0.05f) < 1e-3f);
+  CHECK(std::fabs(first.pitch - before.pitch) < 1e-3f && std::fabs(first.bank - before.bank) < 1e-3f);
+  for (int i = 0; i < 4; ++i) CHECK(std::fabs(before.rotation[i] - first.rotation[i]) < 1e-3f);
+}
+
+// On foot all along: an actor in the person's place walks the recording, one bar, and the film is as long.
+void TestARecordingOnFootIsAnActorsWalk() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const int cameras = Cameras(doc);
+  CHECK(!IsRecordedDrive(AWalk(7.0)) && IsRecordedDrive(ADrive(7.0)));
+  Recording walked = AWalk(7.0);
+  walked.outfit = 12;
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  const Item* you = Find(doc, made.item);
+  // It wears what the person's character wore.
+  CHECK(you && you->outfit == 12);
+  CHECK(you && you->kind == ItemKind::Actor && you->name == "You" && you->kit == "player_story000_00" && you->detail == "Lucia");
+  CHECK(you && you->marked && you->faced && you->position[0] == 10 && std::fabs(you->heading - 57.29578f) < 1e-3f);
+  CHECK(you && you->walks.size() == 1 && you->walks[0].start == 0 && you->walks[0].name == "Recording 1" && IsTake(you->walks[0]));
+  CHECK(you && you->keys.empty() && Cameras(doc) == cameras);
+  CHECK(doc.shot().length == 7 * fps);
+  // Recorded again, the same actor has the new one and only that.
+  const Recorded again = AddRecordedWalk(&doc, made.item, "", "", "", AWalk(3.0), MeasuredGaits());
+  const Item* same = Find(doc, again.item);
+  CHECK(again.item == made.item && same && same->walks.size() == 1 && same->walks[0].name == "Recording 2");
+  CHECK(doc.shot().length == 3 * fps);
+}
+
+// Another item's recording that runs longer keeps the film that long: recording a second car does not cut
+// the first one's drive short.
+void TestAnEarlierRecordingIsNotCutShort() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Recorded first = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(15.0), MeasuredGaits());
+  const Recorded second = AddRecordedDrive(&doc, 0, "Vehicles/Sports/growler/Growler", "Growler", "", ADrive(6.0), MeasuredGaits());
+  CHECK(first.item != second.item && second.name == "Recording 2");
+  CHECK(doc.shot().length == 15 * fps);
+  CHECK(LengthAfterRecording(doc.shot(), second.item, 6 * fps, fps, MeasuredGaits()) == 15 * fps);
+  CHECK(LengthAfterRecording(doc.shot(), first.item, 4 * fps, fps, MeasuredGaits()) == 6 * fps);
+}
+
+void TestARecordingWithNothingInItChangesNothing() {
+  Document doc(GameFilm());
+  const size_t items = doc.shot().items.size();
+  Recording empty;
+  empty.seconds = 5;
+  CHECK(AddRecordedDrive(&doc, 0, "k", "t", "", empty, MeasuredGaits()).item == 0);
+  CHECK(AddRecordedWalk(&doc, 0, "k", "n", "", empty, MeasuredGaits()).item == 0);
+  CHECK(doc.shot().items.size() == items && !doc.CanUndo());
+  CHECK(RecordingFrames(0, 60) == 2 && RecordingFrames(1.0, 60) == 60 && RecordingFrames(1.004, 60) == 61);
+}
+
+// The tilt of a recorded drive is kept by a saved film; a walk's take stays five numbers a key.
+void TestASavedFilmKeepsTheDrive() {
+  Document doc(GameFilm());
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(4.0), MeasuredGaits());
+  const Recorded walk = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", AWalk(4.0), MeasuredGaits());
+  const std::string text = FilmToText(doc.film());
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(text, &read, &error));
+  const Item* car = nullptr;
+  const Item* you = nullptr;
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == made.item) car = &item;
+    if (item.id == walk.item) you = &item;
+  }
+  const Item* was = Find(doc, made.item);
+  CHECK(car && was && car->drives.size() == 1 && car->drives[0].take.size() == was->drives[0].take.size());
+  CHECK(car && car->drives[0].name == "Recording 1" && std::fabs(car->drives[0].take.back().pitch - 0.02f) < 1e-5f);
+  CHECK(you && you->walks.size() == 1 && you->walks[0].take.back().pitch == 0);
+}
+
+}  // namespace
+
+int main() {
+  TestTheFilmIsAsLongAsTheRecording();
+  TestARecordingIsOneBarAndNoKeys();
+  TestTheVehicleGoesWhereThePersonDroveIt();
+  TestADriveBegunLaterStartsLater();
+  TestADriveBegunWithTheRecordingStartsTheFilm();
+  TestAVehicleStandsAsItStoodBeforeItsDrive();
+  TestARecordingOnFootIsAnActorsWalk();
+  TestAnEarlierRecordingIsNotCutShort();
+  TestARecordingWithNothingInItChangesNothing();
+  TestASavedFilmKeepsTheDrive();
+  return test::Finish("recording_tests");
+}

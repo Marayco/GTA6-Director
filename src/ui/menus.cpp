@@ -185,7 +185,7 @@ void DirectorUi::DrawMenu(int menu) {
       const bool cine = CinematicCamera(doc_->shot(), doc_->selected_id()) != nullptr;
       MenuAction("cinematic", doc_->cinematic() ? "Stop cinematic" : "Play cinematic", false, cine || doc_->cinematic());
       MenuAction("play", doc_->playing() ? "Pause" : "Play");
-      MenuAction("record", "Record a take", false, host_->CanRecord());
+      MenuAction("record", "Record", false, host_->CanRecord());
       ImGui::Separator();
       MenuAction("workspace-in");
       MenuAction("workspace-out");

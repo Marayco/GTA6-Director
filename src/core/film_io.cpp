@@ -70,12 +70,14 @@ Value ViewValue(const CameraView& view) {
   return out;
 }
 
-// A take's keys, [seconds, x, y, z, heading] each.
+// A take's keys, [seconds, x, y, z, heading] each; a vehicle's that rose or leaned anywhere,
+// [seconds, x, y, z, heading, pitch, roll] each.
 Value BodyKeysValue(const std::vector<BodyKey>& take) {
+  const bool tilted = std::any_of(take.begin(), take.end(), [](const BodyKey& key) { return key.pitch != 0 || key.roll != 0; });
   Value keys = Value::Array();
   for (const BodyKey& key : take) {
-    const float numbers[5] = {key.seconds, key.place[0], key.place[1], key.place[2], key.heading};
-    keys.Push(Numbers(numbers, 5));
+    const float numbers[7] = {key.seconds, key.place[0], key.place[1], key.place[2], key.heading, key.pitch, key.roll};
+    keys.Push(Numbers(numbers, tilted ? 7 : 5));
   }
   return keys;
 }
@@ -402,17 +404,21 @@ std::vector<WalkPoint> ReadPoints(const Value& entry) {
   return points;
 }
 
-// A take of a walk or a drive: keys of five numbers, each after the one before. False when it has fewer
+// A take of a walk or a drive: keys of five numbers (seven with a vehicle's tilt), each after the one before. False when it has fewer
 // than two: then it is no take, and no walk or drive at all.
 bool ReadTake(const Value& entry, std::vector<BodyKey>* take, std::string* name) {
   for (const Value& key : ListField(entry, "take")) {
-    if (!key.is_array() || key.items().size() != 5) continue;
+    if (!key.is_array() || (key.items().size() != 5 && key.items().size() != 7)) continue;
     const std::vector<Value>& parts = key.items();
     if (!std::all_of(parts.begin(), parts.end(), [](const Value& v) { return v.is_number(); })) continue;
     BodyKey body;
     body.seconds = ToFloat(&parts[0], 0.0f);
     for (int i = 0; i < 3; ++i) body.place[i] = ToFloat(&parts[1 + i], 0.0f);
     body.heading = ToFloat(&parts[4], 0.0f);
+    if (parts.size() == 7) {
+      body.pitch = ToFloat(&parts[5], 0.0f);
+      body.roll = ToFloat(&parts[6], 0.0f);
+    }
     if (!take->empty() && !(body.seconds > take->back().seconds)) continue;
     take->push_back(body);
   }

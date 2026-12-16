@@ -218,7 +218,6 @@ void Shutdown() {
     // A take under way is dropped: nothing of it goes into the film.
     if (g_recording.exchange(false)) {
       record::End();
-      record::TakeBody();
       overlay::SetRecording(false);
       director::TakeDropped();
       std::string ignored;
@@ -289,8 +288,7 @@ bool StopRecording(std::string* error) {
     return false;
   }
   const record::State taken = record::Get();
-  const std::vector<TakeSample> samples = record::End();
-  const std::vector<BodySample> body = record::TakeBody();
+  const record::Played played = record::End();
   g_recording.store(false);
   overlay::SetRecording(false);
   // The person's character goes back where it stood and the actor is drawn again, before the camera
@@ -302,9 +300,16 @@ bool StopRecording(std::string* error) {
     overlay::Show(false, &ignored);
   }
   std::string take_error;
-  const int take = director::AddTake(samples, body, &take_error);
-  log::Line("take ended: %.1f s, %zu views of %llu ticks (%llu unread), %zu of the character; %s", taken.seconds, samples.size(),
-            static_cast<unsigned long long>(taken.ticks), static_cast<unsigned long long>(taken.missed), body.size(),
+  int take = 0;
+  if (taken.ticks == 0) {
+    // Nothing was read at all: the game's scripts stood still from Record to the stop, which is what a
+    // full-screen notice of the game's does (an autosave notice came up after a drive, 2026-12-16).
+    take_error = "the game stood still while you recorded: it shows a notice of its own. Answer it in the game, then record again";
+  } else {
+    take = director::AddTake(played, &take_error);
+  }
+  log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle; %s", played.seconds,
+            static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(),
             take ? "on the timeline" : take_error.c_str());
   if (!take && entered) {
     *error = take_error;

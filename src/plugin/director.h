@@ -19,8 +19,8 @@
 #include <vector>
 
 #include "core/path_preview.h"
-#include "core/take.h"
 #include "core/walk_plan.h"
+#include "plugin/record.h"
 #include "ui/director_ui.h"
 
 namespace gta6d::director {
@@ -45,10 +45,12 @@ int TakeActor();
 bool StepIntoTheActor(std::string* why);
 // And back: the character where it stood, the actor's ped in its place and drawn as it was.
 void StepOutOfTheActor();
-// The take that ended goes onto the timeline: a camera of its own with the views as its keys, or, for an
-// actor, a take on its track from the frame the take began at, played by the game along the way the
-// person's character went. Returns the item it went to; 0 with the reason for none.
-int AddTake(const std::vector<TakeSample>& samples, const std::vector<BodySample>& body, std::string* error);
+// What was recorded goes onto the timeline. An actor's take: on its track from the frame the take began
+// at, played by the game along the way the person's character went. Else the person played (the Record
+// button): the vehicle they drove gets the drive, or, on foot all along, an actor in their place gets the
+// walk; one bar, and the film is as long as the recording (core/recording.h). Returns the item it went
+// to; 0 with the reason for none.
+int AddTake(const record::Played& played, std::string* error);
 // The keys of an actor's takes, in the order of its walks (walks drawn by hand left out): for `record keys`.
 std::vector<std::vector<BodyKey>> TakesOf(int item);
 // A take ended with nothing kept (the plugin goes).

@@ -361,8 +361,9 @@ class Host {
   // its presets then say and set what the pass adds.
   virtual bool GradesItself() const { return false; }
   virtual void Fly() = 0;                            // the editor goes down and the camera is flown
-  // Record mode: the person plays in first person while the camera is recorded, and the take
-  // comes back as a camera of the film. Only a request: the host does it away from the drawing.
+  // Record mode: the person plays while the host records, and what was recorded comes back into the
+  // film as the host has it (in GTA one bar as long as the recording, a vehicle's drive or a walk, and
+  // the film as long). Only a request: the host does it away from the drawing.
   virtual bool CanRecord() const { return false; }
   // An actor can be given a weapon (weapon_ui.cpp), and a walk or a take (walk_tool.cpp): the Actor
   // page shows those rows only then.

@@ -185,8 +185,10 @@ void DirectorUi::BuildActions() {
   add("remove-camera", "Remove this camera", "Camera", ImGuiKey_None, 0, false, [this] {
     if (const Item* camera = Camera()) RemoveCamera(camera->id);
   });
-  // Record mode. In the game F6 is the watcher's, and it ends the take too.
-  add("record", "Record a take in first person", "Camera", ImGuiKey_F6, 0, false, [this] {
+  // Record mode. In the game F6 is the watcher's, and it ends the take too. What comes back is the
+  // host's: in GTA the person plays as the game shows them, and the recording is one bar as long as it
+  // was, with the film as long, so the words name no camera and no person's view.
+  add("record", "Record yourself playing", "Camera", ImGuiKey_F6, 0, false, [this] {
     if (!host_->CanRecord()) {
       Notify("Recording needs the game, with the free camera on.", 2);
       return;
@@ -2500,8 +2502,9 @@ void DirectorUi::DrawTopBar() {
         [&](ImVec2 c, bool on) { list->AddCircleFilled(c, px(4.5f), on ? color::kRecord : WithAlpha(color::kRecord, 90), 20); },
         "Record", record_key);
     if (hovered) {
-      Tooltip(can ? (record_key.empty() ? std::string("Record a take in first person")
-                                        : "Record a take in first person (" + record_key + " to stop)")
+      Tooltip(can ? (record_key.empty() ? std::string("Record yourself playing: the film is as long as the recording")
+                                        : "Record yourself playing: the film is as long as the recording (" + record_key +
+                                              " to stop)")
                   : std::string("Recording needs the game, with the free camera on"),
               {});
     }

@@ -816,6 +816,9 @@ std::string GameCommand(const Tokens& t) {
   game::View rendered;
   bool has_gameplay = false;
   bool has_rendered = false;
+  natives::Entity car;
+  float car_at[3] = {};
+  float car_turn[3] = {};
   std::string error;
   const bool ran = script_tick::Run(
       [&] {
@@ -824,6 +827,11 @@ std::string GameCommand(const Tokens& t) {
         model = game::ModelOf(player);
         has_gameplay = game::GameplayView(&gameplay);
         has_rendered = game::RenderedView(&rendered);
+        car = game::VehicleOf(player);
+        if (car.valid()) {
+          game::Origin(car, car_at);
+          game::Turn(car, car_turn);
+        }
       },
       kTickWaitMs, &error);
   if (!ran) return protocol::Error(error);
@@ -833,6 +841,10 @@ std::string GameCommand(const Tokens& t) {
       .Addr("player_a", player.a)
       .Addr("player_b", player.b)
       .Addr("model", model)
+      .Addr("vehicle_a", car.a)
+      .Addr("vehicle_b", car.b)
+      .Raw("vehicle_at", Floats(car_at, 3))
+      .Raw("vehicle_turn", Floats(car_turn, 3))
       .Raw("position", Floats(place, 3))
       .Raw("heading", Number(heading))
       .Str("units", UnitsName(game::CameraUnits()))
@@ -1093,6 +1105,13 @@ std::string VehiclesReply() {
                 .Bool("settled", v.settled)
                 .Bool("visible", v.visible)
                 .Bool("there", v.there)
+                .Addr("entity_a", v.entity.a)
+                .Addr("entity_b", v.entity.b)
+                .Bool("driven", vehicles::DriveOf(v.id).on)
+                .Bool("moving", vehicles::DriveOf(v.id).moving)
+                .Raw("off", Number(vehicles::DriveOf(v.id).off))
+                .Raw("worst", Number(vehicles::DriveOf(v.id).worst))
+                .Raw("speed", Number(vehicles::DriveOf(v.id).speed))
                 .Done();
   }
   list.push_back(']');
@@ -1113,7 +1132,8 @@ std::string VehiclesReply() {
 // under the vehicle's middle; the heading is in radians.
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
-                            "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id>";
+                            "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
+                            "car free <id> | car seat <id> [seat]";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
@@ -1164,6 +1184,22 @@ std::string CarCommand(const Tokens& t) {
     uint64_t id = 0;
     if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
     if (!vehicles::SetVisible(id, t[3] == "on")) return protocol::Error("no such vehicle");
+    return VehiclesReply();
+  }
+  // car free <id>: the person's to drive | car seat <id> [seat]: the person's character onto a seat
+  if (t[1] == "free" && t.size() == 3) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    if (!vehicles::Release(id)) return protocol::Error("no such vehicle");
+    return VehiclesReply();
+  }
+  if (t[1] == "seat" && (t.size() == 3 || t.size() == 4)) {
+    uint64_t id = 0;
+    float seat = -1;
+    if (!protocol::ParseU64(t[2], &id) || (t.size() == 4 && !ParseNumber(t[3], &seat))) return protocol::Error(usage);
+    game::Entity player;
+    if (!script_tick::Run([&] { player = game::Player(); }, kTickWaitMs, &error)) return protocol::Error(error);
+    if (!vehicles::Seat(id, player, static_cast<int>(seat))) return protocol::Error("no such vehicle");
     return VehiclesReply();
   }
   if (t[1] == "remove" && t.size() == 3) {
@@ -1331,11 +1367,9 @@ std::string RecordCommand(const Tokens& t) {
       .Bool("ok", true)
       .Bool("recording", free_camera::Recording())
       .Raw("elapsed", Number(static_cast<float>(s.elapsed)))
-      .Raw("seconds", Number(static_cast<float>(s.seconds)))
-      .U64("views", s.samples)
       .U64("ticks", s.ticks)
-      .U64("unread", s.missed)
       .U64("body", s.body)
+      .U64("car", s.car)
       .U64("actor", static_cast<uint64_t>(director::TakeActor()))
       .Bool("free_camera", free_camera::Get().on)
       .Done();

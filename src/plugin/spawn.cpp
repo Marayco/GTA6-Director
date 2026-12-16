@@ -22,7 +22,10 @@ constexpr uint64_t kCreatePed = 0x84FAC91ED5FE7B56ull;   // VI_CREATE_PED_ASYNC
 constexpr uint64_t kVehicleTask = 0xB160382E3F59FF92ull;
 constexpr uint64_t kCreateVehicle = 0xE964952958DEF7B3ull;   // VI_CREATE_VEHICLE_ASYNC
 constexpr uint64_t kGiveItem = 0xF6B90B9A3B4F8493ull;        // VI_GIVE_ITEM_TO_PED_ASYNC
-constexpr int kMaxFrames = 600;
+// How long the game is given to make one. A model that is not in memory yet is read from the disc first, and
+// the game's frames slow to fifteen a second while the person uses the desktop: at 600 frames two cars were
+// given up that the game then made anyway, and they stood in the scene as nobody's (2026-12-15).
+constexpr int kMaxFrames = 2400;
 
 int g_slot = -1;
 std::mutex g_mutex;      // the facts and the ticket are read from other threads

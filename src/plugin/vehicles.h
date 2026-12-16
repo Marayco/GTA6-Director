@@ -66,6 +66,43 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
 // A new mark: it is carried there and, once the mark stays, let down on its wheels and held again.
 bool Move(uint64_t id, const float mark[3], float heading);
 bool SetVisible(uint64_t id, bool visible);
+// Where a vehicle is on a drive at one moment: its origin, its turn as the game has it (nose up,
+// leaning, heading; radians), how fast it goes (metres a second, the director's axes) and how fast its
+// heading turns (radians a second).
+struct Going {
+  float place[3] = {};
+  float turn[3] = {};
+  float velocity[3] = {};
+  float spin = 0;
+  // False while the film stands: the vehicle is stood there exactly and held. True: it is given the
+  // speed that takes it there and left to the game's physics, so its wheels turn and its springs work.
+  bool moving = false;
+};
+// The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
+// given, one with every tick of the game (the latest one stays until the next). Move ends it.
+bool Go(uint64_t id, const Going& going);
+// The person's to drive: no longer held, its brake off and its engine startable, until Move or Go.
+bool Release(uint64_t id);
+// Puts a ped on one of its seats at once (-1 the driver's).
+bool Seat(uint64_t id, const natives::Entity& ped, int seat);
+// A vehicle of the game's that the person drove becomes one of the director's (a recording's,
+// core/recording.h): kept by the game from now on, not held anywhere until Go or Move. `lift`: how far
+// its origin rests over the ground. It is never taken out of the game by the director: Remove and the
+// plugin's leaving only let it go. Returns its id; the id it has when it is the director's already.
+uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift);
+// The director's vehicle this entity is; 0 for none.
+uint64_t IdOf(const natives::Entity& entity);
+// Another asker's from now on (a recording's vehicle becomes the film's item).
+bool SetTag(uint64_t id, uint64_t tag);
+// How a drive goes, for the commands' state.
+struct Driven {
+  bool on = false;
+  bool moving = false;
+  float off = 0;        // metres between where it is and where the drive has it, at the last tick
+  float worst = 0;      // the most that was while it moved, since the drive began
+  float speed = 0;      // metres a second along the ground, measured from its places
+};
+Driven DriveOf(uint64_t id);
 bool SetEngine(uint64_t id, bool on);
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits.
 bool Remove(uint64_t id);

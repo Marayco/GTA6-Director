@@ -27,6 +27,10 @@ struct BodyKey {
   float seconds = 0;
   WalkPoint place{};
   float heading = 0;
+  // A vehicle's take only (core/drive.h): how its nose rose and how it leaned there, in radians, as the
+  // game it was recorded in has them. A soldier's are 0.
+  float pitch = 0;
+  float roll = 0;
 };
 
 // A change of gait on the way: `at` frames after the walk's start he goes the

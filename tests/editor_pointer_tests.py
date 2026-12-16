@@ -1695,6 +1695,33 @@ def test_vehicles_give_way() -> None:
     check("picking a light puts down the vehicle carried", carried.get("placing_vehicle") == 0 and len(vehicles(carried)) == 3)
 
 
+# --- Record in the city. The lab's city ends Record as the game does: the person drove a Banshee for eight seconds.
+
+def test_a_citys_recording() -> None:
+    start = lab("wait; wait", state="vehicle-city")
+    check("the city's film starts with the Lowline, and is not eight seconds long",
+          len(vehicles(start)) == 1 and start.get("length") != 480 and start.get("recorded") is False)
+    done = lab("run record; wait; wait", state="vehicle-city")
+    car = vehicle(done, "Banshee")
+    check("Record brings back the vehicle the person drove", done.get("recorded") is True and bool(car) and len(vehicles(done)) == 2)
+    drives = drives_of(car)
+    check("with the recording as one bar on its row, from the film's start, as long as the recording",
+          len(drives) == 1 and drives[0].get("name") == "Recording 1" and drives[0].get("start") == 0 and
+          drives[0].get("frames") == 480 and drives[0].get("points") == 0 and drives[0].get("take", 0) >= 2)
+    check("the film is as long as the recording", done.get("length") == 480)
+    check("it stands where the drive began", bool(car) and abs(car.get("x", 0) + 972.0) < 0.01 and abs(car.get("z", 0) - 167.0) < 0.01)
+    check("no camera came with it", done.get("cameras") == start.get("cameras") and start.get("cameras", 0) >= 1)
+    check("and no key: the camera's keys are as they were", done.get("keys") == start.get("keys"))
+    check("the playhead is at the recording's start", done.get("playhead") == 0)
+    check("in one undo step", done.get("undo") == "Record")
+    undone = lab("run record; wait; run undo; wait", state="vehicle-city")
+    check("which undo takes back whole", len(vehicles(undone)) == 1 and undone.get("length") == start.get("length"))
+    again = lab("run record; wait; run record; wait; wait", state="vehicle-city")
+    names = sorted(d.get("name") for one in vehicles(again) for d in drives_of(one))
+    check("a second recording is its own bar, Recording 2, on a vehicle of its own",
+          len(vehicles(again)) == 3 and names == ["Recording 1", "Recording 2"] and again.get("cameras") == start.get("cameras"))
+
+
 # --- Vehicles' drives. The lab bakes the drives on flat ground with nobody in the
 # way (Host::DriveTracksNow); a test reads what the editor drew from the boxes it noted, and holds it to
 # what the lab works out on its own (VehiclesJson: each drive's points, where its track has the vehicle).
@@ -2836,7 +2863,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

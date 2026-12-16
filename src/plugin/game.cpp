@@ -23,6 +23,12 @@ constexpr uint64_t kGetEntityModel = 0x6DEF2C9A2589560Cull;
 constexpr uint64_t kSetEntityCoords = 0xF9F5FD94F97BC258ull;
 constexpr uint64_t kSetEntityHeading = 0xBA3B9AE430D463F9ull;
 constexpr uint64_t kFreezeEntityPosition = 0x294E68AB82610485ull;
+constexpr uint64_t kGetVehiclePedIsUsing = 0xE5D157829F6B52FEull;   // (ped, bool)
+constexpr uint64_t kSetPedIntoVehicle = 0x61E3F9C208A4F29Dull;      // (ped, vehicle, seat)
+constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;      // (entity, order)
+constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, turn, order, bool)
+constexpr uint64_t kSetEntityVelocity = 0x91692E90E3664484ull;      // (entity, velocity)
+constexpr uint64_t kSetEntityAngularVelocity = 0x6C024422F1CAC1EAull;   // (entity, spin)
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
@@ -202,6 +208,57 @@ void PutOrigin(const Entity& entity, const float position[3], float heading) {
 
 void Freeze(const Entity& entity, bool frozen) {
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
+}
+
+Entity VehicleOf(const Entity& ped) {
+  if (!ped.valid()) return Entity{};
+  const natives::Result result = Call(id::kGetVehiclePedIsUsing, Args().E(ped).B(false));
+  return result.ok ? result.Ent() : Entity{};
+}
+
+void Seat(const Entity& ped, const Entity& vehicle, int seat) {
+  if (ped.valid() && vehicle.valid()) Call(id::kSetPedIntoVehicle, Args().E(ped).E(vehicle).I(seat));
+}
+
+bool Turn(const Entity& entity, float turn[3]) {
+  if (!entity.valid()) return false;
+  const natives::Result result = Call(id::kGetEntityRotation, Args().E(entity).I(2));
+  if (!result.ok || !Finite(result.Vector())) return false;
+  const Vec3 v = result.Vector();
+  turn[0] = v.x;
+  turn[1] = v.y;
+  turn[2] = v.z;
+  return true;
+}
+
+void SetTurn(const Entity& entity, const float turn[3]) {
+  if (!entity.valid()) return;
+  Vec3 v;
+  v.x = turn[0];
+  v.y = turn[1];
+  v.z = turn[2];
+  Call(id::kSetEntityRotation, Args().E(entity).V(v).I(2).B(true));
+}
+
+bool Origin(const Entity& entity, float position[3]) {
+  if (!entity.valid()) return false;
+  const natives::Result place = Call(id::kGetEntityCoords, Args().E(entity).B(true));
+  if (!place.ok || !Finite(place.Vector())) return false;
+  FromGame(place.Vector(), position);
+  return true;
+}
+
+void SetVelocity(const Entity& entity, const float velocity[3]) {
+  if (entity.valid()) Call(id::kSetEntityVelocity, Args().E(entity).V(ToGame(velocity)));
+}
+
+void SetSpin(const Entity& entity, const float spin[3]) {
+  if (!entity.valid()) return;
+  Vec3 v;
+  v.x = spin[0];
+  v.y = spin[1];
+  v.z = spin[2];
+  Call(id::kSetEntityAngularVelocity, Args().E(entity).V(v));
 }
 
 void Show(const Entity& entity, bool visible) {

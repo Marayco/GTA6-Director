@@ -93,6 +93,7 @@
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
+#include "core/recording.h"
 #include "core/settings_io.h"
 #include "core/take.h"
 #include "core/ui_layout.h"
@@ -870,9 +871,10 @@ class LabHost : public ui::Host {
         const Drive& drive = item.drives[d];
         const DriveBlock block = d < blocks.size() ? blocks[d] : DriveBlock{};
         std::snprintf(text, sizeof(text),
-                      "%s{\"start\":%d,\"frames\":%d,\"points\":%d,\"speed\":%.4f,\"curve\":%.3f,\"rolling_start\":%s,"
+                      "%s{\"start\":%d,\"frames\":%d,\"points\":%d,\"name\":\"%s\",\"take\":%d,\"speed\":%.4f,\"curve\":%.3f,\"rolling_start\":%s,"
                       "\"rolling_end\":%s,\"metres\":%.3f,\"where\":[",
                       d ? "," : "", drive.start, block.frames, static_cast<int>(drive.points.size()),
+                      protocol::Escape(drive.name).c_str(), static_cast<int>(drive.take.size()),
                       static_cast<double>(drive.speed), static_cast<double>(drive.curve), drive.rolling_start ? "true" : "false",
                       drive.rolling_end ? "true" : "false", block.metres);
         out += text;
@@ -1399,7 +1401,24 @@ class LabHost : public ui::Host {
   bool city_walks_ = false;
   bool CanRecord() const override { return true; }
   bool CanCrouchWalk() const override { return !city_walks_; }
-  void Record() override { recorded_ = true; }
+  // In the city ("vehicle-city...") Record ends as the game's does (the plugin's director::AddTake): the
+  // person drove a Banshee for eight seconds, standing a second and then straight on at 3 m/s across the
+  // view. One bar on the vehicle's row as long as the recording, the film as long; no camera and no key.
+  void Record() override {
+    recorded_ = true;
+    if (!city_ || !film_) return;
+    Recording recording;
+    recording.seconds = 8.0;
+    for (int i = 0; i <= 240; ++i) {
+      const double t = i / 30.0;
+      BodySample sample;
+      sample.seconds = 100.0 + t;
+      sample.place = {-972.0f + (t < 1 ? 0.0f : static_cast<float>((t - 1) * 3)), 199.1f, 167.0f};   // clear of the Lowline at z 160
+      sample.heading = -1.5707963f;
+      recording.car.push_back(sample);
+    }
+    AddRecordedDrive(film_, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  }
   // A take for an actor, as the game's would end: the person walked 3 m straight on from where he
   // stands, in two seconds, and it is his from the playhead (the plugin's director::AddActorTake).
   void RecordTake(int item) override {
@@ -2540,7 +2559,10 @@ int wmain(int argc, wchar_t** argv) {
           char sizes[96];
           std::snprintf(sizes, sizeof sizes, "[%.0f,%.0f,%.0f]", static_cast<double>(kept.panels.left),
                         static_cast<double>(kept.panels.right), static_cast<double>(kept.panels.timeline));
-          const std::string panels = ",\"dpi\":" + std::to_string(options.dpi) + ",\"panel_sizes\":" + sizes +
+          int cameras = 0;
+          for (const Item& item : document.shot().items) cameras += item.kind == ItemKind::Camera ? 1 : 0;
+          const std::string panels = ",\"dpi\":" + std::to_string(options.dpi) + ",\"cameras\":" + std::to_string(cameras) +
+                                     ",\"panel_sizes\":" + sizes +
                                      ",\"outliner_at\":" + place(laid.left) + ",\"properties_at\":" + place(laid.right) +
                                      ",\"timeline_at\":" + place(laid.timeline) + ",\"picture_at\":" + place(laid.picture) +
                                      ",\"top_at\":" + place(laid.top) + ",\"cursor\":\"" + CursorName(ImGui::GetMouseCursor()) +

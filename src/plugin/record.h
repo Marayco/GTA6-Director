@@ -1,37 +1,56 @@
 #pragma once
 
-// Record mode's recorder: while a take runs, the view the game draws from and the person's own
-// character are sampled once in every tick of the game's scripts (core/take.h TakeRecorder), with the
-// moment by the machine's clock. Starting and ending the take, and what the game and the editor do
-// meanwhile, is plugin/free_camera.h's.
+// Record mode's recorder: while a recording runs, the person's own character and the vehicle it is in are
+// sampled once in every tick of the game's scripts, with the moment by the machine's clock. Starting and
+// ending it, and what the game and the editor do meanwhile, is plugin/free_camera.h's; what becomes of it
+// in the film is core/recording.h's and plugin/director.h's.
 
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
-#include "core/take.h"
 #include "core/walk_plan.h"
+#include "plugin/game.h"
+#include "plugin/natives.h"
 
 namespace gta6d::record {
 
+// The vehicle the person was in at one tick: its origin and its turn as the game has it (nose up,
+// leaning, heading; radians).
+struct CarSample {
+  double seconds = 0;
+  natives::Entity car;
+  uint64_t model = 0;
+  float place[3] = {};
+  float turn[3] = {};
+};
+
+// What was recorded.
+struct Played {
+  double seconds = 0;              // from Begin to End, by the clock
+  double began = 0;                // the clock at Begin: a sample's seconds less this is how far in it is
+  std::vector<BodySample> body;    // the character with each tick: its feet, the way it faced
+  std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
+  bool has_view = false;
+  game::View view;                 // what the game showed when it began
+  // The director's own vehicles (plugin/vehicles.h ids) the person sat in: each was let go for them to
+  // drive, and the film has to put it back where it belongs.
+  std::vector<uint64_t> freed;
+};
+
 // Adds the recorder's step to the script tick. Before script_tick::Install.
 void Init();
-// A new take, empty.
+// A new recording, empty.
 void Begin();
-// Ends the take and gives its samples; nothing more is sampled.
-std::vector<TakeSample> End();
-// The person's character as it went in the take last ended (End): where it stood, at its feet, and the
-// way it faced, sampled with each tick. Given once: a second call is empty.
-std::vector<BodySample> TakeBody();
+// Ends it and gives what was recorded; nothing more is sampled.
+Played End();
 
 struct State {
   bool on = false;
-  double elapsed = 0;      // since the take began, by the clock: what the timer shows
-  double seconds = 0;      // from the first view sampled to the latest
-  size_t samples = 0;      // views kept so far (a repeat of the view before is not kept)
-  uint64_t ticks = 0;      // ticks of the game's scripts during the take
-  uint64_t missed = 0;     // of those, ticks whose view could not be read
+  double elapsed = 0;      // since it began, by the clock: what the timer shows
+  uint64_t ticks = 0;      // ticks of the game's scripts during it
   size_t body = 0;         // samples of the person's character so far
+  size_t car = 0;          // samples of the vehicle it was in
 };
 State Get();
 

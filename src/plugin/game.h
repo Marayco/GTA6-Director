@@ -54,6 +54,20 @@ void Put(const Entity& entity, const float position[3], float heading);
 // Puts its origin there: no offset of the game's own (a ped's Put goes by its feet).
 void PutOrigin(const Entity& entity, const float position[3], float heading);
 void Freeze(const Entity& entity, bool frozen);
+// The vehicle a ped sits in or is getting into; not valid for one on foot.
+Entity VehicleOf(const Entity& ped);
+// Puts a ped on a seat of a vehicle at once: -1 the driver's, 0 the one beside it, and so on.
+void Seat(const Entity& ped, const Entity& vehicle, int seat);
+// An entity's turn as the game has it, in radians: about its side (nose up), about its length
+// (leaning), and its heading.
+bool Turn(const Entity& entity, float turn[3]);
+void SetTurn(const Entity& entity, const float turn[3]);
+// Its origin, as PutOrigin puts it.
+bool Origin(const Entity& entity, float position[3]);
+// How fast it goes from now on, in metres a second along the director's axes, and how fast it turns,
+// in radians a second about the game's axes (the third is its heading's).
+void SetVelocity(const Entity& entity, const float velocity[3]);
+void SetSpin(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);

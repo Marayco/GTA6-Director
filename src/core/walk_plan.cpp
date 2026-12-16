@@ -185,6 +185,18 @@ OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float fac
   return on;
 }
 
+void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll) {
+  *pitch = 0;
+  *roll = 0;
+  if (take.empty()) return;
+  double f = 0;
+  const size_t k = KeyBefore(take, seconds, &f);
+  const BodyKey& a = take[k];
+  const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
+  *pitch = static_cast<float>(Wrapped(a.pitch + Wrapped(static_cast<double>(b.pitch) - a.pitch) * f));
+  *roll = static_cast<float>(Wrapped(a.roll + Wrapped(static_cast<double>(b.roll) - a.roll) * f));
+}
+
 namespace {
 
 // A take's stretches that his legs go through (walking or running), by how fast he went between its
@@ -258,6 +270,8 @@ std::vector<BodyKey> KeysOfBody(const std::vector<BodySample>& samples) {
     k.seconds = static_cast<float>(s.seconds - t0);
     k.place = s.place;
     k.heading = s.heading;
+    k.pitch = s.pitch;
+    k.roll = s.roll;
     return k;
   };
   // Whether a line from sample a to sample b passes every sample between them closely enough.
@@ -265,6 +279,8 @@ std::vector<BodyKey> KeysOfBody(const std::vector<BodySample>& samples) {
     if (clean[b].seconds - clean[a].seconds > kTakeMostSeconds + 1e-6) return false;
     const double span = clean[b].seconds - clean[a].seconds;
     const double turn = Wrapped(static_cast<double>(clean[b].heading) - clean[a].heading);
+    const double rise = Wrapped(static_cast<double>(clean[b].pitch) - clean[a].pitch);
+    const double lean = Wrapped(static_cast<double>(clean[b].roll) - clean[a].roll);
     for (size_t k = a + 1; k < b; ++k) {
       const double f = (clean[k].seconds - clean[a].seconds) / span;
       double apart = 0;
@@ -274,6 +290,8 @@ std::vector<BodyKey> KeysOfBody(const std::vector<BodySample>& samples) {
       }
       if (std::sqrt(apart) > kTakeMetres) return false;
       if (std::fabs(Wrapped(clean[a].heading + turn * f - clean[k].heading)) > kTakeRadians) return false;
+      if (std::fabs(Wrapped(clean[a].pitch + rise * f - clean[k].pitch)) > kTakeRadians) return false;
+      if (std::fabs(Wrapped(clean[a].roll + lean * f - clean[k].roll)) > kTakeRadians) return false;
     }
     return true;
   };

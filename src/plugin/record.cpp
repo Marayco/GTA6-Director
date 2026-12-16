@@ -2,23 +2,22 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <utility>
 
 #include "plugin/actors.h"
-#include "plugin/game.h"
 #include "plugin/script_tick.h"
+#include "plugin/vehicles.h"
 
 namespace gta6d::record {
 namespace {
 
 std::mutex g_mutex;
-std::atomic<bool> g_on{false};   // read without the lock too: a tick reads the game only during a take
-TakeRecorder g_recorder;
-std::vector<BodySample> g_body;   // the person's character, with each tick of the take
+std::atomic<bool> g_on{false};   // read without the lock too: a tick reads the game only during a recording
+Played g_played;
 uint64_t g_ticks = 0;
-uint64_t g_missed = 0;
-double g_begun = 0;
 
 double Seconds() {
   static const double frequency = [] {
@@ -31,37 +30,52 @@ double Seconds() {
   return static_cast<double>(now.QuadPart) / frequency;
 }
 
-// On the script thread, once a tick: the view the frame is drawn from, and the player's ped.
+// On the script thread, once a tick: the player's ped and the vehicle it is in.
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
   const double now = Seconds();
-  game::View view;
-  const bool read = game::RenderedView(&view);
-  TakeSample sample;
-  sample.seconds = now;
-  for (int i = 0; i < 3; ++i) sample.pose.position[i] = view.position[i];
-  sample.pose.yaw = view.yaw;
-  sample.pose.pitch = view.pitch;
-  sample.pose.roll = view.roll;
-  sample.fov = view.fov;
   BodySample body;
   body.seconds = now;
   float place[3] = {};
   const game::Entity player = game::Player();
   const bool body_read = player.valid() && game::Where(player, place, &body.heading);
   if (body_read) {
-    // A ped is read by its middle; a take is of its feet, as a walk's points are.
+    // A ped is read by its middle; a recording is of its feet, as a walk's points are.
     body.place = {place[0], place[1] - actors::FeetBelow(), place[2]};
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_on) return;
-  ++g_ticks;
-  if (body_read) g_body.push_back(body);
-  if (!read) {
-    ++g_missed;
-    return;
+  CarSample car;
+  car.seconds = now;
+  car.car = game::VehicleOf(player);
+  const bool car_read = car.car.valid() && game::Origin(car.car, car.place) && game::Turn(car.car, car.turn);
+  if (car_read) car.model = game::ModelOf(car.car);
+  game::View view;
+  bool view_read = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    view_read = g_on && !g_played.has_view;
   }
-  g_recorder.Add(sample);
+  if (view_read) view_read = game::RenderedView(&view);
+  // One of the director's own vehicles is held where the film has it, frozen, its engine off for good: the
+  // person in its seat could not drive it. The film's keeper does not run while a recording does (it is the
+  // flight's), so it is let go here, once (2026-12-16: a second recording with the same car went 0.0 m).
+  const uint64_t fleet = car.car.valid() ? vehicles::IdOf(car.car) : 0;
+  bool let_go = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    ++g_ticks;
+    if (body_read) g_played.body.push_back(body);
+    if (car_read) g_played.car.push_back(car);
+    if (fleet && std::find(g_played.freed.begin(), g_played.freed.end(), fleet) == g_played.freed.end()) {
+      g_played.freed.push_back(fleet);
+      let_go = true;
+    }
+    if (view_read && !g_played.has_view) {
+      g_played.view = view;
+      g_played.has_view = true;
+    }
+  }
+  if (let_go) vehicles::Release(fleet);
 }
 
 }  // namespace
@@ -70,37 +84,27 @@ void Init() { script_tick::AddFrame(&Step); }
 
 void Begin() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_recorder.Finish();
-  g_body.clear();
+  g_played = Played{};
+  g_played.began = Seconds();
   g_ticks = 0;
-  g_missed = 0;
-  g_begun = Seconds();
   g_on = true;
 }
 
-std::vector<TakeSample> End() {
+Played End() {
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_on) g_played.seconds = Seconds() - g_played.began;
   g_on = false;
-  return g_recorder.Finish();
-}
-
-std::vector<BodySample> TakeBody() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  std::vector<BodySample> body;
-  body.swap(g_body);
-  return body;
+  return std::exchange(g_played, Played{});
 }
 
 State Get() {
   std::lock_guard<std::mutex> lock(g_mutex);
   State state;
   state.on = g_on;
-  state.elapsed = g_on ? Seconds() - g_begun : 0;
-  state.seconds = g_recorder.seconds();
-  state.samples = g_recorder.size();
+  state.elapsed = g_on ? Seconds() - g_played.began : 0;
   state.ticks = g_ticks;
-  state.missed = g_missed;
-  state.body = g_body.size();
+  state.body = g_played.body.size();
+  state.car = g_played.car.size();
   return state;
 }
 

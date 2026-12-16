@@ -22,6 +22,7 @@
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/duo_acts.h"
+#include "core/drive_plan.h"
 #include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/film.h"
@@ -39,6 +40,8 @@
 #include "core/video_writer.h"
 #include "core/grade.h"
 #include "core/own_light.h"
+#include "core/recording.h"
+#include "core/take.h"
 #include "core/walk_plan.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
@@ -57,6 +60,7 @@
 #include "plugin/walker.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
+#include "plugin/record.h"
 #include "plugin/script_tick.h"
 #include "ui/files.h"
 
@@ -610,6 +614,7 @@ struct Parked {
   float heading = 0;          // radians
   bool visible = true;
   bool engine = false;
+  bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
 };
 struct VehicleFailure {
   std::string kit;
@@ -621,6 +626,12 @@ std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until 
 std::map<int, uint64_t> g_vehicle_takes;
 std::vector<VehicleSpot> g_vehicle_spots;          // the places given at the last pass (core/vehicle_kinds.h)
 std::vector<VehicleWait> g_vehicle_waits;
+// The film's drives as tracks (core/drive_plan.h), baked again when the film changes. No ground is read
+// under a drive yet, which a recorded one (a take) does not need: it goes where it went.
+std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
+DriveBakery g_drive_bakery;
+const DriveWorld g_drive_world;
+int g_recorded_actor = 0;       // the actor that stands in for the person in their recordings on foot
 
 const Item* VehicleItem(int id) {
   if (!g_doc) return nullptr;
@@ -733,7 +744,7 @@ void KeepVehicles() {
       vehicles::SetEngine(parked.vehicle, item.engine);
       parked.engine = item.engine;
     }
-    if (!spot) continue;   // hidden, or waiting where it is
+    if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
     if (!moved) continue;
@@ -747,6 +758,61 @@ void KeepVehicles() {
     const auto owner = g_parked.find(static_cast<int>(vehicle.tag));
     if (owner != g_parked.end() && (owner->second.vehicle == vehicle.id || owner->second.vehicle == 0)) continue;
     vehicles::Remove(vehicle.id);
+  }
+}
+
+// The film's vehicles that have drives are taken along them, on the script thread: each is where its
+// track has it at the film's time. While the film plays in the game's own time the game's physics takes
+// it there (plugin/vehicles.h Go), so its wheels turn; while it stands, is moved by hand or runs at
+// another speed, it is stood there exactly. The vehicle the person sits in while they record is theirs.
+void KeepDrives() {
+  if (!g_doc) return;
+  const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
+  const int fps = std::max(1, g_doc->film().fps);
+  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const double frame = g_doc->time();
+  for (auto& [item_id, parked] : g_parked) {
+    if (parked.vehicle == 0) continue;
+    const Item* item = VehicleItem(item_id);
+    const std::shared_ptr<const DriveTrack> track = item && !item->hidden ? TrackOf(*tracks, item_id) : nullptr;
+    if (!track || track->poses.empty()) {
+      if (parked.driving && item) {
+        // No drive any more: back on its mark.
+        parked.driving = false;
+        std::memcpy(parked.mark, item->position, sizeof(parked.mark));
+        parked.heading = Radians(item->heading);
+        vehicles::Move(parked.vehicle, parked.mark, parked.heading);
+      }
+      continue;
+    }
+    vehicles::Vehicle vehicle;
+    if (!vehicles::Find(parked.vehicle, &vehicle) || !vehicle.there) continue;
+    if (!parked.driving && !vehicle.settled) continue;   // still coming to rest: how high it rests is not known
+    const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : 0.6f;
+    const VehiclePose pose = TrackAt(*track, frame);
+    vehicles::Going going;
+    going.place[0] = pose.position[0];
+    going.place[1] = pose.position[1] - kVehicleRest + rest;
+    going.place[2] = pose.position[2];
+    going.turn[0] = pose.pitch;
+    going.turn[1] = pose.bank;
+    going.turn[2] = pose.heading;
+    going.moving = plays;
+    if (plays) {
+      float spin[3] = {};
+      TrackMotion(*track, frame, fps, going.velocity, spin);
+      const double last = static_cast<double>(track->poses.size() - 1);
+      const double before = std::max(0.0, frame - 0.5), after = std::min(last, frame + 0.5);
+      if (after > before) {
+        float turned = TrackAt(*track, after).heading - TrackAt(*track, before).heading;
+        while (turned > kPi) turned -= 2 * kPi;
+        while (turned < -kPi) turned += 2 * kPi;
+        going.spin = turned * static_cast<float>(fps / (after - before));
+      }
+    }
+    vehicles::Go(parked.vehicle, going);
+    parked.driving = true;
   }
 }
 
@@ -771,7 +837,8 @@ ui::FilmVehicleNow FilmVehicleOf(int item_id) {
   vehicles::Vehicle vehicle;
   if (found->second.vehicle == 0 || !vehicles::Find(found->second.vehicle, &vehicle)) return now;
   now.made = true;
-  now.placed = vehicle.settled && now.waiting == 0;
+  now.placed = (vehicle.settled || found->second.driving) && now.waiting == 0;
+  now.moving = vehicles::DriveOf(vehicle.id).moving;
   std::memcpy(now.position, vehicle.position, sizeof(now.position));
   const fly::State camera = fly::Get();
   if (camera.flying) {
@@ -821,7 +888,6 @@ std::vector<ui::ActorInfo> ActorsLocked() {
 
 // --- stills and videos (made further down, where the camera's path is) ----------------------------
 
-std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
 std::atomic<bool> g_video_cancel{false};
 // The pose a video holds the camera at, placed on every step of the flight so that the hands do not
 // steer meanwhile. Its own lock: the flight's step never waits for the editor's frame.
@@ -1173,8 +1239,11 @@ class GtaHost : public ui::Host {
   // Record mode starts from the flight; the free camera's watcher carries it out.
   bool CanRecord() const override { return fly::Get().flying; }
   void Record() override {
-    g_take_asked = 0;   // a camera's take
+    g_take_asked = 0;   // the person plays: what they do is the recording
     g_record_request.store(true);
+  }
+  std::shared_ptr<const DriveTracks> DriveTracksNow(const Document& doc) const override {
+    return g_drive_bakery.Get(doc, g_drive_world);
   }
   void RecordTake(int item) override {
     g_take_asked = item;
@@ -1465,8 +1534,9 @@ void KeepWorld() {
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
   // Hidden only for the director's own camera: with it off the person plays, and sees their character.
-  const bool hide = g_hide_player && fly::Get().flying;
+  // And not while it sits in one of the film's vehicles: it is the driver the recording had.
   const natives::Entity player = game::Player();
+  const bool hide = g_hide_player && fly::Get().flying && vehicles::IdOf(game::VehicleOf(player)) == 0;
   if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
     if (g_player_hidden && g_hidden_ped.valid() && g_hidden_ped != player && game::Exists(g_hidden_ped)) game::Show(g_hidden_ped, true);
     game::Show(player, !hide);
@@ -1927,6 +1997,7 @@ void Tick(float seconds) {
   KeepScenes();
   KeepArms();
   KeepVehicles();
+  KeepDrives();
   KeepLights();
   Apply();
   KeepLens();
@@ -2847,16 +2918,161 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, s
 
 }  // namespace
 
-int AddTake(const std::vector<TakeSample>& samples, const std::vector<BodySample>& body, std::string* error) {
+namespace {
+
+// A recording of the person driving: the vehicle they drove is the film's, standing where the drive
+// began, with the drive on its row. The game's vehicle itself stays in the scene as that one.
+int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
+  // The vehicle they were in for longest, and their time in it.
+  std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
+  for (const record::CarSample& sample : played.car) ++counts[{sample.car.a, sample.car.b}];
+  natives::Entity car;
+  size_t most = 0;
+  for (const auto& [cells, count] : counts) {
+    if (count > most) {
+      most = count;
+      car = natives::Entity{cells.first, cells.second};
+    }
+  }
+  std::vector<record::CarSample> samples;
+  for (const record::CarSample& sample : played.car) {
+    if (sample.car == car) samples.push_back(sample);
+  }
+  if (samples.size() < 2) {
+    *error = "the recording has too little of the vehicle";
+    return 0;
+  }
+  // Which of the vehicles the director knows it is.
+  const VehicleKind* kind = nullptr;
+  std::string model;
+  for (const VehicleKind& known : vehicles::Kinds()) {
+    std::string name;
+    uint32_t preset = 0;
+    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != samples.front().model) continue;
+    kind = &known;
+    model = name;
+    break;
+  }
+  if (!kind) {
+    char text[96];
+    std::snprintf(text, sizeof(text), "the vehicle you drove is not in the director's list (model 0x%llX)",
+                  static_cast<unsigned long long>(samples.front().model));
+    *error = text;
+    return 0;
+  }
+  // How far its origin rests over the ground: as it was measured for one of the director's, else by a
+  // look down from it now.
+  const uint64_t had = vehicles::IdOf(car);
+  vehicles::Vehicle known;
+  float lift = had && vehicles::Find(had, &known) ? known.lift : 0.0f;
+  if (!(lift > 0)) {
+    float found = 0;
+    std::string ignored;
+    script_tick::Run(
+        [&] {
+          float at[3] = {};
+          if (!game::Origin(car, at)) return;
+          const float down[3] = {at[0], at[1] - 3.0f, at[2]};
+          float hit[3] = {};
+          if (game::Probe(at, down, hit, car, 1)) found = at[1] - hit[1];
+        },
+        1500, &ignored);
+    lift = found > 0.15f && found < 1.5f ? found : known.floor > 0 ? known.floor : 0.6f;
+  }
+  Recording recording;
+  recording.seconds = played.seconds;
+  // How far into the recording the drive began, counted from the first tick the recorder had: with the
+  // game at five ticks a second the first comes 0.4 s after Record, and a drive the person sat in from
+  // the start began at frame 26 (2026-12-16).
+  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
+  recording.car_from = std::max(0.0, samples.front().seconds - first);
+  for (const record::CarSample& sample : samples) {
+    BodySample body;
+    body.seconds = sample.seconds;
+    body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
+    body.heading = sample.turn[2];
+    body.pitch = sample.turn[0];
+    body.roll = sample.turn[1];
+    recording.car.push_back(body);
+  }
+  // The film's vehicle it already is, when the person drove one of the film's.
+  int item = 0;
+  for (const auto& [item_id, parked] : g_parked) {
+    if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
+  }
+  std::vector<std::string> taken;
+  for (const Item& other : g_doc->shot().items) {
+    if (other.kind == ItemKind::Vehicle) taken.push_back(other.name);
+  }
+  const Recorded made = AddRecordedDrive(g_doc.get(), item, kind->path, NewVehicleName(taken, kind->title), kind->version, recording, MeasuredGaits());
+  if (!made.item) {
+    *error = "the recording has too little of the vehicle";
+    return 0;
+  }
+  const Item* vehicle = VehicleItem(made.item);
+  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(made.item), lift);
+  Parked parked;
+  parked.vehicle = id;
+  parked.kit = vehicle->kit;
+  parked.take = VehicleTake(made.item);
+  std::memcpy(parked.mark, vehicle->position, sizeof(parked.mark));
+  parked.heading = Radians(vehicle->heading);
+  parked.visible = true;
+  parked.engine = vehicle->engine;
+  parked.driving = false;
+  g_parked[made.item] = parked;
+  g_vehicle_failed.erase(made.item);
+  log::Line("recording: %s is the film's vehicle %d, %s from frame %d: %zu samples, %.1f s, its origin %.2f m over the ground",
+            vehicle->name.c_str(), made.item, made.name.c_str(), made.start, samples.size(), played.seconds, static_cast<double>(lift));
+  return made.item;
+}
+
+// A recording on foot: an actor of the person's character's model stands where they began, with the walk
+// on its row, which the game walks while the film plays (KeepWalks).
+int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
+  uint64_t key = 0;
+  std::string ignored;
+  script_tick::Run([&] { key = game::ModelOf(game::Player()); }, 1500, &ignored);
+  std::string model = "player_story000_00";
+  for (const cast_list::Kind& kind : cast_list::All()) {
+    if (key != 0 && ModelKey(kind.model) == key) model = kind.model;
+  }
+  Recording recording;
+  recording.seconds = played.seconds;
+  recording.body = played.body;
+  // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
+  // a number, and the actor then wears what the game gives a new ped of the model.
+  recording.outfit = g_own_outfit.wish;
+  const Item* had = ActorItem(g_recorded_actor);
+  const int item = had && had->kit == model ? g_recorded_actor : 0;
+  const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
+                                        cast_list::ShownName(model), recording, MeasuredGaits());
+  if (!made.item) {
+    *error = "the recording has nothing of your character: the game showed none the recorder could read";
+    return 0;
+  }
+  g_recorded_actor = made.item;
+  log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), played.body.size(), played.seconds);
+  return made.item;
+}
+
+}  // namespace
+
+int AddTake(const record::Played& played, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   g_taking = false;
+  // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
+  // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving.
+  for (auto& [item_id, parked] : g_parked) {
+    if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = true;
+  }
   const StandIn in = std::exchange(g_stand_in, StandIn{});
   // An actor's take: on its track from where the take began, the actor picked, the playhead there.
   if (const int actor = std::exchange(g_take_actor, 0); actor != 0) {
     // From its place: what came before is the person's character on the way there.
     const WalkPoint at{in.body[0], in.body[1], in.body[2]};
-    const std::vector<BodySample> taken = in.actor == actor ? FromArrival(body, at, kArrivedWithin) : body;
+    const std::vector<BodySample> taken = in.actor == actor ? FromArrival(played.body, at, kArrivedWithin) : played.body;
     if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), error)) return 0;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
@@ -2864,19 +3080,20 @@ int AddTake(const std::vector<TakeSample>& samples, const std::vector<BodySample
     Apply();
     return actor;
   }
-  Document& doc = *g_doc;
-  const int fps = std::max(1, doc.film().fps);
-  const std::vector<TakeKey> keys = KeysOfTake(samples, fps);
-  if (keys.empty()) {
-    *error = "the take has no views: the game showed none the recorder could read";
-    return 0;
+  // The person played: what they drove, or where they went on foot, is the recording, and the film is as
+  // long as it (core/recording.h). No camera is made of it.
+  Recording probe;
+  for (const record::CarSample& sample : played.car) probe.car.push_back(BodySample{sample.seconds});
+  const int item = IsRecordedDrive(probe) ? AddRecordedDriveLocked(played, error) : AddRecordedWalkLocked(played, error);
+  if (!item) return 0;
+  if (played.has_view && fly::Get().flying) {
+    // The camera stands where the game's stood when the recording began: what was recorded is in sight.
+    const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
+    fly::Place(played.view.position, angles, played.view.fov);
   }
-  const double seconds = samples.size() > 1 ? samples.back().seconds - samples.front().seconds : 0;
-  const int id = gta6d::AddTake(&doc, NextTakeName(doc.shot()), keys, seconds);
-  // The take is looked through from its first frame, where the playhead is: what was recorded is seen.
-  doc.SetLookingThrough(true);
+  KeepCast();
   Apply();
-  return id;
+  return item;
 }
 
 void Monitor(float* x, float* y, float* w, float* h) {
