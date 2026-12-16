@@ -550,22 +550,22 @@ SWAT & Tactical|s_m_x_vc_tacticallight_00
 SWAT & Tactical|s_m_x_vd_policeairporttacticallight_00
 SWAT & Tactical|s_m_x_vd_tacticalheavy_00
 SWAT & Tactical|s_m_x_vd_tacticallight_00
+Military & Coast Guard|s_f_x_aa_coastguard_00||name=Coast Guard (woman)
+Military & Coast Guard|s_m_x_aa_coastguard_00||name=Coast Guard
+Military & Coast Guard|s_m_x_aa_coastguardboat_00||name=Coast Guard, boat crew
+Military & Coast Guard|s_m_x_aa_coastguardtacticalheavy_00||name=Coast Guard, tactical heavy
+Military & Coast Guard|s_m_x_aa_coastguardtacticallight_00||name=Coast Guard, tactical light
+Military & Coast Guard|s_m_x_aa_elitecoastguard_00||name=Elite Coast Guard
+Military & Coast Guard|s_m_x_aa_elitecoastguardheavy_00||name=Elite Coast Guard, heavy
+Military & Coast Guard|s_m_x_aa_elitecoastguardlight_00||name=Elite Coast Guard, light
+Military & Coast Guard|s_m_x_aa_navycasual_00||name=Navy, casual
+Military & Coast Guard|s_m_x_aa_navycombat_00||name=Navy, combat
+Military & Coast Guard|s_m_x_aa_navypilot_00||name=Navy pilot
+Military & Coast Guard|s_m_x_kl_navydressuniform_00||name=Navy, dress uniform
 Military & Coast Guard|m_coa_helis_m_00
 Military & Coast Guard|m_coa_helis_m_01
 Military & Coast Guard|m_coa_raid_m_01
 Military & Coast Guard|m_rob_boat_m_02
-Military & Coast Guard|s_f_x_aa_coastguard_00
-Military & Coast Guard|s_m_x_aa_coastguard_00
-Military & Coast Guard|s_m_x_aa_coastguardboat_00
-Military & Coast Guard|s_m_x_aa_coastguardtacticalheavy_00
-Military & Coast Guard|s_m_x_aa_coastguardtacticallight_00
-Military & Coast Guard|s_m_x_aa_elitecoastguard_00
-Military & Coast Guard|s_m_x_aa_elitecoastguardheavy_00
-Military & Coast Guard|s_m_x_aa_elitecoastguardlight_00
-Military & Coast Guard|s_m_x_aa_navycasual_00
-Military & Coast Guard|s_m_x_aa_navycombat_00
-Military & Coast Guard|s_m_x_aa_navypilot_00
-Military & Coast Guard|s_m_x_kl_navydressuniform_00
 Security & Guards|g_m_m_penthouse_security_00
 Security & Guards|g_m_m_penthouse_security_01
 Security & Guards|m_clb_party_m_01

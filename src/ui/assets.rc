@@ -14,3 +14,5 @@ DUOS RCDATA "duos.txt"
 VEHICLES RCDATA "vehicles.txt"
 // The game's weapons by kind (data/weapons.txt; src/core/weapon_names.h reads it).
 WEAPONS RCDATA "weapons.txt"
+// Places to go to, the director's presets first (data/places.txt; src/core/places.h reads it).
+PLACES RCDATA "places.txt"

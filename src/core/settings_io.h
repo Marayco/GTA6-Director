@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/accent.h"
 #include "core/export_settings.h"
@@ -25,6 +26,9 @@ constexpr float kInterfaceSizeLeast = 0.5f;
 constexpr float kInterfaceSizeMost = 1.5f;
 
 enum class PathOverlayMode { Selected, Always, Transparent };
+
+// The most stars a list keeps, so a file mended by hand cannot make a list crawl.
+inline constexpr size_t kMostStars = 500;
 
 struct Settings {
   Keymap keys;
@@ -58,6 +62,13 @@ struct Settings {
   // The animation browser's shelf: poses kept under a name, starred clips, the clips used last
   // (core/pose_shelf.h), "shelf" in the file. The person's, whatever film is open.
   Shelf shelf;
+  // Select your actor's starred people (their models' kits), first in its list (core/stars.h), "cast_stars" in
+  // the file. Until the person stars or takes the star of anyone (`cast_stars_set` false, and nothing in the
+  // file) the city's soldiers are starred (kStarredCastGroup).
+  std::vector<std::string> cast_stars;
+  bool cast_stars_set = false;
+  // Go to a place's starred places (their names), first in its list after the director's own; "place_stars".
+  std::vector<std::string> place_stars;
 };
 
 // The editor's scale: `base` (the window's DPI's, core/ui_layout.h DpiScale) times the person's

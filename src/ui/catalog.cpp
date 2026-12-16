@@ -15,6 +15,8 @@
 
 #include "core/cast.h"
 #include "core/portrait.h"
+#include "core/settings_io.h"
+#include "core/stars.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -45,6 +47,11 @@ ImVec2 Max(const Rect& r) { return ImVec2(r.right(), r.bottom()); }
 
 // As many kinds as the cards show; more than that are a list (DrawCatalogList).
 constexpr int kMostCards = 48;
+
+// A row with a star over it at its right end: the row takes no press while the pointer was on the star in the
+// frame before, so the star has it (as the animation browser's rows: regression, 2026-12-09).
+constexpr ImGuiButtonFlags kRowUnderAStar =
+    static_cast<int>(ImGuiButtonFlags_MouseButtonLeft) | static_cast<int>(ImGuiButtonFlags_AllowItemOverlap);
 
 std::string Lowered(std::string_view text) {
   std::string out(text);
@@ -404,6 +411,32 @@ void DirectorUi::DrawCatalog() {
   if (!open) CloseCatalog();
 }
 
+// Whether one of the people is starred in Select your actor: the person's stars once they have starred or taken
+// the star of anyone, the city's soldiers until then.
+bool DirectorUi::CastStarred(const SoldierKind& kind) const {
+  return settings_.cast_stars_set ? IsStarred(settings_.cast_stars, kind.kit) : kind.group == kStarredCastGroup;
+}
+
+// Stars one of kinds_ in Select your actor, or takes its star away, kept with the settings at once. The first
+// change starts from the stars there were, the soldiers', so starring someone else keeps them starred.
+void DirectorUi::ToggleCastStar(int index) {
+  if (index < 0 || index >= static_cast<int>(kinds_.size())) return;
+  const SoldierKind& kind = kinds_[static_cast<size_t>(index)];
+  if (kind.kit.empty()) return;
+  Settings next = settings_;
+  if (!next.cast_stars_set) {
+    next.cast_stars.clear();
+    for (const SoldierKind& other : kinds_) {
+      if (other.group == kStarredCastGroup && !other.kit.empty()) ToggleStar(&next.cast_stars, other.kit);
+    }
+    next.cast_stars_set = true;
+  }
+  const bool now = ToggleStar(&next.cast_stars, kind.kit);
+  ChangeSettings(next);
+  Notify(now ? kind.name + " is starred: listed first in Select your actor." : kind.name + " is not starred now.",
+         now ? 1 : 0);
+}
+
 // The catalog as a list: a line to search in, the kinds it leaves by name with their group beside
 // them, Select and Back. For a game with more people to choose from than cards can show, and no
 // pictures of them: typing a part of a name finds one among thousands.
@@ -424,6 +457,10 @@ void DirectorUi::DrawCatalogList(bool first) {
   for (int i = 0; i < count; ++i) {
     if (MatchesSearch(kinds_[static_cast<size_t>(i)], words)) catalog_rows_.push_back(i);
   }
+  // The starred first (core/stars.h), each part in the list's own order.
+  catalog_rows_ = StarredFirst(catalog_rows_, [this](int i) { return CastStarred(kinds_[static_cast<size_t>(i)]); });
+  catalog_starred_ = 0;
+  for (const int i : catalog_rows_) catalog_starred_ += CastStarred(kinds_[static_cast<size_t>(i)]) ? 1 : 0;
   const int shown = static_cast<int>(catalog_rows_.size());
   // The one chosen is one of those the search leaves: the first of them when it left him out.
   int at = -1;
@@ -515,12 +552,20 @@ void DirectorUi::DrawCatalogList(bool first) {
       const ImVec2 max(min.x + inner, min.y + row_h - Pixel());
       ImGui::PushID(index);
       ImGui::SetCursorScreenPos(min);
-      if (ImGui::InvisibleButton("##row", ImVec2(inner, row_h))) {
+      const bool row_clicked = ImGui::InvisibleButton("##row", ImVec2(inner, row_h), kRowUnderAStar);
+      ImGui::SetItemAllowOverlap();   // its star, at its right end, is a button of its own
+      const bool hovered = ImGui::IsItemHovered();
+      // The star: lit when starred, there to click under the pointer; a starred one is listed first.
+      const bool starred = CastStarred(kind);
+      bool star_clicked = false;
+      const bool star_hovered = StarMark(ImVec2(max.x - px(14), min.y + row_h * 0.5f), starred, hovered || starred,
+                                         starred ? "Take the star away" : "Star: listed first", &star_clicked);
+      if (star_clicked) ToggleCastStar(index);
+      if (row_clicked && !star_hovered) {
         catalog_index_ = index;
         at = row;
       }
-      const bool hovered = ImGui::IsItemHovered();
-      if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) select = true;
+      if (hovered && !star_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) select = true;
       ImGui::PopID();
       const bool is_chosen = index == catalog_index_;
       if (is_chosen) {
@@ -531,8 +576,9 @@ void DirectorUi::DrawCatalogList(bool first) {
         rows->AddRectFilled(min, max, WithAlpha(IM_COL32_WHITE, 14), px(5));
       }
       const float text_y = min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f);
-      // How many of his kind the film has, then the group, at the end of the line; the name has the rest.
-      float right = max.x - px(8);
+      // How many of his kind the film has, then the group, at the end of the line before the star; the name
+      // has the rest.
+      float right = max.x - px(30);
       if (kind.in_film > 0) {
         const std::string number = std::to_string(kind.in_film);
         const float w = TextWidth(fonts_.caption, number) + px(10);

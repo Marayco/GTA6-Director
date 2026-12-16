@@ -176,6 +176,10 @@ bool IsOn();
 int Handle();
 // The game says it draws from it.
 bool Rendering();
+// Each frame the camera is on: once a second, the camera is made again when the game has destroyed it, and
+// rendered again when the game has gone back to its own (a far trip has the game load the place, and after the
+// load it renders its own camera: seen 2026-12-16, the script camera there but not rendered).
+void KeepUp(const View& view);
 }  // namespace camera
 
 }  // namespace gta6d::game

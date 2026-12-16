@@ -206,6 +206,21 @@ void DirectorUi::BuildActions() {
   add("catalog-select", "Catalog: select this character", "Actor", ImGuiKey_None, 0, false,
       [this] { if (catalog_open_) SelectFromCatalog(); });
   add("catalog-back", "Catalog: back", "Actor", ImGuiKey_None, 0, false, [this] { if (catalog_open_) CloseCatalog(); });
+  add("catalog-star", "Catalog: star this character, or take its star away", "Actor", ImGuiKey_None, 0, false,
+      [this] { if (catalog_open_) ToggleCastStar(catalog_index_); });
+  // Go to a place (World page), by command as by its window.
+  add("places-open", "Go to a place", "World", ImGuiKey_None, 0, false, [this] {
+    if (places_open_) {
+      ClosePlaces();
+    } else {
+      OpenPlaces();
+    }
+  });
+  add("places-go", "Go to a place: go to the one chosen", "World", ImGuiKey_None, 0, false,
+      [this] { if (places_open_) GoToChosenPlace(); });
+  add("places-star", "Go to a place: star the one chosen, or take its star away", "World", ImGuiKey_None, 0, false,
+      [this] { if (places_open_) TogglePlaceStar(places_index_); });
+  add("places-back", "Go to a place: back", "World", ImGuiKey_None, 0, false, [this] { ClosePlaces(); });
   add("add-actor-here", "Add an actor in the middle of the picture", "Actor", ImGuiKey_None, 0, false,
       [this] { AddActorHere(0); });
   add("take-actor", "Add the level's person in the middle of the picture as an actor", "Actor", ImGuiKey_None, 0,
@@ -2061,6 +2076,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   }
   DrawCatalog();
   DrawVehiclePicker();   // vehicles_ui.cpp
+  DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
   DrawExportDialog();
   DrawStillDialog();

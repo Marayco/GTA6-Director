@@ -46,6 +46,7 @@
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/travel.h"
 #include "xhook/core/memory.hpp"
 
 namespace gta6d {
@@ -2699,6 +2700,76 @@ std::string ScriptsCommand(const Tokens& t) {
       .Done();
 }
 
+// place list [words] | place go <number|words> | place state: Go to a place (plugin/travel.h). The list is in the
+// order the editor shows it, the presets first; a number is a place's in `place list` with no words.
+std::string PlaceCommand(const Tokens& t) {
+  const std::string usage = "usage: place list [words] | place go <number|words> | place state";
+  const std::vector<Place>& places = travel::Places();
+  std::vector<int> all(places.size());
+  for (size_t i = 0; i < places.size(); ++i) all[i] = static_cast<int>(i);
+  std::string typed;
+  for (size_t i = 2; i < t.size(); ++i) typed += (typed.empty() ? "" : " ") + t[i];
+  const auto listed = [&] {
+    const std::vector<std::string> words = SearchWordsOf(typed);
+    std::vector<int> found;
+    for (const int i : all) {
+      if (PlaceMatches(places[static_cast<size_t>(i)], words)) found.push_back(i);
+    }
+    return PlaceOrder(places, found, keys::Get().place_stars);
+  };
+  const auto entry = [&](int index, int number) {
+    const Place& place = places[static_cast<size_t>(index)];
+    const float at[2] = {place.x, place.z};
+    return "{\"number\":" + std::to_string(number) + ",\"name\":\"" + protocol::Escape(place.name) + "\",\"area\":\"" +
+           protocol::Escape(place.area) + "\",\"preset\":" + (place.preset ? "true" : "false") + ",\"at\":" + Floats(at, 2) + "}";
+  };
+  if (t.size() >= 2 && t[1] == "list") {
+    const std::vector<int> order = listed();
+    const std::vector<int> every = PlaceOrder(places, all, keys::Get().place_stars);
+    std::string list = "[";
+    for (size_t i = 0; i < order.size() && i < 40; ++i) {
+      int number = 0;
+      for (size_t k = 0; k < every.size(); ++k) {
+        if (every[k] == order[i]) number = static_cast<int>(k) + 1;
+      }
+      list += (i ? "," : "") + entry(order[i], number);
+    }
+    list += "]";
+    return Reply().Bool("ok", true).U64("places", places.size()).U64("found", order.size()).Raw("list", list).Done();
+  }
+  if (t.size() >= 3 && t[1] == "go") {
+    int index = -1;
+    char* end = nullptr;
+    const long number = std::strtol(t[2].c_str(), &end, 10);
+    if (t.size() == 3 && end != t[2].c_str() && *end == 0) {
+      const std::vector<int> every = PlaceOrder(places, all, keys::Get().place_stars);
+      if (number < 1 || number > static_cast<long>(every.size())) return protocol::Error("no place has that number");
+      index = every[static_cast<size_t>(number - 1)];
+    } else {
+      const std::vector<int> order = listed();
+      if (order.empty()) return protocol::Error("no place is called that");
+      index = order.front();
+    }
+    std::string error;
+    if (!travel::Go(places[static_cast<size_t>(index)], &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).Raw("place", entry(index, 0)).Done();
+  }
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error(usage);
+  const travel::State s = travel::Get();
+  return Reply()
+      .Bool("ok", true)
+      .U64("places", places.size())
+      .Bool("going", s.going)
+      .Str("to", s.to)
+      .U64("ended", s.ended)
+      .Bool("there", s.ok)
+      .Bool("water", s.water)
+      .Raw("ground", Floats(&s.ground, 1))
+      .U64("ms", static_cast<uint64_t>(std::max(0, s.ms)))
+      .Str("said", s.said)
+      .Done();
+}
+
 // cast [state]: the ped models the catalog offers, and how many the game says it can make.
 std::string CastCommand(const Tokens& t) {
   if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: cast [state]");
@@ -2783,6 +2854,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "cast") return CastCommand(t);
+  if (name == "place") return PlaceCommand(t);
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);

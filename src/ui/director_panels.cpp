@@ -1356,8 +1356,9 @@ void DirectorUi::DrawClearLevel() {
     clear_armed_ = false;
     // A game whose people cannot be taken away may still have a mission to hold (GTA VI: the button
     // was never drawn there, because this page's end stopped here; seen in the game 2026-12-15).
-    if (host_->MissionState().can || host_->NoticeState().can) {
+    if (host_->MissionState().can || host_->NoticeState().can || host_->TravelState().can) {
       Section("Game", false);
+      DrawGoToPlace();
       DrawMissionHold();
       DrawNoticeSwitch();
     }
@@ -1415,6 +1416,7 @@ void DirectorUi::DrawClearLevel() {
   }
   ImGui::SetCursorScreenPos(ImVec2(reset_at.x, reset_at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));
+  DrawGoToPlace();
   DrawMissionHold();
   DrawNoticeSwitch();
 }

@@ -1,10 +1,12 @@
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "check.h"
 #include "core/accent.h"
 #include "core/keymap.h"
 #include "core/settings_io.h"
+#include "core/stars.h"
 
 using namespace gta6d;
 
@@ -375,6 +377,55 @@ void TestTheShelfComesBack() {
   CHECK(back.shelf.recent.size() == 2 && back.shelf.recent[0] == "Halt, raise fist");
 }
 
+// Starred people (Select your actor) and places (Go to a place) are the person's and come back as they were.
+// Until the person stars or takes the star of anyone, the file says nothing of the people starred, so the
+// soldiers starred by default stay the default; once they have, the list they left is kept, even an empty one.
+void TestTheStarsComeBack() {
+  const Settings defaults;
+  CHECK(!defaults.cast_stars_set && defaults.cast_stars.empty() && defaults.place_stars.empty());
+  CHECK(SettingsToText(defaults).find("\"cast_stars\"") == std::string::npos);
+  bool ok = false;
+  const Settings fresh = Read(SettingsToText(defaults), &ok);
+  CHECK(ok && !fresh.cast_stars_set);
+
+  Settings starred;
+  starred.cast_stars_set = true;
+  CHECK(ToggleStar(&starred.cast_stars, "s_m_x_aa_navycombat_00"));
+  CHECK(ToggleStar(&starred.cast_stars, "player_story000_00"));
+  CHECK(ToggleStar(&starred.place_stars, "Mile Zero Air Station"));
+  const Settings back = Read(SettingsToText(starred), &ok);
+  CHECK(ok && back.cast_stars_set);
+  CHECK(back.cast_stars == starred.cast_stars);
+  CHECK(back.place_stars.size() == 1 && back.place_stars[0] == "Mile Zero Air Station");
+
+  Settings none;
+  none.cast_stars_set = true;   // every star taken away: nobody is starred, the soldiers neither
+  const Settings empty = Read(SettingsToText(none), &ok);
+  CHECK(ok && empty.cast_stars_set && empty.cast_stars.empty());
+
+  // A file mended by hand: what is no name, and a name given twice, are passed over.
+  const Settings mended = Read(
+      R"({"format": "gta6-director-settings", "cast_stars": ["a", 7, "", "b", "a"], "place_stars": "x"})", &ok);
+  CHECK(ok && mended.cast_stars_set);
+  CHECK(mended.cast_stars.size() == 2 && mended.cast_stars[0] == "a" && mended.cast_stars[1] == "b");
+  CHECK(mended.place_stars.empty());
+}
+
+// A star goes on and comes off again; the starred come first, each part in the list's own order.
+void TestStarsPutTheStarredFirst() {
+  std::vector<std::string> stars;
+  CHECK(!IsStarred(stars, "a"));
+  CHECK(ToggleStar(&stars, "a") && IsStarred(stars, "a"));
+  CHECK(!ToggleStar(&stars, "a") && !IsStarred(stars, "a") && stars.empty());
+  CHECK(!ToggleStar(&stars, "") && stars.empty());
+  CHECK(!IsStarred({""}, ""));
+  const std::vector<int> rows = {0, 1, 2, 3, 4, 5};
+  const std::vector<int> order = StarredFirst(rows, [](int row) { return row == 4 || row == 1; });
+  CHECK((order == std::vector<int>{1, 4, 0, 2, 3, 5}));
+  CHECK(StarredFirst({}, [](int) { return true; }).empty());
+  CHECK(std::string(kStarredCastGroup) == "Military & Coast Guard");
+}
+
 // The accent (Settings > Editor) is amber until another is chosen, is kept as #RRGGBB, and comes
 // back as it was left. A file that names a colour some other way, or not at all, leaves it be.
 void TestTheAccentComesBack() {
@@ -501,5 +552,7 @@ int main() {
   TestTheExportsChoicesComeBack();
   TestTheStillsChoicesComeBack();
   TestTheShelfComesBack();
+  TestTheStarsComeBack();
+  TestStarsPutTheStarredFirst();
   return test::Finish("settings_io_tests");
 }

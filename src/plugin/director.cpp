@@ -72,6 +72,7 @@
 #include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
+#include "plugin/travel.h"
 #include "ui/files.h"
 
 namespace gta6d::director {
@@ -331,6 +332,17 @@ bool g_hide_player = true;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 bool g_player_hidden = false;
 natives::Entity g_hidden_ped;
+
+// The police leave the person's character alone while the director's camera is on: a trip to the Military Base
+// left it four stars, and a held, hidden character the police hunt is shot or arrested and taken away, the game
+// loading the whole while (2026-12-16). As Kerosene's Never Wanted (src/player.cpp): the game's cap of stars at 0
+// and any stars cleared; the cap the game had goes back when the camera goes off, so a recording is played with
+// the police as the game has them. Below 0: not held.
+constexpr uint64_t kGetPlayerWantedLevel = 0xF6740262543ACD06ull;   // (player ped)
+constexpr uint64_t kClearPlayerWantedLevel = 0x6D738559B1B46693ull; // (player ped)
+constexpr uint64_t kGetMaxWantedLevel = 0x1D4867B52FB3052Eull;      // ()
+constexpr uint64_t kSetMaxWantedLevel = 0x11DC91E6D75B42D3ull;      // (stars)
+int g_wanted_cap = -1;
 
 // The World page's sky. The time of day is the game's clock: read every frame, set when the page
 // asks (g_hour_wish, below 0 for nothing asked), and stopped when the page says so. The weather is
@@ -1415,6 +1427,23 @@ class GtaHost : public ui::Host {
     return now;
   }
   void AnswerNotice() override { notices::Answer(); }
+  // Go to a place (plugin/travel.h): the places the plugin carries, and a trip to one.
+  std::vector<Place> Places() const override { return travel::Places(); }
+  bool GoToPlace(const Place& place, std::string* error) override {
+    if (!travel::Go(place, error)) return false;
+    return true;
+  }
+  ui::TravelNow TravelState() const override {
+    const travel::State state = travel::Get();
+    ui::TravelNow now;
+    now.can = !travel::Places().empty();
+    now.going = state.going;
+    now.to = state.to;
+    now.ended = state.ended;
+    now.ok = state.ok;
+    now.said = state.said;
+    return now;
+  }
   // The stage: the game's scenes (plugin/scenes.h). There are no cues of a level here: every scene
   // is in the animation browser, and the Actor page keeps only the button that stops one.
   ui::StageNow StageState() const override {
@@ -2552,8 +2581,33 @@ void HoldForTheFilmsScene() {
   if (g_ui) g_ui->Notify("This film holds a recorded street: the city's own people and traffic are held back (World > Game people).", 0);
 }
 
+// On the script thread, each tick of the director's camera (Tick).
+void KeepThePoliceAway() {
+  if (g_wanted_cap < 0) {
+    g_wanted_cap = natives::Call(kGetMaxWantedLevel).Int();
+    natives::Call(kSetMaxWantedLevel, natives::Args().I(0));
+    log::Line("police: the character is wanted by nobody while the camera is on (the game's cap was %d)", g_wanted_cap);
+  }
+  const natives::Entity player = game::Player();
+  if (!player.valid()) return;
+  const int stars = natives::Call(kGetPlayerWantedLevel, natives::Args().E(player)).Int();
+  if (stars > 0) {
+    natives::Call(kClearPlayerWantedLevel, natives::Args().E(player));
+    log::Line("police: %d stars taken away", stars);
+  }
+}
+
+// The game's own cap back (script thread): a cap of 0 found is put back as the game's usual 5.
+void LetThePoliceBack() {
+  if (g_wanted_cap < 0) return;
+  natives::Call(kSetMaxWantedLevel, natives::Args().I(g_wanted_cap > 0 ? std::min(g_wanted_cap, 5) : 5));
+  g_wanted_cap = -1;
+}
+
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
+  travel::Step();   // a trip to a place has its own lock: it goes on while the editor holds the film's
+  KeepThePoliceAway();
   if (g_exporting.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> force(g_force_mutex);
     if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
@@ -3507,6 +3561,7 @@ void Shutdown() {
         if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
         g_player_hidden = false;
         g_hidden_ped = natives::Entity{};
+        LetThePoliceBack();
         if (g_clock_stopped) game::StopClock(false);
         g_clock_stopped = false;
         if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
@@ -3586,6 +3641,7 @@ void FlightEnded() {
         g_told_speed = 1.0f;
         if (g_player_hidden) game::Ghost(game::Player(), false);
         g_player_hidden = false;
+        LetThePoliceBack();
         g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
         // The game's clock runs again; the time of day and the weather stay as they were set.
         if (g_clock_stopped) game::StopClock(false);

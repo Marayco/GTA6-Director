@@ -654,6 +654,25 @@ int Handle() { return g_camera; }
 
 bool Rendering() { return g_camera >= 0 && Call(id::kIsCamRendering, Args().I(g_camera)).Bool(); }
 
+void KeepUp(const View& view) {
+  constexpr int kEveryFrames = 30;
+  static int countdown = kEveryFrames;
+  if (g_camera < 0 || --countdown > 0) return;
+  countdown = kEveryFrames;
+  if (!Call(id::kDoesCamExist, Args().I(g_camera)).Bool()) {
+    log::Line("game: the script camera %d is lost; making it again", g_camera);
+    g_camera = -1;
+    std::string error;
+    if (!On(view, &error)) log::Line("game: the script camera could not be made again: %s", error.c_str());
+    return;
+  }
+  if (!Call(id::kIsCamRendering, Args().I(g_camera)).Bool()) {
+    log::Line("game: the script camera %d is not rendered; rendering it again", g_camera);
+    Call(id::kSetCamActive, Args().I(g_camera).B(true));
+    Call(id::kRenderScriptCams, Args().B(true).B(false).I(0).B(true).B(false).I(0));
+  }
+}
+
 }  // namespace camera
 
 }  // namespace gta6d::game

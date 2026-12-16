@@ -359,6 +359,23 @@ def test_the_long_cast_list() -> None:
           again.get("catalog") is True and again.get("catalog_listed") == total and again.get("catalog_search") == "")
 
 
+def test_starred_people_come_first() -> None:
+    # The city's soldiers are starred until
+    # the person stars anyone or takes a star away; the starred are listed first, each in the list's order.
+    start = lab("wait", state="catalog-list")
+    check("the soldiers are starred and listed first",
+          start.get("catalog_starred") == 3 and start.get("catalog_first") == "Lab/Extras/Extra_20")
+    starred = lab("wait; run catalog-star; wait; wait", state="catalog-list")
+    check("starring someone else keeps the soldiers starred and lists them in order",
+          starred.get("catalog_starred") == 4 and starred.get("catalog_first") == KITS[0])
+    again = lab("wait; run catalog-star; wait; run catalog-star; wait; wait", state="catalog-list")
+    check("the star comes off again, the soldiers' stay",
+          again.get("catalog_starred") == 3 and again.get("catalog_first") == "Lab/Extras/Extra_20")
+    some = lab("type extra 4; wait; wait", state="catalog-list")
+    check("the search keeps the starred first among those it leaves",
+          some.get("catalog_first") == "Lab/Extras/Extra_40" and some.get("catalog_starred") == 1)
+
+
 def test_placing_a_new_actor() -> None:
     # Select your actor is open on its first kind; the stand-in makes the soldiers asked for.
     start = lab("wait", state="catalog")
@@ -623,6 +640,34 @@ def test_a_notice_of_the_games() -> None:
               state="world-notice-answered")
     check("a click on it switches answering off, and says so",
           off.get("answer_notices") is False and "left alone" in off.get("said", ""))
+
+
+def test_going_to_a_place() -> None:
+    # The World page has
+    # Go to a place; its window lists the director's presets first, the Military Base the first of them, then the
+    # city's places, and a search finds one by its name or its area.
+    reach = "move 1400,400; wheel -12; wait; wait"
+    page = lab(reach, state="world-places")
+    button = box(page, "places_button_at")
+    check("the World page has Go to a place",
+          within(button, box(page, "properties_at")) and button[2] - button[0] > 150)
+    check("no button where the host has no places", box(lab(reach, state="world-mission"), "places_button_at")[2] == 0)
+    opened = lab(f"{reach}; move {middle_of(button)}; down; up; wait; wait", state="world-places")
+    check("a click opens it on the presets, the Military Base first",
+          opened.get("places_open") is True and opened.get("places_first") == "Military Base"
+          and opened.get("places_listed", 0) > 1400)
+    gone = lab(f"{reach}; move {middle_of(button)}; down; up; wait; wait; enter; enter up; wait; wait", state="world-places")
+    check("Enter goes to the one chosen, closes the window and says so",
+          gone.get("travelled") == "Military Base" and gone.get("places_open") is False
+          and "Military Base" in gone.get("said", ""))
+    found = lab("run places-open; wait; type coast guard; wait; wait", state="world-places")
+    check("the search finds the city's places by name",
+          found.get("places_first") == "National Coast Guard" and 0 < found.get("places_listed", 0) < 10)
+    starred = lab("run places-open; wait; type coast guard; wait; wait; run places-star; wait; run places-back; wait; "
+                  "run places-open; wait; wait", state="world-places")
+    check("a starred place comes right after the presets",
+          starred.get("places_open") is True and starred.get("places_listed", 0) > 1400
+          and starred.get("place_stars") == ["National Coast Guard"])
 
 
 def test_removing_the_levels_soldiers() -> None:
@@ -2959,7 +3004,7 @@ def main() -> int:
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
-             test_placing_a_new_actor, test_the_long_cast_list, test_giving_a_new_actor_up, test_the_catalogs_eye,
+             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,

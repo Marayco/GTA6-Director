@@ -41,6 +41,7 @@
 #include "core/key_picks.h"
 #include "core/keymap.h"
 #include "core/motion.h"
+#include "core/places.h"
 #include "core/ram_preview.h"
 #include "core/settings_io.h"
 #include "core/ui_layout.h"
@@ -310,6 +311,16 @@ struct MissionNow {
   bool held = false;   // it is held now (not while a mission is still being ended)
 };
 
+// A trip to a place (Host::GoToPlace): under way, and how the last one ended.
+struct TravelNow {
+  bool can = false;        // the host has places to go to
+  bool going = false;      // one is under way
+  std::string to;          // the place it goes to, or went to last
+  uint64_t ended = 0;      // trips ended so far: a new number is a new ending to tell
+  bool ok = false;         // the last one got there
+  std::string said;        // how it ended, as a sentence
+};
+
 // One of the game's full-screen notices (Host::NoticeState): it stops the game's scripts, and a film
 // that plays, until its key is pressed.
 struct NoticeNow {
@@ -469,6 +480,17 @@ class Host {
   // (the keys the notice wants, pressed for the game by the host).
   virtual NoticeNow NoticeState() const { return {}; }
   virtual void AnswerNotice() {}
+  // Places to go to (World > Go to a place; core/places.h): the presets first, then the city's named places.
+  // GoToPlace takes the camera there and puts the person's character on the ground under it (or on the water)
+  // over the frames to come, the world streaming in; TravelState tells how it goes. False, with the reason as a
+  // sentence, when it cannot go now.
+  virtual std::vector<Place> Places() const { return {}; }
+  virtual bool GoToPlace(const Place& place, std::string* error) {
+    (void)place;
+    *error = "There are no places to go to here";
+    return false;
+  }
+  virtual TravelNow TravelState() const { return {}; }
   // The outfits of an actor of the film, by its item; with item 0, of the person's own character.
   // An actor's choice is the film's (Item::outfit), and the host dresses its person by it.
   virtual OutfitNow Outfit(int item) const { return {}; }
@@ -716,6 +738,15 @@ class DirectorUi {
   // The list Select your actor shows when there are too many kinds for cards (catalog.cpp DrawCatalogList):
   // how many rows its search leaves, as of the last frame, and what is typed into the search.
   int catalog_listed() const { return static_cast<int>(catalog_rows_.size()); }
+  // Of kinds_, in the list's order (the starred first), and how many of them are starred.
+  const std::vector<int>& catalog_rows() const { return catalog_rows_; }
+  int catalog_starred() const { return catalog_starred_; }
+  // Go to a place: open, its rows in order (of places()), the one chosen, and its World page button.
+  bool places_open() const { return places_open_; }
+  const std::vector<Place>& places() const { return places_; }
+  const std::vector<int>& places_rows() const { return places_rows_; }
+  int places_index() const { return places_index_; }
+  const Rect& places_button() const { return places_button_; }
   const char* catalog_search() const { return catalog_filter_; }
   // Where the catalog stood in the last frame: the whole of it, the room its cards show in, and
   // the card of the one chosen as it is laid out (in that room when it is in view). Empty while
@@ -1188,6 +1219,28 @@ class DirectorUi {
   void SelectFromCatalog();
   void DrawCatalog();
   void DrawCatalogList(bool first);
+  // Starred people in Select your actor (core/stars.h): first in its list, the city's soldiers by default.
+  bool CastStarred(const SoldierKind& kind) const;
+  void ToggleCastStar(int index);
+  // places_ui.cpp: Go to a place, opened from the World page.
+  void OpenPlaces();
+  void ClosePlaces();
+  void DrawPlaces();
+  void DrawGoToPlace();
+  void WatchTravel();
+  void GoToChosenPlace();
+  bool PlaceStarred(const Place& place) const;
+  void TogglePlaceStar(int index);
+  std::vector<Place> places_;          // the host's, read when it first opens
+  bool places_open_ = false;
+  float places_age_ = 0;               // seconds since it opened
+  char places_filter_[64] = {};        // what was typed into its search
+  std::vector<int> places_rows_;       // of places_: the ones the search leaves, presets and starred first
+  int places_index_ = -1;              // of places_: the one chosen
+  int places_in_view_ = -1;            // the one last brought into view
+  Rect places_rect_;                   // where it stood in the last frame; empty while closed
+  Rect places_button_;                 // the World page's Go to a place, as drawn in the last frame
+  uint64_t travel_seen_ = ~0ull;       // the trips ended when the editor last looked (~0: not looked yet)
   void DrawBoothInPicture();
   bool catalog_open_ = false;
   int catalog_index_ = 0;              // of kinds_: the card chosen
@@ -1320,7 +1373,8 @@ class DirectorUi {
   int catalog_in_view_ = -1;           // the card last brought into view: of kinds_, -1 for none yet
   // With more kinds than cards can show, the catalog is a list to search (catalog.cpp DrawCatalogList).
   char catalog_filter_[64] = {};       // what was typed into its search
-  std::vector<int> catalog_rows_;      // of kinds_: the ones the search leaves, in their order
+  std::vector<int> catalog_rows_;      // of kinds_: the ones the search leaves, in their order, the starred first
+  int catalog_starred_ = 0;            // how many of them are starred
 
   // menus.cpp: the menus at the left of the top bar. DrawMenuBar returns where they end.
   float DrawMenuBar(ImVec2 pos, float height);
@@ -1710,6 +1764,7 @@ class DirectorUi {
   // anim_browser.cpp: the rows of the shelf's Favourites, Recent and Poses.
   void DrawShelfRows(float width);
   bool StarButton(const std::string& clip, ImVec2 centre, bool shown);   // true while the pointer is on it
+  bool StarMark(ImVec2 centre, bool starred, bool shown, const char* tip, bool* clicked);
   int actor_menu_item_ = 0;            // the actor the menu is for
   int actor_menu_shown_ = 0;           // and while it is open, as of the last frame
   ImVec2 actor_menu_at_;               // where the right click was

@@ -87,6 +87,7 @@
 #include "core/cast.h"
 #include "core/chord_reader.h"
 #include "core/film.h"
+#include "core/places.h"
 #include "core/keymap.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
@@ -1067,7 +1068,8 @@ class LabHost : public ui::Host {
       kind.id = 0x4001 + static_cast<uint64_t>(i);
       kind.name = "Extra " + std::to_string(i + 1);
       kind.kit = "Lab/Extras/Extra_" + std::to_string(i + 1);
-      kind.group = "Extras";
+      // Every twentieth is one of the city's soldiers, whom Select your actor stars until told otherwise.
+      kind.group = (i + 1) % 20 == 0 ? "Military & Coast Guard" : "Extras";
       kind.ready = true;
       kinds.push_back(kind);
     }
@@ -1118,6 +1120,37 @@ class LabHost : public ui::Host {
     return now;
   }
   bool clear_refused_ = false;   // the stand-in is at work on something else: it takes no request
+  // "world-places": the stand-in has the places the plugin carries (data/places.txt), and a trip to one ends at
+  // once; `travelled_` is the last one gone to.
+  bool places_can_ = false;
+  std::string travelled_;
+  uint64_t trips_ = 0;
+  std::vector<Place> Places() const override {
+    if (!places_can_) return {};
+    const HRSRC found = FindResourceW(nullptr, L"PLACES", MAKEINTRESOURCEW(10));   // RT_RCDATA
+    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    if (!bytes) return {};
+    return ParsePlaces(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+  }
+  bool GoToPlace(const Place& place, std::string* error) override {
+    if (!places_can_) {
+      *error = "There are no places to go to here";
+      return false;
+    }
+    travelled_ = place.name;
+    ++trips_;
+    return true;
+  }
+  ui::TravelNow TravelState() const override {
+    ui::TravelNow now;
+    now.can = places_can_;
+    now.to = travelled_;
+    now.ended = trips_;
+    now.ok = true;
+    if (!travelled_.empty()) now.said = "At " + travelled_ + ".";
+    return now;
+  }
   bool mission_can_ = false;     // the stand-in's game has a mission that can be held
   ui::MissionNow MissionState() const override {
     ui::MissionNow now;
@@ -1630,6 +1663,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "world-level-refused") host->clear_refused_ = true;
   // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
   if (state == "world-mission") host->mission_can_ = true;
+  if (state == "world-places") host->places_can_ = host->mission_can_ = true;
   // "world-notice": the game shows notices, one is up, and the person has answering switched off (so
   // the chip has its button). "world-notice-answered": answering is on, as it is at first.
   if (state == "world-notice" || state == "world-notice-answered") {
@@ -2647,6 +2681,22 @@ int wmain(int argc, wchar_t** argv) {
           char sizes[96];
           std::snprintf(sizes, sizeof sizes, "[%.0f,%.0f,%.0f]", static_cast<double>(kept.panels.left),
                         static_cast<double>(kept.panels.right), static_cast<double>(kept.panels.timeline));
+          // The places starred, as the settings keep them.
+          std::string place_stars;
+          for (const std::string& name : kept.place_stars) place_stars += (place_stars.empty() ? "\"" : ",\"") + name + "\"";
+          // The name of the first place Go to a place lists (the presets, then the starred), "" for none.
+          std::string first_place;
+          if (!editor.places_rows().empty()) {
+            const size_t at = static_cast<size_t>(editor.places_rows().front());
+            if (at < editor.places().size()) first_place = editor.places()[at].name;
+          }
+          // The kit of the first one Select your actor lists (the starred come first), "" for none.
+          std::string first_listed;
+          if (!editor.catalog_rows().empty()) {
+            const std::vector<ui::SoldierKind> listed = host.SoldierKinds();
+            const size_t at = static_cast<size_t>(editor.catalog_rows().front());
+            if (at < listed.size()) first_listed = listed[at].kit;
+          }
           int cameras = 0;
           for (const Item& item : document.shot().items) cameras += item.kind == ItemKind::Camera ? 1 : 0;
           const std::string panels = ",\"dpi\":" + std::to_string(options.dpi) + ",\"cameras\":" + std::to_string(cameras) +
@@ -2656,6 +2706,14 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"top_at\":" + place(laid.top) + ",\"cursor\":\"" + CursorName(ImGui::GetMouseCursor()) +
                                      "\",\"catalog_listed\":" + std::to_string(editor.catalog_listed()) +
                                      ",\"catalog_search\":\"" + editor.catalog_search() + "\"" +
+                                     ",\"catalog_starred\":" + std::to_string(editor.catalog_starred()) +
+                                     ",\"catalog_first\":\"" + first_listed + "\"" +
+                                     ",\"places_open\":" + (editor.places_open() ? "true" : "false") +
+                                     ",\"places_listed\":" + std::to_string(editor.places_rows().size()) +
+                                     ",\"places_first\":\"" + first_place + "\"" +
+                                     ",\"places_button_at\":" + place(editor.places_button()) +
+                                     ",\"travelled\":\"" + host.travelled_ + "\"" +
+                                     ",\"place_stars\":[" + place_stars + "]" +
                                      ",\"outfit_at\":" + place(editor.outfit_list()) +
                                      ",\"performing\":" + std::to_string(host.performing_) + ",\"duo\":" + host.DuoJson() +
                                      ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";

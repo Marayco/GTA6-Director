@@ -534,6 +534,7 @@ void Step(Session* session, float seconds) {
   view.roll = session->pose.roll;
   view.fov = session->fov;
   game::camera::Set(view);
+  game::camera::KeepUp(view);
   // The world is loaded around the camera, and the player stays where the flight found him.
   game::Focus(view.position);
   game::Freeze(game::Player(), true);

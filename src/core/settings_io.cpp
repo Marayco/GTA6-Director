@@ -76,6 +76,13 @@ std::string SettingsToText(const Settings& settings) {
   }
   root.Set("panels", std::move(panels));
   root.Set("shelf", ShelfValue(settings.shelf));
+  const auto names = [](const std::vector<std::string>& list) {
+    json::Value out = json::Value::Array();
+    for (const std::string& one : list) out.Push(json::Value::String(one));
+    return out;
+  };
+  if (settings.cast_stars_set) root.Set("cast_stars", names(settings.cast_stars));
+  root.Set("place_stars", names(settings.place_stars));
   json::Value keys = json::Value::Object();
   for (const KeyBinding& binding : settings.keys.bindings()) {
     json::Value chords = json::Value::Array();
@@ -140,6 +147,22 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     }
   }
   if (const json::Value* shelf = root.Find("shelf")) ReadShelf(*shelf, &read.shelf);
+  // Starred people and places: names, each once; what is no name is passed over.
+  const auto names = [](const json::Value& list) {
+    std::vector<std::string> read_names;
+    for (const json::Value& one : list.items()) {
+      if (!one.is_string() || one.as_string().empty()) continue;
+      if (std::find(read_names.begin(), read_names.end(), one.as_string()) != read_names.end()) continue;
+      if (read_names.size() >= kMostStars) break;
+      read_names.push_back(one.as_string());
+    }
+    return read_names;
+  };
+  if (const json::Value* stars = root.Find("cast_stars"); stars && stars->is_array()) {
+    read.cast_stars = names(*stars);
+    read.cast_stars_set = true;
+  }
+  if (const json::Value* stars = root.Find("place_stars"); stars && stars->is_array()) read.place_stars = names(*stars);
   if (const json::Value* accent = root.Find("accent"); accent && accent->is_string()) {
     uint32_t rgb = 0;
     if (ParseAccent(accent->as_string(), &rgb)) read.accent = rgb;

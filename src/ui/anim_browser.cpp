@@ -626,18 +626,11 @@ void DirectorUi::DrawClipRow(const AnimInfo& clip, size_t index, int r, float wi
 // A clip's star, centred at `centre` (drawn only when `shown`): a click stars it or takes its star
 // away, kept with the settings at once. True while the pointer is on it.
 bool DirectorUi::StarButton(const std::string& clip, ImVec2 centre, bool shown) {
-  const float size = px(24);
-  const ImVec2 back = ImGui::GetCursorScreenPos();
-  ImGui::SetCursorScreenPos(ImVec2(centre.x - size * 0.5f, centre.y - size * 0.5f));
-  const bool clicked = ImGui::InvisibleButton("##star", ImVec2(size, size));
-  const bool hovered = ImGui::IsItemHovered();
-  ImGui::SetCursorScreenPos(back);
   const bool starred = IsFavourite(settings_.shelf, clip);
-  if (shown || hovered) {
-    DrawIcon(ImGui::GetWindowDrawList(), starred ? Icon::Star : Icon::StarOutline, centre, px(15),
-             starred ? color::Accent() : hovered ? color::kText : color::kTextFaint);
-  }
-  if (hovered) Tooltip(starred ? "Take its star away" : "Star it: it is kept under Favourites, at the top of the folders", {});
+  bool clicked = false;
+  const bool hovered = StarMark(centre, starred, shown,
+                                starred ? "Take its star away" : "Star it: it is kept under Favourites, at the top of the folders",
+                                &clicked);
   if (clicked) {
     Settings next = settings_;
     const bool now = ToggleFavourite(&next.shelf, clip);
@@ -645,6 +638,23 @@ bool DirectorUi::StarButton(const std::string& clip, ImVec2 centre, bool shown) 
     Notify(now ? TitleOf(clip) + " is starred: Favourites, at the top of the folders." : TitleOf(clip) + " is not starred now.",
            now ? 1 : 0);
   }
+  return hovered;
+}
+
+// A star centred at `centre`, lit when `starred`, drawn only when `shown` or under the pointer; `tip` under the
+// pointer. `*clicked` when it was clicked; true while the pointer is on it. What a click does is the caller's.
+bool DirectorUi::StarMark(ImVec2 centre, bool starred, bool shown, const char* tip, bool* clicked) {
+  const float size = px(24);
+  const ImVec2 back = ImGui::GetCursorScreenPos();
+  ImGui::SetCursorScreenPos(ImVec2(centre.x - size * 0.5f, centre.y - size * 0.5f));
+  *clicked = ImGui::InvisibleButton("##star", ImVec2(size, size));
+  const bool hovered = ImGui::IsItemHovered();
+  ImGui::SetCursorScreenPos(back);
+  if (shown || hovered) {
+    DrawIcon(ImGui::GetWindowDrawList(), starred ? Icon::Star : Icon::StarOutline, centre, px(15),
+             starred ? color::Accent() : hovered ? color::kText : color::kTextFaint);
+  }
+  if (hovered) Tooltip(tip, {});
   return hovered;
 }
 
