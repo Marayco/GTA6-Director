@@ -537,9 +537,13 @@ VehicleMover MoverOf(const std::string& path) {
 bool CityDrivenKind(const std::string& path) {
   VehicleKind kind;
   if (!ParseVehicleKind(path, &kind)) return false;
-  const VehicleMover mover = MoverOf(kind);
-  return mover == VehicleMover::Ground || mover == VehicleMover::Water ||
-         (mover == VehicleMover::Air && kind.group == VehicleGroup::Helicopters);
+  return MoverOf(kind) != VehicleMover::Fixed;
+}
+
+bool IsCityDrone(const std::string& path) {
+  VehicleKind kind;
+  if (!IsCityPath(path) || !ParseVehicleKind(path, &kind) || kind.group != VehicleGroup::Planes) return false;
+  return VehicleSizeOf(path).length < kCityDroneLongest;
 }
 
 void VehicleAttitude(float heading, float pitch, float bank, float out[4]) {

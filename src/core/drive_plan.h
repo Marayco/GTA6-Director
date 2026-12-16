@@ -44,9 +44,13 @@ struct DriveTiming {
   float bank_cap = 0.0f;
   float cruise_lean = 0.0f;
   bool climbs = false;
+  // A first drive at speed where it begins sets off at its first point's height over the mark, when that is
+  // higher, and the vehicle waits there for it: the city's planes, which are put down on the ground and drawn
+  // a flight in the air (a war game's jet sets off from its mark, climbing at speed).
+  bool starts_aloft = false;
 };
 // The timing of the kind a vehicle's kit path names (Item::kit): tanks their own, every other vehicle on
-// the ground a car's, helicopters, jets, boats and drones each theirs. A gun (VehicleMover::Fixed) never
+// the ground a car's, helicopters, jets (and the city's planes, slower), boats and drones each theirs. A gun (VehicleMover::Fixed) never
 // moves: its timing is a car's, but it has no track (BakeDrives).
 DriveTiming DriveTimingOf(const std::string& path);
 // The speed a drive goes at (m/s): its own inside its kind's range, its kind's cruise when it asks none

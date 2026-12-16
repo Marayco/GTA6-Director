@@ -210,7 +210,10 @@ std::vector<FilmVehicle> FilmVehicles();
 // editor edits them in the film itself.
 bool AddVehicleCue(int item, int frame, std::string* error);
 bool RemoveVehicleCue(int item, int frame, std::string* error);
-bool AddDrive(int item, const Drive& drive, std::string* error);
+// A drawn drive for a vehicle of the film, one undo step. `rolling`: the drive is at speed where it begins (1),
+// where it ends (2), both (3) or neither (0); -1 for what its kind's new drives have (a plane's both, as the
+// editor draws them).
+bool AddDrive(int item, const Drive& drive, int rolling, std::string* error);
 // By command: the film's actor `actor` on a seat of the film's vehicle `vehicle` (core/ride.h: 0 the
 // driver's) from frame `from` on, until frame `until` (below 0: to the end); a vehicle of 0 puts it on foot.
 // And who rides where, for the film's state.

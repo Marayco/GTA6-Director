@@ -62,6 +62,12 @@ DriveTiming Row(VehicleMover mover, float cruise, float slowest, float fastest, 
 
 bool IsTakeDrive(const Drive& drive) { return drive.take.size() >= 2; }
 
+// Whether a first drive from `mark` sets off in the air (DriveTiming::starts_aloft).
+bool SetsOffAloft(const DriveTiming& timing, const Drive& drive, const WalkPoint& mark) {
+  return timing.starts_aloft && drive.rolling_start && !IsTakeDrive(drive) && !drive.points.empty() &&
+         drive.points.front()[1] > mark[1];
+}
+
 bool FliesDirect(const DriveTiming& timing) { return timing.mover == VehicleMover::Air && !timing.climbs; }
 
 // --- the run ---
@@ -556,6 +562,13 @@ DriveTiming DriveTimingOf(const std::string& path) {
   if (known && kind.group == VehicleGroup::Tanks) return Row(VehicleMover::Ground, 8, 1, 19, 1.5f, 3, false, 0, 0, false);
   if (known && kind.group == VehicleGroup::Helicopters) return Row(VehicleMover::Air, 20, 0.5f, 80, 2.5f, 2.5f, false, 30, 14, false);
   if (known && kind.group == VehicleGroup::Jets) return Row(VehicleMover::Air, 120, 60, 300, 8, 8, true, 60, 0, true);
+  // The city's planes fly as the war's jets do, slower; its drones (planes in its list, a metre long at most)
+  // as a drone.
+  if (known && kind.group == VehicleGroup::Planes && !IsCityDrone(path)) {
+    DriveTiming plane = Row(VehicleMover::Air, 40, 15, 120, 5, 5, true, 45, 0, true);
+    plane.starts_aloft = true;
+    return plane;
+  }
   const DriveTiming car = Row(VehicleMover::Ground, 14, 1, 33, 3, 6, false, 0, 0, false);
   switch (MoverOf(path)) {
     case VehicleMover::Water: return Row(VehicleMover::Water, 10, 1, 20, 2, 3, false, 0, 0, false);
@@ -692,6 +705,7 @@ std::vector<DriveBlock> DriveBlocks(const Item& item, int fps) {
   for (const Drive& drive : item.drives) {
     DriveBlock block;
     block.start = drive.start;
+    if (&drive == &item.drives.front() && SetsOffAloft(timing, drive, at)) at[1] = drive.points.front()[1];
     block.from = at;
     block.from_heading = facing;
     if (IsTakeDrive(drive)) {
@@ -1105,6 +1119,8 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       plan.drive = &item.drives[k];
       plan.block = blocks[k];
       plan.take = IsTakeDrive(item.drives[k]);
+      // A plane that sets off in the air waits there for its flight (DriveBlocks moved its start up).
+      if (k == 0 && plan.block.from[1] > MarkOf(item)[1]) v.mark.position[1] = plan.block.from[1] + kVehicleRest;
       if (!plan.take) {
         plan.way = WayForDrive(plan.block.from, plan.block.from_heading, *plan.drive, v.timing, v.size.length);
         plan.run = RunOf(item.drives[k], v.timing);

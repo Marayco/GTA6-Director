@@ -4712,7 +4712,7 @@ bool RemoveVehicleCue(int item, int frame, std::string* error) {
   return true;
 }
 
-bool AddDrive(int item, const Drive& drive, std::string* error) {
+bool AddDrive(int item, const Drive& asked, int rolling, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   const Item* vehicle = VehicleItem(item);
@@ -4720,14 +4720,18 @@ bool AddDrive(int item, const Drive& drive, std::string* error) {
     *error = "the film has no vehicle " + std::to_string(item);
     return false;
   }
-  if (drive.points.empty()) {
+  if (asked.points.empty()) {
     *error = "a drive needs a point";
     return false;
   }
   if (!DrivenKind(vehicle->kit)) {
-    *error = "only vehicles on wheels, boats and helicopters have drives so far";
+    *error = "this vehicle has no drives";
     return false;
   }
+  Drive drive = asked;
+  const Drive own = NewDrive(DriveTimingOf(vehicle->kit));
+  drive.rolling_start = rolling < 0 ? own.rolling_start : (rolling & 1) != 0;
+  drive.rolling_end = rolling < 0 ? own.rolling_end : (rolling & 2) != 0;
   const int fps = std::max(1, g_doc->film().fps);
   Item changed = *vehicle;
   PlaceDrive(&changed, drive, fps);

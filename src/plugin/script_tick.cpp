@@ -9,6 +9,7 @@
 #include <mutex>
 #include <vector>
 
+#include "core/thread_choice.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
@@ -93,10 +94,12 @@ bool Elected(int64_t frame, int64_t thread) {
     it->last = frame;
   }
   if (frame - g_elect_start < kElectFrames || g_seen.empty()) return false;
-  const auto best = std::max_element(g_seen.begin(), g_seen.end(), [](const Seen& x, const Seen& y) {
-    return x.frames != y.frames ? x.frames < y.frames : x.id > y.id;
-  });
-  g_chosen = best->id;
+  // The game's flow (thread 2) over one that called a frame or two more (core/thread_choice.h).
+  std::vector<ThreadCalls> calls;
+  calls.reserve(g_seen.size());
+  for (const Seen& s : g_seen) calls.push_back({s.id, s.frames});
+  g_chosen = ElectedThread(calls);
+  const auto best = std::find_if(g_seen.begin(), g_seen.end(), [](const Seen& s) { return s.id == g_chosen; });
   g_chosen_seen = frame;
   log::Line("tick: running in game script thread %lld (it called on %lld of %lld frames; %zu threads seen)",
             static_cast<long long>(g_chosen), static_cast<long long>(best->frames),

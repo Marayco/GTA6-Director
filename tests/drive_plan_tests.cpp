@@ -36,6 +36,8 @@ const std::string kJet = kRoot + "Planes/Vehicle_F16_SP";
 const std::string kBoat = kRoot + "Exotics/Vehicle_RHIB_SP";
 const std::string kDrone = kRoot + "Exotics/Vehicle_Drone_SP";
 const std::string kGun = kRoot + "Stationary/Vehicle_M2MG_SP";
+const std::string kCityPlane = "Vehicles/Planes/duster/Duster";
+const std::string kCityDrone = "Vehicles/Planes/dzy80/DZY 80";
 
 double Wrapped(double a) { return std::remainder(a, 2 * kPi); }
 
@@ -235,6 +237,16 @@ void EachKindHasItsTiming() {
   CHECK_NEAR(drone.bank_cap, 20 * kDegree, 1e-5);
   CHECK(DriveTimingOf(kGun).mover == VehicleMover::Fixed);
   CHECK(DriveTimingOf("").mover == VehicleMover::Ground && DriveTimingOf("").cruise == 14.0f);
+  // The city's planes fly as jets do (in flight at both ends, climbing nose up), slower; its drones as drones.
+  // Fails if a plane flies a drone's 8 m/s, or a DZY 80 a plane's 40.
+  KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||8.61|10.60\nPlanes|dzy80|DZY 80|||0.23|0.23\n"));
+  const DriveTiming plane = DriveTimingOf(kCityPlane);
+  CHECK(plane.mover == VehicleMover::Air && plane.cruise == 40.0f && plane.slowest == 15.0f && plane.fastest == 120.0f);
+  CHECK(plane.rolling && plane.climbs && plane.accel == 5.0f);
+  CHECK_NEAR(plane.bank_cap, 45 * kDegree, 1e-5);
+  const DriveTiming small = DriveTimingOf(kCityDrone);
+  CHECK(small.mover == VehicleMover::Air && small.cruise == 8.0f && !small.rolling && !small.climbs);
+  KnowVehicleSizes({});
 
   Drive drive;
   CHECK(DriveSpeed(drive, tank) == 8.0f);
@@ -760,6 +772,36 @@ void BuriedFlightStart() {
   jet.position[1] = field(0, 0);
   const auto valid = TrackOf(BakeDrives({jet}, 60, WorldOver({jet}, 60, field)), 8);
   CHECK(valid && std::fabs(TrackAt(*valid, 0).position[1] - field(0, 0) - kVehicleRest) < 1e-4);
+}
+
+// One of the city's planes, put down on the ground with a flight drawn in the air, sets off in the air over its
+// mark at its flight's first height, level and at speed, and waits up there before; without a rolling start it
+// sets off from its mark. Fails if a plane is launched off the ground at its cruising speed (as a war game's jet
+// still is).
+void ACityPlaneSetsOffInTheAir() {
+  KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||8.61|10.60\n"));
+  Item plane = Vehicle(4, kCityPlane, 0, 4, 0, 0);
+  plane.drives = {Through(60, {{0, 50, -200}, {0, 60, -400}})};
+  plane.drives[0].rolling_start = plane.drives[0].rolling_end = true;
+  const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives({plane}, 60, DriveWorld{}), 4);
+  CHECK(track);
+  if (track) {
+    CHECK_NEAR(TrackAt(*track, 0).position[1], 50 + kVehicleRest, 1e-4);   // waiting up there
+    CHECK_NEAR(TrackAt(*track, 0).position[2], 0, 1e-4);                   // over its mark
+    CHECK_NEAR(TrackAt(*track, 60).position[1], 50 + kVehicleRest, 1e-4);
+    CHECK_NEAR(TrackAt(*track, 75).position[1], 50 + kVehicleRest, 0.05);  // level, at 40 m/s
+    CHECK(TrackAt(*track, 90).position[2] < -15);
+    CHECK(std::fabs(TrackAt(*track, 90).pitch) < 2 * kDegree);
+  }
+  plane.drives[0].rolling_start = false;
+  const std::shared_ptr<const DriveTrack> rolled = TrackOf(BakeDrives({plane}, 60, DriveWorld{}), 4);
+  CHECK(rolled && std::fabs(TrackAt(*rolled, 60).position[1] - (4 + kVehicleRest)) < 1e-4);
+  Item jet = Vehicle(5, kJet, 0, 4, 0, 0);
+  jet.drives = {Through(0, {{0, 50, -200}})};
+  jet.drives[0].rolling_start = jet.drives[0].rolling_end = true;
+  const std::shared_ptr<const DriveTrack> launched = TrackOf(BakeDrives({jet}, 60, DriveWorld{}), 5);
+  CHECK(launched && std::fabs(TrackAt(*launched, 0).position[1] - (4 + kVehicleRest)) < 1e-4);
+  KnowVehicleSizes({});
 }
 
 // A jet climbs nose up and dives nose down along its path; a boat keeps level on its points. Fails if a
@@ -1352,6 +1394,7 @@ int main() {
   AHelicopterDoesNotStartByFlyingAwayFromItsRoute();
   AJetPitchesWithItsClimb();
   BuriedFlightStart();
+  ACityPlaneSetsOffInTheAir();
   TheTrackBetweenFrames();
   TheTrackSaysHowFastItGoes();
   TheTrackSteersIntoCorners();

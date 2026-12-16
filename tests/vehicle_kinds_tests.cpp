@@ -221,15 +221,16 @@ void ACityVehicleHasItsMoverAndItsSize() {
   CHECK(MoverOf("Vehicles/Boats/dinghy/Dinghy") == VehicleMover::Water);
   CHECK(MoverOf("Vehicles/Helicopters/maverick/Maverick") == VehicleMover::Air);
   CHECK(MoverOf("Vehicles/Planes/dodo/Dodo") == VehicleMover::Air);
-  // What the game takes along a drawn drive: wheels and helicopters, not yet boats or planes. Fails if a plane
-  // is offered a drive it would fly as a drone, or a boat one on the sea's bottom.
+  // What the game takes along a drawn drive: every city vehicle (wheels, boats, helicopters, planes). Fails if
+  // one of them is refused a drive.
   CHECK(CityDrivenKind("Vehicles/Coupes & Sedans/lowline/Lowline"));
   CHECK(CityDrivenKind("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7"));
   CHECK(CityDrivenKind("Vehicles/Motorcycles & Bicycles/bati/Bati 801"));
   CHECK(CityDrivenKind("Vehicles/Helicopters/maverick/Maverick"));
-  CHECK(!CityDrivenKind("Vehicles/Planes/dodo/Dodo"));
+  CHECK(CityDrivenKind("Vehicles/Planes/dodo/Dodo"));
   CHECK(CityDrivenKind("Vehicles/Boats/dinghy/Dinghy"));
   CHECK(!CityDrivenKind(""));
+  CHECK(!CityDrivenKind(kRoot + "Stationary/Vehicle_M2MG_SP"));   // the war game's gun stays put
 
   const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(kCityList);
   CHECK_EQ(sizes.size(), 5u);   // tempesta, lowline, riot, dinghy, maverick: once each
@@ -245,6 +246,14 @@ void ACityVehicleHasItsMoverAndItsSize() {
   CHECK(bike.length > 1.5f && bike.length < 3.0f && bike.width < 1.2f);   // not in the list: a bike's typical size
   // The war game's sizes are its own, list or no list.
   CHECK(Close(VehicleSizeOf(kRoot + "CombatGround/Vehicle_Abrams_SP").length, 9.8f));
+  // The list's drones are among its planes: a plane shorter than 3 m is one. Fails if a Dodo flies as a drone,
+  // or a DZY 80 as a plane.
+  KnowVehicleSizes(ParseVehicleSizes("Planes|dzy80|DZY 80|||0.23|0.23\nPlanes|dodo|Dodo|||11.53|14.77\n"));
+  CHECK(IsCityDrone("Vehicles/Planes/dzy80/DZY 80"));
+  CHECK(!IsCityDrone("Vehicles/Planes/dodo/Dodo"));
+  CHECK(!IsCityDrone("Vehicles/Planes/shamal/Shamal"));   // not in that list: a plane's typical size
+  CHECK(!IsCityDrone("Vehicles/Coupes & Sedans/lowline/Lowline"));
+  CHECK(!IsCityDrone(kRoot + "Exotics/Vehicle_Drone_SP"));  // the war game's drone is its own
   KnowVehicleSizes({});
   CHECK(ParseVehicleSizes("Super|x|X|||0|2\nSuper|y|Y|||abc|2\nSuper|z|Z||\n").empty());
 }

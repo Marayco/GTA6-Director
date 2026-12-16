@@ -54,12 +54,14 @@ const char* NameOf(const Document& doc, int id) {
   return "something";
 }
 
-// The height a new flight of this kind is drawn at: a helicopter's 30 m, a jet's 150 m, a drone's 5 m.
+// The height a new flight of this kind is drawn at: a helicopter's 30 m, a jet's 150 m, one of the city's
+// planes 60 m, a drone's 5 m.
 float FlightHeightOf(const std::string& kit) {
   VehicleKind kind;
   if (ParseVehicleKind(kit, &kind)) {
     if (kind.group == VehicleGroup::Jets) return 150.0f;
     if (kind.group == VehicleGroup::Helicopters) return 30.0f;
+    if (kind.group == VehicleGroup::Planes && !IsCityDrone(kit)) return 60.0f;
   }
   return 5.0f;
 }
