@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "core/drive.h"
 #include "core/path_preview.h"
 #include "core/walk_plan.h"
 #include "plugin/record.h"
@@ -178,6 +179,30 @@ bool RemoveActor(int item, std::string* error);
 // with the walk tool; its walks are settled as the editor settles them. And all its walks go.
 bool AddWalk(int item, const Walk& walk, std::string* error);
 bool ClearWalks(int item, std::string* error);
+// By command: a vehicle of the film's (a model of data/vehicles.txt, its plain version) on the ground at
+// `place`, facing `degrees`; its item, 0 with the reason. The film's vehicle `item` gets a drive through
+// the points, as drawn with the drive tool, settled among its drives; all its drives go; it goes itself.
+int AddVehicle(const std::string& model, const float place[3], float degrees, std::string* error);
+// The film's vehicles as they stand in the shot, for `film state`: each with its drives.
+struct FilmDrive {
+  std::string name;
+  int start = 0;      // frames
+  int frames = 0;
+  double metres = 0;
+  bool take = false;  // a recording, not a drawn one
+};
+struct FilmVehicle {
+  int item = 0;
+  std::string name;
+  uint64_t vehicle = 0;   // the fleet's id (`car list`); 0 while the game makes it
+  float position[3] = {};
+  float heading = 0;      // degrees
+  std::vector<FilmDrive> drives;
+};
+std::vector<FilmVehicle> FilmVehicles();
+bool AddDrive(int item, const Drive& drive, std::string* error);
+bool ClearDrives(int item, std::string* error);
+bool RemoveVehicle(int item, std::string* error);
 // By command: a light of the film's own (core/own_light.h) at `place`, or in front of the camera for
 // none; its item, 0 with `error`. And what one is like: `what` is "on" or "off" (a key at the
 // playhead), "move" (three numbers), "colour" (a name or six hex digits), "bright" (0 to 100),

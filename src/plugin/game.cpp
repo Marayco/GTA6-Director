@@ -30,6 +30,8 @@ constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, 
 constexpr uint64_t kSetEntityVelocity = 0x91692E90E3664484ull;      // (entity, velocity)
 constexpr uint64_t kSetEntityAngularVelocity = 0x6C024422F1CAC1EAull;   // (entity, spin)
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
+constexpr uint64_t kSetEntityCollision = 0xF6BAC47309907DF6ull;
+constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
 constexpr uint64_t kDeleteVehicle = 0x73B58F071DF56F62ull;
@@ -263,6 +265,15 @@ void SetSpin(const Entity& entity, const float spin[3]) {
 
 void Show(const Entity& entity, bool visible) {
   if (entity.valid()) Call(id::kSetEntityVisible, Args().E(entity).B(visible));
+}
+
+void Ghost(const Entity& entity, bool gone) {
+  if (!entity.valid()) return;
+  Call(id::kSetEntityVisible, Args().E(entity).B(!gone));
+  // As Kerosene calls it: both on or both off, the last value false.
+  Call(id::kSetEntityCollision, Args().E(entity).B(!gone).B(!gone).B(false));
+  Call(id::kFreezeEntityPosition, Args().E(entity).B(gone));
+  Call(id::kSetEntityInvincible, Args().E(entity).B(gone));
 }
 
 uint64_t ModelOf(const Entity& entity) {

@@ -486,6 +486,9 @@ class Host {
   // What a game may not have for its vehicles yet: going along drives drawn in the picture, and
   // blowing up at a cue. The editor leaves out what it cannot have.
   virtual bool CanDrive() const { return true; }
+  // Whether a vehicle of this kind (an item's kit) can be given a drive, in a game that has drives: one
+  // whose drives are the game's own physics may have them for some ways of moving only.
+  virtual bool CanDriveKind(const std::string& kit) const { return true; }
   virtual bool CanBlowUp() const { return true; }
   virtual std::vector<VehicleKind> VehicleKinds() const { return {}; }
   virtual FilmVehicleNow FilmVehicle(int item) const { return {}; }

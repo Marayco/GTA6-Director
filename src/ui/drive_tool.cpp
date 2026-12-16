@@ -206,6 +206,10 @@ void DirectorUi::StartDriveTool(int item_id) {
     Notify("Add a vehicle first: a drive is a vehicle's.", 2);
     return;
   }
+  if (!host_->CanDriveKind(vehicle->kit)) {
+    Notify("Only vehicles on wheels have drives in this game so far: this one stays where it is put.", 2);
+    return;
+  }
   const VehicleMover mover = DriveTimingOf(vehicle->kit).mover;
   if (mover == VehicleMover::Fixed) {
     Notify(vehicle->name + " stays where it is put: a gun has no drives.", 2);
@@ -833,6 +837,8 @@ void DirectorUi::DrawDriveSection(int item_id) {
   FollowDrawnDrive();
   const Item* found = VehicleOf(*doc_, item_id);
   if (!found) return;
+  // A kind with no drives of its own still shows one it has (a recording of the person at its wheel).
+  if (found->drives.empty() && !host_->CanDriveKind(found->kit)) return;
   const Item vehicle = *found;   // a copy: the edits below change the document it lies in
   const DriveTiming timing = DriveTimingOf(vehicle.kit);
   const bool air = timing.mover == VehicleMover::Air;

@@ -69,6 +69,11 @@ bool Origin(const Entity& entity, float position[3]);
 void SetVelocity(const Entity& entity, const float velocity[3]);
 void SetSpin(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
+// Out of the scene without leaving it, as Kerosene hides the player's character: not drawn, met by
+// nothing, held where it stands and not to be hurt; and back. Only hidden, the person's character was
+// still a body in the scene: a film vehicle driven over it killed it and the game took the person to
+// a hospital, with its fades and its mission's start (2026-12-16).
+void Ghost(const Entity& entity, bool gone);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.

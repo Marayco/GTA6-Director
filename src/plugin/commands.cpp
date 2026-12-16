@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/drive_plan.h"
 #include "core/walk_plan.h"
 #include "core/export_settings.h"
 #include "core/image_file.h"
@@ -1472,6 +1473,33 @@ std::string FilmReply() {
                 .Done();
   }
   cast += "]";
+  std::string vehicles = "[";
+  first = true;
+  for (const director::FilmVehicle& vehicle : director::FilmVehicles()) {
+    if (!first) vehicles += ",";
+    first = false;
+    std::string drives = "[";
+    for (size_t i = 0; i < vehicle.drives.size(); ++i) {
+      const director::FilmDrive& drive = vehicle.drives[i];
+      drives += (i ? "," : "") + Reply()
+                                     .Str("name", drive.name)
+                                     .U64("start", static_cast<uint64_t>(std::max(0, drive.start)))
+                                     .U64("frames", static_cast<uint64_t>(std::max(0, drive.frames)))
+                                     .Raw("metres", Number(static_cast<float>(drive.metres)))
+                                     .Bool("take", drive.take)
+                                     .Done();
+    }
+    drives += "]";
+    vehicles += Reply()
+                    .U64("item", static_cast<uint64_t>(vehicle.item))
+                    .Str("name", vehicle.name)
+                    .U64("vehicle", vehicle.vehicle)
+                    .Raw("position", Floats(vehicle.position, 3))
+                    .Raw("heading", Number(vehicle.heading))
+                    .Raw("drives", drives)
+                    .Done();
+  }
+  vehicles += "]";
   return Reply()
       .Bool("ok", true)
       .U64("fps", static_cast<uint64_t>(s.fps))
@@ -1489,6 +1517,7 @@ std::string FilmReply() {
       .Raw("keys", keys)
       .U64("actors", static_cast<uint64_t>(s.actors))
       .Raw("cast", cast)
+      .Raw("vehicles", vehicles)
       .Raw("world_speed", Number(s.world_speed))
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
@@ -1545,7 +1574,8 @@ std::string FilmCommand(const Tokens& t) {
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
-      "walk <item> off | light add [<x> <y> <z>] | "
+      "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] <x> <y> <z> [...] | "
+      "drive <item> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1630,7 +1660,36 @@ std::string FilmCommand(const Tokens& t) {
       return protocol::Error(error);
     }
   } else if (verb == "remove" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
-    if (!director::RemoveActor(static_cast<int>(number), &error)) return protocol::Error(error);
+    std::string not_a_vehicle;
+    if (!director::RemoveVehicle(static_cast<int>(number), &not_a_vehicle) &&
+        !director::RemoveActor(static_cast<int>(number), &error)) {
+      return protocol::Error("the film has no actor and no vehicle " + t[2]);
+    }
+  } else if (verb == "car" && (t.size() == 6 || t.size() == 7)) {
+    // film car <model> <x> <y> <z> [degrees]
+    float place[3], degrees = 0;
+    if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
+    if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
+  } else if (verb == "drive" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
+    if (!director::ClearDrives(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "drive" && t.size() >= 7 && protocol::ParseU64(t[2], &number)) {
+    // film drive <item> <start> [speed <m/s>] [curve <0..1>] <x> <y> <z> [...]
+    uint64_t start = 0;
+    if (!protocol::ParseU64(t[3], &start)) return protocol::Error(usage);
+    Drive drive = NewDrive(DriveTimingOf(std::string()));
+    drive.start = static_cast<int>(start);
+    size_t at = 4;
+    while (at + 1 < t.size() && (t[at] == "speed" || t[at] == "curve")) {
+      if (!ParseNumber(t[at + 1], t[at] == "speed" ? &drive.speed : &drive.curve)) return protocol::Error(usage);
+      at += 2;
+    }
+    if (t.size() <= at || (t.size() - at) % 3 != 0) return protocol::Error(usage);
+    for (; at + 2 < t.size(); at += 3) {
+      float p[3];
+      if (!ParseFloats(t, at, p, 3)) return protocol::Error(usage);
+      drive.points.push_back({p[0], p[1], p[2]});
+    }
+    if (!director::AddDrive(static_cast<int>(number), drive, &error)) return protocol::Error(error);
   } else if (verb == "scene" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
     std::string words;
     for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];

@@ -874,11 +874,14 @@ bool MoveTo(const float position[3], const float* angles, std::string* error) {
   }
   // A step that was under way when the move was asked for may publish without it; the one
   // after has taken it.
-  for (int i = 0; i < 250 && g_flying.load() && g_steps.load() < before + 2; ++i) Sleep(2);
+  // Up to five seconds: the frame after a far move can take long (the game loads what the camera now
+  // sees), and half a second said "the flight ended" of moves that were taken (2026-12-16).
+  const DWORD started = GetTickCount();
+  while (g_flying.load() && g_steps.load() < before + 2 && GetTickCount() - started < 5000) Sleep(2);
   std::lock_guard<std::mutex> lock(g_path_mutex);
-  if (g_move_pending || g_steps.load() < before + 2) {
+  if (g_move_pending) {
     g_move_pending = false;
-    *error = "the flight ended before it took the move";
+    *error = g_flying.load() ? "the flight did not take the move in five seconds: the game stands" : "the flight ended before it took the move";
     return false;
   }
   return true;

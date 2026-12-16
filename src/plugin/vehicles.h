@@ -77,6 +77,10 @@ struct Going {
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the
   // speed that takes it there and left to the game's physics, so its wheels turn and its springs work.
   bool moving = false;
+  // Whether the drive itself goes at this moment. A film that plays while the drive stands (before it
+  // sets off, between two drives, after its end) lets the vehicle arrive and then holds it, as when the
+  // film stands: left to the game there it comes to rest, and a vehicle at rest takes no velocity.
+  bool rolling = false;
 };
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
 // given, one with every tick of the game (the latest one stays until the next). Move ends it.

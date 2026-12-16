@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 
+#include "core/drive_hold.h"
 #include "core/model_key.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
@@ -26,6 +27,7 @@ constexpr uint64_t kSetVehicleOnGroundProperly = 0xFE1F80AD8D9CCCDAull;
 constexpr uint64_t kSetVehicleEngineOn = 0x3465D18749B305EBull;
 constexpr uint64_t kApplyVehiclePresetByHash = 0x6641A3E95C5A9BCFull;   // (vehicle, preset): Kerosene's vehpresets.cpp
 constexpr uint64_t kSetVehicleHandbrake = 0x3B1668EF6E41AE51ull;
+constexpr uint64_t kSetVehicleForwardSpeed = 0x60ED09180606D50Bull;   // (vehicle, metres a second, false)
 constexpr uint64_t kGetModelDimensions = 0x2FAB58182347222Aull;         // (model's key, min*, max*): Kerosene's spooner.cpp
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
@@ -70,9 +72,14 @@ struct Kept {
   bool leave = false;     // to be taken out once it is old enough
   bool driven = false;    // on a drive (Go) or the person's (Release, Adopt): not held on its mark
   bool adopted = false;   // the game's own, which the person drove: let go, never taken out
+  bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool has_going = false;
   Going going;
   bool was_moving = false;
+  int arriving = 0;       // ticks since its drive stopped under a film that plays on
+  bool as_is = false;     // held as it came to rest out of a drive, for the place and turn below
+  float as_is_place[3] = {};
+  float as_is_turn[3] = {};
   float last[3] = {};     // where it was a tick ago, while it is driven
   bool has_last = false;
   Driven drive;
@@ -85,8 +92,7 @@ struct Kept {
 constexpr float kPull = 4.0f;
 constexpr float kPullUp = 1.0f;
 constexpr float kTurnPull = 6.0f;
-// Further off than this it is put on its drive at once (a seek, a drive that begins somewhere else).
-constexpr float kPutBackBeyond = 3.0f;
+// When it is put on its drive at once, let arrive or held instead: src/core/drive_hold.h.
 
 std::mutex g_mutex;           // everything below
 std::vector<Kept> g_fleet;
@@ -208,6 +214,15 @@ float Wrapped(float radians) {
   return radians;
 }
 
+// The part of a velocity along the vehicle's nose, given as the vehicle's own speed before the whole
+// velocity is: the game's physics take that from a vehicle at rest too, where a velocity alone is lost
+// (a car with nobody in it, pushed at 8 m/s by SET_ENTITY_VELOCITY, stood; SET_VEHICLE_FORWARD_SPEED
+// rolled it 13 m before its own brake stopped it, 2026-12-16).
+void Forward(const natives::Entity& entity, const float velocity[3], float heading) {
+  const float along = -std::sin(heading) * velocity[0] - std::cos(heading) * velocity[2];
+  Call(kSetVehicleForwardSpeed, Args().E(entity).F(along).B(false));
+}
+
 // One tick of a drive: the vehicle is where the drive has it, or on its way there.
 void TakeAlong(Kept* kept, float seconds) {
   Vehicle& vehicle = kept->vehicle;
@@ -228,26 +243,63 @@ void TakeAlong(Kept* kept, float seconds) {
     kept->has_last = true;
   }
   kept->drive.moving = going.moving;
-  if (!going.moving) {
-    // The film stands: exactly there, and held.
-    if (kept->was_moving || !read || kept->drive.off > 0.005f) {
+  DriveTick tick;
+  tick.film_moves = going.moving;
+  tick.drive_rolls = going.rolling;
+  tick.was_taken = kept->was_moving;
+  tick.read = read;
+  tick.across = read ? std::hypot(at[0] - going.place[0], at[2] - going.place[2]) : 0.0f;
+  tick.up = read ? std::fabs(at[1] - going.place[1]) : 0.0f;
+  tick.arriving = kept->arriving;
+  tick.as_is = kept->as_is;
+  tick.same_pose = kept->as_is;
+  for (int i = 0; i < 3 && tick.same_pose; ++i) {
+    tick.same_pose = std::fabs(going.place[i] - kept->as_is_place[i]) < 0.001f && std::fabs(Wrapped(going.turn[i] - kept->as_is_turn[i])) < 0.0005f;
+  }
+  const DriveHeld held = DriveHoldOf(tick);
+  kept->arriving = held.arriving;
+  switch (held.what) {
+    case DriveHold::HoldAsIs:
+      // As it came to rest: how high it rides and how it leans are the game's physics'.
+      game::Freeze(entity, true);
+      kept->as_is = true;
+      for (int i = 0; i < 3; ++i) {
+        kept->as_is_place[i] = going.place[i];
+        kept->as_is_turn[i] = going.turn[i];
+      }
+      kept->was_moving = false;
+      return;
+    case DriveHold::StayAsIs:
+      kept->was_moving = false;
+      return;
+    case DriveHold::Put:
+      // Exactly there, and held.
       game::Freeze(entity, true);
       game::SetTurn(entity, going.turn);
       game::PutOrigin(entity, going.place, going.turn[2]);
       game::SetTurn(entity, going.turn);
-    }
-    kept->was_moving = false;
-    return;
+      [[fallthrough]];
+    case DriveHold::Stay:
+      kept->as_is = false;
+      kept->was_moving = false;
+      return;
+    case DriveHold::Start:
+    case DriveHold::Along:
+    case DriveHold::Arrive:
+      break;
   }
+  kept->as_is = false;
   if (!kept->was_moving) {
     game::Freeze(entity, false);
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
   }
-  if (!read || kept->drive.off > kPutBackBeyond || !kept->was_moving) {
+  if (held.what == DriveHold::Start) {
     // Put there with its speed: the film was moved, or the drive begins somewhere else.
+    kept->drive.worst = 0;
     game::SetTurn(entity, going.turn);
     game::PutOrigin(entity, going.place, going.turn[2]);
     game::SetTurn(entity, going.turn);
+    Forward(entity, going.velocity, going.turn[2]);
     game::SetVelocity(entity, going.velocity);
     const float spin[3] = {0, 0, going.spin};
     game::SetSpin(entity, spin);
@@ -256,6 +308,7 @@ void TakeAlong(Kept* kept, float seconds) {
     const float velocity[3] = {going.velocity[0] + kPull * (going.place[0] - at[0]),
                                going.velocity[1] + kPullUp * (going.place[1] - at[1]),
                                going.velocity[2] + kPull * (going.place[2] - at[2])};
+    Forward(entity, velocity, turn[2]);
     game::SetVelocity(entity, velocity);
     // The game takes a spin about the world's axes: the nose's rise and the lean are about the vehicle's
     // own, which its heading turns (a spin about the vehicle's axes given as the world's turned one that
@@ -287,11 +340,15 @@ bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   return true;
 }
 
-// How far under its place a vehicle is put before the game is asked to delete it, and how many frames
-// before: the game keeps a vehicle the person has driven whatever a script asks (DELETE_VEHICLE only gives
-// up the handle: DOES_ENTITY_EXIST says no at once, and the car stands in the scene), and one hidden and
-// sunk in the tick it was deleted in stood where it was, in the picture (2026-12-16; RESET_PED_LAST_VEHICLE
-// did not change that either). Sunk a second and a half before, it was gone from the scene.
+// How far under its place a vehicle is put on its way out of the game, and how many frames before it is
+// deleted: one hidden and sunk in the tick it was deleted in stood where it was, in the picture (2026-12-16).
+//
+// A vehicle the person's character has sat in is the character's car to the game, which saves it and makes
+// it again when it is gone: deleted, it was back at its place within four to nine seconds, with its
+// colours and a new handle, three times in a row (2026-12-16; GET_PLAYERS_LAST_VEHICLE names it until the
+// delete, RESET_PED_LAST_VEHICLE and SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER false change nothing, and the
+// game went down in a hang two minutes after the third delete). So such a vehicle is never deleted: it
+// is sunk and stays in the game, out of sight and held (see Kept::sat).
 constexpr float kSunk = 80.0f;
 constexpr int kSunkFrames = 45;
 constexpr DWORD kSunkMs = 1500;
@@ -371,11 +428,11 @@ void Step(float seconds) {
       // With the person in its seat the game keeps it: they stand beside it first. Then it is sunk, and
       // deleted some frames later (see kSunkFrames).
       if (!kept.adopted && kept.sunk_at < 0) {
-        StandThePersonBeside(entity, vehicle.width);
+        if (StandThePersonBeside(entity, vehicle.width)) kept.sat = true;
         if (game::Exists(entity)) Sink(entity);
         kept.sunk_at = g_frame;
       }
-      if (!kept.adopted && g_frame - kept.sunk_at < kSunkFrames) {
+      if (!kept.adopted && !kept.sat && g_frame - kept.sunk_at < kSunkFrames) {
         ++i;
         continue;
       }
@@ -383,6 +440,9 @@ void Step(float seconds) {
         // The game's own, perhaps with the person in it: only let go.
         if (game::Exists(entity)) game::Freeze(entity, false);
         log::Line("vehicles: vehicle %llu is the game's again", static_cast<unsigned long long>(vehicle.id));
+      } else if (kept.sat) {
+        log::Line("vehicles: vehicle %llu stays in the game, out of sight: the game keeps a car its character sat in",
+                  static_cast<unsigned long long>(vehicle.id));
       } else {
         if (game::Exists(entity)) game::DeleteVehicle(&entity);
         log::Line("vehicles: vehicle %llu is out of the game", static_cast<unsigned long long>(vehicle.id));
@@ -391,7 +451,10 @@ void Step(float seconds) {
       continue;
     }
     ++i;
-    if (g_frame % 30 == 0) vehicle.there = game::Exists(vehicle.entity);
+    if (g_frame % 30 == 0) {
+      vehicle.there = game::Exists(vehicle.entity);
+      if (vehicle.there && !kept.sat && game::VehicleOf(game::Player()) == vehicle.entity) kept.sat = true;
+    }
     if (!vehicle.there) continue;
     float at[3];
     if (game::Where(vehicle.entity, at, nullptr)) {
@@ -522,6 +585,7 @@ bool Release(uint64_t id) {
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
     kept.driven = true;
+    kept.sat = true;  // let go for the person, who drives it
     kept.has_going = false;
     kept.drive = Driven{};
     kept.put_at = -1;
@@ -704,7 +768,7 @@ void RemoveAllNow() {
         std::lock_guard<std::mutex> lock(g_mutex);
         for (Kept& kept : g_fleet) {
           if (kept.adopted || kept.sunk_at >= 0 || !game::Exists(kept.vehicle.entity)) continue;
-          StandThePersonBeside(kept.vehicle.entity, kept.vehicle.width);
+          if (StandThePersonBeside(kept.vehicle.entity, kept.vehicle.width)) kept.sat = true;
           Sink(kept.vehicle.entity);
           kept.sunk_at = g_frame;
           sunk = true;
@@ -719,7 +783,7 @@ void RemoveAllNow() {
           natives::Entity entity = kept.vehicle.entity;
           if (!game::Exists(entity)) continue;
           if (kept.adopted) game::Freeze(entity, false);
-          else game::DeleteVehicle(&entity);
+          else if (!kept.sat) game::DeleteVehicle(&entity);  // one the character sat in stays, sunk: see Sink
         }
         if (!g_fleet.empty()) log::Line("vehicles: %zu vehicles taken out of the game", g_fleet.size());
         g_fleet.clear();

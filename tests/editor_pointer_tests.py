@@ -1662,10 +1662,15 @@ def test_the_citys_vehicles() -> None:
     page = lab("wait; wait", state="vehicle-city")
     on_page = page.get("boxes") or {}
     check("a vehicle of the city's is shown on its page", page.get("shown_vehicle", 0) != 0 and len(page.get("vehicles") or []) == 1)
-    check("with no drive and no explosion, which the city does not have yet",
-          "vehicle:drive" not in on_page and "vehicle:explosion" not in on_page)
-    refused = lab("wait; run draw-drive; wait; wait", state="vehicle-city")
-    check("and the drive tool says so", "no drives" in (refused.get("said") or ""))
+    check("with a drive, which the city's physics give what goes on wheels, and no explosion, which it does not have yet",
+          "vehicle:drive" in on_page and "vehicle:explosion" not in on_page)
+    drawing = lab("wait; run draw-drive; wait; wait", state="vehicle-city")
+    check("and the drive tool is the car's", drawing.get("drive_tool", 0) != 0 and "wheels" not in (drawing.get("said") or ""))
+    boat = lab("wait; wait", state="vehicle-city-boat")
+    check("a boat of the city's has no drive on its page", boat.get("shown_vehicle", 0) != 0
+          and "vehicle:drive" not in (boat.get("boxes") or {}))
+    refused = lab("wait; run draw-drive; wait; wait", state="vehicle-city-boat")
+    check("and the drive tool says why", "on wheels" in (refused.get("said") or "") and refused.get("drive_tool", 0) == 0)
     war = lab("wait; wait", state="vehicle-drive").get("boxes") or {}
     check("the war game's vehicles keep both", "vehicle:drive" in war and "vehicle:explosion" in war)
     old = lab("wait; wait", state="vehicle-picker").get("boxes") or {}

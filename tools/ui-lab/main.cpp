@@ -773,7 +773,9 @@ class LabHost : public ui::Host {
   // (data/vehicles.txt), hundreds of models in eight tabs, and they neither drive nor blow up.
   bool city_ = false;
   bool CanVehicle() const override { return vehicles_; }
-  bool CanDrive() const override { return !city_; }
+  bool CanDrive() const override { return true; }
+  // The city's drives are its game's physics: for what goes on wheels.
+  bool CanDriveKind(const std::string& kit) const override { return !city_ || MoverOf(kit) == VehicleMover::Ground; }
   bool CanBlowUp() const override { return !city_; }
   static std::string_view CityList() {
     const HRSRC found = FindResourceW(nullptr, L"VEHICLES", MAKEINTRESOURCEW(10));   // RT_RCDATA
@@ -1910,7 +1912,21 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   // "vehicle-city-picker": the city's picker, open (hundreds of models, a search, eight tabs).
   // "vehicle-city": a police Lowline of the city's on the Vehicle page.
-  if (state == "vehicle-city-picker" || state == "vehicle-city") host->city_ = true;
+  // "vehicle-city-boat": a boat of the city's on the Vehicle page (the city has drives for wheels only).
+  if (state == "vehicle-city-picker" || state == "vehicle-city" || state == "vehicle-city-boat") host->city_ = true;
+  if (state == "vehicle-city-boat") {
+    const int selected = doc->selected_id();
+    const int id = doc->AddItem(ItemKind::Vehicle, "Como", "lab-vehicles", false);
+    Item* item = doc->EditItem(id, "Add vehicle", "lab-vehicles");
+    item->kit = "Vehicles/Boats/dinghy/Como";
+    item->position[0] = -961.0f;
+    item->position[1] = 199.1f;
+    item->position[2] = 160.0f;
+    item->heading = 90.0f;
+    doc->EndGesture();
+    doc->Select(selected);
+    editor->RunAction("page-vehicle");
+  }
   if (state == "vehicle-city-picker") editor->RunAction("add-vehicle");
   if (state == "vehicle-city") {
     const int selected = doc->selected_id();
