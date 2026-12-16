@@ -80,6 +80,11 @@ enum class VehicleMover { Ground, Water, Air, Fixed };
 const char* VehicleMoverName(VehicleMover mover);   // "ground", "water", "air", "fixed"
 VehicleMover MoverOf(const VehicleKind& kind);
 VehicleMover MoverOf(const std::string& path);
+// Whether the game takes a vehicle of this kind along a drawn drive: one on wheels, or a helicopter, which its
+// physics carry by the speed it is given each tick as they carry a car.
+// Not yet a boat (its mark is put on the bottom: no ray finds the water) nor a plane (it would fly a drone's
+// timing), nor a gun.
+bool CityDrivenKind(const std::string& path);
 
 // The kind `words` names, for a command: its path, its key ("0x5A1B2C3D"), or words of its model,
 // title and version, apart at ':' ("abrams", "abrams:team", "black hawk:enemy"), each found in it

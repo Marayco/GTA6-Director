@@ -700,6 +700,9 @@ constexpr double kDriveCastMs = 2.0;               // and the time they may take
 constexpr size_t kStaleProfiles = 32;              // profiles of paths the film no longer has, kept for an undo
 int g_recorded_actor = 0;       // the actor that stands in for the person in their recordings on foot
 
+// The vehicles the game takes along a drawn drive (core/vehicle_kinds.h): on wheels, and helicopters.
+bool DrivenKind(const std::string& kit) { return CityDrivenKind(kit); }
+
 const Item* VehicleItem(int id) {
   if (!g_doc) return nullptr;
   for (const Item& item : g_doc->shot().items) {
@@ -1509,7 +1512,7 @@ class GtaHost : public ui::Host {
   bool CanDrive() const override { return true; }
   // For what goes on wheels: a car and a motorcycle were taken along drives in the game (2026-12-16); a
   // boat and an aircraft were not tried, and the track of one is not the ground's.
-  bool CanDriveKind(const std::string& kit) const override { return MoverOf(kit) == VehicleMover::Ground; }
+  bool CanDriveKind(const std::string& kit) const override { return DrivenKind(kit); }
   // People in vehicles (core/ride.h). A model's seats are known once a ped has been tried on them
   // (KeepSeats); until then two for what is ridden astride and four for the rest.
   bool CanSeat() const override { return true; }
@@ -4636,8 +4639,8 @@ bool AddDrive(int item, const Drive& drive, std::string* error) {
     *error = "a drive needs a point";
     return false;
   }
-  if (MoverOf(vehicle->kit) != VehicleMover::Ground) {
-    *error = "only vehicles on wheels have drives so far";
+  if (!DrivenKind(vehicle->kit)) {
+    *error = "only vehicles on wheels and helicopters have drives so far";
     return false;
   }
   const int fps = std::max(1, g_doc->film().fps);

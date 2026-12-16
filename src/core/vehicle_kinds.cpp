@@ -534,6 +534,13 @@ VehicleMover MoverOf(const std::string& path) {
   return MoverOf(kind);
 }
 
+bool CityDrivenKind(const std::string& path) {
+  VehicleKind kind;
+  if (!ParseVehicleKind(path, &kind)) return false;
+  const VehicleMover mover = MoverOf(kind);
+  return mover == VehicleMover::Ground || (mover == VehicleMover::Air && kind.group == VehicleGroup::Helicopters);
+}
+
 void VehicleAttitude(float heading, float pitch, float bank, float out[4]) {
   if (pitch == 0 && bank == 0) {
     HeadingRotation(heading, out);   // exactly the upright turn
