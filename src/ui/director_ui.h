@@ -356,6 +356,10 @@ class Host {
   virtual void Reset(Knob knob) = 0;                 // back to the game's own
   virtual bool View(CameraView* view) const = 0;     // what the camera sees now; false with none to read
   virtual bool CanFly() const = 0;                   // there is a flight to hand the keys back to
+  // The Look page's exposure, vignette, grain and the like are the editor's own pass over the game's
+  // finished picture (core/grade.h), added to what the game draws, and not the game's own settings:
+  // its presets then say and set what the pass adds.
+  virtual bool GradesItself() const { return false; }
   virtual void Fly() = 0;                            // the editor goes down and the camera is flown
   // Record mode: the person plays in first person while the camera is recorded, and the take
   // comes back as a camera of the film. Only a request: the host does it away from the drawing.
@@ -1193,6 +1197,10 @@ class DirectorUi {
   float light_drag_dv_ = 0;
   bool light_drag_moved_ = false;
   bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
+  bool look_sliding_ = false;            // a keyed value's slider is dragged: its key is one step of undo
+  int look_key_channel_ = -1;            // the look key held on the timeline: its channel and its frame
+  int look_key_frame_ = 0;
+  bool look_key_dragging_ = false;
   std::vector<LightInfo> level_lights_;  // as last read while picking
   double level_lights_at_ = -1;          // ImGui time they were read
 
@@ -1429,6 +1437,14 @@ class DirectorUi {
   // One row of a page, by its place in the table of rows; with `settings_button`, an effect's
   // row has the button that opens its settings at its right end.
   void DrawKnobRow(size_t row, bool settings_button);
+  // A property's key diamond before its label, as After Effects has it: hollow with no key at the playhead, lit when
+  // the property
+  // has keys, filled on a key. True when clicked; `menu` when right-clicked. The label that follows
+  // starts after it (label_indent_, which the caller puts back).
+  bool KeyMark(const char* id, const std::string& box, int state, const std::string& tip, bool* menu = nullptr);
+  float KeyGutter() const;
+  // The look's keys on the timeline: a row for each value that has any, under the tracks.
+  void LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w, float span);
   // Opens or closes an effect's settings, beside the point `anchor` (its top right corner);
   // (0, 0): beside the properties panel.
   void ToggleSettings(Knob knob, ImVec2 anchor);

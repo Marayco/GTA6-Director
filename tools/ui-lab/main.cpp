@@ -23,7 +23,8 @@
 // name would, so the menu it opens is in the picture.
 //
 // States for --shot: camera (default), onkey, update, look, look-dof (depth of field's own
-// window open), look-settings (two effects' windows), look-grain (film grain's window, set by
+// window open), look-city (the Look page where the look is the editor's own pass over the picture),
+// look-settings (two effects' windows), look-grain (film grain's window, set by
 // hand), world, world-level (the stand-in can take the level's twelve soldiers away),
 // world-level-stay (three of them stay), world-level-refused (it takes no request now), actor,
 // actor-mark (Actor 1 on a mark), actor-walk (and a walk of his), browser (the animation
@@ -577,6 +578,10 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool Has(ui::Knob) const override { return true; }
+  // "look-city": the game is the city (GTA VI): the Look page's vignette, grain and the rest are the
+  // editor's own pass over the picture (core/grade.h), and its presets say what the pass adds.
+  bool grades_itself_ = false;
+  bool GradesItself() const override { return grades_itself_; }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
     for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
@@ -1552,7 +1557,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->EndGesture();
     doc->SetPlayhead(150);
   }
-  if (state == "look") editor->ShowPage(ui::DirectorUi::Page::Look);
+  if (state == "look-city") host->grades_itself_ = true;
+  if (state == "look" || state == "look-city") editor->ShowPage(ui::DirectorUi::Page::Look);
   if (state.rfind("world", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::World);
   // "world-ramp": a film made before the World page lost its Key speed row, with a speed ramp of two
   // keys: the page shows what it is and the way to clear it.
@@ -2244,7 +2250,7 @@ int wmain(int argc, wchar_t** argv) {
                  "                             and the keys enter esc left right arrow-up arrow-down, each\n"
                  "                             key let go of with ' up' after its name\"]\n"
                  "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
-                 "states: camera onkey eased update look look-dof look-settings look-grain world world-ramp world-level\n"
+                 "states: camera onkey eased update look look-city look-dof look-settings look-grain world world-ramp world-level\n"
                  "        world-level-stay world-level-refused actor browser browser-all browser-actor\n"
                  "        frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
                  "        settings settings-editor save-as label-off\n"
@@ -2619,6 +2625,26 @@ int wmain(int argc, wchar_t** argv) {
                       ",\"keys\":[" + light_keys + "]}";
           }
           std::printf("\"lights\":[%s],", lights.c_str());
+          // The look's keys, by channel: each a frame and its value.
+          std::string look_keys;
+          for (int i = 0; i < kLookChannelCount; ++i) {
+            const LookChannel channel = static_cast<LookChannel>(i);
+            std::string channel_keys;
+            for (const LookKey& key : LookKeysOf(document.shot(), channel)) {
+              char one[48];
+              std::snprintf(one, sizeof(one), "%s[%d,%.3f]", channel_keys.empty() ? "" : ",", key.frame, static_cast<double>(key.value));
+              channel_keys += one;
+            }
+            look_keys += std::string(look_keys.empty() ? "\"" : ",\"") + LookChannelName(channel) + "\":[" + channel_keys + "]";
+          }
+          std::printf("\"look_keys\":{%s},", look_keys.c_str());
+          // The Look page's values that a preset sets.
+          std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
+                      "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",
+                      static_cast<double>(host.Get(ui::Knob::LookVignette)), static_cast<double>(host.Get(ui::Knob::LookVignetteAmount)),
+                      static_cast<double>(host.Get(ui::Knob::LookGrain)), static_cast<double>(host.Get(ui::Knob::LookGrainAmount)),
+                      static_cast<double>(host.Get(ui::Knob::LookGrainSize)), static_cast<double>(host.Get(ui::Knob::LookSharpness)),
+                      static_cast<double>(host.Get(ui::Knob::LookBloomAmount)), static_cast<double>(host.Get(ui::Knob::LookTone)));
           // Where the last press on a vehicle took it on the ground.
           const float* grab = editor.vehicle_grab();
           std::printf("\"vehicle_grab\":[%.3f,%.3f,%.3f],", static_cast<double>(grab[0]), static_cast<double>(grab[1]),

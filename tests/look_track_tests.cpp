@@ -21,6 +21,23 @@ void ChannelNamesAndClamping() {
   CHECK(LookChannelFromName("exposure", &ch) && ch == LookChannel::Exposure);
   CHECK(LookChannelFromName("fade", &ch) && ch == LookChannel::Fade);
   CHECK(!LookChannelFromName("unknown", &ch));
+  // The values of the editor's own pass over the picture (core/grade.h): each has a name that reads back,
+  // and stays in what its row of the Look page offers.
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    const LookChannel channel = static_cast<LookChannel>(i);
+    LookChannel back = channel == LookChannel::Fade ? LookChannel::DofFocus : LookChannel::Fade;
+    CHECK(LookChannelFromName(LookChannelName(channel), &back) && back == channel);
+    CHECK(ClampLookValue(channel, std::nanf("")) == ClampLookValue(channel, 0.0f));
+  }
+  CHECK(LookChannelFromName("vignette-amount", &ch) && ch == LookChannel::Vignette);
+  CHECK(LookChannelFromName("grain-amount", &ch) && ch == LookChannel::Grain);
+  CHECK_NEAR(ClampLookValue(LookChannel::Brightness, -4.0f), -1.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Brightness, 4.0f), 1.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Sharpness, -1.0f), 0.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Sharpness, 9.0f), 3.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Vignette, 9.0f), 2.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Grain, 99.0f), 12.0f, 1e-6);
+  CHECK_NEAR(ClampLookValue(LookChannel::Grain, -1.0f), 0.0f, 1e-6);
   CHECK_EQ(std::string(LookChannelName(LookChannel::DofFocus)), "dof-focus");
   CHECK_EQ(std::string(LookChannelName(LookChannel::Fade)), "fade");
   CHECK_NEAR(ClampLookValue(LookChannel::DofFocus, -5.0f), 0.1f, 1e-6);

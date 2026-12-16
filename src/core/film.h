@@ -183,9 +183,31 @@ struct Shot {
   std::vector<LookKey> dof_blur_keys;
   std::vector<LookKey> exposure_keys;
   std::vector<LookKey> fade_keys;
+  std::vector<LookKey> brightness_keys;
+  std::vector<LookKey> sharpness_keys;
+  std::vector<LookKey> vignette_keys;
+  std::vector<LookKey> grain_keys;
   std::vector<SpeedKey> speed_keys;
   int dof_focus_actor = 0;   // >0: live auto-focus onto this actor item's chest
 };
+
+// The keys of one of a shot's look channels.
+inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
+  switch (channel) {
+    case LookChannel::DofFocus: return shot.dof_focus_keys;
+    case LookChannel::DofBlur: return shot.dof_blur_keys;
+    case LookChannel::Exposure: return shot.exposure_keys;
+    case LookChannel::Fade: return shot.fade_keys;
+    case LookChannel::Brightness: return shot.brightness_keys;
+    case LookChannel::Sharpness: return shot.sharpness_keys;
+    case LookChannel::Vignette: return shot.vignette_keys;
+    case LookChannel::Grain: return shot.grain_keys;
+  }
+  return shot.dof_focus_keys;
+}
+inline const std::vector<LookKey>& LookKeysOf(const Shot& shot, LookChannel channel) {
+  return LookKeysOf(const_cast<Shot&>(shot), channel);
+}
 
 struct Film {
   std::string title;

@@ -273,14 +273,15 @@ Value ShotValue(const Shot& shot) {
   Value entries = Value::Array();
   for (const Item& item : shot.items) entries.Push(ItemValue(item));
   out.Set("items", std::move(entries));
-  const bool has_look = !shot.dof_focus_keys.empty() || !shot.dof_blur_keys.empty() ||
-                        !shot.exposure_keys.empty() || !shot.fade_keys.empty();
+  bool has_look = false;
+  for (int i = 0; i < kLookChannelCount; ++i) has_look = has_look || !LookKeysOf(shot, static_cast<LookChannel>(i)).empty();
   if (has_look) {
     Value look = Value::Object();
-    if (!shot.dof_focus_keys.empty()) look.Set("dof-focus", LookKeysValue(shot.dof_focus_keys));
-    if (!shot.dof_blur_keys.empty()) look.Set("dof-blur", LookKeysValue(shot.dof_blur_keys));
-    if (!shot.exposure_keys.empty()) look.Set("exposure", LookKeysValue(shot.exposure_keys));
-    if (!shot.fade_keys.empty()) look.Set("fade", LookKeysValue(shot.fade_keys));
+    for (int i = 0; i < kLookChannelCount; ++i) {
+      const LookChannel channel = static_cast<LookChannel>(i);
+      const std::vector<LookKey>& keys = LookKeysOf(shot, channel);
+      if (!keys.empty()) look.Set(LookChannelName(channel), LookKeysValue(keys));
+    }
     out.Set("look_keys", std::move(look));
   }
   if (!shot.speed_keys.empty()) out.Set("speed_keys", SpeedKeysValue(shot.speed_keys));
@@ -729,10 +730,10 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       }
     };
     if (const Value* look = shot_value.Find("look_keys"); look && look->is_object()) {
-      read_look_list(*look, "dof-focus", LookChannel::DofFocus, &shot.dof_focus_keys);
-      read_look_list(*look, "dof-blur", LookChannel::DofBlur, &shot.dof_blur_keys);
-      read_look_list(*look, "exposure", LookChannel::Exposure, &shot.exposure_keys);
-      read_look_list(*look, "fade", LookChannel::Fade, &shot.fade_keys);
+      for (int i = 0; i < kLookChannelCount; ++i) {
+        const LookChannel channel = static_cast<LookChannel>(i);
+        read_look_list(*look, LookChannelName(channel), channel, &LookKeysOf(shot, channel));
+      }
     }
     for (const Value& entry : ListField(shot_value, "speed_keys")) {
       if (!entry.is_object()) continue;

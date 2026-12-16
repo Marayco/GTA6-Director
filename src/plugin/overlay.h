@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "core/grade.h"
+
 namespace gta6d::overlay {
 
 // How long a part of the editor's work takes (Cost, below), in milliseconds.
@@ -84,6 +86,17 @@ bool Show(bool visible, std::string* error);
 // right of the picture; the editor takes no input and the cursor is the game's.
 void SetRecording(bool on);
 uint64_t PresentCount();
+// The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before
+// the editor is drawn over it and before a still or a video takes it. One that changes nothing costs
+// nothing. From any thread.
+void SetGrade(const Grade& grade);
+struct GradeNow {
+  Grade grade;
+  bool active = false;       // it changes the picture
+  uint64_t frames = 0;       // frames it was done to since the plugin came
+  std::string problem;       // why it is not done, when it should be
+};
+GradeNow GetGrade();
 State Get();
 
 // The editor's hands (core/hands.h): a script of pointer and key steps carried out a frame at a

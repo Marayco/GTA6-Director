@@ -86,6 +86,10 @@ const char* LookChannelName(LookChannel channel) {
     case LookChannel::DofBlur: return "dof-blur";
     case LookChannel::Exposure: return "exposure";
     case LookChannel::Fade: return "fade";
+    case LookChannel::Brightness: return "brightness";
+    case LookChannel::Sharpness: return "sharpness";
+    case LookChannel::Vignette: return "vignette";
+    case LookChannel::Grain: return "grain";
   }
   return "dof-focus";
 }
@@ -108,6 +112,22 @@ bool LookChannelFromName(std::string_view name, LookChannel* out) {
     *out = LookChannel::Fade;
     return true;
   }
+  if (name == "brightness") {
+    *out = LookChannel::Brightness;
+    return true;
+  }
+  if (name == "sharpness") {
+    *out = LookChannel::Sharpness;
+    return true;
+  }
+  if (name == "vignette" || name == "vignette-amount") {
+    *out = LookChannel::Vignette;
+    return true;
+  }
+  if (name == "grain" || name == "grain-amount") {
+    *out = LookChannel::Grain;
+    return true;
+  }
   return false;
 }
 
@@ -118,6 +138,10 @@ float ClampLookValue(LookChannel channel, float value) {
     case LookChannel::DofBlur: return std::clamp(value, 0.0f, 2.0f);
     case LookChannel::Exposure: return std::clamp(value, -6.0f, 6.0f);
     case LookChannel::Fade: return std::clamp(value, 0.0f, 1.0f);
+    case LookChannel::Brightness: return std::clamp(value, -1.0f, 1.0f);
+    case LookChannel::Sharpness: return std::clamp(value, 0.0f, 3.0f);
+    case LookChannel::Vignette: return std::clamp(value, 0.0f, 2.0f);
+    case LookChannel::Grain: return std::clamp(value, 0.0f, 12.0f);
   }
   return value;
 }

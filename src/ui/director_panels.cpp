@@ -156,6 +156,27 @@ const KnobRow kRows[] = {
 };
 constexpr size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 
+// The values with a key diamond before their name: each is one of the shot's look channels
+// (core/look_track.h). Those `of_the_pass` are keyed only where the look is the editor's own pass over
+// the picture (Host::GradesItself): there the film's keys are all it takes to change them.
+struct KeyedKnob {
+  Knob knob;
+  LookChannel channel;
+  bool of_the_pass;
+};
+const KeyedKnob kKeyed[] = {
+    {Knob::LookDofFocus, LookChannel::DofFocus, false},     {Knob::LookDofBlur, LookChannel::DofBlur, false},
+    {Knob::LookExposureShift, LookChannel::Exposure, false}, {Knob::LookFade, LookChannel::Fade, false},
+    {Knob::LookBrightness, LookChannel::Brightness, true},  {Knob::LookSharpness, LookChannel::Sharpness, true},
+    {Knob::LookVignetteAmount, LookChannel::Vignette, true}, {Knob::LookGrainAmount, LookChannel::Grain, true},
+};
+const KeyedKnob* KeyedOf(Knob knob) {
+  for (const KeyedKnob& keyed : kKeyed) {
+    if (keyed.knob == knob) return &keyed;
+  }
+  return nullptr;
+}
+
 // The tone curves, by the game's own numbers for them (Render.DisplayMappingVersion). On the
 // running game's frames (2026-12-06): 3, ACES as first published, gave more contrast and
 // colour; 0, the engine's first hue-preserving curve, a flatter and brighter picture; 1, 2,
@@ -190,6 +211,15 @@ const PresetValue kNatural[] = {
 const PresetValue kFilm[] = {
     {Knob::LookVignetteAmount, 0.6f}, {Knob::LookBloomAmount, 0.3f}, {Knob::LookSharpness, 0.3f},
     {Knob::LookTone, 3.0f},
+};
+
+// Where the look is the editor's own pass over the picture (Host::GradesItself): what it adds.
+const PresetValue kNaturalOwn[] = {
+    {Knob::LookVignette, 1.0f}, {Knob::LookVignetteAmount, 0.5f},
+};
+const PresetValue kFilmOwn[] = {
+    {Knob::LookVignette, 1.0f},    {Knob::LookVignetteAmount, 0.9f}, {Knob::LookGrain, 1.0f},
+    {Knob::LookGrainAmount, 3.0f}, {Knob::LookGrainSize, 1.5f},      {Knob::LookSharpness, 0.8f},
 };
 
 std::string Distance(float metres) {
@@ -691,6 +721,33 @@ void DirectorUi::RowLabel(const char* label) {
   ImGui::SetNextItemWidth(row_width_ - label_width);
 }
 
+float DirectorUi::KeyGutter() const { return px(24); }
+
+bool DirectorUi::KeyMark(const char* id, const std::string& box, int state, const std::string& tip, bool* menu) {
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float size = px(20);
+  const ImVec2 min(at.x, at.y + std::round((px(28) - size) * 0.5f));
+  ImGui::SetCursorScreenPos(min);
+  const bool hit = ImGui::InvisibleButton(id, ImVec2(size, size));
+  const bool hovered = ImGui::IsItemHovered();
+  if (menu) *menu = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+  NoteBox(box);
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const ImVec2 c(min.x + size * 0.5f, min.y + size * 0.5f);
+  const float r = px(hovered ? 6.5f : 5.5f);
+  const ImU32 tint = state == 2 ? color::Accent() : state == 1 ? WithAlpha(color::Accent(), 200) : hovered ? color::kText : color::kTextDim;
+  const ImVec2 points[4] = {ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+  if (state == 2) {
+    list->AddConvexPolyFilled(points, 4, tint);
+  } else {
+    list->AddPolyline(points, 4, tint, ImDrawFlags_Closed, std::max(1.0f, px(1.4f)));
+  }
+  if (hovered && !tip.empty()) Tooltip(tip, {});
+  ImGui::SetCursorScreenPos(at);
+  label_indent_ = KeyGutter();
+  return hit;
+}
+
 bool DirectorUi::SliderField(const char* label, float* value, float low, float high, const std::string& text) {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   RowLabel(label);
@@ -922,7 +979,9 @@ void DirectorUi::DrawPage(Page page) {
     for (const KnobRow& row : kRows) {
       if (row.page == page && host_->Has(row.knob)) widest = std::max(widest, TextWidth(fonts_.body, row.label));
     }
-    label_share_ = std::min(0.5f, std::max(0.42f, (widest + px(12)) / row_width_));
+    // The Look page's names start after the column of their key diamonds.
+    const float gutter = page == Page::Look ? KeyGutter() : 0.0f;
+    label_share_ = std::min(page == Page::Look ? 0.54f : 0.5f, std::max(0.42f, (widest + px(12) + gutter) / row_width_));
   }
 
   if (page == Page::Actor) {
@@ -997,7 +1056,7 @@ void DirectorUi::DrawPage(Page page) {
          page == Page::Look ? "None of the game's picture settings can be reached yet."
                             : "None of the world's settings can be reached yet.");
   }
-  // The look page ends with timeline keyframes & DoF auto-focus; the world page keeps Calm stage
+  // The look page ends with the DoF auto-focus; the world page keeps Calm stage
   // above the fold and, for a film that has one, its speed ramp right below it.
   if (page == Page::Look && any) DrawLookCurves();
   if (page == Page::World) {
@@ -1007,38 +1066,9 @@ void DirectorUi::DrawPage(Page page) {
 }
 
 void DirectorUi::DrawLookCurves() {
+  // The keys of the look are set by the diamonds before their rows' names (DrawKnobRow): the buttons
+  // that keyed four of them down here are gone.
   const Shot& shot = doc_->shot();
-  const int f = doc_->playhead();
-  Section("Keyframes", false);
-  const auto key_row = [&](const char* id, const char* label, LookChannel ch, Knob knob,
-                           const std::vector<LookKey>& keys) {
-    if (!host_->Has(knob)) return;
-    const auto it = std::find_if(keys.begin(), keys.end(), [f](const LookKey& k) { return k.frame == f; });
-    const bool keyed = it != keys.end();
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float h = px(28);
-    char text[96];
-    std::snprintf(text, sizeof(text), "%s (%zu)  %s", label, keys.size(), keyed ? "Remove key" : "Key here");
-    if (TextButton(id, text, ImVec2(at.x, at.y + px(2)), ImVec2(at.x + row_width_, at.y + h),
-                   "Key or unkey this look value at the current playhead frame")) {
-      Shot* edit = doc_->EditShot(keyed ? "Remove look key" : "Key look");
-      std::vector<LookKey>* dst = ch == LookChannel::DofFocus   ? &edit->dof_focus_keys
-                                  : ch == LookChannel::DofBlur  ? &edit->dof_blur_keys
-                                  : ch == LookChannel::Exposure ? &edit->exposure_keys
-                                                                : &edit->fade_keys;
-      if (keyed) {
-        RemoveLookKey(dst, f);
-      } else {
-        SetLookKey(dst, f, ClampLookValue(ch, host_->Get(knob)), KeyEase::Smooth);
-      }
-    }
-    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h + px(4)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
-  };
-  key_row("##key-dof-focus", "DoF focus", LookChannel::DofFocus, Knob::LookDofFocus, shot.dof_focus_keys);
-  key_row("##key-dof-blur", "DoF blur", LookChannel::DofBlur, Knob::LookDofBlur, shot.dof_blur_keys);
-  key_row("##key-exposure", "Exposure", LookChannel::Exposure, Knob::LookExposureShift, shot.exposure_keys);
-  key_row("##key-fade", "Fade", LookChannel::Fade, Knob::LookFade, shot.fade_keys);
   // Auto-focus onto an actor's chest.
   std::vector<DropdownOption> targets{{0, "Manual", "Keyed / fixed"}};
   for (const Item& item : shot.items) {
@@ -1047,11 +1077,145 @@ void DirectorUi::DrawLookCurves() {
     }
   }
   if (targets.size() > 1 && host_->Has(Knob::LookDofFocus)) {
+    Section("Focus", false);
     int chosen_actor = shot.dof_focus_actor;
-    if (DropdownField("auto-focus", "Auto-focus", targets, shot.dof_focus_actor,
-                      "Rack-focus Depth of Field automatically onto an actor, or use manual focus", &chosen_actor)) {
-      doc_->EditShot("DoF auto-focus")->dof_focus_actor = chosen_actor;
+    label_indent_ = KeyGutter();   // its name starts where the page's other names do
+    const bool chose = DropdownField("auto-focus", "Auto-focus", targets, shot.dof_focus_actor,
+                                     "Rack-focus Depth of Field automatically onto an actor, or use manual focus", &chosen_actor);
+    label_indent_ = 0;
+    if (chose) doc_->EditShot("DoF auto-focus")->dof_focus_actor = chosen_actor;
+  }
+}
+
+// The look's keys on the timeline, as a property with keyframes shows them under its layer: a row for each
+// value of the Look page that has keys, a diamond at each. A click on one goes there, a drag moves it in
+// time, a right-click takes it away; a click on the row's name shows the Look page.
+void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
+                             float span) {
+  const ImVec2 m = ImGui::GetIO().MousePos;
+  const float height = std::round(row * 0.8f);
+  const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
+  const auto frame_of = [&](float x) { return static_cast<int>(std::round((x - lane_x) / lane_w * span)); };
+  for (const KeyedKnob& keyed : kKeyed) {
+    const LookChannel channel = keyed.channel;
+    if (LookKeysOf(doc_->shot(), channel).empty()) continue;
+    const int index = static_cast<int>(channel);
+    const char* name = LookChannelName(channel);
+    const char* label = name;
+    for (const KnobRow& knob_row : kRows) {
+      if (knob_row.knob == keyed.knob) label = knob_row.label;
     }
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float cy = std::round(at.y + height * 0.5f);
+    ImGui::PushID("look-keys");
+    ImGui::PushID(index);
+    const bool head = ImGui::InvisibleButton("##head", ImVec2(header, height));
+    const bool head_hovered = ImGui::IsItemHovered();
+    ImGui::SameLine(0, 0);
+    ImGui::InvisibleButton("##lane", ImVec2(std::max(1.0f, width - header), height));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool activated = ImGui::IsItemActivated();
+    const bool active = ImGui::IsItemActive();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool right_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    if (head) {
+      page_ = Page::Look;
+      panels_.right = true;
+    }
+    if (head_hovered) Tooltip(std::string("The keys of ") + label + ". Click for the Look page", {});
+
+    // The key under the pointer.
+    int under = -1;
+    {
+      float nearest = px(7);
+      for (const LookKey& key : LookKeysOf(doc_->shot(), channel)) {
+        const float distance = std::fabs(m.x - x_of(key.frame));
+        if (hovered && distance <= nearest && std::fabs(m.y - cy) <= px(9)) {
+          nearest = distance;
+          under = key.frame;
+        }
+      }
+    }
+    if (activated) {
+      StopPlayback();
+      if (under >= 0) {
+        look_key_channel_ = index;
+        look_key_frame_ = under;
+        look_key_dragging_ = false;
+      } else {
+        look_key_channel_ = -1;
+        doc_->SetPlayhead(std::max(0, frame_of(m.x)));
+      }
+    }
+    const bool mine = look_key_channel_ == index;
+    if (active && mine && ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3))) {
+      look_key_dragging_ = true;
+      // Moved in time: within the film, never onto another key of the same value.
+      const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), channel);
+      const int wanted = std::clamp(frame_of(m.x), 0, std::max(0, doc_->shot().length - 1));
+      const bool taken = std::any_of(keys.begin(), keys.end(), [wanted](const LookKey& key) { return key.frame == wanted; });
+      if (wanted != look_key_frame_ && !taken) {
+        std::vector<LookKey>& moved = LookKeysOf(*doc_->EditShot(std::string("Move key of ") + label, "drag-look-key"), channel);
+        for (LookKey& key : moved) {
+          if (key.frame == look_key_frame_) key.frame = wanted;
+        }
+        std::sort(moved.begin(), moved.end(), [](const LookKey& a, const LookKey& b) { return a.frame < b.frame; });
+        look_key_frame_ = wanted;
+      }
+      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    } else if (active && !mine) {
+      doc_->SetPlayhead(std::max(0, frame_of(m.x)));
+    }
+    if (deactivated && mine) {
+      if (look_key_dragging_) {
+        doc_->EndGesture();
+      } else {
+        doc_->SetPlayhead(look_key_frame_);
+      }
+      look_key_dragging_ = false;
+      look_key_channel_ = -1;
+    }
+    if (right_clicked && under >= 0) {
+      RemoveLookKey(&LookKeysOf(*doc_->EditShot(std::string("Remove key of ") + label), channel), under);
+      Notify("Key removed. Ctrl+Z brings it back.", 1);
+      under = -1;
+    }
+    if (hovered && under >= 0 && !active) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      Tooltip("Click to go to this key, drag to move it, right-click to take it away", {});
+    }
+
+    // The name plate, indented under the tracks, and the lane with its keys.
+    const ImVec2 lane_min(left + header + Pixel(), at.y);
+    const ImVec2 lane_max(left + width, at.y + height);
+    rows->AddRectFilled(lane_min, lane_max, Hex(0x141414));
+    HLine(rows, lane_min.x, lane_max.x, at.y + height - Pixel(), Hex(0x0B0B0B));
+    KeyDiamond(rows, ImVec2(left + px(34), cy), px(4), head_hovered ? color::kText : color::kTextDim);
+    DrawTextFit(rows, fonts_.caption, ImVec2(left + px(50), std::round(cy - fonts_.caption->FontSize * 0.5f)), header - px(60),
+                head_hovered ? color::kText : color::kTextDim, label);
+    boxes_[std::string("look-keys:") + name] = Rect{left, at.y, width, height};
+    rows->PushClipRect(lane_min, lane_max, true);
+    const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), channel);
+    if (keys.size() > 1) {
+      // From its first key to its last the value is on its way.
+      rows->AddLine(ImVec2(x_of(keys.front().frame), cy), ImVec2(x_of(keys.back().frame), cy), Hex(0x3A3A3A), std::max(1.0f, Pixel()));
+    }
+    const int playhead = doc_->playhead();
+    for (size_t k = 0; k < keys.size(); ++k) {
+      const float x = x_of(keys[k].frame);
+      const bool held = mine && keys[k].frame == look_key_frame_;
+      const bool lit = held || under == keys[k].frame;
+      const float r = lit ? px(6.0f) : px(5.0f);
+      if (held) {
+        const float rim = r + px(2.5f);
+        rows->AddQuadFilled(ImVec2(x, cy - rim), ImVec2(x + rim, cy), ImVec2(x, cy + rim), ImVec2(x - rim, cy), color::Accent());
+      }
+      KeyDiamond(rows, ImVec2(x, cy), r, keys[k].frame == playhead || lit ? color::kText : color::Accent());
+      boxes_[std::string("look-key:") + name + ":" + std::to_string(k)] = Rect{x - r, cy - r, r * 2, r * 2};
+    }
+    rows->PopClipRect();
+    ImGui::PopID();
+    ImGui::PopID();
   }
 }
 
@@ -1259,7 +1423,38 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const bool live = row.needs == kNone || (host_->Has(row.needs) && host_->Get(row.needs) > 0.5f);
   const int first = list->VtxBuffer.Size;
+  // A keyed value's slider was dragged: its key is one step of undo, ended when the button is let go.
+  if (look_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    doc_->EndGesture();
+    look_sliding_ = false;
+  }
   ImGui::BeginDisabled(!live);
+  // The key diamond before the name. A value with keys shows what they make of it at the playhead,
+  // and set there it is keyed there, as a property with keyframes takes a value at the time it is set.
+  const KeyedKnob* keyed = KeyedOf(row.knob);
+  if (keyed && keyed->of_the_pass && !host_->GradesItself()) keyed = nullptr;
+  bool animated = false;
+  bool key_here = false;
+  bool mark_hit = false;
+  bool mark_menu = false;
+  size_t key_count = 0;
+  float key_value = 0;
+  if (keyed) {
+    const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), keyed->channel);
+    const int frame = doc_->playhead();
+    key_count = keys.size();
+    animated = SampleLookCurve(keys, doc_->time(), &key_value);
+    key_here = std::any_of(keys.begin(), keys.end(), [frame](const LookKey& key) { return key.frame == frame; });
+    const std::string tip =
+        key_here   ? "A key is here: click to take it away. Right-click for its other keys"
+        : animated ? std::string("Key ") + row.label + " here. Right-click for its keys"
+                   : std::string("Key ") + row.label + " at the playhead: it then changes over the film from key to key";
+    ImGui::PushID(row.label);
+    mark_hit = KeyMark("##key", std::string("look:key:") + LookChannelName(keyed->channel), key_here ? 2 : animated ? 1 : 0, tip, &mark_menu);
+    ImGui::PopID();
+  }
+  // Every row of the Look page starts after the diamonds' column, so the names stand in one line.
+  if (row.page == Page::Look) label_indent_ = KeyGutter();
   if (row.knob == Knob::LookTone) {
     const int count = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
     const int chosen = ChoiceField(row.label, kTones, count, host_->Get(row.knob));
@@ -1282,11 +1477,17 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       host_->Set(row.knob, value);
     }
   } else if (row.format) {
-    float value = host_->Get(row.knob);
+    float value = animated ? key_value : host_->Get(row.knob);
     const bool levels_own = value < row.low;
     if (SliderField(row.label, &value, row.low, row.high, levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
       host_->Set(row.knob, value);
+      if (animated) {
+        Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
+        SetLookKey(&LookKeysOf(*edit, keyed->channel), doc_->playhead(), ClampLookValue(keyed->channel, value));
+        look_sliding_ = true;
+      }
     }
+    if (keyed) boxes_[std::string("look:value:") + LookChannelName(keyed->channel)] = field_box_;
     // The grain's colour: a swatch of the hue at full strength, at the right end of its well.
     if (row.knob == Knob::LookGrainHue) {
       float r = 0;
@@ -1302,8 +1503,63 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     bool on = host_->Get(row.knob) > 0.5f;
     if (ToggleField(row.label, &on)) host_->Set(row.knob, on ? 1.0f : 0.0f);
   }
+  label_indent_ = 0;
   ImGui::EndDisabled();
   if (!live) Fade(list, first, 0.4f);
+
+  if (keyed) {
+    const LookChannel channel = keyed->channel;
+    const int frame = doc_->playhead();
+    const char* name = LookChannelName(channel);
+    if (mark_hit && key_here) {
+      RemoveLookKey(&LookKeysOf(*doc_->EditShot(std::string("Remove key of ") + row.label), channel), frame);
+    } else if (mark_hit) {
+      const float value = ClampLookValue(channel, animated ? key_value : host_->Get(row.knob));
+      SetLookKey(&LookKeysOf(*doc_->EditShot(std::string("Key ") + row.label), channel), frame, value);
+    }
+    // Right-click: to the key before or after the playhead, and all of them away.
+    ImGui::PushID(row.label);
+    if (mark_menu && animated) ImGui::OpenPopup("##key-menu");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+    const bool popup = ImGui::BeginPopup("##key-menu");
+    ImGui::PopStyleVar(2);
+    if (popup) {
+      const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), channel);
+      int before = -1;
+      int after = -1;
+      for (const LookKey& key : keys) {
+        if (key.frame < frame) before = key.frame;
+        if (key.frame > frame && after < 0) after = key.frame;
+      }
+      int go_to = -1;
+      bool clear = false;
+      ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
+      ImGui::PushFont(fonts_.body);
+      const int fps = std::max(1, doc_->film().fps);
+      if (MenuRow("Go to the key before", before >= 0 ? FormatTimecode(before, fps).c_str() : nullptr, false, before >= 0)) go_to = before;
+      NoteBox(std::string("look:key-menu:before:") + name);
+      if (MenuRow("Go to the key after", after >= 0 ? FormatTimecode(after, fps).c_str() : nullptr, false, after >= 0)) go_to = after;
+      NoteBox(std::string("look:key-menu:after:") + name);
+      const std::string all = key_count == 1 ? std::string("Remove its key") : "Remove all " + std::to_string(key_count) + " keys";
+      if (MenuRow(all.c_str(), nullptr, false, true)) clear = true;
+      NoteBox(std::string("look:key-menu:clear:") + name);
+      ImGui::PopFont();
+      ImGui::PopStyleVar();
+      ImGui::EndPopup();
+      if (go_to >= 0) {
+        StopPlayback();
+        doc_->SetPlayhead(go_to);
+      }
+      if (clear) {
+        // The value stays what the keys made of it here.
+        host_->Set(row.knob, key_value);
+        LookKeysOf(*doc_->EditShot(std::string("Remove the keys of ") + row.label), channel).clear();
+        Notify(std::string(row.label) + " has no keys now. Ctrl+Z brings them back.", 1);
+      }
+    }
+    ImGui::PopID();
+  }
 
   // An effect with settings: the button that opens them, at the right end of its switch's row.
   if (!settings_button || row.format || row.knob == Knob::LookTone || row.knob == Knob::WorldWeather || !HasSettings(row.knob)) return;
@@ -1578,7 +1834,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
     row_width_ = content.w;
     float widest = TextWidth(fonts_.body, effect.label);
     for (const size_t i : rows) widest = std::max(widest, TextWidth(fonts_.body, kRows[i].label));
-    label_share_ = std::min(0.5f, std::max(0.38f, (widest + px(12)) / std::max(1.0f, row_width_)));
+    label_share_ = std::min(0.54f, std::max(0.38f, (widest + px(12) + KeyGutter()) / std::max(1.0f, row_width_)));
     // Each row from the content's left edge: the window has no padding of its own to start
     // a new line at.
     float y = content.y;
@@ -1658,11 +1914,17 @@ void DirectorUi::PresetRow() {
     const char* label;
     const char* tip;
   };
-  static const PresetChoice choices[] = {
+  static const PresetChoice kOfTheGame[] = {
       {LookPreset::Game, "Game", "The game's own look"},
       {LookPreset::Natural, "Natural", "Closer to a real camera: no vignette or grain, a softer glow, less sharpening"},
       {LookPreset::Film, "Film", "Grain, a light vignette, a little more glow, soft sharpening"},
   };
+  static const PresetChoice kOfThePass[] = {
+      {LookPreset::Game, "Game", "The game's picture as it is: nothing added"},
+      {LookPreset::Natural, "Natural", "A light vignette, nothing else"},
+      {LookPreset::Film, "Film", "Fine grain, a vignette, a little softer"},
+  };
+  const PresetChoice* choices = host_->GradesItself() ? kOfThePass : kOfTheGame;
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const float height = px(28);
   const float gap = px(6);
@@ -1677,7 +1939,9 @@ void DirectorUi::PresetRow() {
     const ImVec2 min(x, at.y + px(4));
     x += cell + gap;
     ImGui::PushID(i);
-    if (TextButton("##preset", choices[i].label, min, ImVec2(min.x + cell, min.y + height), choices[i].tip)) {
+    const bool clicked = TextButton("##preset", choices[i].label, min, ImVec2(min.x + cell, min.y + height), choices[i].tip);
+    NoteBox(std::string("look:preset:") + choices[i].label);
+    if (clicked) {
       ApplyPreset(choices[i].preset);
     }
     ImGui::PopID();
@@ -1700,11 +1964,19 @@ void DirectorUi::ApplyPreset(LookPreset preset) {
       Notify("The game's own look is back.");
       return;
     case LookPreset::Natural:
-      apply(kNatural, sizeof(kNatural) / sizeof(kNatural[0]));
+      if (host_->GradesItself()) {
+        apply(kNaturalOwn, sizeof(kNaturalOwn) / sizeof(kNaturalOwn[0]));
+      } else {
+        apply(kNatural, sizeof(kNatural) / sizeof(kNatural[0]));
+      }
       Notify("Look: Natural.");
       return;
     case LookPreset::Film:
-      apply(kFilm, sizeof(kFilm) / sizeof(kFilm[0]));
+      if (host_->GradesItself()) {
+        apply(kFilmOwn, sizeof(kFilmOwn) / sizeof(kFilmOwn[0]));
+      } else {
+        apply(kFilm, sizeof(kFilm) / sizeof(kFilm[0]));
+      }
       Notify("Look: Film.");
       return;
   }
@@ -3122,6 +3394,7 @@ void DirectorUi::DrawTimeline() {
   for (const Item& item : shot.items) {
     if (item.kind == ItemKind::Light) keyed_track(item);
   }
+  LookKeyRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);
   if (dropped_clip >= 0) {
     const AnimInfo& clip = anims_.shown[static_cast<size_t>(dropped_clip)];
     StageCue cue;

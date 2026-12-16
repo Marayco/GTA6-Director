@@ -999,6 +999,12 @@ void TestLookAndSpeedCurvesRoundTrip() {
   SetLookKey(&shot.exposure_keys, 60, -1.25f, KeyEase::Hold);
   SetLookKey(&shot.fade_keys, 0, 1.0f, KeyEase::EaseOut);
   SetLookKey(&shot.fade_keys, 30, 0.0f, KeyEase::EaseIn);
+  // The picture's own values, keyed by the diamonds of the Look page (2026-12-15).
+  SetLookKey(&shot.brightness_keys, 10, -0.4f, KeyEase::Linear);
+  SetLookKey(&shot.sharpness_keys, 20, 2.5f, KeyEase::Smooth);
+  SetLookKey(&shot.vignette_keys, 0, 0.0f, KeyEase::Ease);
+  SetLookKey(&shot.vignette_keys, 90, 1.75f, KeyEase::Ease);
+  SetLookKey(&shot.grain_keys, 45, 6.5f, KeyEase::Hold);
   SetSpeedKey(&shot.speed_keys, 0, 1.0f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 60, 0.25f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 120, 1.0f, KeyEase::Ease);
@@ -1016,6 +1022,14 @@ void TestLookAndSpeedCurvesRoundTrip() {
   CHECK(out.dof_blur_keys.size() == 1 && out.dof_blur_keys[0].ease == KeyEase::Linear);
   CHECK(out.exposure_keys.size() == 1 && out.exposure_keys[0].ease == KeyEase::Hold);
   CHECK(out.fade_keys.size() == 2 && std::fabs(out.fade_keys[0].value - 1.0f) < 1e-4f);
+  CHECK(out.brightness_keys.size() == 1 && out.brightness_keys[0].frame == 10 && std::fabs(out.brightness_keys[0].value + 0.4f) < 1e-4f);
+  CHECK(out.sharpness_keys.size() == 1 && std::fabs(out.sharpness_keys[0].value - 2.5f) < 1e-4f);
+  CHECK(out.vignette_keys.size() == 2 && out.vignette_keys[1].frame == 90 && std::fabs(out.vignette_keys[1].value - 1.75f) < 1e-4f);
+  CHECK(out.grain_keys.size() == 1 && out.grain_keys[0].ease == KeyEase::Hold && std::fabs(out.grain_keys[0].value - 6.5f) < 1e-4f);
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    const LookChannel channel = static_cast<LookChannel>(i);
+    CHECK(LookKeysOf(out, channel).size() == LookKeysOf(shot, channel).size());
+  }
   CHECK(out.speed_keys.size() == 3 && std::fabs(out.speed_keys[1].speed - 0.25f) < 1e-4f);
   CHECK(out.dof_focus_actor == 3);
 

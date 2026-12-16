@@ -1167,6 +1167,101 @@ def test_a_citys_lights() -> None:
     check("where the lights are the level's, + still picks one in the picture", lights(level) == [])
 
 
+def test_a_citys_look() -> None:
+    # The city (GTA VI, 2026-12-15): the Look page's vignette, grain and the rest are the editor's own pass
+    # over the game's picture, so a preset sets what the pass adds, starting from nothing added. Where the
+    # look is the game's own ("look"), the presets are the game's as before.
+    start = lab("wait", state="look-city")
+    film, natural, game = (named(start, f"look:preset:{name}") for name in ("Film", "Natural", "Game"))
+    check("the Look page has its three presets", all(b[2] > b[0] and b[3] > b[1] for b in (film, natural, game)))
+    filmed = lab(f"move {middle_of(film)}; down; up; wait", state="look-city").get("look") or {}
+    check("Film adds a vignette and a fine grain, a little softer",
+          filmed.get("vignette") == 1 and abs(filmed.get("vignette_amount", 0) - 0.9) < 0.001 and filmed.get("grain") == 1
+          and filmed.get("grain_amount") == 3 and filmed.get("grain_size") == 1.5 and abs(filmed.get("sharpness", 0) - 0.8) < 0.001)
+    plain = lab(f"move {middle_of(natural)}; down; up; wait", state="look-city").get("look") or {}
+    check("Natural a light vignette and nothing else", plain.get("vignette") == 1 and abs(plain.get("vignette_amount", 0) - 0.5) < 0.001
+          and plain.get("grain") == (start.get("look") or {}).get("grain") and plain.get("sharpness") == (start.get("look") or {}).get("sharpness"))
+    back = lab(f"move {middle_of(film)}; down; up; wait; move {middle_of(game)}; down; up; wait", state="look-city").get("look")
+    check("Game takes it all away again", back == start.get("look"))
+    theirs = lab(f"move {middle_of(named(lab('wait', state='look'), 'look:preset:Film'))}; down; up; wait", state="look").get("look") or {}
+    check("where the look is the game's own, Film is the game's as before",
+          abs(theirs.get("vignette_amount", 0) - 0.6) < 0.001 and abs(theirs.get("sharpness", 0) - 0.3) < 0.001 and theirs.get("tone") == 3)
+
+
+def look_keys(result: dict, channel: str) -> list:
+    """The keys of one of the look's values: each a frame and its value."""
+    return (result.get("look_keys") or {}).get(channel) or []
+
+
+def test_a_key_diamond_before_a_looks_name() -> None:
+    # Each value of the Look page that can change over the film has its key
+    # diamond before its name; the buttons that keyed four of them at the page's end are gone.
+    start = lab("wait", state="look-city")
+    boxes = start.get("boxes") or {}
+    check("the four values of the page have their diamonds",
+          all(f"look:key:{name}" in boxes for name in ("brightness", "sharpness", "fade", "exposure")))
+    fade, value, bright = named(start, "look:key:fade"), named(start, "look:value:fade"), named(start, "look:value:brightness")
+    check("a diamond stands before its row's name, on its line",
+          0 < fade[2] <= value[0] and fade[0] < value[0] - 60 and abs((fade[1] + fade[3]) - (value[1] + value[3])) <= 4)
+    check("the names start in one line: every well does too", value[0] == bright[0])
+    check("nothing is keyed at first", not any((start.get("look_keys") or {}).values()))
+    here = start.get("playhead")
+    keyed = lab(f"move {middle_of(fade)}; down; up; wait", state="look-city")
+    check("a click on the diamond keys the value at the playhead", [k[0] for k in look_keys(keyed, "fade")] == [here]
+          and look_keys(keyed, "exposure") == [])
+    check("as one step that says what it was", keyed.get("undo") == "Key Fade to black")
+    # Set while it has keys, the value is keyed where the playhead is; a whole drag is one step.
+    drag = f"move {along(value, 0.2)}; down; move {along(value, 0.8)}; wait; up; wait"
+    dragged = lab(f"move {middle_of(fade)}; down; up; wait; {drag}; ctrl on; key z; key z up; ctrl off; wait", state="look-city")
+    again = lab(f"move {middle_of(fade)}; down; up; wait; {drag}", state="look-city")
+    check("a keyed value set by its slider is keyed there", len(look_keys(again, "fade")) == 1 and abs(look_keys(again, "fade")[0][1] - 0.8) < 0.05)
+    check("and the drag is undone in one go, back to the key as it was made",
+          len(look_keys(dragged, "fade")) == 1 and abs(look_keys(dragged, "fade")[0][1]) < 0.001)
+    plain = lab(drag, state="look-city")
+    check("a value without keys is set without one", look_keys(plain, "fade") == [] and plain.get("undo") == start.get("undo"))
+    twice = lab(f"move {middle_of(fade)}; down; up; wait; down; up; wait", state="look-city")
+    check("a click on a key's diamond takes the key away", look_keys(twice, "fade") == [])
+    # Right-click: its keys.
+    menu = lab(f"move {middle_of(fade)}; down; up; wait; rdown; rup; wait; wait", state="look-city")
+    clear = named(menu, "look:key-menu:clear:fade")
+    check("a right-click on a keyed value's diamond opens its menu", clear[2] > clear[0])
+    cleared = lab(f"move {middle_of(fade)}; down; up; wait; rdown; rup; wait; wait; move {middle_of(clear)}; down; up; wait", state="look-city")
+    check("which takes all its keys away", look_keys(cleared, "fade") == [])
+    none = lab(f"move {middle_of(fade)}; rdown; rup; wait; wait", state="look-city")
+    check("a value without keys has no such menu", named(none, "look:key-menu:clear:fade")[2] == 0)
+    # Its keys stand on the timeline too, on a row of their own under the tracks.
+    row, on_row = named(keyed, "look-keys:fade"), named(keyed, "look-key:fade:0")
+    check("a keyed value has a row with its keys on the timeline, and one without has none",
+          row[2] > row[0] and on_row[2] > on_row[0] and named(start, "look-keys:fade")[2] == 0 and named(keyed, "look-keys:exposure")[2] == 0)
+    x, y = (on_row[0] + on_row[2]) / 2, (on_row[1] + on_row[3]) / 2
+    key_it = f"move {middle_of(fade)}; down; up; wait"
+    moved = lab(f"{key_it}; move {x:.0f},{y:.0f}; down; move {x - 100:.0f},{y:.0f}; wait; move {x - 200:.0f},{y:.0f}; wait; up; wait", state="look-city")
+    check("a key dragged along its row moves in time, in one step",
+          len(look_keys(moved, "fade")) == 1 and look_keys(moved, "fade")[0][0] < here - 20 and moved.get("undo") == "Move key of Fade to black")
+    went = lab(f"{key_it}; move {x - 200:.0f},{y:.0f}; down; up; wait", state="look-city")
+    check("a click beside the keys moves the playhead and no key", went.get("playhead") < here - 20 and [k[0] for k in look_keys(went, "fade")] == [here])
+    gone = lab(f"{key_it}; move {x:.0f},{y:.0f}; rdown; rup; wait", state="look-city")
+    check("a right-click on a key of the row takes it away", look_keys(gone, "fade") == [])
+    # Where the look is the game's own, the four the film always keyed have diamonds, and the rest none.
+    theirs = (lab("wait", state="look").get("boxes") or {})
+    check("where the look is the game's own, fade and exposure have diamonds",
+          "look:key:fade" in theirs and "look:key:exposure" in theirs and "look:key:brightness" not in theirs)
+    # A light's switch has one too.
+    lit = lab("wait", state="lights-city")
+    mark = named(lit, "light:key")
+    switch = named(lit, "light:switch")
+    check("the Light page's switch has its diamond before its name", mark[2] > mark[0] and mark[2] <= switch[0])
+    before = lights(lit)[0] if lights(lit) else {}   # the page is on Light 1
+    after_click = lab(f"move {middle_of(mark)}; down; up; wait", state="lights-city")
+    after = next((light for light in lights(after_click) if light.get("name") == before.get("name")), {})
+    check("a click on it keys the light as it is at the playhead",
+          len(after.get("keys") or []) == len(before.get("keys") or []) + 1
+          and after_click.get("playhead") in [key[0] for key in after.get("keys") or []])
+    back = lab(f"move {middle_of(mark)}; down; up; wait; down; up; wait", state="lights-city")
+    back_light = next((light for light in lights(back) if light.get("name") == before.get("name")), {})
+    check("and a second click takes that key away", len(back_light.get("keys") or []) == len(before.get("keys") or []))
+
+
 def test_the_speed_ramp_row_is_gone() -> None:
     # The World page keys no
     # speed ramp any more; a film that has one from before still says so there, and it can be cleared.
@@ -2701,7 +2796,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

@@ -2058,7 +2058,8 @@ std::string MissionCommand(const Tokens& t) {
 // the starts the gate saw, and the scripts it holds back.
 // knob: the editor's knobs (the Camera, Look and World pages), by name. `knob` lists them,
 // `knob <name> <value>` sets one. `knob key <channel> <frame> [value]` keys the shot's look at a
-// frame (dof-focus, dof-blur, exposure, fade), or takes that key away.
+// frame (dof-focus, dof-blur, exposure, fade, brightness, sharpness, vignette, grain), or takes that
+// key away.
 std::string KnobCommand(const Tokens& t) {
   const std::string usage = "usage: knob | knob <name> <value> | knob key <channel> <frame> [value]";
   std::string error;

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 
 #include <algorithm>
@@ -55,6 +56,7 @@ constexpr UINT kMaxBuffers = 8;
 constexpr UINT kTextures = 8;          // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
+constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
 constexpr UINT kPictureSlot = 1;          // the copy of the game's frame
 constexpr UINT kPortraitSlot = 2;         // the sheet of the soldiers' portraits (core/portrait.h)
 constexpr UINT kVehiclePreviewSlot = 3;   // the sheet of the vehicles' studio previews (core/portrait.h)
@@ -95,6 +97,7 @@ float WantedScale(UINT width, UINT height, UINT dpi) {
 // running on the graphics card when the buffer comes round again, hence the fence value.
 struct FrameSlot {
   ID3D12CommandAllocator* allocator = nullptr;
+  ID3D12CommandAllocator* grade_allocator = nullptr;   // the grade's pass, given before the editor's
   ID3D12Resource* ram_preview_upload = nullptr;
   ID3D12Resource* scrub_readback = nullptr;
   bool scrub_pending = false;
@@ -132,6 +135,17 @@ struct Renderer {
   D3D12_CPU_DESCRIPTOR_HANDLE back_target{};
   ID3D12Resource* picture = nullptr;
   bool picture_ready = false;
+  // The grade (core/grade.h): the game's frame is copied into `grade_source` and drawn back into its
+  // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
+  ID3D12RootSignature* grade_root = nullptr;
+  ID3D12PipelineState* grade_pipeline = nullptr;
+  DXGI_FORMAT grade_format = DXGI_FORMAT_UNKNOWN;
+  ID3D12Resource* grade_source = nullptr;
+  UINT grade_width = 0;
+  UINT grade_height = 0;
+  DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
+  bool grade_failed = false;             // its shaders or its pipeline could not be made: not tried again
+  unsigned grade_frame = 0;
   UINT picture_width = 0;
   UINT picture_height = 0;
   DXGI_FORMAT picture_format = DXGI_FORMAT_UNKNOWN;
@@ -564,6 +578,7 @@ void ReleaseRenderer() {
   }
   for (FrameSlot& slot : r.slots) {
     Release(slot.allocator);
+    Release(slot.grade_allocator);
     Release(slot.ram_preview_upload);
     Release(slot.scrub_readback);
     slot.scrub_pending = false;
@@ -581,6 +596,9 @@ void ReleaseRenderer() {
   Release(r.path_sheet);
   Release(r.picture);
   r.picture_ready = false;
+  Release(r.grade_source);
+  Release(r.grade_pipeline);
+  Release(r.grade_root);
   Release(r.portraits);
   Release(r.portrait_upload);
   ForgetPortraitUploads();   // a renderer made later starts with an empty sheet
@@ -805,6 +823,247 @@ bool EnsurePicture(Renderer& r, ID3D12Resource* buffer) {
   r.picture_width = static_cast<UINT>(desc.Width);
   r.picture_height = desc.Height;
   r.picture_format = desc.Format;
+  return true;
+}
+
+// --- the grade --------------------------------------------------------------------------------
+
+// What the Look page asks of the picture (core/grade.h), as the director last said.
+std::mutex g_grade_mutex;
+Grade g_grade;
+std::string g_grade_problem;
+std::atomic<bool> g_grade_active{false};
+std::atomic<uint64_t> g_graded{0};
+
+void GradeProblem(const std::string& text) {
+  std::lock_guard<std::mutex> lock(g_grade_mutex);
+  if (g_grade_problem != text && !text.empty()) log::Line("grade: %s", text.c_str());
+  g_grade_problem = text;
+}
+
+// The frames the pass is written for: eight or ten bits a channel, display-coded.
+bool GradeFormat(DXGI_FORMAT format) {
+  return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+         format == DXGI_FORMAT_R10G10B10A2_UNORM;
+}
+
+// One triangle over the whole picture, and the grade of a pixel: core/grade.h GradedPixel, and the
+// grain. k0 to k3 are GradeConstants' sixteen floats.
+constexpr char kGradeVertex[] = R"(
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+V main(uint id : SV_VertexID) {
+  V o;
+  o.uv = float2((id << 1) & 2, id & 2);
+  o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  return o;
+}
+)";
+constexpr char kGradePixel[] = R"(
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; };
+Texture2D t0 : register(t0);
+SamplerState s0 : register(s0);
+float speck(float2 p, float seed) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float smooth(float2 cell, float seed) {
+  float2 i = floor(cell);
+  float2 f = frac(cell);
+  f = f * f * (3.0 - 2.0 * f);
+  return lerp(lerp(speck(i, seed), speck(i + float2(1, 0), seed), f.x),
+              lerp(speck(i + float2(0, 1), seed), speck(i + float2(1, 1), seed), f.x), f.y);
+}
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float3 c = t0.SampleLevel(s0, uv, 0).rgb;
+  if (k0.z != 0) {
+    float3 around = (t0.SampleLevel(s0, uv + float2(k3.x, 0), 0).rgb + t0.SampleLevel(s0, uv - float2(k3.x, 0), 0).rgb +
+                     t0.SampleLevel(s0, uv + float2(0, k3.y), 0).rgb + t0.SampleLevel(s0, uv - float2(0, k3.y), 0).rgb) * 0.25;
+    c += (c - around) * k0.z;
+  }
+  c = saturate(c * k0.x);
+  c = pow(max(c, 0.000001), k0.y);
+  float2 d = (uv - 0.5) * 2.0;
+  float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
+  c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);
+  if (k1.y > 0) {
+    float2 cell = pos.xy / k1.z;
+    float n;
+    if (k2.w > 0.5) {
+      // Smoothed from speck to speck, with finer specks over them: one size alone reads as blotches.
+      n = (smooth(cell, k1.w) - 0.5) * 1.1 + (smooth(cell * 2.0 + 17.0, k1.w + 3.0) - 0.5) * 0.7;
+    } else {
+      n = speck(floor(cell), k1.w) - 0.5;
+    }
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    // Less of it in the lights, as on film, and in the deep shadows, which it would lift.
+    c += n * 2.0 * k1.y * (1.0 - 0.6 * luma) * lerp(0.35, 1.0, saturate(luma * 5.0)) * k2.rgb;
+  }
+  c *= k0.w;
+  return float4(saturate(c), 1.0);
+}
+)";
+
+// The pass's shaders, pipeline and source texture, made when the first graded frame comes and anew
+// when the picture's size or format changes. False when this picture cannot be graded.
+bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
+  if (r.grade_failed) return false;
+  const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
+  if (!GradeFormat(desc.Format)) {
+    GradeProblem("the picture's format (" + std::to_string(static_cast<unsigned>(desc.Format)) + ") is not one the grade is written for");
+    return false;
+  }
+  if (!r.grade_root) {
+    D3D12_DESCRIPTOR_RANGE range{};
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1;
+    D3D12_ROOT_PARAMETER parameters[2] = {};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters[0].Constants.Num32BitValues = kGradeFloats;
+    parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[1].DescriptorTable.pDescriptorRanges = &range;
+    parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_STATIC_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sampler.MaxLOD = D3D12_FLOAT32_MAX;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_SIGNATURE_DESC root{};
+    root.NumParameters = 2;
+    root.pParameters = parameters;
+    root.NumStaticSamplers = 1;
+    root.pStaticSamplers = &sampler;
+    ID3DBlob* blob = nullptr;
+    if (FAILED(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
+        FAILED(r.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&r.grade_root)))) {
+      if (blob) blob->Release();
+      r.grade_failed = true;
+      GradeProblem("Direct3D 12 gives no root signature for the grade");
+      return false;
+    }
+    blob->Release();
+  }
+  if (!r.grade_pipeline || r.grade_format != desc.Format) {
+    if (r.grade_pipeline) {
+      Drain(r);
+      Release(r.grade_pipeline);
+    }
+    ID3DBlob* vertex = nullptr;
+    ID3DBlob* pixel = nullptr;
+    ID3DBlob* said = nullptr;
+    if (FAILED(D3DCompile(kGradeVertex, sizeof(kGradeVertex) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex, nullptr)) ||
+        FAILED(D3DCompile(kGradePixel, sizeof(kGradePixel) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &pixel, &said))) {
+      std::string why = "its shader does not compile";
+      if (said) why += std::string(": ") + std::string(static_cast<const char*>(said->GetBufferPointer()), said->GetBufferSize());
+      if (said) said->Release();
+      if (vertex) vertex->Release();
+      if (pixel) pixel->Release();
+      r.grade_failed = true;
+      GradeProblem(why);
+      return false;
+    }
+    if (said) said->Release();
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = r.grade_root;
+    pipeline.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
+    pipeline.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
+    pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pipeline.SampleMask = UINT_MAX;
+    pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pipeline.NumRenderTargets = 1;
+    pipeline.RTVFormats[0] = desc.Format;
+    pipeline.SampleDesc.Count = 1;
+    const HRESULT made = r.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&r.grade_pipeline));
+    vertex->Release();
+    pixel->Release();
+    if (FAILED(made)) {
+      r.grade_failed = true;
+      GradeProblem("Direct3D 12 gives no pipeline for the grade");
+      return false;
+    }
+    r.grade_format = desc.Format;
+  }
+  if (!r.grade_source || r.grade_width != desc.Width || r.grade_height != desc.Height || r.grade_source_format != desc.Format) {
+    if (r.grade_source) {
+      Drain(r);
+      Release(r.grade_source);
+    }
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC texture{};
+    texture.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    texture.Width = desc.Width;
+    texture.Height = desc.Height;
+    texture.DepthOrArraySize = 1;
+    texture.MipLevels = 1;
+    texture.Format = desc.Format;
+    texture.SampleDesc.Count = 1;
+    if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                 IID_PPV_ARGS(&r.grade_source)))) {
+      GradeProblem("Direct3D 12 gives no memory for the grade's copy of the picture");
+      return false;
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = desc.Format;
+    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Texture2D.MipLevels = 1;
+    D3D12_CPU_DESCRIPTOR_HANDLE at = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    at.ptr += static_cast<SIZE_T>(kGradeSlot) * r.texture_size;
+    r.device->CreateShaderResourceView(r.grade_source, &view, at);
+    r.grade_width = static_cast<UINT>(desc.Width);
+    r.grade_height = desc.Height;
+    r.grade_source_format = desc.Format;
+  }
+  return true;
+}
+
+// Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
+// commands of its own, given to the queue before anything else of this frame: a measurement and the
+// editor's copy of the picture then find the graded frame.
+bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade) {
+  if (!EnsureGrade(r, buffer)) return false;
+  if (!slot.grade_allocator &&
+      FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator)))) {
+    return false;
+  }
+  if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
+  float k[kGradeFloats];
+  GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  r.list->CopyResource(r.grade_source, buffer);
+  Transition(r.list, r.grade_source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
+  target.ptr += static_cast<SIZE_T>(index) * r.target_size;
+  r.device->CreateRenderTargetView(buffer, nullptr, target);
+  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+  const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(r.grade_width), static_cast<float>(r.grade_height), 0.0f, 1.0f};
+  const D3D12_RECT all{0, 0, static_cast<LONG>(r.grade_width), static_cast<LONG>(r.grade_height)};
+  r.list->RSSetViewports(1, &viewport);
+  r.list->RSSetScissorRects(1, &all);
+  r.list->SetGraphicsRootSignature(r.grade_root);
+  r.list->SetPipelineState(r.grade_pipeline);
+  r.list->SetDescriptorHeaps(1, &r.texture_heap);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats, k, 0);
+  D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  source.ptr += static_cast<UINT64>(kGradeSlot) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(1, source);
+  r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  r.list->DrawInstanced(3, 1, 0, 0);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+  Transition(r.list, r.grade_source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  if (FAILED(r.list->Close())) return false;
+  ID3D12CommandList* lists[] = {r.list};
+  r.queue->ExecuteCommandLists(1, lists);
+  ++r.fence_value;
+  r.queue->Signal(r.fence, r.fence_value);
+  slot.fence_value = r.fence_value;
   return true;
 }
 
@@ -1887,6 +2146,19 @@ bool DrawFrame(IDXGISwapChain* swap) {
   ID3D12Resource* buffer = nullptr;
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&buffer)))) return false;
 
+  // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
+  if (g_grade_active.load(std::memory_order_acquire)) {
+    Grade grade;
+    {
+      std::lock_guard<std::mutex> lock(g_grade_mutex);
+      grade = g_grade;
+    }
+    if (GradeFrame(r, buffer, slot, index, grade)) {
+      g_graded.fetch_add(1, std::memory_order_relaxed);
+      GradeProblem("");
+    }
+  }
+
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
   const bool measure = g_measure_wanted.load(std::memory_order_acquire);
@@ -2418,6 +2690,22 @@ void Portraits(size_t* kept, size_t* uploaded) {
 }
 
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
+
+void SetGrade(const Grade& grade) {
+  std::lock_guard<std::mutex> lock(g_grade_mutex);
+  g_grade = grade;
+  g_grade_active.store(GradeActive(grade), std::memory_order_release);
+}
+
+GradeNow GetGrade() {
+  GradeNow now;
+  std::lock_guard<std::mutex> lock(g_grade_mutex);
+  now.grade = g_grade;
+  now.active = g_grade_active.load(std::memory_order_acquire);
+  now.frames = g_graded.load(std::memory_order_relaxed);
+  now.problem = g_grade_problem;
+  return now;
+}
 
 State Get() {
   State state;

@@ -423,6 +423,7 @@ void DirectorUi::DrawLightPage() {
   }
 
   // At the playhead: on or off from here on, a key at the playhead (a new one, or the one there).
+  bool unkey_here = false;
   Section("At the playhead", false);
   {
     static const Choice kSwitch[] = {
@@ -432,11 +433,22 @@ void DirectorUi::DrawLightPage() {
     const int here = LightAt(item, doc_->playhead());
     // One of the film's own is on where no key says otherwise.
     const float value = here == kLightAsTheLevelHasIt ? (own ? 1.0f : std::nanf("")) : static_cast<float>(here);
+    // Its key diamond before the name, as the Look page's values have theirs: a click keys the light
+    // as it is at the playhead, or takes the key there away.
+    const bool keyed = std::binary_search(item.keys.begin(), item.keys.end(), doc_->playhead());
+    const bool mark = KeyMark("##light-key-mark", "light:key", keyed ? 2 : item.keys.empty() ? 0 : 1,
+                              keyed ? "A key is here: click to take it away" : "Key the light as it is at the playhead");
     Rect well;
     const int clicked = ChoiceField("Light", kSwitch, 2, value, &well);
+    label_indent_ = 0;
     boxes_["light:switch"] = well;
-    if (clicked >= 0) KeyShownLight(clicked == 0);
-    const bool keyed = std::binary_search(item.keys.begin(), item.keys.end(), doc_->playhead());
+    if (clicked >= 0) {
+      KeyShownLight(clicked == 0);
+    } else if (mark && keyed) {
+      unkey_here = true;   // at the page's end: it changes the light the page is drawn from
+    } else if (mark) {
+      KeyShownLight(here != 0);
+    }
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     const std::string note =
         here == kLightAsTheLevelHasIt
@@ -512,6 +524,7 @@ void DirectorUi::DrawLightPage() {
     StopPlayback();
     doc_->SetPlayhead(go_to);
   }
+  if (unkey_here && remove_key < 0) remove_key = doc_->playhead();
   if (remove_key >= 0 && doc_->RemoveKey(item.id, remove_key)) Notify("Key removed. Ctrl+Z brings it back.", 1);
 }
 

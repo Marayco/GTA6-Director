@@ -36,6 +36,7 @@
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
+#include "core/grade.h"
 #include "core/own_light.h"
 #include "core/walk_plan.h"
 #include "core/weapon_names.h"
@@ -305,6 +306,8 @@ struct Lens {
 };
 Lens g_lens;                             // as the Look page has it
 Lens g_lens_now;                         // with the film's keys: what the camera has, and the page shows
+Grade g_grade;                           // the picture's grade as the Look page has it (core/grade.h)
+Grade g_grade_now;                       // with the film's keys of exposure and fade: what the picture gets
 // What the game was last told, and for which camera: a new camera has no lens until it is given one.
 struct LensTold {
   int camera = -1;
@@ -845,6 +848,22 @@ class GtaHost : public ui::Host {
       case Knob::LookDofBlur:
         // The lens is the script camera's: there is one while the camera is flown.
         return fly::Get().flying;
+      case Knob::LookBrightness:
+      case Knob::LookSharpness:
+      case Knob::LookFade:
+      case Knob::LookExposureShift:
+      case Knob::LookVignette:
+      case Knob::LookVignetteAmount:
+      case Knob::LookGrain:
+      case Knob::LookGrainAmount:
+      case Knob::LookGrainSize:
+      case Knob::LookGrainSaturation:
+      case Knob::LookGrainHue:
+      case Knob::LookGrainMoving:
+      case Knob::LookGrainSoft:
+        // The grade is the editor's own pass over the game's frames (core/grade.h, KeepGrade): the
+        // director's picture has it, the game played without its camera has not.
+        return fly::Get().flying;
       default:
         // The rest of the Look page and of the World page change nothing in this game yet.
         return false;
@@ -865,6 +884,19 @@ class GtaHost : public ui::Host {
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
       case Knob::LookDofBlur: return g_lens_now.blur;
+      case Knob::LookBrightness: return g_grade_now.brightness;
+      case Knob::LookSharpness: return g_grade_now.sharpness;
+      case Knob::LookFade: return g_grade_now.fade;
+      case Knob::LookExposureShift: return g_grade_now.exposure;
+      case Knob::LookVignette: return g_grade_now.vignette ? 1.0f : 0.0f;
+      case Knob::LookVignetteAmount: return g_grade_now.vignette_amount;
+      case Knob::LookGrain: return g_grade_now.grain ? 1.0f : 0.0f;
+      case Knob::LookGrainAmount: return g_grade_now.grain_amount;
+      case Knob::LookGrainSize: return g_grade_now.grain_size;
+      case Knob::LookGrainSaturation: return g_grade_now.grain_saturation;
+      case Knob::LookGrainHue: return g_grade_now.grain_hue;
+      case Knob::LookGrainMoving: return g_grade_now.grain_moving ? 1.0f : 0.0f;
+      case Knob::LookGrainSoft: return g_grade_now.grain_soft ? 1.0f : 0.0f;
       default: return 0.0f;
     }
   }
@@ -914,6 +946,23 @@ class GtaHost : public ui::Host {
       case Knob::LookDofBlur:
         g_lens.blur = g_lens_now.blur = ClampLookValue(LookChannel::DofBlur, value);
         return;
+      case Knob::LookBrightness: g_grade.brightness = g_grade_now.brightness = std::clamp(value, -1.0f, 1.0f); return;
+      case Knob::LookSharpness: g_grade.sharpness = g_grade_now.sharpness = std::clamp(value, 0.0f, 3.0f); return;
+      case Knob::LookFade: g_grade.fade = g_grade_now.fade = ClampLookValue(LookChannel::Fade, value); return;
+      case Knob::LookExposureShift:
+        g_grade.exposure = g_grade_now.exposure = std::clamp(value, -kGradeExposureMost, kGradeExposureMost);
+        return;
+      case Knob::LookVignette: g_grade.vignette = g_grade_now.vignette = value > 0.5f; return;
+      case Knob::LookVignetteAmount: g_grade.vignette_amount = g_grade_now.vignette_amount = std::clamp(value, 0.0f, 2.0f); return;
+      case Knob::LookGrain: g_grade.grain = g_grade_now.grain = value > 0.5f; return;
+      case Knob::LookGrainAmount: g_grade.grain_amount = g_grade_now.grain_amount = std::clamp(value, 0.0f, 12.0f); return;
+      case Knob::LookGrainSize: g_grade.grain_size = g_grade_now.grain_size = std::clamp(value, 0.5f, 8.0f); return;
+      case Knob::LookGrainSaturation:
+        g_grade.grain_saturation = g_grade_now.grain_saturation = std::clamp(value, 0.0f, 100.0f);
+        return;
+      case Knob::LookGrainHue: g_grade.grain_hue = g_grade_now.grain_hue = std::clamp(value, 0.0f, 360.0f); return;
+      case Knob::LookGrainMoving: g_grade.grain_moving = g_grade_now.grain_moving = value > 0.5f; return;
+      case Knob::LookGrainSoft: g_grade.grain_soft = g_grade_now.grain_soft = value > 0.5f; return;
       default:
         return;
     }
@@ -933,6 +982,19 @@ class GtaHost : public ui::Host {
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
+      case Knob::LookBrightness: Set(knob, Grade().brightness); return;
+      case Knob::LookSharpness: Set(knob, Grade().sharpness); return;
+      case Knob::LookFade: Set(knob, Grade().fade); return;
+      case Knob::LookExposureShift: Set(knob, Grade().exposure); return;
+      case Knob::LookVignette: Set(knob, Grade().vignette ? 1.0f : 0.0f); return;
+      case Knob::LookVignetteAmount: Set(knob, Grade().vignette_amount); return;
+      case Knob::LookGrain: Set(knob, Grade().grain ? 1.0f : 0.0f); return;
+      case Knob::LookGrainAmount: Set(knob, Grade().grain_amount); return;
+      case Knob::LookGrainSize: Set(knob, Grade().grain_size); return;
+      case Knob::LookGrainSaturation: Set(knob, Grade().grain_saturation); return;
+      case Knob::LookGrainHue: Set(knob, Grade().grain_hue); return;
+      case Knob::LookGrainMoving: Set(knob, Grade().grain_moving ? 1.0f : 0.0f); return;
+      case Knob::LookGrainSoft: Set(knob, Grade().grain_soft ? 1.0f : 0.0f); return;
       default: return;
     }
   }
@@ -950,6 +1012,7 @@ class GtaHost : public ui::Host {
   }
 
   bool CanFly() const override { return fly::Get().flying; }
+  bool GradesItself() const override { return true; }
   // A still or a video is the game's own frames, read before the editor is drawn into them. The
   // game's interface cannot be taken out of them and it draws at one size only: the dialogs leave
   // those choices out.
@@ -1759,6 +1822,28 @@ void KeepLens() {
   g_lens_told.focus = lens.focus;
 }
 
+// On the script thread: the picture's grade as the Look page has it, and over that the film's keys of
+// exposure, fade, brightness, sharpness, vignette and grain at the playhead (the diamonds before their
+// names on the Look page), for the editor's pass over the game's frames (plugin/overlay.h). Only the
+// director's picture is graded: with its camera off the game's frames go out as they are.
+void KeepGrade() {
+  Grade grade = g_grade;
+  const Shot& shot = g_doc->shot();
+  const double frame = g_doc->time();
+  float keyed = 0;
+  if (SampleLookCurve(shot.exposure_keys, frame, &keyed)) {
+    grade.exposure = std::clamp(keyed, -kGradeExposureMost, kGradeExposureMost);
+  }
+  if (SampleLookCurve(shot.fade_keys, frame, &keyed)) grade.fade = ClampLookValue(LookChannel::Fade, keyed);
+  if (SampleLookCurve(shot.brightness_keys, frame, &keyed)) grade.brightness = ClampLookValue(LookChannel::Brightness, keyed);
+  if (SampleLookCurve(shot.sharpness_keys, frame, &keyed)) grade.sharpness = ClampLookValue(LookChannel::Sharpness, keyed);
+  // The vignette's and the grain's keys say how much; their switches still say whether.
+  if (SampleLookCurve(shot.vignette_keys, frame, &keyed)) grade.vignette_amount = ClampLookValue(LookChannel::Vignette, keyed);
+  if (SampleLookCurve(shot.grain_keys, frame, &keyed)) grade.grain_amount = ClampLookValue(LookChannel::Grain, keyed);
+  g_grade_now = grade;
+  overlay::SetGrade(fly::Get().flying ? grade : Grade());
+}
+
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
 // which the editor's frame holds while it is drawn: a tick that finds the lock taken leaves its
 // seconds to the next tick that gets it, so a playing film still comes as far as it would have.
@@ -1792,6 +1877,7 @@ void Tick(float seconds) {
   KeepLights();
   Apply();
   KeepLens();
+  KeepGrade();
 }
 
 // --- stills and videos ---------------------------------------------------------------------------
@@ -2657,6 +2743,11 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"world-speed", Knob::WorldSpeed},  {"frozen", Knob::WorldFrozen},     {"own-character", Knob::WorldOwnSoldier},
     {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
     {"hour", Knob::WorldHour},          {"clock", Knob::WorldClock},       {"weather", Knob::WorldWeather},
+    {"brightness", Knob::LookBrightness}, {"sharpness", Knob::LookSharpness}, {"fade", Knob::LookFade},
+    {"exposure", Knob::LookExposureShift}, {"vignette", Knob::LookVignette}, {"vignette-amount", Knob::LookVignetteAmount},
+    {"grain", Knob::LookGrain},         {"grain-amount", Knob::LookGrainAmount}, {"grain-size", Knob::LookGrainSize},
+    {"grain-saturation", Knob::LookGrainSaturation}, {"grain-hue", Knob::LookGrainHue},
+    {"grain-moving", Knob::LookGrainMoving}, {"grain-soft", Knob::LookGrainSoft},
 };
 
 }  // namespace
@@ -2698,10 +2789,7 @@ bool SetLookKey(const std::string& channel, int frame, const float* value, std::
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   Shot* shot = g_doc->EditShot(value ? "Key look" : "Remove look key");
-  std::vector<LookKey>* keys = which == LookChannel::DofFocus   ? &shot->dof_focus_keys
-                               : which == LookChannel::DofBlur  ? &shot->dof_blur_keys
-                               : which == LookChannel::Exposure ? &shot->exposure_keys
-                                                                : &shot->fade_keys;
+  std::vector<LookKey>* keys = &LookKeysOf(*shot, which);
   if (!value) {
     if (RemoveLookKey(keys, frame)) return true;
     *error = "no key of " + channel + " at that frame";

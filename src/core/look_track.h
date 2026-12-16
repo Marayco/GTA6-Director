@@ -1,6 +1,7 @@
 #pragma once
 
-// Keyframeable Look (DoF focus/blur, exposure shift, fade) and Speed-Ramp (time-remap) curves
+// Keyframeable Look (DoF focus/blur, exposure shift, fade, and the picture's brightness, sharpness,
+// vignette and grain where the look is the editor's own pass) and Speed-Ramp (time-remap) curves
 // on a shot's timeline. Pure core math: nothing here touches the game or the UI.
 
 #include <cstdint>
@@ -16,8 +17,12 @@ enum class LookChannel : uint8_t {
   DofBlur,   // blur amount (0..2)
   Exposure,  // EV compensation shift (-6..6)
   Fade,      // black fade amount (0..1)
+  Brightness,  // the middle tones (-1..1)
+  Sharpness,   // 0 soft, 1 as it is, 3 sharpest
+  Vignette,    // how dark the corners are (0..2)
+  Grain,       // how strong the grain is (0..12)
 };
-inline constexpr int kLookChannelCount = 4;
+inline constexpr int kLookChannelCount = 8;
 
 struct LookKey {
   int frame = 0;
