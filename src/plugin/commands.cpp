@@ -1457,7 +1457,7 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
-      "light <item> bright <0..100> | light <item> reach <metres>";
+      "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
   if (t.size() == 2 && t[1] == "scenes") {
     std::string list = "[";

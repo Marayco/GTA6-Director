@@ -59,7 +59,7 @@ std::string OwnText(const Item& item, int frame) {
   if (item.hidden) return "Off for the whole film";
   std::string text = OwnLightOn(item, frame) ? "On" : "Off";
   for (const LightColour& colour : kLightColours) {
-    if (colour.rgb != item.light_colour) continue;
+    if (colour.rgb != LightColourAt(item, frame)) continue;
     std::string name = colour.name;
     name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
     text += ", " + name;
@@ -269,7 +269,7 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
               px(1.5f));
     // The bulb lit while the light is on in the game, dark while off, faint when it is not here.
     const bool own = Own(item);
-    const ImU32 bulb = own ? (OwnLightOn(item, doc_->playhead()) ? LightTint(item.light_colour) : color::kTextDim)
+    const ImU32 bulb = own ? (OwnLightOn(item, doc_->playhead()) ? LightTint(LightColourAt(item, doc_->time())) : color::kTextDim)
                        : Missing(now) ? WithAlpha(color::kTextDim, 90)
                        : now.found && now.on ? color::Accent()
                                              : color::kTextDim;
@@ -383,23 +383,86 @@ void DirectorUi::DrawLightPage() {
       }
     }
   } else {
-    // What it is like.
-    uint32_t colour = item.light_colour;
-    if (LightColourField("Colour", &colour)) {
-      if (Item* edit = doc_->EditItem(item.id, "Light colour")) edit->light_colour = colour;
+    // What it is like, each with its key diamond before its name: a click keys the value at the playhead
+    // or takes the key there away. With keys the row shows what they make of the value at the playhead,
+    // and set there it is keyed there; without, it is the light's own for the whole film.
+    const int light_id = item.id;
+    const int frame = doc_->playhead();
+    const double time = doc_->time();
+    const auto keyed_at = [&](LightValue which) {
+      const std::vector<LookKey>& keys = LightKeysOf(item, which);
+      return std::any_of(keys.begin(), keys.end(), [frame](const LookKey& key) { return key.frame == frame; });
+    };
+    const auto mark = [&](LightValue which) {
+      const bool here = keyed_at(which);
+      const std::string title = LightValueTitle(which);
+      ImGui::PushID(LightValueName(which));
+      const bool hit = KeyMark("##key", std::string("light:key:") + LightValueName(which),
+                               here ? 2 : LightKeysOf(item, which).empty() ? 0 : 1,
+                               here ? std::string("A key is here: click to take it away")
+                                    : "Key the light's " + title + " at the playhead: it then changes over the film from key to key");
+      ImGui::PopID();
+      return hit;
+    };
+    // Set by its row: a key at the playhead where it has keys, the light's own value where it has none.
+    const auto store = [&](LightValue which, float value, const char* label, const char* gesture) {
+      const bool animated = !LightKeysOf(item, which).empty();
+      std::string plain = label;   // "Light brightness", or "Key light brightness" where it has keys
+      plain[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(plain[0])));
+      Item* edit = doc_->EditItem(light_id, animated ? std::string("Key ") + label : plain, gesture);
+      if (!edit) return;
+      if (animated) {
+        SetLookKey(&LightKeysOf(*edit, which), frame, ClampLightValue(which, value));
+      } else if (which == LightValue::Bright) {
+        edit->light_bright = value;
+      } else if (which == LightValue::Reach) {
+        edit->light_reach = value;
+      } else {
+        edit->light_colour = static_cast<uint32_t>(value);
+      }
+    };
+    // Its diamond clicked: the key here away, or the value as it is keyed here.
+    const auto toggle = [&](LightValue which, float value, const char* label) {
+      const bool here = keyed_at(which);
+      Item* edit = doc_->EditItem(light_id, here ? std::string("Remove key of ") + label : std::string("Key ") + label);
+      if (!edit) return;
+      if (here) {
+        RemoveLookKey(&LightKeysOf(*edit, which), frame);
+      } else {
+        SetLookKey(&LightKeysOf(*edit, which), frame, ClampLightValue(which, value));
+      }
+    };
+    const bool colour_mark = mark(LightValue::Colour);
+    uint32_t colour = LightColourAt(item, time);
+    const bool colour_chosen = LightColourField("Colour", &colour);
+    label_indent_ = 0;
+    if (colour_chosen) {
+      store(LightValue::Colour, static_cast<float>(colour), "light colour", "");
+    } else if (colour_mark) {
+      toggle(LightValue::Colour, static_cast<float>(colour), "light colour");
     }
-    float bright = item.light_bright * 100.0f;
-    if (SliderField("Brightness", &bright, 0.0f, 100.0f, Format("%.0f", bright))) {
-      if (Item* edit = doc_->EditItem(item.id, "Light brightness", "light-bright")) edit->light_bright = bright / 100.0f;
-      light_sliding_ = true;
-    }
+    const bool bright_mark = mark(LightValue::Bright);
+    float bright = LightBrightAt(item, time) * 100.0f;
+    const bool bright_set = SliderField("Brightness", &bright, 0.0f, 100.0f, Format("%.0f", bright));
+    label_indent_ = 0;
     boxes_["light:bright"] = field_box_;
-    float reach = item.light_reach;
-    if (SliderField("Reach", &reach, kLightReachLeast, kLightReachMost, Format("%.0f m", reach))) {
-      if (Item* edit = doc_->EditItem(item.id, "Light reach", "light-reach")) edit->light_reach = std::round(reach * 2.0f) * 0.5f;
+    if (bright_set) {
+      store(LightValue::Bright, bright / 100.0f, "light brightness", "light-bright");
       light_sliding_ = true;
+    } else if (bright_mark) {
+      toggle(LightValue::Bright, bright / 100.0f, "light brightness");
     }
+    const bool reach_mark = mark(LightValue::Reach);
+    float reach = LightReachAt(item, time);
+    const bool reach_set = SliderField("Reach", &reach, kLightReachLeast, kLightReachMost, Format("%.0f m", reach));
+    label_indent_ = 0;
     boxes_["light:reach"] = field_box_;
+    if (reach_set) {
+      store(LightValue::Reach, std::round(reach * 2.0f) * 0.5f, "light reach", "light-reach");
+      light_sliding_ = true;
+    } else if (reach_mark) {
+      toggle(LightValue::Reach, reach, "light reach");
+    }
     // A slider's drag is one step of undo: it ends when the button is let go.
     if (light_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
       doc_->EndGesture();
@@ -630,8 +693,8 @@ bool DirectorUi::LightColourField(const char* label, uint32_t* rgb) {
   // The whole row, without a word before it: eight colours need the room, and say what they are.
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const float height = px(28);
-  const ImVec2 box_min = at;
-  const float cell = std::floor(row_width_ / static_cast<float>(kLightColourCount));
+  const ImVec2 box_min(at.x + label_indent_, at.y);   // after the row's key diamond, where it has one
+  const float cell = std::floor((row_width_ - label_indent_) / static_cast<float>(kLightColourCount));
   ImDrawList* list = ImGui::GetWindowDrawList();
   bool changed = false;
   ImGui::PushID(label);
@@ -719,7 +782,7 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     const float r = chosen ? px(11) : px(8);
     list->AddCircleFilled(centre, r + px(1.5f), IM_COL32(0, 0, 0, 150), 32);
     list->AddCircle(centre, r, chosen ? Tape(item.tape) : Hex(0x9A9A9A), 32, px(chosen ? 2.0f : 1.2f));
-    DrawIcon(list, Icon::Light, centre, chosen ? px(13) : px(10), on ? LightTint(item.light_colour) : color::kTextDim);
+    DrawIcon(list, Icon::Light, centre, chosen ? px(13) : px(10), on ? LightTint(LightColourAt(item, doc_->time())) : color::kTextDim);
     boxes_["light-marker:" + std::to_string(item.id)] = Rect{centre.x - r, centre.y - r, r * 2.0f, r * 2.0f};
     const float dx = centre.x - io.MousePos.x, dy = centre.y - io.MousePos.y;
     const float d = std::sqrt(dx * dx + dy * dy);

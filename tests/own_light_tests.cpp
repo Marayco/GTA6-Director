@@ -229,7 +229,116 @@ void ItsFirstKeyByTheDiamondIsOff() {
 
 }  // namespace
 
+// What of a light changes over the film (the diamonds before the Light page's rows, 2026-12-15): how
+// bright, how far, what colour. Without keys a light is what it is; with keys it is what they make of it
+// at that moment, the first key's before them and the last key's after.
+void ItsValuesAreKeyedOverTheFilm() {
+  Item light = OwnLight({}, {});
+  light.light_bright = 0.3f;
+  light.light_reach = 10.0f;
+  light.light_colour = 0xFFD6A5;
+  CHECK(Near(LightBrightAt(light, 50), 0.3f, 1e-6f));
+  CHECK(Near(LightReachAt(light, 50), 10.0f, 1e-6f));
+  CHECK(LightColourAt(light, 50) == 0xFFD6A5);
+
+  SetLookKey(&light.light_bright_keys, 0, 0.0f, KeyEase::Linear);
+  SetLookKey(&light.light_bright_keys, 100, 1.0f, KeyEase::Linear);
+  CHECK(Near(LightBrightAt(light, 0), 0.0f, 1e-5f));
+  CHECK(Near(LightBrightAt(light, 50), 0.5f, 1e-4f));
+  CHECK(Near(LightBrightAt(light, 100), 1.0f, 1e-5f));
+  CHECK(Near(LightBrightAt(light, 400), 1.0f, 1e-5f));   // the last key's from there on
+  CHECK(LightPower(LightBrightAt(light, 50)) > LightPower(0.3f));
+
+  SetLookKey(&light.light_reach_keys, 20, 4.0f, KeyEase::Linear);
+  SetLookKey(&light.light_reach_keys, 40, 500.0f, KeyEase::Linear);   // a file's wild number
+  CHECK(Near(LightReachAt(light, 0), 4.0f, 1e-5f));
+  CHECK(LightReachAt(light, 40) == kLightReachMost);
+  CHECK(LightReachAt(light, 30) > 4.0f && LightReachAt(light, 30) <= kLightReachMost);
+
+  // A colour goes evenly from key to key, each of red, green and blue on its own.
+  SetLookKey(&light.light_colour_keys, 10, static_cast<float>(0xFF0000));
+  SetLookKey(&light.light_colour_keys, 30, static_cast<float>(0x0000FF));
+  CHECK(LightColourAt(light, 0) == 0xFF0000);
+  CHECK(LightColourAt(light, 10) == 0xFF0000);
+  CHECK(LightColourAt(light, 20) == 0x800080);
+  CHECK(LightColourAt(light, 30) == 0x0000FF);
+  CHECK(LightColourAt(light, 900) == 0x0000FF);
+  light.light_colour_keys[0].ease = KeyEase::Hold;   // a key that holds keeps its colour until the next
+  CHECK(LightColourAt(light, 29) == 0xFF0000);
+  CHECK(LightColourAt(light, 30) == 0x0000FF);
+  CHECK(MixColours(0x000000, 0xFFFFFF, 0.5f) == 0x808080);
+  CHECK(MixColours(0x102030, 0x405060, -3.0f) == 0x102030);
+  CHECK(MixColours(0x102030, 0x405060, 7.0f) == 0x405060);
+  // Every colour a light can be is a whole number a key's value holds exactly.
+  CHECK(static_cast<uint32_t>(ClampLightValue(LightValue::Colour, static_cast<float>(0xFFFFFF))) == 0xFFFFFF);
+  CHECK(static_cast<uint32_t>(ClampLightValue(LightValue::Colour, static_cast<float>(0xFFD6A5))) == 0xFFD6A5);
+  CHECK(ClampLightValue(LightValue::Colour, -5.0f) == 0.0f);
+  CHECK(ClampLightValue(LightValue::Bright, 3.0f) == 1.0f);
+  CHECK(ClampLightValue(LightValue::Reach, 0.0f) == kLightReachLeast);
+  CHECK(ClampLightValue(LightValue::Bright, std::nanf("")) == 0.0f);
+
+  for (int i = 0; i < kLightValueCount; ++i) {
+    const LightValue value = static_cast<LightValue>(i);
+    LightValue back = value == LightValue::Bright ? LightValue::Colour : LightValue::Bright;
+    CHECK(LightValueFromName(LightValueName(value), &back) && back == value);
+    CHECK(LightKeysOf(light, value).size() == 2);
+  }
+  CHECK(!LightValueFromName("power", nullptr));
+}
+
+// The keys are kept in the film's file; a light without any is written as before.
+void ItsKeysAreSavedWithTheFilm() {
+  Film film = GameFilm();
+  Item light = OwnLight({}, {});
+  light.id = 9;
+  light.name = "Light 1";
+  SetLookKey(&light.light_bright_keys, 0, 0.1f, KeyEase::Linear);
+  SetLookKey(&light.light_bright_keys, 90, 0.85f, KeyEase::Smooth);
+  SetLookKey(&light.light_reach_keys, 45, 22.5f, KeyEase::Hold);
+  SetLookKey(&light.light_colour_keys, 0, static_cast<float>(0xFF3B30));
+  SetLookKey(&light.light_colour_keys, 1200, static_cast<float>(0x2F6BFF));   // past the shot's end
+  film.shots[0].items.push_back(light);
+  const std::string text = FilmToText(film);
+  CHECK(text.find("bright_keys") != std::string::npos && text.find("reach_keys") != std::string::npos);
+  CHECK(text.find("colour_keys") != std::string::npos && text.find("#FF3B30") != std::string::npos);
+  Film back;
+  std::string error;
+  CHECK(FilmFromText(text, &back, &error));
+  for (const Item& item : back.shots[0].items) {
+    if (item.kind != ItemKind::Light) continue;
+    CHECK(item.light_bright_keys.size() == 2 && item.light_bright_keys[0].ease == KeyEase::Linear);
+    CHECK(item.light_bright_keys.size() == 2 && item.light_bright_keys[1].frame == 90 && Near(item.light_bright_keys[1].value, 0.85f, 1e-4f));
+    CHECK(item.light_reach_keys.size() == 1 && item.light_reach_keys[0].ease == KeyEase::Hold && Near(item.light_reach_keys[0].value, 22.5f, 1e-4f));
+    CHECK(item.light_colour_keys.size() == 2 && LightColourAt(item, 0) == 0xFF3B30 && LightColourAt(item, 1200) == 0x2F6BFF);
+  }
+  CHECK(back.shots[0].length > 1200);   // every key is a frame of its shot
+
+  Film plain = GameFilm();
+  plain.shots[0].items.push_back(OwnLight({}, {}));
+  const std::string without = FilmToText(plain);
+  CHECK(without.find("bright_keys") == std::string::npos && without.find("colour_keys") == std::string::npos);
+
+  // A colour key that names no colour is left out; a brightness past what a light can be is kept in.
+  std::string wild = text;
+  const auto put = [&](const std::string& from, const std::string& to) {
+    const size_t at = wild.find(from);
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos) wild.replace(at, from.size(), to);
+  };
+  put("#FF3B30", "sky");
+  put("0.85", "85");
+  Film odd;
+  CHECK(FilmFromText(wild, &odd, &error));
+  for (const Item& item : odd.shots[0].items) {
+    if (item.kind != ItemKind::Light) continue;
+    CHECK(item.light_colour_keys.size() == 1);
+    CHECK(item.light_bright_keys.size() == 2 && item.light_bright_keys[1].value == 1.0f);
+  }
+}
+
 int main() {
+  ItsValuesAreKeyedOverTheFilm();
+  ItsKeysAreSavedWithTheFilm();
   ItIsOnWhereNoKeySaysOtherwise();
   HiddenOrTheLevelsItIsNotDrawn();
   BrightnessIsTheGamesMeasureByEqualSteps();

@@ -154,6 +154,8 @@ Value CuesValue(const std::vector<VehicleCue>& cues) {
   return list;
 }
 
+Value LookKeysValue(const std::vector<LookKey>& keys);
+
 Value ItemValue(const Item& item) {
   Value out = Value::Object();
   out.Set("id", Value::Number(item.id));
@@ -190,6 +192,21 @@ Value ItemValue(const Item& item) {
       out.Set("colour", Value::String(colour));
       out.Set("bright", Value::Number(item.light_bright));
       out.Set("reach", Value::Number(item.light_reach));
+      // Its keys, where it has any: how bright, how far and what colour over the film.
+      if (!item.light_bright_keys.empty()) out.Set("bright_keys", LookKeysValue(item.light_bright_keys));
+      if (!item.light_reach_keys.empty()) out.Set("reach_keys", LookKeysValue(item.light_reach_keys));
+      if (!item.light_colour_keys.empty()) {
+        Value list = Value::Array();
+        for (const LookKey& key : item.light_colour_keys) {
+          Value one = Value::Object();
+          one.Set("frame", Value::Number(key.frame));
+          std::snprintf(colour, sizeof(colour), "#%06X", static_cast<unsigned>(ClampLightValue(LightValue::Colour, key.value)));
+          one.Set("colour", Value::String(colour));
+          if (key.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(key.ease)));
+          list.Push(std::move(one));
+        }
+        out.Set("colour_keys", std::move(list));
+      }
     }
   }
   Value clips = Value::Array();
@@ -534,6 +551,22 @@ void ReadItem(const Value& object, Item* item) {
       }
       item->light_bright = std::clamp(FloatField(object, "bright", defaults.light_bright), 0.0f, 1.0f);
       item->light_reach = std::clamp(FloatField(object, "reach", defaults.light_reach), kLightReachLeast, kLightReachMost);
+      for (int i = 0; i < kLightValueCount; ++i) {
+        const LightValue value = static_cast<LightValue>(i);
+        for (const Value& entry : ListField(object, std::string(LightValueName(value)) + "_keys")) {
+          if (!entry.is_object()) continue;
+          float number = FloatField(entry, "value", 0.0f);
+          if (value == LightValue::Colour) {
+            uint32_t rgb = 0;
+            const Value* colour = entry.Find("colour");
+            if (!colour || !colour->is_string() || !LightColourFromText(colour->as_string(), &rgb)) continue;
+            number = static_cast<float>(rgb);
+          }
+          KeyEase ease = KeyEase::Smooth;
+          if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
+          SetLookKey(&LightKeysOf(*item, value), std::max(0, IntField(entry, "frame", 0)), ClampLightValue(value, number), ease);
+        }
+      }
     }
   }
   ReadKeys(object, item);
@@ -715,6 +748,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       ReadItem(item_value, &item);
       // Every key is a frame of its shot: one at or past the end makes the shot longer.
       if (!item.keys.empty() && item.keys.back() >= shot.length) shot.length = item.keys.back() + 1;
+      for (const std::vector<LookKey>* keys : {&item.light_bright_keys, &item.light_reach_keys, &item.light_colour_keys}) {
+        if (!keys->empty() && keys->back().frame >= shot.length) shot.length = keys->back().frame + 1;
+      }
       shot.items.push_back(std::move(item));
     }
     // Optional keyframeable Look & Speed-Ramp curves (backward-compatible).

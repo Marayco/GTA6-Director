@@ -1748,11 +1748,14 @@ void KeepLights() {
     lights::Light light;
     light.key = item.id;
     std::memcpy(light.position, item.position, sizeof(light.position));
-    light.colour[0] = static_cast<uint8_t>((item.light_colour >> 16) & 0xFF);
-    light.colour[1] = static_cast<uint8_t>((item.light_colour >> 8) & 0xFF);
-    light.colour[2] = static_cast<uint8_t>(item.light_colour & 0xFF);
-    light.range = std::clamp(item.light_reach, kLightReachLeast, kLightReachMost);
-    light.power = LightPower(item.light_bright);
+    // What its keys make of it at this moment of the film, or what it is without keys.
+    const double time = g_doc->time();
+    const uint32_t colour = LightColourAt(item, time);
+    light.colour[0] = static_cast<uint8_t>((colour >> 16) & 0xFF);
+    light.colour[1] = static_cast<uint8_t>((colour >> 8) & 0xFF);
+    light.colour[2] = static_cast<uint8_t>(colour & 0xFF);
+    light.range = LightReachAt(item, time);
+    light.power = LightPower(LightBrightAt(item, time));
     shown.push_back(light);
   }
   lights::Show(std::move(shown));
@@ -3172,9 +3175,41 @@ bool SetLight(int item_id, const std::string& what, const std::vector<std::strin
     if (Item* edit = g_doc->EditItem(item_id, "Light reach")) edit->light_reach = v[0];
     return true;
   }
+  // key bright|reach|colour <frame> [<value>]: a key of that value at a frame, or that key away.
+  LightValue which = LightValue::Bright;
+  if (what == "key" && (values.size() == 2 || values.size() == 3) && LightValueFromName(values[0], &which) && number(1, &v[0]) &&
+      v[0] >= 0 && v[0] == std::floor(v[0]) && v[0] < 1000000) {
+    const int frame = static_cast<int>(v[0]);
+    const std::vector<LookKey>& keys = LightKeysOf(*light, which);
+    if (values.size() == 2) {
+      if (std::none_of(keys.begin(), keys.end(), [frame](const LookKey& key) { return key.frame == frame; })) {
+        *error = std::string("no key of ") + LightValueName(which) + " at that frame";
+        return false;
+      }
+      if (Item* edit = g_doc->EditItem(item_id, "Remove light key")) RemoveLookKey(&LightKeysOf(*edit, which), frame);
+      return true;
+    }
+    if (frame >= g_doc->shot().length) {
+      *error = "the film ends before that frame";
+      return false;
+    }
+    float value = 0;
+    bool good = false;
+    if (which == LightValue::Colour) {
+      good = LightColourFromText(values[2], &colour);
+      value = static_cast<float>(colour);
+    } else if (number(2, &value)) {
+      good = which == LightValue::Bright ? value >= 0 && value <= 100 : value >= kLightReachLeast && value <= kLightReachMost;
+      if (which == LightValue::Bright) value /= 100.0f;
+    }
+    if (good) {
+      if (Item* edit = g_doc->EditItem(item_id, "Key light")) gta6d::SetLookKey(&LightKeysOf(*edit, which), frame, ClampLightValue(which, value));
+      return true;
+    }
+  }
   *error = "a light takes: on | off | move <x> <y> <z> | colour <name or RRGGBB> | bright <0..100> | reach <" +
            std::to_string(static_cast<int>(kLightReachLeast)) + ".." + std::to_string(static_cast<int>(kLightReachMost)) +
-           " m> | remove";
+           " m> | key bright|reach|colour <frame> [<value>] | remove";
   return false;
 }
 

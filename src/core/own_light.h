@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string_view>
+#include <vector>
 
 #include "core/cast.h"
 #include "core/film.h"
@@ -91,6 +92,75 @@ inline bool LightColourFromText(std::string_view text, uint32_t* rgb) {
   }
   if (rgb) *rgb = value;
   return true;
+}
+
+// What of a light can change over the film: each has keys of its own on the light (the diamonds before
+// the Light page's rows).
+enum class LightValue : uint8_t { Bright, Reach, Colour };
+inline constexpr int kLightValueCount = 3;
+
+inline const char* LightValueName(LightValue value) {
+  return value == LightValue::Bright ? "bright" : value == LightValue::Reach ? "reach" : "colour";
+}
+inline const char* LightValueTitle(LightValue value) {
+  return value == LightValue::Bright ? "Brightness" : value == LightValue::Reach ? "Reach" : "Colour";
+}
+inline bool LightValueFromName(std::string_view name, LightValue* out) {
+  for (int i = 0; i < kLightValueCount; ++i) {
+    if (name != LightValueName(static_cast<LightValue>(i))) continue;
+    if (out) *out = static_cast<LightValue>(i);
+    return true;
+  }
+  return false;
+}
+inline std::vector<LookKey>& LightKeysOf(Item& item, LightValue value) {
+  return value == LightValue::Bright ? item.light_bright_keys : value == LightValue::Reach ? item.light_reach_keys : item.light_colour_keys;
+}
+inline const std::vector<LookKey>& LightKeysOf(const Item& item, LightValue value) {
+  return LightKeysOf(const_cast<Item&>(item), value);
+}
+// A key's value kept to what the light can be.
+inline float ClampLightValue(LightValue value, float number) {
+  if (!std::isfinite(number)) number = 0.0f;
+  if (value == LightValue::Bright) return std::clamp(number, 0.0f, 1.0f);
+  if (value == LightValue::Reach) return std::clamp(number, kLightReachLeast, kLightReachMost);
+  return std::round(std::clamp(number, 0.0f, 16777215.0f));
+}
+
+// A colour `t` of the way from one to another, each of red, green and blue on its own.
+inline uint32_t MixColours(uint32_t from, uint32_t to, float t) {
+  t = std::clamp(t, 0.0f, 1.0f);
+  uint32_t mixed = 0;
+  for (int shift = 16; shift >= 0; shift -= 8) {
+    const float a = static_cast<float>((from >> shift) & 0xFF);
+    const float b = static_cast<float>((to >> shift) & 0xFF);
+    mixed |= static_cast<uint32_t>(std::lround(a + (b - a) * t)) << shift;
+  }
+  return mixed;
+}
+
+// A light as the film has it at `frame`: what its keys make of it there, or what it is without keys.
+inline float LightBrightAt(const Item& item, double frame) {
+  float keyed = 0;
+  return SampleLookCurve(item.light_bright_keys, frame, &keyed) ? std::clamp(keyed, 0.0f, 1.0f) : std::clamp(item.light_bright, 0.0f, 1.0f);
+}
+inline float LightReachAt(const Item& item, double frame) {
+  float keyed = 0;
+  return std::clamp(SampleLookCurve(item.light_reach_keys, frame, &keyed) ? keyed : item.light_reach, kLightReachLeast, kLightReachMost);
+}
+// The colour goes evenly from a key to the next (a key that holds keeps its own until the next).
+inline uint32_t LightColourAt(const Item& item, double frame) {
+  const std::vector<LookKey>& keys = item.light_colour_keys;
+  const auto colour = [](const LookKey& key) { return static_cast<uint32_t>(ClampLightValue(LightValue::Colour, key.value)); };
+  if (keys.empty()) return item.light_colour & 0xFFFFFFu;
+  if (frame <= keys.front().frame) return colour(keys.front());
+  for (size_t i = 0; i + 1 < keys.size(); ++i) {
+    if (frame >= keys[i + 1].frame) continue;
+    if (keys[i].ease == KeyEase::Hold) return colour(keys[i]);
+    const double span = std::max(1, keys[i + 1].frame - keys[i].frame);
+    return MixColours(colour(keys[i]), colour(keys[i + 1]), static_cast<float>((frame - keys[i].frame) / span));
+  }
+  return colour(keys.back());
 }
 
 // Where a new light goes: kNewLightMetres along the middle of what the camera sees.

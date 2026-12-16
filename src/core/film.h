@@ -164,6 +164,11 @@ struct Item {
   uint32_t light_colour = 0xFFD6A5;
   float light_bright = 0.3f;
   float light_reach = 10.0f;
+  // What of it changes over the film (core/own_light.h, LightKeysOf): with keys, the value above is only
+  // what it was before them. A colour key's value is 0xRRGGBB as a number.
+  std::vector<LookKey> light_bright_keys;
+  std::vector<LookKey> light_reach_keys;
+  std::vector<LookKey> light_colour_keys;
 
   // World.
   float time_of_day = 12.0f;  // hours

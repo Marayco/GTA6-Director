@@ -1260,6 +1260,39 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     back = lab(f"move {middle_of(mark)}; down; up; wait; down; up; wait", state="lights-city")
     back_light = next((light for light in lights(back) if light.get("name") == before.get("name")), {})
     check("and a second click takes that key away", len(back_light.get("keys") or []) == len(before.get("keys") or []))
+    # What a light is like has them as well: its colour, how bright it is and how far it reaches.
+    key_bright, well, key_colour, key_reach = (named(lit, name) for name in ("light:key:bright", "light:bright", "light:key:colour", "light:key:reach"))
+    check("the light's colour, brightness and reach have their diamonds before their rows",
+          all(box[2] > box[0] for box in (key_bright, key_colour, key_reach)) and key_bright[2] <= well[0]
+          and key_colour[2] <= named(lit, "light:colour:White")[0])
+    at = lit.get("playhead")
+    one = lambda result: lights(result)[0] if lights(result) else {}
+    keyed_light = lab(f"move {middle_of(key_bright)}; down; up; wait", state="lights-city")
+    check("a click keys the brightness as it is at the playhead",
+          [k[0] for k in one(keyed_light).get("bright_keys") or []] == [at] and abs(one(keyed_light)["bright_keys"][0][1] - 0.3) < 0.001
+          and keyed_light.get("undo") == "Key light brightness")
+    slide = f"move {along(well, 0.2)}; down; move {along(well, 0.9)}; wait; up; wait"
+    slid = lab(f"move {middle_of(key_bright)}; down; up; wait; {slide}", state="lights-city")
+    check("a keyed brightness set by its slider is keyed there, and the light's own stays",
+          len(one(slid).get("bright_keys") or []) == 1 and abs(one(slid)["bright_keys"][0][1] - 0.9) < 0.03
+          and abs(one(slid).get("bright", 0) - 0.3) < 0.001 and abs((one(slid).get("now") or {}).get("bright", 0) - 0.9) < 0.03)
+    plain_slide = lab(slide, state="lights-city")
+    check("without keys the slider sets the light's own, as before",
+          one(plain_slide).get("bright_keys") == [] and abs(one(plain_slide).get("bright", 0) - 0.9) < 0.03 and plain_slide.get("undo") == "Light brightness")
+    red = named(lit, "light:colour:Red")
+    coloured = lab(f"move {middle_of(key_colour)}; down; up; wait; move {middle_of(red)}; down; up; wait; move {middle_of(key_reach)}; down; up; wait",
+                   state="lights-city")
+    check("a keyed colour chosen from the row is keyed there",
+          [k[0] for k in one(coloured).get("colour_keys") or []] == [at] and (one(coloured).get("now") or {}).get("colour") == "FF3B30"
+          and one(coloured).get("colour") == "FFD6A5")
+    rows_of = coloured.get("boxes") or {}
+    light_id = one(coloured).get("id")
+    check("the keyed values have rows of their keys under the light's track",
+          f"light-keys:{light_id}:colour" in rows_of and f"light-keys:{light_id}:reach" in rows_of and f"light-keys:{light_id}:bright" not in rows_of
+          and named(coloured, f"light-keys:{light_id}:reach")[1] > named(coloured, f"track:{light_id}")[1])
+    unkeyed = lab(f"move {middle_of(key_bright)}; down; up; wait; down; up; wait", state="lights-city")
+    check("a second click on the diamond takes the key away", one(unkeyed).get("bright_keys") == [])
+
 
 
 def test_the_speed_ramp_row_is_gone() -> None:

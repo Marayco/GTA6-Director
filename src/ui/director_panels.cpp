@@ -10,6 +10,7 @@
 #include "core/cast.h"
 #include "core/drive_plan.h"
 #include "core/motion.h"
+#include "core/own_light.h"
 #include "core/performance.h"
 #include "core/time_control.h"
 #include "core/timecode.h"
@@ -1087,135 +1088,204 @@ void DirectorUi::DrawLookCurves() {
   }
 }
 
-// The look's keys on the timeline, as a property with keyframes shows them under its layer: a row for each
-// value of the Look page that has keys, a diamond at each. A click on one goes there, a drag moves it in
-// time, a right-click takes it away; a click on the row's name shows the Look page.
-void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
-                             float span) {
+// A row of a value's keys on the timeline, as a property with keyframes shows them under its layer: a
+// diamond at each. A click on one goes there, a drag moves it in time, a right-click takes it away.
+DirectorUi::KeyRowDid DirectorUi::ValueKeyRow(ImDrawList* rows, int slot, const std::string& row_box, const std::string& key_box,
+                                              const char* label, const std::vector<int>& frames, const std::vector<ImU32>& tints,
+                                              float left, float header, float width, float row, float lane_x, float lane_w,
+                                              float span) {
+  KeyRowDid did;
   const ImVec2 m = ImGui::GetIO().MousePos;
   const float height = std::round(row * 0.8f);
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
   const auto frame_of = [&](float x) { return static_cast<int>(std::round((x - lane_x) / lane_w * span)); };
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float cy = std::round(at.y + height * 0.5f);
+  ImGui::PushID("value-keys");
+  ImGui::PushID(slot);
+  did.head = ImGui::InvisibleButton("##head", ImVec2(header, height));
+  const bool head_hovered = ImGui::IsItemHovered();
+  ImGui::SameLine(0, 0);
+  ImGui::InvisibleButton("##lane", ImVec2(std::max(1.0f, width - header), height));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool activated = ImGui::IsItemActivated();
+  const bool active = ImGui::IsItemActive();
+  const bool deactivated = ImGui::IsItemDeactivated();
+  const bool right_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+  if (head_hovered) Tooltip(std::string("The keys of ") + label, {});
+
+  // The key under the pointer.
+  int under = -1;
+  float nearest = px(7);
+  for (const int frame : frames) {
+    const float distance = std::fabs(m.x - x_of(frame));
+    if (hovered && distance <= nearest && std::fabs(m.y - cy) <= px(9)) {
+      nearest = distance;
+      under = frame;
+    }
+  }
+  if (activated) {
+    StopPlayback();
+    if (under >= 0) {
+      look_key_channel_ = slot;
+      look_key_frame_ = under;
+      look_key_dragging_ = false;
+    } else {
+      look_key_channel_ = -1;
+      doc_->SetPlayhead(std::max(0, frame_of(m.x)));
+    }
+  }
+  const bool mine = look_key_channel_ == slot;
+  if (active && mine && ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3))) {
+    look_key_dragging_ = true;
+    // Moved in time: within the film, never onto another key of the same value.
+    const int wanted = std::clamp(frame_of(m.x), 0, std::max(0, doc_->shot().length - 1));
+    if (wanted != look_key_frame_ && std::find(frames.begin(), frames.end(), wanted) == frames.end()) {
+      did.from = look_key_frame_;
+      did.to = wanted;
+      look_key_frame_ = wanted;
+    }
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+  } else if (active && !mine) {
+    doc_->SetPlayhead(std::max(0, frame_of(m.x)));
+  }
+  if (deactivated && mine) {
+    if (look_key_dragging_) {
+      did.ended = true;
+    } else {
+      doc_->SetPlayhead(look_key_frame_);
+    }
+    look_key_dragging_ = false;
+    look_key_channel_ = -1;
+  }
+  if (right_clicked && under >= 0) {
+    did.removed = under;
+    under = -1;
+  }
+  if (hovered && under >= 0 && !active) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    Tooltip("Click to go to this key, drag to move it, right-click to take it away", {});
+  }
+
+  // The name plate, indented under the tracks, and the lane with its keys.
+  const ImVec2 lane_min(left + header + Pixel(), at.y);
+  const ImVec2 lane_max(left + width, at.y + height);
+  rows->AddRectFilled(lane_min, lane_max, Hex(0x141414));
+  HLine(rows, lane_min.x, lane_max.x, at.y + height - Pixel(), Hex(0x0B0B0B));
+  KeyDiamond(rows, ImVec2(left + px(34), cy), px(4), head_hovered ? color::kText : color::kTextDim);
+  DrawTextFit(rows, fonts_.caption, ImVec2(left + px(50), std::round(cy - fonts_.caption->FontSize * 0.5f)), header - px(60),
+              head_hovered ? color::kText : color::kTextDim, label);
+  boxes_[row_box] = Rect{left, at.y, width, height};
+  rows->PushClipRect(lane_min, lane_max, true);
+  if (frames.size() > 1) {
+    // From its first key to its last the value is on its way.
+    rows->AddLine(ImVec2(x_of(frames.front()), cy), ImVec2(x_of(frames.back()), cy), Hex(0x3A3A3A), std::max(1.0f, Pixel()));
+  }
+  const int playhead = doc_->playhead();
+  for (size_t k = 0; k < frames.size(); ++k) {
+    const float x = x_of(frames[k]);
+    const bool held = mine && frames[k] == look_key_frame_;
+    const bool lit = held || under == frames[k];
+    const float r = lit ? px(6.0f) : px(5.0f);
+    if (held) {
+      const float rim = r + px(2.5f);
+      rows->AddQuadFilled(ImVec2(x, cy - rim), ImVec2(x + rim, cy), ImVec2(x, cy + rim), ImVec2(x - rim, cy), color::Accent());
+    }
+    const ImU32 tint = k < tints.size() ? tints[k] : color::Accent();
+    KeyDiamond(rows, ImVec2(x, cy), r, k >= tints.size() && (frames[k] == playhead || lit) ? color::kText : tint);
+    boxes_[key_box + ":" + std::to_string(k)] = Rect{x - r, cy - r, r * 2, r * 2};
+  }
+  rows->PopClipRect();
+  ImGui::PopID();
+  ImGui::PopID();
+  return did;
+}
+
+namespace {
+
+// A key of a list moved from a frame to another, the list kept in the order of its frames.
+void MoveKey(std::vector<LookKey>* keys, int from, int to) {
+  for (LookKey& key : *keys) {
+    if (key.frame == from) key.frame = to;
+  }
+  std::sort(keys->begin(), keys->end(), [](const LookKey& a, const LookKey& b) { return a.frame < b.frame; });
+}
+
+std::vector<int> FramesOf(const std::vector<LookKey>& keys) {
+  std::vector<int> frames;
+  for (const LookKey& key : keys) frames.push_back(key.frame);
+  return frames;
+}
+
+}  // namespace
+
+// The look's keys on the timeline: a row for each value of the Look page that has keys, under the tracks.
+// A click on a row's name shows the Look page.
+void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
+                             float span) {
   for (const KeyedKnob& keyed : kKeyed) {
     const LookChannel channel = keyed.channel;
-    if (LookKeysOf(doc_->shot(), channel).empty()) continue;
-    const int index = static_cast<int>(channel);
+    const std::vector<int> frames = FramesOf(LookKeysOf(doc_->shot(), channel));
+    if (frames.empty()) continue;
     const char* name = LookChannelName(channel);
     const char* label = name;
     for (const KnobRow& knob_row : kRows) {
       if (knob_row.knob == keyed.knob) label = knob_row.label;
     }
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float cy = std::round(at.y + height * 0.5f);
-    ImGui::PushID("look-keys");
-    ImGui::PushID(index);
-    const bool head = ImGui::InvisibleButton("##head", ImVec2(header, height));
-    const bool head_hovered = ImGui::IsItemHovered();
-    ImGui::SameLine(0, 0);
-    ImGui::InvisibleButton("##lane", ImVec2(std::max(1.0f, width - header), height));
-    const bool hovered = ImGui::IsItemHovered();
-    const bool activated = ImGui::IsItemActivated();
-    const bool active = ImGui::IsItemActive();
-    const bool deactivated = ImGui::IsItemDeactivated();
-    const bool right_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
-    if (head) {
+    const KeyRowDid did = ValueKeyRow(rows, static_cast<int>(channel), std::string("look-keys:") + name, std::string("look-key:") + name,
+                                      label, frames, {}, left, header, width, row, lane_x, lane_w, span);
+    if (did.head) {
       page_ = Page::Look;
       panels_.right = true;
     }
-    if (head_hovered) Tooltip(std::string("The keys of ") + label + ". Click for the Look page", {});
-
-    // The key under the pointer.
-    int under = -1;
-    {
-      float nearest = px(7);
-      for (const LookKey& key : LookKeysOf(doc_->shot(), channel)) {
-        const float distance = std::fabs(m.x - x_of(key.frame));
-        if (hovered && distance <= nearest && std::fabs(m.y - cy) <= px(9)) {
-          nearest = distance;
-          under = key.frame;
-        }
-      }
-    }
-    if (activated) {
-      StopPlayback();
-      if (under >= 0) {
-        look_key_channel_ = index;
-        look_key_frame_ = under;
-        look_key_dragging_ = false;
-      } else {
-        look_key_channel_ = -1;
-        doc_->SetPlayhead(std::max(0, frame_of(m.x)));
-      }
-    }
-    const bool mine = look_key_channel_ == index;
-    if (active && mine && ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3))) {
-      look_key_dragging_ = true;
-      // Moved in time: within the film, never onto another key of the same value.
-      const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), channel);
-      const int wanted = std::clamp(frame_of(m.x), 0, std::max(0, doc_->shot().length - 1));
-      const bool taken = std::any_of(keys.begin(), keys.end(), [wanted](const LookKey& key) { return key.frame == wanted; });
-      if (wanted != look_key_frame_ && !taken) {
-        std::vector<LookKey>& moved = LookKeysOf(*doc_->EditShot(std::string("Move key of ") + label, "drag-look-key"), channel);
-        for (LookKey& key : moved) {
-          if (key.frame == look_key_frame_) key.frame = wanted;
-        }
-        std::sort(moved.begin(), moved.end(), [](const LookKey& a, const LookKey& b) { return a.frame < b.frame; });
-        look_key_frame_ = wanted;
-      }
-      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    } else if (active && !mine) {
-      doc_->SetPlayhead(std::max(0, frame_of(m.x)));
-    }
-    if (deactivated && mine) {
-      if (look_key_dragging_) {
-        doc_->EndGesture();
-      } else {
-        doc_->SetPlayhead(look_key_frame_);
-      }
-      look_key_dragging_ = false;
-      look_key_channel_ = -1;
-    }
-    if (right_clicked && under >= 0) {
-      RemoveLookKey(&LookKeysOf(*doc_->EditShot(std::string("Remove key of ") + label), channel), under);
+    if (did.to >= 0) MoveKey(&LookKeysOf(*doc_->EditShot(std::string("Move key of ") + label, "drag-value-key"), channel), did.from, did.to);
+    if (did.ended) doc_->EndGesture();
+    if (did.removed >= 0) {
+      RemoveLookKey(&LookKeysOf(*doc_->EditShot(std::string("Remove key of ") + label), channel), did.removed);
       Notify("Key removed. Ctrl+Z brings it back.", 1);
-      under = -1;
     }
-    if (hovered && under >= 0 && !active) {
-      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-      Tooltip("Click to go to this key, drag to move it, right-click to take it away", {});
-    }
+  }
+}
 
-    // The name plate, indented under the tracks, and the lane with its keys.
-    const ImVec2 lane_min(left + header + Pixel(), at.y);
-    const ImVec2 lane_max(left + width, at.y + height);
-    rows->AddRectFilled(lane_min, lane_max, Hex(0x141414));
-    HLine(rows, lane_min.x, lane_max.x, at.y + height - Pixel(), Hex(0x0B0B0B));
-    KeyDiamond(rows, ImVec2(left + px(34), cy), px(4), head_hovered ? color::kText : color::kTextDim);
-    DrawTextFit(rows, fonts_.caption, ImVec2(left + px(50), std::round(cy - fonts_.caption->FontSize * 0.5f)), header - px(60),
-                head_hovered ? color::kText : color::kTextDim, label);
-    boxes_[std::string("look-keys:") + name] = Rect{left, at.y, width, height};
-    rows->PushClipRect(lane_min, lane_max, true);
-    const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), channel);
-    if (keys.size() > 1) {
-      // From its first key to its last the value is on its way.
-      rows->AddLine(ImVec2(x_of(keys.front().frame), cy), ImVec2(x_of(keys.back().frame), cy), Hex(0x3A3A3A), std::max(1.0f, Pixel()));
+// The keys of a light's brightness, reach and colour: a row for each that has keys, under the light's
+// track. A colour's keys are diamonds in their colours. A click on a row's name shows the light.
+void DirectorUi::LightKeyRows(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
+                              float lane_w, float span) {
+  const int item_id = item.id;
+  for (int i = 0; i < kLightValueCount; ++i) {
+    const LightValue value = static_cast<LightValue>(i);
+    const Item* light = nullptr;   // anew each time: the row before may have changed the film
+    for (const Item& one : doc_->shot().items) {
+      if (one.id == item_id) light = &one;
     }
-    const int playhead = doc_->playhead();
-    for (size_t k = 0; k < keys.size(); ++k) {
-      const float x = x_of(keys[k].frame);
-      const bool held = mine && keys[k].frame == look_key_frame_;
-      const bool lit = held || under == keys[k].frame;
-      const float r = lit ? px(6.0f) : px(5.0f);
-      if (held) {
-        const float rim = r + px(2.5f);
-        rows->AddQuadFilled(ImVec2(x, cy - rim), ImVec2(x + rim, cy), ImVec2(x, cy + rim), ImVec2(x - rim, cy), color::Accent());
+    if (!light || LightKeysOf(*light, value).empty()) continue;
+    const std::vector<LookKey>& keys = LightKeysOf(*light, value);
+    std::vector<ImU32> tints;
+    if (value == LightValue::Colour) {
+      for (const LookKey& key : keys) {
+        const uint32_t rgb = static_cast<uint32_t>(ClampLightValue(value, key.value));
+        tints.push_back(IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255));
       }
-      KeyDiamond(rows, ImVec2(x, cy), r, keys[k].frame == playhead || lit ? color::kText : color::Accent());
-      boxes_[std::string("look-key:") + name + ":" + std::to_string(k)] = Rect{x - r, cy - r, r * 2, r * 2};
     }
-    rows->PopClipRect();
-    ImGui::PopID();
-    ImGui::PopID();
+    const std::string tail = std::to_string(item_id) + ":" + LightValueName(value);
+    const std::string title = LightValueTitle(value);
+    const KeyRowDid did = ValueKeyRow(rows, 1000 + item_id * 4 + i, "light-keys:" + tail, "light-key:" + tail, title.c_str(),
+                                      FramesOf(keys), tints, left, header, width, row, lane_x, lane_w, span);
+    if (did.head) {
+      light_ = item_id;
+      page_ = Page::Light;
+      panels_.right = true;
+    }
+    if (did.to >= 0) {
+      if (Item* edit = doc_->EditItem(item_id, "Move key of the light's " + title, "drag-value-key")) {
+        MoveKey(&LightKeysOf(*edit, value), did.from, did.to);
+      }
+    }
+    if (did.ended) doc_->EndGesture();
+    if (did.removed >= 0) {
+      if (Item* edit = doc_->EditItem(item_id, "Remove key of the light's " + title)) RemoveLookKey(&LightKeysOf(*edit, value), did.removed);
+      Notify("Key removed. Ctrl+Z brings it back.", 1);
+    }
   }
 }
 
@@ -3391,8 +3461,24 @@ void DirectorUi::DrawTimeline() {
     DrawCueMarks(rows, item, at.y, row, lane_x, lane_w, length, lane_hovered);
     rows->PopClipRect();
   }
-  for (const Item& item : shot.items) {
-    if (item.kind == ItemKind::Light) keyed_track(item);
+  {
+    // By their ids: a row of a light's keys may change the film the tracks are drawn from.
+    std::vector<int> lights;
+    for (const Item& item : shot.items) {
+      if (item.kind == ItemKind::Light) lights.push_back(item.id);
+    }
+    for (const int id : lights) {
+      for (const Item& item : doc_->shot().items) {
+        if (item.id != id) continue;
+        keyed_track(item);
+        break;
+      }
+      for (const Item& item : doc_->shot().items) {
+        if (item.id != id) continue;
+        LightKeyRows(rows, item, area.x, header, area.w, row, lane_x, lane_w, length);
+        break;
+      }
+    }
   }
   LookKeyRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);
   if (dropped_clip >= 0) {

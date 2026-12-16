@@ -1198,7 +1198,7 @@ class DirectorUi {
   bool light_drag_moved_ = false;
   bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
   bool look_sliding_ = false;            // a keyed value's slider is dragged: its key is one step of undo
-  int look_key_channel_ = -1;            // the look key held on the timeline: its channel and its frame
+  int look_key_channel_ = -1;            // the value key held on the timeline: its row (ValueKeyRow's slot) and its frame
   int look_key_frame_ = 0;
   bool look_key_dragging_ = false;
   std::vector<LightInfo> level_lights_;  // as last read while picking
@@ -1445,6 +1445,22 @@ class DirectorUi {
   float KeyGutter() const;
   // The look's keys on the timeline: a row for each value that has any, under the tracks.
   void LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w, float span);
+  // One such row: the keys of a value at `frames`, each in its tint. What the pointer did to it is told,
+  // and the caller changes the film: a key dragged from a frame to another (`ended` when it is let go),
+  // one right-clicked away, the name clicked.
+  struct KeyRowDid {
+    bool head = false;
+    int from = -1;
+    int to = -1;
+    int removed = -1;
+    bool ended = false;
+  };
+  KeyRowDid ValueKeyRow(ImDrawList* rows, int slot, const std::string& row_box, const std::string& key_box, const char* label,
+                        const std::vector<int>& frames, const std::vector<ImU32>& tints, float left, float header, float width,
+                        float row, float lane_x, float lane_w, float span);
+  // The keys of a light's brightness, reach and colour, under the light's track.
+  void LightKeyRows(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
+                    float lane_w, float span);
   // Opens or closes an effect's settings, beside the point `anchor` (its top right corner);
   // (0, 0): beside the properties panel.
   void ToggleSettings(Knob knob, ImVec2 anchor);

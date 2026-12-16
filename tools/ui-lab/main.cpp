@@ -2622,7 +2622,22 @@ int wmain(int argc, wchar_t** argv) {
             lights += std::string(lights.empty() ? "" : ",") + "{\"id\":" + std::to_string(item.id) + ",\"name\":\"" +
                       protocol::Escape(item.name) + "\",\"kind\":\"" + LightKindName(item.light) + "\"," + numbers +
                       ",\"hidden\":" + flag(item.hidden) + ",\"on\":" + flag(OwnLightOn(item, document.playhead())) +
-                      ",\"keys\":[" + light_keys + "]}";
+                      ",\"keys\":[" + light_keys + "]";
+            // What of it changes over the film: each value's keys, and the light as they make it at the playhead.
+            for (int value = 0; value < kLightValueCount; ++value) {
+              std::string value_keys;
+              for (const LookKey& key : LightKeysOf(item, static_cast<LightValue>(value))) {
+                char one[48];
+                std::snprintf(one, sizeof(one), "%s[%d,%.3f]", value_keys.empty() ? "" : ",", key.frame, static_cast<double>(key.value));
+                value_keys += one;
+              }
+              lights += std::string(",\"") + LightValueName(static_cast<LightValue>(value)) + "_keys\":[" + value_keys + "]";
+            }
+            char now_text[120];
+            std::snprintf(now_text, sizeof now_text, ",\"now\":{\"colour\":\"%06X\",\"bright\":%.3f,\"reach\":%.2f}}",
+                          static_cast<unsigned>(LightColourAt(item, document.time())), static_cast<double>(LightBrightAt(item, document.time())),
+                          static_cast<double>(LightReachAt(item, document.time())));
+            lights += now_text;
           }
           std::printf("\"lights\":[%s],", lights.c_str());
           // The look's keys, by channel: each a frame and its value.
