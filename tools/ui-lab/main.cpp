@@ -53,7 +53,9 @@
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
 // of a kind on a mark, with two performances, and one of the level's soldiers), actor-city (the same
 // in the city: its weapons, and no kit's own), actor-mark-city and actor-walk-city (actor-mark and
-// actor-walk in the city: a walk is a walk or a run, and no take is recorded), actor-menu (his own
+// actor-walk in the city: a walk is a walk or a run, and no take is recorded), lights-city (two lights
+// of the film's own, which the city's game draws where the film has them, the Light page on the first)
+// and lights-city-empty (that page with no light yet), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
 // browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses). look-dof-opening,
 // browser-opening and settings-opening catch
@@ -86,6 +88,7 @@
 #include "core/film.h"
 #include "core/keymap.h"
 #include "core/light_track.h"
+#include "core/own_light.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
@@ -688,7 +691,11 @@ class LabHost : public ui::Host {
       {0x2005, LightKind::Panel, {-958.5f, 201.8f, 169.5f}, false},
       {0x2006, LightKind::Tube, {-964.0f, 203.4f, 162.0f}, true},
   };
-  bool CanLight() const override { return lights_; }
+  // "lights-city", "lights-city-empty": the game is the city (GTA VI): it has no lamps to take, and
+  // draws a light where the film puts one (core/own_light.h).
+  bool city_lights_ = false;
+  bool CanLight() const override { return lights_ || city_lights_; }
+  bool MakesLights() const override { return city_lights_; }
   const Item* FilmLightItem(const LabLight& light) const {
     if (!film_) return nullptr;
     for (const Item& item : film_->shot().items) {
@@ -732,6 +739,16 @@ class LabHost : public ui::Host {
   ui::FilmLightNow FilmLight(int item_id) const override {
     ui::FilmLightNow out;
     out.looked = true;   // the stand-in knows its lights at once
+    if (city_lights_ && film_) {
+      for (const Item& item : film_->shot().items) {
+        if (item.id != item_id || item.kind != ItemKind::Light || item.light != LightKind::Own) continue;
+        out.found = true;
+        out.on = OwnLightOn(item, film_->playhead());
+        out.held = true;
+        out.distance = FromCamera(item.position);
+      }
+      return out;
+    }
     for (const LabLight& light : lab_lights_) {
       const Item* item = FilmLightItem(light);
       if (!item || item->id != item_id) continue;
@@ -1679,6 +1696,41 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->RunAction("page-light");
   }
   if (state == "lights-empty") editor->RunAction("page-light");
+  // "lights-city": two lights of the film's own in the city, the first keyed off at 120 and on again at
+  // 300, in front of the camera to the left and the right, the Light page on the first with the playhead
+  // where it is off. "lights-city-empty": the Light page there with no light yet.
+  if (state == "lights-city" || state == "lights-city-empty") host->city_lights_ = true;
+  if (state == "lights-city") {
+    const int selected = doc->selected_id();
+    host->view_.position[0] = -963.0f;
+    host->view_.position[1] = 200.9f;
+    host->view_.position[2] = 177.0f;
+    host->view_.yaw = 0.0f;
+    host->view_.pitch = 0.08f;
+    host->view_.roll = 0.0f;
+    float origin[3], ray[3];
+    const int first = doc->AddItem(ItemKind::Light, "Light 1", "lab-lights", false);
+    Item* key = doc->EditItem(first, "Add light", "lab-lights");
+    key->light = LightKind::Own;
+    key->detail = "Light";
+    RayThrough(host->view_, 16.0f / 9.0f, 0.35f, 0.45f, origin, ray);
+    for (int i = 0; i < 3; ++i) key->position[i] = origin[i] + ray[i] * 5.0f;
+    key->keys = {120, 300};
+    key->switches = {0, 1};
+    const int second = doc->AddItem(ItemKind::Light, "Light 2", "lab-lights", false);
+    Item* fill = doc->EditItem(second, "Add light", "lab-lights");
+    fill->light = LightKind::Own;
+    fill->detail = "Light";
+    fill->light_colour = 0x2F6BFF;
+    fill->light_bright = 0.6f;
+    fill->light_reach = 20.0f;
+    RayThrough(host->view_, 16.0f / 9.0f, 0.65f, 0.5f, origin, ray);
+    for (int i = 0; i < 3; ++i) fill->position[i] = origin[i] + ray[i] * 5.0f;
+    doc->EndGesture();
+    doc->Select(selected);
+    doc->SetPlayhead(200);
+  }
+  if (state == "lights-city" || state == "lights-city-empty") editor->RunAction("page-light");
   // "vehicles": a tank and a helicopter of the stand-in's in the film, the Vehicle page on the tank.
   // "vehicles-apart": the same with the helicopter farther off, the stand-in making soldiers and having
   // its lights. "vehicles-drag-turn": as "vehicles-apart", R switching a drag from moving to turning
@@ -2198,6 +2250,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
                  "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"
+                 "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n");
@@ -2546,6 +2599,26 @@ int wmain(int argc, wchar_t** argv) {
           for (const auto& [name, rect] : editor.boxes()) {
             boxes += (boxes.empty() ? "\"" : ",\"") + protocol::Escape(name) + "\":" + place(rect);
           }
+          // The film's lights: what each is, and what the film has it as at the playhead.
+          std::string lights;
+          for (const Item& item : document.shot().items) {
+            if (item.kind != ItemKind::Light) continue;
+            std::string light_keys;
+            for (size_t i = 0; i < item.keys.size(); ++i) {
+              light_keys += std::string(i ? "," : "") + "[" + std::to_string(item.keys[i]) + "," +
+                            (i < item.switches.size() && item.switches[i] == 0 ? "0" : "1") + "]";
+            }
+            char numbers[200];
+            std::snprintf(numbers, sizeof numbers, "\"at\":[%.3f,%.3f,%.3f],\"colour\":\"%06X\",\"bright\":%.3f,\"reach\":%.2f",
+                          static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
+                          static_cast<double>(item.position[2]), static_cast<unsigned>(item.light_colour & 0xFFFFFFu),
+                          static_cast<double>(item.light_bright), static_cast<double>(item.light_reach));
+            lights += std::string(lights.empty() ? "" : ",") + "{\"id\":" + std::to_string(item.id) + ",\"name\":\"" +
+                      protocol::Escape(item.name) + "\",\"kind\":\"" + LightKindName(item.light) + "\"," + numbers +
+                      ",\"hidden\":" + flag(item.hidden) + ",\"on\":" + flag(OwnLightOn(item, document.playhead())) +
+                      ",\"keys\":[" + light_keys + "]}";
+          }
+          std::printf("\"lights\":[%s],", lights.c_str());
           // Where the last press on a vehicle took it on the ground.
           const float* grab = editor.vehicle_grab();
           std::printf("\"vehicle_grab\":[%.3f,%.3f,%.3f],", static_cast<double>(grab[0]), static_cast<double>(grab[1]),

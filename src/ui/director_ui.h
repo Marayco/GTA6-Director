@@ -467,6 +467,10 @@ class Host {
   // holds each light of the film as the film says at the playhead while the camera flies, and gives
   // it back to the level's state when the film lets go of it. CanLight: it has lights at all.
   virtual bool CanLight() const { return false; }
+  // The lights are the film's own (core/own_light.h): the host has no lights of a level to take, and
+  // draws a light where the film puts one. The Lights' + then adds one in front of the camera, and
+  // the Light page has its colour, how bright it is and how far it reaches.
+  virtual bool MakesLights() const { return false; }
   // Nearest the camera first, at most `most` of them within `metres`.
   virtual std::vector<LightInfo> LevelLights(float metres, size_t most) const { return {}; }
   virtual FilmLightNow FilmLight(int item) const { return {}; }
@@ -1166,6 +1170,12 @@ class DirectorUi {
   void StartPickingLight();
   void EndPickingLight();
   void AddLightFrom(const LightInfo& light);
+  // One of the film's own (Host::MakesLights), in front of the camera.
+  void AddOwnLight();
+  bool LightColourField(const char* label, uint32_t* rgb);
+  // The film's own lights in the picture while the Light page shows: a click on a marker shows that
+  // light, a drag moves it, as far in front of the camera as it was (core/own_light.h DragLight).
+  bool OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
   void DrawLightList(ImDrawList* list, float width);
   void DrawLightPage();
   // Markers over the level's lights while picking, and over the film's light shown on its page. True
@@ -1178,6 +1188,11 @@ class DirectorUi {
   bool picking_light_ = false;           // the Lights' + was clicked: a click on a marker takes that light
   uint64_t light_under_ = 0;             // the level's light under the pointer while picking
   int light_ = 0;                        // the light the Light page shows
+  int light_drag_ = 0;                   // the film's own light the pointer holds in the picture
+  float light_drag_du_ = 0;              // where it was taken hold of, from its marker's middle, of the picture
+  float light_drag_dv_ = 0;
+  bool light_drag_moved_ = false;
+  bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
   std::vector<LightInfo> level_lights_;  // as last read while picking
   double level_lights_at_ = -1;          // ImGui time they were read
 

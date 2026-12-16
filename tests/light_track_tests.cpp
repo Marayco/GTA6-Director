@@ -126,7 +126,8 @@ void TheLevelsStateIsTakenOnce() {
 
 // Kinds have names for files and commands, and titles for the editor.
 void KindsHaveNamesAndTitles() {
-  for (const LightKind kind : {LightKind::Lamp, LightKind::Spot, LightKind::Sphere, LightKind::Panel, LightKind::Tube}) {
+  for (const LightKind kind :
+       {LightKind::Lamp, LightKind::Spot, LightKind::Sphere, LightKind::Panel, LightKind::Tube, LightKind::Own}) {
     LightKind back = LightKind::Tube;
     CHECK(LightKindFromName(LightKindName(kind), &back));
     CHECK(back == kind);

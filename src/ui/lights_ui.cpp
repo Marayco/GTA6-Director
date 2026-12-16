@@ -12,6 +12,7 @@
 
 #include "core/cast.h"
 #include "core/light_track.h"
+#include "core/own_light.h"
 #include "core/timecode.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -51,6 +52,23 @@ std::string NowText(LightKind kind, const FilmLightNow& now) {
   return text;
 }
 
+bool Own(const Item& item) { return item.kind == ItemKind::Light && item.light == LightKind::Own; }
+
+// "On, warm" / "Off": one of the film's own, as the film has it at `frame`.
+std::string OwnText(const Item& item, int frame) {
+  if (item.hidden) return "Off for the whole film";
+  std::string text = OwnLightOn(item, frame) ? "On" : "Off";
+  for (const LightColour& colour : kLightColours) {
+    if (colour.rgb != item.light_colour) continue;
+    std::string name = colour.name;
+    name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
+    text += ", " + name;
+  }
+  return text;
+}
+
+ImU32 LightTint(uint32_t rgb) { return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255); }
+
 }  // namespace
 
 int DirectorUi::ShownLight() const {
@@ -66,6 +84,10 @@ int DirectorUi::ShownLight() const {
 void DirectorUi::StartPickingLight() {
   if (!host_->CanLight()) {
     Notify("The level's lights cannot be reached here.", 2);
+    return;
+  }
+  if (host_->MakesLights()) {
+    AddOwnLight();
     return;
   }
   CameraView view;
@@ -129,6 +151,36 @@ void DirectorUi::AddLightFrom(const LightInfo& light) {
   Notify(name + " added: a " + kind + ", " + (light.on ? "on" : "off") + " now. On or Off at the playhead keys it.", 1);
 }
 
+void DirectorUi::AddOwnLight() {
+  CameraView view;
+  if (!host_->View(&view)) {
+    Notify("Turn the free camera on first (F8): a light is put in front of the camera.", 2);
+    return;
+  }
+  const auto used = [this](const std::string& name) {
+    for (const Item& item : doc_->shot().items) {
+      if (item.kind == ItemKind::Light && item.name == name) return true;
+    }
+    return false;
+  };
+  int number = 1;
+  while (used("Light " + std::to_string(number))) ++number;
+  const std::string name = "Light " + std::to_string(number);
+  // As a light of the level's: one undo step, and the selection stays on its camera.
+  const int id = doc_->AddItem(ItemKind::Light, name, "add-light", false);
+  if (Item* item = doc_->EditItem(id, "Add light", "add-light")) {
+    item->light = LightKind::Own;
+    NewLightPlace(view, item->position);
+    item->detail = LightKindTitle(LightKind::Own);
+  }
+  doc_->EndGesture();
+  light_ = id;
+  page_ = Page::Light;
+  panels_.right = true;
+  lights_open_ = true;
+  Notify(name + " added in front of the camera. Drag its marker in the picture to move it.", 1);
+}
+
 void DirectorUi::KeyShownLight(bool on) {
   const int shown = ShownLight();
   if (shown == 0) {
@@ -153,13 +205,17 @@ void DirectorUi::RemoveLight(int item_id) {
     return;
   }
   const std::string name = item->name;
+  const bool own = Own(*item);
   if (key_picks_.item == item_id) {
     ClearPicks(&key_picks_);
     key_focus_ = false;
   }
+  if (light_drag_ == item_id) light_drag_ = 0;
   doc_->RemoveSelected();   // the host gives it back to the level as soon as the film lets go of it
   if (before != item_id) doc_->Select(before);
-  Notify("Removed " + name + ": it is as the level has it again. Ctrl+Z brings it back.", 1);
+  Notify(own ? "Removed " + name + ". Ctrl+Z brings it back."
+             : "Removed " + name + ": it is as the level has it again. Ctrl+Z brings it back.",
+         1);
 }
 
 // The film's lights in the outliner: a click shows one on the Light page, a double click also brings
@@ -179,7 +235,9 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   for (const Item& item : doc_->shot().items) lights += item.kind == ItemKind::Light ? 1 : 0;
   const std::string count = lights == 0 ? "None" : lights == 1 ? "1 light" : std::to_string(lights) + " lights";
   if (FoldHeader("Lights", &lights_open_, count, true,
-                 picking_light_ ? "Stop picking a light" : "Add a light: click one of the level's lights in the picture")) {
+                 host_->MakesLights() ? "Add a light in front of the camera"
+                 : picking_light_     ? "Stop picking a light"
+                                      : "Add a light: click one of the level's lights in the picture")) {
     if (picking_light_) {
       EndPickingLight();
     } else {
@@ -210,16 +268,21 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
     TapeStrip(list, ImVec2(at.x + px(14), at.y + px(10)), ImVec2(at.x + px(19), at.y + height - px(10)), Tape(item.tape),
               px(1.5f));
     // The bulb lit while the light is on in the game, dark while off, faint when it is not here.
-    const ImU32 bulb = Missing(now) ? WithAlpha(color::kTextDim, 90) : now.found && now.on ? color::Accent() : color::kTextDim;
+    const bool own = Own(item);
+    const ImU32 bulb = own ? (OwnLightOn(item, doc_->playhead()) ? LightTint(item.light_colour) : color::kTextDim)
+                       : Missing(now) ? WithAlpha(color::kTextDim, 90)
+                       : now.found && now.on ? color::Accent()
+                                             : color::kTextDim;
     DrawIcon(list, Icon::Light, ImVec2(at.x + px(36), at.y + height * 0.5f), px(17), bulb);
     const std::string distance = !hovered ? LightDistance(now.distance) : std::string();
     const float distance_width = distance.empty() ? 0.0f : TextWidth(fonts_.caption, distance) + px(8);
     const float text_x = at.x + px(54);
     const float room = width - (text_x - at.x) - (hovered ? px(40) : px(14)) - distance_width;
-    const ImU32 name_colour = Missing(now) || item.hidden ? color::kTextFaint : current ? color::kText : Hex(0xD0D0D0);
+    const ImU32 name_colour =
+        (!own && Missing(now)) || item.hidden ? color::kTextFaint : current ? color::kText : Hex(0xD0D0D0);
     DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, name_colour, item.name);
-    std::string caption = NowText(item.light, now);
-    if (item.hidden) caption += ", left to the level";
+    std::string caption = own ? OwnText(item, doc_->playhead()) : NowText(item.light, now);
+    if (item.hidden && !own) caption += ", left to the level";
     DrawTextFit(list, fonts_.caption, ImVec2(text_x, at.y + px(6) + fonts_.body->FontSize + px(1)), room, color::kTextFaint,
                 caption);
     if (!distance.empty()) {
@@ -242,9 +305,10 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   if (!any) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
-         picking_light_ ? "Click a light in the picture: the lit dots are on, the dark ones off. Esc gives up."
-                        : "No lights yet. Click + and then one of the level's lights in the picture to switch it on "
-                          "and off in the film.");
+         host_->MakesLights() ? "No lights yet. Click + to put one in front of the camera."
+         : picking_light_     ? "Click a light in the picture: the lit dots are on, the dark ones off. Esc gives up."
+                              : "No lights yet. Click + and then one of the level's lights in the picture to switch it on "
+                                "and off in the film.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
   }
   // Last: both change what the rows were drawn from.
@@ -271,21 +335,27 @@ void DirectorUi::DrawLightPage() {
   }
   if (!chosen) {
     Note(fonts_.body, at.x, at.y, row_width_,
-         host_->CanLight()
-             ? "No lights yet. Click Add a light, then one of the level's lights in the picture: the film switches it on "
-               "and off at its keys, and gives it back to the level as it was afterwards."
-             : "The level's lights cannot be reached here.");
+         host_->MakesLights()
+             ? "No lights yet. Add a light puts one in front of the camera: drag its marker in the picture to where it "
+               "should be, and give it a colour here. It lights the film's stills and videos too."
+             : host_->CanLight()
+                   ? "No lights yet. Click Add a light, then one of the level's lights in the picture: the film switches it on "
+                     "and off at its keys, and gives it back to the level as it was afterwards."
+                   : "The level's lights cannot be reached here.");
     if (host_->CanLight()) {
       const ImVec2 button_at = ImGui::GetCursorScreenPos();
       if (TextButton("##add-light", picking_light_ ? "Stop picking" : "Add a light", ImVec2(button_at.x, button_at.y + px(8)),
                      ImVec2(button_at.x + row_width_, button_at.y + px(38)),
-                     picking_light_ ? "Stop picking a light" : "Shows the level's lights in the picture: click one to add it")) {
+                     host_->MakesLights() ? "Puts a light in front of the camera"
+                     : picking_light_     ? "Stop picking a light"
+                                          : "Shows the level's lights in the picture: click one to add it")) {
         if (picking_light_) {
           EndPickingLight();
         } else {
           StartPickingLight();
         }
       }
+      NoteBox("light:add");
       ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(46)));
       ImGui::Dummy(ImVec2(row_width_, 0));
     }
@@ -296,19 +366,60 @@ void DirectorUi::DrawLightPage() {
   light_ = item.id;
   const int fps = std::max(1, doc_->film().fps);
   const FilmLightNow now = host_->FilmLight(item.id);
+  const bool own = Own(item);
 
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(at.x, at.y + px(2)), color::kText, item.name.c_str());
-  std::string caption = NowText(item.light, now);
+  std::string caption = own ? OwnText(item, doc_->playhead()) : NowText(item.light, now);
   if (now.distance >= 0) caption += ", " + LightDistance(now.distance) + " away";
   DrawTextFit(list, fonts_.caption, ImVec2(at.x, at.y + px(30)), row_width_, color::kTextFaint, caption);
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(52)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 
-  bool follows = !item.hidden;
-  if (ToggleField("Switched by film", &follows)) {
-    if (Item* edit = doc_->EditItem(item.id, follows ? "Switch light by the film" : "Leave light to the level")) {
-      edit->hidden = !follows;
+  if (!own) {
+    bool follows = !item.hidden;
+    if (ToggleField("Switched by film", &follows)) {
+      if (Item* edit = doc_->EditItem(item.id, follows ? "Switch light by the film" : "Leave light to the level")) {
+        edit->hidden = !follows;
+      }
     }
+  } else {
+    // What it is like.
+    uint32_t colour = item.light_colour;
+    if (LightColourField("Colour", &colour)) {
+      if (Item* edit = doc_->EditItem(item.id, "Light colour")) edit->light_colour = colour;
+    }
+    float bright = item.light_bright * 100.0f;
+    if (SliderField("Brightness", &bright, 0.0f, 100.0f, Format("%.0f", bright))) {
+      if (Item* edit = doc_->EditItem(item.id, "Light brightness", "light-bright")) edit->light_bright = bright / 100.0f;
+      light_sliding_ = true;
+    }
+    boxes_["light:bright"] = field_box_;
+    float reach = item.light_reach;
+    if (SliderField("Reach", &reach, kLightReachLeast, kLightReachMost, Format("%.0f m", reach))) {
+      if (Item* edit = doc_->EditItem(item.id, "Light reach", "light-reach")) edit->light_reach = std::round(reach * 2.0f) * 0.5f;
+      light_sliding_ = true;
+    }
+    boxes_["light:reach"] = field_box_;
+    // A slider's drag is one step of undo: it ends when the button is let go.
+    if (light_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      doc_->EndGesture();
+      light_sliding_ = false;
+    }
+    const ImVec2 button_at = ImGui::GetCursorScreenPos();
+    if (TextButton("##light-here", "Bring to the camera", ImVec2(button_at.x, button_at.y + px(2)),
+                   ImVec2(button_at.x + row_width_, button_at.y + px(30)),
+                   "Puts the light where the camera is now: fly to where it should hang, then click")) {
+      CameraView view;
+      if (!host_->View(&view)) {
+        Notify("Turn the free camera on first (F8).", 2);
+      } else if (Item* edit = doc_->EditItem(item.id, "Move light")) {
+        for (int i = 0; i < 3; ++i) edit->position[i] = view.position[i];
+        Notify(item.name + " is where the camera is.", 1);
+      }
+    }
+    NoteBox("light:here");
+    ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
   // At the playhead: on or off from here on, a key at the playhead (a new one, or the one there).
@@ -319,14 +430,19 @@ void DirectorUi::DrawLightPage() {
         {0.0f, "Off", "Off from the playhead until the next key"},
     };
     const int here = LightAt(item, doc_->playhead());
-    const float value = here == kLightAsTheLevelHasIt ? std::nanf("") : static_cast<float>(here);
-    const int clicked = ChoiceField("Light", kSwitch, 2, value);
+    // One of the film's own is on where no key says otherwise.
+    const float value = here == kLightAsTheLevelHasIt ? (own ? 1.0f : std::nanf("")) : static_cast<float>(here);
+    Rect well;
+    const int clicked = ChoiceField("Light", kSwitch, 2, value, &well);
+    boxes_["light:switch"] = well;
     if (clicked >= 0) KeyShownLight(clicked == 0);
     const bool keyed = std::binary_search(item.keys.begin(), item.keys.end(), doc_->playhead());
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     const std::string note =
         here == kLightAsTheLevelHasIt
-            ? "Before its first key the light is as the level has it."
+            ? (own ? item.keys.empty() ? "On for the whole film. Off keys it off from the playhead on."
+                                       : "On until its first key."
+                   : "Before its first key the light is as the level has it.")
             : keyed ? std::string("Keyed here, at ") + FormatTimecode(doc_->playhead(), fps) + "."
                     : std::string("As its key before the playhead says.");
     Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_, note.c_str());
@@ -372,13 +488,14 @@ void DirectorUi::DrawLightPage() {
   if (item.keys.empty()) {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_,
-         "No keys yet: the light is as the level has it. Move the playhead and choose On or Off above.");
+         own ? "No keys: the light is on for the whole film. Move the playhead and choose Off above to switch it there."
+             : "No keys yet: the light is as the level has it. Move the playhead and choose On or Off above.");
     ImGui::SetCursorScreenPos(ImVec2(note_at.x, ImGui::GetCursorScreenPos().y + px(4)));
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
   // How the game keeps it, when there is something to say.
-  if (Missing(now) || now.fights > 0) {
+  if (!own && (Missing(now) || now.fights > 0)) {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     const std::string note =
         Missing(now) ? "The level has no " + std::string(LightKindTitle(item.light)) +
@@ -401,6 +518,7 @@ void DirectorUi::DrawLightPage() {
 // The level's lights as dots while the Lights' + picks one (lit ones in the accent, dark ones grey,
 // those of the film ringed in their tape colour), and a ring at the light the Light page shows.
 bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying) {
+  if (host_->MakesLights()) return OwnLightsInPicture(list, view, aspect, hovered, flying);
   const auto at = [&](const float world[3], ImVec2* out) {
     float u = 0, v = 0;
     if (!PictureOf(view, aspect, world, &u, &v)) return false;
@@ -489,6 +607,129 @@ bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float
       AddLightFrom(chosen);
     }
     return true;   // no actor is picked meanwhile
+  }
+  return true;
+}
+
+// A row of colours in one well: a click gives the light that colour. The one it has stands on a raised
+// face.
+bool DirectorUi::LightColourField(const char* label, uint32_t* rgb) {
+  // The whole row, without a word before it: eight colours need the room, and say what they are.
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float height = px(28);
+  const ImVec2 box_min = at;
+  const float cell = std::floor(row_width_ / static_cast<float>(kLightColourCount));
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  bool changed = false;
+  ImGui::PushID(label);
+  Recessed(list, box_min, ImVec2(box_min.x + cell * kLightColourCount, box_min.y + height), px(5), color::kInset);
+  for (int i = 0; i < kLightColourCount; ++i) {
+    const ImVec2 cell_min(box_min.x + cell * static_cast<float>(i), box_min.y);
+    ImGui::SetCursorScreenPos(cell_min);
+    ImGui::PushID(i);
+    if (ImGui::InvisibleButton("##colour", ImVec2(cell, height)) && kLightColours[i].rgb != *rgb) {
+      *rgb = kLightColours[i].rgb;
+      changed = true;
+    }
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    NoteBox(std::string("light:colour:") + kLightColours[i].name);
+    if (hovered) Tooltip(kLightColours[i].name, {});
+    if (kLightColours[i].rgb == *rgb) {
+      const ImVec2 thumb_min(std::round(cell_min.x + px(2)), box_min.y + px(2));
+      const ImVec2 thumb_max(std::round(cell_min.x + cell - px(2)), box_min.y + height - px(2));
+      SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+      Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
+    }
+    ImVec2 min, max;
+    Swatch(list, ImVec2(cell_min.x + cell * 0.5f, box_min.y + height * 0.5f), std::min(px(8), cell * 0.5f - px(4)),
+           kLightColours[i].rgb, &min, &max);
+    if (hovered) {
+      list->AddRect(ImVec2(min.x - px(3), min.y - px(3)), ImVec2(max.x + px(3), max.y + px(3)), WithAlpha(color::kText, 110),
+                    px(6), 0, Pixel());
+    }
+  }
+  ImGui::PopID();
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+  return changed;
+}
+
+bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying) {
+  const bool shown = page_ == Page::Light && panels_.right;
+  const ImGuiIO& io = ImGui::GetIO();
+  const float u = (io.MousePos.x - monitor_.x) / monitor_.w;
+  const float v = (io.MousePos.y - monitor_.y) / monitor_.h;
+  // The one the pointer holds goes where the pointer goes, until the button is let go.
+  if (light_drag_ != 0) {
+    const Item* held = nullptr;
+    for (const Item& item : doc_->shot().items) {
+      if (item.id == light_drag_ && Own(item)) held = &item;
+    }
+    if (!held || !shown || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      if (light_drag_moved_) doc_->EndGesture();
+      light_drag_ = 0;
+      light_drag_moved_ = false;
+    } else {
+      float to[3];
+      if (DragLight(view, aspect, u - light_drag_du_, v - light_drag_dv_, held->position, to)) {
+        const float moved = std::fabs(to[0] - held->position[0]) + std::fabs(to[1] - held->position[1]) +
+                            std::fabs(to[2] - held->position[2]);
+        if (moved > 0.002f) {
+          if (Item* edit = doc_->EditItem(light_drag_, "Move light", "move-light")) {
+            for (int i = 0; i < 3; ++i) edit->position[i] = to[i];
+            light_drag_moved_ = true;
+          }
+        }
+      }
+    }
+  }
+  if (!shown) return false;
+  const auto at = [&](const float world[3], ImVec2* out) {
+    float pu = 0, pv = 0;
+    if (!PictureOf(view, aspect, world, &pu, &pv)) return false;
+    if (pu < -0.05f || pu > 1.05f || pv < -0.05f || pv > 1.05f) return false;
+    *out = ImVec2(monitor_.x + pu * monitor_.w, monitor_.y + pv * monitor_.h);
+    return true;
+  };
+  // Every light of the film's own has a marker; the one the page shows is ringed in its tape colour.
+  const int shown_id = ShownLight();
+  const Item* under = nullptr;
+  ImVec2 under_at;
+  float best = px(16);
+  for (const Item& item : doc_->shot().items) {
+    if (!Own(item)) continue;
+    ImVec2 centre;
+    if (!at(item.position, &centre)) continue;
+    const bool on = OwnLightOn(item, doc_->playhead());
+    const bool chosen = item.id == shown_id;
+    const float r = chosen ? px(11) : px(8);
+    list->AddCircleFilled(centre, r + px(1.5f), IM_COL32(0, 0, 0, 150), 32);
+    list->AddCircle(centre, r, chosen ? Tape(item.tape) : Hex(0x9A9A9A), 32, px(chosen ? 2.0f : 1.2f));
+    DrawIcon(list, Icon::Light, centre, chosen ? px(13) : px(10), on ? LightTint(item.light_colour) : color::kTextDim);
+    boxes_["light-marker:" + std::to_string(item.id)] = Rect{centre.x - r, centre.y - r, r * 2.0f, r * 2.0f};
+    const float dx = centre.x - io.MousePos.x, dy = centre.y - io.MousePos.y;
+    const float d = std::sqrt(dx * dx + dy * dy);
+    if (hovered && !flying && light_drag_ == 0 && d < best) {
+      best = d;
+      under = &item;
+      under_at = centre;
+    }
+  }
+  if (light_drag_ != 0) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    return true;
+  }
+  if (!under) return false;
+  ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  if (ImGui::IsItemActivated()) {
+    light_ = under->id;
+    light_drag_ = under->id;
+    light_drag_du_ = (io.MousePos.x - under_at.x) / monitor_.w;
+    light_drag_dv_ = (io.MousePos.y - under_at.y) / monitor_.h;
+    light_drag_moved_ = false;
+  } else {
+    Tooltip(under->name + ": drag to move it", {});
   }
   return true;
 }

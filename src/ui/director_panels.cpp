@@ -2586,7 +2586,8 @@ void DirectorUi::DrawTimeline() {
     DrawIcon(rows, item.hidden ? Icon::EyeOff : Icon::Eye, ImVec2(at.x + header - px(17), at.y + row * 0.5f),
              px(15), over ? color::kText : item.hidden ? Hex(0xE39065) : color::kTextDim);
     if (over) {
-      if (item.kind == ItemKind::Light) Tooltip(item.hidden ? "Enable light keys" : "Return light to level control", {});
+      if (item.kind == ItemKind::Light && item.light == LightKind::Own) Tooltip(item.hidden ? "Light the film with it again" : "Switch the light off for the whole film", {});
+      else if (item.kind == ItemKind::Light) Tooltip(item.hidden ? "Enable light keys" : "Return light to level control", {});
       else if (item.kind == ItemKind::Vehicle) Tooltip(item.hidden ? "Show vehicle and its explosions" : "Hide vehicle and its explosions", {});
       else Tooltip(item.hidden ? "Show track" : "Hide track", {});
     }
@@ -2745,6 +2746,12 @@ void DirectorUi::DrawTimeline() {
     if (light) {
       // When the film has the light on: a band in its tape from each key that switches it on to the
       // next key, a thin dark line while it is off; before its first key, nothing (the level's own).
+      // One of the film's own (core/own_light.h) is on from the film's start until a key says otherwise.
+      const bool own = item.light == LightKind::Own;
+      if (own) {
+        const float x1 = item.keys.empty() ? lane_x + lane_w : frame_x(item.keys[0]);
+        rows->AddRectFilled(ImVec2(frame_x(0), cy - px(4)), ImVec2(x1, cy + px(4)), Tape(item.tape, current ? 150u : 95u), px(2));
+      }
       for (size_t i = 0; i < item.keys.size(); ++i) {
         const bool on = i >= item.switches.size() || item.switches[i] != 0;
         const float x0 = frame_x(item.keys[i]);
@@ -2755,7 +2762,7 @@ void DirectorUi::DrawTimeline() {
           rows->AddRectFilled(ImVec2(x0, cy - px(1)), ImVec2(x1, cy + px(1)), Hex(0x3C3C3C), px(1));
         }
       }
-      if (item.keys.empty() && (current || lane_hovered)) {
+      if (item.keys.empty() && !own && (current || lane_hovered)) {
         rows->AddText(fonts_.caption, fonts_.caption->FontSize,
                       ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
                       "No keys yet: On or Off at the playhead on the Light page. Until its first key it is as the level has it");

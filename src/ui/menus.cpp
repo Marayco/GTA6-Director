@@ -150,7 +150,8 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("remove-camera");
       if (host_->CanLight()) {
         ImGui::Separator();
-        MenuAction("add-light", picking_light_ ? "Stop picking a light" : "Add a light...", picking_light_);
+        MenuAction("add-light", host_->MakesLights() ? "Add a light" : picking_light_ ? "Stop picking a light" : "Add a light...",
+                   picking_light_);
       }
       if (host_->CanVehicle()) {
         if (!host_->CanLight()) ImGui::Separator();

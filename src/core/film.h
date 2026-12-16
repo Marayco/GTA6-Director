@@ -21,7 +21,9 @@ enum class ItemKind { Actor, Vehicle, Camera, World, Light };
 // The kinds of light a level has (measured 2026-12-09): a
 // lamp (the game's light fixture: a ceiling tube, a lantern; it may fade on and off) and the four
 // kinds of light the engine draws by themselves (spot, sphere, rectangle and tube).
-enum class LightKind : uint8_t { Lamp, Spot, Sphere, Panel, Tube };
+// Own is none of the level's: a light of the film's own, which the host draws where the film has it
+// (core/own_light.h), in a game whose scripts can ask for a light at a place.
+enum class LightKind : uint8_t { Lamp, Spot, Sphere, Panel, Tube, Own };
 
 // What a camera sees from: where it is, the way it faces, and its lens. The angles are the
 // fly camera's (core/fly_camera.h), in radians; the field of view is in degrees. As a key of a
@@ -156,6 +158,12 @@ struct Item {
   // first key it is as the level has it (core/light_track.h LightAt).
   LightKind light = LightKind::Lamp;
   std::vector<uint8_t> switches;   // at each of its keys, in the order of `keys`: 1 on, 0 off
+  // A light of the film's own (LightKind::Own, core/own_light.h): at `position`, on before its first
+  // key. Its colour (0xRRGGBB), how bright it is (0, a glow at night, to 1, which shows by day) and
+  // how far it reaches, metres.
+  uint32_t light_colour = 0xFFD6A5;
+  float light_bright = 0.3f;
+  float light_reach = 10.0f;
 
   // World.
   float time_of_day = 12.0f;  // hours

@@ -23,6 +23,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
+#include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/director.h"
@@ -1445,13 +1446,18 @@ std::string RayCommand(const Tokens& t) {
 // `walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...]`
 // gives an actor a walk from that frame through the points, as the walk tool draws one, with the gait
 // keyed along it; `walk <item> off` takes its walks away.
+// `light add [<x> <y> <z>]` gives the film a light of its own (core/own_light.h), in front of the camera
+// without a place; `light <item> ...` keys it on or off at the playhead, moves it, and says what it is like.
+// `light state` (the command of that name) lists the film's lights with their items.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
-      "walk <item> off";
+      "walk <item> off | light add [<x> <y> <z>] | "
+      "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
+      "light <item> bright <0..100> | light <item> reach <metres>";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
   if (t.size() == 2 && t[1] == "scenes") {
     std::string list = "[";
@@ -1539,6 +1545,14 @@ std::string FilmCommand(const Tokens& t) {
     std::string words;
     for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];
     if (!director::PlayScene(static_cast<int>(number), words, &error)) return protocol::Error(error);
+  } else if (verb == "light" && (t.size() == 3 || t.size() == 6) && t[2] == "add") {
+    float place[3] = {};
+    if (t.size() == 6 && !ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
+    if (director::AddLight(t.size() == 6 ? place : nullptr, &error) == 0) return protocol::Error(error);
+  } else if (verb == "light" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
+    if (!director::SetLight(static_cast<int>(number), t[3], std::vector<std::string>(t.begin() + 4, t.end()), &error)) {
+      return protocol::Error(error);
+    }
   } else if (verb == "walk" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::ClearWalks(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "walk" && t.size() >= 8 && protocol::ParseU64(t[2], &number)) {
@@ -1859,6 +1873,59 @@ std::string StillCommand(const Tokens& t) {
 // arms [state] | arms list [words]: what the film's actors hold (plugin/arms.h), and the game's weapons
 // the editor offers, all of them or those the words name.
 // walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | ratio <actor> <r>:
+// Lights by hand (plugin/lights.h): `light at` adds one, `light off` takes those away. The film's own
+// lights are the director's (`film light ...`); the state lists both.
+std::string LightCommand(const Tokens& t) {
+  const std::string usage = "usage: light [state] | at <x> <y> <z> [<red> <green> <blue> of 255] [<range m>] [<power>] | off";
+  if (t.size() >= 5 && t[1] == "at") {
+    const size_t more = t.size() - 5;
+    if (more != 0 && more != 1 && more != 2 && more != 3 && more != 4 && more != 5) return protocol::Error(usage);
+    float v[8] = {0, 0, 0, 255, 255, 255, 10, 300};
+    if (!ParseFloats(t, 2, v, 3)) return protocol::Error(usage);
+    if (more >= 3) {
+      if (!ParseFloats(t, 5, v + 3, more)) return protocol::Error(usage);
+    } else if (more > 0) {
+      if (!ParseFloats(t, 5, v + 6, more)) return protocol::Error(usage);
+    }
+    std::vector<lights::Light> shown = lights::Held();
+    lights::Light light;
+    light.key = static_cast<int>(shown.size()) + 1;
+    for (int i = 0; i < 3; ++i) {
+      light.position[i] = v[i];
+      light.colour[i] = static_cast<uint8_t>(std::clamp(v[3 + i], 0.0f, 255.0f));
+    }
+    light.range = v[6];
+    light.power = v[7];
+    shown.push_back(light);
+    lights::Hold(std::move(shown));
+  } else if (t.size() == 2 && t[1] == "off") {
+    lights::Hold({});
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  std::string list = "[";
+  std::vector<lights::Light> all = lights::Shown();
+  const size_t films = all.size();
+  for (const lights::Light& light : lights::Held()) all.push_back(light);
+  for (size_t i = 0; i < all.size(); ++i) {
+    const lights::Light& light = all[i];
+    if (list.size() > 1) list.push_back(',');
+    char place[96];
+    std::snprintf(place, sizeof(place), "[%.2f,%.2f,%.2f]", static_cast<double>(light.position[0]),
+                  static_cast<double>(light.position[1]), static_cast<double>(light.position[2]));
+    char colour[48];
+    std::snprintf(colour, sizeof(colour), "[%d,%d,%d]", light.colour[0], light.colour[1], light.colour[2]);
+    char range[32], power[32];
+    std::snprintf(range, sizeof(range), "%.2f", static_cast<double>(light.range));
+    std::snprintf(power, sizeof(power), "%.1f", static_cast<double>(light.power));
+    list += Reply().U64("key", static_cast<uint64_t>(light.key)).Bool("film", i < films).Raw("position", place).Raw("colour", colour).Raw("range", range).Raw("power", power).Done();
+  }
+  list.push_back(']');
+  size_t last = 0;
+  const uint64_t drawn = lights::Drawn(&last);
+  return Reply().Bool("ok", true).Raw("lights", list).U64("drawn_ticks", drawn).U64("drawn_last", last).Done();
+}
+
 // the walker (plugin/walker.h) on one of the cast's peds (`actor list`), by hand: a path it walks, and
 // how the walk goes.
 std::string WalkCommand(const Tokens& t) {
@@ -2170,6 +2237,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "mission") return MissionCommand(t);
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
+  if (name == "light") return LightCommand(t);
   if (name == "video") return VideoCommand(t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);

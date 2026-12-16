@@ -1087,6 +1087,86 @@ def test_a_citys_walks() -> None:
     check("and the action by its name records nothing", walks(by_name) == [] and by_name.get("took_for") == 0)
 
 
+def lights(result: dict) -> list:
+    """The film's lights: what each is, where, and whether the film has it on at the playhead."""
+    return result.get("lights") or []
+
+
+def test_a_citys_lights() -> None:
+    # The city (GTA VI, 2026-12-15): the game draws a light where a script asks for one, so the film has
+    # lights of its own there. "lights-city-empty": the Light page with none. "lights-city": two of them in
+    # front of the camera (-963, 200.9, 177), Light 1 warm and keyed off at 120 and on at 300, Light 2 blue
+    # with no keys, the playhead at 200, the page on Light 1.
+    empty = lab("wait", state="lights-city-empty")
+    add = named(empty, "light:add")
+    check("the Light page offers to add a light", add[2] > add[0] and lights(empty) == [])
+    added = lab(f"move {middle_of(add)}; down; up; wait; wait", state="lights-city-empty")
+    one = (lights(added) or [{}])[0]
+    check("a click adds one of the film's own, at once", len(lights(added)) == 1 and one.get("kind") == "own" and one.get("name") == "Light 1")
+    check("warm, on, and with no keys", one.get("colour") == "FFD6A5" and one.get("on") is True and one.get("keys") == [])
+    check("in one step of undo", added.get("undo") == "Add light")
+    marker = named(added, f"light-marker:{one.get('id')}")
+    picture = box(added, "monitor_at")
+    check("its marker is in the middle of the picture", marker[2] > marker[0]
+          and screen_apart(centre(marker), centre(picture)) < 3)
+    check("and the editor says where it went", "in front of the camera" in added.get("said", ""))
+    by_action = lab("run add-light; wait; wait", state="lights-city")
+    check("the Lights' + adds the next one, without picking in the picture", len(lights(by_action)) == 3
+          and lights(by_action)[-1].get("name") == "Light 3" and lights(by_action)[-1].get("kind") == "own")
+
+    start = lab("wait", state="lights-city")
+    first, second = lights(start)[0], lights(start)[1]
+    check("the lab's two lights: one off at the playhead, one on with no keys",
+          first.get("on") is False and first.get("keys") == [[120, 0], [300, 1]] and second.get("on") is True and second.get("keys") == [])
+
+    # What it is like: a colour by a click, how bright by a slider whose drag is one step of undo.
+    red = lab(f"move {middle_of(named(start, 'light:colour:Red'))}; down; up; wait", state="lights-city")
+    check("a click on a colour gives the light that colour", lights(red)[0].get("colour") == "FF3B30" and red.get("undo") == "Light colour")
+    check("and the other light keeps its own", lights(red)[1].get("colour") == "2F6BFF")
+    bright = named(start, "light:bright")
+    drag = f"move {along(bright, 0.3)}; down; move {along(bright, 0.6)}; wait; move {along(bright, 0.8)}; wait; up; wait"
+    brighter = lab(drag, state="lights-city")
+    check("the slider makes it brighter", abs(lights(brighter)[0].get("bright", 0) - 0.8) < 0.03 and brighter.get("undo") == "Light brightness")
+    undone = lab(f"{drag}; run undo; wait", state="lights-city")
+    check("and its whole drag is one step of undo", abs(lights(undone)[0].get("bright", 0) - 0.3) < 0.001 and undone.get("redo") == "Light brightness")
+    reach = named(start, "light:reach")
+    wider = lab(f"move {along(reach, 0.1)}; down; move {along(reach, 0.5)}; wait; up; wait", state="lights-city")
+    check("Reach is how far it lights, by half metres", 28 <= lights(wider)[0].get("reach", 0) <= 33
+          and lights(wider)[0].get("reach", 0) * 2 == round(lights(wider)[0].get("reach", 0) * 2))
+
+    # On and Off at the playhead key it, as a lamp of a level's.
+    switch = named(start, "light:switch")
+    on = lab(f"move {along(switch, 0.25)}; down; up; wait", state="lights-city")
+    check("On at the playhead keys it on there", lights(on)[0].get("keys") == [[120, 0], [200, 1], [300, 1]] and lights(on)[0].get("on") is True)
+    second_marker = named(start, "light-marker:" + str(second.get("id")))
+    show_second = f"move {middle_of(second_marker)}; down; up; wait; wait"
+    shown = lab(show_second, state="lights-city")
+    a, b = named(shown, f"light-marker:{first.get('id')}"), named(shown, f"light-marker:{second.get('id')}")
+    check("a click on the other light's marker shows that one", (b[2] - b[0]) > (a[2] - a[0]) and lights(shown)[1].get("at") == second.get("at")
+          and shown.get("undo") == start.get("undo"))
+    off = lab(f"{show_second}; move {along(named(shown, 'light:switch'), 0.75)}; down; up; wait", state="lights-city")
+    check("Off keys one that had no keys off from the playhead on", lights(off)[1].get("keys") == [[200, 0]] and lights(off)[1].get("on") is False
+          and lights(off)[0].get("keys") == first.get("keys"))
+
+    # Its marker is dragged in the picture: it goes with the pointer and stays as far in front of the camera.
+    marker = named(start, f"light-marker:{first.get('id')}")
+    cx, cy = centre(marker)
+    moved = lab(f"move {cx:.0f},{cy:.0f}; down; move {cx + 60:.0f},{cy - 40:.0f}; wait; move {cx + 120:.0f},{cy - 80:.0f}; wait; up; wait",
+                state="lights-city")
+    after = centre(named(moved, f"light-marker:{first.get('id')}"))
+    check("a drag moves the light with the pointer", screen_apart(after, (cx + 120, cy - 80)) < 2 and moved.get("undo") == "Move light")
+    was, now = first.get("at", [0, 0, 0]), lights(moved)[0].get("at", [0, 0, 0])
+    check("sideways and up, as far in front of the camera as it was", now[0] - was[0] > 0.5 and now[1] - was[1] > 0.3 and abs(now[2] - was[2]) < 0.15)
+    back = lab(f"move {cx:.0f},{cy:.0f}; down; move {cx + 120:.0f},{cy - 80:.0f}; wait; up; wait; run undo; wait", state="lights-city")
+    check("and the drag is one step of undo", lights(back)[0].get("at") == was)
+    here = lab(f"move {middle_of(named(start, 'light:here'))}; down; up; wait", state="lights-city")
+    check("Bring to the camera puts it where the camera is", lights(here)[0].get("at") == [-963.0, 200.9, 177.0])
+
+    # A level's lamps are still picked in the picture where the game has lamps to take.
+    level = lab("run add-light; wait; wait", state="lights-empty")
+    check("where the lights are the level's, + still picks one in the picture", lights(level) == [])
+
+
 def test_the_speed_ramp_row_is_gone() -> None:
     # The World page keys no
     # speed ramp any more; a film that has one from before still says so there, and it can be cleared.
@@ -2621,7 +2701,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

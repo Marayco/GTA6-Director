@@ -27,6 +27,7 @@ constexpr KindNames kKinds[] = {
     {LightKind::Sphere, "sphere", "Sphere light"},
     {LightKind::Panel, "panel", "Panel light"},
     {LightKind::Tube, "tube", "Tube light"},
+    {LightKind::Own, "own", "Light"},
 };
 
 const KindNames& NamesOf(LightKind kind) {

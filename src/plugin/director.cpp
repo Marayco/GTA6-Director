@@ -36,6 +36,7 @@
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
+#include "core/own_light.h"
 #include "core/walk_plan.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
@@ -50,6 +51,7 @@
 #include "plugin/looks.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
+#include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/mission.h"
 #include "plugin/overlay.h"
@@ -816,6 +818,7 @@ std::thread g_video_thread;
 bool StartStill(const std::string& path, const StillSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 void StopExports();
+ui::FilmLightNow FilmLightOf(int item_id);
 
 
 class GtaHost : public ui::Host {
@@ -1081,6 +1084,12 @@ class GtaHost : public ui::Host {
   // crouched walk the director can ask for, and no takes.
   bool CanWalk() const override { return true; }
   bool CanCrouchWalk() const override { return false; }
+
+  // Lights: the film's own, which the game draws where the film has them (KeepLights). The level's
+  // lamps cannot be taken.
+  bool CanLight() const override { return true; }
+  bool MakesLights() const override { return true; }
+  ui::FilmLightNow FilmLight(int item) const override { return FilmLightOf(item); }
 
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
   // there. They do not go along drives or blow up yet.
@@ -1666,6 +1675,45 @@ void KeepArms() {
   g_armed = std::move(now);
 }
 
+// On the script thread: the film's own lights that are on at the playhead (core/own_light.h), for the
+// lights' step to ask the game for in this frame and every one after (plugin/lights.h).
+void KeepLights() {
+  std::vector<lights::Light> shown;
+  const int frame = g_doc->playhead();
+  for (const Item& item : g_doc->shot().items) {
+    if (!OwnLightOn(item, frame)) continue;
+    lights::Light light;
+    light.key = item.id;
+    std::memcpy(light.position, item.position, sizeof(light.position));
+    light.colour[0] = static_cast<uint8_t>((item.light_colour >> 16) & 0xFF);
+    light.colour[1] = static_cast<uint8_t>((item.light_colour >> 8) & 0xFF);
+    light.colour[2] = static_cast<uint8_t>(item.light_colour & 0xFF);
+    light.range = std::clamp(item.light_reach, kLightReachLeast, kLightReachMost);
+    light.power = LightPower(item.light_bright);
+    shown.push_back(light);
+  }
+  lights::Show(std::move(shown));
+}
+
+ui::FilmLightNow FilmLightOf(int item_id) {
+  ui::FilmLightNow now;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.id != item_id || item.kind != ItemKind::Light) continue;
+    now.looked = true;
+    now.found = item.light == LightKind::Own;
+    now.on = OwnLightOn(item, g_doc->playhead());
+    now.held = now.found;
+    const fly::State camera = fly::Get();
+    if (camera.flying) {
+      const float dx = item.position[0] - camera.position[0];
+      const float dy = item.position[1] - camera.position[1];
+      const float dz = item.position[2] - camera.position[2];
+      now.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+  }
+  return now;
+}
+
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
 // keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
 // depth of field on. The game is told when something changed, and once for a new camera.
@@ -1741,6 +1789,7 @@ void Tick(float seconds) {
   KeepScenes();
   KeepArms();
   KeepVehicles();
+  KeepLights();
   Apply();
   KeepLens();
 }
@@ -2953,6 +3002,92 @@ bool ClearWalks(int item, std::string* error) {
   if (Item* edit = g_doc->EditItem(item, "Remove walk")) edit->walks.clear();
   KeepCast();
   return true;
+}
+
+int AddLight(const float* place, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  float at[3];
+  if (place) {
+    std::memcpy(at, place, sizeof(at));
+  } else {
+    CameraView view;
+    if (!g_host.View(&view)) {
+      *error = "no camera to put it in front of: give a place, or turn the free camera on";
+      return 0;
+    }
+    NewLightPlace(view, at);
+  }
+  int number = 1;
+  const auto used = [&](const std::string& name) {
+    for (const Item& item : g_doc->shot().items) {
+      if (item.kind == ItemKind::Light && item.name == name) return true;
+    }
+    return false;
+  };
+  while (used("Light " + std::to_string(number))) ++number;
+  const int id = g_doc->AddItem(ItemKind::Light, "Light " + std::to_string(number), "add-light", false);
+  if (Item* item = g_doc->EditItem(id, "Add light", "add-light")) {
+    item->light = LightKind::Own;
+    std::memcpy(item->position, at, sizeof(at));
+    item->detail = LightKindTitle(LightKind::Own);
+  }
+  g_doc->EndGesture();
+  return id;
+}
+
+bool SetLight(int item_id, const std::string& what, const std::vector<std::string>& values, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* light = nullptr;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.id == item_id && item.kind == ItemKind::Light && item.light == LightKind::Own) light = &item;
+  }
+  if (!light) {
+    *error = "the film has no light " + std::to_string(item_id) + " of its own";
+    return false;
+  }
+  const auto number = [&](size_t index, float* out) {
+    if (index >= values.size()) return false;
+    char* end = nullptr;
+    const float value = std::strtof(values[index].c_str(), &end);
+    if (end == values[index].c_str() || *end != 0 || !std::isfinite(value)) return false;
+    *out = value;
+    return true;
+  };
+  if ((what == "on" || what == "off") && values.empty()) {
+    g_doc->KeyLight(item_id, what == "on");
+    return true;
+  }
+  if (what == "remove" && values.empty()) {
+    const int before = g_doc->selected_id();
+    g_doc->Select(item_id);
+    g_doc->RemoveSelected();
+    g_doc->Select(before);
+    return true;
+  }
+  float v[3] = {};
+  if (what == "move" && values.size() == 3 && number(0, &v[0]) && number(1, &v[1]) && number(2, &v[2])) {
+    if (Item* edit = g_doc->EditItem(item_id, "Move light")) std::memcpy(edit->position, v, sizeof(v));
+    return true;
+  }
+  uint32_t colour = 0;
+  if (what == "colour" && values.size() == 1 && LightColourFromText(values[0], &colour)) {
+    if (Item* edit = g_doc->EditItem(item_id, "Light colour")) edit->light_colour = colour;
+    return true;
+  }
+  if (what == "bright" && values.size() == 1 && number(0, &v[0]) && v[0] >= 0 && v[0] <= 100) {
+    if (Item* edit = g_doc->EditItem(item_id, "Light brightness")) edit->light_bright = v[0] / 100.0f;
+    return true;
+  }
+  if (what == "reach" && values.size() == 1 && number(0, &v[0]) && v[0] >= kLightReachLeast && v[0] <= kLightReachMost) {
+    if (Item* edit = g_doc->EditItem(item_id, "Light reach")) edit->light_reach = v[0];
+    return true;
+  }
+  *error = "a light takes: on | off | move <x> <y> <z> | colour <name or RRGGBB> | bright <0..100> | reach <" +
+           std::to_string(static_cast<int>(kLightReachLeast)) + ".." + std::to_string(static_cast<int>(kLightReachMost)) +
+           " m> | remove";
+  return false;
 }
 
 bool RemoveActor(int item, std::string* error) {

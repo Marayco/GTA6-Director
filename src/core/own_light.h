@@ -1,0 +1,120 @@
+#pragma once
+
+// A light of the film's own (LightKind::Own): not one of the level's lamps, but a light the host
+// draws where the film has it, for as long as the film has it on (plugin/lights.h). It is on before its first key,
+// since nothing else
+// would say what it is there; its keys switch it as they do a lamp of the level's (core/light_track.h).
+// This says what such a light is like and where the editor puts and moves one. Nothing here touches
+// the game.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string_view>
+
+#include "core/cast.h"
+#include "core/film.h"
+#include "core/light_track.h"
+
+namespace gta6d {
+
+inline constexpr float kLightReachLeast = 1.0f;    // metres
+inline constexpr float kLightReachMost = 60.0f;
+// A new light is this far in front of the camera: in the picture's middle, close enough to see what
+// it lights and to take hold of its marker.
+inline constexpr float kNewLightMetres = 3.5f;
+
+// Whether the film has one of its own lights on at `frame`: on before its first key and from a key
+// that says on, off from one that says off, and never while it is hidden.
+inline bool OwnLightOn(const Item& item, int frame) {
+  if (item.kind != ItemKind::Light || item.light != LightKind::Own || item.hidden) return false;
+  return LightAt(item, frame) != 0;
+}
+
+// The game's own measure of a light's strength for how bright the film has it (measured 2026-12-15: 30 is a glow on
+// the ground at night, some hundreds light a person at night,
+// tens of thousands show in daylight, 300,000 floods it): each tenth of the way is two and a half
+// times as much, as an eye takes brightness.
+inline constexpr float kLightPowerLeast = 30.0f;
+inline float LightPower(float bright) {
+  return kLightPowerLeast * std::pow(10.0f, 4.0f * std::clamp(bright, 0.0f, 1.0f));
+}
+inline float LightBrightOfPower(float power) {
+  if (!(power > kLightPowerLeast)) return 0.0f;
+  return std::clamp(std::log10(power / kLightPowerLeast) / 4.0f, 0.0f, 1.0f);
+}
+
+// The colours a light is offered in: lamps a film set has, and gels.
+struct LightColour {
+  const char* name;
+  uint32_t rgb;
+};
+inline constexpr LightColour kLightColours[] = {
+    {"White", 0xFFFFFF},  {"Warm", 0xFFD6A5}, {"Cool", 0xC9DEFF},   {"Red", 0xFF3B30},
+    {"Orange", 0xFF8A1E}, {"Green", 0x3CD35A}, {"Blue", 0x2F6BFF}, {"Pink", 0xFF3FA4},
+};
+inline constexpr int kLightColourCount = static_cast<int>(sizeof(kLightColours) / sizeof(kLightColours[0]));
+
+// "#FFD6A5" or "FFD6A5", or a colour's name ("warm"), as a file or a command has it. False, and
+// `*rgb` as it was, for anything else.
+inline bool LightColourFromText(std::string_view text, uint32_t* rgb) {
+  for (const LightColour& colour : kLightColours) {
+    std::string_view name = colour.name;
+    if (name.size() != text.size()) continue;
+    bool same = true;
+    for (size_t i = 0; i < name.size() && same; ++i) {
+      const char a = name[i] >= 'A' && name[i] <= 'Z' ? static_cast<char>(name[i] + 32) : name[i];
+      const char b = text[i] >= 'A' && text[i] <= 'Z' ? static_cast<char>(text[i] + 32) : text[i];
+      same = a == b;
+    }
+    if (same) {
+      if (rgb) *rgb = colour.rgb;
+      return true;
+    }
+  }
+  if (!text.empty() && text[0] == '#') text.remove_prefix(1);
+  if (text.size() != 6) return false;
+  uint32_t value = 0;
+  for (const char c : text) {
+    uint32_t digit = 0;
+    if (c >= '0' && c <= '9') {
+      digit = static_cast<uint32_t>(c - '0');
+    } else if (c >= 'a' && c <= 'f') {
+      digit = static_cast<uint32_t>(c - 'a' + 10);
+    } else if (c >= 'A' && c <= 'F') {
+      digit = static_cast<uint32_t>(c - 'A' + 10);
+    } else {
+      return false;
+    }
+    value = value * 16 + digit;
+  }
+  if (rgb) *rgb = value;
+  return true;
+}
+
+// Where a new light goes: kNewLightMetres along the middle of what the camera sees.
+inline void NewLightPlace(const CameraView& view, float out[3]) {
+  float origin[3], forward[3];
+  RayThrough(view, 1.0f, 0.5f, 0.5f, origin, forward);
+  for (int i = 0; i < 3; ++i) out[i] = origin[i] + forward[i] * kNewLightMetres;
+}
+
+// A light dragged in the picture stays as far in front of the camera as it was: the point shown at
+// (u, v) of the plane through `from` that faces the camera. Flown round to the side, the same drag
+// moves it nearer and farther. False when `from` is not in front of the camera.
+inline bool DragLight(const CameraView& view, float aspect, float u, float v, const float from[3], float out[3]) {
+  float origin[3], forward[3], ray[3];
+  RayThrough(view, aspect, 0.5f, 0.5f, origin, forward);
+  RayThrough(view, aspect, u, v, origin, ray);
+  float depth = 0, along = 0;
+  for (int i = 0; i < 3; ++i) {
+    depth += (from[i] - origin[i]) * forward[i];
+    along += ray[i] * forward[i];
+  }
+  if (depth < 0.2f || along < 1e-4f) return false;
+  for (int i = 0; i < 3; ++i) out[i] = origin[i] + ray[i] * (depth / along);
+  return true;
+}
+
+}  // namespace gta6d

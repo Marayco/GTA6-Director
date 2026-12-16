@@ -21,7 +21,7 @@ inline constexpr int kLightAsTheLevelHasIt = -1;
 // lost reads as on.
 int LightAt(const Item& item, int frame);
 
-// Names for files and commands ("lamp", "spot", "sphere", "panel", "tube") and titles for the editor.
+// Names for files and commands ("lamp", "spot", "sphere", "panel", "tube", "own") and titles for the editor.
 const char* LightKindName(LightKind kind);
 // False, and `*kind` as it was, for a name that is none of them.
 bool LightKindFromName(std::string_view name, LightKind* kind);

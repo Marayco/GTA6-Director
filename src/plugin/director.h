@@ -149,6 +149,12 @@ bool RemoveActor(int item, std::string* error);
 // with the walk tool; its walks are settled as the editor settles them. And all its walks go.
 bool AddWalk(int item, const Walk& walk, std::string* error);
 bool ClearWalks(int item, std::string* error);
+// By command: a light of the film's own (core/own_light.h) at `place`, or in front of the camera for
+// none; its item, 0 with `error`. And what one is like: `what` is "on" or "off" (a key at the
+// playhead), "move" (three numbers), "colour" (a name or six hex digits), "bright" (0 to 100),
+// "reach" (metres) or "remove".
+int AddLight(const float* place, std::string* error);
+bool SetLight(int item, const std::string& what, const std::vector<std::string>& values, std::string* error);
 // By command: the film's actor `item` plays a scene now, as from the animation browser. `words` are
 // its scenario ("0x77D283F2"), its path, or words of its name; "off" has the actor stand again.
 bool PlayScene(int item, const std::string& words, std::string* error);

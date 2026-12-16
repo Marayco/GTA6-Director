@@ -16,6 +16,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
+#include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
@@ -141,6 +142,7 @@ DWORD WINAPI Worker(LPVOID) {
     scenes::Init();
     fly::Init();
     director::Init();
+    lights::Init();   // after the director, which says in its tick which lights the film has on
     mission::Init();
     std::string error;
     if (!script_tick::Install(&error)) log::Line("tick: %s", error.c_str());

@@ -368,7 +368,9 @@ void DirectorUi::BuildActions() {
     RemovePickedDrive();
   });
   // lights_ui.cpp: the film's lights.
-  add("add-light", "Add a light: click one of the level's lights in the picture", "Light", ImGuiKey_None, 0, false, [this] {
+  add("add-light", host_->MakesLights() ? "Add a light in front of the camera"
+                                        : "Add a light: click one of the level's lights in the picture",
+      "Light", ImGuiKey_None, 0, false, [this] {
     if (picking_light_) {
       EndPickingLight();
     } else {

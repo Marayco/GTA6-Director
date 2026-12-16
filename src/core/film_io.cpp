@@ -12,6 +12,7 @@
 #include "core/camera_rig.h"
 #include "core/json.h"
 #include "core/light_track.h"
+#include "core/own_light.h"
 #include "core/walk_plan.h"
 
 namespace gta6d {
@@ -182,6 +183,14 @@ Value ItemValue(const Item& item) {
       switches.Push(Value::Number(i < item.switches.size() && item.switches[i] == 0 ? 0 : 1));
     }
     out.Set("switches", std::move(switches));
+    // One of the film's own (core/own_light.h): what it is like, as nothing in the level says.
+    if (item.light == LightKind::Own) {
+      char colour[16];
+      std::snprintf(colour, sizeof(colour), "#%06X", static_cast<unsigned>(item.light_colour & 0xFFFFFFu));
+      out.Set("colour", Value::String(colour));
+      out.Set("bright", Value::Number(item.light_bright));
+      out.Set("reach", Value::Number(item.light_reach));
+    }
   }
   Value clips = Value::Array();
   for (const Clip& clip : item.clips) {
@@ -517,6 +526,13 @@ void ReadItem(const Value& object, Item* item) {
     item->light = defaults.light;
     if (const Value* light = object.Find("light"); light && light->is_string()) {
       LightKindFromName(light->as_string(), &item->light);
+    }
+    if (item->light == LightKind::Own) {
+      if (const Value* colour = object.Find("colour"); colour && colour->is_string()) {
+        LightColourFromText(colour->as_string(), &item->light_colour);
+      }
+      item->light_bright = std::clamp(FloatField(object, "bright", defaults.light_bright), 0.0f, 1.0f);
+      item->light_reach = std::clamp(FloatField(object, "reach", defaults.light_reach), kLightReachLeast, kLightReachMost);
     }
   }
   ReadKeys(object, item);
