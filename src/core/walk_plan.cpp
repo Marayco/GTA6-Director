@@ -131,6 +131,43 @@ double TakeMetres(const std::vector<BodyKey>& take, double seconds) {
   return metres;
 }
 
+double TakeSpeed(const std::vector<BodyKey>& take, double seconds) {
+  const double end = TakeSeconds(take);
+  if (take.size() < 2 || !(end > 0) || seconds < 0 || seconds > end) return 0;
+  const double from = std::max(0.0, seconds - 0.25);
+  const double to = std::min(end, seconds + 0.25);
+  if (!(to > from)) return 0;
+  return (TakeMetres(take, to) - TakeMetres(take, from)) / (to - from);
+}
+
+double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {
+  if (take.size() < 2) return -1;
+  double metres = 0;   // along the way at key i
+  size_t i = 0;
+  while (i + 1 < take.size()) {
+    // A run of legs gone slower than a walk, from key i.
+    size_t j = i;
+    double run = 0;
+    while (j + 1 < take.size()) {
+      const double dt = static_cast<double>(take[j + 1].seconds) - take[j].seconds;
+      const double leg = Ground(take[j].place, take[j + 1].place);
+      if (dt > 0 && leg / dt >= kTakeStands) break;
+      run += leg;
+      ++j;
+    }
+    if (j == i) {
+      metres += Ground(take[i].place, take[i + 1].place);
+      ++i;
+      continue;
+    }
+    const double lasts = static_cast<double>(take[j].seconds) - take[i].seconds;
+    if (lasts >= kTakeStandSeconds && take[j].seconds >= seconds) return metres + run;
+    metres += run;
+    i = j;
+  }
+  return metres;
+}
+
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds) {
   OnPath on;
   on.position = from;
@@ -828,7 +865,8 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
     const Walk& walk = item.walks[static_cast<size_t>(w)];
     const Stand stand = StandAt(item.walks, mark, heading, time, rate, gaits);
     const WalkPoint& from = blocks[static_cast<size_t>(w)].from;
-    std::vector<WalkPoint> ahead = PointsAhead(from, RoundedPath(from, walk.points, walk.curve), stand.metres);
+    // A take's places too: the game walks the way the person went (PathOfWalk).
+    std::vector<WalkPoint> ahead = PointsAhead(from, PathOfWalk(walk, blocks[static_cast<size_t>(w)]), stand.metres);
     if (ahead.empty()) continue;   // nothing left to walk: the keeper stands him at its end
     WalkOrder order;
     order.item = item.id;

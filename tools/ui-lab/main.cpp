@@ -1394,10 +1394,10 @@ class LabHost : public ui::Host {
     return true;
   }
   bool CanFly() const override { return true; }
-  // "actor-mark-city", "actor-walk-city": the game is the city (GTA VI): its people walk and run, but
-  // none walks crouched and no take can be recorded.
+  // "actor-mark-city", "actor-walk-city": the game is the city (GTA VI): its people walk and run, and a
+  // take can be recorded for them, but none walks crouched.
   bool city_walks_ = false;
-  bool CanRecord() const override { return !city_walks_; }
+  bool CanRecord() const override { return true; }
   bool CanCrouchWalk() const override { return !city_walks_; }
   void Record() override { recorded_ = true; }
   // A take for an actor, as the game's would end: the person walked 3 m straight on from where he

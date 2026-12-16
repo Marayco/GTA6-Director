@@ -948,6 +948,61 @@ void ATakesClockIsOpenToADrive() {
   CHECK_NEAR(TakeMetres({Key(0, 0, 0, 0, 0)}, 1.0), 0.0, 1e-9);
 }
 
+// The game walks a take as it walks a drawn path: the playing film sends the actor off along the take's
+// places, moved to where it stands when the take begins. Fails if the follower asks only for a walk's
+// drawn points (2026-12-15, in the game: an actor's take was glided along its plan, its legs still, because
+// a take has no points and nothing was sent).
+void ATakeIsWalkedByTheGameToo() {
+  const GaitTable table = Table();
+  Shot shot = ShotWith({MakeTake(0, {Key(0, 0, 0, 0, 0), Key(2.0f, 0, 0, -3, 0), Key(4.0f, 2, 0, -3, 0)})});
+  shot.items[0].position[0] = 10;
+  WalkFollower follower;
+  const std::vector<WalkOrder> orders = follower.Tick(shot, 6, 60, true, Soldier, table);
+  CHECK_EQ(orders.size(), size_t{1});
+  if (orders.size() != 1) return;
+  CHECK(orders[0].what == WalkOrder::What::Go);
+  CHECK_EQ(orders[0].points.size(), size_t{2});
+  if (orders[0].points.size() != 2) return;
+  CHECK_NEAR(orders[0].points[0][0], 10.0, 1e-4);
+  CHECK_NEAR(orders[0].points[0][2], -3.0, 1e-4);
+  CHECK_NEAR(orders[0].points[1][0], 12.0, 1e-4);
+  CHECK(follower.Walking(7));
+}
+
+// How fast a take goes at a moment: the way over the half second around it, 0 where the person stood and
+// outside the take. The game's walker is asked for that speed (plugin/director.cpp KeepWalks).
+void ATakeGoesAsFastAsThePersonWent() {
+  // Stands a second, goes 3 m in two, stands a second.
+  const std::vector<BodyKey> take = {Key(0, 0, 0, 0, 0), Key(1.0f, 0, 0, 0, 0), Key(3.0f, 0, 0, -3, 0), Key(4.0f, 0, 0, -3, 0)};
+  CHECK_NEAR(TakeSpeed(take, 0.5), 0.0, 1e-6);
+  CHECK_NEAR(TakeSpeed(take, 2.0), 1.5, 1e-5);
+  CHECK_NEAR(TakeSpeed(take, 3.5), 0.0, 1e-6);
+  // Setting off, half of the window is still standing.
+  CHECK_NEAR(TakeSpeed(take, 1.0), 0.75, 1e-5);
+  CHECK_NEAR(TakeSpeed(take, -1.0), 0.0, 1e-9);
+  CHECK_NEAR(TakeSpeed(take, 9.0), 0.0, 1e-9);
+  CHECK_NEAR(TakeSpeed({}, 1.0), 0.0, 1e-9);
+  CHECK_NEAR(TakeSpeed({Key(0, 0, 0, 0, 0)}, 0.0), 0.0, 1e-9);
+}
+
+// Where a take next stands: the place the person stood at for a moment, in metres along the way; the
+// stand it is in counts, one that is over does not, a slow step is no stand, and after the last the take's
+// end is the place.
+void ATakesPausesAreKnownAhead() {
+  // Stands a second, goes 3 m in two, stands a second, goes 2 m in one and a half, with one slow step.
+  const std::vector<BodyKey> take = {Key(0, 0, 0, 0, 0),         Key(1.0f, 0, 0, 0, 0),      Key(3.0f, 0, 0, -3, 0),
+                                     Key(4.0f, 0, 0, -3, 0),     Key(4.5f, 0, 0, -3.8f, 0),  Key(4.7f, 0, 0, -3.85f, 0),
+                                     Key(5.5f, 0, 0, -5.0f, 0)};
+  CHECK_NEAR(TakeStandAhead(take, 0.0), 0.0, 1e-6);
+  CHECK_NEAR(TakeStandAhead(take, 1.0), 0.0, 1e-6);
+  CHECK_NEAR(TakeStandAhead(take, 1.1), 3.0, 1e-5);
+  CHECK_NEAR(TakeStandAhead(take, 3.5), 3.0, 1e-5);
+  CHECK_NEAR(TakeStandAhead(take, 4.1), 5.0, 1e-5);   // the slow step (0.2 s) is none
+  CHECK_NEAR(TakeStandAhead(take, 9.0), 5.0, 1e-5);
+  CHECK_NEAR(TakeStandAhead({}, 0.0), -1.0, 1e-9);
+  CHECK_NEAR(TakeStandAhead({Key(0, 0, 0, 0, 0)}, 0.0), -1.0, 1e-9);
+}
+
 void ATakeIsPlayedWhereHeStandsWhenItBegins() {
   const GaitTable table = Table();
   // Recorded from the origin facing heading 0 (along -z), 3 m ahead in 2 s, climbing a metre.
@@ -1310,6 +1365,9 @@ int main() {
   ATakeIsABlockAsLongAsItWasRecorded();
   ATakeIsPlayedWhereHeStandsWhenItBegins();
   ATakesClockIsOpenToADrive();
+  ATakeIsWalkedByTheGameToo();
+  ATakeGoesAsFastAsThePersonWent();
+  ATakesPausesAreKnownAhead();
   ATakesLegsWalkAndRunAsHeDid();
   AStraightWalkKeepsItsCorners();
   ACurvedWalkRoundsItsCorners();

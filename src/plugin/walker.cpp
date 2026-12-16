@@ -52,6 +52,8 @@ struct Going {
   int frames = 0;
   double still = 0;             // seconds without way made
   bool halt = false;
+  float sent_at = 0;            // state.seconds when it was last sent off from a stand
+  float walked = 1.4f;          // the pace its plan last walked at (core/game_walk.h SpeedForThePlan)
 };
 
 std::mutex g_mutex;
@@ -123,20 +125,30 @@ void Step(float seconds) {
     size_t leg = 0;
     while (leg + 2 < going.path.points.size() && going.path.reached[leg + 1] <= pursuit.along) ++leg;
     state.next = leg;
-    const WalkPoint carrot = PlaceOn(going.path, pursuit.carrot);
+    // No further than where its plan next stands (a take's pause): the game's own stop brings it to a
+    // stand there (core/game_walk.h CarrotBeforeAStand).
+    bool at_stand = false;
+    const float stand = state.stand_at >= 0 && state.stand_at < going.path.metres() - 0.05f ? state.stand_at : -1.0f;
+    const float carrot_at = CarrotBeforeAStand(pursuit.carrot, pursuit.along, stand, &at_stand);
+    const bool to_end = pursuit.to_end && !at_stand;
+    const bool waiting = at_stand && carrot_at - pursuit.along < kWaitsWithin;
+    state.held = waiting;
+    const WalkPoint carrot = PlaceOn(going.path, carrot_at);
     const float from_end = Flat(actor.position, going.path.points.back());
 
     // The speed for where the plan has it, as a ratio.
-    float speed = state.speed_asked;
+    going.walked = WalkedPace(going.walked, state.speed_asked, seconds);
+    float speed = SpeedForThePlan(state.speed_asked, going.walked, state.wanted >= 0 ? state.wanted - state.along : 0.0f);
     if (state.wanted >= 0) {
       const float behind = state.wanted - state.along;
       if (state.moved_after >= 0) state.worst = std::max(state.worst, std::fabs(behind));
       speed = SteeredSpeed(speed, behind);
     }
-    // Near the end it is left to the game's own stop.
-    const bool leave = going.told_end && from_end < kLeaveMetres;
+    // Near the end, and near a place it is to stand at, it is left to the game's own stop.
+    const bool leave = (going.told_end && from_end < kLeaveMetres) || (at_stand && carrot_at - pursuit.along < kLeaveMetres);
     // What this ped makes of its ratio, once it is under way with it.
-    if (going.told && !leave && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f) {
+    if (going.told && !leave && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f &&
+        state.seconds - going.sent_at > 1.5f) {
       going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
     }
     state.pace = going.pace;
@@ -145,11 +157,12 @@ void Step(float seconds) {
                         state.seconds - going.told_at >= kRetellSeconds;
     const float carrot_moved = std::hypot(carrot[0] - going.target[0], carrot[2] - going.target[2]);
     const bool further = going.told && !going.told_end &&
-                         (carrot_moved >= CarrotStep(state.speed_asked) || (pursuit.to_end && carrot_moved > 0.02f));
-    if (!going.told || faster || further) {
+                         (carrot_moved >= CarrotStep(state.speed_asked) || (to_end && carrot_moved > 0.02f));
+    if (!waiting && (!going.told || faster || further)) {
       if (going.told && faster && !further) ++state.retold;
+      if (state.speed < 0.3f) going.sent_at = state.seconds;   // sent off from a stand: it gathers speed first
       going.told = true;
-      going.told_end = pursuit.to_end;
+      going.told_end = to_end;
       going.target = carrot;
       going.ratio_told = ratio;
       going.told_at = state.seconds;
@@ -162,7 +175,7 @@ void Step(float seconds) {
       state.arrived_after = state.seconds;
     }
     // No way made for three seconds, and not there: the game has no way for it.
-    going.still = step > 0.002f || state.arrived_after >= 0 ? 0 : going.still + seconds;
+    going.still = step > 0.002f || state.arrived_after >= 0 || waiting ? 0 : going.still + seconds;
     if (going.still > 3.0 && !state.gave_up) {
       state.gave_up = true;
       log::Line("walker: actor %llu makes no way %.2f m along its path of %.2f m",
@@ -200,11 +213,12 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
   g_going.push_back(std::move(going));
 }
 
-void Steer(uint64_t actor, float metres, float speed) {
+void Steer(uint64_t actor, float metres, float speed, float stand_at) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (Going* going = Find(actor)) {
     going->state.wanted = metres < 0 ? -1.0f : metres;
-    if (speed > 0) going->state.speed_asked = speed;
+    going->state.stand_at = stand_at < 0 ? -1.0f : stand_at;
+    if (speed >= 0) going->state.speed_asked = speed;
   }
 }
 

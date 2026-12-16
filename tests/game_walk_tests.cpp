@@ -195,9 +195,83 @@ void APathOfNoLength() {
   CHECK_NEAR(PlaceOn(WalkedPath(), 2.0f)[0], 0.0, 1e-6);
 }
 
+// A take's pauses: a ped is sent no further than the place where its plan next stands, and never behind
+// itself; with no stand ahead, or one beyond the place Pursue has, it is sent as ever. Fails if the stand
+// is not looked at (2026-12-15, in the game: an actor walked on through a take's pause to the take's end,
+// since clearing a running ped's tasks did not stop it).
+void APedIsSentNoFurtherThanItsPlanStands() {
+  bool at_stand = true;
+  CHECK_NEAR(CarrotBeforeAStand(5.0f, 1.0f, -1.0f, &at_stand), 5.0, 1e-6);
+  CHECK(!at_stand);
+  CHECK_NEAR(CarrotBeforeAStand(5.0f, 1.0f, 3.8f, &at_stand), 3.8, 1e-6);
+  CHECK(at_stand);
+  CHECK_NEAR(CarrotBeforeAStand(5.0f, 1.0f, 9.0f, &at_stand), 5.0, 1e-6);
+  CHECK(!at_stand);
+  // Past the place already: it stays where it is.
+  CHECK_NEAR(CarrotBeforeAStand(8.0f, 4.0f, 3.8f, &at_stand), 4.0, 1e-6);
+  CHECK(at_stand);
+  // At the very start of a take the person stands first.
+  CHECK_NEAR(CarrotBeforeAStand(3.0f, 0.0f, 0.0f, &at_stand), 0.0, 1e-6);
+  CHECK(at_stand);
+}
+
+// Behind its plan, or with a plan slower than a walk, a ped goes at the pace the plan last walked at; on
+// its plan, it is asked for the plan's own speed. That pace follows a plan that speeds up at once and one
+// that slows down only slowly, so a take coming to a stand does not slow the ped that is still behind.
+void BehindItsPlanItKeepsThePace() {
+  CHECK_NEAR(SpeedForThePlan(0.0f, 1.6f, 0.0f), 1.6, 1e-6);
+  CHECK_NEAR(SpeedForThePlan(0.3f, 1.6f, -1.0f), 1.6, 1e-6);
+  CHECK_NEAR(SpeedForThePlan(1.2f, 1.6f, 0.1f), 1.2, 1e-6);
+  CHECK_NEAR(SpeedForThePlan(1.2f, 1.6f, 0.8f), 1.6, 1e-6);
+  CHECK_NEAR(SpeedForThePlan(4.0f, 1.6f, 0.8f), 4.0, 1e-6);
+  CHECK_NEAR(WalkedPace(1.4f, 3.3f, 0.03f), 3.3, 1e-6);
+  CHECK_NEAR(WalkedPace(1.6f, 0.9f, 0.5f), 1.5, 1e-6);
+  // A plan that stands leaves it (2026-12-15, in the game: after a pause of four seconds the actor set off
+  // at the slowest walk).
+  CHECK_NEAR(WalkedPace(1.6f, 0.0f, 4.0f), 1.6, 1e-6);
+  CHECK_NEAR(WalkedPace(0.5f, 0.0f, 1.0f), kSlowestWalk, 1e-6);
+}
+
+// A take's way as it was recorded in the game on 2026-12-15: legs of two or three centimetres a little off
+// the line made corners of more than 30 degrees, which the walker took for sharp ones and sent the ped
+// to, a metre ahead, where the game's task creeps. Thinned, the line has no corner; the corner the
+// person turned at stays, and so does the end.
+void ATakesSwayIsNoCorner() {
+  const WalkPoint from{0, 0, 0};
+  const std::vector<WalkPoint> swaying = {{0.276f, 0, -0.060f}, {0.306f, 0, -0.050f}, {0.978f, 0, -0.207f}, {1.359f, 0, -0.298f},
+                                          {2.119f, 0, -0.484f}};
+  const WalkedPath raw = MakeWalkedPath(from, swaying);
+  bool sharp = false;
+  for (const bool corner : raw.sharp) sharp = sharp || corner;
+  CHECK(sharp);   // what the game was sent
+  const std::vector<WalkPoint> thinned = ThinnedPath(from, swaying);
+  CHECK_EQ(thinned.size(), size_t{1});
+  CHECK_NEAR(thinned.back()[0], 2.119, 1e-5);
+  const WalkedPath path = MakeWalkedPath(from, thinned);
+  for (const bool corner : path.sharp) CHECK(!corner);
+  // A corner turned: 3 m on, then 2 m to the left, each leg with a sample in it.
+  const std::vector<WalkPoint> turned = {{1.5f, 0, 0.01f}, {3, 0, 0}, {3.01f, 0, 1}, {3, 0, 2}};
+  const std::vector<WalkPoint> kept = ThinnedPath(from, turned);
+  CHECK_EQ(kept.size(), size_t{2});
+  if (kept.size() == 2) {
+    CHECK_NEAR(kept[0][0], 3.0, 1e-5);
+    CHECK_NEAR(kept[1][2], 2.0, 1e-5);
+    CHECK(MakeWalkedPath(from, kept).sharp[1]);
+  }
+  // There and back: the far place stays.
+  const std::vector<WalkPoint> back = ThinnedPath(from, {{2, 0, 0}, {0, 0, 0}});
+  CHECK_EQ(back.size(), size_t{2});
+  // Nothing to thin.
+  CHECK_EQ(ThinnedPath(from, {}).size(), size_t{0});
+  CHECK_EQ(ThinnedPath(from, {{1, 0, 0}}).size(), size_t{1});
+}
+
 }  // namespace
 
 int main() {
+  BehindItsPlanItKeepsThePace();
+  ATakesSwayIsNoCorner();
+  APedIsSentNoFurtherThanItsPlanStands();
   APedIsSentAheadAlongThePath();
   ARoundedCornerIsNotArrivedAt();
   ASharpCornerIsGoneThrough();

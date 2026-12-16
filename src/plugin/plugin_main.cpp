@@ -35,6 +35,7 @@
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
 #include "plugin/pipe_server.h"
+#include "plugin/record.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 
@@ -138,6 +139,7 @@ DWORD WINAPI Worker(LPVOID) {
     vehicles::Init();
     arms::Init();
     walker::Init();
+    record::Init();
     looks::Init();
     scenes::Init();
     fly::Init();

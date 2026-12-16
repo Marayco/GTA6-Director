@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 #include "core/walk.h"
@@ -196,6 +197,92 @@ inline Pursuit Pursue(const WalkedPath& path, const float ped[3], float before, 
   pursuit.carrot = std::min(pursuit.along + CarrotLead(speed), path.reached[gate]);
   pursuit.to_end = pursuit.carrot >= path.metres() - 1e-3f;
   return pursuit;
+}
+
+// A take has the person stand at times (before the first step, to look round, at its end), and the
+// game's go-to task never stands before its place. Its tasks cleared, a running ped ran on to the place
+// it had been sent to all the same (2026-12-15: 4.7 m after the halt). So a ped is sent no further than
+// the place where its plan next stands: the game's own stop brings it to a stand there, and it is sent
+// on when the plan goes on. The place to send it to, in metres along its path: `carrot` as Pursue has
+// it, or the stand (`stand`, below 0 for none ahead) when that is nearer; never behind the ped.
+inline float CarrotBeforeAStand(float carrot, float along, float stand, bool* at_stand) {
+  *at_stand = false;
+  if (stand < 0) return carrot;
+  const float place = std::max(stand, along);
+  if (place > carrot) return carrot;
+  *at_stand = true;
+  return place;
+}
+// A ped that near the place its plan stands at waits there: it is told nothing, and a way not made is
+// no way given up.
+inline constexpr float kWaitsWithin = 0.15f;   // metres
+// A ped that is behind its plan, or whose plan has slowed to less than a walk, goes on at the pace the
+// plan last walked at (`walked`), not at the plan's speed of the moment: it arrives as the person did, a
+// moment later (2026-12-15, in the game: asked for the plan's own speed, an actor behind a take that was
+// coming to a stand slowed down with it a metre short, and shuffled the rest at the slowest walk there
+// is). The pace the plan last walked at is its fastest of late: it follows a plan that speeds up at once
+// and one that slows down only by kPaceFalls a second, and a plan that stands leaves it as it is (after a
+// take's pause the ped sets off at the pace it came with).
+inline constexpr float kSlowestWalk = 0.81f;   // kMoveRatios' first
+inline constexpr float kBehindEnough = 0.3f;   // metres
+inline constexpr float kPaceFalls = 0.2f;      // metres a second, each second
+inline float WalkedPace(float walked, float speed, float seconds) {
+  if (speed < kSlowestWalk) return std::max(walked, kSlowestWalk);
+  return std::max(speed, walked - kPaceFalls * std::max(0.0f, seconds));
+}
+inline float SpeedForThePlan(float speed, float walked, float behind) {
+  return speed < kSlowestWalk || behind > kBehindEnough ? std::max(speed, walked) : speed;
+}
+
+// A recorded way (a take) has the sway of the person's steps in it and the game's uneven samples: places
+// a centimetre or two off the line, which read as sharp corners (MakeWalkedPath) the ped would creep up
+// to. Thinned, it keeps the places a straight line between its neighbours would miss by more than
+// `tolerance` (metres on the ground), and its last; a corner the person turned stays one.
+inline constexpr float kThinTolerance = 0.05f;
+inline std::vector<WalkPoint> ThinnedPath(const WalkPoint& from, const std::vector<WalkPoint>& points,
+                                          float tolerance = kThinTolerance) {
+  std::vector<WalkPoint> all;
+  all.reserve(points.size() + 1);
+  all.push_back(from);
+  all.insert(all.end(), points.begin(), points.end());
+  if (all.size() < 3) return points;
+  std::vector<bool> keep(all.size(), false);
+  keep.front() = keep.back() = true;
+  // Each stretch between two kept places keeps the place furthest from its line, while that is too far.
+  std::vector<std::pair<size_t, size_t>> open{{0, all.size() - 1}};
+  while (!open.empty()) {
+    const auto [a, b] = open.back();
+    open.pop_back();
+    if (b <= a + 1) continue;
+    const float dx = all[b][0] - all[a][0], dz = all[b][2] - all[a][2];
+    const float length = std::hypot(dx, dz);
+    float worst = -1;
+    size_t at = a;
+    for (size_t i = a + 1; i < b; ++i) {
+      const float px = all[i][0] - all[a][0], pz = all[i][2] - all[a][2];
+      float off;
+      if (length > 1e-4f) {
+        const float t = std::clamp((px * dx + pz * dz) / (length * length), 0.0f, 1.0f);
+        off = std::hypot(px - dx * t, pz - dz * t);
+      } else {
+        off = std::hypot(px, pz);   // there and back to the same place
+      }
+      if (off > worst) {
+        worst = off;
+        at = i;
+      }
+    }
+    if (worst > tolerance) {
+      keep[at] = true;
+      open.push_back({a, at});
+      open.push_back({at, b});
+    }
+  }
+  std::vector<WalkPoint> thinned;
+  for (size_t i = 1; i < all.size(); ++i) {
+    if (keep[i]) thinned.push_back(all[i]);
+  }
+  return thinned;
 }
 
 // The ped is sent anew when the place ahead has moved this far from where it was last sent.

@@ -36,7 +36,9 @@
 #include "plugin/fly.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/record.h"
 #include "ui/key_codes.h"
+#include "ui/record_badge.h"
 #include "ui/ui_style.h"
 #include "xhook/core/memory.hpp"
 #include "xhook/core/target.hpp"
@@ -1660,6 +1662,23 @@ bool OverGameWindow(HWND game, POINT screen) {
 // first click, as any window's do. Every frame drawn comes here, a take's too, and the gate hears it
 // in one call (PointerGate::Hear): what is held through a take or a flight, or while the editor was
 // hidden, is not the editor's after.
+// The key that ends a take, for the recording timer: Record's first key, or the free camera's when
+// Record has none (either ends it). On the presenting thread only; read again only when the settings
+// change.
+const std::string& StopKey() {
+  static uint64_t revision = 0;
+  static std::string text;
+  const uint64_t now = keys::Revision();
+  if (now != revision || text.empty()) {
+    revision = now;
+    const Settings settings = keys::Get();
+    Chord chord = settings.keys.Get("record");
+    if (chord.key == 0) chord = settings.keys.Get("free-camera");
+    text = chord.key != 0 ? ChordText(chord) : std::string();
+  }
+  return text;
+}
+
 PointerMode PointerAt(Renderer& r, bool taking, const fly::State& flight, uint32_t buttons, ImVec2* at,
                       PointerGate::Heard* heard) {
   PointerGate::Moment now;
@@ -2178,7 +2197,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   r.last_time = now;
   const int64_t scaling = Now();
   if (FollowScale(r)) Took(Cost::Scale, scaling);
-  // Record mode (no take is recorded in this game yet): nothing of the editor is drawn.
+  // Record mode: nothing of the editor is drawn, only the take's timer.
   const bool taking = g_recording.load(std::memory_order_acquire);
   const bool picture = !taking && EnsurePicture(r, buffer);
   ImGuiIO& io = ImGui::GetIO();
@@ -2206,7 +2225,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.vehicle_previews = r.vehicle_previews ? VehiclePreviewsId(r) : nullptr;
   args.ram_preview = r.texture_heap ? RamPreviewId(r) : nullptr;
   if (taking) {
-    // Nothing is drawn over the game's frame.
+    // The take's timer and the key that ends it, over the game's frame.
+    ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, record::Get().elapsed, StopKey());
   } else if (const uint32_t fault = director::Frame(r.fonts, args)) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
     EditorFaulted(fault);
@@ -2518,6 +2538,14 @@ bool Show(bool visible, std::string* error) {
 void SetRecording(bool on) {
   if (on != g_recording.exchange(on)) log::Line(on ? "interface: recording a take" : "interface: the take is over");
   if (on) g_pointer_mode.store(static_cast<int>(PointerMode::Away));
+  if (on) {
+    // The hands' steps still waiting were for the editor, which is not drawn during a take: they are let
+    // go, so that the command that asked for them ends (2026-12-15: a click on Record followed by a wait
+    // kept `ui do` until its caller gave up, a minute into the take).
+    std::lock_guard<std::mutex> lock(g_hands_mutex);
+    g_hand_steps.clear();
+    g_hand_wait.store(0);
+  }
 }
 
 namespace {

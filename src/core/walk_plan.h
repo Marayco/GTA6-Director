@@ -155,6 +155,15 @@ bool IsTake(const Walk& walk);
 double TakeSeconds(const std::vector<BodyKey>& take);
 // Metres along the ground it has gone `seconds` into the take.
 double TakeMetres(const std::vector<BodyKey>& take, double seconds);
+// How fast it goes `seconds` into the take, metres a second: its way over the half second around that
+// moment (a take's keys are uneven, and a single pair of them says little). 0 outside the take.
+double TakeSpeed(const std::vector<BodyKey>& take, double seconds);
+// Where a take next stands at or after `seconds` into it, in metres along its way: the person stood (went
+// slower than kTakeStands, for kTakeStandSeconds or longer) there, or is standing there at that moment.
+// The take's whole length when it only ends; below 0 for no take.
+inline constexpr double kTakeStands = 0.4;         // metres a second: a ped's slowest walk is 0.8
+inline constexpr double kTakeStandSeconds = 0.4;
+double TakeStandAhead(const std::vector<BodyKey>& take, double seconds);
 // Where it is and the way it faces `seconds` into the take, played from `from` facing `facing` (radians):
 // its places moved so that its first is `from` and turned about it by the turn from its first heading to
 // `facing`.

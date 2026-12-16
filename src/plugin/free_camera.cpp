@@ -15,6 +15,7 @@
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
+#include "plugin/record.h"
 
 namespace gta6d::free_camera {
 namespace {
@@ -22,6 +23,7 @@ namespace {
 std::mutex g_mutex;   // Enter and Leave, one at a time
 bool g_supported = false;
 std::atomic<bool> g_on{false};
+std::atomic<bool> g_recording{false};   // record mode: the person plays while a take is recorded (changed under g_mutex)
 std::atomic<uint64_t> g_presses{0};
 std::mutex g_text;
 std::string g_last;
@@ -80,6 +82,16 @@ void LeaveLocked() {
 // camera and does nothing while it is off: the game has those keys then.
 void Act(DirectorAction action) {
   std::string error;
+  // Record starts a take from the flight and ends the one under way; the free camera's own key ends
+  // one too (the person has the game's keys then, and that one is in their fingers).
+  if (action == DirectorAction::Record || (action == DirectorAction::ToggleFreeCamera && g_recording.load())) {
+    const bool stop = g_recording.load();
+    if (!stop && !g_on.load()) return;
+    const bool done = stop ? StopRecording(&error) : StartRecording(&error);
+    Say(std::string(stop ? "take ended" : "take started") + (done ? "" : " failed: " + error));
+    g_presses.fetch_add(1);
+    return;
+  }
   if (action == DirectorAction::ToggleFreeCamera) {
     const bool on = g_on.load();
     const bool done = on ? Leave(&error) : Enter(&error);
@@ -129,7 +141,7 @@ void Act(DirectorAction action) {
       if (done) Say("world frozen or running again");
       break;
     default:
-      // Slower and faster have the World page; no take is recorded yet.
+      // Slower and faster have the World page.
       return;
   }
   g_presses.fetch_add(1);
@@ -168,6 +180,8 @@ void Watch() {
     }
     // The editor's Fly button: the tools go down, done here and not in the drawing call that asked.
     if (director::TakeFlyRequest() && g_on.load() && overlay::Get().visible) Act(DirectorAction::ToggleEditor);
+    // The editor's Record button and an actor's Record a take, the same way.
+    if (director::TakeRecordRequest() && (g_on.load() || g_recording.load())) Act(DirectorAction::Record);
     if (keys::Revision() != revision) {
       revision = keys::Revision();
       keymap = keys::Get().keys;
@@ -201,6 +215,16 @@ void Shutdown() {
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    // A take under way is dropped: nothing of it goes into the film.
+    if (g_recording.exchange(false)) {
+      record::End();
+      record::TakeBody();
+      overlay::SetRecording(false);
+      director::TakeDropped();
+      std::string ignored;
+      overlay::Show(false, &ignored);
+      log::Line("take dropped: the plugin goes");
+    }
     if (g_on.load()) LeaveLocked();
   }
   fly::Stop();
@@ -211,6 +235,10 @@ void Shutdown() {
 bool Enter(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_on.load()) return true;
+  if (g_recording.load()) {
+    *error = "a take is being recorded: end it first (record stop)";
+    return false;
+  }
   return EnterLocked(error);
 }
 
@@ -220,15 +248,78 @@ bool Leave(std::string* error) {
     *error = "the free camera needs the supported game build";
     return false;
   }
+  if (g_recording.load()) {
+    *error = "a take is being recorded: end it first (record stop)";
+    return false;
+  }
   if (!g_on.load()) return true;
   LeaveLocked();
   return true;
 }
 
+bool StartRecording(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_recording.load()) return true;
+  if (!g_on.load()) {
+    *error = "a take starts from the free camera";
+    return false;
+  }
+  // The film stops, the world runs at its own speed and the person's character is drawn again; the
+  // flight gives the input back, and the game has its own camera and the player again.
+  director::FlightEnded();
+  fly::Stop();
+  game_input::Block(false);
+  g_on.store(false);
+  director::RecordingStarted();
+  // An actor's take: the person's character is put in its place first.
+  std::string stand_in_error;
+  if (!director::StepIntoTheActor(&stand_in_error)) log::Line("take: not in the actor's place: %s", stand_in_error.c_str());
+  // The editor gives way to the take's timer.
+  overlay::SetRecording(true);
+  record::Begin();
+  g_recording.store(true);
+  log::Line("take started");
+  return true;
+}
+
+bool StopRecording(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_recording.load()) {
+    *error = "no take is being recorded";
+    return false;
+  }
+  const record::State taken = record::Get();
+  const std::vector<TakeSample> samples = record::End();
+  const std::vector<BodySample> body = record::TakeBody();
+  g_recording.store(false);
+  overlay::SetRecording(false);
+  // The person's character goes back where it stood and the actor is drawn again, before the camera
+  // flies: the flight starts from the view the game has then.
+  director::StepOutOfTheActor();
+  const bool entered = EnterLocked(error);
+  if (!entered) {
+    std::string ignored;
+    overlay::Show(false, &ignored);
+  }
+  std::string take_error;
+  const int take = director::AddTake(samples, body, &take_error);
+  log::Line("take ended: %.1f s, %zu views of %llu ticks (%llu unread), %zu of the character; %s", taken.seconds, samples.size(),
+            static_cast<unsigned long long>(taken.ticks), static_cast<unsigned long long>(taken.missed), body.size(),
+            take ? "on the timeline" : take_error.c_str());
+  if (!take && entered) {
+    *error = take_error;
+    return false;
+  }
+  return entered;
+}
+
+bool Recording() { return g_recording.load(); }
+
 State Get() {
   State state;
   state.supported = g_supported;
   state.on = g_on.load();
+  state.recording = g_recording.load();
   state.presses = g_presses.load();
   std::lock_guard<std::mutex> lock(g_text);
   state.last = g_last;

@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "core/path_preview.h"
+#include "core/take.h"
+#include "core/walk_plan.h"
 #include "ui/director_ui.h"
 
 namespace gta6d::director {
@@ -27,6 +29,31 @@ namespace gta6d::director {
 void Init();
 // Stops playing, takes the film's peds out of the game. Before script_tick::Remove.
 void Shutdown();
+// --- record mode (plugin/free_camera.h StartRecording, StopRecording) ---
+// The editor asked for a take (its Record button, an actor's Record a take); true once for each ask.
+bool TakeRecordRequest();
+// The next take, when it starts within a few seconds, is this actor's (an item of the film).
+void RecordTakeFor(int item);
+// A take starts: the film stops, and whose take it is and where on the timeline it begins are settled.
+void RecordingStarted();
+// The actor the take under way is for; 0 for a camera's take, or none.
+int TakeActor();
+// An actor's take is played from its place: the person's character is put where the actor stands, as
+// it faces, and the actor's ped waits out of sight where the character stood. True, and nothing done,
+// for a camera's take. False with the reason when it could not be done (the take is recorded all the same,
+// from where the character is).
+bool StepIntoTheActor(std::string* why);
+// And back: the character where it stood, the actor's ped in its place and drawn as it was.
+void StepOutOfTheActor();
+// The take that ended goes onto the timeline: a camera of its own with the views as its keys, or, for an
+// actor, a take on its track from the frame the take began at, played by the game along the way the
+// person's character went. Returns the item it went to; 0 with the reason for none.
+int AddTake(const std::vector<TakeSample>& samples, const std::vector<BodySample>& body, std::string* error);
+// The keys of an actor's takes, in the order of its walks (walks drawn by hand left out): for `record keys`.
+std::vector<std::vector<BodyKey>> TakesOf(int item);
+// A take ended with nothing kept (the plugin goes).
+void TakeDropped();
+
 // A flight has started: the camera starts where it is, not where the film was left.
 void FlightStarted();
 // The free camera is left: the film stops, the world runs at its own speed, the player is drawn.

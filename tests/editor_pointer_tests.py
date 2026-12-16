@@ -1048,9 +1048,9 @@ def test_the_walk_tool() -> None:
 
 
 def test_a_citys_walks() -> None:
-    # The city (GTA VI, 2026-12-15): the game walks and runs its people along the path drawn for them, but
-    # has no crouched walk to ask for and records no take. The editor offers Walk and Run there, and no
-    # Record a take.
+    # The city (GTA VI, 2026-12-15): the game walks and runs its people along the path drawn for them, and
+    # along a take recorded for them, but has no crouched walk to ask for. The editor offers Walk and Run
+    # there, and Record a take.
     def tall(script: str, state: str = "actor-walk-city") -> dict:
         return lab(script, state=state, size="1551x1300")
 
@@ -1079,12 +1079,19 @@ def test_a_citys_walks() -> None:
     twice = walks(lab(f"{draw_two}; run toggle-walk-gait; wait; run toggle-walk-gait; wait", state="actor-mark-city"))
     check("a second turn a walk again, not a crouch", len(twice) == 1 and twice[0].get("gait") == "walk")
 
-    # No take there: no button for it, and the action by its name does nothing.
+    # A take there too (record mode came to the city on 2026-12-15): the button beside Draw a walk, and
+    # the action by its name.
     button = box(mark, "record_take_at")
-    check("the Actor page has no Record a take in the city", button[2] <= button[0])
-    check("where the game records one it has", box(lab("wait", state="actor-mark"), "record_take_at")[2] > 0)
+    check("the Actor page has Record a take in the city", button[2] > button[0] and button[3] > button[1])
+    him = actors(mark)[0] if actors(mark) else {}
+    # The page is longer than its panel at this size: the wheel brings the Walk section's buttons up.
+    reach = f"move {middle_of(named(mark, 'weapon'))}; wheel -6; wait; wait"
+    button = box(lab(reach, state="actor-mark-city"), "record_take_at")
+    clicked = lab(f"{reach}; move {middle_of(button)}; down; up; wait", state="actor-mark-city")
+    check("a click records a take for the actor the page shows", clicked.get("took_for") == him.get("id") and
+          len(walks(clicked)) == 1 and walks(clicked)[0].get("take") == "Take 1")
     by_name = lab("run record-take; wait", state="actor-mark-city")
-    check("and the action by its name records nothing", walks(by_name) == [] and by_name.get("took_for") == 0)
+    check("and the action by its name records one", len(walks(by_name)) == 1 and by_name.get("took_for") == him.get("id"))
 
 
 def lights(result: dict) -> list:

@@ -39,6 +39,7 @@
 #include "plugin/natives.h"
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
+#include "plugin/record.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -1279,9 +1280,64 @@ std::string FreeCamCommand(const Tokens& t) {
       .Bool("ok", true)
       .Bool("supported", s.supported)
       .Bool("on", s.on)
+      .Bool("recording", s.recording)
       .U64("presses", s.presses)
       .Str("last", s.last)
       .Raw("flight", FlightJson())
+      .Done();
+}
+
+// record [state] | start [<actor item>] | stop: record mode, as the editor's Record button and an actor's
+// Record a take start it. From the free camera the game is the person's again while the view it shows and
+// their character are recorded; stop goes back into the free camera and puts the take on the timeline: a
+// camera of its own, or, started for an actor, a take on that actor's track from the playhead.
+std::string RecordCommand(const Tokens& t) {
+  const std::string usage = "usage: record [state] | record start [<actor item>] | record stop | record keys <actor item>";
+  // record keys: an actor's takes as they are kept, each key as [seconds, x, y, z, heading in degrees].
+  if (t.size() == 3 && t[1] == "keys") {
+    uint64_t item = 0;
+    if (!protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
+    std::string takes = "[";
+    for (const std::vector<BodyKey>& take : director::TakesOf(static_cast<int>(item))) {
+      if (takes.size() > 1) takes += ",";
+      takes += "[";
+      for (size_t k = 0; k < take.size(); ++k) {
+        char text[128];
+        std::snprintf(text, sizeof(text), "%s[%.3f,%.3f,%.3f,%.3f,%.1f]", k ? "," : "", static_cast<double>(take[k].seconds),
+                      static_cast<double>(take[k].place[0]), static_cast<double>(take[k].place[1]),
+                      static_cast<double>(take[k].place[2]), static_cast<double>(take[k].heading) * 57.29578);
+        takes += text;
+      }
+      takes += "]";
+    }
+    takes += "]";
+    return Reply().Bool("ok", true).Raw("takes", takes).Done();
+  }
+  std::string error;
+  if (t.size() >= 2 && t[1] == "start" && t.size() <= 3) {
+    if (t.size() == 3) {
+      uint64_t item = 0;
+      if (!protocol::ParseU64(t[2], &item) || item == 0) return protocol::Error(usage);
+      director::RecordTakeFor(static_cast<int>(item));
+    }
+    if (!free_camera::StartRecording(&error)) return protocol::Error(error);
+  } else if (t.size() == 2 && t[1] == "stop") {
+    if (!free_camera::StopRecording(&error)) return protocol::Error(error);
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  const record::State s = record::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("recording", free_camera::Recording())
+      .Raw("elapsed", Number(static_cast<float>(s.elapsed)))
+      .Raw("seconds", Number(static_cast<float>(s.seconds)))
+      .U64("views", s.samples)
+      .U64("ticks", s.ticks)
+      .U64("unread", s.missed)
+      .U64("body", s.body)
+      .U64("actor", static_cast<uint64_t>(director::TakeActor()))
+      .Bool("free_camera", free_camera::Get().on)
       .Done();
 }
 
@@ -1987,6 +2043,8 @@ std::string WalkCommand(const Tokens& t) {
                 .Raw("moved_after", Num(state.moved_after))
                 .Raw("arrived_after", Num(state.arrived_after))
                 .Bool("gave_up", state.gave_up)
+                .Raw("stand_at", Number(state.stand_at))
+                .Bool("held", state.held)
                 .U64("retold", static_cast<uint64_t>(state.retold))
                 .Done();
   }
@@ -2226,6 +2284,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "car") return CarCommand(t);
   if (name == "look") return LookCommand(t);
   if (name == "freecam") return FreeCamCommand(t);
+  if (name == "record") return RecordCommand(t);
   if (name == "ui") return UiCommand(t);
   if (name == "film") return FilmCommand(t);
   if (name == "ray") return RayCommand(t);

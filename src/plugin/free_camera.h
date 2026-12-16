@@ -5,6 +5,9 @@
 // plugin/game_input.h holds back the rest and frees the cursor), with the editor up
 // (plugin/overlay.h).
 //
+// The Record key (none unless the person chose one) starts a take from the flight and ends it; the free
+// camera's key ends a take too.
+//
 // Its key (F2 unless the person chose another in Settings > Keys, plugin/keys.h) turns it on and
 // off while the game's window is in front. A watcher here reads the director's keys
 // (core/director_keys.h); the keys held to fly are the fly camera's.
@@ -17,6 +20,7 @@ namespace gta6d::free_camera {
 struct State {
   bool supported = false;
   bool on = false;
+  bool recording = false;    // record mode: a take is being recorded, the person plays
   uint64_t presses = 0;      // presses of a director key the watcher acted on
   std::string last;          // what the last one did, or why it did nothing
 };
@@ -29,6 +33,13 @@ void Shutdown();
 
 bool Enter(std::string* error);
 bool Leave(std::string* error);
+// Record mode: from the free camera the person gets the game back and plays, while the view the game
+// shows and their character are recorded (plugin/record.h); ending it goes back into the free camera
+// and puts the take on the timeline (plugin/director.h AddTake), as a camera of its own or, asked for
+// an actor (director::RecordTakeFor, the Actor page's Record a take), as a take on that actor's track.
+bool StartRecording(std::string* error);
+bool StopRecording(std::string* error);
+bool Recording();
 State Get();
 
 }  // namespace gta6d::free_camera

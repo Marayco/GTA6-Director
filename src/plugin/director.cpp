@@ -15,6 +15,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
@@ -245,6 +246,29 @@ std::unique_ptr<ui::DirectorUi> g_ui;
 std::vector<std::string> g_actions;      // asked for by command, run in the editor's next frame
 std::atomic<bool> g_typing{false};
 std::atomic<bool> g_fly_request{false};
+// Record mode. The editor's Record button and an actor's Record a take only ask (the free camera's
+// watcher carries it out); whose take it is, is decided when it starts (RecordingStarted).
+std::atomic<bool> g_record_request{false};
+constexpr auto kTakeAskedFor = std::chrono::seconds(5);   // an actor asked for longer ago is forgotten
+int g_take_asked = 0;                                     // the actor the next take is for; 0 a camera's
+std::chrono::steady_clock::time_point g_take_asked_at{};
+int g_take_actor = 0;       // the take under way is this actor's; 0 the camera's
+int g_take_frame = 0;       // where on the timeline it began
+bool g_taking = false;
+// The person in an actor's place for its take (StepIntoTheActor): the actor's ped waits, hidden, where
+// the person's character stood, and both go back when the take ends (StepOutOfTheActor).
+struct StandIn {
+  int actor = 0;              // the film's item
+  bool in = false;            // the person's character is in its place now
+  uint64_t ped = 0;           // plugin/actors.h; 0 when the actor has no ped in the game yet
+  bool was_visible = true;
+  float body[3] = {};         // where the actor stood, at the feet
+  float body_heading = 0;
+  float person_was[3] = {};   // where the person's character stood, at the feet
+  float person_origin[3] = {};   // and as the game has it (its middle), to put it back exactly
+  float person_heading = 0;
+};
+StandIn g_stand_in;
 float g_monitor[4] = {};
 float g_picture_aspect = 16.0f / 9.0f;
 std::string g_notice;                    // the editor's last, for commands
@@ -1143,9 +1167,20 @@ class GtaHost : public ui::Host {
   bool CanArm() const override { return !arms::List().empty(); }
   bool HasKitWeapons() const override { return false; }
   std::vector<std::string> Weapons() const override { return arms::List(); }
-  // An actor walks: the game's own walk and run along the path drawn for it (KeepWalks). It has no
-  // crouched walk the director can ask for, and no takes.
+  // An actor walks: the game's own walk and run along the path drawn for it, or along a take recorded
+  // for it (KeepWalks). It has no crouched walk the director can ask for.
   bool CanWalk() const override { return true; }
+  // Record mode starts from the flight; the free camera's watcher carries it out.
+  bool CanRecord() const override { return fly::Get().flying; }
+  void Record() override {
+    g_take_asked = 0;   // a camera's take
+    g_record_request.store(true);
+  }
+  void RecordTake(int item) override {
+    g_take_asked = item;
+    g_take_asked_at = std::chrono::steady_clock::now();
+    g_record_request.store(true);
+  }
   bool CanCrouchWalk() const override { return false; }
 
   // Lights: the film's own, which the game draws where the film has them (KeepLights). The level's
@@ -1550,6 +1585,8 @@ void KeepActs() {
 // (core/walk_plan.h), and told each tick where its plan has it, so that it keeps to the timeline
 // (plugin/walker.h Steer). A walk the game makes no way on is the plan's: the ped is moved along it
 // by KeepCast, as it is while the film's time stands or is moved by hand.
+constexpr double kSetsOffAhead = 0.6;   // seconds
+
 void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
@@ -1562,7 +1599,11 @@ void KeepWalks() {
     if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
     return lease->second.actor;
   };
+  // A take goes as fast as the person went at that moment; past its end, at a walk's pace to its last place.
   const auto speed_of = [&](const Walk& walk, double seconds) {
+    if (IsTake(walk)) {
+      return seconds > TakeSeconds(walk.take) ? gaits[Gait::Walk].speed : static_cast<float>(TakeSpeed(walk.take, seconds));
+    }
     return gaits[GaitAtSeconds(walk, seconds, fps)].speed * ClampedPace(walk.pace);
   };
   for (const WalkOrder& order : g_walk_follower.Tick(g_doc->shot(), time, fps, game_walks, ped_of, gaits)) {
@@ -1586,8 +1627,10 @@ void KeepWalks() {
     mine.walk_metres = order.walk < static_cast<int>(blocks.size()) ? static_cast<float>(blocks[static_cast<size_t>(order.walk)].metres) : 0.0f;
     mine.landing = false;
     mine.loose = false;
-    walker::Go(order.soldier, order.points, speed_of(item->walks[static_cast<size_t>(order.walk)], stand.seconds), order.from,
-               order.heading);
+    const Walk& walk = item->walks[static_cast<size_t>(order.walk)];
+    // A take's way is thinned first: the sway of the person's steps is no corner to walk up to.
+    walker::Go(order.soldier, IsTake(walk) ? ThinnedPath(order.from, order.points) : order.points, speed_of(walk, stand.seconds),
+               order.from, order.heading);
   }
   for (auto& [item_id, lease] : g_leases) {
     if (!g_walk_follower.Walking(item_id)) continue;
@@ -1605,7 +1648,14 @@ void KeepWalks() {
     const bool inside = stand.walk == lease.walk;
     if (walker::Arrived(lease.actor)) g_walk_follower.Arrived(item_id);
     const float metres = (inside ? static_cast<float>(stand.metres) : lease.walk_metres) - lease.walk_from;
-    walker::Steer(lease.actor, metres, speed_of(item->walks[static_cast<size_t>(lease.walk)], inside ? stand.seconds : 1e9));
+    const Walk& walk = item->walks[static_cast<size_t>(lease.walk)];
+    // A take's pauses: the ped is sent no further than where the person next stood, and sent on a
+    // moment before the take goes on (a ped first moves 0.45 s after it is sent).
+    float stand_at = -1.0f;
+    if (inside && IsTake(walk)) {
+      stand_at = std::max(0.0f, static_cast<float>(TakeStandAhead(walk.take, stand.seconds + kSetsOffAhead)) - lease.walk_from);
+    }
+    walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at);
   }
 }
 
@@ -2611,6 +2661,223 @@ uint32_t Frame(const ui::Fonts& fonts, const FrameArgs& args) {
 bool Typing() { return g_typing.load(); }
 
 bool TakeFlyRequest() { return g_fly_request.exchange(false); }
+
+// --- record mode ---------------------------------------------------------------------------------
+
+bool TakeRecordRequest() { return g_record_request.exchange(false); }
+
+void RecordingStarted() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->Stop();
+  // Whose take it is, and where on the timeline it begins.
+  const bool asked = g_take_asked != 0 && std::chrono::steady_clock::now() - g_take_asked_at < kTakeAskedFor;
+  g_take_actor = asked && ActorItem(g_take_asked) ? g_take_asked : 0;
+  g_take_asked = 0;
+  g_take_frame = g_doc->playhead();
+  g_taking = true;
+  g_stand_in = StandIn{};
+  if (g_take_actor) log::Line("take: for actor %d, from frame %d", g_take_actor, g_take_frame);
+}
+
+void RecordTakeFor(int item) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_take_asked = item;
+  g_take_asked_at = std::chrono::steady_clock::now();
+}
+
+int TakeActor() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_taking ? g_take_actor : 0;
+}
+
+std::vector<std::vector<BodyKey>> TakesOf(int item) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<std::vector<BodyKey>> takes;
+  const Item* actor = g_doc ? ActorItem(item) : nullptr;
+  if (!actor) return takes;
+  for (const Walk& walk : actor->walks) {
+    if (IsTake(walk)) takes.push_back(walk.take);
+  }
+  return takes;
+}
+
+void TakeDropped() {
+  StepOutOfTheActor();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_taking = false;
+  g_take_actor = 0;
+  g_stand_in = StandIn{};
+}
+
+// The game is asked on its script thread, outside the lock.
+bool StepIntoTheActor(std::string* why) {
+  auto in = std::make_shared<StandIn>();
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_taking || !g_take_actor) return true;
+    const Item* item = ActorItem(g_take_actor);
+    if (!item || !item->marked) {
+      *why = "the actor has no mark: the take's first place will be its mark";
+      return false;
+    }
+    const Standing stands = StandingOf(*item);
+    in->actor = g_take_actor;
+    // An actor whose ped the game has not made yet is nobody to move away: its place is free.
+    const auto lease = g_leases.find(g_take_actor);
+    if (lease != g_leases.end() && lease->second.placed) {
+      in->ped = lease->second.actor;
+      in->was_visible = lease->second.visible;
+    }
+    std::memcpy(in->body, stands.place, sizeof(in->body));
+    in->body_heading = stands.heading;
+  }
+  // Where the person's character stands now: the actor's ped waits there, out of sight and out of the way.
+  auto read = std::make_shared<bool>(false);
+  std::string error;
+  script_tick::Run(
+      [in, read] {
+        const natives::Entity player = game::Player();
+        float middle[3] = {};
+        if (!player.valid() || !game::Where(player, middle, &in->person_heading)) return;
+        std::memcpy(in->person_origin, middle, sizeof(in->person_origin));
+        in->person_was[0] = middle[0];
+        in->person_was[1] = middle[1] - actors::FeetBelow();
+        in->person_was[2] = middle[2];
+        *read = true;
+      },
+      1500, &error);
+  if (!*read) {
+    *why = error.empty() ? "your character could not be read" : error;
+    return false;
+  }
+  if (in->ped) {
+    actors::SetVisible(in->ped, false);
+    actors::Move(in->ped, in->person_was, in->person_heading);
+    // The actor's ped leaves within a tick or two; then the person's character takes its place.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  }
+  auto put = std::make_shared<bool>(false);
+  script_tick::Run(
+      [in, put] {
+        const natives::Entity player = game::Player();
+        if (!player.valid()) return;
+        game::Put(player, in->body, in->body_heading);
+        *put = true;
+      },
+      1500, &error);
+  if (!*put) {
+    if (in->ped) {
+      actors::Move(in->ped, in->body, in->body_heading);
+      actors::SetVisible(in->ped, in->was_visible);
+    }
+    *why = error.empty() ? "your character could not be moved" : error;
+    return false;
+  }
+  log::Line("take: the person stands in for actor %d at %.2f %.2f %.2f (heading %.1f deg); its ped waits at %.2f %.2f %.2f", in->actor,
+            in->body[0], in->body[1], in->body[2], in->body_heading * 57.29578, in->person_was[0], in->person_was[1], in->person_was[2]);
+  in->in = true;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_stand_in = *in;
+  return true;
+}
+
+void StepOutOfTheActor() {
+  StandIn in;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    in = g_stand_in;
+    g_stand_in.in = false;   // out; where the actor stood stays for AddTake
+  }
+  if (!in.actor || !in.in) return;
+  // The person's character goes back first, then the actor's ped to its place, drawn as it was.
+  std::string error;
+  const bool back = script_tick::Run(
+      [in] {
+        const natives::Entity player = game::Player();
+        if (player.valid()) game::PutOrigin(player, in.person_origin, in.person_heading);
+      },
+      1500, &error);
+  if (!back) log::Line("take: your character stays where the take ended: %s", error.c_str());
+  if (!in.ped) return;
+  actors::Move(in.ped, in.body, in.body_heading);
+  actors::SetVisible(in.ped, in.was_visible);
+}
+
+namespace {
+
+// A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
+// place as its mark.
+bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, std::string* error) {
+  const Item* actor = ActorItem(item);
+  if (!actor) {
+    *error = "no actor " + std::to_string(item) + " in the film";
+    return false;
+  }
+  if (keys.size() < 2) {
+    *error = "the take has nothing of your character: the game showed none the recorder could read";
+    return false;
+  }
+  constexpr char kLabel[] = "Record a take";
+  constexpr char kGesture[] = "record-take";
+  Walk take;
+  take.start = std::max(0, start);
+  take.name = NextTakeName(g_doc->shot());
+  take.take = keys;
+  if (!actor->marked) {
+    Item* marked = g_doc->EditItem(item, kLabel, kGesture);
+    for (int i = 0; i < 3; ++i) marked->position[i] = keys.front().place[static_cast<size_t>(i)];
+    marked->marked = true;
+    marked->faced = true;
+    marked->heading = keys.front().heading * 57.29578f;
+    actor = ActorItem(item);
+  }
+  const int fps = std::max(1, g_doc->film().fps);
+  std::vector<Walk> walks = actor->walks;
+  PlaceWalk(&walks, std::move(take), MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits());
+  g_doc->EditItem(item, kLabel, kGesture)->walks = std::move(walks);
+  // The shot is at least as long as its walks.
+  const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits()));
+  if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
+  g_doc->EndGesture();
+  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s", item, std::max(0, start), keys.size(),
+            static_cast<double>(keys.back().seconds));
+  return true;
+}
+
+}  // namespace
+
+int AddTake(const std::vector<TakeSample>& samples, const std::vector<BodySample>& body, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_taking = false;
+  const StandIn in = std::exchange(g_stand_in, StandIn{});
+  // An actor's take: on its track from where the take began, the actor picked, the playhead there.
+  if (const int actor = std::exchange(g_take_actor, 0); actor != 0) {
+    // From its place: what came before is the person's character on the way there.
+    const WalkPoint at{in.body[0], in.body[1], in.body[2]};
+    const std::vector<BodySample> taken = in.actor == actor ? FromArrival(body, at, kArrivedWithin) : body;
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), error)) return 0;
+    g_doc->Select(actor);
+    g_doc->SetPlayhead(g_take_frame);
+    KeepCast();
+    Apply();
+    return actor;
+  }
+  Document& doc = *g_doc;
+  const int fps = std::max(1, doc.film().fps);
+  const std::vector<TakeKey> keys = KeysOfTake(samples, fps);
+  if (keys.empty()) {
+    *error = "the take has no views: the game showed none the recorder could read";
+    return 0;
+  }
+  const double seconds = samples.size() > 1 ? samples.back().seconds - samples.front().seconds : 0;
+  const int id = gta6d::AddTake(&doc, NextTakeName(doc.shot()), keys, seconds);
+  // The take is looked through from its first frame, where the playhead is: what was recorded is seen.
+  doc.SetLookingThrough(true);
+  Apply();
+  return id;
+}
 
 void Monitor(float* x, float* y, float* w, float* h) {
   std::lock_guard<std::mutex> lock(g_mutex);

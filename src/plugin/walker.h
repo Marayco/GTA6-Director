@@ -4,7 +4,7 @@
 //
 // A ped is sent by the game's go-to task on foot (TASK_GO_TO_COORD_ANY_MEANS) to
 // a place some metres ahead of it along the path, moved on as it goes, so it comes to no stand before
-// the path's end (core/game_walk.h Pursue). How fast it goes is the task's move blend ratio. While it walks, the film says where its plan has the
+// the path's end (core/game_walk.h Pursue), or before the place where its plan stands (a take's pause). How fast it goes is the task's move blend ratio. While it walks, the film says where its plan has the
 // ped (Steer) and the walker asks a little more or less speed of it, so that it is where the timeline
 // shows it. Places are in the director's space, at the feet.
 
@@ -32,6 +32,8 @@ struct State {
   float moved_after = -1;      // seconds until it first moved; below 0 while it has not
   float arrived_after = -1;    // seconds until it stood at the last point; below 0 while it has not
   bool gave_up = false;        // it made no way for three seconds
+  float stand_at = -1;         // metres along the path where the plan next stands; below 0 for nowhere before the end
+  bool held = false;           // it waits there, until the plan goes on
   int retold = 0;              // how often its speed was told anew
 };
 
@@ -42,8 +44,10 @@ void Init();
 // there first (core/game_walk.h StaysWhereItStopped). Whatever it was doing ends.
 void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPoint& from, float heading);
 // Where the plan has it now: `metres` along the points it was sent (below 0: nowhere, it only goes at
-// the speed), going at `speed`.
-void Steer(uint64_t actor, float metres, float speed);
+// the speed), going at `speed`. `stand_at`: the metres along them where the plan next stands for a while
+// (a take's pause); the ped is sent no further and stands there until that changes. Below 0: nowhere
+// before the end.
+void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f);
 // It stops and stands where it is. On the next tick.
 void Halt(uint64_t actor);
 bool Walking(uint64_t actor);
