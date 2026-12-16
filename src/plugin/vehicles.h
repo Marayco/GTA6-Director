@@ -51,8 +51,10 @@ void Init();
 // The kinds the picker offers (core/vehicle_kinds.h ParseVehicleList).
 const std::vector<VehicleKind>& Kinds();
 // Asks for a vehicle of this model with the ground under its middle at `mark`. Returns at once;
-// asks are made in turn, one at a time. `tag` comes back with it (List, State).
-bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error);
+// asks are made in turn, one at a time. `tag` comes back with it (List, State). A `ghost` is made out of the
+// scene (SetGhost): stood on its mark and held, hidden and hitting nothing, with no drop.
+bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error,
+          bool ghost = false);
 Making State();
 std::vector<Vehicle> List();
 bool Find(uint64_t id, Vehicle* out);
@@ -66,6 +68,10 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
 // A new mark: it is carried there and, once the mark stays, let down on its wheels and held again.
 bool Move(uint64_t id, const float mark[3], float heading);
 bool SetVisible(uint64_t id, bool visible);
+// Out of the scene without leaving it (a passer-by of a recording outside its take, core/recorded_scene.h):
+// not drawn and met by nothing; and back, drawn as SetVisible has it. Held where it is only by its drive:
+// the director has it stand (Go, not moving) while it is out.
+bool SetGhost(uint64_t id, bool gone);
 // Where a vehicle is on a drive at one moment: its origin, its turn as the game has it (nose up,
 // leaning, heading; radians), how fast it goes (metres a second, the director's axes) and how fast its
 // heading turns (radians a second).

@@ -1,0 +1,191 @@
+#include "plugin/population.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <mutex>
+#include <vector>
+
+#include <windows.h>
+
+#include "core/model_key.h"
+#include "plugin/actors.h"
+#include "plugin/fly.h"
+#include "plugin/game.h"
+#include "plugin/log.h"
+#include "plugin/vehicles.h"
+
+namespace gta6d::population {
+namespace {
+
+using game::Entity;
+
+// How far from the person's character or the camera a sweep reaches, metres (Kerosene's: 100).
+constexpr float kReach = 120.0f;
+// How many of the people found (on foot or at a wheel) have their own lists read too: the game's lists are
+// short (about 16 entries), so a wide area is found through the people in it, as Kerosene's gather does.
+constexpr int kHops = 24;
+// The game counts a mission's people and vehicles as population 7 (Kerosene's src/world.cpp).
+constexpr uint32_t kMission = 7;
+constexpr double kEverySeconds = 1.0;
+
+std::atomic<bool> g_held{false};
+// When the last step was, GetTickCount64: it works while the director's camera is on.
+std::atomic<uint64_t> g_stepped{0};
+std::mutex g_mutex;
+State g_state;
+double g_next = 0;
+
+bool Same(const Entity& a, const Entity& b) { return a.a == b.a && a.b == b.b; }
+
+void AddOnce(std::vector<Entity>* list, const Entity& entity) {
+  if (!entity.valid()) return;
+  for (const Entity& had : *list) {
+    if (Same(had, entity)) return;
+  }
+  list->push_back(entity);
+}
+
+bool Within(const Entity& entity, const float a[3], const float b[3]) {
+  float at[3] = {};
+  if (!game::Where(entity, at, nullptr)) return false;
+  const auto close_to = [&](const float c[3]) {
+    return std::hypot(at[0] - c[0], at[1] - c[1], at[2] - c[2]) <= kReach;
+  };
+  return close_to(a) || close_to(b);
+}
+
+// Trains, their carriages and trailers stay: the game runs them on their own.
+bool Train(uint64_t model) {
+  static std::vector<uint64_t> trains;
+  static bool read = false;
+  if (!read) {
+    for (const VehicleKind& kind : vehicles::Kinds()) {
+      if (kind.path.rfind("Vehicles/Trailers", 0) != 0) continue;
+      std::string name;
+      uint32_t preset = 0;
+      if (CityVehicle(kind.path, &name, &preset)) trains.push_back(ModelKey(name));
+    }
+    std::sort(trains.begin(), trains.end());
+    read = !trains.empty();
+  }
+  return std::binary_search(trains.begin(), trains.end(), model);
+}
+
+void Sweep(double now) {
+  const Entity player = game::Player();
+  if (!game::Exists(player)) return;
+  float me[3] = {};
+  if (!game::Where(player, me, nullptr)) return;
+  const fly::State camera = fly::Get();
+  const float* eye = camera.flying ? camera.position : me;
+
+  // What is the person's or the film's, never taken.
+  std::vector<Entity> kept_people{player};
+  for (const actors::Actor& actor : actors::List()) AddOnce(&kept_people, actor.ped);
+  std::vector<Entity> kept_vehicles;
+  AddOnce(&kept_vehicles, game::VehicleOf(player));
+  AddOnce(&kept_vehicles, game::LastVehicle());
+  for (const vehicles::Vehicle& vehicle : vehicles::List()) AddOnce(&kept_vehicles, vehicle.entity);
+  const auto kept = [](const std::vector<Entity>& list, const Entity& entity) {
+    for (const Entity& one : list) {
+      if (Same(one, entity)) return true;
+    }
+    return false;
+  };
+
+  // The people and vehicles around: the lists of the person's character and of the film's actors, then
+  // of the people found in them.
+  std::vector<Entity> people, cars, sources = kept_people;
+  std::vector<Entity> found;
+  for (size_t i = 0; i < sources.size() && i < static_cast<size_t>(kHops) + kept_people.size(); ++i) {
+    if (!game::Exists(sources[i])) continue;
+    if (game::Nearby(sources[i], false, &found)) {
+      for (const Entity& ped : found) {
+        if (kept(kept_people, ped) || !Within(ped, me, eye)) continue;
+        const size_t before = people.size();
+        AddOnce(&people, ped);
+        if (people.size() > before) sources.push_back(ped);
+      }
+    }
+    if (game::Nearby(sources[i], true, &found)) {
+      for (const Entity& car : found) {
+        if (kept(kept_vehicles, car) || vehicles::Owns(car) || !Within(car, me, eye)) continue;
+        const size_t before = cars.size();
+        AddOnce(&cars, car);
+        // Its driver's own lists reach further along the road: traffic queued at a crossing out of the
+        // person's list (filled with parked cars) was found that way.
+        const Entity driver = cars.size() > before ? game::InSeat(car, -1) : Entity{};
+        if (driver.valid() && !kept(kept_people, driver)) AddOnce(&sources, driver);
+      }
+    }
+  }
+
+  int people_gone = 0, cars_gone = 0;
+  // A vehicle with one of the street's at its wheel goes, with its people.
+  for (Entity car : cars) {
+    if (!game::Exists(car) || game::PopulationOf(car) == kMission || Train(game::ModelOf(car))) continue;
+    const Entity driver = game::InSeat(car, -1);
+    if (!driver.valid() || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
+    bool carries_ours = false;
+    std::vector<Entity> riders;
+    for (int seat = -1; seat < 3; ++seat) {
+      const Entity rider = game::InSeat(car, seat);
+      if (!rider.valid()) continue;
+      if (kept(kept_people, rider) || game::IsPlayer(rider) || game::PopulationOf(rider) == kMission) carries_ours = true;
+      riders.push_back(rider);
+    }
+    if (carries_ours) continue;
+    for (Entity rider : riders) {
+      game::DeletePed(&rider);
+      ++people_gone;
+    }
+    game::DeleteVehicle(&car);
+    ++cars_gone;
+  }
+  // People on foot go; those in a vehicle that stays (parked with someone in it, a mission's) stay.
+  for (Entity ped : people) {
+    if (!game::Exists(ped) || game::IsPlayer(ped) || game::PopulationOf(ped) == kMission) continue;
+    if (game::VehicleOf(ped).valid() || !game::Human(ped)) continue;   // animals stay: no traffic
+    game::DeletePed(&ped);
+    ++people_gone;
+  }
+
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ++g_state.sweeps;
+  g_state.people_gone += static_cast<uint64_t>(people_gone);
+  g_state.vehicles_gone += static_cast<uint64_t>(cars_gone);
+  g_state.last_people = people_gone;
+  g_state.last_vehicles = cars_gone;
+  g_state.last_seen = static_cast<int>(people.size() + cars.size());
+  if (people_gone + cars_gone > 0) {
+    log::Line("population: %d people and %d vehicles of the city's taken out (%d looked at, %.0f s)", people_gone, cars_gone,
+              g_state.last_seen, now);
+  }
+}
+
+}  // namespace
+
+void Hold(bool held) {
+  if (g_held.exchange(held) != held) log::Line("population: the city's people and traffic %s", held ? "held back" : "left to the game");
+}
+
+State Get() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  State state = g_state;
+  state.held = g_held.load();
+  const uint64_t stepped = g_stepped.load();
+  state.working = state.held && stepped != 0 && GetTickCount64() - stepped < 500;
+  return state;
+}
+
+void Step(double now_seconds) {
+  if (!g_held.load()) return;
+  g_stepped.store(GetTickCount64());
+  game::PopulationThisFrame(0.0f, 0.0f);
+  if (now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
+  g_next = now_seconds + kEverySeconds;
+  Sweep(now_seconds);
+}
+
+}  // namespace gta6d::population

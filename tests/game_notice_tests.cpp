@@ -134,7 +134,10 @@ void ANoticeIsAnsweredWithItsKey() {
   CHECK(NoticeLookNow(&watch, 5200, now));
   // The next notice stands in its place, with Shift's sign.
   key = NoticeSeen(&watch, true, 1, true, now);
-  CHECK(key && key->key == 0x10);
+  CHECK(key && key->key == kNoticeShift);
+  // The left Shift: the game did not take the generic one (0x10), held five times on a live "Autosave
+  // successful" (2026-12-16).
+  CHECK(kNoticeShift == 0xA0 && key->held_ms <= 1000);
   now += key->held_ms + kNoticeAfterKeyMs;
   CHECK(!NoticeLookNow(&watch, 40.0, now));
   CHECK(!watch.up && watch.answered == 1 && watch.tried == 0);
@@ -154,7 +157,7 @@ void TheKeysGoRoundWhileTheNoticeStands() {
     pressed.push_back(key->key);
     now += key->held_ms + kNoticeAfterKeyMs;
   }
-  CHECK((pressed == std::vector<int>{'R', 0x10, 'R', 0x10}));
+  CHECK((pressed == std::vector<int>{'R', kNoticeShift, 'R', kNoticeShift}));
   watch = NoticeWatch{};
   pressed.clear();
   for (int i = 0; i < 3; ++i) {
@@ -164,7 +167,7 @@ void TheKeysGoRoundWhileTheNoticeStands() {
     pressed.push_back(key->key);
     now += key->held_ms + kNoticeAfterKeyMs;
   }
-  CHECK((pressed == std::vector<int>{0x10, 0x20, 0x10}));
+  CHECK((pressed == std::vector<int>{kNoticeShift, 0x20, kNoticeShift}));
 }
 
 // After kNoticeMostKeys keys the watch leaves the notice to the person, until the scripts ran again.

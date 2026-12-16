@@ -1041,6 +1041,30 @@ bool NeedsMotionClock(const std::vector<Item>& items, const DriveTracks* tracks)
   return false;
 }
 
+namespace {
+
+// A passer-by of a recording (Item::passing) is in the scene only while one of its drives runs: out of it it
+// is a ghost that nothing stands inside (core/recorded_scene.h InScene).
+bool InSceneAt(const Vehicle& v, int frame) {
+  if (!v.item->passing) return true;
+  for (const Plan& plan : v.plans) {
+    if (frame >= plan.block.start && frame <= plan.block.start + plan.block.frames) return true;
+  }
+  return false;
+}
+
+bool FromARecording(const Vehicle& v) { return !v.item->drives.empty() && IsTakeDrive(v.item->drives.front()); }
+
+// Whether one of two vehicles can hold the other at `frame`: never while either is a passer-by out of the
+// scene, nor two recorded ones when one of them is a passer-by, which went where they went (three cars
+// recorded queued at a crossing stood held on their marks, each inside the next one's, 2026-12-16).
+bool CanClash(const Vehicle& a, const Vehicle& b, int frame) {
+  if (!InSceneAt(a, frame) || !InSceneAt(b, frame)) return false;
+  return !((a.item->passing || b.item->passing) && FromARecording(a) && FromARecording(b));
+}
+
+}  // namespace
+
 std::shared_ptr<const DriveTrack> TrackOf(const DriveTracks& tracks, int item) {
   const auto found = tracks.by_item.find(item);
   return found == tracks.by_item.end() ? nullptr : found->second;
@@ -1115,14 +1139,15 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
   for (Vehicle& v : vehicles) {
     if (!v.moves) continue;
     int blocker = 0;
+    const int first = v.plans.empty() ? 0 : v.plans.front().block.start;
     for (const Vehicle& other : vehicles) {
-      if (&other == &v) continue;
+      if (&other == &v || !CanClash(v, other, first)) continue;
       if (VehiclesOverlap(v.mark.position, v.mark.heading, v.size, other.mark.position, other.mark.heading, other.size)) {
         blocker = other.item->id;
         break;
       }
     }
-    if (blocker == 0 && OnOwnSoldier(world, v.mark, v.size)) blocker = kOwnSoldier;
+    if (blocker == 0 && InSceneAt(v, first) && OnOwnSoldier(world, v.mark, v.size)) blocker = kOwnSoldier;
     if (blocker == 0) continue;
     DriveClash clash;
     clash.item = v.item->id;
@@ -1161,15 +1186,16 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       VehiclePose want = held[i].item != 0 ? now[i] : v.wanted[static_cast<size_t>(f)];
       if (f > 0 && held[i].item == 0 && !SamePose(want, now[i])) {
         int blocker = 0;
-        if (OnOwnSoldier(world, want, v.size)) blocker = kOwnSoldier;
+        if (InSceneAt(v, f) && OnOwnSoldier(world, want, v.size)) blocker = kOwnSoldier;
         for (size_t s = 0; s < still.size() && blocker == 0; ++s) {
+          if (!CanClash(v, *still[s], f)) continue;
           const VehiclePose& mark = still[s]->mark;
           if (VehiclesOverlap(want.position, want.heading, v.size, mark.position, mark.heading, still[s]->size)) {
             blocker = still[s]->item->id;
           }
         }
         for (size_t j = 0; j < count && blocker == 0; ++j) {
-          if (j == i) continue;
+          if (j == i || !CanClash(v, *movers[j], f)) continue;
           // Those before it in the order where they are at this frame, the others where they were.
           if (VehiclesOverlap(want.position, want.heading, v.size, now[j].position, now[j].heading, movers[j]->size)) {
             blocker = movers[j]->item->id;

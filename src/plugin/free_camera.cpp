@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -308,9 +309,21 @@ bool StopRecording(std::string* error) {
   } else {
     take = director::AddTake(played, &take_error);
   }
-  log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle; %s", played.seconds,
-            static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(),
+  log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle, %zu others around; %s", played.seconds,
+            static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(), played.others.size(),
             take ? "on the timeline" : take_error.c_str());
+  for (const record::Other& other : played.others) {
+    if (other.samples.empty()) continue;
+    double metres = 0;
+    for (size_t i = 1; i < other.samples.size(); ++i) {
+      const float* a = other.samples[i - 1].place;
+      const float* b = other.samples[i].place;
+      metres += std::hypot(b[0] - a[0], b[2] - a[2]);
+    }
+    log::Line("  %s 0x%016llX%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
+              static_cast<unsigned long long>(other.model), other.vehicle ? " with a driver" : "", other.samples.size(),
+              other.samples.front().seconds - played.began, other.samples.back().seconds - played.began, metres);
+  }
   if (!take && entered) {
     *error = take_error;
     return false;

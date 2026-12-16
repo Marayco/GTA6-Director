@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/recorded_scene.h"
 #include "core/walk_plan.h"
 
 namespace gta6d {
@@ -25,6 +26,9 @@ struct Recording {
   // The outfit the person's character wore, as an actor's outfit is counted (Item::outfit: from 1, 0 as the
   // game dressed it): the actor that walks a recording on foot wears the same.
   int outfit = 0;
+  // The people and the traffic around them (core/recorded_scene.h), their seconds counted from the
+  // recording's start: those KeptOthers keeps come into the film with it, in the same undo step.
+  std::vector<OtherTrack> others;
 };
 
 // Whether it is a drive: the person was in a vehicle at some time in it. Else it is their walk.
@@ -44,6 +48,7 @@ struct Recorded {
   int start = 0;       // the frame its bar begins at
   int frames = 0;      // the recording's, which the shot is now at least
   std::string name;    // "Recording 3"
+  std::vector<int> others;   // the items made of the people and the traffic around (Recording::others)
 };
 // Puts a recorded drive in the document, one undo step, the film stopped and the playhead at its start:
 // the vehicle `item` stands where the drive began and has this drive and no other; 0 makes a new vehicle

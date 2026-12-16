@@ -22,6 +22,17 @@ char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c
 }  // namespace
 
 uint64_t ModelKey(std::string_view name) {
+  if (name.size() == 18 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X')) {
+    uint64_t key = 0;
+    bool hex = true;
+    for (size_t i = 2; i < name.size() && hex; ++i) {
+      const char c = Lower(name[i]);
+      const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+      hex = digit >= 0;
+      key = (key << 4) | static_cast<uint64_t>(digit < 0 ? 0 : digit);
+    }
+    if (hex) return key;
+  }
   std::string lower(name);
   for (char& c : lower) c = Lower(c);
   const uint8_t* data = reinterpret_cast<const uint8_t*>(lower.data());
@@ -90,6 +101,13 @@ uint32_t Joaat(std::string_view name) {
   h ^= h >> 11;
   h += h << 15;
   return h;
+}
+
+std::string KeyName(uint64_t key) {
+  static const char kDigits[] = "0123456789ABCDEF";
+  std::string name = "0x";
+  for (int shift = 60; shift >= 0; shift -= 4) name.push_back(kDigits[(key >> shift) & 0xF]);
+  return name;
 }
 
 }  // namespace gta6d

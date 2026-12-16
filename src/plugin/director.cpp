@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <process.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -27,6 +29,8 @@
 #include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/film.h"
+#include "core/film_carry.h"
+#include "core/film_io.h"
 #include "core/game_walk.h"
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
@@ -35,6 +39,7 @@
 #include "core/lens.h"
 #include "core/look_track.h"
 #include "core/model_key.h"
+#include "core/own_character.h"
 #include "core/scene_start.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
@@ -63,6 +68,7 @@
 #include "plugin/mission.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
+#include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
 #include "ui/files.h"
@@ -356,6 +362,7 @@ struct Lease {
   float mark[3] = {};
   float heading = 0;          // radians
   bool visible = true;
+  bool ghosted = false;       // out of the scene on foot (a passer-by outside its take, actors::SetGhost)
   int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
   int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
   uint32_t scene_film = 0;    // the scene (its scenario) the film has it play at the playhead; 0 for none
@@ -541,6 +548,13 @@ void PumpMaking() {
 // The film's actors and the game's peds are brought together: a ped whose actor left the film goes,
 // an actor with a model and a mark but no ped has one made, and each ped is kept on its actor's
 // mark and drawn or not as the film says.
+// Whether the film's `item` is in the scene at the playhead (core/recorded_scene.h): a passer-by of a
+// recording only while its take plays, a rider while its vehicle is.
+bool InSceneNow(const Item& item) {
+  if (!g_doc) return true;
+  return InScene(g_doc->shot(), item, g_doc->time(), std::max(1, g_doc->film().fps), MeasuredGaits());
+}
+
 void KeepCast() {
   if (!g_doc) return;
   PumpMaking();
@@ -579,7 +593,15 @@ void KeepCast() {
       continue;
     }
     Lease& lease = found->second;
-    const bool visible = !item.hidden;
+    // A passer-by of a recording outside its take is out of the scene: on foot a ghost, in a vehicle (which
+    // is one then) only not drawn (core/recorded_scene.h).
+    const bool present = InSceneNow(item);
+    const bool ghost = !present && lease.ride == Lease::Ride::None;
+    if (ghost != lease.ghosted) {
+      actors::SetGhost(lease.actor, ghost);
+      lease.ghosted = ghost;
+    }
+    const bool visible = !item.hidden && present;
     if (visible != lease.visible) {
       actors::SetVisible(lease.actor, visible);
       lease.visible = visible;
@@ -636,6 +658,7 @@ struct Parked {
   bool visible = true;
   bool engine = false;
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
+  bool present = true;        // in the scene (core/recorded_scene.h InScene); out, a ghost (vehicles::SetGhost)
 };
 struct VehicleFailure {
   std::string kit;
@@ -687,6 +710,7 @@ void KeepVehicles() {
   std::vector<VehicleSpot> wanted;
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr)) continue;
+    if (item.passing) continue;   // on its drive always, and a ghost out of the scene: its own place, below
     VehicleSpot spot;
     spot.item = item.id;
     std::memcpy(spot.position, item.position, sizeof(spot.position));
@@ -731,12 +755,22 @@ void KeepVehicles() {
     for (const VehicleSpot& given : g_vehicle_spots) {
       if (given.item == item.id) spot = &given;
     }
+    // A passer-by of a recording keeps its own place: recorded traffic queued on one spot, and one out of the
+    // scene is made as a ghost there (vehicles::Make), which nothing can stand inside.
+    VehicleSpot own;
+    if (item.passing && !item.hidden) {
+      own.item = item.id;
+      std::memcpy(own.position, item.position, sizeof(own.position));
+      own.heading = Radians(item.heading);
+      spot = &own;
+    }
     auto found = g_parked.find(item.id);
     if (found == g_parked.end()) {
       // Made once it is shown and has a clear place.
       if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
+      const bool out = !InSceneNow(item);
       std::string error;
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error)) {
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out)) {
         g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
@@ -746,6 +780,7 @@ void KeepVehicles() {
       parked.take = VehicleTake(item.id);
       std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
       parked.heading = spot->heading;
+      parked.present = !out;
       g_parked[item.id] = parked;
       continue;
     }
@@ -766,7 +801,20 @@ void KeepVehicles() {
       }
       log::Line("vehicles: the film's vehicle %d is vehicle %llu", item.id, static_cast<unsigned long long>(parked.vehicle));
     }
-    const bool visible = !item.hidden;
+    // A passer-by of a recording outside its take is out of the scene: a ghost, once it has come to rest on
+    // its mark (how high it rests is measured then), which its drive holds where it is (KeepDrives).
+    const bool present = InSceneNow(item);
+    if (present != parked.present) {
+      bool ready = parked.driving;
+      for (const vehicles::Vehicle& vehicle : fleet) {
+        if (vehicle.id == parked.vehicle) ready = ready || vehicle.settled;
+      }
+      if (ready) {
+        vehicles::SetGhost(parked.vehicle, !present);
+        parked.present = present;
+      }
+    }
+    const bool visible = !item.hidden && parked.present;
     if (visible != parked.visible) {
       vehicles::SetVisible(parked.vehicle, visible);
       parked.visible = visible;
@@ -891,8 +939,9 @@ void KeepDrives() {
     going.turn[0] = pose.pitch;
     going.turn[1] = pose.bank;
     going.turn[2] = pose.heading;
-    going.moving = plays;
-    if (plays) {
+    // Out of the scene it stands where its drive has it, held, until its take brings it in.
+    going.moving = plays && parked.present;
+    if (going.moving) {
       float spin[3] = {};
       TrackMotion(*track, frame, fps, going.velocity, spin);
       const double last = static_cast<double>(track->poses.size() - 1);
@@ -1026,6 +1075,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour:
       case Knob::WorldClock:
       case Knob::WorldWeather:
+      case Knob::WorldSoldiers:
         return script_tick::Get().hooked;
       case Knob::LookDof:
       case Knob::LookDofFocus:
@@ -1065,6 +1115,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour: return g_hour_wish >= 0 ? g_hour_wish : g_hour;
       case Knob::WorldClock: return g_clock_runs ? 1.0f : 0.0f;
       case Knob::WorldWeather: return static_cast<float>(g_weather);
+      case Knob::WorldSoldiers: return population::Get().held ? 0.0f : 1.0f;
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
       case Knob::LookDofBlur: return g_lens_now.blur;
@@ -1121,6 +1172,9 @@ class GtaHost : public ui::Host {
         g_weather = kind >= 0 && kind < kWeatherKindCount ? kind : -1;
         return;
       }
+      case Knob::WorldSoldiers:
+        population::Hold(value < 0.5f);
+        return;
       case Knob::LookDof:
         g_lens.on = g_lens_now.on = value > 0.5f;
         return;
@@ -1163,6 +1217,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
       case Knob::WorldClock: g_clock_runs = true; return;
       case Knob::WorldWeather: g_weather = -1; return;
+      case Knob::WorldSoldiers: population::Hold(false); return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
@@ -1666,9 +1721,11 @@ void KeepWorld() {
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
   // Hidden only for the director's own camera: with it off the person plays, and sees their character.
-  // And not while it sits in one of the film's vehicles: it is the driver the recording had.
+  // And not while it sits in one of the film's vehicles: it is the driver the recording had. Nor while it
+  // is down: a dying character is the game's (core/own_character.h).
   const natives::Entity player = game::Player();
-  const bool hide = g_hide_player && fly::Get().flying && vehicles::IdOf(game::VehicleOf(player)) == 0;
+  const bool hide = GhostTheCharacter(g_hide_player, fly::Get().flying, vehicles::IdOf(game::VehicleOf(player)) != 0,
+                                      game::Down(player));
   if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
     if (g_player_hidden && g_hidden_ped.valid() && g_hidden_ped != player && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     game::Ghost(player, hide);
@@ -2327,6 +2384,22 @@ void KeepGrade() {
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
 // which the editor's frame holds while it is drawn: a tick that finds the lock taken leaves its
 // seconds to the next tick that gets it, so a playing film still comes as far as it would have.
+// A film that holds a recorded street (passers-by, Item::passing) plays without the city's own people and
+// traffic, which would drive through it: when such a film becomes the film (opened, carried over a swap,
+// back after a crash) they are held back once, as right after its recording, and the person may let them in
+// again (World > Game people). With g_mutex held.
+uint64_t g_scene_serial = 0;
+void HoldForTheFilmsScene() {
+  if (g_doc->serial() == g_scene_serial) return;
+  g_scene_serial = g_doc->serial();
+  const std::vector<Item>& items = g_doc->shot().items;
+  if (std::none_of(items.begin(), items.end(), [](const Item& item) { return item.passing; })) return;
+  if (population::Get().held) return;
+  population::Hold(true);
+  log::Line("population: the film holds a recorded street: the city's own are held back");
+  if (g_ui) g_ui->Notify("This film holds a recorded street: the city's own people and traffic are held back (World > Game people).", 0);
+}
+
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   if (g_exporting.load(std::memory_order_acquire)) {
@@ -2344,6 +2417,8 @@ void Tick(float seconds) {
     return;
   }
   seconds += TakeOwed();
+  if (g_doc) HoldForTheFilmsScene();
+  population::Step(static_cast<double>(GetTickCount64()) / 1000.0);
   if (!g_doc) return;
   KeepWorld();
   if (g_doc->playing()) g_doc->Advance(seconds);
@@ -2881,6 +2956,8 @@ void StopExports() {
 std::atomic<bool> g_fault_next{false};
 std::vector<ui::DirectorUi*> g_faulted;  // editors that faulted: never used nor taken apart again
 std::string g_fault_notice;
+// Said by the editor once it is up: a film came back from a swap or after a crash (KeptFilmIn).
+std::string g_kept_notice;
 
 struct EditorFrameArgs {
   const ui::Fonts* fonts = nullptr;
@@ -2894,6 +2971,10 @@ void EditorFrame(void* context) {
   if (!g_fault_notice.empty()) {
     g_ui->Notify(g_fault_notice, 2);
     g_fault_notice.clear();
+  }
+  if (!g_kept_notice.empty()) {
+    g_ui->Notify(g_kept_notice, 1);
+    g_kept_notice.clear();
   }
   g_ui->SetFonts(fonts);
   // Actions asked for by command run here, where the editor runs its own.
@@ -2959,6 +3040,219 @@ uint32_t RunGuarded(void (*body)(void*), void* context) {
   }
 }
 
+// --- the film across a swap of the plugin, and kept on disk for after a crash (core/film_carry.h) ---
+//
+// The game has one map: the files carry no map's part. The people and vehicles a film had are made again
+// from it by the plugin that comes (the one that goes takes its own away as it leaves).
+
+int64_t NowSeconds() {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+double SteadySeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Documents\GTA6 Director\carried-film-<this game's pid>.json; empty when there is no such folder.
+std::string CarryPath() {
+  const std::string home = ui::HomeFolder();
+  if (home.empty()) return std::string();
+  return home + "\\" + CarriedFilmName(static_cast<uint32_t>(_getpid()));
+}
+
+// Documents\GTA6 Director\kept-film.json; empty as above.
+std::string KeptPath() {
+  const std::string home = ui::HomeFolder();
+  if (home.empty()) return std::string();
+  return home + "\\" + KeptFilmName({});
+}
+
+// The film as text, with the name of its file among the films. With g_mutex held.
+std::string RecoveryText(const Document& doc) {
+  const std::string name = std::filesystem::u8path(doc.file_path()).filename().u8string();
+  return FilmToText(doc.film(), &name);
+}
+
+// The film back as it was. Its file among the films is found again by its name only (never a path read
+// from the kept text), and is the film's file when the film is still that film. With g_mutex held.
+void RestoreDocument(Film film, const std::string& name) {
+  *g_doc = Document(std::move(film));
+  g_doc->MarkRecovered();
+  if (name.empty()) return;
+  for (const auto& saved : ui::SavedFilms()) {
+    if (saved.name + ui::kFilmExtension != name) continue;
+    std::string original, error;
+    Film previous;
+    if (!ui::ReadText(saved.path, &original, &error) || !FilmFromText(original, &previous, &error)) return;
+    if (previous.title != g_doc->film().title && saved.name != g_doc->film().title) return;
+    g_doc->SetFilePath(saved.path);
+    if (FilmToText(previous) == FilmToText(g_doc->film())) g_doc->MarkSaved();
+    return;
+  }
+}
+
+// This copy wrote its own film for the next one: it never reads that back.
+bool g_carried_out = false;
+// The kept film this plugin opened: when it was written, and its text then (0 and empty: none).
+int64_t g_carry_taken = 0;
+std::string g_carry_taken_text;
+CarryWatch g_carry_watch;
+// The last reason a kept film could not be read, said once (the file stays for the next look).
+std::string g_carry_unread;
+
+// The plugin goes: a film with anything in it is written for the next one. With g_mutex held.
+void CarryFilmOut() {
+  if (!g_doc || !FilmWorthCarrying(g_doc->film())) return;
+  const std::string path = CarryPath();
+  std::string error = "Windows did not say where Documents is";
+  if (path.empty() || !ui::WriteText(path, CarryText(NowSeconds(), {}, RecoveryText(*g_doc)), &error)) {
+    log::Line("film: not kept for the next plugin: %s", error.c_str());
+    return;
+  }
+  g_carried_out = true;
+  log::Line("film: kept for the next plugin in %s", path.c_str());
+}
+
+// The film the plugin before kept, if it is fresh, is the film (core/film_carry TakeCarry says when it
+// replaces the one in hand). The file goes once it was read; one that cannot be read yet stays for the
+// next look. With g_mutex held, g_doc made.
+void CarryFilmIn() {
+  // Films other games kept and nobody took (the game closed with the plugin in) go once stale.
+  if (const std::string home = ui::HomeFolder(); !home.empty()) {
+    std::error_code error;
+    const auto now = std::filesystem::file_time_type::clock::now();
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::u8path(home), error)) {
+      const std::string name = entry.path().filename().u8string();
+      if (name.rfind("carried-film-", 0) != 0 || entry.path().extension() != ".json") continue;
+      std::error_code ignored;
+      const auto written = std::filesystem::last_write_time(entry.path(), ignored);
+      if (!ignored && now - written > std::chrono::seconds(kCarryFreshSeconds)) std::filesystem::remove(entry.path(), ignored);
+    }
+  }
+  const std::string path = CarryPath();
+  if (path.empty() || !ui::FileExists(path)) return;
+  std::string text;
+  std::string error;
+  if (!ui::ReadText(path, &text, &error)) {
+    if (error != g_carry_unread) log::Line("film: the one kept by the plugin before cannot be read yet: %s", error.c_str());
+    g_carry_unread = error;
+    return;
+  }
+  g_carry_unread.clear();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::u8path(path), ignored);
+  int64_t written = 0;
+  std::vector<CarriedLease> leases;
+  std::string_view film_text;
+  if (!ReadCarryText(text, &written, &leases, &film_text) || !CarryIsFresh(written, NowSeconds())) {
+    log::Line("film: the one kept by the plugin before is stale and was not opened");
+    return;
+  }
+  const bool empty = !FilmWorthCarrying(g_doc->film());
+  if (!TakeCarry(empty, g_carry_taken, !empty && FilmToText(g_doc->film()) == g_carry_taken_text, written)) {
+    log::Line("film: a kept film was found but the film in hand stays (%lld s old)", static_cast<long long>(NowSeconds() - written));
+    return;
+  }
+  Film film;
+  std::string origin;
+  if (!FilmFromText(film_text, &film, &error, &origin)) {
+    log::Line("film: the one kept by the plugin before did not open: %s", error.c_str());
+    return;
+  }
+  RestoreDocument(std::move(film), origin);
+  g_carry_watch.Taken(SteadySeconds(), g_doc->serial());
+  g_carry_taken = written;
+  g_carry_taken_text = FilmToText(g_doc->film());
+  log::Line("film: opened the one the plugin before kept (%lld s old)", static_cast<long long>(NowSeconds() - written));
+}
+
+// The swap ejects the old copy before the new one comes, but a look twice a second for as long as this
+// copy lives costs one check that a file is there, and finds a film written late. With g_mutex held.
+void CarryFilmLater() {
+  if (g_carried_out || !g_carry_watch.Look(SteadySeconds())) return;
+  const std::string path = CarryPath();
+  if (!path.empty() && ui::FileExists(path)) CarryFilmIn();
+}
+
+// The document and its revision as last written (or as found when this plugin came), when that was,
+// and the thread writing it.
+uint64_t g_kept_serial = 0, g_kept_revision = 0;
+std::string g_kept_file;
+std::chrono::steady_clock::time_point g_kept_at{};
+std::thread g_kept_thread;
+std::atomic<bool> g_kept_busy{false};
+bool g_files_off = false;   // the plugin is leaving: no write is begun any more (Shutdown)
+
+// The plugin comes into the game: a film kept by a game that has gone since (it crashed, or was closed
+// with the plugin in) is the film, when this one has nothing and no swap carried one. With g_mutex held,
+// g_doc made.
+void KeptFilmIn() {
+  const uint32_t self = static_cast<uint32_t>(_getpid());
+  const std::string path = KeptPath();
+  if (!path.empty() && ui::FileExists(path)) {
+    std::string text, error, origin;
+    int64_t written = 0;
+    uint32_t writer = 0;
+    std::string_view film_text;
+    Film film;
+    if (ui::ReadText(path, &text, &error) && ReadKeptText(text, &written, &writer, &film_text) &&
+        FilmFromText(film_text, &film, &error, &origin)) {
+      KeptFilmFound found;
+      found.film_empty = !FilmWorthCarrying(g_doc->film()) && g_carry_taken == 0;
+      found.writer = writer;
+      found.self = self;
+      found.writer_running = writer != kKeptByNobody && writer != self && ui::ProcessRunning(writer);
+      found.written = written;
+      found.now = NowSeconds();
+      found.worth = FilmWorthCarrying(film);
+      if (OpenKeptFilm(found)) {
+        RestoreDocument(std::move(film), origin);
+        log::Line("film: opened the one kept on disk by game %u, which has gone (%lld s old)", writer,
+                  static_cast<long long>(found.now - written));
+        g_kept_notice = "The film is back as it was when the game closed.";
+        g_kept_serial = 0;   // written again as this game's
+        return;
+      }
+    }
+  }
+  g_kept_serial = g_doc->serial();
+  g_kept_revision = g_doc->revision();
+}
+
+// A moment after each change the film is written for after a crash, on a thread of its own (a write
+// waits for the disk). With g_mutex held.
+void KeepFilm() {
+  if (!g_doc || g_kept_busy.load()) return;
+  const auto now = std::chrono::steady_clock::now();
+  const bool changed = g_doc->serial() != g_kept_serial || g_doc->revision() != g_kept_revision ||
+                       g_doc->file_path() != g_kept_file;
+  if (!KeepFilmNow(changed, std::chrono::duration<double>(now - g_kept_at).count())) return;
+  const std::string path = KeptPath();
+  if (path.empty()) return;
+  g_kept_serial = g_doc->serial();
+  g_kept_revision = g_doc->revision();
+  g_kept_file = g_doc->file_path();
+  g_kept_at = now;
+  std::string text = KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc));
+  if (g_kept_thread.joinable()) g_kept_thread.join();   // done: it was not busy
+  g_kept_busy.store(true);
+  g_kept_thread = std::thread([path, text = std::move(text)]() {
+    std::string error;
+    if (!ui::WriteText(path, text, &error)) log::Line("film: not kept on disk: %s", error.c_str());
+    g_kept_busy.store(false);
+  });
+}
+
+// Every frame of the game, on its script thread, the camera on or not: the looks for a carried film and
+// the writing of the kept one. Passed over in a frame the film is busy.
+void FilmFilesStep(float) {
+  std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+  if (!lock.owns_lock() || !g_doc || g_files_off) return;
+  CarryFilmLater();
+  KeepFilm();
+}
+
+
 constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
     {ui::DirectorUi::Page::Camera, "camera"}, {ui::DirectorUi::Page::Look, "look"},
     {ui::DirectorUi::Page::World, "world"},   {ui::DirectorUi::Page::Actor, "actor"},
@@ -2970,8 +3264,12 @@ constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
 void Init() {
   fly::SetTick(&Tick);
   script_tick::AddFrame(&AnswerRays);
+  script_tick::AddFrame(&FilmFilesStep);
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  g_carry_watch.Came(SteadySeconds());
+  CarryFilmIn();
+  KeptFilmIn();
 }
 
 void Shutdown() {
@@ -2992,6 +3290,9 @@ void Shutdown() {
   fly::SetTick(nullptr);
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_doc) g_doc->Stop();
+  CarryFilmOut();
+  g_files_off = true;
+  if (g_kept_thread.joinable()) g_kept_thread.join();
   g_leases.clear();
   g_make = Make{};
 }
@@ -3329,6 +3630,84 @@ std::string PersonModel() {
   return model;
 }
 
+// A recording that brought the street's people and traffic into the film plays them alone: the city's own
+// are held back from now on (World > Game people, plugin/population.h), or its traffic would run into the
+// film's.
+void KeepTheSceneAlone(size_t made, size_t followed) {
+  log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
+  if (made == 0) return;
+  if (!population::Get().held) {
+    population::Hold(true);
+    if (g_ui) g_ui->Notify("The street's people and traffic were recorded: the city's own are held back (World > Game people).", 0);
+  }
+}
+
+// The people and the traffic the recorder followed (record::Played::others) as tracks of the recording
+// (core/recorded_scene.h): their seconds from `first`, the recording's start; a vehicle's samples on the
+// ground under its origin, a person's model by its name in the cast list or else by its key; names no
+// item of the shot has. Which of them the film keeps is the recording's to say (KeptOthers).
+std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
+  std::vector<OtherTrack> out;
+  if (played.others.empty()) return out;
+  std::vector<std::string> taken;
+  for (const Item& item : g_doc->shot().items) taken.push_back(item.name);
+  std::map<uint64_t, std::string> people;
+  for (const cast_list::Kind& kind : cast_list::All()) people.emplace(ModelKey(kind.model), kind.model);
+  const auto person = [&](uint64_t key) {
+    const auto found = people.find(key);
+    return found != people.end() ? found->second : KeyName(key);
+  };
+  const auto named = [&](const std::string& base) {
+    std::string name = NewVehicleName(taken, base);
+    taken.push_back(name);
+    return name;
+  };
+  for (const record::Other& other : played.others) {
+    OtherTrack track;
+    track.vehicle = other.vehicle;
+    float lift = 0;
+    if (other.vehicle) {
+      const VehicleKind* kind = nullptr;
+      std::string model;
+      for (const VehicleKind& known : vehicles::Kinds()) {
+        uint32_t preset = 0;
+        if (CityVehicle(known.path, &model, &preset) && preset == 0 && ModelKey(model) == other.model) {
+          kind = &known;
+          break;
+        }
+      }
+      if (!kind) continue;
+      track.kit = kind->path;
+      track.name = named(kind->title);
+      track.detail = kind->version;
+      if (other.driver != 0) {
+        track.driver_kit = person(other.driver);
+        track.driver_name = named("Driver");
+        track.driver_detail = cast_list::ShownName(track.driver_kit);
+      }
+      lift = other.lift > 0.15f && other.lift < 1.5f ? other.lift : 0.6f;
+    } else {
+      track.kit = person(other.model);
+      track.name = named("Passer-by");
+      track.detail = cast_list::ShownName(track.kit);
+    }
+    for (const record::OtherSample& sample : other.samples) {
+      OtherSample one;
+      one.body.seconds = sample.seconds - first;
+      one.body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
+      one.body.heading = sample.turn[2];
+      if (other.vehicle) {
+        one.body.pitch = sample.turn[0];
+        one.body.roll = sample.turn[1];
+      }
+      one.seated = sample.seated;
+      track.samples.push_back(one);
+    }
+    out.push_back(std::move(track));
+  }
+  return out;
+}
+
 int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   // The vehicle they were in for longest, and their time in it.
   std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
@@ -3415,6 +3794,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   // person walked before they got in (core/recording.h). The same actor as in their last recording.
   recording.body = played.body;
   recording.outfit = g_own_outfit.wish;
+  recording.others = OthersOf(played, first);
   RecordedDriver driver;
   driver.kit = PersonModel();
   const Item* stood_in = ActorItem(g_recorded_actor);
@@ -3427,6 +3807,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
     return 0;
   }
   g_recorded_actor = made.driver;
+  KeepTheSceneAlone(made.others.size(), recording.others.size());
   const Item* vehicle = VehicleItem(made.item);
   const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(made.item), lift);
   Parked parked;
@@ -3455,6 +3836,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
   // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
   // a number, and the actor then wears what the game gives a new ped of the model.
   recording.outfit = g_own_outfit.wish;
+  recording.others = OthersOf(played, played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds));
   const Item* had = ActorItem(g_recorded_actor);
   const int item = had && had->kit == model ? g_recorded_actor : 0;
   const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
@@ -3464,6 +3846,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
     return 0;
   }
   g_recorded_actor = made.item;
+  KeepTheSceneAlone(made.others.size(), recording.others.size());
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), played.body.size(), played.seconds);
   return made.item;
 }
@@ -3640,6 +4023,7 @@ struct NamedKnob {
 constexpr NamedKnob kNamedKnobs[] = {
     {"fov", Knob::CameraFov},           {"roll", Knob::CameraRoll},        {"fly-speed", Knob::FlySpeed},
     {"world-speed", Knob::WorldSpeed},  {"frozen", Knob::WorldFrozen},     {"own-character", Knob::WorldOwnSoldier},
+    {"people", Knob::WorldSoldiers},
     {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
     {"hour", Knob::WorldHour},          {"clock", Knob::WorldClock},       {"weather", Knob::WorldWeather},
     {"brightness", Knob::LookBrightness}, {"sharpness", Knob::LookSharpness}, {"fade", Knob::LookFade},

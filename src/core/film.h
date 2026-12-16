@@ -100,6 +100,11 @@ struct Item {
   int tape = 0;              // mark-tape colour, the same in the list, the picture and the timeline
   bool hidden = false;
   bool locked = false;
+  // One of the people or the traffic around the person while they recorded (core/recorded_scene.h): an
+  // actor or a vehicle that is in the scene only while one of its walks or drives plays. It came into the
+  // recording after it began or left it before it ended, and is nowhere outside its take. An actor riding
+  // a vehicle is in the scene while that vehicle is.
+  bool passing = false;
   std::vector<Clip> clips;
   std::vector<int> keys;     // keyed frames, ascending, no duplicates
   std::vector<CameraView> views;   // a camera's view at each of its keys, in the order of `keys`

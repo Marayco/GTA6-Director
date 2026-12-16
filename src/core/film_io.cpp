@@ -168,6 +168,7 @@ Value ItemValue(const Item& item) {
   out.Set("tape", Value::Number(item.tape));
   out.Set("hidden", Value::Bool(item.hidden));
   out.Set("locked", Value::Bool(item.locked));
+  if (item.passing) out.Set("passing", Value::Bool(true));
   Value keys = Value::Array();
   for (const int key : item.keys) keys.Push(Value::Number(key));
   out.Set("keys", std::move(keys));
@@ -551,6 +552,7 @@ void ReadItem(const Value& object, Item* item) {
   item->tape = IntField(object, "tape", defaults.tape);
   item->hidden = BoolField(object, "hidden", defaults.hidden);
   item->locked = BoolField(object, "locked", defaults.locked);
+  item->passing = (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) && BoolField(object, "passing", false);
   // An unknown kind of light is read as a lamp: the film still opens.
   if (item->kind == ItemKind::Light) {
     item->light = defaults.light;

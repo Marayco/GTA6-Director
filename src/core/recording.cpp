@@ -61,6 +61,79 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 
 // Seconds into a recording under which what it holds counts as there from its start.
 const double kFromTheStart = 0.25;
+// The recorder looks around in turn, so someone there all along may be found a little into the recording:
+// a person found in its first second stood where it was found from the start (the people of a street
+// popped in 0.67 s into its film, 2026-12-16). Not a vehicle: one going at speed would stand, then leap.
+const double kFoundLate = 1.0;
+
+namespace {
+
+// The people and the traffic around the person (Recording::others) as items of the shot, in the step under
+// way: each in the scene only while its take plays (Item::passing), the take named for the recording.
+void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, std::vector<int>* made) {
+  if (recording.others.empty()) return;
+  std::vector<BodySample> path = recording.body;
+  path.insert(path.end(), recording.car.begin(), recording.car.end());
+  for (const KeptOther& kept : KeptOthers(recording.others, path)) {
+    const OtherTrack& track = *kept.track;
+    std::vector<BodyKey> keys = KeysOfBody(kept.part);
+    if (keys.size() < 2) continue;
+    double from = kept.part.front().seconds;
+    if (!track.vehicle && from >= kFromTheStart && from < kFoundLate) {
+      for (BodyKey& key : keys) key.seconds += static_cast<float>(from);
+      BodyKey stood = keys.front();
+      stood.seconds = 0;
+      keys.insert(keys.begin(), stood);
+      from = 0;
+    }
+    const int start = from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps));
+    const BodyKey first = keys.front();
+    const ItemKind kind = track.vehicle ? ItemKind::Vehicle : ItemKind::Actor;
+    const int id = doc->AddItem(kind, track.name.empty() ? std::string(track.vehicle ? "Vehicle" : "Actor") : track.name, kGesture, false);
+    Item* item = doc->EditItem(id, kLabel, kGesture);
+    if (!item) continue;
+    item->kit = track.kit;
+    item->detail = track.detail;
+    for (int i = 0; i < 3; ++i) item->position[i] = first.place[static_cast<size_t>(i)];
+    item->heading = first.heading * kDegrees;
+    item->passing = true;
+    if (track.vehicle) {
+      item->engine = true;
+      Drive drive;
+      drive.start = start;
+      drive.name = name;
+      drive.take = std::move(keys);
+      item->drives.push_back(std::move(drive));
+    } else {
+      item->marked = true;
+      item->faced = true;
+      Walk walk;
+      walk.start = start;
+      walk.name = name;
+      walk.take = std::move(keys);
+      item->walks.push_back(std::move(walk));
+    }
+    made->push_back(id);
+    if (!track.vehicle || track.driver_kit.empty()) continue;
+    // Its driver rides it all along: there while it is.
+    const int driver = doc->AddItem(ItemKind::Actor, track.driver_name.empty() ? std::string("Driver") : track.driver_name, kGesture, false);
+    if (Item* edit = doc->EditItem(driver, kLabel, kGesture)) {
+      edit->kit = track.driver_kit;
+      edit->detail = track.driver_detail;
+      for (int i = 0; i < 3; ++i) edit->position[i] = first.place[static_cast<size_t>(i)];
+      edit->heading = first.heading * kDegrees;
+      edit->marked = true;
+      edit->faced = true;
+      edit->passing = true;
+      edit->rides = id;
+      edit->seat = 0;
+      edit->rides_from = 0;
+      made->push_back(driver);
+    }
+  }
+}
+
+}  // namespace
 
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
@@ -145,6 +218,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     }
     out.driver = actor;
   }
+  AddOthers(doc, recording, out.name, fps, &out.others);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
   doc->SetPlayhead(0);
@@ -184,6 +258,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
+  AddOthers(doc, recording, out.name, fps, &out.others);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
   doc->SetPlayhead(0);

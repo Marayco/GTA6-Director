@@ -25,6 +25,29 @@ struct CarSample {
   float turn[3] = {};
 };
 
+// One of the others around the person (core/recorded_scene.h): a vehicle someone drove or a person on foot,
+// found in the game's own lists of what is around the person's character (game::Nearby) and read by its
+// handle with each tick for as long as the game has it.
+struct OtherSample {
+  double seconds = 0;
+  float place[3] = {};   // a vehicle's origin; a person's feet
+  float turn[3] = {};    // a vehicle's turn (nose up, leaning, heading); a person's heading in turn[2]
+  bool seated = false;   // a person: in a vehicle at this tick (not walking)
+};
+struct Other {
+  natives::Entity entity;
+  bool vehicle = false;
+  uint64_t model = 0;
+  uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
+  natives::Entity driver_entity;
+  float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
+  std::vector<OtherSample> samples;
+};
+// How many others a recording follows at most, and how near the person's character one must be when it is
+// first seen (metres).
+inline constexpr size_t kMostOthers = 40;
+inline constexpr float kOthersWithin = 60.0f;
+
 // What was recorded.
 struct Played {
   double seconds = 0;              // from Begin to End, by the clock
@@ -36,6 +59,8 @@ struct Played {
   // The director's own vehicles (plugin/vehicles.h ids) the person sat in: each was let go for them to
   // drive, and the film has to put it back where it belongs.
   std::vector<uint64_t> freed;
+  // The others around (Other), each from the tick it was first seen.
+  std::vector<Other> others;
 };
 
 // Adds the recorder's step to the script tick. Before script_tick::Install.
@@ -51,6 +76,7 @@ struct State {
   uint64_t ticks = 0;      // ticks of the game's scripts during it
   size_t body = 0;         // samples of the person's character so far
   size_t car = 0;          // samples of the vehicle it was in
+  size_t others = 0;       // others around followed so far
 };
 State Get();
 

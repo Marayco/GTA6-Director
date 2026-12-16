@@ -32,7 +32,7 @@ HANDLE g_stop = nullptr;
 std::thread g_thread;
 uint64_t g_began = 0;        // when the watch began (GetTickCount64)
 
-const char* Name(int key) { return key == 0x52 ? "R" : key == 0x10 ? "Shift" : key == 0x20 ? "Space" : "a key"; }
+const char* Name(int key) { return key == 0x52 ? "R" : key == kNoticeShift ? "Shift" : key == 0x20 ? "Space" : "a key"; }
 
 // By itself unless the person switched it off, with the editor up or not: a notice that came before the
 // editor was opened keeps the free camera, and so the editor's hold on the keys, from coming at all (its

@@ -4,10 +4,9 @@
 //
 // A watch of its own (the game's scripts stand at a notice, so nothing of the tick can do it): when
 // no script has run for a second and a half it takes the game's next frame, and when that is a
-// notice's backdrop it presses the notice's key in the game's own key reads. By itself only while the
-// editor has the game's keys (the person cannot answer then) and the person has not switched it off
-// (Settings::answer_notices); asked to (Answer, `game notice`, the editor's "Answer it"), whenever a
-// notice is up.
+// notice's backdrop it presses the notice's key in the game's own key reads. By itself, with the editor
+// up or not, unless the person switched it off (Settings::answer_notices); asked to (Answer, `game
+// notice`, the editor's "Answer it"), whenever a notice is up.
 
 #include <cstdint>
 #include <string>

@@ -37,7 +37,7 @@ struct Ask {
 };
 
 struct Order {
-  enum Kind { kMove, kShow, kRemove } kind;
+  enum Kind { kMove, kShow, kGhost, kRemove } kind;
   uint64_t id;
 };
 
@@ -146,7 +146,13 @@ void Step(float) {
       if (order.kind == Order::kMove) {
         PutOnMark(actor);
       } else if (order.kind == Order::kShow) {
-        game::Show(actor.ped, actor.visible);
+        game::Show(actor.ped, actor.visible && !actor.ghost);
+      } else if (order.kind == Order::kGhost) {
+        // Held first and let go last: without anything to stand on it would fall through the ground.
+        if (actor.ghost) game::Freeze(actor.ped, true);
+        game::Collides(actor.ped, !actor.ghost);
+        game::Show(actor.ped, actor.visible && !actor.ghost);
+        if (!actor.ghost) game::Freeze(actor.ped, false);
       } else {
         natives::Entity ped = actor.ped;
         if (game::Exists(ped)) game::DeletePed(&ped);
@@ -255,6 +261,19 @@ bool SetVisible(uint64_t id, bool visible) {
     if (actor.visible != visible) {
       actor.visible = visible;
       g_orders.push_back({Order::kShow, id});
+    }
+    return true;
+  }
+  return false;
+}
+
+bool SetGhost(uint64_t id, bool gone) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Actor& actor : g_cast) {
+    if (actor.id != id) continue;
+    if (actor.ghost != gone) {
+      actor.ghost = gone;
+      g_orders.push_back({Order::kGhost, id});
     }
     return true;
   }

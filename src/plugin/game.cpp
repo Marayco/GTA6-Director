@@ -1,8 +1,12 @@
 #include "plugin/game.h"
 
+#include <windows.h>
+
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #include "core/model_key.h"
 #include "plugin/log.h"
@@ -28,6 +32,21 @@ constexpr uint64_t kSetPedIntoVehicle = 0x61E3F9C208A4F29Dull;      // (ped, veh
 // Kerosene's sdk/vicehook/inc/natives.h names these three for this build.
 constexpr uint64_t kGetPedInVehicleSeat = 0x8F49AC9944BF22DDull;    // (vehicle, seat)
 constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, vehicle, ms, seat, pace, flag)
+// The game's own lists of what a ped knows is around it, as Kerosene's src/game.cpp reads them (Nearby).
+constexpr uint64_t kGetPedNearbyPeds = 0x8173B594DC070A03ull;       // (ped, buffer, -1)
+constexpr uint64_t kGetPedNearbyVehicles = 0x05DEF27D30079634ull;   // (ped, buffer)
+// The street's population, as Kerosene's src/world.cpp calls them.
+constexpr uint64_t kGetEntityPopulationType = 0x492847A4521D779Dull;   // (entity)
+constexpr uint64_t kIsPedAPlayer = 0x73934974EDACB3CBull;             // (ped)
+constexpr uint64_t kIsPedDeadOrDying = 0x7736AFC7CCE82124ull;         // (ped, bool)
+constexpr uint64_t kIsPedHuman = 0x566D8862467FF9E2ull;              // (ped)
+constexpr uint64_t kGetPlayersLastVehicle = 0xF4F4E615D069188Dull;    // ()
+constexpr uint64_t kSetPedDensityThisFrame = 0x20E10293D13ADD21ull;
+constexpr uint64_t kSetScenarioPedDensityThisFrame = 0x5E3FC76785AA9EBCull;
+constexpr uint64_t kSetAmbientPedDensityThisFrame = 0x1DF591DA54F2AAC0ull;
+constexpr uint64_t kSetVehicleDensityThisFrame = 0x03D84ECC9F9C8B14ull;
+constexpr uint64_t kSetRandomVehicleDensityThisFrame = 0x6F1E15F3E06E2BBBull;
+constexpr uint64_t kSetAmbientVehicleRangeThisFrame = 0xFA3FF61B2CBDA50Cull;
 constexpr uint64_t kGetVehicleModelNumberOfSeats = 0x00C5E83C65A878C9ull;   // (model's key)
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;      // (entity, order)
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, turn, order, bool)
@@ -127,7 +146,43 @@ void Facing(const Vec3& rotation, bool degrees, float out[3]) {
   out[2] = std::sin(pitch);
 }
 
+// Whether `bytes` from `address` can be read: committed, readable, no guard page.
+bool Readable(uint64_t address, size_t bytes) {
+  if (address < 0x10000 || address + bytes < address) return false;
+  for (uint64_t page = address & ~0xFFFull; page < address + bytes; page += 0x1000) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(page), &info, sizeof(info)) || info.State != MEM_COMMIT ||
+        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(info.Protect & 0xEE)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
+
+bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
+  out->clear();
+  if (!ped.valid()) return false;
+  alignas(16) uint64_t buffer[8] = {};
+  Args args;
+  args.E(ped).U(reinterpret_cast<uint64_t>(buffer));
+  if (!vehicles) args.I(-1);
+  if (!Call(vehicles ? id::kGetPedNearbyVehicles : id::kGetPedNearbyPeds, args).ok) return false;
+  // Not the buffer filled: a pointer to the game's own managed array in its first cell, {type, ?, count, ?,
+  // element type, then the 16-byte entity references from the sixth cell} (Kerosene, seen 2026-12-02).
+  const uint64_t array = buffer[0];
+  if (!Readable(array, 0x30)) return false;
+  const uint64_t* cells = reinterpret_cast<const uint64_t*>(array);
+  const uint64_t count = cells[2];
+  if (count > 512) return false;
+  if (count > 0 && !Readable(array + 0x28, static_cast<size_t>(count) * 16)) return false;
+  for (uint64_t i = 0; i < count; ++i) {
+    const Entity entity{cells[5 + i * 2], cells[6 + i * 2]};
+    if (entity.valid() && std::find(out->begin(), out->end(), entity) == out->end()) out->push_back(entity);
+  }
+  return true;
+}
 
 Vec3 ToGame(const float position[3]) {
   Vec3 game;
@@ -232,6 +287,29 @@ Entity InSeat(const Entity& vehicle, int seat) {
   return result.ok ? result.Ent() : Entity{};
 }
 
+uint32_t PopulationOf(const Entity& entity) {
+  if (!entity.valid()) return 0;
+  const natives::Result result = Call(id::kGetEntityPopulationType, Args().E(entity));
+  return result.ok ? static_cast<uint32_t>(result.cells[0] & 0xFFFFFFFFu) : 0;
+}
+
+bool IsPlayer(const Entity& ped) { return ped.valid() && Call(id::kIsPedAPlayer, Args().E(ped)).Bool(); }
+
+Entity LastVehicle() {
+  const natives::Result result = Call(id::kGetPlayersLastVehicle);
+  return result.ok ? result.Ent() : Entity{};
+}
+
+void PopulationThisFrame(float people, float traffic) {
+  Call(id::kSetPedDensityThisFrame, Args().F(people));
+  Call(id::kSetScenarioPedDensityThisFrame, Args().F(people));
+  Call(id::kSetAmbientPedDensityThisFrame, Args().F(people));
+  Call(id::kSetVehicleDensityThisFrame, Args().F(traffic));
+  Call(id::kSetRandomVehicleDensityThisFrame, Args().F(traffic));
+  // Where the game makes its traffic: none near, as Kerosene's Density None has it.
+  if (traffic <= 0) Call(id::kSetAmbientVehicleRangeThisFrame, Args().F(0.0f));
+}
+
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace) {
   if (ped.valid() && vehicle.valid()) Call(id::kTaskEnterVehicle, Args().E(ped).E(vehicle).I(ms).I(seat).F(pace).I(1));
 }
@@ -299,6 +377,9 @@ void Ghost(const Entity& entity, bool gone) {
   Call(id::kFreezeEntityPosition, Args().E(entity).B(gone));
   Call(id::kSetEntityInvincible, Args().E(entity).B(gone));
 }
+
+bool Down(const Entity& ped) { return ped.valid() && Call(id::kIsPedDeadOrDying, Args().E(ped).B(true)).Bool(); }
+bool Human(const Entity& ped) { return ped.valid() && Call(id::kIsPedHuman, Args().E(ped)).Bool(); }
 
 uint64_t ModelOf(const Entity& entity) {
   if (!entity.valid()) return 0;

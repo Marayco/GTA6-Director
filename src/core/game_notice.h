@@ -53,8 +53,11 @@ struct NoticeKey {
   int key = 0;
   uint32_t held_ms = 0;
 };
-// R (held: the notice wants it so), Shift, Space.
-inline constexpr NoticeKey kNoticeKeys[] = {{0x52, 2500}, {0x10, 1200}, {0x20, 700}};
+// R (held: the notice wants it so), Shift, Space. The game reads the LEFT Shift (VK_LSHIFT): the generic
+// Shift (0x10), pressed five times for 1.2 s each, left "Autosave successful" standing (2026-12-16), and a
+// tap of the left one answered it at once.
+inline constexpr int kNoticeShift = 0xA0;
+inline constexpr NoticeKey kNoticeKeys[] = {{0x52, 2500}, {kNoticeShift, 400}, {0x20, 700}};
 inline constexpr int kNoticeKeyCount = static_cast<int>(sizeof(kNoticeKeys) / sizeof(kNoticeKeys[0]));
 // After a key the game has this long before the picture is looked at again.
 inline constexpr uint64_t kNoticeAfterKeyMs = 1200;

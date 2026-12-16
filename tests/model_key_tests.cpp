@@ -18,6 +18,15 @@ int main() {
   for (size_t a = 1; a < 36; ++a) {
     for (size_t b = a + 1; b <= 36; ++b) CHECK(ModelKey(std::string_view(text, a)) != ModelKey(std::string_view(text, b)));
   }
+  // A model known by its key alone (one of the street's people in none of the director's lists, 2026-12-16):
+  // "0x" and sixteen digits are the key; anything else is a name.
+  CHECK(ModelKey("0xBADF481359D393AF") == 0xBADF481359D393AFull);
+  CHECK(ModelKey("0xbadf481359d393af") == 0xBADF481359D393AFull);
+  CHECK(KeyName(0xBADF481359D393AFull) == "0xBADF481359D393AF");
+  CHECK(ModelKey(KeyName(0x6B13B6B43F959856ull)) == ModelKey("player_story000_00"));
+  CHECK(KeyName(1) == "0x0000000000000001");
+  CHECK(ModelKey("0xBADF481359D393A") != 0xBADF481359D393Aull);     // fifteen digits: a name
+  CHECK(ModelKey("0xBADF481359D393AG") != 0xBADF481359D393A0ull);   // not a digit: a name
   // The classic 32-bit hash: known values from GTA V's tables.
   CHECK(Joaat("adder") == 0xB779A091u);
   CHECK(Joaat("ADDER") == 0xB779A091u);

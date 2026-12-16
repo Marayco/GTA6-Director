@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <utility>
 
@@ -28,6 +29,94 @@ double Seconds() {
   LARGE_INTEGER now{};
   QueryPerformanceCounter(&now);
   return static_cast<double>(now.QuadPart) / frequency;
+}
+
+uint64_t g_looks = 0;   // ticks the others were followed in: the game's lists are read every fifth
+
+// On the script thread: the others around the person (Other). Every fifth tick the game's lists of what is
+// around the character are read for new ones: a vehicle with someone at its wheel (a parked one stays as the
+// world has it), a person on foot (one in a vehicle is its driver or a passenger); never the person's own
+// character or vehicle, nor one of the director's. Then each one followed that the game still has is read.
+void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now) {
+  std::vector<std::pair<natives::Entity, bool>> followed;   // in the order of g_played.others
+  bool look = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    look = g_looks++ % 5 == 0;
+    for (const Other& other : g_played.others) followed.emplace_back(other.entity, other.vehicle);
+  }
+  std::vector<Other> found;
+  float me[3] = {};
+  if (look && followed.size() < kMostOthers && game::Where(player, me, nullptr)) {
+    const std::vector<actors::Actor> cast = actors::List();
+    std::vector<game::Entity> list;
+    for (const bool vehicles : {true, false}) {
+      if (!game::Nearby(player, vehicles, &list)) continue;
+      for (const game::Entity& entity : list) {
+        if (followed.size() >= kMostOthers) break;
+        if (entity == player || entity == own_car) continue;
+        if (std::any_of(followed.begin(), followed.end(), [&](const auto& one) { return one.first == entity; })) continue;
+        if (vehicles ? vehicles::Owns(entity)
+                     : std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == entity; })) {
+          continue;
+        }
+        if (!game::Exists(entity)) continue;
+        Other other;
+        other.entity = entity;
+        other.vehicle = vehicles;
+        if (vehicles) {
+          const game::Entity driver = game::InSeat(entity, -1);
+          if (!driver.valid() || driver == player) continue;
+          other.driver_entity = driver;
+          other.driver = game::ModelOf(driver);
+        } else if (game::VehicleOf(entity).valid() || !game::Human(entity)) {
+          continue;   // a rider comes with its vehicle; birds and iguanas are no scene
+        }
+        float at[3] = {};
+        if (!game::Where(entity, at, nullptr) || std::hypot(at[0] - me[0], at[1] - me[1], at[2] - me[2]) > kOthersWithin) continue;
+        other.model = game::ModelOf(entity);
+        if (other.model == 0) continue;
+        if (vehicles) {
+          // How far its origin is over the ground: its samples are its origin, the film's drive the ground.
+          float origin[3] = {};
+          float hit[3] = {};
+          if (game::Origin(entity, origin)) {
+            const float down[3] = {origin[0], origin[1] - 3.0f, origin[2]};
+            if (game::Probe(origin, down, hit, entity, 1)) other.lift = origin[1] - hit[1];
+          }
+        }
+        found.push_back(std::move(other));
+        followed.emplace_back(entity, vehicles);
+      }
+    }
+  }
+  std::vector<std::pair<size_t, OtherSample>> read;
+  for (size_t i = 0; i < followed.size(); ++i) {
+    const natives::Entity& entity = followed[i].first;
+    if (!game::Exists(entity)) continue;
+    OtherSample sample;
+    sample.seconds = now;
+    if (followed[i].second) {
+      if (!game::Origin(entity, sample.place) || !game::Turn(entity, sample.turn)) continue;
+    } else {
+      float at[3] = {};
+      float heading = 0;
+      if (!game::Where(entity, at, &heading)) continue;
+      sample.place[0] = at[0];
+      sample.place[1] = at[1] - actors::FeetBelow();
+      sample.place[2] = at[2];
+      sample.turn[2] = heading;
+      sample.seated = game::VehicleOf(entity).valid();
+    }
+    read.emplace_back(i, sample);
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on) return;
+  for (Other& other : found) g_played.others.push_back(std::move(other));
+  for (const auto& [index, sample] : read) {
+    if (index < g_played.others.size()) g_played.others[index].samples.push_back(sample);
+  }
 }
 
 // On the script thread, once a tick: the player's ped and the vehicle it is in.
@@ -76,6 +165,7 @@ void Step(float) {
     }
   }
   if (let_go) vehicles::Release(fleet);
+  if (player.valid()) FollowOthers(player, car.car, now);
 }
 
 }  // namespace
@@ -87,6 +177,7 @@ void Begin() {
   g_played = Played{};
   g_played.began = Seconds();
   g_ticks = 0;
+  g_looks = 0;
   g_on = true;
 }
 
@@ -105,6 +196,7 @@ State Get() {
   state.ticks = g_ticks;
   state.body = g_played.body.size();
   state.car = g_played.car.size();
+  state.others = g_played.others.size();
   return state;
 }
 

@@ -17,6 +17,7 @@
 // Everything here calls natives: on the game's script thread only (plugin/script_tick.h).
 
 #include <string>
+#include <vector>
 
 #include "plugin/natives.h"
 
@@ -60,6 +61,20 @@ Entity VehicleOf(const Entity& ped);
 void Seat(const Entity& ped, const Entity& vehicle, int seat);
 // The ped on a seat of a vehicle (the same numbers); not valid for an empty one.
 Entity InSeat(const Entity& vehicle, int seat);
+// What the game's own list for `ped` holds of what is around it (its AI's: GET_PED_NEARBY_VEHICLES, or
+// GET_PED_NEARBY_PEDS for people), each once. False when the list could not be read. Kerosene found that
+// these natives hand back the game's own array instead of filling the buffer they are given.
+bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out);
+// How the game counts an entity among its population (GET_ENTITY_POPULATION_TYPE, as Kerosene's
+// src/world.cpp reads it; GTA V's numbers: 1 to 5 the street's own random kinds, 7 a mission's); 0 unknown.
+uint32_t PopulationOf(const Entity& entity);
+// Whether a ped is a player's.
+bool IsPlayer(const Entity& ped);
+// The vehicle the person's character was in last (GET_PLAYERS_LAST_VEHICLE); not valid for none.
+Entity LastVehicle();
+// The game's people and traffic made this frame, as a share of its own (1): 0 makes none. The natives hold
+// only for the frame they are called in (Kerosene's src/world.cpp).
+void PopulationThisFrame(float people, float traffic);
 // Has a ped go to a vehicle's door and get in with the game's own moves, giving up after `ms`: `pace` 1
 // walks there, 2 runs. It walked 1.3 m and sat at the wheel within four seconds (2026-12-16).
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace);
@@ -84,6 +99,10 @@ void Collides(const Entity& entity, bool solid);
 // still a body in the scene: a film vehicle driven over it killed it and the game took the person to
 // a hospital, with its fades and its mission's start (2026-12-16).
 void Ghost(const Entity& entity, bool gone);
+// Whether a ped is dead or dying (IS_PED_DEAD_OR_DYING, as Kerosene's src calls it).
+bool Down(const Entity& ped);
+// A person, not an animal (IS_PED_HUMAN; Kerosene's src/peds.cpp asks it the same way).
+bool Human(const Entity& ped);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.

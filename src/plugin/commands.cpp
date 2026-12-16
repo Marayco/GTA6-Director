@@ -39,6 +39,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/notices.h"
+#include "plugin/population.h"
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
 #include "plugin/record.h"
@@ -723,7 +724,24 @@ const char* UnitsName(game::Units units) {
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
   const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> [heading] | "
-                            "game key <name> [milliseconds] | game fade [lift] | game notice [answer|on|off]";
+                            "game key <name> [milliseconds] | game fade [lift] | game notice [answer|on|off] | game people [on|off]";
+  // game people: whether the city's own people and traffic are held back (World > Game people,
+  // plugin/population.h) and what the sweeps took; on gives them back to the game, off holds them back.
+  if ((t.size() == 2 || (t.size() == 3 && (t[2] == "on" || t[2] == "off"))) && t[1] == "people") {
+    if (t.size() == 3) population::Hold(t[2] == "off");
+    const population::State now = population::Get();
+    return Reply()
+        .Bool("ok", true)
+        .Bool("held", now.held)
+        .Bool("working", now.working)
+        .U64("sweeps", now.sweeps)
+        .U64("people_gone", now.people_gone)
+        .U64("vehicles_gone", now.vehicles_gone)
+        .U64("last_people", static_cast<uint64_t>(now.last_people))
+        .U64("last_vehicles", static_cast<uint64_t>(now.last_vehicles))
+        .U64("last_seen", static_cast<uint64_t>(now.last_seen))
+        .Done();
+  }
   // game notice: whether one of the game's full-screen notices is up (plugin/notices.h), and what the
   // watch did about it. game notice answer: it is answered now, whoever has the keys; the reply comes
   // when the scripts run again, when the picture turned out to be no notice, or when its keys went
@@ -1137,6 +1155,98 @@ std::string ActorCommand(const Tokens& t) {
   return protocol::Error(usage);
 }
 
+// scene scan: what the game's own lists around the person's character hold, vehicles and people, with
+// their models, places, distances and who drives each vehicle. Read only.
+std::string SceneCommand(const Tokens& t) {
+  if (t.size() != 2 || t[1] != "scan") return protocol::Error("usage: scene scan");
+  struct Seen {
+    game::Entity entity;
+    uint64_t model = 0;
+    float at[3] = {};
+    float metres = 0;
+    uint64_t driver = 0;      // a vehicle's: the model of the ped at its wheel
+    uint32_t driver_kind = 0; // and how the game counts it among its population
+    bool in_vehicle = false;  // a person's
+    uint32_t kind = 0;        // how the game counts it among its population (game::PopulationOf)
+  };
+  std::vector<Seen> cars, people;
+  bool cars_read = false, people_read = false;
+  uint64_t last_vehicle = 0;
+  std::string error;
+  if (!script_tick::Run(
+          [&] {
+            const game::Entity player = game::Player();
+            float me[3] = {};
+            if (!game::Where(player, me, nullptr)) return;
+            last_vehicle = game::LastVehicle().b;
+            std::vector<game::Entity> found;
+            for (const bool vehicles : {true, false}) {
+              const bool read = game::Nearby(player, vehicles, &found);
+              (vehicles ? cars_read : people_read) = read;
+              for (const game::Entity& entity : found) {
+                if (!game::Exists(entity)) continue;
+                Seen seen;
+                seen.entity = entity;
+                seen.model = game::ModelOf(entity);
+                seen.kind = game::PopulationOf(entity);
+                if (!(vehicles ? game::Origin(entity, seen.at) : game::Where(entity, seen.at, nullptr))) continue;
+                seen.metres = std::hypot(seen.at[0] - me[0], seen.at[1] - me[1], seen.at[2] - me[2]);
+                if (vehicles) {
+                  const game::Entity driver = game::InSeat(entity, -1);
+                  if (driver.valid()) {
+                    seen.driver = game::ModelOf(driver);
+                    seen.driver_kind = game::PopulationOf(driver);
+                  }
+                } else {
+                  seen.in_vehicle = game::VehicleOf(entity).valid();
+                }
+                (vehicles ? cars : people).push_back(seen);
+              }
+            }
+          },
+          kTickWaitMs, &error)) {
+    return protocol::Error(error);
+  }
+  const auto named = [](uint64_t key, bool vehicle) -> std::string {
+    if (key == 0) return "";
+    if (vehicle) {
+      for (const VehicleKind& kind : vehicles::Kinds()) {
+        std::string model;
+        uint32_t preset = 0;
+        if (CityVehicle(kind.path, &model, &preset) && preset == 0 && ModelKey(model) == key) return model;
+      }
+      return "";
+    }
+    for (const cast_list::Kind& kind : cast_list::All()) {
+      if (ModelKey(kind.model) == key) return kind.model;
+    }
+    return "";
+  };
+  const auto list = [&](const std::vector<Seen>& seen, bool vehicles) {
+    std::string out = "[";
+    for (const Seen& one : seen) {
+      if (out.size() > 1) out.push_back(',');
+      Reply reply;
+      reply.Addr("entity_b", one.entity.b).Addr("model", one.model).Str("name", named(one.model, vehicles)).Raw("at", Floats(one.at, 3)).Raw("metres", Number(one.metres)).U64("kind", one.kind);
+      if (vehicles) {
+        reply.Addr("driver", one.driver).Str("driver_name", named(one.driver, false)).U64("driver_kind", one.driver_kind);
+      } else {
+        reply.Bool("in_vehicle", one.in_vehicle);
+      }
+      out += reply.Done();
+    }
+    return out + "]";
+  };
+  return Reply()
+      .Bool("ok", true)
+      .Bool("vehicles_read", cars_read)
+      .Bool("people_read", people_read)
+      .Addr("last_vehicle_b", last_vehicle)
+      .Raw("vehicles", list(cars, true))
+      .Raw("people", list(people, false))
+      .Done();
+}
+
 std::string VehiclesReply() {
   const vehicles::Making making = vehicles::State();
   std::string list = "[";
@@ -1425,6 +1535,7 @@ std::string RecordCommand(const Tokens& t) {
       .U64("ticks", s.ticks)
       .U64("body", s.body)
       .U64("car", s.car)
+      .U64("others", s.others)
       .U64("actor", static_cast<uint64_t>(director::TakeActor()))
       .Bool("free_camera", free_camera::Get().on)
       .Done();
@@ -2466,6 +2577,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "cam") return CamCommand(t);
   if (name == "actor") return ActorCommand(t);
   if (name == "car") return CarCommand(t);
+  if (name == "scene") return SceneCommand(t);
   if (name == "look") return LookCommand(t);
   if (name == "freecam") return FreeCamCommand(t);
   if (name == "record") return RecordCommand(t);

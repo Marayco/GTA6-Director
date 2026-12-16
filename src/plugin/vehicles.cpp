@@ -63,6 +63,7 @@ struct Ask {
   float mark[3] = {};
   float heading = 0;
   uint64_t tag = 0;
+  bool ghost = false;   // made out of the scene (Make)
 };
 
 struct Kept {
@@ -79,6 +80,7 @@ struct Kept {
   bool driven = false;    // on a drive (Go) or the person's (Release, Adopt): not held on its mark
   bool adopted = false;   // the game's own, which the person drove: let go, never taken out
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
+  bool ghost = false;     // out of the scene (SetGhost)
   bool has_going = false;
   Going going;
   bool was_moving = false;
@@ -469,7 +471,19 @@ void Step(float seconds) {
           kept.vehicle.width = width;
           if (floor > 0.05f && floor < 5.0f) kept.vehicle.floor = floor;
         }
-        Drop(&kept);
+        if (ask.ghost) {
+          // Out of the scene: stood on its mark where it would rest, held, seen by nothing and hitting
+          // nothing, so it needs no clear place (two passers-by recorded queued on one spot).
+          kept.ghost = true;
+          game::Freeze(entity, true);
+          game::Collides(entity, false);
+          game::Show(entity, false);
+          Stand(kept.vehicle, kept.vehicle.floor > 0 ? kept.vehicle.floor : kRestGuess);
+          kept.vehicle.settled = true;
+          kept.put_at = -1;
+        } else {
+          Drop(&kept);
+        }
         g_fleet.push_back(kept);
         Done(false, "", ask.tag);
         log::Line("vehicles: %s is vehicle %llu (made in %d frames; %.2f m long, %.2f m wide, its origin %.2f m over its floor)",
@@ -554,7 +568,7 @@ void Init() {
 
 const std::vector<VehicleKind>& Kinds() { return g_kinds; }
 
-bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error) {
+bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error, bool ghost) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -570,6 +584,7 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   for (int i = 0; i < 3; ++i) ask.mark[i] = mark[i];
   ask.heading = heading;
   ask.tag = tag;
+  ask.ghost = ghost;
   g_failures.erase(tag);
   g_asks.push_back(ask);
   g_making.waiting = g_asks.size();
@@ -806,7 +821,26 @@ bool SetVisible(uint64_t id, bool visible) {
     if (kept.vehicle.visible != visible) {
       kept.vehicle.visible = visible;
       const natives::Entity entity = kept.vehicle.entity;
-      script_tick::Post([entity, visible] { game::Show(entity, visible); });
+      const bool shown = visible && !kept.ghost;
+      script_tick::Post([entity, shown] { game::Show(entity, shown); });
+    }
+    return true;
+  }
+  return false;
+}
+
+bool SetGhost(uint64_t id, bool gone) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (kept.ghost != gone) {
+      kept.ghost = gone;
+      const natives::Entity entity = kept.vehicle.entity;
+      const bool shown = kept.vehicle.visible && !gone;
+      script_tick::Post([entity, gone, shown] {
+        game::Collides(entity, !gone);
+        game::Show(entity, shown);
+      });
     }
     return true;
   }

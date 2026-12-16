@@ -23,6 +23,7 @@ struct Actor {
   float heading = 0;
   float position[3] = {};     // where the game has it now, at the feet
   bool visible = true;
+  bool ghost = false;         // out of the scene (SetGhost)
   bool there = false;         // the game still has it
 };
 
@@ -48,6 +49,10 @@ bool Find(uint64_t id, Actor* out);
 // A new mark. False for an actor there is none of.
 bool Move(uint64_t id, const float place[3], float heading);
 bool SetVisible(uint64_t id, bool visible);
+// Out of the scene without leaving it, on foot (a passer-by of a recording outside its take,
+// core/recorded_scene.h): not drawn, met by nothing, held where it stands; and back, drawn as SetVisible
+// has it. Its invincibility is left as it was.
+bool SetGhost(uint64_t id, bool gone);
 // Takes it out of the game. Done on the next tick.
 bool Remove(uint64_t id);
 // Takes every ped out, on the script thread, waiting for it (the plugin is leaving).
