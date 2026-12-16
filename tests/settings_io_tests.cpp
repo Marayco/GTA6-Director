@@ -275,6 +275,25 @@ void TestTheMissionIsHeldOnlyWhenAsked() {
   CHECK(!Read(R"({"format": "gta6-director-settings", "hold_mission": "yes"})").hold_mission);
 }
 
+// The game's notices are answered unless the person says no (World > Answer the game's notices), and
+// what they said is kept.
+void TestTheNoticesAreAnsweredUnlessSwitchedOff() {
+  const Settings defaults;
+  CHECK(defaults.answer_notices);
+  bool ok = false;
+  CHECK(Read(SettingsToText(defaults), &ok).answer_notices);
+  CHECK(ok);
+  Settings off;
+  off.answer_notices = false;
+  const std::string text = SettingsToText(off);
+  CHECK(text.find("\"answer_notices\": false") != std::string::npos);
+  CHECK(!Read(text, &ok).answer_notices);
+  CHECK(ok);
+  // A file from before the setting, or one that says something else than yes or no: answered.
+  CHECK(Read(R"({"format": "gta6-director-settings", "version": 1})").answer_notices);
+  CHECK(Read(R"({"format": "gta6-director-settings", "answer_notices": "no"})").answer_notices);
+}
+
 // The Actor page's Perform section folds away: open at first, and folded it stays folded the next time.
 void TestPerformStaysFolded() {
   const Settings defaults;
@@ -477,6 +496,7 @@ int main() {
   TestHowRTurnsActorsComesBack();
   TestTheCatalogsPreviewComesBack();
   TestTheMissionIsHeldOnlyWhenAsked();
+  TestTheNoticesAreAnsweredUnlessSwitchedOff();
   TestPerformStaysFolded();
   TestTheExportsChoicesComeBack();
   TestTheStillsChoicesComeBack();

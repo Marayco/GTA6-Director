@@ -42,6 +42,10 @@ struct Settings {
   // that has the player's character is ended and not started again. Off unless the person asks:
   // the mission only comes back when the save is loaded.
   bool hold_mission = false;
+  // The game's full-screen notices ("Couldn't autosave") are answered by the director while the editor
+  // has the game's keys (core/game_notice.h; World > Answer the game's notices). On unless the person
+  // says no: a notice stops the game's scripts, and a film that plays, until its key is pressed.
+  bool answer_notices = true;
   // The Actor page's Perform section is unfolded; folded, only its title (and Stop) is there.
   bool perform_open = true;
   // The last choices of File > Export video (core/export_settings.h), "export" in the file.

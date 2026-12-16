@@ -1125,6 +1125,30 @@ class LabHost : public ui::Host {
     now.wish = now.held = settings_.hold_mission;
     return now;
   }
+  // "world-notice": the stand-in's game shows a full-screen notice now and then; one is up. Answering
+  // takes it away (the stand-in's "keys" take at once): by itself when the person wants that, and when
+  // the chip's button asks.
+  bool notices_can_ = false;
+  mutable bool notice_up_ = false;
+  mutable uint64_t notices_answered_ = 0;
+  int notice_asks_ = 0;          // times the editor asked for the notice to be answered
+  ui::NoticeNow NoticeState() const override {
+    ui::NoticeNow now;
+    now.can = notices_can_;
+    now.wish = settings_.answer_notices;
+    if (notice_up_ && now.wish) {
+      notice_up_ = false;
+      ++notices_answered_;
+    }
+    now.up = notice_up_;
+    now.answered = notices_answered_;
+    return now;
+  }
+  void AnswerNotice() override {
+    ++notice_asks_;
+    if (notice_up_) ++notices_answered_;
+    notice_up_ = false;
+  }
   int outfits_ = 0;              // the stand-in's people each have this many outfits to choose from
   int own_outfit_ = 0;           // the one the person's own character wears; 0 as the game dressed it
   ui::OutfitNow Outfit(int item) const override {
@@ -1606,6 +1630,17 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "world-level-refused") host->clear_refused_ = true;
   // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
   if (state == "world-mission") host->mission_can_ = true;
+  // "world-notice": the game shows notices, one is up, and the person has answering switched off (so
+  // the chip has its button). "world-notice-answered": answering is on, as it is at first.
+  if (state == "world-notice" || state == "world-notice-answered") {
+    host->notices_can_ = host->notice_up_ = true;
+    if (state == "world-notice") {
+      Settings quiet = host->GetSettings();
+      quiet.answer_notices = false;
+      std::string ignored;
+      host->SetSettings(quiet, &ignored);
+    }
+  }
   // "world-outfits", "actor-outfits": the stand-in's people have five outfits each to choose from.
   if (state == "world-outfits" || state == "actor-outfits") host->outfits_ = 5;
   // "world-level-calm": the calm stage switched on before the editor's first frame, as a command does.
@@ -2715,6 +2750,10 @@ int wmain(int argc, wchar_t** argv) {
             lights += now_text;
           }
           std::printf("\"lights\":[%s],", lights.c_str());
+          // The game's notices: whether one is up, how often the editor asked for its answer, how many went.
+          std::printf("\"notice_up\":%s,\"notice_asks\":%d,\"notices_answered\":%d,\"answer_notices\":%s,",
+                      flag(host.notice_up_), host.notice_asks_, static_cast<int>(host.notices_answered_),
+                      flag(host.GetSettings().answer_notices));
           // The look's keys, by channel: each a frame and its value.
           std::string look_keys;
           for (int i = 0; i < kLookChannelCount; ++i) {

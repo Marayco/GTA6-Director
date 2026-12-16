@@ -33,6 +33,7 @@
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
+#include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/pipe_server.h"
 #include "plugin/record.h"
@@ -151,6 +152,7 @@ DWORD WINAPI Worker(LPVOID) {
   }
   game_input::Init(game);
   free_camera::Init(game);
+  notices::Init(game);
 
   const bool served = RunPipeServer(context.pid, [&context](const std::string& line, bool* stop) {
     return Execute(context, line, stop);
@@ -162,6 +164,8 @@ DWORD WINAPI Worker(LPVOID) {
   bool clean = true;
   // The free camera first: the flight ends, the game has its camera, its input and its cursor back,
   // and the editor is down.
+  Leaving("the notices' watch");
+  notices::Shutdown();
   Leaving("the free camera");
   free_camera::Shutdown();
   Leaving("the film");

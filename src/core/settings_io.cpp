@@ -65,6 +65,7 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("turn_follows_mouse", json::Value::Bool(settings.turn_follows_mouse));
   root.Set("catalog_preview", json::Value::Bool(settings.catalog_preview));
   root.Set("hold_mission", json::Value::Bool(settings.hold_mission));
+  root.Set("answer_notices", json::Value::Bool(settings.answer_notices));
   root.Set("perform_open", json::Value::Bool(settings.perform_open));
   root.Set("export", ExportSettingsValue(settings.video));
   root.Set("still", StillSettingsValue(settings.still));
@@ -121,6 +122,7 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     read.catalog_preview = preview->as_bool();
   }
   if (const json::Value* hold = root.Find("hold_mission"); hold && hold->is_bool()) read.hold_mission = hold->as_bool();
+  if (const json::Value* answer = root.Find("answer_notices"); answer && answer->is_bool()) read.answer_notices = answer->as_bool();
   if (const json::Value* perform = root.Find("perform_open"); perform && perform->is_bool()) {
     read.perform_open = perform->as_bool();
   }

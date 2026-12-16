@@ -310,6 +310,16 @@ struct MissionNow {
   bool held = false;   // it is held now (not while a mission is still being ended)
 };
 
+// One of the game's full-screen notices (Host::NoticeState): it stops the game's scripts, and a film
+// that plays, until its key is pressed.
+struct NoticeNow {
+  bool can = false;        // the game has such notices and the host can answer them
+  bool up = false;         // one is in the picture now
+  bool answering = false;  // the host is pressing its keys
+  bool wish = false;       // the person wants them answered without being asked (Settings::answer_notices)
+  uint64_t answered = 0;   // notices that went after a key of the host's
+};
+
 // The level's own soldiers taken away (Host::ClearState): enemies, friends and bystanders, for
 // good; a level loaded again brings them back. The film's actors stay.
 struct ClearNow {
@@ -455,6 +465,10 @@ class Host {
   // The game's mission: held, it is ended and not started again, so no cutscene, objective or
   // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
+  // The game's full-screen notices: whether one is up, and its answer when the person asks for it
+  // (the keys the notice wants, pressed for the game by the host).
+  virtual NoticeNow NoticeState() const { return {}; }
+  virtual void AnswerNotice() {}
   // The outfits of an actor of the film, by its item; with item 0, of the person's own character.
   // An actor's choice is the film's (Item::outfit), and the host dresses its person by it.
   virtual OutfitNow Outfit(int item) const { return {}; }
@@ -1279,11 +1293,17 @@ class DirectorUi {
   void DrawSpeedRamp();
   void DrawClearLevel();
   void DrawMissionHold();
+  void DrawNoticeSwitch();
+  // The chip over the picture while a notice of the game's is up (notice_ui.cpp; boxes "notice:chip",
+  // "notice:button", and "notice:switch" for the World page's); returns where the next chip under it goes.
+  float DrawNoticeChip(ImDrawList* list, float y, float chip_height);
   // An outfit choice: a list of them, and a step back and forth under it. True, with the choice,
   // when the person chose another. `who` names whose it is in the tips.
   bool OutfitRows(const char* id, const OutfitNow& now, int current, const std::string& who, int* chosen);
   void DrawOwnOutfit();
   Rect outfit_rect_;
+  uint64_t notices_answered_ = 0;      // Host::NoticeState's count when last told of
+  bool notices_counted_ = false;
   Rect mission_rect_;                  // World > Level's mission button in the last frame; empty when not drawn
   Rect clear_rect_;                    // the button in the last frame; empty when it was not drawn
   bool clear_armed_ = false;           // clicked once: the next click on it takes them away

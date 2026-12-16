@@ -2236,6 +2236,8 @@ void DirectorUi::DrawPicture() {
                   color::kText, label.c_str());
     center_chip_y = chip_max.y + px(6);
   }
+  // A notice of the game's over its picture, which stops its scripts (notice_ui.cpp).
+  center_chip_y = DrawNoticeChip(list, center_chip_y, chip_height);
 
   // While a side of the window is dragged: the size the picture is being given, in the middle.
   if (window_.resizing && window_.resize_width > 0) {

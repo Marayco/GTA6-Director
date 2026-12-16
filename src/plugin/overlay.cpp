@@ -2563,7 +2563,9 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
     }
   }
   std::unique_lock<std::mutex> lock(g_measure_mutex);
-  if (g_measure_phase == 1) {
+  // One frame is read at a time: a still, a video's frame, the notices' watch and `frame save` wait for
+  // their turn (each reads within one frame) instead of failing on one another.
+  if (!g_measure_done.wait_for(lock, std::chrono::milliseconds(3000), [] { return g_measure_phase == 0; })) {
     *error = "a measurement is under way";
     return false;
   }
@@ -2579,20 +2581,22 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   const int phase = g_measure_phase;
   g_measure_phase = 0;
   g_measure_wanted.store(false);
+  bool ok = false;
   if (!answered) {
     *error = "no frame was presented within 3 s";
-    return false;
-  }
-  if (phase != 2) {
+  } else if (phase != 2) {
     *error = g_measure_error;
-    return false;
+  } else {
+    *out = g_measure;
+    if (pixels) *pixels = std::move(g_measure_pixels);
+    if (deep) *deep = std::move(g_measure_deep_pixels);
+    ok = true;
   }
-  *out = g_measure;
-  if (pixels) *pixels = std::move(g_measure_pixels);
-  if (deep) *deep = std::move(g_measure_deep_pixels);
   g_measure_pixels.clear();
   g_measure_deep_pixels.clear();
-  return true;
+  // The next reader waiting for its turn takes it once this lock is let go.
+  g_measure_done.notify_all();
+  return ok;
 }
 
 }  // namespace

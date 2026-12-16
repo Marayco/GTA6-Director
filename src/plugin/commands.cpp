@@ -38,6 +38,7 @@
 #include "plugin/looks.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
+#include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
 #include "plugin/record.h"
@@ -722,7 +723,47 @@ const char* UnitsName(game::Units units) {
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
   const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> [heading] | "
-                            "game key <name> [milliseconds] | game fade [lift]";
+                            "game key <name> [milliseconds] | game fade [lift] | game notice [answer|on|off]";
+  // game notice: whether one of the game's full-screen notices is up (plugin/notices.h), and what the
+  // watch did about it. game notice answer: it is answered now, whoever has the keys; the reply comes
+  // when the scripts run again, when the picture turned out to be no notice, or when its keys went
+  // once round. game notice on|off: whether the watch answers by itself (Settings::answer_notices).
+  if ((t.size() == 2 || (t.size() == 3 && (t[2] == "answer" || t[2] == "on" || t[2] == "off"))) && t[1] == "notice") {
+    if (t.size() == 3 && t[2] != "answer") {
+      Settings next = keys::Get();
+      next.answer_notices = t[2] == "on";
+      std::string error;
+      if (!keys::Set(next, &error)) return protocol::Error(error);
+    } else if (t.size() == 3) {
+      const uint64_t looks = notices::Get().looks;
+      notices::Answer();
+      const ULONGLONG until = GetTickCount64() + 14000;
+      while (GetTickCount64() < until) {
+        Sleep(250);
+        const script_tick::State tick = script_tick::Get();
+        if (tick.age_ms >= 0 && tick.age_ms < 1000) break;
+        const notices::State now = notices::Get();
+        if (now.looks > looks && !now.answering) break;
+      }
+    }
+    const notices::State now = notices::Get();
+    const script_tick::State tick = script_tick::Get();
+    return Reply()
+        .Bool("ok", true)
+        .Bool("watching", now.watching)
+        .Bool("up", now.up)
+        .Bool("answering", now.answering)
+        .Bool("gave_up", now.gave_up)
+        .Bool("wish", now.wish)
+        .Bool("may", now.may)
+        .U64("tried", static_cast<uint64_t>(now.tried))
+        .U64("answered", now.answered)
+        .U64("looks", now.looks)
+        .U64("seen", now.seen)
+        .Str("last_key", now.last_key)
+        .Raw("scripts_age_ms", Number(static_cast<float>(tick.age_ms)))
+        .Done();
+  }
   // game key: a key held down for the game with nobody at the keyboard (plugin/game_input.h Press): R
   // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
   if ((t.size() == 3 || t.size() == 4) && t[1] == "key") {

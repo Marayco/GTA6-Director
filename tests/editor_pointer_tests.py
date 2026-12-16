@@ -578,6 +578,53 @@ def test_the_catalogs_cards() -> None:
           and abs(rows_in_view(grown) - rows) < 0.05)
 
 
+def test_a_notice_of_the_games() -> None:
+    # GTA VI puts a notice over the whole picture now and then ("Couldn't autosave") and stops its scripts,
+    # and a film that plays, until a key is pressed. The director answers it; where the person switched that off, a
+    # chip over
+    # the picture offers to.
+    def boxes(result: dict) -> dict:
+        return result.get("boxes") or {}
+
+    def rect(result: dict, name: str) -> tuple:
+        x, y, w, h = boxes(result).get(name) or [0, 0, 0, 0]
+        return (x, y, x + w, y + h)
+
+    plain = lab("wait; wait", state="world")
+    check("no chip and no switch where the game shows no such notices",
+          "notice:chip" not in boxes(plain) and "notice:switch" not in boxes(plain))
+
+    up = lab("wait; wait", state="world-notice")
+    chip, button = rect(up, "notice:chip"), rect(up, "notice:button")
+    check("a notice that is up and not answered has its chip over the picture",
+          up.get("notice_up") is True and within(chip, box(up, "monitor_at")))
+    check("the chip stands in the middle of the picture's width",
+          abs((chip[0] + chip[2]) / 2 - (box(up, "monitor_at")[0] + box(up, "monitor_at")[2]) / 2) <= 1.5)
+    check("with its button inside it", within(button, chip) and button[2] - button[0] > 40)
+    asked = lab(f"wait; move {(button[0] + button[2]) / 2:.0f},{(button[1] + button[3]) / 2:.0f}; down; up; wait; wait",
+                state="world-notice")
+    check("a click on Answer it asks the game once, and the chip goes with the notice",
+          asked.get("notice_asks") == 1 and asked.get("notice_up") is False and "notice:chip" not in boxes(asked))
+    check("and the editor says that it was answered", "was answered" in asked.get("said", ""))
+
+    # Answering is on at first: the notice goes without a click, and the editor tells of it once.
+    by_itself = lab("wait; wait; wait", state="world-notice-answered")
+    check("answered by itself where the person did not switch it off",
+          by_itself.get("answer_notices") is True and by_itself.get("notice_up") is False
+          and by_itself.get("notice_asks") == 0 and by_itself.get("notices_answered") == 1
+          and "notice:chip" not in boxes(by_itself))
+
+    # The switch is on the World page, at its end.
+    reach = "move 1400,400; wheel -12; wait; wait"
+    page = lab(reach, state="world-notice-answered")
+    switch = rect(page, "notice:switch")
+    check("the World page has the notices' switch", within(switch, box(page, "properties_at")) and switch[2] - switch[0] > 150)
+    off = lab(f"{reach}; move {(switch[0] + switch[2]) / 2:.0f},{(switch[1] + switch[3]) / 2:.0f}; down; up; wait; wait",
+              state="world-notice-answered")
+    check("a click on it switches answering off, and says so",
+          off.get("answer_notices") is False and "left alone" in off.get("said", ""))
+
+
 def test_removing_the_levels_soldiers() -> None:
     # The World page is longer than its panel at this size, and its buttons stand at its end: the
     # wheel brings them up, as a person would (the gate of 2026-12-15 clicked the timeline instead,
@@ -2916,7 +2963,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

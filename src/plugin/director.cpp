@@ -61,6 +61,7 @@
 #include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/mission.h"
+#include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
@@ -1253,6 +1254,17 @@ class GtaHost : public ui::Host {
     now.held = now.wish && state.held;
     return now;
   }
+  ui::NoticeNow NoticeState() const override {
+    const notices::State state = notices::Get();
+    ui::NoticeNow now;
+    now.can = state.watching;
+    now.up = state.up;
+    now.answering = state.answering;
+    now.wish = state.wish;
+    now.answered = state.answered;
+    return now;
+  }
+  void AnswerNotice() override { notices::Answer(); }
   // The stage: the game's scenes (plugin/scenes.h). There are no cues of a level here: every scene
   // is in the animation browser, and the Actor page keeps only the button that stops one.
   ui::StageNow StageState() const override {
