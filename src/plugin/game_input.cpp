@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/key_reads.h"
 #include "plugin/fly.h"
 #include "plugin/log.h"
 #include "xhook/core/types.hpp"
@@ -189,25 +190,48 @@ BOOL WINAPI OnGetCursorPos(POINT* point) {
   return g_import[kGameWhere].Original<WhereFn>()(point);
 }
 
-// GetAsyncKeyState: no key and no mouse button is down while blocked; a key the director presses for
-// the game is down, block or no block.
+// Whether the game's window is really in front, asked at most every 50 ms during a press (the host
+// reads a few hundred keys a frame): the low bit is the answer, the rest when it was asked.
+std::atomic<ULONGLONG> g_front_known{0};
+
+bool GameReallyInFront() {
+  const ULONGLONG now = GetTickCount64();
+  const ULONGLONG known = g_front_known.load(std::memory_order_acquire);
+  if (known != 0 && now - (known >> 1) < 50) return (known & 1) != 0;
+  const bool front = GameInFront();
+  g_front_known.store((now << 1) | (front ? 1 : 0), std::memory_order_release);
+  return front;
+}
+
+// GetAsyncKeyState (core/key_reads.h): a key the director presses for the game is down, block or no
+// block; no key and no mouse button is down while blocked, nor while the director presses one and the
+// game's window is not really in front (the machine's keys are then the person's, in another program).
 template <int I>
 SHORT WINAPI OnKeyState(int virtual_key) {
   Inside inside;
   g_key_reads.fetch_add(1, std::memory_order_relaxed);
+  bool pressed = false;
   if (virtual_key > 0 && virtual_key < 256) {
     const ULONGLONG until = g_pressed_until[virtual_key].load(std::memory_order_acquire);
     if (until != 0) {
       if (GetTickCount64() < until) {
-        g_pressed_reads.fetch_add(1, std::memory_order_relaxed);
-        return static_cast<SHORT>(0x8000);
+        pressed = true;
+      } else {
+        g_pressed_until[virtual_key].store(0, std::memory_order_release);
       }
-      g_pressed_until[virtual_key].store(0, std::memory_order_release);
     }
   }
-  if (g_blocked.load(std::memory_order_acquire)) {
-    g_key_reads_kept.fetch_add(1, std::memory_order_relaxed);
-    return 0;
+  const bool blocked = g_blocked.load(std::memory_order_acquire);
+  const bool pressing = !pressed && !blocked && Pressing();
+  switch (AnswerKeyRead(pressed, blocked, pressing, pressing && GameReallyInFront())) {
+    case KeyRead::kDown:
+      g_pressed_reads.fetch_add(1, std::memory_order_relaxed);
+      return static_cast<SHORT>(0x8000);
+    case KeyRead::kUp:
+      g_key_reads_kept.fetch_add(1, std::memory_order_relaxed);
+      return 0;
+    case KeyRead::kKeyboard:
+      break;
   }
   return g_import[I].Original<KeyFn>()(virtual_key);
 }

@@ -63,8 +63,9 @@ void Block(bool on);
 // Presses a key for the game with nobody at the keyboard: for `milliseconds` the host's own key
 // reads answer that this key is down, whether the game's input is held back or not, and its
 // question for the window in front is answered with the game's own (it reads no key otherwise),
-// while its cursor calls are kept from the cursor. The machine's keyboard and the window really in
-// front are not touched. False with the reason when the reads cannot be
+// while its cursor calls are kept from the cursor; any other key it asks about is up unless the game's
+// window is really in front (the keyboard is then the person's, in another program: core/key_reads.h).
+// The machine's keyboard and the window really in front are not touched. False with the reason when the reads cannot be
 // routed. PressedReads: how many of the host's reads were answered so.
 bool Press(int virtual_key, uint32_t milliseconds, std::string* error);
 uint64_t PressedReads();

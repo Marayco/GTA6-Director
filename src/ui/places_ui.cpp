@@ -173,7 +173,9 @@ void DirectorUi::DrawPlaces() {
     const float rows_y = content.y + search_h + px(8);
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
-    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false, ImGuiWindowFlags_NoBackground);
+    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    SmoothScrolling();
     ImGui::PopStyleVar();
     ImDrawList* rows = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();   // moves as it scrolls

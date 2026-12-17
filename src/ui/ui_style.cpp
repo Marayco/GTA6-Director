@@ -61,24 +61,29 @@ Fonts LoadFonts(ImGuiIO& io, float scale) {
   static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2013, 0x2014, 0x2026, 0x2026, 0};
   std::string path = FontPath("bahnschrift.ttf");
   if (path.empty()) path = FontPath("segoeui.ttf");
+  // The names at the head of a page or a window in a condensed grotesque, as Rockstar's own editor set
+  // its headings: Franklin Gothic Medium Cond, which Windows has; else as the rest.
+  std::string heading = FontPath("framdcn.ttf");
+  if (heading.empty()) heading = path;
 
   Fonts fonts;
-  const auto load = [&](float size) -> ImFont* {
+  const auto load = [&](const std::string& file, float size) -> ImFont* {
     ImFontConfig config;
     config.OversampleH = 2;
     config.OversampleV = 2;
     config.PixelSnapH = true;
     const float pixels = std::round(size * scale);
-    if (!path.empty()) {
-      if (ImFont* font = io.Fonts->AddFontFromFileTTF(path.c_str(), pixels, &config, ranges)) return font;
+    if (!file.empty()) {
+      if (ImFont* font = io.Fonts->AddFontFromFileTTF(file.c_str(), pixels, &config, ranges)) return font;
     }
     config.SizePixels = pixels;
     return io.Fonts->AddFontDefault(&config);
   };
-  fonts.body = load(15.0f);
-  fonts.caption = load(13.0f);
-  fonts.title = load(19.0f);
-  fonts.display = load(30.0f);
+  const bool condensed = heading != path;
+  fonts.body = load(path, 15.0f);
+  fonts.caption = load(path, 13.0f);
+  fonts.title = load(heading, condensed ? 21.0f : 19.0f);   // a condensed face set a little larger reads as large
+  fonts.display = load(heading, condensed ? 33.0f : 30.0f);
   io.FontDefault = fonts.body;
   return fonts;
 }
@@ -90,16 +95,16 @@ void ApplyStyle(float scale) {
   style.WindowBorderSize = 0;
   style.WindowRounding = 0;
   style.ChildBorderSize = 0;
-  style.PopupRounding = 8;
+  style.PopupRounding = 4;
   style.FramePadding = ImVec2(8, 5);
-  style.FrameRounding = 5;
+  style.FrameRounding = 3;
   style.FrameBorderSize = 0;
   style.ItemSpacing = ImVec2(8, 6);
   style.ItemInnerSpacing = ImVec2(6, 4);
   style.ScrollbarSize = 10;
-  style.ScrollbarRounding = 5;
+  style.ScrollbarRounding = 2;
   style.GrabMinSize = 10;
-  style.GrabRounding = 3;
+  style.GrabRounding = 2;
   style.DisabledAlpha = 1.0f;   // the editor dims locked controls itself, all of them alike
   style.ScaleAllSizes(scale);
   // ScaleAllSizes leaves border widths alone. The rim of popups and tooltips is a seam like
@@ -112,7 +117,7 @@ void ApplyStyle(float scale) {
   c[ImGuiCol_TextDisabled] = v(color::kTextFaint);
   c[ImGuiCol_WindowBg] = v(color::kPanel);
   c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-  c[ImGuiCol_PopupBg] = v(Hex(0x2B2B2B));
+  c[ImGuiCol_PopupBg] = v(Hex(0x242424));
   c[ImGuiCol_Border] = v(color::kSeam);
   c[ImGuiCol_FrameBg] = v(color::kInset);
   c[ImGuiCol_FrameBgHovered] = v(color::kInsetHover);
@@ -203,7 +208,7 @@ void Raised(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, ImU32 top,
 
 void Recessed(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, ImU32 fill, ImDrawFlags flags) {
   // Light on the lip under the recess, then the seam, then the floor.
-  list->AddRectFilled(ImVec2(min.x, min.y + g_pixel), ImVec2(max.x, max.y + g_pixel), IM_COL32(255, 255, 255, 15), rounding, flags);
+  list->AddRectFilled(ImVec2(min.x, min.y + g_pixel), ImVec2(max.x, max.y + g_pixel), IM_COL32(255, 255, 255, 8), rounding, flags);
   list->AddRectFilled(min, max, color::kSeam, rounding, flags);
   const ImVec2 a(min.x + g_pixel, min.y + g_pixel);
   const ImVec2 b(max.x - g_pixel, max.y - g_pixel);
@@ -216,7 +221,7 @@ void Recessed(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, ImU32 fi
     const ImDrawFlags all = (flags & ImDrawFlags_RoundCornersMask_) == 0 ? ImDrawFlags_RoundCornersAll : flags;
     ImDrawFlags top = all & ImDrawFlags_RoundCornersTop;
     if (top == 0) top = ImDrawFlags_RoundCornersNone;
-    FillV(list, a, ImVec2(b.x, a.y + band), Shade(fill, 0.42f), fill, inner, top);
+    FillV(list, a, ImVec2(b.x, a.y + band), Shade(fill, 0.7f), fill, inner, top);
   }
 }
 
@@ -337,6 +342,21 @@ void EdgeShadow(ImDrawList* list, ImVec2 min, ImVec2 max, Side side, uint32_t al
         break;
     }
   }
+}
+
+void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float rounding) {
+  if (max.x <= min.x || max.y <= min.y) return;
+  // A feather about a pixel and a half wide around a core a little inside the strip: two fainter passes
+  // under it, the outer one past its edge.
+  const float soft = std::max(1.0f, g_scale);
+  const auto grown = [&](float by, uint32_t alpha) {
+    list->AddRectFilled(ImVec2(min.x - by, min.y - by), ImVec2(max.x + by, max.y + by), WithAlpha(tape, alpha), std::max(0.0f, rounding + by));
+  };
+  grown(soft * 0.9f, 38);
+  grown(soft * 0.3f, 110);
+  const float inset = std::min(soft * 0.3f, (max.x - min.x) * 0.25f);
+  FillV(list, ImVec2(min.x + inset, min.y + inset), ImVec2(max.x - inset, max.y - inset), Shade(tape, 1.08f), Shade(tape, 0.88f),
+        std::max(0.0f, rounding - inset));
 }
 
 void Glass(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, uint32_t alpha) {

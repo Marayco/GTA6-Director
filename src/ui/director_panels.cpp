@@ -45,11 +45,6 @@ bool TitleField(const char* id, std::string* text, ImVec2 pos, float width, floa
   return changed;
 }
 
-// A strip of mark tape: lit from above like everything else.
-void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float rounding) {
-  FillV(list, min, max, Shade(tape, 1.12f), Shade(tape, 0.82f), rounding);
-}
-
 // A panel body: shaded from the top, with a seam along the side that faces the picture.
 void PanelBody(ImDrawList* list, const Rect& panel, bool seam_right) {
   FillV(list, Min(panel), Max(panel), color::kPanelTop, color::kPanelBottom);
@@ -275,7 +270,8 @@ void DirectorUi::DrawOutliner() {
 
   ImGui::SetCursorScreenPos(Min(panel));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-  ImGui::BeginChild("##outliner", ImVec2(panel.w - Pixel(), panel.h), false);   // clear of the seam
+  ImGui::BeginChild("##outliner", ImVec2(panel.w - Pixel(), panel.h), false, ImGuiWindowFlags_NoScrollWithMouse);   // clear of the seam
+  SmoothScrolling();
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float width = ImGui::GetContentRegionAvail().x;
   const int fps = std::max(1, doc_->film().fps);
@@ -653,7 +649,8 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
     // hovered or shown.
     if (tabs[i].page == Page::Actor || tabs[i].page == Page::Vehicle) {
       if (const int tape = TabTint(tabs[i].page == Page::Vehicle); tape >= 0) {
-        colour = Tape(tape, static_cast<uint32_t>(std::lround(190.0f + 65.0f * std::max(hover[i], lit))));
+        // Toward a grey as light, so the word is tinted rather than coloured.
+        colour = Blend(Tape(tape, static_cast<uint32_t>(std::lround(190.0f + 65.0f * std::max(hover[i], lit)))), Hex(0xB4B4B4), 0.45f);
       }
     }
     // Centred in its cell. A strip narrower than its words cuts them short rather than letting
@@ -800,7 +797,6 @@ bool DirectorUi::SliderField(const char* label, float* value, float low, float h
   if (t > 0) {
     const ImVec2 lit_max(groove_min.x + std::max(groove_h, (groove_max.x - groove_min.x) * t), groove_max.y);
     const ImU32 lit = active ? color::Accent() : hovered ? color::kText : color::kTextDim;
-    if (active) Glow(list, groove_min, lit_max, groove_h * 0.5f, px(4), color::Accent(), 60);
     list->AddRectFilled(groove_min, lit_max, lit, groove_h * 0.5f);
   }
   list->AddText(fonts_.body, fonts_.body->FontSize,
@@ -830,15 +826,12 @@ bool DirectorUi::ToggleField(const char* label, bool* value) {
   const float on = Eased(ImGui::GetItemID(), *value ? 1.0f : 0.0f, 0.14f);
   ImGui::PopID();
   ImDrawList* list = ImGui::GetWindowDrawList();
-  // A slot with a knob in it. On, the slot is lit.
-  if (on > 0.004f) Glow(list, sw_min, sw_max, height * 0.5f, px(5), color::Accent(), static_cast<uint32_t>(45.0f * on));
+  // A slot with a knob in it. On, the slot is lit; no halo around it, and no shine on the knob.
   Recessed(list, sw_min, sw_max, height * 0.5f, Blend(color::kInset, Shade(color::Accent(), 0.78f), on));
   const float radius = height * 0.5f - px(3);
   const ImVec2 knob(sw_min.x + height * 0.5f + (sw_max.x - sw_min.x - height) * on, sw_min.y + height * 0.5f);
-  list->AddCircleFilled(ImVec2(knob.x, knob.y + px(1)), radius + Pixel(), Hex(0x000000, 130), 24);
+  list->AddCircleFilled(knob, radius + Pixel(), Hex(0x000000, 90), 24);
   list->AddCircleFilled(knob, radius, Blend(hovered ? Hex(0xC4C4C4) : Hex(0xA6A6A6), Hex(0xF4F4F4), on), 24);
-  list->AddCircleFilled(ImVec2(knob.x, knob.y - radius * 0.35f), radius * 0.45f,
-                        Hex(0xFFFFFF, static_cast<uint32_t>(40.0f + 30.0f * on)), 16);
   list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(sw_max.x + px(10), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
                 color::kTextDim, *value ? "On" : "Off");
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
@@ -2504,7 +2497,8 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
     const ImVec2 list_at = ImGui::GetCursorScreenPos();
     cues_at_ = Rect{list_at.x, list_at.y, row_width_, height};
   }
-  ImGui::BeginChild("##cues", ImVec2(row_width_, height), false);
+  ImGui::BeginChild("##cues", ImVec2(row_width_, height), false, ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
   ImDrawList* rows = ImGui::GetWindowDrawList();
   const float plus = px(24);
   NameCues(cues);
@@ -2591,7 +2585,8 @@ void DirectorUi::DrawProperties() {
 
   ImGui::SetCursorScreenPos(ImVec2(panel.x + Pixel(), top));   // clear of the seam
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-  ImGui::BeginChild("##properties", ImVec2(panel.w - Pixel(), panel.bottom() - top), false);
+  ImGui::BeginChild("##properties", ImVec2(panel.w - Pixel(), panel.bottom() - top), false, ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
   ImDrawList* page_list = ImGui::GetWindowDrawList();
   const int page_first = page_list->VtxBuffer.Size;
   row_width_ = panel.w - Pixel() - pad * 2 - (ImGui::GetScrollMaxY() > 0 ? ImGui::GetStyle().ScrollbarSize : 0.0f);
@@ -2928,7 +2923,8 @@ void DirectorUi::DrawTimeline() {
   const float rows_height = area.bottom() - rows_top;
   ImGui::SetCursorScreenPos(ImVec2(area.x, rows_top));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-  ImGui::BeginChild("##tracks", ImVec2(area.w, rows_height), false);
+  ImGui::BeginChild("##tracks", ImVec2(area.w, rows_height), false, ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
   ImDrawList* rows = ImGui::GetWindowDrawList();
   const float row = px(30);
   const ImVec2 mouse = ImGui::GetIO().MousePos;

@@ -26,11 +26,6 @@ constexpr double kPickReadSeconds = 0.5;    // read again this often while picki
 constexpr float kMarkerReach = 0.022f;      // of the picture's height, around a marker
 constexpr float kFrameMetres = 3.0f;        // a double click brings the camera this far from the light
 
-// A strip of mark tape, as the outliner's other rows have (director_panels.cpp).
-void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float rounding) {
-  FillV(list, min, max, Shade(tape, 1.12f), Shade(tape, 0.82f), rounding);
-}
-
 std::string LightDistance(float metres) {
   if (metres < 0) return {};
   return metres < 10.0f ? Format("%.1f m", metres) : Format("%.0f m", metres);

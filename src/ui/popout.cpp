@@ -93,9 +93,9 @@ bool DirectorUi::BeginPopOut(const char* id, const char* title, ImVec2 first_siz
   ImDrawList* list = ImGui::GetWindowDrawList();
   // It floats: its shadow falls on the workspace around it.
   list->PushClipRect(ImVec2(0, 0), ImVec2(in_->width, in_->height), false);
-  SoftShadowOutside(list, min, max, px(11), px(30), 205);
+  SoftShadowOutside(list, min, max, px(6), px(30), 115);
   list->PopClipRect();
-  Raised(list, min, max, px(11), Hex(0x2E2E2E), Hex(0x232323));
+  Raised(list, min, max, px(6), Hex(0x272727), Hex(0x212121));
 
   // The title strip: what it is, and the way to close it.
   const float strip = px(46);

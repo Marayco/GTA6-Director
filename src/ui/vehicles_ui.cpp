@@ -90,11 +90,6 @@ bool SamePaths(const std::vector<Drive>& a, const std::vector<Drive>& b) {
   return true;
 }
 
-// A strip of mark tape, as the outliner's other rows have.
-void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float rounding) {
-  FillV(list, min, max, Shade(tape, 1.12f), Shade(tape, 0.82f), rounding);
-}
-
 }  // namespace
 
 int DirectorUi::ShownVehicle() const {
@@ -486,8 +481,9 @@ void DirectorUi::DrawVehiclePicker() {
     // A bar wide enough to take hold of.
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
     ImGui::BeginChild("##vehicle-models", ImVec2(inner, rows_h), false,
-                      ImGuiWindowFlags_NoBackground |
-                          (count > rows_shown ? 0 : ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse));
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse |
+                          (count > rows_shown ? 0 : ImGuiWindowFlags_NoScrollbar));
+    SmoothScrolling();
     ImGui::PopStyleVar();
     vehicle_models_rect_ = Rect{ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowSize().x, ImGui::GetWindowSize().y};
     {

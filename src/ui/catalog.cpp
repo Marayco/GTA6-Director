@@ -280,8 +280,8 @@ void DirectorUi::DrawCatalog() {
     ImGui::SetCursorScreenPos(ImVec2(content.x - gap, content.y - gap));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(6));
     ImGui::BeginChild("##cards", ImVec2(scrolls ? gap + inner + px(11) : cards_w + gap * 2, cards_h + gap * 2), false,
-                      ImGuiWindowFlags_NoBackground |
-                          (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse));
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse | (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
+    SmoothScrolling();
     ImGui::PopStyleVar();
     ImDrawList* cards = ImGui::GetWindowDrawList();
     const ImVec2 first_card(ImGui::GetCursorScreenPos().x + gap, ImGui::GetCursorScreenPos().y + gap);   // moves as it scrolls
@@ -305,7 +305,6 @@ void DirectorUi::DrawCatalog() {
       const bool is_chosen = i == catalog_index_;
       if (is_chosen) catalog_chosen_ = Rect{min.x, min.y, card_w, card_h};
       const float lit = Eased(card, is_chosen ? 1.0f : hovered ? 0.5f : 0.0f, 0.1f);
-      if (is_chosen) Glow(cards, min, max, px(6), px(9), color::Accent(), 70);
       Recessed(cards, min, max, px(6), Hex(0x141414));
       const ImVec2 face_min(min.x + Pixel(), min.y + Pixel());
       const ImVec2 face_max(max.x - Pixel(), max.y - Pixel());
@@ -629,7 +628,9 @@ void DirectorUi::DrawCatalogList(bool first) {
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
     // A bar wide enough to take hold of.
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
-    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false, ImGuiWindowFlags_NoBackground);
+    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    SmoothScrolling();
     ImGui::PopStyleVar();
     ImDrawList* rows = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();   // moves as it scrolls

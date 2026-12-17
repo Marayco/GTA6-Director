@@ -1328,6 +1328,15 @@ class DirectorUi {
   Rect vehicle_picker_rect_;             // where it stood in the last frame; empty while closed
   Rect vehicle_models_rect_;             // its list of models in the last frame; empty while closed
   float vehicle_models_scroll_ = 0;      // and how far that list was scrolled
+  // Each smoothly scrolling list's (SmoothScrolling): where it is shown, where the wheel sends it, what it
+  // was set to last, and the frame it was last drawn in.
+  struct SmoothScroll {
+    float shown = 0;
+    float target = 0;
+    float set = 0;
+    int frame = 0;
+  };
+  std::unordered_map<ImGuiID, SmoothScroll> smooth_scrolls_;
   std::map<int, Rect> vehicle_rows_;     // the outliner's vehicle rows in the last frame, by item
   int vehicle_tab_ = 0;                  // a VehicleGroup
   int vehicle_model_ = 0;                // of the tab's models
@@ -1482,6 +1491,11 @@ class DirectorUi {
   // `seconds`; the first time an id is asked for, it starts at its target, so nothing slides in
   // when it is first drawn. With the motions off (Settings > Editor), the target at once.
   float Eased(ImGuiID id, float target, float seconds = 0.12f);
+  // Called first thing in a list that scrolls (a child window made with ImGuiWindowFlags_NoScrollWithMouse,
+  // so that ImGui leaves the wheel to it): the wheel sets where the list is going and it glides there over
+  // kScrollSeconds, notches adding up. Its scroll bar, and a jump to a row, move it at once. With the motions off,
+  // at once.
+  void SmoothScrolling();
   void ForgetOldMotions();             // the motions no control has asked for in a while
   bool IconButton(const char* id, Icon icon, ImVec2 pos, float size, const std::string& tip,
                   const std::string& shortcut, bool active = false, ImU32 tint = 0);

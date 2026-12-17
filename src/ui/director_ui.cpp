@@ -1838,7 +1838,59 @@ float DirectorUi::Eased(ImGuiID id, float target, float seconds) {
   return motion.value;
 }
 
+namespace {
+
+// How long the wheel's glide takes to come most of the way (Approach).
+constexpr float kScrollSeconds = 0.14f;
+
+}  // namespace
+
+void DirectorUi::SmoothScrolling() {
+  ImGuiContext& g = *GImGui;
+  ImGuiWindow* window = g.CurrentWindow;
+  if (!window) return;
+  auto [it, fresh] = smooth_scrolls_.try_emplace(window->ID);
+  SmoothScroll& scroll = it->second;
+  const float now = window->Scroll.y;
+  const bool steady = !fresh && scroll.frame == motion_frame_ - 1;
+  scroll.frame = motion_frame_;
+  // New, back after a while, or moved by something else (its scroll bar, a jump to a row): it is where it is.
+  // ImGui puts a scroll on whole pixels, so what was set comes back up to a pixel lower.
+  if (!steady || std::fabs(now - scroll.set) > 1.5f) scroll.shown = scroll.target = now;
+  const ImGuiIO& io = g.IO;
+  // The window the wheel scrolls this frame, when it is one of the lists that scroll smoothly: the one under
+  // the pointer (or the one ImGui keeps the wheel on for a moment), else the nearest one around it that can
+  // scroll. None when one that ImGui scrolls itself comes first, or none can.
+  const auto wheel_window = [&]() -> ImGuiWindow* {
+    for (ImGuiWindow* at = g.WheelingWindow ? g.WheelingWindow : g.HoveredWindow; at; at = at->ParentWindow) {
+      const bool scrolls = at->ScrollMax.y > 0.0f;
+      if (scrolls && smooth_scrolls_.count(at->ID) != 0) return at;
+      if (scrolls && !(at->Flags & ImGuiWindowFlags_NoScrollWithMouse)) return nullptr;
+      if (!(at->Flags & ImGuiWindowFlags_ChildWindow)) return nullptr;
+    }
+    return nullptr;
+  };
+  if (io.MouseWheel != 0.0f && !io.KeyCtrl && wheel_window() == window) {
+    // As far a notch as ImGui's own: five lines, at most two thirds of what is in view.
+    const float step = std::floor(std::min(5.0f * window->CalcFontSize(), window->InnerRect.GetHeight() * 0.67f));
+    scroll.target -= io.MouseWheel * step;
+  }
+  scroll.target = std::max(0.0f, std::min(scroll.target, std::max(0.0f, window->ScrollMax.y)));
+  // A frame that takes no time (the lab's scripted steps) is there at once.
+  scroll.shown = settings_.motion && in_ && in_->dt > 0 ? Approach(scroll.shown, scroll.target, in_->dt, kScrollSeconds) : scroll.target;
+  if (std::fabs(scroll.target - scroll.shown) < 0.5f) scroll.shown = scroll.target;
+  if (std::fabs(scroll.shown - now) >= 0.5f) ImGui::SetScrollY(scroll.shown);
+  scroll.set = scroll.shown;
+}
+
 void DirectorUi::ForgetOldMotions() {
+  for (auto it = smooth_scrolls_.begin(); it != smooth_scrolls_.end();) {
+    if (motion_frame_ - it->second.frame > 2) {
+      it = smooth_scrolls_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   for (auto it = motions_.begin(); it != motions_.end();) {
     if (motion_frame_ - it->second.frame > 2) {
       it = motions_.erase(it);
@@ -2229,8 +2281,8 @@ void DirectorUi::DrawPicture() {
     const ImVec2 chip_min(monitor_.x + px(10), monitor_.y + px(10));
     const ImVec2 chip_max(chip_min.x + name_width + lens_width + px(26), chip_min.y + chip_height);
     Glass(list, chip_min, chip_max, px(5), 190);
-    list->AddRectFilled(ImVec2(chip_min.x + px(4), chip_min.y + px(4)), ImVec2(chip_min.x + px(7), chip_max.y - px(4)),
-                        Tape(camera->tape), px(1.5f));
+    TapeStrip(list, ImVec2(chip_min.x + px(4), chip_min.y + px(4)), ImVec2(chip_min.x + px(7), chip_max.y - px(4)), Tape(camera->tape),
+              px(1.5f));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(13), chip_min.y + px(5)),
                   color::kText, camera->name.c_str());
     if (lens[0]) {
@@ -2411,12 +2463,12 @@ void DirectorUi::DrawTopBar() {
   ImDrawList* list = ImGui::GetWindowDrawList();
   const Rect& bar = layout_.top;
   // The bar is the highest surface: it shades the panels under its lower edge.
-  EdgeShadow(list, ImVec2(bar.x, bar.bottom()), ImVec2(layout_.left.right(), bar.bottom() + px(9)), Side::Top, 90);
+  EdgeShadow(list, ImVec2(bar.x, bar.bottom()), ImVec2(layout_.left.right(), bar.bottom() + px(6)), Side::Top, 50);
   if (layout_.right.w > 0) {
-    EdgeShadow(list, ImVec2(layout_.right.x, bar.bottom()), ImVec2(bar.right(), bar.bottom() + px(9)), Side::Top, 90);
+    EdgeShadow(list, ImVec2(layout_.right.x, bar.bottom()), ImVec2(bar.right(), bar.bottom() + px(6)), Side::Top, 50);
   }
   FillV(list, Min(bar), Max(bar), color::kBarTop, color::kBarBottom);
-  HLine(list, bar.x, bar.right(), bar.y, IM_COL32(255, 255, 255, 20));
+  HLine(list, bar.x, bar.right(), bar.y, IM_COL32(255, 255, 255, 14));
   HLine(list, bar.x, bar.right(), bar.bottom() - Pixel(), color::kSeam);
 
   // The controls are 24 units high in the 32-unit bar and centred in it, as a native caption's
@@ -2997,8 +3049,8 @@ void DirectorUi::DrawPalette() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(11), px(34), 215);
-  Raised(list, panel_min, panel_max, px(11), Hex(0x323232), Hex(0x252525));
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
 
   // Query, in a field of its own.
   const ImVec2 field_min(panel_min.x + px(10), panel_min.y + px(10));
@@ -3129,8 +3181,8 @@ void DirectorUi::DrawShortcutSheet() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(11), px(34), 215);
-  Raised(list, panel_min, panel_max, px(11), Hex(0x323232), Hex(0x252525));
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel_min.x + px(20), panel_min.y + px(18)), color::kText,
                 "Keyboard shortcuts");
   const std::string close = "Esc or F1 closes";
@@ -3191,8 +3243,8 @@ void DirectorUi::DrawCloseQuestion() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(11), px(34), 215);
-  Raised(list, panel_min, panel_max, px(11), Hex(0x323232), Hex(0x252525));
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
   float y = panel_min.y + pad;
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel_min.x + pad, y), color::kText, title);
   y += fonts_.title->FontSize + px(10);

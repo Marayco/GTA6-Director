@@ -365,13 +365,15 @@ void DirectorUi::DrawAnimBrowser() {
 
     ImGui::SetCursorScreenPos(ImVec2(folders_min.x + px(4), folders_min.y + px(4)));
     ImGui::BeginChild("##folders", ImVec2(folders_max.x - folders_min.x - px(8), folders_max.y - folders_min.y - px(8)), false,
-                      ImGuiWindowFlags_NoBackground);
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    SmoothScrolling();
     DrawFolderTree(ImGui::GetContentRegionAvail().x);
     ImGui::EndChild();
 
     ImGui::SetCursorScreenPos(ImVec2(clips_min.x + px(4), clips_min.y + px(4)));
     ImGui::BeginChild("##clips", ImVec2(clips_max.x - clips_min.x - px(8), clips_max.y - clips_min.y - px(8)), false,
-                      ImGuiWindowFlags_NoBackground);
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    SmoothScrolling();
     if (browser_section_ <= kShelfFavourites) {
       DrawShelfRows(ImGui::GetContentRegionAvail().x);   // the shelf's: Favourites, Recent, Poses
     } else {

@@ -279,7 +279,8 @@ void DirectorUi::DrawKeysPage(const Rect& area) {
   Recessed(list, lane_min, lane_max, px(6), color::kInset);
   ImGui::SetCursorScreenPos(ImVec2(lane_min.x + px(6), lane_min.y + px(6)));
   ImGui::BeginChild("##keys", ImVec2(lane_max.x - lane_min.x - px(12), lane_max.y - lane_min.y - px(12)), false,
-                    ImGuiWindowFlags_NoBackground);
+                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
   const float width = ImGui::GetContentRegionAvail().x;
   ImDrawList* rows = ImGui::GetWindowDrawList();
   bool clicked_a_key = false;
@@ -511,7 +512,8 @@ bool DirectorUi::AccentField(const char* label, uint32_t* rgb) {
 
 void DirectorUi::DrawEditorPage(const Rect& area) {
   ImGui::SetCursorScreenPos(ImVec2(area.x, area.y));
-  ImGui::BeginChild("##editor-settings", ImVec2(area.w, area.h), false, ImGuiWindowFlags_NoBackground);
+  ImGui::BeginChild("##editor-settings", ImVec2(area.w, area.h), false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
   // The rows of the properties pages, at this page's width.
   const float page_width = row_width_;
   const float page_share = label_share_;

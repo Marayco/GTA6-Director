@@ -211,7 +211,8 @@ void DirectorUi::DrawFilmDialog() {
     } else {
       ImGui::SetCursorScreenPos(ImVec2(box_min.x + px(4), box_min.y + px(4)));
       ImGui::BeginChild("##films", ImVec2(box_max.x - box_min.x - px(8), box_max.y - box_min.y - px(8)), false,
-                        ImGuiWindowFlags_NoBackground);
+                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+      SmoothScrolling();
       ImDrawList* rows = ImGui::GetWindowDrawList();
       const float row_h = px(40);
       const float row_w = ImGui::GetContentRegionAvail().x;

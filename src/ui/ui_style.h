@@ -21,23 +21,23 @@ constexpr ImU32 Hex(uint32_t rgb, uint32_t alpha = 255) {
 // that something worked.
 //
 // The greys are levels of height, lowest first. Light comes from above, so a surface is
-// lighter the higher it sits.
+// lighter the higher it sits. A step darker since 2026-12-16.
 namespace color {
 // The accent, as SetAccent last made it (amber until then).
 ImU32 Accent();
 constexpr ImU32 kSeam = Hex(0x050505);         // the dark line where two surfaces meet
-constexpr ImU32 kWell = Hex(0x111111);         // the floor the picture stands on
-constexpr ImU32 kInset = Hex(0x141414);        // recessed: fields, lanes, the timecode display
-constexpr ImU32 kInsetHover = Hex(0x1B1B1B);
-constexpr ImU32 kBase = Hex(0x1A1A1A);         // the status bar, the ruler
-constexpr ImU32 kPanel = Hex(0x232323);        // panels, the middle of their shading
-constexpr ImU32 kPanelTop = Hex(0x282828);
-constexpr ImU32 kPanelBottom = Hex(0x1F1F1F);
-constexpr ImU32 kBarTop = Hex(0x303030);       // the top bar and the transport strip
-constexpr ImU32 kBarBottom = Hex(0x242424);
-constexpr ImU32 kRaised = Hex(0x2D2D2D);       // hovered rows
-constexpr ImU32 kLine = Hex(0x363636);         // separators
-constexpr ImU32 kLineStrong = Hex(0x4E4E4E);
+constexpr ImU32 kWell = Hex(0x0D0D0D);         // the floor the picture stands on
+constexpr ImU32 kInset = Hex(0x111111);        // recessed: fields, lanes, the timecode display
+constexpr ImU32 kInsetHover = Hex(0x181818);
+constexpr ImU32 kBase = Hex(0x161616);         // the status bar, the ruler
+constexpr ImU32 kPanel = Hex(0x1C1C1C);        // panels, the middle of their shading
+constexpr ImU32 kPanelTop = Hex(0x1F1F1F);
+constexpr ImU32 kPanelBottom = Hex(0x1A1A1A);
+constexpr ImU32 kBarTop = Hex(0x242424);       // the top bar and the transport strip
+constexpr ImU32 kBarBottom = Hex(0x1D1D1D);
+constexpr ImU32 kRaised = Hex(0x262626);       // hovered rows
+constexpr ImU32 kLine = Hex(0x2E2E2E);         // separators
+constexpr ImU32 kLineStrong = Hex(0x484848);
 constexpr ImU32 kWindowOutline = Hex(0x595959);       // the window's hairline while it is in front
 constexpr ImU32 kWindowOutlineAway = Hex(0x3C3C3C);   // and while another window is
 constexpr ImU32 kText = Hex(0xECECEC);
@@ -151,6 +151,10 @@ void Glow(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, float size, 
 // A shadow lying inside a rectangle against one of its sides and fading towards the other.
 enum class Side { Top, Bottom, Left, Right };
 void EdgeShadow(ImDrawList* list, ImVec2 min, ImVec2 max, Side side, uint32_t alpha);
+
+// A strip of mark tape (Tape), beside a name in a list, a track or a page: lit a little from above, its edges
+// a touch soft.
+void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float rounding);
 
 // Dark glass over the picture, for the few labels that sit on it.
 void Glass(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, uint32_t alpha);

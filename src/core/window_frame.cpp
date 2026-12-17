@@ -1,8 +1,7 @@
 #include "core/window_frame.h"
 
-#include <cmath>
-
 #include <algorithm>
+#include <cmath>
 
 namespace gta6d {
 namespace {
