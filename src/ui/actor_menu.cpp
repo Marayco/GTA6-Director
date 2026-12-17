@@ -154,6 +154,13 @@ void DirectorUi::DrawActorMenu() {
   NoteBox("menu:walk");
   MenuAction("record-take", "Record a take", false, host_->CanRecord());
   NoteBox("menu:take");
+  // A recording's actor: the film cut round where the playhead stands (core/trim.h), for all of the recording.
+  if (std::any_of(actor.walks.begin(), actor.walks.end(), [](const Walk& walk) { return !walk.take.empty(); })) {
+    MenuAction("trim-start", "Trim the film's start to here", false, doc_->playhead() > 0);
+    NoteBox("menu:trim-start");
+    MenuAction("trim-end", "Trim the film's end to here", false, doc_->playhead() < doc_->shot().length - 1);
+    NoteBox("menu:trim-end");
+  }
   ImGui::Separator();
   MenuAction("duplicate-actor", picks_.size() > 1 ? "Duplicate the picked actors" : "Duplicate");
   NoteBox("menu:duplicate");

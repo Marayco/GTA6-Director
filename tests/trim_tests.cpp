@@ -1,0 +1,319 @@
+#include <cmath>
+#include <vector>
+
+#include "check.h"
+#include "core/camera_path.h"
+#include "core/camera_track.h"
+#include "core/drive_plan.h"
+#include "core/film.h"
+#include "core/look_track.h"
+#include "core/trim.h"
+#include "core/walk_plan.h"
+
+using namespace gta6d;
+
+#define CHECK_NEAR(a, b, within) CHECK(std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= (within))
+
+// Trimming the film to a stretch: core/trim.h.
+
+namespace {
+
+constexpr int kFps = 60;
+
+// A take that goes 1 m a second along +x for `seconds`, a key every half second, facing 0.
+std::vector<BodyKey> StraightTake(double seconds) {
+  std::vector<BodyKey> take;
+  for (double t = 0; t <= seconds + 1e-9; t += 0.5) {
+    BodyKey key;
+    key.seconds = static_cast<float>(t);
+    key.place = {static_cast<float>(t), 0.0f, 0.0f};
+    key.heading = 0;
+    take.push_back(key);
+  }
+  return take;
+}
+
+Item Recorded(int id, double seconds) {
+  Item actor;
+  actor.id = id;
+  actor.kind = ItemKind::Actor;
+  actor.name = "Actor";
+  actor.marked = true;
+  Walk walk;
+  walk.start = 0;
+  walk.name = "Recording 1";
+  walk.take = StraightTake(seconds);
+  walk.jumps = {1.0f, 4.0f, 9.5f};
+  actor.walks.push_back(walk);
+  return actor;
+}
+
+Shot OneShot(int length) {
+  Shot shot;
+  shot.id = 1;
+  shot.name = "Shot";
+  shot.length = length;
+  return shot;
+}
+
+// The take is cut to the stretch: the actor stands at frame 0 where the take had him at the cut, and goes on from
+// there along the rest of it, at the same places at the same moments. Fails if he starts back at the take's first
+// place, or the take keeps the part cut away.
+void ATakeIsCutAndTheActorStartsWhereItHadHim() {
+  Shot shot = OneShot(600);
+  shot.items.push_back(Recorded(2, 10.0));
+  const GaitTable gaits = MeasuredGaits();
+  const Item before = shot.items[0];
+  CHECK(TrimShot(&shot, 120, 479, kFps, gaits));
+  CHECK(shot.length == 360);
+  const Item& actor = shot.items[0];
+  CHECK_NEAR(actor.position[0], 2.0, 1e-4);
+  CHECK(actor.walks.size() == 1);
+  CHECK(actor.walks[0].start == 0);
+  CHECK_NEAR(TakeSeconds(actor.walks[0].take), 6.0, 1e-4);
+  for (int frame = 0; frame < 360; frame += 30) {
+    const Stand now = StandOf(actor, frame, kFps, gaits);
+    const Stand then = StandOf(before, frame + 120, kFps, gaits);
+    CHECK_NEAR(now.position[0], then.position[0], 0.01);
+    CHECK_NEAR(now.position[2], then.position[2], 0.01);
+  }
+  // Its jumps in the stretch, on the new clock: the one at 1 s was cut away, 4 s is 2 s in, 9.5 s is past it.
+  CHECK(actor.walks[0].jumps.size() == 1);
+  CHECK_NEAR(actor.walks[0].jumps[0], 2.0, 1e-4);
+}
+
+// Cut only at its end, the actor's mark stays.
+void TrimmedAtTheEndTheMarkStays() {
+  Shot shot = OneShot(600);
+  shot.items.push_back(Recorded(2, 10.0));
+  CHECK(TrimShot(&shot, 0, 299, kFps, MeasuredGaits()));
+  CHECK(shot.length == 300);
+  CHECK_NEAR(shot.items[0].position[0], 0.0, 1e-6);
+  CHECK_NEAR(TakeSeconds(shot.items[0].walks[0].take), 5.0, 1e-3);
+}
+
+// A passer-by of the recording nowhere in the stretch goes from the film, and one riding only a vehicle that went
+// goes with it; one in the stretch stays.
+void APasserByOutOfTheStretchGoes() {
+  Shot shot = OneShot(600);
+  Item early = Recorded(2, 1.0);   // walks frames 0 to 60
+  early.passing = true;
+  Item late = Recorded(3, 1.0);
+  late.passing = true;
+  late.walks[0].start = 300;
+  Item car;
+  car.id = 4;
+  car.kind = ItemKind::Vehicle;
+  car.passing = true;
+  car.kit = "banshee";
+  Drive drive;
+  drive.start = 0;
+  drive.take = StraightTake(1.0);
+  car.drives.push_back(drive);
+  Item rider;
+  rider.id = 5;
+  rider.kind = ItemKind::Actor;
+  rider.passing = true;
+  rider.rides = 4;
+  shot.items = {early, late, car, rider};
+  CHECK(TrimShot(&shot, 120, 479, kFps, MeasuredGaits()));
+  CHECK(shot.items.size() == 1);
+  CHECK(shot.items[0].id == 3);
+  CHECK(shot.items[0].walks[0].start == 180);
+}
+
+// The gun of a recording and a death on the new clock. Fails if an aim or a shot is left at its old frame, or a
+// person killed before the stretch is alive in it.
+void TheGunAndTheDeadGoWithIt() {
+  Shot shot = OneShot(600);
+  Item shooter;
+  shooter.id = 2;
+  shooter.kind = ItemKind::Actor;
+  shooter.gun.held = {GunHeld{0, 111}, GunHeld{50, 222}, GunHeld{300, 333}, GunHeld{500, 444}};
+  shooter.gun.aims = {GunAim{100, 200, 7, {}}, GunAim{450, 520, 0, {}}};
+  shooter.gun.shots = {GunShot{110, 7, {}}, GunShot{150, 7, {}}, GunShot{470, 0, {}}};
+  Item dead_before;
+  dead_before.id = 3;
+  dead_before.kind = ItemKind::Actor;
+  dead_before.dies_at = 100;
+  Item dies_in;
+  dies_in.id = 4;
+  dies_in.kind = ItemKind::Actor;
+  dies_in.dies_at = 300;
+  Item dies_after;
+  dies_after.id = 5;
+  dies_after.kind = ItemKind::Actor;
+  dies_after.dies_at = 550;
+  shot.items = {shooter, dead_before, dies_in, dies_after};
+  CHECK(TrimShot(&shot, 120, 479, kFps, MeasuredGaits()));
+  const Gunplay& gun = shot.items[0].gun;
+  CHECK(gun.held.size() == 2);
+  CHECK(gun.held[0].frame == 0 && gun.held[0].weapon == 222);
+  CHECK(gun.held[1].frame == 180 && gun.held[1].weapon == 333);
+  CHECK(gun.aims.size() == 2);
+  CHECK(gun.aims[0].from == 0 && gun.aims[0].until == 80 && gun.aims[0].target == 7);
+  CHECK(gun.aims[1].from == 330 && gun.aims[1].until == 359);
+  CHECK(gun.shots.size() == 2);
+  CHECK(gun.shots[0].frame == 30 && gun.shots[1].frame == 350);
+  CHECK(shot.items[1].dies_at == 0);
+  CHECK(shot.items[2].dies_at == 180);
+  CHECK(shot.items[3].dies_at == -1);
+}
+
+// A camera's path cut on both sides keeps a key at each cut with the view it had there; a Player view keeps its
+// moments in the stretch, from frame 0.
+void CamerasKeepTheirPathOverTheStretch() {
+  Shot shot = OneShot(600);
+  Item camera;
+  camera.id = 2;
+  camera.kind = ItemKind::Camera;
+  camera.keys = {0, 300, 599};
+  CameraView a, b, c;
+  a.position[0] = 0;
+  b.position[0] = 30;
+  c.position[0] = 60;
+  b.yaw = 0.5f;
+  camera.views = {a, b, c};
+  Item player;
+  player.id = 3;
+  player.kind = ItemKind::Camera;
+  for (int frame = 0; frame < 600; frame += 2) {
+    PlayedView seen;
+    seen.frame = frame;
+    seen.position[0] = static_cast<float>(frame);
+    player.played.push_back(seen);
+  }
+  shot.items = {camera, player};
+  const CameraPath before = PathOf(shot.items[0], kFps);
+  CHECK(TrimShot(&shot, 121, 480, kFps, MeasuredGaits()));
+  const Item& cut = shot.items[0];
+  CHECK(cut.keys.size() == 3);
+  CHECK(cut.keys.front() == 0 && cut.keys[1] == 179 && cut.keys.back() == 359);
+  FlyPose pose;
+  float fov = 0;
+  CHECK(before.Sample(121.0f / kFps, &pose, &fov));
+  CHECK_NEAR(cut.views.front().position[0], pose.position[0], 1e-3);
+  CHECK(before.Sample(480.0f / kFps, &pose, &fov));
+  CHECK_NEAR(cut.views.back().position[0], pose.position[0], 1e-3);
+  const Item& view = shot.items[1];
+  CHECK(IsPlayerView(view));
+  CHECK(view.played.front().frame == 0.0);
+  CHECK_NEAR(view.played.front().position[0], 121.0, 1e-3);
+  CHECK(view.played.back().frame <= 359.0);
+  for (size_t i = 1; i < view.played.size(); ++i) CHECK(view.played[i].frame > view.played[i - 1].frame);
+}
+
+// Keyed values and a light's switches: a side cut away leaves a key at the cut with the value there.
+void KeysOfValuesAndLights() {
+  Shot shot = OneShot(600);
+  shot.brightness_keys = {LookKey{0, 0.0f, KeyEase::Linear}, LookKey{400, 1.0f, KeyEase::Linear}};
+  float at = 0;
+  SampleLookCurve(shot.brightness_keys, 100, &at);
+  Item light;
+  light.id = 2;
+  light.kind = ItemKind::Light;
+  light.light = LightKind::Own;
+  light.keys = {0, 50, 300};
+  light.switches = {1, 0, 1};
+  shot.items = {light};
+  CHECK(TrimShot(&shot, 100, 399, kFps, MeasuredGaits()));
+  CHECK(shot.brightness_keys.size() == 2);
+  CHECK(shot.brightness_keys[0].frame == 0);
+  CHECK_NEAR(shot.brightness_keys[0].value, at, 1e-4);
+  CHECK(shot.brightness_keys[1].frame == 299);
+  const Item& kept = shot.items[0];
+  CHECK(kept.keys.size() == 2 && kept.switches.size() == 2);
+  CHECK(kept.keys[0] == 0 && kept.switches[0] == 0);
+  CHECK(kept.keys[1] == 200 && kept.switches[1] == 1);
+}
+
+// Rides over before the stretch go; the next is the first.
+void RidesOverBeforeTheStretchGo() {
+  Shot shot = OneShot(600);
+  Item actor;
+  actor.id = 2;
+  actor.kind = ItemKind::Actor;
+  actor.rides = 9;
+  actor.rides_from = 50;
+  actor.rides_until = 100;
+  actor.later_rides = {Ride{8, 1, 200, -1}};
+  Item car;
+  car.id = 9;
+  car.kind = ItemKind::Vehicle;
+  Item other;
+  other.id = 8;
+  other.kind = ItemKind::Vehicle;
+  shot.items = {actor, car, other};
+  CHECK(TrimShot(&shot, 150, 599, kFps, MeasuredGaits()));
+  const Item& kept = shot.items[0];
+  CHECK(kept.rides == 8 && kept.seat == 1 && kept.rides_from == 50 && kept.rides_until == -1);
+  CHECK(kept.later_rides.empty());
+}
+
+// A recorded drive cut at its start: the vehicle stands at frame 0 where the drive had it.
+void ADriveIsCutAndTheVehicleStartsThere() {
+  Shot shot = OneShot(600);
+  Item car;
+  car.id = 2;
+  car.kind = ItemKind::Vehicle;
+  car.kit = "banshee";
+  Drive drive;
+  drive.start = 60;
+  drive.take = StraightTake(8.0);
+  car.drives.push_back(drive);
+  car.cues = {VehicleCue{100, VehicleCueKind::Explode}};
+  shot.items = {car};
+  CHECK(TrimShot(&shot, 180, 599, kFps, MeasuredGaits()));
+  const Item& kept = shot.items[0];
+  CHECK_NEAR(kept.position[0], 2.0, 1e-3);
+  CHECK(kept.drives.size() == 1 && kept.drives[0].start == 0);
+  CHECK_NEAR(TakeSeconds(kept.drives[0].take), 6.0, 1e-3);
+  CHECK(kept.cues.size() == 1 && kept.cues[0].frame == 0);
+}
+
+// A clip cut at its head begins later in its cue.
+void AClipCutAtItsHead() {
+  Shot shot = OneShot(600);
+  Item actor;
+  actor.id = 2;
+  actor.kind = ItemKind::Actor;
+  Clip clip;
+  clip.start = 100;
+  clip.length = 100;
+  clip.label = "scene";
+  actor.clips = {clip};
+  shot.items = {actor};
+  CHECK(TrimShot(&shot, 150, 599, kFps, MeasuredGaits()));
+  CHECK(shot.items[0].clips.size() == 1);
+  CHECK(shot.items[0].clips[0].start == 0 && shot.items[0].clips[0].length == 50);
+  CHECK(shot.items[0].clips[0].in == 50);
+}
+
+// What cannot be trimmed is left alone.
+void NothingToTrim() {
+  Shot shot = OneShot(600);
+  CHECK(!CanTrimShot(shot, 0, 599));
+  CHECK(!CanTrimShot(shot, 300, 300));
+  CHECK(!CanTrimShot(shot, 300, 200));
+  CHECK(!CanTrimShot(shot, -1, 200));
+  CHECK(!CanTrimShot(shot, 0, 600));
+  CHECK(CanTrimShot(shot, 0, 598));
+  CHECK(!TrimShot(&shot, 0, 599, kFps, MeasuredGaits()));
+  CHECK(shot.length == 600);
+}
+
+}  // namespace
+
+int main() {
+  ATakeIsCutAndTheActorStartsWhereItHadHim();
+  TrimmedAtTheEndTheMarkStays();
+  APasserByOutOfTheStretchGoes();
+  TheGunAndTheDeadGoWithIt();
+  CamerasKeepTheirPathOverTheStretch();
+  KeysOfValuesAndLights();
+  RidesOverBeforeTheStretchGo();
+  ADriveIsCutAndTheVehicleStartsThere();
+  AClipCutAtItsHead();
+  NothingToTrim();
+  return test::Finish("trim_tests");
+}

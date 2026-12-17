@@ -1,0 +1,22 @@
+#pragma once
+
+// Trimming the film to a stretch of it. After Effects' Trim Comp
+// to Work Area: the shot keeps its frames `first` to `last`, and `first` becomes its frame 0. Everything on the film's
+// clock goes with it: walks and takes, drives, the Player view, keys of cameras, lights and the look, the speed ramp,
+// clips, rides, a gun's weapons, aims and shots, deaths and explosions. A person or a vehicle that moved before
+// `first` stands at frame 0 where the film had it at `first`; a passer-by of a recording that is nowhere in the
+// stretch left goes from the film. A camera's or a value's keys cut away on one side leave a key at the cut with what
+// they made there, so the stretch kept looks as it did.
+
+#include "core/film.h"
+#include "core/walk_plan.h"
+
+namespace gta6d {
+
+// Whether the shot can be trimmed to frames `first` to `last`: 0 <= first < last < length, and not the whole shot.
+bool CanTrimShot(const Shot& shot, int first, int last);
+// Trims the shot to frames `first` to `last` (both kept) at `fps`. False, and nothing changes, when CanTrimShot is
+// false.
+bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits);
+
+}  // namespace gta6d

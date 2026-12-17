@@ -191,6 +191,10 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("workspace-out");
       MenuAction("workspace-clear", nullptr, false, settings_.video.range == ExportRange::Custom);
       ImGui::Separator();
+      MenuAction("trim-start", nullptr, false, doc_->playhead() > 0);
+      MenuAction("trim-end", nullptr, false, doc_->playhead() < doc_->shot().length - 1);
+      MenuAction("trim-work-area", nullptr, false, settings_.video.range == ExportRange::Custom && settings_.video.out > settings_.video.in);
+      ImGui::Separator();
       MenuAction("to-start");
       MenuAction("to-end");
       MenuAction("prev-key");

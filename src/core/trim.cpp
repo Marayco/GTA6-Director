@@ -1,0 +1,509 @@
+#include "core/trim.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "core/camera_path.h"
+#include "core/camera_track.h"
+#include "core/drive_plan.h"
+#include "core/own_light.h"
+
+namespace gta6d {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kSameMoment = 1e-6;   // seconds
+
+double Wrapped(double angle) {
+  while (angle > kPi) angle -= 2.0 * kPi;
+  while (angle < -kPi) angle += 2.0 * kPi;
+  return angle;
+}
+
+// A take's key at `seconds`, between the keys around it (headings the short way).
+BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
+  if (take.empty()) return BodyKey{};
+  if (seconds <= take.front().seconds) return take.front();
+  if (seconds >= take.back().seconds) return take.back();
+  size_t k = 0;
+  while (k + 2 < take.size() && take[k + 1].seconds <= seconds) ++k;
+  const BodyKey& a = take[k];
+  const BodyKey& b = take[k + 1];
+  const double span = static_cast<double>(b.seconds) - a.seconds;
+  const double f = span > 0 ? std::clamp((seconds - a.seconds) / span, 0.0, 1.0) : 1.0;
+  BodyKey key;
+  key.seconds = static_cast<float>(seconds);
+  for (int i = 0; i < 3; ++i) key.place[i] = static_cast<float>(a.place[i] + (static_cast<double>(b.place[i]) - a.place[i]) * f);
+  key.heading = static_cast<float>(Wrapped(a.heading + Wrapped(static_cast<double>(b.heading) - a.heading) * f));
+  key.pitch = static_cast<float>(Wrapped(a.pitch + Wrapped(static_cast<double>(b.pitch) - a.pitch) * f));
+  key.roll = static_cast<float>(Wrapped(a.roll + Wrapped(static_cast<double>(b.roll) - a.roll) * f));
+  return key;
+}
+
+// The part of a take from `from` to `to` seconds into it, its first key at `from` made the take's second 0.
+std::vector<BodyKey> CutTake(const std::vector<BodyKey>& take, double from, double to) {
+  std::vector<BodyKey> cut;
+  if (take.empty()) return cut;
+  const double end = TakeSeconds(take);
+  from = std::clamp(from, 0.0, end);
+  to = std::clamp(to, from, end);
+  cut.push_back(KeyAt(take, from));
+  for (const BodyKey& key : take) {
+    if (key.seconds > from + kSameMoment && key.seconds < to - kSameMoment) cut.push_back(key);
+  }
+  if (to > from + kSameMoment) cut.push_back(KeyAt(take, to));
+  for (BodyKey& key : cut) key.seconds = static_cast<float>(key.seconds - from);
+  return cut;
+}
+
+std::vector<float> CutJumps(const std::vector<float>& jumps, double from, double to) {
+  std::vector<float> cut;
+  for (float jump : jumps) {
+    if (jump >= from - kSameMoment && jump < to) cut.push_back(static_cast<float>(std::max(0.0, jump - from)));
+  }
+  return cut;
+}
+
+float Distance(const WalkPoint& a, const WalkPoint& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); }
+
+// A drawn path (no take) gone part of the way by `at`: the points it has passed are left out, so it goes on from
+// there to the next.
+std::vector<WalkPoint> PointsAhead(const std::vector<WalkPoint>& points, const WalkPoint& at) {
+  // points[first] is passed once `at` is nearer the point after it than points[first] is.
+  size_t first = 0;
+  while (first + 1 < points.size() && Distance(at, points[first + 1]) < Distance(points[first], points[first + 1])) ++first;
+  return std::vector<WalkPoint>(points.begin() + static_cast<std::ptrdiff_t>(first), points.end());
+}
+
+// Keys of a value (a look channel, a light's brightness or reach): those in [first, end) moved to the trimmed
+// clock; a side cut away leaves a key at the cut with what the curve made there.
+void TrimValueKeys(std::vector<LookKey>* keys, int first, int end) {
+  if (keys->empty()) return;
+  const bool cut_before = keys->front().frame < first;
+  const bool cut_after = keys->back().frame >= end;
+  float at_first = 0, at_last = 0;
+  SampleLookCurve(*keys, first, &at_first);
+  SampleLookCurve(*keys, end - 1, &at_last);
+  KeyEase ease_first = KeyEase::Smooth;
+  for (const LookKey& key : *keys) {
+    if (key.frame < first) ease_first = key.ease;
+  }
+  std::vector<LookKey> kept;
+  for (const LookKey& key : *keys) {
+    if (key.frame < first || key.frame >= end) continue;
+    LookKey moved = key;
+    moved.frame -= first;
+    kept.push_back(moved);
+  }
+  if (cut_before && (kept.empty() || kept.front().frame != 0)) kept.insert(kept.begin(), LookKey{0, at_first, ease_first});
+  if (cut_after && (kept.empty() || kept.back().frame != end - 1 - first)) kept.push_back(LookKey{end - 1 - first, at_last, KeyEase::Smooth});
+  *keys = kept;
+}
+
+// A light's colour keys: as values, but what lies between two colours is mixed channel by channel.
+void TrimColourKeys(Item* item, int first, int end) {
+  std::vector<LookKey>& keys = item->light_colour_keys;
+  if (keys.empty()) return;
+  const bool cut_before = keys.front().frame < first;
+  const bool cut_after = keys.back().frame >= end;
+  const float at_first = static_cast<float>(LightColourAt(*item, first));
+  const float at_last = static_cast<float>(LightColourAt(*item, end - 1));
+  std::vector<LookKey> kept;
+  for (const LookKey& key : keys) {
+    if (key.frame < first || key.frame >= end) continue;
+    LookKey moved = key;
+    moved.frame -= first;
+    kept.push_back(moved);
+  }
+  if (cut_before && (kept.empty() || kept.front().frame != 0)) kept.insert(kept.begin(), LookKey{0, at_first, KeyEase::Smooth});
+  if (cut_after && (kept.empty() || kept.back().frame != end - 1 - first)) kept.push_back(LookKey{end - 1 - first, at_last, KeyEase::Smooth});
+  keys = kept;
+}
+
+void TrimSpeedKeys(std::vector<SpeedKey>* keys, int first, int end) {
+  if (keys->empty()) return;
+  const bool cut_before = keys->front().frame < first;
+  const bool cut_after = keys->back().frame >= end;
+  const float at_first = SampleSpeedRamp(*keys, first);
+  const float at_last = SampleSpeedRamp(*keys, end - 1);
+  std::vector<SpeedKey> kept;
+  for (const SpeedKey& key : *keys) {
+    if (key.frame < first || key.frame >= end) continue;
+    SpeedKey moved = key;
+    moved.frame -= first;
+    kept.push_back(moved);
+  }
+  if (cut_before && (kept.empty() || kept.front().frame != 0)) kept.insert(kept.begin(), SpeedKey{0, at_first, KeyEase::Smooth});
+  if (cut_after && (kept.empty() || kept.back().frame != end - 1 - first)) kept.push_back(SpeedKey{end - 1 - first, at_last, KeyEase::Smooth});
+  *keys = kept;
+}
+
+// A camera's keys and their views; a Player view's moments.
+void TrimCamera(Item* camera, int first, int end, int fps) {
+  const CameraPath path = PathOf(*camera, fps);
+  const float rate = static_cast<float>(std::max(1, fps));
+  const auto view_at = [&](int frame, KeyEase ease, CameraView* view) {
+    FlyPose pose;
+    float fov = 0;
+    if (!path.Sample(static_cast<float>(frame) / rate, &pose, &fov)) return false;
+    *view = ViewOf(pose, fov);
+    view->ease = ease;
+    return true;
+  };
+  if (IsPlayerView(*camera)) {
+    std::vector<PlayedView> kept;
+    CameraView view;
+    const bool cut_before = camera->played.front().frame < first;
+    if (cut_before && view_at(first, KeyEase::Linear, &view)) {
+      PlayedView seen;
+      for (int i = 0; i < 3; ++i) seen.position[i] = view.position[i];
+      seen.yaw = view.yaw;
+      seen.pitch = view.pitch;
+      seen.roll = view.roll;
+      seen.fov = view.fov;
+      seen.frame = 0;
+      kept.push_back(seen);
+    }
+    for (const PlayedView& seen : camera->played) {
+      if (seen.frame < first || seen.frame > end - 1) continue;
+      PlayedView moved = seen;
+      moved.frame -= first;
+      if (!kept.empty() && moved.frame <= kept.back().frame) continue;
+      kept.push_back(moved);
+    }
+    camera->played = kept;
+    return;
+  }
+  const size_t count = std::min(camera->keys.size(), camera->views.size());
+  if (count == 0) {
+    std::vector<int> keys;
+    for (int key : camera->keys) {
+      if (key >= first && key < end) keys.push_back(key - first);
+    }
+    camera->keys = keys;
+    camera->views.clear();
+    return;
+  }
+  // A camera that watches or follows an actor keeps its keys' framings (anchored to where he stood): a key made at a
+  // cut would be in its own space, so only its keys inside are kept.
+  const bool own = camera->rig == CameraRig::Own;
+  const bool cut_before = camera->keys.front() < first;
+  const bool cut_after = camera->keys[count - 1] >= end;
+  KeyEase ease_before = KeyEase::Smooth;
+  for (size_t i = 0; i < count; ++i) {
+    if (camera->keys[i] < first) ease_before = camera->views[i].ease;
+  }
+  CameraView at_first, at_last;
+  const bool has_first = own && cut_before && view_at(first, ease_before, &at_first);
+  const bool has_last = own && cut_after && view_at(end - 1, KeyEase::Smooth, &at_last);
+  std::vector<int> keys;
+  std::vector<CameraView> views;
+  for (size_t i = 0; i < count; ++i) {
+    if (camera->keys[i] < first || camera->keys[i] >= end) continue;
+    keys.push_back(camera->keys[i] - first);
+    views.push_back(camera->views[i]);
+  }
+  if (has_first && (keys.empty() || keys.front() != 0)) {
+    keys.insert(keys.begin(), 0);
+    views.insert(views.begin(), at_first);
+  }
+  if (has_last && (keys.empty() || keys.back() != end - 1 - first)) {
+    keys.push_back(end - 1 - first);
+    views.push_back(at_last);
+  }
+  camera->keys = keys;
+  camera->views = views;
+}
+
+// A light's switches at its keys: the state it was left in before `first` is a key at 0.
+void TrimLight(Item* light, int first, int end) {
+  const size_t count = std::min(light->keys.size(), light->switches.size());
+  std::vector<int> keys;
+  std::vector<uint8_t> switches;
+  int before = -1;
+  for (size_t i = 0; i < count; ++i) {
+    if (light->keys[i] < first) before = light->switches[i];
+    if (light->keys[i] < first || light->keys[i] >= end) continue;
+    keys.push_back(light->keys[i] - first);
+    switches.push_back(light->switches[i]);
+  }
+  if (before >= 0 && (keys.empty() || keys.front() != 0)) {
+    keys.insert(keys.begin(), 0);
+    switches.insert(switches.begin(), static_cast<uint8_t>(before));
+  }
+  light->keys = keys;
+  light->switches = switches;
+  TrimValueKeys(&light->light_bright_keys, first, end);
+  TrimValueKeys(&light->light_reach_keys, first, end);
+  TrimColourKeys(light, first, end);
+}
+
+// An actor's walks; his mark becomes where the film has him at `first`.
+void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits) {
+  if (item->walks.empty()) return;
+  const double rate = static_cast<double>(std::max(1, fps));
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits);
+  const Stand stand = StandOf(*item, first, fps, gaits);
+  std::vector<Walk> kept;
+  for (size_t i = 0; i < item->walks.size() && i < blocks.size(); ++i) {
+    const Walk& walk = item->walks[i];
+    const WalkBlock& block = blocks[i];
+    const int block_end = block.start + block.frames;
+    if (block_end <= first || block.start >= end) continue;
+    Walk cut = walk;
+    if (IsTake(walk)) {
+      const double from = std::max(0.0, (first - block.start) / rate);
+      const double to = (end - block.start) / rate;
+      cut.take = CutTake(walk.take, from, to);
+      cut.jumps = CutJumps(walk.jumps, from, to);
+      if (cut.take.size() < 2) continue;
+    } else if (block.start < first) {
+      cut.points = PointsAhead(walk.points, stand.position);
+      // Its gait keys are frames after its start: the one it goes by at the cut is how it sets off.
+      const int gone = first - block.start;
+      std::vector<GaitKey> keys;
+      for (const GaitKey& key : walk.gait_keys) {
+        if (key.at <= gone) {
+          cut.gait = key.gait;
+        } else {
+          GaitKey moved = key;
+          moved.at -= gone;
+          keys.push_back(moved);
+        }
+      }
+      cut.gait_keys = keys;
+      if (cut.points.empty()) continue;
+    }
+    cut.start = std::max(block.start, first) - first;
+    kept.push_back(cut);
+  }
+  item->walks = kept;
+  if (first > 0) {
+    for (int i = 0; i < 3; ++i) item->position[i] = stand.position[i];
+    item->heading = static_cast<float>(stand.heading * 180.0 / kPi);
+    item->marked = true;
+  }
+}
+
+// A vehicle's drives; its mark becomes where the film has it at `first`.
+void TrimDrives(Item* item, int first, int end, int fps) {
+  if (item->drives.empty()) return;
+  const double rate = static_cast<double>(std::max(1, fps));
+  const std::vector<DriveBlock> blocks = DriveBlocks(*item, fps);
+  // Where it is at `first`: on the drive it is on then, or where the last drive before it left it.
+  WalkPoint place = MarkOf(*item);
+  float facing = MarkHeading(*item);
+  for (size_t i = 0; i < item->drives.size() && i < blocks.size(); ++i) {
+    const DriveBlock& block = blocks[i];
+    if (block.start >= first) break;
+    const Drive& drive = item->drives[i];
+    if (block.start + block.frames <= first) {
+      place = block.to;
+      facing = block.to_heading;
+    } else if (!drive.take.empty()) {
+      const OnPath on = TakeAt(drive.take, block.from, block.from_heading, (first - block.start) / rate);
+      place = on.position;
+      facing = on.heading;
+    } else {
+      // A drawn drive gone part of the way: about where its share of the time puts it along its points.
+      const double share = std::clamp(static_cast<double>(first - block.start) / std::max(1, block.frames), 0.0, 1.0);
+      const OnPath on = AlongPath(block.from, drive.points, block.metres * share);
+      place = on.position;
+      facing = on.heading;
+    }
+  }
+  std::vector<Drive> kept;
+  for (size_t i = 0; i < item->drives.size() && i < blocks.size(); ++i) {
+    const Drive& drive = item->drives[i];
+    const DriveBlock& block = blocks[i];
+    const int block_end = block.start + block.frames;
+    if (block_end <= first || block.start >= end) continue;
+    Drive cut = drive;
+    if (!drive.take.empty()) {
+      const double from = std::max(0.0, (first - block.start) / rate);
+      cut.take = CutTake(drive.take, from, (end - block.start) / rate);
+      if (cut.take.size() < 2) continue;
+    } else if (block.start < first) {
+      cut.points = PointsAhead(drive.points, place);
+      cut.rolling_start = true;   // it is under way at the cut
+      if (cut.points.empty()) continue;
+    }
+    cut.start = std::max(block.start, first) - first;
+    kept.push_back(cut);
+  }
+  item->drives = kept;
+  if (first > 0) {
+    for (int i = 0; i < 3; ++i) item->position[i] = place[i];
+    item->heading = static_cast<float>(facing * 180.0 / kPi);
+  }
+}
+
+// The rides of an actor: those over before `first` go, the rest move to the trimmed clock.
+void TrimRides(Item* item, int first, int end) {
+  if (item->rides == 0) return;
+  std::vector<Ride> all;
+  all.push_back(Ride{item->rides, item->seat, item->rides_from, item->rides_until});
+  all.insert(all.end(), item->later_rides.begin(), item->later_rides.end());
+  std::vector<Ride> kept;
+  for (Ride ride : all) {
+    if (ride.until >= 0 && ride.until <= first) continue;
+    if (ride.from >= end) continue;
+    ride.from = std::max(0, ride.from - first);
+    if (ride.until >= 0) ride.until -= first;
+    kept.push_back(ride);
+  }
+  item->later_rides.clear();
+  if (kept.empty()) {
+    item->rides = 0;
+    item->seat = 0;
+    item->rides_from = 0;
+    item->rides_until = -1;
+    return;
+  }
+  item->rides = kept.front().vehicle;
+  item->seat = kept.front().seat;
+  item->rides_from = kept.front().from;
+  item->rides_until = kept.front().until;
+  item->later_rides.assign(kept.begin() + 1, kept.end());
+}
+
+void TrimGun(Gunplay* gun, int first, int end) {
+  std::vector<GunHeld> held;
+  for (const GunHeld& h : gun->held) {
+    if (h.frame <= first) {
+      if (held.empty()) held.push_back(GunHeld{0, h.weapon});
+      else held.front().weapon = h.weapon;
+    } else if (h.frame < end) {
+      held.push_back(GunHeld{h.frame - first, h.weapon});
+    }
+  }
+  // Each another weapon than the one before.
+  std::vector<GunHeld> distinct;
+  for (const GunHeld& h : held) {
+    if (distinct.empty() || distinct.back().weapon != h.weapon) distinct.push_back(h);
+  }
+  gun->held = distinct;
+  std::vector<GunAim> aims;
+  for (GunAim aim : gun->aims) {
+    const int from = std::max(aim.from, first);
+    const int until = std::min(aim.until, end - 1);
+    if (until < from) continue;
+    aim.from = from - first;
+    aim.until = until - first;
+    aims.push_back(aim);
+  }
+  gun->aims = aims;
+  std::vector<GunShot> shots;
+  for (GunShot shot : gun->shots) {
+    if (shot.frame < first || shot.frame >= end) continue;
+    shot.frame -= first;
+    shots.push_back(shot);
+  }
+  gun->shots = shots;
+}
+
+void TrimClips(std::vector<Clip>* clips, int first, int end, int fps) {
+  std::vector<Clip> kept;
+  for (Clip clip : *clips) {
+    const int from = std::max(clip.start, first);
+    const int to = std::min(clip.start + clip.length, end);
+    if (to <= from) continue;
+    const int gone = from - clip.start;
+    if (gone > 0 && !clip.hold && !clip.reverse) {
+      clip.in += static_cast<int>(std::lround(gone * ClipSpeed(clip.speed) * 60.0 / std::max(1, fps)));
+    }
+    clip.start = from - first;
+    clip.length = to - from;
+    kept.push_back(clip);
+  }
+  *clips = kept;
+}
+
+void TrimFrames(std::vector<int>* frames, int first, int end) {
+  std::vector<int> kept;
+  for (int frame : *frames) {
+    if (frame >= first && frame < end) kept.push_back(frame - first);
+  }
+  *frames = kept;
+}
+
+}  // namespace
+
+bool CanTrimShot(const Shot& shot, int first, int last) {
+  return first >= 0 && last > first && last < shot.length && !(first == 0 && last == shot.length - 1);
+}
+
+bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits) {
+  if (!shot || !CanTrimShot(*shot, first, last)) return false;
+  const int end = last + 1;
+  for (Item& item : shot->items) {
+    switch (item.kind) {
+      case ItemKind::Camera:
+        TrimCamera(&item, first, end, fps);
+        break;
+      case ItemKind::Light:
+        TrimLight(&item, first, end);
+        break;
+      case ItemKind::Actor:
+        TrimWalks(&item, first, end, fps, gaits);
+        TrimRides(&item, first, end);
+        TrimGun(&item.gun, first, end);
+        if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
+        TrimFrames(&item.keys, first, end);
+        break;
+      case ItemKind::Vehicle: {
+        TrimDrives(&item, first, end, fps);
+        std::vector<VehicleCue> cues;
+        for (VehicleCue cue : item.cues) {
+          if (cue.frame >= end) continue;
+          cue.frame = std::max(0, cue.frame - first);
+          if (!cues.empty() && cues.back() == cue) continue;
+          cues.push_back(cue);
+        }
+        item.cues = cues;
+        if (item.spin_out >= 0) item.spin_out = item.spin_out >= end ? -1 : std::max(0, item.spin_out - first);
+        TrimFrames(&item.keys, first, end);
+        break;
+      }
+      case ItemKind::World:
+        TrimFrames(&item.keys, first, end);
+        break;
+    }
+    TrimClips(&item.clips, first, end, fps);
+  }
+  // A passer-by is in the scene only while one of its walks or drives plays (or the vehicle it rides is): one with
+  // nothing left in the stretch goes, and so does one riding only a vehicle that went.
+  std::set<int> gone;
+  for (bool changed = true; changed;) {
+    changed = false;
+    std::set<int> present;
+    for (const Item& item : shot->items) {
+      if (gone.count(item.id) == 0) present.insert(item.id);
+    }
+    for (const Item& item : shot->items) {
+      if (!item.passing || gone.count(item.id) != 0) continue;
+      const bool moves = !item.walks.empty() || !item.drives.empty();
+      const bool rides = item.rides != 0 && present.count(item.rides) != 0;
+      if (!moves && !rides) {
+        gone.insert(item.id);
+        changed = true;
+      }
+    }
+  }
+  shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
+                                   [&](const Item& item) { return gone.count(item.id) != 0; }),
+                    shot->items.end());
+  for (Item& item : shot->items) {
+    if (item.rides != 0 && gone.count(item.rides) != 0) TrimRides(&item, 0, 0);
+  }
+  for (LookChannel channel : {LookChannel::DofFocus, LookChannel::DofBlur, LookChannel::Exposure, LookChannel::Fade,
+                              LookChannel::Brightness, LookChannel::Sharpness, LookChannel::Vignette, LookChannel::Grain}) {
+    TrimValueKeys(&LookKeysOf(*shot, channel), first, end);
+  }
+  TrimSpeedKeys(&shot->speed_keys, first, end);
+  shot->length = end - first;
+  return true;
+}
+
+}  // namespace gta6d

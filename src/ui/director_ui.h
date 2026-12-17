@@ -1038,6 +1038,9 @@ class DirectorUi {
   ExportSource ExportSourceNow() const;
   uint64_t video_serial_ = 0;          // the last video whose outcome has been shown
   void SyncWorkspaceLoop();
+  // The film cut to frames `first` to `last` (core/trim.h), one undo step: Trim film start/end to the playhead, Trim
+  // film to work area.
+  void TrimFilm(int first, int last);
   void SetWorkspaceIn(int frame);
   void SetWorkspaceOut(int frame);
   void ClearWorkspace();

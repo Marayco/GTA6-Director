@@ -16,6 +16,7 @@
 #include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/vehicle_cue.h"
+#include "core/trim.h"
 #include "core/walk_plan.h"
 #include "core/window_frame.h"
 #include "imgui_internal.h"
@@ -71,7 +72,7 @@ float DirectorUi::px(float units) const { return std::round(units * s_); }
 
 void DirectorUi::BuildActions() {
   // An action's keys are the person's (Settings > Keys): ApplyKeys gives each action the keys of
-  // the keymap's binding of the same id. `key` and `mods` (1 Ctrl, 2 Shift) are its keys only if
+  // the keymap's binding of the same id. `key` and `mods` (1 Ctrl, 2 Shift, 4 Alt) are its keys only if
   // the keymap has no such binding.
   const auto add = [this](const char* id, const char* title, const char* group, ImGuiKey key, int mods,
                           bool repeat, std::function<void()> run) {
@@ -82,6 +83,7 @@ void DirectorUi::BuildActions() {
     action.chords[0].key = VkOfImGuiKey(key);
     action.chords[0].ctrl = (mods & 1) != 0;
     action.chords[0].shift = (mods & 2) != 0;
+    action.chords[0].alt = (mods & 4) != 0;
     action.repeat = repeat;
     action.run = std::move(run);
     actions_.push_back(std::move(action));
@@ -115,6 +117,18 @@ void DirectorUi::BuildActions() {
       [this] { SetWorkspaceOut(doc_->playhead()); });
   add("workspace-clear", "Clear workspace loop range", "Playback", ImGuiKey_None, 0, false,
       [this] { ClearWorkspace(); });
+  // Trimming the film (core/trim.h), with After Effects' keys for trimming a layer to the time: Alt+[ and Alt+].
+  add("trim-start", "Trim film start to playhead", "Playback", ImGuiKey_LeftBracket, 4, false,
+      [this] { TrimFilm(doc_->playhead(), doc_->shot().length - 1); });
+  add("trim-end", "Trim film end to playhead", "Playback", ImGuiKey_RightBracket, 4, false,
+      [this] { TrimFilm(0, doc_->playhead()); });
+  add("trim-work-area", "Trim film to work area", "Playback", ImGuiKey_None, 0, false, [this] {
+    if (settings_.video.range != ExportRange::Custom || settings_.video.out <= settings_.video.in) {
+      Notify("Set the work area first: I at its first frame, O at its last.", 2);
+      return;
+    }
+    TrimFilm(settings_.video.in, settings_.video.out);
+  });
   // In the game the director's keys (F3 here, N for freeze) are the free camera watcher's: the
   // overlay never gives them to the editor, so a key shown beside an action does one thing.
   add("cinematic", "Play cinematic", "Playback", ImGuiKey_F3, 0, false, [this] {
@@ -2406,6 +2420,30 @@ void DirectorUi::SyncWorkspaceLoop() {
   } else {
     doc_->ClearLoopRange();
   }
+}
+
+void DirectorUi::TrimFilm(int first, int last) {
+  const int fps = std::max(1, doc_->film().fps);
+  if (!CanTrimShot(doc_->shot(), first, last)) {
+    Notify(first == 0 && last >= doc_->shot().length - 1 ? "Nothing to trim: that is the whole film."
+                                                         : "Nothing to trim there.", 2);
+    return;
+  }
+  StopPlayback();
+  if (doc_->frozen()) doc_->Freeze(false);
+  const int playhead = doc_->playhead();
+  Shot* shot = doc_->EditShot("Trim film");
+  if (!shot || !TrimShot(shot, first, last, fps, MeasuredGaits())) return;
+  doc_->SetPlayhead(std::clamp(playhead - first, 0, last - first));
+  // The work area was in the old clock: what is left is the whole film now.
+  if (settings_.video.range == ExportRange::Custom) {
+    Settings next = settings_;
+    next.video.range = ExportRange::CameraKeys;
+    ChangeSettings(next);
+    SyncWorkspaceLoop();
+  }
+  Notify("Trimmed to " + FormatTimecode(first, fps) + " to " + FormatTimecode(last, fps) + ": the film is " +
+         FormatTimecode(last - first + 1, fps) + " long. Undo brings back the rest.");
 }
 
 void DirectorUi::SetWorkspaceIn(int frame) {
