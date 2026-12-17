@@ -142,6 +142,10 @@ bool SetSpeed(float speed, std::string* error);
 // False for a value out of that range.
 bool SetStillStep(float seconds);
 float StillStep();
+// How much of the world's time runs when the film makes a ped or vehicle while the world stands (so the game draws it):
+// 0 to 5 seconds.
+bool SetRevealSeconds(float seconds);
+float RevealSeconds();
 // The editor's knobs by name, for commands: what each is now, and whether the game can change it.
 struct KnobNow {
   std::string name;
@@ -186,6 +190,8 @@ State Get();
 bool SetPlayhead(int frame, std::string* error);
 // The timeline's Freeze at the playhead, or none (Document::Freeze).
 void Freeze(bool on);
+// Pauses a playing film; a standing one stays as it is (film pause).
+void Pause();
 bool Play(std::string* error);
 bool Unkey(int frame, std::string* error);
 bool SetLength(int frames, std::string* error);

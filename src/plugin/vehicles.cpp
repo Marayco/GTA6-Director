@@ -510,6 +510,8 @@ void Step(float seconds) {
   ++g_frame;
 
   if (g_ticket) {
+    // The ground there loaded: the game waits for it before it makes the vehicle.
+    if (g_frame % 10 == 0 && !g_asks.empty()) game::LoadCollisionAt(g_asks.front().mark);
     const spawn::Ticket ticket = spawn::Look(g_ticket, true);
     if (ticket.stage != spawn::Stage::kRunning) {
       g_ticket = 0;

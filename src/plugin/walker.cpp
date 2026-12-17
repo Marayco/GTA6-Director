@@ -1,5 +1,7 @@
 #include "plugin/walker.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 #include <mutex>
@@ -84,6 +86,8 @@ struct Going {
   RunPush push;                 // a runner behind its plan pushed along (core/game_walk.h)
   bool held_still = false;      // frozen where it is while the film is held (Hold)
   float face = NAN;             // the way its plan faces now (Steer); not a number when nobody said
+  float stalled = 0;            // seconds it has stood while its plan runs (before a corner it was sent to)
+  bool seen = true;             // the camera sees it (Seen)
 };
 
 // A jump the game has not begun within this (the ped could not) is over; and one that lasts longer.
@@ -100,6 +104,9 @@ constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 std::mutex g_mutex;
 std::vector<Going> g_going;
 bool g_hold = false;            // Hold: a paused or frozen film holds its walkers where they are
+bool g_keep = true;             // Keep: walkers are shifted onto their plans
+uint64_t g_trace_actor = 0;     // Trace: one line a tick about this actor's walk into the log, until g_trace_until
+ULONGLONG g_trace_until = 0;
 
 float Flat(const float a[3], const WalkPoint& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); }
 
@@ -222,7 +229,9 @@ void Step(float seconds) {
     going.walked = WalkedPace(going.walked, state.speed_asked, seconds);
     const float planned = SpeedForThePlan(state.speed_asked, going.walked, state.wanted >= 0 ? state.wanted - state.along : 0.0f);
     // Where it is along the path, and the place ahead of it to send it to (core/game_walk.h).
-    const Pursuit pursuit = Pursue(going.path, actor.position, state.along, planned);
+    // Stalled before a corner it was sent to (the go-to stopped short of it): let round it.
+    going.stalled = state.speed < 0.5f && planned > 2.0f && going.told && !going.told_end && state.moved_after >= 0 ? going.stalled + seconds : 0.0f;
+    const Pursuit pursuit = Pursue(going.path, actor.position, state.along, planned, going.stalled > 0.25f ? 1e9f : -1.0f);
     state.along = pursuit.along;
     state.to_go = going.path.metres() - pursuit.along;
     size_t leg = 0;
@@ -290,6 +299,19 @@ void Step(float seconds) {
       }
     }
     state.push = push;
+    // Kept on its plan (core/game_walk.h KeepOnPlan): the way its legs did not make, shifted, on its feet only.
+    state.kept = 0;
+    if (g_keep && state.wanted >= 0 && !state.jumping && going.told) {
+      const WalkPoint plan = PlaceOn(going.path, std::clamp(state.wanted, 0.0f, going.path.metres()));
+      float x = 0, z = 0;
+      KeepOnPlan(plan[0] - where[0], plan[2] - where[2], seconds, !waiting || state.speed > kTurnsBelow, going.seen, &x, &z);
+      if ((x != 0 || z != 0) && !Call(kIsEntityInAir, Args().E(actor.ped)).Bool() &&
+          !Call(kIsPedRagdoll, Args().E(actor.ped)).Bool() && Call(kIsPedOnFoot, Args().E(actor.ped)).Bool()) {
+        const float origin[3] = {where[0] + x, where[1], where[2] + z};
+        game::Shift(actor.ped, origin);
+        state.kept = std::hypot(x, z);
+      }
+    }
     // Standing, it is turned on the spot: while the plan stands, the way the plan faces (the person looked round, or
     // turned before setting off); sent off, the way it goes. The go-to's own turn took a ped two seconds to come round
     // half a turn and three to reach its run, where the person turned in 0.8 s and sprinted (2026-12-16).
@@ -319,6 +341,13 @@ void Step(float seconds) {
       going.told_at = state.seconds;
       state.ratio = ratio;
       Tell(actor.ped, carrot, ratio);
+    }
+    if (state.actor == g_trace_actor && GetTickCount64() < g_trace_until) {
+      log::Line("walk trace: %llu dt %.3f at %.2f %.2f step %.3f speed %.2f along %.2f wanted %.2f carrot %.2f%s planned %.2f "
+                "ratio %.2f rate %.2f push %.2f told %d stalled %.2f facing %.2f",
+                static_cast<unsigned long long>(state.actor), seconds, where[0], where[2], step, state.speed, state.along,
+                state.wanted, carrot_at, to_end ? " (end)" : "", planned, going.ratio_told, rate, push, going.told ? 1 : 0,
+                going.stalled, going.facing);
     }
     // It stands at the end: there, or as near as the game brings it.
     going.slow = going.told_end && from_end < 0.5f && state.speed < 0.08f ? going.slow + seconds : 0;
@@ -384,6 +413,29 @@ void Halt(uint64_t actor) {
   for (Going& going : g_going) {
     if (going.state.actor == actor) going.halt = true;
   }
+}
+
+void Trace(uint64_t actor, float seconds) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_trace_actor = actor;
+  g_trace_until = GetTickCount64() + static_cast<ULONGLONG>(std::max(0.0f, seconds) * 1000.0f);
+}
+
+void Seen(uint64_t actor, bool seen) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Going& going : g_going) {
+    if (going.state.actor == actor) going.seen = going.state.seen = seen;
+  }
+}
+
+void Keep(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_keep = on;
+}
+
+bool Keeps() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_keep;
 }
 
 void Hold(bool on) {

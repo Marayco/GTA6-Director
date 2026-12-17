@@ -979,10 +979,34 @@ void TestFreezeAtFrameGoesToTheStartPaused() {
   CHECK(still.frozen_at() == 40.0 && still.playhead() == 0 && !still.playing());
 }
 
+// FAF let go. Fails if the playhead stays where the cameras played to, or the film plays on.
+void TestFafLetGoIsPausedAtTheFrozenFrame() {
+  Document doc(TwoShots());
+  doc.SetPlayhead(70);
+  doc.FreezeAtFrame();
+  doc.TogglePlay();
+  doc.Advance(0.5f);
+  CHECK(doc.playing() && doc.playhead() > 0);
+  doc.LetGoOfFrame();
+  CHECK(!doc.frozen());
+  CHECK(doc.playhead() == 70 && doc.time() == 70.0);
+  CHECK(!doc.playing() && doc.paused());
+  CHECK(doc.scene_time() == 70.0);
+  // Played on from there, it plays from the frozen frame, not from the start.
+  doc.TogglePlay();
+  CHECK(doc.playing() && doc.playhead() == 70);
+  // Let go when not frozen changes nothing.
+  Document plain(TwoShots());
+  plain.SetPlayhead(12);
+  plain.LetGoOfFrame();
+  CHECK(plain.playhead() == 12 && !plain.paused() && !plain.playing());
+}
+
 }  // namespace
 
 int main() {
   TestFreezeAtFrameGoesToTheStartPaused();
+  TestFafLetGoIsPausedAtTheFrozenFrame();
   TestAStepRetractedLeavesNothingToRedo();
   TestAnItemAddedBesideTheSelection();
   TestSettingTheTime();

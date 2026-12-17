@@ -334,6 +334,18 @@ void Document::FreezeAtFrame() {
   SetPlayhead(0);
 }
 
+void Document::LetGoOfFrame() {
+  if (!frozen()) return;
+  const double at = frozen_at_;
+  Freeze(false);
+  playing_ = false;
+  paused_ = true;
+  stop_at_ = -1;
+  cinematic_ = false;
+  SetPlayhead(static_cast<int>(at));
+  fraction_ = 0;
+}
+
 void Document::Stop() {
   playing_ = false;
   paused_ = false;

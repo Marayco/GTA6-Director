@@ -41,6 +41,8 @@ struct State {
   float rate = 1;              // its legs' rate: over 1 for a speed beyond the fastest ratio (core/game_walk.h)
   float push = 0;              // the force it is pushed along with, behind its plan at a run (core/game_walk.h)
   float facing = 0;            // the way it faces (radians)
+  float kept = 0;              // metres it was shifted toward its plan on the last tick (core/game_walk.h KeepOnPlan)
+  bool seen = true;            // the camera sees it (Seen)
 };
 
 // Adds the walker's step to the script tick. Before script_tick::Install.
@@ -71,6 +73,13 @@ bool Where(uint64_t actor, float position[3], float* heading);
 // The film is held (core/held_moment.h): each walker is frozen where it is and nothing of it goes on, until it is
 // let go, when it is sent on from there.
 void Hold(bool on);
+// Whether walkers are shifted onto their plans (core/game_walk.h KeepOnPlan); on unless switched off (`walk keep off`).
+void Keep(bool on);
+// Whether the camera sees the actor: one it does not is put on its plan each frame (core/game_walk.h KeepOnPlan).
+void Seen(uint64_t actor, bool seen);
+// One line a tick about an actor's walk into the log, for `seconds` (`walk trace <actor> <seconds>`).
+void Trace(uint64_t actor, float seconds);
+bool Keeps();
 std::vector<State> States();
 
 }  // namespace gta6d::walker

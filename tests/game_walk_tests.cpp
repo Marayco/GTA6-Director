@@ -171,6 +171,12 @@ void ASharpCornerIsGoneThrough() {
   const float near[3] = {10.0f - SharpReach(1.7f) + 0.1f, 0, 0};
   pursuit = Pursue(path, near, 8.0f, 1.7f);
   CHECK(pursuit.carrot > 10.5f);             // round it now
+  // A runner is let round further off (the go-to brakes before the corner), and one that stalled is let round at once.
+  CHECK(SharpReach(7.0f) >= 7.0f);
+  CHECK(SharpReach(7.0f) <= 8.0f);
+  const float running[3] = {5.0f, 0, 0};
+  CHECK(Pursue(path, running, 5.0f, 7.0f).carrot > 10.5f);
+  CHECK_NEAR(Pursue(path, far, 6.5f, 1.7f, 1e9f).carrot, 7.0 + CarrotLead(1.7f), 1e-4);   // the gate open: led past the corner
   // There and back along the same line: before the turn it is on the way out, sent to the turn.
   const WalkedPath back = MakeWalkedPath({0, 0, 0}, {{10, 0, 0}, {0, 0, 0}});
   CHECK(back.sharp[1]);
@@ -329,7 +335,37 @@ void AStandingPedTurnsOnTheSpot() {
 
 }  // namespace
 
+// A walker that stands off where its plan stands is shifted toward it each frame, a part of the way and never faster
+// than kKeepSpeed; one under way is left to its legs unless it is far off, when it is put there; near, left alone.
+// Fails if a ped under way is put every frame (it stood and slid, 2026-12-17).
+void AWalkerIsKeptOnItsPlan() {
+  float x = 0, z = 0;
+  KeepOnPlan(0.01f, 0.0f, 0.033f, false, true, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);                                   // near enough
+  KeepOnPlan(0.5f, 0.0f, 0.033f, false, true, &x, &z);
+  CHECK_NEAR(x, 0.5 * kKeepGain * 0.033, 1e-5);                    // a part of the way
+  CHECK(z == 0.0f);
+  KeepOnPlan(0.0f, -4.0f, 0.033f, false, true, &x, &z);
+  CHECK_NEAR(z, -kKeepSpeed * 0.033, 1e-5);                        // no faster than kKeepSpeed
+  KeepOnPlan(0.5f, 0.0f, 0.033f, true, true, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);                                   // under way: its legs carry it
+  KeepOnPlan(0.0f, -4.0f, 0.033f, true, true, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);
+  KeepOnPlan(0.0f, -10.0f, 0.033f, true, true, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);                                   // put mid-run it stood and fell further behind
+  KeepOnPlan(30.0f, 40.0f, 0.033f, true, true, &x, &z);
+  CHECK_NEAR(x, 30.0, 1e-4);                                       // far off: put there
+  CHECK_NEAR(z, 40.0, 1e-4);
+  KeepOnPlan(std::nanf(""), 1.0f, 0.033f, false, true, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);
+  KeepOnPlan(0.0f, -4.0f, 0.033f, true, false, &x, &z);
+  CHECK_NEAR(z, -4.0, 1e-5);                                       // out of the picture: put there
+  KeepOnPlan(0.01f, 0.0f, 0.033f, true, false, &x, &z);
+  CHECK(x == 0.0f && z == 0.0f);
+}
+
 int main() {
+  AWalkerIsKeptOnItsPlan();
   AStandingPedTurnsOnTheSpot();
   ARunnerBehindIsPushed();
   ASprintPlaysTheLegsFaster();

@@ -435,6 +435,8 @@ class Document {
   // FAF as the Tracks' button does it: frozen at the playhead's moment, a playing film paused, and the
   // playhead on the shot's first frame, from where the cameras play their paths over the frozen moment.
   void FreezeAtFrame();
+  // FAF let go: the playhead on the frozen frame, the film paused there.
+  void LetGoOfFrame();
   // The moment the film's people, vehicles and lights are where the film has them: the playhead's, or the frozen one.
   double scene_time() const { return frozen() ? frozen_at_ : time(); }
   int scene_frame() const { return frozen() ? static_cast<int>(frozen_at_) : playhead_; }

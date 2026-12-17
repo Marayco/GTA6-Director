@@ -1856,6 +1856,7 @@ std::string FilmReply() {
       .Raw("cabin_seats", cabins)
       .Raw("world_speed", Number(s.world_speed))
       .Raw("frozen_at", Number(s.frozen_at))
+      .Raw("reveal_s", Number(director::RevealSeconds()))
       .Bool("held", s.held)
       .Raw("smallest_step_us", Number(game::SmallestStepNow() * 1e6))
       .U64("ticks", s.ticks)
@@ -1918,7 +1919,7 @@ std::string RayCommand(const Tokens& t) {
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
@@ -1963,7 +1964,7 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "cine" && t.size() == 2) {
     if (!director::PlayCinematic(&error)) return protocol::Error(error);
   } else if (verb == "pause" && t.size() == 2) {
-    director::TogglePlay();
+    director::Pause();
   } else if (verb == "stop" && t.size() == 2) {
     director::Stop();
   } else if (verb == "seek" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
@@ -1974,6 +1975,9 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "stand" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film stand <seconds>: the least the world moves in a frame while it stands (director::SetStillStep)
     if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001");
+  } else if (verb == "reveal" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    // film reveal <seconds>: the world's time run when something is made while it stands (director::SetRevealSeconds)
+    if (!director::SetRevealSeconds(static_cast<float>(value))) return protocol::Error("seconds from 0 to 5");
   } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
     if (!director::SetSpeed(value, &error)) return protocol::Error(error);
   } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
@@ -2513,7 +2517,7 @@ std::string WalkCommand(const Tokens& t) {
     std::snprintf(text, sizeof(text), "%.3f", static_cast<double>(value));
     return std::string(text);
   };
-  const std::string usage = "usage: walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | "
+  const std::string usage = "usage: walk [state] | go <actor> walk|run [pace] <x> <y> <z> [<x> <y> <z>...] | halt <actor> | keep on|off | trace <actor> <s> | "
                             "speed <actor> <metres a second> | jump <actor> [loose|clear|step]";
   uint64_t actor = 0;
   // walk jump: the game's jump for an actor's ped where it is, measured for 1.8 s: when the game first had it
@@ -2599,6 +2603,12 @@ std::string WalkCommand(const Tokens& t) {
                WalkPoint{found.position[0], found.position[1], found.position[2]}, found.heading);
   } else if (t.size() == 3 && t[1] == "halt" && protocol::ParseU64(t[2], &actor)) {
     walker::Halt(actor);
+  } else if (t.size() == 3 && t[1] == "keep" && (t[2] == "on" || t[2] == "off")) {
+    walker::Keep(t[2] == "on");
+  } else if (t.size() == 4 && t[1] == "trace" && protocol::ParseU64(t[2], &actor)) {
+    float seconds = 0;
+    if (!ParseNumber(t[3], &seconds)) return protocol::Error(usage);
+    walker::Trace(actor, seconds);
   } else if (t.size() == 4 && t[1] == "speed" && protocol::ParseU64(t[2], &actor)) {
     float speed = 0;
     if (!ParseNumber(t[3], &speed) || !(speed > 0)) return protocol::Error(usage);
@@ -2634,10 +2644,11 @@ std::string WalkCommand(const Tokens& t) {
                 .Raw("rate", Num(state.rate))
                 .Raw("push", Num(state.push))
                 .Raw("facing", Num(state.facing))
+                .Raw("kept", Num(state.kept))
                 .Done();
   }
   list.push_back(']');
-  return Reply().Bool("ok", true).Raw("walks", list).Done();
+  return Reply().Bool("ok", true).Bool("keep", walker::Keeps()).Raw("walks", list).Done();
 }
 
 std::string ArmsCommand(const Tokens& t) {

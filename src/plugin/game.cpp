@@ -311,6 +311,15 @@ void PutOrigin(const Entity& entity, const float position[3], float heading) {
   Call(id::kSetEntityHeading, Args().E(entity).F(heading));
 }
 
+void LoadCollisionAt(const float place[3]) {
+  constexpr uint64_t kRequestCollisionAtCoord = 0x9D5FCC36F5C8DF0Eull;   // (place): Kerosene's teleport.cpp
+  Call(kRequestCollisionAtCoord, Args().V(ToGame(place)));
+}
+
+void Shift(const Entity& entity, const float origin[3]) {
+  if (entity.valid()) Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(false).B(false).B(false).F(-1.0f));
+}
+
 void Face(const Entity& entity, float heading) {
   if (entity.valid()) Call(id::kSetEntityHeading, Args().E(entity).F(heading));
 }

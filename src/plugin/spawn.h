@@ -30,8 +30,8 @@ struct Ticket {
 };
 
 // Asks the game for a ped of this model (core/model_key.h) at a place in the GAME's space, with a
-// heading in radians. Returns a ticket's number, or 0 with the reason. One thing at a time: a second
-// ask while one runs is refused (Busy).
+// heading in radians. Returns a ticket's number, or 0 with the reason. A few at once: past them an ask is
+// refused (Busy) until one has ended and its ticket was taken.
 uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
 // The same for a vehicle.
 uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
@@ -57,6 +57,7 @@ struct Facts {
   uint64_t token_program = 0;   // the program the tokens were last read in
   uint32_t asked = 0;
   uint32_t made = 0;
+  uint32_t entities = 0;   // of those made, the ones that ended with a ped or a vehicle (not a give)
   uint32_t failed = 0;
   uint32_t left_pinned = 0;   // tasks that never finished and were left held
 };

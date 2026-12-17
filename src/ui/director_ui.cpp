@@ -99,8 +99,8 @@ void DirectorUi::BuildActions() {
   // goes to the start, paused.
   add("timeline-freeze", "Freeze at Frame (FAF): hold the film at the playhead, or let it run", "Playback", ImGuiKey_None, 0, false, [this] {
     if (doc_->frozen()) {
-      doc_->Freeze(false);
-      Notify("Let go: the film plays as it is.");
+      doc_->LetGoOfFrame();
+      Notify("Let go at " + FormatTimecode(doc_->playhead(), doc_->film().fps) + ", paused.");
       return;
     }
     doc_->FreezeAtFrame();

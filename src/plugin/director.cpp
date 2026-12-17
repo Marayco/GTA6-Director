@@ -74,6 +74,7 @@
 #include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
+#include "plugin/spawn.h"
 #include "plugin/travel.h"
 #include "ui/files.h"
 
@@ -1992,6 +1993,18 @@ constexpr float kStillestStep = 1e-7f;   // never 0: the game keeps the step's i
 // On the script thread: the game's floor back, after a stand.
 void GiveTheStepBack() { game::SmallestStep(-1.0f); }
 
+// A ped or vehicle the game makes is drawn only after it has faded in over about a second of the WORLD's time (seen
+// 2026-12-17: a Banshee made under FAF stood there, "visible", and was not in the picture; at a millisecond a frame
+// it was a brown ghost after 0.36 s of game time, and whole once the world ran for a second; made out of view, the
+// same). So when the film makes one while the world stands (FAF, a held pause, a scrub), the world runs for a moment
+// of its time, in frames of a thirtieth of a second, and stands again. Only the film's things are held where the film
+// has them through it; a pose moves on by that moment.
+std::atomic<float> g_reveal_seconds{1.0f};
+constexpr float kRevealStep = 1.0f / 30.0f;
+float g_reveal_left = 0;       // of the world's time still to run for things just made
+uint32_t g_made_seen = 0;      // spawn's count of entities made, when last looked at
+bool g_made_known = false;
+
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
@@ -2004,7 +2017,20 @@ void KeepWorld() {
   g_told_speed = speed;
   // Read back each tick, not remembered: a floor another copy of the plugin could not give back (its jobs timed out
   // in a swap) is mended here.
-  const float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
+  const uint32_t made = spawn::Get().entities;
+  if (g_made_known && made != g_made_seen && stands) {
+    const float reveal = g_reveal_seconds.load(std::memory_order_relaxed);
+    if (reveal > 0 && g_reveal_left <= 0) log::Pass("world runs %.2f s of its time: something was made while it stands", reveal);
+    g_reveal_left = std::max(g_reveal_left, reveal);
+  }
+  g_made_seen = made;
+  g_made_known = true;
+  if (!stands) g_reveal_left = 0;
+  float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
+  if (stands && g_reveal_left > 0) {
+    step = kRevealStep;
+    g_reveal_left -= kRevealStep;
+  }
   if (game::SmallestStepNow() != step) game::SmallestStep(step);
   // Hidden only for the director's own camera: with it off the person plays, and sees their character.
   // And not while it sits in one of the film's vehicles: it is the driver the recording had. Nor while it
@@ -2406,6 +2432,30 @@ void KeepSeats() {
 
 constexpr double kSetsOffAhead = 0.6;   // seconds
 
+// Whether the camera's picture has a person standing with its feet there (or near its edge), not too far to be seen:
+// one it does not have is put on its plan each frame (core/game_walk.h KeepOnPlan).
+bool SeenByTheCamera(const float feet[3]) {
+  const fly::State flight = fly::Get();
+  if (!flight.flying) return true;
+  FlyPose pose;
+  for (int i = 0; i < 3; ++i) pose.position[i] = flight.position[i];
+  pose.yaw = flight.yaw;
+  pose.pitch = flight.pitch;
+  pose.roll = flight.roll;
+  const CameraView view = ViewOf(pose, flight.fov >= 1.0f ? flight.fov : kLensWithoutOne);
+  const float dx = feet[0] - view.position[0], dy = feet[1] - view.position[1], dz = feet[2] - view.position[2];
+  if (dx * dx + dy * dy + dz * dz > 150.0f * 150.0f) return false;
+  constexpr float kMargin = 0.2f;   // of the picture: about to come in
+  for (const float up : {0.0f, 1.7f}) {
+    const float point[3] = {feet[0], feet[1] + up, feet[2]};
+    float u = 0, v = 0;
+    if (PictureOf(view, g_picture_aspect, point, &u, &v) && u > -kMargin && u < 1.0f + kMargin && v > -kMargin && v < 1.0f + kMargin) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
@@ -2488,6 +2538,8 @@ void KeepWalks() {
     // While a take stands, the way the person faced (they looked round, or turned before setting off).
     walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at,
                   inside && IsTake(walk) ? stand.heading : NAN);
+    actors::Actor walked;
+    if (actors::Find(lease.actor, &walked) && walked.there) walker::Seen(lease.actor, SeenByTheCamera(walked.position));
     // Where the person jumped: the game's own jump as the film plays through the moment.
     if (inside && IsTake(walk)) {
       if (JumpsPlayed(walk.jumps, lease.take_seconds, stand.seconds) > 0) {
@@ -3568,6 +3620,240 @@ struct EditorFrameArgs {
   const FrameArgs* args = nullptr;
 };
 
+// --- the person's passes (log::Pass) ------------------------------------------------------------------
+//
+// Each editor
+// frame compares what it sees with the frame before: an edit, an undo or a redo by its name, play, pause and stop,
+// a seek or a scrub, FAF, the camera looked through, the pick, a notice, a recording. While the film plays, and
+// half a second, two and five seconds after the playhead was moved or the film was changed, one line says where
+// each of the film's people and vehicles in the scene is against where the film has them. With g_mutex held.
+struct PassWatch {
+  bool started = false;
+  uint64_t serial = 0;
+  uint64_t revision = 0;
+  uint64_t step = 0;
+  uint64_t newest_step = 0;
+  bool playing = false;
+  bool paused = false;
+  bool cinematic = false;
+  int playhead = 0;
+  float speed = 1.0f;
+  double frozen_at = -1.0;
+  bool looking = false;
+  int selected = 0;
+  bool scrubbing = false;
+  int scrub_from = 0;
+  bool recording = false;
+  std::string notice;
+  int page = -1;
+  ULONGLONG next_sample = 0;               // while playing
+  std::vector<ULONGLONG> checks;           // moments to look after a change
+  std::map<int, ULONGLONG> missing_since;  // actors the film has in the scene and the game does not
+};
+PassWatch g_pass_watch;
+
+std::string PassName(int id) {
+  if (!g_doc) return std::to_string(id);
+  for (const Item& item : g_doc->shot().items) {
+    if (item.id == id) return item.name + " (#" + std::to_string(id) + ")";
+  }
+  return "#" + std::to_string(id);
+}
+
+void PassCheckSoon() {
+  const ULONGLONG now = GetTickCount64();
+  g_pass_watch.checks = {now + 500, now + 2000, now + 5000};
+}
+
+// One line: where the film's people and vehicles in the scene are against where the film has them.
+void PassSample(const char* why) {
+  if (!g_doc) return;
+  const ULONGLONG now = GetTickCount64();
+  std::string line;
+  char part[256];
+  std::snprintf(part, sizeof(part), "%s at frame %d%s%s:", why, g_doc->playhead(),
+                g_doc->frozen() ? " (FAF, held at " : "", g_doc->frozen() ? std::to_string(g_doc->scene_frame()).append(")").c_str() : "");
+  line = part;
+  std::map<uint64_t, walker::State> walks;
+  for (const walker::State& state : walker::States()) walks[state.actor] = state;
+  int shown = 0;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor || item.hidden) continue;
+    if (!InSceneNow(item)) {
+      g_pass_watch.missing_since.erase(item.id);
+      continue;
+    }
+    ++shown;
+    const auto lease = g_leases.find(item.id);
+    actors::Actor actor;
+    if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
+      const ULONGLONG since = g_pass_watch.missing_since.emplace(item.id, now).first->second;
+      std::snprintf(part, sizeof(part), " | %s NOT IN THE GAME YET (%.1f s)", item.name.c_str(), (now - since) / 1000.0);
+      line += part;
+      continue;
+    }
+    g_pass_watch.missing_since.erase(item.id);
+    const Lease& held = lease->second;
+    std::string state;
+    if (held.dead) state = "dead";
+    else if (held.ride != Lease::Ride::None) state = "riding";
+    else if (held.ghosted) state = "out of the scene";
+    if (state.empty()) {
+      const Standing standing = StandingOf(item);
+      const float x = actor.position[0] - standing.place[0], z = actor.position[2] - standing.place[2];
+      const float off = std::sqrt(x * x + z * z);
+      std::snprintf(part, sizeof(part), "%s%.1f m off", off > 1.5f ? "OFF " : "", off);
+      state = part;
+    }
+    if (held.fighting) state += ", fighting";
+    if (held.scene_told) {
+      std::snprintf(part, sizeof(part), ", scene %08X", held.scene_told);
+      state += part;
+    }
+    if (!held.act.empty()) state += ", act " + held.act;
+    const auto walk = walks.find(held.actor);
+    if (walk != walks.end()) {
+      std::snprintf(part, sizeof(part), ", walk along %.1f wanted %.1f worst %.1f%s%s", walk->second.along, walk->second.wanted,
+                    walk->second.worst, walk->second.held ? " held" : "", !walk->second.seen ? " unseen" : walk->second.kept > 0.2f ? " SHIFTED" : "");
+      state += part;
+    }
+    line += " | " + item.name + ": " + state;
+  }
+  for (const vehicles::Vehicle& vehicle : vehicles::List()) {
+    const Item* item = nullptr;
+    for (const Item& one : g_doc->shot().items) {
+      if (one.id == static_cast<int>(vehicle.tag) && one.kind == ItemKind::Vehicle) item = &one;
+    }
+    if (!item || item->hidden) continue;
+    const vehicles::Driven driven = vehicles::DriveOf(vehicle.id);
+    std::snprintf(part, sizeof(part), " | %s: %s%s", item->name.c_str(), vehicle.there ? "" : "GONE ",
+                  vehicle.wrecked ? "wrecked" : driven.on ? "" : "standing");
+    line += part;
+    if (driven.on) {
+      std::snprintf(part, sizeof(part), "drive %.1f m off (worst %.1f), %.1f m/s", driven.off, driven.worst, driven.speed);
+      line += part;
+    }
+  }
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Vehicle || item.hidden) continue;
+    bool made = false;
+    for (const vehicles::Vehicle& vehicle : vehicles::List()) made = made || static_cast<int>(vehicle.tag) == item.id;
+    if (!made && InSceneNow(item)) line += " | " + item.name + ": NOT IN THE GAME YET";
+  }
+  if (shown == 0 && line.back() == ':') line += " nobody of the film in the scene";
+  log::Pass("%s", line.c_str());
+}
+
+void WatchThePass(const FrameArgs& args) {
+  if (!g_doc || !g_ui) return;
+  PassWatch& w = g_pass_watch;
+  const Document& doc = *g_doc;
+  const ULONGLONG now = GetTickCount64();
+  if (!w.started || w.serial != doc.serial()) {
+    log::Pass("film \"%s\": %zu items, %d frames at %d fps, playhead %d", doc.film().title.c_str(), doc.shot().items.size(),
+              doc.shot().length, doc.film().fps, doc.playhead());
+    w = PassWatch{};
+    w.started = true;
+    w.serial = doc.serial();
+    w.revision = doc.revision();
+    w.step = w.newest_step = doc.last_step();
+    w.playing = doc.playing();
+    w.playhead = doc.playhead();
+    w.frozen_at = doc.frozen_at();
+    w.looking = doc.looking_through();
+    w.selected = doc.selected_id();
+    w.speed = doc.speed();
+    w.recording = args.recording;
+    w.notice = g_ui->last_notice();
+    w.page = static_cast<int>(g_ui->page());
+    return;
+  }
+  if (args.recording != w.recording) {
+    w.recording = args.recording;
+    log::Pass(args.recording ? "RECORDING started (%s)" : "recording ended", args.recording ? "the editor shown or hidden" : "");
+    if (!args.recording) PassCheckSoon();
+  }
+  if (doc.revision() != w.revision) {
+    const uint64_t step = doc.last_step();
+    if (step > w.newest_step) {
+      log::Pass("edit: %s", doc.UndoLabel().c_str());
+      w.newest_step = step;
+    } else if (step != w.step && doc.CanRedo() && step < w.step) {
+      log::Pass("undo: %s", doc.RedoLabel().c_str());
+    } else if (step != w.step) {
+      log::Pass("redo: %s", doc.UndoLabel().c_str());
+    } else {
+      log::Pass("the film changed (%s)", doc.CanUndo() ? doc.UndoLabel().c_str() : "no step");
+    }
+    w.step = step;
+    w.revision = doc.revision();
+    PassCheckSoon();
+  }
+  if (doc.playing() != w.playing || doc.paused() != w.paused || doc.cinematic() != w.cinematic) {
+    if (doc.playing()) {
+      log::Pass("PLAY%s from frame %d at %.2fx", doc.cinematic() ? " (cinematic)" : "", doc.playhead(), doc.speed());
+      w.next_sample = now + 1000;
+    } else {
+      log::Pass("%s at frame %d", doc.paused() ? "PAUSE" : "STOP", doc.playhead());
+      PassCheckSoon();
+    }
+    w.playing = doc.playing();
+    w.paused = doc.paused();
+    w.cinematic = doc.cinematic();
+  }
+  const bool scrubbing = g_ui->scrubbing();
+  if (scrubbing && !w.scrubbing) {
+    w.scrub_from = w.playhead;
+  } else if (!scrubbing && w.scrubbing) {
+    log::Pass("scrubbed from frame %d to %d", w.scrub_from, doc.playhead());
+    PassCheckSoon();
+  } else if (!scrubbing && !doc.playing() && doc.playhead() != w.playhead) {
+    log::Pass("playhead moved from frame %d to %d", w.playhead, doc.playhead());
+    PassCheckSoon();
+  }
+  w.scrubbing = scrubbing;
+  w.playhead = doc.playhead();
+  if (doc.frozen_at() != w.frozen_at) {
+    if (doc.frozen()) log::Pass("FAF on: held at frame %.0f, playhead %d", doc.frozen_at(), doc.playhead());
+    else log::Pass("FAF off: playhead %d", doc.playhead());
+    w.frozen_at = doc.frozen_at();
+    PassCheckSoon();
+  }
+  if (doc.speed() != w.speed) {
+    log::Pass("speed %.2fx", doc.speed());
+    w.speed = doc.speed();
+  }
+  if (doc.selected_id() != w.selected) {
+    w.selected = doc.selected_id();
+    log::Pass("picked %s", w.selected ? PassName(w.selected).c_str() : "nothing");
+  }
+  if (doc.looking_through() != w.looking) {
+    w.looking = doc.looking_through();
+    log::Pass(w.looking ? "looking through %s" : "the free camera (not looking through)",
+              w.looking ? PassName(ViewCamera(doc.shot(), doc.selected_id()) ? ViewCamera(doc.shot(), doc.selected_id())->id : 0).c_str() : "");
+  }
+  const int page = static_cast<int>(g_ui->page());
+  if (page != w.page) {
+    static const char* const kPages[] = {"Camera", "Look", "World", "Light", "Actor", "Vehicle"};
+    w.page = page;
+    log::Pass("page %s", page >= 0 && page < 6 ? kPages[page] : "?");
+  }
+  const std::string& notice = g_ui->last_notice();
+  if (notice != w.notice) {
+    w.notice = notice;
+    if (!notice.empty()) log::Pass("notice: %s", notice.c_str());
+  }
+  if (args.recording) return;
+  if (doc.playing() && now >= w.next_sample) {
+    w.next_sample = now + 1000;
+    PassSample("playing");
+  }
+  if (!w.checks.empty() && now >= w.checks.front()) {
+    w.checks.erase(w.checks.begin());
+    PassSample("check");
+  }
+}
+
 void EditorFrame(void* context) {
   const ui::Fonts& fonts = *static_cast<EditorFrameArgs*>(context)->fonts;
   const FrameArgs& args = *static_cast<EditorFrameArgs*>(context)->args;
@@ -3638,6 +3924,7 @@ void EditorFrame(void* context) {
   g_monitor[2] = monitor.w;
   g_monitor[3] = monitor.h;
   g_notice = g_ui->last_notice();
+  WatchThePass(args);
   // While a take is recorded the people and vehicles are the recorder's (plugin/record.cpp), not the film's.
   if (args.recording) return;
   KeepCast();
@@ -5003,6 +5290,14 @@ bool SetStillStep(float seconds) {
 
 float StillStep() { return g_still_step.load(std::memory_order_relaxed); }
 
+bool SetRevealSeconds(float seconds) {
+  if (!std::isfinite(seconds) || seconds < 0.0f || seconds > 5.0f) return false;
+  g_reveal_seconds.store(seconds, std::memory_order_relaxed);
+  return true;
+}
+
+float RevealSeconds() { return g_reveal_seconds.load(std::memory_order_relaxed); }
+
 bool SetSpeed(float speed, std::string* error) {
   if (!(speed > 0.0f) || speed > Document::kFastest) {
     *error = "the speed is a number above 0, 4 at most";
@@ -5065,8 +5360,15 @@ void Freeze(bool on) {
   if (on && !g_doc->frozen()) {
     g_doc->FreezeAtFrame();
   } else if (!on) {
-    g_doc->Freeze(false);
+    g_doc->LetGoOfFrame();
   }
+}
+
+void Pause() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (g_doc->playing()) g_doc->TogglePlay();
+  Apply();
 }
 
 bool SetPlayhead(int frame, std::string* error) {

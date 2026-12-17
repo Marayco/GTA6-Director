@@ -120,6 +120,37 @@ inline float RunPushForce(RunPush* push, float plan_speed, float behind, float o
   return std::clamp((ahead + push->integral) * push->ramp, 0.0f, kPushMost);
 }
 
+// Kept on its plan (their recorded sprint
+// went at 7 m/s, the game's run with its legs played faster and pushed made 5.5, and the actor ended 57 m behind).
+// A ped moved by the game's own legs must not be put anywhere: put each frame it stands with its legs still and only
+// slides (2026-12-17, SET_ENTITY_COORDS_NO_OFFSET every tick: 3.0 m/s, all of it the shifts). So one under way is put
+// on its plan only when it is further off than kKeepSnap (a scrub, a load, a fall); one that stands (`moving` false)
+// is shifted toward where its plan stands, a part of what it is off (kKeepGain a second) and no faster than
+// kKeepSpeed. One the camera does not see (`seen` false) is put where its plan has it: the game moves a ped far
+// from the camera or out of its picture only every sixth frame or so, so its legs and a push make little way, and
+// the person's sprint went 1 m/s slower than the plan out of the picture and stayed within 1 to 3 m of it in the
+// Player view (2026-12-17). `off_x`, `off_z`: metres from it to the plan's place. The shift, in `x` and `z`.
+inline constexpr float kKeepGain = 4.0f;    // of what it is off, a second
+inline constexpr float kKeepSpeed = 3.0f;   // metres a second at most: past it feet are seen to slide
+inline constexpr float kKeepSnap = 25.0f;   // metres: put, it stands a moment and gathers speed again
+inline constexpr float kKeepWithin = 0.03f; // metres: nearer, it is left alone
+inline void KeepOnPlan(float off_x, float off_z, float seconds, bool moving, bool seen, float* x, float* z) {
+  *x = 0.0f;
+  *z = 0.0f;
+  const float off = std::hypot(off_x, off_z);
+  if (!std::isfinite(off) || off <= kKeepWithin) return;
+  if (!seen) {
+    *x = off_x;
+    *z = off_z;
+    return;
+  }
+  if (moving && off <= kKeepSnap) return;
+  const float dt = std::clamp(seconds, 0.0f, 0.1f);
+  const float move = off > kKeepSnap ? off : std::min({off, off * kKeepGain * dt, kKeepSpeed * dt});
+  *x = off_x / off * move;
+  *z = off_z / off * move;
+}
+
 // Turning on the spot: a ped that stands is turned from `facing` toward `to` (radians), the short way, by at most
 // kTurnRate a second; within kTurnSlack it is left as it is (`facing` itself comes back). The person turned half a
 // turn in 0.77 s before a sprint (4.1 a second, 2026-12-16); the go-to's own turn took a ped two seconds for it.
@@ -216,7 +247,12 @@ inline WalkPoint PlaceOn(const WalkedPath& path, float metres) {
 // How far ahead of a ped going at `speed` the place it is sent to lies, and how near a sharp corner
 // it has to be for that place to go on round the corner.
 inline float CarrotLead(float speed) { return std::clamp(1.0f + 1.6f * speed, 3.0f, 6.0f); }
-inline float SharpReach(float speed) { return std::clamp(0.9f * speed, 1.2f, 3.5f); }
+// At a run the game's go-to brakes some metres before the place it was sent to and can stand further off the corner
+// than a walker's reach: the person's recorded sprint stood a second at each of its corners (2026-12-17). A runner is
+// let round from about a second away.
+inline float SharpReach(float speed) {
+  return speed <= 3.0f ? std::clamp(0.9f * speed, 1.2f, 3.5f) : std::clamp(1.1f * speed, 3.5f, 8.0f);
+}
 // A ped is looked for no further ahead of where it last was than this (a path that comes back near
 // itself is not jumped along).
 inline constexpr float kPursuitWindow = 4.0f;
@@ -226,8 +262,10 @@ struct Pursuit {
   float carrot = 0;    // metres along the path of the place to send it to
   bool to_end = false; // that place is the path's end
 };
-// Where a ped at `ped` is along the path, having been `before` metres along it, and where to send it.
-inline Pursuit Pursue(const WalkedPath& path, const float ped[3], float before, float speed) {
+// Where a ped at `ped` is along the path, having been `before` metres along it, and where to send it. `reach`: how
+// near a sharp corner it has to be to be sent round it (below 0: SharpReach of the speed; a ped that stalled before
+// one is given a reach that lets it round).
+inline Pursuit Pursue(const WalkedPath& path, const float ped[3], float before, float speed, float reach = -1.0f) {
   Pursuit pursuit;
   const size_t count = path.points.size();
   if (count < 2) {
@@ -239,7 +277,7 @@ inline Pursuit Pursue(const WalkedPath& path, const float ped[3], float before, 
   while (first + 2 < count && path.reached[first + 1] <= before) ++first;
   // The first sharp corner ahead that the ped is not yet near: nothing past it is looked at.
   size_t gate = count - 1;
-  const float reach = SharpReach(speed);
+  if (!(reach >= 0.0f)) reach = SharpReach(speed);
   for (size_t i = first + 1; i + 1 < count; ++i) {
     if (path.sharp[i] && std::hypot(ped[0] - path.points[i][0], ped[2] - path.points[i][2]) > reach) {
       gate = i;

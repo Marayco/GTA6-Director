@@ -111,6 +111,8 @@ void Step(float) {
     g_ask.ticket = spawn::AskPed(ModelKey(g_ask.model), game::ToGame(place), g_ask.heading, &error);
     if (!g_ask.ticket) Fail(error);
   } else if (g_ask.ticket) {
+    // The ground there loaded: the game waits for it before it puts the ped down.
+    if (g_frame % 10 == 0) game::LoadCollisionAt(g_ask.place);
     const spawn::Ticket ticket = spawn::Look(g_ask.ticket, true);
     if (ticket.stage == spawn::Stage::kFailed || ticket.stage == spawn::Stage::kNone) {
       Fail(ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error);
