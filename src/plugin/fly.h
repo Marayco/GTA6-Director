@@ -73,6 +73,13 @@ bool Start(std::string* error);
 // Stops and gives the input back. Safe to call when not flying.
 void Stop();
 State Get();
+// The pose of the picture being presented: given to the game SeenLag() presented frames ago (the game draws a
+// frame while its scripts make the next). The editor draws its marks over the picture with it.
+State Seen();
+void SetSeenLag(int frames);   // 0..8; 0 is the newest pose
+int SeenLag();
+// The camera turns at a steady rate for a while (a test of the lag above; `fly sweep`).
+void Sweep(float degrees_a_second, float seconds);
 void SetSpeed(float metres_per_second);
 // How many times minus and plus have changed the speed, and the speed now: the editor says it.
 uint32_t SpeedKeyed();

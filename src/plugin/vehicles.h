@@ -14,6 +14,7 @@
 #include "core/left_behind.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_parts.h"
+#include "core/vehicle_switches.h"
 #include "plugin/natives.h"
 
 namespace gta6d::vehicles {
@@ -36,6 +37,11 @@ struct Vehicle {
   bool engine = false;        // its engine runs
   bool there = false;         // the game still has it
   bool wrecked = false;       // blown up (Wreck): the game's physics have it, nothing holds it
+  // What it has, read once it is there (kit_known): a bit a door (core/vehicle_switches.h's numbers), a roof that
+  // comes down.
+  bool kit_known = false;
+  uint8_t doors_had = 0;
+  bool convertible = false;
 };
 
 // How the asks went.
@@ -79,6 +85,12 @@ bool LookOf(uint64_t id, std::vector<VehiclePart>* look);
 // Fits the parts of `look` on it, as the game's mod shop does: what is in a slot off, the part on, checked some
 // frames later and tried again where it did not take. Nothing for the look it was last asked for.
 bool SetLook(uint64_t id, const std::vector<VehiclePart>& look);
+// Its switches (headlights, doors, cabin light, siren, roof; core/vehicle_switches.h): told to the game on the next
+// tick, what changed only; open doors are opened again now and then, as the game lets them swing. Nothing for the
+// switches it has already been told. A wreck is not switched.
+bool SetSwitches(uint64_t id, const VehicleSwitches& switches);
+// What the game was last told; false before anything was.
+bool SwitchesOf(uint64_t id, VehicleSwitches* switches);
 // On the script thread: a vehicle's look read now (one of the game's, a recording's passer-by).
 std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle);
 // Blows the vehicle up (EXPLODE_VEHICLE, as Kerosene's src/sandbox.cpp does): with `seen` the game's own blast

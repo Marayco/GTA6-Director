@@ -486,6 +486,11 @@ void DirectorUi::BuildActions() {
   add("toggle-right", "Show or hide the properties", "View", ImGuiKey_3, 1, false,
       [this] { panels_.right = !panels_.right; });
   add("guides", "Show or hide framing guides", "View", ImGuiKey_G, 0, false, [this] { guides_ = !guides_; });
+  add("scene-arrows", "Show or hide the scenes that fit around an actor", "View", ImGuiKey_None, 0, false, [this] {
+    fit_arrows_ = !fit_arrows_;
+    Notify(fit_arrows_ ? "A picked actor shows arrows to what his scenes can use: a wall, a car, a ledge..."
+                       : "No arrows around a picked actor.");
+  });
   add("camera-monitor", "Pop out the camera monitor", "View", ImGuiKey_None, 0, false, [this] {
     camera_monitor_ = !camera_monitor_;
     focus_monitor_ = camera_monitor_;
@@ -661,7 +666,7 @@ int DirectorUi::KeyState() const {
   const CameraView* key = doc_->KeyView(camera->id, doc_->playhead());
   if (!key) return 1;
   CameraView now;
-  if (host_->View(&now) && !SameView(now, *key)) return 2;
+  if (host_->KeyView(&now) && !SameView(now, *key)) return 2;
   return 3;
 }
 
@@ -676,7 +681,7 @@ void DirectorUi::KeyCamera() {
     return;
   }
   CameraView view;
-  if (!host_->View(&view)) {
+  if (!host_->KeyView(&view)) {
     Notify("There is no view to key. Turn the free camera on first: F8.", 2);
     return;
   }
@@ -1378,6 +1383,8 @@ void DirectorUi::DrawActorsInPicture() {
   }
   DrawWalksInPicture(list, view, aspect);   // walk_tool.cpp: under the rings
   DrawDrivesInPicture(list, view, aspect);  // drive_tool.cpp: the vehicles' drives and flights
+  const Item* fit_actor = nullptr;   // fits_ui.cpp: the one picked actor, and where he stands
+  float fit_feet[3] = {};
   // A ring on the ground under each actor (its mark when it has one), lit when picked, and its name
   // over the picked ones.
   for (const Item& item : doc_->shot().items) {
@@ -1407,6 +1414,10 @@ void DirectorUi::DrawActorsInPicture() {
         feet[1] = floor;
         actor_ring_heights_.emplace(mark, floor);
       }
+    }
+    if (picked && picks_.size() == 1 && picks_.count(item.id) > 0) {
+      fit_actor = &item;
+      for (int i = 0; i < 3; ++i) fit_feet[i] = feet[i];
     }
     const ImU32 colour = picked ? color::Accent() : IM_COL32(255, 255, 255, 120);
     // A circle lying on the ground, 0.45 m around his feet, as the camera sees it: it keeps to
@@ -1447,6 +1458,13 @@ void DirectorUi::DrawActorsInPicture() {
     }
   }
 
+  // fits_ui.cpp: what stands around the picked actor that his scenes can use, while the film stands and nothing
+  // is being drawn, placed or dragged.
+  if (fit_arrows_ && fit_actor && !doc_->playing() && !dragging_ && !placing_ && !following_ && carrying_ == 0 &&
+      walk_actor_ == 0 && drive_vehicle_ == 0 && !walk_dragging_ && !drive_dragging_ && vehicle_dragged_ == 0) {
+    DrawFitsInPicture(list, view, aspect, *fit_actor, fit_feet);
+  }
+  DrawFitsList();
   DrawWalkTool(list);   // walk_tool.cpp: a chip with buttons, while a walk is drawn
   DrawDriveTool(list);  // drive_tool.cpp: the same while a drive is drawn
   // The input: one button over the whole picture, submitted last so that the chips on it win.

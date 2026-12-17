@@ -86,6 +86,7 @@ constexpr uint64_t kGetFinalRenderedCamRot = 0x7A22D9359FD97A42ull;
 constexpr uint64_t kGetFinalRenderedCamFov = 0xE1AF7095FB508868ull;
 constexpr uint64_t kGetGroundZAndNormal = 0x9CE61954D5D63565ull;
 constexpr uint64_t kStartSyncLosProbe = 0x5CE1AA79C886F927ull;
+constexpr uint64_t kIsEntityAVehicle = 0xA03313B33C26950Bull;   // (entity) -> bool
 constexpr uint64_t kGetShapeTestResult = 0xAEF704E212175383ull;
 constexpr uint64_t kSetFocusPosAndVel = 0x99BABF1DDA091077ull;
 constexpr uint64_t kClearFocus = 0x1B6C104179335083ull;
@@ -551,7 +552,7 @@ bool Water(const float position[3], float ground, float* height) {
 }
 
 bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore, int what,
-           uint64_t struck_entity[2]) {
+           uint64_t struck_entity[2], float hit_normal[3]) {
   // The pair Kerosene uses for its probes, as checked there in the game: everything (-1), one
   // entity left out, options 7; the result's status is 2 when the test ran.
   const natives::Result test =
@@ -574,7 +575,22 @@ bool Probe(const float from[3], const float to[3], float hit[3], const Entity& i
   std::memcpy(&at, end, sizeof(float) * 3);
   if (!Finite(at)) return false;
   FromGame(at, hit);
+  if (hit_normal) {
+    Vec3 n;
+    std::memcpy(&n, normal, sizeof(float) * 3);
+    if (Finite(n)) {
+      FromGame(n, hit_normal);   // a direction turns as a place does
+    } else {
+      hit_normal[0] = hit_normal[1] = hit_normal[2] = 0;
+    }
+  }
   return true;
+}
+
+bool IsVehicle(const Entity& entity) {
+  if (!entity.valid()) return false;
+  const natives::Result result = Call(id::kIsEntityAVehicle, Args().E(entity));
+  return result.ok && result.Bool();
 }
 
 void Focus(const float position[3]) { Call(id::kSetFocusPosAndVel, Args().V(ToGame(position)).V(Vec3{})); }

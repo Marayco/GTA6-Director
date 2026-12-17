@@ -9,6 +9,7 @@
 #include "core/anim_names.h"
 #include "core/cast.h"
 #include "core/drive_plan.h"
+#include "core/handheld.h"
 #include "core/motion.h"
 #include "core/own_light.h"
 #include "core/performance.h"
@@ -1077,6 +1078,7 @@ void DirectorUi::DrawPage(Page page) {
     // A player view has no path of keys and works with no actor: what the game showed is all it is.
     if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawKeyEase(*camera);
     if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawCameraRig(*camera);
+    if (const Item* camera = Camera()) DrawHandheld(*camera);
   }
   if (!any && page != Page::Camera) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -1723,6 +1725,37 @@ void DirectorUi::DrawKeyEase(const Item& camera) {
   ImGui::Dummy(ImVec2(row_width_, 0));
   // Last: `camera` lies in the document, which this changes.
   if (chosen >= 0 && !frames.empty()) doc_->SetKeyEase(camera_id, frames, static_cast<KeyEase>(static_cast<int>(kEases[chosen].value)));
+}
+
+// The camera held by hand: Shake from none to strong, and its Pace. The same
+// shake at the same moment of the film while looking through, played and in a video.
+void DirectorUi::DrawHandheld(const Item& camera) {
+  Section("Handheld", false);
+  const int camera_id = camera.id;
+  float amount = camera.shake * 100.0f;
+  const bool amount_set = SliderField("Shake", &amount, 0.0f, 100.0f, amount < 0.5f ? std::string("Off") : Format("%.0f%%", amount));
+  boxes_["camera:shake"] = field_box_;
+  float pace = camera.shake_pace;
+  const bool pace_set = SliderField("Pace", &pace, kShakePaceLeast, kShakePaceMost, Format("%.2fx", pace));
+  boxes_["camera:shake-pace"] = field_box_;
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, at.x, at.y, row_width_,
+       camera.shake > 0 ? "Sways and steadies like a camera in someone's hands, the same at each moment of the film."
+                        : "Off: the camera flies its keys steadily. Shake moves it like a camera held by hand.");
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(6)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+  // Last: `camera` lies in the document, which this changes. A drag is one step of undo.
+  if (amount_set || pace_set) {
+    if (Item* edit = doc_->EditItem(camera_id, amount_set ? "Camera shake" : "Camera shake pace", amount_set ? "camera-shake" : "camera-shake-pace")) {
+      if (amount_set) edit->shake = std::clamp(std::round(amount) / 100.0f, 0.0f, kShakeMost);
+      if (pace_set) edit->shake_pace = std::clamp(std::round(pace * 20.0f) / 20.0f, kShakePaceLeast, kShakePaceMost);
+    }
+    shake_sliding_ = true;
+  }
+  if (shake_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    doc_->EndGesture();
+    shake_sliding_ = false;
+  }
 }
 
 // A camera that watches, rides or sees through the eyes of an actor: the way it works with him, and whom. Dimmed,

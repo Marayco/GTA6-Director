@@ -3142,6 +3142,40 @@ def test_favourite_and_recent_clips() -> None:
     check("a click on Poses shows the poses", box(poses, "first_pose_at")[2] > 0 and box(shelf, "first_pose_at")[2] == 0)
 
 
+def test_scenes_that_fit_around_an_actor() -> None:
+    # "actor-fits": the game's lines find a wall a metre behind Actor 1 and a car whose chip would stand far left of
+    # the picture (fits_ui.cpp). Picking him alone shows an arrow and a chip for the wall; a chip off the picture is
+    # not there at all (the review, 2026-12-17: one hidden under the ruler or the outliner still took the click).
+    start = lab("wait", state="actor-fits")
+    him = actors(start)[0]
+    row = named(start, f"outliner:{him['id']}")
+    check("the lab lists Actor 1 in the outliner", row[2] > row[0])
+    pick = f"move {middle_of(row)}; down; up; wait; wait"
+    picked = lab(pick, state="actor-fits")
+    chips = {name: rect for name, rect in (picked.get("boxes") or {}).items() if name.startswith("fit-chip:")}
+    picture = box(picked, "monitor_at")
+    wall = named(picked, "fit-chip:0")
+    check("picked alone, he shows a chip for the wall behind him", wall[2] > wall[0])
+    check("in the picture", within(wall, picture))
+    check("and none for the car whose chip would be off the picture", list(chips) == ["fit-chip:0"])
+    check("nothing is shown before he is picked", not any(n.startswith("fit-chip:") for n in (start.get("boxes") or {})))
+    opened = lab(f"{pick}; move {middle_of(wall)}; down; up; wait; wait", state="actor-fits")
+    first = named(opened, "fit-scene:0")
+    rows = [n for n in (opened.get("boxes") or {}) if n.startswith("fit-scene:")]
+    check("a click on the chip lists the scenes that fit a wall", first[2] > first[0] and len(rows) == 2)
+    chosen = lab(f"{pick}; move {middle_of(wall)}; down; up; wait; wait; move {middle_of(first)}; down; up; wait; wait",
+                 state="actor-fits")
+    after = actors(chosen)[0]
+    labels = [clip.get("label") for clip in after.get("clips", [])]
+    check("a scene chosen there goes on his track", labels == ["Scenes/Lean/Wall Back (Female, Male)"])
+    check("and he stands with his back to the wall, a little off it",
+          abs(after.get("z", 0) - 170.32) < 0.02 and abs(after.get("x", 0) + 964.0) < 0.02 and abs(after.get("heading", 0) - 180.0) < 0.5)
+    undone = lab(f"{pick}; move {middle_of(wall)}; down; up; wait; wait; move {middle_of(first)}; down; up; wait; wait; run undo; wait",
+                 state="actor-fits")
+    check("one undo takes the scene and the move back", actors(undone)[0].get("clips") == [] and
+          abs(actors(undone)[0].get("z", 0) - him.get("z", 0)) < 0.01)
+
+
 def test_workspace_handles() -> None:
     r1 = lab("run workspace-in; wait")
     boxes = r1.get("boxes") or {}
@@ -3205,7 +3239,7 @@ def main() -> int:
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
-             test_the_drive_tool_gives_way, test_workspace_handles]
+             test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

@@ -76,11 +76,11 @@ void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3],
        Args().E(ped).U(scenario).V(game::ToGame(place)).F(heading).I(-1).B(false).B(true).U(0).F(-1.0f).B(false));
 }
 
-void Play(const natives::Entity& ped, uint32_t scenario) {
+void Play(const natives::Entity& ped, uint32_t scenario, bool enter) {
   if (!ped.valid() || !scenario) return;
   Call(kClearPedTasks, Args().E(ped).B(true).B(false));
-  // For as long as it is not stopped (-1), with the scenario's way in played first.
-  Call(kTaskStartScenarioInPlaceHash, Args().E(ped).U(scenario).I(-1).B(true).U(0).F(-1.0f).B(false));
+  // For as long as it is not stopped (-1), with the scenario's way in played first or not.
+  Call(kTaskStartScenarioInPlaceHash, Args().E(ped).U(scenario).I(-1).B(enter).U(0).F(-1.0f).B(false));
 }
 
 void Stop(const natives::Entity& ped) {

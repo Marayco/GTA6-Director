@@ -84,6 +84,16 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
   return SceneStep::GiveUp;
 }
 
+// A scene's way in (a ped sits down, lies down, takes out its phone) is played when the film plays through the
+// clip's first frames, or the person plays it by hand from the browser. Told anywhere else (the playhead put
+// inside the clip, paused there, played on from its middle) the ped goes straight into the scene: a scene put
+// back to its start each time the playhead moved in it looked like several animations. Frames of the film.
+inline constexpr int kEnterWithinFrames = 45;
+inline bool SceneEnters(bool by_hand, bool film_plays, int frames_into_clip) {
+  if (by_hand) return true;
+  return film_plays && frames_into_clip >= 0 && frames_into_clip <= kEnterWithinFrames;
+}
+
 // A ped put on its mark is put there by the next frame's orders, and a scene told before that is
 // lost with it (2026-12-15: a pair chosen for two who were moved together in the same step never sat
 // down). So a scene begins once the mark has stood this many frames.

@@ -14,6 +14,7 @@
 #include "core/key_ease.h"
 #include "core/look_track.h"
 #include "core/vehicle_cue.h"
+#include "core/vehicle_switches.h"
 #include "core/walk.h"
 
 namespace gta6d {
@@ -200,6 +201,8 @@ struct Item {
   // A vehicle's engine (core/vehicle_engine.h): on, a helicopter's rotors turn; off, they run down and
   // stand. Only a helicopter (or a drone) shows it.
   bool engine = true;
+  // Its headlights, doors, bonnet and boot, cabin light, siren and roof (core/vehicle_switches.h).
+  VehicleSwitches vehicle_switches;
   int spin_out = -1;  // Helicopter loss of control, in shot frames. Negative leaves the flight alone.
   std::string animation;
   float speed = 1.0f;
@@ -210,7 +213,10 @@ struct Item {
   float focal_mm = 35.0f;
   float aperture = 2.8f;
   float focus_m = 5.0f;
+  // Held by hand (core/handheld.h): how much the camera shakes, 0 for none to 1, and how restless it is, 1 as a
+  // person holds a camera.
   float shake = 0.0f;
+  float shake_pace = 1.0f;
   // A player view: what the game showed while the person played a recording, in the order of their frames
   // (core/played_view.h). A camera with these has no keys and takes none; it plays them as its path.
   std::vector<PlayedView> played;

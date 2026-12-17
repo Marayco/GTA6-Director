@@ -344,12 +344,22 @@ Value ItemValue(const Item& item) {
   // Written only switched off: a film of on engines is written as before engines were.
   if (item.spin_out >= 0) out.Set("spin_out", Value::Number(item.spin_out));
   if (!item.engine) out.Set("engine", Value::Bool(false));
+  if (!item.vehicle_switches.Default()) {
+    Value switches = Value::Object();
+    switches.Set("doors_open", Value::Number(item.vehicle_switches.doors_open));
+    switches.Set("headlights", Value::Number(static_cast<int>(item.vehicle_switches.headlights)));
+    switches.Set("cabin_light", Value::Bool(item.vehicle_switches.cabin_light));
+    switches.Set("siren", Value::Bool(item.vehicle_switches.siren));
+    switches.Set("roof_down", Value::Bool(item.vehicle_switches.roof_down));
+    out.Set("vehicle_switches", std::move(switches));
+  }
   out.Set("animation", Value::String(item.animation));
   out.Set("speed", Value::Number(item.speed));
   out.Set("focal_mm", Value::Number(item.focal_mm));
   out.Set("aperture", Value::Number(item.aperture));
   out.Set("focus_m", Value::Number(item.focus_m));
   out.Set("shake", Value::Number(item.shake));
+  if (item.shake_pace != 1.0f) out.Set("shake_pace", Value::Number(item.shake_pace));
   // Only a player view has it: a film of cameras with keys is written as before.
   if (!item.played.empty()) out.Set("played", PlayedValue(item.played));
   out.Set("time_of_day", Value::Number(item.time_of_day));
@@ -835,6 +845,13 @@ void ReadItem(const Value& object, Item* item) {
     ReadParts(object, item);
     item->spin_out = std::max(-1, IntField(object, "spin_out", -1));
     item->engine = BoolField(object, "engine", true);
+    if (const Value* switches = object.Find("vehicle_switches"); switches && switches->is_object()) {
+      item->vehicle_switches.doors_open = static_cast<uint8_t>(std::clamp(IntField(*switches, "doors_open", 0), 0, (1 << kVehicleDoors) - 1));
+      item->vehicle_switches.headlights = static_cast<Headlights>(std::clamp(IntField(*switches, "headlights", 0), 0, 2));
+      item->vehicle_switches.cabin_light = BoolField(*switches, "cabin_light", false);
+      item->vehicle_switches.siren = BoolField(*switches, "siren", false);
+      item->vehicle_switches.roof_down = BoolField(*switches, "roof_down", false);
+    }
   }
   item->animation = TextField(object, "animation");
   item->speed = FloatField(object, "speed", defaults.speed);
@@ -842,6 +859,7 @@ void ReadItem(const Value& object, Item* item) {
   item->aperture = FloatField(object, "aperture", defaults.aperture);
   item->focus_m = FloatField(object, "focus_m", defaults.focus_m);
   item->shake = FloatField(object, "shake", defaults.shake);
+  item->shake_pace = FloatField(object, "shake_pace", defaults.shake_pace);
   if (item->kind == ItemKind::Camera) ReadPlayed(object, item);
   item->time_of_day = FloatField(object, "time_of_day", defaults.time_of_day);
   item->fog = FloatField(object, "fog", defaults.fog);

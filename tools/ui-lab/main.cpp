@@ -1463,6 +1463,25 @@ class LabHost : public ui::Host {
     view->fov = values_[Index(ui::Knob::CameraFov)];
     return true;
   }
+  // "actor-fits": what the game's lines found around an actor (core/surroundings.h), the same wherever he stands.
+  std::vector<Surround> around_;
+  bool SurroundingsAt(int, const float[3], std::vector<Surround>* out) override {
+    if (around_.empty()) return false;
+    *out = around_;
+    return true;
+  }
+  // The game's scenes among the clips, as GTA VI lists them (Scenes/<group>/<name>).
+  void AddScenes(const std::vector<std::string>& paths) {
+    for (const std::string& path : paths) {
+      ui::AnimInfo scene;
+      scene.id = 0x3000 + clips_.size();
+      scene.name = path;
+      scene.rig = kSoldierRig;
+      scene.dofs = kWholeBody;
+      clips_.push_back(scene);
+    }
+    std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
+  }
   bool CanFly() const override { return true; }
   // "actor-mark-city", "actor-walk-city": the game is the city (GTA VI): its people walk and run, and a
   // take can be recorded for them, but none walks crouched.
@@ -1680,6 +1699,36 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "actor-mark-city" || state == "actor-walk-city") {
     host->city_walks_ = true;
     ApplyState(state == "actor-mark-city" ? "actor-mark" : "actor-walk", doc, host, editor);
+    return;
+  }
+  // "actor-fits": "actor-mark" in the city, where the lines find a wall a metre behind Actor 1 (away from the
+  // camera) and a car whose chip would stand far left of the picture, over the outliner (fits_ui.cpp); the scenes
+  // that fit them are among the clips.
+  if (state == "actor-fits") {
+    host->city_walks_ = true;
+    host->no_cues_ = true;
+    ApplyState("actor-mark", doc, host, editor);
+    host->AddScenes({"Scenes/Lean/Wall Back (Female, Male)", "Scenes/Lean/Railing On Back (Female, Male)",
+                     "Scenes/Lean/Wall On Left (Female, Male) #1", "Scenes/Stand/Browse Table (Female, Male)"});
+    Surround wall;
+    wall.kind = SurroundKind::Wall;
+    wall.bearing = 0.0f;
+    wall.distance = 1.0f;
+    wall.top = 2.4f;
+    wall.point[0] = -964.0f;
+    wall.point[1] = 199.1f;
+    wall.point[2] = 170.0f;
+    wall.facing = 180.0f;   // its face looks back at him, toward the camera
+    wall.width = 3.0f;
+    Surround car = wall;
+    car.kind = SurroundKind::Vehicle;
+    car.bearing = 90.0f;
+    car.distance = 1.4f;
+    car.top = 1.3f;
+    car.point[0] = -975.0f;
+    car.point[2] = 172.0f;
+    car.facing = 270.0f;
+    host->around_ = {wall, car};
     return;
   }
   if (state != "empty") KeySample(doc, host);

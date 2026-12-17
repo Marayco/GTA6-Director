@@ -13,11 +13,13 @@
 #include "core/fly_camera.h"
 #include "core/flight_keys.h"
 #include "core/keymap.h"
+#include "core/seen_pose.h"
 #include "plugin/director.h"
 #include "plugin/game.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/overlay.h"
 #include "plugin/script_tick.h"
 #include "xhook/core/types.hpp"
 
@@ -374,6 +376,15 @@ void ReturnInput(Session* session) {
   }
 }
 
+// The poses the flight gave the game, each with the count of frames presented when it was given: the editor's
+// marks in the picture are drawn with the one the picture was drawn from (Seen; core/seen_pose.h). Under
+// g_state_mutex.
+PoseHistory<State> g_given;
+std::atomic<int> g_seen_lag{kPictureLagFrames};
+// A sweep asked for by command (`fly sweep`): the camera turns at a steady rate, to measure the lag above.
+std::atomic<float> g_sweep_rate{0};      // radians a second
+std::atomic<ULONGLONG> g_sweep_until{0};
+
 void Publish(const Session& session, bool flying) {
   std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.flying = flying;
@@ -388,6 +399,7 @@ void Publish(const Session& session, bool flying) {
   g_state.mouse_events = session.mouse_events;
   g_state.key_events = session.key_events;
   g_state.restored = g_host_count.load();
+  g_given.Push(overlay::PresentCount(), g_state);
 }
 
 // The flight under way, for the step on the game's script thread: set by the input thread once it
@@ -520,6 +532,9 @@ void Step(Session* session, float seconds) {
     session->fov = wanted;
   }
 
+  if (!on_path && GetTickCount64() < g_sweep_until.load(std::memory_order_relaxed)) {
+    session->pose.yaw += g_sweep_rate.load(std::memory_order_relaxed) * seconds;
+  }
   if (!on_path) {
     FlyTuning tuning;
     tuning.speed = g_speed.load();
@@ -732,6 +747,28 @@ void Stop() {
       3000, &waited);
   if (!ran) log::Line("fly: the director's camera stays in the game: %s", waited.c_str());
   StopInput();
+}
+
+State Seen() {
+  State state = Get();
+  std::lock_guard<std::mutex> lock(g_state_mutex);
+  const uint64_t lag = static_cast<uint64_t>(std::max(0, g_seen_lag.load(std::memory_order_relaxed)));
+  State given;
+  if (lag == 0 || !g_given.Seen(overlay::PresentCount(), lag, &given)) return state;
+  for (int i = 0; i < 3; ++i) state.position[i] = given.position[i];
+  state.yaw = given.yaw;
+  state.pitch = given.pitch;
+  state.roll = given.roll;
+  state.fov = given.fov;
+  return state;
+}
+
+void SetSeenLag(int frames) { g_seen_lag.store(std::clamp(frames, 0, 8), std::memory_order_relaxed); }
+int SeenLag() { return g_seen_lag.load(std::memory_order_relaxed); }
+
+void Sweep(float degrees_a_second, float seconds) {
+  g_sweep_rate.store(degrees_a_second * 3.14159265f / 180.0f, std::memory_order_relaxed);
+  g_sweep_until.store(GetTickCount64() + static_cast<ULONGLONG>(std::max(0.0f, seconds) * 1000.0f), std::memory_order_relaxed);
 }
 
 State Get() {

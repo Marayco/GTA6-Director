@@ -23,6 +23,8 @@
 #include "core/weapon_names.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/around.h"
+#include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
 #include "plugin/walker.h"
@@ -1265,6 +1267,19 @@ std::string SceneCommand(const Tokens& t) {
       .Done();
 }
 
+// What the game was last told of a vehicle's switches, as an object; null before anything was.
+std::string SwitchesText(uint64_t id) {
+  VehicleSwitches switches;
+  if (!vehicles::SwitchesOf(id, &switches)) return "null";
+  return Reply()
+      .Raw("doors_open", Number(switches.doors_open))
+      .Raw("headlights", Number(static_cast<int>(switches.headlights)))
+      .Bool("cabin_light", switches.cabin_light)
+      .Bool("siren", switches.siren)
+      .Bool("roof_down", switches.roof_down)
+      .Done();
+}
+
 std::string VehiclesReply() {
   const vehicles::Making making = vehicles::State();
   std::string list = "[";
@@ -1286,6 +1301,9 @@ std::string VehiclesReply() {
                 .Bool("visible", v.visible)
                 .Bool("there", v.there)
                 .Bool("wrecked", v.wrecked)
+                .Raw("doors_had", Number(v.doors_had))
+                .Bool("convertible", v.convertible)
+                .Raw("switches", SwitchesText(v.id))
                 .Addr("entity_a", v.entity.a)
                 .Addr("entity_b", v.entity.b)
                 .Bool("driven", vehicles::DriveOf(v.id).on)
@@ -1857,6 +1875,9 @@ std::string FilmReply() {
       .Raw("world_speed", Number(s.world_speed))
       .Raw("frozen_at", Number(s.frozen_at))
       .Raw("reveal_s", Number(director::RevealSeconds()))
+      .Bool("idle_runs", director::IdleWorldRuns())
+      .Bool("world_stands", director::WorldStoodLast())
+      .Raw("world_ms", Number(director::WorldMs()))
       .Bool("held", s.held)
       .Raw("smallest_step_us", Number(game::SmallestStepNow() * 1e6))
       .U64("ticks", s.ticks)
@@ -1903,6 +1924,38 @@ std::string RayCommand(const Tokens& t) {
   return reply.Done();
 }
 
+// around <x> <y> <z>: what stands around feet there that a scene can be played against (core/surroundings.h), as the
+// editor's arrows show it, with how many scenes fit each and the first few of them.
+std::string AroundCommand(const Tokens& t) {
+  const std::string usage = "usage: around <x> <y> <z>: the walls, cars, railings, tables, ledges and curbs around feet there";
+  if (t.size() != 4) return protocol::Error(usage);
+  float feet[3] = {};
+  if (!ParseFloats(t, 1, feet, 3)) return protocol::Error(usage);
+  std::vector<Surround> found;
+  std::string error;
+  if (!around::ScanNow(feet, &found, &error)) return protocol::Error(error);
+  std::vector<std::string> paths;
+  for (const Scene& scene : scenes::All()) {
+    if (scene.group != "Animals") paths.push_back(scene.path);
+  }
+  std::string list = "[";
+  for (const Surround& s : found) {
+    const std::vector<std::string> fitting = ScenesFor(s, paths);
+    std::string first = "[";
+    for (size_t i = 0; i < fitting.size() && i < 6; ++i) first += (i ? ",\"" : "\"") + protocol::Escape(fitting[i]) + "\"";
+    first += "]";
+    if (list.size() > 1) list += ",";
+    list += "{\"kind\":\"" + std::string(SurroundName(s.kind)) + "\",\"distance\":" + Number(s.distance) +
+            ",\"bearing\":" + Number(s.bearing) + ",\"top\":" + Number(s.top) + ",\"facing\":" + Number(s.facing) +
+            ",\"width\":" + Number(s.width) + ",\"at\":" + Floats(s.point, 3) + ",\"scenes\":" +
+            std::to_string(fitting.size()) + ",\"first\":" + first + "}";
+  }
+  list += "]";
+  Reply reply;
+  reply.Bool("ok", true).Raw("found", list);
+  return reply.Done();
+}
+
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
 // look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
 // remove <item> | scene <item> <words...>|off | scenes: the film, as the editor and the director's
@@ -1919,13 +1972,13 @@ std::string RayCommand(const Tokens& t) {
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
-      "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
+      "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1978,6 +2031,9 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "reveal" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film reveal <seconds>: the world's time run when something is made while it stands (director::SetRevealSeconds)
     if (!director::SetRevealSeconds(static_cast<float>(value))) return protocol::Error("seconds from 0 to 5");
+  } else if (verb == "idle" && t.size() == 3 && (t[2] == "run" || t[2] == "stand")) {
+    // film idle run|stand: the world runs, or stands, while the film does not play (core/world_time.h)
+    director::SetIdleWorldRuns(t[2] == "run");
   } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
     if (!director::SetSpeed(value, &error)) return protocol::Error(error);
   } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
@@ -1986,6 +2042,10 @@ std::string FilmCommand(const Tokens& t) {
     if (!director::SetLength(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "clear" && t.size() == 2) {
     director::Clear();
+  } else if (verb == "switch" && t.size() >= 5 && protocol::ParseU64(t[2], &number)) {
+    // film switch <vehicle item> lights off|on|full | door <which> open|shut | cabin on|off | siren on|off | roof down|up ...
+    const std::vector<std::string> words(t.begin() + 3, t.end());
+    if (!director::SwitchVehicle(static_cast<int>(number), words, &error)) return protocol::Error(error);
   } else if ((verb == "explode" || verb == "unexplode") && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
     // film explode <vehicle item> <frame>: an Explode cue there; film unexplode takes it away.
     uint64_t frame = 0;
@@ -2094,6 +2154,19 @@ std::string FilmCommand(const Tokens& t) {
       drive.points.push_back({p[0], p[1], p[2]});
     }
     if (!director::AddDrive(static_cast<int>(number), drive, rolling, &error)) return protocol::Error(error);
+  } else if (verb == "scene" && t.size() == 5 && t[3] == "unclip" && protocol::ParseU64(t[2], &number)) {
+    uint64_t start = 0;
+    if (!protocol::ParseU64(t[4], &start)) return protocol::Error(usage);
+    if (!director::RemoveSceneClip(static_cast<int>(number), static_cast<int>(start), &error)) return protocol::Error(error);
+  } else if (verb == "scene" && t.size() >= 7 && t[3] == "clip" && protocol::ParseU64(t[2], &number)) {
+    // film scene <item> clip <start> <frames> <words...>
+    uint64_t start = 0, frames = 0;
+    if (!protocol::ParseU64(t[4], &start) || !protocol::ParseU64(t[5], &frames)) return protocol::Error(usage);
+    std::string words;
+    for (size_t i = 6; i < t.size(); ++i) words += (i > 6 ? " " : "") + t[i];
+    if (!director::AddSceneClip(static_cast<int>(number), static_cast<int>(start), static_cast<int>(frames), words, &error)) {
+      return protocol::Error(error);
+    }
   } else if (verb == "scene" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
     std::string words;
     for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];
@@ -2184,10 +2257,20 @@ std::string FilmCommand(const Tokens& t) {
 // get the mouse's and the keyboard's messages while flying.
 std::string FlyCommand(const Tokens& t) {
   const std::string usage = "usage: fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | "
-                            "mouse on|off | keys on|off | hold on|off | raw";
+                            "mouse on|off | keys on|off | hold on|off | raw | lag <frames> | sweep <deg/s> <s>";
   std::string error;
   float value = 0;
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) {
+  } else if (t[1] == "lag" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    // fly lag <frames>: the editor's marks are drawn with the pose given that many presented frames ago
+    fly::SetSeenLag(static_cast<int>(value));
+    return Reply().Bool("ok", true).U64("lag", static_cast<uint64_t>(fly::SeenLag())).Done();
+  } else if (t[1] == "sweep" && t.size() == 4 && ParseNumber(t[2], &value)) {
+    // fly sweep <degrees a second> <seconds>: the camera turns steadily (a test of the lag above)
+    float seconds = 0;
+    if (!ParseNumber(t[3], &seconds)) return protocol::Error(usage);
+    fly::Sweep(value, seconds);
+    return Reply().Bool("ok", true).Done();
   } else if (t[1] == "raw" && t.size() == 2) {
     const fly::RawState raw = fly::Raw();
     std::string devices = "[";
@@ -2994,6 +3077,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "ui") return UiCommand(t);
   if (name == "film") return FilmCommand(t);
   if (name == "ray") return RayCommand(t);
+  if (name == "around") return AroundCommand(t);
   if (name == "fly") return FlyCommand(t);
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);

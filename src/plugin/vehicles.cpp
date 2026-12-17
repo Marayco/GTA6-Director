@@ -33,6 +33,18 @@ constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
 constexpr uint64_t kIsEntityInWater = 0x53BB98DC221A3EDAull;   // (entity): as Kerosene's src/vehicles.cpp asks it
 constexpr uint64_t kExplodeVehicle = 0x13A896288A231261ull;   // (vehicle, audible, invisible, culprit): Kerosene's sandbox.cpp
+// A vehicle's switches (core/vehicle_switches.h): letilav0/VISE's trainer (MIT, plugins/vise-menu/src/trainer.cpp),
+// binary-verified on 1.0.2.1, as it calls them. Kerosene has none of these.
+constexpr uint64_t kSetVehicleDoorOpen = 0x5B98DBEDAAF31C6Dull;      // (vehicle, door 0..5, loose, instantly)
+constexpr uint64_t kSetVehicleDoorsShut = 0xA4EE0DA55B00329Bull;     // (vehicle, instantly)
+constexpr uint64_t kSetVehicleLights = 0x6AD351829D60F5F1ull;        // (vehicle, 1 off / 2 on)
+constexpr uint64_t kSetVehicleFullbeam = 0x9408EC238C9C66B2ull;      // (vehicle, on)
+constexpr uint64_t kSetVehicleInteriorLight = 0x0A0EB658A09199B2ull; // (vehicle, on)
+constexpr uint64_t kSetVehicleSiren = 0xBF8DB1700AE93DC1ull;         // (vehicle, on)
+constexpr uint64_t kDoesVehicleHaveDoor = 0x668E1BDBC2DA5019ull;     // (vehicle, door) -> bool
+constexpr uint64_t kIsVehicleAConvertible = 0x4393C2F18484220Cull;   // (vehicle, false) -> bool
+constexpr uint64_t kLowerConvertibleRoof = 0x2B04D92D74EB602Dull;    // (vehicle, instantly)
+constexpr uint64_t kRaiseConvertibleRoof = 0x7B979FB614C5499Eull;    // (vehicle, instantly)
 // A vehicle's look is mod items in slots (core/vehicle_parts.h), as Kerosene's src/vehcustom.cpp and vehshop.cpp
 // call them: the item in a slot (vehicle, slot) -> item, 0 for none, the slot back when it cannot say; one put
 // on (vehicle, item, false); one taken off (vehicle, item).
@@ -70,6 +82,10 @@ constexpr int kDropAfter = 10;
 // made with the game's own pick is read this long after it came, its version (a preset) on by then.
 constexpr int kLookCheckFrames = 15;
 constexpr int kLookTries = 3;
+// The film's look is fitted this many frames after the vehicle came, not in the frame it came: fitted then, the
+// vehicle never lit its headlights afterwards, whatever it was told (seen 2026-12-17 on two Carbonizzares of the
+// film, each remade after a plugin swap; the same model made without its look, or given it a moment later, lit).
+constexpr int kLookFitAfterFrames = 10;
 
 struct Ask {
   std::string model;
@@ -114,6 +130,12 @@ struct Kept {
   int look_tries = 0;
   bool look_known = false;
   std::vector<VehiclePart> look;
+  // Its switches (core/vehicle_switches.h): the ones asked for, the ones the game was last told (none yet: told
+  // false), and the frame they are next told at (-1: nothing to tell).
+  VehicleSwitches want_switches;
+  VehicleSwitches told_switches;
+  bool switches_told = false;
+  int switches_at = -1;
 };
 
 // How hard a vehicle that is off its drive is pulled back to it: a metre off along the ground adds this
@@ -505,6 +527,70 @@ void KeepLook(Kept* kept) {
   kept->look_at = g_frame + kLookCheckFrames;
 }
 
+// What the vehicle has: its doors, a roof that comes down. Read once, the first tick it is there.
+void ReadKit(Kept* kept) {
+  if (kept->vehicle.kit_known) return;
+  const natives::Entity entity = kept->vehicle.entity;
+  uint8_t doors = 0;
+  for (int door = 0; door < kVehicleDoors; ++door) {
+    const natives::Result result = Call(kDoesVehicleHaveDoor, Args().E(entity).I(door));
+    if (result.ok && (result.cells[0] & 0xFF) != 0) doors = static_cast<uint8_t>(doors | (1u << door));
+  }
+  const natives::Result roof = Call(kIsVehicleAConvertible, Args().E(entity).B(false));
+  kept->vehicle.doors_had = doors;
+  kept->vehicle.convertible = roof.ok && (roof.cells[0] & 0xFF) != 0;
+  kept->vehicle.kit_known = true;
+}
+
+// An open door swings shut when the vehicle moves or is put; the doors meant open are opened again this often.
+constexpr int kDoorsAgainFrames = 45;
+
+// The switches' step for one vehicle that is there: what differs from what the game was last told, told.
+void KeepSwitches(Kept* kept) {
+  ReadKit(kept);
+  // A vehicle just made, or being given another look, has it fitted and read back first: its switches wait for it.
+  if (!kept->look_known && kept->look_at >= 0) return;
+  const natives::Entity entity = kept->vehicle.entity;
+  const VehicleSwitches& wanted = kept->want_switches;
+  if (kept->switches_at < 0 || g_frame < kept->switches_at) {
+    // Doors held open: the game lets one that was opened swing on its hinge.
+    if (kept->switches_told && wanted.doors_open && g_frame % kDoorsAgainFrames == 0) {
+      for (int door = 0; door < kVehicleDoors; ++door) {
+        if (wanted.DoorOpen(door)) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+      }
+    }
+    return;
+  }
+  const SwitchSteps steps = StepsTo(wanted, kept->switches_told ? &kept->told_switches : nullptr);
+  if (steps.shut_all) Call(kSetVehicleDoorsShut, Args().E(entity).B(true));
+  for (int door = 0; door < kVehicleDoors; ++door) {
+    if ((steps.open >> door) & 1u) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+  }
+  if (steps.lights) {
+    if (wanted.headlights == Headlights::Off) {
+      Call(kSetVehicleFullbeam, Args().E(entity).B(false));
+      Call(kSetVehicleLights, Args().E(entity).I(1));
+    } else {
+      Call(kSetVehicleLights, Args().E(entity).I(2));
+      Call(kSetVehicleFullbeam, Args().E(entity).B(wanted.headlights == Headlights::FullBeam));
+    }
+  }
+  if (steps.cabin) Call(kSetVehicleInteriorLight, Args().E(entity).B(wanted.cabin_light));
+  if (steps.siren) Call(kSetVehicleSiren, Args().E(entity).B(wanted.siren));
+  if (steps.roof && kept->vehicle.convertible) {
+    Call(wanted.roof_down ? kLowerConvertibleRoof : kRaiseConvertibleRoof, Args().E(entity).B(steps.roof_at_once));
+  }
+  if (!kept->switches_told || kept->told_switches != wanted) {
+    log::Line("vehicles: vehicle %llu switched: doors open 0x%02x (it has 0x%02x), headlights %d, cabin light %d, siren %d, roof %s",
+              static_cast<unsigned long long>(kept->vehicle.id), wanted.doors_open, kept->vehicle.doors_had,
+              static_cast<int>(wanted.headlights), wanted.cabin_light ? 1 : 0, wanted.siren ? 1 : 0,
+              !kept->vehicle.convertible ? "(none)" : wanted.roof_down ? "down" : "up");
+  }
+  kept->told_switches = wanted;
+  kept->switches_told = true;
+  kept->switches_at = -1;
+}
+
 void Step(float seconds) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
@@ -537,9 +623,10 @@ void Step(float seconds) {
         for (int i = 0; i < 3; ++i) kept.vehicle.mark[i] = kept.vehicle.position[i] = ask.mark[i];
         kept.vehicle.there = true;
         kept.made_at = g_frame;
-        // The look asked for is fitted at once (before it is seen), the game's own read once its version is on.
+        // The look asked for is fitted a moment after it came (kLookFitAfterFrames), while it still fades in; the
+        // game's own is read once its version is on.
         kept.want_look = ask.look;
-        kept.look_at = ask.look.empty() ? g_frame + kLookCheckFrames : g_frame;
+        kept.look_at = g_frame + (ask.look.empty() ? kLookCheckFrames : kLookFitAfterFrames);
         float length = 0, width = 0, floor = 0;
         if (Dimensions(ModelKey(ask.model), &length, &width, &floor)) {
           kept.vehicle.length = length;
@@ -628,6 +715,7 @@ void Step(float seconds) {
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
     if (vehicle.wrecked) continue;     // the game's physics have the wreck
     KeepLook(&kept);
+    KeepSwitches(&kept);
     if (kept.driven) {
       if (kept.has_going) TakeAlong(&kept, seconds);
       continue;
@@ -935,6 +1023,34 @@ bool SetLook(uint64_t id, const std::vector<VehiclePart>& look) {
     kept.look_tries = 0;
     kept.look_known = false;
     kept.look_at = g_frame;
+    return true;
+  }
+  return false;
+}
+
+bool SetSwitches(uint64_t id, const VehicleSwitches& switches) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    // A vehicle just made has the game's own: nothing to tell while nothing is asked.
+    if (kept.switches_told ? kept.want_switches == switches && kept.told_switches == switches
+                           : switches.Default() && kept.switches_at < 0) {
+      kept.want_switches = switches;
+      return true;
+    }
+    if (kept.want_switches != switches || kept.switches_at < 0) kept.switches_at = g_frame;
+    kept.want_switches = switches;
+    return true;
+  }
+  return false;
+}
+
+bool SwitchesOf(uint64_t id, VehicleSwitches* switches) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (!kept.switches_told) return false;
+    *switches = kept.told_switches;
     return true;
   }
   return false;

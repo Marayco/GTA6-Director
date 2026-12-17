@@ -20,6 +20,7 @@
 #include "core/portrait.h"
 #include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_switches.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -1024,6 +1025,8 @@ void DirectorUi::DrawVehiclePage() {
     }
   }
 
+  if (host_->CanSwitchVehicles() && !now.wrecked) DrawSwitchSection(item, now);
+
   // Where it stands: X, Y and Z, each a field dragged sideways or double-clicked to type; the way it
   // faces the same way.
   Section("Place", false);
@@ -1481,6 +1484,86 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     }
   }
   return took;
+}
+
+// Its headlights, its doors, bonnet and boot, the light in its cabin, a siren (an emergency vehicle's) and a
+// convertible's roof. Each is
+// kept in the film with it (Item::switches) and put on it whenever it is made.
+void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) {
+  Section("Lights and doors", false);
+  static const Choice kLights[] = {
+      {0, "Off", "Headlights off"},
+      {1, "On", "Headlights on"},
+      {2, "Full beam", "Headlights on full beam"},
+  };
+  const int lights = ChoiceField("Headlights", kLights, 3, static_cast<float>(static_cast<int>(item.vehicle_switches.headlights)));
+  if (lights >= 0 && lights != static_cast<int>(item.vehicle_switches.headlights)) {
+    if (Item* edit = doc_->EditItem(item.id, lights == 0 ? "Headlights off" : lights == 1 ? "Headlights on" : "Full beam")) {
+      edit->vehicle_switches.headlights = static_cast<Headlights>(lights);
+    }
+  }
+
+  // The doors it has, as chips: lit is open. Until the game has said which it has, all six.
+  const float row_x = ImGui::GetCursorScreenPos().x;
+  RowLabel("Open");
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const ImVec2 chips_at = ImGui::GetCursorScreenPos();
+  const float right = row_x + row_width_;
+  const float chip_h = fonts_.caption->FontSize + px(10);
+  const float gap = px(6);
+  float x = chips_at.x, y = chips_at.y + px(2);
+  int toggled = -1;
+  bool any = false;
+  for (const int door : kDoorsShown) {
+    if (now.kit_known && !((now.doors_had >> door) & 1u)) continue;
+    any = true;
+    const std::string name = VehicleDoorName(door);
+    const float w = std::min(right - chips_at.x, std::round(TextWidth(fonts_.caption, name) + px(18)));
+    if (x > chips_at.x && x + w > right) {
+      x = chips_at.x;
+      y += chip_h + gap;
+    }
+    const ImVec2 min(x, y), max(x + w, y + chip_h);
+    ImGui::SetCursorScreenPos(min);
+    ImGui::PushID(door);
+    const bool open = item.vehicle_switches.DoorOpen(door);
+    if (ImGui::InvisibleButton("##door", ImVec2(w, chip_h))) toggled = door;
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) Tooltip(std::string(open ? "Shut the " : "Open the ") + name + (door < 4 ? " door" : ""), {});
+    ImGui::PopID();
+    Recessed(list, min, max, chip_h * 0.5f, open ? Hex(0x2A2A2A) : hovered ? Hex(0x262626) : Hex(0x1C1C1C));
+    if (open) list->AddRect(min, max, color::Accent(), chip_h * 0.5f, 0, std::max(1.0f, px(1.5f)));
+    DrawTextFit(list, fonts_.caption, ImVec2(min.x + px(9), min.y + std::round((chip_h - fonts_.caption->FontSize) * 0.5f)), w - px(18),
+                open ? color::Accent() : hovered ? color::kText : color::kTextDim, name);
+    x += w + gap;
+  }
+  if (!any) {
+    DrawTextFit(list, fonts_.caption, ImVec2(chips_at.x, chips_at.y + px(4)), right - chips_at.x, color::kTextFaint, "It has no doors to open");
+  }
+  ImGui::SetCursorScreenPos(ImVec2(row_x, y + chip_h + px(6)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+  if (toggled >= 0) {
+    const bool open = !item.vehicle_switches.DoorOpen(toggled);
+    const std::string what = std::string(open ? "Open " : "Shut ") + VehicleDoorName(toggled) + (toggled < 4 ? " door" : "");
+    if (Item* edit = doc_->EditItem(item.id, what)) edit->vehicle_switches.SetDoor(toggled, open);
+  }
+
+  bool cabin = item.vehicle_switches.cabin_light;
+  if (ToggleField("Cabin light", &cabin)) {
+    if (Item* edit = doc_->EditItem(item.id, cabin ? "Cabin light on" : "Cabin light off")) edit->vehicle_switches.cabin_light = cabin;
+  }
+  if (KitHasSiren(item.kit) || item.vehicle_switches.siren) {
+    bool siren = item.vehicle_switches.siren;
+    if (ToggleField("Siren", &siren)) {
+      if (Item* edit = doc_->EditItem(item.id, siren ? "Siren on" : "Siren off")) edit->vehicle_switches.siren = siren;
+    }
+  }
+  if ((now.kit_known && now.convertible) || item.vehicle_switches.roof_down) {
+    bool down = item.vehicle_switches.roof_down;
+    if (ToggleField("Roof down", &down)) {
+      if (Item* edit = doc_->EditItem(item.id, down ? "Lower roof" : "Raise roof")) edit->vehicle_switches.roof_down = down;
+    }
+  }
 }
 
 }  // namespace gta6d::ui

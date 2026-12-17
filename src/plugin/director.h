@@ -146,6 +146,12 @@ float StillStep();
 // 0 to 5 seconds.
 bool SetRevealSeconds(float seconds);
 float RevealSeconds();
+// film idle run|stand: whether the world runs while the film stands (core/world_time.h; it stands by default).
+void SetIdleWorldRuns(bool runs);
+bool IdleWorldRuns();
+// Whether the world's time stood at the last tick, and how much of it the director has let run (milliseconds).
+bool WorldStoodLast();
+double WorldMs();
 // The editor's knobs by name, for commands: what each is now, and whether the game can change it.
 struct KnobNow {
   std::string name;
@@ -236,6 +242,8 @@ std::vector<FilmVehicle> FilmVehicles();
 // A vehicle's Explode cue at `frame` (core/vehicle_cue.h), added or taken away, each one undo step; the
 // editor edits them in the film itself.
 bool AddVehicleCue(int item, int frame, std::string* error);
+// A vehicle's switches set by words (core/vehicle_switches.h SwitchByWords), as one undo step.
+bool SwitchVehicle(int item, const std::vector<std::string>& words, std::string* error);
 bool RemoveVehicleCue(int item, int frame, std::string* error);
 // A drawn drive for a vehicle of the film, one undo step. `rolling`: the drive is at speed where it begins (1),
 // where it ends (2), both (3) or neither (0); -1 for what its kind's new drives have (a plane's both, as the
@@ -287,6 +295,10 @@ bool SetLight(int item, const std::string& what, const std::vector<std::string>&
 // By command: the film's actor `item` plays a scene now, as from the animation browser. `words` are
 // its scenario ("0x77D283F2"), its path, or words of its name; "off" has the actor stand again.
 bool PlayScene(int item, const std::string& words, std::string* error);
+// film scene <item> clip <start> <frames> <words...>: a scene clip on the actor's track.
+bool AddSceneClip(int item, int start, int frames, const std::string& words, std::string* error);
+// film scene <item> unclip <start>: the scene clip of the actor that begins at that frame goes (one undo step).
+bool RemoveSceneClip(int item, int start, std::string* error);
 // Two of the film's actors begin an act with each other (core/duo_acts.h: "fight", "chase"), the
 // first with its first part; and the act an actor is in ends, for both. False, with the reason.
 bool PlayAct(int first, int second, const std::string& id, std::string* error);

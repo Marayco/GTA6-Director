@@ -155,7 +155,7 @@ bool Water(const float position[3], float ground, float* height);
 
 // Where a line from `from` to `to` first meets the world, leaving `ignore` out. `what` says which
 // things stop it (kProbe...). False when it meets nothing, or the game ran no test. `struck`,
-// when given, gets the two cells of the entity met (zero for the map).
+// when given, gets the two cells of the entity met (zero for the map); `normal`, the face's normal there.
 // The mask, as measured in this build (2026-12-15, a line straight down through a spawned ped
 // standing on a floor): 1 met the floor, 4 and 8 met the ped (at its top; 8 a little lower, the
 // body rather than the capsule), 2, 16, 32, 64, 128 and 256 met nothing there. The same layout as
@@ -163,7 +163,9 @@ bool Water(const float position[3], float ground, float* height);
 constexpr int kProbeAll = -1;
 constexpr int kProbeStanding = 1 | 2 | 16;   // what a person can stand on: the map, vehicles, props
 bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore = Entity{}, int what = kProbeAll,
-           uint64_t struck_entity[2] = nullptr);
+           uint64_t struck_entity[2] = nullptr, float normal[3] = nullptr);
+// Whether an entity is a vehicle (IS_ENTITY_A_VEHICLE, as Kerosene's src/spooner.cpp asks it).
+bool IsVehicle(const Entity& entity);
 
 // The world streams around this place instead of the player (the camera is far from him).
 void Focus(const float position[3]);

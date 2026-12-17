@@ -34,6 +34,7 @@
 #include "core/game_walk.h"
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
+#include "core/handheld.h"
 #include "core/image_file.h"
 #include "core/left_behind.h"
 #include "core/json.h"
@@ -54,9 +55,11 @@
 #include "core/walk_plan.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
+#include "core/world_time.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/around.h"
 #include "plugin/cast_list.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -350,7 +353,14 @@ std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
 // The world's speed as the World page has it, and what the game was last told (the game takes a
 // speed for one frame, so one that is not its own is told again every frame).
 float g_world_speed = 1.0f;
-float g_told_speed = 1.0f;
+// Below 0 until this plugin has told the game a speed: an earlier copy whose last jobs were dropped (a swap during
+// one of the game's notices) may have left the world at 0, and the first tick of the camera tells it again.
+// Written only on the script thread.
+constexpr float kSpeedNotTold = -1.0f;
+float g_told_speed = kSpeedNotTold;
+// What the hands added to the camera the last time the film put it (core/handheld.h, Apply); zero without a
+// shake. Guarded by g_mutex.
+HandheldShift g_shook;
 // The player's own ped is not drawn while the director's camera is on (World page, "Your character";
 // Their character stood in every picture), and what the game was last told,
 // and of which ped: a load or a switch of character gives the player another.
@@ -435,6 +445,10 @@ struct Lease {
   float scene_seen[3] = {};
   float scene_seen_heading = 0;
   int scene_still = 0;
+  // Where its scene is played: put there and held there each time the scene is told, so that what the scene does
+  // with the ped is not carried into the next. Its mark, or where a walk left it standing (`loose`).
+  bool scene_anchored = false;
+  float scene_anchor[3] = {};
   // What it does with another actor (core/duo_acts.h): the act's id, the other's item, whether it
   // has the first part, whether its ped was told, and that the act was stopped and the ped is to go
   // back onto its mark.
@@ -1002,6 +1016,7 @@ void KeepVehicles() {
     }
     if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
     KeepLook(item, parked.vehicle);
+    vehicles::SetSwitches(parked.vehicle, item.vehicle_switches);
     if (item.engine != parked.engine) {
       vehicles::SetEngine(parked.vehicle, item.engine);
       parked.engine = item.engine;
@@ -1213,6 +1228,11 @@ ui::FilmVehicleNow FilmVehicleOf(int item_id) {
   now.placed = (vehicle.settled || found->second.driving) && now.waiting == 0;
   now.moving = vehicles::DriveOf(vehicle.id).moving;
   std::memcpy(now.position, vehicle.position, sizeof(now.position));
+  if (vehicle.kit_known) {
+    now.kit_known = true;
+    now.doors_had = vehicle.doors_had;
+    now.convertible = vehicle.convertible;
+  }
   const fly::State camera = fly::Get();
   if (camera.flying) {
     now.distance = std::sqrt((vehicle.position[0] - camera.position[0]) * (vehicle.position[0] - camera.position[0]) +
@@ -1471,14 +1491,19 @@ class GtaHost : public ui::Host {
     }
   }
 
-  bool View(CameraView* view) const override {
-    const fly::State state = fly::Get();
+  bool View(CameraView* view) const override { return SeenView(view, false); }
+  bool KeyView(CameraView* view) const override { return SeenView(view, true); }
+
+  // The pose the presented picture was drawn from; for a key, without the hands' shake (g_shook).
+  static bool SeenView(CameraView* view, bool steady) {
+    const fly::State state = fly::Seen();
     if (!state.flying) return false;
     FlyPose pose;
     for (int i = 0; i < 3; ++i) pose.position[i] = state.position[i];
     pose.yaw = state.yaw;
     pose.pitch = state.pitch;
     pose.roll = state.roll;
+    if (steady) pose = WithoutShift(pose, g_shook);
     *view = ViewOf(pose, state.fov >= 1.0f ? state.fov : kLensWithoutOne);
     return true;
   }
@@ -1696,6 +1721,7 @@ class GtaHost : public ui::Host {
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
   // there, or driven along their drives. They do not blow up yet.
   bool CanVehicle() const override { return !vehicles::Kinds().empty(); }
+  bool CanSwitchVehicles() const override { return !vehicles::Kinds().empty(); }
   std::vector<VehicleKind> VehicleKinds() const override { return vehicles::Kinds(); }
   ui::FilmVehicleNow FilmVehicle(int item) const override { return FilmVehicleOf(item); }
   void RemakeVehicle(int item) override { ++g_vehicle_takes[item]; }
@@ -1730,6 +1756,9 @@ class GtaHost : public ui::Host {
     return ActorsLocked();
   }
 
+  bool SurroundingsAt(int item, const float feet[3], std::vector<Surround>* out) override {
+    return around::At(item, feet, out);
+  }
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end() || !lease->second.placed) return false;
@@ -1933,7 +1962,12 @@ void Apply(bool place = true) {
   const int fps = std::max(1, doc.film().fps);
   CameraPath path = camera ? PathOf(*camera, fps) : CameraPath();
   const int id = camera ? camera->id : 0;
-  const bool changed = id != g_path_camera || !SameKeys(path, g_path);
+  // A shake changed on the Camera page shows at once, paused too.
+  static float shown_shake = 0, shown_pace = 1;
+  const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
+  const bool changed = id != g_path_camera || !SameKeys(path, g_path) || shake != shown_shake || pace != shown_pace;
+  shown_shake = shake;
+  shown_pace = pace;
   if (changed) {
     g_path = std::move(path);
     g_path_camera = id;
@@ -1946,6 +1980,11 @@ void Apply(bool place = true) {
   FlyPose pose;
   float fov = 0;
   if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
+  // Held by hand: the same shake at the same moment, in the picture and in a video (core/handheld.h). What it
+  // added is kept, so a key made from this view is made without it (KeyView).
+  const FlyPose steady = pose;
+  if (camera) pose = WithHandheld(pose, HandheldAt(camera->shake, camera->shake_pace, time / fps, static_cast<uint32_t>(camera->id)));
+  g_shook = ShiftOf(steady, pose);
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
   fly::Place(pose.position, angles, fov);
   g_placed.fetch_add(1, std::memory_order_relaxed);
@@ -1963,18 +2002,21 @@ float TakeOwed() {
   return seconds;
 }
 
-// On the script thread: the game's clock and weather as the World page has them.
-void KeepSky() {
+// On the script thread: the game's clock and weather as the World page has them. True when the hour or the weather
+// was changed now.
+bool KeepSky() {
+  bool changed = false;
   if (g_hour_wish >= 0) {
     game::SetClockHours(g_hour_wish);
     g_hour_wish = -1.0f;
+    changed = true;
   }
   if (g_clock_runs == g_clock_stopped) {
     game::StopClock(!g_clock_runs);
     g_clock_stopped = !g_clock_runs;
   }
   g_hour = game::ClockHours();
-  if (g_weather == g_weather_told) return;
+  if (g_weather == g_weather_told) return changed;
   if (g_weather >= 0) {
     if (g_weather_told < 0) g_weather_before = game::WeatherNow();
     game::KeepWeather(Joaat(kWeatherKinds[g_weather].id));
@@ -1983,6 +2025,7 @@ void KeepSky() {
     g_weather_before = 0;
   }
   g_weather_told = g_weather;
+  return true;
 }
 
 // The least the world moves in a frame while it stands (frozen, or a held moment), in seconds: the game's own
@@ -2004,12 +2047,46 @@ constexpr float kRevealStep = 1.0f / 30.0f;
 float g_reveal_left = 0;       // of the world's time still to run for things just made
 uint32_t g_made_seen = 0;      // spawn's count of entities made, when last looked at
 bool g_made_known = false;
+// `film idle run`: the world runs while the film stands, as it did before 2026-12-17 (core/world_time.h).
+std::atomic<bool> g_idle_world_runs{false};
+bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
+WorldClock g_world_clock;      // the world's own time the director has let run (core/world_time.h)
+
+// While the world stands: it runs `seconds` of its time, in frames of a thirtieth of a second, for something the
+// film just made or told (a ped or vehicle fades in, a scene takes its pose, one put past its death falls).
+void RunTheWorldFor(float seconds, const char* why) {
+  if (!g_world_stood || seconds <= 0) return;
+  if (g_reveal_left <= 0) log::Pass("world runs %.2f s of its time: %s", seconds, why);
+  g_reveal_left = std::max(g_reveal_left, seconds);
+}
+
+// What the person asked to see move while the film stands: a scene played by hand from the browser, two actors
+// in an act, a trip to a place (the world streams around the camera).
+bool PreviewRuns() {
+  for (const auto& [item, lease] : g_leases) {
+    if ((lease.scene_hand != 0 && lease.scene_film == 0) || !lease.act.empty()) return true;
+  }
+  return travel::Get().going;
+}
 
 // On the script thread: the world's speed and the player's ped as the World page has them.
-void KeepWorld() {
+void KeepWorld(float seconds) {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
-  const bool stands = WorldStands() || g_held.holding() || (Scrubbing() && !g_doc->playing());
+  WorldWants wants;
+  wants.frozen = WorldStands();
+  wants.held = g_held.holding();
+  wants.scrubbing = Scrubbing();
+  wants.playing = g_doc->playing();
+  wants.exporting = g_exporting.load(std::memory_order_acquire);
+  wants.previewing = PreviewRuns();
+  wants.idle_runs = g_idle_world_runs.load(std::memory_order_relaxed);
+  const bool stands = WorldStandsFor(wants);
+  if (stands != g_world_stood) {
+    log::Pass("world %s at frame %d%s", stands ? "stands" : "runs", g_doc->playhead(),
+              stands ? "" : wants.playing ? ": the film plays" : wants.exporting ? ": a video is made" : wants.previewing ? ": a preview" : ": film idle run");
+  }
+  g_world_stood = stands;
   const float speed = stands       ? 0.0f
                       : video >= 0 ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
                                    : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
@@ -2021,17 +2098,19 @@ void KeepWorld() {
   if (g_made_known && made != g_made_seen && stands) {
     const float reveal = g_reveal_seconds.load(std::memory_order_relaxed);
     if (reveal > 0 && g_reveal_left <= 0) log::Pass("world runs %.2f s of its time: something was made while it stands", reveal);
-    g_reveal_left = std::max(g_reveal_left, reveal);
+    if (reveal > 0) g_reveal_left = std::max(g_reveal_left, reveal);
   }
   g_made_seen = made;
   g_made_known = true;
   if (!stands) g_reveal_left = 0;
   float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
+  float revealed = 0;
   if (stands && g_reveal_left > 0) {
-    step = kRevealStep;
+    step = revealed = kRevealStep;
     g_reveal_left -= kRevealStep;
   }
   if (game::SmallestStepNow() != step) game::SmallestStep(step);
+  g_world_clock.Step(seconds, speed, stands, revealed);
   // Hidden only for the director's own camera: with it off the person plays, and sees their character.
   // And not while it sits in one of the film's vehicles: it is the driver the recording had. Nor while it
   // is down: a dying character is the game's (core/own_character.h).
@@ -2047,7 +2126,9 @@ void KeepWorld() {
     g_player_hidden = hide;
     g_hidden_ped = hide ? player : natives::Entity{};
   }
-  KeepSky();
+  // The picture's exposure follows a new hour in the world's time: with the world standing a night set at noon
+  // stayed black (seen 2026-12-17), so it runs a moment.
+  if (KeepSky()) RunTheWorldFor(2.5f, "the hour or the weather changed (the picture's exposure follows it)");
 }
 
 // On the script thread: each actor's ped in the outfit its actor has in the film, and the person's
@@ -2640,6 +2721,7 @@ void KeepGuns() {
       }
       lease.dead = true;
       log::Line("guns: actor %d dies at frame %.0f (%s)", it->first, frame, acting ? "shot" : "put past its death");
+      RunTheWorldFor(1.5f, "one put past its death falls");
     } else if (due) {
       lease.dead = true;
     } else if (down) {
@@ -2738,12 +2820,19 @@ void KeepGuns() {
   }
 }
 
+// How far apart two places are along the ground, metres.
+float FlatApart(const float a[3], const float b[3]) {
+  const float x = a[0] - b[0], z = a[2] - b[2];
+  return std::sqrt(x * x + z * z);
+}
+
 std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
 
 // The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
 // or the mark itself where that is on a seat already (the floor in front of it is lower).
 void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
-  float place[3] = {lease->mark[0], lease->mark[1], lease->mark[2]};
+  const float* mark = lease->scene_anchored ? lease->scene_anchor : lease->mark;
+  float place[3] = {mark[0], mark[1], mark[2]};
   const float ahead = 0.55f;
   const float from[3] = {place[0] - std::sin(lease->heading) * ahead, place[1] + 0.3f, place[2] - std::cos(lease->heading) * ahead};
   const float to[3] = {from[0], place[1] - 1.5f, from[2]};
@@ -2760,13 +2849,18 @@ void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
 void OffSeat(Lease* lease) {
   if (!lease->scene_seated) return;
   lease->scene_seated = false;
-  actors::Move(lease->actor, lease->mark, lease->heading);
+  actors::Move(lease->actor, lease->scene_anchored ? lease->scene_anchor : lease->mark, lease->heading);
 }
+
+// How much of the world's time a scene told while the world stands is let run, for its ped to take the scene's
+// pose (core/world_time.h): told straight into the scene, the game has it in under half a second.
+constexpr float kScenePoseSeconds = 0.6f;
 
 void KeepScenes() {
   if (scenes::All().empty()) return;
   const int frame = g_doc->scene_frame();
-  const uint64_t now = GetTickCount64();
+  // The world's time, not the wall's: while the world stands, the game takes no scene and none is given up.
+  const uint64_t now = static_cast<uint64_t>(g_world_clock.ms());
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
@@ -2781,11 +2875,16 @@ void KeepScenes() {
       lease.scene_start = SceneStart{};
       lease.scene_seated = false;
       lease.scene_still = 0;   // it is put back on its mark: a scene waits for that
+      lease.scene_anchored = false;
       continue;
     }
     uint32_t film = 0;
+    int film_start = 0;
     for (const Clip& clip : item->clips) {
-      if (frame >= clip.start && frame < clip.start + clip.length && IsScenePath(clip.label)) film = scenes::HashOf(clip.label);
+      if (frame >= clip.start && frame < clip.start + clip.length && IsScenePath(clip.label)) {
+        film = scenes::HashOf(clip.label);
+        film_start = clip.start;
+      }
     }
     // A clip of the film takes over from a scene played by hand, which is over with that.
     if (film && film != lease.scene_film) lease.scene_hand = 0;
@@ -2794,21 +2893,29 @@ void KeepScenes() {
     const bool stands = lease.scene_seen[0] == lease.mark[0] && lease.scene_seen[1] == lease.mark[1] &&
                         lease.scene_seen[2] == lease.mark[2] && lease.scene_seen_heading == lease.heading;
     lease.scene_still = stands ? lease.scene_still + 1 : 0;
+    if (!stands) lease.scene_anchored = false;   // its mark moved: its scene is played where the mark is now
     std::memcpy(lease.scene_seen, lease.mark, sizeof(lease.scene_seen));
     lease.scene_seen_heading = lease.heading;
     if (!wanted) {
       if (lease.scene_told) {
         scenes::Stop(actor.ped);
-        OffSeat(&lease);
+        OffSeat(&lease);   // onto its anchor while it is still known: a loose actor stands up where it sat
+        log::Pass("scene: actor %d's scene stops at frame %d, %.2f m from its mark", item_id, frame, FlatApart(actor.position, lease.mark));
       }
+      lease.scene_anchored = false;
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
       continue;
     }
-    // Another scene, or the same one asked for again: it is started anew.
+    // Another scene, or the same one asked for again: it is started anew. Where it plays is its mark, or where a
+    // walk left the ped standing, taken once: a scene after it is played there too.
     if (wanted != lease.scene_told) {
       lease.scene_start = SceneStart{};
       lease.scene_refused = 0;
+    }
+    if (!lease.scene_anchored) {
+      std::memcpy(lease.scene_anchor, lease.loose ? actor.position : lease.mark, sizeof(lease.scene_anchor));
+      lease.scene_anchored = true;
     }
     lease.scene_told = wanted;
     // A scene at a seat is where it was told: with the mark moved or turned it is told again there,
@@ -2825,12 +2932,30 @@ void KeepScenes() {
     const bool active = asked && scenes::Active(actor.ped);
     switch (NextSceneStep(&lease.scene_start, wanted, active, known == g_scene_ways.end() ? SceneWay::None : known->second,
                           SceneIsForASeat(scenes::NameOf(wanted)), now)) {
-      case SceneStep::TellInPlace:
-        OffSeat(&lease);
-        scenes::Play(actor.ped, wanted);
+      case SceneStep::TellInPlace: {
+        // On its place, held there: what the scene does with the ped stays in the scene. (Put here, before it is
+        // told: put by actors::Move, a frame later, the scene would be lost with the put.)
+        // A ped a seat scene left seated is right over its anchor, at the seat's height: it is put down on it too.
+        const bool was_seated = lease.scene_seated;
+        lease.scene_seated = false;
+        const float off = FlatApart(actor.position, lease.scene_anchor);
+        if (was_seated || off > 0.03f) game::Put(actor.ped, lease.scene_anchor, lease.heading);
+        game::Freeze(actor.ped, true);
+        const bool by_hand = film == 0;
+        // A video is made with the film stopped and moved frame by frame: it plays the scene's way in as playing does.
+        const bool enter =
+            SceneEnters(by_hand, g_doc->playing() || g_exporting.load(std::memory_order_acquire), frame - film_start);
+        scenes::Play(actor.ped, wanted, enter);
+        log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s), %.2f m from its place%s", item_id,
+                  scenes::NameOf(wanted).c_str(), frame, enter ? "with its way in" : "straight in", off,
+                  g_world_stood ? ", the world stands" : "");
+        RunTheWorldFor(kScenePoseSeconds, "a scene told while it stands takes its pose");
         break;
+      }
       case SceneStep::TellAtSeat:
         TellAtSeat(&lease, actor.ped, wanted);
+        log::Pass("scene: actor %d told \"%s\" at a seat at frame %d", item_id, scenes::NameOf(wanted).c_str(), frame);
+        RunTheWorldFor(kScenePoseSeconds, "a scene told while it stands takes its pose");
         break;
       case SceneStep::GiveUp:
         scenes::Stop(actor.ped);
@@ -2838,6 +2963,7 @@ void KeepScenes() {
         lease.scene_refused = wanted;
         if (lease.scene_hand == wanted) lease.scene_hand = 0;
         log::Line("scenes: the game took \"%s\" neither in place nor at a seat for actor %d", scenes::NameOf(wanted).c_str(), item_id);
+        log::Pass("scene: actor %d: the game took \"%s\" neither in place nor at a seat", item_id, scenes::NameOf(wanted).c_str());
         break;
       case SceneStep::Nothing:
         break;
@@ -3066,7 +3192,7 @@ void Tick(float seconds) {
   population::Step(static_cast<double>(GetTickCount64()) / 1000.0);
   if (!g_doc) return;
   walker::Hold(g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial()));
-  KeepWorld();
+  KeepWorld(seconds);
   if (g_doc->playing()) g_doc->Advance(seconds);
   if (GamePlays()) g_held.Played(g_doc->scene_time(), g_doc->serial());
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
@@ -3302,6 +3428,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   double speed = 1.0;   // of the film: at 0.25 each frame of the video is a quarter of one of the film
   double time_before = 0;
   bool on_path = false; // the camera has keys: it is put on its path at each frame
+  float shake = 0, shake_pace = 1;   // held by hand (core/handheld.h)
+  uint32_t shake_seed = 0;
   FreePose own;         // the director's own camera, to go back to when the view is not the film's
   std::vector<SpeedKey> speed_keys;
   std::string error;
@@ -3319,6 +3447,11 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     source.film_length = g_doc->shot().length;
     const Item* camera = CameraInUse();
     if (camera) source.camera_keys.assign(camera->keys.begin(), camera->keys.end());
+    if (camera) {
+      shake = camera->shake;
+      shake_pace = camera->shake_pace;
+      shake_seed = static_cast<uint32_t>(camera->id);
+    }
     // A player view goes from its first moment to its last.
     if (int first = 0, last = 0; camera && IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
     std::sort(source.camera_keys.begin(), source.camera_keys.end());
@@ -3448,6 +3581,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
           error = "the camera's path could not be read";
           break;
         }
+        pose = WithHandheld(pose, HandheldAt(shake, shake_pace, frame / film_fps, shake_seed));
         const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
         Force(pose.position, angles, fov);
       } else if (i == 0) {
@@ -4306,10 +4440,13 @@ void LeaveBehind(const std::vector<LeftEntity>& left) {
 
 void Shutdown() {
   StopExports();
-  // The game gets its clock and its weather back: the plugin leaves nothing held.
+  // The game gets its clock, its weather and the world's speed back: the plugin leaves nothing held. Waited for
+  // as long as the people and vehicles are: a notice standing the scripts is answered in some 4 s.
   std::string ignored;
   script_tick::Run(
       [] {
+        game::TimeScale(1.0f);
+        g_told_speed = kSpeedNotTold;
         GiveTheStepBack();
         if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
         g_player_hidden = false;
@@ -4320,7 +4457,7 @@ void Shutdown() {
         if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
         g_weather_told = g_weather = -1;
       },
-      1500, &ignored);
+      script_tick::kLeavingWaitMs, &ignored);
   fly::SetTick(nullptr);
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_doc) g_doc->Stop();
@@ -4388,7 +4525,7 @@ void FlightEnded(bool for_a_recording) {
   }
   // The world at its own speed and the player drawn again, on the game's script thread.
   std::string ignored;
-  script_tick::Run(
+  const bool ran = script_tick::Run(
       [for_a_recording] {
         if (g_told_speed != 1.0f) game::TimeScale(1.0f);
         g_told_speed = 1.0f;
@@ -4404,6 +4541,15 @@ void FlightEnded(bool for_a_recording) {
         g_clock_runs = true;
       },
       1500, &ignored);
+  if (ran) return;
+  // No tick came (a notice of the game's stands its scripts): the world's speed is given back when they run again,
+  // unless the camera is on by then (its ticks tell their own). Left at 0 it crawled at 1% of its pace.
+  log::Line("director: the world's speed is given back later: %s", ignored.c_str());
+  script_tick::Post([] {
+    if (fly::Get().flying) return;
+    game::TimeScale(1.0f);
+    g_told_speed = 1.0f;
+  });
 }
 
 void FaultNextFrame() { g_fault_next.store(true); }
@@ -5149,7 +5295,7 @@ bool KeyHere(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   CameraView view;
-  if (!g_host.View(&view)) {
+  if (!g_host.KeyView(&view)) {
     *error = "not flying: a key is what the flown camera sees";
     return false;
   }
@@ -5298,6 +5444,11 @@ bool SetRevealSeconds(float seconds) {
 
 float RevealSeconds() { return g_reveal_seconds.load(std::memory_order_relaxed); }
 
+void SetIdleWorldRuns(bool runs) { g_idle_world_runs.store(runs, std::memory_order_relaxed); }
+bool IdleWorldRuns() { return g_idle_world_runs.load(std::memory_order_relaxed); }
+bool WorldStoodLast() { return g_world_stood; }
+double WorldMs() { return g_world_clock.ms(); }
+
 bool SetSpeed(float speed, std::string* error) {
   if (!(speed > 0.0f) || speed > Document::kFastest) {
     *error = "the speed is a number above 0, 4 at most";
@@ -5444,6 +5595,33 @@ std::vector<ui::ActorInfo> Actors() {
   return ActorsLocked();
 }
 
+// A scene by its hash ("0x..."), its path, or words all found in its name; 0 for none.
+const Scene* FindScene(const std::string& words) {
+  auto lower = [](std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const std::string wanted = lower(words);
+  for (const Scene& one : scenes::All()) {
+    char hash[16];
+    std::snprintf(hash, sizeof(hash), "0x%08x", one.hash);
+    if (wanted == hash || wanted == lower(one.path)) return &one;
+  }
+  for (const Scene& one : scenes::All()) {
+    const std::string name = lower(one.name);
+    bool all = !wanted.empty();
+    size_t at = 0;
+    while (all && at < wanted.size()) {
+      size_t end = wanted.find(' ', at);
+      if (end == std::string::npos) end = wanted.size();
+      if (end > at && name.find(wanted.substr(at, end - at)) == std::string::npos) all = false;
+      at = end + 1;
+    }
+    if (all) return &one;
+  }
+  return nullptr;
+}
+
 bool PlayScene(int item, const std::string& words, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
@@ -5456,36 +5634,63 @@ bool PlayScene(int item, const std::string& words, std::string* error) {
     lease->second.scene_hand = 0;
     return true;
   }
-  auto lower = [](std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-  };
-  const std::string wanted = lower(words);
-  uint32_t scene = 0;
-  for (const Scene& one : scenes::All()) {
-    char hash[16];
-    std::snprintf(hash, sizeof(hash), "0x%08x", one.hash);
-    if (wanted == hash || wanted == lower(one.path)) scene = one.hash;
-  }
-  for (const Scene& one : scenes::All()) {
-    if (scene) break;
-    const std::string name = lower(one.name);
-    bool all = !wanted.empty();
-    size_t at = 0;
-    while (all && at < wanted.size()) {
-      size_t end = wanted.find(' ', at);
-      if (end == std::string::npos) end = wanted.size();
-      if (end > at && name.find(wanted.substr(at, end - at)) == std::string::npos) all = false;
-      at = end + 1;
-    }
-    if (all) scene = one.hash;
-  }
+  const Scene* scene = FindScene(words);
   if (!scene) {
     *error = "no scene of that name";
     return false;
   }
-  lease->second.scene_hand = scene;
+  lease->second.scene_hand = scene->hash;
   lease->second.scene_told = 0;   // asked for again starts it again
+  return true;
+}
+
+// A scene as a clip on an actor's track, as the animation browser puts one there (one undo step).
+bool AddSceneClip(int item, int start, int frames, const std::string& words, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  const Scene* scene = FindScene(words);
+  if (!scene) {
+    *error = "no scene of that name";
+    return false;
+  }
+  if (start < 0 || frames < 1) {
+    *error = "a clip begins at a frame of the film and lasts a frame or more";
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Add clip")) {
+    Clip clip;
+    clip.start = start;
+    clip.length = frames;
+    clip.label = scene->path;
+    edit->clips.push_back(clip);
+    std::sort(edit->clips.begin(), edit->clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
+  }
+  return true;
+}
+
+bool RemoveSceneClip(int item, int start, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* actor = ActorItem(item);
+  if (!actor) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  bool found = false;
+  for (const Clip& clip : actor->clips) found = found || (clip.start == start && IsScenePath(clip.label));
+  if (!found) {
+    *error = "no scene clip of that actor begins at frame " + std::to_string(start);
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Remove clip")) {
+    edit->clips.erase(std::remove_if(edit->clips.begin(), edit->clips.end(),
+                                     [&](const Clip& clip) { return clip.start == start && IsScenePath(clip.label); }),
+                      edit->clips.end());
+  }
   return true;
 }
 
@@ -5743,6 +5948,22 @@ bool AddVehicleCue(int item, int frame, std::string* error) {
   Item* edit = g_doc->EditItem(item, "Add an explosion");
   edit->cues.push_back(VehicleCue{frame, VehicleCueKind::Explode});
   SettleVehicleCues(&edit->cues);
+  g_doc->EndGesture();
+  return true;
+}
+
+bool SwitchVehicle(int item, const std::vector<std::string>& words, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = VehicleItem(item);
+  if (!found) {
+    *error = "no vehicle " + std::to_string(item) + " in the film";
+    return false;
+  }
+  VehicleSwitches switches = found->vehicle_switches;
+  if (!SwitchByWords(words, &switches, error)) return false;
+  if (switches == found->vehicle_switches) return true;
+  if (Item* edit = g_doc->EditItem(item, "Vehicle switches")) edit->vehicle_switches = switches;
   g_doc->EndGesture();
   return true;
 }

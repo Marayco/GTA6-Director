@@ -44,6 +44,7 @@
 #include "core/places.h"
 #include "core/ram_preview.h"
 #include "core/settings_io.h"
+#include "core/surroundings.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
@@ -192,6 +193,11 @@ struct FilmVehicleNow {
   bool wrecked = false;       // an Explode cue blew it up: a wreck now (core/vehicle_cue.h)
   float rpm = 0;              // its rotors' speed now (for helicopters and drones)
   float lag_ms = 0;           // how far behind its track it was when last read back, in milliseconds
+  // What it has, once the host has read it (kit_known): a bit a door, by core/vehicle_switches.h's numbers, and a
+  // roof that comes down. Until then the Vehicle page offers every door and no roof.
+  bool kit_known = false;
+  uint8_t doors_had = 0x3F;
+  bool convertible = false;
 };
 
 // An animation clip of the level, as the animation browser lists it.
@@ -388,6 +394,8 @@ class Host {
   virtual void Set(Knob knob, float value) = 0;
   virtual void Reset(Knob knob) = 0;                 // back to the game's own
   virtual bool View(CameraView* view) const = 0;     // what the camera sees now; false with none to read
+  // The view as a camera key is made of it: without a shake the film put into the camera (core/handheld.h).
+  virtual bool KeyView(CameraView* view) const { return View(view); }
   virtual bool CanFly() const = 0;                   // there is a flight to hand the keys back to
   // The Look page's exposure, vignette, grain and the like are the editor's own pass over the game's
   // finished picture (core/grade.h), added to what the game draws, and not the game's own settings:
@@ -449,6 +457,9 @@ class Host {
   // core/root_motion.h), and the way he faces there (radians): his ring is drawn there. False when he
   // stands on his mark.
   virtual bool StandsAt(int item, float out[3], float* heading) const { return false; }
+  // What stands around `feet` that a scene can be played against (core/surroundings.h), for the film's actor
+  // `item`: the editor's arrows to them in the picture. False while the game has not answered for this place.
+  virtual bool SurroundingsAt(int item, const float feet[3], std::vector<Surround>* out) { return false; }
   // What the film's plan of an actor is read with (core/camera_rig.h PlanSource), for a camera that
   // watches, rides or sees through the eyes of one: how far his clips' cues carry him, and what the
   // film does not say (where an actor without a mark is, the way one without a facing of his own
@@ -558,6 +569,9 @@ class Host {
   // Whether a vehicle of this kind (an item's kit) can be given a drive, in a game that has drives: one
   // whose drives are the game's own physics may have them for some ways of moving only.
   virtual bool CanDriveKind(const std::string& kit) const { return true; }
+  // Whether the film's vehicles take their switches (headlights, doors, bonnet, boot, cabin light, siren, roof;
+  // core/vehicle_switches.h): the Vehicle page's Lights and doors.
+  virtual bool CanSwitchVehicles() const { return false; }
   virtual bool CanBlowUp() const { return true; }
   virtual std::vector<VehicleKind> VehicleKinds() const { return {}; }
   virtual FilmVehicleNow FilmVehicle(int item) const { return {}; }
@@ -1112,6 +1126,15 @@ class DirectorUi {
   void EndWalkTool();
   // Draws every actor's walks on the ground, the picked ones' lit.
   void DrawWalksInPicture(ImDrawList* list, const CameraView& view, float aspect);
+  // fits_ui.cpp: around the one
+  // picked actor, standing, an arrow on the ground to each wall, car, railing, table, ledge or curb within reach,
+  // and a chip there with how many scenes fit it. The chip opens their list; one chosen moves and turns the actor
+  // against the thing and puts the scene on its track at the playhead, in one undo step.
+  void DrawFitsInPicture(ImDrawList* list, const CameraView& view, float aspect, const Item& actor, const float feet[3]);
+  void DrawFitsList();
+  void FitScene(int item_id, const Surround& thing, const float feet[3], const std::string& path);
+  // The scenes that fit a thing of `kinds` (core/surroundings.h KindsOf), best first, from every scene the host has.
+  const std::vector<std::string>& ScenesFitting(uint8_t kinds);
   // The picture's input for walks: a point added, picked or dragged. True when it took the click.
   bool WalkInput(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying);
   // The point of a walk at (u, v) of the picture that a click picks (a picked actor's walks, or the walk
@@ -1141,6 +1164,14 @@ class DirectorUi {
   // anything reads walk_drawn_ (2026-12-08: Ctrl+Z while drawing read past the end of his walks).
   void FollowDrawnWalk();
   int walk_actor_ = 0;                 // the actor the tool draws a walk for; 0: the tool is off
+  bool fit_arrows_ = true;             // fits_ui.cpp: the arrows to what a picked actor's scenes can use (View)
+  std::vector<std::string> scene_paths_;   // every scene the host has, for the arrows' lists
+  double scene_paths_at_ = -1;
+  std::map<uint8_t, std::vector<std::string>> scenes_fitting_;   // by KindsOf, made from scene_paths_
+  int fits_item_ = 0;                  // the actor whose list of scenes is open
+  Surround fits_thing_;                // the thing it is for
+  float fits_feet_[3] = {};            // where the actor stood when it was opened
+  ImVec2 fits_at_;                     // the list's top left
   int walk_drawn_ = -1;                // the walk it draws, once its first point is down
   Walk drawn_walk_;                    // that walk as the tool last saw it
   uint64_t walk_revision_ = 0;         // the film's revision when the tool last wrote it
@@ -1196,6 +1227,7 @@ class DirectorUi {
   // The tool's pop-up in the picture's corner (a flight's height, Done): before the picture's input.
   void DrawDriveTool(ImDrawList* list);
   void DrawDriveSection(int item_id);   // the Vehicle page
+  void DrawSwitchSection(const Item& item, const FilmVehicleNow& now);   // its Lights and doors
   // Each explosion is a point on its vehicle's lane.
   void DrawCueSection(int item_id);
   void DrawReactionQuestion();
@@ -1345,6 +1377,7 @@ class DirectorUi {
   float light_drag_dv_ = 0;
   bool light_drag_moved_ = false;
   bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
+  bool shake_sliding_ = false;           // a slider of the camera's Handheld section is dragged: one step of undo
   bool look_sliding_ = false;            // a keyed value's slider is dragged: its key is one step of undo
   int look_key_channel_ = -1;            // the value key held on the timeline: its row (ValueKeyRow's slot) and its frame
   int look_key_frame_ = 0;
@@ -1793,6 +1826,8 @@ class DirectorUi {
   // The Camera page's Actor section: the way the camera works with an actor, and whom
   // (core/camera_rig.h). SetRig makes it so, in one undo step.
   void DrawCameraRig(const Item& camera);
+  // The camera held by hand (core/handheld.h): how much it shakes and how restless it is.
+  void DrawHandheld(const Item& camera);
   void SetRig(int camera_id, CameraRig rig, int subject);
   // The plan of the camera's actor, as the host reads it (Host::CameraRigSource).
   SubjectPlan RigPlanOf(const Item& camera) const;
