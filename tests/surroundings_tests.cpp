@@ -345,6 +345,85 @@ void SeatsAndWholeWords() {
   CHECK(on_table.size() == 1 && on_table[0] == "Scenes/Stand/Browse Table (Female, Male)");
 }
 
+// A lamp post, a sign's pole or a tree's trunk is narrow: no railing and no wall, but a post to lean a shoulder on
+// (railings\" that arent there"; a pole met by the waist-high
+// lines, whose top no line down finds, was taken for a railing).
+void APostIsNoRailing() {
+  // A pole 0.15 m across, 0.8 m ahead, 3 m tall.
+  const std::vector<Surround> pole = Scan({Box{{-0.075f, 0, -0.95f}, {0.075f, 3, -0.8f}}});
+  CHECK(Find(pole, SurroundKind::Railing) == nullptr);
+  CHECK(Find(pole, SurroundKind::Wall) == nullptr);
+  const Surround* post = Find(pole, SurroundKind::Post);
+  CHECK(post != nullptr);
+  if (post) {
+    CHECK(Apart(post->bearing, 0) < 0.01f);
+    CHECK(std::string(SurroundName(post->kind)) == "Post");
+  }
+  // A pole only 1.1 m tall (a bollard, a parking meter): nothing to lean on at all.
+  const std::vector<Surround> bollard = Scan({Box{{-0.1f, 0, -0.9f}, {0.1f, 1.1f, -0.7f}}});
+  CHECK(bollard.empty());
+  // A pillar half a metre across is still a post; a metre across is a wall.
+  CHECK(Find(Scan({Box{{-0.25f, 0, -1.2f}, {0.25f, 3, -0.8f}}}), SurroundKind::Post) != nullptr);
+  CHECK(Find(Scan({Box{{-0.5f, 0, -1.2f}, {0.5f, 3, -0.8f}}}), SurroundKind::Wall) != nullptr);
+  // A real railing beside a pole: the railing stays one.
+  const std::vector<Surround> both = Scan({Box{{-3, 0.95f, 0.6f}, {3, 1.05f, 0.65f}}, Box{{0.8f, 0, -0.1f}, {0.95f, 3, 0.05f}}});
+  CHECK(Find(both, SurroundKind::Railing) != nullptr);
+  CHECK(Find(both, SurroundKind::Post) != nullptr);
+}
+
+// More scenes for what is found:
+// a post takes the post's and a wall's shoulder leans, a ledge at seat height a bench's scenes, a wall the work done on
+// one, a counter or a bar its cleaning.
+void MoreScenesThatFit() {
+  const std::vector<std::string> paths = {
+      "Scenes/Lean/Post On Left (Female, Male)",
+      "Scenes/Lean/Post On Right (Female, Male)",
+      "Scenes/Lean/Wall On Left (Female, Male) #1",
+      "Scenes/Lean/Wall Back (Female, Male)",
+      "Scenes/Lean/Railing Front (Female, Male) #1",
+      "Scenes/Sit/Bench No Back (Female, Male) #1",
+      "Scenes/Sit/Bench (Female, Male) #1",
+      "Scenes/Sit/Bench At Table (Female, Male) #1",
+      "Scenes/Sit/Bench Onbackrest (Female, Male)",
+      "Scenes/Sit/Ledge (Female, Male) #1",
+      "Scenes/Work & Chores/Stand Drill Wall (Male)",
+      "Scenes/Work & Chores/Stand Hammer Wall (Male)",
+      "Scenes/Work & Chores/Stand Clean Bar (Female, Male)",
+      "Scenes/Work & Chores/Stand Clean Counter (Male)",
+  };
+  Surround post;
+  post.kind = SurroundKind::Post;
+  const std::vector<std::string> on_post = ScenesFor(post, paths);
+  CHECK(on_post.size() == 4);
+  if (on_post.size() == 4) {
+    CHECK(on_post[0] == "Scenes/Lean/Post On Left (Female, Male)");
+    CHECK(on_post[1] == "Scenes/Lean/Post On Right (Female, Male)");
+  }
+  CHECK(std::find(on_post.begin(), on_post.end(), "Scenes/Lean/Wall On Left (Female, Male) #1") != on_post.end());
+  CHECK(std::find(on_post.begin(), on_post.end(), "Scenes/Lean/Railing Front (Female, Male) #1") == on_post.end());
+  CHECK(std::string(SurroundHeading(SurroundKind::Post)) == "Against the post");
+  Surround ledge;
+  ledge.kind = SurroundKind::Ledge;
+  const std::vector<std::string> on_ledge = ScenesFor(ledge, paths);
+  CHECK(on_ledge.size() == 3);
+  if (on_ledge.size() == 3) {
+    CHECK(on_ledge[0] == "Scenes/Sit/Ledge (Female, Male) #1");
+    CHECK(on_ledge[1] == "Scenes/Sit/Bench No Back (Female, Male) #1");
+    CHECK(on_ledge[2] == "Scenes/Sit/Bench (Female, Male) #1");
+  }
+  Surround wall;
+  wall.kind = SurroundKind::Wall;
+  const std::vector<std::string> on_wall = ScenesFor(wall, paths);
+  CHECK(std::find(on_wall.begin(), on_wall.end(), "Scenes/Work & Chores/Stand Drill Wall (Male)") != on_wall.end());
+  CHECK(std::find(on_wall.begin(), on_wall.end(), "Scenes/Work & Chores/Stand Hammer Wall (Male)") != on_wall.end());
+  CHECK(SceneUseOf("Scenes/Work & Chores/Stand Drill Wall (Male)").side == SceneSide::Front);
+  Surround table;
+  table.kind = SurroundKind::Table;
+  const std::vector<std::string> on_table = ScenesFor(table, paths);
+  CHECK(std::find(on_table.begin(), on_table.end(), "Scenes/Work & Chores/Stand Clean Bar (Female, Male)") != on_table.end());
+  CHECK(std::find(on_table.begin(), on_table.end(), "Scenes/Work & Chores/Stand Clean Counter (Male)") != on_table.end());
+}
+
 }  // namespace
 
 int main() {
@@ -362,5 +441,7 @@ int main() {
   SeveralNearestFirst();
   ScenesThatFit();
   SeatsAndWholeWords();
+  APostIsNoRailing();
+  MoreScenesThatFit();
   return test::Finish("surroundings_tests");
 }

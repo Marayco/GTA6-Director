@@ -1,7 +1,7 @@
 #pragma once
 
 // What stands around an actor that a scene can use: a wall, a vehicle, a railing, a table or counter, a ledge
-// to sit on, a curb or steps. Found by lines from the actor's feet out to the sides at several heights and a look
+// to sit on, a curb or steps, a post (a pole, a sign's, a tree's trunk). Found by lines from the actor's feet out to the sides at several heights and a look
 // down past each face for its top; then the scenes that fit one (core/scene_list.h's names), and where the actor
 // stands and faces to play one against it. Nothing here knows the game: the lines are asked of a function.
 //
@@ -14,10 +14,10 @@
 
 namespace gta6d {
 
-enum class SurroundKind : uint8_t { Wall, Vehicle, Railing, Table, Ledge, Curb };
-inline constexpr int kSurroundKinds = 6;
+enum class SurroundKind : uint8_t { Wall, Vehicle, Railing, Table, Ledge, Curb, Post };
+inline constexpr int kSurroundKinds = 7;
 inline constexpr uint8_t SurroundBit(SurroundKind kind) { return static_cast<uint8_t>(1u << static_cast<int>(kind)); }
-// As the picture's chip names it: "Wall", "Car", "Railing", "Table", "Ledge", "Curb".
+// As the picture's chip names it: "Wall", "Car", "Railing", "Table", "Ledge", "Curb", "Post".
 const char* SurroundName(SurroundKind kind);
 
 // What one line met: where, the face's normal there (pointing back at the line), whether it was a vehicle, and which
@@ -44,9 +44,12 @@ struct Surround {
 // How far the lines reach from the feet, and how many go round.
 inline constexpr float kSurroundReach = 1.6f;
 inline constexpr int kSurroundDirections = 16;
+inline constexpr float kNarrowSide = 0.3f;
 
 // Everything around `feet` (on the ground the actor stands on), nearest first. Lines are asked at 7 heights in each
-// of 16 directions, and two down past a face that has a top within reach.
+// of 16 directions, two down past a face that has a top within reach, and two beside a wall or a railing for how wide
+// it is: one narrower than kNarrowSide each way (a pole, a sign's, a trunk) is a post when it is as tall as a person's
+// shoulder, and nothing when lower (a bollard, a hydrant).
 std::vector<Surround> ScanSurroundings(const float feet[3], const RayFn& ray);
 
 // Which of the actor's sides a scene plays against its thing with.
@@ -80,7 +83,7 @@ std::vector<std::string> ScenesFor(const Surround& s, const std::vector<std::str
 std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths);
 
 // How the list of a thing is headed: "Against the wall", "On the car", "At the railing", "At the table", "On the
-// ledge", "On the curb".
+// ledge", "On the curb", "Against the post".
 const char* SurroundHeading(SurroundKind kind);
 
 // The words for a side, as a chip's list says it: "back to it", "facing it", "with it on the left", "with it on the

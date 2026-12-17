@@ -31,19 +31,32 @@ bool Same(const float a[3], const float b[3]) {
   return std::fabs(a[0] - b[0]) < 0.05f && std::fabs(a[1] - b[1]) < 0.15f && std::fabs(a[2] - b[2]) < 0.05f;
 }
 
+constexpr uint64_t kIsEntityAttached = 0x40A63F48119529C5ull;   // (entity) -> bool: Kerosene's spooner.cpp
+
 // On the script thread.
 std::vector<Surround> Scan(const float feet[3]) {
   const RayFn ray = [](const float from[3], const float to[3]) {
     RayHit hit;
-    uint64_t struck[2] = {};
-    // The map, vehicles and props: a person is nothing to lean on (and the actor itself is one).
-    hit.hit = game::Probe(from, to, hit.point, natives::Entity{}, game::kProbeStanding, struck, hit.normal);
-    if (hit.hit) {
+    // The map, vehicles and props: a person is nothing to lean on (and the actor itself is one). A thing attached to
+    // another is held (a bottle, a phone, a cigarette in a scene's hand) or carried: the line goes on past it (a
+    // drunk's bottle at 0.26 m and 1.25 m up was a
+    // post, his other hand's a railing).
+    float start[3] = {from[0], from[1], from[2]};
+    const float lx = to[0] - from[0], ly = to[1] - from[1], lz = to[2] - from[2];
+    const float length = std::sqrt(lx * lx + ly * ly + lz * lz);
+    for (int pass = 0; pass < 4; ++pass) {
+      uint64_t struck[2] = {};
+      hit = RayHit{};
+      hit.hit = game::Probe(start, to, hit.point, natives::Entity{}, game::kProbeStanding, struck, hit.normal);
+      if (!hit.hit) break;
       natives::Entity met;
       met.a = struck[0];
       met.b = struck[1];
       hit.vehicle = game::IsVehicle(met);
       if (met.valid()) hit.entity = (struck[0] * 0x9E3779B97F4A7C15ull) ^ struck[1] ^ 1;   // never 0
+      if (!met.valid() || hit.vehicle || length < 1e-4f || !natives::Call(kIsEntityAttached, natives::Args().E(met)).Bool()) break;
+      for (int k = 0; k < 3; ++k) start[k] = hit.point[k] + (k == 0 ? lx : k == 1 ? ly : lz) / length * 0.03f;
+      hit = RayHit{};
     }
     return hit;
   };

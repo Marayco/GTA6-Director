@@ -50,6 +50,7 @@
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/steering.h"
 #include "plugin/travel.h"
 #include "xhook/core/memory.hpp"
 
@@ -1334,7 +1335,7 @@ std::string VehiclesReply() {
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
                             "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
-                            "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward]";
+                            "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward] | car steer <id> <-1..1> [ticks] | car steer <id> read | car steering [sign]";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
@@ -1422,6 +1423,54 @@ std::string CarCommand(const Tokens& t) {
     }
     game::Freeze(entity, false);
     return Reply().Bool("ok", true).Raw("speeds", "[" + list + "]").Done();
+  }
+  // car steering [sign]: drives turn their front wheels with this sign (1 as built, -1 the other way, 0 not at all).
+  if (t[1] == "steering" && t.size() >= 2 && t.size() <= 5) {
+    float sign = 0, gain = 1.0f;
+    if (t.size() >= 3) {
+      if (!ParseNumber(t[2], &sign) || (t.size() == 5 && !ParseNumber(t[4], &gain))) return protocol::Error(usage);
+      vehicles::SetSteering(sign, t.size() >= 4 && t[3] == "follow", gain);
+    }
+    return Reply().Bool("ok", true).Raw("sign", Number(vehicles::Steering())).Done();
+  }
+  // car steer <id> <-1..1> [ticks]: the front wheels turned (plugin/steering.h), posted each tick for `ticks` (60).
+  if (t[1] == "steer" && t.size() == 4 && t[3] == "read") {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);
+    vehicles::Vehicle vehicle;
+    if (!vehicles::Find(id, &vehicle) || !vehicle.there) return protocol::Error("no such vehicle");
+    float read = -9;
+    bool ok = false;
+    if (!script_tick::Run([&] { ok = steering::Read(vehicle.entity, &read); }, kTickWaitMs, &error)) return protocol::Error(error);
+    return Reply().Bool("ok", ok).Raw("steer", Number(read)).Done();
+  }
+  if (t[1] == "steer" && (t.size() == 4 || t.size() == 5)) {
+    uint64_t id = 0, ticks = 60;
+    float steer = 0;
+    if (!protocol::ParseU64(t[2], &id) || !ParseNumber(t[3], &steer) || (t.size() == 5 && !protocol::ParseU64(t[4], &ticks))) {
+      return protocol::Error(usage);
+    }
+    vehicles::Vehicle vehicle;
+    if (!vehicles::Find(id, &vehicle) || !vehicle.there) return protocol::Error("no such vehicle");
+    const natives::Entity entity = vehicle.entity;
+    std::string why;
+    uint64_t posted = 0;
+    float before = -9, after = -9;
+    for (uint64_t tick = 0; tick < std::min<uint64_t>(ticks, 600); ++tick) {
+      bool ok = false;
+      if (!script_tick::Run(
+              [&] {
+                if (tick == 0) steering::Read(entity, &before);
+                ok = steering::Set(entity, steer, &why);
+                steering::Read(entity, &after);
+              },
+              kTickWaitMs, &error)) {
+        return protocol::Error(error);
+      }
+      if (!ok) break;
+      ++posted;
+    }
+    return Reply().Bool("ok", posted > 0).U64("posted", posted).Raw("before", Number(before)).Raw("after", Number(after)).Str("why", why).Done();
   }
   // car engine <id> on|off
   if (t[1] == "engine" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {

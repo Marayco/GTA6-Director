@@ -23,6 +23,10 @@ bool Can(std::string* why);
 // asked here (AskColours). False with the reason when it cannot be read.
 bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why);
 
+// On the script thread: the vehicle's ECS handle (its record's +0x9C), or false when the game has no such vehicle
+// or this build is not the one read.
+bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs);
+
 // On the script thread: asks the game the colour of at most `most` parts of the shop not asked before (each part is
 // asked once a session) and fills in those known; the slots of colours are then put in the colour wheel's order.
 // Returns how many are still to be asked.

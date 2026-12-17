@@ -28,6 +28,10 @@ constexpr float kTableLeast = 0.68f;
 constexpr float kSameFacing = 30.0f;
 constexpr float kSameThing = 0.3f;
 constexpr float kSameBend = 60.0f;
+// A line beside a thing that meets something this much further than its face (a wall seen at a slant) still met it.
+constexpr float kNarrowFar = 0.6f;
+// A narrow thing met this high is a post to lean on; lower, nothing (a bollard, a hydrant, a parking meter).
+constexpr float kPostLeast = 1.25f;
 
 float Wrap(float degrees) {
   float d = std::fmod(degrees, 360.0f);
@@ -127,6 +131,24 @@ Found Look(const float feet[3], float bearing, const RayFn& ray) {
       return found;
     }
   }
+  if (kind == SurroundKind::Wall || kind == SurroundKind::Railing) {
+    // How wide it is: two lines beside the nearest, kNarrowSide to either hand at the highest height that met it.
+    // Neither meeting anything near it: a pole, not a wall or a railing.
+    const float h = feet[1] + kHeights[highest];
+    int beside = 0;
+    for (const float side : {-kNarrowSide, kNarrowSide}) {
+      const float from[3] = {feet[0] - dz * side, h, feet[2] + dx * side};
+      const float to[3] = {from[0] + dx * (kSurroundReach + kNarrowFar), h, from[2] + dz * (kSurroundReach + kNarrowFar)};
+      const RayHit hit = ray(from, to);
+      if (!hit.hit || hit.normal[1] > 0.7f) continue;
+      const float along = (hit.point[0] - from[0]) * dx + (hit.point[2] - from[2]) * dz;
+      if (along <= nearest + kNarrowFar) ++beside;
+    }
+    if (beside == 0) {
+      if (kHeights[highest] < kPostLeast) return found;
+      kind = SurroundKind::Post;
+    }
+  }
   found.there = true;
   found.kind = kind;
   found.bearing = Wrap(bearing);
@@ -184,6 +206,7 @@ const char* SurroundName(SurroundKind kind) {
     case SurroundKind::Wall: return "Wall";
     case SurroundKind::Vehicle: return "Car";
     case SurroundKind::Railing: return "Railing";
+    case SurroundKind::Post: return "Post";
     case SurroundKind::Table: return "Table";
     case SurroundKind::Ledge: return "Ledge";
     case SurroundKind::Curb: return "Curb";
@@ -196,6 +219,7 @@ const char* SurroundHeading(SurroundKind kind) {
     case SurroundKind::Wall: return "Against the wall";
     case SurroundKind::Vehicle: return "On the car";
     case SurroundKind::Railing: return "At the railing";
+    case SurroundKind::Post: return "Against the post";
     case SurroundKind::Table: return "At the table";
     case SurroundKind::Ledge: return "On the ledge";
     case SurroundKind::Curb: return "On the curb";
@@ -311,7 +335,8 @@ SceneUse SceneUseOf(const std::string& path) {
   if (group == "animals") return use;
   const uint8_t wall = SurroundBit(SurroundKind::Wall), vehicle = SurroundBit(SurroundKind::Vehicle),
                 railing = SurroundBit(SurroundKind::Railing), table = SurroundBit(SurroundKind::Table),
-                ledge = SurroundBit(SurroundKind::Ledge), curb = SurroundBit(SurroundKind::Curb);
+                ledge = SurroundBit(SurroundKind::Ledge), curb = SurroundBit(SurroundKind::Curb),
+                post = SurroundBit(SurroundKind::Post);
   const auto set = [&](uint8_t kinds, SceneSide side, float standoff, int rank) {
     use.fits = true;
     use.kinds = kinds;
@@ -322,11 +347,20 @@ SceneUse SceneUseOf(const std::string& path) {
   };
   // An activity on top of the lean (a dance, a drink) fits a little less well than the lean itself.
   const int extra = (group == "lean") ? 0 : 1;
+  // A post is leaned on as a wall is with a shoulder, less well with the back; ScenesForKinds ranks the post's own
+  // scenes first for one.
   if (Has(name, "back on wall")) return set(wall, SceneSide::Back, 0.30f, 1);
-  if (Has(name, "wall back")) return set(wall, SceneSide::Back, 0.32f, extra);
-  if (Has(name, "wall on left")) return set(wall, SceneSide::Left, 0.36f, extra);
-  if (Has(name, "wall on right")) return set(wall, SceneSide::Right, 0.36f, extra);
+  if (Has(name, "wall back")) return set(wall | post, SceneSide::Back, 0.32f, extra);
+  if (Has(name, "wall on left")) return set(wall | post, SceneSide::Left, 0.36f, extra);
+  if (Has(name, "wall on right")) return set(wall | post, SceneSide::Right, 0.36f, extra);
   if (Has(name, "wall front")) return set(wall, SceneSide::Front, 0.45f, 1);
+  // Work done on a wall: a drill, a hammer.
+  if (Has(name, "drill wall") || Has(name, "hammer wall")) return set(wall, SceneSide::Front, 0.5f, 2);
+  // A ledge at a seat's height is a bench with no back: sat on as one, after the ledge's own scenes (not at a table,
+  // not leaning on a backrest it has not got).
+  if (group == "sit" && HasWord(name, "bench") && !Has(name, "at table") && !Has(name, "onbackrest")) {
+    return set(ledge, SceneSide::Back, 0.28f, Has(name, "no back") ? 1 : 2);
+  }
   // A seated scene at a table or a bar is not played standing at one (the review, 2026-12-17: "Sit Chair At Table
   // Drink" and "Sit Bar Stool At Bar Interested Left Drink" were offered at a table).
   for (const char* seat : kSeats) {
@@ -345,6 +379,7 @@ SceneUse SceneUseOf(const std::string& path) {
   if (Has(name, "bar interested left")) return set(table | railing, SceneSide::Front, 0.45f, 1);
   if (Has(name, "bar front")) return set(to_lean_on, SceneSide::Front, 0.45f, extra);
   if (Has(name, "lean bar")) return set(to_lean_on, SceneSide::Front, 0.45f, 1);
+  if (Has(name, "clean bar")) return set(table | railing, SceneSide::Front, 0.45f, 1);
   if (group == "sit") {
     if (name.rfind("ledge", 0) == 0) {
       const bool special = Has(name, "pool") || Has(name, "fishing") || Has(name, "vomit");
@@ -364,8 +399,8 @@ SceneUse SceneUseOf(const std::string& path) {
   if (HasWord(name, "table")) return set(table, SceneSide::Front, 0.5f, 2);
   if (Has(name, "carpart")) return set(vehicle, SceneSide::Front, 0.5f, 1);
   if (Has(name, "window")) return set(wall, SceneSide::Front, 0.55f, 1);
-  if (Has(name, "post on left")) return set(railing | wall, SceneSide::Left, 0.35f, 2);
-  if (Has(name, "post on right")) return set(railing | wall, SceneSide::Right, 0.35f, 2);
+  if (Has(name, "post on left")) return set(post | railing | wall, SceneSide::Left, 0.35f, 2);
+  if (Has(name, "post on right")) return set(post | railing | wall, SceneSide::Right, 0.35f, 2);
   return use;
 }
 
@@ -397,6 +432,7 @@ std::vector<std::string> ScenesFor(const Surround& s, const std::vector<std::str
 
 std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths) {
   const bool vehicle = (kinds & SurroundBit(SurroundKind::Vehicle)) != 0;
+  const bool post = (kinds & SurroundBit(SurroundKind::Post)) != 0;
   std::vector<std::pair<int, size_t>> fits;
   for (size_t i = 0; i < paths.size(); ++i) {
     const SceneUse use = SceneUseOf(paths[i]);
@@ -404,6 +440,8 @@ std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::st
     int rank = use.rank * 2;
     if (vehicle && use.side != SceneSide::Back) rank += 2;
     const std::string name = Lower(paths[i]);
+    // Against a post its own scenes first, then a shoulder's, then the back's.
+    if (post) rank = Has(name, "post on") ? 0 : use.side == SceneSide::Back ? 4 : 2;
     if (Has(name, "drunk") || Has(name, "vomit") || Has(name, "injured")) rank += 5;
     fits.emplace_back(rank, i);
   }

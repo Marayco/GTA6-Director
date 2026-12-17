@@ -1,0 +1,104 @@
+#include "plugin/steering.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+
+#include <xhook/core/memory.hpp>
+
+#include "plugin/game_image.h"
+#include "plugin/log.h"
+#include "plugin/mod_shop.h"
+
+namespace gta6d::steering {
+namespace {
+
+constexpr uint64_t kSetVehicleSteerBias = 0x1611B03C7B2551EEull;   // (vehicle, value)
+constexpr uint64_t kGetSteeringAngle = 0x44C7D18B3358FD04ull;      // (vehicle) -> float
+// The control-input block of an ECS handle (u32) -> pointer or 0, and the native's body, with their first bytes as
+// read in build 1.0.2.1 on 2026-12-17.
+constexpr uint32_t kControlBlockRva = 0x04EC2D10, kSteerBiasRva = 0x04A9C210;
+const uint8_t kControlBlockSig[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00, 0x75, 0x3A};
+const uint8_t kSteerBiasSig[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50};
+using ControlBlockFn = uint64_t(__fastcall*)(uint32_t);
+
+std::mutex g_mutex;
+int g_state = 0;   // 0 unchecked, 1 ready, -1 not this build
+uintptr_t g_base = 0;
+std::atomic<bool> g_faulted{false};
+
+bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
+  uint8_t now[32] = {};
+  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+}
+
+bool Ready(std::string* why) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_faulted.load()) {
+    if (why) *why = "steering is off after a fault: load the plugin again";
+    return false;
+  }
+  if (g_state == 0) {
+    g_state = -1;
+    g_base = game_image::Get().base;
+    if (g_base && Same(kControlBlockRva, kControlBlockSig, sizeof kControlBlockSig) &&
+        Same(kSteerBiasRva, kSteerBiasSig, sizeof kSteerBiasSig)) {
+      g_state = 1;
+    } else {
+      log::Line("steering: the game's routines are not where build 1.0.2.1 has them");
+    }
+  }
+  if (g_state < 0 && why) *why = "the game's steering routines are not where build 1.0.2.1 has them";
+  return g_state > 0;
+}
+
+uint64_t GuardedBlock(uint32_t ecs) {
+  __try {
+    return reinterpret_cast<ControlBlockFn>(g_base + kControlBlockRva)(ecs);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return 0;
+  }
+}
+
+// Whether the vehicle has its control-input block (why: the reason when not).
+bool HasBlock(const natives::Entity& vehicle, std::string* why) {
+  if (!Ready(why)) return false;
+  uint32_t ecs = 0;
+  if (!mod_shop::EcsOf(vehicle, &ecs)) {
+    if (why) *why = "the game has no such vehicle";
+    return false;
+  }
+  if (!GuardedBlock(ecs)) {
+    if (why) *why = g_faulted.load() ? "the game's lookup faulted" : "the vehicle has no control inputs";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool Read(const natives::Entity& vehicle, float* steer) {
+  if (!HasBlock(vehicle, nullptr)) return false;
+  const natives::Result read = natives::Call(kGetSteeringAngle, natives::Args().E(vehicle));
+  if (!read.ok) return false;
+  *steer = read.Float();
+  return std::isfinite(*steer);
+}
+
+bool Set(const natives::Entity& vehicle, float steer, std::string* why) {
+  if (!std::isfinite(steer)) steer = 0.0f;
+  steer = steer < -1.0f ? -1.0f : steer > 1.0f ? 1.0f : steer;
+  if (!HasBlock(vehicle, why)) return false;
+  const natives::Result done = natives::Call(kSetVehicleSteerBias, natives::Args().E(vehicle).F(steer));
+  if (!done.ok) {
+    if (why) *why = "the game refused the call";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace gta6d::steering

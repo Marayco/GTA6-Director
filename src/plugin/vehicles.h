@@ -120,7 +120,13 @@ struct Going {
   // A boat: the game anchors one far from the camera, which then takes no speed (core/drive_hold.h
   // kDriveAnchoredShare): it is put along its drive tick by tick while that lasts.
   bool afloat = false;
+  // How far its front wheels are turned for the drive's curve, -1 (full right) to +1 (full left)
+  // (core/drive_plan.h TrackSteering); posted as its steering while it goes (plugin/steering.h).
+  float steer = 0;
 };
+// Steering a drive's front wheels: the sign the game takes TrackSteering's +1 with, 0 for none (car steering).
+void SetSteering(float sign, bool follow = false, float gain = 1.0f);
+float Steering();
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
 // given, one with every tick of the game (the latest one stays until the next). Move ends it.
 bool Go(uint64_t id, const Going& going);

@@ -1165,6 +1165,9 @@ void KeepWrecks() {
   }
 }
 
+// The wheelbase a drive's steering is worked out for: a car's, about (the game does not tell a model's).
+constexpr float kSteerWheelbase = 2.7f;
+
 void KeepDrives() {
   if (!g_doc) return;
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
@@ -1213,6 +1216,7 @@ void KeepDrives() {
         going.spin = turned * static_cast<float>(fps / (after - before));
       }
       going.rolling = DriveRolls(going.velocity, going.spin);
+      if (MoverOf(item->kit) == VehicleMover::Ground) going.steer = TrackSteering(*track, frame, kSteerWheelbase);
     }
     vehicles::Go(parked.vehicle, going);
     parked.driving = true;

@@ -14,6 +14,7 @@
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/steering.h"
 
 namespace gta6d::vehicles {
 namespace {
@@ -99,6 +100,7 @@ struct Ask {
 
 struct Kept {
   Vehicle vehicle;
+  bool steered = false;   // its wheels were turned by its drive and are not straight again yet
   int made_at = 0;        // the frame it came
   int put_at = -1;        // the frame it was last put over its mark; -1 once it is held
   // How high over its mark it was let go for its drop, and how often since it was last carried: one that
@@ -294,6 +296,10 @@ void Forward(const natives::Entity& entity, const float velocity[3], float headi
 
 constexpr uint64_t kGetEntitySpeed = 0x5ACC207E04945AEFull;         // (entity): metres a second
 
+std::atomic<float> g_steer_sign{1.0f};
+std::atomic<bool> g_steer_follow{true};
+std::atomic<float> g_steer_gain{1.0f};
+
 // The last ticks of the drives as they went, for `car trace`: what was done (DriveHold), how far the
 // vehicle was from its drive, the drive's speed along the nose, and the game's speed for the vehicle
 // before it was given one and after.
@@ -307,6 +313,8 @@ struct Traced {
   float ahead = 0;   // the vehicle from where its drive has it: along the drive's nose, to its side, up
   float aside = 0;
   float up = 0;
+  float steer = 0;   // the drive's steering, and the game's after it (-9 unread)
+  float wheels = -9;
 };
 std::vector<Traced> g_trace;
 constexpr size_t kTraceTicks = 900;
@@ -421,6 +429,21 @@ void TakeAlong(Kept* kept, float seconds) {
     const float spin[3] = {rise * c - lean * n, rise * n + lean * c, going.spin + kTurnPull * Wrapped(going.turn[2] - turn[2])};
     game::SetSpin(entity, spin);
   }
+  // The front wheels turned with the drive's curve (a vehicle without the game's control inputs is left as it is).
+  // The game adds what is posted to the wheels' angle each tick (the drive's -0.02 to -0.5 ran a Banshee's wheels to
+  // full lock in 20 ticks, 2026-12-17), so what is posted is how far they are from the drive's (follow, gain 1: within
+  // 0.03 of it through two bends). A boat or an aircraft has no steering here (its steer stays 0, and is not posted).
+  const float sign = g_steer_sign.load(std::memory_order_relaxed);
+  if (sign != 0.0f && !going.afloat && (going.steer != 0.0f || kept->steered)) {
+    float wheels = 0;
+    const bool follow = g_steer_follow.load(std::memory_order_relaxed);
+    if (!follow) {
+      steering::Set(entity, sign * going.steer);
+    } else if (steering::Read(entity, &wheels)) {
+      steering::Set(entity, g_steer_gain.load(std::memory_order_relaxed) * (sign * going.steer - wheels));
+    }
+    kept->steered = going.steer != 0.0f || std::fabs(wheels) > 0.01f;
+  }
   if (going.moving) {
     Traced traced;
     traced.frame = g_frame;
@@ -428,6 +451,8 @@ void TakeAlong(Kept* kept, float seconds) {
     traced.off = kept->drive.off;
     traced.along = -std::sin(going.turn[2]) * going.velocity[0] - std::cos(going.turn[2]) * going.velocity[2];
     traced.before = before;
+    traced.steer = sign * going.steer;
+    steering::Read(entity, &traced.wheels);
     if (read) {
       const float dx = at[0] - going.place[0], dz = at[2] - going.place[2];
       const float c = std::cos(going.turn[2]), n = std::sin(going.turn[2]);
@@ -819,6 +844,14 @@ bool Move(uint64_t id, const float mark[3], float heading) {
   return false;
 }
 
+void SetSteering(float sign, bool follow, float gain) {
+  g_steer_sign.store(std::isfinite(sign) ? sign : 0.0f, std::memory_order_relaxed);
+  g_steer_follow.store(follow, std::memory_order_relaxed);
+  g_steer_gain.store(std::isfinite(gain) ? gain : 1.0f, std::memory_order_relaxed);
+}
+
+float Steering() { return g_steer_sign.load(std::memory_order_relaxed); }
+
 bool Go(uint64_t id, const Going& going) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
@@ -972,8 +1005,8 @@ int LogTheTrace() {
   for (const Traced& t : g_trace) {
     if (t.frame != last + 1) log::Line("trace: ----");
     last = t.frame;
-    log::Line("trace: %d what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f", t.frame, t.what, t.off, t.along,
-              t.before, t.after, t.ahead, t.aside, t.up);
+    log::Line("trace: %d what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f steer %.3f wheels %.3f", t.frame,
+              t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.steer, t.wheels);
   }
   const int count = static_cast<int>(g_trace.size());
   g_trace.clear();

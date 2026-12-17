@@ -156,6 +156,13 @@ const PartNames& Names() {
 
 bool Can(std::string* why) { return Check(why); }
 
+bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs) {
+  *ecs = 0;
+  if (!Check(nullptr)) return false;
+  const uint64_t record = GuardedVehicle(vehicle.a, vehicle.b);
+  return record && xhook::memory::ReadSafe(record + kEcsOff, ecs, sizeof *ecs) && *ecs;
+}
+
 bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why) {
   shop->slots.clear();
   if (!Check(why)) return false;
