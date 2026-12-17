@@ -1590,12 +1590,15 @@ std::string FreeCamCommand(const Tokens& t) {
       .Done();
 }
 
-// record [state] | start [<actor item>] | stop: record mode, as the editor's Record button and an actor's
-// Record a take start it. From the free camera the game is the person's again while the view it shows and
-// their character are recorded; stop goes back into the free camera and puts the take on the timeline: a
-// camera of its own, or, started for an actor, a take on that actor's track from the playhead.
+// record [state] | start [<actor item>] [shown|hidden] | stop | keep | discard: record mode, as the editor's
+// Record button and an actor's Record a take start it. From the free camera the game is the person's again
+// while the view it shows and their character are recorded; stop goes back into the free camera and puts the
+// take on the timeline: a camera of its own, or, started for an actor, a take on that actor's track from the
+// playhead. `shown` keeps the editor on screen through it (Show director); with neither, as Settings says
+// (Ask records hidden). keep and discard answer the question the take that came back asks.
 std::string RecordCommand(const Tokens& t) {
-  const std::string usage = "usage: record [state] | record start [<actor item>] | record stop | record keys <actor item>";
+  const std::string usage = "usage: record [state] | record start [<actor item>] [shown|hidden] | record stop | "
+                            "record keep | record discard | record keys <actor item>";
   // record keys: an actor's takes as they are kept, each key as [seconds, x, y, z, heading in degrees].
   if (t.size() == 3 && t[1] == "keys") {
     uint64_t item = 0;
@@ -1617,22 +1620,36 @@ std::string RecordCommand(const Tokens& t) {
     return Reply().Bool("ok", true).Raw("takes", takes).Done();
   }
   std::string error;
-  if (t.size() >= 2 && t[1] == "start" && t.size() <= 3) {
-    if (t.size() == 3) {
-      uint64_t item = 0;
-      if (!protocol::ParseU64(t[2], &item) || item == 0) return protocol::Error(usage);
-      director::RecordTakeFor(static_cast<int>(item));
+  std::string said;
+  if (t.size() >= 2 && t[1] == "start" && t.size() <= 4) {
+    bool shown = keys::Get().record_director == RecordDirector::Show;
+    uint64_t item = 0;
+    for (size_t i = 2; i < t.size(); ++i) {
+      if (t[i] == "shown" || t[i] == "hidden") {
+        shown = t[i] == "shown";
+      } else if (item == 0 && protocol::ParseU64(t[i], &item) && item != 0) {
+        director::RecordTakeFor(static_cast<int>(item));
+      } else {
+        return protocol::Error(usage);
+      }
     }
-    if (!free_camera::StartRecording(&error)) return protocol::Error(error);
+    if (!free_camera::StartRecording(shown, &error)) return protocol::Error(error);
   } else if (t.size() == 2 && t[1] == "stop") {
     if (!free_camera::StopRecording(&error)) return protocol::Error(error);
+  } else if (t.size() == 2 && (t[1] == "keep" || t[1] == "discard")) {
+    if (!director::AnswerTake(t[1] == "keep", &said)) return protocol::Error(said);
   } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
     return protocol::Error(usage);
   }
   const record::State s = record::Get();
+  const ui::TakeNow question = director::TakeQuestion();
   return Reply()
       .Bool("ok", true)
       .Bool("recording", free_camera::Recording())
+      .Bool("director_shown", overlay::Get().recording_shown)
+      .Bool("asking", question.asking)
+      .Str("take", question.name)
+      .Str("said", said)
       .Raw("elapsed", Number(static_cast<float>(s.elapsed)))
       .U64("ticks", s.ticks)
       .U64("body", s.body)

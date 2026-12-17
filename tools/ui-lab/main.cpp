@@ -1472,9 +1472,11 @@ class LabHost : public ui::Host {
   // In the city ("vehicle-city...") Record ends as the game's does (the plugin's director::AddTake): the
   // person drove a Banshee for eight seconds, standing a second and then straight on at 3 m/s across the
   // view. One bar on the vehicle's row as long as the recording, the film as long; no camera and no key.
-  void Record() override {
+  void Record(bool show_director) override {
     recorded_ = true;
+    record_shown_ = show_director;
     if (!city_ || !film_) return;
+    const int playhead_before = film_->playhead();
     Recording recording;
     recording.seconds = 8.0;
     for (int i = 0; i <= 240; ++i) {
@@ -1485,12 +1487,59 @@ class LabHost : public ui::Host {
       sample.heading = -1.5707963f;
       recording.car.push_back(sample);
     }
-    AddRecordedDrive(film_, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+    const gta6d::Recorded made = AddRecordedDrive(film_, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+    if (made.item) Ask(made.name, recording.seconds, playhead_before);
   }
+  // The take that came back asks Keep or Discard, as the plugin's does (director::AnswerTake): the one undo step
+  // it made is retracted on Discard.
+  struct TakeAsked {
+    bool asking = false;
+    uint64_t step = 0;
+    std::string name;
+    double seconds = 0;
+    int playhead_before = 0;
+  };
+  TakeAsked take_;
+  std::string answered_;   // "keep" or "discard", the last answer that was carried out
+  void Ask(const std::string& name, double seconds, int playhead_before) {
+    take_ = TakeAsked{true, film_->last_step(), name, seconds, playhead_before};
+  }
+  ui::TakeNow TakeState() const override {
+    ui::TakeNow now;
+    if (!take_.asking || !film_ || film_->last_step() != take_.step) return now;
+    now.asking = true;
+    now.name = take_.name;
+    now.seconds = take_.seconds;
+    return now;
+  }
+  bool AnswerTake(bool keep, std::string* said) override {
+    if (!TakeState().asking) {
+      *said = "No take is waiting for an answer.";
+      return false;
+    }
+    const TakeAsked take = take_;
+    take_ = TakeAsked{};
+    if (keep) {
+      answered_ = "keep";
+      *said = take.name + " is kept.";
+      return true;
+    }
+    film_->Stop();
+    if (!film_->Retract(take.step)) {
+      *said = take.name + " was changed since: Undo takes it back.";
+      return false;
+    }
+    film_->SetPlayhead(take.playhead_before);
+    answered_ = "discard";
+    *said = take.name + " was thrown away: the film is as it was before it.";
+    return true;
+  }
+  bool record_shown_ = false;   // the last Record asked for the editor to stay on screen (Show director)
   // A take for an actor, as the game's would end: the person walked 3 m straight on from where he
   // stands, in two seconds, and it is his from the playhead (the plugin's director::AddActorTake).
-  void RecordTake(int item) override {
+  void RecordTake(int item, bool show_director) override {
     took_for_ = item;
+    record_shown_ = show_director;
     if (!film_) return;
     const Item* actor = nullptr;
     for (const Item& one : film_->shot().items) {
@@ -1508,8 +1557,12 @@ class LabHost : public ui::Host {
     }
     std::vector<Walk> walks = actor->walks;
     const int fps = std::max(1, film_->film().fps);
+    const int playhead_before = film_->playhead();
+    const std::string name = take.name;
     PlaceWalk(&walks, take, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits());
     film_->EditItem(item, "Record a take")->walks = walks;
+    film_->EndGesture();
+    Ask(name, 2.0, playhead_before);
   }
   int took_for_ = 0;
   bool Recorded() const { return recorded_; }
@@ -1991,7 +2044,12 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // "vehicle-city-picker": the city's picker, open (hundreds of models, a search, eight tabs).
   // "vehicle-city": a police Lowline of the city's on the Vehicle page.
   // "vehicle-city-boat": a boat of the city's on the Vehicle page (the city has drives for wheels only).
-  if (state == "vehicle-city-picker" || state == "vehicle-city" || state == "vehicle-city-boat") host->city_ = true;
+  // "take-question": "vehicle-city", where a drive recorded came back and asks Keep or Discard over the picture.
+  if (state == "vehicle-city-picker" || state == "vehicle-city" || state == "vehicle-city-boat" || state == "take-question") {
+    host->city_ = true;
+  }
+  // "record-question": Record pressed, its Hide or Show director question up (Settings ask, as they start).
+  if (state == "record-question") editor->RunAction("record");
   if (state == "vehicle-city-boat") {
     const int selected = doc->selected_id();
     const int id = doc->AddItem(ItemKind::Vehicle, "Como", "lab-vehicles", false);
@@ -2006,7 +2064,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->RunAction("page-vehicle");
   }
   if (state == "vehicle-city-picker") editor->RunAction("add-vehicle");
-  if (state == "vehicle-city") {
+  if (state == "vehicle-city" || state == "take-question") {
     const int selected = doc->selected_id();
     const int id = doc->AddItem(ItemKind::Vehicle, "Lowline", "lab-vehicles", false);
     Item* item = doc->EditItem(id, "Add vehicle", "lab-vehicles");
@@ -2020,6 +2078,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->Select(selected);
     editor->RunAction("page-vehicle");
   }
+  if (state == "take-question") host->Record(false);
   if (state == "vehicle-picker-many") host->more_tanks_ = true;
   if (state == "vehicle-picker" || state == "vehicle-picker-helis" || state == "vehicle-picker-many") {
     editor->RunAction("add-vehicle");
@@ -2496,6 +2555,17 @@ int wmain(int argc, wchar_t** argv) {
       // The key that ends it, as Settings > Keys has it.
       ui::DrawRecordBadge(fonts, width, height, scale, 12.4, gta6d::ChordText(host.GetSettings().keys.Get("record")));
     } else {
+      if (options.state == "recording-shown") {
+        // Show director: the whole editor through the take, the timer over its picture.
+        input.recording = true;
+        input.recording_seconds = 12.4;
+        // The key that ends it as the plugin's overlay says (StopKey): Record's, else the free camera's.
+        const Settings keyed = host.GetSettings();
+        gta6d::Chord stop = keyed.keys.Get("record");
+        if (stop.key == 0) stop = keyed.keys.Get("free-camera");
+        input.recording_stop = stop.key != 0 ? gta6d::ChordText(stop) : std::string();
+        input.link = "Recording: " + input.recording_stop + " ends it";
+      }
       editor.Frame(input);
     }
     if (host.TakeFly()) editor.panels().clean = !editor.panels().clean;
@@ -2721,7 +2791,16 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"place_stars\":[" + place_stars + "]" +
                                      ",\"outfit_at\":" + place(editor.outfit_list()) +
                                      ",\"performing\":" + std::to_string(host.performing_) + ",\"duo\":" + host.DuoJson() +
-                                     ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";
+                                     ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]" +
+                                     ",\"record_question\":" + (editor.record_question_open() ? "true" : "false") +
+                                     ",\"record_shown\":" + (host.record_shown_ ? "true" : "false") +
+                                     ",\"record_director\":\"" +
+                                     (kept.record_director == RecordDirector::Show   ? "show"
+                                      : kept.record_director == RecordDirector::Hide ? "hide"
+                                                                                       : "ask") +
+                                     "\"" + ",\"take_asking\":" + (host.TakeState().asking ? "true" : "false") +
+                                     ",\"take_name\":\"" + protocol::Escape(host.TakeState().name) + "\"" +
+                                     ",\"take_answered\":\"" + host.answered_ + "\"";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,\"film_frozen\":%.1f,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

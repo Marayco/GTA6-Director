@@ -1,3 +1,4 @@
+#include <cmath>
 #include <limits>
 #include <set>
 #include <string>
@@ -916,9 +917,73 @@ void TestWorkspaceAutoLoop() {
   CHECK(doc.playing() && doc.playhead() == 64);
 }
 
+// A take thrown away is taken back for good: the film as
+// before it, nothing to redo, and only while it is the newest step. Fails if Discard leaves the take to come back by
+// Redo, or takes back another edit made since.
+void TestAStepRetractedLeavesNothingToRedo() {
+  Document doc(TwoShots());
+  CHECK(doc.last_step() == 0);
+  CHECK(!doc.Retract(0));
+  doc.Select(2);
+  doc.EditSelected("Rename actor")->name = "Before";
+  const uint64_t before = doc.last_step();
+  doc.EditShot("Record", "record");   // as core/recording.cpp: the step is named for the recording
+  const int added = doc.AddItem(ItemKind::Actor, "Take", "record", false);
+  doc.EditItem(added, "Record", "record")->position[0] = 3.0f;
+  doc.EndGesture();
+  const uint64_t take = doc.last_step();
+  CHECK(take != 0 && take != before);
+  CHECK(doc.UndoLabel() == "Record");
+  // An amend is no step: the take is still the newest.
+  CHECK(doc.AmendItem(added, [](Item* item) { item->position[1] = 1.0f; }));
+  CHECK(doc.last_step() == take);
+  // An undo and a redo carry its number.
+  CHECK(doc.Undo() && doc.last_step() == before);
+  CHECK(doc.Redo() && doc.last_step() == take);
+  // Taken back: as before it, and no Redo brings it again.
+  CHECK(doc.Retract(take));
+  CHECK(doc.shot().items.size() == TwoShots().shots[0].items.size());
+  CHECK(!doc.CanRedo());
+  CHECK(doc.last_step() == before && doc.UndoLabel() == "Rename actor");
+  CHECK(!doc.Retract(take));
+  // Another edit since: refused, and nothing changes.
+  const int second = doc.AddItem(ItemKind::Actor, "Take 2", "record", false);
+  doc.EndGesture();
+  const uint64_t take2 = doc.last_step();
+  doc.EditItem(second, "Move actor")->position[0] = 5.0f;
+  CHECK(!doc.Retract(take2));
+  CHECK(doc.UndoLabel() == "Move actor");
+}
+
+// FAF: the scene stays at the moment played, the playhead goes to the start, and the film stands. Fails if the
+// playhead stays where it was, or the film plays on.
+void TestFreezeAtFrameGoesToTheStartPaused() {
+  Document doc(TwoShots());
+  doc.Play();
+  doc.Advance(1.5f);
+  const double moment = doc.time();
+  CHECK(moment > 1.0);
+  doc.FreezeAtFrame();
+  CHECK(doc.frozen() && std::fabs(doc.frozen_at() - moment) < 1e-9);
+  CHECK(doc.scene_time() == moment);
+  CHECK(doc.playhead() == 0 && doc.time() == 0.0);
+  CHECK(!doc.playing() && doc.paused());
+  // Played from there, the cameras' playhead runs while the scene stays.
+  doc.TogglePlay();
+  doc.Advance(0.5f);
+  CHECK(doc.playing() && doc.time() > 0.0 && doc.scene_time() == moment);
+  // A film that stood is frozen and goes to the start, and stays standing.
+  Document still(TwoShots());
+  still.SetPlayhead(40);
+  still.FreezeAtFrame();
+  CHECK(still.frozen_at() == 40.0 && still.playhead() == 0 && !still.playing());
+}
+
 }  // namespace
 
 int main() {
+  TestFreezeAtFrameGoesToTheStartPaused();
+  TestAStepRetractedLeavesNothingToRedo();
   TestAnItemAddedBesideTheSelection();
   TestSettingTheTime();
   TestSample();

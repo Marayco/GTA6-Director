@@ -268,6 +268,7 @@ std::atomic<bool> g_visible{false};
 // frame, and its pointer gate is told by the first frame of a new showing (PointerGate::Showing).
 std::atomic<uint64_t> g_showings{0};
 std::atomic<bool> g_recording{false};   // record mode (SetRecording)
+std::atomic<bool> g_recording_shown{false};   // and the editor drawn through it (Show director)
 std::atomic<bool> g_closing{false};
 std::atomic<bool> g_broken{false};    // drawing faulted once: it is never tried again
 // The editor faulted inside its frame (director::Frame): a new editor is drawn the next frame,
@@ -2225,9 +2226,11 @@ bool DrawFrame(IDXGISwapChain* swap) {
   r.last_time = now;
   const int64_t scaling = Now();
   if (FollowScale(r)) Took(Cost::Scale, scaling);
-  // Record mode: nothing of the editor is drawn, only the take's timer.
+  // Record mode: nothing of the editor is drawn, only the take's timer; or, with the director shown, the
+  // whole editor with the game in its picture, which listens to nothing until the take ends.
   const bool taking = g_recording.load(std::memory_order_acquire);
-  const bool picture = !taking && EnsurePicture(r, buffer);
+  const bool shown = taking && g_recording_shown.load(std::memory_order_acquire);
+  const bool picture = (!taking || shown) && EnsurePicture(r, buffer);
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(static_cast<float>(r.width), static_cast<float>(r.height));
   io.DeltaTime = dt > 0.0001f ? (dt < 1.0f ? dt : 1.0f) : 0.0001f;
@@ -2244,17 +2247,22 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.dt = io.DeltaTime;
   args.picture = picture ? PictureId(r) : nullptr;
   r.path_frames.pending = -1;
-  if (picture) {
+  if (picture && !taking) {
     args.path_sheet = PathSheet(r);
     if (args.path_sheet) args.path_frames = &r.path_frames;
+  }
+  args.recording = taking;
+  if (taking) {
+    args.recording_seconds = record::Get().elapsed;
+    args.recording_stop = StopKey();
   }
   args.picture_aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 16.0f / 9.0f;
   args.portraits = r.portraits ? PortraitsId(r) : nullptr;
   args.vehicle_previews = r.vehicle_previews ? VehiclePreviewsId(r) : nullptr;
   args.ram_preview = r.texture_heap ? RamPreviewId(r) : nullptr;
-  if (taking) {
+  if (taking && !shown) {
     // The take's timer and the key that ends it, over the game's frame.
-    ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, record::Get().elapsed, StopKey());
+    ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop);
   } else if (const uint32_t fault = director::Frame(r.fonts, args)) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
     EditorFaulted(fault);
@@ -2563,8 +2571,12 @@ bool Show(bool visible, std::string* error) {
   return true;
 }
 
-void SetRecording(bool on) {
-  if (on != g_recording.exchange(on)) log::Line(on ? "interface: recording a take" : "interface: the take is over");
+void SetRecording(bool on, bool editor_shown) {
+  g_recording_shown.store(on && editor_shown, std::memory_order_release);
+  if (on != g_recording.exchange(on)) {
+    log::Line(on ? (editor_shown ? "interface: recording a take, the editor shown" : "interface: recording a take")
+                 : "interface: the take is over");
+  }
   if (on) g_pointer_mode.store(static_cast<int>(PointerMode::Away));
   if (on) {
     // The hands' steps still waiting were for the editor, which is not drawn during a take: they are let
@@ -2775,6 +2787,7 @@ State Get() {
   state.queue = g_queue.load();
   state.visible = g_visible.load();
   state.recording = g_recording.load();
+  state.recording_shown = state.recording && g_recording_shown.load();
   state.presents = PresentCount();
   state.frames = g_frames.load();
   state.skipped = g_skipped.load();

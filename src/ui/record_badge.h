@@ -16,5 +16,9 @@ namespace gta6d::ui {
 // hint out.
 void DrawRecordBadge(const Fonts& fonts, float width, float height, float scale, double seconds,
                      const std::string& stop_key);
+// The same badge into `list`, its top right corner at (`right`, `top`): the editor's monitor while a take is
+// recorded with the director shown. Returns its size.
+ImVec2 DrawRecordBadgeAt(ImDrawList* list, const Fonts& fonts, float right, float top, float scale, double seconds,
+                         const std::string& stop_key);
 
 }  // namespace gta6d::ui

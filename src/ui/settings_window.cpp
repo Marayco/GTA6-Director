@@ -672,6 +672,26 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
                 "turn, Esc puts them back."
               : "R switches a drag in the picture from moving the picked actors to turning them, and back.");
 
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kRecordDirector[] = {
+      {0.0f, "Ask", nullptr}, {1.0f, "Hide director", nullptr}, {2.0f, "Show director", nullptr}};
+  Rect record_choices;
+  const int record_mode = ChoiceField("While recording", kRecordDirector, 3,
+                                      static_cast<float>(settings_.record_director), &record_choices);
+  boxes_["settings:record-director"] = record_choices;
+  if (record_mode >= 0) {
+    Settings next = settings_;
+    next.record_director = static_cast<RecordDirector>(record_mode);
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.record_director == RecordDirector::Ask
+           ? "Record asks each time whether the editor stays on screen while you play."
+       : settings_.record_director == RecordDirector::Hide
+           ? "Record hides the editor: only the recording's timer stays over the game."
+           : "Record keeps the editor on screen and you play in its picture; the mouse and the keys are the game's.");
+
   row_width_ = page_width;
   label_share_ = page_share;
   ImGui::EndChild();

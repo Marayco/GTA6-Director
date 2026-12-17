@@ -34,6 +34,7 @@ struct State {
   bool bound = false;        // a swap chain has been seen and can be drawn on
   bool visible = false;
   bool recording = false;    // record mode: only the take's timer is drawn
+  bool recording_shown = false;   // or the whole editor, listening to nothing (Show director)
   uint64_t presents = 0;     // frames presented since the detour went in
   uint64_t frames = 0;       // frames the interface was drawn into
   uint64_t skipped = 0;      // frames it should have been drawn into and was not
@@ -83,8 +84,10 @@ struct Stats {
 // routed through the plugin; after that hiding only stops the drawing.
 bool Show(bool visible, std::string* error);
 // Record mode: while on (and the interface is shown), only the take's timer is drawn, at the top
-// right of the picture; the editor takes no input and the cursor is the game's.
-void SetRecording(bool on);
+// right of the picture; the editor takes no input and the cursor is the game's. With `editor_shown`
+// (Show director) the whole editor is drawn, the game in its picture and the timer over it, and still
+// takes no input.
+void SetRecording(bool on, bool editor_shown = false);
 uint64_t PresentCount();
 // The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before
 // the editor is drawn over it and before a still or a video takes it. One that changes nothing costs

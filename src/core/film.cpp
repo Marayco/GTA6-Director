@@ -325,6 +325,15 @@ void Document::TogglePlay() {
   }
 }
 
+void Document::FreezeAtFrame() {
+  Freeze(true);
+  if (playing_) {
+    playing_ = false;
+    paused_ = true;
+  }
+  SetPlayhead(0);
+}
+
 void Document::Stop() {
   playing_ = false;
   paused_ = false;
@@ -420,7 +429,7 @@ bool Document::PrevKey(int* frame) const {
 void Document::BeginEdit(std::string_view label, std::string_view gesture) {
   const bool same_gesture = !gesture.empty() && gesture == gesture_ && !undo_.empty();
   if (!same_gesture) {
-    undo_.push_back({state_, std::string(label)});
+    undo_.push_back({state_, std::string(label), ++next_step_});
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
     // A gesture's step keeps what it ends, for AbandonGesture; any other edit ends it for good, and so
     // does the step of a gesture going on after an undo or a redo cut it (what it ends holds the
@@ -805,7 +814,7 @@ bool Document::Undo() {
   if (undo_.empty()) return false;
   Step step = std::move(undo_.back());
   undo_.pop_back();
-  redo_.push_back({std::move(state_), step.label});
+  redo_.push_back({std::move(state_), step.label, step.id});
   state_ = std::move(step.state);
   CutGesture();
   ClampView();
@@ -816,9 +825,21 @@ bool Document::Redo() {
   if (redo_.empty()) return false;
   Step step = std::move(redo_.back());
   redo_.pop_back();
-  undo_.push_back({std::move(state_), step.label});
+  undo_.push_back({std::move(state_), step.label, step.id});
   state_ = std::move(step.state);
   CutGesture();
+  ClampView();
+  return true;
+}
+
+bool Document::Retract(uint64_t step) {
+  if (step == 0 || undo_.empty() || undo_.back().id != step) return false;
+  state_ = std::move(undo_.back().state);
+  undo_.pop_back();
+  redo_.clear();
+  gesture_.clear();
+  gesture_redo_.clear();
+  cut_gesture_.clear();
   ClampView();
   return true;
 }

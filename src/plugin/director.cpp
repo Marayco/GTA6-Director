@@ -275,13 +275,27 @@ std::atomic<bool> g_typing{false};
 std::atomic<bool> g_fly_request{false};
 // Record mode. The editor's Record button and an actor's Record a take only ask (the free camera's
 // watcher carries it out); whose take it is, is decided when it starts (RecordingStarted).
-std::atomic<bool> g_record_request{false};
+// 0 nothing asked, 1 a take with the editor hidden, 2 with it shown (Show director).
+std::atomic<int> g_record_request{0};
 constexpr auto kTakeAskedFor = std::chrono::seconds(5);   // an actor asked for longer ago is forgotten
 int g_take_asked = 0;                                     // the actor the next take is for; 0 a camera's
 std::chrono::steady_clock::time_point g_take_asked_at{};
 int g_take_actor = 0;       // the take under way is this actor's; 0 the camera's
 int g_take_frame = 0;       // where on the timeline it began
 bool g_taking = false;
+// The take that came back last, until the person keeps or discards it (AnswerTake): the one undo step it
+// made, and what the film and the city were before it.
+struct TakeQuestionNow {
+  bool asking = false;
+  uint64_t doc = 0;            // Document::serial
+  uint64_t step = 0;           // Document::last_step right after the take
+  std::string name;            // "Recording 3"
+  double seconds = 0;
+  int playhead_before = 0;     // where the take began
+  int recorded_actor_before = 0;
+  bool held_the_city = false;  // the take's passers-by held the city's own people back (KeepTheSceneAlone)
+};
+TakeQuestionNow g_take_question;
 // The person in an actor's place for its take (StepIntoTheActor): the actor's ped waits, hidden, where
 // the person's character stood, and both go back when the take ends (StepOutOfTheActor).
 struct StandIn {
@@ -582,7 +596,7 @@ std::string OutfitNote(const looks::Worn& worn) {
 
 // The ask under way has ended: the ped is the editor's to give, or the actor's it was made for.
 void PumpMaking() {
-  if (!g_make.active) return;
+  if (!g_make.active || g_taking) return;   // a new actor on its way is placed after the take (KeepCast)
   const actors::Making made = actors::State();
   if (made.busy || made.serial == g_make.serial) return;
   g_make.active = false;
@@ -618,8 +632,10 @@ bool InSceneNow(const Item& item) {
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
+// While a take is recorded the people are the recorder's: nothing of the film is made, moved or taken out until
+// it ends (AddTake, TakeDropped). The editor drawn through a take (Show director) asks for the actors every frame.
 void KeepCast() {
-  if (!g_doc) return;
+  if (!g_doc || g_taking) return;
   PumpMaking();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     actors::Actor actor;
@@ -1198,6 +1214,9 @@ bool StartStill(const std::string& path, const StillSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 void StopExports();
 ui::FilmLightNow FilmLightOf(int item_id);
+// The Keep or Discard of the take that came back last, with g_mutex held (after AddTake).
+ui::TakeNow TakeQuestionLocked();
+bool AnswerTakeLocked(bool keep, std::string* said);
 
 
 class GtaHost : public ui::Host {
@@ -1581,17 +1600,19 @@ class GtaHost : public ui::Host {
   bool CanWalk() const override { return true; }
   // Record mode starts from the flight; the free camera's watcher carries it out.
   bool CanRecord() const override { return fly::Get().flying; }
-  void Record() override {
+  void Record(bool show_director) override {
     g_take_asked = 0;   // the person plays: what they do is the recording
-    g_record_request.store(true);
+    g_record_request.store(show_director ? 2 : 1);
   }
+  ui::TakeNow TakeState() const override { return TakeQuestionLocked(); }
+  bool AnswerTake(bool keep, std::string* said) override { return AnswerTakeLocked(keep, said); }
   std::shared_ptr<const DriveTracks> DriveTracksNow(const Document& doc) const override {
     return g_drive_bakery.Get(doc, g_drive_world);
   }
-  void RecordTake(int item) override {
+  void RecordTake(int item, bool show_director) override {
     g_take_asked = item;
     g_take_asked_at = std::chrono::steady_clock::now();
-    g_record_request.store(true);
+    g_record_request.store(show_director ? 2 : 1);
   }
   bool CanCrouchWalk() const override { return false; }
 
@@ -3470,9 +3491,12 @@ void EditorFrame(void* context) {
     g_kept_notice.clear();
   }
   g_ui->SetFonts(fonts);
-  // Actions asked for by command run here, where the editor runs its own.
-  for (const std::string& id : g_actions) g_ui->RunAction(id);
-  g_actions.clear();
+  // Actions asked for by command run here, where the editor runs its own; a take shown in the editor
+  // keeps them for after it.
+  if (!args.recording) {
+    for (const std::string& id : g_actions) g_ui->RunAction(id);
+    g_actions.clear();
+  }
   const fly::State flight = fly::Get();
   ui::FrameInput input;
   input.width = args.width;
@@ -3489,7 +3513,13 @@ void EditorFrame(void* context) {
   input.vehicle_previews = args.vehicle_previews;
   if (std::isfinite(args.picture_aspect) && args.picture_aspect > 0.1f) g_picture_aspect = args.picture_aspect;
   input.connected = true;
-  input.link = flight.flying ? "In the game: hold the right mouse button to fly" : "In the game";
+  input.recording = args.recording;
+  input.recording_seconds = args.recording_seconds;
+  input.recording_stop = args.recording_stop;
+  input.link = args.recording ? (args.recording_stop.empty() ? std::string("Recording")
+                                                              : "Recording: " + args.recording_stop + " ends it")
+               : flight.flying ? "In the game: hold the right mouse button to fly"
+                               : "In the game";
   input.own_clock = !flight.flying;   // while flying, the flight moves the film on
   // Minus or plus changed the flight's speed (plugin/fly.cpp): the editor says the new one.
   static uint32_t speed_keyed_seen = fly::SpeedKeyed();
@@ -3517,6 +3547,8 @@ void EditorFrame(void* context) {
   g_monitor[2] = monitor.w;
   g_monitor[3] = monitor.h;
   g_notice = g_ui->last_notice();
+  // While a take is recorded the people and vehicles are the recorder's (plugin/record.cpp), not the film's.
+  if (args.recording) return;
   KeepCast();
   Apply();
 }
@@ -3804,6 +3836,62 @@ void FilmFilesStep(float) {
   KeepFilm();
 }
 
+// The question stands while the take is the film's last step: an edit after it, an undo of it, another
+// film, keep it as it is and the question goes (a redo of the take brings it back, as the lab's does).
+ui::TakeNow TakeQuestionLocked() {
+  ui::TakeNow now;
+  if (!g_take_question.asking) return now;
+  if (!g_doc || g_doc->serial() != g_take_question.doc || g_doc->last_step() != g_take_question.step) return now;
+  now.asking = true;
+  now.name = g_take_question.name;
+  now.seconds = g_take_question.seconds;
+  return now;
+}
+
+bool AnswerTakeLocked(bool keep, std::string* said) {
+  if (!TakeQuestionLocked().asking) {
+    if (said) *said = "No take is waiting for an answer.";
+    return false;
+  }
+  const TakeQuestionNow take = g_take_question;
+  if (keep) {
+    g_take_question = TakeQuestionNow{};
+    if (said) *said = take.name + " is kept.";
+    log::Line("take: %s kept", take.name.c_str());
+    return true;
+  }
+  bool exporting = false;
+  {
+    std::lock_guard<std::mutex> video(g_video_mutex);
+    exporting = g_video.busy;
+  }
+  if (exporting) {
+    if (said) *said = "A video is being made: discard the take once it is done.";
+    return false;
+  }
+  g_doc->Stop();
+  if (!g_doc->Retract(take.step)) {
+    g_take_question = TakeQuestionNow{};
+    if (said) *said = take.name + " was changed since: Undo takes it back.";
+    return false;
+  }
+  g_take_question = TakeQuestionNow{};
+  g_recorded_actor = take.recorded_actor_before;
+  g_doc->SetPlayhead(take.playhead_before);
+  // The city's own people and traffic come back when it was this take's passers-by that held them, and
+  // none of the film's are left.
+  if (take.held_the_city && population::Get().held) {
+    const auto& items = g_doc->shot().items;
+    const bool passers_by = std::any_of(items.begin(), items.end(), [](const Item& item) { return item.passing; });
+    if (!passers_by) population::Hold(false);
+  }
+  KeepCast();
+  Apply();
+  if (said) *said = take.name + " was thrown away: the film is as it was before it.";
+  log::Line("take: %s discarded, the playhead back at frame %d", take.name.c_str(), take.playhead_before);
+  return true;
+}
+
 
 constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
     {ui::DirectorUi::Page::Camera, "camera"}, {ui::DirectorUi::Page::Look, "look"},
@@ -3964,7 +4052,21 @@ bool TakeFlyRequest() { return g_fly_request.exchange(false); }
 
 // --- record mode ---------------------------------------------------------------------------------
 
-bool TakeRecordRequest() { return g_record_request.exchange(false); }
+bool TakeRecordRequest(bool* shown) {
+  const int asked = g_record_request.exchange(0);
+  if (shown) *shown = asked == 2;
+  return asked != 0;
+}
+
+ui::TakeNow TakeQuestion() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return TakeQuestionLocked();
+}
+
+bool AnswerTake(bool keep, std::string* said) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return AnswerTakeLocked(keep, said);
+}
 
 void RecordingStarted() {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -3978,6 +4080,8 @@ void RecordingStarted() {
   g_doc->Freeze(false);   // the person plays in a world whose time runs
   g_held.Forget();
   g_taking = true;
+  g_take_question = TakeQuestionNow{};   // recording again keeps the last take
+  if (g_ui) g_ui->ForgetRecordQuestion();   // a take begun by command or key answers Record's question
   g_stand_in = StandIn{};
   if (g_take_actor) log::Line("take: for actor %d, from frame %d", g_take_actor, g_take_frame);
   // The person plays: the wheel of each of the film's vehicles is theirs to take. An actor at a wheel is
@@ -4146,7 +4250,8 @@ namespace {
 
 // A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
 // place as its mark.
-bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps, std::string* error) {
+bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps,
+                        std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -4161,6 +4266,7 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, c
   Walk take;
   take.start = std::max(0, start);
   take.name = NextTakeName(g_doc->shot());
+  if (name) *name = take.name;
   take.take = keys;
   take.jumps = jumps;
   if (!actor->marked) {
@@ -4410,7 +4516,7 @@ std::vector<PlayedView> PlayerViewOf(const record::Played& played, double first)
   return out;
 }
 
-int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
+int AddRecordedDriveLocked(const record::Played& played, std::string* name, std::string* error) {
   // The vehicles they were in, the one they were in for longest first.
   std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
   for (const record::CarSample& sample : played.car) ++counts[{sample.car.a, sample.car.b}];
@@ -4504,6 +4610,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
     return 0;
   }
   g_recorded_actor = made.driver;
+  if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
   KeepRecordedVehicle(car, model, made.item, lift);
   for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
@@ -4521,7 +4628,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
 
 // A recording on foot: an actor of the person's character's model stands where they began, with the walk
 // on its row, which the game walks while the film plays (KeepWalks).
-int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
+int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::string* error) {
   const std::string model = PersonModel();
   Recording recording;
   recording.seconds = played.seconds;
@@ -4542,6 +4649,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
     return 0;
   }
   g_recorded_actor = made.item;
+  if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), played.body.size(), played.seconds);
   return made.item;
@@ -4559,12 +4667,22 @@ int AddTake(const record::Played& played, std::string* error) {
     if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = true;
   }
   const StandIn in = std::exchange(g_stand_in, StandIn{});
+  // What Discard gives back (AnswerTake): the film before the take's one step, and the city as it was.
+  TakeQuestionNow question;
+  question.doc = g_doc->serial();
+  question.seconds = played.seconds;
+  question.playhead_before = g_take_frame;
+  question.recorded_actor_before = g_recorded_actor;
+  const bool city_held = population::Get().held;
   // An actor's take: on its track from where the take began, the actor picked, the playhead there.
   if (const int actor = std::exchange(g_take_actor, 0); actor != 0) {
     // From its place: what came before is the person's character on the way there.
     const WalkPoint at{in.body[0], in.body[1], in.body[2]};
     const std::vector<BodySample> taken = in.actor == actor ? FromArrival(played.body, at, kArrivedWithin) : played.body;
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), error)) return 0;
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), &question.name, error)) return 0;
+    question.asking = true;
+    question.step = g_doc->last_step();
+    g_take_question = question;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     KeepCast();
@@ -4575,8 +4693,13 @@ int AddTake(const record::Played& played, std::string* error) {
   // long as it (core/recording.h). No camera is made of it.
   Recording probe;
   for (const record::CarSample& sample : played.car) probe.car.push_back(BodySample{sample.seconds});
-  const int item = IsRecordedDrive(probe) ? AddRecordedDriveLocked(played, error) : AddRecordedWalkLocked(played, error);
+  const int item = IsRecordedDrive(probe) ? AddRecordedDriveLocked(played, &question.name, error)
+                                          : AddRecordedWalkLocked(played, &question.name, error);
   if (!item) return 0;
+  question.asking = true;
+  question.step = g_doc->last_step();
+  question.held_the_city = !city_held && population::Get().held;
+  g_take_question = question;
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
@@ -4837,7 +4960,12 @@ State Get() {
 void Freeze(bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
-  g_doc->Freeze(on);
+  // As the Tracks' FAF: frozen, the playhead goes to the start (Document::FreezeAtFrame).
+  if (on && !g_doc->frozen()) {
+    g_doc->FreezeAtFrame();
+  } else if (!on) {
+    g_doc->Freeze(false);
+  }
 }
 
 bool SetPlayhead(int frame, std::string* error) {

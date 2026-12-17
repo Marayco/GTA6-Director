@@ -95,12 +95,17 @@ void DirectorUi::BuildActions() {
   // stopped one plays from the playhead.
   add("play", "Play or pause", "Playback", ImGuiKey_Space, 0, false, [this] { doc_->TogglePlay(); });
   // The Tracks' FAF, Freeze at Frame: everything but the cameras holds at the playhead's
-  // moment and the world's time stands, so a camera path plays through a still (Document::Freeze).
+  // moment and the world's time stands, so a camera path plays through a still (Document::Freeze); the playhead then
+  // goes to the start, paused.
   add("timeline-freeze", "Freeze at Frame (FAF): hold the film at the playhead, or let it run", "Playback", ImGuiKey_None, 0, false, [this] {
-    doc_->Freeze(!doc_->frozen());
-    Notify(doc_->frozen() ? "Frozen at " + FormatTimecode(doc_->scene_frame(), doc_->film().fps) +
-                                ": the cameras play their paths, nothing else moves."
-                          : "Let go: the film plays as it is.");
+    if (doc_->frozen()) {
+      doc_->Freeze(false);
+      Notify("Let go: the film plays as it is.");
+      return;
+    }
+    doc_->FreezeAtFrame();
+    Notify("Frozen at " + FormatTimecode(doc_->scene_frame(), doc_->film().fps) +
+           ": the playhead is at the start, and the cameras play their paths over it.");
   });
   add("ram-preview-clear", "Clear scrub cache", "Playback", ImGuiKey_None, 0, false,
       [this] { host_->ClearRamPreview(); });
@@ -196,14 +201,19 @@ void DirectorUi::BuildActions() {
   // Record mode. In the game F6 is the watcher's, and it ends the take too. What comes back is the
   // host's: in GTA the person plays as the game shows them, and the recording is one bar as long as it
   // was, with the film as long, so the words name no camera and no person's view.
-  add("record", "Record yourself playing", "Camera", ImGuiKey_F6, 0, false, [this] {
-    if (!host_->CanRecord()) {
-      Notify("Recording needs the game, with the free camera on.", 2);
-      return;
-    }
-    StopPlayback();
-    host_->Record();
-  });
+  // It asks first whether the editor hides or stays on screen while the person plays, unless Settings remembers the
+  // answer (record_question.cpp).
+  add("record", "Record yourself playing", "Camera", ImGuiKey_F6, 0, false, [this] { AskToRecord(0); });
+  // Record's question, by command as by its buttons; nothing unless it is up.
+  add("record-hide-director", "Record: hide the director while you play", "Camera", ImGuiKey_None, 0, false,
+      [this] { AnswerRecordQuestion(false); });
+  add("record-show-director", "Record: show the director while you play", "Camera", ImGuiKey_None, 0, false,
+      [this] { AnswerRecordQuestion(true); });
+  add("record-remember", "Record: always remember this option", "Camera", ImGuiKey_None, 0, false,
+      [this] { if (record_question_.open) record_question_.remember = !record_question_.remember; });
+  // The take that came back: kept, or thrown away.
+  add("take-keep", "Keep the take just recorded", "Camera", ImGuiKey_None, 0, false, [this] { AnswerTake(true); });
+  add("take-discard", "Discard the take just recorded", "Camera", ImGuiKey_None, 0, false, [this] { AnswerTake(false); });
   add("add-actor", "Add an actor: select your actor, then click the ground to place it", "Actor", ImGuiKey_None, 0,
       false, [this] { AddActor(); });
   // The catalog's own, for when it is up: by command, as its keys do.
@@ -1090,14 +1100,7 @@ int DirectorUi::ShownActor() const {
   return shown;
 }
 
-void DirectorUi::StartActorTake(int item_id) {
-  if (!host_->CanRecord()) {
-    Notify("Recording needs the game, with the free camera on.", 2);
-    return;
-  }
-  StopPlayback();
-  host_->RecordTake(item_id);
-}
+void DirectorUi::StartActorTake(int item_id) { AskToRecord(item_id); }
 
 void DirectorUi::RemoveActor(int item_id) {
   const int before = doc_->selected_id();
@@ -1717,8 +1720,15 @@ void DirectorUi::HandleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) host_->CancelVideo();
     return;
   }
+  // A take recorded with the editor shown: the keys are the game's (the host gives the editor none then).
+  if (in_->recording) return;
   // So has the catalog, whose keys are its own (DrawCatalog), and the vehicle picker.
   if (catalog_open_ || vehicle_picker_open_) return;
+  // Record's question: Esc records nothing (Enter is its Hide director, DrawRecordQuestion).
+  if (record_question_.open) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) record_question_ = RecordQuestion{};
+    return;
+  }
   if (reaction_.actor) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) reaction_ = {};
     return;
@@ -2031,6 +2041,8 @@ void DirectorUi::RowPlate(ImDrawList* list, ImVec2 min, ImVec2 max, bool selecte
 void DirectorUi::Frame(const FrameInput& input) {
   in_ = &input;
   scrubbing_ = false;
+  if (input.recording && !was_recording_) LetGoForATake();   // record_question.cpp
+  was_recording_ = input.recording;
   // Only collect film footage while looking through an authored camera.
   // Skip the first frame after a lens change or seek (still the old view).
   const Item* lens = (doc_->looking_through() || (doc_->playing() && doc_->cinematic())) ? Camera() : nullptr;
@@ -2042,7 +2054,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   // adjustment after the mouse is released, until the next seek.
   if (id != previous_lens_ || frame != previous_frame_) manual_view_ = false;
   if (input.steering) manual_view_ = true;
-  const bool preview = input.effects_pending && id && !manual_view_ && !panels_.clean;
+  const bool preview = !input.recording && input.effects_pending && id && !manual_view_ && !panels_.clean;
   if (preview && input.path_frames && input.path_sheet) {
     // At faster playback the sheet can have gaps. Bound any temporary
     // preview by the nearest bursts, even when two vehicles go up together.
@@ -2057,7 +2069,8 @@ void DirectorUi::Frame(const FrameInput& input) {
                                             fps / 15, first, last);
   }
   if (input.retain_picture) *input.retain_picture = preview && !ImGui::IsMouseDown(0);
-  if (!input.effects_pending && !manual_view_ && input.path_frames && id && id == previous_lens_ &&
+  // A take being recorded is the game's own view, never a path's.
+  if (!input.recording && !input.effects_pending && !manual_view_ && input.path_frames && id && id == previous_lens_ &&
       std::abs(frame - previous_frame_) <= (doc_->playing() ? std::max(1, fps / 5) : 0)) {
     input.path_frames->Request({doc_->serial(), doc_->revision(), doc_->shot_index(), id, frame}, fps,
                                doc_->playing(), input.near_explosion);
@@ -2156,6 +2169,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawReactionQuestion();
   DrawUnsavedQuestion();
   DrawCloseQuestion();
+  DrawRecordQuestion();   // record_question.cpp
   DrawWindowEdges();   // last: the sides are in front of everything else
   DrawWindowOutline();
   // A panel's edge held keeps its pointer wherever the drag takes it, over whatever lies there.
@@ -2239,7 +2253,8 @@ void DirectorUi::DrawPicture() {
 
   // The aspect gate: what lies outside it is darkened, never cut away, so the monitor and the
   // panels stay where they are when the gate changes. In clean view the outside is black.
-  const float ratio = kAspects[aspect_].ratio;
+  // While a take is recorded the picture is the game's as the person plays it: no gate, guides or camera over it.
+  const float ratio = in_->recording ? 0.0f : kAspects[aspect_].ratio;
   Rect gate = monitor_;
   if (ratio > 0) {
     const Rect fit = FitAspect(monitor_, ratio);
@@ -2268,7 +2283,7 @@ void DirectorUi::DrawPicture() {
   }
   if (panels_.clean) return;   // clean view is the picture and nothing else
 
-  if (guides_) {
+  if (guides_ && !in_->recording) {
     // The thirds of what the gate keeps: the whole frame when there is none.
     const ImU32 guide = IM_COL32(255, 255, 255, 46);
     for (int i = 1; i <= 2; ++i) {
@@ -2282,7 +2297,7 @@ void DirectorUi::DrawPicture() {
   // Which camera this is and its lens, in the corner of the monitor; off in Settings > Editor
   // or the View menu.
   const float chip_height = fonts_.caption->FontSize + px(10);
-  const Item* camera = settings_.camera_label ? Camera() : nullptr;
+  const Item* camera = settings_.camera_label && !in_->recording ? Camera() : nullptr;
   if (camera) {
     char lens[48] = {};
     if (host_->Has(Knob::CameraFov)) {
@@ -2318,6 +2333,9 @@ void DirectorUi::DrawPicture() {
   }
   // A notice of the game's over its picture, which stops its scripts (notice_ui.cpp).
   center_chip_y = DrawNoticeChip(list, center_chip_y, chip_height);
+  // The take that came back: Keep or Discard (record_question.cpp).
+  center_chip_y = DrawTakeQuestion(list, center_chip_y);
+  DrawRecordingInPicture(list);
 
   // While a side of the window is dragged: the size the picture is being given, in the middle.
   if (window_.resizing && window_.resize_width > 0) {
@@ -2578,9 +2596,10 @@ void DirectorUi::DrawTopBar() {
   };
 
   {
-    const bool can = host_->CanRecord();
+    // While a take is recorded with the director shown the button stays down, its light on.
+    const bool can = host_->CanRecord() || in_->recording;
     const auto [clicked, hovered] = pill(
-        "##record", record_x, record_width, can, false,
+        "##record", record_x, record_width, can, in_->recording,
         [&](ImVec2 c, bool on) { list->AddCircleFilled(c, px(4.5f), on ? color::kRecord : WithAlpha(color::kRecord, 90), 20); },
         "Record", record_key);
     if (hovered) {
@@ -2590,7 +2609,7 @@ void DirectorUi::DrawTopBar() {
                   : std::string("Recording needs the game, with the free camera on"),
               {});
     }
-    if (clicked && record_action) record_action->run();
+    if (clicked && record_action && !in_->recording) record_action->run();
   }
   {
     const Item* camera = CinematicCamera(doc_->shot(), doc_->selected_id());

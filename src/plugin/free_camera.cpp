@@ -80,15 +80,37 @@ void LeaveLocked() {
 }
 
 // One press of a director key. Everything but the free camera's own toggle belongs to the free
-// camera and does nothing while it is off: the game has those keys then.
-void Act(DirectorAction action) {
+// camera and does nothing while it is off: the game has those keys then. `shown` is for a take the
+// editor asked for: 1 with the editor shown through it, 0 hidden; -1 (a key) as Settings says.
+void Act(DirectorAction action, int shown = -1) {
   std::string error;
   // Record starts a take from the flight and ends the one under way; the free camera's own key ends
   // one too (the person has the game's keys then, and that one is in their fingers).
   if (action == DirectorAction::Record || (action == DirectorAction::ToggleFreeCamera && g_recording.load())) {
     const bool stop = g_recording.load();
     if (!stop && !g_on.load()) return;
-    const bool done = stop ? StopRecording(&error) : StartRecording(&error);
+    if (!stop && shown < 0) {
+      // Record's own key: Settings, Editor, While recording; Ask puts the editor's question up when the
+      // editor is on screen, and records with it hidden when it is not.
+      switch (keys::Get().record_director) {
+        case RecordDirector::Show:
+          shown = 1;
+          break;
+        case RecordDirector::Hide:
+          shown = 0;
+          break;
+        case RecordDirector::Ask:
+          if (overlay::Get().visible) {
+            const bool asked = director::RunAction("record", &error);
+            Say(asked ? std::string("record: the editor asks Hide or Show director") : "record not asked: " + error);
+            g_presses.fetch_add(1);
+            return;
+          }
+          shown = 0;
+          break;
+      }
+    }
+    const bool done = stop ? StopRecording(&error) : StartRecording(shown > 0, &error);
     Say(std::string(stop ? "take ended" : "take started") + (done ? "" : " failed: " + error));
     g_presses.fetch_add(1);
     return;
@@ -182,7 +204,10 @@ void Watch() {
     // The editor's Fly button: the tools go down, done here and not in the drawing call that asked.
     if (director::TakeFlyRequest() && g_on.load() && overlay::Get().visible) Act(DirectorAction::ToggleEditor);
     // The editor's Record button and an actor's Record a take, the same way.
-    if (director::TakeRecordRequest() && (g_on.load() || g_recording.load())) Act(DirectorAction::Record);
+    bool shown = false;
+    if (director::TakeRecordRequest(&shown) && (g_on.load() || g_recording.load())) {
+      Act(DirectorAction::Record, shown ? 1 : 0);
+    }
     if (keys::Revision() != revision) {
       revision = keys::Revision();
       keymap = keys::Get().keys;
@@ -257,7 +282,7 @@ bool Leave(std::string* error) {
   return true;
 }
 
-bool StartRecording(std::string* error) {
+bool StartRecording(bool editor_shown, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_recording.load()) return true;
   if (!g_on.load()) {
@@ -274,11 +299,18 @@ bool StartRecording(std::string* error) {
   // An actor's take: the person's character is put in its place first.
   std::string stand_in_error;
   if (!director::StepIntoTheActor(&stand_in_error)) log::Line("take: not in the actor's place: %s", stand_in_error.c_str());
-  // The editor gives way to the take's timer.
-  overlay::SetRecording(true);
+  // The editor gives way to the take's timer, or stays on screen with the game in its picture.
+  if (editor_shown && !overlay::Get().visible) {
+    std::string shown_error;
+    if (!overlay::Show(true, &shown_error)) {
+      editor_shown = false;
+      log::Line("take: the editor cannot be shown: %s", shown_error.c_str());
+    }
+  }
+  overlay::SetRecording(true, editor_shown);
   record::Begin();
   g_recording.store(true);
-  log::Line("take started");
+  log::Line(editor_shown ? "take started, the editor shown" : "take started");
   return true;
 }
 

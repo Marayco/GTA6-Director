@@ -35,8 +35,14 @@ void Shutdown();
 // once its scripts run (core/left_behind.h). Nothing written when it is empty.
 void LeaveBehind(const std::vector<LeftEntity>& left);
 // --- record mode (plugin/free_camera.h StartRecording, StopRecording) ---
-// The editor asked for a take (its Record button, an actor's Record a take); true once for each ask.
-bool TakeRecordRequest();
+// The editor asked for a take (its Record button, an actor's Record a take); true once for each ask, with
+// whether the editor stays on screen through it (Show director) in `shown`.
+bool TakeRecordRequest(bool* shown);
+// The take that came back last waits for Keep or Discard (ui::Host::TakeState); `asking` false when none does.
+ui::TakeNow TakeQuestion();
+// Keep: the take stays as it is and the question goes. Discard: the film goes back to what it was before the
+// take (core/film.h Retract), the playhead to where the take began. False, with why, when it cannot be done.
+bool AnswerTake(bool keep, std::string* said);
 // The next take, when it starts within a few seconds, is this actor's (an item of the film).
 void RecordTakeFor(int item);
 // A take starts: the film stops, and whose take it is and where on the timeline it begins are settled.
@@ -95,6 +101,11 @@ struct FrameArgs {
   ImTextureID vehicle_previews = nullptr;
   ImTextureID ram_preview = nullptr;
   ScrubCaptureRequest* scrub_capture = nullptr;
+  // A take recorded with the editor shown (Show director): the editor is drawn over the game the person
+  // plays, listens to nothing and changes nothing until the take ends.
+  bool recording = false;
+  double recording_seconds = 0;
+  std::string recording_stop;   // the key that ends it
 };
 // A fault inside the editor (an access violation: a bug of its own) is caught below the director's
 // lock, so the lock is let go. The editor that faulted is put aside, never touched again, and the

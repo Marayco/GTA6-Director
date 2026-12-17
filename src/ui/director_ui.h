@@ -325,6 +325,14 @@ struct TravelNow {
   std::string said;        // how it ended, as a sentence
 };
 
+// The take that came back last (Host::TakeState), while the person is asked whether to keep it. It is in
+// the film already, so it can be played before the answer; Discard takes it back whole (Host::AnswerTake).
+struct TakeNow {
+  bool asking = false;
+  std::string name;        // "Recording 3", "Take 2"
+  double seconds = 0;      // how long it is
+};
+
 // One of the game's full-screen notices (Host::NoticeState): it stops the game's scripts, and a film
 // that plays, until its key is pressed.
 struct NoticeNow {
@@ -403,11 +411,25 @@ class Host {
   virtual bool CanWalk() const { return true; }
   // A walk can be gone crouched: the game has that gait. Without, the editor offers Walk and Run.
   virtual bool CanCrouchWalk() const { return true; }
-  virtual void Record() {}
+  // `show_director`: the editor stays on screen while the person plays, the game's picture in its monitor and
+  // nothing of it taking the mouse or a key (Settings::record_director); false, only the take's timer is over the game.
+  virtual void Record(bool show_director) { (void)show_director; }
   // Record mode for an actor (an item of the film): the person plays in first person and the way
   // their soldier goes becomes a take on that actor's track, from the playhead (core/walk.h
   // Walk::take).
-  virtual void RecordTake(int item) { (void)item; }
+  virtual void RecordTake(int item, bool show_director) {
+    (void)item;
+    (void)show_director;
+  }
+  // The take that came back last, while the person is to say whether it stays; and their answer. Discard takes it
+  // back as if it had never been recorded, with nothing to redo; either answer ends the question.
+  virtual TakeNow TakeState() const { return {}; }
+  // True when it was done; `said` says what happened, as a sentence ("Recording 3 was thrown away.").
+  virtual bool AnswerTake(bool keep, std::string* said) {
+    (void)keep;
+    (void)said;
+    return false;
+  }
   // The editor fills a window the host can move, minimise and close: the top bar is then
   // that window's title bar, with its buttons at the far right. A host without one has no
   // such buttons. Only requests: the host must not wait on the window from here.
@@ -666,6 +688,11 @@ struct FrameInput {
   bool connected = false;             // true when the picture comes from the game
   std::string link;                    // one line for the status bar
   bool own_clock = true;               // the editor moves a playing film on; false: the host does
+  // A take is being recorded with the editor shown (Host::Record): the person plays, the editor only shows. It
+  // hears no key and no click then (the host gives it none), and the picture is the game's as the person plays it.
+  bool recording = false;
+  double recording_seconds = 0;        // since the take began
+  std::string recording_stop;          // the key that ends it ("F6"), empty for none
 };
 
 // How a clip is performed, in a few words for the timeline: "0.5x, reversed", "frozen at 0.50 s";
@@ -738,6 +765,11 @@ class DirectorUi {
   bool clean() const { return panels_.clean; }
   // The catalog ("Select your actor"), which + opens, and the card chosen in it.
   bool catalog_open() const { return catalog_open_; }
+  // Record's question, "Hide director / Show director" (record_question.cpp), while it is up.
+  bool record_question_open() const { return record_question_.open; }
+  // A take began some other way (a command, the Record key): Record's question, if up, has been answered.
+  // Outside the editor's frame too (no ImGui call).
+  void ForgetRecordQuestion() { record_question_ = RecordQuestion{}; }
   int catalog_index() const { return catalog_index_; }
   // The list Select your actor shows when there are too many kinds for cards (catalog.cpp DrawCatalogList):
   // how many rows its search leaves, as of the last frame, and what is typed into the search.
@@ -1045,6 +1077,20 @@ class DirectorUi {
   // Record mode for the actor `item_id`: the take is his (Host::RecordTake). Says why not when the
   // host cannot record.
   void StartActorTake(int item_id);
+  // Every Record goes through here (record_question.cpp): `actor` 0 for the person's own recording, else the actor
+  // whose take it is. Asks Hide or Show director first unless Settings remembers the answer.
+  void AskToRecord(int actor);
+  void Record(int actor, bool show_director);
+  void DrawRecordQuestion();
+  void AnswerRecordQuestion(bool show_director);
+  // The take that came back, over the picture: Keep or Discard (record_question.cpp).
+  float DrawTakeQuestion(ImDrawList* list, float y);
+  void AnswerTake(bool keep);
+  // While a take is recorded with the editor shown: its timer over the monitor, and a red edge round it.
+  void DrawRecordingInPicture(ImDrawList* list);
+  // The first frame of a take with the editor shown: a tool half used, a menu or a drag is let go of, as Esc
+  // would, since the editor is given no pointer until the take ends.
+  void LetGoForATake();
   // The actor the Actor page shows: the one chosen, else the film's first; 0 for none.
   int ShownActor() const;
 
@@ -1651,6 +1697,17 @@ class DirectorUi {
   int palette_index_ = 0;
   bool shortcuts_open_ = false;
   bool close_question_ = false;        // "Close the game?" is up
+  // Record's question: up, for whom (0: the person's own recording), and whether its answer is to be remembered.
+  struct RecordQuestion {
+    bool open = false;
+    int actor = 0;
+    bool remember = false;
+    // ImGui's frame it was asked in: the Enter or the click that asked (the palette's Enter, 2026-12-16) is not
+    // also its answer.
+    int asked_frame = 0;
+  };
+  RecordQuestion record_question_;
+  bool was_recording_ = false;         // the last frame was a take's (FrameInput::recording)
   int menu_open_ = -1;                 // the menu of the top bar that is open, -1 none
   int menu_closing_ = -1;              // the menu a press on its own name closed
 

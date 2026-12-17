@@ -53,6 +53,32 @@ void TestPathOverlayModesComeBack() {
         PathOverlayMode::Selected);
 }
 
+// Record's choice: asked until it is remembered, and each
+// answer comes back; what the file does not say right leaves it as it was.
+void TestTheRecordChoiceComesBack() {
+  CHECK(Read(R"({"format":"gta6-director-settings","version":2})").record_director == RecordDirector::Ask);
+  for (const auto choice : {RecordDirector::Ask, RecordDirector::Hide, RecordDirector::Show}) {
+    Settings settings;
+    settings.record_director = choice;
+    bool ok = false;
+    const Settings back = Read(SettingsToText(settings), &ok);
+    CHECK(ok);
+    CHECK(back.record_director == choice);
+  }
+  CHECK(Read(R"({"format":"gta6-director-settings","record_director":"x"})").record_director == RecordDirector::Ask);
+  CHECK(Read(R"({"format":"gta6-director-settings","record_director":7})").record_director == RecordDirector::Ask);
+  // A value the file gives wrong leaves the one there was, not the default.
+  for (const char* wrong : {R"({"format":"gta6-director-settings","record_director":"x"})",
+                            R"({"format":"gta6-director-settings","record_director":7})"}) {
+    Settings shown;
+    shown.record_director = RecordDirector::Show;
+    std::string error;
+    CHECK(SettingsFromText(wrong, &shown, &error));
+    CHECK(shown.record_director == RecordDirector::Show);
+  }
+  CHECK(SettingsToText(Settings{}).find("\"record_director\": \"ask\"") != std::string::npos);
+}
+
 void TestChangedKeysComeBack() {
   Settings settings;
   CHECK(settings.keys.Set("pause", 0, Chord{'P', false, false, false}));
@@ -529,6 +555,7 @@ void TestWhatIsNotSettingsIsRefused() {
 int main() {
   TestTheDefaultsComeBack();
   TestPathOverlayModesComeBack();
+  TestTheRecordChoiceComesBack();
   TestChangedKeysComeBack();
   TestTheFileNamesTheKeys();
   TestWhatTheFileDoesNotSayStaysAsItWas();

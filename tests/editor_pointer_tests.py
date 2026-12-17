@@ -117,6 +117,10 @@ def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+# Record's question answered as most tests want it: the editor hidden through the take (record_question.cpp).
+HIDE = "run record-hide-director; wait"
+
+
 def stale() -> bool:
     """True when a source the lab is built from is newer than the lab."""
     built = os.path.getmtime(LAB)
@@ -383,14 +387,26 @@ def test_freeze_holds_the_film() -> None:
     check("Freeze stands at the end of the Tracks' row, over the eyes",
           freeze[2] > freeze[0] and bool(eyes) and freeze[2] >= eyes[0][0] and freeze[3] <= min(e[1] for e in eyes))
     check("the film is not frozen to begin with", start.get("film_frozen") == -1)
+    moved = "wait; right; right up; wait; right; right up; wait"
+    before = lab(moved, state="camera")
     click = f"wait; move {middle_of(freeze)}; down; up; wait"
-    frozen = lab(click, state="camera")
-    check("a click freezes it at the playhead", frozen.get("film_frozen") == float(frozen.get("playhead", -2)))
-    later = lab(f"{click}; right; right up; wait; right; right up; wait", state="camera")
+    frozen = lab(f"{moved}; {click}", state="camera")
+    check("a click freezes it where the playhead was", before.get("playhead", 0) > 0 and
+          frozen.get("film_frozen") == float(before.get("playhead", -2)))
+    check("and puts the playhead at the start, the film standing",
+          frozen.get("playhead") == 0 and frozen.get("playing") is False)
+    later = lab(f"{moved}; {click}; right; right up; wait; right; right up; wait", state="camera")
     check("the playhead moves on, the frozen moment stays",
           later.get("playhead", 0) != frozen.get("playhead") and later.get("film_frozen") == frozen.get("film_frozen"))
     again = lab(f"{click}; {click}", state="camera")
     check("a second click lets it go", again.get("film_frozen") == -1)
+    # Pressed while the film plays (the "camera" state stands at 240; the lab's film does not move on while a script
+    # runs): frozen there, and paused at the start.
+    played = lab("run play; wait", state="camera")
+    playing = lab(f"run play; wait; wait; wait; move {middle_of(freeze)}; down; up; wait", state="camera")
+    check("FAF pressed while the film plays pauses it at the start, frozen where it was",
+          played.get("playing") is True and playing.get("playing") is False and playing.get("playhead") == 0 and
+          playing.get("film_frozen") == 240.0)
 
 
 def test_the_pickers_have_filters() -> None:
@@ -1239,10 +1255,10 @@ def test_a_citys_walks() -> None:
     # The page is longer than its panel at this size: the wheel brings the Walk section's buttons up.
     reach = f"move {middle_of(named(mark, 'weapon'))}; wheel -6; wait; wait"
     button = box(lab(reach, state="actor-mark-city"), "record_take_at")
-    clicked = lab(f"{reach}; move {middle_of(button)}; down; up; wait", state="actor-mark-city")
+    clicked = lab(f"{reach}; move {middle_of(button)}; down; up; wait; {HIDE}", state="actor-mark-city")
     check("a click records a take for the actor the page shows", clicked.get("took_for") == him.get("id") and
           len(walks(clicked)) == 1 and walks(clicked)[0].get("take") == "Take 1")
-    by_name = lab("run record-take; wait", state="actor-mark-city")
+    by_name = lab(f"run record-take; wait; {HIDE}", state="actor-mark-city")
     check("and the action by its name records one", len(walks(by_name)) == 1 and by_name.get("took_for") == him.get("id"))
 
 
@@ -1481,7 +1497,7 @@ def test_recording_an_actors_take() -> None:
     # section's buttons stand at its lower edge: the wheel brings them up, as a person would.
     reach = f"move {middle_of(named(start, 'weapon'))}; wheel -6; wait; wait"
     button = box(lab(reach, state="actor-mark"), "record_take_at")
-    clicked = lab(f"{reach}; move {middle_of(button)}; down; up; wait", state="actor-mark")
+    clicked = lab(f"{reach}; move {middle_of(button)}; down; up; wait; {HIDE}", state="actor-mark")
     check("a click records a take for the actor the page shows", clicked.get("took_for") == him.get("id")
           and clicked.get("recorded") is False)
     took = walks(clicked)
@@ -1492,13 +1508,13 @@ def test_recording_an_actors_take() -> None:
     check("he keeps his mark", feet(actors(clicked)[0]) == feet(him) if actors(clicked) else False)
     check("in one undo step", clicked.get("undo") == "Record a take")
 
-    by_name = lab("run record-take; wait", state="actor-mark")
+    by_name = lab(f"run record-take; wait; {HIDE}", state="actor-mark")
     check("search actions records one too", len(walks(by_name)) == 1 and walks(by_name)[0].get("take") == "Take 1")
-    second = lab("run record-take; wait; run record-take; wait", state="actor-mark")
+    second = lab(f"run record-take; wait; {HIDE}; run record-take; wait; {HIDE}", state="actor-mark")
     check("a second take follows the first and is named Take 2",
           [w.get("take") for w in walks(second)] == ["Take 1", "Take 2"] and
           walks(second)[1].get("start", 0) >= walks(second)[0].get("start", 0) + walks(second)[0].get("frames", 0))
-    undone = lab("run record-take; wait; run undo; wait", state="actor-mark")
+    undone = lab(f"run record-take; wait; {HIDE}; run undo; wait", state="actor-mark")
     check("one undo takes the take away", walks(undone) == [])
 
 
@@ -1858,7 +1874,7 @@ def test_a_citys_recording() -> None:
     start = lab("wait; wait", state="vehicle-city")
     check("the city's film starts with the Lowline, and is not eight seconds long",
           len(vehicles(start)) == 1 and start.get("length") != 480 and start.get("recorded") is False)
-    done = lab("run record; wait; wait", state="vehicle-city")
+    done = lab(f"run record; wait; {HIDE}; wait", state="vehicle-city")
     car = vehicle(done, "Banshee")
     check("Record brings back the vehicle the person drove", done.get("recorded") is True and bool(car) and len(vehicles(done)) == 2)
     drives = drives_of(car)
@@ -1871,9 +1887,9 @@ def test_a_citys_recording() -> None:
     check("and no key: the camera's keys are as they were", done.get("keys") == start.get("keys"))
     check("the playhead is at the recording's start", done.get("playhead") == 0)
     check("in one undo step", done.get("undo") == "Record")
-    undone = lab("run record; wait; run undo; wait", state="vehicle-city")
+    undone = lab(f"run record; wait; {HIDE}; run undo; wait", state="vehicle-city")
     check("which undo takes back whole", len(vehicles(undone)) == 1 and undone.get("length") == start.get("length"))
-    again = lab("run record; wait; run record; wait; wait", state="vehicle-city")
+    again = lab(f"run record; wait; {HIDE}; run record; wait; {HIDE}; wait", state="vehicle-city")
     names = sorted(d.get("name") for one in vehicles(again) for d in drives_of(one))
     check("a second recording is its own bar, Recording 2, on a vehicle of its own",
           len(vehicles(again)) == 3 and names == ["Recording 1", "Recording 2"] and again.get("cameras") == start.get("cameras"))
@@ -1885,6 +1901,95 @@ def test_a_citys_recording() -> None:
 
 def drives_of(one: dict) -> list:
     return one.get("drives") or []
+
+
+# --- Record's two questions.
+
+def test_records_question() -> None:
+    asked = lab("run record; wait", state="vehicle-city")
+    check("Record asks Hide or Show director before it records", asked.get("record_question") is True and
+          asked.get("recorded") is False and asked.get("record_director") == "ask")
+    show, hide, remember = named(asked, "record:show"), named(asked, "record:hide"), named(asked, "record:remember")
+    check("the question has Show director, Hide director and Always remember this option",
+          all(r[2] > r[0] and r[3] > r[1] for r in (show, hide, remember)))
+    check("side by side, none over another", remember[2] <= show[0] and show[2] <= hide[0])
+    check("inside the question", all(within(r, named(asked, "record:question")) for r in (show, hide, remember)))
+
+    hidden = lab(f"run record; wait; move {middle_of(hide)}; down; up; wait; wait", state="vehicle-city")
+    check("Hide director records with the editor hidden", hidden.get("recorded") is True and
+          hidden.get("record_shown") is False and hidden.get("record_question") is False)
+    check("and asks again next time (nothing remembered)", hidden.get("record_director") == "ask")
+    shown = lab(f"run record; wait; move {middle_of(show)}; down; up; wait; wait", state="vehicle-city")
+    check("Show director records with the editor on screen", shown.get("recorded") is True and shown.get("record_shown") is True)
+    entered = lab("run record; wait; enter; wait; enter up; wait; wait", state="vehicle-city")
+    check("Enter is Hide director", entered.get("recorded") is True and entered.get("record_shown") is False)
+    kept = lab(f"run record; wait; move {middle_of(remember)}; down; up; wait; move {middle_of(show)}; down; up; wait; wait",
+               state="vehicle-city")
+    check("Always remember this option keeps the answer in Settings", kept.get("recorded") is True and
+          kept.get("record_director") == "show")
+    again = lab(f"run record; wait; move {middle_of(remember)}; down; up; wait; move {middle_of(show)}; down; up; wait; "
+                f"run take-keep; wait; run record; wait; wait", state="vehicle-city")
+    check("then Record asks no more", again.get("record_question") is False and len(vehicles(again)) == 3)
+
+    # Record chosen in Search actions with Enter: that Enter is not also the question's answer (the review, 2026-12-16:
+    # it answered Hide director in the frame the question came up).
+    palette = lab("ctrl on; key k; key k up; ctrl off; wait; type Record yourself; wait; enter; enter up; wait; wait",
+                  state="vehicle-city")
+    check("Record from Search actions with Enter puts the question up", palette.get("record_question") is True and
+          palette.get("recorded") is False)
+    escaped = lab("run record; wait; esc; wait; esc up; wait", state="vehicle-city")
+    check("Esc records nothing", escaped.get("record_question") is False and escaped.get("recorded") is False)
+    outside = lab(f"run record; wait; move 100,700; down; up; wait", state="vehicle-city")
+    check("nor does a click outside it", outside.get("record_question") is False and outside.get("recorded") is False)
+    take = lab("run record-take; wait", state="actor-mark")
+    check("an actor's Record a take asks too", take.get("record_question") is True and take.get("took_for") == 0)
+
+    # Settings, Editor, While recording: Ask, Hide director or Show director.
+    page = lab("wait; wait", state="settings-editor")
+    row = named(page, "settings:record-director")
+    check("Settings has While recording on the Editor page", row[2] > row[0] and row[3] > row[1])
+    if row[2] > row[0]:
+        picked = lab(f"wait; wait; move {row[0] + (row[2] - row[0]) * 5 / 6:.0f},{(row[1] + row[3]) / 2:.0f}; down; up; wait",
+                     state="settings-editor")
+        check("where Show director can be chosen", picked.get("record_director") == "show")
+
+
+def test_keeping_or_discarding_a_take() -> None:
+    start = lab("wait; wait", state="vehicle-city")
+    asked = lab("wait; wait", state="take-question")
+    chip = named(asked, "take:question")
+    check("a take that comes back asks Keep or Discard", asked.get("take_asking") is True and
+          asked.get("take_name") == "Recording 1" and chip[2] > chip[0])
+    check("over the picture", within(chip, box(asked, "monitor_at")))
+    check("the take is in the film already, to be played first", len(vehicles(asked)) == 2 and asked.get("length") == 480)
+    discard, keep = named(asked, "take:discard"), named(asked, "take:keep")
+    thrown = lab(f"wait; move {middle_of(discard)}; down; up; wait; wait", state="take-question")
+    check("Discard takes the recording out of the film", thrown.get("take_answered") == "discard" and
+          len(vehicles(thrown)) == 1 and thrown.get("length") == start.get("length"))
+    check("with nothing to redo, and the question gone", thrown.get("can_redo") is False and thrown.get("take_asking") is False)
+    check("the playhead back where the take began", thrown.get("playhead") == start.get("playhead"))
+    kept = lab(f"wait; move {middle_of(keep)}; down; up; wait; wait", state="take-question")
+    check("Keep leaves it as it is", kept.get("take_answered") == "keep" and len(vehicles(kept)) == 2 and
+          kept.get("take_asking") is False and kept.get("undo") == "Record")
+    undone = lab("wait; run undo; wait; wait", state="take-question")
+    check("an undo of the take ends the question too", undone.get("take_asking") is False and len(vehicles(undone)) == 1)
+    edited = lab("wait; run take-discard; wait", state="take-question")
+    check("take-discard is the same as the button", edited.get("take_answered") == "discard")
+    actor = lab(f"run record-take; wait; {HIDE}; run take-discard; wait", state="actor-mark")
+    check("an actor's take is discarded whole", actor.get("take_answered") == "discard" and walks(actor) == [] and
+          actor.get("can_redo") is False)
+
+    # While a take is recorded with the editor shown: a red edge and the timer over the picture, the Record
+    # button down, nothing of the editor's listening.
+    taking = lab("wait; wait", state="recording-shown")
+    badge = named(taking, "recording:badge")
+    check("Show director's take keeps the editor up, the take's timer over its picture",
+          badge[2] > badge[0] and within(badge, box(taking, "monitor_at")) and bool(named(taking, "timeline-freeze")[2]))
+    keyed = lab("wait; key k; key k up; wait; wait", state="recording-shown")
+    check("and its keys do nothing (K keys no view of the take)", keyed.get("keys") == taking.get("keys") and
+          keyed.get("undo") == taking.get("undo"))
+    unheld = lab("wait; key k; key k up; wait; wait", state="camera")
+    check("where K keys a view when no take is recorded", unheld.get("keys") != taking.get("keys"))
 
 
 def tank_of(result: dict) -> dict:
@@ -3068,7 +3173,8 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_records_question,
+             test_keeping_or_discarding_a_take, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

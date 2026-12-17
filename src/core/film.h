@@ -432,6 +432,9 @@ class Document {
   bool frozen() const { return frozen_at_ >= 0; }
   double frozen_at() const { return frozen_at_; }
   void Freeze(bool on) { frozen_at_ = on ? time() : -1.0; }
+  // FAF as the Tracks' button does it: frozen at the playhead's moment, a playing film paused, and the
+  // playhead on the shot's first frame, from where the cameras play their paths over the frozen moment.
+  void FreezeAtFrame();
   // The moment the film's people, vehicles and lights are where the film has them: the playhead's, or the frozen one.
   double scene_time() const { return frozen() ? frozen_at_ : time(); }
   int scene_frame() const { return frozen() ? static_cast<int>(frozen_at_) : playhead_; }
@@ -442,6 +445,12 @@ class Document {
   const std::string& RedoLabel() const;
   bool Undo();
   bool Redo();
+  // The step Undo would take back, by a number of its own that an undo and a redo carry with it (an amend
+  // keeps it too); 0 with nothing to undo.
+  uint64_t last_step() const { return undo_.empty() ? 0 : undo_.back().id; }
+  // Takes back the step `step` for good, as if it had never been made: only while it is the newest, and
+  // with nothing left to redo (a take thrown away must not come back by Redo). False, and nothing changes, otherwise.
+  bool Retract(uint64_t step);
 
   bool dirty() const { return state_.revision != saved_revision_; }
   // Changes with every edit, undo and redo of the film (not with the playhead).
@@ -466,6 +475,7 @@ class Document {
   struct Step {
     State state;
     std::string label;
+    uint64_t id = 0;   // the step's own number (last_step)
   };
 
   void BeginEdit(std::string_view label, std::string_view gesture);
@@ -488,6 +498,7 @@ class Document {
   bool looking_through_ = false;
   int next_id_ = 1;
   uint64_t next_revision_ = 0;
+  uint64_t next_step_ = 0;
   std::string file_path_;
   uint64_t saved_revision_ = 0;
   std::vector<Step> undo_;
