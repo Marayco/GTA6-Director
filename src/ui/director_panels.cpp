@@ -63,6 +63,15 @@ std::string KeyCount(size_t keys) {
   return keys == 1 ? "1 key" : std::to_string(keys) + " keys";
 }
 
+// A camera's line: its keys, or for a player view its recording and how long it is ("Recording 1, 31.5 s").
+std::string CameraCaption(const Item& camera, int fps) {
+  int first = 0, last = 0;
+  if (!IsPlayerView(camera) || !CameraSpan(camera, &first, &last)) return KeyCount(camera.keys.size());
+  char seconds[32];
+  std::snprintf(seconds, sizeof(seconds), "%.1f s", static_cast<double>(last - first) / std::max(1, fps));
+  return (camera.detail.empty() ? std::string("Player view") : camera.detail) + ", " + seconds;
+}
+
 // How the camera comes to a key and leaves it, in the order of KeyEase.
 const Choice kEases[] = {
     {0.0f, "Smooth", "Through the key at speed"},
@@ -305,7 +314,7 @@ void DirectorUi::DrawOutliner() {
     const bool marked = subject && !(hovered && cameras > 1);
     const float room = width - (text_x - at.x) - (hovered && cameras > 1 ? px(40) : marked ? px(34) : px(12));
     DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, current ? color::kText : Hex(0xD0D0D0), item.name);
-    std::string caption = KeyCount(item.keys.size());
+    std::string caption = CameraCaption(item, doc_->film().fps);
     if (subject) caption += " \xC2\xB7 " + RigCaption(item.rig, subject->name);
     DrawTextFit(list, fonts_.caption, ImVec2(text_x, at.y + px(6) + fonts_.body->FontSize + px(1)), room, color::kTextFaint,
                 caption);
@@ -462,7 +471,14 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
     ImGui::Dummy(ImVec2(width, 0));
   }
-  if (camera.keys.empty()) {
+  if (IsPlayerView(camera)) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const std::string note = "What the game showed while you played " +
+                             (camera.detail.empty() ? std::string("the recording") : camera.detail) +
+                             ": it has no keys and takes none. Look through it (V) or Play Cine to see it, and export it as it is.";
+    Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28), note.c_str());
+    ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
+  } else if (camera.keys.empty()) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
          "No keys yet. Fly with the right mouse button held and click the middle button to key the view. K keys "
@@ -1029,7 +1045,7 @@ void DirectorUi::DrawPage(Page page) {
     ImGui::PopFont();
     if (const Item* now = Camera()) {
       list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(at.x + px(18), at.y + px(32)), color::kTextFaint,
-                    KeyCount(now->keys.size()).c_str());
+                    CameraCaption(*now, doc_->film().fps).c_str());
     }
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(52)));
     ImGui::Dummy(ImVec2(row_width_, 0));
@@ -1057,8 +1073,9 @@ void DirectorUi::DrawPage(Page page) {
   // The camera page ends with its path (how the camera comes to a key and leaves it) and the actor it
   // works with, below it so that the path's controls stay where they were.
   if (page == Page::Camera) {
-    if (const Item* camera = Camera()) DrawKeyEase(*camera);
-    if (const Item* camera = Camera()) DrawCameraRig(*camera);
+    // A player view has no path of keys and works with no actor: what the game showed is all it is.
+    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawKeyEase(*camera);
+    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawCameraRig(*camera);
   }
   if (!any && page != Page::Camera) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -2904,6 +2921,24 @@ void DirectorUi::DrawTimeline() {
       }
     }
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(area.x + px(14), body_top + px(5)), color::kTextFaint, "Tracks");
+    // Freeze, at the end of the Tracks' row over the eyes: the film held at the
+    // playhead's moment while the cameras play their paths. Lit while it holds; its moment is marked on the ruler.
+    {
+      GroupButton freeze{"timeline-freeze", Icon::Play, doc_->frozen()};
+      freeze.label = "Freeze";
+      const float cell = TextWidth(fonts_.caption, "Freeze") + px(16);
+      const float tall = ruler - px(6);
+      const ImVec2 at(area.x + header - px(6) - cell, body_top + px(3));
+      ButtonGroup(at, cell, tall, &freeze, 1, true);
+      boxes_["timeline-freeze"] = Rect{at.x, at.y, cell, tall};
+      if (doc_->frozen()) {
+        const float fx = time_x(std::clamp(doc_->frozen_at(), 0.0, static_cast<double>(length)));
+        VLine(list, fx, body_top + Pixel(), body_top + ruler, Hex(0x8FD3FF, 230));
+        const float half = px(4);
+        list->AddTriangleFilled(ImVec2(fx - half, body_top + Pixel()), ImVec2(fx + half, body_top + Pixel()),
+                                ImVec2(fx, body_top + Pixel() + half * 1.4f), Hex(0x8FD3FF, 230));
+      }
+    }
 
     // Scrub by dragging in the ruler (yields when a workspace In/Out handle or bar is grabbed).
     if (!workspace_owned_mouse) {
@@ -3125,6 +3160,24 @@ void DirectorUi::DrawTimeline() {
         rows->AddText(fonts_.caption, fonts_.caption->FontSize,
                       ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
                       "No keys yet: On or Off at the playhead on the Light page. Until its first key it is as the level has it");
+      }
+    } else if (int first = 0, last = 0; IsPlayerView(item) && CameraSpan(item, &first, &last)) {
+      // A player view: one bar for what the game showed, as a recording's bar, and no keys.
+      const ImVec2 min(frame_x(first), at.y + px(4));
+      const ImVec2 max(std::max(min.x + px(3), frame_x(last)), at.y + row - px(5));
+      boxes_["player-view-bar:" + std::to_string(item.id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
+      const ImU32 tape = Tape(item.tape);
+      const bool lit = current || (lane_hovered && mouse.x >= min.x && mouse.x <= max.x);
+      SoftShadow(rows, min, max, px(4), px(3), 90);
+      FillV(rows, min, max, Blend(Hex(0x1E1E1E), tape, lit ? 0.30f : 0.18f), Blend(Hex(0x161616), tape, lit ? 0.22f : 0.12f), px(4));
+      rows->AddRect(min, max, Blend(Hex(0x080808), tape, 0.55f), px(4), 0, Pixel());
+      if (max.x - min.x > px(30)) {
+        const std::string label = "Player view, " + CameraCaption(item, doc_->film().fps);
+        rows->PushClipRect(ImVec2(min.x + px(2), min.y), ImVec2(max.x - px(4), max.y), true);
+        rows->AddText(fonts_.caption, fonts_.caption->FontSize,
+                      ImVec2(min.x + px(7), std::round((min.y + max.y) * 0.5f - fonts_.caption->FontSize * 0.5f - px(1))),
+                      lit ? color::kText : Hex(0xDADADA), label.c_str());
+        rows->PopClipRect();
       }
     } else if (item.keys.size() >= 2) {
       // Where the camera moves: a band from its first key to its last.

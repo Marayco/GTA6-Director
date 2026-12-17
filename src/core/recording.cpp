@@ -235,6 +235,30 @@ std::vector<RecordedRide> RecordedRides(const Recording& recording) {
   return out;
 }
 
+// The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
+// first), its line the recording's name, playing the moments on the film's clock from frame 0. Part of the
+// recording's undo step. 0 when there are too few.
+static int AddPlayerView(Document* doc, const Recording& recording, const std::string& name, int fps) {
+  std::vector<PlayedView> played;
+  played.reserve(recording.views.size());
+  for (const PlayedView& seen : recording.views) {
+    PlayedView at = seen;
+    at.frame = seen.frame * fps;
+    if (!std::isfinite(at.frame) || at.frame < 0 || (!played.empty() && at.frame <= played.back().frame)) continue;
+    played.push_back(at);
+  }
+  if (played.size() < 2) return 0;
+  int views = 0;
+  for (const Item& other : doc->shot().items) views += IsPlayerView(other) ? 1 : 0;
+  const std::string title = views == 0 ? std::string("Player view") : "Player view " + std::to_string(views + 1);
+  const int camera = doc->AddItem(ItemKind::Camera, title, kGesture, false);
+  if (Item* made = doc->EditItem(camera, kLabel, kGesture)) {
+    made->detail = name;
+    made->played = std::move(played);
+  }
+  return camera;
+}
+
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
   Recorded out;
@@ -336,6 +360,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     out.driver = actor;
   }
   AddOthers(doc, recording, out.name, fps, &out.others);
+  out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
   doc->SetPlayhead(0);
@@ -378,6 +403,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
   AddOthers(doc, recording, out.name, fps, &out.others);
+  out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
   doc->SetPlayhead(0);

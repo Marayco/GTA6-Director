@@ -2723,7 +2723,7 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"performing\":" + std::to_string(host.performing_) + ",\"duo\":" + host.DuoJson() +
                                      ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]";
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
-                      "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,"
+                      "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,\"film_frozen\":%.1f,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"
                       "\"undo\":\"%s\",\"redo\":\"%s\",\"actors\":[%s],\"placing\":%s,\"catalog\":%s,\"chosen\":%d,"
                       "\"catalog_at\":%s,\"cards_at\":%s,\"chosen_at\":%s,\"status_at\":%s,"
@@ -2741,6 +2741,7 @@ int wmain(int argc, wchar_t** argv) {
                       AccentText(kept.accent).c_str(), kept.camera_label ? "true" : "false",
                       static_cast<double>(kept.interface_size), document.playhead(), document.shot().length,
                       flag(document.playing()), flag(document.cinematic()), flag(host.Get(ui::Knob::WorldFrozen) > 0.5f),
+                      document.frozen() ? document.frozen_at() : -1.0,
                       keys.c_str(), eases.c_str(), picked.c_str(), flag(document.CanUndo()), flag(document.CanRedo()),
                       document.UndoLabel().c_str(), document.RedoLabel().c_str(), host.ActorsJson().c_str(),
                       flag(editor.placing()), flag(editor.catalog_open()), editor.catalog_index(),

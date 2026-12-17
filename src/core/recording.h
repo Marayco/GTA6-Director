@@ -42,6 +42,10 @@ struct Recording {
   // The people and the traffic around them (core/recorded_scene.h), their seconds counted from the
   // recording's start: those KeptOthers keeps come into the film with it, in the same undo step.
   std::vector<OtherTrack> others;
+  // What the game showed them while they played, a moment each tick: its `frame` here is the seconds into the
+  // recording (on the clock of `body`). Two or more make a player view, a camera of the film in the same undo
+  // step (core/film.h PlayedView).
+  std::vector<PlayedView> views;
 };
 
 // Whether it is a drive: the person was in a vehicle at some time in it. Else it is their walk.
@@ -57,6 +61,7 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 
 struct Recorded {
   int item = 0;        // 0, and nothing changed: the recording had nothing to keep
+  int player_view = 0; // the camera of what the game showed (Recording::views); 0: none
   int driver = 0;      // the actor at the wheel of a recorded drive (AddRecordedDrive with a driver); 0: none
   int start = 0;       // the frame its bar begins at
   int frames = 0;      // the recording's, which the shot is now at least

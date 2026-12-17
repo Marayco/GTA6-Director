@@ -331,6 +331,9 @@ float g_told_speed = 1.0f;
 // and of which ped: a load or a switch of character gives the player another.
 bool g_hide_player = true;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
+// The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
+// film's people and vehicles at its moment too. Under g_mutex.
+bool WorldStands() { return g_world_frozen || (g_doc && g_doc->frozen()); }
 bool g_player_hidden = false;
 natives::Entity g_hidden_ped;
 
@@ -457,7 +460,7 @@ Standing StandingOf(const Item& item) {
     standing.heading = Radians(item.heading);
     return standing;
   }
-  const Stand stand = StandOf(item, g_doc->time(), std::max(1, g_doc->film().fps), MeasuredGaits(), &restart);
+  const Stand stand = StandOf(item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits(), &restart);
   for (int i = 0; i < 3; ++i) standing.place[i] = stand.position[i];
   standing.heading = stand.heading;
   return standing;
@@ -582,7 +585,7 @@ void PumpMaking() {
 // recording only while its take plays, a rider while its vehicle is.
 bool InSceneNow(const Item& item) {
   if (!g_doc) return true;
-  return InScene(g_doc->shot(), item, g_doc->time(), std::max(1, g_doc->film().fps), MeasuredGaits());
+  return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
 void KeepCast() {
@@ -975,14 +978,14 @@ double g_cue_time = -1;
 std::chrono::steady_clock::time_point g_cue_rest_from{};
 
 void KeepWrecks() {
-  const double time = g_doc->time();
+  const double time = g_doc->scene_time();
   const auto now = std::chrono::steady_clock::now();
   if (time != g_cue_time) {
     g_cue_time = time;
     g_cue_rest_from = now;
   }
   const int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_cue_rest_from).count();
-  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
   const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   for (auto it = g_parked.begin(); it != g_parked.end();) {
@@ -1016,9 +1019,9 @@ void KeepDrives() {
   if (!g_doc) return;
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   const int fps = std::max(1, g_doc->film().fps);
-  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
   const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
-  const double frame = g_doc->time();
+  const double frame = g_doc->scene_time();
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0 || parked.wrecked) continue;
     const Item* item = VehicleItem(item_id);
@@ -1863,7 +1866,7 @@ void KeepSky() {
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
-  const float speed = g_world_frozen ? 0.0f
+  const float speed = WorldStands() ? 0.0f
                       : video >= 0   ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
                                      : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
@@ -2041,9 +2044,9 @@ void KeepSeats() {
   ++g_seat_ticks;
   if (g_seat_probe.item != 0 && g_leases.count(g_seat_probe.item) == 0) g_seat_probe = SeatProbe{};
   const Shot& shot = g_doc->shot();
-  const int frame = g_doc->playhead();
+  const int frame = g_doc->scene_frame();
   const int fps = std::max(1, g_doc->film().fps);
-  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
   const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
   const DWORD now = GetTickCount();
   // The person's character in a vehicle the film seats its own people in (after a recording it sits at
@@ -2259,9 +2262,9 @@ constexpr double kSetsOffAhead = 0.6;   // seconds
 void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
-  const bool world = !g_world_frozen && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
   const bool game_walks = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
-  const double time = g_doc->time();
+  const double time = g_doc->scene_time();
   const auto ped_of = [](int item) -> uint64_t {
     const auto lease = g_leases.find(item);
     // In an act with another (KeepActs) it is not walked.
@@ -2372,7 +2375,7 @@ void OffSeat(Lease* lease) {
 
 void KeepScenes() {
   if (scenes::All().empty()) return;
-  const int frame = g_doc->playhead();
+  const int frame = g_doc->scene_frame();
   const uint64_t now = GetTickCount64();
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
@@ -2479,14 +2482,14 @@ void KeepArms() {
 // lights' step to ask the game for in this frame and every one after (plugin/lights.h).
 void KeepLights() {
   std::vector<lights::Light> shown;
-  const int frame = g_doc->playhead();
+  const int frame = g_doc->scene_frame();
   for (const Item& item : g_doc->shot().items) {
     if (!OwnLightOn(item, frame)) continue;
     lights::Light light;
     light.key = item.id;
     std::memcpy(light.position, item.position, sizeof(light.position));
     // What its keys make of it at this moment of the film, or what it is without keys.
-    const double time = g_doc->time();
+    const double time = g_doc->scene_time();
     const uint32_t colour = LightColourAt(item, time);
     light.colour[0] = static_cast<uint8_t>((colour >> 16) & 0xFF);
     light.colour[1] = static_cast<uint8_t>((colour >> 8) & 0xFF);
@@ -2504,7 +2507,7 @@ ui::FilmLightNow FilmLightOf(int item_id) {
     if (item.id != item_id || item.kind != ItemKind::Light) continue;
     now.looked = true;
     now.found = item.light == LightKind::Own;
-    now.on = OwnLightOn(item, g_doc->playhead());
+    now.on = OwnLightOn(item, g_doc->scene_frame());
     now.held = now.found;
     const fly::State camera = fly::Get();
     if (camera.flying) {
@@ -2901,6 +2904,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     source.film_length = g_doc->shot().length;
     const Item* camera = CameraInUse();
     if (camera) source.camera_keys.assign(camera->keys.begin(), camera->keys.end());
+    // A player view goes from its first moment to its last.
+    if (int first = 0, last = 0; camera && IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
     std::sort(source.camera_keys.begin(), source.camera_keys.end());
     plan = PlanExport(settings, source);
     if (!plan.ok) {
@@ -3715,6 +3720,7 @@ void RecordingStarted() {
   g_take_actor = asked && ActorItem(g_take_asked) ? g_take_asked : 0;
   g_take_asked = 0;
   g_take_frame = g_doc->playhead();
+  g_doc->Freeze(false);   // the person plays in a world whose time runs
   g_taking = true;
   g_stand_in = StandIn{};
   if (g_take_actor) log::Line("take: for actor %d, from frame %d", g_take_actor, g_take_frame);
@@ -4101,6 +4107,25 @@ void KeepRecordedVehicle(const natives::Entity& car, const std::string& model, i
   g_vehicle_failed.erase(item);
 }
 
+// What the game showed while the person played, on the recording's clock from `first` (core/recording.h
+// Recording::views): the player view the recording brings.
+std::vector<PlayedView> PlayerViewOf(const record::Played& played, double first) {
+  std::vector<PlayedView> out;
+  out.reserve(played.views.size());
+  for (const record::Played::Seen& seen : played.views) {
+    if (seen.seconds < first || !(seen.view.fov >= 1.0f && seen.view.fov <= 179.0f)) continue;
+    PlayedView at;
+    at.frame = seen.seconds - first;
+    for (int i = 0; i < 3; ++i) at.position[i] = seen.view.position[i];
+    at.yaw = seen.view.yaw;
+    at.pitch = seen.view.pitch;
+    at.roll = seen.view.roll;
+    at.fov = seen.view.fov;
+    out.push_back(at);
+  }
+  return out;
+}
+
 int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   // The vehicles they were in, the one they were in for longest first.
   std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
@@ -4181,6 +4206,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   recording.body = played.body;
   recording.outfit = g_own_outfit.wish;
   recording.others = OthersOf(played, first);
+  recording.views = PlayerViewOf(played, first);
   RecordedDriver driver;
   driver.kit = PersonModel();
   const Item* stood_in = ActorItem(g_recorded_actor);
@@ -4218,7 +4244,9 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
   // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
   // a number, and the actor then wears what the game gives a new ped of the model.
   recording.outfit = g_own_outfit.wish;
-  recording.others = OthersOf(played, played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds));
+  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
+  recording.others = OthersOf(played, first);
+  recording.views = PlayerViewOf(played, first);
   const Item* had = ActorItem(g_recorded_actor);
   const int item = had && had->kit == model ? g_recorded_actor : 0;
   const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
@@ -4508,6 +4536,7 @@ State Get() {
     state.keys = camera->keys;
   }
   state.world_speed = g_world_speed;
+  state.frozen_at = doc.frozen() ? doc.frozen_at() : -1.0;
   state.rays_cast = g_rays_cast.load();
   state.rays_kept = g_rays_kept.load();
   state.rays_late = g_rays_late.load();
@@ -4516,6 +4545,12 @@ State Get() {
   state.ticks_skipped = g_ticks_skipped.load();
   state.placed = g_placed.load();
   return state;
+}
+
+void Freeze(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  g_doc->Freeze(on);
 }
 
 bool SetPlayhead(int frame, std::string* error) {
@@ -4950,7 +4985,7 @@ std::vector<FilmRide> FilmRides() {
   std::lock_guard<std::mutex> lock(g_mutex);
   std::vector<FilmRide> out;
   if (!g_doc) return out;
-  const int frame = g_doc->playhead();
+  const int frame = g_doc->scene_frame();
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Actor || !VehicleRidden(g_doc->shot(), item)) continue;
     Ride ride_now;

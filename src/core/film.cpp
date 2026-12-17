@@ -255,6 +255,7 @@ void Document::SelectShot(int index) {
   if (index < 0 || index >= static_cast<int>(state_.film.shots.size()) || index == state_.shot) return;
   state_.shot = index;
   state_.selected = 0;
+  frozen_at_ = -1.0;   // a moment of the shot left behind
   EndGesture();
   ClampView();
 }
@@ -304,9 +305,8 @@ void Document::PlayRange(int first, int last) {
 
 bool Document::PlayCinematic() {
   const Item* camera = CinematicCamera(shot(), state_.selected);
-  if (!camera) return false;
-  const int first = camera->keys.front();
-  const int last = camera->keys.back();
+  int first = 0, last = 0;
+  if (!camera || !CameraSpan(*camera, &first, &last)) return false;
   Select(camera->id);
   PlayRange(first, last);
   cinematic_ = true;
@@ -600,7 +600,7 @@ bool Document::RemoveSelected() {
 
 bool Document::ToggleKey() {
   const Item* current = FindItem(state_.selected);
-  if (!current) return false;
+  if (!current || IsPlayerView(*current)) return false;
   if (std::binary_search(current->keys.begin(), current->keys.end(), playhead_)) {
     return RemoveKey(state_.selected, playhead_);
   }
@@ -638,7 +638,8 @@ bool Document::KeyLight(int item_id, bool on, std::string_view gesture) {
 
 bool Document::KeyCamera(int item_id, const CameraView& view, std::string_view gesture) {
   const Item* current = FindItem(item_id);
-  if (!current || current->kind != ItemKind::Camera) return false;
+  // A player view is what the game showed: it takes no keys.
+  if (!current || current->kind != ItemKind::Camera || IsPlayerView(*current)) return false;
   const bool present = std::binary_search(current->keys.begin(), current->keys.end(), playhead_);
   BeginEdit(present ? "Update key" : "Add key", gesture);
   Item* item = FindItem(item_id);
@@ -834,7 +835,7 @@ const Item* ViewCamera(const Shot& shot, int preferred_id) {
 
 const Item* CinematicCamera(const Shot& shot, int selected_id) {
   const auto has_path = [](const Item& item) {
-    return item.kind == ItemKind::Camera && !item.hidden && item.keys.size() >= kCinematicKeys;
+    return item.kind == ItemKind::Camera && !item.hidden && (item.keys.size() >= kCinematicKeys || IsPlayerView(item));
   };
   // The selection, when it is a camera, is the camera seen through.
   if (const Item* seen = ViewCamera(shot, selected_id); seen && has_path(*seen)) return seen;
@@ -842,6 +843,21 @@ const Item* CinematicCamera(const Shot& shot, int selected_id) {
     if (has_path(item)) return &item;
   }
   return nullptr;
+}
+
+bool IsPlayerView(const Item& camera) { return camera.kind == ItemKind::Camera && camera.played.size() >= 2; }
+
+bool CameraSpan(const Item& camera, int* first, int* last) {
+  if (camera.kind != ItemKind::Camera) return false;
+  if (IsPlayerView(camera)) {
+    *first = static_cast<int>(std::floor(camera.played.front().frame));
+    *last = static_cast<int>(std::ceil(camera.played.back().frame));
+    return *last > *first;
+  }
+  if (camera.keys.empty()) return false;
+  *first = camera.keys.front();
+  *last = camera.keys.back();
+  return true;
 }
 
 }  // namespace gta6d

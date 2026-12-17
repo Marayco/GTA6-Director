@@ -36,7 +36,7 @@ void TestTheDefaultsComeBack() {
   const Settings back = Read(SettingsToText(settings), &ok);
   CHECK(ok);
   CHECK(SameKeys(back.keys, Keymap()));
-  CHECK(back.interface_size == 1.0f);
+  CHECK(back.interface_size == kInterfaceSizeDefault);
 }
 
 void TestPathOverlayModesComeBack() {
@@ -86,7 +86,7 @@ void TestWhatTheFileDoesNotSayStaysAsItWas() {
   CHECK(back.keys.Get("pause") == (Chord{'P', false, false, false}));
   CHECK(back.keys.Get("cinematic") == Keymap().Get("cinematic"));
   CHECK(back.keys.IsDefault("play"));
-  CHECK(back.interface_size == 1.0f);
+  CHECK(back.interface_size == kInterfaceSizeDefault);
 }
 
 void TestAKeyItCannotReadLeavesTheBindingAsItWas() {
@@ -145,7 +145,7 @@ void TestAnOlderFilesFreezeKeyIsThePauseKey() {
 void TestTheInterfaceSizeStaysInItsRange() {
   CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": 9})").interface_size == kInterfaceSizeMost);
   CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": 0.1})").interface_size == kInterfaceSizeLeast);
-  CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": "big"})").interface_size == 1.0f);
+  CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": "big"})").interface_size == kInterfaceSizeDefault);
 }
 
 // The panels' sizes the person dragged, in units, come back as they were left; a panel the

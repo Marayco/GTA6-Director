@@ -59,6 +59,12 @@ struct Played {
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
   bool has_view = false;
   game::View view;                 // what the game showed when it began
+  // What the game showed with each tick, and when (the clock's seconds): the player view (core/film.h PlayedView).
+  struct Seen {
+    double seconds = 0;
+    game::View view;
+  };
+  std::vector<Seen> views;
   // The director's own vehicles (plugin/vehicles.h ids) the person sat in: each was let go for them to
   // drive, and the film has to put it back where it belongs.
   std::vector<uint64_t> freed;

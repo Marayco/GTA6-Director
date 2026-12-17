@@ -1812,6 +1812,7 @@ std::string FilmReply() {
       .Raw("rides", rides)
       .Raw("cabin_seats", cabins)
       .Raw("world_speed", Number(s.world_speed))
+      .Raw("frozen_at", Number(s.frozen_at))
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
       .U64("placed", s.placed)
@@ -1872,7 +1873,7 @@ std::string RayCommand(const Tokens& t) {
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
@@ -1922,6 +1923,9 @@ std::string FilmCommand(const Tokens& t) {
     director::Stop();
   } else if (verb == "seek" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
     if (!director::SetPlayhead(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
+    director::Freeze(t[2] == "on");
   } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
     if (!director::SetSpeed(value, &error)) return protocol::Error(error);
   } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {

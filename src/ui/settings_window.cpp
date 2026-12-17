@@ -31,7 +31,7 @@ const ScopeText kScopes[] = {
 // (Display > Scale; core/settings_io.h EditorScaleFor).
 const Choice kSizes[] = {
     {0.75f, "75%", "Smaller: more of the picture at a low resolution"},
-    {0.9f, "90%", "A little smaller"},
+    {0.9f, "90%", "The editor's own size: a little under what Windows gives apps"},
     {1.0f, "100%", "The size Windows gives apps on this screen"},
     {1.15f, "115%", "A little larger"},
     {1.3f, "130%", "Larger"},

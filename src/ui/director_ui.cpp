@@ -94,6 +94,14 @@ void DirectorUi::BuildActions() {
   // The button is the pause key (N): a playing film pauses where it is, a paused one goes on, a
   // stopped one plays from the playhead.
   add("play", "Play or pause", "Playback", ImGuiKey_Space, 0, false, [this] { doc_->TogglePlay(); });
+  // The Tracks' Freeze: everything but the cameras holds at the playhead's moment and
+  // the world's time stands, so a camera path plays through a still (Document::Freeze).
+  add("timeline-freeze", "Freeze the film at the playhead, or let it run", "Playback", ImGuiKey_None, 0, false, [this] {
+    doc_->Freeze(!doc_->frozen());
+    Notify(doc_->frozen() ? "Frozen at " + FormatTimecode(doc_->scene_frame(), doc_->film().fps) +
+                                ": the cameras play their paths, nothing else moves."
+                          : "Let go: the film plays as it is.");
+  });
   add("ram-preview-clear", "Clear scrub cache", "Playback", ImGuiKey_None, 0, false,
       [this] { host_->ClearRamPreview(); });
   add("workspace-in", "Set workspace In at playhead", "Playback", ImGuiKey_I, 0, false,
@@ -614,6 +622,10 @@ void DirectorUi::KeyCamera() {
   const Item* camera = Camera();
   if (!camera) {
     Notify("Add a camera first: the plus in the outliner.", 2);
+    return;
+  }
+  if (IsPlayerView(*camera)) {
+    Notify(camera->name + " is what the game showed while you played: it takes no keys. Pick another camera to key.", 2);
     return;
   }
   CameraView view;

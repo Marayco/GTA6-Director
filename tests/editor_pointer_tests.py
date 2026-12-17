@@ -277,7 +277,7 @@ def test_the_editor_size() -> None:
     check("a click elsewhere takes the number as well", left.get("interface_size") == 0.87)
 
     untouched = lab(f"{field}; enter; enter up", state="settings-editor")
-    check("a field left as it was changes nothing", untouched.get("interface_size") == 1.0)
+    check("a field left as it was changes nothing", untouched.get("interface_size") == 0.9)
 
     choice = lab(f"move {SIZE_CHOICE_130[0]},{SIZE_CHOICE_130[1]}; down; up", state="settings-editor")
     check("the choices still choose", choice.get("interface_size") == 1.3)
@@ -374,6 +374,23 @@ def test_starred_people_come_first() -> None:
     some = lab("type extra 4; wait; wait", state="catalog-list")
     check("the search keeps the starred first among those it leaves",
           some.get("catalog_first") == "Lab/Extras/Extra_40" and some.get("catalog_starred") == 1)
+
+
+def test_freeze_holds_the_film() -> None:
+    start = lab("wait; wait", state="camera")
+    freeze = named(start, "timeline-freeze")
+    eyes = [box for name, box in (start.get("boxes") or {}).items() if name.startswith("track-visible:")]
+    check("Freeze stands at the end of the Tracks' row, over the eyes",
+          freeze[2] > freeze[0] and bool(eyes) and freeze[2] >= eyes[0][0] and freeze[3] <= min(e[1] for e in eyes))
+    check("the film is not frozen to begin with", start.get("film_frozen") == -1)
+    click = f"wait; move {middle_of(freeze)}; down; up; wait"
+    frozen = lab(click, state="camera")
+    check("a click freezes it at the playhead", frozen.get("film_frozen") == float(frozen.get("playhead", -2)))
+    later = lab(f"{click}; right; right up; wait; right; right up; wait", state="camera")
+    check("the playhead moves on, the frozen moment stays",
+          later.get("playhead", 0) != frozen.get("playhead") and later.get("film_frozen") == frozen.get("film_frozen"))
+    again = lab(f"{click}; {click}", state="camera")
+    check("a second click lets it go", again.get("film_frozen") == -1)
 
 
 def test_the_pickers_have_filters() -> None:
@@ -3047,7 +3064,7 @@ def main() -> int:
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
-             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
+             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_freeze_holds_the_film, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,

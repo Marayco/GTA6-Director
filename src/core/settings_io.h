@@ -24,6 +24,8 @@ namespace gta6d {
 // (tests/ui_layout_tests.cpp TestPageTabsFitAtAnySize).
 constexpr float kInterfaceSizeLeast = 0.5f;
 constexpr float kInterfaceSizeMost = 1.5f;
+// The size a new editor has: 90%, a body text of 14 pixels at 100% on the screen.
+constexpr float kInterfaceSizeDefault = 0.9f;
 
 enum class PathOverlayMode { Selected, Always, Transparent };
 
@@ -32,7 +34,7 @@ inline constexpr size_t kMostStars = 500;
 
 struct Settings {
   Keymap keys;
-  float interface_size = 1.0f;
+  float interface_size = kInterfaceSizeDefault;
   bool camera_label = true;   // the camera's name and lens in the corner of the picture
   PathOverlayMode path_overlays = PathOverlayMode::Selected;
   bool motion = true;         // the editor's small motions: pages, tabs, switches, menus, windows opening

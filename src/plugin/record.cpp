@@ -142,13 +142,10 @@ void Step(float) {
   car.car = game::VehicleOf(player);
   const bool car_read = car.car.valid() && game::Origin(car.car, car.place) && game::Turn(car.car, car.turn);
   if (car_read) car.model = game::ModelOf(car.car);
+  // What the game shows, each tick: the first is where the director's camera comes back to, and all of them
+  // are the player view.
   game::View view;
-  bool view_read = false;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    view_read = g_on && !g_played.has_view;
-  }
-  if (view_read) view_read = game::RenderedView(&view);
+  const bool view_read = game::RenderedView(&view);
   // One of the director's own vehicles is held where the film has it, frozen, its engine off for good: the
   // person in its seat could not drive it. The film's keeper does not run while a recording does (it is the
   // flight's), so it is let go here, once (2026-12-16: a second recording with the same car went 0.0 m).
@@ -174,6 +171,7 @@ void Step(float) {
       g_played.view = view;
       g_played.has_view = true;
     }
+    if (view_read && (g_played.views.empty() || now > g_played.views.back().seconds)) g_played.views.push_back({now, view});
   }
   if (let_go) vehicles::Release(fleet);
   if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);

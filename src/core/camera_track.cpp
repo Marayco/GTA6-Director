@@ -56,6 +56,18 @@ CameraPath PathOf(const Item& camera, int fps) {
   CameraPath path;
   if (camera.kind != ItemKind::Camera) return path;
   const float rate = static_cast<float>(std::max(1, fps));
+  // A player view's path is its moments, straight from one to the next (core/film.h PlayedView).
+  if (IsPlayerView(camera)) {
+    for (const PlayedView& seen : camera.played) {
+      FlyPose pose;
+      for (int i = 0; i < 3; ++i) pose.position[i] = seen.position[i];
+      pose.yaw = seen.yaw;
+      pose.pitch = seen.pitch;
+      pose.roll = seen.roll;
+      path.Set(static_cast<float>(seen.frame / rate), pose, seen.fov, KeyEase::Linear);
+    }
+    return path;
+  }
   const size_t count = std::min(camera.keys.size(), camera.views.size());
   for (size_t i = 0; i < count; ++i) {
     path.Set(static_cast<float>(camera.keys[i]) / rate, PoseOf(camera.views[i]), camera.views[i].fov, camera.views[i].ease);

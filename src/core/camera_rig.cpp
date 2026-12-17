@@ -193,7 +193,7 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
   };
 
   SubjectAt at;
-  if (!RigsSubject(camera) || !subject || !(at = subject(time)).known) return own_view();
+  if (IsPlayerView(camera) || !RigsSubject(camera) || !subject || !(at = subject(time)).known) return own_view();
 
   // The keys in the rig's terms, flown as a path of their own.
   CameraPath path;
@@ -260,7 +260,7 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
 bool CameraHasView(const Item& camera, int fps, const SubjectPlan& subject) {
   (void)fps;
   if (camera.kind != ItemKind::Camera) return false;
-  if (!camera.keys.empty() && !camera.views.empty()) return true;
+  if ((!camera.keys.empty() && !camera.views.empty()) || IsPlayerView(camera)) return true;
   return camera.rig == CameraRig::Eyes && RigsSubject(camera) && subject && subject(0).known;
 }
 

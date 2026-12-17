@@ -19,7 +19,7 @@ std::string g_path;
 std::string g_problem;
 bool g_unreadable = false;             // the file was there and could not be read
 std::atomic<uint64_t> g_revision{1};
-std::atomic<float> g_interface_size{1.0f};   // g_settings.interface_size, for a reader on every frame
+std::atomic<float> g_interface_size{kInterfaceSizeDefault};   // g_settings.interface_size, for a reader on every frame
 std::mutex g_file_mutex;               // one writer of the file at a time
 
 std::mutex g_capture_mutex;            // the reader and the time of the last poll

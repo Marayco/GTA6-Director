@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/camera_track.h"
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
@@ -336,6 +337,66 @@ void TestADrivesWalksKeepTheirJumps() {
 
 }  // namespace
 
+// What the game showed while the person played is a camera of the film, the player view.
+void TestARecordingHasItsPlayerView() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording walked = AWalk(4.0);
+  for (int i = 0; i <= 120; ++i) {
+    PlayedView seen;
+    const double t = i / 30.0;
+    seen.frame = t;   // seconds into the recording
+    seen.position[0] = 10 + static_cast<float>(t);
+    seen.position[1] = 3.6f;
+    seen.position[2] = 15;
+    seen.yaw = 0.5f * static_cast<float>(t);
+    seen.pitch = -0.1f;
+    seen.fov = 45;
+    walked.views.push_back(seen);
+  }
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  const Item* view = Find(doc, made.player_view);
+  CHECK(view && view->kind == ItemKind::Camera && IsPlayerView(*view));
+  CHECK(view && view->name == "Player view" && view->detail == "Recording 1" && view->keys.empty());
+  CHECK(view && view->played.size() == 121 && std::fabs(view->played.back().frame - 4.0 * fps) < 1e-6);
+  int first = -1, last = -1;
+  CHECK(view && CameraSpan(*view, &first, &last) && first == 0 && last == 4 * fps);
+  // It plays its moments as its path: halfway through, where the game's camera was then.
+  FlyPose pose;
+  float fov = 0;
+  CHECK(view && PathOf(*view, fps).Sample(2.0f, &pose, &fov));
+  CHECK(std::fabs(pose.position[0] - 12.0f) < 0.01f && std::fabs(pose.yaw - 1.0f) < 0.01f && std::fabs(fov - 45) < 0.01f);
+  // A cinematic plays it from its first moment to its last.
+  CHECK(view && CinematicCamera(doc.shot(), view->id) == view);
+  doc.Select(made.player_view);
+  CHECK(doc.PlayCinematic() && doc.playing() && doc.cinematic());
+  doc.Stop();
+  // It takes no keys: no camera path is put on it.
+  CHECK(!doc.KeyCamera(made.player_view, CameraView{}) && !doc.ToggleKey());
+  CHECK(Find(doc, made.player_view)->keys.empty());
+  // Saved and opened again, it is the same.
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  const Item* back = nullptr;
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == made.player_view) back = &item;
+  }
+  CHECK(back && back->played.size() == 121 && std::fabs(back->played[60].position[0] - 12.0f) < 1e-4f &&
+        std::fabs(back->played[60].frame - 2.0 * fps) < 1e-6);
+  // A second recording has a second player view.
+  Recording again = AWalk(2.0);
+  again.views = std::vector<PlayedView>(walked.views.begin(), walked.views.begin() + 61);
+  const Recorded second = AddRecordedWalk(&doc, made.item, "", "", "", again, MeasuredGaits());
+  const Item* other = Find(doc, second.player_view);
+  CHECK(other && other->name == "Player view 2" && other->detail == "Recording 2");
+  // Undone, the recording and its player view go together.
+  CHECK(doc.Undo() && !Find(doc, second.player_view) && Find(doc, made.player_view));
+  // A recording the game showed nothing of has none.
+  const Recorded none = AddRecordedWalk(&doc, 0, "k", "n", "", AWalk(2.0), MeasuredGaits());
+  CHECK(none.item != 0 && none.player_view == 0);
+}
+
 int main() {
   TestTheFilmIsAsLongAsTheRecording();
   TestARecordingIsOneBarAndNoKeys();
@@ -351,5 +412,6 @@ int main() {
   TestAJumpIsPlayedWhenTheFilmGoesOverIt();
   TestARecordedWalkKeepsItsJumps();
   TestADrivesWalksKeepTheirJumps();
+  TestARecordingHasItsPlayerView();
   return test::Finish("recording_tests");
 }

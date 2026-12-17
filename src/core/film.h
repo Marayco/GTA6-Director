@@ -47,6 +47,17 @@ struct CameraView {
   float anchor_heading = 0;
 };
 
+// A moment of the player's view (Item::played): where the game's own camera was while the person played a
+// recording, which way it looked and its lens, on the film's clock.
+struct PlayedView {
+  double frame = 0;
+  float position[3] = {0, 0, 0};
+  float yaw = 0;      // radians, as CameraView's
+  float pitch = 0;
+  float roll = 0;
+  float fov = 50.0f;  // degrees, vertical
+};
+
 // What a camera does about one of the film's actors (core/camera_rig.h): nothing (Own: it flies its keys as they
 // are), Watch (its keys place it, its aim
 // keeps him framed as each key framed him), Follow (its keys ride with him, kept to his place and
@@ -191,6 +202,9 @@ struct Item {
   float aperture = 2.8f;
   float focus_m = 5.0f;
   float shake = 0.0f;
+  // A player view: what the game showed while the person played a recording, in the order of their frames
+  // (core/played_view.h). A camera with these has no keys and takes none; it plays them as its path.
+  std::vector<PlayedView> played;
 
   // Light: one of the level's lights, found
   // again by its kind and its place (`position`, metres), switched on and off at its keys. Before its
@@ -278,6 +292,11 @@ constexpr size_t kCinematicKeys = 2;
 // selection when it is one, else the camera the picture is seen through, else the first in
 // the shot. None when no camera has that many.
 const Item* CinematicCamera(const Shot& shot, int selected_id);
+// Whether a camera is a player view (Item::played): it has two moments of it or more.
+bool IsPlayerView(const Item& camera);
+// The frames a camera's path goes from and to: its first and last key, or a player view's first and last
+// moment. False for no camera, or one with nothing to play.
+bool CameraSpan(const Item& camera, int* first, int* last);
 
 // A film being edited: current shot, selection, playhead, and undo.
 class Document {
@@ -398,6 +417,15 @@ class Document {
   void SetLookingThrough(bool on) { looking_through_ = on; }
   // The playhead in frames, with the part of a frame played since.
   double time() const { return static_cast<double>(playhead_) + fraction_; }
+  // The Tracks' Freeze: while frozen, everything of the film
+  // but its cameras stands as it is at the moment it was frozen at (its people, vehicles and lights, and the
+  // world's own time), and the playhead moves only the cameras along their paths. Not an edit and not saved.
+  bool frozen() const { return frozen_at_ >= 0; }
+  double frozen_at() const { return frozen_at_; }
+  void Freeze(bool on) { frozen_at_ = on ? time() : -1.0; }
+  // The moment the film's people, vehicles and lights are where the film has them: the playhead's, or the frozen one.
+  double scene_time() const { return frozen() ? frozen_at_ : time(); }
+  int scene_frame() const { return frozen() ? static_cast<int>(frozen_at_) : playhead_; }
 
   bool CanUndo() const { return !undo_.empty(); }
   bool CanRedo() const { return !redo_.empty(); }
@@ -447,6 +475,7 @@ class Document {
   int loop_in_ = -1;         // workspace In frame for auto-loop; -1: disabled
   int loop_out_ = -1;        // workspace Out frame for auto-loop; -1: disabled
   float speed_ = 1.0f;
+  double frozen_at_ = -1.0;  // the moment the Freeze holds the scene at; negative: none
   bool looking_through_ = false;
   int next_id_ = 1;
   uint64_t next_revision_ = 0;

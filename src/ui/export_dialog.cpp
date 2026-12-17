@@ -81,7 +81,11 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_fps = std::max(1, doc_->film().fps);
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
-  if (const Item* camera = Camera()) source.camera_keys = camera->keys;
+  if (const Item* camera = Camera()) {
+    source.camera_keys = camera->keys;
+    // A player view goes from its first moment to its last.
+    if (int first = 0, last = 0; IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
+  }
   source.picture_width = static_cast<uint32_t>(std::max(0.0f, in_->width));
   source.picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   return source;

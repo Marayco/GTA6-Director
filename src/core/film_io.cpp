@@ -170,6 +170,22 @@ Value PartsValue(const std::vector<VehiclePart>& parts) {
   return list;
 }
 
+// A player view's moments (Item::played), each [frame, x, y, z, yaw, pitch, roll, fov].
+Value PlayedValue(const std::vector<PlayedView>& played) {
+  Value list = Value::Array();
+  for (const PlayedView& seen : played) {
+    Value one = Value::Array();
+    one.Push(Value::Number(seen.frame));
+    for (const float at : seen.position) one.Push(Value::Number(at));
+    one.Push(Value::Number(seen.yaw));
+    one.Push(Value::Number(seen.pitch));
+    one.Push(Value::Number(seen.roll));
+    one.Push(Value::Number(seen.fov));
+    list.Push(std::move(one));
+  }
+  return list;
+}
+
 Value LookKeysValue(const std::vector<LookKey>& keys);
 
 Value ItemValue(const Item& item) {
@@ -288,6 +304,8 @@ Value ItemValue(const Item& item) {
   out.Set("aperture", Value::Number(item.aperture));
   out.Set("focus_m", Value::Number(item.focus_m));
   out.Set("shake", Value::Number(item.shake));
+  // Only a player view has it: a film of cameras with keys is written as before.
+  if (!item.played.empty()) out.Set("played", PlayedValue(item.played));
   out.Set("time_of_day", Value::Number(item.time_of_day));
   out.Set("fog", Value::Number(item.fog));
   out.Set("time_scale", Value::Number(item.time_scale));
@@ -546,6 +564,31 @@ bool HashOf(const Value& value, uint32_t* hash) {
   return true;
 }
 
+// A player view's moments: eight finite numbers each, in the order of their frames (one not after the one before
+// it is left out), a lens between 1 and 179 degrees.
+void ReadPlayed(const Value& object, Item* item) {
+  for (const Value& entry : ListField(object, "played")) {
+    if (!entry.is_array() || entry.items().size() != 8) continue;
+    double numbers[8] = {};
+    bool good = true;
+    for (size_t i = 0; i < 8 && good; ++i) {
+      const Value& number = entry.items()[i];
+      good = number.is_number() && std::isfinite(number.as_number());
+      if (good) numbers[i] = number.as_number();
+    }
+    if (!good || numbers[0] < 0 || !(numbers[7] >= 1 && numbers[7] <= 179)) continue;
+    if (!item->played.empty() && numbers[0] <= item->played.back().frame) continue;
+    PlayedView seen;
+    seen.frame = numbers[0];
+    for (int i = 0; i < 3; ++i) seen.position[i] = static_cast<float>(numbers[1 + i]);
+    seen.yaw = static_cast<float>(numbers[4]);
+    seen.pitch = static_cast<float>(numbers[5]);
+    seen.roll = static_cast<float>(numbers[6]);
+    seen.fov = static_cast<float>(numbers[7]);
+    item->played.push_back(seen);
+  }
+}
+
 void ReadParts(const Value& object, Item* item) {
   for (const Value& entry : ListField(object, "parts")) {
     if (!entry.is_array() || entry.items().size() != 2) continue;
@@ -703,6 +746,7 @@ void ReadItem(const Value& object, Item* item) {
   item->aperture = FloatField(object, "aperture", defaults.aperture);
   item->focus_m = FloatField(object, "focus_m", defaults.focus_m);
   item->shake = FloatField(object, "shake", defaults.shake);
+  if (item->kind == ItemKind::Camera) ReadPlayed(object, item);
   item->time_of_day = FloatField(object, "time_of_day", defaults.time_of_day);
   item->fog = FloatField(object, "fog", defaults.fog);
   item->time_scale = FloatField(object, "time_scale", defaults.time_scale);
