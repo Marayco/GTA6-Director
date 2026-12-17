@@ -13,6 +13,7 @@
 // Everything here is for the game's script thread (plugin/script_tick.h) unless it says otherwise.
 
 #include <string>
+#include <vector>
 
 #include "plugin/natives.h"
 
@@ -33,6 +34,11 @@ int CountOf(uint64_t model, std::string* why);
 // the ped's own. Returns at once: the look goes on over the next frames, when its files are in.
 // False, with the reason, when it cannot even be asked for.
 bool Wear(const natives::Entity& ped, int index, uint64_t donor, std::string* error);
+
+// Which of the ped's own looks have their files in memory now (Kerosene's looks::loaded, src/looks.cpp): right
+// after the game made a ped, the look it chose is among them, often alone. False, with the reason, when they cannot
+// be read.
+bool Resident(const natives::Entity& ped, std::vector<int>* out, std::string* why);
 
 // How the last ask for a ped went. Any thread.
 struct Worn {

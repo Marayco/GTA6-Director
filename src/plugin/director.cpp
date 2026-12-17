@@ -43,6 +43,7 @@
 #include "core/look_track.h"
 #include "core/model_key.h"
 #include "core/own_character.h"
+#include "core/first_look.h"
 #include "core/scene_start.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
@@ -435,6 +436,9 @@ struct Lease {
   bool ghosted = false;       // out of the scene on foot (a passer-by outside its take, actors::SetGhost)
   int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
   int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
+  ULONGLONG outfits_asked = 0; // GetTickCount64 from which `outfits` is asked again
+  ULONGLONG look_from = 0;    // GetTickCount64 from which its look is read to be kept (core/first_look.h); 0 not yet set
+  bool outfit_kept = false;   // its first look was written into the film
   uint32_t scene_film = 0;    // the scene (its scenario) the film has it play at the playhead; 0 for none
   uint32_t scene_hand = 0;    // the scene the person had it play from the browser; 0 for none
   uint32_t scene_told = 0;    // the one the ped was last told to play
@@ -448,6 +452,7 @@ struct Lease {
   float scene_seen[3] = {};
   float scene_seen_heading = 0;
   int scene_still = 0;
+  int scene_held = -1;        // what the game held of it when last asked: 0 nothing, 1 its task, 2 the scene; -1 not asked
   // Where its scene is played: put there and held there each time the scene is told, so that what the scene does
   // with the ped is not carried into the next. Its mark, or where a walk left it standing (`loose`).
   bool scene_anchored = false;
@@ -2252,7 +2257,36 @@ void KeepOutfits() {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
     if (!item || lease.dead || !actors::Find(lease.actor, &actor) || !actor.there) continue;
-    if (lease.outfits < 0) lease.outfits = std::max(0, looks::Count(actor.ped, nullptr));
+    // Asked again until the game says (a failed read once left the actor without outfits for good), once a second.
+    const ULONGLONG ticks = GetTickCount64();
+    if (lease.outfits < 0 && ticks >= lease.outfits_asked) {
+      lease.outfits = looks::Count(actor.ped, nullptr);
+      lease.outfits_asked = ticks + 1000;
+    }
+    if (lease.outfits < 0) continue;
+    // The game's own look, kept: read from the looks in memory a moment after its first ped was made, and written into
+    // the film as the actor's outfit (no undo step: learnt, not edited), so every ped after it wears the same
+    // (core/first_look.h). Only for the model it was read on: the steps before a recast keep their own.
+    if (item->outfit == 0 && lease.outfits > 0 && !lease.outfit_kept) {
+      if (lease.look_from == 0) lease.look_from = ticks + kLookSettlesMs;
+      if (ticks >= lease.look_from) {
+        lease.outfit_kept = true;
+        std::vector<int> resident;
+        std::string why;
+        if (!looks::Resident(actor.ped, &resident, &why)) resident.clear();
+        const int pick = FirstLook(lease.outfits, resident, static_cast<uint32_t>(item_id) * 2654435761u ^ static_cast<uint32_t>(ticks));
+        const std::string kit = item->kit;
+        g_doc->AmendItem(item_id, [&](Item* one) {
+          if (one->kit == kit && one->outfit == 0) one->outfit = pick + 1;
+        });
+        // Already in it, most likely: told so, the ped is not dressed again.
+        if (resident.size() == 1) lease.outfit_told = pick + 1;
+        log::Line("cast: actor %d keeps look %d of %d (%zu of them in memory%s%s)", item_id, pick, lease.outfits, resident.size(),
+                  why.empty() ? "" : ": ", why.c_str());
+        item = ActorItem(item_id);
+        if (!item) continue;
+      }
+    }
     const int wish = std::min(item->outfit, lease.outfits);
     if (wish == lease.outfit_told) continue;
     if (wish == 0) {
@@ -3001,8 +3035,9 @@ void OffSeat(Lease* lease) {
 }
 
 // How much of the world's time a scene told while the world stands is let run, for its ped to take the scene's
-// pose (core/world_time.h): told straight into the scene, the game has it in under half a second.
-constexpr float kScenePoseSeconds = 0.6f;
+// pose (core/world_time.h). Told straight into a lean the game says the ped is in it after 0.69 to 0.70 s
+// (2026-12-17); given 0.6 s the world stood again first and the game dropped it, tell after tell.
+constexpr float kScenePoseSeconds = 1.2f;
 
 void KeepScenes() {
   if (scenes::All().empty()) return;
@@ -3076,9 +3111,21 @@ void KeepScenes() {
     // Not before the ped stands on its mark (core/scene_start.h).
     if (lease.scene_start.scene != wanted && !SceneMayBegin(lease.scene_still)) continue;
     const auto known = g_scene_ways.find(wanted);
-    const bool asked = lease.scene_start.scene == wanted && !lease.scene_start.settled;
+    // What the game holds now: asked while the scene starts, and while it plays (a scene the game lets go is told again).
+    const bool asked = lease.scene_start.scene == wanted && !lease.scene_start.failed;
     const bool active = asked && scenes::Active(actor.ped);
-    switch (NextSceneStep(&lease.scene_start, wanted, active, known == g_scene_ways.end() ? SceneWay::None : known->second,
+    const bool has_task = asked && (active || scenes::HasTask(actor.ped));
+    const int held = asked ? (active ? 2 : has_task ? 1 : 0) : -1;
+    if (asked && held != lease.scene_held) {
+      static const char* const kHeld[] = {"has no task of it", "holds its task", "plays it"};
+      log::Line("scene: actor %d %s, %llu ms of the world after the tell (tell %d%s)", item_id, kHeld[held],
+                static_cast<unsigned long long>(now - lease.scene_start.told_ms), lease.scene_start.tells,
+                lease.scene_start.settled ? ", it played" : "");
+    }
+    lease.scene_held = held;
+    // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.
+    const bool world_stands = g_world_stood && g_reveal_left <= 0;
+    switch (NextSceneStep(&lease.scene_start, wanted, active, has_task, world_stands, known == g_scene_ways.end() ? SceneWay::None : known->second,
                           SceneIsForASeat(scenes::NameOf(wanted)), now)) {
       case SceneStep::TellInPlace: {
         // On its place, held there: what the scene does with the ped stays in the scene. (Put here, before it is
@@ -3091,12 +3138,16 @@ void KeepScenes() {
         game::Freeze(actor.ped, true);
         const bool by_hand = film == 0;
         // A video is made with the film stopped and moved frame by frame: it plays the scene's way in as playing does.
-        const bool enter =
-            SceneEnters(by_hand, g_doc->playing() || g_exporting.load(std::memory_order_acquire), frame - film_start);
+        // Told again (the game dropped it, or let it go): straight in.
+        const bool enter = !lease.scene_start.straight &&
+                           SceneEnters(by_hand, g_doc->playing() || g_exporting.load(std::memory_order_acquire), frame - film_start, film_start);
         scenes::Play(actor.ped, wanted, enter);
-        log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s), %.2f m from its place%s", item_id,
+        log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s), %.2f m from its place%s%s", item_id,
                   scenes::NameOf(wanted).c_str(), frame, enter ? "with its way in" : "straight in", off,
-                  g_world_stood ? ", the world stands" : "");
+                  g_world_stood ? ", the world stands" : "",
+                  lease.scene_start.lost_times > 0 && lease.scene_start.tells == 1 ? ", again: the game let it go"
+                  : lease.scene_start.tells > 1                                    ? ", again: the game dropped it"
+                                                                                   : "");
         RunTheWorldFor(kScenePoseSeconds, "a scene told while it stands takes its pose");
         break;
       }

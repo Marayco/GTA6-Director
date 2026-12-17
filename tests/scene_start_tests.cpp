@@ -11,15 +11,15 @@ namespace {
 
 constexpr uint32_t kDance = 0x1111, kSofa = 0x2222, kLying = 0x3333;
 
-// A dance: told in place, and the game takes it within the wait.
+// A dance: told in place, and the game takes it within the wait (it holds the task on its way in).
 void ASceneStartsInPlace() {
   SceneStart start;
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, 1000) == SceneStep::TellInPlace);
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, 1500) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kDance, true, SceneWay::None, false, 2600) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 1000) == SceneStep::TellInPlace);
+  CHECK(!start.straight);
+  CHECK(NextSceneStep(&start, kDance, false, true, false, SceneWay::None, false, 1500) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, 2600) == SceneStep::Nothing);
   CHECK(start.settled && !start.failed && start.way == SceneWay::InPlace);
-  // Once it plays nothing more is told, whatever the game says later (a scene ends its loop).
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::InPlace, false, 90000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, true, true, false, SceneWay::InPlace, false, 90000) == SceneStep::Nothing);
 }
 
 // 2026-12-15: "Sit Sofa Interested Left" told in place was never played; told at a position it was.
@@ -34,29 +34,30 @@ void ASeatsSceneIsToldAtASeat() {
   CHECK(!SceneIsForASeat("Lean Wall On Left (Female, Male)"));
   CHECK(!SceneIsForASeat("Dance Techno (Female)"));
   SceneStart start;
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, true, 0) == SceneStep::TellAtSeat);
-  CHECK(NextSceneStep(&start, kSofa, true, SceneWay::None, true, 1400) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::None, true, 0) == SceneStep::TellAtSeat);
+  CHECK(NextSceneStep(&start, kSofa, true, true, false, SceneWay::None, true, 1400) == SceneStep::Nothing);
   CHECK(start.settled && start.way == SceneWay::AtSeat);
 }
 
 // 2026-12-15: "Lying Ground On Left" was called refused after 2.5 s in place; the game says the ped
-// is in it only when it lies, 10.4 s after it was told. In place a scene has that long.
+// is in it only when it lies, 10.4 s after it was told. In place a scene it holds has that long.
 void LyingDownTakesItsTime() {
   SceneStart start;
-  CHECK(NextSceneStep(&start, kLying, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
-  CHECK(NextSceneStep(&start, kLying, false, SceneWay::None, false, 2500) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kLying, false, SceneWay::None, false, 10000) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kLying, true, SceneWay::None, false, 10400) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLying, false, false, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, kLying, false, true, false, SceneWay::None, false, 2500) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLying, false, true, false, SceneWay::None, false, 10000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLying, true, true, false, SceneWay::None, false, 10400) == SceneStep::Nothing);
   CHECK(start.settled && !start.failed && start.way == SceneWay::InPlace);
 }
 
-// A scene without a seat in its name that is one all the same: after its time in place, at a seat.
+// A scene without a seat in its name that is one all the same: the ped holds it in place and never goes into it;
+// after its time in place, at a seat.
 void AnUnnamedSeatIsFoundTheSlowWay() {
   SceneStart start;
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, false, kPlaceTakesMs - 1) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, false, kPlaceTakesMs) == SceneStep::TellAtSeat);
-  CHECK(NextSceneStep(&start, kSofa, true, SceneWay::None, false, kPlaceTakesMs + 200) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, kSofa, false, true, false, SceneWay::None, false, kPlaceTakesMs - 1) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kSofa, false, true, false, SceneWay::None, false, kPlaceTakesMs) == SceneStep::TellAtSeat);
+  CHECK(NextSceneStep(&start, kSofa, true, true, false, SceneWay::None, false, kPlaceTakesMs + 200) == SceneStep::Nothing);
   CHECK(start.settled && start.way == SceneWay::AtSeat);
 }
 
@@ -64,35 +65,123 @@ void AnUnnamedSeatIsFoundTheSlowWay() {
 // still tried after it.
 void TheKnownWayComesFirst() {
   SceneStart start;
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::AtSeat, false, 0) == SceneStep::TellAtSeat);
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::AtSeat, false, kSeatTakesMs - 1) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::AtSeat, false, kSeatTakesMs) == SceneStep::TellInPlace);
-  CHECK(NextSceneStep(&start, kSofa, true, SceneWay::AtSeat, false, kSeatTakesMs + 100) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::AtSeat, false, 0) == SceneStep::TellAtSeat);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::AtSeat, false, kSeatTakesMs - 1) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::AtSeat, false, kSeatTakesMs) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, kSofa, true, true, false, SceneWay::AtSeat, false, kSeatTakesMs + 100) == SceneStep::Nothing);
   CHECK(start.way == SceneWay::InPlace);
   SceneStart other;
-  CHECK(NextSceneStep(&other, kSofa, false, SceneWay::InPlace, true, 0) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&other, kSofa, false, false, false, SceneWay::InPlace, true, 0) == SceneStep::TellInPlace);
 }
 
-// A woman's scene on a man: the game takes it neither way.
+// A woman's scene on a man: the game takes it neither way. Dropped each time, it is told again in place a few
+// times, never at a seat (its name has none), and given up.
 void ASceneTheGameDoesNotTakeIsGivenUp() {
   SceneStart start;
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, kPlaceTakesMs) == SceneStep::TellAtSeat);
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, kPlaceTakesMs + 1000) == SceneStep::Nothing);
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, kPlaceTakesMs + kSeatTakesMs) == SceneStep::GiveUp);
-  CHECK(start.settled && start.failed && start.way == SceneWay::None);
-  CHECK(NextSceneStep(&start, kDance, false, SceneWay::None, false, 600000) == SceneStep::Nothing);
+  uint64_t now = 0;
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now) == SceneStep::TellInPlace);
+  for (int tell = 2; tell <= kMostTells; ++tell) {
+    CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now + 1) == SceneStep::Nothing);
+    CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now + kDroppedForMs) == SceneStep::Nothing);
+    now += 1 + kDroppedForMs;
+    CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now) == SceneStep::TellInPlace);
+    CHECK(start.straight && start.tells == tell);
+  }
+  NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now + 1);
+  now += 1 + kDroppedForMs;
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now) == SceneStep::GiveUp);
+  CHECK(start.settled && start.failed && start.way == SceneWay::None && !start.tried_seat);
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 600000) == SceneStep::Nothing);
+}
+
+// Their leans by a car, told while the
+// film stood, were taken and then dropped when the world stood again before they leaned; after 13 s they were told at
+// a seat, 0.45 m up, leaning on nothing. Now a tell dropped is sent again, straight in, until the game holds it.
+void ADroppedTellIsSentAgain() {
+  constexpr uint32_t kLean = 0x7AE9D82E;
+  // The world stands: half a second of it was let run for the tell, and the task is gone.
+  SceneStart start;
+  CHECK(NextSceneStep(&start, kLean, false, false, true, SceneWay::None, false, 1000) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, kLean, false, true, true, SceneWay::None, false, 1033) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLean, false, false, true, SceneWay::None, false, 1000 + kTaskShowsMs - 1) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLean, false, false, true, SceneWay::None, false, 1000 + kTaskShowsMs) == SceneStep::TellInPlace);
+  CHECK(start.straight && start.way == SceneWay::InPlace && start.tells == 2);
+  // Taken this time.
+  CHECK(NextSceneStep(&start, kLean, false, true, true, SceneWay::None, false, 1600) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kLean, true, true, true, SceneWay::None, false, 2100) == SceneStep::Nothing);
+  CHECK(start.settled && !start.failed && !start.tried_seat);
+  // The world runs: a moment without the task on the way in is no drop (0.2 to 0.7 s were seen); a while is.
+  SceneStart running;
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&running, kLean, false, true, false, SceneWay::None, false, 33) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 268) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 968) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, true, false, SceneWay::None, false, 1000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 2000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 2000 + kDroppedForMs - 1) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&running, kLean, false, false, false, SceneWay::None, false, 2000 + kDroppedForMs) == SceneStep::TellInPlace);
+  // A seat scene dropped every time goes to its seat after the tells.
+  SceneStart sofa;
+  uint64_t now = 0;
+  CHECK(NextSceneStep(&sofa, kSofa, false, false, true, SceneWay::InPlace, true, now) == SceneStep::TellInPlace);
+  SceneStep step = SceneStep::Nothing;
+  for (int i = 0; i < kMostTells; ++i) {
+    NextSceneStep(&sofa, kSofa, false, false, true, SceneWay::InPlace, true, now + 1);
+    now += kTaskShowsMs;
+    step = NextSceneStep(&sofa, kSofa, false, false, true, SceneWay::InPlace, true, now);
+  }
+  CHECK(step == SceneStep::TellAtSeat && !sofa.straight);
+}
+
+// A scene that played and that the game let go of (the person's Actor 4 stood with his phone, the scene over) is
+// told again while its clip lasts, straight in: after a while with the world running, at once with it standing.
+// One the game keeps letting go is given up in the end.
+void ALostSceneIsToldAgain() {
+  SceneStart start;
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 0) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, 2000) == SceneStep::Nothing);
+  CHECK(start.settled);
+  CHECK(NextSceneStep(&start, kDance, false, true, false, SceneWay::None, false, 30000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 40000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, 41000) == SceneStep::Nothing);
+  // Let go for good.
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 50000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 50000 + kLostForMs - 1) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 50000 + kLostForMs) == SceneStep::TellInPlace);
+  CHECK(!start.settled && start.straight && start.lost_times == 1);
+  CHECK(NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, 54000) == SceneStep::Nothing);
+  CHECK(start.settled);
+  // Let go while the world stands (a pause): told again at once.
+  CHECK(NextSceneStep(&start, kDance, false, false, true, SceneWay::None, false, 60000) == SceneStep::TellInPlace);
+  CHECK(start.lost_times == 2);
+  CHECK(NextSceneStep(&start, kDance, true, true, true, SceneWay::None, false, 60600) == SceneStep::Nothing);
+  // A seat scene is told again at its seat.
+  SceneStart sofa;
+  CHECK(NextSceneStep(&sofa, kSofa, false, false, false, SceneWay::None, true, 0) == SceneStep::TellAtSeat);
+  CHECK(NextSceneStep(&sofa, kSofa, true, true, false, SceneWay::None, true, 1000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&sofa, kSofa, false, false, false, SceneWay::None, true, 2000) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&sofa, kSofa, false, false, false, SceneWay::None, true, 2000 + kLostForMs) == SceneStep::TellAtSeat);
+  // Let go time after time: given up.
+  uint64_t now = 100000;
+  SceneStep step = SceneStep::Nothing;
+  for (int i = 0; i <= kMostLosses && step != SceneStep::GiveUp; ++i) {
+    NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, now);
+    NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now + 100);
+    step = NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, now + 100 + kLostForMs);
+    now += 10000;
+  }
+  CHECK(step == SceneStep::GiveUp && start.failed);
 }
 
 // Another scene begins anew, and so does the same one asked for again (the caller clears the start).
 void AnotherSceneBeginsAnew() {
   SceneStart start;
-  NextSceneStep(&start, kDance, false, SceneWay::None, false, 0);
-  NextSceneStep(&start, kDance, true, SceneWay::None, false, 1000);
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, true, 2000) == SceneStep::TellAtSeat);
+  NextSceneStep(&start, kDance, false, false, false, SceneWay::None, false, 0);
+  NextSceneStep(&start, kDance, true, true, false, SceneWay::None, false, 1000);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::None, true, 2000) == SceneStep::TellAtSeat);
   CHECK(!start.settled && start.scene == kSofa);
   start = SceneStart{};
-  CHECK(NextSceneStep(&start, kSofa, false, SceneWay::None, true, 3000) == SceneStep::TellAtSeat);
+  CHECK(NextSceneStep(&start, kSofa, false, false, false, SceneWay::None, true, 3000) == SceneStep::TellAtSeat);
 }
 
 // 2026-12-15: two moved together and told their scenes in one step never sat down: the ped was put
@@ -127,6 +216,8 @@ int main() {
   AnUnnamedSeatIsFoundTheSlowWay();
   TheKnownWayComesFirst();
   ASceneTheGameDoesNotTakeIsGivenUp();
+  ADroppedTellIsSentAgain();
+  ALostSceneIsToldAgain();
   AnotherSceneBeginsAnew();
   ASceneWaitsForTheMark();
   ASeatHasAHeight();

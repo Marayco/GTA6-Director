@@ -77,15 +77,15 @@ void TestASceneToldWhileTheWorldStandsWaitsForIt() {
   WorldClock clock;
   SceneStart start;
   const uint32_t scene = 0x739EC644;
-  CHECK(NextSceneStep(&start, scene, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::TellInPlace);
+  CHECK(NextSceneStep(&start, scene, false, false, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::TellInPlace);
   for (int tick = 0; tick < 30 * 60; ++tick) {   // a minute standing
     clock.Step(1.0 / 30, 1.0f, true, 0);
-    CHECK(NextSceneStep(&start, scene, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
+    CHECK(NextSceneStep(&start, scene, false, true, true, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
   }
   CHECK(!start.tried_seat);
   // The world runs: the game takes it.
   clock.Step(1.0 / 30, 1.0f, false, 0);
-  CHECK(NextSceneStep(&start, scene, true, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
+  CHECK(NextSceneStep(&start, scene, true, true, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
   CHECK(start.settled && !start.failed);
 }
 
@@ -97,6 +97,13 @@ void TestAScenePlaysItsWayInOnlyFromItsStart() {
   CHECK(!SceneEnters(false, false, 200));
   CHECK(SceneEnters(true, false, 0));                         // by hand, from the browser
   CHECK(!SceneEnters(false, true, -5));
+  // A clip the film opens on: its actor is in the scene from the first frame (the person's leans by a car, 15 frames
+  // in, took 9 s to lean).
+  CHECK(!SceneEnters(false, true, 0, 15));
+  CHECK(!SceneEnters(false, true, 0, 0));
+  CHECK(!SceneEnters(false, true, 0, kEnterWithinFrames));
+  CHECK(SceneEnters(false, true, 0, kEnterWithinFrames + 1));
+  CHECK(SceneEnters(true, true, 0, 15));                       // by hand it always has its way in
 }
 
 }  // namespace

@@ -387,6 +387,41 @@ bool Wear(const natives::Entity& ped, int index, uint64_t donor, std::string* er
   return true;
 }
 
+bool Resident(const natives::Entity& ped, std::vector<int>* out, std::string* why) {
+  out->clear();
+  if (!Check(why)) return false;
+  if (!game::Exists(ped)) {
+    if (why) *why = "no ped";
+    return false;
+  }
+  Model model;
+  const int found = ModelBy(game::ModelOf(ped), &model);
+  if (found <= 0) {
+    if (why) *why = found < 0 ? "the game's model lookup faulted" : "the game cannot read that model's looks";
+    return false;
+  }
+  std::vector<uint32_t> ids;
+  if (!Ids(model, &ids)) {
+    if (why) *why = "the model's looks could not be read just now";
+    return false;
+  }
+  alignas(16) uint8_t key[16];
+  for (size_t i = 0; i < ids.size(); ++i) {
+    if (GuardedLookKey(model.number, static_cast<uint32_t>(i), key) <= 0) continue;
+    uint32_t id = 0;
+    std::memcpy(&id, key, 4);
+    if (id != ids[i]) continue;
+    const int in = GuardedResident(key);
+    if (in < 0) {
+      out->clear();
+      if (why) *why = "the game's loader faulted";
+      return false;
+    }
+    if (in == 1) out->push_back(static_cast<int>(i));
+  }
+  return true;
+}
+
 Worn Of(const natives::Entity& ped) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto found = g_worn.find({ped.a, ped.b});

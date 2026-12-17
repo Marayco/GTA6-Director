@@ -19,6 +19,9 @@ constexpr uint64_t kTaskStartScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull;  // (p
 // (ped, hash, place, heading, int, bool, bool warp, uint, float, bool)
 constexpr uint64_t kTaskStartScenarioAtPosition = 0xCB50C32EB2E09E03ull;
 constexpr uint64_t kIsPedActiveInScenario = 0x7D37D33C55ECA06Bull;         // (ped, bool)
+// Whether a ped has a scenario's task, on its way in or in it: as Kerosene's lab reads them (src/lab.cpp).
+constexpr uint64_t kIsPedUsingAnyScenario = 0x7F07AEBCA854B5CFull;         // (ped, bool)
+constexpr uint64_t kPedHasUseScenarioTask = 0x37863328D6A1C331ull;         // (ped)
 constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;                // (ped, int ms; -1 for good)
 
 std::vector<Scene> g_scenes;
@@ -91,6 +94,11 @@ void Stop(const natives::Entity& ped) {
 
 bool Active(const natives::Entity& ped) {
   return ped.valid() && Call(kIsPedActiveInScenario, Args().E(ped).B(false)).cells[0] != 0;
+}
+
+bool HasTask(const natives::Entity& ped) {
+  if (!ped.valid()) return false;
+  return Call(kPedHasUseScenarioTask, Args().E(ped)).cells[0] != 0 || Call(kIsPedUsingAnyScenario, Args().E(ped).B(false)).cells[0] != 0;
 }
 
 }  // namespace gta6d::scenes

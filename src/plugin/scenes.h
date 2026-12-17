@@ -5,7 +5,7 @@
 // A ped told to start a scenario plays its clips where it stands, the way the game's own people do
 // (it sits down, dances, leans), until it is told to stop. That scenarios are the way to play the
 // game's animations from outside its scripts, and the list of them, are Kerosene's
-// (src/animations.cpp; see THIRD_PARTY_NOTICES.md). Play, Stop and Active call natives: on the
+// (src/animations.cpp; see THIRD_PARTY_NOTICES.md). Play, Stop, Active and HasTask call natives: on the
 // game's script thread only.
 
 #include <cstdint>
@@ -40,5 +40,7 @@ void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3],
 void Stop(const natives::Entity& ped);
 // The game says the ped is in a scenario.
 bool Active(const natives::Entity& ped);
+// The ped has a scenario's task: on its way in, or in it (a tell the game dropped leaves none).
+bool HasTask(const natives::Entity& ped);
 
 }  // namespace gta6d::scenes

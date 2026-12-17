@@ -531,6 +531,7 @@ void DirectorUi::RecastActor(int item_id, const SoldierKind& kind) {
   const std::string name = actor->name;
   if (Item* edit = doc_->EditItem(item_id, "Recast actor")) {
     edit->kit = kind.kit;
+    edit->outfit = 0;   // another model's looks: the new one keeps its own first look (core/first_look.h)
     if (!marked) {
       for (int i = 0; i < 3; ++i) edit->position[i] = feet[i];
       edit->marked = true;

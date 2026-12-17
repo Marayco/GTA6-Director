@@ -10,6 +10,9 @@
 // seat in it is told at a seat over the actor's mark first and the others in place, each way is
 // given the time it takes, and then the other way is tried; the way that worked is remembered for
 // the scene, and one that takes neither way (a woman's scene on a man) is given up.
+//
+// The game also drops a tell now and then (the ped has no task half a second later): it is told again in place,
+// straight in. And a scene that played is watched while its clip lasts: let go by the game, it is told again.
 
 #include <cstdint>
 #include <string_view>
@@ -18,7 +21,7 @@ namespace gta6d {
 
 enum class SceneWay { None, InPlace, AtSeat };
 
-// One actor's scene on its way in.
+// One actor's scene on its way in, and while it plays.
 struct SceneStart {
   uint32_t scene = 0;              // the one wished
   SceneWay way = SceneWay::None;   // how it was told last
@@ -27,6 +30,11 @@ struct SceneStart {
   uint64_t told_ms = 0;
   bool settled = false;            // it plays, or it was given up
   bool failed = false;             // given up: the game took it neither way
+  int tells = 0;                   // how often it was told this way, since it last played
+  bool straight = false;           // told again: straight into the scene, without its way in
+  bool lost = false;               // the game holds nothing of it (no task, not in it)
+  uint64_t lost_ms = 0;            // since then
+  int lost_times = 0;              // how often it was told again after the game let it go
 };
 
 enum class SceneStep { Nothing, TellInPlace, TellAtSeat, GiveUp };
@@ -46,11 +54,36 @@ inline bool SceneIsForASeat(std::string_view name) {
   return false;
 }
 
-// What to do now for an actor who is to play `wanted` (not 0). `active`: the game says its ped is in
-// a scenario. `known`: the way that worked for this scene before (None when it was not played yet).
-// `for_seat`: its name says it is made for a seat.
-inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, SceneWay known, bool for_seat,
-                               uint64_t now_ms) {
+// A scene the game took holds its task at once (PED_HAS_USE_SCENARIO_TASK), long before its way in is over, and lets go
+// of it for a moment now and then on its way (2026-12-17: 0.2 to 0.7 s told straight in, up to 1 s on a lean's way in).
+// One that stays without it was dropped, and is told again, straight in: in place by then, or at once once the world
+// stands (no time passes there, and one dropped as the world stood never comes back by itself). 2026-12-17, a film's
+// Actors 1 and 4: "Lean Railing Front Drink Drunk" and "Lean Railing On Right Cellphone" told while the film
+// stood were dropped when the world stood again before they leaned, time after time.
+inline constexpr uint64_t kTaskShowsMs = 500;      // standing: the half second of the world a tell is given
+inline constexpr uint64_t kDroppedForMs = 1500;    // running: without the task this long
+// Actor 1's lean (holding a rifle, a zombie a step away) was taken at the third tell, and at the fifth: some
+// scenes are taken only now and then, so they are asked for a good while (about 45 s of the world running).
+inline constexpr int kMostTells = 30;
+// A scene that played and that the game let go of (the ped has neither the task nor the scene) for this long while
+// the world runs, or at once while it stands, is told again, straight in: a scene clip plays until its end.
+inline constexpr uint64_t kLostForMs = 2500;
+inline constexpr int kMostLosses = 12;
+
+// What to do now for an actor who is to play `wanted` (not 0). `active`: the game says its ped is in a scenario.
+// `has_task`: it has the task of one (on its way in, or in it). `stands`: the world's time stands now and no moment of
+// it is being let run. `known`: the way that worked for this scene before (None when it was not played yet).
+// `for_seat`: its name says it is made for a seat. After a TellInPlace or TellAtSeat, `straight` says whether to tell
+// it without its way in.
+inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, bool has_task, bool stands, SceneWay known,
+                               bool for_seat, uint64_t now_ms) {
+  const auto tell_again = [&](SceneWay way) {
+    start->way = way;
+    start->straight = true;
+    start->told_ms = now_ms;
+    start->lost = false;
+    return way == SceneWay::AtSeat ? SceneStep::TellAtSeat : SceneStep::TellInPlace;
+  };
   if (start->scene != wanted) {
     *start = SceneStart{};
     start->scene = wanted;
@@ -58,24 +91,74 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
     start->way = seat_first ? SceneWay::AtSeat : SceneWay::InPlace;
     (start->way == SceneWay::AtSeat ? start->tried_seat : start->tried_place) = true;
     start->told_ms = now_ms;
+    start->tells = 1;
     return start->way == SceneWay::AtSeat ? SceneStep::TellAtSeat : SceneStep::TellInPlace;
   }
-  if (start->settled) return SceneStep::Nothing;
+  if (start->failed) return SceneStep::Nothing;
+  // Since when the game has held nothing of it.
+  if (active || has_task) {
+    start->lost = false;
+  } else if (!start->lost) {
+    start->lost = true;
+    start->lost_ms = now_ms;
+  }
+  const uint64_t without = start->lost ? now_ms - start->lost_ms : 0;
+  if (start->settled) {
+    // It plays: told again when the game let it go.
+    if (!start->lost || (!stands && without < kLostForMs)) return SceneStep::Nothing;
+    if (start->lost_times >= kMostLosses) {
+      start->failed = true;
+      start->way = SceneWay::None;
+      return SceneStep::GiveUp;
+    }
+    ++start->lost_times;
+    start->settled = false;
+    start->tells = 1;
+    return tell_again(start->way);
+  }
   if (active) {
     start->settled = true;
     return SceneStep::Nothing;
   }
-  if (now_ms - start->told_ms < (start->way == SceneWay::AtSeat ? kSeatTakesMs : kPlaceTakesMs)) return SceneStep::Nothing;
+  const uint64_t waited = now_ms - start->told_ms;
+  // Dropped in place: told again there, a few times, before anything else is tried.
+  const bool dropped = start->lost && (stands ? waited >= kTaskShowsMs : without >= kDroppedForMs);
+  if (start->way == SceneWay::InPlace && dropped) {
+    if (start->tells < kMostTells) {
+      ++start->tells;
+      return tell_again(SceneWay::InPlace);
+    }
+    // A lean is no seat (told at one it hung 0.45 m up, leaning on nothing): only a scene made for one goes there.
+    if (for_seat && !start->tried_seat) {
+      start->tried_seat = true;
+      start->tells = 1;
+      start->straight = false;
+      start->way = SceneWay::AtSeat;
+      start->told_ms = now_ms;
+      start->lost = false;
+      return SceneStep::TellAtSeat;
+    }
+    start->settled = true;
+    start->failed = true;
+    start->way = SceneWay::None;
+    return SceneStep::GiveUp;
+  }
+  if (waited < (start->way == SceneWay::AtSeat ? kSeatTakesMs : kPlaceTakesMs)) return SceneStep::Nothing;
+  // Held all that time and never played: a seat of a scene whose name does not say so, or the other way round.
   if (!start->tried_seat) {
     start->tried_seat = true;
     start->way = SceneWay::AtSeat;
     start->told_ms = now_ms;
+    start->tells = 1;
+    start->lost = false;
     return SceneStep::TellAtSeat;
   }
   if (!start->tried_place) {
     start->tried_place = true;
     start->way = SceneWay::InPlace;
     start->told_ms = now_ms;
+    start->tells = 1;
+    start->lost = false;
     return SceneStep::TellInPlace;
   }
   start->settled = true;
@@ -88,9 +171,14 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
 // clip's first frames, or the person plays it by hand from the browser. Told anywhere else (the playhead put
 // inside the clip, paused there, played on from its middle) the ped goes straight into the scene: a scene put
 // back to its start each time the playhead moved in it looked like several animations. Frames of the film.
+// A clip the film opens on (it starts in the film's first 45 frames) has no way in either: its actor is in the scene
+// from the film's first frame, as a clip editor holds an actor in its first clip's pose before it starts (T6Iris).
+// The person's leans by a car began 15 frames in, and their way in took the actors 9 s: the drink and the phone came
+// out, and they leaned only then.
 inline constexpr int kEnterWithinFrames = 45;
-inline bool SceneEnters(bool by_hand, bool film_plays, int frames_into_clip) {
+inline bool SceneEnters(bool by_hand, bool film_plays, int frames_into_clip, int clip_start = kEnterWithinFrames + 1) {
   if (by_hand) return true;
+  if (clip_start <= kEnterWithinFrames) return false;
   return film_plays && frames_into_clip >= 0 && frames_into_clip <= kEnterWithinFrames;
 }
 
