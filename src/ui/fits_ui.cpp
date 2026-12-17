@@ -237,6 +237,7 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
     clip.start = doc_->playhead();
     clip.length = std::max(1, static_cast<int>(std::lround(kFitSceneSeconds * static_cast<float>(fps))));
     clip.label = path;
+    clip.to_end = true;   // until his next clip or the film's end, growing with the film
     index = PlaceClip(&clips, clip, doc_->shot().length);
   }
   if (index < 0) {

@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "core/act_clips.h"
 #include "core/anim_names.h"
 #include "core/performance.h"
 #include "ui/director_ui.h"
@@ -104,12 +105,17 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
   const Clip& clip = actor->clips[static_cast<size_t>(index)];
   // A scene is the game's own to play, at the world's pace and from its way in: the film keeps when
   // it starts and when it ends, and there is no speed, direction or moment of it to choose.
-  if (IsScenePath(clip.label)) {
+  if (IsScenePath(clip.label) || IsActPath(clip.label)) {
     Section("Timing", false);
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const std::string text = TitleOf(clip.label) + ", " + Format("%.1f s", static_cast<double>(clip.length) / fps) +
-                             ". The game plays a scene at its own pace: " + name +
-                             " goes into it where the clip starts and out of it where the clip ends.";
+    const std::string text =
+        TitleOf(clip.label) + ", " + Format("%.1f s", static_cast<double>(clip.length) / fps) +
+        (IsActPath(clip.label) ? ". The game plays an act for two as it goes: the two go into it where the clip starts, and are "
+                                 "back on their marks where it ends."
+         : clip.to_end         ? ". The game plays a scene at its own pace: " + name +
+                                     " goes into it where the clip starts and stays in it until the film's end or the next clip."
+                               : ". The game plays a scene at its own pace: " + name +
+                                     " goes into it where the clip starts and out of it where the clip ends.");
     Note(fonts_.caption, at.x, at.y, row_width_, text.c_str());
     ImGui::Dummy(ImVec2(row_width_, px(6)));
     return;

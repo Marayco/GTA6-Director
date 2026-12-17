@@ -1384,8 +1384,9 @@ class LabHost : public ui::Host {
       for (size_t c = 0; c < item.clips.size(); ++c) {
         const Clip& clip = item.clips[c];
         char timing[128];
-        std::snprintf(timing, sizeof(timing), ",\"speed\":%g,\"reverse\":%s,\"in\":%d,\"hold\":%s",
-                      static_cast<double>(clip.speed), clip.reverse ? "true" : "false", clip.in, clip.hold ? "true" : "false");
+        std::snprintf(timing, sizeof(timing), ",\"speed\":%g,\"reverse\":%s,\"in\":%d,\"hold\":%s,\"to_end\":%s",
+                      static_cast<double>(clip.speed), clip.reverse ? "true" : "false", clip.in, clip.hold ? "true" : "false",
+                      clip.to_end ? "true" : "false");
         out += std::string(c ? "," : "") + "{\"label\":\"" + protocol::Escape(clip.label) + "\",\"start\":" +
                std::to_string(clip.start) + ",\"length\":" + std::to_string(clip.length) + timing + "}";
       }

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "core/light_track.h"
+#include "core/performance.h"
 
 namespace gta6d {
 namespace {
@@ -491,6 +492,13 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
   }
   state_.revision = ++next_revision_;
   return true;
+}
+
+bool Document::KeepClipsToTheEnd() {
+  bool changed = false;
+  for (Shot& shot : state_.film.shots) changed = ::gta6d::KeepClipsToTheEnd(&shot) || changed;
+  if (changed) state_.revision = ++next_revision_;
+  return changed;
 }
 
 void Document::EndGesture() {

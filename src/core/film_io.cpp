@@ -294,6 +294,7 @@ Value ItemValue(const Item& item) {
     if (clip.reverse) entry.Set("reverse", Value::Bool(true));
     if (clip.in > 0) entry.Set("in", Value::Number(clip.in));
     if (clip.hold) entry.Set("hold", Value::Bool(true));
+    if (clip.to_end) entry.Set("to_end", Value::Bool(true));
     clips.Push(std::move(entry));
   }
   out.Set("clips", std::move(clips));
@@ -497,6 +498,7 @@ Clip ReadClip(const Value& object) {
   clip.reverse = BoolField(object, "reverse", defaults.reverse);
   clip.in = std::max(0, IntField(object, "in", defaults.in));
   clip.hold = BoolField(object, "hold", defaults.hold);
+  clip.to_end = BoolField(object, "to_end", defaults.to_end);
   return clip;
 }
 

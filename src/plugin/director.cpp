@@ -23,6 +23,7 @@
 #include "core/anim_names.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/act_clips.h"
 #include "core/duo_acts.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
@@ -458,6 +459,7 @@ struct Lease {
   bool act_leads = false;
   bool act_told = false;
   bool act_ending = false;
+  bool act_film = false;     // the act is a clip of the film's (core/act_clips.h), not one started by hand
   // The walk the game walks it on (KeepWalks): its index, how far along it the ped was sent off, and
   // how long it is. `landing`: the game was just told to stop walking it, and KeepCast sees whether it
   // stays where it stopped; `loose`: it does, a step or two from where the plan has it.
@@ -2154,7 +2156,8 @@ void RunTheWorldFor(float seconds, const char* why) {
 // in an act, a trip to a place (the world streams around the camera).
 bool PreviewRuns() {
   for (const auto& [item, lease] : g_leases) {
-    if ((lease.scene_hand != 0 && lease.scene_film == 0) || !lease.act.empty()) return true;
+    // An act of the film's (a clip) is the film's: it stands with it.
+    if ((lease.scene_hand != 0 && lease.scene_film == 0) || (!lease.act.empty() && !lease.act_film)) return true;
   }
   return travel::Get().going;
 }
@@ -2182,6 +2185,7 @@ void KeepWorld(float seconds) {
                                    : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
+  walker::WorldScale(speed);   // its walkers count the world's seconds
   // Read back each tick, not remembered: a floor another copy of the plugin could not give back (its jobs timed out
   // in a swap) is mended here.
   const uint32_t made = spawn::Get().entities;
@@ -2285,6 +2289,9 @@ constexpr int kCombatDisableFlee = 43;
 constexpr int kCombatUseCover = 102;
 constexpr uint64_t kTaskTurnPedToFaceEntity = 0xEEACAC53A52DC2BFull; // (ped, whom, -1 for good, 0, 0, 0)
 
+// How much of the world's time an act told while the world stands is let run: the two turn to each other, one falls.
+constexpr float kActPoseSeconds = 1.0f;
+
 void TellPart(DuoPart part, const natives::Entity& ped, const natives::Entity& other) {
   using natives::Args;
   using natives::Call;
@@ -2304,6 +2311,38 @@ void TellPart(DuoPart part, const natives::Entity& ped, const natives::Entity& o
 // theirs moved: put on a mark a ped stands still), and those of an act that was stopped stand on
 // their marks again. An act whose other actor is gone is over.
 void KeepActs() {
+  // The film's acts (clips, core/act_clips.h): an actor inside one is in it, one whose act's clip is over is back on its
+  // mark. An act started by hand ends when the film plays: it was only to be seen (it never ended before 2026-12-17,
+  // and the two stayed in it through every play).
+  const std::map<int, ActPart> film_acts = ActsAt(g_doc->shot(), static_cast<double>(g_doc->scene_frame()));
+  for (auto& [item_id, lease] : g_leases) {
+    const auto part = film_acts.find(item_id);
+    if (part != film_acts.end()) {
+      if (!lease.act_film || lease.act != part->second.id || lease.act_partner != part->second.partner ||
+          lease.act_leads != part->second.leads) {
+        lease.act = part->second.id;
+        lease.act_partner = part->second.partner;
+        lease.act_leads = part->second.leads;
+        lease.act_told = false;
+        lease.act_ending = false;
+        lease.act_film = true;
+        lease.scene_hand = 0;
+        log::Pass("act: actor %d %s \"%s\" with actor %d at frame %d", item_id, part->second.leads ? "leads" : "follows",
+                  part->second.id.c_str(), part->second.partner, g_doc->scene_frame());
+      }
+    } else if (lease.act_film) {
+      lease.act_film = false;
+      if (!lease.act.empty()) {
+        lease.act.clear();
+        lease.act_ending = true;
+        log::Pass("act: actor %d's act is over at frame %d, back on its mark", item_id, g_doc->scene_frame());
+      }
+    } else if (!lease.act.empty() && g_doc->playing()) {
+      lease.act.clear();
+      lease.act_ending = true;
+      log::Pass("act: actor %d's act started by hand ends: the film plays", item_id);
+    }
+  }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const bool there = actors::Find(lease.actor, &actor) && actor.there;
@@ -2331,6 +2370,8 @@ void KeepActs() {
     if (!act || !actors::Find(other.actor, &partner) || !partner.there) continue;
     TellPart(lease.act_leads ? act->first : act->second, actor.ped, partner.ped);
     lease.act_told = true;
+    // Told while the world stands (the playhead put inside its clip): the world runs a moment so the two take it up.
+    if (lease.act_film) RunTheWorldFor(kActPoseSeconds, "an act told while it stands is taken up");
   }
 }
 
@@ -3281,6 +3322,7 @@ void Tick(float seconds) {
   if (g_doc) HoldForTheFilmsScene();
   population::Step(static_cast<double>(GetTickCount64()) / 1000.0);
   if (!g_doc) return;
+  g_doc->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film, the editor up or not
   walker::Hold(g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial()));
   KeepWorld(seconds);
   if (g_doc->playing()) g_doc->Advance(seconds);
@@ -4620,6 +4662,7 @@ void FlightEnded(bool for_a_recording) {
       [for_a_recording] {
         if (g_told_speed != 1.0f) game::TimeScale(1.0f);
         g_told_speed = 1.0f;
+        walker::WorldScale(1.0f);
         GiveTheStepBack();
         if (g_player_hidden) game::Ghost(game::Player(), false);
         g_player_hidden = false;
@@ -4640,6 +4683,7 @@ void FlightEnded(bool for_a_recording) {
     if (fly::Get().flying) return;
     game::TimeScale(1.0f);
     g_told_speed = 1.0f;
+    walker::WorldScale(1.0f);
   });
 }
 

@@ -247,7 +247,8 @@ bool SameClips(const std::vector<Clip>& a, const std::vector<Clip>& b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].start != b[i].start || a[i].length != b[i].length || a[i].label != b[i].label ||
-        a[i].speed != b[i].speed || a[i].reverse != b[i].reverse || a[i].in != b[i].in || a[i].hold != b[i].hold) {
+        a[i].speed != b[i].speed || a[i].reverse != b[i].reverse || a[i].in != b[i].in || a[i].hold != b[i].hold ||
+        a[i].to_end != b[i].to_end) {
       return false;
     }
   }

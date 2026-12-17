@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <mutex>
 
 #include "core/game_walk.h"
@@ -102,6 +103,7 @@ constexpr float kJumpStepMetres = 3.0f;
 constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 
 std::mutex g_mutex;
+std::atomic<float> g_world_scale{1.0f};   // WorldScale
 std::vector<Going> g_going;
 bool g_hold = false;            // Hold: a paused or frozen film holds its walkers where they are
 bool g_keep = true;             // Keep: walkers are shifted onto their plans
@@ -125,6 +127,8 @@ void Tell(const natives::Entity& ped, const WalkPoint& point, float ratio) {
 }
 
 void Step(float seconds) {
+  // The world's seconds: its walkers go at its pace (WorldScale).
+  seconds *= std::clamp(g_world_scale.load(std::memory_order_relaxed), 0.0f, 4.0f);
   std::lock_guard<std::mutex> lock(g_mutex);
   for (size_t i = 0; i < g_going.size();) {
     Going& going = g_going[i];
@@ -374,6 +378,8 @@ Going* Find(uint64_t actor) {
 }  // namespace
 
 void Init() { script_tick::AddFrame(&Step); }
+
+void WorldScale(float scale) { g_world_scale.store(std::isfinite(scale) ? scale : 1.0f, std::memory_order_relaxed); }
 
 void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPoint& from, float heading) {
   if (points.empty()) return;

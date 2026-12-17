@@ -19,14 +19,20 @@ namespace gta6d {
 
 // Puts a clip among an item's clips. They stay in the order of their starts and never overlap:
 // a clip that would begin inside another begins where that one ends, and it is cut short where
-// the next begins or the shot ends. Returns its index, or -1 when there is no room for a frame of
-// it or it has no label.
+// the next begins or the shot ends. One that begins inside a clip lasting to the end (Clip::to_end)
+// cuts that one short instead. A clip lasting to the end is as long as it may be. Returns its index,
+// or -1 when there is no room for a frame of it or it has no label.
 int PlaceClip(std::vector<Clip>* clips, Clip clip, int shot_length);
+// Clips lasting to the end (Clip::to_end) end where the next clip begins or the shot ends. True when
+// one changed. KeepClipsToTheEnd does it for every item of a shot.
+bool ClipsToTheEnd(std::vector<Clip>* clips, int shot_length);
+bool KeepClipsToTheEnd(Shot* shot);
 // Moves clip `index` to begin at `start`, by the same rules; where it finds no room it stays.
 // Returns its index afterwards, -1 when there is no such clip.
 int MoveClip(std::vector<Clip>* clips, int index, int start, int shot_length);
 // Gives clip `index` a new length: a frame at least, and no further than the next clip or the
-// end of the shot. False when there is no such clip or its length stays as it is.
+// end of the shot; made to reach the shot's end it lasts to the end (Clip::to_end), else it does not.
+// False when there is no such clip or its length stays as it is.
 bool ResizeClip(std::vector<Clip>* clips, int index, int length, int shot_length);
 // The clip the time is inside of (from its start up to, not including, its end), -1 when none.
 // An authored death overrides the remainder of a walk until the next authored action.

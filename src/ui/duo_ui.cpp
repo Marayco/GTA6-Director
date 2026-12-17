@@ -9,7 +9,10 @@
 #include <string>
 #include <vector>
 
+#include "core/act_clips.h"
 #include "core/duo_acts.h"
+#include "core/performance.h"
+#include "core/timecode.h"
 #include "core/duo_list.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -35,7 +38,46 @@ std::string ActRow(const DuoAct& act, const std::string& first, const std::strin
   return act.name;
 }
 
+// How long an act's clip is when it is put on the timeline: drag its end for longer.
+constexpr float kActSeconds = 6.0f;
+
 }  // namespace
+
+// The act on the row of the one who leads it, at the playhead, in one undo step (core/act_clips.h): the film plays
+// it there, and both are back on their marks after it.
+void DirectorUi::PutActOnTimeline(int first, int second, const std::string& id) {
+  const Item* a = ActorOf(doc_->shot(), first);
+  const Item* b = ActorOf(doc_->shot(), second);
+  const DuoAct* act = FindDuoAct(id);
+  if (!a || !b || !act) return;
+  const int fps = std::max(1, doc_->film().fps);
+  Clip clip;
+  clip.start = doc_->playhead();
+  clip.length = std::max(1, static_cast<int>(std::lround(kActSeconds * static_cast<float>(fps))));
+  clip.label = ActClipLabel(id, second);
+  std::vector<Clip> clips = a->clips;
+  const int index = PlaceClip(&clips, clip, doc_->shot().length);
+  if (index < 0) {
+    Notify("There is no room on " + a->name + "'s track at the playhead. Move the playhead, or make the film longer.", 2);
+    return;
+  }
+  const std::string a_name = a->name, b_name = b->name;
+  const int placed = clips[static_cast<size_t>(index)].start;
+  if (Item* edit = doc_->EditItem(first, std::string("Add ") + act->name)) edit->clips = std::move(clips);
+  // An act going on by hand between them is over: the film's takes its place.
+  if (!host_->DuoActOf(first).empty()) host_->StageDuoStop(first);
+  if (!host_->DuoActOf(second).empty()) host_->StageDuoStop(second);
+  clip_item_ = first;
+  clip_index_ = index;
+  clip_last_ = -1;
+  clip_focus_ = true;
+  walk_focus_ = false;
+  drive_focus_ = false;
+  panels_.timeline = true;
+  Notify(DuoActTip(*act, a_name, b_name) + ", from " + FormatTimecode(placed, fps) + " on " + a_name +
+             "'s track. Drag its ends to time it.",
+         1);
+}
 
 int DirectorUi::DuoOther(int item_id) const {
   if (picks_.size() != 2 || !picks_.count(item_id)) return 0;
@@ -97,7 +139,9 @@ void DirectorUi::DuoRows(int first, int second) {
   const ActorInfo* b_here = ActorInfoOf(second);
   const uint64_t a_ped = a_here ? a_here->id : 0, b_ped = b_here ? b_here->id : 0;
   const bool scenes = (a_ped && host_->Performing(a_ped)) || (b_ped && host_->Performing(b_ped));
-  if (!now.empty() || scenes) {
+  // An act of the film's (its clip under the playhead) is the timeline's to end: only one started by hand is stopped here.
+  const bool film_act = ActsAt(doc_->shot(), static_cast<double>(doc_->playhead())).count(first) > 0;
+  if ((!now.empty() && !film_act) || scenes) {
     if (MenuRow(now.empty() ? "Stop: they stand again" : "Stop: back on their marks")) {
       if (!now.empty()) host_->StageDuoStop(first);
       if (a_ped) host_->StageStop(a_ped);
@@ -113,13 +157,10 @@ void DirectorUi::DuoRows(int first, int second) {
       ImGui::PushID(act.id);
       const bool playing = together && now == act.id;
       if (act.first == act.second) {
-        if (MenuRow(act.name, nullptr, playing, both)) {
-          host_->StageDuoAct(first, second, act.id);
-          Notify(DuoActTip(act, a_name, b_name) + ".");
-        }
+        if (MenuRow(act.name, nullptr, playing, both)) PutActOnTimeline(first, second, act.id);
         NoteBox(std::string("duo-act:") + act.id);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-          Tooltip(both ? DuoActTip(act, a_name, b_name) : "Both actors must be in the game", {});
+          Tooltip(both ? DuoActTip(act, a_name, b_name) + ", on the timeline from the playhead" : "Both actors must be in the game", {});
         }
       } else if (BeginMenuRow(act.name, both)) {
         for (int turn = 0; turn < 2; ++turn) {
@@ -127,11 +168,12 @@ void DirectorUi::DuoRows(int first, int second) {
           ImGui::PushID(turn);
           if (MenuRow(ActRow(act, swapped ? b_name : a_name, swapped ? a_name : b_name).c_str(), nullptr,
                       playing && leads != swapped)) {
-            host_->StageDuoAct(swapped ? second : first, swapped ? first : second, act.id);
-            Notify(DuoActTip(act, swapped ? b_name : a_name, swapped ? a_name : b_name) + ".");
+            PutActOnTimeline(swapped ? second : first, swapped ? first : second, act.id);
           }
           NoteBox(std::string("duo-act:") + act.id + (swapped ? ":2" : ":1"));
-          if (ImGui::IsItemHovered()) Tooltip(DuoActTip(act, swapped ? b_name : a_name, swapped ? a_name : b_name), {});
+          if (ImGui::IsItemHovered()) {
+            Tooltip(DuoActTip(act, swapped ? b_name : a_name, swapped ? a_name : b_name) + ", on the timeline from the playhead", {});
+          }
           ImGui::PopID();
         }
         ImGui::EndMenu();

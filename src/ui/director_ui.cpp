@@ -796,6 +796,7 @@ void DirectorUi::AddClip(int item_id, const StageCue& cue, int start) {
   clip.start = start >= 0 ? start : doc_->playhead();
   clip.length = std::max(1, static_cast<int>(std::lround((cue.seconds > 0 ? cue.seconds : 2.0f) * static_cast<float>(fps))));
   clip.label = cue.name;
+  clip.to_end = cue.to_end;
   // Tried on a copy first: an undo step is made only when it finds room.
   std::vector<Clip> clips = actor->clips;
   const int index = PlaceClip(&clips, clip, doc_->shot().length);
@@ -2096,6 +2097,7 @@ void DirectorUi::RowPlate(ImDrawList* list, ImVec2 min, ImVec2 max, bool selecte
 void DirectorUi::Frame(const FrameInput& input) {
   in_ = &input;
   scrubbing_ = false;
+  doc_->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film
   EndPlayerViewLook();
   if (input.recording && !was_recording_) LetGoForATake();   // record_question.cpp
   was_recording_ = input.recording;

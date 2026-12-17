@@ -19,10 +19,15 @@ struct Timed {
 int PlaceClip(std::vector<Clip>* clips, Clip clip, int shot_length) {
   if (!clips || clip.label.empty() || shot_length < 1) return -1;
   int start = std::max(0, std::min(clip.start, shot_length - 1));
+  // Inside a clip lasting to the end, past its first frame: that one ends here. Tried on a copy, kept when it finds room.
+  std::vector<Clip> cut = *clips;
+  for (Clip& other : cut) {
+    if (other.to_end && other.start < start && start < End(other)) other.length = start - other.start;
+  }
   // Inside another clip, it begins where that one ends; that may be inside the next again.
   for (bool moved = true; moved;) {
     moved = false;
-    for (const Clip& other : *clips) {
+    for (const Clip& other : cut) {
       if (other.start <= start && start < End(other)) {
         start = End(other);
         moved = true;
@@ -30,11 +35,12 @@ int PlaceClip(std::vector<Clip>* clips, Clip clip, int shot_length) {
     }
   }
   int limit = shot_length;
-  for (const Clip& other : *clips) {
+  for (const Clip& other : cut) {
     if (other.start >= start) limit = std::min(limit, other.start);
   }
-  const int length = std::min(std::max(1, clip.length), limit - start);
+  const int length = clip.to_end ? limit - start : std::min(std::max(1, clip.length), limit - start);
   if (length < 1) return -1;
+  *clips = std::move(cut);
   clip.start = start;
   clip.length = length;
   const auto at = std::upper_bound(clips->begin(), clips->end(), clip,
@@ -65,9 +71,37 @@ bool ResizeClip(std::vector<Clip>* clips, int index, int length, int shot_length
     if (&other != &clip && other.start >= clip.start) limit = std::min(limit, other.start);
   }
   const int wanted = std::max(1, std::min(length, limit - clip.start));
-  if (wanted == clip.length) return false;
+  // Up to the film's end it lasts to the end and grows with the film; up to the next clip it only touches that one.
+  const bool to_end = limit == shot_length && wanted == limit - clip.start;
+  if (wanted == clip.length && to_end == clip.to_end) return false;
   clip.length = wanted;
+  clip.to_end = to_end;
   return true;
+}
+
+bool ClipsToTheEnd(std::vector<Clip>* clips, int shot_length) {
+  if (!clips) return false;
+  bool changed = false;
+  for (Clip& clip : *clips) {
+    if (!clip.to_end) continue;
+    int limit = shot_length;
+    for (const Clip& other : *clips) {
+      if (&other != &clip && other.start > clip.start) limit = std::min(limit, other.start);
+    }
+    const int length = std::max(1, limit - clip.start);
+    if (length != clip.length) {
+      clip.length = length;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool KeepClipsToTheEnd(Shot* shot) {
+  if (!shot) return false;
+  bool changed = false;
+  for (Item& item : shot->items) changed = ClipsToTheEnd(&item.clips, shot->length) || changed;
+  return changed;
 }
 
 bool DeathClip(const Clip& clip) {

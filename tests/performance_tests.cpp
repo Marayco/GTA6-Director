@@ -75,6 +75,61 @@ void PlacingKeepsOrderAndNeverOverlaps() {
   CHECK_EQ(two[1].length, 30);
 }
 
+// An actor stopped playing its scene. Its scene was six
+// seconds, cut at the end of a film of 600 frames, and the film grew to 1014 after. A scene lasts to the end now.
+void ScenesLastToTheEnd() {
+  Clip scene = Make(378, 360, "Scenes/Smoke & Drink/Lean Railing Front Drink Drunk (Female, Male)");
+  scene.to_end = true;
+  std::vector<Clip> clips;
+  CHECK_EQ(PlaceClip(&clips, scene, 600), 0);
+  CHECK_EQ(clips[0].length, 222);
+  // The film grows: so does the scene.
+  CHECK(ClipsToTheEnd(&clips, 1014));
+  CHECK_EQ(clips[0].length, 636);
+  CHECK(!ClipsToTheEnd(&clips, 1014));
+  // Moved to the film's start it still lasts to its end.
+  CHECK_EQ(MoveClip(&clips, 0, 15, 1014), 0);
+  CHECK_EQ(clips[0].start, 15);
+  CHECK_EQ(clips[0].length, 999);
+  // A clip put inside it cuts it there, and the scene ends where that one begins.
+  CHECK_EQ(PlaceClip(&clips, Make(500, 60, "Kneel"), 1014), 1);
+  CHECK_EQ(clips[0].length, 485);
+  CHECK(clips[0].to_end);
+  // That one moved away again, the scene runs to it, or to the end once it is gone.
+  CHECK_EQ(MoveClip(&clips, 1, 800, 1014), 1);
+  CHECK(ClipsToTheEnd(&clips, 1014));
+  CHECK_EQ(clips[0].length, 785);
+  clips.pop_back();
+  CHECK(ClipsToTheEnd(&clips, 1014));
+  CHECK_EQ(clips[0].length, 999);
+  // The film made shorter cuts it.
+  CHECK(ClipsToTheEnd(&clips, 600));
+  CHECK_EQ(clips[0].length, 585);
+  // Its end dragged short of the film's end: it keeps that length; dragged to the end again, it lasts to it.
+  CHECK(ResizeClip(&clips, 0, 300, 600));
+  CHECK(!clips[0].to_end);
+  CHECK(!ClipsToTheEnd(&clips, 1014));
+  CHECK_EQ(clips[0].length, 300);
+  CHECK(ResizeClip(&clips, 0, 2000, 1014));
+  CHECK(clips[0].to_end);
+  CHECK_EQ(clips[0].length, 999);
+  // A plain clip is as long as it was given.
+  std::vector<Clip> plain;
+  PlaceClip(&plain, Make(0, 60, "Kneel"), 600);
+  CHECK(!ClipsToTheEnd(&plain, 1000));
+  CHECK_EQ(plain[0].length, 60);
+  // In a shot: every actor's.
+  Shot shot;
+  shot.length = 900;
+  Item actor;
+  actor.clips = {scene};
+  actor.clips[0].start = 0;
+  actor.clips[0].length = 10;
+  shot.items.push_back(actor);
+  CHECK(KeepClipsToTheEnd(&shot));
+  CHECK_EQ(shot.items[0].clips[0].length, 900);
+}
+
 void PlacingIsRefusedWithoutRoomOrLabel() {
   std::vector<Clip> clips;
   CHECK_EQ(PlaceClip(&clips, Make(0, 10, ""), 600), -1);
@@ -984,6 +1039,7 @@ int main() {
   AClipAtASlowerRateIsPosedAtItsOwnMoment();
   DeathSupersedesAnOverlappingStride();
   PlacingKeepsOrderAndNeverOverlaps();
+  ScenesLastToTheEnd();
   PlacingIsRefusedWithoutRoomOrLabel();
   MovingAndResizing();
   ClipAtTime();

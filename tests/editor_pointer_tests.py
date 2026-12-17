@@ -2995,17 +2995,19 @@ def test_two_actors_together() -> None:
     last = named(listed, "duo-group:3")
     check("and the list is inside the picture", last[2] > last[0] and last[3] <= height and last[2] <= width)
 
+    # An act started at once never ended; it is a clip on the timeline now (core/act_clips.h).
     choose_fight = f"{open_list}; move {middle_of(fight)}; down; up; wait; wait"
     fought = lab(choose_fight, state="actor-duo")
-    duo = fought.get("duo") or {}
-    check("Fight has the two fight, and the film is as it was",
-          duo.get("act") == "fight" and {duo.get("first"), duo.get("second")} == {a, b} and fought.get("undo") == start.get("undo"))
+    clips_of = lambda result, who: next((one.get("clips", []) for one in actors(result) if one.get("id") == who), [])
+    acts_of = lambda result, who: [clip for clip in clips_of(result, who) if clip.get("label", "").startswith("Acts/")]
+    lead = b if acts_of(fought, b) else a   # the one the Actor page shows
+    put = acts_of(fought, lead)
+    check("Fight puts a clip of it on the track of the actor the page shows, at the playhead, as one step",
+          len(put) == 1 and put[0].get("label") == f"Acts/fight/{a if lead == b else b}" and put[0].get("start") == fought.get("playhead")
+          and put[0].get("length", 0) > 0 and fought.get("undo") == "Add Fight" and not acts_of(fought, a if lead == b else b)
+          and (fought.get("duo") or {}).get("act", "") == "")
     reopened = lab(f"{choose_fight}; move {middle_of(row)}; down; up; wait; wait", state="actor-duo")
-    stop = named(reopened, "duo:stop")
-    check("while they fight the list begins with Stop", stop[2] > stop[0] and stop[3] <= named(reopened, "duo-act:fight")[1])
-    stopped = lab(f"{choose_fight}; move {middle_of(row)}; down; up; wait; wait; move {middle_of(stop)}; down; up; wait; wait",
-                  state="actor-duo")
-    check("and Stop ends it", (stopped.get("duo") or {}).get("act") == "")
+    check("an act of the film's is no act to stop from the list", named(reopened, "duo:stop")[2] == 0)
 
     # An act with two parts asks who does what: a row each way.
     open_attack = f"{open_list}; move {middle_of(attack)}; wait; wait; wait"
@@ -3013,11 +3015,16 @@ def test_two_actors_together() -> None:
     one_way, other_way = named(ways, "duo-act:attack:1"), named(ways, "duo-act:attack:2")
     check("Attack opens a row for each way round, inside the picture",
           one_way[2] > one_way[0] and other_way[1] >= one_way[3] and other_way[2] <= width and one_way[0] >= 0)
-    led = (lab(f"{open_attack}; move {middle_of(one_way)}; wait; down; up; wait; wait", state="actor-duo").get("duo") or {})
-    turned = (lab(f"{open_attack}; move {middle_of(other_way)}; wait; down; up; wait; wait", state="actor-duo").get("duo") or {})
+    led = lab(f"{open_attack}; move {middle_of(one_way)}; wait; down; up; wait; wait", state="actor-duo")
+    turned = lab(f"{open_attack}; move {middle_of(other_way)}; wait; down; up; wait; wait", state="actor-duo")
+    attacks = lambda result: {one.get("id"): [clip.get("label") for clip in one.get("clips", []) if clip.get("label", "").startswith("Acts/")]
+                              for one in actors(result)}
+    one_side, other_side = attacks(led), attacks(turned)
+    first = b if one_side.get(b) else a
+    second = a if first == b else b
     check("the first row has the actor the page shows attack the other, the second the other way round",
-          led.get("act") == "attack" and turned.get("act") == "attack" and led.get("first") == turned.get("second")
-          and led.get("second") == turned.get("first") and {led.get("first"), led.get("second")} == {a, b})
+          one_side.get(first) == [f"Acts/attack/{second}"] and not one_side.get(second)
+          and other_side.get(second) == [f"Acts/attack/{first}"] and not other_side.get(first))
 
     # A scene for two: the two are put beside each other on their line, turned the same way, in one
     # undo step, and each is told its half.

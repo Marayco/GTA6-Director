@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 
+#include "core/act_clips.h"
 #include "core/anim_names.h"
 #include "core/clip_fit.h"
 #include "imgui_internal.h"
@@ -73,6 +74,18 @@ void DirectorUi::RefreshClips() {
 }
 
 std::string DirectorUi::TitleOf(const std::string& label) {
+  // An act of two (core/act_clips.h): what the actor does to whom.
+  if (IsActPath(label)) {
+    std::string id;
+    int partner = 0;
+    std::string name;
+    if (ParseActClip(label, &id, &partner)) {
+      for (const Item& item : doc_->shot().items) {
+        if (item.id == partner) name = item.name;
+      }
+    }
+    return ActClipTitle(label, name);
+  }
   // Made again when the host gave a new whole list (while the browser is open); kept after it closes.
   if (anims_all_ && clip_titles_for_ != anims_version_) {
     clip_titles_for_ = anims_version_;
@@ -203,6 +216,8 @@ void DirectorUi::PutClipOnTimeline(const AnimInfo& clip, int start) {
   // A scene has no length of its own: it plays until it is stopped. It starts with room for its way
   // in and a little of it, and is made as long as it should be on the timeline.
   if (cue.seconds <= 0 && IsScenePath(clip.name)) cue.seconds = kSceneSeconds;
+  // It lasts until the actor's next clip or the film's end, and grows with the film (Clip::to_end).
+  cue.to_end = IsScenePath(clip.name);
   cue.loops = ClipLoops(clip.name);
   AddClip(actor->id, cue, start);
 }

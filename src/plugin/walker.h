@@ -47,6 +47,10 @@ struct State {
 
 // Adds the walker's step to the script tick. Before script_tick::Install.
 void Init();
+// The game's time scale (director.cpp KeepWorld): the walker counts the world's seconds, not the wall's. At a film
+// played at 0.25x it counted the wall's, found every walker four times too slow, and played its legs faster, pushed
+// it and turned it four times too fast.
+void WorldScale(float scale);
 // Sends an actor's ped along the points at `speed` metres a second. `from` and `heading` (radians)
 // are where the plan has it: a ped that stands far from there, or faces quite another way, is put
 // there first (core/game_walk.h StaysWhereItStopped). Whatever it was doing ends.

@@ -251,6 +251,7 @@ struct StageCue {
   std::string name;
   float seconds = 0;          // how long it plays once through; 0 when not known
   bool loops = true;          // it starts over until it is stopped
+  bool to_end = false;        // its clip lasts until the actor's next one or the film's end (a scene)
 };
 
 // The booth of the catalog (Host::BoothState): where a kind of soldier is shown before it is chosen.
@@ -1867,7 +1868,8 @@ class DirectorUi {
   // are the actor menu's "Together with" rows too.
   void DrawDuo(int item_id, const std::string& name);
   void DuoRows(int first, int second);
-  int DuoOther(int item_id) const;   // the other of two picked actors, 0 unless two are picked
+  int DuoOther(int item_id) const;
+  void PutActOnTimeline(int first, int second, const std::string& id);   // duo_ui.cpp   // the other of two picked actors, 0 unless two are picked
   void PlayDuo(const Duo& duo, int first, int second);
   std::vector<Duo> duos_;            // the host's scenes for two, read when the list opens
   void DrawMark(int item_id, const std::string& name, const ActorInfo* here);
