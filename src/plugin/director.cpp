@@ -3118,9 +3118,10 @@ void KeepScenes() {
     const int held = asked ? (active ? 2 : has_task ? 1 : 0) : -1;
     if (asked && held != lease.scene_held) {
       static const char* const kHeld[] = {"has no task of it", "holds its task", "plays it"};
-      log::Line("scene: actor %d %s, %llu ms of the world after the tell (tell %d%s)", item_id, kHeld[held],
+      log::Line("scene: actor %d %s, %llu ms of the world after the tell (tell %d%s)%s%s", item_id, kHeld[held],
                 static_cast<unsigned long long>(now - lease.scene_start.told_ms), lease.scene_start.tells,
-                lease.scene_start.settled ? ", it played" : "");
+                lease.scene_start.settled ? ", it played" : "", held == 0 ? "; the ped: " : "",
+                held == 0 ? scenes::Doing(actor.ped).c_str() : "");
     }
     lease.scene_held = held;
     // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.

@@ -14,7 +14,11 @@ namespace {
 using natives::Args;
 using natives::Call;
 
-constexpr uint64_t kClearPedTasks = 0xE9500D321E10C3EDull;                // (ped, bool, bool)
+// Out of whatever the ped does at once, with what a scene put in its hands (a phone, a drink): as Kerosene's
+// engine_vicehook.cpp and animals.cpp call it. CLEAR_PED_TASKS (0xE9500D321E10C3ED) lets the scene's way out play
+// and leaves its prop in the hand: the next scene told then was dropped by the game 0.7 s later, again and again
+// (Actor 1's drink, 2026-12-17), and an actor before its clip stood with the phone out.
+constexpr uint64_t kClearPedTasksImmediately = 0x834CDF67555CB075ull;    // (ped, false, false)
 constexpr uint64_t kTaskStartScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull;  // (ped, hash, int, bool enter, uint, float, bool)
 // (ped, hash, place, heading, int, bool, bool warp, uint, float, bool)
 constexpr uint64_t kTaskStartScenarioAtPosition = 0xCB50C32EB2E09E03ull;
@@ -23,6 +27,10 @@ constexpr uint64_t kIsPedActiveInScenario = 0x7D37D33C55ECA06Bull;         // (p
 constexpr uint64_t kIsPedUsingAnyScenario = 0x7F07AEBCA854B5CFull;         // (ped, bool)
 constexpr uint64_t kPedHasUseScenarioTask = 0x37863328D6A1C331ull;         // (ped)
 constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;                // (ped, int ms; -1 for good)
+constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;                  // (ped), as Kerosene asks it
+constexpr uint64_t kIsPedFleeing = 0xC7E07B7D44331FF4ull;                  // (ped), as Kerosene asks it
+
+void ClearAtOnce(const natives::Entity& ped) { Call(kClearPedTasksImmediately, Args().E(ped).B(false).B(false)); }
 
 std::vector<Scene> g_scenes;
 std::unordered_map<std::string, uint32_t> g_by_path;
@@ -73,7 +81,7 @@ const std::string& NameOf(uint32_t scenario) {
 
 void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3], float heading) {
   if (!ped.valid() || !scenario) return;
-  Call(kClearPedTasks, Args().E(ped).B(true).B(false));
+  ClearAtOnce(ped);
   // Put there at once (the seventh), for as long as it is not stopped.
   Call(kTaskStartScenarioAtPosition,
        Args().E(ped).U(scenario).V(game::ToGame(place)).F(heading).I(-1).B(false).B(true).U(0).F(-1.0f).B(false));
@@ -81,14 +89,14 @@ void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3],
 
 void Play(const natives::Entity& ped, uint32_t scenario, bool enter) {
   if (!ped.valid() || !scenario) return;
-  Call(kClearPedTasks, Args().E(ped).B(true).B(false));
+  ClearAtOnce(ped);
   // For as long as it is not stopped (-1), with the scenario's way in played first or not.
   Call(kTaskStartScenarioInPlaceHash, Args().E(ped).U(scenario).I(-1).B(enter).U(0).F(-1.0f).B(false));
 }
 
 void Stop(const natives::Entity& ped) {
   if (!ped.valid()) return;
-  Call(kClearPedTasks, Args().E(ped).B(true).B(false));
+  ClearAtOnce(ped);
   Call(kTaskStandStill, Args().E(ped).I(-1));
 }
 
@@ -99,6 +107,16 @@ bool Active(const natives::Entity& ped) {
 bool HasTask(const natives::Entity& ped) {
   if (!ped.valid()) return false;
   return Call(kPedHasUseScenarioTask, Args().E(ped)).cells[0] != 0 || Call(kIsPedUsingAnyScenario, Args().E(ped).B(false)).cells[0] != 0;
+}
+
+std::string Doing(const natives::Entity& ped) {
+  if (!ped.valid()) return "gone";
+  std::string what;
+  if (Call(kIsPedRagdoll, Args().E(ped)).cells[0] & 0xFF) what += "ragdoll ";
+  if (Call(kIsPedFleeing, Args().E(ped)).cells[0] & 0xFF) what += "fleeing ";
+  if (what.empty()) return "nothing seen";
+  what.pop_back();
+  return what;
 }
 
 }  // namespace gta6d::scenes

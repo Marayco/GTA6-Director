@@ -42,5 +42,7 @@ void Stop(const natives::Entity& ped);
 bool Active(const natives::Entity& ped);
 // The ped has a scenario's task: on its way in, or in it (a tell the game dropped leaves none).
 bool HasTask(const natives::Entity& ped);
+// What the game is seen to make the ped do instead, for the log: "ragdoll", "fleeing" or "nothing seen".
+std::string Doing(const natives::Entity& ped);
 
 }  // namespace gta6d::scenes
