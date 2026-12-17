@@ -29,6 +29,19 @@ constexpr Choice kDetail[] = {
     {1.5f, "1.5x", "Drawn at 1.5 times the size and made smaller by the game: finer, about four times as slow"},
     {2.0f, "2x", "Drawn at twice the size: the finest, about ten times as slow"},
 };
+// A frame of the game's several (core/render_samples.h), and the shutter they are spread over.
+constexpr Choice kSamples[] = {
+    {1.0f, "Off", "Each frame of the video is one of the game's"},
+    {4.0f, "4", "Each frame the mean of 4 of the game's, the camera moved by less than a pixel between them: smoother "
+                "edges and hair, about four times as slow"},
+    {8.0f, "8", "8 of the game's: smoother, about eight times as slow"},
+    {16.0f, "16", "16 of the game's: the smoothest, slowest"},
+};
+constexpr Choice kBlurs[] = {
+    {0.0f, "Off", "Each frame one moment: no motion blur"},
+    {180.0f, "180\xC2\xB0", "A film camera's motion blur: the frame's samples spread over half its time"},
+    {360.0f, "360\xC2\xB0", "The samples spread over all of the frame's time: strong motion blur"},
+};
 constexpr Choice kRanges[] = {
     {0, "Camera keys", "The camera's path, from its first key to its last"},
     {1, "Whole film", "From the film's first frame to its last"},
@@ -105,7 +118,7 @@ void DirectorUi::DrawExportDialog() {
   const bool custom = chosen.range == ExportRange::Custom;
   const bool larger = host_->StillState().supersample;   // drawing larger needs the game's settings
   const bool blasted = video.level_blasted;
-  const int rows = 9 + (custom ? 2 : 0) + (mp4 ? 1 : 0);
+  const int rows = 9 + (custom ? 2 : 0) + (mp4 ? 1 : 0) + (video.finer ? 2 : 0);
   const float strip = px(46);
   const float width = px(440);
   const float blast_extra = blasted ? px(34) : 0.0f;
@@ -178,6 +191,15 @@ void DirectorUi::DrawExportDialog() {
     const int detail = ChoiceField("Detail", kDetail, larger ? 3 : 1, NearestSupersample(chosen.supersample));
     if (detail >= 0) chosen.supersample = kDetail[detail].value;
 
+    if (video.finer) {
+      row();
+      const int samples = ChoiceField("Smoothing", kSamples, 4, static_cast<float>(chosen.samples));
+      if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
+      row();
+      const int blur = ChoiceField("Motion blur", kBlurs, 3, static_cast<float>(DegreesOfShutter(chosen.shutter)));
+      if (blur >= 0) chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+    }
+
     row();
     const float file_lit = chosen.format == ExportFormat::Png16Sequence ? 2.0f : chosen.format == ExportFormat::PngSequence ? 1.0f : 0.0f;
     const int file = ChoiceField("File", kFiles, 3, file_lit);
@@ -242,6 +264,10 @@ void DirectorUi::StartExport() {
   if (!video.can || video.busy) return;
   ExportSettings settings = settings_.video;
   if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
+  if (!video.finer) {
+    settings.samples = 1;
+    settings.shutter = 0.0f;
+  }
   const ExportPlan plan = PlanExport(settings, ExportSourceNow());
   if (!plan.ok) {
     Notify(plan.problem, 2);

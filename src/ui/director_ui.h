@@ -280,6 +280,7 @@ struct VideoNow {
   bool can = false;           // the host can make one at all
   bool hides_interface = true;   // it can take the game's interface out of the frames
   bool passes = true;            // it can make a depth pass and a clean plate beside the video
+  bool finer = false;            // it can make each frame of several, and blur them (ExportSettings::samples, shutter)
   bool busy = false;
   int frame = 0;              // while busy: frames written, of `frames`
   int frames = 0;
@@ -367,6 +368,7 @@ struct ClearNow {
 struct StillNow {
   bool can = false;           // the host can take one at all
   bool supersample = false;   // and draw it larger (core/still_settings.h)
+  bool finer = false;         // and make it of several frames and views (StillSettings::samples, parts)
   bool hides_interface = true;   // and take the game's interface out of it
   bool busy = false;
   uint64_t serial = 0;        // counts finished stills, so the editor sees a new outcome

@@ -51,6 +51,7 @@
 #include "core/held_moment.h"
 #include "core/own_light.h"
 #include "core/recording.h"
+#include "core/render_samples.h"
 #include "core/ride.h"
 #include "core/take.h"
 #include "core/walk_plan.h"
@@ -1389,6 +1390,11 @@ Forced g_forced;
 // The world's speed while a video is made, so that it moves on by one frame of the video in the
 // time a frame takes to make; below 0 when no video asks for one.
 std::atomic<float> g_export_scale{-1.0f};
+// An export made of several of the game's frames (core/render_samples.h) grades the finished picture itself: the
+// editor's pass leaves the game's frames as they are meanwhile.
+std::atomic<bool> g_grade_raw{false};
+// A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
+std::atomic<bool> g_still_taking{false};
 std::mutex g_still_mutex;
 ui::StillNow g_still;
 std::thread g_still_thread;
@@ -1612,6 +1618,7 @@ class GtaHost : public ui::Host {
     ui::StillNow out = g_still;
     out.can = true;
     out.supersample = false;
+    out.finer = true;
     out.hides_interface = false;
     return out;
   }
@@ -1622,6 +1629,7 @@ class GtaHost : public ui::Host {
     out.can = true;
     out.hides_interface = false;
     out.passes = false;
+    out.finer = true;
     return out;
   }
   void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
@@ -2072,7 +2080,10 @@ void Apply(bool place = true) {
   if (!changed && time == g_placed_time) return;
   g_placed_time = time;
   // While a video is made its frames put the camera (Force): the path is only kept up to date.
-  if (!place || g_exporting.load(std::memory_order_acquire) || g_path.size() == 0 || !FliesThePath(doc)) return;
+  if (!place || g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire) ||
+      g_path.size() == 0 || !FliesThePath(doc)) {
+    return;
+  }
   FlyPose pose;
   float fov = 0;
   if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
@@ -2178,7 +2189,9 @@ void KeepWorld(float seconds) {
   wants.exporting = g_exporting.load(std::memory_order_acquire);
   wants.previewing = PreviewRuns();
   wants.idle_runs = g_idle_world_runs.load(std::memory_order_relaxed);
-  const bool stands = WorldStandsFor(wants);
+  // A still of several frames, and a video's samples taken at one moment of the world (a speed of 0), stand it.
+  const bool stands = WorldStandsFor(wants) || g_still_taking.load(std::memory_order_acquire) ||
+                      (wants.exporting && video == 0.0f);
   if (stands != g_world_stood) {
     log::Pass("world %s at frame %d%s", stands ? "stands" : "runs", g_doc->playhead(),
               stands ? "" : wants.playing ? ": the film plays" : wants.exporting ? ": a video is made" : wants.previewing ? ": a preview" : ": film idle run");
@@ -3237,10 +3250,9 @@ void KeepLens() {
 // exposure, fade, brightness, sharpness, vignette and grain at the playhead (the diamonds before their
 // names on the Look page), for the editor's pass over the game's frames (plugin/overlay.h). Only the
 // director's picture is graded: with its camera off the game's frames go out as they are.
-void KeepGrade() {
+Grade GradeAt(double frame) {
   Grade grade = g_grade;
   const Shot& shot = g_doc->shot();
-  const double frame = g_doc->time();
   float keyed = 0;
   if (SampleLookCurve(shot.exposure_keys, frame, &keyed)) {
     grade.exposure = std::clamp(keyed, -kGradeExposureMost, kGradeExposureMost);
@@ -3251,8 +3263,14 @@ void KeepGrade() {
   // The vignette's and the grain's keys say how much; their switches still say whether.
   if (SampleLookCurve(shot.vignette_keys, frame, &keyed)) grade.vignette_amount = ClampLookValue(LookChannel::Vignette, keyed);
   if (SampleLookCurve(shot.grain_keys, frame, &keyed)) grade.grain_amount = ClampLookValue(LookChannel::Grain, keyed);
+  return grade;
+}
+
+void KeepGrade() {
+  const Grade grade = GradeAt(g_doc->time());
   g_grade_now = grade;
-  overlay::SetGrade(fly::Get().flying ? grade : Grade());
+  // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
+  overlay::SetGrade(fly::Get().flying && !g_grade_raw.load(std::memory_order_acquire) ? grade : Grade());
 }
 
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
@@ -3308,7 +3326,7 @@ void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   travel::Step();   // a trip to a place has its own lock: it goes on while the editor holds the film's
   KeepThePoliceAway();
-  if (g_exporting.load(std::memory_order_acquire)) {
+  if (g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> force(g_force_mutex);
     if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
   }
@@ -3408,25 +3426,185 @@ std::string FileNameOf(const std::string& path) {
   return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+// The camera held at `pose` for a view of an export made of several frames (core/render_samples.h).
+// The game's next frame at 16 bits a channel, passed over while the frame after it is brighter: a frame the game drew
+// without its bounced light, and the frames that take it back, are not taken (core/render_samples.h SteadyLight).
+// g_frames_passed counts the frames passed over, for the log.
+std::atomic<uint32_t> g_frames_passed{0};
+bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::string* why) {
+  if (!overlay::MeasureDeep(stats, why, deep)) return false;
+  double level = FrameLevel(deep->data(), deep->size());
+  overlay::Stats next_stats;
+  std::vector<uint16_t> next;
+  for (int tries = 0; tries < kSteadyTries; ++tries) {
+    if (!overlay::MeasureDeep(&next_stats, why, &next)) return false;
+    const double next_level = FrameLevel(next.data(), next.size());
+    if (SteadyLight(level, next_level) || next_stats.width != stats->width || next_stats.height != stats->height) return true;
+    deep->swap(next);
+    *stats = next_stats;
+    level = next_level;
+    g_frames_passed.fetch_add(1, std::memory_order_relaxed);
+  }
+  return true;
+}
+
+void ForcePose(const FlyPose& pose, float fov) {
+  const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
+  Force(pose.position, angles, fov);
+}
+
+// One view of a still, or a frame of a video, as the mean of `samples` of the game's frames: the camera put at
+// `pose` and given `settle` of the game's frames, then a frame read; before each of the others the camera is
+// nudged by less than a pixel (a run of offsets that covers the pixel evenly) and given `each` frames. False with a
+// reason.
+bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error) {
+  ForcePose(pose, fov);
+  if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, settle)), 10.0)) {
+    *error = "the game drew no new frames";
+    return false;
+  }
+  const uint32_t height = overlay::Get().height;
+  for (int j = 0; j < samples; ++j) {
+    if (j > 0) {
+      float across = 0, down = 0;
+      SampleOffset(j, &across, &down);
+      ForcePose(NudgedByPixels(pose, fov, height, across, down), fov);
+      if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, each)), 5.0)) {
+        *error = "the game drew no new frames";
+        return false;
+      }
+    }
+    overlay::Stats stats;
+    std::vector<uint16_t> deep;
+    std::string why;
+    if (!ReadSteadyFrame(&stats, &deep, &why)) {
+      *error = "the frame could not be read (" + why + ")";
+      return false;
+    }
+    if (!mean->Add(deep.data(), stats.width, stats.height)) {
+      *error = "the picture changed its size";
+      return false;
+    }
+  }
+  return true;
+}
+
+// A still made finer than the game's frame (core/render_samples.h): the world stands, the film pauses where it is,
+// and the camera is held at the view; each view
+// is the mean of its samples, and a still of parts is joined from them and a view of the whole. The picture comes
+// back ungraded, with the grade and the frame to grade it as.
+bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade, unsigned* frame, std::string* error) {
+  FlyPose pose;
+  float fov = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Ensure();
+    if (!fly::Get().flying) {
+      *error = "the free camera is off";
+      return false;
+    }
+    if (g_doc->playing()) g_doc->TogglePlay();   // paused where it is: the still is of this moment
+    const fly::State view = fly::Get();
+    for (int i = 0; i < 3; ++i) pose.position[i] = view.position[i];
+    pose.yaw = view.yaw;
+    pose.pitch = view.pitch;
+    pose.roll = view.roll;
+    fov = view.fov;
+    *grade = GradeAt(g_doc->time());
+    *frame = static_cast<unsigned>(std::max(0, g_doc->playhead()));
+  }
+  const int samples = std::clamp(settings.samples, 1, kMostStillSamples);
+  const int parts = std::clamp(settings.parts, 1, kMostStillParts);
+  g_grade_raw.store(true, std::memory_order_release);
+  g_still_taking.store(true, std::memory_order_release);
+  log::Line("still: %d frames a view, %d x %d views, from (%.2f, %.2f, %.2f) at %.1f degrees", samples, parts, parts,
+            pose.position[0], pose.position[1], pose.position[2], fov);
+  bool ok = true;
+  LinearMean mean;
+  Picture16 whole;
+  // The whole view first: the still itself when it has no parts, and what the parts' light is matched to.
+  ok = ViewSamples(pose, fov, samples, kStillPartSettleFrames, kStillSampleFrames, &mean, error) && mean.Mean(&whole.rgb);
+  whole.width = mean.width();
+  whole.height = mean.height();
+  if (ok && parts > 1) {
+    const float aspect = static_cast<float>(whole.width) / static_cast<float>(std::max(1u, whole.height));
+    const std::vector<StillPart> plan = PlanStillParts(pose, fov, aspect, parts, kStillPartOverlap);
+    std::vector<Picture16> pictures;
+    for (const StillPart& part : plan) {
+      mean.Clear();
+      Picture16 picture;
+      if (!ViewSamples(part.pose, part.fov, samples, kStillPartSettleFrames, kStillSampleFrames, &mean, error) ||
+          !mean.Mean(&picture.rgb)) {
+        ok = false;
+        break;
+      }
+      picture.width = mean.width();
+      picture.height = mean.height();
+      pictures.push_back(std::move(picture));
+    }
+    if (ok && !JoinStillParts(pose, fov, parts, kStillPartOverlap, plan, pictures, whole, out)) {
+      ok = false;
+      *error = "the views could not be joined";
+    }
+  } else if (ok) {
+    *out = std::move(whole);
+  }
+  // The camera back where it was, and the world and the grade to the film.
+  ForcePose(pose, fov);
+  WaitForPresents(overlay::Get().presents, 2, 2.0);
+  Unforce();
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (fly::Get().flying) {
+      const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
+      fly::Place(pose.position, angles, fov);
+    }
+  }
+  g_still_taking.store(false, std::memory_order_release);
+  g_grade_raw.store(false, std::memory_order_release);
+  return ok;
+}
+
 // File > Export still (core/still_settings.h): the game's next frame, without the editor, at 16 bits
-// a channel or 8, made smaller when asked. On its own thread.
+// a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill). On its own thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
+  const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep;
   std::string why;
-  if (error.empty() && !overlay::MeasureDeep(&stats, &why, &deep)) error = "the frame could not be read (" + why + ")";
+  uint32_t picture_width = 0, picture_height = 0;
+  if (error.empty() && Sampled(settings)) {
+    Picture16 picture;
+    Grade grade;
+    unsigned frame = 0;
+    if (TakeFinerStill(settings, &picture, &grade, &frame, &why)) {
+      GradePicture(grade, frame, &picture);
+      deep = std::move(picture.rgb);
+      picture_width = picture.width;
+      picture_height = picture.height;
+    } else {
+      error = why;
+    }
+  } else if (error.empty()) {
+    if (ReadSteadyFrame(&stats, &deep, &why)) {
+      picture_width = stats.width;
+      picture_height = stats.height;
+    } else {
+      error = "the frame could not be read (" + why + ")";
+    }
+  }
   uint32_t width = 0, height = 0;
   if (error.empty()) {
-    ExportSize(stats.width, stats.height, settings.height, false, &width, &height);
+    ExportSize(picture_width, picture_height, settings.height, false, &width, &height);
     const uint16_t* pixels = deep.data();
-    uint32_t stride = stats.width;
+    uint32_t stride = picture_width;
     std::vector<uint16_t> smaller;
-    if (width < stats.width || height < stats.height) {
-      ShrinkRgb16(deep.data(), stats.width, stats.height, stats.width, width, height, &smaller);
+    if (width < picture_width || height < picture_height) {
+      ShrinkRgb16(deep.data(), picture_width, picture_height, picture_width, width, height, &smaller);
       pixels = smaller.data();
       stride = width;
     }
@@ -3454,7 +3632,8 @@ void TakeStill(const std::string& path, StillSettings settings) {
                                : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   ++g_still.serial;
-  log::Line("still: %s", g_still.note.c_str());
+  log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
+            g_frames_passed.load(std::memory_order_relaxed) - passed_before);
 }
 
 // Starts a still on its thread; false when one is being taken.
@@ -3560,6 +3739,7 @@ bool CloseVideoOut(VideoOut* out, const ExportPlan& plan, int written, double fi
 // frame is read without the editor and written. On its own thread.
 void WriteVideo(const std::string& path, ExportSettings settings) {
   using Clock = std::chrono::steady_clock;
+  const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   ExportPlan plan;
   int film_fps = 60;
   double speed = 1.0;   // of the film: at 0.25 each frame of the video is a quarter of one of the film
@@ -3630,6 +3810,10 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   const double rate = PresentRate();
   double frame_seconds = std::max(kVideoFrameSeconds, settle_seconds + kVideoAfterSettle);
   if (rate > 0) frame_seconds = std::max(frame_seconds, settle_seconds + kExportFramesEach / rate * 1.15 + kVideoAfterSettle);
+  if (Sampled(settings)) {   // made of several (below): for the time left only
+    const double r = rate > 0 ? rate : 30.0;
+    frame_seconds = kOpeningFrames / r * 1.15 + std::clamp(settings.samples, 1, kMostVideoSamples) * (kSampleFrames / r * 1.15 + 0.05) + 0.08;
+  }
   std::vector<double> ramped_frames;
   if (!speed_keys.empty()) {
     ramped_frames = BuildRampedFrames(plan.first, plan.last, film_fps, plan.fps, speed, speed_keys);
@@ -3697,6 +3881,42 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   int late = 0;                 // frames that took longer than their share
   const Clock::time_point frames_began = Clock::now();
   Clock::time_point due = Clock::now();
+  // Each frame of several of the game's (core/render_samples.h): the world is moved on to the frame's opening
+  // and the camera put there, then the samples are read as the world goes through the open shutter (or stands, for
+  // none), the camera on its path at each sample's moment and nudged within a pixel; their mean is the frame, graded
+  // here. The world's clock is asked once a frame, and what it owes is made up before the next frame opens.
+  const bool sampled = Sampled(settings);
+  const int samples = std::clamp(settings.samples, 1, kMostVideoSamples);
+  const float shutter = std::clamp(settings.shutter, 0.0f, 1.0f);
+  const double game_rate = rate > 0 ? rate : 30.0;
+  const double opening_seconds = kOpeningFrames / game_rate * 1.15;
+  const double sample_seconds = kSampleFrames / game_rate * 1.15 + 0.05;
+  double centre = 0;            // where the world should be at the middle of this frame's shutter, from the first opening
+  if (sampled) {
+    g_grade_raw.store(true, std::memory_order_release);
+    log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
+  }
+  const FlyPose held_view = [] {
+    const fly::State view = fly::Get();
+    FlyPose p;
+    for (int k = 0; k < 3; ++k) p.position[k] = view.position[k];
+    p.yaw = view.yaw;
+    p.pitch = view.pitch;
+    p.roll = view.roll;
+    return p;
+  }();
+  const float held_fov = fly::Get().fov;
+  // The camera at a moment of the film: on its path (and its hand-held shake), or where it was.
+  const auto view_at = [&](double at, FlyPose* pose, float* fov) {
+    if (!on_path) {
+      *pose = held_view;
+      *fov = held_fov;
+      return true;
+    }
+    if (!g_path.Sample(static_cast<float>(at / film_fps), pose, fov)) return false;
+    *pose = WithHandheld(*pose, HandheldAt(shake, shake_pace, at / film_fps, shake_seed));
+    return true;
+  };
   for (int i = 0; i < plan.frames && error.empty(); ++i) {
     if (g_video_cancel.load()) {
       cancelled = true;
@@ -3704,6 +3924,127 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     }
     const double frame = !ramped_frames.empty() ? ramped_frames[static_cast<size_t>(i)]
                                                 : std::min(static_cast<double>(plan.last), plan.first + i * plan.step);
+    if (sampled) {
+      const Clock::time_point placed = Clock::now();
+      // The film's frames from this frame of the video to the next, and the world's seconds.
+      const double next = i + 1 < plan.frames ? (!ramped_frames.empty() ? ramped_frames[static_cast<size_t>(i) + 1]
+                                                                          : std::min(static_cast<double>(plan.last), plan.first + (i + 1) * plan.step))
+                                              : frame + plan.step;
+      const double span = std::max(0.0, next - frame);
+      const double step = world_step(frame);
+      if (i == 0) centre = 0.5 * shutter * step;
+      // Opening: the world to the first sample's moment, the camera to its place there.
+      const int64_t clock_now = GameClock();
+      if (clock_now >= 0 && clock_began < 0) {
+        clock_began = clock_now;
+        clock_began_at = Clock::now();
+      }
+      if (clock_now >= 0) clock_last = clock_now;
+      FlyPose pose;
+      float fov = 0;
+      LinearMean mean;
+      for (int j = 0; j < samples && error.empty(); ++j) {
+        const double at = frame + ShutterOffset(j, samples, shutter) * span;
+        {
+          std::lock_guard<std::mutex> lock(g_mutex);
+          if (!fly::Get().flying) {
+            error = "the free camera was left";
+            break;
+          }
+          if (!view_at(at, &pose, &fov)) {
+            error = "the camera's path could not be read";
+            break;
+          }
+          g_doc->SetTime(at);   // the film's people and vehicles at the sample's moment too
+          Apply(false);
+        }
+        float across = 0, down = 0;
+        SampleOffset(j, &across, &down);
+        ForcePose(NudgedByPixels(pose, fov, picture_height, across, down), fov);
+        // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
+        // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over
+        // there (ReadSteadyFrame) take none of its time.
+        {
+          const int64_t clock = GameClock();
+          if (clock >= 0) clock_last = clock;
+          const double moved = clock >= 0 && clock_began >= 0 ? (clock - clock_began) / 1000.0 : centre;
+          const double owed = centre + ShutterOffset(j, samples, shutter) * step - moved;
+          const double wait = j == 0 ? opening_seconds : sample_seconds;
+          g_export_scale.store(owed > 1e-4 ? static_cast<float>(owed / wait) : 0.0f);
+        }
+        const uint64_t since = overlay::Get().presents;
+        const uint64_t frames = j > 0 ? kSampleFrames : static_cast<uint64_t>(i == 0 ? kOpeningFrames * 3 : kOpeningFrames);
+        const bool drawn = WaitForPresents(since, frames, j > 0 ? 5.0 : 10.0);
+        g_export_scale.store(0.0f);
+        if (!drawn) {
+          error = "no fresh picture for frame " + std::to_string(i + 1);
+          break;
+        }
+        overlay::Stats stats;
+        std::vector<uint16_t> deep;
+        std::string why;
+        if (!ReadSteadyFrame(&stats, &deep, &why)) {
+          error = "the game's frame could not be read (" + why + ")";
+          break;
+        }
+        if (stats.width != picture_width || stats.height != picture_height || !mean.Add(deep.data(), stats.width, stats.height)) {
+          error = "the picture changed its size";
+          break;
+        }
+      }
+      if (!error.empty()) break;
+      centre += step;
+      world_wanted = centre;
+      const Clock::time_point settled = Clock::now();
+      Picture16 picture;
+      picture.width = picture_width;
+      picture.height = picture_height;
+      mean.Mean(&picture.rgb);
+      Grade grade;
+      {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        grade = GradeAt(frame);
+      }
+      GradePicture(grade, static_cast<unsigned>(i), &picture);
+      const Clock::time_point read = Clock::now();
+      const bool resized = out.height < (picture_height & ~1u) || out.width < (picture_width & ~1u);
+      const uint16_t* frame_deep = picture.rgb.data();
+      uint32_t stride = picture_width, rows = picture_height;
+      if (resized) {
+        ShrinkRgb16(picture.rgb.data(), picture_width, picture_height, picture_width, out.width, out.height, &smaller_deep);
+        frame_deep = smaller_deep.data();
+        stride = out.width;
+        rows = out.height;
+      }
+      std::string why;
+      bool wrote_ok = false;
+      if (out.deep) {
+        wrote_ok = WriteVideoFrame16(&out, frame_deep, stride, written, &why);
+      } else {
+        NarrowRgb16(frame_deep, stride, rows, stride, &smaller);
+        wrote_ok = WriteVideoFrame(&out, smaller.data(), stride, written, &why);
+      }
+      const Clock::time_point wrote = Clock::now();
+      if (!wrote_ok) {
+        error = "a frame could not be written (" + why + ")";
+        break;
+      }
+      ++written;
+      sum_wait += ms(placed, settled);
+      sum_resize += ms(settled, read);
+      sum_write += ms(read, wrote);
+      {
+        std::lock_guard<std::mutex> lock(g_video_mutex);
+        g_video.frame = written;
+        g_video.ms_wait = sum_wait / written;
+        g_video.ms_read = sum_read / written;
+        g_video.ms_resize = sum_resize / written;
+        g_video.ms_write = sum_write / written;
+        const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
+        g_video.seconds_left = each * (plan.frames - written);
+      }
+      continue;
+    }
     const Clock::time_point placed = Clock::now();
     {
       std::lock_guard<std::mutex> lock(g_mutex);
@@ -3820,11 +4161,13 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
               "(%.3f s a frame, %d late, the game at %.1f frames a second)",
               (clock_last - clock_began) / 1000.0, world_wanted - world_step(plan.first), frame_seconds, late, rate);
   }
+  if (sampled) log::Line("video: %u of the game's frames passed over, their light unsteady", g_frames_passed.load(std::memory_order_relaxed) - passed_before);
   std::string closing;
   const bool closed = CloseVideoOut(&out, plan, written, film_fps, speed, &closing);
   if (!closed && error.empty()) error = "the file could not be finished (" + closing + ")";
-  // Everything back as it was: the world's speed, the camera, the playhead.
+  // Everything back as it was: the world's speed, the grade, the camera, the playhead.
   g_export_scale.store(-1.0f);
+  g_grade_raw.store(false, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_exporting.store(false);

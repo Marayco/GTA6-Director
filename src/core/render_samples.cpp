@@ -1,0 +1,510 @@
+#include "core/render_samples.h"
+
+#include <algorithm>
+#include <cmath>
+#include <thread>
+
+namespace gta6d {
+
+namespace {
+
+constexpr double kDegrees = 3.14159265358979323846 / 180.0;
+
+struct Vec {
+  double x = 0, y = 0, z = 0;
+};
+Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec operator-(Vec a) { return {-a.x, -a.y, -a.z}; }
+Vec operator*(Vec a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+double Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec Cross(Vec a, Vec b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Vec Unit(Vec a) {
+  const double length = std::sqrt(Dot(a, a));
+  return length > 1e-12 ? a * (1.0 / length) : a;
+}
+
+// A camera's axes as the engine's matrix has them (core/fly_camera.h WriteFlyMatrix); it looks along -back.
+struct Basis {
+  Vec right, up, back;
+  Vec ahead() const { return -back; }
+};
+
+Basis BasisOf(const FlyPose& pose) {
+  float m[16];
+  WriteFlyMatrix(pose, m);
+  Basis b;
+  b.right = {m[0], m[1], m[2]};
+  b.up = {m[4], m[5], m[6]};
+  b.back = {m[8], m[9], m[10]};
+  return b;
+}
+
+double Halton(int index, int base) {
+  double f = 1, r = 0;
+  for (int i = index; i > 0; i /= base) {
+    f /= base;
+    r += f * (i % base);
+  }
+  return r;
+}
+
+const std::vector<float>& LinearTable() {
+  static const std::vector<float> table = [] {
+    std::vector<float> out(65536);
+    for (size_t i = 0; i < out.size(); ++i) {
+      const double c = static_cast<double>(i) / 65535.0;
+      out[i] = static_cast<float>(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
+    }
+    return out;
+  }();
+  return table;
+}
+
+// A picture's view: where a direction lands in it, in pixels from its top left corner (continuous: a pixel's middle
+// is at +0.5).
+struct View {
+  Basis axes;
+  double tall = 1;    // tan of half the field of view
+  double wide = 1;    // tall times the picture's shape
+  bool Land(Vec direction, uint32_t width, uint32_t height, double* x, double* y) const {
+    const double ahead = Dot(direction, axes.ahead());
+    if (!(ahead > 1e-9)) return false;
+    const double across = Dot(direction, axes.right) / ahead;
+    const double up = Dot(direction, axes.up) / ahead;
+    *x = (across / wide + 1.0) * 0.5 * width;
+    *y = (1.0 - up / tall) * 0.5 * height;
+    return true;
+  }
+};
+
+View ViewOf(const FlyPose& pose, float fov, double aspect) {
+  View view;
+  view.axes = BasisOf(pose);
+  view.tall = std::tan(std::clamp(static_cast<double>(fov), 1.0, 179.0) * kDegrees * 0.5);
+  view.wide = view.tall * aspect;
+  return view;
+}
+
+// A picture's light at a place in pixels (continuous), each channel bilinear between its four nearest pixels, the
+// edges held. False outside the picture.
+bool LightAt(const Picture16& picture, double x, double y, float out[3]) {
+  const double px = x - 0.5, py = y - 0.5;
+  if (px < -0.5 || py < -0.5 || px > picture.width - 0.5 || py > picture.height - 0.5) return false;
+  const std::vector<float>& linear = LinearTable();
+  const int w = static_cast<int>(picture.width), h = static_cast<int>(picture.height);
+  const int x0 = std::clamp(static_cast<int>(std::floor(px)), 0, w - 1), y0 = std::clamp(static_cast<int>(std::floor(py)), 0, h - 1);
+  const int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+  const float fx = static_cast<float>(std::clamp(px - x0, 0.0, 1.0)), fy = static_cast<float>(std::clamp(py - y0, 0.0, 1.0));
+  const uint16_t* a = &picture.rgb[(static_cast<size_t>(y0) * w + x0) * 3];
+  const uint16_t* b = &picture.rgb[(static_cast<size_t>(y0) * w + x1) * 3];
+  const uint16_t* c = &picture.rgb[(static_cast<size_t>(y1) * w + x0) * 3];
+  const uint16_t* d = &picture.rgb[(static_cast<size_t>(y1) * w + x1) * 3];
+  for (int i = 0; i < 3; ++i) {
+    const float top = linear[a[i]] + (linear[b[i]] - linear[a[i]]) * fx;
+    const float bottom = linear[c[i]] + (linear[d[i]] - linear[c[i]]) * fx;
+    out[i] = top + (bottom - top) * fy;
+  }
+  return true;
+}
+
+double Smooth(double t) {
+  t = std::clamp(t, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// A part's share of the whole, in tangents of the whole's view (x right, y up), and with its overlap.
+struct Share {
+  double x0 = 0, x1 = 0, y0 = 0, y1 = 0;   // its own
+  double margin_x = 0, margin_y = 0;       // the overlap on each side
+};
+
+Share ShareOf(int column, int row, int parts, double wide, double tall, double overlap) {
+  Share s;
+  const double cw = 2.0 * wide / parts, ch = 2.0 * tall / parts;
+  s.x0 = -wide + column * cw;
+  s.x1 = s.x0 + cw;
+  s.y1 = tall - row * ch;
+  s.y0 = s.y1 - ch;
+  s.margin_x = overlap * cw;
+  s.margin_y = overlap * ch;
+  return s;
+}
+
+// How much a part counts at a place of the whole: 1 inside its own share away from its edges, falling smoothly to 0
+// over its overlap on each side, a half at its own share's edge (where its neighbour has the other half).
+double Weight(const Share& s, double x, double y) {
+  const double wx = Smooth((x - (s.x0 - s.margin_x)) / (2.0 * s.margin_x)) * Smooth(((s.x1 + s.margin_x) - x) / (2.0 * s.margin_x));
+  const double wy = Smooth((y - (s.y0 - s.margin_y)) / (2.0 * s.margin_y)) * Smooth(((s.y1 + s.margin_y) - y) / (2.0 * s.margin_y));
+  return wx * wy;
+}
+
+// How a part's light is matched to the whole's: a gain for each channel in each cell of a grid over its share and
+// overlap.
+struct Gains {
+  static constexpr int kAcross = 16, kDown = 10;
+  Share share;
+  float gain[kDown][kAcross][3] = {};
+  void At(double x, double y, float out[3]) const {
+    const double gx = (x - (share.x0 - share.margin_x)) / ((share.x1 - share.x0) + 2.0 * share.margin_x) * kAcross - 0.5;
+    const double gy = ((share.y1 + share.margin_y) - y) / ((share.y1 - share.y0) + 2.0 * share.margin_y) * kDown - 0.5;
+    const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, kAcross - 1), y0 = std::clamp(static_cast<int>(std::floor(gy)), 0, kDown - 1);
+    const int x1 = std::min(x0 + 1, kAcross - 1), y1 = std::min(y0 + 1, kDown - 1);
+    const float fx = static_cast<float>(std::clamp(gx - x0, 0.0, 1.0)), fy = static_cast<float>(std::clamp(gy - y0, 0.0, 1.0));
+    for (int i = 0; i < 3; ++i) {
+      const float top = gain[y0][x0][i] + (gain[y0][x1][i] - gain[y0][x0][i]) * fx;
+      const float bottom = gain[y1][x0][i] + (gain[y1][x1][i] - gain[y1][x0][i]) * fx;
+      out[i] = top + (bottom - top) * fy;
+    }
+  }
+};
+
+constexpr float kLeastGain = 0.25f, kMostGain = 4.0f;
+
+void MatchLight(const View& whole_view, const Picture16& whole, const View& part_view, const Picture16& part, Gains* g) {
+  const Share& s = g->share;
+  const double left = s.x0 - s.margin_x, top = s.y1 + s.margin_y;
+  const double cell_w = ((s.x1 - s.x0) + 2.0 * s.margin_x) / Gains::kAcross;
+  const double cell_h = ((s.y1 - s.y0) + 2.0 * s.margin_y) / Gains::kDown;
+  constexpr int kPoints = 12;
+  float raw[Gains::kDown][Gains::kAcross][3];
+  for (int gy = 0; gy < Gains::kDown; ++gy) {
+    for (int gx = 0; gx < Gains::kAcross; ++gx) {
+      double from_whole[3] = {0, 0, 0}, from_part[3] = {0, 0, 0};
+      for (int j = 0; j < kPoints; ++j) {
+        for (int i = 0; i < kPoints; ++i) {
+          const double x = left + (gx + (i + 0.5) / kPoints) * cell_w;
+          const double y = top - (gy + (j + 0.5) / kPoints) * cell_h;
+          const Vec d = whole_view.axes.ahead() + whole_view.axes.right * x + whole_view.axes.up * y;
+          double wx = 0, wy = 0, px = 0, py = 0;
+          float a[3], b[3];
+          if (!whole_view.Land(d, whole.width, whole.height, &wx, &wy) || !LightAt(whole, wx, wy, a)) continue;
+          if (!part_view.Land(d, part.width, part.height, &px, &py) || !LightAt(part, px, py, b)) continue;
+          for (int c = 0; c < 3; ++c) {
+            from_whole[c] += a[c];
+            from_part[c] += b[c];
+          }
+        }
+      }
+      for (int c = 0; c < 3; ++c) {
+        raw[gy][gx][c] = from_part[c] > 1e-4 && from_whole[c] > 1e-5
+                             ? std::clamp(static_cast<float>(from_whole[c] / from_part[c]), kLeastGain, kMostGain)
+                             : 1.0f;
+      }
+    }
+  }
+  // Each cell with its neighbours, so that one cell's fine detail does not make a step of its own.
+  for (int gy = 0; gy < Gains::kDown; ++gy) {
+    for (int gx = 0; gx < Gains::kAcross; ++gx) {
+      for (int c = 0; c < 3; ++c) {
+        float sum = 0;
+        int n = 0;
+        for (int dy = -1; dy <= 1; ++dy) {
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int y = gy + dy, x = gx + dx;
+            if (y < 0 || x < 0 || y >= Gains::kDown || x >= Gains::kAcross) continue;
+            sum += raw[y][x][c];
+            ++n;
+          }
+        }
+        g->gain[gy][gx][c] = sum / static_cast<float>(n);
+      }
+    }
+  }
+}
+
+float Frac(float x) { return x - std::floor(x); }
+
+// The grade pass's speck (plugin/overlay.cpp kGradePixel): the same arithmetic, in floats.
+float Speck(float px, float py, float seed) {
+  float p3[3] = {Frac(px * 0.1031f + seed * 0.0137f), Frac(py * 0.1031f + seed * 0.0137f), Frac(px * 0.1031f + seed * 0.0137f)};
+  const float yzx[3] = {p3[1] + 33.33f, p3[2] + 33.33f, p3[0] + 33.33f};
+  const float dot = p3[0] * yzx[0] + p3[1] * yzx[1] + p3[2] * yzx[2];
+  for (float& v : p3) v += dot;
+  return Frac((p3[0] + p3[1]) * p3[2]);
+}
+
+float SmoothSpeck(float cx, float cy, float seed) {
+  const float ix = std::floor(cx), iy = std::floor(cy);
+  float fx = cx - ix, fy = cy - iy;
+  fx = fx * fx * (3.0f - 2.0f * fx);
+  fy = fy * fy * (3.0f - 2.0f * fy);
+  const float a = Speck(ix, iy, seed), b = Speck(ix + 1, iy, seed), c = Speck(ix, iy + 1, seed), d = Speck(ix + 1, iy + 1, seed);
+  const float top = a + (b - a) * fx, bottom = c + (d - c) * fx;
+  return top + (bottom - top) * fy;
+}
+
+// Rows `first` to `last` (not included) of a job, on a few threads.
+template <typename Job>
+void OverRows(uint32_t rows, Job job) {
+  const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
+  if (threads <= 1 || rows < 64) {
+    job(0u, rows);
+    return;
+  }
+  std::vector<std::thread> pool;
+  const uint32_t each = (rows + threads - 1) / threads;
+  for (unsigned t = 0; t < threads; ++t) {
+    const uint32_t first = t * each, last = std::min(rows, first + each);
+    if (first >= last) break;
+    pool.emplace_back([&job, first, last] { job(first, last); });
+  }
+  for (std::thread& t : pool) t.join();
+}
+
+}  // namespace
+
+void SampleOffset(int index, float* across, float* down) {
+  if (index <= 0) {
+    *across = *down = 0;
+    return;
+  }
+  *across = static_cast<float>(Halton(index, 2) - 0.5);
+  *down = static_cast<float>(Halton(index, 3) - 0.5);
+}
+
+FlyPose TurnedInView(const FlyPose& pose, double across, double up) {
+  const Basis b = BasisOf(pose);
+  // Which way the engine's axes turn: right x up is back (1) or its opposite (-1).
+  const double hand = Dot(Cross(b.right, b.up), b.back) >= 0 ? 1.0 : -1.0;
+  const Vec ahead = Unit(b.ahead() + b.right * across + b.up * up);
+  const Vec back = -ahead;
+  Vec right = Cross(b.up, back) * hand;
+  if (Dot(right, right) < 1e-12) right = b.right;   // straight up or down: the old right stays
+  right = Unit(right);
+  const Vec new_up = Unit(Cross(back, right) * hand);
+  float m[16] = {};
+  m[0] = static_cast<float>(right.x);
+  m[1] = static_cast<float>(right.y);
+  m[2] = static_cast<float>(right.z);
+  m[4] = static_cast<float>(new_up.x);
+  m[5] = static_cast<float>(new_up.y);
+  m[6] = static_cast<float>(new_up.z);
+  m[8] = static_cast<float>(back.x);
+  m[9] = static_cast<float>(back.y);
+  m[10] = static_cast<float>(back.z);
+  for (int i = 0; i < 3; ++i) m[12 + i] = pose.position[i];
+  m[15] = 1;
+  return ReadFlyMatrix(m);
+}
+
+FlyPose NudgedByPixels(const FlyPose& pose, float fov, uint32_t height, float across, float down) {
+  if (height == 0 || (across == 0 && down == 0)) return pose;
+  const double per_pixel = 2.0 * std::tan(std::clamp(static_cast<double>(fov), 1.0, 179.0) * kDegrees * 0.5) / height;
+  return TurnedInView(pose, across * per_pixel, -down * per_pixel);
+}
+
+double ShutterOffset(int index, int samples, float shutter) {
+  if (samples <= 1 || !(shutter > 0)) return 0.0;
+  const double open = std::clamp(static_cast<double>(shutter), 0.0, 1.0);
+  return ((index + 0.5) / samples - 0.5) * open;
+}
+
+float Linear16(uint16_t coded) { return LinearTable()[coded]; }
+
+double FrameLevel(const uint16_t* rgb, size_t values) {
+  if (!rgb || values < 3) return 0.0;
+  double sum = 0;
+  size_t n = 0;
+  for (size_t i = 0; i + 2 < values; i += 3 * 97) {
+    sum += static_cast<double>(rgb[i]) + rgb[i + 1] + rgb[i + 2];
+    n += 3;
+  }
+  return n ? sum / static_cast<double>(n) : 0.0;
+}
+
+size_t SteadyFrameOf(const double* levels, size_t count) {
+  if (!levels || count == 0) return 0;
+  size_t at = 0;
+  for (int tries = 0; tries < kSteadyTries && at + 1 < count; ++tries) {
+    if (SteadyLight(levels[at], levels[at + 1])) return at;
+    ++at;
+  }
+  return at;
+}
+
+uint16_t Coded16(double c) {
+  c = std::clamp(c, 0.0, 1.0);
+  const double s = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055;
+  return static_cast<uint16_t>(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
+}
+
+bool LinearMean::Add(const uint16_t* rgb, uint32_t width, uint32_t height) {
+  if (!rgb || width == 0 || height == 0) return false;
+  if (count_ > 0 && (width != width_ || height != height_)) return false;
+  const size_t n = static_cast<size_t>(width) * height * 3;
+  if (count_ == 0) {
+    width_ = width;
+    height_ = height;
+    sum_.assign(n, 0.0f);
+  }
+  const std::vector<float>& linear = LinearTable();
+  for (size_t i = 0; i < n; ++i) sum_[i] += linear[rgb[i]];
+  ++count_;
+  return true;
+}
+
+bool LinearMean::Mean(std::vector<uint16_t>* out) const {
+  if (count_ == 0 || !out) return false;
+  out->resize(sum_.size());
+  // The curve back to display-coding, in a table of the light's 16-bit steps: as fine as Coded16 where it shows.
+  static const std::vector<uint16_t> coded = [] {
+    std::vector<uint16_t> table(65536);
+    for (size_t i = 0; i < table.size(); ++i) table[i] = Coded16(static_cast<double>(i) / 65535.0);
+    return table;
+  }();
+  const float scale = 65535.0f / static_cast<float>(count_);
+  for (size_t i = 0; i < sum_.size(); ++i) {
+    const float at = std::clamp(sum_[i] * scale, 0.0f, 65535.0f);
+    // Between two of the table's steps the curve is steep near black: interpolated there.
+    const uint32_t lo = static_cast<uint32_t>(at);
+    const uint32_t hi = std::min(lo + 1u, 65535u);
+    const float f = at - static_cast<float>(lo);
+    (*out)[i] = static_cast<uint16_t>(std::lround(coded[lo] + (static_cast<float>(coded[hi]) - coded[lo]) * f));
+  }
+  return true;
+}
+
+void LinearMean::Clear() {
+  sum_.clear();
+  width_ = height_ = 0;
+  count_ = 0;
+}
+
+std::vector<StillPart> PlanStillParts(const FlyPose& pose, float fov, float aspect, int parts, float overlap) {
+  std::vector<StillPart> plan;
+  parts = std::clamp(parts, 1, kMostParts);
+  if (!(aspect > 0)) aspect = 16.0f / 9.0f;
+  const View whole = ViewOf(pose, fov, aspect);
+  for (int row = 0; row < parts; ++row) {
+    for (int column = 0; column < parts; ++column) {
+      const Share s = ShareOf(column, row, parts, whole.wide, whole.tall, overlap);
+      StillPart part;
+      part.column = column;
+      part.row = row;
+      part.pose = TurnedInView(pose, (s.x0 + s.x1) * 0.5, (s.y0 + s.y1) * 0.5);
+      // As wide as it has to be to see its share and its overlap.
+      const Basis b = BasisOf(part.pose);
+      double need = 0;
+      for (const double x : {s.x0 - s.margin_x, s.x1 + s.margin_x}) {
+        for (const double y : {s.y0 - s.margin_y, s.y1 + s.margin_y}) {
+          const Vec d = whole.axes.ahead() + whole.axes.right * x + whole.axes.up * y;
+          const double ahead = Dot(d, b.ahead());
+          if (!(ahead > 1e-9)) continue;
+          need = std::max(need, std::fabs(Dot(d, b.up) / ahead));
+          need = std::max(need, std::fabs(Dot(d, b.right) / ahead) / aspect);
+        }
+      }
+      part.fov = static_cast<float>(2.0 * std::atan(need * 1.01) / kDegrees);
+      plan.push_back(part);
+    }
+  }
+  return plan;
+}
+
+bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, const std::vector<StillPart>& plan,
+                    const std::vector<Picture16>& pictures, const Picture16& whole, Picture16* out) {
+  if (!out || parts < 1 || parts > kMostParts || plan.size() != static_cast<size_t>(parts * parts) ||
+      pictures.size() != plan.size() || whole.width == 0 || whole.height == 0 ||
+      whole.rgb.size() != static_cast<size_t>(whole.width) * whole.height * 3) {
+    return false;
+  }
+  for (const Picture16& p : pictures) {
+    if (p.width != whole.width || p.height != whole.height || p.rgb.size() != whole.rgb.size()) return false;
+  }
+  const double aspect = static_cast<double>(whole.width) / whole.height;
+  const View whole_view = ViewOf(pose, fov, aspect);
+  std::vector<View> views;
+  std::vector<Gains> gains(plan.size());
+  for (size_t i = 0; i < plan.size(); ++i) {
+    views.push_back(ViewOf(plan[i].pose, plan[i].fov, aspect));
+    gains[i].share = ShareOf(plan[i].column, plan[i].row, parts, whole_view.wide, whole_view.tall, overlap);
+    MatchLight(whole_view, whole, views[i], pictures[i], &gains[i]);
+  }
+  out->width = whole.width * static_cast<uint32_t>(parts);
+  out->height = whole.height * static_cast<uint32_t>(parts);
+  out->rgb.assign(static_cast<size_t>(out->width) * out->height * 3, 0);
+  const double cw = 2.0 * whole_view.wide / parts, ch = 2.0 * whole_view.tall / parts;
+  OverRows(out->height, [&](uint32_t first, uint32_t last) {
+    for (uint32_t oy = first; oy < last; ++oy) {
+      const double y = (1.0 - (oy + 0.5) / out->height * 2.0) * whole_view.tall;
+      const int row = std::clamp(static_cast<int>(std::floor((whole_view.tall - y) / ch)), 0, parts - 1);
+      for (uint32_t ox = 0; ox < out->width; ++ox) {
+        const double x = ((ox + 0.5) / out->width * 2.0 - 1.0) * whole_view.wide;
+        const int column = std::clamp(static_cast<int>(std::floor((x + whole_view.wide) / cw)), 0, parts - 1);
+        const Vec d = whole_view.axes.ahead() + whole_view.axes.right * x + whole_view.axes.up * y;
+        double sum[3] = {0, 0, 0}, total = 0;
+        for (int r = std::max(0, row - 1); r <= std::min(parts - 1, row + 1); ++r) {
+          for (int c = std::max(0, column - 1); c <= std::min(parts - 1, column + 1); ++c) {
+            const size_t i = static_cast<size_t>(r * parts + c);
+            const double w = Weight(gains[i].share, x, y);
+            if (w <= 0) continue;
+            double px = 0, py = 0;
+            float light[3], gain[3];
+            if (!views[i].Land(d, whole.width, whole.height, &px, &py) || !LightAt(pictures[i], px, py, light)) continue;
+            gains[i].At(x, y, gain);
+            for (int k = 0; k < 3; ++k) sum[k] += w * light[k] * gain[k];
+            total += w;
+          }
+        }
+        uint16_t* to = &out->rgb[(static_cast<size_t>(oy) * out->width + ox) * 3];
+        if (total > 1e-9) {
+          for (int k = 0; k < 3; ++k) to[k] = Coded16(sum[k] / total);
+        } else {
+          // Nowhere in a part (it should not be): the whole's own.
+          double wx = 0, wy = 0;
+          float light[3] = {0, 0, 0};
+          if (whole_view.Land(d, whole.width, whole.height, &wx, &wy)) LightAt(whole, wx, wy, light);
+          for (int k = 0; k < 3; ++k) to[k] = Coded16(light[k]);
+        }
+      }
+    }
+  });
+  return true;
+}
+
+void GradePicture(const Grade& grade, unsigned frame, Picture16* picture) {
+  if (!picture || !GradeActive(grade) || picture->width == 0 || picture->height == 0) return;
+  const uint32_t w = picture->width, h = picture->height;
+  if (picture->rgb.size() != static_cast<size_t>(w) * h * 3) return;
+  float k[kGradeFloats];
+  GradeConstants(grade, w, h, frame, k);
+  const std::vector<uint16_t> source = picture->rgb;
+  OverRows(h, [&](uint32_t first, uint32_t last) {
+    for (uint32_t y = first; y < last; ++y) {
+      for (uint32_t x = 0; x < w; ++x) {
+        const auto at = [&](uint32_t px, uint32_t py, int c) {
+          return source[(static_cast<size_t>(py) * w + px) * 3 + c] / 65535.0f;
+        };
+        const uint32_t left = x > 0 ? x - 1 : 0, right = std::min(x + 1, w - 1);
+        const uint32_t above = y > 0 ? y - 1 : 0, below = std::min(y + 1, h - 1);
+        const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+        const float shade = 1.0f - k[4] * VignetteShade(u, v);
+        float c[3];
+        for (int i = 0; i < 3; ++i) {
+          const float colour = at(x, y, i);
+          const float around = (at(left, y, i) + at(right, y, i) + at(x, above, i) + at(x, below, i)) * 0.25f;
+          float value = colour + (colour - around) * k[2];
+          value = std::clamp(value * k[0], 0.0f, 1.0f);
+          value = std::pow(std::max(value, 0.000001f), k[1]);
+          c[i] = value * shade;
+        }
+        if (k[5] > 0) {
+          const float cx = (x + 0.5f) / k[6], cy = (y + 0.5f) / k[6];
+          float n = 0;
+          if (k[11] > 0.5f) {
+            n = (SmoothSpeck(cx, cy, k[7]) - 0.5f) * 1.1f + (SmoothSpeck(cx * 2.0f + 17.0f, cy * 2.0f + 17.0f, k[7] + 3.0f) - 0.5f) * 0.7f;
+          } else {
+            n = Speck(std::floor(cx), std::floor(cy), k[7]) - 0.5f;
+          }
+          const float luma = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+          const float amount = n * 2.0f * k[5] * (1.0f - 0.6f * luma) * (0.35f + 0.65f * std::clamp(luma * 5.0f, 0.0f, 1.0f));
+          for (int i = 0; i < 3; ++i) c[i] += amount * k[8 + i];
+        }
+        uint16_t* to = &picture->rgb[(static_cast<size_t>(y) * w + x) * 3];
+        for (int i = 0; i < 3; ++i) to[i] = static_cast<uint16_t>(std::lround(std::clamp(c[i] * k[3], 0.0f, 1.0f) * 65535.0f));
+      }
+    }
+  });
+}
+
+}  // namespace gta6d

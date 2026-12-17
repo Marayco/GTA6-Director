@@ -1460,6 +1460,8 @@ class LabHost : public ui::Host {
   // A video being written, as the "video" state pretends.
   ui::VideoNow video_;
   ui::VideoNow VideoState() const override { return video_; }
+  ui::StillNow still_;
+  ui::StillNow StillState() const override { return still_; }
   // The lab's rigs: every soldier is of the one body.
   static constexpr uint64_t kSoldierRig = 0x7100, kArmsRig = 0x7200, kPropRig = 0x7300, kWholeBody = 0x8100, kUpperBody = 0x8200;
   ActorRig RigOf(uint64_t) const override { return ActorRig{{kSoldierRig}, {kWholeBody}}; }
@@ -2385,6 +2387,19 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->video_.busy = true;
     host->video_.frame = 212;
     host->video_.frames = 541;
+  }
+  if (state == "export-video-finer") {
+    // The Export video window of a host that averages several views a frame: Smoothing and Motion blur.
+    host->video_.can = true;
+    host->video_.finer = true;
+    editor->RunAction("export-video");
+  }
+  if (state == "export-still-finer") {
+    // The Export still window of a host that joins a still from parts: Detail and Smoothing.
+    host->still_.can = true;
+    host->still_.supersample = true;
+    host->still_.finer = true;
+    editor->RunAction("export-still");
   }
   if (state == "browser") {
     editor->ShowPage(ui::DirectorUi::Page::Actor);

@@ -26,10 +26,15 @@ struct StillSettings {
   float supersample = 2.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
   int height = 0;               // 0: the picture's own; a smaller one is made so in linear light
   bool hide_interface = true;   // the game's HUD off while it is taken, put back after
+  // Finer than the game draws it (core/render_samples.h): the mean of `samples` of the game's frames, the camera
+  // moved by less than a pixel between them; drawn as `parts` x `parts` narrower views joined into a picture
+  // `parts` times as wide and high.
+  int samples = 16;
+  int parts = 2;
 
   bool operator==(const StillSettings& other) const {
     return format == other.format && supersample == other.supersample && height == other.height &&
-           hide_interface == other.hide_interface;
+           hide_interface == other.hide_interface && samples == other.samples && parts == other.parts;
   }
   bool operator!=(const StillSettings& other) const { return !(*this == other); }
 };
@@ -41,6 +46,19 @@ bool StillPresetOf(const StillSettings& settings, StillPreset* out);
 const char* StillPresetName(StillPreset preset);   // "Quick", "Best"
 const char* StillFormatName(StillFormat format);   // "png", "png16": as commands and the file say
 
+inline constexpr int kStillSampleChoices[] = {1, 8, 16, 32};
+inline constexpr int kMostStillSamples = 64;
+inline constexpr int kMostStillParts = 3;
+// How far a part's view reaches into its neighbours', as a share of its own (where the two are blended).
+inline constexpr float kStillPartOverlap = 0.12f;
+// The game's frames a part is given to settle after the camera turned to it (its upscaler gathers a history
+// again), and a sample after a nudge (the picture is about three presents behind the camera).
+inline constexpr int kStillPartSettleFrames = 14;
+inline constexpr int kStillSampleFrames = 3;
+
+// Whether the still is made of several of the game's frames.
+inline bool Sampled(const StillSettings& s) { return s.samples > 1 || s.parts > 1; }
+
 // What will be made.
 struct StillPlan {
   uint32_t width = 0;          // the file's size, 0 when the picture is not known
@@ -48,6 +66,8 @@ struct StillPlan {
   uint32_t drawn_width = 0;    // the size the game draws it at
   uint32_t drawn_height = 0;
   float supersample = 1.0f;    // of those offered
+  int samples = 1;             // frames of the game in each view
+  int parts = 1;               // views across and down
   int bits = 8;                // a channel
   double estimate = 0;         // seconds it should take
 };
@@ -58,7 +78,7 @@ std::string StillSummary(const StillPlan& plan);
 
 // One option of `still export key=value ...`: preset=quick|best (sets the file and the supersample,
 // so it comes first), format=png|png16, supersample=1|1.5|2, height=<pixels|picture>,
-// interface=hide|show. False with a reason when the key or the value is not one.
+// interface=hide|show, samples=<1-64>, parts=1|2|3. False with a reason when the key or the value is not one.
 bool ApplyStillOption(std::string_view key, std::string_view value, StillSettings* settings, std::string* error);
 
 // The settings as the editor keeps them in settings.json ("still"), and read back: what the value

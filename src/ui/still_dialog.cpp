@@ -31,8 +31,21 @@ constexpr Choice kStillDetail[] = {
     {1.5f, "1.5x", "Drawn at 1.5 times the size and made smaller by the game: finer"},
     {2.0f, "2x", "Drawn at twice the size: the finest, and the game slows for a few seconds"},
 };
-constexpr int kStillHeights[] = {720, 1080, 1440};
-constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p"};
+// Where the game cannot draw larger but the still can be joined from narrower views (core/render_samples.h).
+constexpr Choice kStillParts[] = {
+    {1.0f, "1x", "The picture as the game draws it"},
+    {2.0f, "2x", "Drawn as 2 x 2 narrower views and joined: twice as wide and high, with the game's own detail"},
+    {3.0f, "3x", "3 x 3 views: three times as wide and high; slower"},
+};
+constexpr Choice kStillSamples[] = {
+    {1.0f, "Off", "One frame of the game"},
+    {8.0f, "8", "The mean of 8 frames, the camera moved by less than a pixel between them: smooth edges and hair"},
+    {16.0f, "16", "16 frames: smoother"},
+    {32.0f, "32", "32 frames: the smoothest, slower"},
+};
+constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
+constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p", "2160p"};
+static_assert(std::size(kStillHeightNames) == std::size(kStillHeights));
 
 }  // namespace
 
@@ -56,7 +69,7 @@ void DirectorUi::DrawStillDialog() {
   StillSettings chosen = settings_.still;
   const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, in_->width));
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
-  const int rows = 5;
+  const int rows = still.finer ? 6 : 5;
   const float strip = px(46);
   const float width = px(440);
   const float height = strip + px(10) + px(34) * static_cast<float>(rows) + px(12) + px(40) + px(32) + px(18);
@@ -85,20 +98,31 @@ void DirectorUi::DrawStillDialog() {
     const int file = ChoiceField("File", kStillFiles, 2, chosen.format == StillFormat::Png16 ? 1.0f : 0.0f);
     if (file >= 0) chosen.format = file == 1 ? StillFormat::Png16 : StillFormat::Png;
 
-    // Drawn larger needs the game's own settings: elsewhere (the stand-in) only 1x is offered.
+    // Drawn larger needs the game's own settings: elsewhere (the stand-in) only 1x is offered. A host that joins
+    // narrower views offers those instead, and the frames each is made of.
     row();
-    const int detail_count = still.supersample ? 3 : 1;
-    const int detail = ChoiceField("Detail", kStillDetail, detail_count, NearestSupersample(chosen.supersample));
-    if (detail >= 0) chosen.supersample = kStillDetail[detail].value;
+    if (still.finer) {
+      const int parts = ChoiceField("Detail", kStillParts, 3, static_cast<float>(chosen.parts));
+      if (parts >= 0) chosen.parts = static_cast<int>(kStillParts[parts].value);
+      row();
+      const int samples = ChoiceField("Smoothing", kStillSamples, 4, static_cast<float>(chosen.samples));
+      if (samples >= 0) chosen.samples = static_cast<int>(kStillSamples[samples].value);
+    } else {
+      const int detail_count = still.supersample ? 3 : 1;
+      const int detail = ChoiceField("Detail", kStillDetail, detail_count, NearestSupersample(chosen.supersample));
+      if (detail >= 0) chosen.supersample = kStillDetail[detail].value;
+    }
 
     // The picture's size, or a smaller one of the usual heights.
-    std::vector<Choice> sizes{{0, "Picture", "The game's picture as it is"}};
+    const float largest = in_->height * static_cast<float>(still.finer ? std::max(1, chosen.parts) : 1);
+    std::vector<Choice> sizes{{0, "Picture", still.finer && chosen.parts > 1 ? "As large as the views make it" : "The game's picture as it is"}};
     for (size_t i = 0; i < std::size(kStillHeights); ++i) {
-      if (static_cast<float>(kStillHeights[i]) < in_->height - 0.5f) {
-        sizes.push_back({static_cast<float>(kStillHeights[i]), kStillHeightNames[i], "Made smaller, in linear light"});
+      if (static_cast<float>(kStillHeights[i]) < largest - 0.5f) {
+        sizes.push_back({static_cast<float>(kStillHeights[i]), kStillHeightNames[i],
+                         "Made smaller, in linear light"});
       }
     }
-    if (chosen.height > 0 && static_cast<float>(chosen.height) >= in_->height - 0.5f) chosen.height = 0;
+    if (chosen.height > 0 && static_cast<float>(chosen.height) >= largest - 0.5f) chosen.height = 0;
     row();
     const int size = ChoiceField("Size", sizes.data(), static_cast<int>(sizes.size()), static_cast<float>(chosen.height));
     if (size >= 0) chosen.height = static_cast<int>(sizes[static_cast<size_t>(size)].value);
@@ -115,6 +139,7 @@ void DirectorUi::DrawStillDialog() {
     const float y = ImGui::GetCursorScreenPos().y + px(8);
     StillSettings shown = chosen;
     if (!still.supersample) shown.supersample = 1.0f;
+    if (!still.finer) shown.samples = shown.parts = 1;
     const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
@@ -159,7 +184,14 @@ void DirectorUi::StartStill() {
   StillSettings settings = settings_.still;
   if (!still.supersample) settings.supersample = 1.0f;
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
-  Notify(settings.supersample > 1.0f ? "Taking a still, drawn larger: a few seconds..." : "Taking a still...");
+  if (!still.finer) settings.samples = settings.parts = 1;
+  const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
+                                   static_cast<uint32_t>(std::max(0.0f, in_->height)));
+  Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +
+                                 (plan.parts > 1 ? " in " + std::to_string(plan.parts * plan.parts) + " views" : std::string()) +
+                                 ": about " + std::to_string(static_cast<int>(std::lround(plan.estimate))) + " s. Leave the camera be..."
+         : settings.supersample > 1.0f ? "Taking a still, drawn larger: a few seconds..."
+                                       : "Taking a still...");
 }
 
 }  // namespace gta6d::ui

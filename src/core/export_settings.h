@@ -40,12 +40,17 @@ struct ExportSettings {
   float supersample = 1.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
   bool pass_depth = false;      // synchronized Z-buffer depth pass (requires DLSS/DLAA)
   bool pass_matte = false;      // synchronized matte/clean-plate pass (ground, sky, particles off)
+  // Finer than the game draws it (core/render_samples.h): each frame the mean of `samples` of the game's frames,
+  // the camera moved by less than a pixel between them, spread over `shutter` of the frame's time (0: none, 0.5:
+  // a film camera's 180 degrees, 1: all of it), which is motion blur.
+  int samples = 1;
+  float shutter = 0.0f;
 
   bool operator==(const ExportSettings& other) const {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && height == other.height &&
            format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && pass_depth == other.pass_depth &&
-           pass_matte == other.pass_matte;
+           pass_matte == other.pass_matte && samples == other.samples && shutter == other.shutter;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
@@ -78,6 +83,19 @@ inline constexpr int kSupersampleSettleFrames = 10;
 // Frames the game draws for each frame of a video, at least, after the camera was placed: so that a
 // slow picture (5 frames a second at 2x) is never taken before it shows the new place.
 inline constexpr int kExportFramesEach = 3;
+
+// A frame made of several (ExportSettings::samples): what each takes. The game's picture is about three presents
+// behind the camera it is given, so a sample waits for kSampleFrames of them; before
+// the first, the world is moved on to the frame's moment and the camera put there, kOpeningFrames.
+inline constexpr int kSampleChoices[] = {1, 4, 8, 16};
+inline constexpr int kMostVideoSamples = 32;
+inline constexpr int kSampleFrames = 3;
+inline constexpr int kOpeningFrames = 4;
+// The shutter as degrees of a film camera's (180: half the frame's time), and back.
+inline float ShutterOfDegrees(int degrees) { return static_cast<float>(degrees < 0 ? 0 : degrees > 360 ? 360 : degrees) / 360.0f; }
+inline int DegreesOfShutter(float shutter) { return static_cast<int>(shutter * 360.0f + 0.5f); }
+// Whether the frames are made of several: a sample of one with no shutter is the game's frame as it is.
+inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f; }
 
 // A preset sets the file, its quality, how long each frame settles and the interface; the stretch,
 // the rate and the size stay the person's.
@@ -132,7 +150,8 @@ std::string ExportSummary(const ExportPlan& plan);
 
 // One option of `video export key=value ...`: range=camera|film|custom, in=<frame>, out=<frame>,
 // fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
-// interface=hide|show, settle=<ms>, supersample=1|1.5|2, depth=on|off, matte=on|off,
+// interface=hide|show, settle=<ms>, supersample=1|1.5|2, depth=on|off, matte=on|off, samples=<1-32>,
+// blur=off|<degrees of a film camera's shutter, 0-360>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.
 bool ApplyExportOption(std::string_view key, std::string_view value, ExportSettings* settings, std::string* error);

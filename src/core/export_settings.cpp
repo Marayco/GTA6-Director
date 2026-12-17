@@ -17,18 +17,22 @@ struct PresetValues {
   ExportQuality quality;
   int settle_ms;
   float supersample;
+  int samples;
+  float shutter;
 };
 
-// Best and For editing are drawn at twice the size; For editing keeps every shade the game drew.
+// Best and For editing are drawn at twice the size; For editing keeps every shade the game drew. Both make each
+// frame of eight of the game's,
+// with a film camera's motion blur.
 PresetValues ValuesOf(ExportPreset preset) {
   switch (preset) {
     case ExportPreset::Best:
-      return {ExportFormat::Mp4, ExportQuality::Best, 150, 2.0f};
+      return {ExportFormat::Mp4, ExportQuality::Best, 150, 2.0f, 8, 0.5f};
     case ExportPreset::Editing:
-      return {ExportFormat::Png16Sequence, ExportQuality::Best, 150, 2.0f};
+      return {ExportFormat::Png16Sequence, ExportQuality::Best, 150, 2.0f, 8, 0.5f};
     case ExportPreset::Quick:
     default:
-      return {ExportFormat::Mp4, ExportQuality::High, 75, 1.0f};
+      return {ExportFormat::Mp4, ExportQuality::High, 75, 1.0f, 1, 0.0f};
   }
 }
 
@@ -142,6 +146,8 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->quality = values.quality;
   settings->settle_ms = values.settle_ms;
   settings->supersample = values.supersample;
+  settings->samples = values.samples;
+  settings->shutter = values.shutter;
   settings->hide_interface = true;
 }
 
@@ -149,7 +155,8 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
   for (const ExportPreset preset : {ExportPreset::Quick, ExportPreset::Best, ExportPreset::Editing}) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.quality == values.quality &&
-        settings.settle_ms == values.settle_ms && settings.supersample == values.supersample && settings.hide_interface) {
+        settings.settle_ms == values.settle_ms && settings.supersample == values.supersample &&
+        settings.samples == values.samples && settings.shutter == values.shutter && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -267,8 +274,13 @@ ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source
   const double rate = ExpectedPresentRate(supersample);
   // As the host gives each frame its time (plugin/director.cpp, WriteVideo): the settle, then a few of
   // the game's frames with some room, then reading and writing.
-  const double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045}) +
-                      (settings.pass_depth ? 0.015 : 0.0);
+  double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045}) +
+                (settings.pass_depth ? 0.015 : 0.0);
+  // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
+  if (Sampled(settings)) {
+    const int samples = std::clamp(settings.samples, 1, kMostVideoSamples);
+    each = kOpeningFrames / rate * 1.15 + samples * (kSampleFrames / rate * 1.15 + 0.05) + 0.08;
+  }
   const double passes = settings.pass_matte ? 2.0 : 1.0;
   plan.estimate = plan.frames * each * passes + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
   plan.ok = true;
@@ -374,6 +386,20 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     settings->settle_ms = number;
     return true;
   }
+  if (key == "samples") {
+    if (!ParseInt(value, &number) || number < 1 || number > kMostVideoSamples) return wrong("1 to 32 frames of the game each");
+    settings->samples = number;
+    return true;
+  }
+  if (key == "blur") {
+    if (value == "off") {
+      settings->shutter = 0.0f;
+      return true;
+    }
+    if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("off, or 0 to 360 degrees of shutter");
+    settings->shutter = ShutterOfDegrees(number);
+    return true;
+  }
   if (key == "depth" || key == "matte" || key == "clean") {
     bool on = false;
     if (value == "on" || value == "true" || value == "1") on = true;
@@ -383,7 +409,8 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, depth, matte, clean)";
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, depth, "
+           "matte, clean)";
   return false;
 }
 
@@ -415,6 +442,8 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("supersample", json::Value::Number(settings.supersample));
   value.Set("depth", json::Value::Bool(settings.pass_depth));
   value.Set("matte", json::Value::Bool(settings.pass_matte));
+  value.Set("samples", json::Value::Number(settings.samples));
+  value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
   return value;
 }
 

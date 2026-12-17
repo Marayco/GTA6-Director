@@ -15,11 +15,15 @@ namespace {
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
 // A
-// still starts at its best: every shade the game drew (16 bits a channel), drawn at twice the size.
+// still starts at its best: every shade the game drew (16 bits a channel), drawn at twice the size, joined from
+// 2 x 2 views of sixteen frames each.
 void AStillStartsAtItsBest() {
   const StillSettings settings;
   CHECK(settings.format == StillFormat::Png16);
   CHECK_NEAR(settings.supersample, 2.0, 1e-9);
+  CHECK_EQ(settings.samples, 16);
+  CHECK_EQ(settings.parts, 2);
+  CHECK(Sampled(settings));
   CHECK_EQ(settings.height, 0);
   CHECK(settings.hide_interface);
   StillPreset preset = StillPreset::Quick;
@@ -45,6 +49,7 @@ void PresetsSetTheFileAndTheDetail() {
 // The plan: the file's size, what the game draws it at, the bits and about how long.
 void ThePlanSaysWhatIsMade() {
   StillSettings settings;
+  settings.samples = settings.parts = 1;
   StillPlan plan = PlanStill(settings, 1920, 1030);
   CHECK(plan.width == 1920 && plan.height == 1030);
   CHECK(plan.drawn_width == 3840 && plan.drawn_height == 2060);
@@ -52,6 +57,29 @@ void ThePlanSaysWhatIsMade() {
   CHECK(plan.estimate > 1.0 && plan.estimate < 15.0);
   std::string summary = StillSummary(plan);
   CHECK(Has(summary, "1920 x 1030") && Has(summary, "16 bits") && Has(summary, "3840 x 2060") && Has(summary, "about"));
+
+  // Joined from views: as many times as wide and high, each view of its frames, and longer to take.
+  settings.parts = 2;
+  settings.samples = 16;
+  plan = PlanStill(settings, 1680, 1050);
+  CHECK(plan.width == 3360 && plan.height == 2100);
+  CHECK(plan.parts == 2 && plan.samples == 16);
+  CHECK(plan.estimate > 10.0 && plan.estimate < 60.0);
+  summary = StillSummary(plan);
+  CHECK(Has(summary, "3360 x 2100") && Has(summary, "2 x 2 views") && Has(summary, "16 frames each"));
+  settings.parts = 1;
+  const double one_view = PlanStill(settings, 1680, 1050).estimate;
+  CHECK(one_view < plan.estimate / 3);
+  settings.parts = 2;
+  settings.height = 1080;   // made smaller from the joined size
+  plan = PlanStill(settings, 1680, 1050);
+  CHECK(plan.width == 1728 && plan.height == 1080);
+  settings.parts = 3;
+  plan = PlanStill(settings, 1680, 1050);
+  CHECK(plan.height == 1080);
+  settings.height = 0;
+  plan = PlanStill(settings, 1680, 1050);
+  CHECK(plan.width == 5040 && plan.height == 3150);
 
   ApplyStillPreset(StillPreset::Quick, &settings);
   plan = PlanStill(settings, 1920, 1030);
@@ -88,6 +116,12 @@ void OptionsByCommand() {
   CHECK_NEAR(settings.supersample, 2.0, 1e-9);   // a wrong value leaves it as it was
   CHECK(!ApplyStillOption("format", "jpeg", &settings, &error));
   CHECK(!ApplyStillOption("colour", "red", &settings, &error) && Has(error, "colour"));
+  CHECK(ApplyStillOption("samples", "32", &settings, &error) && settings.samples == 32);
+  CHECK(ApplyStillOption("parts", "3", &settings, &error) && settings.parts == 3);
+  CHECK(!ApplyStillOption("parts", "4", &settings, &error) && settings.parts == 3);
+  CHECK(!ApplyStillOption("samples", "0", &settings, &error) && settings.samples == 32);
+  CHECK(ApplyStillOption("preset", "quick", &settings, &error) && settings.samples == 1 && settings.parts == 1 && !Sampled(settings));
+  CHECK(ApplyStillOption("preset", "best", &settings, &error) && settings.samples == 16 && settings.parts == 2);
 }
 
 void KeptInTheSettingsFile() {
@@ -96,6 +130,8 @@ void KeptInTheSettingsFile() {
   settings.supersample = 1.5f;
   settings.height = 1080;
   settings.hide_interface = false;
+  settings.samples = 8;
+  settings.parts = 3;
   StillSettings back;
   ReadStillSettings(StillSettingsValue(settings), &back);
   CHECK(back == settings);

@@ -417,9 +417,52 @@ void MultiPassOptionsAndPaths() {
   for (const uint8_t v : up) CHECK(std::abs(static_cast<int>(v) - 180) <= 1);
 }
 
+// Each frame may be made of several of the game's, spread over a
+// film camera's shutter.
+void FramesOfSeveralAndMotionBlur() {
+  ExportSettings settings;
+  CHECK(settings.samples == 1 && settings.shutter == 0.0f && !Sampled(settings));   // Quick stays one frame
+  ApplyPreset(ExportPreset::Best, &settings);
+  CHECK(settings.samples == 8 && settings.shutter == 0.5f && Sampled(settings));
+  ExportPreset seen = ExportPreset::Quick;
+  CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Best);
+  settings.shutter = 0.0f;   // one's own
+  CHECK(!PresetOf(settings, &seen));
+  ApplyPreset(ExportPreset::Editing, &settings);
+  CHECK(settings.samples == 8 && settings.shutter == 0.5f);
+  ApplyPreset(ExportPreset::Quick, &settings);
+  CHECK(!Sampled(settings));
+
+  std::string error;
+  CHECK(ApplyExportOption("samples", "16", &settings, &error) && settings.samples == 16);
+  CHECK(!ApplyExportOption("samples", "33", &settings, &error) && settings.samples == 16);
+  CHECK(ApplyExportOption("blur", "180", &settings, &error) && settings.shutter == 0.5f);
+  CHECK(DegreesOfShutter(settings.shutter) == 180);
+  CHECK(ApplyExportOption("blur", "off", &settings, &error) && settings.shutter == 0.0f);
+  CHECK(ApplyExportOption("blur", "360", &settings, &error) && settings.shutter == 1.0f);
+  CHECK(!ApplyExportOption("blur", "400", &settings, &error) && settings.shutter == 1.0f);
+  ExportSettings back;
+  ReadExportSettings(ExportSettingsValue(settings), &back);
+  CHECK(back == settings);
+
+  // A frame of several takes longer: about as long again for each sample.
+  ExportSource source;
+  source.film_fps = 30;
+  source.film_length = 300;
+  source.camera_keys = {0, 299};
+  ExportSettings quick;
+  ExportSettings fine = quick;
+  fine.samples = 8;
+  fine.shutter = 0.5f;
+  const ExportPlan a = PlanExport(quick, source), b = PlanExport(fine, source);
+  CHECK(a.ok && b.ok && a.frames == b.frames);
+  CHECK(b.estimate > a.estimate * 4);
+}
+
 }  // namespace
 
 int main() {
+  FramesOfSeveralAndMotionBlur();
   TheNoteNamesTheFolderItWentTo();
   TheBandOnTheTimeline();
   TheDefaultIsTheCamerasPath();

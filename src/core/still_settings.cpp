@@ -12,10 +12,13 @@ namespace {
 struct PresetValues {
   StillFormat format;
   float supersample;
+  int samples;
+  int parts;
 };
 
+// Best: every shade, twice the size from four parts, each the mean of sixteen of the game's frames.
 PresetValues ValuesOf(StillPreset preset) {
-  return preset == StillPreset::Quick ? PresetValues{StillFormat::Png, 1.0f} : PresetValues{StillFormat::Png16, 2.0f};
+  return preset == StillPreset::Quick ? PresetValues{StillFormat::Png, 1.0f, 1, 1} : PresetValues{StillFormat::Png16, 2.0f, 16, 2};
 }
 
 bool ParseInt(std::string_view text, int* out) {
@@ -33,13 +36,16 @@ void ApplyStillPreset(StillPreset preset, StillSettings* settings) {
   const PresetValues values = ValuesOf(preset);
   settings->format = values.format;
   settings->supersample = values.supersample;
+  settings->samples = values.samples;
+  settings->parts = values.parts;
   settings->hide_interface = true;
 }
 
 bool StillPresetOf(const StillSettings& settings, StillPreset* out) {
   for (const StillPreset preset : {StillPreset::Quick, StillPreset::Best}) {
     const PresetValues values = ValuesOf(preset);
-    if (settings.format == values.format && settings.supersample == values.supersample && settings.hide_interface) {
+    if (settings.format == values.format && settings.supersample == values.supersample && settings.samples == values.samples &&
+        settings.parts == values.parts && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -53,7 +59,10 @@ const char* StillFormatName(StillFormat format) { return format == StillFormat::
 
 StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height) {
   StillPlan plan;
-  ExportSize(picture_width, picture_height, settings.height, false, &plan.width, &plan.height);
+  plan.parts = std::clamp(settings.parts, 1, kMostStillParts);
+  plan.samples = std::clamp(settings.samples, 1, kMostStillSamples);
+  ExportSize(picture_width * static_cast<uint32_t>(plan.parts), picture_height * static_cast<uint32_t>(plan.parts),
+             settings.height, false, &plan.width, &plan.height);
   const float supersample = NearestSupersample(settings.supersample);
   plan.supersample = supersample;
   plan.drawn_width = static_cast<uint32_t>(std::lround(picture_width * static_cast<double>(supersample)));
@@ -63,6 +72,13 @@ StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint3
   // (1-2.5 s) and draws a few frames at its slower rate, and again when it goes back.
   plan.estimate = 0.5;
   if (supersample > 1.0f) plan.estimate += 2.0 + kSupersampleSettleFrames / ExpectedPresentRate(supersample);
+  if (Sampled(settings)) {
+    // Each view (the whole, and each part) settles, then its samples are drawn and read; the parts are joined.
+    const double rate = ExpectedPresentRate(1.0f);
+    const int views = plan.parts > 1 ? plan.parts * plan.parts + 1 : 1;
+    const double view = (kStillPartSettleFrames + plan.samples * kStillSampleFrames) / rate * 1.15 + plan.samples * 0.05;
+    plan.estimate = 1.0 + views * view + (plan.parts > 1 ? 0.5 * plan.parts * plan.parts : 0.0);
+  }
   return plan;
 }
 
@@ -75,6 +91,14 @@ std::string StillSummary(const StillPlan& plan) {
   }
   std::snprintf(text, sizeof(text), " PNG, %d bits a channel", plan.bits);
   out += text;
+  if (plan.parts > 1) {
+    std::snprintf(text, sizeof(text), ", joined from %d x %d views", plan.parts, plan.parts);
+    out += text;
+  }
+  if (plan.samples > 1) {
+    std::snprintf(text, sizeof(text), ", %d frames each", plan.samples);
+    out += text;
+  }
   if (plan.supersample > 1.0f && plan.drawn_width && plan.drawn_height) {
     std::snprintf(text, sizeof(text), ", drawn at %u x %u", plan.drawn_width, plan.drawn_height);
     out += text;
@@ -120,7 +144,17 @@ bool ApplyStillOption(std::string_view key, std::string_view value, StillSetting
     else return wrong("hide or show");
     return true;
   }
-  *error = "no option " + std::string(key) + " (preset, format, supersample, height, interface)";
+  if (key == "samples") {
+    if (!ParseInt(value, &number) || number < 1 || number > kMostStillSamples) return wrong("1 to 64 frames of the game");
+    settings->samples = number;
+    return true;
+  }
+  if (key == "parts") {
+    if (!ParseInt(value, &number) || number < 1 || number > kMostStillParts) return wrong("1, 2 or 3 views across");
+    settings->parts = number;
+    return true;
+  }
+  *error = "no option " + std::string(key) + " (preset, format, supersample, height, interface, samples, parts)";
   return false;
 }
 
@@ -130,6 +164,8 @@ json::Value StillSettingsValue(const StillSettings& settings) {
   value.Set("supersample", json::Value::Number(settings.supersample));
   value.Set("height", json::Value::Number(settings.height));
   value.Set("interface", json::Value::String(settings.hide_interface ? "hide" : "show"));
+  value.Set("samples", json::Value::Number(settings.samples));
+  value.Set("parts", json::Value::Number(settings.parts));
   return value;
 }
 
