@@ -67,6 +67,7 @@
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/mod_shop.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
@@ -837,6 +838,19 @@ std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until 
 std::map<int, uint64_t> g_vehicle_takes;
 std::vector<VehicleSpot> g_vehicle_spots;          // the places given at the last pass (core/vehicle_kinds.h)
 std::vector<VehicleWait> g_vehicle_waits;
+// What the game's mod shop offers the film's vehicles (Host::ShopOf, plugin/mod_shop.h): asked for by the editor, read
+// on the script thread once the vehicle is made (KeepShops), its parts' colours asked a few hundred a tick, and shown
+// to the editor once all are known. By the film's vehicle item; read again for another kind.
+struct ShopRead {
+  std::string kit;
+  std::shared_ptr<VehicleShop> reading;   // filled on the script thread
+  VehicleShopPtr shown;                   // what the editor gets
+  bool read = false;                      // its lists are read; its colours may still be asked
+  uint64_t again_at = 0;                  // a read that failed is tried again from this tick
+};
+std::map<int, ShopRead> g_shops;
+constexpr size_t kColoursATick = 300;
+constexpr uint64_t kShopAgainTicks = 120;
 // The film's drives as tracks (core/drive_plan.h), baked again when the film or the ground read under
 // them changes. A recorded drive (a take) needs no ground: it goes where it went. A drawn one is baked
 // with the map's heights along its path (ReadDriveGround).
@@ -1201,6 +1215,80 @@ void KeepDrives() {
     vehicles::Go(parked.vehicle, going);
     parked.driving = true;
   }
+}
+
+// The mod shop's offer for each film vehicle the editor asked about (Host::ShopOf), on the script thread: its lists
+// read once it is made, then its colours, a few hundred a tick. With g_mutex held.
+void KeepShops() {
+  const uint64_t tick = g_ticks.load(std::memory_order_relaxed);
+  for (auto it = g_shops.begin(); it != g_shops.end();) {
+    const Item* item = VehicleItem(it->first);
+    if (!item) {
+      it = g_shops.erase(it);
+      continue;
+    }
+    ShopRead& shop = it->second;
+    ++it;
+    if (shop.kit != item->kit) {
+      shop = ShopRead{};
+      shop.kit = item->kit;
+    }
+    if (shop.shown && shop.shown->ready) continue;
+    const auto note = [&](const std::string& text) {
+      if (shop.shown && shop.shown->note == text) return;
+      auto shown = std::make_shared<VehicleShop>();
+      shown->kit = shop.kit;
+      shown->note = text;
+      shop.shown = shown;
+    };
+    if (!shop.read) {
+      if (tick < shop.again_at) continue;
+      const auto parked = g_parked.find(item->id);
+      vehicles::Vehicle vehicle;
+      if (parked == g_parked.end() || parked->second.vehicle == 0 || parked->second.wrecked ||
+          !vehicles::Find(parked->second.vehicle, &vehicle) || !vehicle.entity.valid()) {
+        note(item->hidden ? "It is hidden: show it, and what the game offers it is read" : "It is read once the game has made it");
+        continue;
+      }
+      auto reading = std::make_shared<VehicleShop>();
+      std::string why;
+      if (!mod_shop::Read(vehicle.entity, reading.get(), &why)) {
+        note("The game's mod shop could not be read: " + why);
+        shop.again_at = tick + kShopAgainTicks;
+        continue;
+      }
+      reading->kit = shop.kit;
+      shop.reading = reading;
+      shop.read = true;
+    }
+    const size_t left = mod_shop::AskColours(shop.reading.get(), kColoursATick);
+    if (left > 0) {
+      note("Reading the game's paints");
+      continue;
+    }
+    shop.reading->ready = true;
+    shop.reading->note.clear();
+    shop.shown = shop.reading;
+    log::Line("mod shop: the film's vehicle %d: %zu slots to customise", item->id, shop.reading->slots.size());
+  }
+}
+
+// What the editor is shown for the film's vehicle `item_id` (Host::ShopOf); the first ask starts the read. With
+// g_mutex held.
+VehicleShopPtr ShopOfLocked(int item_id) {
+  const Item* item = VehicleItem(item_id);
+  if (!item) return nullptr;
+  auto found = g_shops.find(item_id);
+  if (found == g_shops.end()) {
+    ShopRead fresh;
+    fresh.kit = item->kit;
+    auto shown = std::make_shared<VehicleShop>();
+    shown->kit = item->kit;
+    shown->note = "Reading what the game offers it";
+    fresh.shown = shown;
+    found = g_shops.emplace(item_id, std::move(fresh)).first;
+  }
+  return found->second.shown;
 }
 
 // How the keeper has the film's vehicle `item` (Host::FilmVehicle).
@@ -1724,6 +1812,8 @@ class GtaHost : public ui::Host {
   bool CanSwitchVehicles() const override { return !vehicles::Kinds().empty(); }
   std::vector<VehicleKind> VehicleKinds() const override { return vehicles::Kinds(); }
   ui::FilmVehicleNow FilmVehicle(int item) const override { return FilmVehicleOf(item); }
+  bool CanCustomise() const override { return !vehicles::Kinds().empty() && mod_shop::Can(nullptr); }
+  VehicleShopPtr ShopOf(int item) const override { return ShopOfLocked(item); }
   void RemakeVehicle(int item) override { ++g_vehicle_takes[item]; }
   // Drives drawn on the ground: the game's own physics carry the vehicle along the baked track (KeepDrives,
   // vehicles::TakeAlong), so its wheels turn.
@@ -3207,6 +3297,7 @@ void Tick(float seconds) {
   KeepScenes();
   KeepArms();
   KeepVehicles();
+  KeepShops();
   KeepWrecks();
   ReadDriveGround();
   KeepDrives();
@@ -5964,6 +6055,49 @@ bool SwitchVehicle(int item, const std::vector<std::string>& words, std::string*
   if (!SwitchByWords(words, &switches, error)) return false;
   if (switches == found->vehicle_switches) return true;
   if (Item* edit = g_doc->EditItem(item, "Vehicle switches")) edit->vehicle_switches = switches;
+  g_doc->EndGesture();
+  return true;
+}
+
+bool RefreshVehicle(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!VehicleItem(item)) {
+    *error = "no vehicle " + std::to_string(item) + " in the film";
+    return false;
+  }
+  ++g_vehicle_takes[item];
+  return true;
+}
+
+VehicleShopPtr ShopFor(int item, std::vector<VehiclePart>* look) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = VehicleItem(item);
+  if (!found) return nullptr;
+  if (look) *look = found->parts;
+  return ShopOfLocked(item);
+}
+
+bool CustomiseVehicle(int item, uint32_t slot, uint32_t part, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = VehicleItem(item);
+  if (!found) {
+    *error = "no vehicle " + std::to_string(item) + " in the film";
+    return false;
+  }
+  if (found->parts.empty()) {
+    *error = "its look has not been read from the game yet";
+    return false;
+  }
+  const LookSlot* one = FindLookSlot(slot);
+  if (!one) {
+    *error = "not a slot of a vehicle's look";
+    return false;
+  }
+  if (PartIn(found->parts, slot) == part) return true;
+  if (Item* edit = g_doc->EditItem(item, std::string("Customise ") + one->name)) edit->parts = WithPart(edit->parts, slot, part);
   g_doc->EndGesture();
   return true;
 }

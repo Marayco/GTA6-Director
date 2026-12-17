@@ -47,6 +47,7 @@
 #include "core/surroundings.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
 #include "imgui.h"
 #include "ui/files.h"
@@ -572,6 +573,12 @@ class Host {
   // Whether the film's vehicles take their switches (headlights, doors, bonnet, boot, cabin light, siren, roof;
   // core/vehicle_switches.h): the Vehicle page's Lights and doors.
   virtual bool CanSwitchVehicles() const { return false; }
+  // Whether a film vehicle's look can be customised (the Vehicle page's Customise): the host reads what the game's mod
+  // shop offers the vehicle (core/vehicle_shop.h), and the film's look (Item::parts) is fitted on it whenever it is made.
+  virtual bool CanCustomise() const { return false; }
+  // What the game offers the film's vehicle `item`: ready once the host has read it, some frames after it is first
+  // asked for and the vehicle is made. Asked every frame while the page shows it; null when the host has none.
+  virtual VehicleShopPtr ShopOf(int item) const { return nullptr; }
   virtual bool CanBlowUp() const { return true; }
   virtual std::vector<VehicleKind> VehicleKinds() const { return {}; }
   virtual FilmVehicleNow FilmVehicle(int item) const { return {}; }
@@ -1228,6 +1235,11 @@ class DirectorUi {
   void DrawDriveTool(ImDrawList* list);
   void DrawDriveSection(int item_id);   // the Vehicle page
   void DrawSwitchSection(const Item& item, const FilmVehicleNow& now);   // its Lights and doors
+  // Its Customise (vehicle_shop_ui.cpp): the game's mod shop for it, group by group, a box a slot.
+  void DrawCustomiseSection(const Item& item, const FilmVehicleNow& now);
+  void DrawShopSlot(const Item& item, const ShopSlot& slot);
+  void DrawShopList(const Item& item, const ShopSlot& slot, ImVec2 box_min, ImVec2 box_max);
+  void ChooseShopPart(const Item& item, const ShopSlot& slot, uint32_t part, const char* gesture);
   // Each explosion is a point on its vehicle's lane.
   void DrawCueSection(int item_id);
   void DrawReactionQuestion();
@@ -1410,6 +1422,12 @@ class DirectorUi {
   int ShownVehicle() const;              // the vehicle the Vehicle page shows: the chosen one, else the first; 0 none
   bool vehicles_open_ = true;            // the outliner lists them
   bool vehicle_picker_open_ = false;
+  // Customise (vehicle_shop_ui.cpp): the groups unfolded (a bit a LookGroup; Paint at first), the slot whose list is
+  // open, what its search holds, and the colour Match a colour has.
+  uint32_t shop_groups_open_ = 1u;
+  uint32_t shop_slot_ = 0;
+  std::string shop_search_;
+  float shop_match_[3] = {0.8f, 0.1f, 0.1f};
   float vehicle_picker_age_ = 0;         // seconds since it opened
   Rect vehicle_picker_rect_;             // where it stood in the last frame; empty while closed
   Rect vehicle_models_rect_;             // its list of models in the last frame; empty while closed

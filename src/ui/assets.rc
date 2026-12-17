@@ -16,3 +16,5 @@ VEHICLES RCDATA "vehicles.txt"
 WEAPONS RCDATA "weapons.txt"
 // Places to go to, the director's presets first (data/places.txt; src/core/places.h reads it).
 PLACES RCDATA "places.txt"
+// The game's names of vehicle parts (data/vehicle_parts.txt; src/core/vehicle_shop.h PartNames reads it).
+PARTS RCDATA "vehicle_parts.txt"

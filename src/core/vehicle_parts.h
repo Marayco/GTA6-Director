@@ -17,13 +17,22 @@ namespace gta6d {
 // _common/modtypes; the list is Kerosene's data/vehicle_parts.txt for build 1.0.2.1, MIT): every slot but its
 // Performance ones (engine, brakes, gearbox, suspension...: how it drives, not how it looks) and its Advanced ones
 // but Dirt and Wear (damage scale, spec level, rental, wear lock...: a state, not a look, and not tried in the game).
+// The groups a mod shop puts its slots in (Kerosene's, from the game files), in the order the Vehicle page's
+// Customise shows them. Condition is the Advanced group's Dirt and Wear.
+enum class LookGroup : uint8_t { Paint, Wheels, Body, Lights, Interior, Plates, Emergency, Condition };
+constexpr int kLookGroups = 8;
+const char* LookGroupName(LookGroup group);
+
 struct LookSlot {
   uint32_t slot = 0;
   const char* name = "";
+  LookGroup group = LookGroup::Body;
 };
 const std::vector<LookSlot>& LookSlots();
 // Its name, or null for a slot that is no slot of a look.
 const char* LookSlotName(uint32_t slot);
+// The slot of a look with that hash, or null.
+const LookSlot* FindLookSlot(uint32_t slot);
 
 // What the game answers for a slot: the item in it, 0 for none, and the slot's own hash back when it cannot
 // say (Kerosene). Whether that is an item.

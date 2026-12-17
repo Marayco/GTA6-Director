@@ -3176,6 +3176,53 @@ def test_scenes_that_fit_around_an_actor() -> None:
           abs(actors(undone)[0].get("z", 0) - him.get("z", 0)) < 0.01)
 
 
+def test_customising_a_vehicle() -> None:
+    # "vehicle-shop": the tank's Vehicle page with a stand-in for the game's mod shop (vehicle_shop_ui.cpp): two paint
+    # slots, rims, a spoiler and a window tint; its look is primary 0x1000, secondary 0x2024, rims 0x3001.
+    primary_slot, spoiler_slot = 0xFDB508CB, 0x8CB81681
+
+    def look(result: dict) -> dict:
+        tank = (result.get("vehicles") or [{}])[0]
+        return {slot: item for slot, item in tank.get("parts", [])}
+
+    start = lab("wait", state="vehicle-shop")
+    primary = named(start, "shop-slot:FDB508CB")
+    check("Customise shows the paint slots, Paint unfolded", primary[2] > primary[0] and named(start, "shop-slot:96853611")[2] > 0)
+    check("and the other groups folded", named(start, "shop-slot:8CB81681")[2] == 0 and named(start, "shop-group:2")[2] > 0)
+    check("the film's look is as the game gave it", look(start) == {primary_slot: 0x1000, 0x96853611: 0x2024, 0x975AC445: 0x3001})
+    open_paint = f"move {middle_of(primary)}; down; up; wait; wait"
+    opened = lab(open_paint, state="vehicle-shop")
+    swatches = [n for n in (opened.get("boxes") or {}) if n.startswith("shop-part:")]
+    check("a click on the primary paint shows the game's paints as a grid", len(swatches) == 48)
+    check("with Match a colour", named(opened, "shop-match")[2] > 0)
+    swatch = named(opened, "shop-part:20")
+    painted = lab(f"{open_paint}; move {middle_of(swatch)}; down; up; wait; wait", state="vehicle-shop")
+    new = look(painted).get(primary_slot, 0)
+    check("a paint clicked goes on the vehicle", 0x1000 < new < 0x1030)
+    check("the others stay", look(painted).get(0x96853611) == 0x2024 and look(painted).get(0x975AC445) == 0x3001)
+    check("and the grid stays open to click on", len([n for n in (painted.get("boxes") or {}) if n.startswith("shop-part:")]) == 48)
+    check("it is one undo step", painted.get("undo") == "Customise Primary Paint")
+    undone = lab(f"{open_paint}; move {middle_of(swatch)}; down; up; wait; wait; esc; esc up; wait; run undo; wait", state="vehicle-shop")
+    check("undo puts the paint back", look(undone).get(primary_slot) == 0x1000)
+    # A slot of parts: the Body group unfolded, the spoiler's list, a part put on and taken off.
+    body = f"move {middle_of(named(start, 'shop-group:2'))}; down; up; wait; wait"
+    unfolded = lab(body, state="vehicle-shop")
+    spoiler = named(unfolded, "shop-slot:8CB81681")
+    check("the Body group unfolds to its spoiler", spoiler[2] > spoiler[0])
+    open_list = f"{body}; move {middle_of(spoiler)}; down; up; wait; wait"
+    listed = lab(open_list, state="vehicle-shop")
+    rows = [n for n in (listed.get("boxes") or {}) if n.startswith("shop-part:")]
+    check("its list has None and the three spoilers", sorted(rows) == ["shop-part:0", "shop-part:1", "shop-part:2", "shop-part:none"])
+    fitted = lab(f"{open_list}; move {middle_of(named(listed, 'shop-part:2'))}; down; up; wait; wait", state="vehicle-shop")
+    check("a spoiler chosen is put in its slot", look(fitted).get(spoiler_slot) == 0x4002)
+    taken = lab(f"{open_list}; move {middle_of(named(listed, 'shop-part:2'))}; down; up; wait; wait; "
+                f"move {middle_of(named(listed, 'shop-part:none'))}; down; up; wait; wait", state="vehicle-shop")
+    check("None takes it off again", spoiler_slot not in look(taken) and len(look(taken)) == 3)
+    searched = lab(f"{open_list}; type scoop; wait; wait", state="vehicle-shop")
+    found = [n for n in (searched.get("boxes") or {}) if n.startswith("shop-part:")]
+    check("the search keeps what is called that", found == ["shop-part:2"])
+
+
 def test_workspace_handles() -> None:
     r1 = lab("run workspace-in; wait")
     boxes = r1.get("boxes") or {}
@@ -3239,7 +3286,8 @@ def main() -> int:
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
-             test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor]
+             test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
+             test_customising_a_vehicle]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

@@ -244,6 +244,13 @@ std::vector<FilmVehicle> FilmVehicles();
 bool AddVehicleCue(int item, int frame, std::string* error);
 // A vehicle's switches set by words (core/vehicle_switches.h SwitchByWords), as one undo step.
 bool SwitchVehicle(int item, const std::vector<std::string>& words, std::string* error);
+// Customise (core/vehicle_shop.h): what the game's mod shop offers the film's vehicle `item` (the first ask starts the
+// read; ready some ticks later) and its look; and one part of its look changed, one undo step (`part` 0: the slot
+// left empty). Not before its look has been read from the game.
+VehicleShopPtr ShopFor(int item, std::vector<VehiclePart>* look);
+// A new one of the film's vehicle `item` in its place, or asked for again when the game did not make it (Refresh).
+bool RefreshVehicle(int item, std::string* error);
+bool CustomiseVehicle(int item, uint32_t slot, uint32_t part, std::string* error);
 bool RemoveVehicleCue(int item, int frame, std::string* error);
 // A drawn drive for a vehicle of the film, one undo step. `rolling`: the drive is at speed where it begins (1),
 // where it ends (2), both (3) or neither (0); -1 for what its kind's new drives have (a plane's both, as the

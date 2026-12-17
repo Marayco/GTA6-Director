@@ -1,0 +1,31 @@
+#pragma once
+
+// What the game's mod shop offers a vehicle (core/vehicle_shop.h): the slots its model has and the parts each takes,
+// as the game lists them, read through the game's own routines the way Kerosene's Mod Shop does (its src/vehmods.cpp
+// and src/vehshop.cpp, from Gamen0ut's pull request #133 and issue #128 by fraustiz): the vehicle's record from its
+// reference, its ECS handle at +0x9C, then the list of its slots and the list for a slot, each into the game's
+// { capacity, count, data } and freed with the game's own free. Build 1.0.2.1 only: each routine's first bytes are
+// checked once, and every call is guarded; a fault switches the reading off until the plugin is loaded again.
+// A paint's colour is asked of the game (0xCC9674C536710C5C, _GET_PURCHASABLE_PAINT_RGB, as Kerosene asks it).
+// The names are Kerosene's (data/vehicle_parts.txt, packed in as PARTS).
+
+#include <string>
+
+#include "core/vehicle_shop.h"
+#include "plugin/natives.h"
+
+namespace gta6d::mod_shop {
+
+// Whether this build has the routines; false with the reason.
+bool Can(std::string* why);
+
+// On the script thread: the vehicle's slots of a look with what the game offers in each, named. The colours are not
+// asked here (AskColours). False with the reason when it cannot be read.
+bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why);
+
+// On the script thread: asks the game the colour of at most `most` parts of the shop not asked before (each part is
+// asked once a session) and fills in those known; the slots of colours are then put in the colour wheel's order.
+// Returns how many are still to be asked.
+size_t AskColours(VehicleShop* shop, size_t most);
+
+}  // namespace gta6d::mod_shop

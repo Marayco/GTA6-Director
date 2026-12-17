@@ -1026,6 +1026,7 @@ void DirectorUi::DrawVehiclePage() {
   }
 
   if (host_->CanSwitchVehicles() && !now.wrecked) DrawSwitchSection(item, now);
+  if (host_->CanCustomise()) DrawCustomiseSection(item, now);
 
   // Where it stands: X, Y and Z, each a field dragged sideways or double-clicked to type; the way it
   // faces the same way.
@@ -1107,7 +1108,7 @@ void DirectorUi::DrawVehiclePage() {
            (now.made ? "it waits at its last clear place." : "it is made once this place is clear.") +
            " Move it or turn it clear.";
   } else if (now.failed && !now.note.empty()) {
-    note = "The game did not make it: " + now.note + ".";
+    note = "The game did not make it: " + now.note + ". Refresh asks it again.";
   } else if ((now.made || now.stuck) && !now.note.empty()) {
     // What the keeper has to say of one that stands (plugin/vehicles.cpp): "the game keeps it 18 cm
     // off its place: something there is in its way".
@@ -1129,10 +1130,14 @@ void DirectorUi::DrawVehiclePage() {
   const ImVec2 button_at = ImGui::GetCursorScreenPos();
   if (TextButton("##remake-vehicle", "Refresh", ImVec2(button_at.x, button_at.y + px(10)),
                  ImVec2(button_at.x + row_width_, button_at.y + px(40)),
-                 "A new one in its place: for one that was wrecked or knocked over")) {
+                 "A new one in its place: for one that was wrecked or knocked over, or that the game did not make")) {
     if (now.made && !item.hidden) {
       host_->RemakeVehicle(item.id);
       Notify(item.name + " is refreshed.", 1);
+    } else if (now.failed && !item.hidden) {
+      // One the game did not finish making (it streams slowly just after it starts): asked for again.
+      host_->RemakeVehicle(item.id);
+      Notify("The game is asked for " + item.name + " again.", 1);
     } else {
       Notify(item.name + " is not made just now: nothing to refresh.", 2);
     }

@@ -774,6 +774,73 @@ class LabHost : public ui::Host {
   // (data/vehicles.txt), hundreds of models in eight tabs, and they neither drive nor blow up.
   bool city_ = false;
   bool CanVehicle() const override { return vehicles_; }
+  // Customise ("vehicle-shop"): a stand-in for what the game's mod shop offers, the same for every vehicle.
+  bool shop_ = false;
+  bool CanCustomise() const override { return shop_; }
+  VehicleShopPtr ShopOf(int) const override {
+    if (!shop_) return nullptr;
+    static const VehicleShopPtr shop = [] {
+      auto made = std::make_shared<VehicleShop>();
+      made->ready = true;
+      const auto paints = [](uint32_t first) {
+        ShopSlot slot;
+        for (int i = 0; i < 48; ++i) {
+          ShopPart part;
+          part.item = first + static_cast<uint32_t>(i);
+          part.colour = true;
+          // Round the colour wheel, three lightnesses, and four greys.
+          const float hue = static_cast<float>(i % 12) * 30.0f, light = 0.25f + 0.25f * static_cast<float>(i / 12 % 3);
+          const auto channel = [&](float n) {
+            const float k = std::fmod(n + hue / 30.0f, 12.0f);
+            const float a = 0.8f * std::min(light, 1.0f - light);
+            return static_cast<uint8_t>(std::lround(255.0f * (light - a * std::max(-1.0f, std::min({k - 3.0f, 9.0f - k, 1.0f})))));
+          };
+          if (i >= 36) {
+            part.r = part.g = part.b = static_cast<uint8_t>(20 + (i - 36) * 20);
+          } else {
+            part.r = channel(0);
+            part.g = channel(8);
+            part.b = channel(4);
+          }
+          part.name = i == 3 ? "Jade" : "Paint " + std::to_string(i);
+          slot.parts.push_back(part);
+        }
+        SortByColour(&slot.parts);
+        return slot;
+      };
+      ShopSlot primary = paints(0x1000u);
+      primary.slot = 0xFDB508CBu;
+      ShopSlot secondary = paints(0x2000u);
+      secondary.slot = 0x96853611u;
+      ShopSlot rims;
+      rims.slot = 0x975AC445u;
+      for (const char* name : {"Poly", "Cognitio Sapientia", "Multispoke 10s SUV Rims", "Yellow Rimbalzo", "", "Cheetah"}) {
+        ShopPart part;
+        part.item = 0x3000u + static_cast<uint32_t>(rims.parts.size());
+        part.name = name;
+        rims.parts.push_back(part);
+      }
+      ShopSlot spoiler;
+      spoiler.slot = 0x8CB81681u;
+      for (const char* name : {"Ducktail Spoiler", "Angular Canards", "Small Roof Scoop"}) {
+        ShopPart part;
+        part.item = 0x4000u + static_cast<uint32_t>(spoiler.parts.size());
+        part.name = name;
+        spoiler.parts.push_back(part);
+      }
+      ShopSlot tint;
+      tint.slot = 0x75139CD6u;
+      for (const char* name : {"Light Smoke", "Dark Smoke", "Limo"}) {
+        ShopPart part;
+        part.item = 0x5000u + static_cast<uint32_t>(tint.parts.size());
+        part.name = name;
+        tint.parts.push_back(part);
+      }
+      made->slots = {primary, secondary, rims, spoiler, tint};
+      return made;
+    }();
+    return shop;
+  }
   bool CanDrive() const override { return true; }
   // The city's drives are its game's physics: for what goes on wheels.
   bool CanDriveKind(const std::string& kit) const override { return !city_ || MoverOf(kit) == VehicleMover::Ground; }
@@ -876,6 +943,12 @@ class LabHost : public ui::Host {
                     static_cast<double>(row.w), static_cast<double>(row.h));
       out += text;
       out += ",\"icon\":" + std::to_string(static_cast<int>(ui::VehicleIcon(item.kit)));
+      // Its look: [slot, item] a part.
+      out += ",\"parts\":[";
+      for (size_t p = 0; p < item.parts.size(); ++p) {
+        out += (p ? ",[" : "[") + std::to_string(item.parts[p].slot) + "," + std::to_string(item.parts[p].item) + "]";
+      }
+      out += "]";
       // Its drives.
       const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
       out += ",\"drives\":[";
@@ -1955,7 +2028,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->view_.pitch = -0.10f;
     host->view_.roll = 0.0f;
   }
-  if (state == "vehicles" || state == "vehicles-drag-turn" || state == "vehicles-apart") {
+  if (state == "vehicles" || state == "vehicles-drag-turn" || state == "vehicles-apart" || state == "vehicle-shop") {
     const int selected = doc->selected_id();
     const int first = doc->AddItem(ItemKind::Vehicle, "M1 Abrams", "lab-vehicles", false);
     Item* tank = doc->EditItem(first, "Add vehicle", "lab-vehicles");
@@ -1975,6 +2048,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     heli->position[1] = 199.1f;
     heli->position[2] = apart ? 140.0f : 150.0f;
     heli->heading = 30.0f;
+    if (state == "vehicle-shop") {
+      // Its look as the game gave it: primary and secondary paints, rims; nothing in the spoiler or the tint.
+      // (The tank's pointer went with the helicopter's add: it is asked for again.)
+      if (Item* again = doc->EditItem(first, "Add vehicle", "lab-vehicles")) {
+        again->parts = {{0xFDB508CBu, 0x1000u}, {0x96853611u, 0x2024u}, {0x975AC445u, 0x3001u}};
+      }
+      host->shop_ = true;
+    }
     doc->EndGesture();
     doc->Select(selected);
     editor->RunAction("page-vehicle");
@@ -2703,6 +2784,9 @@ int wmain(int argc, wchar_t** argv) {
           io.AddKeyEvent(ImGuiKey_UpArrow, step == "arrow-up");
         } else if (step == "arrow-down" || step == "arrow-down up") {
           io.AddKeyEvent(ImGuiKey_DownArrow, step == "arrow-down");
+        } else if (step.rfind("type ", 0) == 0) {
+          // Text typed into the field that has the keyboard ("type scoop").
+          io.AddInputCharactersUTF8(step.c_str() + 5);
         } else if (step.rfind("key ", 0) == 0) {
           // A key by its letter, delete or backspace: pressed, and let go of with " up" after it
           // ("key d", "key d up"); with "ctrl on" before it, Ctrl+D.

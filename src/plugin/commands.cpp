@@ -20,6 +20,7 @@
 #include "core/protocol.h"
 #include "core/hands.h"
 #include "core/native_guard.h"
+#include "core/vehicle_shop.h"
 #include "core/weapon_names.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -2046,6 +2047,61 @@ std::string FilmCommand(const Tokens& t) {
     // film switch <vehicle item> lights off|on|full | door <which> open|shut | cabin on|off | siren on|off | roof down|up ...
     const std::vector<std::string> words(t.begin() + 3, t.end());
     if (!director::SwitchVehicle(static_cast<int>(number), words, &error)) return protocol::Error(error);
+  } else if (verb == "refresh" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    // film refresh <vehicle item>: a new one in its place, or asked for again when the game did not make it.
+    if (!director::RefreshVehicle(static_cast<int>(number), &error)) return protocol::Error(error);
+  } else if (verb == "shop" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
+    // film shop <vehicle item>: what the game's mod shop offers it (Customise), slot by slot, and what it has.
+    std::vector<VehiclePart> look;
+    const VehicleShopPtr shop = director::ShopFor(static_cast<int>(number), &look);
+    if (!shop) return protocol::Error("no such vehicle in the film");
+    std::string slots = "[";
+    for (const ShopSlot& slot : shop->slots) {
+      const LookSlot* one = FindLookSlot(slot.slot);
+      char text[64];
+      std::snprintf(text, sizeof(text), "%08X", slot.slot);
+      size_t colours = 0;
+      for (const ShopPart& part : slot.parts) colours += part.colour ? 1 : 0;
+      std::string first;
+      for (size_t i = 0; i < slot.parts.size() && i < 4; ++i) {
+        first += (i ? "," : "") + std::string("\"") + protocol::Escape(PartLabel(slot.parts[i], slot.slot, i)) + "\"";
+      }
+      slots += (slots.size() > 1 ? "," : "") + std::string("{\"slot\":\"") + text + "\",\"name\":\"" +
+               protocol::Escape(one ? one->name : "") + "\",\"offered\":" + std::to_string(slot.parts.size()) +
+               ",\"colours\":" + std::to_string(colours) + ",\"has\":\"" + protocol::Escape(PartLabelIn(&slot, PartIn(look, slot.slot))) +
+               "\",\"first\":[" + first + "]}";
+    }
+    slots += "]";
+    return Reply().Bool("ok", true).Bool("ready", shop->ready).Str("note", shop->note).U64("parts", look.size())
+        .Raw("slots", slots).Done();
+  } else if (verb == "part" && (t.size() == 5 || t.size() == 8) && protocol::ParseU64(t[2], &number)) {
+    // film part <vehicle item> <slot hex> <part hex>|none|colour <r> <g> <b>: one part of its look (Customise); a colour
+    // is the game's paint nearest it.
+    const auto hex = [](const std::string& text, uint32_t* out) {
+      char* end = nullptr;
+      const unsigned long value = std::strtoul(text.c_str(), &end, 16);
+      *out = static_cast<uint32_t>(value);
+      return end && *end == '\0' && !text.empty();
+    };
+    uint32_t slot = 0, part = 0;
+    if (!hex(t[3], &slot)) return protocol::Error("usage: film part <vehicle item> <slot hex> <part hex>|none|colour r g b");
+    if (t[4] == "colour" && t.size() == 8) {
+      std::vector<VehiclePart> look;
+      const VehicleShopPtr shop = director::ShopFor(static_cast<int>(number), &look);
+      const ShopSlot* offered = shop && shop->ready ? shop->Find(slot) : nullptr;
+      uint64_t rgb[3] = {};
+      for (int i = 0; i < 3; ++i) {
+        if (!protocol::ParseU64(t[5 + i], &rgb[i]) || rgb[i] > 255) return protocol::Error("a colour is three numbers 0..255");
+      }
+      const ShopPart* nearest = offered ? NearestColour(offered->parts, static_cast<uint8_t>(rgb[0]), static_cast<uint8_t>(rgb[1]),
+                                                     static_cast<uint8_t>(rgb[2]))
+                                     : nullptr;
+      if (!nearest) return protocol::Error("the game offers no paint in that slot (film shop <item> first)");
+      part = nearest->item;
+    } else if (t[4] != "none" && (t.size() != 5 || !hex(t[4], &part))) {
+      return protocol::Error("usage: film part <vehicle item> <slot hex> <part hex>|none|colour r g b");
+    }
+    if (!director::CustomiseVehicle(static_cast<int>(number), slot, part, &error)) return protocol::Error(error);
   } else if ((verb == "explode" || verb == "unexplode") && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
     // film explode <vehicle item> <frame>: an Explode cue there; film unexplode takes it away.
     uint64_t frame = 0;
