@@ -137,6 +137,11 @@ void Stop();
 // Plays, or pauses where it is. Returns whether the film plays now.
 bool TogglePlay();
 bool SetSpeed(float speed, std::string* error);
+// The least the world moves in a frame while it stands (frozen, or a held moment), in seconds, from a ten-millionth
+// to a thousandth: a millionth unless set by hand (film stand <seconds>), to measure what the game makes of it.
+// False for a value out of that range.
+bool SetStillStep(float seconds);
+float StillStep();
 // The editor's knobs by name, for commands: what each is now, and whether the game can change it.
 struct KnobNow {
   std::string name;

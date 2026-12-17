@@ -1992,6 +1992,31 @@ def test_keeping_or_discarding_a_take() -> None:
     check("where K keys a view when no take is recorded", unheld.get("keys") != taking.get("keys"))
 
 
+def test_picking_the_player_view_looks_through_it() -> None:
+    # It takes no keys: picked, the view goes through it; another camera picked gives the view back.
+    start = lab("wait; wait", state="player-view")
+    rows = sorted((int(name.split(":")[1]), name) for name in (start.get("boxes") or {}) if name.startswith("outliner-camera:"))
+    check("the outliner has the cameras and the Player view", len(rows) == 3)
+    if len(rows) != 3:
+        return
+    (first, first_row), (view, view_row) = rows[0], rows[-1]   # the Player view came last
+    check("the director's own camera in the picture first", start.get("looking_through") is False)
+    picked = lab(f"wait; move {middle_of(named(start, view_row))}; down; up; wait; wait", state="player-view")
+    check("picking the Player view looks through it", picked.get("selected") == view and picked.get("looking_through") is True)
+    back = lab(f"wait; move {middle_of(named(start, view_row))}; down; up; wait; wait; "
+               f"move {middle_of(named(start, first_row))}; down; up; wait; wait", state="player-view")
+    check("and picking the other camera after it gives the view back", back.get("selected") == first and
+          back.get("looking_through") is False)
+    keyed = lab(f"wait; move {middle_of(named(start, first_row))}; down; up; wait; wait", state="player-view")
+    check("a keyed camera picked leaves the view as it was", keyed.get("selected") == first and keyed.get("looking_through") is False)
+    chosen = lab(f"wait; move {middle_of(named(start, view_row))}; down; up; wait; run camera-view; wait; run camera-view; wait; "
+                 f"move {middle_of(named(start, first_row))}; down; up; wait; wait", state="player-view")
+    check("looking through chosen by hand (V) stays when another camera is picked", chosen.get("looking_through") is True)
+    # The review, 2026-12-17: the look began by the pick ends whichever way the Player view stops being the camera in use.
+    removed = lab(f"wait; move {middle_of(named(start, view_row))}; down; up; wait; run remove-camera; wait; wait", state="player-view")
+    check("the Player view removed ends the look it began", removed.get("looking_through") is False)
+
+
 def tank_of(result: dict) -> dict:
     return vehicle(result, "M1 Abrams")
 
@@ -3174,7 +3199,7 @@ def main() -> int:
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_records_question,
-             test_keeping_or_discarding_a_take, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,

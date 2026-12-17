@@ -2050,6 +2050,23 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   // "record-question": Record pressed, its Hide or Show director question up (Settings ask, as they start).
   if (state == "record-question") editor->RunAction("record");
+  // "player-view": a recording's Player view among the cameras, the director's own camera in the picture.
+  if (state == "player-view") {
+    const int selected = doc->selected_id();
+    const int id = doc->AddItem(ItemKind::Camera, "Player view", "lab-player-view", false);
+    Item* item = doc->EditItem(id, "Record", "lab-player-view");
+    item->detail = "Recording 1";
+    for (int i = 0; i < 3; ++i) {
+      PlayedView view;
+      view.frame = i * 60.0;
+      view.position[0] = -961.0f + static_cast<float>(i);
+      view.position[1] = 201.0f;
+      view.position[2] = 150.0f;
+      item->played.push_back(view);
+    }
+    doc->EndGesture();
+    doc->Select(selected);
+  }
   if (state == "vehicle-city-boat") {
     const int selected = doc->selected_id();
     const int id = doc->AddItem(ItemKind::Vehicle, "Como", "lab-vehicles", false);
@@ -2800,7 +2817,9 @@ int wmain(int argc, wchar_t** argv) {
                                                                                        : "ask") +
                                      "\"" + ",\"take_asking\":" + (host.TakeState().asking ? "true" : "false") +
                                      ",\"take_name\":\"" + protocol::Escape(host.TakeState().name) + "\"" +
-                                     ",\"take_answered\":\"" + host.answered_ + "\"";
+                                     ",\"take_answered\":\"" + host.answered_ + "\"" +
+                                     ",\"looking_through\":" + (document.looking_through() ? "true" : "false") +
+                                     ",\"selected\":" + std::to_string(document.selected_id());
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,\"film_frozen\":%.1f,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

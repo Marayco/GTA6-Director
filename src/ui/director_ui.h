@@ -942,6 +942,10 @@ class DirectorUi {
   void Advance(float dt);
   void StopPlayback();
   const Item* Camera() const;          // the camera in use: the selected one, else the first
+  // A camera picked by a click (the outliner, its track). A Player view is only ever looked through, so
+  // picking one looks through it; picking another camera after it gives the view back as it was.
+  void PickCamera(int item_id);
+  void EndPlayerViewLook();
   // What the key button does now: 0 nothing to key, 1 add, 2 update, 3 remove.
   int KeyState() const;
   void KeyCamera();
@@ -1708,6 +1712,7 @@ class DirectorUi {
   };
   RecordQuestion record_question_;
   bool was_recording_ = false;         // the last frame was a take's (FrameInput::recording)
+  bool through_for_player_view_ = false;   // PickCamera began looking through, for a Player view
   int menu_open_ = -1;                 // the menu of the top bar that is open, -1 none
   int menu_closing_ = -1;              // the menu a press on its own name closed
 

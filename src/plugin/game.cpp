@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/model_key.h"
+#include "plugin/game_image.h"
 #include "plugin/log.h"
 
 namespace gta6d::game {
@@ -572,6 +573,72 @@ void Focus(const float position[3]) { Call(id::kSetFocusPosAndVel, Args().V(ToGa
 void ClearFocus() { Call(id::kClearFocus); }
 
 void TimeScale(float scale) { Call(id::kSetTimeScale, Args().F(scale)); }
+
+namespace {
+
+// The game's timer (1.0.2.1): its per-frame update (game+0x2226040) takes the frame's seconds (at least 1/30,
+// at most 1/15), multiplies them by the time scale and puts a step under the float at game+0x6847660 up to it.
+// The timer's start (game+0x2226130) sets that float once, with `mov dword [rip+disp], 0x39AEC33E` (1/3000 s)
+// at game+0x2226190: those ten bytes are checked before the float is touched.
+constexpr uintptr_t kSmallestStepRva = 0x6847660;
+constexpr uintptr_t kSmallestStepSetRva = 0x2226190;
+constexpr uint32_t kGamesSmallestStep = 0x39AEC33Eu;
+
+// The float, once the instruction that sets it is as it was read; null otherwise.
+float* SmallestStepCell() {
+  static std::atomic<int> checked{0};   // 0 not yet, 1 as read, -1 not
+  const game_image::Image& image = game_image::Get();
+  if (!image.base) return nullptr;
+  float* const cell = reinterpret_cast<float*>(image.base + kSmallestStepRva);
+  int state = checked.load(std::memory_order_acquire);
+  if (state == 0) {
+    const uintptr_t at = image.base + kSmallestStepSetRva;
+    state = -1;
+    if (Readable(at, 10) && Readable(reinterpret_cast<uint64_t>(cell), 4)) {
+      const auto* code = reinterpret_cast<const uint8_t*>(at);
+      int32_t disp = 0;
+      uint32_t value = 0;
+      std::memcpy(&disp, code + 2, 4);
+      std::memcpy(&value, code + 6, 4);
+      if (code[0] == 0xC7 && code[1] == 0x05 && value == kGamesSmallestStep &&
+          at + 10 + static_cast<intptr_t>(disp) == reinterpret_cast<uintptr_t>(cell)) {
+        state = 1;
+      }
+    }
+    if (state < 0) log::Line("world: the game's timer is not as read; FAF and a pause run the world at 1%%");
+    checked.store(state, std::memory_order_release);
+  }
+  return state > 0 ? cell : nullptr;
+}
+
+bool WriteFloat(float* cell, float value) {
+  __try {
+    *reinterpret_cast<volatile float*>(cell) = value;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+}  // namespace
+
+float GamesSmallestStep() {
+  float games = 0.0f;
+  std::memcpy(&games, &kGamesSmallestStep, 4);
+  return games;
+}
+
+bool SmallestStep(float seconds) {
+  float* const cell = SmallestStepCell();
+  if (!cell) return false;
+  // Never 0 (nor a denormal): the timer keeps the step's inverse.
+  return WriteFloat(cell, seconds >= 1e-7f && std::isfinite(seconds) ? seconds : GamesSmallestStep());
+}
+
+float SmallestStepNow() {
+  float* const cell = SmallestStepCell();
+  return cell ? *reinterpret_cast<volatile float*>(cell) : 0.0f;
+}
 
 float ClockHours() {
   const int hours = Call(id::kGetClockHours).Int();

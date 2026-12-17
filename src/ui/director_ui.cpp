@@ -126,6 +126,7 @@ void DirectorUi::BuildActions() {
   });
   add("camera-view", "Look through the film's camera, or fly your own", "Camera", ImGuiKey_V, 0, false, [this] {
     doc_->SetLookingThrough(!doc_->looking_through());
+    through_for_player_view_ = false;   // the person's own choice from now on
     Notify(doc_->looking_through() ? "Looking through the film's camera." : "Your own camera: it stays where you put it.");
   });
   // The playback speed, as host_timescale.
@@ -616,6 +617,28 @@ void DirectorUi::StopPlayback() { doc_->Stop(); }
 const Item* DirectorUi::Camera() const {
   // The selected camera while one is selected, else the first one.
   return gta6d::ViewCamera(doc_->shot(), doc_->selected_id());
+}
+
+// A Player view takes no keys, so there is nothing to do with it but look through it. Only when it is
+// the camera seen through once picked (a hidden one is not: another camera would be).
+void DirectorUi::PickCamera(int item_id) {
+  doc_->Select(item_id);
+  const Item* camera = Camera();
+  if (camera && camera->id == item_id && IsPlayerView(*camera) && !doc_->looking_through()) {
+    doc_->SetLookingThrough(true);
+    through_for_player_view_ = true;
+  }
+}
+
+// A look through the Player view that picking it began lasts while it is the camera in use: another camera
+// picked, the selection moved on (an actor, an undo, the take discarded), the Player view hidden or removed, or the
+// look turned off by any way, and it ends. One asked for by hand (V, the camera monitor, film look) is left alone.
+void DirectorUi::EndPlayerViewLook() {
+  if (!through_for_player_view_) return;
+  const Item* camera = Camera();
+  if (doc_->looking_through() && camera && IsPlayerView(*camera) && camera->id == doc_->selected_id()) return;
+  if (doc_->looking_through()) doc_->SetLookingThrough(false);
+  through_for_player_view_ = false;
 }
 
 int DirectorUi::KeyState() const {
@@ -2041,6 +2064,7 @@ void DirectorUi::RowPlate(ImDrawList* list, ImVec2 min, ImVec2 max, bool selecte
 void DirectorUi::Frame(const FrameInput& input) {
   in_ = &input;
   scrubbing_ = false;
+  EndPlayerViewLook();
   if (input.recording && !was_recording_) LetGoForATake();   // record_question.cpp
   was_recording_ = input.recording;
   // Only collect film footage while looking through an authored camera.
@@ -2479,6 +2503,7 @@ void DirectorUi::DrawCameraMonitor() {
     if (ImGui::InvisibleButton("##camera-swap", ImVec2(frame.w,frame.h)) && path && !doc_->cinematic()) {
       if (!through) doc_->Select(path->id);
       doc_->SetLookingThrough(!through);
+      through_for_player_view_ = false;
     }
     if (paths.size() > 1 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
       auto it = std::find(paths.begin(), paths.end(), path);

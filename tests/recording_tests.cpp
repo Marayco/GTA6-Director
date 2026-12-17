@@ -445,6 +445,8 @@ void TestTheGunOfARecording() {
   CHECK(HeldAt(play, 30, &has) == 0 && has);
   CHECK(HeldAt(play, 90, &has) == kPistol && has);
   CHECK(AimAt(play, 150) == 0 && AimAt(play, 300) == -1 && AimAt(play, 100) == -1);
+  // A fight is begun ahead of its aim: within the lead, not before it, and not once the aim has begun.
+  CHECK(AimComing(play, 100, 30) == 0 && AimComing(play, 80, 30) == -1 && AimComing(play, 120, 30) == -1);
   // Played through a shot it is fired; jumped over, or played back, it is not.
   CHECK(ShotsPlayed(play, 149, 151, 30) == std::vector<int>{0});
   CHECK(ShotsPlayed(play, 0, 400, 30).empty() && ShotsPlayed(play, 151, 149, 30).empty() && ShotsPlayed(play, -1, 151, 30).empty());

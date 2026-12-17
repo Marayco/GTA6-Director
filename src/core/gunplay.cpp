@@ -123,6 +123,13 @@ int AimAt(const Gunplay& gun, double frame) {
   return -1;
 }
 
+int AimComing(const Gunplay& gun, double frame, double lead) {
+  for (size_t i = 0; i < gun.aims.size(); ++i) {
+    if (gun.aims[i].from > frame && gun.aims[i].from <= frame + lead) return static_cast<int>(i);
+  }
+  return -1;
+}
+
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within) {
   std::vector<int> out;
   if (before < 0 || !(now > before) || now - before > within) return out;

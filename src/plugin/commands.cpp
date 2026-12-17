@@ -1857,6 +1857,7 @@ std::string FilmReply() {
       .Raw("world_speed", Number(s.world_speed))
       .Raw("frozen_at", Number(s.frozen_at))
       .Bool("held", s.held)
+      .Raw("smallest_step_us", Number(game::SmallestStepNow() * 1e6))
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
       .U64("placed", s.placed)
@@ -1970,6 +1971,9 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
     director::Freeze(t[2] == "on");
+  } else if (verb == "stand" && t.size() == 3 && ParseNumber(t[2], &value)) {
+    // film stand <seconds>: the least the world moves in a frame while it stands (director::SetStillStep)
+    if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001");
   } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
     if (!director::SetSpeed(value, &error)) return protocol::Error(error);
   } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {

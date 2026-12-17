@@ -68,6 +68,12 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
 // The aim `frame` is in (an index of gun.aims), or -1.
 int AimAt(const Gunplay& gun, double frame);
+// The aim that begins after `frame` and within `lead` frames of it (an index of gun.aims), or -1: a fight played
+// back starts that much ahead, the game's fighter taking over a second to turn and raise its weapon.
+int AimComing(const Gunplay& gun, double frame, double lead);
+// How long before an aim its fight is begun (seconds): the game's fighter, told at the aim's first frame, had its
+// pistol up 1.3 s later (2026-12-17), when the person had theirs up from that frame.
+inline constexpr double kFightLead = 1.2;
 // The film playing from `before` to `now` (frames): the shots it passed, `before` left out and `now` in. None
 // when it went back, on by more than `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);

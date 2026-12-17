@@ -726,6 +726,8 @@ void Stop() {
         game::camera::Off();
         game::ClearFocus();
         game::Freeze(game::Player(), false);
+        // The world's floor as the game has it: the director's ticks have ended, none lowers it again.
+        game::SmallestStep(-1.0f);
       },
       3000, &waited);
   if (!ran) log::Line("fly: the director's camera stays in the game: %s", waited.c_str());

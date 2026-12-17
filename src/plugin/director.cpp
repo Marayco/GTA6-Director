@@ -272,6 +272,15 @@ std::unique_ptr<Document> g_doc;
 std::unique_ptr<ui::DirectorUi> g_ui;
 std::vector<std::string> g_actions;      // asked for by command, run in the editor's next frame
 std::atomic<bool> g_typing{false};
+// When the editor last had its playhead dragged along the ruler (GetTickCount64; 0 never). While it is, the world
+// stands (KeepWorld):
+// each tick the scrubbed people were put where the plan has them and their animation began again, at the game's pace.
+std::atomic<ULONGLONG> g_scrubbed_at{0};
+constexpr ULONGLONG kScrubLasts = 250;   // ms after the editor's last frame of a drag
+bool Scrubbing() {
+  const ULONGLONG at = g_scrubbed_at.load(std::memory_order_relaxed);
+  return at != 0 && GetTickCount64() - at < kScrubLasts;
+}
 std::atomic<bool> g_fly_request{false};
 // Record mode. The editor's Record button and an actor's Record a take only ask (the free camera's
 // watcher carries it out); whose take it is, is decided when it starts (RecordingStarted).
@@ -403,6 +412,8 @@ LensTold g_lens_told;
 
 struct Lease {
   uint64_t actor = 0;         // plugin/actors.h
+  std::string kit;            // the actor's model when its ped was made: another (a recast, its undo) makes another
+  ULONGLONG made_at = 0;      // GetTickCount64 when PumpMaking gave it its ped (0: given by the editor)
   bool placed = false;        // it has been put on the mark below
   float mark[3] = {};
   float heading = 0;          // radians
@@ -460,6 +471,17 @@ struct Lease {
   bool dead = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+// Where an actor's ped stood when another was asked to play it (Host::LetGoOfSoldier): the new one is put there,
+// as the game had the old one. The new ped
+// stood on the actor's first mark, where its recording began, while the film was held tens of metres on.
+struct StoodIn {
+  float place[3] = {};
+  float heading = 0;
+  ULONGLONG at = 0;           // GetTickCount64 when it was let go: a ped made long after is made on the mark
+};
+constexpr ULONGLONG kStoodInFor = 30000;   // ms
+constexpr ULONGLONG kJustMade = 2000;      // ms: a ped made this recently is where it was put
+std::map<int, StoodIn> g_stood_in;
 // How many seats the cabin of a vehicle model has, once a ped has been tried on its places (KeepSeats);
 // 0 for a model not tried yet.
 std::map<std::string, int> g_cabin_seats;
@@ -567,6 +589,7 @@ struct Make {
   bool active = false;
   bool ui = false;
   int item = 0;
+  std::string kit;
   uint64_t serial = 0;        // actors::State().serial when it was asked for
   float mark[3] = {};
   float heading = 0;
@@ -615,9 +638,19 @@ void PumpMaking() {
   }
   Lease lease;
   lease.actor = made.actor;
+  lease.kit = g_make.kit;
+  lease.made_at = GetTickCount64();
   lease.placed = true;
   std::memcpy(lease.mark, g_make.mark, sizeof(lease.mark));
   lease.heading = g_make.heading;
+  // Played by another: where the one before it stood.
+  const auto stood = g_stood_in.find(g_make.item);
+  if (stood != g_stood_in.end() && GetTickCount64() - stood->second.at < kStoodInFor) {
+    std::memcpy(lease.mark, stood->second.place, sizeof(lease.mark));
+    lease.heading = stood->second.heading;
+    actors::Move(made.actor, lease.mark, lease.heading);
+  }
+  g_stood_in.erase(g_make.item);
   g_leases[g_make.item] = lease;
   log::Line("cast: actor %d is played by ped %llu", g_make.item, static_cast<unsigned long long>(made.actor));
 }
@@ -632,6 +665,34 @@ bool InSceneNow(const Item& item) {
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
+// An actor's ped goes, for another to play it: on foot and alive, the next ped of this actor takes its place as the
+// game has it (PumpMaking). Returns the lease after it.
+std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
+  const int item = lease->first;
+  const Lease& old = lease->second;
+  actors::Actor actor;
+  g_stood_in.erase(item);
+  if (old.ride == Lease::Ride::None && !old.put_away && !old.dead && !old.ghosted && actors::Find(old.actor, &actor) &&
+      actor.there) {
+    StoodIn stood;
+    std::memcpy(stood.place, actor.position, sizeof(stood.place));
+    stood.heading = actor.heading;
+    // A ped made a moment ago has not been read where it was put yet (its place is still where it was asked for):
+    // it stands on its mark, the place the one before it stood (the review, 2026-12-17: recast again while the next
+    // was being made, and the third came on the first mark).
+    if (old.made_at != 0 && GetTickCount64() - old.made_at < kJustMade) {
+      std::memcpy(stood.place, old.mark, sizeof(stood.place));
+      stood.heading = old.heading;
+    }
+    stood.at = GetTickCount64();
+    g_stood_in[item] = stood;
+  }
+  actors::Remove(old.actor);
+  g_failed.erase(item);
+  log::Line("cast: actor %d's ped goes (another plays it)", item);
+  return g_leases.erase(lease);
+}
+
 // While a take is recorded the people are the recorder's: nothing of the film is made, moved or taken out until
 // it ends (AddTake, TakeDropped). The editor drawn through a take (Show director) asks for the actors every frame.
 void KeepCast() {
@@ -639,8 +700,16 @@ void KeepCast() {
   PumpMaking();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     actors::Actor actor;
-    const bool in_film = ActorItem(it->first) != nullptr;
+    const Item* item = ActorItem(it->first);
+    const bool in_film = item != nullptr;
     const bool in_game = actors::Find(it->second.actor, &actor) && actor.there;
+    // A ped given before the actor had its model (DirectorUi::AddActorWith) is of the model the actor gets.
+    if (in_film && it->second.kit.empty()) it->second.kit = item->kit;
+    // Played by another model now (a recast undone or done again): this ped goes and one of that model comes.
+    if (in_film && in_game && !it->second.kit.empty() && item->kit != it->second.kit) {
+      it = LetGo(it);
+      continue;
+    }
     if (in_film && in_game) {
       ++it;
       continue;
@@ -666,6 +735,7 @@ void KeepCast() {
       g_make = Make{};
       g_make.active = true;
       g_make.item = item.id;
+      g_make.kit = item.kit;
       g_make.serial = now.serial;
       std::memcpy(g_make.mark, item.position, sizeof(g_make.mark));
       g_make.heading = heading;
@@ -1693,6 +1763,7 @@ class GtaHost : public ui::Host {
     if (before != g_leases.end()) actors::Remove(before->second.actor);
     Lease lease;
     lease.actor = soldier;
+    lease.kit = ActorItem(item)->kit;
     lease.visible = actor.visible;
     g_leases[item] = lease;
     g_failed.erase(item);
@@ -1703,9 +1774,7 @@ class GtaHost : public ui::Host {
   void LetGoOfSoldier(int item) override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end()) return;
-    actors::Remove(lease->second.actor);
-    g_leases.erase(lease);
-    g_failed.erase(item);
+    LetGo(lease);
     KeepCast();
   }
 
@@ -1915,15 +1984,28 @@ void KeepSky() {
   g_weather_told = g_weather;
 }
 
+// The least the world moves in a frame while it stands (frozen, or a held moment), in seconds: the game's own
+// floor, 1/3000 s, ran a frozen fight on at 1% until it fired again (game::SmallestStep).
+std::atomic<float> g_still_step{1e-6f};
+constexpr float kStillestStep = 1e-7f;   // never 0: the game keeps the step's inverse
+
+// On the script thread: the game's floor back, after a stand.
+void GiveTheStepBack() { game::SmallestStep(-1.0f); }
+
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
-  const float speed = WorldStands() || g_held.holding() ? 0.0f
-                      : video >= 0   ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
-                                     : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
+  const bool stands = WorldStands() || g_held.holding() || (Scrubbing() && !g_doc->playing());
+  const float speed = stands       ? 0.0f
+                      : video >= 0 ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
+                                   : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
+  // Read back each tick, not remembered: a floor another copy of the plugin could not give back (its jobs timed out
+  // in a swap) is mended here.
+  const float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
+  if (game::SmallestStepNow() != step) game::SmallestStep(step);
   // Hidden only for the director's own camera: with it off the person plays, and sees their character.
   // And not while it sits in one of the film's vehicles: it is the driver the recording had. Nor while it
   // is down: a dying character is the game's (core/own_character.h).
@@ -2520,20 +2602,28 @@ void KeepGuns() {
     }
     ++it;
   }
-  // Held (a paused or frozen film at the moment the game played it to), a fight stands as it is.
+  // Held (a paused or frozen film at the moment the game played it to), a fight stands as it is: the world stands
+  // (KeepWorld: time scale 0 and the timer's smallest step lowered), so its shots wait with it.
   if (g_held.holding()) return;
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
     const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
-    const int aim = there && acting ? AimAt(item->gun, frame) : -1;
+    int aim = there && acting ? AimAt(item->gun, frame) : -1;
+    // Begun ahead of its aim (kFightLead): the person had the weapon up from the aim's first frame, the game's
+    // fighter needs over a second to turn and raise it.
+    bool early = false;
+    if (there && acting && aim < 0) {
+      aim = AimComing(item->gun, frame, kFightLead * fps);
+      early = aim >= 0;
+    }
     const GunAim* now = aim >= 0 ? &item->gun.aims[static_cast<size_t>(aim)] : nullptr;
     const natives::Entity target = now && now->target > 0 ? LivingPed(now->target) : natives::Entity{};
     bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty();
     if (fight && !lease.fighting) {
-      // Only an aim the person stood for.
+      // Only an aim the person stood for (and, begun ahead, stood still for until it).
       const WalkRestart restart = RestartNow(*item);
-      const Stand from = StandOf(*item, now->from, fps, gaits, &restart);
+      const Stand from = StandOf(*item, early ? frame : static_cast<double>(now->from), fps, gaits, &restart);
       const Stand until = StandOf(*item, now->until, fps, gaits, &restart);
       const float moved = std::hypot(until.position[0] - from.position[0], until.position[2] - from.position[2]);
       fight = moved <= kAimStill;
@@ -3541,6 +3631,7 @@ void EditorFrame(void* context) {
   g_ui->Frame(input);
   if (args.scrub_capture) *args.scrub_capture = ScrubCaptureRequest{};
   g_typing.store(g_ui->typing() || ImGui::GetIO().WantTextInput);
+  if (g_ui->scrubbing()) g_scrubbed_at.store(GetTickCount64(), std::memory_order_relaxed);
   const Rect& monitor = g_ui->monitor();
   g_monitor[0] = monitor.x;
   g_monitor[1] = monitor.y;
@@ -3932,6 +4023,7 @@ void Shutdown() {
   std::string ignored;
   script_tick::Run(
       [] {
+        GiveTheStepBack();
         if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
         g_player_hidden = false;
         g_hidden_ped = natives::Entity{};
@@ -4013,6 +4105,7 @@ void FlightEnded(bool for_a_recording) {
       [for_a_recording] {
         if (g_told_speed != 1.0f) game::TimeScale(1.0f);
         g_told_speed = 1.0f;
+        GiveTheStepBack();
         if (g_player_hidden) game::Ghost(game::Player(), false);
         g_player_hidden = false;
         // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
@@ -4901,6 +4994,14 @@ bool SetLookKey(const std::string& channel, int frame, const float* value, std::
   gta6d::SetLookKey(keys, frame, ClampLookValue(which, *value));
   return true;
 }
+
+bool SetStillStep(float seconds) {
+  if (!std::isfinite(seconds) || seconds < kStillestStep || seconds > 0.001f) return false;
+  g_still_step.store(seconds, std::memory_order_relaxed);
+  return true;
+}
+
+float StillStep() { return g_still_step.load(std::memory_order_relaxed); }
 
 bool SetSpeed(float speed, std::string* error) {
   if (!(speed > 0.0f) || speed > Document::kFastest) {

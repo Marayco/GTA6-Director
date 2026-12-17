@@ -165,6 +165,15 @@ void Focus(const float position[3]);
 void ClearFocus();
 // The world's speed: 1 its own. The game takes it for one frame: asked every frame while not 1.
 void TimeScale(float scale);
+// The least the world moves in a frame, in seconds; under a ten-millionth (never 0: the timer keeps the step's
+// inverse) the game's own (1/3000 s). The game's
+// timer puts a scaled step under it up to it, so a time scale of 0 still runs the world about 1%: a held fight fired
+// again after a minute and a half. False if
+// this build's timer is not as it was read (then nothing is written).
+bool SmallestStep(float seconds);
+// What the timer has now (0 when it could not be read), and the game's own (1/3000 s).
+float SmallestStepNow();
+float GamesSmallestStep();
 
 // The game's clock: its time of day, in hours (13.5 is half past one). It runs about 18 times as
 // fast as a real one; stopped, the time of day stands.

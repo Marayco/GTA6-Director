@@ -297,9 +297,10 @@ void DirectorUi::DrawOutliner() {
     const float height = px(42);
     ImGui::PushID(item.id);
     if (ImGui::InvisibleButton("##camera", ImVec2(width, height))) {
-      doc_->Select(item.id);
+      PickCamera(item.id);
       page_ = Page::Camera;
     }
+    boxes_["outliner-camera:" + std::to_string(item.id)] = Rect{at.x, at.y, width, height};
     ImGui::SetItemAllowOverlap();
     const bool hovered = ImGui::IsMouseHoveringRect(at, ImVec2(at.x + width, at.y + height));
     const bool current = in_use && item.id == in_use->id;
@@ -3003,7 +3004,7 @@ void DirectorUi::DrawTimeline() {
         page_ = Page::Light;
         panels_.right = true;
       } else {
-        doc_->Select(item.id);
+        PickCamera(item.id);
       }
     }
     const bool head_hovered = ImGui::IsItemHovered();
@@ -3028,7 +3029,7 @@ void DirectorUi::DrawTimeline() {
       if (light) {
         light_ = item.id;
       } else {
-        doc_->Select(item.id);
+        PickCamera(item.id);
       }
       drag_item_ = 0;
       lane_sweep_item_ = 0;
