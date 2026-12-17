@@ -310,6 +310,10 @@ void PutOrigin(const Entity& entity, const float position[3], float heading) {
   Call(id::kSetEntityHeading, Args().E(entity).F(heading));
 }
 
+void Face(const Entity& entity, float heading) {
+  if (entity.valid()) Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+}
+
 void Freeze(const Entity& entity, bool frozen) {
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
 }

@@ -69,6 +69,71 @@ inline float SteeredSpeed(float speed, float behind) {
   return speed * std::clamp(1.0f + kSteerGain * off, kSteerSlowest, kSteerFastest);
 }
 
+// A sprint is beyond the fastest ratio: the person's recorded run went 5.9 m/s and the ped, at its run of 5.3,
+// fell 9 m behind in seven seconds (2026-12-16). Its legs are played faster instead (SET_PED_MOVE_RATE_OVERRIDE,
+// as Kerosene's Run Speed does: the game drops any rate above 1.15), by what the speed asked is over the fastest
+// ratio's for this ped (`pace`, LearntPace). 1 for anything a ratio gives.
+inline constexpr float kFastestLegRate = 1.15f;
+inline float LegRateForSpeed(float speed, float pace) {
+  const float fastest = kMoveRatios[sizeof(kMoveRatios) / sizeof(kMoveRatios[0]) - 1].speed * (pace > 0.0f ? pace : 1.0f);
+  if (!std::isfinite(speed) || !(speed > fastest)) return 1.0f;
+  return std::min(kFastestLegRate, speed / fastest);
+}
+
+// A runner behind its plan is pushed along the ground. A ped takes two and a half seconds to come to its run where
+// the person sprinted off at once, and a recorded sprint came back 12 to 13 m behind the recording for the whole of
+// it (2026-12-16), the leg rate above only keeping the gap from growing. As Kerosene's Run Speed (src/player.cpp):
+// the game moves a ped on foot by its animation, which sets its velocity anew each frame, so a push of force type 1
+// every frame adds a speed for as long as it lasts, and nothing builds up while it is on the ground (in the air it
+// would: no push there). Kerosene measured 0.8 m/s a unit on the player; on an actor of the director's 3.9 units
+// took it from its run to 14 m/s (2026-12-16), about 2. The push goes for the plan's speed and some more for each
+// metre behind, once the ped goes at its own run and faces its way (pushed while it set off or turned, it slid
+// sideways and went 12 m/s), ramped in; an integral corrects what the feed-forward gets wrong.
+inline constexpr float kPushPerUnit = 2.0f;          // m/s more for each unit of force (an actor, measured)
+inline constexpr float kPushMost = 2.0f;             // units: about 4 m/s more at most
+inline constexpr float kPushFrom = 1.0f;             // metres behind before a runner is pushed
+inline constexpr float kPushRunsFrom = 3.0f;         // m/s: the plan's speed from which it is a run
+inline constexpr float kPushAtItsRun = 0.5f;         // of its own speed: slower (in the way, setting off) none
+inline constexpr float kPushCatchUp = 0.5f;          // m/s more for each metre behind
+inline constexpr float kPushCatchUpMost = 1.5f;      // m/s: feet seen to slide by a quarter at most
+inline constexpr float kPushIntegral = 2.5f;         // about half a second to correct a steady error
+inline constexpr float kPushIntegralMost = 0.5f;     // units: 1 m/s
+inline constexpr float kPushRampSeconds = 0.3f;
+struct RunPush {
+  float integral = 0;
+  float ramp = 0;
+};
+// The force for this frame (0: none, and the push starts anew). `plan_speed`: how fast the plan goes now; `behind`:
+// metres the ped is short of where the plan has it; `own`: what its legs give it unpushed; `speed`: how fast it goes.
+inline float RunPushForce(RunPush* push, float plan_speed, float behind, float own, float speed, float seconds) {
+  const bool wanted = std::isfinite(plan_speed) && std::isfinite(behind) && std::isfinite(speed) && std::isfinite(own) &&
+                      plan_speed >= kPushRunsFrom && behind > kPushFrom && own > 0.0f && speed >= kPushAtItsRun * own;
+  if (!wanted) {
+    *push = RunPush{};
+    return 0.0f;
+  }
+  const float dt = std::clamp(seconds, 0.0f, 0.1f);
+  const float target = plan_speed + std::min(kPushCatchUpMost, (behind - kPushFrom) * kPushCatchUp);
+  const float ahead = std::max(0.0f, target - own) / kPushPerUnit;
+  push->integral = std::clamp(push->integral + kPushIntegral * (target - speed) * dt / kPushPerUnit, -ahead, kPushIntegralMost);
+  push->ramp = std::min(1.0f, push->ramp + dt / kPushRampSeconds);
+  return std::clamp((ahead + push->integral) * push->ramp, 0.0f, kPushMost);
+}
+
+// Turning on the spot: a ped that stands is turned from `facing` toward `to` (radians), the short way, by at most
+// kTurnRate a second; within kTurnSlack it is left as it is (`facing` itself comes back). The person turned half a
+// turn in 0.77 s before a sprint (4.1 a second, 2026-12-16); the go-to's own turn took a ped two seconds for it.
+inline constexpr float kTurnRate = 4.5f;     // radians a second
+inline constexpr float kTurnSlack = 0.05f;   // radians
+inline float TurnOnTheSpot(float facing, float to, float seconds) {
+  constexpr float kTau = 6.28318531f;
+  if (!std::isfinite(facing) || !std::isfinite(to)) return facing;
+  const float off = std::remainder(to - facing, kTau);
+  if (std::fabs(off) <= kTurnSlack) return facing;
+  const float most = kTurnRate * std::clamp(seconds, 0.0f, 0.1f);
+  return std::remainder(facing + std::clamp(off, -most, most), kTau);
+}
+
 // Not every ped goes as fast at the same ratio: on 2026-12-15 Jason walked 1.9 m/s at the ratio Lucia
 // walked 1.7 at, and side by side he drew ahead until he was held back. So what a ped makes of its
 // ratio is learnt as it goes: `pace` is its speed over the table's for the ratio it has (1 for a ped

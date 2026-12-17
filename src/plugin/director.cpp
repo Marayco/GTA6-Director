@@ -46,6 +46,7 @@
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
 #include "core/grade.h"
+#include "core/held_moment.h"
 #include "core/own_light.h"
 #include "core/recording.h"
 #include "core/ride.h"
@@ -334,6 +335,9 @@ bool g_world_frozen = false;             // the World page's Frozen: the game's 
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
 bool WorldStands() { return g_world_frozen || (g_doc && g_doc->frozen()); }
+// The moment a paused or frozen film stands at, as the game played it to (core/held_moment.h): while it is held,
+// the world's time stands and nobody of the film is put anywhere. Under g_mutex.
+HeldMoment g_held;
 bool g_player_hidden = false;
 natives::Entity g_hidden_ped;
 
@@ -1894,7 +1898,7 @@ void KeepSky() {
 void KeepWorld() {
   const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
-  const float speed = WorldStands() ? 0.0f
+  const float speed = WorldStands() || g_held.holding() ? 0.0f
                       : video >= 0   ? std::max(kSlowestVideoWorld, std::min(kFastestWorld, video))
                                      : std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film));
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
@@ -2314,10 +2318,13 @@ void KeepWalks() {
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away) return 0;
     return lease->second.actor;
   };
-  // A take goes as fast as the person went at that moment; past its end, at a walk's pace to its last place.
+  // A take goes as fast as the person went a moment later (a ped takes about that long to answer a new speed: asked
+  // for the speed of the moment it crept off at a walk while the person sprinted, 2026-12-16); past its end, at a
+  // walk's pace to its last place.
   const auto speed_of = [&](const Walk& walk, double seconds) {
     if (IsTake(walk)) {
-      return seconds > TakeSeconds(walk.take) ? gaits[Gait::Walk].speed : static_cast<float>(TakeSpeed(walk.take, seconds));
+      const double ahead = seconds + kSetsOffAhead;
+      return ahead > TakeSeconds(walk.take) ? gaits[Gait::Walk].speed : static_cast<float>(TakeSpeed(walk.take, ahead));
     }
     return gaits[GaitAtSeconds(walk, seconds, fps)].speed * ClampedPace(walk.pace);
   };
@@ -2375,7 +2382,9 @@ void KeepWalks() {
     if (inside && IsTake(walk)) {
       stand_at = std::max(0.0f, static_cast<float>(TakeStandAhead(walk.take, stand.seconds + kSetsOffAhead)) - lease.walk_from);
     }
-    walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at);
+    // While a take stands, the way the person faced (they looked round, or turned before setting off).
+    walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at,
+                  inside && IsTake(walk) ? stand.heading : NAN);
     // Where the person jumped: the game's own jump as the film plays through the moment.
     if (inside && IsTake(walk)) {
       if (JumpsPlayed(walk.jumps, lease.take_seconds, stand.seconds) > 0) {
@@ -2490,6 +2499,8 @@ void KeepGuns() {
     }
     ++it;
   }
+  // Held (a paused or frozen film at the moment the game played it to), a fight stands as it is.
+  if (g_held.holding()) return;
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
@@ -2862,6 +2873,13 @@ void LetThePoliceBack() {
   g_wanted_cap = -1;
 }
 
+// The game plays the film now: it plays (or is made into a video) and the world runs at its own pace, so the game
+// walks and drives its people.
+bool GamePlays() {
+  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
+  return world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+}
+
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   travel::Step();   // a trip to a place has its own lock: it goes on while the editor holds the film's
@@ -2884,10 +2902,15 @@ void Tick(float seconds) {
   if (g_doc) HoldForTheFilmsScene();
   population::Step(static_cast<double>(GetTickCount64()) / 1000.0);
   if (!g_doc) return;
+  walker::Hold(g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial()));
   KeepWorld();
   if (g_doc->playing()) g_doc->Advance(seconds);
-  KeepSeats();
-  KeepWalks();
+  if (GamePlays()) g_held.Played(g_doc->scene_time(), g_doc->serial());
+  // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
+  if (!g_held.holding()) {
+    KeepSeats();
+    KeepWalks();
+  }
   KeepGuns();
   KeepCast();
   KeepOutfits();
@@ -3953,6 +3976,7 @@ void RecordingStarted() {
   g_take_asked = 0;
   g_take_frame = g_doc->playhead();
   g_doc->Freeze(false);   // the person plays in a world whose time runs
+  g_held.Forget();
   g_taking = true;
   g_stand_in = StandIn{};
   if (g_take_actor) log::Line("take: for actor %d, from frame %d", g_take_actor, g_take_frame);
@@ -4799,6 +4823,7 @@ State Get() {
   }
   state.world_speed = g_world_speed;
   state.frozen_at = doc.frozen() ? doc.frozen_at() : -1.0;
+  state.held = g_held.holding();
   state.rays_cast = g_rays_cast.load();
   state.rays_kept = g_rays_kept.load();
   state.rays_late = g_rays_late.load();

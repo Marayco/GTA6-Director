@@ -266,9 +266,73 @@ void ATakesSwayIsNoCorner() {
   CHECK_EQ(ThinnedPath(from, {{1, 0, 0}}).size(), size_t{1});
 }
 
+// A sprint the fastest ratio cannot give has the ped's legs played faster, never past what the game takes. Fails if
+// a recorded sprint is run at the game's run (the actor fell 9 m behind in seven seconds, 2026-12-16).
+void ASprintPlaysTheLegsFaster() {
+  CHECK_NEAR(LegRateForSpeed(1.7f, 1.0f), 1.0, 1e-6);    // a walk: the ratio gives it
+  CHECK_NEAR(LegRateForSpeed(5.3f, 1.0f), 1.0, 1e-6);    // the run itself
+  CHECK_NEAR(LegRateForSpeed(5.83f, 1.0f), 1.1, 1e-3);   // a sprint
+  CHECK_NEAR(LegRateForSpeed(9.0f, 1.0f), 1.15, 1e-6);   // no more than the game takes
+  CHECK_NEAR(LegRateForSpeed(5.83f, 1.1f), 1.0, 1e-6);   // a ped that runs faster than the table needs none
+  CHECK_NEAR(LegRateForSpeed(std::nanf(""), 1.0f), 1.0, 1e-6);
+}
+
+// A runner well behind its plan is pushed toward the plan's speed and more, ramped in, never past kPushMost, and not
+// at all when it is near its plan, walks, or is not under way. Fails if a recorded sprint stays 12 m behind.
+void ARunnerBehindIsPushed() {
+  RunPush push;
+  CHECK_NEAR(RunPushForce(&push, 5.9f, 0.5f, 6.1f, 5.5f, 0.033f), 0.0, 1e-6);   // near its plan
+  CHECK_NEAR(RunPushForce(&push, 1.7f, 5.0f, 1.7f, 1.6f, 0.033f), 0.0, 1e-6);   // a walk
+  CHECK_NEAR(RunPushForce(&push, 5.9f, 5.0f, 6.1f, 0.4f, 0.033f), 0.0, 1e-6);   // in the way
+  CHECK_NEAR(RunPushForce(&push, 5.9f, 12.0f, 6.1f, 2.0f, 0.033f), 0.0, 1e-6);  // setting off, or turning
+  // At its run and slower than wanted: 5.9 + 1.5 = 7.4 m/s wanted, 1.3 more than its legs give: 0.65 units at 2 m/s
+  // each, and the integral on top, never past its own limit.
+  float force = 0;
+  for (int i = 0; i < 60; ++i) force = RunPushForce(&push, 5.9f, 12.0f, 6.1f, 6.1f, 0.033f);
+  CHECK_NEAR(force, 0.65 + kPushIntegralMost, 1e-3);
+  CHECK(force <= kPushMost);
+  // As the game goes (its legs' 6.1 and kPushPerUnit for each unit), it settles at the speed wanted.
+  float speed = 6.1f;
+  for (int i = 0; i < 300; ++i) {
+    force = RunPushForce(&push, 5.9f, 12.0f, 6.1f, speed, 0.033f);
+    speed = 6.1f + kPushPerUnit * force;
+  }
+  CHECK_NEAR(force, 0.65, 0.05);
+  CHECK_NEAR(speed, 7.4, 0.05);
+  // Back near its plan: no push, and the next one ramps in from nothing.
+  CHECK_NEAR(RunPushForce(&push, 5.9f, 0.8f, 6.1f, 7.9f, 0.033f), 0.0, 1e-6);
+  CHECK(RunPushForce(&push, 5.9f, 12.0f, 6.1f, 6.1f, 0.033f) < 0.5f);   // ramped in anew
+  CHECK_NEAR(RunPushForce(&push, 5.9f, std::nanf(""), 6.1f, 6.1f, 0.033f), 0.0, 1e-6);
+}
+
+// A standing ped is turned the short way, no faster than the person turns, and left alone when it nearly faces its
+// way. Fails if a ped sent off from a stand behind it is left to the go-to's own two-second turn (2026-12-16).
+void AStandingPedTurnsOnTheSpot() {
+  CHECK_NEAR(TurnOnTheSpot(0.0f, 0.03f, 0.033f), 0.0, 1e-6);                    // within the slack
+  CHECK_NEAR(TurnOnTheSpot(0.0f, 1.0f, 0.033f), kTurnRate * 0.033f, 1e-5);       // no faster than it turns
+  CHECK_NEAR(TurnOnTheSpot(0.0f, -1.0f, 0.033f), -kTurnRate * 0.033f, 1e-5);
+  CHECK_NEAR(TurnOnTheSpot(0.0f, 0.1f, 0.1f), 0.1, 1e-5);                         // there, not past it
+  // The short way round: from 3 to -3 is 0.28 through pi, not 6 back.
+  const float through = TurnOnTheSpot(3.0f, -3.0f, 0.033f);
+  CHECK(through > 3.0f || through < -3.0f);
+  // Half a turn in about 0.7 s, frame by frame.
+  float facing = 0.0f;
+  int frames = 0;
+  while (std::fabs(std::remainder(3.14159265f - facing, 6.28318531f)) > kTurnSlack && frames < 200) {
+    facing = TurnOnTheSpot(facing, 3.14159265f, 1.0f / 30.0f);
+    ++frames;
+  }
+  CHECK(frames >= 20 && frames <= 22);
+  CHECK_NEAR(TurnOnTheSpot(1.0f, std::nanf(""), 0.033f), 1.0, 1e-6);
+  CHECK_NEAR(TurnOnTheSpot(1.0f, 2.0f, 5.0f), 1.0 + kTurnRate * 0.1, 1e-5);   // a long frame is no jump
+}
+
 }  // namespace
 
 int main() {
+  AStandingPedTurnsOnTheSpot();
+  ARunnerBehindIsPushed();
+  ASprintPlaysTheLegsFaster();
   BehindItsPlanItKeepsThePace();
   ATakesSwayIsNoCorner();
   APedIsSentNoFurtherThanItsPlanStands();

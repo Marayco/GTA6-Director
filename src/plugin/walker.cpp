@@ -23,6 +23,23 @@ constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;             // (ped,
 // a ped somewhere on foot. TASK_GO_STRAIGHT_TO_COORD did nothing for the director's peds.
 constexpr uint64_t kTaskGoToCoordAnyMeans = 0x8705C177A43BB734ull;
 constexpr int kDrivingFlags = 786603;
+// (ped, rate): its legs played faster, at most 1.15 (core/game_walk.h LegRateForSpeed); told every frame while it is
+// over 1, as Kerosene's Run Speed does (src/player.cpp).
+constexpr uint64_t kSetPedMoveRateOverride = 0x5AF5C62EF7A407F0ull;
+// A runner behind its plan pushed along the ground (core/game_walk.h RunPushForce), as Kerosene's Run Speed does, and
+// only while it is on its feet on the ground: in the air a push would add up (src/player.cpp runBoost). (ped, force
+// type 1, the force, no offset, bone 0, a world direction, no up, the force relative, false, true), as Kerosene pushes
+// a ped the way a world vector says (src/engine_vicehook.cpp push).
+constexpr uint64_t kApplyForceToEntity = 0xCCC0F63B0EA170A2ull;
+constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;   // (ped)
+constexpr uint64_t kIsPedFalling = 0x0E3B205C046D5EFDull;    // (ped)
+constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;    // (ped)
+constexpr uint64_t kIsPedOnFoot = 0x4C80A64DFE011982ull;     // (ped)
+constexpr float kPushTurn = 0.6f;   // radians between the way it faces and the way to its carrot, at most
+
+// Turning on the spot (core/game_walk.h TurnOnTheSpot): a ped that stands while its plan stands faces the way the plan
+// does, and one sent off from a stand faces its way before it goes.
+constexpr float kTurnsBelow = 0.8f;   // metres a second: slower, it is turned; faster, the go-to steers it
 
 // A ped that stands where the game stopped it (core/game_walk.h StaysWhereItStopped) and faces
 // within kPutTurn of the plan's way is sent off from where it stands; another is put on the plan's
@@ -63,6 +80,10 @@ struct Going {
   float jump_seen_after = -1;   // seconds from the ask until the game first had it jumping
   float jump_base = 0;          // its height when it was asked
   float jump_rose = 0;          // the most it has risen over that since
+  float rate_told = 1.0f;       // its legs' rate (kSetPedMoveRateOverride)
+  RunPush push;                 // a runner behind its plan pushed along (core/game_walk.h)
+  bool held_still = false;      // frozen where it is while the film is held (Hold)
+  float face = NAN;             // the way its plan faces now (Steer); not a number when nobody said
 };
 
 // A jump the game has not begun within this (the ped could not) is over; and one that lasts longer.
@@ -78,6 +99,7 @@ constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 
 std::mutex g_mutex;
 std::vector<Going> g_going;
+bool g_hold = false;            // Hold: a paused or frozen film holds its walkers where they are
 
 float Flat(const float a[3], const WalkPoint& b) { return std::hypot(a[0] - b[0], a[2] - b[2]); }
 
@@ -103,6 +125,8 @@ void Step(float seconds) {
     const bool there = actors::Find(going.state.actor, &actor) && actor.there;
     if (going.halt || !there) {
       if (there) {
+        if (going.held_still) game::Freeze(actor.ped, false);
+        if (going.rate_told != 1.0f) Call(kSetPedMoveRateOverride, Args().E(actor.ped).F(1.0f));
         Call(kClearPedTasks, Args().E(actor.ped).B(true).B(false));
         Call(kTaskStandStill, Args().E(actor.ped).I(-1));
       }
@@ -111,6 +135,19 @@ void Step(float seconds) {
     }
     ++i;
     State& state = going.state;
+    // Held: frozen where it is (the game's time scale 0 still lets about a hundredth of the time by, and a held
+    // runner crept 5 cm a second), and nothing counted: three seconds without way would give its walk up.
+    if (g_hold) {
+      if (!going.held_still) game::Freeze(actor.ped, true);
+      going.held_still = true;
+      continue;
+    }
+    if (going.held_still) {
+      going.held_still = false;
+      game::Freeze(actor.ped, false);
+      std::copy(actor.position, actor.position + 3, going.last);
+      going.told = false;   // its go-to told again, from where it stands
+    }
     const float from[3] = {going.from[0], going.from[1], going.from[2]};
     if (going.frames == 0) {
       float facing = going.heading;
@@ -179,8 +216,13 @@ void Step(float seconds) {
     }
     state.jumping = going.jump_from >= 0;
 
+    // The pace it goes at: the plan's, or behind it the pace the plan last walked at (core/game_walk.h). The place it
+    // is sent to lies as far ahead as that pace wants: by the plan's own speed a runner behind a plan come to its stand
+    // was sent three metres on, slowed for it and crept the last 5 m (2026-12-16).
+    going.walked = WalkedPace(going.walked, state.speed_asked, seconds);
+    const float planned = SpeedForThePlan(state.speed_asked, going.walked, state.wanted >= 0 ? state.wanted - state.along : 0.0f);
     // Where it is along the path, and the place ahead of it to send it to (core/game_walk.h).
-    const Pursuit pursuit = Pursue(going.path, actor.position, state.along, state.speed_asked);
+    const Pursuit pursuit = Pursue(going.path, actor.position, state.along, planned);
     state.along = pursuit.along;
     state.to_go = going.path.metres() - pursuit.along;
     size_t leg = 0;
@@ -198,7 +240,6 @@ void Step(float seconds) {
     const float from_end = Flat(actor.position, going.path.points.back());
 
     // The speed for where the plan has it, as a ratio.
-    going.walked = WalkedPace(going.walked, state.speed_asked, seconds);
     float speed = SpeedForThePlan(state.speed_asked, going.walked, state.wanted >= 0 ? state.wanted - state.along : 0.0f);
     if (state.wanted >= 0) {
       const float behind = state.wanted - state.along;
@@ -208,17 +249,66 @@ void Step(float seconds) {
     // Near the end, and near a place it is to stand at, it is left to the game's own stop.
     const bool leave = (going.told_end && from_end < kLeaveMetres) || (at_stand && carrot_at - pursuit.along < kLeaveMetres);
     // What this ped makes of its ratio, once it is under way with it.
-    if (going.told && !leave && !state.jumping && state.moved_after >= 0 && state.seconds - state.moved_after > 1.5f &&
-        state.seconds - going.sent_at > 1.5f) {
+    if (going.told && !leave && !state.jumping && going.rate_told <= 1.0f && going.push.ramp <= 0.0f && state.moved_after >= 0 &&
+        state.seconds - state.moved_after > 1.5f && state.seconds - going.sent_at > 1.5f) {
       going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
     }
     state.pace = going.pace;
     const float ratio = MoveRatioForSpeed(speed / going.pace);
+    // Faster than the fastest ratio (a recorded sprint): its legs played faster.
+    const float rate = leave || waiting || state.jumping ? 1.0f : LegRateForSpeed(speed, going.pace);
+    if (rate > 1.0f || going.rate_told != 1.0f) Call(kSetPedMoveRateOverride, Args().E(actor.ped).F(rate));
+    going.rate_told = rate;
+    state.rate = rate;
+    // Behind its plan at a run: pushed along toward the carrot, on the ground only.
+    float push = 0;
+    if (!leave && !waiting && !state.jumping && state.wanted >= 0) {
+      const float own = SpeedOfMoveRatio(going.ratio_told) * going.pace * rate;
+      push = RunPushForce(&going.push, planned, state.wanted - state.along, own, state.speed, seconds);
+    } else {
+      going.push = RunPush{};
+    }
+    const float dx = carrot[0] - actor.position[0], dz = carrot[2] - actor.position[2];
+    const float way = std::hypot(dx, dz);
+    // Only along the way it faces: a ped still turning to it would slide sideways.
+    if (push > 0 && (way <= 0.3f || Turn(going.facing, std::atan2(-dx, -dz)) > kPushTurn)) {
+      push = 0;
+      going.push = RunPush{};
+    }
+    if (push > 0) {
+      const bool grounded = !Call(kIsEntityInAir, Args().E(actor.ped)).Bool() && !Call(kIsPedFalling, Args().E(actor.ped)).Bool() &&
+                            !game::Jumping(actor.ped) && !Call(kIsPedRagdoll, Args().E(actor.ped)).Bool() &&
+                            Call(kIsPedOnFoot, Args().E(actor.ped)).Bool();
+      if (grounded) {
+        const float force[3] = {dx / way * push, 0.0f, dz / way * push};
+        const natives::Vec3 none{};
+        Call(kApplyForceToEntity,
+             Args().E(actor.ped).I(1).V(game::ToGame(force)).V(none).I(0).B(false).B(true).B(true).B(false).B(true));
+      } else {
+        push = 0;
+        going.push = RunPush{};
+      }
+    }
+    state.push = push;
+    // Standing, it is turned on the spot: while the plan stands, the way the plan faces (the person looked round, or
+    // turned before setting off); sent off, the way it goes. The go-to's own turn took a ped two seconds to come round
+    // half a turn and three to reach its run, where the person turned in 0.8 s and sprinted (2026-12-16).
+    if (!state.jumping && state.speed < kTurnsBelow) {
+      const float to = waiting ? going.face : going.told && way > 0.3f ? std::atan2(-dx, -dz) : NAN;
+      if (std::isfinite(to)) {
+        const float turned = TurnOnTheSpot(going.facing, to, seconds);
+        if (turned != going.facing) {
+          game::Face(actor.ped, turned);
+          going.facing = turned;
+        }
+      }
+    }
+    state.facing = going.facing;
     const bool faster = going.told && !leave && std::fabs(ratio - going.ratio_told) >= kRetellRatio &&
                         state.seconds - going.told_at >= kRetellSeconds;
     const float carrot_moved = std::hypot(carrot[0] - going.target[0], carrot[2] - going.target[2]);
     const bool further = going.told && !going.told_end &&
-                         (carrot_moved >= CarrotStep(state.speed_asked) || (to_end && carrot_moved > 0.02f));
+                         (carrot_moved >= CarrotStep(planned) || (to_end && carrot_moved > 0.02f));
     if (!waiting && !state.jumping && (!going.told || faster || further)) {
       if (going.told && faster && !further) ++state.retold;
       if (state.speed < 0.3f) going.sent_at = state.seconds;   // sent off from a stand: it gathers speed first
@@ -274,11 +364,12 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
   g_going.push_back(std::move(going));
 }
 
-void Steer(uint64_t actor, float metres, float speed, float stand_at) {
+void Steer(uint64_t actor, float metres, float speed, float stand_at, float face) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (Going* going = Find(actor)) {
     going->state.wanted = metres < 0 ? -1.0f : metres;
     going->state.stand_at = stand_at < 0 ? -1.0f : stand_at;
+    going->face = face;
     if (speed >= 0) going->state.speed_asked = speed;
   }
 }
@@ -293,6 +384,11 @@ void Halt(uint64_t actor) {
   for (Going& going : g_going) {
     if (going.state.actor == actor) going.halt = true;
   }
+}
+
+void Hold(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_hold = on;
 }
 
 bool Walking(uint64_t actor) {

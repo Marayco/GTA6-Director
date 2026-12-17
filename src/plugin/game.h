@@ -54,6 +54,8 @@ bool Where(const Entity& entity, float position[3], float* heading);
 void Put(const Entity& entity, const float position[3], float heading);
 // Puts its origin there: no offset of the game's own (a ped's Put goes by its feet).
 void PutOrigin(const Entity& entity, const float position[3], float heading);
+// Turns it to face `heading` (radians) where it stands.
+void Face(const Entity& entity, float heading);
 void Freeze(const Entity& entity, bool frozen);
 // The vehicle a ped sits in or is getting into; not valid for one on foot.
 Entity VehicleOf(const Entity& ped);

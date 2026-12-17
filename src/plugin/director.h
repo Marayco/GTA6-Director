@@ -158,6 +158,7 @@ struct State {
   std::vector<int> keys;       // of the camera in use
   float world_speed = 1.0f;
   double frozen_at = -1;       // the timeline's Freeze: the moment the scene stands at; negative: none
+  bool held = false;           // paused or frozen at the moment the game played it to (core/held_moment.h)
   // Lines into the world (the pointer's ground): answered by the game, answered from what was kept,
   // not answered in time, and of those the ones answered from the last floor found.
   uint64_t rays_cast = 0, rays_kept = 0, rays_late = 0, rays_guessed = 0;

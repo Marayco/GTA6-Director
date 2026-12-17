@@ -8,6 +8,7 @@
 // ped (Steer) and the walker asks a little more or less speed of it, so that it is where the timeline
 // shows it. Places are in the director's space, at the feet.
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -37,6 +38,9 @@ struct State {
   int retold = 0;              // how often its speed was told anew
   int jumps = 0;               // how many jumps it was given (Jump)
   bool jumping = false;        // it is in one: its go-to waits until it has landed
+  float rate = 1;              // its legs' rate: over 1 for a speed beyond the fastest ratio (core/game_walk.h)
+  float push = 0;              // the force it is pushed along with, behind its plan at a run (core/game_walk.h)
+  float facing = 0;            // the way it faces (radians)
 };
 
 // Adds the walker's step to the script tick. Before script_tick::Install.
@@ -48,8 +52,9 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
 // Where the plan has it now: `metres` along the points it was sent (below 0: nowhere, it only goes at
 // the speed), going at `speed`. `stand_at`: the metres along them where the plan next stands for a while
 // (a take's pause); the ped is sent no further and stands there until that changes. Below 0: nowhere
-// before the end.
-void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f);
+// before the end. `face`: the way the plan has it face now (radians; not a number for none): while it stands where
+// its plan stands, it is turned to it on the spot.
+void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f, float face = NAN);
 // It jumps where it is, with the game's own jump, and goes on along its path once it has landed (a take's
 // jump, Walk::jumps). On the next tick, or once it has been sent off.
 void Jump(uint64_t actor);
@@ -63,6 +68,9 @@ bool GaveUp(uint64_t actor);
 bool Arrived(uint64_t actor);
 // Where it is and the way it faces, as the game last had it; false when it is not walked.
 bool Where(uint64_t actor, float position[3], float* heading);
+// The film is held (core/held_moment.h): each walker is frozen where it is and nothing of it goes on, until it is
+// let go, when it is sent on from there.
+void Hold(bool on);
 std::vector<State> States();
 
 }  // namespace gta6d::walker

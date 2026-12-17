@@ -1839,6 +1839,7 @@ std::string FilmReply() {
       .Raw("cabin_seats", cabins)
       .Raw("world_speed", Number(s.world_speed))
       .Raw("frozen_at", Number(s.frozen_at))
+      .Bool("held", s.held)
       .U64("ticks", s.ticks)
       .U64("ticks_skipped", s.ticks_skipped)
       .U64("placed", s.placed)
@@ -2609,6 +2610,9 @@ std::string WalkCommand(const Tokens& t) {
                 .U64("retold", static_cast<uint64_t>(state.retold))
                 .U64("jumps", static_cast<uint64_t>(state.jumps))
                 .Bool("jumping", state.jumping)
+                .Raw("rate", Num(state.rate))
+                .Raw("push", Num(state.push))
+                .Raw("facing", Num(state.facing))
                 .Done();
   }
   list.push_back(']');
