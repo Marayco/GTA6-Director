@@ -95,52 +95,6 @@ void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float round
   FillV(list, min, max, Shade(tape, 1.12f), Shade(tape, 0.82f), rounding);
 }
 
-// Fallback vehicle silhouette inside the picker's preview card when no studio thumbnail is packed for a model.
-void VehicleSilhouette(ImDrawList* list, ImVec2 min, ImVec2 max, VehicleGroup group, ImU32 colour) {
-  const float w = max.x - min.x, h = max.y - min.y;
-  const float cx = min.x + w * 0.5f, cy = min.y + h * 0.50f;
-  list->PushClipRect(min, max, true);
-  if (group == VehicleGroup::Helicopters) {
-    list->AddLine(ImVec2(cx - w * 0.34f, cy - h * 0.22f), ImVec2(cx + w * 0.34f, cy - h * 0.22f), colour, 3.0f);
-    list->AddLine(ImVec2(cx, cy - h * 0.22f), ImVec2(cx, cy - h * 0.08f), colour, 3.0f);
-    list->AddRectFilled(ImVec2(cx - w * 0.16f, cy - h * 0.08f), ImVec2(cx + w * 0.18f, cy + h * 0.14f), colour, h * 0.10f);
-    list->AddLine(ImVec2(cx - w * 0.15f, cy), ImVec2(cx - w * 0.36f, cy - h * 0.04f), colour, 5.0f);
-    list->AddCircle(ImVec2(cx - w * 0.36f, cy - h * 0.06f), h * 0.08f, colour, 16, 2.0f);
-    list->AddLine(ImVec2(cx - w * 0.12f, cy + h * 0.20f), ImVec2(cx + w * 0.16f, cy + h * 0.20f), colour, 2.5f);
-  } else if (group == VehicleGroup::Boats) {
-    const ImVec2 hull[4] = {ImVec2(cx - w * 0.30f, cy + h * 0.02f), ImVec2(cx + w * 0.34f, cy + h * 0.02f),
-                            ImVec2(cx + w * 0.22f, cy + h * 0.18f), ImVec2(cx - w * 0.24f, cy + h * 0.18f)};
-    list->AddConvexPolyFilled(hull, 4, colour);
-    list->AddRectFilled(ImVec2(cx - w * 0.12f, cy - h * 0.12f), ImVec2(cx + w * 0.08f, cy + h * 0.02f), colour, h * 0.03f);
-  } else if (group == VehicleGroup::Bikes) {
-    list->AddCircle(ImVec2(cx - w * 0.16f, cy + h * 0.10f), h * 0.11f, colour, 24, 4.0f);
-    list->AddCircle(ImVec2(cx + w * 0.16f, cy + h * 0.10f), h * 0.11f, colour, 24, 4.0f);
-    list->AddLine(ImVec2(cx - w * 0.16f, cy + h * 0.10f), ImVec2(cx - w * 0.02f, cy - h * 0.08f), colour, 4.0f);
-    list->AddLine(ImVec2(cx - w * 0.02f, cy - h * 0.08f), ImVec2(cx + w * 0.10f, cy - h * 0.08f), colour, 5.0f);
-    list->AddLine(ImVec2(cx + w * 0.10f, cy - h * 0.14f), ImVec2(cx + w * 0.16f, cy + h * 0.10f), colour, 4.0f);
-  } else if (group == VehicleGroup::Jets || group == VehicleGroup::Planes) {
-    const ImVec2 body[4] = {ImVec2(cx + w * 0.34f, cy), ImVec2(cx - w * 0.28f, cy - h * 0.10f),
-                            ImVec2(cx - w * 0.34f, cy), ImVec2(cx - w * 0.28f, cy + h * 0.10f)};
-    list->AddConvexPolyFilled(body, 4, colour);
-    const ImVec2 wing[3] = {ImVec2(cx + w * 0.06f, cy), ImVec2(cx - w * 0.14f, cy - h * 0.28f),
-                            ImVec2(cx - w * 0.20f, cy)};
-    list->AddConvexPolyFilled(wing, 3, colour);
-    const ImVec2 wing2[3] = {ImVec2(cx + w * 0.06f, cy), ImVec2(cx - w * 0.14f, cy + h * 0.28f),
-                             ImVec2(cx - w * 0.20f, cy)};
-    list->AddConvexPolyFilled(wing2, 3, colour);
-  } else if (group == VehicleGroup::Tanks) {
-    list->AddRectFilled(ImVec2(cx - w * 0.28f, cy + h * 0.02f), ImVec2(cx + w * 0.26f, cy + h * 0.20f), colour, h * 0.09f);
-    list->AddRectFilled(ImVec2(cx - w * 0.16f, cy - h * 0.12f), ImVec2(cx + w * 0.12f, cy + h * 0.04f), colour, h * 0.05f);
-    list->AddLine(ImVec2(cx + w * 0.10f, cy - h * 0.05f), ImVec2(cx + w * 0.34f, cy - h * 0.08f), colour, 4.0f);
-  } else {
-    list->AddRectFilled(ImVec2(cx - w * 0.26f, cy - h * 0.04f), ImVec2(cx + w * 0.26f, cy + h * 0.14f), colour, h * 0.06f);
-    list->AddRectFilled(ImVec2(cx - w * 0.14f, cy - h * 0.18f), ImVec2(cx + w * 0.12f, cy - h * 0.02f), colour, h * 0.05f);
-    list->AddCircleFilled(ImVec2(cx - w * 0.16f, cy + h * 0.15f), h * 0.09f, colour, 20);
-    list->AddCircleFilled(ImVec2(cx + w * 0.16f, cy + h * 0.15f), h * 0.09f, colour, 20);
-  }
-  list->PopClipRect();
-}
-
 }  // namespace
 
 int DirectorUi::ShownVehicle() const {
@@ -200,6 +154,7 @@ void DirectorUi::OpenVehiclePicker() {
 void DirectorUi::CloseVehiclePicker() {
   if (!vehicle_picker_open_) return;
   vehicle_picker_open_ = false;
+  vehicle_categories_open_ = false;
   vehicle_picker_rect_ = Rect{};
   vehicle_models_rect_ = Rect{};
   vehicle_models_scroll_ = 0;
@@ -210,7 +165,20 @@ Rect DirectorUi::vehicle_row(int item_id) const {
   return found == vehicle_rows_.end() ? Rect{} : found->second;
 }
 
+// The game's category a vehicle's path names ("Vehicles/<category>/<model>/..."); empty for one of another game.
+static std::string CategoryOf(const VehicleModel& model) {
+  if (model.versions.empty()) return {};
+  const std::string& path = model.versions.front().path;
+  constexpr char kCity[] = "Vehicles/";
+  if (path.compare(0, sizeof(kCity) - 1, kCity) != 0) return {};
+  const size_t from = sizeof(kCity) - 1;
+  const size_t end = path.find('/', from);
+  return end == std::string::npos ? std::string() : path.substr(from, end - from);
+}
+
 void DirectorUi::ChooseVehicle(int tab, int model, int version) {
+  // Another tab has other categories: its list is whole again.
+  if (std::max(0, std::min(kVehicleGroups - 1, tab)) != vehicle_tab_) vehicle_category_.clear();
   vehicle_tab_ = std::max(0, std::min(kVehicleGroups - 1, tab));
   vehicle_model_ = std::max(0, model);
   vehicle_version_ = std::max(0, version);
@@ -218,7 +186,14 @@ void DirectorUi::ChooseVehicle(int tab, int model, int version) {
 }
 
 std::vector<VehicleModel> DirectorUi::PickerModels() const {
-  if (vehicle_filter_[0] == 0) return ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+  if (vehicle_filter_[0] == 0) {
+    std::vector<VehicleModel> models = ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+    if (!vehicle_category_.empty()) {
+      models.erase(std::remove_if(models.begin(), models.end(), [&](const VehicleModel& m) { return CategoryOf(m) != vehicle_category_; }),
+                   models.end());
+    }
+    return models;
+  }
   const auto lower = [](std::string text) {
     for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return text;
@@ -273,6 +248,27 @@ void DirectorUi::DrawVehiclePicker() {
     vehicle_version_ = 0;
     vehicle_scroll_to_ = true;
   }
+  // The game's categories among the tab's models, for the filter (a wide picker's: the city's), each with how
+  // many models it has; a category the tab does not have is no filter.
+  std::vector<std::pair<std::string, int>> categories;
+  int tab_models = 0;
+  if (wide) {
+    for (const VehicleModel& m : ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_))) {
+      ++tab_models;
+      const std::string category = CategoryOf(m);
+      if (category.empty()) continue;
+      const auto had = std::find_if(categories.begin(), categories.end(), [&](const auto& c) { return c.first == category; });
+      if (had == categories.end()) {
+        categories.emplace_back(category, 1);
+      } else {
+        ++had->second;
+      }
+    }
+  }
+  if (!vehicle_category_.empty() && std::none_of(categories.begin(), categories.end(), [&](const auto& c) { return c.first == vehicle_category_; })) {
+    vehicle_category_.clear();
+  }
+  const bool filters = wide && categories.size() > 1;
   std::vector<VehicleModel> models = PickerModels();
   const int count = static_cast<int>(models.size());
   vehicle_model_ = count == 0 ? 0 : std::max(0, std::min(count - 1, vehicle_model_));
@@ -285,7 +281,7 @@ void DirectorUi::DrawVehiclePicker() {
   // places, Esc goes back.
   bool place = false;
   // With a search the keyboard is the search's, but for these: Esc, Enter, Up and Down.
-  if (wide || !ImGui::GetIO().WantTextInput) {
+  if (!vehicle_categories_open_ && (wide || !ImGui::GetIO().WantTextInput)) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       CloseVehiclePicker();
       return;
@@ -334,15 +330,13 @@ void DirectorUi::DrawVehiclePicker() {
   }
   const int rows_shown = std::max(kRowsLeast, std::min(kRowsShown, most_models));
   const float rows_h = static_cast<float>(rows_shown) * row_h;
-  // The wide picker's card is lower than its pictures' shape would have it: with the search and eight
-  // tabs it would not fit over the picture otherwise.
-  const float preview_h =
-      wide ? px(120) : std::round(inner * static_cast<float>(kVehiclePreviewHeight) / static_cast<float>(kVehiclePreviewWidth));
   const float chips_h = static_cast<float>(most_lines) * (chip_h + chip_gap) - chip_gap;
   const float caption_h = fonts_.caption->FontSize + px(6);
   const float buttons_h = px(32);
+  const float filter_h = px(28);
+  const float filter_room = wide ? filter_h + px(8) : 0.0f;   // kept when a tab has one category: the picker keeps its size
   const float content_h =
-      search_room + tab_h + px(10) + rows_h + px(10) + preview_h + px(10) + caption_h + chips_h + px(14) + buttons_h;
+      search_room + tab_h + px(10) + filter_room + rows_h + px(10) + caption_h + chips_h + px(14) + buttons_h;
   const float height = px(46) + px(10) + content_h + px(14);
   const float top = layout_.picture.y + px(10);
   const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, top);
@@ -372,7 +366,9 @@ void DirectorUi::DrawVehiclePicker() {
       ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
       PushWellStyle(px(8), search_h);
       ImGui::SetNextItemWidth(inner - px(22));
-      if (first || (!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))) ImGui::SetKeyboardFocusHere();
+      if (first || (!vehicle_categories_open_ && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+        ImGui::SetKeyboardFocusHere();
+      }
       ImGui::InputText("##vehicle-search", vehicle_filter_, sizeof(vehicle_filter_));
       PopWellStyle();
       boxes_["vehicle:search"] = Rect{min.x, min.y, inner, search_h};
@@ -421,10 +417,74 @@ void DirectorUi::DrawVehiclePicker() {
       }
     }
 
+    // --- the filter: the tab's models of one of the game's categories; a search goes through every tab and every
+    // category ---
+    if (wide) {
+      const ImVec2 min(content.x, content.y + tab_h + px(10));
+      const ImVec2 max(content.x + inner, min.y + filter_h);
+      const bool can = filters && !searching;
+      ImGui::SetCursorScreenPos(min);
+      const bool clicked = ImGui::InvisibleButton("##vehicle-filter", ImVec2(inner, filter_h)) && can;
+      const bool hovered = can && ImGui::IsItemHovered();
+      boxes_["vehicle:filter"] = Rect{min.x, min.y, inner, filter_h};
+      Recessed(list, min, max, px(5), hovered || vehicle_categories_open_ ? color::kInsetHover : color::kInset);
+      const std::string all = std::string("All ") + VehicleGroupTitle(static_cast<VehicleGroup>(vehicle_tab_));
+      const std::string label = searching ? std::string("Every vehicle with that name") : vehicle_category_.empty() ? all : vehicle_category_;
+      const int in_it = searching ? count : vehicle_category_.empty() ? tab_models : count;
+      const float caption_y = min.y + std::round((filter_h - fonts_.caption->FontSize) * 0.5f);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(10), caption_y), color::kTextFaint, "Show");
+      const float label_x = min.x + px(14) + TextWidth(fonts_.caption, "Show") + px(4);
+      const std::string in_it_text = std::to_string(in_it);
+      const float number_w = TextWidth(fonts_.caption, in_it_text);
+      DrawTextFit(list, fonts_.body, ImVec2(label_x, min.y + std::round((filter_h - fonts_.body->FontSize) * 0.5f)),
+                  max.x - px(30) - number_w - px(8) - label_x, vehicle_category_.empty() || searching ? color::kTextDim : color::kText, label);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(max.x - px(26) - number_w, caption_y), color::kTextFaint, in_it_text.c_str());
+      if (can) {
+        const ImVec2 chevron(max.x - px(13), min.y + filter_h * 0.5f);
+        list->AddTriangleFilled(ImVec2(chevron.x - px(4), chevron.y - px(2)), ImVec2(chevron.x + px(4), chevron.y - px(2)),
+                                ImVec2(chevron.x, chevron.y + px(3)), hovered || vehicle_categories_open_ ? color::kText : color::kTextDim);
+      }
+      if (hovered && !vehicle_categories_open_) Tooltip("Show the tab's vehicles of one of the game's categories", {});
+      if (clicked) ImGui::OpenPopup("##vehicle-categories");
+      ImGui::SetNextWindowPos(ImVec2(min.x, max.y + px(4)));
+      ImGui::SetNextWindowSizeConstraints(ImVec2(inner, 0), ImVec2(inner, px(420)));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
+      ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+      vehicle_categories_open_ = ImGui::BeginPopup("##vehicle-categories");
+      ImGui::PopStyleVar(2);
+      if (vehicle_categories_open_) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
+        ImGui::PushFont(fonts_.body);
+        const auto option = [&](const std::string& value, const std::string& shown_as, int number) {
+          ImGui::PushID(value.c_str());
+          const std::string many = std::to_string(number);
+          if (MenuRow(shown_as.c_str(), many.c_str(), vehicle_category_ == value, number > 0) && vehicle_category_ != value) {
+            vehicle_category_ = value;
+            vehicle_model_ = 0;
+            vehicle_version_ = 0;
+            vehicle_scroll_to_ = true;
+          }
+          const ImVec2 a = ImGui::GetItemRectMin();
+          const ImVec2 b = ImGui::GetItemRectMax();
+          boxes_["vehicle:category:" + (value.empty() ? std::string("all") : value)] = Rect{a.x, a.y, b.x - a.x, b.y - a.y};
+          ImGui::PopID();
+        };
+        option("", all, tab_models);
+        ImGui::Separator();
+        for (const auto& [category, number] : categories) option(category, category, number);
+        ImGui::PopFont();
+        ImGui::PopStyleVar();
+        ImGui::EndPopup();
+      }
+      content.y += filter_room;
+      content.h -= filter_room;
+    }
+
     // --- the tab's models, a row each: a click chooses one, a double click places its plain version ---
     const float rows_y = content.y + tab_h + px(10);
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
-    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(6));
+    // A bar wide enough to take hold of.
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
     ImGui::BeginChild("##vehicle-models", ImVec2(inner, rows_h), false,
                       ImGuiWindowFlags_NoBackground |
                           (count > rows_shown ? 0 : ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse));
@@ -432,7 +492,7 @@ void DirectorUi::DrawVehiclePicker() {
     vehicle_models_rect_ = Rect{ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowSize().x, ImGui::GetWindowSize().y};
     {
       ImDrawList* rows = ImGui::GetWindowDrawList();
-      const float row_w = inner - (count > rows_shown ? px(10) : 0.0f);
+      const float row_w = inner - (count > rows_shown ? px(kListScrollBar + 4) : 0.0f);
       int twice = -1;
       for (int i = 0; i < count; ++i) {
         const VehicleModel& m = models[static_cast<size_t>(i)];
@@ -487,42 +547,16 @@ void DirectorUi::DrawVehiclePicker() {
     }
     ImGui::EndChild();
 
-    // --- studio preview of the chosen vehicle (pre-made sheet, matching "Select your actor") ---
-    const float preview_y = rows_y + rows_h + px(10);
-    {
-      const ImVec2 pmin(content.x, preview_y);
-      const ImVec2 pmax(content.x + inner, preview_y + preview_h);
-      Recessed(list, pmin, pmax, px(6), Hex(0x141414));
-      const ImVec2 face_min(pmin.x + Pixel(), pmin.y + Pixel());
-      const ImVec2 face_max(pmax.x - Pixel(), pmax.y - Pixel());
-      float uv0[2], uv1[2];
-      if (chosen && in_->vehicle_previews && VehiclePreviewCell(chosen->preview, uv0, uv1)) {
-        list->AddImageRounded(in_->vehicle_previews, face_min, face_max, ImVec2(uv0[0], uv0[1]), ImVec2(uv1[0], uv1[1]),
-                              IM_COL32_WHITE, px(5));
-      } else if (model) {
-        VehicleSilhouette(list, face_min, face_max, model->group, Hex(0x323232));
-      }
-      if (chosen && model) {
-        const float scrim_h = fonts_.caption->FontSize + px(12);
-        list->AddRectFilledMultiColor(ImVec2(face_min.x, face_max.y - scrim_h), face_max, Hex(0x0B0B0B, 0),
-                                      Hex(0x0B0B0B, 0), Hex(0x0B0B0B, 210), Hex(0x0B0B0B, 210));
-        const VehicleSize sz = VehicleSizeOf(chosen->path);
-        char dims_buf[32];
-        std::snprintf(dims_buf, sizeof(dims_buf), "%.1f x %.1f m", sz.length, sz.width);
-        const std::string dims = dims_buf;
-        const float dims_w = TextWidth(fonts_.caption, dims);
-        const float label_y = face_max.y - fonts_.caption->FontSize - px(5);
-        DrawTextFit(list, fonts_.caption, ImVec2(face_min.x + px(8), label_y),
-                    std::max(1.0f, inner - dims_w - px(22)), color::kText, model->title);
-        list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(face_max.x - px(8) - dims_w, label_y),
-                      color::kTextDim, dims.c_str());
-      }
-      list->AddRect(pmin, pmax, Hex(0x383838), px(6), 0, Pixel());
-    }
-
-    // --- the chosen model's versions, as chips ---
-    float y = preview_y + preview_h + px(10);
+    // --- the chosen model's versions, as chips; its size across from the word (no picture of it) ---
+    float y = rows_y + rows_h + px(10);
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextFaint, "Version");
+    if (chosen) {
+      const VehicleSize sz = VehicleSizeOf(chosen->path);
+      char dims[32];
+      std::snprintf(dims, sizeof(dims), "%.1f x %.1f m", sz.length, sz.width);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x + inner - TextWidth(fonts_.caption, dims), y),
+                    color::kTextFaint, dims);
+    }
     y += caption_h;
     if (model) {
       float x = content.x;

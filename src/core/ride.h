@@ -34,9 +34,22 @@ int CabinSeats(const std::vector<float>& heights);
 // "Driver's seat", "Passenger seat", "Back seat, left", "Back seat, right", "Seat 5"...
 std::string SeatName(int seat);
 
-// The vehicle an actor rides in: the item of his shot, or null when he rides in none (or in what is no
-// vehicle of the shot any more: it was removed).
+// The vehicle an actor rides in (his first ride): the item of his shot, or null when he rides in none (or
+// in what is no vehicle of the shot any more: it was removed).
 const Item* VehicleRidden(const Shot& shot, const Item& actor);
+
+// Each time he rides, the first (Item::rides) and the later ones (Item::later_rides), in order; none when he
+// is on foot all along.
+std::vector<Ride> RidesOf(const Item& actor);
+// The ride that matters at `frame`: the one he is in then, else the last he got out of by then, else the
+// first. False when he rides in none of the shot's vehicles.
+bool RideNear(const Shot& shot, const Item& actor, int frame, Ride* out);
+// Whether he rides in the vehicle at any time of the film.
+bool RidesIn(const Item& actor, int vehicle);
+// Brings an actor's rides in order (Item::later_rides): a later ride needs one before it that ends before
+// it begins, and an end after its own start or none (the last only); one that is not so is left out, with
+// those after it. A first ride left empty takes the first later one's place.
+void SettleRides(Item* actor);
 
 struct Riding {
   int vehicle = 0;   // the vehicle's item
@@ -52,15 +65,22 @@ int RiderOn(const Shot& shot, int vehicle, int seat, int except = 0);
 std::string RideLabel(const Shot& shot, const Item& actor);
 
 // Puts the actor on a seat of a vehicle of his shot for the whole film, in one undo step; who had the
-// seat is on foot again. A vehicle of 0 puts him on foot. False, and no step, when nothing changes or
-// there is no such actor, vehicle or seat.
+// seat is on foot again. A vehicle of 0 puts him on foot. His later rides (Item::later_rides) are over
+// either way. False, and no step, when nothing changes or there is no such actor, vehicle or seat.
 bool SeatActor(Document* doc, int actor, int vehicle, int seat);
-// The frame he is in the seat from. False when he rides in nothing or it is that frame already. A start at
-// or after the frame he got out at has him ride to the end.
+// The frame he is in the seat from (his first ride). False when he rides in nothing or it is that frame
+// already. A start at or after the frame he got out at has him ride to the end, and rides no more after.
 bool SetRideStart(Document* doc, int actor, int frame);
-// The frame he is out of the seat from; below 0, he rides to the film's end. Never at or before the frame
-// he gets in at, nor past the film's last frame. False when he rides in nothing or it is that frame already.
+// The frame he is out of the seat from (his first ride); below 0, he rides to the film's end, and rides no
+// more after. Never at or before the frame he gets in at, nor past the film's last frame, nor at or after the
+// frame his next ride begins. False when he rides in nothing or it is that frame already.
 bool SetRideEnd(Document* doc, int actor, int frame);
+
+// One more ride after his last (Item::later_rides), in one undo step: in `vehicle`'s `seat` from `from` until
+// `until` (-1: to the end). False, and no step, when he rides in nothing yet, his last ride does not end by
+// `from`, the end is not after the start, or there is no such vehicle or seat; who had the seat is out of
+// it (SeatActor).
+bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int until);
 
 // Where he stands once out of `seat` of a vehicle whose floor is at `floor` and that faces `heading`
 // (radians) and is `size` big: kOutBeside out from its side by the seat's door (the even seats on the
@@ -72,7 +92,7 @@ inline constexpr float kOutBeside = 0.4f;
 inline constexpr float kFrontDoorBack = 0.18f;
 inline constexpr float kRowBack = 0.22f;
 OnPath OutBeside(const float floor[3], float heading, VehicleSize size, int seat);
-// The restart an actor's ride gives his walks (core/walk_plan.h WalkRestart): from the frame he gets out
+// The restart an actor's rides give his walks (core/walk_plan.h WalkRestart): from each frame he gets out
 // at, beside the door of his seat where the vehicle is then, by its track in `tracks` (null, or none of
 // it: on its mark). None (frame -1) when he rides to the end or in nothing.
 WalkRestart RideRestart(const Shot& shot, const Item& actor, const DriveTracks* tracks);

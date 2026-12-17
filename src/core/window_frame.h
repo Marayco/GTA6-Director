@@ -177,4 +177,11 @@ int EdgesAt(float x, float y, float width, float height, float band, float corne
 // are. A side stops where the client would become smaller than `min_width` x `min_height`.
 PixelRect DraggedClient(PixelRect client, int edges, PixelPoint press, PixelPoint cursor, int min_width, int min_height);
 
+// The client `dragged` (DraggedClient of `before` by its `edges`) brought to the shape `shape_width` x
+// `shape_height`: a game that keeps its picture's size whatever its window's (GTA VI under Vodka keeps
+// 1920x1080) would show it stretched otherwise. The side dragged decides the size, the other follows it; a
+// corner's, the side that moved more for its length. The sides not held stay where they are. As it was with
+// no shape or no edges.
+PixelRect KeptShape(PixelRect dragged, PixelRect before, int edges, int shape_width, int shape_height);
+
 }  // namespace gta6d

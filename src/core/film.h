@@ -100,6 +100,15 @@ struct VehiclePart {
   bool operator==(const VehiclePart& other) const { return slot == other.slot && item == other.item; }
 };
 
+// Another time an actor rides (core/ride.h; Item::later_rides): in the film's vehicle `vehicle` (its item), on
+// `seat`, from the frame `from` until the frame `until` he is out again from (-1: to the film's end).
+struct Ride {
+  int vehicle = 0;
+  int seat = 0;
+  int from = 0;
+  int until = -1;
+};
+
 struct Item {
   int id = 0;
   ItemKind kind = ItemKind::Actor;
@@ -142,6 +151,10 @@ struct Item {
   int seat = 0;
   int rides_from = 0;
   int rides_until = -1;
+  // The times he rides again after that one, in the order of their frames, each from after the one before
+  // is over and all but the last with an end: a recording where the person got out and in again, or into
+  // another vehicle (core/recording.h). Only with a first ride that ends.
+  std::vector<Ride> later_rides;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

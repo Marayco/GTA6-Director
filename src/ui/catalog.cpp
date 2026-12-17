@@ -116,7 +116,8 @@ void DirectorUi::OpenCatalog() {
 void DirectorUi::CloseCatalog() {
   if (!catalog_open_) return;
   catalog_open_ = false;
-  catalog_rect_ = catalog_cards_ = catalog_chosen_ = Rect{};
+  catalog_groups_open_ = false;
+  catalog_rect_ = catalog_cards_ = catalog_chosen_ = catalog_filter_rect_ = Rect{};
   host_->CloseBooth();
 }
 
@@ -453,9 +454,29 @@ void DirectorUi::DrawCatalogList(bool first) {
       at = end + 1;
     }
   }
+  // The groups for the filter, in the list's order, with how many each has; a group the list lost is no filter.
+  std::vector<std::pair<std::string, int>> groups;
+  int starred_all = 0;
+  for (const SoldierKind& kind : kinds_) {
+    if (CastStarred(kind)) ++starred_all;
+    if (kind.group.empty()) continue;
+    const auto had = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == kind.group; });
+    if (had == groups.end()) {
+      groups.emplace_back(kind.group, 1);
+    } else {
+      ++had->second;
+    }
+  }
+  const bool by_star = catalog_group_ == kStarredGroup;
+  if (!catalog_group_.empty() && !by_star &&
+      std::none_of(groups.begin(), groups.end(), [&](const auto& g) { return g.first == catalog_group_; })) {
+    catalog_group_.clear();
+  }
   catalog_rows_.clear();
   for (int i = 0; i < count; ++i) {
-    if (MatchesSearch(kinds_[static_cast<size_t>(i)], words)) catalog_rows_.push_back(i);
+    const SoldierKind& kind = kinds_[static_cast<size_t>(i)];
+    if (by_star ? !CastStarred(kind) : !catalog_group_.empty() && kind.group != catalog_group_) continue;
+    if (MatchesSearch(kind, words)) catalog_rows_.push_back(i);
   }
   // The starred first (core/stars.h), each part in the list's own order.
   catalog_rows_ = StarredFirst(catalog_rows_, [this](int i) { return CastStarred(kinds_[static_cast<size_t>(i)]); });
@@ -472,14 +493,17 @@ void DirectorUi::DrawCatalogList(bool first) {
     catalog_index_ = catalog_rows_[0];
   }
 
-  // Its keys work while the search has the keyboard: the arrows choose, Enter selects, Esc goes back.
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+  // Its keys work while the search has the keyboard: the arrows choose, Enter selects, Esc goes back. With
+  // the filter's list open, they are the list's.
+  if (catalog_groups_open_) {
+    // (Esc closes that list by itself.)
+  } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     CloseCatalog();
     return;
   }
-  bool select = shown > 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+  bool select = !catalog_groups_open_ && shown > 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
   bool moved = false;
-  if (shown > 0) {
+  if (shown > 0 && !catalog_groups_open_) {
     int to = at;
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) to = std::min(shown - 1, at + 1);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) to = std::max(0, at - 1);
@@ -493,11 +517,12 @@ void DirectorUi::DrawCatalogList(bool first) {
   }
 
   const float strip = px(46);
-  const float width = px(340);
-  const float inner = width - px(28);
+  const float width = px(344);
+  const float inner = width - px(32);
   const float search_h = px(30);
+  const float filter_h = px(28);
   const float row_h = px(26);
-  const float around = strip + px(10) + search_h + px(8) + px(8) + fonts_.caption->FontSize + px(10) + px(32) + px(14);
+  const float around = strip + px(10) + search_h + px(8) + filter_h + px(8) + px(8) + fonts_.caption->FontSize + px(10) + px(32) + px(14);
   const float top = layout_.picture.y + px(10);
   const float foot = (layout_.status.h > 0 ? layout_.status.y : in_->height) - px(8);
   const int room = static_cast<int>(std::floor((foot - top - around) / row_h));
@@ -528,17 +553,83 @@ void DirectorUi::DrawCatalogList(bool first) {
       ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
       PushWellStyle(px(8), search_h);
       ImGui::SetNextItemWidth(inner - px(22));
-      if (first || (!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))) ImGui::SetKeyboardFocusHere();
+      if (first || (!catalog_groups_open_ && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+        ImGui::SetKeyboardFocusHere();
+      }
       ImGui::InputText("##catalog-search", catalog_filter_, sizeof(catalog_filter_));
       PopWellStyle();
     }
+    // --- the filter: everyone, the starred, or one group ---
+    {
+      const ImVec2 min(content.x, content.y + search_h + px(8));
+      const ImVec2 max(content.x + inner, min.y + filter_h);
+      ImGui::SetCursorScreenPos(min);
+      const bool clicked = ImGui::InvisibleButton("##catalog-filter", ImVec2(inner, filter_h));
+      const bool hovered = ImGui::IsItemHovered();
+      catalog_filter_rect_ = Rect{min.x, min.y, inner, filter_h};
+      Recessed(list, min, max, px(5), hovered || catalog_groups_open_ ? color::kInsetHover : color::kInset);
+      const float text_y = min.y + std::round((filter_h - fonts_.body->FontSize) * 0.5f);
+      const std::string label = by_star ? std::string("Starred") : catalog_group_.empty() ? std::string("Everyone") : catalog_group_;
+      const int in_it = by_star ? starred_all : catalog_group_.empty() ? count : [&] {
+        for (const auto& g : groups) {
+          if (g.first == catalog_group_) return g.second;
+        }
+        return 0;
+      }();
+      list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(10), min.y + std::round((filter_h - fonts_.caption->FontSize) * 0.5f)),
+                    color::kTextFaint, "Show");
+      const float label_x = min.x + px(14) + TextWidth(fonts_.caption, "Show") + px(4);
+      const std::string in_it_text = std::to_string(in_it);
+      const float number_w = TextWidth(fonts_.caption, in_it_text);
+      DrawTextFit(list, fonts_.body, ImVec2(label_x, text_y), max.x - px(30) - number_w - px(8) - label_x,
+                  catalog_group_.empty() ? color::kTextDim : color::kText, label);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize,
+                    ImVec2(max.x - px(26) - number_w, min.y + std::round((filter_h - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
+                    in_it_text.c_str());
+      const ImVec2 chevron(max.x - px(13), min.y + filter_h * 0.5f);
+      list->AddTriangleFilled(ImVec2(chevron.x - px(4), chevron.y - px(2)), ImVec2(chevron.x + px(4), chevron.y - px(2)),
+                              ImVec2(chevron.x, chevron.y + px(3)), hovered || catalog_groups_open_ ? color::kText : color::kTextDim);
+      if (hovered && !catalog_groups_open_) Tooltip("Show everyone, the starred only, or one group of people", {});
+      if (clicked) ImGui::OpenPopup("##catalog-groups");
+      ImGui::SetNextWindowPos(ImVec2(min.x, max.y + px(4)));
+      ImGui::SetNextWindowSizeConstraints(ImVec2(inner, 0), ImVec2(inner, px(420)));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
+      ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+      ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(10));
+      catalog_groups_open_ = ImGui::BeginPopup("##catalog-groups");
+      ImGui::PopStyleVar(3);
+      if (catalog_groups_open_) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
+        ImGui::PushFont(fonts_.body);
+        const auto option = [&](const std::string& value, const std::string& shown_as, int number) {
+          ImGui::PushID(value.c_str());
+          const std::string many = std::to_string(number);
+          if (MenuRow(shown_as.c_str(), many.c_str(), catalog_group_ == value, number > 0) && catalog_group_ != value) {
+            catalog_group_ = value;
+            catalog_in_view_ = -1;   // the chosen one comes into view in the new list
+          }
+          const ImVec2 a = ImGui::GetItemRectMin();
+          const ImVec2 b = ImGui::GetItemRectMax();
+          boxes_["catalog:group:" + (value.empty() ? std::string("all") : value)] = Rect{a.x, a.y, b.x - a.x, b.y - a.y};
+          ImGui::PopID();
+        };
+        option("", "Everyone", count);
+        option(kStarredGroup, "Starred", starred_all);
+        ImGui::Separator();
+        for (const auto& [group, number] : groups) option(group, group, number);
+        ImGui::PopFont();
+        ImGui::PopStyleVar();
+        ImGui::EndPopup();
+      }
+    }
     // --- the rows, in a room of their own that scrolls ---
-    const float rows_y = content.y + search_h + px(8);
+    const float rows_y = content.y + search_h + px(8) + filter_h + px(8);
     catalog_cards_ = Rect{content.x, rows_y, inner, rows_h};
     catalog_chosen_ = Rect{};
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
-    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(6));
-    ImGui::BeginChild("##rows", ImVec2(inner + px(11), rows_h), false, ImGuiWindowFlags_NoBackground);
+    // A bar wide enough to take hold of.
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
+    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false, ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar();
     ImDrawList* rows = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();   // moves as it scrolls
@@ -615,7 +706,7 @@ void DirectorUi::DrawCatalogList(bool first) {
 
     // --- how many the search leaves, and the model's own name of the one chosen ---
     const float note_y = rows_y + rows_h + px(8);
-    std::string note = shown == 0 ? std::string("No one by that name")
+    std::string note = shown == 0 ? std::string(words.empty() ? "No one here" : "No one by that name")
                                   : std::to_string(shown) + (shown == count ? " people" : " of " + std::to_string(count));
     if (at >= 0) note += "  \xC2\xB7  " + kinds_[static_cast<size_t>(catalog_index_)].kit;
     DrawTextFit(list, fonts_.caption, ImVec2(content.x, note_y), inner, color::kTextFaint, note);

@@ -15,6 +15,17 @@
 
 namespace gta6d {
 
+// Another vehicle the person was in during a recording: they got out of one and into this one. Its samples
+// are as Recording::car's, on the same clock; which of the director's vehicles it is, or the film's vehicle
+// it already was (`item`, 0: none).
+struct RecordedCar {
+  std::vector<BodySample> samples;
+  int item = 0;
+  std::string kit;
+  std::string title;
+  std::string version;
+};
+
 struct Recording {
   double seconds = 0;             // from Record to the stop
   // The person's character with each tick it was on foot: its feet and the way it faced.
@@ -23,6 +34,8 @@ struct Recording {
   // and how it rose and leaned; `car_from`: how far into the recording its first sample is.
   std::vector<BodySample> car;
   double car_from = 0;
+  // The other vehicles they were in, each with its samples (RecordedCar).
+  std::vector<RecordedCar> other_cars;
   // The outfit the person's character wore, as an actor's outfit is counted (Item::outfit: from 1, 0 as the
   // game dressed it): the actor that walks a recording on foot wears the same.
   int outfit = 0;
@@ -49,6 +62,7 @@ struct Recorded {
   int frames = 0;      // the recording's, which the shot is now at least
   std::string name;    // "Recording 3"
   std::vector<int> others;   // the items made of the people and the traffic around (Recording::others)
+  std::vector<int> cars;     // the vehicles of Recording::other_cars, in their order (0: it had too little)
 };
 // Puts a recorded drive in the document, one undo step, the film stopped and the playhead at its start:
 // the vehicle `item` stands where the drive began and has this drive and no other; 0 makes a new vehicle
@@ -60,7 +74,9 @@ struct Recorded {
 // the person did on foot before they got in is its walk from the film's start, and it stands where they
 // began; when they were in the vehicle from the start, or only stood, it has no walk. When they got out
 // before the recording ended it gets out at that frame (Item::rides_until), and what they walked then is
-// its walk from there. Who rode on that seat before is on foot again.
+// its walk from there. Each time they got in again, the same vehicle or another of Recording::other_cars, it rides
+// again from that frame (Item::later_rides), and so on. Who rode on one of those
+// seats before is on foot again there.
 struct RecordedDriver {
   int item = 0;
   std::string kit;      // the model of the person's character
@@ -70,6 +86,18 @@ struct RecordedDriver {
 // How far the person must have gone on foot before they got in (or after they got out) for it to be a walk
 // of the film, metres.
 inline constexpr float kWalkedToTheVehicle = 0.5f;
+// How long the person must have been on foot between two ticks in a vehicle for it to be two rides, seconds:
+// a tick the game did not say which vehicle the character was in, or a stall of the game's, is no getting out.
+inline constexpr double kOutOfItAtLeast = 1.0;
+// The times the person was in a vehicle during a recording, in order: `car` -1 for Recording::car, else
+// the index of one of Recording::other_cars; the first and the last of its samples then (seconds on their
+// clock). One tick in a vehicle is none.
+struct RecordedRide {
+  int car = -1;
+  double first = 0;
+  double last = 0;
+};
+std::vector<RecordedRide> RecordedRides(const Recording& recording);
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr);
 // The same for a recording on foot: the actor `item` stands where the person began and has this walk and

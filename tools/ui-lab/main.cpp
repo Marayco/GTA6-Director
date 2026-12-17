@@ -2708,6 +2708,11 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"catalog_search\":\"" + editor.catalog_search() + "\"" +
                                      ",\"catalog_starred\":" + std::to_string(editor.catalog_starred()) +
                                      ",\"catalog_first\":\"" + first_listed + "\"" +
+                                     ",\"catalog_group\":\"" + protocol::Escape(editor.catalog_group()) + "\"" +
+                                     ",\"catalog_filter_at\":" + place(editor.catalog_filter_rect()) +
+                                     ",\"vehicle_category\":\"" + protocol::Escape(editor.vehicle_category()) + "\"" +
+                                     ",\"actor_tab_tint\":" + std::to_string(editor.TabTint(false)) +
+                                     ",\"vehicle_tab_tint\":" + std::to_string(editor.TabTint(true)) +
                                      ",\"places_open\":" + (editor.places_open() ? "true" : "false") +
                                      ",\"places_listed\":" + std::to_string(editor.places_rows().size()) +
                                      ",\"places_first\":\"" + first_place + "\"" +

@@ -25,6 +25,7 @@
 #include "plugin/fly.h"
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
+#include "plugin/game_window.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
@@ -182,6 +183,8 @@ DWORD WINAPI Worker(LPVOID) {
   }
   Leaving("the notices' watch");
   notices::Shutdown();
+  Leaving("the window's thread");
+  clean = game_window::Shutdown() && clean;
   Leaving("the editor's drawing");
   clean = overlay::Shutdown() && clean;
   Leaving("the game's input");

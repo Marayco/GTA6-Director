@@ -452,6 +452,174 @@ void TestADriveWithoutADriver() {
   CHECK(actors == 0);
 }
 
+// He rides again after he got out (Item::later_rides): in another vehicle, or the same one. Each ride has its
+// frames, a seat is one actor's at any time of the film, and his walks go on from each door he got out of.
+void TestHeRidesAgain() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  if (Item* van = doc.EditItem(stage.van, "Place")) van->position[0] = 40;
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideStart(&doc, stage.ann, 30) && SetRideEnd(&doc, stage.ann, 90));
+  CHECK(RideAgain(&doc, stage.ann, stage.van, 1, 120, 200));
+  // Not while he is still in the last one, nor after one that goes to the end, nor an end before its start.
+  CHECK(!RideAgain(&doc, stage.ann, stage.car, 0, 150, -1));
+  CHECK(!RideAgain(&doc, stage.ann, stage.car, 0, 260, 250));
+  CHECK(RideAgain(&doc, stage.ann, stage.car, 0, 210, -1));
+  CHECK(!RideAgain(&doc, stage.ann, stage.car, 0, 400, -1));
+  CHECK(!RideAgain(&doc, stage.bob, stage.car, 1, 10, -1));   // Bob rides in nothing yet
+  const Item* ann = Find(doc, stage.ann);
+  CHECK(ann && ann->later_rides.size() == 2 && RidesOf(*ann).size() == 3);
+  Riding riding;
+  CHECK(ann && RidesAt(doc.shot(), *ann, 60, &riding) && riding.vehicle == stage.car);
+  CHECK(ann && !RidesAt(doc.shot(), *ann, 100) && !RidesAt(doc.shot(), *ann, 205));
+  CHECK(ann && RidesAt(doc.shot(), *ann, 130, &riding) && riding.vehicle == stage.van && riding.seat == 1);
+  CHECK(ann && RidesAt(doc.shot(), *ann, 500, &riding) && riding.vehicle == stage.car);
+  // The ride that matters: the first before it, the one he is in, the last he got out of.
+  Ride near_ride;
+  CHECK(ann && RideNear(doc.shot(), *ann, 0, &near_ride) && near_ride.from == 30);
+  CHECK(ann && RideNear(doc.shot(), *ann, 100, &near_ride) && near_ride.until == 90);
+  CHECK(ann && RideNear(doc.shot(), *ann, 205, &near_ride) && near_ride.vehicle == stage.van && near_ride.until == 200);
+  CHECK(ann && RidesIn(*ann, stage.van) && !RidesIn(*Find(doc, stage.bob), stage.van));
+  CHECK(RiderOn(doc.shot(), stage.van, 1) == stage.ann);
+  // Out of each again beside its door: his walks go on from there.
+  const WalkRestart restart = RideRestart(doc.shot(), *ann, nullptr);
+  const OnPath van_door = OutBeside(Find(doc, stage.van)->position, 0, VehicleSizeOf(Find(doc, stage.van)->kit), 1);
+  CHECK(restart.frame == 90 && restart.later.size() == 1 && restart.later[0].frame == 200 &&
+        Near(restart.later[0].place, van_door.position[0], van_door.position[1], van_door.position[2]));
+  CHECK(Near(StandOf(*ann, 205, doc.film().fps, MeasuredGaits(), &restart).position, van_door.position[0], van_door.position[1],
+             van_door.position[2]));
+  // His first ride cannot end where the next begins.
+  CHECK(!SetRideEnd(&doc, stage.ann, 120) && SetRideEnd(&doc, stage.ann, 100));
+  // Saved and read again.
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id != stage.ann) continue;
+    CHECK(item.rides_until == 100 && item.later_rides.size() == 2);
+    if (item.later_rides.size() == 2) {
+      CHECK(item.later_rides[0].vehicle == stage.van && item.later_rides[0].seat == 1 && item.later_rides[0].from == 120 &&
+            item.later_rides[0].until == 200);
+      CHECK(item.later_rides[1].vehicle == stage.car && item.later_rides[1].from == 210 && item.later_rides[1].until == -1);
+    }
+  }
+  // Bob takes the van's seat: Ann's ride there is over, the others stay.
+  CHECK(SeatActor(&doc, stage.bob, stage.van, 1));
+  ann = Find(doc, stage.ann);
+  CHECK(ann && ann->rides == stage.car && ann->later_rides.size() == 1 && ann->later_rides[0].from == 210);
+  // In to the end of the first: he rides no more after it.
+  CHECK(SetRideEnd(&doc, stage.ann, -1) && Find(doc, stage.ann)->later_rides.empty());
+}
+
+// A saved film's later rides that are out of order, in no vehicle, or after one that goes to the end are left out.
+void TestBadLaterRidesAreLeftOut() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideEnd(&doc, stage.ann, 90));
+  Film film = doc.film();
+  for (Item& item : film.shots[0].items) {
+    if (item.id == stage.ann) item.later_rides = {Ride{stage.van, 0, 120, 200}, Ride{stage.car, 0, 150, -1}, Ride{stage.car, 0, 300, -1}};
+  }
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.later_rides.size() == 1 && item.later_rides[0].vehicle == stage.van);
+  }
+  // No first ride: the first later one is his first.
+  Item bob;
+  bob.kind = ItemKind::Actor;
+  bob.later_rides = {Ride{stage.van, 1, 10, 50}, Ride{stage.car, 0, 60, -1}};
+  SettleRides(&bob);
+  CHECK(bob.rides == stage.van && bob.seat == 1 && bob.rides_from == 10 && bob.rides_until == 50 && bob.later_rides.size() == 1);
+  // A later ride in a vehicle that is gone is left out with those after it.
+  for (Item& item : film.shots[0].items) {
+    if (item.id == stage.ann) item.later_rides = {Ride{999, 0, 120, 200}, Ride{stage.car, 0, 300, -1}};
+  }
+  CHECK(FilmFromText(FilmToText(film), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.rides == stage.car && item.later_rides.empty());
+  }
+}
+
+// Out of the car and in again is two rides, and what they did on foot between
+// is a walk from the door.
+Recording OutAndBackIn() {
+  Recording recording = OnFootThenDriving();   // on foot 50..54 s, in the car 54..62 s, ending at (100, 5, 130)
+  recording.seconds = 22.0;
+  for (int i = 1; i <= 90; ++i) {   // out on its left, three metres along -x
+    const double t = i / 30.0;
+    recording.body.push_back(At(62.0 + t, 98 - static_cast<float>(t), 5, 130, 1.57f));
+  }
+  for (int i = 1; i <= 30; ++i) {   // and back to the door in a second
+    const double t = i / 30.0;
+    recording.body.push_back(At(65.0 + t, 95 + static_cast<float>(t) * 3, 5, 130, -1.57f));
+  }
+  for (int i = 0; i <= 6 * 30; ++i) {   // in again from 66 s, on along -z
+    const double t = i / 30.0;
+    recording.car.push_back(At(66.0 + t, 100, 5, 130 - static_cast<float>(t) * 5, 0));
+  }
+  return recording;
+}
+
+void TestARecordingGetsBackIn() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  const Recording recording = OutAndBackIn();
+  const std::vector<RecordedRide> spans = RecordedRides(recording);
+  CHECK(spans.size() == 2 && spans[0].car == -1 && spans[1].car == -1 && spans[0].last < 62.1 && spans[1].first > 65.9);
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && you->rides == made.item && you->rides_from == 4 * fps && you->rides_until >= 12 * fps && you->rides_until <= 12 * fps + 3);
+  CHECK(you && you->later_rides.size() == 1);
+  if (you && you->later_rides.size() == 1) {
+    const Ride& again = you->later_rides[0];
+    CHECK(again.vehicle == made.item && again.seat == 0 && again.from == 16 * fps && again.until == -1);
+  }
+  // Two walks: to the car, and out of it and back.
+  CHECK(you && you->walks.size() == 2 && you->walks[1].start == you->rides_until);
+  CHECK(you && !RidesAt(doc.shot(), *you, 14 * fps) && RidesAt(doc.shot(), *you, 16 * fps + 1) && RidesAt(doc.shot(), *you, 21 * fps));
+  CHECK(you && Near(StandOf(*you, 16 * fps - 1, fps, MeasuredGaits()).position, 98, 5, 130, 0.15f));
+  // One drive for the car, parked while they were out of it, and the film as long as the recording.
+  const Item* car = Find(doc, made.item);
+  CHECK(car && car->drives.size() == 1 && made.cars.empty() && doc.shot().length >= 22 * fps);
+  // A tick the game did not say which vehicle it was is no getting out.
+  Recording blip = OnFootThenDriving();
+  blip.car.erase(blip.car.begin() + 100, blip.car.begin() + 103);
+  blip.body.push_back(At(54.0 + 101 / 30.0, 100, 5, 190));
+  CHECK(RecordedRides(blip).size() == 1);
+}
+
+// Out of one vehicle and into another: the other is a vehicle of the film too, with its own drive, and the actor's
+// second ride is in it.
+void TestARecordingTakesAnotherVehicle() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnFootThenDriving();
+  recording.seconds = 20.0;
+  for (int i = 1; i <= 75; ++i) recording.body.push_back(At(62.0 + i / 30.0, 98 - static_cast<float>(i) * 0.08f, 5, 130, 1.57f));
+  RecordedCar other;
+  other.kit = "Vehicles/Muscle/dominator/Dominator";
+  other.title = "Dominator";
+  for (int i = 0; i <= 165; ++i) other.samples.push_back(At(64.5 + i / 30.0, 90, 5, 130 - static_cast<float>(i) * 0.15f, 0));
+  recording.other_cars.push_back(other);
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  CHECK(made.cars.size() == 1 && made.cars[0] != 0 && made.cars[0] != made.item);
+  const Item* second = made.cars.empty() ? nullptr : Find(doc, made.cars[0]);
+  CHECK(second && second->kind == ItemKind::Vehicle && second->kit == other.kit && second->name == "Dominator");
+  CHECK(second && second->drives.size() == 1 && second->drives[0].start == static_cast<int>(14.5 * fps) && second->drives[0].name == made.name);
+  CHECK(second && second->position[0] == 90 && second->position[2] == 130);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && you->rides == made.item && you->later_rides.size() == 1);
+  if (you && you->later_rides.size() == 1 && second) {
+    CHECK(you->later_rides[0].vehicle == second->id && you->later_rides[0].from == static_cast<int>(14.5 * fps) && you->later_rides[0].until == -1);
+  }
+  CHECK(RiderOn(doc.shot(), made.cars.empty() ? 0 : made.cars[0], 0) == made.driver);
+}
+
 // Measured in the game, 2026-12-16: how high a ped sat on each of the places the game counts on a Banshee
 // (6) and on an Asterope (7). The cabin's seats are those as high as the driver's.
 void TestTheCabinsSeatsAreThoseAsHighAsTheDrivers() {
@@ -482,5 +650,9 @@ int main() {
   TestStandingBeforeGettingInIsNoWalk();
   TestTheRecordingTakesTheWheel();
   TestADriveWithoutADriver();
+  TestHeRidesAgain();
+  TestBadLaterRidesAreLeftOut();
+  TestARecordingGetsBackIn();
+  TestARecordingTakesAnotherVehicle();
   return test::Finish("ride_tests");
 }

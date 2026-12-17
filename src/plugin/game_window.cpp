@@ -1,0 +1,386 @@
+#include "plugin/game_window.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+#include "plugin/log.h"
+#include "plugin/overlay.h"
+
+namespace gta6d::game_window {
+namespace {
+
+static_assert(sizeof(uintptr_t) == sizeof(HWND), "a window is kept as a number");
+
+// A drag the editor has said nothing of for this long ended (the editor went down while it was held).
+constexpr DWORD kQuietMs = 700;
+// While a side is dragged, a new size goes out at most this often: each costs the game a moment.
+constexpr DWORD kSizeEveryMs = 300;
+// The smallest picture a side can drag the window to.
+constexpr int kLeastWidth = 640;
+constexpr int kLeastHeight = 360;
+
+enum class Hold { None, Move, Size };
+
+struct Wish {
+  Hold hold = Hold::None;
+  int edges = 0;
+  PixelPoint press;           // the cursor when the bar or the side was pressed
+  PixelRect window_at_press;  // the window then
+  PixelRect client_at_press;  // and its client
+  PixelPoint cursor;          // the cursor now
+  DWORD heard = 0;            // when the editor last said it was held
+  bool let_go = false;        // it was let go: once more where it is, then it ends
+  bool minimise = false;
+  bool toggle = false;
+  bool close = false;
+};
+
+std::mutex g_mutex;
+std::condition_variable g_wake;
+std::thread g_thread;
+bool g_stopping = false;
+bool g_stopped = false;    // Shutdown ran: nothing starts again
+std::atomic<bool> g_done{false};
+Wish g_wish;
+State g_state;
+std::atomic<uintptr_t> g_window{0};
+uint64_t g_asked = 0;   // requests left so far: the thread wakes for a new one
+
+PixelRect RectOf(const RECT& r) { return PixelRect{r.left, r.top, r.right, r.bottom}; }
+
+bool Same(const PixelRect& a, const PixelRect& b) {
+  return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+// The game's window: this process's visible top-level window of the class Vodka makes for the game.
+HWND FindTheWindow() {
+  HWND known = reinterpret_cast<HWND>(g_window.load(std::memory_order_acquire));
+  if (known && IsWindow(known)) return known;
+  struct Search {
+    HWND found = nullptr;
+  } search;
+  EnumWindows(
+      [](HWND candidate, LPARAM param) -> BOOL {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(candidate, &pid);
+        if (pid != GetCurrentProcessId()) return TRUE;
+        wchar_t name[64] = {};
+        GetClassNameW(candidate, name, 64);
+        if (wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
+        reinterpret_cast<Search*>(param)->found = candidate;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  g_window.store(reinterpret_cast<uintptr_t>(search.found), std::memory_order_release);
+  return search.found;
+}
+
+bool ClientOnScreen(HWND window, PixelRect* client) {
+  RECT r{};
+  if (!GetClientRect(window, &r)) return false;
+  POINT a{r.left, r.top};
+  POINT b{r.right, r.bottom};
+  if (!ClientToScreen(window, &a) || !ClientToScreen(window, &b)) return false;
+  *client = PixelRect{a.x, a.y, b.x, b.y};
+  return true;
+}
+
+PixelPoint CursorNow() {
+  POINT p{};
+  GetCursorPos(&p);
+  return PixelPoint{p.x, p.y};
+}
+
+void Problem(const char* format, ...) {
+  char text[256];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(text, sizeof(text), format, args);
+  va_end(args);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_state.problem = text;
+  }
+  log::Line("window: %s", text);
+}
+
+// Puts the window's client at `client`, the frame (none, as Vodka makes it) around it. On this module's
+// thread only: it waits on the window's.
+bool PlaceClient(HWND window, const PixelRect& client, const FrameInsets& insets, bool sized) {
+  const PixelRect to = WindowAround(client, insets);
+  const UINT flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | (sized ? 0u : static_cast<UINT>(SWP_NOSIZE));
+  if (!SetWindowPos(window, nullptr, to.left, to.top, to.width(), to.height(), flags)) {
+    Problem("SetWindowPos failed (%lu)", GetLastError());
+    return false;
+  }
+  return true;
+}
+
+void Run() {
+  log::Line("window: the thread is up");
+  SizeSettle settle;
+  DWORD sized_at = 0;
+  PixelRect before{};   // where the window was before it filled its screen
+  for (;;) {
+    Wish wish;
+    {
+      std::unique_lock<std::mutex> lock(g_mutex);
+      const uint64_t seen = g_asked;
+      // Awake at once for a new request; while something is held or waits, soon again anyway.
+      g_wake.wait_for(lock, std::chrono::milliseconds(g_wish.hold != Hold::None || g_wish.toggle ? 30 : 250),
+                      [seen] { return g_stopping || g_asked != seen; });
+      if (g_stopping) break;
+      wish = g_wish;
+      g_wish.minimise = false;
+      g_wish.close = false;
+      if (wish.let_go) {
+        g_wish.hold = Hold::None;
+        g_wish.let_go = false;
+      }
+    }
+    const DWORD now = GetTickCount();
+    HWND window = FindTheWindow();
+    State state;
+    state.running = true;
+    state.found = window != nullptr;
+    state.window = reinterpret_cast<uintptr_t>(window);
+    if (!window) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      const std::string problem = g_state.problem;
+      g_state = state;
+      g_state.problem = problem;
+      continue;
+    }
+    RECT window_rect{};
+    PixelRect client{};
+    GetWindowRect(window, &window_rect);
+    const bool have_client = ClientOnScreen(window, &client);
+    const FrameInsets insets = InsetsOf(RectOf(window_rect), client);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const bool have_monitor = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) != 0;
+    const PixelRect monitor = RectOf(info.rcMonitor);
+    const PixelRect work = RectOf(info.rcWork);
+    const bool minimised = IsIconic(window) != 0;
+    uint64_t moves = 0;
+    uint64_t sizes = 0;
+
+    if (wish.close) {
+      log::Line("window: the game is asked to close");
+      PostMessageW(window, WM_CLOSE, 0, 0);
+    }
+    if (wish.minimise && !minimised) {
+      log::Line("window: minimised");
+      ShowWindow(window, SW_MINIMIZE);
+    }
+    if (wish.toggle && have_client && have_monitor && !minimised) {
+      if (MaySizeAgain(settle, now, true, overlay::PresentCount())) {
+        const FullScreenMove move = ToggledFullScreen(client, insets, monitor, work, before);
+        if (move.entering) before = client;
+        log::Line("window: %s, the picture %dx%d at (%d, %d)", move.entering ? "full screen" : "back to its size", move.client.width(),
+                  move.client.height(), move.client.left, move.client.top);
+        if (PlaceClient(window, move.client, insets, true)) ++sizes;
+        settle = SizeSettle{now, overlay::PresentCount()};
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_wish.toggle = false;
+      }
+    } else if (wish.toggle) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      g_wish.toggle = false;   // nothing to fill the screen with now
+    }
+    bool resizing = false;
+    PixelSize resize_to;
+    if (wish.hold != Hold::None && !wish.let_go && now - wish.heard > kQuietMs) {
+      // The editor stopped saying it was held: it ends where it is.
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_wish.hold == wish.hold && g_wish.heard == wish.heard) g_wish.hold = Hold::None;
+      wish.hold = Hold::None;
+    }
+    if (wish.hold == Hold::Move && !minimised) {
+      const PixelPoint at = DragPosition(PixelPoint{wish.window_at_press.left, wish.window_at_press.top}, wish.press, wish.cursor);
+      if (at.x != window_rect.left || at.y != window_rect.top) {
+        const PixelRect moved{at.x + insets.left, at.y + insets.top, at.x + insets.left + client.width(), at.y + insets.top + client.height()};
+        if (PlaceClient(window, moved, insets, false)) ++moves;
+      }
+    } else if (wish.hold == Hold::Size && !minimised) {
+      // The game's picture keeps its size in any window: the window keeps its shape (KeptShape).
+      const overlay::State drawn = overlay::Get();
+      const PixelRect wanted =
+          KeptShape(DraggedClient(wish.client_at_press, wish.edges, wish.press, wish.cursor, kLeastWidth, kLeastHeight), wish.client_at_press,
+                    wish.edges, static_cast<int>(drawn.width), static_cast<int>(drawn.height));
+      resizing = !wish.let_go;
+      resize_to = PixelSize{wanted.width(), wanted.height()};
+      if (!Same(wanted, client) && (wish.let_go || now - sized_at >= kSizeEveryMs) && MaySizeAgain(settle, now, true, overlay::PresentCount())) {
+        if (PlaceClient(window, wanted, insets, true)) ++sizes;
+        sized_at = now;
+        settle = SizeSettle{now, overlay::PresentCount()};
+      } else if (wish.let_go && !Same(wanted, client)) {
+        // Let go before the game could take the last size: it goes out once the game has.
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_wish.hold == Hold::None) {
+          g_wish.hold = Hold::Size;
+          g_wish.edges = wish.edges;
+          g_wish.press = wish.press;
+          g_wish.cursor = wish.cursor;
+          g_wish.window_at_press = wish.window_at_press;
+          g_wish.client_at_press = wish.client_at_press;
+          g_wish.heard = now;
+          g_wish.let_go = true;
+        }
+      }
+    }
+    // As it is now.
+    GetWindowRect(window, &window_rect);
+    ClientOnScreen(window, &client);
+    state.window_rect = RectOf(window_rect);
+    state.client = client;
+    state.monitor = monitor;
+    state.work = work;
+    state.before = before;
+    state.full_screen = have_monitor && FillsScreen(client, monitor, work);
+    state.minimised = IsIconic(window) != 0;
+    state.active = GetForegroundWindow() == window;
+    state.style = static_cast<uint32_t>(GetWindowLongW(window, GWL_STYLE));
+    state.dragging = wish.hold == Hold::Move && !wish.let_go;
+    state.resizing = resizing;
+    state.resize_to = resize_to;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    state.moves = g_state.moves + moves;
+    state.sizes = g_state.sizes + sizes;
+    state.problem = g_state.problem;
+    state.age_ms = 0;
+    g_state = state;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_state.running = false;
+  }
+  log::Line("window: the thread is down");
+  g_done.store(true, std::memory_order_release);
+}
+
+// Starts the thread the first time anything is asked; false once Shutdown ran.
+bool Start(std::unique_lock<std::mutex>& lock) {
+  (void)lock;
+  if (g_stopped) return false;
+  if (!g_thread.joinable()) {
+    g_done.store(false, std::memory_order_release);
+    g_thread = std::thread(Run);
+  }
+  return true;
+}
+
+void Ask(const std::function<void(Wish&)>& change) {
+  std::unique_lock<std::mutex> lock(g_mutex);
+  if (!Start(lock)) return;
+  change(g_wish);
+  ++g_asked;
+  lock.unlock();
+  g_wake.notify_one();
+}
+
+}  // namespace
+
+void BeginDrag() {
+  const PixelPoint cursor = CursorNow();
+  HWND window = FindTheWindow();
+  RECT r{};
+  PixelRect client{};
+  if (!window || !GetWindowRect(window, &r) || !ClientOnScreen(window, &client)) return;
+  Ask([&](Wish& wish) {
+    wish.hold = Hold::Move;
+    wish.press = cursor;
+    wish.cursor = cursor;
+    wish.window_at_press = RectOf(r);
+    wish.client_at_press = client;
+    wish.heard = GetTickCount();
+    wish.let_go = false;
+  });
+}
+
+void BeginResize(int edges) {
+  const PixelPoint cursor = CursorNow();
+  HWND window = FindTheWindow();
+  RECT r{};
+  PixelRect client{};
+  if (edges == 0 || !window || !GetWindowRect(window, &r) || !ClientOnScreen(window, &client)) return;
+  Ask([&](Wish& wish) {
+    wish.hold = Hold::Size;
+    wish.edges = edges;
+    wish.press = cursor;
+    wish.cursor = cursor;
+    wish.window_at_press = RectOf(r);
+    wish.client_at_press = client;
+    wish.heard = GetTickCount();
+    wish.let_go = false;
+  });
+}
+
+void Drag() {
+  const PixelPoint cursor = CursorNow();
+  Ask([&](Wish& wish) {
+    if (wish.hold == Hold::None || wish.let_go) return;
+    wish.cursor = cursor;
+    wish.heard = GetTickCount();
+  });
+}
+
+void EndDrag() {
+  const PixelPoint cursor = CursorNow();
+  Ask([&](Wish& wish) {
+    if (wish.hold == Hold::None) return;
+    wish.cursor = cursor;
+    wish.let_go = true;
+  });
+}
+
+void Minimise() {
+  Ask([](Wish& wish) { wish.minimise = true; });
+}
+
+void Close() {
+  Ask([](Wish& wish) { wish.close = true; });
+}
+
+void ToggleFullScreen() {
+  Ask([](Wish& wish) { wish.toggle = true; });
+}
+
+bool Found() { return FindTheWindow() != nullptr; }
+
+State Get() {
+  {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Start(lock);
+  }
+  g_wake.notify_one();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_state;
+}
+
+bool Shutdown() {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_stopped = true;
+    g_stopping = true;
+  }
+  g_wake.notify_all();
+  if (!g_thread.joinable()) return true;
+  for (int i = 0; i < 300 && !g_done.load(std::memory_order_acquire); ++i) Sleep(10);
+  if (!g_done.load(std::memory_order_acquire)) {
+    log::Line("window: the thread did not end in time");
+    g_thread.detach();
+    return false;
+  }
+  g_thread.join();
+  return true;
+}
+
+}  // namespace gta6d::game_window

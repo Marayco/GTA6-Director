@@ -128,8 +128,8 @@ void DirectorUi::DrawPlaces() {
   }
 
   const float strip = px(46);
-  const float width = px(360);
-  const float inner = width - px(28);
+  const float width = px(364);
+  const float inner = width - px(32);
   const float search_h = px(30);
   const float row_h = px(26);
   const float around = strip + px(10) + search_h + px(8) + px(8) + fonts_.caption->FontSize + px(10) + px(32) + px(14);
@@ -172,8 +172,8 @@ void DirectorUi::DrawPlaces() {
     // --- the rows, in a room of their own that scrolls ---
     const float rows_y = content.y + search_h + px(8);
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
-    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(6));
-    ImGui::BeginChild("##rows", ImVec2(inner + px(11), rows_h), false, ImGuiWindowFlags_NoBackground);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
+    ImGui::BeginChild("##rows", ImVec2(inner + px(kListScrollBar + 5), rows_h), false, ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar();
     ImDrawList* rows = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();   // moves as it scrolls

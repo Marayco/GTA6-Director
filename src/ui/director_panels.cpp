@@ -585,6 +585,15 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
 
 // --- right: properties -----------------------------------------------------------------------
 
+int DirectorUi::TabTint(bool vehicle) const {
+  const int id = vehicle ? ShownVehicle() : ShownActor();
+  if (id == 0) return -1;
+  for (const Item& item : doc_->shot().items) {
+    if (item.id == id && item.kind == (vehicle ? ItemKind::Vehicle : ItemKind::Actor)) return item.tape;
+  }
+  return -1;
+}
+
 float DirectorUi::PageStrip(ImVec2 pos, float width) {
   struct Tab {
     Page page;
@@ -639,7 +648,14 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
   for (int i = 0; i < kTabs; ++i) {
     const float cell = cells[static_cast<size_t>(i)];
     const float lit = std::max(0.0f, 1.0f - std::fabs(at - static_cast<float>(i)));
-    const ImU32 colour = Blend(Blend(color::kTextDim, color::kText, hover[i]), color::Accent(), lit);
+    ImU32 colour = Blend(Blend(color::kTextDim, color::kText, hover[i]), color::Accent(), lit);
+    // The words Actor and Vehicle in the colour of the actor and the vehicle last picked (TabTint), fuller when
+    // hovered or shown.
+    if (tabs[i].page == Page::Actor || tabs[i].page == Page::Vehicle) {
+      if (const int tape = TabTint(tabs[i].page == Page::Vehicle); tape >= 0) {
+        colour = Tape(tape, static_cast<uint32_t>(std::lround(190.0f + 65.0f * std::max(hover[i], lit))));
+      }
+    }
     // Centred in its cell. A strip narrower than its words cuts them short rather than letting
     // them out of the box.
     const float room = std::max(0.0f, cell - inset * 2);

@@ -119,6 +119,10 @@ struct DropdownOption {
   std::string detail;
 };
 
+// How wide the scroll bar of a long list is (the pickers' and the places'), in the editor's pixels: wide
+// enough to take hold of.
+inline constexpr float kListScrollBar = 10.0f;
+
 // What the top bar does to the host's window when it is the window's title bar.
 enum class WindowAct {
   Grab,       // the bar was pressed where there is no control
@@ -748,6 +752,14 @@ class DirectorUi {
   int places_index() const { return places_index_; }
   const Rect& places_button() const { return places_button_; }
   const char* catalog_search() const { return catalog_filter_; }
+  const std::string& catalog_group() const { return catalog_group_; }
+  // The tape (colour) the Actor and Vehicle tabs are tinted with: the actor's and the vehicle's their pages show,
+  // the last clicked; -1 for none.
+  int TabTint(bool vehicle) const;
+  const Rect& catalog_filter_rect() const { return catalog_filter_rect_; }
+  // The catalog's list narrowed to a group of people ("" all of them, kStarredGroup the starred), as its filter
+  // does; for the lab and commands.
+  void FilterCatalog(const std::string& group) { catalog_group_ = group; }
   // Where the catalog stood in the last frame: the whole of it, the room its cards show in, and
   // the card of the one chosen as it is laid out (in that room when it is in view). Empty while
   // the catalog is closed.
@@ -793,6 +805,8 @@ class DirectorUi {
   // frame and how far that list was scrolled; empty while the picker is closed.
   int vehicle_model() const { return vehicle_model_; }
   const char* vehicle_search() const { return vehicle_filter_; }
+  const std::string& vehicle_category() const { return vehicle_category_; }
+  void FilterVehicles(const std::string& category) { vehicle_category_ = category; }
   int vehicle_tab() const { return vehicle_tab_; }
   int vehicle_listed() const { return static_cast<int>(PickerModels().size()); }
   const Rect& vehicle_models() const { return vehicle_models_rect_; }
@@ -1323,6 +1337,9 @@ class DirectorUi {
   // the models the picker lists (the tab's, or with something typed every model with it in its name).
   char vehicle_filter_[48] = {};
   std::string vehicle_filter_was_;
+  // The game's category the tab's list is narrowed to ("Sports", "SUVs & Pickups"; empty: all of the tab's).
+  std::string vehicle_category_;
+  bool vehicle_categories_open_ = false;
   std::vector<VehicleModel> PickerModels() const;
   std::vector<VehicleKind> vehicle_kinds_;   // as last read for the picker
   double vehicle_kinds_at_ = -1;
@@ -1373,6 +1390,10 @@ class DirectorUi {
   int catalog_in_view_ = -1;           // the card last brought into view: of kinds_, -1 for none yet
   // With more kinds than cards can show, the catalog is a list to search (catalog.cpp DrawCatalogList).
   char catalog_filter_[64] = {};       // what was typed into its search
+  // The group the list is narrowed to (SoldierKind::group): empty for all, kStarredGroup for the starred.
+  std::string catalog_group_;
+  bool catalog_groups_open_ = false;   // the filter's list is open
+  Rect catalog_filter_rect_;           // the filter's box in the last frame
   std::vector<int> catalog_rows_;      // of kinds_: the ones the search leaves, in their order, the starred first
   int catalog_starred_ = 0;            // how many of them are starred
 

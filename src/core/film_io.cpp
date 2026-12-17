@@ -254,6 +254,19 @@ Value ItemValue(const Item& item) {
       if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
       if (item.rides_from > 0) out.Set("rides_from", Value::Number(item.rides_from));
       if (item.rides_until > item.rides_from) out.Set("rides_until", Value::Number(item.rides_until));
+      // Only an actor that rides again writes when.
+      if (!item.later_rides.empty()) {
+        Value later = Value::Array();
+        for (const Ride& ride : item.later_rides) {
+          Value one = Value::Object();
+          one.Set("rides", Value::Number(ride.vehicle));
+          if (ride.seat > 0) one.Set("seat", Value::Number(ride.seat));
+          one.Set("from", Value::Number(ride.from));
+          if (ride.until > ride.from) one.Set("until", Value::Number(ride.until));
+          later.Push(std::move(one));
+        }
+        out.Set("later_rides", std::move(later));
+      }
     }
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
@@ -656,6 +669,17 @@ void ReadItem(const Value& object, Item* item) {
     // Out again only after he got in: an end at or before it is none.
     item->rides_until = item->rides ? IntField(object, "rides_until", -1) : -1;
     if (item->rides_until <= item->rides_from) item->rides_until = -1;
+    for (const Value& ride : ListField(object, "later_rides")) {
+      if (!ride.is_object()) continue;
+      Ride one;
+      one.vehicle = std::max(0, IntField(ride, "rides", 0));
+      one.seat = std::max(0, IntField(ride, "seat", 0));
+      one.from = std::max(0, IntField(ride, "from", 0));
+      one.until = IntField(ride, "until", -1);
+      if (one.until <= one.from) one.until = -1;
+      item->later_rides.push_back(one);
+    }
+    SettleRides(item);
     const std::vector<Value>& aim_pt = ListField(object, "aim_point");
     if (aim_pt.size() == 3 && std::all_of(aim_pt.begin(), aim_pt.end(), [](const Value& v) { return v.is_number(); })) {
       item->aim_has_point = true;
@@ -737,17 +761,30 @@ void Rigs(Film* film) {
                            });
         if (!valid) item.aim_target = 0;
       }
-      // An actor rides in a vehicle of his own shot, and no two on one seat: the later one walks.
+      // An actor rides in a vehicle of his own shot, and no two on one seat: the later one walks. A ride
+      // left out takes those after it along (SettleRides).
       if (item.kind == ItemKind::Actor && item.rides != 0) {
-        const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
-          return other.id == item.rides && other.kind == ItemKind::Vehicle;
-        });
-        const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
-          return &other < &item && other.kind == ItemKind::Actor && other.rides == item.rides && other.seat == item.seat;
-        });
-        if (!vehicle || taken) {
+        const auto keeps = [&](int vehicle_id, int seat) {
+          const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+            return other.id == vehicle_id && other.kind == ItemKind::Vehicle;
+          });
+          const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+            if (&other >= &item || other.kind != ItemKind::Actor) return false;
+            const std::vector<Ride> rides = RidesOf(other);
+            return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle_id && ride.seat == seat; });
+          });
+          return vehicle && !taken;
+        };
+        if (!keeps(item.rides, item.seat)) {
           item.rides = item.seat = item.rides_from = 0;
           item.rides_until = -1;
+          item.later_rides.clear();
+        }
+        for (size_t i = 0; i < item.later_rides.size(); ++i) {
+          if (!keeps(item.later_rides[i].vehicle, item.later_rides[i].seat)) {
+            item.later_rides.resize(i);
+            break;
+          }
         }
       }
     }

@@ -1,5 +1,7 @@
 #include "core/window_frame.h"
 
+#include <cmath>
+
 #include <algorithm>
 
 namespace gta6d {
@@ -163,6 +165,35 @@ PixelRect DraggedClient(PixelRect client, int edges, PixelPoint press, PixelPoin
   if (edges & window_edge::kRight) out.right = std::max(client.right + dx, client.left + min_width);
   if (edges & window_edge::kTop) out.top = std::min(client.top + dy, client.bottom - min_height);
   if (edges & window_edge::kBottom) out.bottom = std::max(client.bottom + dy, client.top + min_height);
+  return out;
+}
+
+PixelRect KeptShape(PixelRect dragged, PixelRect before, int edges, int shape_width, int shape_height) {
+  if (shape_width <= 0 || shape_height <= 0 || edges == 0) return dragged;
+  const bool across = (edges & (window_edge::kLeft | window_edge::kRight)) != 0;
+  const bool up = (edges & (window_edge::kTop | window_edge::kBottom)) != 0;
+  bool width_leads = across;
+  if (across && up) {
+    const double wider = std::abs(dragged.width() - before.width()) / static_cast<double>(std::max(1, before.width()));
+    const double taller = std::abs(dragged.height() - before.height()) / static_cast<double>(std::max(1, before.height()));
+    width_leads = wider >= taller;
+  }
+  PixelRect out = dragged;
+  if (width_leads) {
+    const int height = static_cast<int>(std::lround(static_cast<double>(dragged.width()) * shape_height / shape_width));
+    if (edges & window_edge::kTop) {
+      out.top = out.bottom - height;
+    } else {
+      out.bottom = out.top + height;
+    }
+  } else {
+    const int width = static_cast<int>(std::lround(static_cast<double>(dragged.height()) * shape_width / shape_height));
+    if (edges & window_edge::kLeft) {
+      out.left = out.right - width;
+    } else {
+      out.right = out.left + width;
+    }
+  }
   return out;
 }
 

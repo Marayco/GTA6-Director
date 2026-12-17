@@ -31,6 +31,7 @@
 #include "plugin/fly.h"
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
+#include "plugin/game_window.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
@@ -1877,7 +1878,7 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -1982,6 +1983,17 @@ std::string FilmCommand(const Tokens& t) {
     if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
   } else if (verb == "seat" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, -1, &error)) return protocol::Error(error);
+  } else if (verb == "seat" && (t.size() == 8 || t.size() == 10) && t[3] == "again" && t[6] == "from" && protocol::ParseU64(t[2], &number)) {
+    // film seat <actor> again <vehicle> <seat> from <frame> [until <frame>]: one more ride after its last
+    uint64_t vehicle = 0, seat = 0, from = 0, until = 0;
+    if (!protocol::ParseU64(t[4], &vehicle) || !protocol::ParseU64(t[5], &seat) || !protocol::ParseU64(t[7], &from) ||
+        (t.size() == 10 && (t[8] != "until" || !protocol::ParseU64(t[9], &until)))) {
+      return protocol::Error(usage);
+    }
+    if (!director::RideAgainBy(static_cast<int>(number), static_cast<int>(vehicle), static_cast<int>(seat), static_cast<int>(from),
+                               t.size() == 10 ? static_cast<int>(until) : -1, &error)) {
+      return protocol::Error(error);
+    }
   } else if (verb == "seat" && (t.size() == 4 || t.size() == 5 || t.size() == 7 || t.size() == 9) && protocol::ParseU64(t[2], &number)) {
     // film seat <actor> <vehicle> [seat [from <frame>] [until <frame>]]: no until, it rides to the end
     uint64_t vehicle = 0, seat = 0, from = 0, until = 0;
@@ -2770,6 +2782,42 @@ std::string PlaceCommand(const Tokens& t) {
       .Done();
 }
 
+// window [state | full | minimise]: the game's window as the editor's title bar has it (plugin/game_window.h).
+std::string WindowCommand(const Tokens& t) {
+  if (t.size() == 2 && t[1] == "full") {
+    game_window::ToggleFullScreen();
+  } else if (t.size() == 2 && t[1] == "minimise") {
+    game_window::Minimise();
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error("usage: window [state | full | minimise]");
+  }
+  const game_window::State s = game_window::Get();
+  const auto rect = [](const PixelRect& r) {
+    return "[" + std::to_string(r.left) + "," + std::to_string(r.top) + "," + std::to_string(r.right) + "," + std::to_string(r.bottom) + "]";
+  };
+  char style[16];
+  std::snprintf(style, sizeof(style), "0x%08X", s.style);
+  return Reply()
+      .Bool("ok", true)
+      .Bool("running", s.running)
+      .Bool("found", s.found)
+      .Bool("full_screen", s.full_screen)
+      .Bool("minimised", s.minimised)
+      .Bool("active", s.active)
+      .Bool("dragging", s.dragging)
+      .Bool("resizing", s.resizing)
+      .Raw("window", rect(s.window_rect))
+      .Raw("client", rect(s.client))
+      .Raw("monitor", rect(s.monitor))
+      .Raw("work", rect(s.work))
+      .Raw("before", rect(s.before))
+      .Str("style", style)
+      .U64("moves", s.moves)
+      .U64("sizes", s.sizes)
+      .Str("problem", s.problem)
+      .Done();
+}
+
 // cast [state]: the ped models the catalog offers, and how many the game says it can make.
 std::string CastCommand(const Tokens& t) {
   if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: cast [state]");
@@ -2855,6 +2903,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "frame") return FrameCommand(context, t);
   if (name == "cast") return CastCommand(t);
   if (name == "place") return PlaceCommand(t);
+  if (name == "window") return WindowCommand(t);
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);

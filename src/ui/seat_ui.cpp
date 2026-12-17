@@ -1,6 +1,6 @@
 // An actor in a vehicle's seat (core/ride.h): the Actor page's Seat row, a list of the seats of the
 // film's vehicles and On foot, and under it, while he rides, the frame he is in the seat from and the one
-// he gets out at. Only for a
+// he gets out at, and when he rides again after (Item::later_rides). Only for a
 // game that seats people (Host::CanSeat), and only in a film that has a vehicle.
 
 #include <algorithm>
@@ -95,6 +95,23 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
       if (end > 0) Notify(name + " gets out at " + FormatTimecode(end - 1, fps) + ".");
     }
     return;
+  }
+  // The times he rides again (a recording where the person got in again): told, not chosen here.
+  if (!actor->later_rides.empty()) {
+    std::string again = "Then";
+    for (const Ride& ride : actor->later_rides) {
+      std::string car = "a vehicle";
+      for (const Item& one : shot.items) {
+        if (one.id == ride.vehicle && one.kind == ItemKind::Vehicle) car = "the " + one.name;
+      }
+      again += (again == "Then" ? " in " : "; in ") + car + " from " + FormatTimecode(ride.from, fps) +
+               (ride.until >= 0 ? " to " + FormatTimecode(ride.until, fps) : std::string(" to the end"));
+    }
+    again += ".";
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    Note(fonts_.caption, at.x, at.y, row_width_, again.c_str());
+    NoteBox("seat:again");
+    ImGui::Dummy(ImVec2(row_width_, px(4)));
   }
   const std::string problem = host_->SeatProblem(item_id);
   if (!problem.empty()) {

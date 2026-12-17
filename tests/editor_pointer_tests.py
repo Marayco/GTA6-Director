@@ -376,6 +376,49 @@ def test_starred_people_come_first() -> None:
           some.get("catalog_first") == "Lab/Extras/Extra_40" and some.get("catalog_starred") == 1)
 
 
+def test_the_pickers_have_filters() -> None:
+    # Select your actor shows everyone, the starred, or one group; the city's
+    # vehicle picker the tab's vehicles of one of the game's categories.
+    start = lab("wait", state="catalog-list")
+    check("Select your actor shows everyone at first", start.get("catalog_group") == "" and start.get("catalog_listed", 0) > 60)
+    filter_box = box(start, "catalog_filter_at")
+    check("its filter stands under the search", filter_box[2] - filter_box[0] > 200 and within(filter_box, box(start, "catalog_at")))
+    open_list = f"wait; move {middle_of(filter_box)}; down; up; wait; wait"
+    opened = lab(open_list, state="catalog-list")
+    soldiers = named(opened, "catalog:group:Military & Coast Guard")
+    check("a click opens its list: everyone, the starred and each group",
+          soldiers[2] > soldiers[0] and named(opened, "catalog:group:*starred")[2] > 0 and named(opened, "catalog:group:Extras")[2] > 0)
+    chosen = lab(f"{open_list}; move {middle_of(soldiers)}; down; up; wait; wait", state="catalog-list")
+    check("a group chosen lists its people only",
+          chosen.get("catalog_group") == "Military & Coast Guard" and chosen.get("catalog_listed") == 3 and chosen.get("catalog") is True)
+    starred = lab(f"{open_list}; move {middle_of(named(opened, 'catalog:group:*starred'))}; down; up; wait; wait", state="catalog-list")
+    check("Starred lists the starred only", starred.get("catalog_group") == "*starred" and starred.get("catalog_listed") == 3)
+    kept = lab(f"{open_list}; esc; esc up; wait; wait", state="catalog-list")
+    check("Esc closes the filter's list, not Select your actor", kept.get("catalog") is True)
+
+    city = lab("wait; wait", state="vehicle-city-picker")
+    noted = city.get("boxes") or {}
+    check("the city's vehicle picker has a filter", "vehicle:filter" in noted and city.get("vehicle_category") == "")
+    cars = city.get("vehicle_listed", 0)
+    open_cars = f"wait; move {middle_of(named(city, 'vehicle:filter'))}; down; up; wait; wait"
+    listed = lab(open_cars, state="vehicle-city-picker")
+    sports = named(listed, "vehicle:category:Sports")
+    check("its list has the cars' categories", sports[2] > sports[0] and named(listed, "vehicle:category:Super")[2] > 0)
+    narrowed = lab(f"{open_cars}; move {middle_of(sports)}; down; up; wait; wait", state="vehicle-city-picker")
+    check("a category chosen lists its vehicles only",
+          narrowed.get("vehicle_category") == "Sports" and 0 < narrowed.get("vehicle_listed", 0) < cars and narrowed.get("vehicle_picker") is True)
+    boats = lab(f"{open_cars}; move {middle_of(sports)}; down; up; wait; wait; wait; move {middle_of(named(city, 'vehicle:tab:Boats'))}; down; up; "
+                "wait; wait", state="vehicle-city-picker")
+    check("another tab lists all of its own again", boats.get("vehicle_category") == "" and boats.get("vehicle_listed", 0) > 10)
+
+
+def test_the_tabs_wear_the_colour_of_the_last_picked() -> None:
+    plain = lab("wait; wait", state="catalog-list")
+    check("no tint in a film with no actor and no vehicle", plain.get("actor_tab_tint") == -1 and plain.get("vehicle_tab_tint") == -1)
+    car = lab("wait; wait", state="vehicle-city")
+    check("the Vehicle tab wears the colour of the vehicle its page shows", car.get("vehicle_tab_tint", -1) >= 0)
+
+
 def test_placing_a_new_actor() -> None:
     # Select your actor is open on its first kind; the stand-in makes the soldiers asked for.
     start = lab("wait", state="catalog")
@@ -3004,7 +3047,7 @@ def main() -> int:
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
-             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
+             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,

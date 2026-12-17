@@ -453,6 +453,25 @@ void TestTheClientDoesNotShrinkBelowTheSmallest() {
   CHECK(Same(DraggedClient(kPicture, kLeft, {458, 500}, {3000, 500}, 960, 540), PixelRect{778, 168, 1738, 888}));
 }
 
+// GTA VI under Vodka keeps its picture 1920x1080 in any window: a drag keeps the window 16:9.
+void TestADragKeepsThePicturesShape() {
+  // The right edge 192 wider: 828 high, the top where it was.
+  const PixelRect wider = DraggedClient(kPicture, kRight, {1737, 500}, {1929, 500}, 640, 360);
+  CHECK(Same(KeptShape(wider, kPicture, kRight, 1920, 1080), PixelRect{458, 168, 1930, 996}));
+  // The bottom 108 lower: as wide again, the left where it was.
+  const PixelRect taller = DraggedClient(kPicture, kBottom, {900, 887}, {900, 995}, 640, 360);
+  CHECK(Same(KeptShape(taller, kPicture, kBottom, 1920, 1080), PixelRect{458, 168, 1930, 996}));
+  // The top edge up: the width follows to the right, the bottom stays.
+  const PixelRect up = DraggedClient(kPicture, kTop, {900, 168}, {900, 60}, 640, 360);
+  CHECK(Same(KeptShape(up, kPicture, kTop, 1920, 1080), PixelRect{458, 60, 1930, 888}));
+  // The top left corner: it went further for its width, so the top follows it and the bottom right stays.
+  const PixelRect corner = DraggedClient(kPicture, kLeft | kTop, {458, 168}, {300, 100}, 640, 360);
+  CHECK(Same(KeptShape(corner, kPicture, kLeft | kTop, 1920, 1080), PixelRect{300, 79, 1738, 888}));
+  // No shape known, or nothing held: as dragged.
+  CHECK(Same(KeptShape(wider, kPicture, kRight, 0, 0), wider));
+  CHECK(Same(KeptShape(wider, kPicture, 0, 1920, 1080), wider));
+}
+
 void TestNoEdgesLeavesTheClientAsItIs() {
   CHECK(Same(DraggedClient(kPicture, 0, {600, 400}, {900, 100}, 960, 540), kPicture));
 }
@@ -512,6 +531,7 @@ int main() {
   TestACornerMovesBothOfItsSides();
   TestTheClientDoesNotShrinkBelowTheSmallest();
   TestNoEdgesLeavesTheClientAsItIs();
+  TestADragKeepsThePicturesShape();
   TestTheFirstSizeChangeNeedsNoWait();
   TestASizeChangeWaitsForTheGameToCatchUp();
   TestASizeChangeWaitsAMomentEvenWhenTheGameCaughtUp();

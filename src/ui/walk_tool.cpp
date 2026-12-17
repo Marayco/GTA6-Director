@@ -46,7 +46,7 @@ int IndexOfWalk(const std::vector<Walk>& walks, const Walk& walk, int was) {
 }  // namespace
 
 WalkRestart DirectorUi::RestartOfActor(const Item& item) const {
-  if (item.kind != ItemKind::Actor || item.rides == 0 || item.rides_until < 0) return WalkRestart{};
+  if (RestartOf(item).frame < 0) return WalkRestart{};
   const std::shared_ptr<const DriveTracks> tracks = host_->DriveTracksNow(*doc_);
   return RideRestart(doc_->shot(), item, tracks.get());
 }

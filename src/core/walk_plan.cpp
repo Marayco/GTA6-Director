@@ -711,13 +711,38 @@ OnPath EndOfWalk(const Walk& walk, const WalkBlock& block) {
   return end;
 }
 
-bool Restarts(const WalkRestart* restart) { return restart && restart->frame >= 0; }
+// Each time he is out of a vehicle again, in order.
+std::vector<WalkExit> ExitsOf(const WalkRestart* restart) {
+  std::vector<WalkExit> exits;
+  if (!restart || restart->frame < 0) return exits;
+  exits.push_back(*restart);
+  for (const WalkExit& exit : restart->later) {
+    if (exit.frame > exits.back().frame) exits.push_back(exit);
+  }
+  return exits;
+}
+
+// The last of `exits` at or before `frame`; null when none.
+const WalkExit* LastExit(const std::vector<WalkExit>& exits, double frame) {
+  const WalkExit* last = nullptr;
+  for (const WalkExit& exit : exits) {
+    if (exit.frame <= frame) last = &exit;
+  }
+  return last;
+}
 
 }  // namespace
 
 WalkRestart RestartOf(const Item& item) {
   WalkRestart restart;
-  if (item.kind == ItemKind::Actor && item.rides != 0 && item.rides_until >= 0) restart.frame = item.rides_until;
+  if (item.kind != ItemKind::Actor || item.rides == 0 || item.rides_until < 0) return restart;
+  restart.frame = item.rides_until;
+  for (const Ride& ride : item.later_rides) {
+    if (ride.until < 0) break;
+    WalkExit exit;
+    exit.frame = ride.until;
+    restart.later.push_back(exit);
+  }
   return restart;
 }
 
@@ -728,17 +753,19 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
   const int rate = std::max(1, fps);
   WalkPoint at = mark;
   float facing = heading;
-  bool restarted = !Restarts(restart);
+  const std::vector<WalkExit> exits = ExitsOf(restart);
+  size_t next = 0;   // the first exit no walk has set off after yet
   for (const Walk& walk : walks) {
-    if (!restarted && walk.start >= restart->frame) {
-      // The first after the ride: from the door, or a take from where it was recorded.
-      restarted = true;
+    const WalkExit* exit = nullptr;
+    while (next < exits.size() && walk.start >= exits[next].frame) exit = &exits[next++];
+    if (exit) {
+      // The first after a ride: from the door, or a take from where it was recorded.
       if (IsTake(walk) && !walk.take.empty()) {
         at = walk.take.front().place;
         facing = walk.take.front().heading;
-      } else if (restart->placed) {
-        at = restart->place;
-        facing = restart->heading;
+      } else if (exit->placed) {
+        at = exit->place;
+        facing = exit->heading;
       } else if (!walk.points.empty()) {
         at = walk.points.front();
       }
@@ -818,16 +845,20 @@ Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float headi
     left = static_cast<double>(block.start) + block.frames;
   }
   // Out of a vehicle since, with no walk begun after: where the next walk sets off, else at the door.
-  if (Restarts(restart) && time >= restart->frame && left <= restart->frame) {
+  const std::vector<WalkExit> exits = ExitsOf(restart);
+  if (const WalkExit* exit = LastExit(exits, time); exit && left <= exit->frame) {
+    // A walk after the next exit is after another ride: not this one's.
+    const WalkExit* after = exit + 1 < exits.data() + exits.size() ? exit + 1 : nullptr;
     for (size_t i = 0; i < blocks.size(); ++i) {
-      if (walks[i].start < restart->frame) continue;
+      if (walks[i].start < exit->frame) continue;
+      if (after && walks[i].start >= after->frame) break;
       stand.position = blocks[i].from;
       stand.heading = blocks[i].from_heading;
       return stand;
     }
-    if (restart->placed) {
-      stand.position = restart->place;
-      stand.heading = restart->heading;
+    if (exit->placed) {
+      stand.position = exit->place;
+      stand.heading = exit->heading;
     }
   }
   return stand;

@@ -59,6 +59,7 @@
 #include "plugin/cast_list.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/game_window.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -708,7 +709,7 @@ DriveBakery g_drive_bakery;
 DriveWorld g_drive_world;
 
 WalkRestart RestartNow(const Item& item) {
-  if (!g_doc || item.kind != ItemKind::Actor || item.rides == 0 || item.rides_until < 0) return WalkRestart{};
+  if (!g_doc || RestartOf(item).frame < 0) return WalkRestart{};
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   return RideRestart(g_doc->shot(), item, tracks.get());
 }
@@ -1427,6 +1428,29 @@ class GtaHost : public ui::Host {
     return now;
   }
   void AnswerNotice() override { notices::Answer(); }
+  // The game's window (plugin/game_window.h): the top bar is its title bar, with its buttons.
+  bool HasWindow() const override { return game_window::Found(); }
+  void Window(ui::WindowAct act) override {
+    switch (act) {
+      case ui::WindowAct::Grab: game_window::BeginDrag(); break;
+      case ui::WindowAct::Drag: game_window::Drag(); break;
+      case ui::WindowAct::Release: game_window::EndDrag(); break;
+      case ui::WindowAct::Minimise: game_window::Minimise(); break;
+      case ui::WindowAct::Close: game_window::Close(); break;
+      case ui::WindowAct::FullScreen: game_window::ToggleFullScreen(); break;
+    }
+  }
+  void ResizeWindow(int edges) override { game_window::BeginResize(edges); }
+  ui::WindowNow WindowState() const override {
+    const game_window::State state = game_window::Get();
+    ui::WindowNow now;
+    now.full_screen = state.full_screen;
+    now.active = state.active;
+    now.resizing = state.resizing;
+    now.resize_width = state.resize_to.width;
+    now.resize_height = state.resize_to.height;
+    return now;
+  }
   // Go to a place (plugin/travel.h): the places the plugin carries, and a trip to one.
   std::vector<Place> Places() const override { return travel::Places(); }
   bool GoToPlace(const Place& place, std::string* error) override {
@@ -2030,7 +2054,7 @@ void KeepSeats() {
     for (const auto& [vehicle_item, parked] : g_parked) {
       if (own == 0 || parked.vehicle != own) continue;
       const bool seats_people = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& one) {
-        return one.kind == ItemKind::Actor && one.rides == vehicle_item;
+        return one.kind == ItemKind::Actor && RidesIn(one, vehicle_item);
       });
       if (seats_people) vehicles::PersonOut(own);
     }
@@ -2048,7 +2072,10 @@ void KeepSeats() {
       }
       LeaveSeat(&lease);
     }
-    const Item* ridden = item ? VehicleRidden(shot, *item) : nullptr;
+    // The ride that matters now (core/ride.h RideNear): the one it is in, else the last it got out of, else
+    // its first.
+    Ride ride_now;
+    const Item* ridden = item && RideNear(shot, *item, frame, &ride_now) ? VehicleItem(ride_now.vehicle) : nullptr;
     if (!ridden) lease.seat_problem.clear();
     // The vehicle it rides in at some time of the film, as the game has it.
     vehicles::Vehicle car;
@@ -2064,10 +2091,10 @@ void KeepSeats() {
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
-    const bool gets_in = plays && !goes && item && item->rides_from > 0 && frame < item->rides_from + kGetsInWithin * fps;
+    const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps;
     // And out: the film plays, and has just come to the frame it gets out at.
-    const bool gets_out = plays && !goes && fleet != 0 && item && item->rides_until >= 0 && frame >= item->rides_until &&
-                          frame < item->rides_until + kGetsOutWithin * fps;
+    const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
+                          frame < ride_now.until + kGetsOutWithin * fps;
 
     if (lease.ride == Lease::Ride::Probing) {
       SeatProbe& probe = g_seat_probe;
@@ -3947,6 +3974,10 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
     return name;
   };
   for (const record::Other& other : played.others) {
+    // A vehicle the person got into later (they took it from its driver) is the person's, not the street's.
+    if (other.vehicle && std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == other.entity; })) {
+      continue;
+    }
     OtherTrack track;
     track.vehicle = other.vehicle;
     float lift = 0;
@@ -3994,70 +4025,42 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
   return out;
 }
 
-int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
-  // The vehicle they were in for longest, and their time in it.
-  std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
-  for (const record::CarSample& sample : played.car) ++counts[{sample.car.a, sample.car.b}];
-  natives::Entity car;
-  size_t most = 0;
-  for (const auto& [cells, count] : counts) {
-    if (count > most) {
-      most = count;
-      car = natives::Entity{cells.first, cells.second};
-    }
-  }
-  std::vector<record::CarSample> samples;
-  for (const record::CarSample& sample : played.car) {
-    if (sample.car == car) samples.push_back(sample);
-  }
-  if (samples.size() < 2) {
-    *error = "the recording has too little of the vehicle";
-    return 0;
-  }
-  // Which of the vehicles the director knows it is.
-  const VehicleKind* kind = nullptr;
-  std::string model;
+// Which of the vehicles the director knows a model is (its kind and model name); null when none.
+const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
   for (const VehicleKind& known : vehicles::Kinds()) {
     std::string name;
     uint32_t preset = 0;
-    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != samples.front().model) continue;
-    kind = &known;
-    model = name;
-    break;
+    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != key) continue;
+    if (model) *model = name;
+    return &known;
   }
-  if (!kind) {
-    char text[96];
-    std::snprintf(text, sizeof(text), "the vehicle you drove is not in the director's list (model 0x%llX)",
-                  static_cast<unsigned long long>(samples.front().model));
-    *error = text;
-    return 0;
-  }
-  // How far its origin rests over the ground: as it was measured for one of the director's, else by a
-  // look down from it now.
+  return nullptr;
+}
+
+// How far a vehicle's origin rests over the ground: as it was measured for one of the director's, else by
+// a look down from it now.
+float RecordedLift(const natives::Entity& car) {
   const uint64_t had = vehicles::IdOf(car);
   vehicles::Vehicle known;
   float lift = had && vehicles::Find(had, &known) ? known.lift : 0.0f;
-  if (!(lift > 0)) {
-    float found = 0;
-    std::string ignored;
-    script_tick::Run(
-        [&] {
-          float at[3] = {};
-          if (!game::Origin(car, at)) return;
-          const float down[3] = {at[0], at[1] - 3.0f, at[2]};
-          float hit[3] = {};
-          if (game::Probe(at, down, hit, car, 1)) found = at[1] - hit[1];
-        },
-        1500, &ignored);
-    lift = found > 0.15f && found < 1.5f ? found : known.floor > 0 ? known.floor : 0.6f;
-  }
-  Recording recording;
-  recording.seconds = played.seconds;
-  // How far into the recording the drive began, counted from the first tick the recorder had: with the
-  // game at five ticks a second the first comes 0.4 s after Record, and a drive the person sat in from
-  // the start began at frame 26 (2026-12-16).
-  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
-  recording.car_from = std::max(0.0, samples.front().seconds - first);
+  if (lift > 0) return lift;
+  float found = 0;
+  std::string ignored;
+  script_tick::Run(
+      [&] {
+        float at[3] = {};
+        if (!game::Origin(car, at)) return;
+        const float down[3] = {at[0], at[1] - 3.0f, at[2]};
+        float hit[3] = {};
+        if (game::Probe(at, down, hit, car, 1)) found = at[1] - hit[1];
+      },
+      1500, &ignored);
+  return found > 0.15f && found < 1.5f ? found : known.floor > 0 ? known.floor : 0.6f;
+}
+
+// A vehicle's samples as a drive's: the ground under its origin.
+std::vector<BodySample> RecordedGround(const std::vector<record::CarSample>& samples, float lift) {
+  std::vector<BodySample> out;
   for (const record::CarSample& sample : samples) {
     BodySample body;
     body.seconds = sample.seconds;
@@ -4065,16 +4068,113 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
     body.heading = sample.turn[2];
     body.pitch = sample.turn[0];
     body.roll = sample.turn[1];
-    recording.car.push_back(body);
+    out.push_back(body);
   }
-  // The film's vehicle it already is, when the person drove one of the film's.
+  return out;
+}
+
+// The film's vehicle a game vehicle already is, when the person drove one of the film's; else 0.
+int FilmVehicleOf(const natives::Entity& car) {
+  const uint64_t had = vehicles::IdOf(car);
   int item = 0;
   for (const auto& [item_id, parked] : g_parked) {
     if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
   }
+  return item;
+}
+
+// The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it.
+void KeepRecordedVehicle(const natives::Entity& car, const std::string& model, int item, float lift) {
+  const Item* vehicle = VehicleItem(item);
+  if (!vehicle) return;
+  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift);
+  Parked parked;
+  parked.vehicle = id;
+  parked.kit = vehicle->kit;
+  parked.take = VehicleTake(item);
+  std::memcpy(parked.mark, vehicle->position, sizeof(parked.mark));
+  parked.heading = Radians(vehicle->heading);
+  parked.visible = true;
+  parked.engine = vehicle->engine;
+  parked.driving = false;
+  g_parked[item] = parked;
+  g_vehicle_failed.erase(item);
+}
+
+int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
+  // The vehicles they were in, the one they were in for longest first.
+  std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
+  for (const record::CarSample& sample : played.car) ++counts[{sample.car.a, sample.car.b}];
+  std::vector<std::pair<size_t, natives::Entity>> cars;
+  for (const auto& [cells, count] : counts) cars.emplace_back(count, natives::Entity{cells.first, cells.second});
+  std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  const auto samples_of = [&](const natives::Entity& car) {
+    std::vector<record::CarSample> samples;
+    for (const record::CarSample& sample : played.car) {
+      if (sample.car == car) samples.push_back(sample);
+    }
+    return samples;
+  };
+  const natives::Entity car = cars.empty() ? natives::Entity{} : cars.front().second;
+  const std::vector<record::CarSample> samples = samples_of(car);
+  if (samples.size() < 2) {
+    *error = "the recording has too little of the vehicle";
+    return 0;
+  }
+  std::string model;
+  const VehicleKind* kind = RecordedKind(samples.front().model, &model);
+  if (!kind) {
+    char text[96];
+    std::snprintf(text, sizeof(text), "the vehicle you drove is not in the director's list (model 0x%llX)",
+                  static_cast<unsigned long long>(samples.front().model));
+    *error = text;
+    return 0;
+  }
+  const float lift = RecordedLift(car);
+  Recording recording;
+  recording.seconds = played.seconds;
+  // How far into the recording the drive began, counted from the first tick the recorder had: with the
+  // game at five ticks a second the first comes 0.4 s after Record, and a drive the person sat in from
+  // the start began at frame 26 (2026-12-16).
+  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
+  recording.car_from = std::max(0.0, samples.front().seconds - first);
+  recording.car = RecordedGround(samples, lift);
+  // The film's vehicle it already is, when the person drove one of the film's.
+  const int item = FilmVehicleOf(car);
   std::vector<std::string> taken;
   for (const Item& other : g_doc->shot().items) {
     if (other.kind == ItemKind::Vehicle) taken.push_back(other.name);
+  }
+  const std::string title = NewVehicleName(taken, kind->title);
+  taken.push_back(title);
+  // The other vehicles they got into (core/recording.h RecordedCar): each the film's too, with its drive.
+  struct Other {
+    natives::Entity car;
+    std::string model;
+    float lift = 0;
+  };
+  std::vector<Other> others;
+  for (size_t i = 1; i < cars.size(); ++i) {
+    const std::vector<record::CarSample> theirs = samples_of(cars[i].second);
+    if (theirs.size() < 2) continue;
+    Other other;
+    other.car = cars[i].second;
+    const VehicleKind* known = RecordedKind(theirs.front().model, &other.model);
+    if (!known) {
+      log::Line("recording: a vehicle the person was in is not in the director's list (model 0x%llX): left out",
+                static_cast<unsigned long long>(theirs.front().model));
+      continue;
+    }
+    other.lift = RecordedLift(other.car);
+    RecordedCar recorded;
+    recorded.samples = RecordedGround(theirs, other.lift);
+    recorded.item = FilmVehicleOf(other.car);
+    recorded.kit = known->path;
+    recorded.title = NewVehicleName(taken, known->title);
+    recorded.version = known->version;
+    taken.push_back(recorded.title);
+    recording.other_cars.push_back(std::move(recorded));
+    others.push_back(std::move(other));
   }
   // At its wheel: an actor of the person's character, in the outfit chosen for it, which walks what the
   // person walked before they got in (core/recording.h). The same actor as in their last recording.
@@ -4087,28 +4187,24 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   driver.item = stood_in && stood_in->kit == driver.kit ? g_recorded_actor : 0;
   driver.name = driver.item ? std::string() : FreeActorName(g_doc->shot());
   driver.detail = cast_list::ShownName(driver.kit);
-  const Recorded made = AddRecordedDrive(g_doc.get(), item, kind->path, NewVehicleName(taken, kind->title), kind->version, recording, MeasuredGaits(), &driver);
+  const Recorded made = AddRecordedDrive(g_doc.get(), item, kind->path, title, kind->version, recording, MeasuredGaits(), &driver);
   if (!made.item) {
     *error = "the recording has too little of the vehicle";
     return 0;
   }
   g_recorded_actor = made.driver;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
+  KeepRecordedVehicle(car, model, made.item, lift);
+  for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
+    if (made.cars[i] != 0) KeepRecordedVehicle(others[i].car, others[i].model, made.cars[i], others[i].lift);
+  }
+  size_t rides = 0;
+  if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
   const Item* vehicle = VehicleItem(made.item);
-  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(made.item), lift);
-  Parked parked;
-  parked.vehicle = id;
-  parked.kit = vehicle->kit;
-  parked.take = VehicleTake(made.item);
-  std::memcpy(parked.mark, vehicle->position, sizeof(parked.mark));
-  parked.heading = Radians(vehicle->heading);
-  parked.visible = true;
-  parked.engine = vehicle->engine;
-  parked.driving = false;
-  g_parked[made.item] = parked;
-  g_vehicle_failed.erase(made.item);
-  log::Line("recording: %s is the film's vehicle %d, %s from frame %d: %zu samples, %.1f s, its origin %.2f m over the ground",
-            vehicle->name.c_str(), made.item, made.name.c_str(), made.start, samples.size(), played.seconds, static_cast<double>(lift));
+  log::Line("recording: %s is the film's vehicle %d, %s from frame %d: %zu samples, %.1f s, its origin %.2f m over the ground; "
+            "%zu other vehicles, the actor rides %zu times",
+            vehicle ? vehicle->name.c_str() : "?", made.item, made.name.c_str(), made.start, samples.size(), played.seconds,
+            static_cast<double>(lift), others.size(), rides);
   return made.item;
 }
 
@@ -4827,32 +4923,62 @@ bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::str
   return true;
 }
 
+bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* who = ActorItem(actor);
+  if (!who) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  if (!VehicleItem(vehicle)) {
+    *error = "the film has no vehicle " + std::to_string(vehicle);
+    return false;
+  }
+  if (!RideAgain(g_doc.get(), actor, vehicle, seat, from, until)) {
+    const std::vector<Ride> rides = RidesOf(*who);
+    *error = rides.empty() ? "it rides in nothing yet: film seat first"
+             : rides.back().until < 0 ? "its last ride goes to the film's end: give it an until first"
+             : rides.back().until > from ? "it is still in its last ride then: from must be at or after " + std::to_string(rides.back().until)
+                                         : "no such seat, or until is not after from";
+    return false;
+  }
+  return true;
+}
+
 std::vector<FilmRide> FilmRides() {
   std::lock_guard<std::mutex> lock(g_mutex);
   std::vector<FilmRide> out;
   if (!g_doc) return out;
+  const int frame = g_doc->playhead();
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Actor || !VehicleRidden(g_doc->shot(), item)) continue;
-    FilmRide ride;
-    ride.actor = item.id;
-    ride.vehicle = item.rides;
-    ride.seat = item.seat;
-    ride.from = item.rides_from;
-    ride.until = item.rides_until;
-    ride.state = "on foot";
-    const auto lease = g_leases.find(item.id);
-    if (lease != g_leases.end()) {
-      switch (lease->second.ride) {
-        case Lease::Ride::None: break;
-        case Lease::Ride::Waiting: ride.state = "waiting"; break;
-        case Lease::Ride::GettingIn: ride.state = "getting in"; break;
-        case Lease::Ride::In: ride.state = "in"; break;
-        case Lease::Ride::Probing: ride.state = "finding the seats"; break;
-        case Lease::Ride::GettingOut: ride.state = "getting out"; break;
+    Ride ride_now;
+    const bool has_now = RideNear(g_doc->shot(), item, frame, &ride_now);
+    for (const Ride& one : RidesOf(item)) {
+      FilmRide ride;
+      ride.actor = item.id;
+      ride.vehicle = one.vehicle;
+      ride.seat = one.seat;
+      ride.from = one.from;
+      ride.until = one.until;
+      ride.state = "on foot";
+      const bool now = has_now && one.from == ride_now.from;   // the ride the lease is about (KeepSeats)
+      if (!now) ride.state = frame < one.from ? "later" : "over";
+      const auto lease = now ? g_leases.find(item.id) : g_leases.end();
+      if (lease != g_leases.end()) {
+        switch (lease->second.ride) {
+          case Lease::Ride::None: break;
+          case Lease::Ride::Waiting: ride.state = "waiting"; break;
+          case Lease::Ride::GettingIn: ride.state = "getting in"; break;
+          case Lease::Ride::In: ride.state = "in"; break;
+          case Lease::Ride::Probing: ride.state = "finding the seats"; break;
+          case Lease::Ride::GettingOut: ride.state = "getting out"; break;
+        }
+        ride.problem = lease->second.seat_problem;
       }
-      ride.problem = lease->second.seat_problem;
+      out.push_back(std::move(ride));
     }
-    out.push_back(std::move(ride));
   }
   return out;
 }

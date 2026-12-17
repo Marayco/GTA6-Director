@@ -218,6 +218,8 @@ bool AddDrive(int item, const Drive& drive, int rolling, std::string* error);
 // driver's) from frame `from` on, until frame `until` (below 0: to the end); a vehicle of 0 puts it on foot.
 // And who rides where, for the film's state.
 bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::string* error);
+// One more ride after the actor's last (core/ride.h RideAgain).
+bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::string* error);
 struct FilmRide {
   int actor = 0;
   int vehicle = 0;        // the vehicle's item

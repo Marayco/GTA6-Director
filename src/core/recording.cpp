@@ -150,16 +150,12 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   }
 }
 
-}  // namespace
-
-Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
-  Recorded out;
-  const std::vector<BodyKey> keys = KeysOfBody(recording.car);
-  if (keys.size() < 2) return out;
-  const int fps = std::max(1, doc->film().fps);
-  doc->Stop();
-  doc->EditShot(kLabel, kGesture);   // the step is named for the recording, not for the item it adds
+// Puts the vehicle `item` (0: a new one of `kit`, named `title`) where `samples` began, with them as its
+// only drive from the frame `start`, in the step under way. Its item, or 0 when they are too few.
+int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
+                       const std::vector<BodySample>& samples, int start, const std::string& name) {
+  const std::vector<BodyKey> keys = KeysOfBody(samples);
+  if (keys.size() < 2) return 0;
   if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
     item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
     if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
@@ -168,13 +164,9 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     }
   }
   Drive drive;
-  // A drive begun with the recording starts the film: the first sample comes a tick or two after the
-  // clock, and those frames would stand as a gap before the bar.
-  drive.start = recording.car_from < kFromTheStart ? 0 : static_cast<int>(std::lround(recording.car_from * fps));
-  drive.name = NextRecordingName(doc->shot());
+  drive.start = start;
+  drive.name = name;
   drive.take = keys;
-  out.name = drive.name;
-  out.start = drive.start;
   if (Item* vehicle = doc->EditItem(item, kLabel, kGesture)) {
     // It stands where the drive began: a take is played from where its vehicle stands.
     for (int i = 0; i < 3; ++i) vehicle->position[i] = keys.front().place[static_cast<size_t>(i)];
@@ -184,7 +176,96 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     vehicle->drives.clear();
     vehicle->drives.push_back(std::move(drive));
   }
+  return item;
+}
+
+// Takes everyone but `actor` off the vehicle's `seat`, each keeping his other rides, in the step under way.
+void ClearTheSeat(Document* doc, int vehicle, int seat, int actor) {
+  while (const int other = RiderOn(doc->shot(), vehicle, seat, actor)) {
+    Item* edit = doc->EditItem(other, kLabel, kGesture);
+    if (!edit) return;
+    std::vector<Ride> rides = RidesOf(*edit);
+    rides.erase(std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
+                rides.end());
+    edit->rides = edit->seat = edit->rides_from = 0;
+    edit->rides_until = -1;
+    edit->later_rides = rides;
+    SettleRides(edit);
+  }
+}
+
+}  // namespace
+
+std::vector<RecordedRide> RecordedRides(const Recording& recording) {
+  struct Tick {
+    double seconds;
+    int car;
+  };
+  std::vector<Tick> ticks;
+  for (const BodySample& sample : recording.car) ticks.push_back({sample.seconds, -1});
+  for (size_t c = 0; c < recording.other_cars.size(); ++c) {
+    for (const BodySample& sample : recording.other_cars[c].samples) ticks.push_back({sample.seconds, static_cast<int>(c)});
+  }
+  std::stable_sort(ticks.begin(), ticks.end(), [](const Tick& a, const Tick& b) { return a.seconds < b.seconds; });
+  std::vector<double> foot;
+  for (const BodySample& sample : recording.body) foot.push_back(sample.seconds);
+  std::sort(foot.begin(), foot.end());
+  // Whether the person's character was seen between two moments, both left out.
+  const auto seen_between = [&](double a, double b) {
+    const auto at = std::upper_bound(foot.begin(), foot.end(), a);
+    return at != foot.end() && *at < b;
+  };
+  std::vector<RecordedRide> rides;
+  std::vector<int> counts;
+  for (const Tick& tick : ticks) {
+    const bool goes_on = !rides.empty() && rides.back().car == tick.car &&
+                         !(tick.seconds - rides.back().last > kOutOfItAtLeast && seen_between(rides.back().last, tick.seconds));
+    if (goes_on) {
+      rides.back().last = tick.seconds;
+      ++counts.back();
+      continue;
+    }
+    rides.push_back({tick.car, tick.seconds, tick.seconds});
+    counts.push_back(1);
+  }
+  std::vector<RecordedRide> out;
+  for (size_t i = 0; i < rides.size(); ++i) {
+    if (counts[i] >= 2 && rides[i].last > rides[i].first) out.push_back(rides[i]);
+  }
+  return out;
+}
+
+Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
+                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
+  Recorded out;
+  const std::vector<BodyKey> keys = KeysOfBody(recording.car);
+  if (keys.size() < 2) return out;
+  const int fps = std::max(1, doc->film().fps);
+  doc->Stop();
+  doc->EditShot(kLabel, kGesture);   // the step is named for the recording, not for the item it adds
+  // The recording's clock where it began, on the samples' clock: the vehicle's first sample was `car_from`
+  // into it. A frame of the film is counted from there; what came in the first moments is from the start.
+  const double began = recording.car.front().seconds - std::max(0.0, recording.car_from);
+  const auto frame_of = [&](double seconds) {
+    const double in = seconds - began;
+    return in < kFromTheStart ? 0 : static_cast<int>(std::lround(in * fps));
+  };
+  // A drive begun with the recording starts the film: the first sample comes a tick or two after the
+  // clock, and those frames would stand as a gap before the bar.
+  out.name = NextRecordingName(doc->shot());
+  out.start = frame_of(recording.car.front().seconds);
+  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car, out.start, out.name);
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
+  // The other vehicles they were in, each with its own drive.
+  for (const RecordedCar& car : recording.other_cars) {
+    const int made = car.samples.size() >= 2 ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version,
+                                                                   car.samples, frame_of(car.samples.front().seconds), out.name)
+                                             : 0;
+    out.cars.push_back(made);
+    if (const Item* vehicle = made ? ItemOf(doc->shot(), made, ItemKind::Vehicle) : nullptr) {
+      out.frames = std::max(out.frames, DrivesEnd(DriveBlocks(*vehicle, fps)));
+    }
+  }
   if (driver) {
     int actor = driver->item;
     const Item* had = ItemOf(doc->shot(), actor, ItemKind::Actor);
@@ -195,32 +276,35 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         made->detail = driver->detail;
       }
     }
-    // What the person did on foot before the vehicle's first sample.
-    std::vector<BodySample> before;
-    if (!recording.car.empty()) {
-      for (const BodySample& sample : recording.body) {
-        if (sample.seconds < recording.car.front().seconds) before.push_back(sample);
+    // Each time they were in a vehicle, and what they did on foot before, between and after.
+    std::vector<RecordedRide> spans = RecordedRides(recording);
+    std::vector<Ride> rides;
+    std::vector<std::vector<BodySample>> on_foot(spans.size() + 1);   // before each ride, and after the last
+    for (const BodySample& sample : recording.body) {
+      size_t part = 0;
+      bool riding = false;
+      for (const RecordedRide& span : spans) {
+        if (sample.seconds >= span.first && sample.seconds <= span.last) riding = true;
+        if (sample.seconds > span.last) ++part;
       }
+      if (!riding) on_foot[part].push_back(sample);
     }
-    // And after its last: they got out, and what they did on foot then. The frame they were out at counts
-    // on the recording's clock (the vehicle's first sample was `car_from` into it).
-    std::vector<BodySample> after;
-    if (!recording.car.empty()) {
-      for (const BodySample& sample : recording.body) {
-        if (sample.seconds > recording.car.back().seconds) after.push_back(sample);
-      }
+    for (size_t i = 0; i < spans.size(); ++i) {
+      const int vehicle = spans[i].car < 0 ? item : out.cars[static_cast<size_t>(spans[i].car)];
+      Ride ride;
+      ride.vehicle = vehicle;
+      ride.seat = 0;
+      ride.from = frame_of(spans[i].first);
+      // Out at the first moment they were seen on foot after it; never out of the last at the end.
+      const std::vector<BodySample>& after = on_foot[i + 1];
+      ride.until = after.empty() ? -1 : frame_of(after.front().seconds);
+      if (ride.until <= ride.from) ride.until = -1;
+      if (vehicle == 0) continue;   // a vehicle the director has not
+      if (!rides.empty() && (rides.back().until < 0 || ride.from < rides.back().until)) break;
+      rides.push_back(ride);
     }
-    const int out_at = after.empty() ? -1
-                                     : static_cast<int>(std::lround((after.front().seconds - recording.car.front().seconds + recording.car_from) * fps));
-    std::vector<BodyKey> walked = WalkedKeys(before);
-    std::vector<BodyKey> walked_on = WalkedKeys(after);
-    if (const int other = RiderOn(doc->shot(), item, 0, actor); other != 0) {
-      if (Item* edit = doc->EditItem(other, kLabel, kGesture)) {
-        edit->rides = edit->seat = edit->rides_from = 0;
-        edit->rides_until = -1;
-      }
-    }
-    const int start = out.start;
+    for (const Ride& ride : rides) ClearTheSeat(doc, ride.vehicle, ride.seat, actor);
+    const std::vector<BodySample>& before = on_foot.front();
     if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
       // He stands where the person began on foot; with nothing of that, where the vehicle does.
       const BodyKey& first = keys.front();
@@ -231,27 +315,23 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->hidden = false;
       edit->outfit = std::max(0, recording.outfit);
       edit->walks.clear();
-      if (!walked.empty()) {
+      // On foot before the first ride: from the film's start; after each, from the frame he is out at.
+      for (size_t i = 0; i <= rides.size(); ++i) {
+        if (i > 0 && rides[i - 1].until < 0) break;
+        const std::vector<BodySample>& part = on_foot[i];
+        std::vector<BodyKey> walked = WalkedKeys(part);
+        if (walked.empty()) continue;
         Walk walk;
-        walk.start = 0;
-        walk.name = out.name;   // one recording: the walk and the drive have its name
+        walk.start = i == 0 ? 0 : rides[i - 1].until;
+        walk.name = out.name;   // one recording: the walks and the drives have its name
         walk.take = std::move(walked);
-        walk.jumps = JumpsOfBody(before);
+        walk.jumps = JumpsOfBody(part);
         edit->walks.push_back(std::move(walk));
       }
-      edit->rides = item;
-      edit->seat = 0;
-      edit->rides_from = start;
-      // Out of it before the recording ended: out at that frame, and on from there as they went.
-      edit->rides_until = out_at > start ? out_at : -1;
-      if (edit->rides_until >= 0 && !walked_on.empty()) {
-        Walk walk;
-        walk.start = edit->rides_until;
-        walk.name = out.name;
-        walk.take = std::move(walked_on);
-        walk.jumps = JumpsOfBody(after);
-        edit->walks.push_back(std::move(walk));
-      }
+      edit->rides = edit->seat = edit->rides_from = 0;
+      edit->rides_until = -1;
+      edit->later_rides = rides;
+      SettleRides(edit);
     }
     out.driver = actor;
   }

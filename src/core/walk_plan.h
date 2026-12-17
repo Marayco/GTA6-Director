@@ -112,14 +112,18 @@ struct WalkBlock {
 // there or later sets off from the door, `place` facing `heading` (radians) when `placed` (the host knows
 // where the vehicle is then: core/ride.h RideRestart), else from its own first point; a take from its own
 // first key (it was recorded where he got out: plays where it was). Until that walk, from `frame` on, he
-// stands where it sets off; with none, at `place`.
-struct WalkRestart {
+// stands where it sets off; with none, at `place`. Out again after a later ride (Item::later_rides): the
+// same from each frame in `later`, in their order.
+struct WalkExit {
   int frame = -1;
   bool placed = false;
   WalkPoint place{};
   float heading = 0;
 };
-// The restart an actor's own ride gives, without the place (that needs the vehicle's track).
+struct WalkRestart : WalkExit {
+  std::vector<WalkExit> later;
+};
+// The restart an actor's own rides give, without the places (those need the vehicles' tracks).
 WalkRestart RestartOf(const Item& item);
 
 // Each of an actor's walks (in the order of their starts), each setting off where the one before

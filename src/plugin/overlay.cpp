@@ -185,6 +185,8 @@ struct Renderer {
   UINT sized_width = 0;
   UINT sized_height = 0;
   UINT sized_dpi = 0;
+  LONG sized_client_width = 0;   // and the window's picture on the screen (the frame shown smaller in a window)
+  LONG sized_client_height = 0;
   ULONGLONG sized_at = 0;
   // The keyboard, as last read: for edges, and to repeat a held key's character.
   bool down[256] = {};
@@ -758,17 +760,43 @@ bool Drain(Renderer& r) {
 // DPI have held still for kScaleRestMs and no side or title bar of the window is being dragged: a
 // drag across sizes or screens makes them once, where it ends, rather than at every step of the
 // scale it passes. True when they were made.
+//
+// The game under Vodka keeps its frame's size when its window is made smaller (game_window.cpp: out of full
+// screen it is 1280x720 and the frame stays 1920x1080, shrunk into it): the editor is then drawn at the
+// scale the window's own size would have, made larger in the frame by as much as the frame is made smaller
+// on the screen, so that it looks the same size in a window as on the whole screen.
 bool FollowScale(Renderer& r) {
   const ULONGLONG now = GetTickCount64();
   const UINT dpi = WindowDpi(r.window);
-  if (r.width != r.sized_width || r.height != r.sized_height || dpi != r.sized_dpi) {
+  RECT client{};
+  LONG shown_width = static_cast<LONG>(r.width);
+  LONG shown_height = static_cast<LONG>(r.height);
+  if (r.window && GetClientRect(r.window, &client) && client.right > 0 && client.bottom > 0) {
+    shown_width = client.right;
+    shown_height = client.bottom;
+  } else if (r.sized_client_width > 0) {
+    shown_width = r.sized_client_width;   // minimised: as it was
+    shown_height = r.sized_client_height;
+  }
+  if (r.width != r.sized_width || r.height != r.sized_height || dpi != r.sized_dpi || shown_width != r.sized_client_width ||
+      shown_height != r.sized_client_height) {
     r.sized_width = r.width;
     r.sized_height = r.height;
     r.sized_dpi = dpi;
+    r.sized_client_width = shown_width;
+    r.sized_client_height = shown_height;
     r.sized_at = now;
     g_dpi.store(dpi);
   }
-  const float wanted = WantedScale(r.width, r.height, dpi);
+  float wanted = WantedScale(r.width, r.height, dpi);
+  if (shown_width > 0 && shown_height > 0 && (shown_width != static_cast<LONG>(r.width) || shown_height != static_cast<LONG>(r.height))) {
+    const float shrunk = std::min(static_cast<float>(shown_width) / static_cast<float>(r.width),
+                                  static_cast<float>(shown_height) / static_cast<float>(r.height));
+    if (shrunk > 0.05f) {
+      wanted = WantedScale(static_cast<UINT>(shown_width), static_cast<UINT>(shown_height), dpi) / shrunk;
+      wanted = std::round(wanted * 100.0f) / 100.0f;   // a size a pixel apart is not another scale
+    }
+  }
   if (wanted == r.scale || now - r.sized_at < kScaleRestMs) return false;
   Drain(r);
   ImGui_ImplDX12_InvalidateDeviceObjects();   // the font texture among them

@@ -44,5 +44,7 @@ std::vector<int> StarredFirst(const std::vector<int>& rows, Starred starred) {
 // The people starred until the person stars or takes the star of anyone (Settings::cast_stars_set): the
 // group of the city's soldiers in data/peds.txt.
 inline constexpr char kStarredCastGroup[] = "Military & Coast Guard";
+// A list's filter for its starred rows only, in place of a group's name (no group is called so).
+inline constexpr char kStarredGroup[] = "*starred";
 
 }  // namespace gta6d
