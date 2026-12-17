@@ -36,6 +36,15 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
+// The gun, each as Kerosene's src calls it.
+constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
+constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
+constexpr uint64_t kGetPlayerIndex = 0x26A8372BB81C7A4Full;         // (): game.cpp
+constexpr uint64_t kIsPlayerFreeAiming = 0xB41E31626C906982ull;     // (player): engine_vicehook.cpp
+constexpr uint64_t kGetEntityPlayerIsFreeAimingAt = 0xF47CF152597E83EEull;   // (player, out*): game.cpp
+constexpr uint64_t kShootSingleBulletBetweenCoords = 0x389F90D37989AB34ull;  // (from, to, damage, true, weapon, owner, true, 300, false)
+constexpr uint64_t kSetEntityHealth = 0x742054EA53D89812ull;        // (entity, value, source, false, false): weapons.cpp
+constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;    // (ped, weapon, true, 0, false, false, 0), as plugin/arms.cpp
 // The water's surface over a place, as Kerosene's src/teleport.cpp (waterAt) reads it: (place, out*) -> found.
 constexpr uint64_t kGetWaterHeightNoWaves = 0x5D9D3FC0230C96F5ull;
 // A vehicle's mod items: Kerosene's src/vehpresets.cpp (_GET_MOD_ITEMS_ON_VEHICLE) and src/vehshop.cpp.
@@ -422,6 +431,46 @@ bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, 
 
 void Jump(const Entity& ped) {
   if (ped.valid()) Call(id::kTaskJump, Args().E(ped).B(true));
+}
+
+uint32_t HeldWeapon(const Entity& ped) {
+  if (!ped.valid()) return 0;
+  alignas(16) uint64_t out[2] = {};
+  Call(id::kGetCurrentPedWeapon, Args().E(ped).U(reinterpret_cast<uint64_t>(out)).I(0).B(false));
+  return static_cast<uint32_t>(out[0]);
+}
+
+bool Shooting(const Entity& ped) { return ped.valid() && Call(id::kIsPedShooting, Args().E(ped)).Bool(); }
+
+bool FreeAiming() {
+  const int player = Call(id::kGetPlayerIndex).Int();
+  return Call(id::kIsPlayerFreeAiming, Args().I(player)).Bool();
+}
+
+Entity AimedAt() {
+  const int player = Call(id::kGetPlayerIndex).Int();
+  alignas(16) uint64_t out[2] = {};
+  if (!Call(id::kGetEntityPlayerIsFreeAimingAt, Args().I(player).U(reinterpret_cast<uint64_t>(out))).Bool()) return Entity{};
+  return Entity{out[0], out[1]};
+}
+
+void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner) {
+  Call(id::kShootSingleBulletBetweenCoords,
+       Args().V(ToGame(from)).V(ToGame(to)).I(damage).B(true).U(weapon).E(owner).B(true).F(300.0f).B(false));
+}
+
+void Kill(const Entity& ped, const Entity& by) {
+  if (!ped.valid()) return;
+  Call(id::kSetEntityInvincible, Args().E(ped).B(false));
+  Call(id::kSetEntityHealth, Args().E(ped).I(0).E(by).B(false).B(false));
+}
+
+void HoldWeapon(const Entity& ped, uint32_t weapon) {
+  if (ped.valid()) Call(id::kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
+}
+
+void Invincible(const Entity& entity, bool safe) {
+  if (entity.valid()) Call(id::kSetEntityInvincible, Args().E(entity).B(safe));
 }
 
 uint64_t ModelOf(const Entity& entity) {

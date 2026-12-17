@@ -46,6 +46,10 @@ struct Recording {
   // recording (on the clock of `body`). Two or more make a player view, a camera of the film in the same undo
   // step (core/film.h PlayedView).
   std::vector<PlayedView> views;
+  // What the person's character did with a weapon, a sample each tick on foot (core/gunplay.h), seconds from the
+  // recording's start as `others`' are: the actor that plays the character holds, aims and fires as they did,
+  // and those of `others` who died (OtherTrack::died) die at that moment in the film.
+  std::vector<GunSample> gun;
 };
 
 // Whether it is a drive: the person was in a vehicle at some time in it. Else it is their walk.

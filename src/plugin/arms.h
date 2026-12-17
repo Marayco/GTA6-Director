@@ -28,8 +28,9 @@ const std::vector<std::string>& List();
 // On the script thread, every tick, for each ped that is to hold something or was told to before:
 // `wish` is the weapon's hash, or 0 for empty hands. The weapon is given once (again when the ped
 // is found without it), then put in its hands. `key` is the caller's number for the ped's part (the
-// film's actor); a new ped under the same key starts anew.
-void Keep(int key, const natives::Entity& ped, uint32_t wish);
+// film's actor); a new ped under the same key starts anew. `carry`, with empty hands: a weapon it is to have on
+// it, given and not drawn (it draws it later in the film: a recording's gun, core/gunplay.h).
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0);
 // The part is gone (its actor left the film, its ped went).
 void Forget(int key);
 // Once a tick, before the parts are kept.

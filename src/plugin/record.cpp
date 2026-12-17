@@ -32,6 +32,9 @@ double Seconds() {
   return static_cast<double>(now.QuadPart) / frequency;
 }
 
+// How far the line from the camera is followed for where an aim or a shot went, metres.
+constexpr float kAimReach = 200.0f;
+
 uint64_t g_looks = 0;   // ticks the others were followed in: the game's lists are read every fifth
 
 // On the script thread: the others around the person (Other). Every fifth tick the game's lists of what is
@@ -112,6 +115,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       sample.turn[2] = heading;
       sample.seated = game::VehicleOf(entity).valid();
       sample.jumping = !sample.seated && game::Jumping(entity);
+      sample.dead = game::Down(entity);
     }
     read.emplace_back(i, sample);
   }
@@ -146,12 +150,35 @@ void Step(float) {
   // are the player view.
   game::View view;
   const bool view_read = game::RenderedView(&view);
+  // The gun, on foot: what is in the hand, the aim and the shots; while aiming or shooting, whom at and where
+  // the line from the camera met the world.
+  GunTick gun;
+  const bool gun_read = body_read && !car.car.valid();
+  if (gun_read) {
+    gun.seconds = now;
+    gun.weapon = game::HeldWeapon(player);
+    gun.aiming = game::FreeAiming();
+    gun.shooting = game::Shooting(player);
+    if (gun.aiming || gun.shooting) {
+      gun.target = game::AimedAt();
+      if (view_read) {
+        const float cos_pitch = std::cos(view.pitch);
+        const float ahead[3] = {-std::sin(view.yaw) * cos_pitch, std::sin(view.pitch), -std::cos(view.yaw) * cos_pitch};
+        const float far_end[3] = {view.position[0] + ahead[0] * kAimReach, view.position[1] + ahead[1] * kAimReach,
+                                  view.position[2] + ahead[2] * kAimReach};
+        uint64_t struck[2] = {};
+        gun.has_at = game::Probe(view.position, far_end, gun.at, player, game::kProbeAll, struck);
+        if (!gun.target.valid() && gun.has_at && (struck[0] || struck[1])) gun.target = natives::Entity{struck[0], struck[1]};
+      }
+    }
+  }
   // One of the director's own vehicles is held where the film has it, frozen, its engine off for good: the
   // person in its seat could not drive it. The film's keeper does not run while a recording does (it is the
   // flight's), so it is let go here, once (2026-12-16: a second recording with the same car went 0.0 m).
   const uint64_t fleet = car.car.valid() ? vehicles::IdOf(car.car) : 0;
   bool let_go = false;
   double jumped_at = -1;   // seconds into the recording a jump began in this tick
+  double shot_at = -1;     // and a shot
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
@@ -172,9 +199,17 @@ void Step(float) {
       g_played.has_view = true;
     }
     if (view_read && (g_played.views.empty() || now > g_played.views.back().seconds)) g_played.views.push_back({now, view});
+    if (gun_read) {
+      if (gun.shooting && (g_played.gun.empty() || !g_played.gun.back().shooting)) shot_at = now - g_played.began;
+      g_played.gun.push_back(gun);
+    }
   }
   if (let_go) vehicles::Release(fleet);
   if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);
+  if (shot_at >= 0) {
+    log::Line("record: a shot %.2f s in, weapon 0x%08X, aimed at %s, the line met %s", shot_at, gun.weapon,
+              gun.target.valid() ? "someone" : "nobody", gun.has_at ? "the world" : "nothing");
+  }
   if (player.valid()) FollowOthers(player, car.car, now);
 }
 

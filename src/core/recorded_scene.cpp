@@ -61,18 +61,41 @@ std::vector<BodySample> PlayablePart(const OtherTrack& track) {
   return best;
 }
 
-std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path) {
+std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
+                                  const std::vector<GunSample>& gun) {
   std::vector<KeptOther> all;
+  std::vector<bool> first;   // in the order of `all`
   for (const OtherTrack& track : tracks) {
     if (track.kit.empty()) continue;
     KeptOther kept;
     kept.track = &track;
-    kept.part = PlayablePart(track);
+    if (!track.vehicle && track.died >= 0) {
+      // What it walked until it died: after that it lies where it fell.
+      OtherTrack alive = track;
+      alive.samples.erase(std::remove_if(alive.samples.begin(), alive.samples.end(),
+                                         [&](const OtherSample& sample) { return sample.body.seconds > track.died; }),
+                          alive.samples.end());
+      kept.part = PlayablePart(alive);
+    } else {
+      kept.part = PlayablePart(track);
+    }
     if (kept.part.empty()) continue;
     kept.nearest = Nearest(kept.part, path);
+    const bool shot = track.key >= 0 && std::any_of(gun.begin(), gun.end(), [&](const GunSample& sample) {
+                        return sample.target == track.key && (sample.aiming || sample.shooting);
+                      });
+    first.push_back(!track.vehicle && (shot || track.died >= 0));
     all.push_back(std::move(kept));
   }
-  std::stable_sort(all.begin(), all.end(), [](const KeptOther& a, const KeptOther& b) { return a.nearest < b.nearest; });
+  std::vector<size_t> order(all.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if (first[a] != first[b]) return static_cast<bool>(first[a]);
+    return all[a].nearest < all[b].nearest;
+  });
+  std::vector<KeptOther> sorted;
+  for (const size_t i : order) sorted.push_back(std::move(all[i]));
+  all = std::move(sorted);
   std::vector<KeptOther> out;
   int vehicles = 0, people = 0;
   for (KeptOther& kept : all) {
@@ -98,7 +121,9 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
     return false;
   }
   if (item.kind == ItemKind::Actor) {
-    for (const WalkBlock& block : WalkBlocksOf(item, fps, gaits)) {
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, gaits);
+    if (item.dies_at >= 0 && !blocks.empty()) return frame >= blocks.front().start;   // and lies where it fell
+    for (const WalkBlock& block : blocks) {
       if (frame >= block.start && frame <= block.start + block.frames) return true;
     }
     return false;

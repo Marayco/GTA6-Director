@@ -170,6 +170,46 @@ Value PartsValue(const std::vector<VehiclePart>& parts) {
   return list;
 }
 
+// A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
+// target, x, y, z]; its shots, [frame, target, x, y, z]. Only what it has is written.
+Value GunValue(const Gunplay& gun) {
+  Value out = Value::Object();
+  if (!gun.held.empty()) {
+    Value held = Value::Array();
+    for (const GunHeld& one : gun.held) {
+      Value pair = Value::Array();
+      pair.Push(Value::Number(one.frame));
+      pair.Push(Value::Number(static_cast<double>(one.weapon)));
+      held.Push(std::move(pair));
+    }
+    out.Set("held", std::move(held));
+  }
+  if (!gun.aims.empty()) {
+    Value aims = Value::Array();
+    for (const GunAim& aim : gun.aims) {
+      Value one = Value::Array();
+      one.Push(Value::Number(aim.from));
+      one.Push(Value::Number(aim.until));
+      one.Push(Value::Number(aim.target));
+      for (const float at : aim.at) one.Push(Value::Number(at));
+      aims.Push(std::move(one));
+    }
+    out.Set("aims", std::move(aims));
+  }
+  if (!gun.shots.empty()) {
+    Value shots = Value::Array();
+    for (const GunShot& shot : gun.shots) {
+      Value one = Value::Array();
+      one.Push(Value::Number(shot.frame));
+      one.Push(Value::Number(shot.target));
+      for (const float at : shot.at) one.Push(Value::Number(at));
+      shots.Push(std::move(one));
+    }
+    out.Set("shots", std::move(shots));
+  }
+  return out;
+}
+
 // A player view's moments (Item::played), each [frame, x, y, z, yaw, pitch, roll, fov].
 Value PlayedValue(const std::vector<PlayedView>& played) {
   Value list = Value::Array();
@@ -286,6 +326,12 @@ Value ItemValue(const Item& item) {
     }
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
+    // And only one that plays a recording's gun, or is shot dead in one.
+    if (!item.gun.empty()) out.Set("gun", GunValue(item.gun));
+    if (item.dies_at >= 0) {
+      out.Set("dies_at", Value::Number(item.dies_at));
+      if (item.killed_by > 0) out.Set("killed_by", Value::Number(item.killed_by));
+    }
   }
   out.Set("kit", Value::String(item.kit));
   // Only an item that has walks writes them: a film without any is written as before walks were.
@@ -564,6 +610,53 @@ bool HashOf(const Value& value, uint32_t* hash) {
   return true;
 }
 
+// `count` finite numbers, or false.
+bool NumbersOf(const Value& entry, size_t count, double* numbers) {
+  if (!entry.is_array() || entry.items().size() != count) return false;
+  for (size_t i = 0; i < count; ++i) {
+    const Value& number = entry.items()[i];
+    if (!number.is_number() || !std::isfinite(number.as_number())) return false;
+    numbers[i] = number.as_number();
+  }
+  return true;
+}
+
+// A recording's gun: whole frames from 0, in order (a held weapon after the one before, an aim after the one
+// before ends, a shot not before the one before), weapons as hashes (0 nothing), targets items or 0; anything
+// else is left out.
+void ReadGun(const Value& object, Item* item) {
+  const Value* gun = object.Find("gun");
+  if (!gun || !gun->is_object()) return;
+  const auto whole = [](double n, double least) { return n >= least && n <= 2147483647.0 && n == std::floor(n); };
+  for (const Value& entry : ListField(*gun, "held")) {
+    double n[2] = {};
+    if (!NumbersOf(entry, 2, n) || !whole(n[0], 0) || !(n[1] >= 0 && n[1] <= 4294967295.0 && n[1] == std::floor(n[1]))) continue;
+    if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
+    item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
+  }
+  for (const Value& entry : ListField(*gun, "aims")) {
+    double n[6] = {};
+    if (!NumbersOf(entry, 6, n) || !whole(n[0], 0) || !whole(n[1], n[0]) || !whole(n[2], 0)) continue;
+    if (!item->gun.aims.empty() && n[0] <= item->gun.aims.back().until) continue;
+    GunAim aim;
+    aim.from = static_cast<int>(n[0]);
+    aim.until = static_cast<int>(n[1]);
+    aim.target = static_cast<int>(n[2]);
+    for (int i = 0; i < 3; ++i) aim.at[i] = static_cast<float>(n[3 + i]);
+    item->gun.aims.push_back(aim);
+  }
+  for (const Value& entry : ListField(*gun, "shots")) {
+    double n[5] = {};
+    if (!NumbersOf(entry, 5, n) || !whole(n[0], 0) || !whole(n[1], 0)) continue;
+    if (!item->gun.shots.empty() && n[0] < item->gun.shots.back().frame) continue;
+    GunShot shot;
+    shot.frame = static_cast<int>(n[0]);
+    shot.target = static_cast<int>(n[1]);
+    for (int i = 0; i < 3; ++i) shot.at[i] = static_cast<float>(n[2 + i]);
+    item->gun.shots.push_back(shot);
+  }
+}
+
 // A player view's moments: eight finite numbers each, in the order of their frames (one not after the one before
 // it is left out), a lens between 1 and 179 degrees.
 void ReadPlayed(const Value& object, Item* item) {
@@ -729,6 +822,9 @@ void ReadItem(const Value& object, Item* item) {
       for (int i = 0; i < 3; ++i) item->aim_point[i] = ToFloat(&aim_pt[static_cast<size_t>(i)], 0.0f);
     }
     item->weapon = TextField(object, "weapon");
+    ReadGun(object, item);
+    item->dies_at = std::max(-1, IntField(object, "dies_at", -1));
+    item->killed_by = item->dies_at >= 0 ? std::max(0, IntField(object, "killed_by", 0)) : 0;
   }
   item->kit = TextField(object, "kit");
   ReadWalks(object, item);

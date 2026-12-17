@@ -266,7 +266,7 @@ bool StartRecording(std::string* error) {
   }
   // The film stops, the world runs at its own speed and the person's character is drawn again; the
   // flight gives the input back, and the game has its own camera and the player again.
-  director::FlightEnded();
+  director::FlightEnded(true);
   fly::Stop();
   game_input::Block(false);
   g_on.store(false);

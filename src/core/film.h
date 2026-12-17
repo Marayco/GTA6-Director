@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/drive.h"
+#include "core/gunplay.h"
 #include "core/key_ease.h"
 #include "core/look_track.h"
 #include "core/vehicle_cue.h"
@@ -175,6 +176,14 @@ struct Item {
   // MG/M250/M250_Ability", core/weapon_names.h). The host hands it to his soldier in place of what
   // his kit gave him, again whenever the soldier is made anew (plugin/weapons.h). Empty: his kit's.
   std::string weapon;
+  // What an actor that plays the person's character did with a weapon in a recording (core/gunplay.h): what it
+  // held from which frame, when it aimed and at whom, its shots. With a weapon in it, it holds that in place of
+  // `weapon`. Only a game whose people carry weapons uses it (GTA VI).
+  Gunplay gun;
+  // The frame an actor is shot dead at (one of the people the person killed in a recording), and the actor who
+  // shot it (an item of the shot; 0: nobody known). Below 0: it lives. Dead it lies where it fell, to the end.
+  int dies_at = -1;
+  int killed_by = 0;
   // An actor's walks, in the order of their starts and never overlapping (core/walk_plan.h
   // SettleWalks). Where he stands at any time follows from them and his mark (StandAt).
   std::vector<Walk> walks;

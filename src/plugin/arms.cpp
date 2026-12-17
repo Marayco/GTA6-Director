@@ -28,6 +28,7 @@ struct Part {
   uint32_t ticket = 0;      // the give that runs (plugin/spawn.h)
   int gives = 0;
   uint64_t given_at = 0;
+  uint32_t carried = 0;     // the weapon it was last found to have on it with empty hands (Keep's `carry`)
   std::string problem;
 };
 
@@ -79,7 +80,7 @@ bool Carries(const natives::Entity& ped, uint32_t weapon) {
   return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -100,35 +101,38 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish) {
       changed = true;
     }
   }
-  if (part.wish != wish) {
-    part.wish = wish;
+  // What it must have on it: what it holds, or with empty hands what it draws later.
+  const uint32_t need = wish != 0 ? wish : carry;
+  if (part.wish != need) {
+    part.wish = need;
     part.gives = 0;
     part.given_at = 0;
     part.problem.clear();
     changed = true;
   }
-  if (wish == part.held) {
+  if (wish == part.held && (need == 0 || wish != 0 || part.carried == need)) {
     if (changed) Tell();
     return;
   }
-  if (wish == 0) {
+  if (wish == 0 && (need == 0 || Carries(ped, need))) {
     Hold(ped, kUnarmed);
     part.held = 0;
+    part.carried = need;
     Tell();
     return;
   }
-  if (!Carries(ped, wish)) {
+  if (!Carries(ped, need)) {
     if (part.gives >= kMostGives) {
       if (part.problem.empty()) {
         part.problem = "the game did not put it on the ped";
-        log::Line("arms: part %d does not carry 0x%08X after %d gives", key, wish, part.gives);
+        log::Line("arms: part %d does not carry 0x%08X after %d gives", key, need, part.gives);
         changed = true;
       }
     } else if (now - part.given_at >= kGiveAgainMs && !spawn::Busy()) {
       // Where there is room first; then in the place of one of its kind, which is removed, not
       // dropped (Kerosene's order: nothing lands on the ground and no weapon is thrown away).
       std::string error;
-      part.ticket = spawn::AskItem(ped, wish, 1, part.gives == 0 ? spawn::Fit::kKeep : spawn::Fit::kSwapRemove, &error);
+      part.ticket = spawn::AskItem(ped, need, 1, part.gives == 0 ? spawn::Fit::kKeep : spawn::Fit::kSwapRemove, &error);
       part.given_at = now;
       ++part.gives;
       if (!part.ticket) part.problem = error;
@@ -137,8 +141,9 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish) {
     if (changed) Tell();
     return;
   }
-  Hold(ped, wish);
+  Hold(ped, wish != 0 ? wish : kUnarmed);
   part.held = wish;
+  part.carried = need;
   part.problem.clear();
   Tell();
 }

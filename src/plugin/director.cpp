@@ -431,6 +431,15 @@ struct Lease {
   DWORD ride_since = 0;
   std::string seat_problem;
   bool put_away = false;
+  // A recording's gun (KeepGuns, core/gunplay.h): in an aim at someone it is held where the film has it and the
+  // game fights that one (TASK_COMBAT_PED; `fight_told` once it was told, the tick after it was put there);
+  // the aim; the film's frame at the last tick, for the shots it plays through. `dead`: shot dead at its frame
+  // (Item::dies_at), left lying where it fell.
+  bool fighting = false;
+  bool fight_told = false;
+  int fight_aim = -1;
+  double gun_frame = -1;
+  bool dead = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
 // How many seats the cabin of a vehicle model has, once a ped has been tried on its places (KeepSeats);
@@ -463,6 +472,23 @@ Standing StandingOf(const Item& item) {
   const Stand stand = StandOf(item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits(), &restart);
   for (int i = 0; i < 3; ++i) standing.place[i] = stand.position[i];
   standing.heading = stand.heading;
+  // In an aim of a recording's gun it faces whom the person aimed at, or where their aim went (core/gunplay.h).
+  const int aim = AimAt(item.gun, g_doc->scene_time());
+  if (aim >= 0) {
+    const GunAim& now = item.gun.aims[static_cast<size_t>(aim)];
+    float at[3] = {now.at[0], now.at[1], now.at[2]};
+    bool known = at[0] != 0 || at[1] != 0 || at[2] != 0;
+    const auto lease = now.target > 0 ? g_leases.find(now.target) : g_leases.end();
+    actors::Actor target;
+    // Where the actors' step last read it (this is also called off the script thread: no native here).
+    if (lease != g_leases.end() && actors::Find(lease->second.actor, &target) && target.there) {
+      std::memcpy(at, target.position, sizeof(at));
+      known = true;
+    }
+    const float x = at[0] - standing.place[0];
+    const float z = at[2] - standing.place[2];
+    if (known && x * x + z * z > 0.25f) standing.heading = std::atan2(-x, -z);
+  }
   return standing;
 }
 
@@ -642,6 +668,8 @@ void KeepCast() {
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
     if (lease.ride != Lease::Ride::None || lease.put_away) continue;
+    // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns).
+    if (lease.fighting || lease.dead) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
     if (g_walk_follower.Walking(item.id)) continue;
     const Standing stands = StandingOf(item);
@@ -1880,6 +1908,9 @@ void KeepWorld() {
   if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
     if (g_player_hidden && g_hidden_ped.valid() && g_hidden_ped != player && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     game::Ghost(player, hide);
+    // A weapon left drawn keeps the game's ammo count and crosshair in the picture, and in stills and videos
+    // (seen 2026-12-16 after a recording with a pistol): put away.
+    if (hide) game::HoldWeapon(player, kUnarmedWeapon);
     g_player_hidden = hide;
     g_hidden_ped = hide ? player : natives::Entity{};
   }
@@ -1895,7 +1926,7 @@ void KeepOutfits() {
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
-    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (!item || lease.dead || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     if (lease.outfits < 0) lease.outfits = std::max(0, looks::Count(actor.ped, nullptr));
     const int wish = std::min(item->outfit, lease.outfits);
     if (wish == lease.outfit_told) continue;
@@ -1939,6 +1970,15 @@ constexpr uint64_t kTaskCower = 0x716F71EAC14E0161ull;               // (ped, -1
 constexpr uint64_t kTaskFleePed = 0x9202831602BAE8A5ull;             // (ped, from whom, 100, -1 for good)
 constexpr uint64_t kTaskIntimidated = 0xE88E5D776CC533E5ull;         // (ped, by whom, 0, true, false, false, false, false)
 constexpr uint64_t kTaskKnockedOut = 0xF5B6A5D706FBD80Full;          // (ped, -1 for good, false)
+// A recording's fight (KeepGuns), as Kerosene sets a ped's combat style (engine_vicehook.cpp `combat::apply`,
+// this build's ids from its builds/b1794606036.h).
+constexpr uint64_t kSetPedCombatMovement = 0x65042FA8B2635EFFull;    // (ped, 0 stationary)
+constexpr uint64_t kSetPedCombatAttributes = 0xF86A1FE660886B8Cull;  // (ped, flag, on)
+constexpr int kCombatAlwaysFight = 7;
+constexpr int kCombatCanCharge = 16;
+constexpr int kCombatCanChaseOnFoot = 17;
+constexpr int kCombatDisableFlee = 43;
+constexpr int kCombatUseCover = 102;
 constexpr uint64_t kTaskTurnPedToFaceEntity = 0xEEACAC53A52DC2BFull; // (ped, whom, -1 for good, 0, 0, 0)
 
 void TellPart(DuoPart part, const natives::Entity& ped, const natives::Entity& other) {
@@ -2267,8 +2307,9 @@ void KeepWalks() {
   const double time = g_doc->scene_time();
   const auto ped_of = [](int item) -> uint64_t {
     const auto lease = g_leases.find(item);
-    // In an act with another (KeepActs) it is not walked.
+    // In an act with another (KeepActs) it is not walked, nor while it fights in an aim or lies dead (KeepGuns).
     if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
+    if (lease->second.fighting || lease->second.dead) return 0;
     // Nor in a vehicle's seat, or getting into it (KeepSeats).
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away) return 0;
     return lease->second.actor;
@@ -2348,6 +2389,181 @@ void KeepWalks() {
   }
 }
 
+// --- a recording's gun (core/gunplay.h) ------------------------------------------------------------
+
+// The film playing on by more frames than this is the playhead put there: no shot is fired for it.
+constexpr double kShotPlayedWithin = 30;
+// An aim the person went further than this during (metres) is fired with bullets alone: the game's fight holds
+// the shooter where it stands.
+constexpr float kAimStill = 1.5f;
+// Where a ped's weapon is, from its middle (game::Where): up, and on toward what it fires at (metres); and its
+// chest.
+constexpr float kHandUp = 0.35f;
+constexpr float kHandAhead = 0.45f;
+constexpr float kChestUp = 0.3f;
+
+// A ped's chest, where it is now. False when the game says nothing.
+bool ChestOf(const natives::Entity& ped, float at[3]) {
+  if (!game::Where(ped, at, nullptr)) return false;
+  at[1] += kChestUp;
+  return true;
+}
+
+// Where a shot from `ped` toward `to` leaves its weapon.
+bool HandOf(const natives::Entity& ped, const float to[3], float at[3]) {
+  if (!game::Where(ped, at, nullptr)) return false;
+  const float x = to[0] - at[0];
+  const float z = to[2] - at[2];
+  const float flat = std::sqrt(x * x + z * z);
+  at[1] += kHandUp;
+  if (flat > 0.01f) {
+    at[0] += x / flat * kHandAhead;
+    at[2] += z / flat * kHandAhead;
+  }
+  return true;
+}
+
+// The ped of an actor of the film that is there, dead or alive; invalid when not.
+natives::Entity PedThere(int item) {
+  const auto lease = g_leases.find(item);
+  actors::Actor actor;
+  if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) return {};
+  return actor.ped;
+}
+
+// The ped of an actor of the film that is there, alive; invalid when not.
+natives::Entity LivingPed(int item) {
+  const auto lease = g_leases.find(item);
+  if (lease == g_leases.end() || lease->second.dead) return {};
+  return PedThere(item);
+}
+
+// On the script thread: a recording's gun. One the person shot dead (Item::dies_at) is killed at its frame: as
+// the film plays through it, by a shot from its killer's weapon; put past it, where it stands; and put back
+// before it, it is made again, alive. Until then nothing hurts it. An actor with a gun (Item::gun), while the
+// film plays (or is made into a video) and the world is not frozen: in an aim at someone it stood still for, it
+// is held where the film has it, facing them, and the game fights them with the weapon in its hand (the game's
+// own aim, shots and reloads); its other shots are bullets of that weapon
+// from its hand to where the person's went, as the film plays through them.
+void KeepGuns() {
+  using natives::Args;
+  using natives::Call;
+  const int fps = std::max(1, g_doc->film().fps);
+  const GaitTable gaits = MeasuredGaits();
+  const bool acting = !WorldStands() && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const double frame = g_doc->scene_time();
+  for (auto it = g_leases.begin(); it != g_leases.end();) {
+    const Item* item = ActorItem(it->first);
+    Lease& lease = it->second;
+    actors::Actor actor;
+    if (!item || item->dies_at < 0 || !actors::Find(lease.actor, &actor) || !actor.there) {
+      lease.dead = false;
+      ++it;
+      continue;
+    }
+    const bool due = DeadAt(item->dies_at, frame);
+    const bool down = game::Down(actor.ped);
+    if (due && !down) {
+      const natives::Entity killer = item->killed_by > 0 ? LivingPed(item->killed_by) : natives::Entity{};
+      game::Kill(actor.ped, killer);
+      // Played through its frame: the shot that killed it, from its killer's weapon.
+      const Item* by = item->killed_by > 0 ? ActorItem(item->killed_by) : nullptr;
+      bool armed = false;
+      const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
+      float chest[3] = {}, hand[3] = {};
+      if (acting && killer.valid() && weapon != 0 && ChestOf(actor.ped, chest) && HandOf(killer, chest, hand)) {
+        game::Bullet(hand, chest, 200, weapon, killer);
+      }
+      lease.dead = true;
+      log::Line("guns: actor %d dies at frame %.0f (%s)", it->first, frame, acting ? "shot" : "put past its death");
+    } else if (due) {
+      lease.dead = true;
+    } else if (down) {
+      // Back before its death: alive again, a new ped where the film has it (KeepCast).
+      log::Line("guns: actor %d is alive again at frame %.0f", it->first, frame);
+      actors::Remove(lease.actor);
+      it = g_leases.erase(it);
+      continue;
+    } else {
+      lease.dead = false;
+      game::Invincible(actor.ped, true);   // a ghost given back can be hurt (game::Ghost)
+    }
+    ++it;
+  }
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
+    const int aim = there && acting ? AimAt(item->gun, frame) : -1;
+    const GunAim* now = aim >= 0 ? &item->gun.aims[static_cast<size_t>(aim)] : nullptr;
+    const natives::Entity target = now && now->target > 0 ? LivingPed(now->target) : natives::Entity{};
+    bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty();
+    if (fight && !lease.fighting) {
+      // Only an aim the person stood for.
+      const WalkRestart restart = RestartNow(*item);
+      const Stand from = StandOf(*item, now->from, fps, gaits, &restart);
+      const Stand until = StandOf(*item, now->until, fps, gaits, &restart);
+      const float moved = std::hypot(until.position[0] - from.position[0], until.position[2] - from.position[2]);
+      fight = moved <= kAimStill;
+    }
+    if (fight && lease.fighting && lease.fight_aim != aim) fight = false;   // the next aim starts anew
+    if (fight && !lease.fighting) {
+      const Standing stands = StandingOf(*item);
+      float at[3] = {};
+      float heading = stands.heading;
+      if (game::Where(target, at, nullptr)) heading = std::atan2(-(at[0] - stands.place[0]), -(at[2] - stands.place[2]));
+      actors::Move(lease.actor, stands.place, heading);
+      std::memcpy(lease.mark, stands.place, sizeof(lease.mark));
+      lease.heading = heading;
+      lease.placed = true;
+      lease.fighting = true;
+      lease.fight_told = false;
+      lease.fight_aim = aim;
+    } else if (fight && !lease.fight_told) {
+      // The tick after it was put there (and its walk halted): the game's fight, from where it stands. Let go: a
+      // frozen ped in a fight holds its weapon low and never raises it (seen 2026-12-16); stationary, it stays.
+      Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
+      game::Freeze(actor.ped, false);
+      Call(kSetPedCombatMovement, Args().E(actor.ped).I(0));
+      Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatUseCover).B(false));
+      Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatCanCharge).B(false));
+      Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatCanChaseOnFoot).B(false));
+      Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatAlwaysFight).B(true));
+      Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatDisableFlee).B(true));
+      Call(kTaskCombatPed, Args().E(actor.ped).E(target).U(0).I(0).I(0).I(0));
+      lease.fight_told = true;
+      log::Line("guns: actor %d fights actor %d (aim %d, frames %d to %d)", item_id, now->target, aim, now->from, now->until);
+    } else if (fight) {
+      game::Freeze(actor.ped, false);   // were it put on its mark again after it was told
+    } else if (!fight && lease.fighting) {
+      if (there) Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
+      lease.fighting = false;
+      lease.fight_told = false;
+      lease.fight_aim = -1;
+      lease.placed = false;   // KeepCast puts it where the film has it
+    }
+    // The shots it plays through that are not the fight's own: bullets from its hand.
+    if (there && acting) {
+      for (const int index : ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin)) {
+        const GunShot& shot = item->gun.shots[static_cast<size_t>(index)];
+        if (lease.fighting && AimAt(item->gun, shot.frame) == lease.fight_aim) continue;
+        bool armed = false;
+        const uint32_t weapon = HeldAt(item->gun, shot.frame, &armed);
+        // At its person (one it shot dead lies there: at the body), else where the person's shot went; a shot at
+        // someone the film has not made has nowhere to go.
+        float to[3] = {shot.at[0], shot.at[1], shot.at[2]};
+        const natives::Entity whom = shot.target > 0 ? PedThere(shot.target) : natives::Entity{};
+        const bool somewhere = whom.valid() ? ChestOf(whom, to) : (to[0] != 0 || to[1] != 0 || to[2] != 0);
+        float hand[3] = {};
+        if (weapon == 0 || !somewhere || !HandOf(actor.ped, to, hand)) continue;
+        game::Bullet(hand, to, 0, weapon, actor.ped);
+        log::Line("guns: actor %d fires at frame %d", item_id, shot.frame);
+      }
+    }
+    lease.gun_frame = there && acting ? frame : -1;
+  }
+}
+
 std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
 
 // The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
@@ -2384,7 +2600,9 @@ void KeepScenes() {
     // In an act with another the ped is the game's: a scene begins anew once the act is over.
     // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
     // And in a vehicle's seat (KeepSeats): a scene begins when it is on its feet again.
-    if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away) {
+    // And while it fights in an aim, or lies dead (KeepGuns).
+    if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
+        lease.fighting || lease.dead) {
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
       lease.scene_seated = false;
@@ -2464,12 +2682,22 @@ void KeepArms() {
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
-    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (!item || lease.dead || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
     if (!CityWeapon(item->weapon, &wish)) wish = 0;
+    // A recording's gun: what the person held at this moment, and on it all along what they drew later.
+    uint32_t carry = 0;
+    bool recorded = false;
+    const uint32_t held = HeldAt(item->gun, g_doc->scene_time(), &recorded);
+    if (recorded) {
+      wish = held;
+      for (const GunHeld& one : item->gun.held) {
+        if (carry == 0 && one.weapon != 0) carry = one.weapon;
+      }
+    }
     // A ped that never held anything is left as the game made it.
-    if (!wish && g_armed.count(item_id) == 0) continue;
-    arms::Keep(item_id, actor.ped, wish);
+    if (!wish && !carry && g_armed.count(item_id) == 0) continue;
+    arms::Keep(item_id, actor.ped, wish, carry);
     now.insert(item_id);
   }
   for (const int item_id : g_armed) {
@@ -2660,6 +2888,7 @@ void Tick(float seconds) {
   if (g_doc->playing()) g_doc->Advance(seconds);
   KeepSeats();
   KeepWalks();
+  KeepGuns();
   KeepCast();
   KeepOutfits();
   KeepActs();
@@ -3178,6 +3407,8 @@ bool StartVideo(const std::string& path, const ExportSettings& settings) {
   g_video.busy = true;
   g_video.frame = 0;
   g_video.frames = 0;
+  g_video.failed = false;   // the last video's outcome is not this one's (`video state` showed it while busy)
+  g_video.note.clear();
   g_video_cancel.store(false);
   g_video_thread = std::thread([path, settings]() { WriteVideo(path, settings); });
   return true;
@@ -3660,7 +3891,7 @@ void FlightStarted() {
   Apply(false);   // the camera starts where it is, not where the film was left
 }
 
-void FlightEnded() {
+void FlightEnded(bool for_a_recording) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_doc) g_doc->Stop();
@@ -3668,12 +3899,13 @@ void FlightEnded() {
   // The world at its own speed and the player drawn again, on the game's script thread.
   std::string ignored;
   script_tick::Run(
-      [] {
+      [for_a_recording] {
         if (g_told_speed != 1.0f) game::TimeScale(1.0f);
         g_told_speed = 1.0f;
         if (g_player_hidden) game::Ghost(game::Player(), false);
         g_player_hidden = false;
-        LetThePoliceBack();
+        // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
+        if (!for_a_recording) LetThePoliceBack();
         g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
         // The game's clock runs again; the time of day and the weather stay as they were set.
         if (g_clock_stopped) game::StopClock(false);
@@ -3979,13 +4211,15 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
     taken.push_back(name);
     return name;
   };
-  for (const record::Other& other : played.others) {
+  for (size_t index = 0; index < played.others.size(); ++index) {
+    const record::Other& other = played.others[index];
     // A vehicle the person got into later (they took it from its driver) is the person's, not the street's.
     if (other.vehicle && std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == other.entity; })) {
       continue;
     }
     OtherTrack track;
     track.vehicle = other.vehicle;
+    track.key = static_cast<int>(index);   // GunOf's targets
     float lift = 0;
     if (other.vehicle) {
       const VehicleKind* kind = nullptr;
@@ -4024,9 +4258,35 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
       }
       one.seated = sample.seated;
       one.body.jumping = sample.jumping;
+      // A person first seen dead or dying died then (core/gunplay.h).
+      if (!other.vehicle && sample.dead && track.died < 0 && one.body.seconds >= 0) track.died = one.body.seconds;
       track.samples.push_back(one);
     }
     out.push_back(std::move(track));
+  }
+  return out;
+}
+
+// The person's gun in a recording (record::Played::gun) as the recording's (core/gunplay.h GunSample): seconds
+// from `first`, a target the index of the person of played.others it was (OthersOf's keys).
+std::vector<GunSample> GunOf(const record::Played& played, double first) {
+  std::vector<GunSample> out;
+  out.reserve(played.gun.size());
+  for (const record::GunTick& tick : played.gun) {
+    if (tick.seconds < first) continue;
+    GunSample sample;
+    sample.seconds = tick.seconds - first;
+    sample.weapon = tick.weapon;
+    sample.aiming = tick.aiming;
+    sample.shooting = tick.shooting;
+    if (tick.target.valid()) {
+      for (size_t i = 0; i < played.others.size(); ++i) {
+        if (!played.others[i].vehicle && played.others[i].entity == tick.target) sample.target = static_cast<int>(i);
+      }
+    }
+    sample.has_at = tick.has_at;
+    for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
+    out.push_back(sample);
   }
   return out;
 }
@@ -4207,6 +4467,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* error) {
   recording.outfit = g_own_outfit.wish;
   recording.others = OthersOf(played, first);
   recording.views = PlayerViewOf(played, first);
+  recording.gun = GunOf(played, first);
   RecordedDriver driver;
   driver.kit = PersonModel();
   const Item* stood_in = ActorItem(g_recorded_actor);
@@ -4247,6 +4508,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* error) {
   const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
   recording.others = OthersOf(played, first);
   recording.views = PlayerViewOf(played, first);
+  recording.gun = GunOf(played, first);
   const Item* had = ActorItem(g_recorded_actor);
   const int item = had && had->kit == model ? g_recorded_actor : 0;
   const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
@@ -4861,6 +5123,56 @@ std::vector<FilmVehicle> FilmVehicles() {
   return out;
 }
 
+bool EditGun(int item, const std::string& what, int frame, int until, int target, uint32_t weapon, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "no actor " + std::to_string(item) + " in the film";
+    return false;
+  }
+  if ((target != 0 && !ActorItem(target)) || frame < 0) {
+    *error = target != 0 && !ActorItem(target) ? "no actor " + std::to_string(target) + " in the film" : "a frame is 0 or more";
+    return false;
+  }
+  Item* edit = g_doc->EditItem(item, "Edit a gun");
+  if (what == "off") {
+    edit->gun = Gunplay{};
+  } else if (what == "held") {
+    auto& held = edit->gun.held;
+    held.erase(std::remove_if(held.begin(), held.end(), [&](const GunHeld& one) { return one.frame == frame; }), held.end());
+    held.push_back({frame, weapon});
+    std::sort(held.begin(), held.end(), [](const GunHeld& a, const GunHeld& b) { return a.frame < b.frame; });
+  } else if (what == "aim") {
+    GunAim aim;
+    aim.from = frame;
+    aim.until = std::max(frame, until);
+    aim.target = target;
+    auto& aims = edit->gun.aims;
+    aims.erase(std::remove_if(aims.begin(), aims.end(), [&](const GunAim& one) { return one.from <= aim.until && one.until >= aim.from; }),
+               aims.end());
+    aims.push_back(aim);
+    std::sort(aims.begin(), aims.end(), [](const GunAim& a, const GunAim& b) { return a.from < b.from; });
+  } else if (what == "shot") {
+    GunShot shot;
+    shot.frame = frame;
+    shot.target = target;
+    edit->gun.shots.push_back(shot);
+    std::stable_sort(edit->gun.shots.begin(), edit->gun.shots.end(), [](const GunShot& a, const GunShot& b) { return a.frame < b.frame; });
+  } else if (what == "dies") {
+    edit->dies_at = frame;
+    edit->killed_by = target;
+  } else if (what == "lives") {
+    edit->dies_at = -1;
+    edit->killed_by = 0;
+  } else {
+    g_doc->EndGesture();
+    *error = "held, aim, shot, dies, lives or off";
+    return false;
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
 bool AddVehicleCue(int item, int frame, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
@@ -4979,6 +5291,29 @@ bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::str
     return false;
   }
   return true;
+}
+
+std::vector<FilmGun> FilmGuns() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<FilmGun> out;
+  if (!g_doc) return out;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor || (item.gun.empty() && item.dies_at < 0)) continue;
+    FilmGun gun;
+    gun.actor = item.id;
+    gun.aims = static_cast<int>(item.gun.aims.size());
+    gun.shots = static_cast<int>(item.gun.shots.size());
+    gun.holds = HeldAt(item.gun, g_doc->scene_time(), nullptr);
+    gun.dies_at = item.dies_at;
+    gun.killed_by = item.killed_by;
+    const auto lease = g_leases.find(item.id);
+    if (lease != g_leases.end()) {
+      gun.fighting = lease->second.fighting;
+      gun.dead = lease->second.dead;
+    }
+    out.push_back(gun);
+  }
+  return out;
 }
 
 std::vector<FilmRide> FilmRides() {

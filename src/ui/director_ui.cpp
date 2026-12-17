@@ -94,9 +94,9 @@ void DirectorUi::BuildActions() {
   // The button is the pause key (N): a playing film pauses where it is, a paused one goes on, a
   // stopped one plays from the playhead.
   add("play", "Play or pause", "Playback", ImGuiKey_Space, 0, false, [this] { doc_->TogglePlay(); });
-  // The Tracks' Freeze: everything but the cameras holds at the playhead's moment and
-  // the world's time stands, so a camera path plays through a still (Document::Freeze).
-  add("timeline-freeze", "Freeze the film at the playhead, or let it run", "Playback", ImGuiKey_None, 0, false, [this] {
+  // The Tracks' FAF, Freeze at Frame: everything but the cameras holds at the playhead's
+  // moment and the world's time stands, so a camera path plays through a still (Document::Freeze).
+  add("timeline-freeze", "Freeze at Frame (FAF): hold the film at the playhead, or let it run", "Playback", ImGuiKey_None, 0, false, [this] {
     doc_->Freeze(!doc_->frozen());
     Notify(doc_->frozen() ? "Frozen at " + FormatTimecode(doc_->scene_frame(), doc_->film().fps) +
                                 ": the cameras play their paths, nothing else moves."

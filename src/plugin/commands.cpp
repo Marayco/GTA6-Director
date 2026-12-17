@@ -726,7 +726,7 @@ const char* UnitsName(game::Units units) {
 // game units degrees|radians|unknown: the unit of the camera natives' rotations.
 std::string GameCommand(const Tokens& t) {
   const std::string usage = "usage: game [state] | game units degrees|radians|unknown | game go <x> <y> <z> [heading] | "
-                            "game key <name> [milliseconds] | game press <name> [milliseconds] | game fade [lift] | game notice [answer|on|off] | game people [on|off]";
+                            "game key <name>|mouse1|mouse2 [milliseconds] | game press <name> [milliseconds] | game fade [lift] | game notice [answer|on|off] | game people [on|off]";
   // game people: whether the city's own people and traffic are held back (World > Game people,
   // plugin/population.h) and what the sweeps took; on gives them back to the game, off holds them back.
   if ((t.size() == 2 || (t.size() == 3 && (t[2] == "on" || t[2] == "off"))) && t[1] == "people") {
@@ -788,8 +788,14 @@ std::string GameCommand(const Tokens& t) {
   // for a second and a half takes the game's "Couldn't autosave" notice away, which wants it held.
   // game press: the same, answered at once, so that another key can be pressed while it is held (the commands
   // are served one at a time): `game press W 3000`, then `game key Space 300` walks and jumps.
+  // The mouse's buttons for the game too, by these names (a gun's aim and fire, read like a key by the host).
+  const auto game_key = [](const std::string& name) {
+    if (name == "mouse1" || name == "lbutton") return 0x01;
+    if (name == "mouse2" || name == "rbutton") return 0x02;
+    return HandKey(name);
+  };
   if ((t.size() == 3 || t.size() == 4) && t[1] == "press") {
-    const int key = HandKey(t[2]);
+    const int key = game_key(t[2]);
     float milliseconds = 200.0f;
     if (!key || (t.size() == 4 && (!ParseNumber(t[3], &milliseconds) || milliseconds < 1.0f))) return protocol::Error(usage);
     std::string error;
@@ -797,7 +803,7 @@ std::string GameCommand(const Tokens& t) {
     return Reply().Bool("ok", true).U64("key", static_cast<uint64_t>(key)).Done();
   }
   if ((t.size() == 3 || t.size() == 4) && t[1] == "key") {
-    const int key = HandKey(t[2]);
+    const int key = game_key(t[2]);
     float milliseconds = 200.0f;
     if (!key || (t.size() == 4 && (!ParseNumber(t[3], &milliseconds) || milliseconds < 1.0f))) return protocol::Error(usage);
     std::string error;
@@ -1750,6 +1756,25 @@ std::string FilmReply() {
                  .Done();
   }
   rides += "]";
+  std::string guns = "[";
+  first = true;
+  for (const director::FilmGun& gun : director::FilmGuns()) {
+    if (!first) guns += ",";
+    first = false;
+    char holds[16];
+    std::snprintf(holds, sizeof(holds), "0x%08X", gun.holds);
+    guns += Reply()
+                .U64("actor", static_cast<uint64_t>(gun.actor))
+                .U64("aims", static_cast<uint64_t>(gun.aims))
+                .U64("shots", static_cast<uint64_t>(gun.shots))
+                .Str("holds", holds)
+                .Raw("dies_at", std::to_string(gun.dies_at))
+                .U64("killed_by", static_cast<uint64_t>(gun.killed_by))
+                .Bool("fighting", gun.fighting)
+                .Bool("dead", gun.dead)
+                .Done();
+  }
+  guns += "]";
   std::string cabins = "[";
   first = true;
   for (const auto& [model, seats] : director::CabinSeatsFound()) {
@@ -1810,6 +1835,7 @@ std::string FilmReply() {
       .Raw("cast", cast)
       .Raw("vehicles", vehicles)
       .Raw("rides", rides)
+      .Raw("guns", guns)
       .Raw("cabin_seats", cabins)
       .Raw("world_speed", Number(s.world_speed))
       .Raw("frozen_at", Number(s.frozen_at))
@@ -1876,7 +1902,7 @@ std::string FilmCommand(const Tokens& t) {
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | speed <x> | look on|off | "
       "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
       "scene <item> <words...>|off | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
-      "act <item> off | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
+      "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
       "drive <item> off | explode|unexplode <vehicle> <frame> | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | light add [<x> <y> <z>] | "
@@ -2085,6 +2111,36 @@ std::string FilmCommand(const Tokens& t) {
       walk.points.push_back({p[0], p[1], p[2]});
     }
     if (!director::AddWalk(static_cast<int>(number), walk, &error)) return protocol::Error(error);
+  } else if (verb == "gun" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
+    // film gun <actor> held <frame> <weapon> | aim <from> <until> <target> | shot <frame> <target> |
+    // dies <frame> [<by>] | lives | off
+    uint64_t a = 0, b = 0, c = 0;
+    const std::string& what = t[3];
+    bool ok = false;
+    int frame = 0, until = 0, target = 0;
+    uint32_t weapon = 0;
+    if (what == "held" && t.size() == 6 && protocol::ParseU64(t[4], &a) && protocol::ParseU64(t[5], &b) && b <= 0xFFFFFFFFull) {
+      frame = static_cast<int>(a);
+      weapon = static_cast<uint32_t>(b);
+      ok = true;
+    } else if (what == "aim" && t.size() == 7 && protocol::ParseU64(t[4], &a) && protocol::ParseU64(t[5], &b) && protocol::ParseU64(t[6], &c)) {
+      frame = static_cast<int>(a);
+      until = static_cast<int>(b);
+      target = static_cast<int>(c);
+      ok = true;
+    } else if (what == "shot" && t.size() == 6 && protocol::ParseU64(t[4], &a) && protocol::ParseU64(t[5], &c)) {
+      frame = static_cast<int>(a);
+      target = static_cast<int>(c);
+      ok = true;
+    } else if (what == "dies" && (t.size() == 5 || t.size() == 6) && protocol::ParseU64(t[4], &a) && (t.size() == 5 || protocol::ParseU64(t[5], &c))) {
+      frame = static_cast<int>(a);
+      target = static_cast<int>(c);
+      ok = true;
+    } else if ((what == "lives" || what == "off") && t.size() == 4) {
+      ok = true;
+    }
+    if (!ok) return protocol::Error("usage: film gun <actor> held <frame> <weapon> | aim <from> <until> <target> | shot <frame> <target> | dies <frame> [<by>] | lives | off");
+    if (!director::EditGun(static_cast<int>(number), what, frame, until, target, weapon, &error)) return protocol::Error(error);
   } else if (verb == "act" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::StopAct(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "act" && t.size() == 5 && protocol::ParseU64(t[2], &number)) {

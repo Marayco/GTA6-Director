@@ -115,6 +115,21 @@ bool Human(const Entity& ped);
 // one (TASK_JUMP, as its npc.cpp gives it): from where it stands, or on along where it goes.
 bool Jumping(const Entity& ped);
 void Jump(const Entity& ped);
+// The gun, each native called as Kerosene's src calls it: the weapon in a
+// ped's hand (GET_CURRENT_PED_WEAPON; the game's Unarmed or 0 for nothing); whether a shot left its weapon in
+// this frame (IS_PED_SHOOTING); whether the person aims (IS_PLAYER_FREE_AIMING), and at whom
+// (GET_ENTITY_PLAYER_IS_FREE_AIMING_AT; none: invalid); a bullet of `weapon` from one place to another, fired by
+// `owner`, with its sound and its hit (SHOOT_SINGLE_BULLET_BETWEEN_COORDS); a ped shot dead by `by`, as
+// Kerosene's one-hit gun does it (it can be hurt from then: SET_ENTITY_HEALTH 0); a thing that cannot be hurt.
+uint32_t HeldWeapon(const Entity& ped);
+bool Shooting(const Entity& ped);
+bool FreeAiming();
+Entity AimedAt();
+void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner);
+void Kill(const Entity& ped, const Entity& by);
+void Invincible(const Entity& entity, bool safe);
+// A weapon the ped has put in its hands, or the game's Unarmed to put it away (SET_CURRENT_PED_WEAPON).
+void HoldWeapon(const Entity& ped, uint32_t weapon);
 // The model's 64-bit key (core/model_key.h).
 uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.

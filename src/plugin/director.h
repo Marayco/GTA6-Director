@@ -63,8 +63,9 @@ void TakeDropped();
 
 // A flight has started: the camera starts where it is, not where the film was left.
 void FlightStarted();
-// The free camera is left: the film stops, the world runs at its own speed, the player is drawn.
-void FlightEnded();
+// The free camera is left: the film stops, the world runs at its own speed, the player is drawn. For a
+// recording the police stay away (nobody wants the character).
+void FlightEnded(bool for_a_recording = false);
 
 // Kept for the overlay's passive capture of the picture, which this director never asks for.
 struct ScrubCaptureRequest {
@@ -234,6 +235,22 @@ struct FilmRide {
   std::string problem;    // why it is not in a seat the film gives it
 };
 std::vector<FilmRide> FilmRides();
+// The actors with a recording's gun or a death (core/gunplay.h), for the film's state: what they do now.
+struct FilmGun {
+  int actor = 0;
+  int aims = 0;
+  int shots = 0;
+  uint32_t holds = 0;     // what the gun has in its hand at the playhead (0: nothing)
+  int dies_at = -1;
+  int killed_by = 0;
+  bool fighting = false;
+  bool dead = false;
+};
+std::vector<FilmGun> FilmGuns();
+// An actor's gun and death edited by hand, one undo step (film gun ...): `what` is held (from `frame` it holds
+// `weapon`), aim (from `frame` to `until` at the actor `target`), shot (at `frame`, at `target`), dies (at
+// `frame`, shot by `target`), lives, or off (no gun).
+bool EditGun(int item, const std::string& what, int frame, int until, int target, uint32_t weapon, std::string* error);
 // How many seats the cabin of each vehicle model has, as far as it was found out (KeepSeats).
 std::vector<std::pair<std::string, int>> CabinSeatsFound();
 bool ClearDrives(int item, std::string* error);

@@ -1,0 +1,135 @@
+#include "core/gunplay.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+namespace gta6d {
+namespace {
+
+uint32_t InHand(uint32_t weapon) { return weapon == kUnarmedWeapon ? 0 : weapon; }
+
+int FrameOf(double seconds, int fps) { return std::max(0, static_cast<int>(std::lround(seconds * std::max(1, fps)))); }
+
+int ItemOf(const std::vector<int>& items, int key) {
+  return key >= 0 && key < static_cast<int>(items.size()) ? items[static_cast<size_t>(key)] : 0;
+}
+
+}  // namespace
+
+Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vector<int>& items) {
+  std::vector<const GunSample*> clean;
+  for (const GunSample& sample : samples) {
+    if (!std::isfinite(sample.seconds) || (!clean.empty() && !(sample.seconds > clean.back()->seconds))) continue;
+    clean.push_back(&sample);
+  }
+  Gunplay gun;
+  bool armed = false;
+  for (const GunSample* sample : clean) armed = armed || InHand(sample->weapon) != 0 || sample->aiming || sample->shooting;
+  if (!armed) return gun;
+  // What was in the hand: from the start, and each time it changed.
+  for (const GunSample* sample : clean) {
+    const uint32_t weapon = InHand(sample->weapon);
+    if (!gun.held.empty() && gun.held.back().weapon == weapon) continue;
+    const int frame = gun.held.empty() ? 0 : FrameOf(sample->seconds, fps);
+    if (!gun.held.empty() && gun.held.back().frame == frame) {
+      gun.held.back().weapon = weapon;   // two changes in one frame: the later one
+      if (gun.held.size() >= 2 && gun.held[gun.held.size() - 2].weapon == weapon) gun.held.pop_back();
+      continue;
+    }
+    gun.held.push_back({frame, weapon});
+  }
+  if (gun.held.size() == 1 && gun.held.front().weapon == 0) gun.held.clear();
+  // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart.
+  double last_shot = -1e9;
+  bool was_shooting = false;
+  for (const GunSample* sample : clean) {
+    if (sample->shooting && (!was_shooting || sample->seconds - last_shot >= kShotEvery - 1e-9)) {
+      const int target = ItemOf(items, sample->target);
+      if (target != 0 || sample->has_at) {
+        GunShot shot;
+        shot.frame = FrameOf(sample->seconds, fps);
+        shot.target = target;
+        for (int i = 0; i < 3; ++i) shot.at[i] = sample->at[i];
+        gun.shots.push_back(shot);
+      }
+      last_shot = sample->seconds;
+    }
+    was_shooting = sample->shooting;
+  }
+  // The aims: the moments aiming or shooting, those kAimGap or less apart one aim, at the person it was on the
+  // longest (the later one of two as long), or else at where the line last met the world.
+  size_t i = 0;
+  while (i < clean.size()) {
+    if (!clean[i]->aiming && !clean[i]->shooting) {
+      ++i;
+      continue;
+    }
+    size_t end = i;
+    for (size_t j = i + 1; j < clean.size(); ++j) {
+      if (clean[j]->aiming || clean[j]->shooting) {
+        if (clean[j]->seconds - clean[end]->seconds > kAimGap) break;
+        end = j;
+      }
+    }
+    std::map<int, int> ticks;
+    for (size_t j = i; j <= end; ++j) {
+      if ((clean[j]->aiming || clean[j]->shooting) && ItemOf(items, clean[j]->target) != 0) ++ticks[ItemOf(items, clean[j]->target)];
+    }
+    GunAim aim;
+    aim.from = FrameOf(clean[i]->seconds, fps);
+    aim.until = std::max(aim.from, FrameOf(clean[end]->seconds, fps));
+    int most = 0;
+    for (size_t j = i; j <= end; ++j) {
+      const int target = ItemOf(items, clean[j]->target);
+      if (target != 0 && ticks[target] >= most) {
+        most = ticks[target];
+        aim.target = target;
+      }
+    }
+    for (size_t j = i; j <= end; ++j) {
+      if (clean[j]->has_at) {
+        for (int k = 0; k < 3; ++k) aim.at[k] = clean[j]->at[k];
+      }
+    }
+    if (!gun.aims.empty() && aim.from <= gun.aims.back().until) aim.from = gun.aims.back().until + 1;
+    if (aim.until >= aim.from) gun.aims.push_back(aim);
+    i = end + 1;
+  }
+  return gun;
+}
+
+uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {
+  if (has) *has = false;
+  uint32_t weapon = 0;
+  bool any = false;
+  for (const GunHeld& held : gun.held) {
+    any = any || held.weapon != 0;
+  }
+  if (!any) return 0;
+  if (has) *has = true;
+  if (gun.held.empty()) return 0;
+  weapon = gun.held.front().weapon;
+  for (const GunHeld& held : gun.held) {
+    if (held.frame <= frame) weapon = held.weapon;
+  }
+  return weapon;
+}
+
+int AimAt(const Gunplay& gun, double frame) {
+  for (size_t i = 0; i < gun.aims.size(); ++i) {
+    if (frame >= gun.aims[i].from && frame <= gun.aims[i].until + 1) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within) {
+  std::vector<int> out;
+  if (before < 0 || !(now > before) || now - before > within) return out;
+  for (size_t i = 0; i < gun.shots.size(); ++i) {
+    if (gun.shots[i].frame > before && gun.shots[i].frame <= now) out.push_back(static_cast<int>(i));
+  }
+  return out;
+}
+
+}  // namespace gta6d

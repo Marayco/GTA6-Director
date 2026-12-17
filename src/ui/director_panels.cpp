@@ -2921,12 +2921,13 @@ void DirectorUi::DrawTimeline() {
       }
     }
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(area.x + px(14), body_top + px(5)), color::kTextFaint, "Tracks");
-    // Freeze, at the end of the Tracks' row over the eyes: the film held at the
-    // playhead's moment while the cameras play their paths. Lit while it holds; its moment is marked on the ruler.
+    // FAF, Freeze at Frame, at the end of the Tracks' row over the eyes: the film held at the playhead's moment
+    // while the cameras play their paths. Lit while it holds;
+    // its moment is marked on the ruler. Its tooltip spells it out.
     {
       GroupButton freeze{"timeline-freeze", Icon::Play, doc_->frozen()};
-      freeze.label = "Freeze";
-      const float cell = TextWidth(fonts_.caption, "Freeze") + px(16);
+      freeze.label = "FAF";
+      const float cell = TextWidth(fonts_.caption, "FAF") + px(16);
       const float tall = ruler - px(6);
       const ImVec2 at(area.x + header - px(6) - cell, body_top + px(3));
       ButtonGroup(at, cell, tall, &freeze, 1, true);

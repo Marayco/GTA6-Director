@@ -7,6 +7,8 @@
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/gunplay.h"
+#include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/walk_plan.h"
 
@@ -397,6 +399,132 @@ void TestARecordingHasItsPlayerView() {
   CHECK(none.item != 0 && none.player_view == 0);
 }
 
+// A person of the street standing at (x, 2, z) from the recording's start for `seconds`, 30 samples a second.
+OtherTrack APerson(int key, float x, float z, double seconds) {
+  OtherTrack track;
+  track.kit = "a_m_x_aa_townersstreet_casual_mixed_low_00";
+  track.name = "Passer-by " + std::to_string(key + 1);
+  track.key = key;
+  for (int i = 0; i <= static_cast<int>(seconds * 30); ++i) {
+    OtherSample sample;
+    sample.body = At(i / 30.0, x, 2, z);
+    track.samples.push_back(sample);
+  }
+  return track;
+}
+
+void TestTheGunOfARecording() {
+  constexpr uint32_t kPistol = 0x7F0243FEu;
+  std::vector<GunSample> gun;
+  for (int i = 0; i <= 180; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = sample.seconds < 1.0 ? kUnarmedWeapon : kPistol;
+    sample.aiming = sample.seconds >= 2.0 && sample.seconds <= 4.0 && i != 75;   // the aim dropped for a tick
+    sample.shooting = i == 75 || i == 90 || i == 91 || i == 102;
+    if (sample.aiming || sample.shooting) {
+      sample.target = 0;
+      sample.has_at = true;
+      sample.at[0] = 20;
+      sample.at[1] = 3;
+      sample.at[2] = 60;
+    }
+    gun.push_back(sample);
+  }
+  const Gunplay play = GunplayOf(gun, 60, {7});
+  // Nothing in the hand, then the pistol from the second it was drawn.
+  CHECK(play.held.size() == 2 && play.held[0].frame == 0 && play.held[0].weapon == 0);
+  CHECK(play.held.size() == 2 && play.held[1].frame == 60 && play.held[1].weapon == kPistol);
+  // One aim, the dropped tick and the shots inside it, at the person it was on.
+  CHECK(play.aims.size() == 1 && play.aims[0].from == 120 && play.aims[0].until == 240 && play.aims[0].target == 7);
+  // Three shots: a shot two ticks long is one.
+  CHECK(play.shots.size() == 3);
+  CHECK(play.shots.size() == 3 && play.shots[0].frame == 150 && play.shots[1].frame == 180 && play.shots[2].frame == 204);
+  CHECK(play.shots.size() == 3 && play.shots[0].target == 7 && std::fabs(play.shots[0].at[2] - 60) < 1e-6f);
+  bool has = false;
+  CHECK(HeldAt(play, 30, &has) == 0 && has);
+  CHECK(HeldAt(play, 90, &has) == kPistol && has);
+  CHECK(AimAt(play, 150) == 0 && AimAt(play, 300) == -1 && AimAt(play, 100) == -1);
+  // Played through a shot it is fired; jumped over, or played back, it is not.
+  CHECK(ShotsPlayed(play, 149, 151, 30) == std::vector<int>{0});
+  CHECK(ShotsPlayed(play, 0, 400, 30).empty() && ShotsPlayed(play, 151, 149, 30).empty() && ShotsPlayed(play, -1, 151, 30).empty());
+  // A weapon that keeps firing fires every tenth of a second.
+  std::vector<GunSample> burst;
+  for (int i = 0; i < 15; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = kPistol;
+    sample.shooting = true;
+    sample.has_at = true;
+    burst.push_back(sample);
+  }
+  CHECK(GunplayOf(burst, 60, {}).shots.size() == 5);
+  // Nothing in the hand all along, no aim, no shot: no gun.
+  std::vector<GunSample> empty_handed(10);
+  for (size_t i = 0; i < empty_handed.size(); ++i) empty_handed[i].seconds = static_cast<double>(i) / 30.0;
+  CHECK(GunplayOf(empty_handed, 60, {}).empty());
+  CHECK(DeadAt(210, 210) && !DeadAt(210, 209.9) && !DeadAt(-1, 5000));
+}
+
+void TestARecordingKillsWhomItShot() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording walked = AWalk(6.0);
+  // The one shot stands 40 m from the way the person went; ten others came nearer, alive.
+  OtherTrack victim = APerson(0, 20, 60, 6.0);
+  victim.died = 3.5;
+  for (OtherSample& sample : victim.samples) {
+    if (sample.body.seconds > 3.5) sample.body.place = {20.6f, 1.8f, 60.3f};   // fell, and lies there
+  }
+  walked.others.push_back(victim);
+  for (int k = 1; k <= 10; ++k) walked.others.push_back(APerson(k, 12 + k * 0.5f, 24, 6.0));
+  for (int i = 0; i <= 180; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = 0x7F0243FEu;
+    sample.aiming = sample.seconds >= 2.0 && sample.seconds <= 4.0;
+    sample.shooting = i == 75 || i == 90 || i == 104;
+    sample.target = sample.aiming ? 0 : -1;
+    walked.gun.push_back(sample);
+  }
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  const Item* you = Find(doc, made.item);
+  int people = 0;
+  const Item* shot = nullptr;
+  for (const int id : made.others) {
+    const Item* other = Find(doc, id);
+    if (!other || other->kind != ItemKind::Actor) continue;
+    ++people;
+    if (other->name == "Passer-by 1") shot = other;
+  }
+  // The one shot is kept before the nearer ones: still ten people.
+  CHECK(people == kMostKeptPeople && shot != nullptr);
+  CHECK(you && shot && you->gun.aims.size() == 1 && you->gun.aims[0].target == shot->id);
+  CHECK(you && shot && you->gun.shots.size() == 3 && you->gun.shots[2].target == shot->id);
+  CHECK(you && you->gun.held.size() == 1 && you->gun.held[0].weapon == 0x7F0243FEu);
+  // It dies at the moment it was first seen dead, shot by the person's actor, and walks no further.
+  CHECK(shot && shot->dies_at == static_cast<int>(std::lround(3.5 * fps)) && shot->killed_by == made.item);
+  CHECK(shot && !shot->walks.empty() && TakeSeconds(shot->walks.back().take) <= 3.5 + 1e-6);
+  // Dead, it is in the scene to the end, where it fell.
+  CHECK(shot && InScene(doc.shot(), *shot, 5.9 * fps, fps, MeasuredGaits()) && InScene(doc.shot(), *shot, doc.shot().length, fps, MeasuredGaits()));
+  // Saved and opened again, the gun and the death are the same.
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  const Item* you_back = nullptr;
+  const Item* shot_back = nullptr;
+  for (const Item& item : read.shots.front().items) {
+    if (you && item.id == you->id) you_back = &item;
+    if (shot && item.id == shot->id) shot_back = &item;
+  }
+  CHECK(you_back && you_back->gun.held.size() == 1 && you_back->gun.aims.size() == 1 && you_back->gun.shots.size() == 3);
+  CHECK(you_back && you && you_back->gun.shots[1].frame == you->gun.shots[1].frame && you_back->gun.aims[0].until == you->gun.aims[0].until);
+  CHECK(shot_back && shot && shot_back->dies_at == shot->dies_at && shot_back->killed_by == shot->killed_by);
+  // Recorded again without a weapon, the actor has no gun any more.
+  const Recorded again = AddRecordedWalk(&doc, made.item, "player_story000_00", "You", "Lucia", AWalk(3.0), MeasuredGaits());
+  CHECK(again.item == made.item && Find(doc, made.item)->gun.empty());
+}
+
 int main() {
   TestTheFilmIsAsLongAsTheRecording();
   TestARecordingIsOneBarAndNoKeys();
@@ -413,5 +541,7 @@ int main() {
   TestARecordedWalkKeepsItsJumps();
   TestADrivesWalksKeepTheirJumps();
   TestARecordingHasItsPlayerView();
+  TestTheGunOfARecording();
+  TestARecordingKillsWhomItShot();
   return test::Finish("recording_tests");
 }

@@ -82,11 +82,13 @@ std::vector<BodyKey> WalkedKeys(const std::vector<BodySample>& samples) {
 
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
 // way: each in the scene only while its take plays (Item::passing), the take named for the recording.
-void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, std::vector<int>* made) {
+// `by_key` gets the item made of each person by its OtherTrack::key (0 for none), for the recording's gun.
+void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, std::vector<int>* made,
+               std::vector<int>* by_key) {
   if (recording.others.empty()) return;
   std::vector<BodySample> path = recording.body;
   path.insert(path.end(), recording.car.begin(), recording.car.end());
-  for (const KeptOther& kept : KeptOthers(recording.others, path)) {
+  for (const KeptOther& kept : KeptOthers(recording.others, path, recording.gun)) {
     const OtherTrack& track = *kept.track;
     std::vector<BodyKey> keys = KeysOfBody(kept.part);
     if (keys.size() < 2) continue;
@@ -128,6 +130,12 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.take = std::move(keys);
       walk.jumps = std::move(jumps);
       item->walks.push_back(std::move(walk));
+      // One who died in the recording dies at that frame, and lies where it fell.
+      if (track.died >= 0) item->dies_at = std::max(start, static_cast<int>(std::lround(track.died * fps)));
+      if (track.key >= 0) {
+        if (by_key->size() <= static_cast<size_t>(track.key)) by_key->resize(static_cast<size_t>(track.key) + 1, 0);
+        (*by_key)[static_cast<size_t>(track.key)] = id;
+      }
     }
     made->push_back(id);
     if (!track.vehicle || track.driver_kit.empty()) continue;
@@ -233,6 +241,23 @@ std::vector<RecordedRide> RecordedRides(const Recording& recording) {
     if (counts[i] >= 2 && rides[i].last > rides[i].first) out.push_back(rides[i]);
   }
   return out;
+}
+
+// The recording's gun on the actor `actor` that plays the person's character, in the step under way: what it
+// held, aimed and fired (core/gunplay.h), its targets the items made of the street's people (`by_key`); and those
+// of them who died, it shot dead when it aimed at or shot them.
+static void AddGun(Document* doc, const Recording& recording, int actor, int fps, const std::vector<int>& by_key) {
+  Gunplay gun = GunplayOf(recording.gun, fps, by_key);
+  if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) edit->gun = gun;
+  std::vector<int> victims;
+  for (const GunAim& aim : gun.aims) victims.push_back(aim.target);
+  for (const GunShot& shot : gun.shots) victims.push_back(shot.target);
+  for (const int id : by_key) {
+    if (id == 0 || std::find(victims.begin(), victims.end(), id) == victims.end()) continue;
+    const Item* item = ItemOf(doc->shot(), id, ItemKind::Actor);
+    if (!item || item->dies_at < 0) continue;
+    if (Item* edit = doc->EditItem(id, kLabel, kGesture)) edit->killed_by = actor;
+  }
 }
 
 // The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
@@ -359,7 +384,9 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     }
     out.driver = actor;
   }
-  AddOthers(doc, recording, out.name, fps, &out.others);
+  std::vector<int> by_key;
+  AddOthers(doc, recording, out.name, fps, &out.others, &by_key);
+  if (out.driver) AddGun(doc, recording, out.driver, fps, by_key);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();
@@ -402,7 +429,9 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->rides_until = -1;
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
-  AddOthers(doc, recording, out.name, fps, &out.others);
+  std::vector<int> by_key;
+  AddOthers(doc, recording, out.name, fps, &out.others, &by_key);
+  AddGun(doc, recording, item, fps, by_key);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
   doc->EndGesture();

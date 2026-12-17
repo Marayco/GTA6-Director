@@ -35,6 +35,7 @@ struct OtherSample {
   float turn[3] = {};    // a vehicle's turn (nose up, leaning, heading); a person's heading in turn[2]
   bool seated = false;   // a person: in a vehicle at this tick (not walking)
   bool jumping = false;  // a person: in a jump (IS_PED_JUMPING)
+  bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
 };
 struct Other {
   natives::Entity entity;
@@ -50,6 +51,19 @@ struct Other {
 // first seen (metres).
 inline constexpr size_t kMostOthers = 40;
 inline constexpr float kOthersWithin = 60.0f;
+
+// The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
+// whether the person aimed and whether a shot left the weapon, whom the aim was on (the game's aimed-at entity,
+// else what the line from the camera met) and where that line met the world.
+struct GunTick {
+  double seconds = 0;
+  uint32_t weapon = 0;
+  bool aiming = false;
+  bool shooting = false;
+  natives::Entity target;
+  bool has_at = false;
+  float at[3] = {};
+};
 
 // What was recorded.
 struct Played {
@@ -70,6 +84,8 @@ struct Played {
   std::vector<uint64_t> freed;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
+  // The gun, each tick on foot (GunTick).
+  std::vector<GunTick> gun;
 };
 
 // Adds the recorder's step to the script tick. Before script_tick::Install.
