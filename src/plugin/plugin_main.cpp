@@ -36,6 +36,7 @@
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
+#include "plugin/performances.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/pipe_server.h"
@@ -147,6 +148,7 @@ DWORD WINAPI Worker(LPVOID) {
     looks::Init();
     wardrobe::Init();
     scenes::Init();
+    performances::Init();
     fly::Init();
     director::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on

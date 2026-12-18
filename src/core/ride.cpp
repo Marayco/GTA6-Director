@@ -173,6 +173,9 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
     edit->rides = vehicle;
     edit->seat = seat;
     edit->later_rides.clear();
+    // In a seat, not on the vehicle's hood or roof (core/car_perch.h).
+    edit->perch = 0;
+    edit->perch_spot.clear();
   }
   doc->EndGesture();
   return true;

@@ -32,6 +32,7 @@
 #include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
+#include "plugin/clip_player.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/free_camera.h"
@@ -1364,7 +1365,8 @@ std::string VehiclesReply() {
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
                             "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
-                            "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward] | car steer <id> <-1..1> [ticks] | car steer <id> read | car steering [sign]";
+                            "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward] | car steer <id> <-1..1> [ticks] | car steer <id> read | car steering [sign] | "
+                            "car spots <film vehicle item>";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
@@ -1408,6 +1410,13 @@ std::string CarCommand(const Tokens& t) {
     }
     list += "]";
     return Reply().Bool("ok", true).U64("vehicle", id).Bool("known", known).U64("count", look.size()).Raw("parts", list).Done();
+  }
+  // car spots <film vehicle item>: its shape as the lines down onto it read it, and the spots an actor can be put on
+  // (core/car_perch.h); asked, it is read on the next ticks.
+  if (t[1] == "spots" && t.size() == 3) {
+    uint64_t item = 0;
+    if (!protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
+    return Reply().Bool("ok", true).Raw("shape", director::PerchState(static_cast<int>(item))).Done();
   }
   // car trace: the drives' last ticks into the log.
   if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
@@ -2085,7 +2094,7 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -2247,6 +2256,13 @@ std::string FilmCommand(const Tokens& t) {
     float place[3], degrees = 0;
     if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
     if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
+  } else if (verb == "perch" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
+    if (!director::PerchActorBy(static_cast<int>(number), 0, std::string(), &error)) return protocol::Error(error);
+  } else if (verb == "perch" && t.size() == 5 && protocol::ParseU64(t[2], &number)) {
+    // film perch <actor> <vehicle> <spot>: on the vehicle's hood, roof... (core/car_perch.h)
+    uint64_t vehicle = 0;
+    if (!protocol::ParseU64(t[3], &vehicle)) return protocol::Error(usage);
+    if (!director::PerchActorBy(static_cast<int>(number), static_cast<int>(vehicle), t[4], &error)) return protocol::Error(error);
   } else if (verb == "seat" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, -1, &error)) return protocol::Error(error);
   } else if (verb == "seat" && (t.size() == 8 || t.size() == 10) && t[3] == "again" && t[6] == "from" && protocol::ParseU64(t[2], &number)) {
@@ -2761,6 +2777,149 @@ std::string LightCommand(const Tokens& t) {
 
 // the walker (plugin/walker.h) on one of the cast's peds (`actor list`), by hand: a path it walks, and
 // how the walk goes.
+// anim: the game's clip player (plugin/clip_player.h). `anim exists|load|clips <dictionary>`, `anim play <actor>
+// <dictionary> <clip> [loop] [rate <r>] [flags <hex>]`, `anim stop <actor>`. A dictionary is its name, or #<hex hash>.
+std::string AnimCommand(const Tokens& t) {
+  const std::string usage = "usage: anim exists|load|clips <dictionary> | play <actor> <dictionary> <clip> [loop] [rate <r>] "
+                            "[flags <hex>] | stop <actor>";
+  if (t.size() < 3) return protocol::Error(usage);
+  const auto hash_of = [](const std::string& word) -> uint32_t {
+    if (!word.empty() && word[0] == '#') return static_cast<uint32_t>(std::strtoul(word.c_str() + 1, nullptr, 16));
+    return clip_player::Joaat(word);
+  };
+  std::string error;
+  if (t.size() == 3 && t[1] == "unload") {
+    const uint32_t dict = hash_of(t[2]);
+    if (!script_tick::Run([&] { clip_player::RemoveDict(dict); }, 1500, &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).Done();
+  }
+  if (t.size() == 3 && (t[1] == "exists" || t[1] == "load")) {
+    const uint32_t dict = hash_of(t[2]);
+    bool exists = false, loaded = false;
+    if (!script_tick::Run([&] {
+          exists = clip_player::DictExists(dict);
+          if (exists && t[1] == "load") clip_player::RequestDict(dict);
+          loaded = exists && clip_player::DictLoaded(dict);
+        }, 1500, &error)) {
+      return protocol::Error(error);
+    }
+    return Reply().Bool("ok", true).Addr("hash", dict).Bool("exists", exists).Bool("loaded", loaded).Done();
+  }
+  if (t.size() == 3 && t[1] == "clips") {
+    std::vector<clip_player::ClipName> clips;
+    if (!clip_player::ClipsOf(hash_of(t[2]), &clips, &error)) return protocol::Error(error);
+    std::string list = "[";
+    for (const clip_player::ClipName& clip : clips) {
+      if (list.size() > 1) list.push_back(',');
+      char seconds[32];
+      std::snprintf(seconds, sizeof seconds, "%.3f", clip.seconds);
+      list += Reply().Addr("hash", clip.hash).Str("name", clip.name).Raw("seconds", seconds).Done();
+    }
+    list.push_back(']');
+    return Reply().Bool("ok", true).U64("count", clips.size()).Raw("clips", list).Done();
+  }
+  uint64_t item = 0;
+  if (t.size() == 5 && t[1] == "state" && protocol::ParseU64(t[2], &item)) {
+    actors::Actor found;
+    if (!actors::Find(item, &found) || !found.there) return protocol::Error("no such actor in the game");
+    const uint32_t dict = hash_of(t[3]), clip = hash_of(t[4]);
+    int status = -1;
+    bool playing = false, frozen = false;
+    if (!script_tick::Run([&] {
+          status = natives::Call(0x79CD772A880E4147ull, natives::Args().E(found.ped).I(151).B(false)).Int();
+          playing = natives::Call(0x593B6EB7211B62A3ull, natives::Args().E(found.ped).I(static_cast<int32_t>(dict))
+                                                             .I(static_cast<int32_t>(clip)).I(1)).Bool();
+        }, 1500, &error)) {
+      return protocol::Error(error);
+    }
+    (void)frozen;
+    return Reply().Bool("ok", true).U64("task_151", static_cast<uint64_t>(status)).Bool("playing", playing).Done();
+  }
+  if (t.size() >= 3 && (t[1] == "play" || t[1] == "stop") && protocol::ParseU64(t[2], &item)) {
+    actors::Actor found;
+    if (!actors::Find(static_cast<int>(item), &found) || !found.there) return protocol::Error("no such actor in the game");
+    if (t[1] == "stop") {
+      if (t.size() != 3) return protocol::Error(usage);
+      if (!script_tick::Run([&] { natives::Call(0xE9500D321E10C3EDull, natives::Args().E(found.ped).B(true).B(false)); },
+                            1500, &error)) {
+        return protocol::Error(error);
+      }
+      return Reply().Bool("ok", true).Done();
+    }
+    if (t.size() < 5) return protocol::Error(usage);
+    clip_player::ClipAsk ask;
+    ask.dict = hash_of(t[3]);
+    ask.clip = hash_of(t[4]);
+    for (size_t i = 5; i < t.size(); ++i) {
+      if (t[i] == "loop") {
+        ask.flags |= clip_player::kLoops;
+      } else if (t[i] == "rate" && i + 1 < t.size()) {
+        ask.rate = static_cast<float>(std::atof(t[++i].c_str()));
+      } else if (t[i] == "flags" && i + 1 < t.size()) {
+        ask.flags = std::strtoull(t[++i].c_str(), nullptr, 16);
+      } else if (t[i] == "flags2" && i + 1 < t.size()) {
+        ask.flags2 = std::strtoull(t[++i].c_str(), nullptr, 16);
+      } else if (t[i] == "time" && i + 1 < t.size()) {
+        ask.time_ms = std::atoi(t[++i].c_str());
+      } else if (t[i] == "anchor" && i + 2 < t.size()) {
+        // anchor <metres over the origin> <degrees added to the heading>: the clip starts at the actor's mark
+        const float up = static_cast<float>(std::atof(t[i + 1].c_str()));
+        const float turn = static_cast<float>(std::atof(t[i + 2].c_str()));
+        const float feet[3] = {found.mark[0], found.mark[1] + actors::FeetBelow() + up, found.mark[2]};
+        const natives::Vec3 at = game::ToGame(feet);
+        const float rot = found.heading * 57.2957795f + turn;
+        const float zero = 0.0f;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &at.x, 4); ask.pokes.emplace_back(0x50, bits);
+        std::memcpy(&bits, &at.y, 4); ask.pokes.emplace_back(0x54, bits);
+        std::memcpy(&bits, &at.z, 4); ask.pokes.emplace_back(0x58, bits);
+        std::memcpy(&bits, &zero, 4); ask.pokes.emplace_back(0x60, bits); ask.pokes.emplace_back(0x64, bits);
+        std::memcpy(&bits, &rot, 4); ask.pokes.emplace_back(0x68, bits);
+        i += 2;
+      } else if (t[i] == "at" && i + 4 < t.size()) {
+        // at <x> <y> <z> <degrees>: the clip starts there (the feet, the director's space), facing that heading
+        float place[3];
+        if (!ParseFloats(t, i + 1, place, 3)) return protocol::Error(usage);
+        ask.anchored = true;
+        place[1] += actors::FeetBelow();
+        const natives::Vec3 at = game::ToGame(place);
+        ask.place[0] = at.x;
+        ask.place[1] = at.y;
+        ask.place[2] = at.z;
+        ask.rotation[0] = 0;
+        ask.rotation[1] = 0;
+        ask.rotation[2] = static_cast<float>(std::atof(t[i + 4].c_str()));
+        i += 4;
+      } else if (t[i] == "poke" && i + 2 < t.size()) {
+        const uint32_t offset = static_cast<uint32_t>(std::strtoul(t[i + 1].c_str(), nullptr, 16));
+        const uint32_t value = static_cast<uint32_t>(std::strtoul(t[i + 2].c_str(), nullptr, 16));
+        ask.pokes.emplace_back(offset, value);
+        i += 2;
+      } else {
+        return protocol::Error(usage);
+      }
+    }
+    bool loaded = false, played = false;
+    if (!script_tick::Run([&] {
+          loaded = clip_player::DictLoaded(ask.dict);
+          if (!loaded) {
+            clip_player::RequestDict(ask.dict);
+            return;
+          }
+          game::Freeze(found.ped, false);
+          played = clip_player::Play(found.ped, ask, &error);
+        }, 1500, &error)) {
+      return protocol::Error(error);
+    }
+    if (!loaded) return protocol::Error("the dictionary is loading: ask again");
+    if (!played) return protocol::Error(error);
+    log::Line("clip: actor %d plays %08X/%08X flags %llX rate %.2f", static_cast<int>(item), ask.dict, ask.clip,
+              static_cast<unsigned long long>(ask.flags), ask.rate);
+    return Reply().Bool("ok", true).Addr("dict", ask.dict).Addr("clip", ask.clip).Done();
+  }
+  return protocol::Error(usage);
+}
+
 std::string WalkCommand(const Tokens& t) {
   const auto Num = [](float value) {
     char text[32];
@@ -3537,6 +3696,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "mission") return MissionCommand(t);
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
+  if (name == "anim") return AnimCommand(t);
   if (name == "light") return LightCommand(t);
   if (name == "video") return VideoCommand(t);
   if (name == "still") return StillCommand(t);

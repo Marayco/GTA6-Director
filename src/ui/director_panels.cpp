@@ -2227,6 +2227,7 @@ void DirectorUi::DrawActorPage() {
   DrawPlayedBy(id, name, here ? &shown : nullptr);
   if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
   DrawSeat(id, name);   // seat_ui.cpp: on a seat of one of the film's vehicles
+  DrawPerch(id, name);  // seat_ui.cpp: on its hood, its roof...
   DrawMark(id, name, here ? &shown : nullptr);
   DrawClipTiming(id, name);   // clip_timing.cpp
   if (here) DrawStage(shown.id, name);
@@ -2294,6 +2295,21 @@ void DirectorUi::DrawActorPage() {
                                              "Aim at says what an aim points at.";
       Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_, note.c_str());
       ImGui::Dummy(ImVec2(row_width_, px(6)));
+      // The game's own performances with a weapon of its kind (core/game_performances.h), in the animation browser:
+      // to preview on the actor and put on its track.
+      const std::string folder = host_->PerformanceFolder(aim_item->weapon);
+      if (!folder.empty()) {
+        const ImVec2 button_at = ImGui::GetCursorScreenPos();
+        if (TextButton("##weapon-performances", "Performances with this weapon", button_at,
+                       ImVec2(button_at.x + row_width_, button_at.y + px(30)),
+                       "Opens the animation browser at the game's own clips for " + name + "'s weapon: inspecting it, "
+                       "posing and showing it off, to preview and put on the timeline")) {
+          if (aim_item->id != actor_) PickActor(aim_item->id, false);
+          OpenBrowser(folder);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
+        ImGui::Dummy(ImVec2(row_width_, 0));
+      }
     }
   }
   DrawAnimations();

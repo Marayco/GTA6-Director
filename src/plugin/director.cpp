@@ -24,6 +24,7 @@
 #include "core/anim_names.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/car_perch.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
 #include "core/dress.h"
@@ -46,6 +47,8 @@
 #include "core/model_key.h"
 #include "core/own_character.h"
 #include "core/first_look.h"
+#include "core/game_performances.h"
+#include "core/performance.h"
 #include "core/scene_ease.h"
 #include "core/scene_start.h"
 #include "core/aim_pose.h"
@@ -84,6 +87,7 @@
 #include "plugin/mission.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
+#include "plugin/performances.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
@@ -539,6 +543,17 @@ struct Lease {
   DWORD ride_since = 0;
   std::string seat_problem;
   bool put_away = false;
+  // On one of the film's vehicles (KeepPerches, core/car_perch.h): fastened to the fleet's vehicle at a spot, in the
+  // spot's pose (KeepPerformances plays it while no performance clip has the actor); the spot, where the attach put it
+  // (across, along, up, turn), whether a woman's pose, and where it is in the level now.
+  bool perched = false;
+  uint64_t perch_vehicle = 0;
+  std::string perch_spot;
+  float perch_at[4] = {};
+  bool perch_woman = false;
+  float perch_place[3] = {};
+  float perch_heading = 0;
+  DWORD perch_checked = 0;
   // A recording's gun (KeepGuns, core/gunplay.h): in an aim at someone it is held where the film has it and the
   // game fights that one (TASK_COMBAT_PED; `fight_told` once it was told, the tick after it was put there);
   // the aim; the film's frame at the last tick, for the shots it plays through. `dead`: shot dead at its frame
@@ -556,6 +571,13 @@ struct Lease {
   bool weapon_told = false;
   bool weapon_fresh = false;
   float weapon_point[3] = {};
+  // A performance (KeepPerformances, core/game_performances.h): what the game was told to play on it, when (the world's
+  // clock, ms) and how often since its clip began; and one the animation browser plays on it by hand, from when.
+  PerformanceTell perf;
+  double perf_world_ms = 0;
+  int perf_tells = 0;
+  std::string perf_hand;
+  double perf_hand_ms = -1;
   // A C Actor's clothes (KeepWardrobe): the film's list put on this ped over its look.
   DressKeep dressed;
   // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
@@ -563,6 +585,17 @@ struct Lease {
   bool at_store = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+// A film vehicle's shape for its spots, read by lines down onto it (vehicles only) once it stands, and where it is.
+struct PerchShape {
+  uint64_t vehicle = 0;       // the fleet's (plugin/vehicles.h) it was read on
+  VehicleShape shape;
+  DWORD tried = 0;            // when a read last found nothing
+  DWORD asked = 0;            // when the editor last asked for its spots (PerchSpots)
+  bool posed = false;         // `ground` and `heading` were read
+  float ground[3] = {};       // the ground under its origin now
+  float heading = 0;          // radians, the film's
+};
+std::map<int, PerchShape> g_perch_shapes;   // by the film's vehicle item
 // Who plays a C Actor, as the editor says it (Played by, the new actor's notice): not its person's model, which is
 // only the face and body under the store's clothes. Its kind in the catalog has this name too.
 constexpr char kCustomActorShown[] = "C Actor";
@@ -840,7 +873,7 @@ std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
   const Lease& old = lease->second;
   actors::Actor actor;
   g_stood_in.erase(item);
-  if (old.ride == Lease::Ride::None && !old.put_away && !old.dead && !old.ghosted && actors::Find(old.actor, &actor) &&
+  if (old.ride == Lease::Ride::None && !old.put_away && !old.dead && !old.ghosted && !old.perched && actors::Find(old.actor, &actor) &&
       actor.there) {
     StoodIn stood;
     std::memcpy(stood.place, actor.position, sizeof(stood.place));
@@ -944,9 +977,13 @@ void KeepCast() {
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
     if (lease.ride != Lease::Ride::None || lease.put_away) continue;
+    // On a vehicle's hood or roof (KeepPerches): fastened there.
+    if (lease.perched) continue;
     // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
     // facing what it aims at (KeepAims).
     if (lease.fighting || lease.dead || lease.weapon_told) continue;
+    // In a performance it is where the game's clip has it, which starts on its mark (KeepPerformances).
+    if (!lease.perf.path.empty()) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
     if (g_walk_follower.Walking(item.id)) continue;
     const Standing stands = StandingOf(item);
@@ -1596,7 +1633,7 @@ std::vector<ui::ActorInfo> ActorsLocked() {
     float walked[3] = {};
     float walked_heading = 0;
     const bool walking = walker::Where(lease.actor, walked, &walked_heading);
-    const bool on_mark = lease.placed && lease.act.empty() && !walking && !lease.loose && lease.ride == Lease::Ride::None;
+    const bool on_mark = lease.placed && lease.act.empty() && !walking && !lease.loose && lease.ride == Lease::Ride::None && !lease.perched;
     const float* at = on_mark ? lease.mark : walking ? walked : actor.position;
     for (int i = 0; i < 3; ++i) info.position[i] = at[i];
     info.heading = on_mark ? lease.heading : walking ? walked_heading : lease.loose ? lease.heading : actor.heading;
@@ -2610,6 +2647,10 @@ bool GoToStoreLocked(int item_id, bool go, std::string* error) {
     *error = item->name + " sits in a vehicle at the playhead";
     return false;
   }
+  if (held.perched) {
+    *error = item->name + " is on a vehicle: take it off the vehicle first (Actor page, On a vehicle)";
+    return false;
+  }
   if (held.dead) {
     *error = item->name + " lies dead at the playhead";
     return false;
@@ -2995,6 +3036,7 @@ class GtaHost : public ui::Host {
   // The browser's ids of the weapon moves: past every scenario's hash.
   static constexpr uint64_t kWeaponMoveIds = 0x100000000ull;
   static constexpr uint64_t kWeaponSceneIds = 0x200000000ull;
+  static constexpr uint64_t kPerformanceIds = 0x300000000ull;
   // The stage: the game's scenes (plugin/scenes.h). There are no cues of a level here: every scene
   // is in the animation browser, and the Actor page keeps only the button that stops one.
   ui::StageNow StageState() const override {
@@ -3034,17 +3076,46 @@ class GtaHost : public ui::Host {
       info.sixtieths = static_cast<int>(std::lround(move.seconds * 60.0f));
       listing.shown.push_back(std::move(info));
     }
+    // The game's own clips (core/game_performances.h), in the Performances section: each as long as it plays once.
+    const std::vector<GamePerformance>& own = performances::All();
+    listing.read = listing.can_read = listing.read || !own.empty();
+    for (size_t i = 0; i < own.size(); ++i) {
+      ++listing.total;
+      if (!ClipMatches(own[i].path, filter)) continue;
+      ++listing.matching;
+      if (listing.shown.size() >= most) continue;
+      ui::AnimInfo info;
+      info.id = kPerformanceIds + i;
+      info.name = own[i].path;
+      info.sixtieths = std::max(1, static_cast<int>(std::lround(own[i].seconds * 60.0f)));
+      listing.shown.push_back(std::move(info));
+    }
     std::sort(listing.shown.begin(), listing.shown.end(),
               [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return ClipNameLess(a.name, b.name); });
     return listing;
   }
   // A scene is played where the actor stands.
   int ClipTravels(const std::string&) const override { return 0; }
+  std::string PerformanceFolder(const std::string& weapon) const override {
+    return PerformanceFolderFor(performances::All(), WeaponKindOf(weapon));
+  }
   void StagePlayClip(uint64_t id, const std::string& path) override {
+    // A performance (KeepPerformances): played once from its start, the world running while it does.
+    if (performances::Find(path)) {
+      for (auto& [item, lease] : g_leases) {
+        if (lease.actor != id) continue;
+        lease.scene_hand = 0;
+        lease.weapon_hand = WeaponMove::None;
+        lease.perf_hand = path;
+        lease.perf_hand_ms = -1;   // asked for again starts it again
+      }
+      return;
+    }
     if (const WeaponMove move = WeaponMoveOf(path); move != WeaponMove::None) {
       for (auto& [item, lease] : g_leases) {
         if (lease.actor != id) continue;
         lease.scene_hand = 0;
+        lease.perf_hand.clear();
         lease.weapon_hand = move;
         lease.weapon_move = WeaponMove::None;   // asked for again starts it again
       }
@@ -3053,13 +3124,14 @@ class GtaHost : public ui::Host {
     const uint32_t scene = scenes::HashOf(path);
     for (auto& [item, lease] : g_leases) {
       if (lease.actor != id || !scene) continue;
+      lease.perf_hand.clear();
       lease.scene_hand = scene;
       lease.scene_told = 0;   // asked for again starts it again
     }
   }
   bool Performing(uint64_t id) const override {
     for (const auto& [item, lease] : g_leases) {
-      if (lease.actor == id) return lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None;
+      if (lease.actor == id) return lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None || !lease.perf_hand.empty();
     }
     return false;
   }
@@ -3068,6 +3140,7 @@ class GtaHost : public ui::Host {
       if (lease.actor == id) {
         lease.scene_hand = 0;
         lease.weapon_hand = WeaponMove::None;
+        lease.perf_hand.clear();
       }
     }
   }
@@ -3150,6 +3223,26 @@ class GtaHost : public ui::Host {
   // People in vehicles (core/ride.h). A model's seats are known once a ped has been tried on them
   // (KeepSeats); until then two for what is ridden astride and four for the rest.
   bool CanSeat() const override { return true; }
+  bool CanPerch() const override { return true; }
+  std::vector<ui::PerchSpotNow> PerchSpots(int item) const override {
+    // Asked for, its shape is read and its pose kept up on the script thread for a while (KeepPerches).
+    PerchShape& keep = g_perch_shapes[item];
+    keep.asked = GetTickCount();
+    std::vector<ui::PerchSpotNow> spots;
+    if (!keep.shape.known || !keep.posed) return spots;
+    for (const PerchKind& kind : PerchKinds()) {
+      if (!PerchFits(kind, keep.shape)) continue;
+      ui::PerchSpotNow spot;
+      spot.key = kind.key;
+      spot.name = kind.name;
+      spot.chip = kind.chip;
+      float marker[3] = {};
+      PerchMarker(kind, keep.shape, marker);
+      PerchToWorld(marker, keep.ground, keep.heading, spot.position);
+      spots.push_back(spot);
+    }
+    return spots;
+  }
   int SeatsOf(const std::string& kit) const override {
     std::string model;
     uint32_t preset = 0;
@@ -3178,6 +3271,12 @@ class GtaHost : public ui::Host {
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end() || !lease->second.placed) return false;
+    // On a vehicle's hood or roof it is on the spot (KeepPerches).
+    if (lease->second.perched) {
+      for (int i = 0; i < 3; ++i) out[i] = lease->second.perch_place[i];
+      if (heading) *heading = lease->second.perch_heading;
+      return true;
+    }
     // Walked by the game it is where the game has it: its name and its ring go with it.
     if (walker::Where(lease->second.actor, out, heading)) return true;
     // In a vehicle's seat it is where the vehicle has taken it.
@@ -3506,6 +3605,8 @@ bool PreviewRuns() {
   for (const auto& [item, lease] : g_leases) {
     // An act of the film's (a clip) is the film's: it stands with it.
     if ((lease.scene_hand != 0 && lease.scene_film == 0) || (!lease.act.empty() && !lease.act_film)) return true;
+    // A performance played by hand, until it is over (KeepPerformances).
+    if (!lease.perf_hand.empty()) return true;
   }
   // On the way to the store: its ground streams in around the camera (KeepStore).
   if (g_store.item != 0 && !g_store.floor_known) return true;
@@ -3752,7 +3853,7 @@ void KeepActs() {
       }
       continue;
     }
-    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None || lease.at_store) continue;
+    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None || lease.at_store || lease.perched) continue;
     const DuoAct* act = FindDuoAct(lease.act);
     actors::Actor partner;
     const Lease& other = g_leases[lease.act_partner];
@@ -3805,6 +3906,244 @@ void LeaveSeat(Lease* lease) {
   lease->ride_vehicle = 0;
   lease->placed = false;
   lease->scene_still = 0;
+}
+
+// Actors on the film's vehicles (core/car_perch.h, Item::perch): Measured that day: a ped whose clip is
+// anchored inside a vehicle's body is pushed out of it and its clip ends (once it was flung 100 m away and 80 m up);
+// fastened to the vehicle (ATTACH_ENTITY_TO_ENTITY, as Kerosene's spooner.cpp fastens things, no collision) and
+// playing its clip where it is (not anchored), it sits on the hood, the trunk or the roof's edge, stands on the roof,
+// leans on the hood, as the game's own people do, and goes along with the vehicle.
+constexpr uint64_t kAttachEntityToEntity = 0x54F86920946442C7ull;   // Kerosene's spooner.cpp applyAttach
+constexpr uint64_t kDetachEntity = 0x4071352C9B321629ull;           // (entity, false, false): spooner.cpp
+constexpr uint64_t kIsEntityAttached = 0x40A63F48119529C5ull;       // (entity) -> bool: spooner.cpp
+constexpr DWORD kPerchLookedEvery = 500;    // ms: whether the game still has it fastened
+constexpr DWORD kPerchSpotsAsked = 2000;    // ms the editor's ask for a vehicle's spots keeps its shape read
+
+
+// Lines straight down onto the vehicle, every 0.2 m along its middle and every 0.1 m across its roof, and two at a
+// door's height from its sides in: what they met of it, over the ground under it (core/car_perch.h ShapeFromLines).
+bool ReadPerchShape(const vehicles::Vehicle& car, const float origin[3], float heading, VehicleShape* out, float* origin_up) {
+  float ground[3] = {};
+  const float down_from[3] = {origin[0], origin[1], origin[2]};
+  const float down_to[3] = {origin[0], origin[1] - 4.0f, origin[2]};
+  *origin_up = car.floor > 0 ? car.floor : 0.5f;
+  if (game::Probe(down_from, down_to, ground, car.entity, 1 | 16)) *origin_up = origin[1] - ground[1];
+  const float base[3] = {origin[0], origin[1] - *origin_up, origin[2]};
+  int met_it = 0, met_other = 0;
+  // Where a line meets this vehicle, over the ground; below 0 for none. A line that meets another vehicle first is
+  // counted apart: should the game's answer not name the entity the way its handles do, every vehicle is taken.
+  const auto line = [&](const float a[3], const float b[3], float hit[3]) -> int {
+    uint64_t struck[2] = {};
+    if (!game::Probe(a, b, hit, natives::Entity{}, 2, struck)) return 0;
+    if (struck[0] == car.entity.a && struck[1] == car.entity.b) {
+      ++met_it;
+      return 1;
+    }
+    ++met_other;
+    return 2;
+  };
+  const auto down = [&](float across, float along) -> std::pair<float, bool> {
+    const float local[3] = {across, along, 0};
+    float at[3] = {};
+    PerchToWorld(local, base, heading, at);
+    const float a[3] = {at[0], base[1] + 4.0f, at[2]};
+    const float b[3] = {at[0], base[1] - 0.2f, at[2]};
+    float hit[3] = {};
+    const int met = line(a, b, hit);
+    return met == 0 ? std::make_pair(-1.0f, false) : std::make_pair(hit[1] - base[1], met == 1);
+  };
+  const float half = std::max(1.5f, (car.length > 0 ? car.length : 5.0f) * 0.5f + 0.4f);
+  const float step = 0.2f;
+  const int count = static_cast<int>(std::ceil(half * 2 / step)) + 1;
+  std::vector<std::pair<float, bool>> along_seen;
+  for (int i = 0; i < count; ++i) along_seen.push_back(down(0, -half + static_cast<float>(i) * step));
+  const bool any = met_it == 0 && met_other > 0;   // the answer names no entity as its handles do: any vehicle counts
+  const auto keep = [&](const std::vector<std::pair<float, bool>>& seen) {
+    std::vector<float> heights_kept;
+    for (const auto& [height, own] : seen) heights_kept.push_back(own || any ? height : -1.0f);
+    return heights_kept;
+  };
+  const std::vector<float> along = keep(along_seen);
+  // The roof's middle, from the lines along, for the lines across and from the sides.
+  VehicleShape first = ShapeFromLines(along, -half, step, {}, 0.1f, std::max(0.5f, car.width * 0.5f), *origin_up);
+  if (!first.known) return false;
+  std::vector<std::pair<float, bool>> across_seen;
+  const float wide = std::max(0.8f, (car.width > 0 ? car.width : 2.0f) * 0.5f + 0.2f);
+  for (float x = 0; x <= wide + 1e-3f; x += 0.1f) across_seen.push_back(down(x, first.roof_along));
+  // Its body's half width at a door's height, from each side in.
+  float side = 0;
+  for (const float sign : {1.0f, -1.0f}) {
+    const float outer[3] = {sign * (wide + 1.0f), first.roof_along, 0.85f};
+    const float inner[3] = {0, first.roof_along, 0.85f};
+    float a[3] = {}, b[3] = {}, hit[3] = {};
+    PerchToWorld(outer, base, heading, a);
+    PerchToWorld(inner, base, heading, b);
+    if (line(a, b, hit) != 0) {
+      const float dx = hit[0] - base[0], dz = hit[2] - base[2];
+      // Across is along the vehicle's right: (cos h, 0, -sin h).
+      side = std::max(side, std::fabs(dx * std::cos(heading) - dz * std::sin(heading)));
+    }
+  }
+  if (side < 0.3f) side = std::max(0.5f, car.width * 0.5f);
+  *out = ShapeFromLines(along, -half, step, keep(across_seen), 0.1f, side, *origin_up);
+  std::string lines;
+  char one[16];
+  for (const float height : along) {
+    std::snprintf(one, sizeof(one), "%s%.2f", lines.empty() ? "" : " ", height);
+    lines += one;
+  }
+  log::Line("perch: the %s's lines along it from %.2f m, every %.1f m: %s", car.model.c_str(), -half, step, lines.c_str());
+  if (out->known) {
+    log::Line("perch: the %s's shape: front %.2f, back %.2f, side %.2f, hood %.2f, trunk %.2f, roof %.2f at %.2f (%.2f long, %.2f "
+              "wide), origin %.2f up%s",
+              car.model.c_str(), out->front, out->back, out->side, out->hood, out->trunk, out->roof, out->roof_along, out->roof_length,
+              out->roof_side, out->origin_up, any ? "; the lines named no entity: every vehicle they met was taken" : "");
+  }
+  return out->known;
+}
+
+// The shape of the film's vehicle `vehicle_item` and its pose now, read when it is not known yet (only while the vehicle
+// stands on its mark); null while it is not there or not known.
+PerchShape* PerchShapeOf(int vehicle_item, vehicles::Vehicle* car) {
+  const auto parked = g_parked.find(vehicle_item);
+  if (parked == g_parked.end() || parked->second.vehicle == 0) return nullptr;
+  if (!vehicles::Find(parked->second.vehicle, car) || !car->there || !car->entity.valid() || car->wrecked) return nullptr;
+  PerchShape& keep = g_perch_shapes[vehicle_item];
+  if (keep.vehicle != parked->second.vehicle) {
+    const DWORD asked = keep.asked;
+    keep = PerchShape{};
+    keep.vehicle = parked->second.vehicle;
+    keep.asked = asked;
+  }
+  float origin[3] = {};
+  float heading = 0;   // radians: an entity's heading is radians in this game (plugin/game.h)
+  if (!game::Where(car->entity, origin, &heading)) return nullptr;
+  const DWORD now = GetTickCount();
+  if (!keep.shape.known) {
+    if (!car->settled || now - keep.tried < 1000) return nullptr;
+    float origin_up = 0;
+    if (!ReadPerchShape(*car, origin, heading, &keep.shape, &origin_up)) {
+      keep.tried = now;
+      return nullptr;
+    }
+  }
+  keep.ground[0] = origin[0];
+  keep.ground[1] = origin[1] - keep.shape.origin_up;
+  keep.ground[2] = origin[2];
+  keep.heading = heading;
+  keep.posed = true;
+  return &keep;
+}
+
+// Off the vehicle: unfastened, its pose ended, and KeepCast puts it on its mark.
+void Unperch(Lease* lease, const natives::Entity* ped, int item_id, const char* why) {
+  if (!lease->perched) return;
+  if (ped && ped->valid()) {
+    natives::Call(kDetachEntity, natives::Args().E(*ped).B(false).B(false));
+    performances::Stop(*ped);
+  }
+  log::Line("perch: actor %d is off the vehicle (%s)", item_id, why);
+  lease->perched = false;
+  lease->perch_vehicle = 0;
+  lease->perch_spot.clear();
+  lease->perf = PerformanceTell{};
+  lease->perf_tells = 0;
+  lease->placed = false;
+}
+
+void KeepPerches() {
+  const Shot& shot = g_doc->shot();
+  const DWORD now = GetTickCount();
+  // Vehicles no longer in the film are forgotten (one made anew is read again: PerchShapeOf).
+  for (auto it = g_perch_shapes.begin(); it != g_perch_shapes.end();) {
+    if (g_parked.count(it->first) == 0 && now - it->second.asked >= kPerchSpotsAsked) {
+      it = g_perch_shapes.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  // The shapes the editor asks for (an actor dragged near a vehicle): read, and their poses kept up.
+  for (auto& [vehicle_item, keep] : g_perch_shapes) {
+    vehicles::Vehicle car;
+    if (now - keep.asked < kPerchSpotsAsked) PerchShapeOf(vehicle_item, &car);
+  }
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const Item* item = ActorItem(item_id);
+    const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
+    const Item* on = there ? VehiclePerchedOn(shot, *item) : nullptr;
+    const PerchKind* kind = on ? FindPerch(item->perch_spot) : nullptr;
+    vehicles::Vehicle car;
+    PerchShape* keep = kind && !lease.dead && lease.ride == Lease::Ride::None && !lease.put_away && !lease.at_store
+                           ? PerchShapeOf(on->id, &car)
+                           : nullptr;
+    if (!keep || !PerchFits(*kind, keep->shape)) {
+      // Its vehicle not there yet (or its shape not read): it waits on its mark. Else it is off.
+      if (lease.perched) {
+        Unperch(&lease, there ? &actor.ped : nullptr, item_id,
+                !kind ? "the film has it on foot" : !keep ? "its vehicle is not there, or it is busy" : "the vehicle has no such spot");
+      }
+      continue;
+    }
+    const PerchPlace place = PlaceOn(*kind, keep->shape, actors::FeetBelow());
+    const float at[4] = {place.across, place.along, place.up, place.turn};
+    bool tell = !lease.perched || lease.perch_vehicle != keep->vehicle || lease.perch_spot != item->perch_spot ||
+                std::memcmp(at, lease.perch_at, sizeof(at)) != 0;
+    // The game may have let it go (its own doing, or a clear of the ped's tasks): looked at twice a second.
+    if (!tell && now - lease.perch_checked >= kPerchLookedEvery) {
+      lease.perch_checked = now;
+      if (!natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
+        log::Line("perch: actor %d was let go of the %s: fastened again", item_id, on->name.c_str());
+        tell = true;
+      }
+    }
+    if (tell) {
+      if (lease.scene_told) scenes::Stop(actor.ped);
+      lease.scene_told = 0;
+      game::Freeze(actor.ped, false);
+      if (natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
+        natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
+      }
+      natives::Vec3 offset;
+      offset.x = place.across;
+      offset.y = place.along;
+      offset.z = place.up;
+      natives::Vec3 turn;
+      turn.z = place.turn;   // radians, as this build's entities take them
+      natives::Call(kAttachEntityToEntity, natives::Args()
+                                               .E(actor.ped)
+                                               .E(car.entity)
+                                               .I(0)
+                                               .V(offset)
+                                               .V(turn)
+                                               .B(false)
+                                               .B(false)
+                                               .B(false)
+                                               .B(false)
+                                               .I(2));
+      const bool fresh = !lease.perched || lease.perch_vehicle != keep->vehicle || lease.perch_spot != item->perch_spot;
+      lease.perched = true;
+      lease.perch_vehicle = keep->vehicle;
+      lease.perch_spot = item->perch_spot;
+      std::memcpy(lease.perch_at, at, sizeof(at));
+      lease.perch_woman = game::Male(actor.ped) == 0;
+      lease.perch_checked = now;
+      lease.placed = true;
+      lease.loose = false;
+      lease.landing = false;
+      // Its pose is told anew where it is now (KeepPerformances).
+      if (fresh) {
+        lease.perf = PerformanceTell{};
+        lease.perf_tells = 0;
+      }
+      log::Pass("perch: actor %d on the %s: %s, at (%.2f across, %.2f along, %.2f up, turned %.2f)", item_id, on->name.c_str(), kind->name,
+                place.across, place.along, place.up, place.turn);
+    }
+    float marker[3] = {};
+    PerchMarker(*kind, keep->shape, marker);
+    PerchToWorld(marker, keep->ground, keep->heading, lease.perch_place);
+    lease.perch_heading = keep->heading + place.turn;
+  }
 }
 
 // On the script thread: each actor that rides at the playhead is in its seat (core/ride.h). While the
@@ -4072,6 +4411,8 @@ void KeepWalks() {
     if (lease->second.fighting || lease->second.dead) return 0;
     // Nor in a vehicle's seat, or getting into it (KeepSeats), nor while it is dressed in the store (KeepStore).
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away || lease->second.at_store) return 0;
+    // Nor while it is on a vehicle's hood or roof (KeepPerches).
+    if (lease->second.perched) return 0;
     return lease->second.actor;
   };
   // A take goes as fast as the person went a moment later (a ped takes about that long to answer a new speed: asked
@@ -4275,7 +4616,8 @@ void KeepGuns() {
     }
     const GunAim* now = aim >= 0 ? &item->gun.aims[static_cast<size_t>(aim)] : nullptr;
     const natives::Entity target = now && now->target > 0 ? LivingPed(now->target) : natives::Entity{};
-    bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store;
+    bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store &&
+                 !lease.perched;
     if (fight && !lease.fighting) {
       // Only an aim the person stood for (and, begun ahead, stood still for until it).
       const WalkRestart restart = RestartNow(*item);
@@ -4410,10 +4752,11 @@ void KeepAims() {
         move = lease.weapon_hand;
       }
     }
-    const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
+    const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0 || !lease.perf.path.empty() ||
+                       !lease.perf_hand.empty();
     const bool free = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.fighting &&
                       lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
-                      !g_walk_follower.Walking(item_id);
+                      !lease.perched && !g_walk_follower.Walking(item_id);
     if (!free || move == WeaponMove::None) {
       if (lease.weapon_move != WeaponMove::None) {
         // A scene or a recording's fight told over it has its own task now: left to it.
@@ -4461,6 +4804,168 @@ void KeepAims() {
     // While the film stands the world runs as long as the weapon takes to come up.
     if (lease.weapon_fresh) RunTheWorldFor(kWeaponRaiseSeconds, "an actor raises its weapon");
     lease.weapon_fresh = false;
+  }
+}
+
+// Performances (core/game_performances.h): the game's own clips, played on an actor while the playhead is in a clip
+// "Performances/<folder>/<title>" of its track, or by hand from the animation browser. The game's fight played
+// another animation each time and drifted off the mark. So a performance is the game's clip
+// player (PLAY_ENTITY_SCRIPTED_ANIM, plugin/clip_player.h) told the moment of the clip the playhead is at, with its
+// start at the actor's mark: the same frame each time the film is played, where it was placed.
+// While the film plays the game plays the clip on at the clip's speed (its rate over the world's seconds in a film's
+// second) and is told again only where it would be off the film's moment (the playhead moved, a clip played backward
+// or past the end of one that does not loop: core/game_performances.h TellAgain); while the film stands it is told
+// that moment held (rate 0), and the world runs long enough for it to be drawn.
+// The clip player's blend in (core/game_performances.h kClipBlendIn, kClipAtOnce): the bigger the slower, 0 at once.
+// Measured 2026-12-18: after 0.3 s of the world a clip told with 0 was all
+// there, with 8 half, with 100 or 1000 not at all (the actor stood as before).
+constexpr float kPerformanceBlend = kClipBlendIn;  // into a clip as it begins: from the stand
+constexpr float kPerformanceCut = kClipAtOnce;     // a moment posed, a correction: at once
+constexpr float kPerformancePoseSeconds = 0.15f;   // the world's time a moment told while it stands takes to be drawn
+constexpr int kScriptedAnimTask = 151;             // the script id PLAY_ENTITY_SCRIPTED_ANIM gives its task (1.0.2.1)
+constexpr double kPerformanceGoneMs = 600;         // a tell this old (the world's time) whose task is gone was dropped
+constexpr int kPerchPoseStart = -2;                // PerformanceTell::clip_start of a vehicle spot's own pose (KeepPerches)
+float WorldPerFilm();
+
+void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const char* why) {
+  if (lease->perf.path.empty()) return;
+  if (ped) performances::Stop(*ped);
+  log::Line("performance: actor %d is done with \"%s\" (%s; told %d times)", item_id, lease->perf.path.c_str(), why, lease->perf_tells);
+  lease->perf = PerformanceTell{};
+  lease->perf_tells = 0;
+  lease->placed = false;   // KeepCast puts it where the film has it
+}
+
+void KeepPerformances() {
+  if (performances::All().empty()) return;
+  const int fps = std::max(1, g_doc->film().fps);
+  const double frame = g_doc->scene_time();
+  const bool runs = (g_doc->playing() || g_exporting.load(std::memory_order_acquire)) && !WorldStands();
+  const float per_film = std::max(0.001f, WorldPerFilm());
+  const double world_ms = g_world_clock.ms();
+  // Every performance of the film is asked for ahead of its clip: none waits for its dictionary when its clip comes.
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor) continue;
+    for (const Clip& clip : item.clips) {
+      if (const GamePerformance* one = IsPerformancePath(clip.label) ? performances::Find(clip.label) : nullptr) performances::Ready(*one);
+    }
+  }
+  performances::Tidy();
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
+    if (!there) {
+      lease.perf = PerformanceTell{};
+      lease.perf_hand.clear();
+      continue;
+    }
+    // The clip at the playhead, if it is a performance; else one played by hand.
+    const int at = ClipAt(item->clips, frame);
+    const Clip* clip = at >= 0 ? &item->clips[static_cast<size_t>(at)] : nullptr;
+    if (clip && !IsPerformancePath(clip->label)) {
+      // Another kind of clip of the film (a scene, an act, a weapon move) has it now, and a performance by hand is over.
+      if (!lease.perf_hand.empty()) lease.perf_hand.clear();
+      clip = nullptr;
+    }
+    const GamePerformance* one = clip ? performances::Find(clip->label) : nullptr;
+    if (clip && one) lease.perf_hand.clear();   // the film's clip takes over from one played by hand
+    if (!one && !lease.perf_hand.empty()) one = performances::Find(lease.perf_hand);
+    // On a vehicle's hood or roof (KeepPerches) with nothing else to play: the spot's own pose, over and over, where it
+    // is fastened.
+    const PerchKind* perch = lease.perched ? FindPerch(lease.perch_spot) : nullptr;
+    bool perch_pose = false;
+    if (!one && perch) {
+      one = performances::Find(PerchPose(*perch, lease.perch_woman));
+      perch_pose = one != nullptr;
+    }
+    const bool by_hand = one && !clip && !perch_pose;
+    // Anything else that has the ped comes first: a walk, a seat, a recording's fight, an act, the store, a scene.
+    const bool scene = lease.scene_told != 0 || lease.scene_leaving != 0;
+    const bool busy = lease.dead || lease.fighting || lease.ride != Lease::Ride::None || lease.put_away || !lease.act.empty() ||
+                      lease.at_store || g_walk_follower.Walking(item_id);
+    if (one && scene && !busy) {
+      // A scene played by hand gives way: KeepScenes ends it this tick, and the performance is told the next.
+      lease.scene_hand = 0;
+      continue;
+    }
+    if (!one || busy || scene) {
+      EndPerformance(&lease, &actor.ped, item_id, !one ? "its clip is over" : "something else has the actor");
+      if (busy) lease.perf_hand.clear();
+      continue;
+    }
+    if (!performances::Ready(*one)) continue;   // its dictionary is on its way
+    // What the game is to play now.
+    PerformanceTell want;
+    want.path = one->path;
+    want.clip_start = clip ? clip->start : perch_pose ? kPerchPoseStart : -1;
+    want.frame = frame;
+    const Standing stands = StandingOf(*item);
+    std::memcpy(want.place, stands.place, sizeof(want.place));
+    want.heading = stands.heading;
+    float speed = 1.0f;
+    if (clip) {
+      speed = ClipSpeed(clip->speed);
+      want.phase = PerformancePhase(*clip, frame, fps, one->seconds, one->loops);
+      const bool moves = runs && !clip->hold && !clip->reverse && !PerformanceOver(*clip, frame, fps, one->seconds, one->loops);
+      want.rate = moves ? speed / per_film : 0.0f;
+    } else if (perch_pose) {
+      want.phase = 0;
+      want.rate = 1.0f;
+    } else {
+      // By hand: once from its start at the world's pace (a loop for its length), then it is over.
+      if (lease.perf_hand_ms < 0 || lease.perf.path != one->path) lease.perf_hand_ms = world_ms;
+      const double played = (world_ms - lease.perf_hand_ms) / 1000.0;
+      if (lease.perf.path == one->path && played >= one->seconds) {
+        EndPerformance(&lease, &actor.ped, item_id, "played through by hand");
+        lease.perf_hand.clear();
+        continue;
+      }
+      want.phase = 0;
+      want.rate = 1.0f;
+    }
+    bool tell = perch_pose ? lease.perf.path != want.path || lease.perf.clip_start != kPerchPoseStart
+                : by_hand  ? lease.perf.path != want.path || lease.perf.clip_start != -1
+                           : TellAgain(lease.perf, want, fps, one->seconds, speed, one->loops, kPerformanceTolerance);
+    // The game dropped it (something cleared the ped's tasks): told again, once the world has run a while since the tell.
+    if (!tell && world_ms - lease.perf_world_ms >= kPerformanceGoneMs &&
+        natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(kScriptedAnimTask).B(false)).Int() == kTaskGone) {
+      if (by_hand) {
+        EndPerformance(&lease, nullptr, item_id, "played through by hand");
+        lease.perf_hand.clear();
+        continue;
+      }
+      log::Line("performance: actor %d's \"%s\" was gone: told again", item_id, want.path.c_str());
+      tell = true;
+    }
+    if (!tell) continue;
+    const bool fresh = lease.perf.path != want.path || lease.perf.clip_start != want.clip_start;
+    performances::Play play;
+    play.phase = want.phase;
+    play.rate = want.rate;
+    // Into a clip that begins as the film plays it, or by hand: blended from what the actor did. Anything else (the
+    // playhead moved, a moment held, a correction) at once.
+    play.blend_in = fresh && (want.rate != 0) && !perch_pose && (by_hand || want.phase * one->seconds < 0.25) ? kPerformanceBlend
+                                                                                                          : kPerformanceCut;
+    std::memcpy(play.feet, want.place, sizeof(play.feet));
+    play.heading = want.heading;
+    play.where_it_is = lease.perched;
+    play.loops = perch_pose || one->loops;   // else held on its last moment (performances::Start)
+    std::string why;
+    if (!performances::Start(actor.ped, *one, play, &why)) {
+      log::Line("performance: actor %d: \"%s\" was not played: %s", item_id, want.path.c_str(), why.c_str());
+      continue;
+    }
+    if (fresh) {
+      lease.perf_tells = 0;
+      log::Pass("performance: actor %d plays \"%s\" (%s/%s) from %.3f at rate %.2f%s", item_id, want.path.c_str(), one->dict.c_str(),
+                one->clip.c_str(), want.phase, static_cast<double>(want.rate), by_hand ? ", by hand" : "");
+    }
+    ++lease.perf_tells;
+    lease.perf = want;
+    lease.perf_world_ms = world_ms;
+    // While the world stands, it runs long enough for the moment to be drawn.
+    if (want.rate == 0 || by_hand || perch_pose) RunTheWorldFor(kPerformancePoseSeconds, "a performance's moment is posed");
   }
 }
 
@@ -4576,7 +5081,7 @@ void KeepScenes() {
     // And in a vehicle's seat (KeepSeats): a scene begins when it is on its feet again.
     // And while it fights in an aim, or lies dead (KeepGuns), or is dressed in the store (KeepStore).
     if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
-        lease.fighting || lease.dead || lease.at_store) {
+        lease.fighting || lease.dead || lease.at_store || lease.perched) {
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
       lease.scene_seated = false;
@@ -5049,9 +5554,11 @@ void Tick(float seconds) {
     timed("director: seats", [] { KeepSeats(); });
     timed("director: walks", [] { KeepWalks(); });
   }
+  timed("director: perches", [] { KeepPerches(); });
   timed("director: guns", [] { KeepGuns(); });
   timed("director: view at rest", [] { KeepViewRest(); });
   timed("director: aims", [] { KeepAims(); });
+  timed("director: performances", [] { KeepPerformances(); });
   timed("director: store", [] { KeepStore(); });
   timed("director: cast", [] { KeepCast(); });
   timed("director: outfits", [] { KeepOutfits(); });
@@ -6010,6 +6517,7 @@ void PassSample(const char* why) {
     std::string state;
     if (held.dead) state = "dead";
     else if (held.ride != Lease::Ride::None) state = "riding";
+    else if (held.perched) state = "on a vehicle";
     else if (held.ghosted) state = "out of the scene";
     if (state.empty()) {
       const Standing standing = StandingOf(item);
@@ -7873,9 +8381,11 @@ bool AddSceneClip(int item, int start, int frames, const std::string& words, std
     return false;
   }
   const WeaponMove move = WeaponMoveNamed(words);
-  const Scene* scene = move == WeaponMove::None ? FindScene(words) : nullptr;
-  if (!scene && move == WeaponMove::None) {
-    *error = "no scene of that name";
+  // A performance by its path ("Performances/On a car/Sit on the hood (Man)").
+  const GamePerformance* performance = move == WeaponMove::None ? performances::Find(words) : nullptr;
+  const Scene* scene = move == WeaponMove::None && !performance ? FindScene(words) : nullptr;
+  if (!scene && !performance && move == WeaponMove::None) {
+    *error = "no scene or performance of that name";
     return false;
   }
   if (start < 0 || frames < 1) {
@@ -7886,7 +8396,7 @@ bool AddSceneClip(int item, int start, int frames, const std::string& words, std
     Clip clip;
     clip.start = start;
     clip.length = frames;
-    clip.label = scene ? scene->path : WeaponMovePath(move);
+    clip.label = performance ? performance->path : scene ? scene->path : WeaponMovePath(move);
     edit->clips.push_back(clip);
     std::sort(edit->clips.begin(), edit->clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
   }
@@ -7901,16 +8411,17 @@ bool RemoveSceneClip(int item, int start, std::string* error) {
     *error = "the film has no actor " + std::to_string(item);
     return false;
   }
+  const auto removable = [&](const Clip& clip) {
+    return clip.start == start && (IsScenePath(clip.label) || IsPerformancePath(clip.label));
+  };
   bool found = false;
-  for (const Clip& clip : actor->clips) found = found || (clip.start == start && IsScenePath(clip.label));
+  for (const Clip& clip : actor->clips) found = found || removable(clip);
   if (!found) {
-    *error = "no scene clip of that actor begins at frame " + std::to_string(start);
+    *error = "no scene or performance clip of that actor begins at frame " + std::to_string(start);
     return false;
   }
   if (Item* edit = g_doc->EditItem(item, "Remove clip")) {
-    edit->clips.erase(std::remove_if(edit->clips.begin(), edit->clips.end(),
-                                     [&](const Clip& clip) { return clip.start == start && IsScenePath(clip.label); }),
-                      edit->clips.end());
+    edit->clips.erase(std::remove_if(edit->clips.begin(), edit->clips.end(), removable), edit->clips.end());
   }
   return true;
 }
@@ -8373,6 +8884,64 @@ bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::str
     return false;
   }
   return true;
+}
+
+bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(actor)) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  if (vehicle != 0 && !VehicleItem(vehicle)) {
+    *error = "the film has no vehicle " + std::to_string(vehicle);
+    return false;
+  }
+  if (vehicle != 0 && !FindPerch(spot)) {
+    *error = "no spot \"" + spot + "\": one of";
+    for (const PerchKind& kind : PerchKinds()) *error += std::string(" ") + kind.key;
+    return false;
+  }
+  if (!PerchActor(g_doc.get(), actor, vehicle, spot)) {
+    *error = vehicle == 0 ? "it is on no vehicle" : "it is on that spot already";
+    return false;
+  }
+  return true;
+}
+
+std::string PerchState(int vehicle) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const auto found = g_perch_shapes.find(vehicle);
+  if (found == g_perch_shapes.end()) {
+    g_perch_shapes[vehicle].asked = GetTickCount();
+    return "{\"known\":false,\"note\":\"asked: its shape is read on the next ticks\"}";
+  }
+  PerchShape& keep = found->second;
+  keep.asked = GetTickCount();
+  const VehicleShape& shape = keep.shape;
+  char line[512];
+  std::snprintf(line, sizeof(line),
+                "{\"known\":%s,\"front\":%.3f,\"back\":%.3f,\"side\":%.3f,\"hood\":%.3f,\"trunk\":%.3f,\"roof\":%.3f,"
+                "\"roof_along\":%.3f,\"roof_length\":%.3f,\"roof_side\":%.3f,\"origin_up\":%.3f,\"heading\":%.4f,\"spots\":[",
+                shape.known ? "true" : "false", shape.front, shape.back, shape.side, shape.hood, shape.trunk, shape.roof, shape.roof_along,
+                shape.roof_length, shape.roof_side, shape.origin_up, keep.heading);
+  std::string out = line;
+  bool first = true;
+  for (const PerchKind& kind : PerchKinds()) {
+    if (!shape.known || !PerchFits(kind, shape)) continue;
+    const PerchPlace place = PlaceOn(kind, shape, actors::FeetBelow());
+    float marker[3] = {}, world[3] = {};
+    PerchMarker(kind, shape, marker);
+    PerchToWorld(marker, keep.ground, keep.heading, world);
+    std::snprintf(line, sizeof(line),
+                  "%s{\"key\":\"%s\",\"at\":[%.3f,%.3f,%.3f,%.3f],\"marker\":[%.3f,%.3f,%.3f]}", first ? "" : ",", kind.key,
+                  place.across, place.along, place.up, place.turn, world[0], world[1], world[2]);
+    out += line;
+    first = false;
+  }
+  out += "]}";
+  return out;
 }
 
 bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::string* error) {

@@ -203,6 +203,15 @@ struct FilmVehicleNow {
   bool convertible = false;
 };
 
+// A spot on one of the film's vehicles an actor can be put on (core/car_perch.h): its kind's key ("hood"), its
+// name ("Sit on the hood"), the picture's short label ("Hood"), and where it is in the level now.
+struct PerchSpotNow {
+  std::string key;
+  std::string name;
+  std::string chip;
+  float position[3] = {};
+};
+
 // An animation clip of the level, as the animation browser lists it.
 struct AnimInfo {
   uint64_t id = 0;            // the same for as long as the level is loaded
@@ -473,6 +482,14 @@ class Host {
   virtual bool CanSeat() const { return false; }
   virtual int SeatsOf(const std::string& kit) const { return 2; }
   virtual std::string SeatProblem(int actor_item) const { return {}; }
+  // An actor on one of the film's vehicles (core/car_perch.h, Item::perch): whether the game can put one there, and
+  // the spots the vehicle `item` has (its hood, its roof...), where they are in the level now. Empty until the host
+  // has looked at the vehicle's shape.
+  virtual bool CanPerch() const { return false; }
+  virtual std::vector<PerchSpotNow> PerchSpots(int item) const {
+    (void)item;
+    return {};
+  }
   virtual bool CanWalk() const { return true; }
   // A walk can be gone crouched: the game has that gait. Without, the editor offers Walk and Run.
   virtual bool CanCrouchWalk() const { return true; }
@@ -740,6 +757,9 @@ class Host {
   // Whether a clip takes the soldier who plays it somewhere (its root motion): 1 it does, 0 it plays
   // in place, -1 not known yet (asked again later), -2 it cannot be told (not loaded, not readable).
   virtual int ClipTravels(const std::string& path) const { return -1; }
+  // The animation browser's folder of performances for the weapon of that path (GTA VI, core/game_performances.h):
+  // empty where there are none.
+  virtual std::string PerformanceFolder(const std::string& weapon) const { return {}; }
   // The soldier plays the clip from its start, as the Actor page's Perform plays a cue: it goes on
   // from where the film has him, and he goes back to his mark when it is over.
   virtual void StagePlayClip(uint64_t id, const std::string& path) {}
@@ -1969,7 +1989,8 @@ class DirectorUi {
   void DrawStage(uint64_t soldier, const std::string& name);
   void DrawPlayedBy(int item_id, const std::string& name, const ActorInfo* here);
   void DrawWeapon(int item_id, const std::string& name);   // weapon_ui.cpp
-  void DrawSeat(int item_id, const std::string& name);     // seat_ui.cpp
+  void DrawSeat(int item_id, const std::string& name);
+  void DrawPerch(int item_id, const std::string& name);   // seat_ui.cpp: on a vehicle's hood or roof     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.
   void DrawDuo(int item_id, const std::string& name);
@@ -2053,10 +2074,21 @@ class DirectorUi {
     int id;
     float position[3];
     float degrees;                     // its facing when the drag started
+    float mark[3];                     // its mark then (on a vehicle, `position` is where it sits)
+    bool marked;
+    bool perched;                      // on one of the film's vehicles (core/car_perch.h)
   };
   std::vector<DragFrom> drag_from_;    // the picked actors where a drag in the picture found them
   bool dragging_ = false;
   bool drag_moved_ = false;
+  // The spot of a film vehicle one dragged actor is over (core/car_perch.h): it goes there when let go.
+  int perch_vehicle_ = 0;
+  std::string perch_spot_;
+  std::string perch_spot_name_;
+  // Draws the spots of the film's vehicles near `near` while an actor is dragged, the one under the pointer lit; true
+  // with it in `vehicle` and `spot` when there is one.
+  bool PerchSpotUnder(ImDrawList* list, const CameraView& view, float aspect, const float near[3], int* vehicle, std::string* spot,
+                      std::string* name);
   float drag_origin_[3] = {};          // the point of the ground the drag started on
   float drag_x_ = 0;                   // where the pointer was when a turning drag started
   uint64_t still_serial_ = 0;          // the last still whose outcome has been shown

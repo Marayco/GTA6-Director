@@ -31,6 +31,9 @@ bool ClipInFolder(const std::string& name, const std::string& folder);
 // "Scenes/<group>/<name>" with the name as a person reads it ("Scenes/Dance/Stand Dance Techno Med
 // (Female, Male)"). It plays until it is told to stop, and its name is shown as it is.
 bool IsScenePath(const std::string& name);
+// A performance: one of the game's own clips (GTA VI; core/game_performances.h), named "Performances/<folder>/<title>"
+// with the title as a person reads it ("Performances/Guns/Pistol/Spin it on a finger"). Its name is shown as it is.
+bool IsPerformancePath(const std::string& name);
 // Whether a film's clip names a clip of the game by its path rather than a cue of the level by its
 // name (core/film.h Clip::label): a path has a '/', a cue's name (a sequence's) none.
 bool IsClipPath(const std::string& label);
@@ -40,9 +43,9 @@ std::string ClipLengthText(int sixtieths);
 
 // The browser's sections, before its folders: a
 // person looks for a body's motion, a cinematic's, a cue's, before a folder.
-enum class ClipSection { Body, Cinematics, AiCues, Weapons, FirstPerson, Other, Scenes };
-inline constexpr int kClipSections = 7;
-// By its path: a scene (Scenes/), first person (1P), the cinematics (Campaign/Cinematics, Cinematic), the campaign's AI
+enum class ClipSection { Body, Cinematics, AiCues, Weapons, FirstPerson, Other, Performances, Scenes };
+inline constexpr int kClipSections = 8;
+// By its path: a scene (Scenes/), a performance (Performances/), first person (1P), the cinematics (Campaign/Cinematics, Cinematic), the campaign's AI
 // cues (AI_3P_...), the body holding a weapon (3P/Weapons), the body (3P), everything else.
 ClipSection SectionOf(const std::string& name);
 const char* SectionLabel(ClipSection section);

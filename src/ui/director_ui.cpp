@@ -9,6 +9,7 @@
 #include <ctime>
 
 #include "core/actor_copy.h"
+#include "core/car_perch.h"
 #include "core/cast.h"
 #include "core/command_palette.h"
 #include "core/file_names.h"
@@ -1368,6 +1369,59 @@ bool DirectorUi::ActorHeading(const Item& item, float* out) const {
   return true;
 }
 
+bool DirectorUi::PerchSpotUnder(ImDrawList* list, const CameraView& view, float aspect, const float near[3], int* vehicle,
+                                std::string* spot, std::string* name) {
+  constexpr float kNear = 25.0f;   // metres: the vehicles whose spots are shown
+  const ImVec2 pointer = ImGui::GetIO().MousePos;
+  const float reach = px(24);
+  float best = reach * reach;
+  struct Shown {
+    ImVec2 at;
+    std::string label;
+  };
+  std::vector<Shown> shown;
+  int lit = -1;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind != ItemKind::Vehicle || item.hidden) continue;
+    const FilmVehicleNow now = host_->FilmVehicle(item.id);
+    if (!now.made) continue;
+    const float dx = now.position[0] - near[0], dz = now.position[2] - near[2];
+    if (dx * dx + dz * dz > kNear * kNear) continue;
+    for (const PerchSpotNow& one : host_->PerchSpots(item.id)) {
+      float u = 0, v = 0;
+      if (!PictureOf(view, aspect, one.position, &u, &v)) continue;
+      const ImVec2 at(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h);
+      const float ex = at.x - pointer.x, ey = at.y - pointer.y;
+      const float apart = ex * ex + ey * ey;
+      if (apart < best) {
+        best = apart;
+        lit = static_cast<int>(shown.size());
+        *vehicle = item.id;
+        *spot = one.key;
+        *name = one.name;
+      }
+      shown.push_back({at, one.name});
+    }
+  }
+  for (size_t i = 0; i < shown.size(); ++i) {
+    const ImVec2 at = shown[i].at;
+    if (static_cast<int>(i) == lit) continue;
+    list->AddCircleFilled(at, px(5), IM_COL32(0, 0, 0, 120));
+    list->AddCircle(at, px(5), IM_COL32(255, 255, 255, 190), 0, px(1.5f));
+  }
+  if (lit < 0) return false;
+  // The one it would go to: lit, with what the actor would do there.
+  const Shown& one = shown[static_cast<size_t>(lit)];
+  list->AddCircleFilled(one.at, px(8), color::Accent());
+  list->AddCircle(one.at, px(8), IM_COL32(255, 255, 255, 230), 0, px(2));
+  const float width = TextWidth(fonts_.caption, one.label) + px(14);
+  const ImVec2 chip_min(std::round(one.at.x - width * 0.5f), std::round(one.at.y - fonts_.caption->FontSize - px(22)));
+  const ImVec2 chip_max(chip_min.x + width, chip_min.y + fonts_.caption->FontSize + px(8));
+  Glass(list, chip_min, chip_max, px(4), 220);
+  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(7), chip_min.y + px(4)), color::kText, one.label.c_str());
+  return true;
+}
+
 void DirectorUi::DrawActorsInPicture() {
   // Picks of actors that are gone (removed, or undone) are dropped.
   for (auto it = picks_.begin(); it != picks_.end();) {
@@ -1447,8 +1501,9 @@ void DirectorUi::DrawActorsInPicture() {
     }
     const bool picked = picks_.count(item.id) > 0 || item.id == carrying_;   // the one carried is lit as a picked one is
     // On the floor he stands on, whatever height his mark was given. While playing, use the
-    // already-grounded pose height instead of running live terrain raycasts on every Present.
-    if (doc_->playing()) {
+    // already-grounded pose height instead of running live terrain raycasts on every Present. On a vehicle's
+    // hood or roof (core/car_perch.h), on it.
+    if (doc_->playing() || (taken && item.perch != 0)) {
       if (taken) feet[1] = stands[1];
     } else {
       const WalkPoint mark{feet[0], feet[1], feet[2]};
@@ -1461,7 +1516,7 @@ void DirectorUi::DrawActorsInPicture() {
         actor_ring_heights_.emplace(mark, floor);
       }
     }
-    if (picked && picks_.size() == 1 && picks_.count(item.id) > 0) {
+    if (picked && picks_.size() == 1 && picks_.count(item.id) > 0 && item.perch == 0) {
       fit_actor = &item;
       for (int i = 0; i < 3; ++i) fit_feet[i] = feet[i];
     }
@@ -1655,8 +1710,18 @@ void DirectorUi::DrawActorsInPicture() {
           float radians = 0;
           if (!picks_.count(one.id) || !ActorFeet(one, from.position) || !ActorHeading(one, &radians)) continue;
           from.degrees = radians * 180.0f / 3.14159265f;
+          for (int i = 0; i < 3; ++i) from.mark[i] = one.position[i];
+          from.marked = one.marked;
+          // On a vehicle it is dragged from where it sits.
+          float sits[3];
+          from.perched = one.perch != 0 && host_->StandsAt(one.id, sits, nullptr);
+          if (from.perched) {
+            for (int i = 0; i < 3; ++i) from.position[i] = sits[i];
+          }
           drag_from_.push_back(from);
         }
+        perch_vehicle_ = 0;
+        perch_spot_.clear();
         if (!turning_) {
           for (int i = 0; i < 3; ++i) drag_origin_[i] = origin[i];
         }
@@ -1684,7 +1749,16 @@ void DirectorUi::DrawActorsInPicture() {
       const float dz = now[2] - drag_origin_[2];
       const float dy = now[1] - drag_origin_[1];   // the ground rises or falls under the pointer
       const char* label = drag_from_.size() > 1 ? "Move actors" : "Move actor";
+      // One actor over a spot of one of the film's vehicles (core/car_perch.h): its hood, its roof... It goes there
+      // when it is let go; until then its mark stays where it was.
+      perch_vehicle_ = 0;
+      perch_spot_.clear();
+      if (drag_from_.size() == 1 && host_->CanPerch()) {
+        const float near[3] = {drag_from_.front().position[0] + dx, drag_from_.front().position[1] + dy, drag_from_.front().position[2] + dz};
+        PerchSpotUnder(list, view, aspect, near, &perch_vehicle_, &perch_spot_, &perch_spot_name_);
+      }
       for (const DragFrom& from : drag_from_) {
+        if (perch_vehicle_ != 0) break;
         float to[3] = {from.position[0] + dx, from.position[1] + dy, from.position[2] + dz};
         // Each one stands on the floor under where it goes.
         float floor = 0;
@@ -1696,6 +1770,25 @@ void DirectorUi::DrawActorsInPicture() {
   }
   if (dragging_ && !ImGui::IsItemActive()) {
     dragging_ = false;
+    if (drag_moved_ && perch_vehicle_ != 0 && drag_from_.size() == 1) {
+      // Onto the spot: its mark back where it was (off the vehicle again it stands there), in the same undo step.
+      const DragFrom& from = drag_from_.front();
+      std::string actor_name;
+      for (const Item& one : doc_->shot().items) {
+        if (one.id == from.id) actor_name = one.name;
+      }
+      if (from.marked) MarkActor(from.id, from.mark, "Move actor", "drag-actors");
+      if (PerchActor(doc_, from.id, perch_vehicle_, perch_spot_, "drag-actors")) {
+        std::string spot = perch_spot_name_;
+        if (!spot.empty() && spot[0] >= 'A' && spot[0] <= 'Z') spot[0] = static_cast<char>(spot[0] - 'A' + 'a');
+        Notify(actor_name + ": " + spot + ".");
+      }
+    } else if (drag_moved_ && drag_from_.size() == 1 && drag_from_.front().perched) {
+      // Dragged off its vehicle: on foot where it was let go.
+      PerchActor(doc_, drag_from_.front().id, 0, std::string(), "drag-actors");
+    }
+    perch_vehicle_ = 0;
+    perch_spot_.clear();
     if (drag_moved_) doc_->EndGesture();
   }
   if (hovered && !dragging_ && !flying && !placing_) {

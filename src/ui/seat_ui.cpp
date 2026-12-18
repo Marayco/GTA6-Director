@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/car_perch.h"
 #include "core/ride.h"
 #include "core/timecode.h"
 #include "ui/director_ui.h"
@@ -119,6 +120,76 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
     Note(fonts_.caption, at.x, at.y, row_width_, problem.c_str());
     NoteBox("seat:problem");
     ImGui::Dummy(ImVec2(row_width_, px(4)));
+  }
+}
+
+// An actor on one of the film's vehicles (core/car_perch.h): the Actor page's On a vehicle row, the spots the film's
+// vehicles have (their hood, their roof...) and Off the vehicles. Dropping the actor on a spot in the picture does the
+// same. Only for a game that can (Host::CanPerch), and only in a film that has a vehicle.
+void DirectorUi::DrawPerch(int item_id, const std::string& name) {
+  if (!host_->CanPerch()) return;
+  const Shot& shot = doc_->shot();
+  const Item* actor = nullptr;
+  for (const Item& one : shot.items) {
+    if (one.id == item_id && one.kind == ItemKind::Actor) actor = &one;
+  }
+  if (!actor) return;
+  const std::vector<PerchKind>& kinds = PerchKinds();
+  const int count = static_cast<int>(kinds.size());
+  const auto code = [&](int vehicle, const std::string& key) {
+    for (int i = 0; i < count; ++i) {
+      if (key == kinds[static_cast<size_t>(i)].key) return vehicle * (count + 1) + i + 1;
+    }
+    return 0;
+  };
+  const Item* on = VehiclePerchedOn(shot, *actor);
+  std::vector<DropdownOption> options{{0, "Off the vehicles", ""}};
+  bool any = false;
+  for (const Item& vehicle : shot.items) {
+    if (vehicle.kind != ItemKind::Vehicle) continue;
+    any = true;
+    std::vector<std::string> keys;
+    for (const PerchSpotNow& spot : host_->PerchSpots(vehicle.id)) keys.push_back(spot.key);
+    // The spot it has is listed whatever the host says of the vehicle now.
+    if (on == &vehicle && std::find(keys.begin(), keys.end(), actor->perch_spot) == keys.end()) keys.push_back(actor->perch_spot);
+    for (const std::string& key : keys) {
+      const PerchKind* kind = FindPerch(key);
+      if (!kind) continue;
+      DropdownOption option;
+      option.value = code(vehicle.id, key);
+      option.label = vehicle.name + ": " + kind->name;
+      const int other = PercherOn(shot, vehicle.id, key, item_id);
+      for (const Item& one : shot.items) {
+        if (other != 0 && one.id == other) option.detail = one.name + " is there";
+      }
+      options.push_back(std::move(option));
+    }
+  }
+  if (!any) return;   // no vehicle in the film
+  const int current = on ? code(on->id, actor->perch_spot) : 0;
+  int chosen = current;
+  if (DropdownField("perch", "On a vehicle", options, current,
+                    "Where on one of the film's vehicles " + name +
+                        " is: on its hood, its trunk or its roof, or leaning on it, in the game's own pose for it (drop " + name +
+                        " on a spot of a vehicle in the picture to do the same)",
+                    &chosen)) {
+    if (chosen == current) return;
+    const int vehicle = chosen ? (chosen - 1) / (count + 1) : 0;
+    const int index = chosen ? (chosen - 1) % (count + 1) : 0;
+    const std::string key = chosen ? kinds[static_cast<size_t>(index)].key : std::string();
+    std::string taken;
+    std::string car;
+    for (const Item& one : shot.items) {
+      if (chosen && one.id == PercherOn(shot, vehicle, key, item_id)) taken = one.name;
+      if (one.id == vehicle) car = one.name;
+    }
+    if (PerchActor(doc_, item_id, vehicle, key)) {
+      std::string what = chosen ? kinds[static_cast<size_t>(index)].name : "";
+      if (!what.empty()) what[0] = static_cast<char>(what[0] - 'A' + 'a');
+      Notify(vehicle == 0 ? name + " is off the vehicle, on its mark."
+             : taken.empty() ? name + ": " + what + " of the " + car + "."
+                             : name + ": " + what + " of the " + car + ". " + taken + " is on its mark again.");
+    }
   }
 }
 

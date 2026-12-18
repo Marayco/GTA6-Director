@@ -268,6 +268,10 @@ bool AddDrive(int item, const Drive& drive, int rolling, std::string* error);
 bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::string* error);
 // One more ride after the actor's last (core/ride.h RideAgain).
 bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::string* error);
+// By command: the film's actor `actor` on a spot of the film's vehicle `vehicle` (core/car_perch.h: "hood", "roof"...);
+// a vehicle of 0 takes it off. And the spots a vehicle has now, as JSON, for `perch spots`.
+bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* error);
+std::string PerchState(int vehicle);
 struct FilmRide {
   int actor = 0;
   int vehicle = 0;        // the vehicle's item

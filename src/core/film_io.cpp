@@ -348,6 +348,11 @@ Value ItemValue(const Item& item) {
         out.Set("later_rides", std::move(later));
       }
     }
+    // Only an actor on a vehicle writes which and where.
+    if (item.perch > 0 && !item.perch_spot.empty()) {
+      out.Set("perch", Value::Number(item.perch));
+      out.Set("perch_spot", Value::String(item.perch_spot));
+    }
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
     // And only one that plays a recording's gun, or is shot dead in one.
@@ -875,6 +880,10 @@ void ReadItem(const Value& object, Item* item) {
       item->later_rides.push_back(one);
     }
     SettleRides(item);
+    // On a vehicle only with a spot, and never while riding one.
+    item->perch = item->rides ? 0 : std::max(0, IntField(object, "perch", 0));
+    item->perch_spot = item->perch ? TextField(object, "perch_spot") : std::string();
+    if (item->perch_spot.empty()) item->perch = 0;
     const std::vector<Value>& aim_pt = ListField(object, "aim_point");
     if (aim_pt.size() == 3 && std::all_of(aim_pt.begin(), aim_pt.end(), [](const Value& v) { return v.is_number(); })) {
       item->aim_has_point = true;
@@ -992,6 +1001,19 @@ void Rigs(Film* film) {
             item.later_rides.resize(i);
             break;
           }
+        }
+      }
+      // An actor is on a vehicle of its own shot, and no two on one spot: the later one stands on its mark.
+      if (item.kind == ItemKind::Actor && item.perch != 0) {
+        const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+          return other.id == item.perch && other.kind == ItemKind::Vehicle;
+        });
+        const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+          return &other < &item && other.kind == ItemKind::Actor && other.perch == item.perch && other.perch_spot == item.perch_spot;
+        });
+        if (!vehicle || taken || item.rides != 0) {
+          item.perch = 0;
+          item.perch_spot.clear();
         }
       }
     }

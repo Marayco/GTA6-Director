@@ -193,6 +193,11 @@ struct Item {
   // is over and all but the last with an end: a recording where the person got out and in again, or into
   // another vehicle (core/recording.h). Only with a first ride that ends.
   std::vector<Ride> later_rides;
+  // The film's vehicle an actor is on (an item of the shot; 0: none), and where on it (core/car_perch.h: "hood",
+  // "roof", "roof-left"...): fastened to it there in the game's own pose for the spot, for the whole film. Not with
+  // `rides`. Only a game whose people can be put on a vehicle uses it (Host::CanPerch; GTA VI).
+  int perch = 0;
+  std::string perch_spot;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.
