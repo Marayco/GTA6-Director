@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/car_perch.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/recording.h"
@@ -633,6 +634,32 @@ void TestTheCabinsSeatsAreThoseAsHighAsTheDrivers() {
 
 }  // namespace
 
+// An actor on a vehicle's hood that a recording is made for plays the recording: it is off the hood (core/car_perch.h).
+// Left on it, it stayed fastened there and its take never played; a drive left it both riding and on the hood.
+void TestARecordingTakesAnActorOffAVehicle() {
+  Document doc(GameFilm());
+  const int car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+  const int you = doc.AddItem(ItemKind::Actor, "You");
+  if (Item* made = doc.EditItem(you, "Kit")) made->kit = "player_story000_00";
+  CHECK(PerchActor(&doc, you, car, "hood"));
+  Recording walked;
+  walked.seconds = 3.0;
+  for (int i = 0; i <= 90; ++i) walked.body.push_back(At(20.0 + i / 30.0, 10 + static_cast<float>(i) * 0.05f, 2, 20, 1.0f));
+  const Recorded take = AddRecordedWalk(&doc, you, "", "", "", walked, MeasuredGaits());
+  const Item* actor = Find(doc, take.item);
+  CHECK(take.item == you && actor && actor->walks.size() == 1);
+  CHECK(actor && actor->perch == 0 && actor->perch_spot.empty());
+  // Driven: in its seat, off the hood.
+  CHECK(PerchActor(&doc, you, car, "roof"));
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  driver.item = you;
+  const Recorded drove = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", OnFootThenDriving(), MeasuredGaits(), &driver);
+  actor = Find(doc, drove.driver);
+  CHECK(drove.driver == you && actor && actor->rides == drove.item);
+  CHECK(actor && actor->perch == 0 && actor->perch_spot.empty());
+}
+
 int main() {
   TestTheCabinsSeatsAreThoseAsHighAsTheDrivers();
   TestAnActorIsSeatedInAVehicleOfTheFilm();
@@ -654,5 +681,6 @@ int main() {
   TestBadLaterRidesAreLeftOut();
   TestARecordingGetsBackIn();
   TestARecordingTakesAnotherVehicle();
+  TestARecordingTakesAnActorOffAVehicle();
   return test::Finish("ride_tests");
 }

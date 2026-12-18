@@ -67,14 +67,20 @@ bool Ready(const GamePerformance& performance) {
   Held& held = g_dicts[dict];
   held.wanted = now;
   if (held.loaded) return true;
+  // Asked for once even when the game has it in memory already: Tidy lets it go again (REMOVE_ANIM_DICT), and a
+  // let-go never asked for would take away the game's own hold on it.
+  if (held.asked == 0) {
+    clip_player::RequestDict(dict);
+    log::Line("performances: \"%s\" asked for", performance.dict.c_str());
+    held.asked = now;
+  }
   held.loaded = clip_player::DictLoaded(dict);
   if (held.loaded) {
-    if (held.asked != 0) log::Line("performances: \"%s\" is in memory after %llu ms", performance.dict.c_str(), now - held.asked);
+    log::Line("performances: \"%s\" is in memory after %llu ms", performance.dict.c_str(), now - held.asked);
     return true;
   }
-  if (held.asked == 0 || now - held.asked >= kAskAgain) {
+  if (now - held.asked >= kAskAgain) {
     clip_player::RequestDict(dict);
-    if (held.asked == 0) log::Line("performances: \"%s\" asked for", performance.dict.c_str());
     held.asked = now;
   }
   return false;

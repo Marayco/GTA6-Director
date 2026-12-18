@@ -1759,6 +1759,8 @@ void DirectorUi::DrawActorsInPicture() {
       }
       for (const DragFrom& from : drag_from_) {
         if (perch_vehicle_ != 0) break;
+        // With others, one on a vehicle stays there: only one dragged alone comes off it.
+        if (from.perched && drag_from_.size() > 1) continue;
         float to[3] = {from.position[0] + dx, from.position[1] + dy, from.position[2] + dz};
         // Each one stands on the floor under where it goes.
         float floor = 0;
@@ -1783,7 +1785,7 @@ void DirectorUi::DrawActorsInPicture() {
         if (!spot.empty() && spot[0] >= 'A' && spot[0] <= 'Z') spot[0] = static_cast<char>(spot[0] - 'A' + 'a');
         Notify(actor_name + ": " + spot + ".");
       }
-    } else if (drag_moved_ && drag_from_.size() == 1 && drag_from_.front().perched) {
+    } else if (drag_moved_ && !turning_ && drag_from_.size() == 1 && drag_from_.front().perched) {
       // Dragged off its vehicle: on foot where it was let go.
       PerchActor(doc_, drag_from_.front().id, 0, std::string(), "drag-actors");
     }

@@ -22,6 +22,9 @@ Item CopyOfActor(const Item& actor, const WalkPoint& offset) {
   copy.tape = 0;
   copy.hidden = false;
   copy.locked = false;
+  // One actor a spot of a vehicle (core/car_perch.h): the copy stands beside its source's mark instead.
+  copy.perch = 0;
+  copy.perch_spot.clear();
   for (int i = 0; i < 3; ++i) copy.position[i] = actor.position[i] + offset[static_cast<size_t>(i)];
   for (Walk& walk : copy.walks) {
     for (WalkPoint& point : walk.points) {

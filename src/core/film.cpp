@@ -559,11 +559,18 @@ bool Document::DuplicateShot() {
     copied[item.id] = id;
     item.id = id;
   }
-  // A camera of the copy works with the copy of its actor (core/camera_rig.h).
+  // A camera of the copy works with the copy of its actor (core/camera_rig.h), and an actor of the copy sits on the copy
+  // of its vehicle (core/car_perch.h).
+  const auto copy_of = [&](int id) {
+    const auto found = copied.find(id);
+    return found == copied.end() ? 0 : found->second;
+  };
   for (Item& item : copy.items) {
-    if (item.subject == 0) continue;
-    const auto found = copied.find(item.subject);
-    item.subject = found == copied.end() ? 0 : found->second;
+    if (item.subject != 0) item.subject = copy_of(item.subject);
+    if (item.perch != 0) {
+      item.perch = copy_of(item.perch);
+      if (item.perch == 0) item.perch_spot.clear();
+    }
   }
   state_.film.shots.insert(state_.film.shots.begin() + state_.shot + 1, copy);
   ++state_.shot;

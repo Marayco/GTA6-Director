@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/actor_copy.h"
 #include "core/car_perch.h"
 #include "core/film.h"
 #include "core/film_io.h"
@@ -272,10 +273,32 @@ void TestASavedFilmKeepsThem() {
   CHECK(FilmToText(plain.film()).find("perch") == std::string::npos);
 }
 
+// One actor a spot: a copy of an actor on a hood stands beside it instead, and a copy of the shot has the copy of the actor
+// on the copy of the vehicle (it pointed at the first shot's vehicle and was lost on the next load).
+void TestCopiesKeepOneActorASpot() {
+  Document doc(GameFilm());
+  const int car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  CHECK(PerchActor(&doc, ann, car, "hood"));
+  const Item copy = CopyOfActor(*Find(doc, ann), {1.0f, 0.0f, 0.0f});
+  CHECK(copy.perch == 0 && copy.perch_spot.empty());
+  CHECK(doc.DuplicateShot());
+  const Item* car_copy = nullptr;
+  const Item* ann_copy = nullptr;
+  for (const Item& item : doc.shot().items) {
+    if (item.name == "Banshee") car_copy = &item;
+    if (item.name == "Ann") ann_copy = &item;
+  }
+  CHECK(car_copy && ann_copy && car_copy->id != car && ann_copy->id != ann);
+  CHECK(car_copy && ann_copy && ann_copy->perch == car_copy->id && ann_copy->perch_spot == "hood");
+  CHECK(ann_copy && VehiclePerchedOn(doc.shot(), *ann_copy) == car_copy);
+}
+
 }  // namespace
 
 int main() {
   TestTheFilmKeepsWhoIsOnAVehicle();
+  TestCopiesKeepOneActorASpot();
   TestASavedFilmKeepsThem();
   TestTheShapeOfAnSuv();
   TestThePlacesMeasuredInTheGame();

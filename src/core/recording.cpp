@@ -382,6 +382,9 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->rides_until = -1;
       edit->later_rides = rides;
       SettleRides(edit);
+      // It plays the recording: off a vehicle's hood or roof (core/car_perch.h), never perched and riding.
+      edit->perch = 0;
+      edit->perch_spot.clear();
     }
     out.driver = actor;
   }
@@ -428,6 +431,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
     actor->rides_until = -1;
+    actor->perch = 0;   // and off a vehicle's hood or roof: it walks the recording (core/car_perch.h)
+    actor->perch_spot.clear();
   }
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
   std::vector<int> by_key;
