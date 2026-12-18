@@ -44,6 +44,7 @@
 #include "core/model_key.h"
 #include "core/own_character.h"
 #include "core/first_look.h"
+#include "core/scene_ease.h"
 #include "core/scene_start.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
@@ -446,6 +447,12 @@ struct Lease {
   uint32_t scene_refused = 0; // the last one the game took neither way; 0 for none
   int scene_refused_frame = 0;      // the playhead then, and whether the film ran: it is asked again when that changes
   bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
+  bool scene_entered = false;       // the scene was told with its way in (and so its way in can be timed)
+  bool scene_timed = false;         // ... and with a time to leave it (a clip's ease out), so the game leaves it by itself
+  uint32_t scene_leaving = 0;       // the scene it leaves by its way out (a clip's ease out); 0 for none
+  uint64_t scene_leave_ms = 0;      // the world's time it was let go then
+  int scene_leave_frame = 0;        // and the film's frame
+  int scene_leave_seen = -1;        // what the game held of it on its way out, as scene_held
   // Told at a seat, the ped is off its mark (its middle is at the seat): where the mark was then,
   // and for how many frames the mark has stood where it is now.
   bool scene_seated = false;
@@ -1417,6 +1424,9 @@ ui::TakeNow TakeQuestionLocked();
 bool AnswerTakeLocked(bool keep, std::string* said);
 
 
+// A scene's way in and out in the film's seconds at its own speed, for the editor (KeepScenes keeps the book).
+ui::SceneEaseSeconds SceneEaseOf(const std::string& label);
+
 class GtaHost : public ui::Host {
  public:
   bool Has(Knob knob) const override {
@@ -1533,7 +1543,7 @@ class GtaHost : public ui::Host {
         return;
       }
       case Knob::WorldSoldiers:
-        population::Hold(value < 0.5f);
+        population::Choose(value < 0.5f);
         return;
       case Knob::LookDof:
         g_lens.on = g_lens_now.on = value > 0.5f;
@@ -1577,7 +1587,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
       case Knob::WorldClock: g_clock_runs = true; return;
       case Knob::WorldWeather: g_weather = -1; return;
-      case Knob::WorldSoldiers: population::Hold(false); return;
+      case Knob::WorldSoldiers: population::Choose(false); return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
@@ -1825,6 +1835,8 @@ class GtaHost : public ui::Host {
   // lamps cannot be taken.
   bool CanLight() const override { return true; }
   bool MakesLights() const override { return true; }
+  bool EasesScenes() const override { return true; }
+  ui::SceneEaseSeconds SceneEase(const std::string& label) const override { return SceneEaseOf(label); }
   ui::FilmLightNow FilmLight(int item) const override { return FilmLightOf(item); }
 
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
@@ -3024,6 +3036,7 @@ void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
   const bool found = game::Probe(from, to, hit, ped, game::kProbeStanding);
   if (!MarkIsOnASeat(place[1], found, hit[1])) place[1] += SceneSeatHeight(scenes::NameOf(scene));
   scenes::PlayAt(ped, scene, place, lease->heading);
+  lease->scene_timed = false;   // at a seat the game has no time to leave it: a cut at the clip's end
   lease->scene_seated = true;
   std::memcpy(lease->scene_mark, lease->mark, sizeof(lease->scene_mark));
   lease->scene_heading = lease->heading;
@@ -3045,10 +3058,65 @@ constexpr float kScenePoseSeconds = 1.2f;
 std::string g_scene_notice;
 bool g_said_no_scenes = false;   // the whole-game note was given; again only after a scene played
 
+// What the game took how long to do, per scene: its way in and its way out (core/scene_ease.h), kept in
+// Documents\GTA6 Director\scene-ways.txt across sessions.
+SceneWayBook g_scene_book;
+bool g_scene_book_read = false;
+
+std::string SceneBookPath() {
+  const std::string home = ui::HomeFolder();
+  return home.empty() ? std::string() : home + "\\scene-ways.txt";
+}
+
+void ReadSceneBook() {
+  if (g_scene_book_read) return;
+  g_scene_book_read = true;
+  const std::string path = SceneBookPath();
+  std::string text, error;
+  if (path.empty() || !ui::FileExists(path) || !ui::ReadText(path, &text, &error)) return;
+  g_scene_book = ParseSceneWays(text);
+  log::Line("scenes: the ways in and out of %zu scenes are known", g_scene_book.size());
+}
+
+void NoteSceneWay(uint32_t scene, bool way_in, double ms) {
+  if (!NoteWay(&g_scene_book, scene, way_in, ms)) return;
+  log::Pass("scene: \"%s\" takes %.2f s of the world to %s", scenes::NameOf(scene).c_str(), ms / 1000.0, way_in ? "go into" : "leave");
+  const std::string path = SceneBookPath();
+  std::string error;
+  if (!path.empty() && !ui::WriteText(path, FormatSceneWays(g_scene_book), &error)) log::Line("scenes: %s", error.c_str());
+}
+
+ui::SceneEaseSeconds SceneEaseOf(const std::string& label) {
+  ReadSceneBook();
+  const uint32_t scene = scenes::HashOf(label);
+  const WaySeconds ways = WaysOf(g_scene_book, scene);
+  const auto known = g_scene_book.find(scene);
+  // At the film's own speed the world runs at the World page's.
+  const float per_film = std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed));
+  ui::SceneEaseSeconds out;
+  out.in = ways.in / per_film;
+  out.out = ways.out / per_film;
+  out.in_known = known != g_scene_book.end() && known->second.in_ms != 0;
+  out.out_known = known != g_scene_book.end() && known->second.out_ms != 0;
+  return out;
+}
+
+// The world's seconds in a second of the film as it is played now (core/scene_ease.h): as it plays, the World page's
+// speed times the film's, held to the world's own pace; as a video is made, the video's slow motion.
+float WorldPerFilm() {
+  const float film = g_doc->speed() > 0 ? g_doc->speed() : 1.0f;
+  if (g_exporting.load(std::memory_order_acquire)) return std::max(0.001f, g_world_speed * film);
+  return WorldPerFilmSecond(std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film)), film);
+}
+
 void KeepScenes() {
   if (scenes::All().empty()) return;
+  ReadSceneBook();
   const int frame = g_doc->scene_frame();
   const bool runs = g_doc->playing() || g_exporting.load(std::memory_order_acquire);
+  const int fps = std::max(1, g_doc->film().fps);
+  const int film_length = g_doc->shot().length;
+  const float per_film = WorldPerFilm();
   // The world's time, not the wall's: while the world stands, the game takes no scene and none is given up.
   const uint64_t now = static_cast<uint64_t>(g_world_clock.ms());
   int wished = 0, refused = 0, played = 0;
@@ -3069,14 +3137,23 @@ void KeepScenes() {
       lease.scene_anchored = false;
       continue;
     }
-    uint32_t film = 0;
-    int film_start = 0;
-    for (const Clip& clip : item->clips) {
-      if (frame >= clip.start && frame < clip.start + clip.length && IsScenePath(clip.label)) {
-        film = scenes::HashOf(clip.label);
-        film_start = clip.start;
-      }
+    // Which of its clips has it now, and how (core/scene_ease.h): inside one, or in the way in or out of one that
+    // eases, while the film plays.
+    std::vector<WaySeconds> ways(item->clips.size());
+    for (size_t i = 0; i < item->clips.size(); ++i) {
+      const Clip& clip = item->clips[i];
+      if (IsScenePath(clip.label) && (clip.ease_in || clip.ease_out)) ways[i] = WaysOf(g_scene_book, scenes::HashOf(clip.label));
     }
+    const SceneAt at = SceneClipAt(item->clips, ways, frame, runs, per_film, fps, film_length);
+    const Clip* at_clip = at.index >= 0 ? &item->clips[static_cast<size_t>(at.index)] : nullptr;
+    uint32_t film = at_clip && at.part != ScenePart::WayOut ? scenes::HashOf(at_clip->label) : 0;
+    bool way_in = at.part == ScenePart::WayIn;
+    // A scene played at a seat is put there at once, without a way in: it waits for its clip.
+    if (way_in && (SceneIsForASeat(scenes::NameOf(film)) || (g_scene_ways.count(film) && g_scene_ways[film] == SceneWay::AtSeat))) {
+      film = 0;
+      way_in = false;
+    }
+    const uint32_t way_out = at_clip && at.part == ScenePart::WayOut ? scenes::HashOf(at_clip->label) : 0;
     // A clip of the film takes over from a scene played by hand, which is over with that.
     if (film && film != lease.scene_film) lease.scene_hand = 0;
     lease.scene_film = film;
@@ -3089,13 +3166,55 @@ void KeepScenes() {
     lease.scene_seen_heading = lease.heading;
     if (!wanted) {
       if (lease.scene_told) {
-        scenes::Stop(actor.ped);
-        OffSeat(&lease);   // onto its anchor while it is still known: a loose actor stands up where it sat
-        log::Pass("scene: actor %d's scene stops at frame %d, %.2f m from its mark", item_id, frame, FlatApart(actor.position, lease.mark));
+        // Past the end of a clip that eases out, the film playing on: the game leaves the scene by its own way out, at
+        // the time it was told to (scenes::Play's leave_ms), and is watched while it does.
+        if (way_out != 0 && way_out == lease.scene_told && lease.scene_timed && lease.scene_start.settled && !lease.scene_start.failed &&
+            !lease.scene_seated) {
+          lease.scene_leaving = way_out;
+          lease.scene_leave_ms = now;
+          lease.scene_leave_frame = frame;
+          lease.scene_leave_seen = -1;
+          log::Pass("scene: actor %d leaves \"%s\" by its way out from frame %d", item_id, scenes::NameOf(way_out).c_str(), frame);
+        } else {
+          scenes::Stop(actor.ped);
+          OffSeat(&lease);   // onto its anchor while it is still known: a loose actor stands up where it sat
+          log::Pass("scene: actor %d's scene stops at frame %d, %.2f m from its mark", item_id, frame, FlatApart(actor.position, lease.mark));
+        }
+      } else if (lease.scene_leaving) {
+        // On its way out: done when the game holds nothing of the scene; cut short when the film stops or moves away.
+        const int seen = scenes::Active(actor.ped) ? 2 : scenes::HasTask(actor.ped) ? 1 : 0;
+        if (seen != lease.scene_leave_seen) {
+          log::Line("scene: actor %d on its way out of \"%s\": %s, %llu ms of the world after", item_id,
+                    scenes::NameOf(lease.scene_leaving).c_str(), seen == 2 ? "in it" : seen == 1 ? "its task" : "out",
+                    static_cast<unsigned long long>(now - lease.scene_leave_ms));
+          if (seen == 0 && lease.scene_leave_seen > 0) NoteSceneWay(lease.scene_leaving, false, static_cast<double>(now - lease.scene_leave_ms));
+          lease.scene_leave_seen = seen;
+        }
+        // Played to its end, however long the game takes (the ramp on the bar is what it is expected to take), while
+        // the film plays on: stopped, moved back, or past any way's length, it is cut short.
+        const bool film_on = runs && frame >= lease.scene_leave_frame;
+        const bool too_long = static_cast<double>(now - lease.scene_leave_ms) > kLongestWaySeconds * 1000.0;
+        if (seen == 0 || !film_on || too_long) {
+          scenes::Stop(actor.ped);   // on its feet, with nothing of the scene's in its hands
+          log::Pass("scene: actor %d is out of \"%s\" at frame %d (%s)", item_id, scenes::NameOf(lease.scene_leaving).c_str(), frame,
+                    seen == 0 ? "its way out played" : too_long ? "cut short: too long" : "cut short: the film stopped or moved");
+          lease.scene_leaving = 0;
+        }
       }
       lease.scene_anchored = false;
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
+      continue;
+    }
+    if (lease.scene_leaving) {
+      // Still on its way out as the next scene comes (the film looped, or the next clip's way in begins): stopped first,
+      // and the next told once it has stood a few frames. Cleared and told in the same frame, the game dropped the tell
+      // (2026-12-17, the film at 2x, every loop that came before the way out had ended).
+      scenes::Stop(actor.ped);
+      log::Pass("scene: actor %d is out of \"%s\" at frame %d (cut short: the next scene comes)", item_id,
+                scenes::NameOf(lease.scene_leaving).c_str(), frame);
+      lease.scene_leaving = 0;
+      lease.scene_still = 0;
       continue;
     }
     // Another scene, or the same one asked for again: it is started anew. Where it plays is its mark, or where a
@@ -3103,6 +3222,13 @@ void KeepScenes() {
     if (wanted != lease.scene_told) {
       lease.scene_start = SceneStart{};
       lease.scene_refused = 0;
+    }
+    // A clip that eases out, played on from a tell with no time to leave it (told while the film stood): told again with
+    // one, so that the game leaves it by its own way out where the clip ends.
+    if (film && at_clip && at_clip->ease_out && runs && !lease.scene_timed && wanted == lease.scene_told && lease.scene_start.scene == wanted &&
+        !lease.scene_start.failed && !lease.scene_seated && lease.scene_start.way == SceneWay::InPlace) {
+      log::Pass("scene: actor %d: \"%s\" is told again with its time to leave (the film plays)", item_id, scenes::NameOf(wanted).c_str());
+      lease.scene_start = SceneStart{};
     }
     // Given up: asked for again once the person moves the mark, plays, stops, or moves the playhead.
     if (SceneTriedAgain(lease.scene_start.failed && lease.scene_start.scene == wanted, !stands, runs, lease.scene_refused_ran, frame,
@@ -3141,6 +3267,11 @@ void KeepScenes() {
                 lease.scene_start.settled ? ", it played" : "", held == 0 ? "; the ped: " : "",
                 held == 0 ? scenes::Doing(actor.ped).c_str() : "");
     }
+    // Into it from a tell with its way in, at the first tell: how long that way in takes (core/scene_ease.h).
+    if (held == 2 && lease.scene_held != 2 && lease.scene_entered && lease.scene_start.tells == 1 && lease.scene_start.lost_times == 0 &&
+        lease.scene_start.way == SceneWay::InPlace && !lease.scene_start.settled) {
+      NoteSceneWay(wanted, true, static_cast<double>(now - lease.scene_start.told_ms));
+    }
     lease.scene_held = held;
     // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.
     const bool world_stands = g_world_stood && g_reveal_left <= 0;
@@ -3158,11 +3289,20 @@ void KeepScenes() {
         const bool by_hand = film == 0;
         // A video is made with the film stopped and moved frame by frame: it plays the scene's way in as playing does.
         // Told again (the game dropped it, or let it go): straight in.
-        const bool enter = !lease.scene_start.straight &&
-                           SceneEnters(by_hand, g_doc->playing() || g_exporting.load(std::memory_order_acquire), frame - film_start, film_start);
-        scenes::Play(actor.ped, wanted, enter);
-        log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s), %.2f m from its place%s%s", item_id,
-                  scenes::NameOf(wanted).c_str(), frame, enter ? "with its way in" : "straight in", off,
+        const bool enter = !lease.scene_start.straight && SceneEnters(by_hand, way_in);
+        if (lease.scene_start.tells == 1 && lease.scene_start.lost_times == 0) lease.scene_entered = enter;
+        // A clip that eases out, the film playing: the game is told when to leave it, in its own time (the world's,
+        // which runs `per_film` of a second in each of the film's).
+        int leave_ms = -1;
+        if (film && at_clip && at_clip->ease_out && runs) {
+          const double frames_left = static_cast<double>(at_clip->start + at_clip->length) - g_doc->scene_time();
+          leave_ms = static_cast<int>(std::max(100.0, frames_left / fps * per_film * 1000.0));
+        }
+        lease.scene_timed = leave_ms >= 0;
+        scenes::Play(actor.ped, wanted, enter, leave_ms);
+        log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s%s), %.2f m from its place%s%s", item_id,
+                  scenes::NameOf(wanted).c_str(), frame, enter ? "with its way in" : "straight in",
+                  leave_ms >= 0 ? (", to leave it in " + std::to_string(leave_ms) + " ms").c_str() : "", off,
                   g_world_stood ? ", the world stands" : "",
                   lease.scene_start.lost_times > 0 && lease.scene_start.tells == 1 ? ", again: the game let it go"
                   : lease.scene_start.tells > 1                                    ? ", again: the game dropped it"
@@ -6269,6 +6409,28 @@ bool RemoveSceneClip(int item, int start, std::string* error) {
     edit->clips.erase(std::remove_if(edit->clips.begin(), edit->clips.end(),
                                      [&](const Clip& clip) { return clip.start == start && IsScenePath(clip.label); }),
                       edit->clips.end());
+  }
+  return true;
+}
+
+bool SetSceneEase(int item, int start, bool way_in, bool on, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* actor = ActorItem(item);
+  if (!actor) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  bool found = false;
+  for (const Clip& clip : actor->clips) found = found || (clip.start == start && IsScenePath(clip.label));
+  if (!found) {
+    *error = "no scene clip of that actor begins at frame " + std::to_string(start);
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, on ? (way_in ? "Ease scene in" : "Ease scene out") : (way_in ? "Cut scene in" : "Cut scene out"))) {
+    for (Clip& clip : edit->clips) {
+      if (clip.start == start && IsScenePath(clip.label)) (way_in ? clip.ease_in : clip.ease_out) = on;
+    }
   }
   return true;
 }

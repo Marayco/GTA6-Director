@@ -13,6 +13,7 @@
 #include "core/motion.h"
 #include "core/own_light.h"
 #include "core/performance.h"
+#include "core/scene_ease.h"
 #include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/timeline_snap.h"
@@ -248,7 +249,7 @@ bool SameClips(const std::vector<Clip>& a, const std::vector<Clip>& b) {
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].start != b[i].start || a[i].length != b[i].length || a[i].label != b[i].label ||
         a[i].speed != b[i].speed || a[i].reverse != b[i].reverse || a[i].in != b[i].in || a[i].hold != b[i].hold ||
-        a[i].to_end != b[i].to_end) {
+        a[i].to_end != b[i].to_end || a[i].ease_in != b[i].ease_in || a[i].ease_out != b[i].ease_out) {
       return false;
     }
   }
@@ -3468,6 +3469,25 @@ void DirectorUi::DrawTimeline() {
               Rect{min.x, min.y, max.x - min.x, max.y - min.y};
         }
         const ImU32 tape = Tape(item.tape);
+        // A scene that eases (core/scene_ease.h): its way in a ramp up to the bar, its way out a ramp down after it.
+        if ((clip.ease_in || clip.ease_out) && IsScenePath(clip.label) && host_->EasesScenes()) {
+          const SceneEaseSeconds ways = host_->SceneEase(clip.label);
+          const EaseSpan span = EaseFrames(item.clips, i, ways.in, ways.out, 1.0f, std::max(1, doc_->film().fps), shot.length);
+          const ImU32 ramp = Blend(Hex(0x1C1C1C), tape, lit ? 0.40f : 0.28f);
+          const ImU32 edge = Blend(Hex(0x3A3A3A), tape, 0.55f);
+          if (span.before > 0) {
+            const float x0 = frame_x(clip.start - span.before);
+            rows->AddTriangleFilled(ImVec2(x0, max.y), ImVec2(min.x, min.y), ImVec2(min.x, max.y), ramp);
+            rows->AddLine(ImVec2(x0, max.y), ImVec2(min.x, min.y), edge, Pixel());
+            boxes_["ease-in:" + std::to_string(item.id) + ":" + std::to_string(i)] = Rect{x0, min.y, min.x - x0, max.y - min.y};
+          }
+          if (span.after > 0) {
+            const float x1 = frame_x(clip.start + clip.length + span.after);
+            rows->AddTriangleFilled(ImVec2(max.x, min.y), ImVec2(x1, max.y), ImVec2(max.x, max.y), ramp);
+            rows->AddLine(ImVec2(max.x, min.y), ImVec2(x1, max.y), edge, Pixel());
+            boxes_["ease-out:" + std::to_string(item.id) + ":" + std::to_string(i)] = Rect{max.x, min.y, x1 - max.x, max.y - min.y};
+          }
+        }
         SoftShadow(rows, min, max, px(4), px(3), 90);
         FillV(rows, min, max, Blend(Hex(0x262626), tape, lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, lit ? 0.46f : 0.32f), px(4));
         rows->AddRect(min, max, picked ? color::Accent() : Hex(0x080808), px(4), 0, picked ? std::max(1.0f, px(1.5f)) : Pixel());

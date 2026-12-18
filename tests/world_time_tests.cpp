@@ -89,21 +89,13 @@ void TestASceneToldWhileTheWorldStandsWaitsForIt() {
   CHECK(start.settled && !start.failed);
 }
 
-void TestAScenePlaysItsWayInOnlyFromItsStart() {
-  CHECK(SceneEnters(false, true, 0));
-  CHECK(SceneEnters(false, true, kEnterWithinFrames));
-  CHECK(!SceneEnters(false, true, kEnterWithinFrames + 1));   // played on from its middle
-  CHECK(!SceneEnters(false, false, 0));                       // paused, or put on its first frame
-  CHECK(!SceneEnters(false, false, 200));
-  CHECK(SceneEnters(true, false, 0));                         // by hand, from the browser
-  CHECK(!SceneEnters(false, true, -5));
-  // A clip the film opens on: its actor is in the scene from the first frame (the person's leans by a car, 15 frames
-  // in, took 9 s to lean).
-  CHECK(!SceneEnters(false, true, 0, 15));
-  CHECK(!SceneEnters(false, true, 0, 0));
-  CHECK(!SceneEnters(false, true, 0, kEnterWithinFrames));
-  CHECK(SceneEnters(false, true, 0, kEnterWithinFrames + 1));
-  CHECK(SceneEnters(true, true, 0, 15));                       // by hand it always has its way in
+void TestAScenePlaysItsWayInOnlyInItsEase() {
+  // A clip is a cut: straight into the scene, played into or not (the person's leans took 9 s to lean from the start).
+  CHECK(!SceneEnters(false, false));
+  // Its way in, when its clip eases in and the film plays into the frames before it (core/scene_ease.h).
+  CHECK(SceneEnters(false, true));
+  // By hand, from the browser, it always has its way in.
+  CHECK(SceneEnters(true, false));
 }
 
 }  // namespace
@@ -114,6 +106,6 @@ int main() {
   gta6d::TestAPreviewRunsTheWorldWhileTheFilmStands();
   gta6d::TestTheWorldClockRunsOnlyWithTheWorld();
   gta6d::TestASceneToldWhileTheWorldStandsWaitsForIt();
-  gta6d::TestAScenePlaysItsWayInOnlyFromItsStart();
+  gta6d::TestAScenePlaysItsWayInOnlyInItsEase();
   return test::Finish("world_time_tests");
 }

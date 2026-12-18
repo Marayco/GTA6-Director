@@ -56,6 +56,9 @@ struct Settings {
   // has the game's keys (core/game_notice.h; World > Answer the game's notices). On unless the person
   // says no: a notice stops the game's scripts, and a film that plays, until its key is pressed.
   bool answer_notices = true;
+  // World > Game people off: the city's own people and traffic held back while the director's camera is on
+  // (plugin/population.h), remembered so a set stays clear after a reload or a restart of the game.
+  bool hold_people = false;
   // Record's choice, remembered ("record_director": "ask", "hide" or "show").
   RecordDirector record_director = RecordDirector::Ask;
   // The Actor page's Perform section is unfolded; folded, only its title (and Stop) is there.

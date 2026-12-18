@@ -107,6 +107,41 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
   // it starts and when it ends, and there is no speed, direction or moment of it to choose.
   if (IsScenePath(clip.label) || IsActPath(clip.label)) {
     Section("Timing", false);
+    const bool eases = IsScenePath(clip.label) && host_->EasesScenes();
+    // A scene's ease (core/scene_ease.h): off, a cut into its pose and out of it; on, the game's own way in played
+    // before the clip and its way out after it, drawn as ramps on its bar.
+    if (eases) {
+      const SceneEaseSeconds ways = host_->SceneEase(clip.label);
+      bool in = clip.ease_in, out = clip.ease_out;
+      Clip changed = clip;
+      const char* label = nullptr;
+      if (ToggleField("Ease in", &in)) {
+        changed.ease_in = in;
+        label = in ? "Ease scene in" : "Cut scene in";
+      }
+      clip_boxes_.ease_in = field_box_;
+      if (ToggleField("Ease out", &out)) {
+        changed.ease_out = out;
+        label = out ? "Ease scene out" : "Cut scene out";
+      }
+      clip_boxes_.ease_out = field_box_;
+      if (label) StoreClip(item_id, index, changed, label, "");
+      const auto about = [&](float seconds, bool known) {
+        return Format("%.1f s", static_cast<double>(seconds)) + (known ? "" : " (a guess until the game has played it)");
+      };
+      const ImVec2 at = ImGui::GetCursorScreenPos();
+      std::string text = TitleOf(clip.label) + ", " + Format("%.1f s", static_cast<double>(clip.length) / fps) + ". ";
+      text += clip.ease_in ? name + " eases in: the game's way into the scene plays before the clip, " + about(ways.in, ways.in_known) +
+                                 ", ending where the clip starts."
+                           : name + " is in the scene from the clip's first frame.";
+      text += clip.ease_out ? " The way out plays after its end, " + about(ways.out, ways.out_known) + "."
+                            : clip.to_end ? " The scene lasts until the film's end or the next clip."
+                                          : " " + name + " stands again at its end.";
+      text += (clip.ease_in || clip.ease_out) ? " The ways in and out play while the film plays." : "";
+      Note(fonts_.caption, at.x, at.y, row_width_, text.c_str());
+      ImGui::Dummy(ImVec2(row_width_, px(6)));
+      return;
+    }
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const std::string text =
         TitleOf(clip.label) + ", " + Format("%.1f s", static_cast<double>(clip.length) / fps) +

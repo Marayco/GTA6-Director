@@ -390,6 +390,14 @@ struct AnimListing {
 };
 
 // What the editor is hosted by: the game through the plugin, or a stand-in.
+// How long a scene's way in and out take in the film's seconds (Host::SceneEase); `*_known`: the game was timed at it.
+struct SceneEaseSeconds {
+  float in = 0;
+  float out = 0;
+  bool in_known = false;
+  bool out_known = false;
+};
+
 class Host {
  public:
   virtual ~Host() = default;
@@ -560,6 +568,11 @@ class Host {
   // draws a light where the film puts one. The Lights' + then adds one in front of the camera, and
   // the Light page has its colour, how bright it is and how far it reaches.
   virtual bool MakesLights() const { return false; }
+  // A scene clip's ease (core/scene_ease.h): its way in played before it and its way out after it. EasesScenes: the
+  // host plays scenes' ways in and out at all. SceneEase: how long they take, in the film's seconds as it plays at
+  // its own speed (the game's, as measured, or guessed for a scene not played yet).
+  virtual bool EasesScenes() const { return false; }
+  virtual SceneEaseSeconds SceneEase(const std::string& label) const { return {}; }
   // Nearest the camera first, at most `most` of them within `metres`.
   virtual std::vector<LightInfo> LevelLights(float metres, size_t most) const { return {}; }
   virtual FilmLightNow FilmLight(int item) const { return {}; }
@@ -725,6 +738,8 @@ std::string ClipTimingText(const Clip& clip);
 
 // Where the rows of the picked clip's timing stood on the Actor page (DirectorUi::clip_timing).
 struct ClipTimingBoxes {
+  Rect ease_in;    // a scene's Ease in and Ease out switches
+  Rect ease_out;
   Rect speed;
   Rect reverse;
   Rect in;

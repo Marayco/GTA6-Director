@@ -28,6 +28,9 @@ struct State {
 
 // The person's wish (any thread).
 void Hold(bool held);
+// The person's choice (World > Game people, `game people on|off`): held or not, and kept in their settings
+// (Settings::hold_people), so the next plugin and the next start of the game hold them back too.
+void Choose(bool held);
 State Get();
 // On the script thread, each tick the director's camera is on (director::Tick): the natives that hold
 // the game's own back for this frame, and a sweep each second.

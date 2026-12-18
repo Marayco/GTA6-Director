@@ -12,6 +12,7 @@
 #include "plugin/actors.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/vehicles.h"
 
@@ -170,6 +171,17 @@ void Hold(bool held) {
   if (g_held.exchange(held) != held) log::Line("population: the city's people and traffic %s", held ? "held back" : "left to the game");
 }
 
+std::atomic<bool> g_wish_read{false};
+
+void Choose(bool held) {
+  Hold(held);
+  Settings next = keys::Get();
+  if (next.hold_people == held) return;
+  next.hold_people = held;
+  std::string error;
+  if (!keys::Set(next, &error)) log::Line("population: the choice is not kept: %s", error.c_str());
+}
+
 State Get() {
   std::lock_guard<std::mutex> lock(g_mutex);
   State state = g_state;
@@ -180,6 +192,11 @@ State Get() {
 }
 
 void Step(double now_seconds) {
+  // The person's last choice (Settings::hold_people), taken once as the plugin comes.
+  if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
+    Hold(true);
+    log::Line("population: held back, as the person left World > Game people");
+  }
   if (!g_held.load()) return;
   g_stepped.store(GetTickCount64());
   game::PopulationThisFrame(0.0f, 0.0f);

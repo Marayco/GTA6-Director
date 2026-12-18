@@ -306,6 +306,8 @@ bool PlayScene(int item, const std::string& words, std::string* error);
 bool AddSceneClip(int item, int start, int frames, const std::string& words, std::string* error);
 // film scene <item> unclip <start>: the scene clip of the actor that begins at that frame goes (one undo step).
 bool RemoveSceneClip(int item, int start, std::string* error);
+// The ease in (way_in) or out of an actor's scene clip that begins at `start` (core/scene_ease.h), as an edit of the film.
+bool SetSceneEase(int item, int start, bool way_in, bool on, std::string* error);
 // Two of the film's actors begin an act with each other (core/duo_acts.h: "fight", "chase"), the
 // first with its first part; and the act an actor is in ends, for both. False, with the reason.
 bool PlayAct(int first, int second, const std::string& id, std::string* error);

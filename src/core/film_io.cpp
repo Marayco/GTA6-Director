@@ -295,6 +295,8 @@ Value ItemValue(const Item& item) {
     if (clip.in > 0) entry.Set("in", Value::Number(clip.in));
     if (clip.hold) entry.Set("hold", Value::Bool(true));
     if (clip.to_end) entry.Set("to_end", Value::Bool(true));
+    if (clip.ease_in) entry.Set("ease_in", Value::Bool(true));
+    if (clip.ease_out) entry.Set("ease_out", Value::Bool(true));
     clips.Push(std::move(entry));
   }
   out.Set("clips", std::move(clips));
@@ -499,6 +501,8 @@ Clip ReadClip(const Value& object) {
   clip.in = std::max(0, IntField(object, "in", defaults.in));
   clip.hold = BoolField(object, "hold", defaults.hold);
   clip.to_end = BoolField(object, "to_end", defaults.to_end);
+  clip.ease_in = BoolField(object, "ease_in", defaults.ease_in);
+  clip.ease_out = BoolField(object, "ease_out", defaults.ease_out);
   return clip;
 }
 

@@ -179,20 +179,12 @@ inline bool SceneTriedAgain(bool failed, bool mark_moved, bool runs_now, bool ra
   return !runs_now && frame_now != frame_then;
 }
 
-// A scene's way in (a ped sits down, lies down, takes out its phone) is played when the film plays through the
-// clip's first frames, or the person plays it by hand from the browser. Told anywhere else (the playhead put
-// inside the clip, paused there, played on from its middle) the ped goes straight into the scene: a scene put
-// back to its start each time the playhead moved in it looked like several animations. Frames of the film.
-// A clip the film opens on (it starts in the film's first 45 frames) has no way in either: its actor is in the scene
-// from the film's first frame, as a clip editor holds an actor in its first clip's pose before it starts (T6Iris).
-// The person's leans by a car began 15 frames in, and their way in took the actors 9 s: the drink and the phone came
-// out, and they leaned only then.
-inline constexpr int kEnterWithinFrames = 45;
-inline bool SceneEnters(bool by_hand, bool film_plays, int frames_into_clip, int clip_start = kEnterWithinFrames + 1) {
-  if (by_hand) return true;
-  if (clip_start <= kEnterWithinFrames) return false;
-  return film_plays && frames_into_clip >= 0 && frames_into_clip <= kEnterWithinFrames;
-}
+// A scene's way in (a ped sits down, lies down, takes out its phone) is played when the person plays it by hand from
+// the browser, or when its clip eases in (core/scene_ease.h) and the film plays into the frames before it. A clip
+// without an ease is a cut: its actor goes straight into the scene wherever the film is told, playing or not. Played
+// with its way in from the clip's start, the person's leans by a car took 9 s to be leaning (the drink and the phone
+// came out first); a scene put back to its start each time the playhead moved in it looked like several animations.
+inline bool SceneEnters(bool by_hand, bool in_its_way_in) { return by_hand || in_its_way_in; }
 
 // A ped put on its mark is put there by the next frame's orders, and a scene told before that is
 // lost with it (2026-12-15: a pair chosen for two who were moved together in the same step never sat

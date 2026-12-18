@@ -734,7 +734,7 @@ std::string GameCommand(const Tokens& t) {
   // game people: whether the city's own people and traffic are held back (World > Game people,
   // plugin/population.h) and what the sweeps took; on gives them back to the game, off holds them back.
   if ((t.size() == 2 || (t.size() == 3 && (t[2] == "on" || t[2] == "off"))) && t[1] == "people") {
-    if (t.size() == 3) population::Hold(t[2] == "off");
+    if (t.size() == 3) population::Choose(t[2] == "off");
     const population::State now = population::Get();
     return Reply()
         .Bool("ok", true)
@@ -2263,6 +2263,15 @@ std::string FilmCommand(const Tokens& t) {
     uint64_t start = 0;
     if (!protocol::ParseU64(t[4], &start)) return protocol::Error(usage);
     if (!director::RemoveSceneClip(static_cast<int>(number), static_cast<int>(start), &error)) return protocol::Error(error);
+  } else if (verb == "scene" && t.size() == 7 && t[3] == "ease" && protocol::ParseU64(t[2], &number)) {
+    // film scene <item> ease <start> in|out on|off: the way in or out of a scene clip (core/scene_ease.h).
+    uint64_t start = 0;
+    if (!protocol::ParseU64(t[4], &start) || (t[5] != "in" && t[5] != "out") || (t[6] != "on" && t[6] != "off")) {
+      return protocol::Error("usage: film scene <item> ease <start> in|out on|off");
+    }
+    if (!director::SetSceneEase(static_cast<int>(number), static_cast<int>(start), t[5] == "in", t[6] == "on", &error)) {
+      return protocol::Error(error);
+    }
   } else if (verb == "scene" && t.size() >= 7 && t[3] == "clip" && protocol::ParseU64(t[2], &number)) {
     // film scene <item> clip <start> <frames> <words...>
     uint64_t start = 0, frames = 0;

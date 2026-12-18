@@ -31,8 +31,9 @@ uint32_t HashOf(const std::string& path);
 const std::string& NameOf(uint32_t scenario);
 
 // The ped leaves what it does and plays the scenario where it stands: with its way in (`enter`, as Kerosene's
-// animations.cpp offers it), or straight into it.
-void Play(const natives::Entity& ped, uint32_t scenario, bool enter = true);
+// animations.cpp offers it), or straight into it. `leave_ms`: the game's time after which the ped leaves it by its own
+// way out (a scene clip's ease out, core/scene_ease.h; as Kerosene's lab gives a scenario a time); below 0, never.
+void Play(const natives::Entity& ped, uint32_t scenario, bool enter = true, int leave_ms = -1);
 // The ped leaves what it does and plays the scenario at a place (the director's space; a seat's top
 // for a scene made for a seat: the game puts the ped's middle there), facing `heading` (radians).
 void PlayAt(const natives::Entity& ped, uint32_t scenario, const float place[3], float heading);

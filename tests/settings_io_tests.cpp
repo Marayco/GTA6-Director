@@ -79,6 +79,19 @@ void TestTheRecordChoiceComesBack() {
   CHECK(SettingsToText(Settings{}).find("\"record_director\": \"ask\"") != std::string::npos);
 }
 
+// World > Game people, off (2026-12-17: the city's people walked through the person's scene after a plugin swap): the
+// choice is kept, and a file without it leaves the city as the game has it.
+void TestTheCitysPeopleStayHeldBack() {
+  CHECK(!Read(R"({"format":"gta6-director-settings","version":2})").hold_people);
+  for (const bool held : {false, true}) {
+    Settings settings;
+    settings.hold_people = held;
+    bool ok = false;
+    CHECK(Read(SettingsToText(settings), &ok).hold_people == held);
+    CHECK(ok);
+  }
+}
+
 void TestChangedKeysComeBack() {
   Settings settings;
   CHECK(settings.keys.Set("pause", 0, Chord{'P', false, false, false}));
@@ -556,6 +569,7 @@ int main() {
   TestTheDefaultsComeBack();
   TestPathOverlayModesComeBack();
   TestTheRecordChoiceComesBack();
+  TestTheCitysPeopleStayHeldBack();
   TestChangedKeysComeBack();
   TestTheFileNamesTheKeys();
   TestWhatTheFileDoesNotSayStaysAsItWas();
