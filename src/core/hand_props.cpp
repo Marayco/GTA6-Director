@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/film.h"
+#include "core/weapon_names.h"
 
 namespace gta6d {
 
@@ -80,11 +81,31 @@ const Item* ActorIn(const Document& doc, int actor) {
 
 }  // namespace
 
+std::string WeaponInHand(const Item& actor, bool left) {
+  if (!IsWeaponChoice(actor.weapon) || actor.weapon == kUnarmed) return {};
+  WeaponName name;
+  if (!ParseWeapon(actor.weapon, &name)) return {};
+  if (left) {
+    switch (name.group) {
+      case WeaponGroup::Pistols:
+      case WeaponGroup::Revolvers:
+      case WeaponGroup::Melee:
+      case WeaponGroup::Thrown:
+      case WeaponGroup::Other:
+        return {};
+      default:
+        break;
+    }
+  }
+  return WeaponLabel(actor.weapon);
+}
+
 bool HoldInHand(Document* doc, int actor, bool left, const std::string& key, std::string_view gesture) {
   const Item* who = ActorIn(*doc, actor);
   if (!who) return false;
   const HandProp* prop = key.empty() ? nullptr : FindHandProp(key);
   if (!key.empty() && !prop) return false;
+  if (prop && !WeaponInHand(*who, left).empty()) return false;
   const std::string& had = left ? who->hold_left : who->hold_right;
   if (had == key) return false;
   const std::string hand = left ? "left hand" : "right hand";

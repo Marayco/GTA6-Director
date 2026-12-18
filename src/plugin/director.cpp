@@ -5107,8 +5107,9 @@ void KeepProps() {
       wants.push_back(want);
     };
     if (!lease.dead) {
-      hand(item->hold_right, false);
-      hand(item->hold_left, true);
+      // Not in a hand its weapon has (core/hand_props.h WeaponInHand).
+      if (WeaponInHand(*item, false).empty()) hand(item->hold_right, false);
+      if (WeaponInHand(*item, true).empty()) hand(item->hold_left, true);
     }
     if (item->floor_cash > 0) {
       // Around the mark, each on the ground there and turned its own way (fastened to a stand-in: plugin/props.h).
@@ -9216,6 +9217,10 @@ bool HoldBy(int actor, bool left, const std::string& key, std::string* error) {
   if (!key.empty() && !FindHandProp(key)) {
     *error = "no prop \"" + key + "\": one of";
     for (const HandProp& prop : HandProps()) *error += std::string(" ") + prop.key;
+    return false;
+  }
+  if (const std::string weapon = key.empty() ? std::string() : WeaponInHand(*ActorItem(actor), left); !weapon.empty()) {
+    *error = "the " + weapon + " has that hand";
     return false;
   }
   if (!HoldInHand(g_doc.get(), actor, left, key)) {

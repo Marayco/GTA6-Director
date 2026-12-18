@@ -44,8 +44,16 @@ struct FloorCash {
 inline constexpr int kMostFloorCash = 40;
 std::vector<FloorCash> SpreadCash(int count);
 
+struct Item;
+
+// The weapon that has an actor's hand, by its label ("Kozlov KZ-59"); empty when the hand is free. A weapon's grip is
+// in the right hand, and a long gun (anything but a pistol, a revolver, a melee weapon or a thrown one) has the left
+// on its front too. A prop in a hand a weapon has is kept in the film but not
+// made, and comes back with the weapon gone.
+std::string WeaponInHand(const Item& actor, bool left);
+
 // Puts a prop in an actor's hand (an empty key empties it), or sets how much cash lies around it: one undo step each.
-// False when nothing changed.
+// False when nothing changed, and for a prop in a hand a weapon has (WeaponInHand).
 bool HoldInHand(Document* doc, int actor, bool left, const std::string& key, std::string_view gesture = {});
 bool CashOnTheFloor(Document* doc, int actor, int count, std::string_view gesture = {});
 

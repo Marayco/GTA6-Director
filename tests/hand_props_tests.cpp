@@ -86,6 +86,32 @@ void TestTheFilmKeepsThem() {
   CHECK(copy.hold_right == "cash-roll");
 }
 
+// A hand on the weapon holds nothing else: any weapon has the right hand, a long gun the left too. Fails if a prop
+// is put in a hand a weapon has, or a free hand is refused.
+void TestAHandOnTheWeaponHoldsNothingElse() {
+  Document doc(GameFilm());
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  const auto arm = [&](const std::string& weapon) {
+    if (Item* edit = doc.EditItem(ann, "weapon")) edit->weapon = weapon;
+    doc.EndGesture();
+  };
+  CHECK(WeaponInHand(*Find(doc, ann), false).empty() && WeaponInHand(*Find(doc, ann), true).empty());
+  arm("none");
+  CHECK(WeaponInHand(*Find(doc, ann), false).empty());
+  arm("Weapons/pistol/Duke 1922/0x63701876");
+  CHECK(WeaponInHand(*Find(doc, ann), false) == "Duke 1922");
+  CHECK(WeaponInHand(*Find(doc, ann), true).empty());
+  CHECK(!HoldInHand(&doc, ann, false, "cash-stack"));
+  CHECK(HoldInHand(&doc, ann, true, "cash-stack"));
+  arm("Weapons/smg/AdB PD-90/0x78F78BAD");
+  CHECK(WeaponInHand(*Find(doc, ann), true) == "AdB PD-90");
+  CHECK(!HoldInHand(&doc, ann, true, "cigar"));
+  CHECK(HoldInHand(&doc, ann, true, std::string()));   // emptied, always
+  // The weapon gone, the hands are free again.
+  arm(std::string());
+  CHECK(HoldInHand(&doc, ann, false, "cash-roll") && HoldInHand(&doc, ann, true, "cigar"));
+}
+
 // A saved film keeps them; a prop this editor does not know, or too much cash, is read as none or as the most.
 void TestASavedFilmKeepsThem() {
   Document doc(GameFilm());
@@ -128,6 +154,7 @@ int main() {
   TestTheList();
   TestTheSpread();
   TestTheFilmKeepsThem();
+  TestAHandOnTheWeaponHoldsNothingElse();
   TestASavedFilmKeepsThem();
   return test::Finish("hand_props_tests");
 }
