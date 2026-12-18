@@ -649,7 +649,7 @@ class Host {
   virtual WardrobeNowPtr WardrobeOf(int item) const { return nullptr; }
   // Brings the camera to show a part of the actor `item` as a store does (core/dress.h DressCameraFor), where its ped
   // stands now. False when there is no camera to move or no ped.
-  virtual bool FrameDress(int item, DressView view) { return false; }
+  virtual bool FrameDress(int item, DressView view, float across) { return false; }
   // Takes the actor `item` (its ped and the camera) to the store, or (go false) back to the set: the camera where it
   // was, the ped on its mark. The film does not change.
   virtual bool GoToStore(int item, bool go, std::string* error) {
@@ -2132,6 +2132,7 @@ class DirectorUi {
   void ChangeLook(int item_id, int look);
   // The camera to a part of it (Host::FrameDress), and the actor to the store or back (Host::GoToStore).
   void FrameWardrobe(int item_id, DressView view, bool quiet);
+  float WardrobeAcross() const;
   void StoreTrip(int item_id, bool go);
   // The actor's list made what the character the person plays wears now (Host::DressLikeLead), one undo step.
   void DressLikeTheLead(int item_id);
@@ -2149,6 +2150,7 @@ class DirectorUi {
   int wardrobe_source_ = 0;            // 0 the store's (the game's catalog), 1 gear (what the game's people wear), 2 both
   std::string wardrobe_search_;
   int wardrobe_garment_ = -1;          // of the data's garments: the one chosen, whose pieces the chips show
+  float wardrobe_left_ = -1;           // the window's left edge as last drawn (-1: not drawn since it opened)
   int wardrobe_listed_ = 0;
   WardrobePtr wardrobe_data_;          // as the host last gave it: held, so that the rows found in it stay good
   std::vector<int> wardrobe_rows_;     // of the data's garments: those the list shows

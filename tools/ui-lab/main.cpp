@@ -950,8 +950,10 @@ class LabHost : public ui::Host {
     return now;
   }
   std::vector<uint64_t> given_up_;   // PieceKey of the pieces the stand-in's game would not put on
-  bool FrameDress(int, DressView view) override {
+  float framed_across_ = 0;          // where across the picture the last framing put the actor
+  bool FrameDress(int, DressView view, float across) override {
     if (!dress_) return false;
+    framed_across_ = across;
     const char* const names[] = {"body", "head", "top", "legs", "feet"};
     const size_t at = static_cast<size_t>(view);
     framed_ = at < 5 ? names[at] : "body";
@@ -3239,7 +3241,7 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"wardrobe_garment_name\":\"" + protocol::Escape(garment_name) + "\"" +
                                      ",\"wardrobe_search\":\"" + protocol::Escape(editor.wardrobe_search()) + "\"" +
                                      ",\"wardrobe_note\":\"" + protocol::Escape(editor.wardrobe_note()) + "\"" +
-                                     ",\"frame_view\":\"" + host.framed_ + "\"" + ",\"store\":" + (host.at_store_ ? "true" : "false");
+                                     ",\"frame_view\":\"" + host.framed_ + "\"" + ",\"frame_across\":" + std::to_string(host.framed_across_) + ",\"store\":" + (host.at_store_ ? "true" : "false");
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,\"film_frozen\":%.1f,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

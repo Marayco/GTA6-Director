@@ -72,8 +72,11 @@ struct DressCamera {
   float fov = 40;         // degrees, vertical
 };
 // From in front of it, a little to its right (`side` 0..1 turns the camera round it, 0 straight ahead), at the
-// height of what is shown, far enough for it to fill about 80% of the picture's height.
-DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side = 0.25f);
+// height of what is shown, far enough for it to fill about 80% of the picture's height. `across` (-1..1, 0 the middle)
+// is where across the picture the actor stands: the dressing window covers the picture's right, and the person asked for
+// a preview of the clothes on the left (2026-12-18). `aspect`: the picture's width over its height.
+DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side = 0.25f, float across = 0.0f,
+                           float aspect = 16.0f / 9.0f);
 const char* DressViewName(DressView view);   // "Full body", "Head", "Top", "Legs", "Feet"
 
 }  // namespace gta6d

@@ -3274,6 +3274,10 @@ def test_dressing_a_c_actor() -> None:
     # The camera to a part, the store and back, and Esc.
     framed = lab(f"move {middle_of(named(start, 'frame:feet'))}; down; up; wait", state="actor-wardrobe")
     check("Feet brings the camera to its feet", framed.get("frame_view") == "feet")
+    # The preview of the clothes is on the left. The window covers the picture's right: the
+    # actor is framed in the middle of what it leaves, left of the picture's middle.
+    across = framed.get("frame_across", 0)
+    check("the actor is framed left of the picture's middle, beside the window", -0.8 < across < -0.1)
     trip = f"move {middle_of(named(start, 'store-go'))}; down; up; wait; wait"
     gone = lab(trip, state="actor-wardrobe")
     check("Go to the store takes it there", gone.get("store") is True)

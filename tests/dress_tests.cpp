@@ -410,6 +410,24 @@ void TestTheStoresCamera() {
   // Turned to its right: facing -z, its right is +x.
   const DressCamera right = DressCameraFor(feet, 0.0f, DressView::Body, 1.0f);
   CHECK(right.position[0] > feet[0] + 1.5f && right.position[2] < feet[2] - 1.5f);
+  // a preview of the clothes on the left side, beside the dressing window over the picture's
+  // right. `across` is where across the picture the actor stands: -0.4 is a fifth of the picture's width left of its
+  // middle, the camera in the same place.
+  for (const float heading : {0.0f, 1.0f, -2.5f}) {
+    for (const float across : {-0.4f, 0.0f, 0.5f}) {
+      const DressCamera centred = DressCameraFor(feet, heading, DressView::Top, 0.25f);
+      const DressCamera moved = DressCameraFor(feet, heading, DressView::Top, 0.25f, across, 16.0f / 9.0f);
+      for (int i = 0; i < 3; ++i) CHECK(std::fabs(moved.position[i] - centred.position[i]) < 1e-4f);
+      const float yaw = moved.angles[0];
+      const float forward[2] = {-std::sin(yaw), -std::cos(yaw)};
+      const float rightward[2] = {std::cos(yaw), -std::sin(yaw)};
+      const float to[2] = {feet[0] - moved.position[0], feet[2] - moved.position[2]};
+      const float depth = to[0] * forward[0] + to[1] * forward[1];
+      const float aside = to[0] * rightward[0] + to[1] * rightward[1];
+      const float half_width = 16.0f / 9.0f * std::tan(moved.fov * 0.5f * kPi / 180.0f);
+      CHECK(depth > 0 && std::fabs(aside / depth / half_width - across) < 1e-3f);
+    }
+  }
   // The full body is seen from further than the head.
   const DressCamera head = DressCameraFor(feet, 0.0f, DressView::Head);
   CHECK(head.position[2] > ahead.position[2]);

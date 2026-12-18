@@ -583,6 +583,7 @@ constexpr char kStoreName[] = "A1 Fashions, Southside";
 constexpr float kStoreFeet[3] = {-1681.3f, 4.09f, 2076.0f};
 constexpr float kStoreHeading = 4.019f;                        // radians: faces (0.77, 0.64), out of the shop
 constexpr float kStoreCameraSide = 0.25f;                      // core/dress.h DressCameraFor: to the actor's right
+float g_dress_across = 0;   // where across the picture the dressing window last had the actor framed (Host::FrameDress)
 constexpr float kStoreFloorAbove = 1.5f;                       // the floor is looked for from this far over kStoreFeet
 constexpr float kStoreFloorBelow = 6.0f;                       // ... down to this far under it
 constexpr ULONGLONG kStoreGivesUpMs = 15000;                   // no floor found in this long: the actor stays on the set
@@ -2489,7 +2490,7 @@ void KeepStore() {
       g_store.feet[1] = hit[1];
       g_store.feet[2] = kStoreFeet[2];
       g_store.heading = kStoreHeading;
-      const DressCamera view = DressCameraFor(g_store.feet, g_store.heading, DressView::Body, kStoreCameraSide);
+      const DressCamera view = DressCameraFor(g_store.feet, g_store.heading, DressView::Body, kStoreCameraSide, g_dress_across);
       if (fly::Get().flying) fly::Place(view.position, view.angles, view.fov);
       g_store.note = Sentence(item->name + " is at " + kStoreName);
       log::Line("store: actor %d is at %s, its floor at %.2f (%llu ticks)", g_store.item, kStoreName, hit[1],
@@ -2583,7 +2584,8 @@ bool GoToStoreLocked(int item_id, bool go, std::string* error) {
   RetryGivenUp(&lease->second.dressed);
   g_doc->SetLookingThrough(false);
   // The camera goes first: the store's ground streams in around it, and the floor is found under it (KeepStore).
-  const DressCamera view = DressCameraFor(g_store.floor_known ? g_store.feet : kStoreFeet, g_store.heading, DressView::Body, kStoreCameraSide);
+  const DressCamera view = DressCameraFor(g_store.floor_known ? g_store.feet : kStoreFeet, g_store.heading, DressView::Body,
+                                         kStoreCameraSide, g_dress_across);
   fly::Place(view.position, view.angles, view.fov);
   log::Line("store: actor %d goes to %s", item_id, kStoreName);
   return true;
@@ -2601,8 +2603,9 @@ ui::StoreNow StoreStateLocked() {
 }
 
 // The camera to a part of the actor `item_id` (Host::FrameDress), where its ped stands now. With g_mutex held.
-bool FrameDressLocked(int item_id, DressView view) {
+bool FrameDressLocked(int item_id, DressView view, float across) {
   if (!fly::Get().flying) return false;
+  g_dress_across = across;
   // On its way to the store the camera is there already, for the store's ground to stream in (KeepStore).
   if (g_store.item == item_id && !g_store.floor_known) return false;
   const auto lease = g_leases.find(item_id);
@@ -2613,7 +2616,7 @@ bool FrameDressLocked(int item_id, DressView view) {
   const bool stored = lease->second.at_store && g_store.item == item_id && g_store.floor_known;
   const float* feet = stored ? g_store.feet : actor.position;
   const float heading = stored ? g_store.heading : lease->second.placed ? lease->second.heading : actor.heading;
-  const DressCamera camera = DressCameraFor(feet, heading, view, stored ? kStoreCameraSide : 0.25f);
+  const DressCamera camera = DressCameraFor(feet, heading, view, stored ? kStoreCameraSide : 0.25f, across);
   fly::Place(camera.position, camera.angles, camera.fov);
   return true;
 }
@@ -3043,7 +3046,7 @@ class GtaHost : public ui::Host {
   bool CanDress() const override { return g_wardrobe != nullptr && wardrobe::Ready(nullptr); }
   WardrobePtr Wardrobe() const override { return g_wardrobe; }
   ui::WardrobeNowPtr WardrobeOf(int item) const override { return WardrobeOfLocked(item); }
-  bool FrameDress(int item, DressView view) override { return FrameDressLocked(item, view); }
+  bool FrameDress(int item, DressView view, float across) override { return FrameDressLocked(item, view, across); }
   bool GoToStore(int item, bool go, std::string* error) override { return GoToStoreLocked(item, go, error); }
   ui::StoreNow StoreState() const override { return StoreStateLocked(); }
   bool DressLikeLead(int item, std::string* error) override { return DressLikeLeadLocked(item, error); }
@@ -8621,7 +8624,7 @@ bool FrameDress(int item, DressView view, std::string* error) {
     *error = "the director's camera is off (freecam on)";
     return false;
   }
-  if (!FrameDressLocked(item, view)) {
+  if (!FrameDressLocked(item, view, g_dress_across)) {
     *error = "actor " + std::to_string(item) + " has no ped in the game now";
     return false;
   }

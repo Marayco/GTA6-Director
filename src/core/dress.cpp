@@ -255,7 +255,7 @@ std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, co
   return out;
 }
 
-DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side) {
+DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side, float across, float aspect) {
   const Framing framing = FramingOf(view);
   const float half_fov = framing.fov * 0.5f * kPi / 180.0f;
   const float distance = std::max(1.0f, framing.height * 0.5f / std::tan(half_fov) * 1.15f);
@@ -268,7 +268,10 @@ DressCamera DressCameraFor(const float feet[3], float heading, DressView view, f
   camera.position[0] = feet[0] - std::sin(around) * distance;
   camera.position[1] = feet[1] + framing.aim + up;
   camera.position[2] = feet[2] - std::cos(around) * distance;
-  camera.angles[0] = Wrapped(around + kPi);
+  // Turned away from the actor by the angle that puts it `across` the picture: yaw grows to the camera's left (it looks
+  // along (-sin yaw, -cos yaw), its right is (cos yaw, -sin yaw)), so a turn to the left shows the actor to the right.
+  const float off = std::atan(std::clamp(across, -1.0f, 1.0f) * std::max(0.1f, aspect) * std::tan(half_fov));
+  camera.angles[0] = Wrapped(around + kPi + off);
   camera.angles[1] = up > 0 ? -std::atan2(up, distance) : 0.0f;
   camera.angles[2] = 0;
   camera.fov = framing.fov;

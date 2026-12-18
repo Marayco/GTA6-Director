@@ -366,10 +366,16 @@ void DirectorUi::OpenWardrobe(int item_id) {
     wardrobe_garment_ = -1;
     wardrobe_person_.clear();
   }
+  const bool opening = !wardrobe_open_;
   wardrobe_item_ = item_id;
   wardrobe_open_ = true;
   wardrobe_focus_ = true;
   NotePopOut(kStoreWindow, true);   // in front of the windows of their own: Esc closes it first
+  // The actor in full, in the picture beside the window (WardrobeAcross), for the clothes to be seen as they go on.
+  if (opening) {
+    wardrobe_left_ = -1;
+    FrameWardrobe(item_id, DressView::Body, true);
+  }
 }
 
 // However it closes (its X, Esc, the action, its actor gone), an actor at the store or on its way there goes back to
@@ -528,6 +534,20 @@ void DirectorUi::ChangeLook(int item_id, int look) {
   if (Item* edit = doc_->EditItem(item_id, "Change " + actor->name + "'s look")) edit->outfit = look;
 }
 
+// Where across the picture the store's camera puts the actor (core/dress.h DressCameraFor's `across`): in the middle of
+// what the window leaves of the picture, on its left. The preview of the clothes is on the left.
+// The middle when the window leaves less than a third of the picture, or stands off it.
+float DirectorUi::WardrobeAcross() const {
+  const Rect& picture = layout_.picture;
+  if (picture.w <= 0) return 0;
+  const float left = wardrobe_left_ >= 0 ? wardrobe_left_ : in_->width - px(10) - std::min(px(720), in_->width);
+  if (left >= picture.right()) return 0;
+  const float open = std::max(0.0f, left - picture.x);
+  if (open < picture.w / 3) return 0;
+  const float middle = picture.x + open * 0.5f;
+  return std::clamp((middle - (picture.x + picture.w * 0.5f)) / (picture.w * 0.5f), -1.0f, 0.0f);
+}
+
 void DirectorUi::FrameWardrobe(int item_id, DressView view, bool quiet) {
   if (item_id == 0) {
     if (!quiet) Notify("Add a C Actor first: the store's camera shows one.", 2);
@@ -539,7 +559,7 @@ void DirectorUi::FrameWardrobe(int item_id, DressView view, bool quiet) {
     if (!quiet) Notify("On the way to the store: the camera frames the actor there once it has arrived.", 2);
     return;
   }
-  if (!host_->FrameDress(item_id, view) && !quiet) {
+  if (!host_->FrameDress(item_id, view, WardrobeAcross()) && !quiet) {
     Notify("The camera cannot show it now: the free camera is off, or its person is not made yet.", 2);
   }
 }
@@ -678,12 +698,13 @@ void DirectorUi::DrawWardrobe() {
 
   const std::string title = "Dress " + actor.name;
   const ImVec2 size(px(720), px(600));
-  // At the right, over the properties: the store's camera shows the actor in the middle of the picture.
+  // At the right, over the properties: the store's camera shows the actor in what it leaves of the picture (WardrobeAcross).
   const ImVec2 anchor(in_->width - px(10), layout_.picture.y + px(10));
   Rect area;
   bool open = true;
   const bool room = BeginPopOut("##wardrobe", title.c_str(), size, ImVec2(px(520), px(420)), &open, wardrobe_focus_, &area, &anchor);
   wardrobe_focus_ = false;
+  wardrobe_left_ = ImGui::GetWindowPos().x;
   if (!open) CloseWardrobe();   // its X: the actor comes back from the store with it
   if (!room) {
     EndPopOut();
