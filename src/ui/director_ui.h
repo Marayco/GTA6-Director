@@ -1248,7 +1248,7 @@ class DirectorUi {
   void DrawFitsList();
   void FitScene(int item_id, const Surround& thing, const float feet[3], const std::string& path);
   // The scenes that fit a thing of `kinds` (core/surroundings.h KindsOf), best first, from every scene the host has.
-  const std::vector<std::string>& ScenesFitting(uint8_t kinds);
+  const std::vector<std::string>& ScenesFitting(const Surround& thing);
   // The picture's input for walks: a point added, picked or dragged. True when it took the click.
   bool WalkInput(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying);
   // The point of a walk at (u, v) of the picture that a click picks (a picked actor's walks, or the walk
@@ -1281,7 +1281,7 @@ class DirectorUi {
   bool fit_arrows_ = true;             // fits_ui.cpp: the arrows to what a picked actor's scenes can use (View)
   std::vector<std::string> scene_paths_;   // every scene the host has, for the arrows' lists
   double scene_paths_at_ = -1;
-  std::map<uint8_t, std::vector<std::string>> scenes_fitting_;   // by KindsOf, made from scene_paths_
+  std::map<int, std::vector<std::string>> scenes_fitting_;   // by KindsOf and TopToRestOn, made from scene_paths_
   int fits_item_ = 0;                  // the actor whose list of scenes is open
   Surround fits_thing_;                // the thing it is for
   float fits_feet_[3] = {};            // where the actor stood when it was opened

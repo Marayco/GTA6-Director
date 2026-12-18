@@ -52,7 +52,7 @@ std::string Lowered(const char* text) {
 
 }  // namespace
 
-const std::vector<std::string>& DirectorUi::ScenesFitting(uint8_t kinds) {
+const std::vector<std::string>& DirectorUi::ScenesFitting(const Surround& thing) {
   const double now = ImGui::GetTime();
   if (scene_paths_at_ < 0 || now - scene_paths_at_ > kScenesAskEvery || now < scene_paths_at_) {
     scene_paths_at_ = now;
@@ -67,9 +67,12 @@ const std::vector<std::string>& DirectorUi::ScenesFitting(uint8_t kinds) {
       scenes_fitting_.clear();
     }
   }
-  const auto known = scenes_fitting_.find(kinds);
+  const uint8_t kinds = KindsOf(thing);
+  const bool rests = TopToRestOn(thing);
+  const int key = kinds | (rests ? 0x100 : 0);
+  const auto known = scenes_fitting_.find(key);
   if (known != scenes_fitting_.end()) return known->second;
-  return scenes_fitting_.emplace(kinds, ScenesForKinds(kinds, scene_paths_)).first->second;
+  return scenes_fitting_.emplace(key, ScenesForKinds(kinds, scene_paths_, rests)).first->second;
 }
 
 void DirectorUi::DrawFitsInPicture(ImDrawList* list, const CameraView& view, float aspect, const Item& actor,
@@ -85,7 +88,7 @@ void DirectorUi::DrawFitsInPicture(ImDrawList* list, const CameraView& view, flo
   const bool open = ImGui::IsPopupOpen(kFitsPopup);
   for (size_t i = 0; i < found.size(); ++i) {
     const Surround& thing = found[i];
-    const std::vector<std::string>& fitting = ScenesFitting(KindsOf(thing));
+    const std::vector<std::string>& fitting = ScenesFitting(thing);
     if (fitting.empty()) continue;
     const float dx = -std::sin(thing.bearing * kPi / 180.0f), dz = -std::cos(thing.bearing * kPi / 180.0f);
     // A flat arrow lying on the ground, from the ring's edge (or nearer, for a thing inside it) to the thing's face,
@@ -186,7 +189,7 @@ void DirectorUi::DrawFitsList() {
       ImGui::PopFont();
       ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
       ImGui::PushFont(fonts_.body);
-      const std::vector<std::string> fitting = ScenesFitting(KindsOf(fits_thing_));   // a copy: a choice edits the film
+      const std::vector<std::string> fitting = ScenesFitting(fits_thing_);   // a copy: a choice edits the film
       int row = 0;
       for (const std::string& path : fitting) {
         std::string group;

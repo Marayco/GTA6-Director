@@ -345,6 +345,12 @@ SceneUse SceneUseOf(const std::string& path) {
     use.rank = rank;
     return use;
   };
+  // A railing's or a bar's scene played facing it or beside it rests the arms or an elbow on its top.
+  const auto rest = [&](uint8_t kinds, SceneSide side, float standoff, int rank) {
+    set(kinds, side, standoff, rank);
+    use.rests = side != SceneSide::Back;
+    return use;
+  };
   // An activity on top of the lean (a dance, a drink) fits a little less well than the lean itself.
   const int extra = (group == "lean") ? 0 : 1;
   // A post is leaned on as a wall is with a shoulder, less well with the back; ScenesForKinds ranks the post's own
@@ -368,18 +374,19 @@ SceneUse SceneUseOf(const std::string& path) {
   }
   const uint8_t to_lean_on = railing | vehicle | table;
   if (Has(name, "railing on back")) return set(to_lean_on, SceneSide::Back, 0.32f, extra);
-  if (Has(name, "railing on left")) return set(to_lean_on, SceneSide::Left, 0.38f, extra);
-  if (Has(name, "railing on right")) return set(to_lean_on, SceneSide::Right, 0.38f, extra);
-  if (Has(name, "railing front")) return set(to_lean_on, SceneSide::Front, 0.48f, extra);
-  if (Has(name, "lean railing")) return set(railing, SceneSide::Front, 0.48f, 1);
+  if (Has(name, "railing on left")) return rest(to_lean_on, SceneSide::Left, 0.38f, extra);
+  if (Has(name, "railing on right")) return rest(to_lean_on, SceneSide::Right, 0.38f, extra);
+  if (Has(name, "railing front")) return rest(to_lean_on, SceneSide::Front, 0.48f, extra);
+  if (Has(name, "lean railing")) return rest(railing, SceneSide::Front, 0.48f, 1);
   if (Has(name, "chainlinkfence")) return set(railing | wall, SceneSide::Front, 0.45f, 1);
-  if (Has(name, "bar on back")) return set(to_lean_on, SceneSide::Back, 0.32f, extra);
-  if (Has(name, "bar on left")) return set(to_lean_on, SceneSide::Left, 0.38f, extra);
-  if (Has(name, "bar on right")) return set(to_lean_on, SceneSide::Right, 0.38f, extra);
-  if (Has(name, "bar interested left")) return set(table | railing, SceneSide::Front, 0.45f, 1);
-  if (Has(name, "bar front")) return set(to_lean_on, SceneSide::Front, 0.45f, extra);
-  if (Has(name, "lean bar")) return set(to_lean_on, SceneSide::Front, 0.45f, 1);
+  // Before "lean bar", which its name holds ("c-lean bar"): a cloth on a bar, not the arms.
   if (Has(name, "clean bar")) return set(table | railing, SceneSide::Front, 0.45f, 1);
+  if (Has(name, "bar on back")) return set(to_lean_on, SceneSide::Back, 0.32f, extra);
+  if (Has(name, "bar on left")) return rest(to_lean_on, SceneSide::Left, 0.38f, extra);
+  if (Has(name, "bar on right")) return rest(to_lean_on, SceneSide::Right, 0.38f, extra);
+  if (Has(name, "bar interested left")) return rest(table | railing, SceneSide::Front, 0.45f, 1);
+  if (Has(name, "bar front")) return rest(to_lean_on, SceneSide::Front, 0.45f, extra);
+  if (Has(name, "lean bar")) return rest(to_lean_on, SceneSide::Front, 0.45f, 1);
   if (group == "sit") {
     if (name.rfind("ledge", 0) == 0) {
       const bool special = Has(name, "pool") || Has(name, "fishing") || Has(name, "vomit");
@@ -397,7 +404,8 @@ SceneUse SceneUseOf(const std::string& path) {
   if (Has(name, "counter")) return set(table, SceneSide::Front, 0.45f, Has(name, "lean counter") || group == "lean" ? 0 : 1);
   if (Has(name, "browse table") || Has(name, "lean table")) return set(table, SceneSide::Front, 0.45f, 0);
   if (HasWord(name, "table")) return set(table, SceneSide::Front, 0.5f, 2);
-  if (Has(name, "carpart")) return set(vehicle, SceneSide::Front, 0.5f, 1);
+  // Hands on a car part at a bench's height: over a bonnet, not into a door.
+  if (Has(name, "carpart")) return rest(vehicle, SceneSide::Front, 0.5f, 1);
   if (Has(name, "window")) return set(wall, SceneSide::Front, 0.55f, 1);
   if (Has(name, "post on left")) return set(post | railing | wall, SceneSide::Left, 0.35f, 2);
   if (Has(name, "post on right")) return set(post | railing | wall, SceneSide::Right, 0.35f, 2);
@@ -427,19 +435,27 @@ uint8_t KindsOf(const Surround& s) {
 }
 
 std::vector<std::string> ScenesFor(const Surround& s, const std::vector<std::string>& paths) {
-  return ScenesForKinds(KindsOf(s), paths);
+  return ScenesForKinds(KindsOf(s), paths, TopToRestOn(s));
 }
 
-std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths) {
+std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths, bool top_to_rest_on) {
   const bool vehicle = (kinds & SurroundBit(SurroundKind::Vehicle)) != 0;
   const bool post = (kinds & SurroundBit(SurroundKind::Post)) != 0;
   std::vector<std::pair<int, size_t>> fits;
   for (size_t i = 0; i < paths.size(); ++i) {
     const SceneUse use = SceneUseOf(paths[i]);
     if (!Fits(use, kinds)) continue;
+    if (use.rests && !top_to_rest_on) continue;
+    const std::string name = Lower(paths[i]);
+    // A van is a wall to lean on with the back or a shoulder, not one to face: a car's side is not flat, and the hands of
+    // a wall's scene played facing it (a drunk's on the wall, a look in at a window, a drill, a chain-link fence's
+    // fingers) go through its door and its glass.
+    if (vehicle && (use.kinds & SurroundBit(SurroundKind::Vehicle)) == 0 && use.side == SceneSide::Front) continue;
+    if (vehicle && (Has(name, "chainlinkfence") || Has(name, "window") || Has(name, "drill wall") || Has(name, "hammer wall"))) {
+      continue;
+    }
     int rank = use.rank * 2;
     if (vehicle && use.side != SceneSide::Back) rank += 2;
-    const std::string name = Lower(paths[i]);
     // Against a post its own scenes first, then a shoulder's, then the back's.
     if (post) rank = Has(name, "post on") ? 0 : use.side == SceneSide::Back ? 4 : 2;
     if (Has(name, "drunk") || Has(name, "vomit") || Has(name, "injured")) rank += 5;

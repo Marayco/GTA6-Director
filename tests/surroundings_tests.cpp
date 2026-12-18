@@ -272,11 +272,17 @@ void ScenesThatFit() {
   CHECK(std::find(on_car.begin(), on_car.end(), "Scenes/Lean/Railing On Back (Female, Male)") != on_car.end());
   CHECK(std::find(on_car.begin(), on_car.end(), "Scenes/Smoke & Drink/Lean Bar On Back Drink (Female, Male)") != on_car.end());
   CHECK(std::find(on_car.begin(), on_car.end(), "Scenes/Lean/Wall Back (Female, Male)") == on_car.end());
-  // A car is leaned on with the back first.
-  if (on_car.size() >= 2) {
-    CHECK(on_car[0] == "Scenes/Lean/Railing On Back (Female, Male)");
-    const auto front = std::find(on_car.begin(), on_car.end(), "Scenes/Lean/Railing Front (Female, Male) #1");
-    CHECK(front != on_car.end() && front != on_car.begin());
+  // A car is leaned on with the back first; facing it, its top 1.35 m up is its roof, no railing: the arms would go into
+  // its door.
+  if (!on_car.empty()) CHECK(on_car[0] == "Scenes/Lean/Railing On Back (Female, Male)");
+  CHECK(std::find(on_car.begin(), on_car.end(), "Scenes/Lean/Railing Front (Female, Male) #1") == on_car.end());
+  // A low one (a sports car's roof at 1.15 m) is leaned over as a railing is, after the back's.
+  car.top = 1.15f;
+  const std::vector<std::string> on_low_car = ScenesFor(car, paths);
+  if (on_low_car.size() >= 2) {
+    CHECK(on_low_car[0] == "Scenes/Lean/Railing On Back (Female, Male)");
+    const auto front = std::find(on_low_car.begin(), on_low_car.end(), "Scenes/Lean/Railing Front (Female, Male) #1");
+    CHECK(front != on_low_car.end() && front != on_low_car.begin());
   }
   // A van is a wall to lean on.
   car.top = 2.2f;
@@ -426,8 +432,83 @@ void MoreScenesThatFit() {
 
 }  // namespace
 
+// The picker used to suggest scenes whose hands went through a car's door. Facing a car's side or beside it, the
+// arms of a railing's or a bar's scene
+// rest at 1 to 1.2 m, where a car has its door and its window; only a top at a railing's height takes them. A van is a
+// wall to lean on but not to hold through or work on.
+void NoArmsThroughACarsDoor() {
+  const std::vector<std::string> paths = {
+      "Scenes/Lean/Bar Front (Female, Male)",
+      "Scenes/Lean/Bar On Left (Female, Male)",
+      "Scenes/Lean/Bar On Right (Female, Male)",
+      "Scenes/Lean/Bar On Back (Female, Male)",
+      "Scenes/Lean/Railing Front (Female, Male) #1",
+      "Scenes/Lean/Railing On Left (Female, Male) #1",
+      "Scenes/Lean/Railing On Back (Female, Male)",
+      "Scenes/Dance/Lean Bar Front Dance Rock Med (Female, Male)",
+      "Scenes/Lean/Wall Back (Female, Male)",
+      "Scenes/Lean/Chainlinkfence (Female, Male)",
+      "Scenes/Work & Chores/Stand Clean Window (Male)",
+      "Scenes/Work & Chores/Stand Drill Wall (Male)",
+      "Scenes/Stand/Look Inwindow Creepy (Male)",
+      "Scenes/Stand/Browse Window (Female, Male)",
+      "Scenes/Lean/Wall Front Drunk (Female, Male)",
+      "Scenes/Lean/Wall On Left (Female, Male) #1",
+      "Scenes/Work & Chores/Stand Workbench Clean Carpart (Male)",
+  };
+  const auto has = [](const std::vector<std::string>& list, const char* path) {
+    return std::find(list.begin(), list.end(), path) != list.end();
+  };
+  CHECK(SceneUseOf("Scenes/Lean/Bar Front (Female, Male)").rests);
+  CHECK(SceneUseOf("Scenes/Lean/Railing On Left (Female, Male) #1").rests);
+  CHECK(!SceneUseOf("Scenes/Lean/Railing On Back (Female, Male)").rests);
+  Surround car;
+  car.kind = SurroundKind::Vehicle;
+  for (const float roof : {1.4f, 1.5f}) {   // a saloon's side
+    car.top = roof;
+    CHECK(!TopToRestOn(car));
+    const std::vector<std::string> on_car = ScenesFor(car, paths);
+    CHECK(on_car.size() == 2);   // its back leans
+    CHECK(!has(on_car, "Scenes/Work & Chores/Stand Workbench Clean Carpart (Male)"));   // its hands into the door
+    CHECK(has(on_car, "Scenes/Lean/Bar On Back (Female, Male)"));
+    CHECK(has(on_car, "Scenes/Lean/Railing On Back (Female, Male)"));
+  }
+  car.top = 2.0f;   // a van: a wall too, with nothing to put the hands through
+  const std::vector<std::string> on_van = ScenesFor(car, paths);
+  CHECK(has(on_van, "Scenes/Lean/Wall Back (Female, Male)"));
+  CHECK(!has(on_van, "Scenes/Lean/Chainlinkfence (Female, Male)"));
+  CHECK(!has(on_van, "Scenes/Work & Chores/Stand Clean Window (Male)"));
+  CHECK(!has(on_van, "Scenes/Work & Chores/Stand Drill Wall (Male)"));
+  CHECK(!has(on_van, "Scenes/Stand/Look Inwindow Creepy (Male)"));   // its hands on the glass: into the door
+  CHECK(!has(on_van, "Scenes/Stand/Browse Window (Female, Male)"));
+  CHECK(!has(on_van, "Scenes/Lean/Wall Front Drunk (Female, Male)"));
+  CHECK(has(on_van, "Scenes/Lean/Wall On Left (Female, Male) #1"));    // a shoulder on its side
+  CHECK(!has(on_van, "Scenes/Work & Chores/Stand Workbench Clean Carpart (Male)"));
+  car.top = 1.0f;   // at a bonnet: a car part's work over it
+  CHECK(has(ScenesFor(car, paths), "Scenes/Work & Chores/Stand Workbench Clean Carpart (Male)"));
+  Surround wall;
+  wall.kind = SurroundKind::Wall;
+  CHECK(has(ScenesFor(wall, paths), "Scenes/Lean/Wall Front Drunk (Female, Male)"));   // a wall keeps them
+  CHECK(has(ScenesFor(wall, paths), "Scenes/Stand/Look Inwindow Creepy (Male)"));
+  CHECK(!has(on_van, "Scenes/Lean/Bar Front (Female, Male)"));
+  // A railing at a railing's height takes them all; one too low for the arms only the back's.
+  Surround railing;
+  railing.kind = SurroundKind::Railing;
+  railing.top = 1.05f;
+  CHECK(has(ScenesFor(railing, paths), "Scenes/Lean/Bar Front (Female, Male)"));
+  CHECK(has(ScenesFor(railing, paths), "Scenes/Lean/Railing On Left (Female, Male) #1"));
+  railing.top = 0.7f;
+  CHECK(!has(ScenesFor(railing, paths), "Scenes/Lean/Railing Front (Female, Male) #1"));
+  CHECK(has(ScenesFor(railing, paths), "Scenes/Lean/Railing On Back (Female, Male)"));
+  // The picture's list of a kind alone, with or without a top to rest on.
+  const uint8_t vehicle = SurroundBit(SurroundKind::Vehicle);
+  CHECK(!has(ScenesForKinds(vehicle, paths, false), "Scenes/Lean/Bar Front (Female, Male)"));
+  CHECK(has(ScenesForKinds(vehicle, paths, true), "Scenes/Lean/Bar Front (Female, Male)"));
+}
+
 int main() {
   OpenGround();
+  NoArmsThroughACarsDoor();
   AWallAhead();
   ACarBeside();
   ARailingBehind();

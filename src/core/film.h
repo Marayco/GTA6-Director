@@ -168,6 +168,9 @@ struct Item {
   int aim_target = 0;
   bool aim_has_point = false;
   float aim_point[3] = {0, 0, 0};
+  // With a weapon in hand, how it is held on the aim's target: up at the shoulder on them (false), or at the ready
+  // across the body, turned to them (true).
+  bool aim_ready = false;
   // An actor's outfit: which of the whole outfits its model has it wears, counted from 1; 0 leaves it
   // as the game dressed it. Only a game whose people have outfits to choose from uses it (GTA VI:
   // a model's looks, plugin/looks.h).

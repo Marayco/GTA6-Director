@@ -17,6 +17,7 @@
 #include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/timeline_snap.h"
+#include "core/weapon_names.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -94,6 +95,13 @@ const Choice kRigs[] = {
     {3.0f, "Eyes", "Sees from about where the actor's eyes are, turned with the actor's head"},
 };
 constexpr int kRigChoices = sizeof(kRigs) / sizeof(kRigs[0]);
+
+// How an actor holds its weapon on what it aims at (Item::aim_ready).
+const Choice kStances[] = {
+    {0.0f, "Aim", "Up at the shoulder, on the target, while the film stands"},
+    {1.0f, "Ready", "Across the body in both hands, turned to the target"},
+};
+constexpr int kStanceChoices = sizeof(kStances) / sizeof(kStances[0]);
 static_assert(kRigChoices == kCameraRigCount, "one choice for each rig");
 
 const char* EaseLabel(KeyEase ease) {
@@ -2248,12 +2256,26 @@ void DirectorUi::DrawActorPage() {
     if (aim_options.size() > 1) {
       int chosen_target = aim_item->aim_target;
       if (DropdownField("aim-at", "Aim at", aim_options, aim_item->aim_target,
-                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand and an actor chosen, " +
-                            name + " raises it on them without firing: up while the film stands, at the ready while it plays",
+                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand and an actor or a camera "
+                            "chosen, " + name + " holds it on them without firing; while the film plays the game lowers it to the ready",
                         &chosen_target)) {
         Item* edit = doc_->EditItem(id, "Aim actor");
         edit->aim_target = chosen_target;
         edit->aim_has_point = false;
+        host_->MarksChanged();
+      }
+    }
+    // With a weapon in hand and someone or a camera to hold it on: up at the shoulder, or at the ready.
+    const Item* aimed = nullptr;
+    for (const Item& one : doc_->shot().items) {
+      if (one.id == aim_item->aim_target) aimed = &one;
+    }
+    const bool armed = !aim_item->weapon.empty() && aim_item->weapon != kUnarmed;
+    if (armed && aimed && (aimed->kind == ItemKind::Actor || aimed->kind == ItemKind::Camera)) {
+      const int stance = ChoiceField("Stance", kStances, kStanceChoices, aim_item->aim_ready ? 1.0f : 0.0f);
+      if (stance >= 0 && (stance == 1) != aim_item->aim_ready) {
+        Item* edit = doc_->EditItem(id, "Weapon stance");
+        edit->aim_ready = stance == 1;
         host_->MarksChanged();
       }
     }

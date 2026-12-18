@@ -2003,11 +2003,12 @@ std::string RayCommand(const Tokens& t) {
   return reply.Done();
 }
 
-// around <x> <y> <z>: what stands around feet there that a scene can be played against (core/surroundings.h), as the
-// editor's arrows show it, with how many scenes fit each and the first few of them.
+// around <x> <y> <z> [all]: what stands around feet there that a scene can be played against (core/surroundings.h), as
+// the editor's arrows show it, with how many scenes fit each and the first few of them (all of them with `all`).
 std::string AroundCommand(const Tokens& t) {
-  const std::string usage = "usage: around <x> <y> <z>: the walls, cars, railings, tables, ledges and curbs around feet there";
-  if (t.size() != 4) return protocol::Error(usage);
+  const std::string usage = "usage: around <x> <y> <z> [all]: the walls, cars, railings, tables, ledges and curbs around feet there";
+  if (t.size() != 4 && !(t.size() == 5 && t[4] == "all")) return protocol::Error(usage);
+  const size_t shown = t.size() == 5 ? 1000 : 6;
   float feet[3] = {};
   if (!ParseFloats(t, 1, feet, 3)) return protocol::Error(usage);
   std::vector<Surround> found;
@@ -2021,7 +2022,7 @@ std::string AroundCommand(const Tokens& t) {
   for (const Surround& s : found) {
     const std::vector<std::string> fitting = ScenesFor(s, paths);
     std::string first = "[";
-    for (size_t i = 0; i < fitting.size() && i < 6; ++i) first += (i ? ",\"" : "\"") + protocol::Escape(fitting[i]) + "\"";
+    for (size_t i = 0; i < fitting.size() && i < shown; ++i) first += (i ? ",\"" : "\"") + protocol::Escape(fitting[i]) + "\"";
     first += "]";
     if (list.size() > 1) list += ",";
     list += "{\"kind\":\"" + std::string(SurroundName(s.kind)) + "\",\"distance\":" + Number(s.distance) +
@@ -2079,7 +2080,7 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
-      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | "
+      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off [up|ready] | hide <item> on|off | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
@@ -2368,6 +2369,25 @@ std::string FilmCommand(const Tokens& t) {
       walk.points.push_back({p[0], p[1], p[2]});
     }
     if (!director::AddWalk(static_cast<int>(number), walk, &error)) return protocol::Error(error);
+  } else if (verb == "aimup" && (t.size() == 3 || t.size() == 4)) {
+    // film aimup <ms> [<raise s>]: when an aim's reach is cut, and how long the world runs for it to come up
+    float ms = 0, raise = 0;
+    if (!ParseNumber(t[2], &ms) || ms < 0 || ms > 5000 || (t.size() == 4 && (!ParseNumber(t[3], &raise) || raise <= 0 || raise > 5))) {
+      return protocol::Error("film aimup <ms> [<raise s>]");
+    }
+    director::SetAimUpMs(ms, raise);
+  } else if (verb == "hide" && t.size() == 4 && protocol::ParseU64(t[2], &number) && (t[3] == "on" || t[3] == "off")) {
+    // film hide <item> on|off
+    if (!director::SetHidden(static_cast<int>(number), t[3] == "on", &error)) return protocol::Error(error);
+  } else if (verb == "aim" && (t.size() == 4 || t.size() == 5) && protocol::ParseU64(t[2], &number)) {
+    // film aim <actor> <target item>|off [up|ready]
+    uint64_t target = 0;
+    const bool stance = t.size() == 5;
+    if ((t[3] != "off" && !protocol::ParseU64(t[3], &target)) || (stance && t[4] != "up" && t[4] != "ready")) {
+      return protocol::Error("film aim <actor> <target item>|off [up|ready]");
+    }
+    const int ready = stance ? (t[4] == "ready" ? 1 : 0) : -1;
+    if (!director::SetAimTarget(static_cast<int>(number), static_cast<int>(target), ready, &error)) return protocol::Error(error);
   } else if (verb == "gun" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
     // film gun <actor> held <frame> <weapon> | aim <from> <until> <target> | shot <frame> <target> |
     // dies <frame> [<by>] | lives | off

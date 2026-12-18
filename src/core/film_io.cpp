@@ -319,6 +319,7 @@ Value ItemValue(const Item& item) {
   if (item.kind == ItemKind::Actor) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
     if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
+    if (item.aim_ready) out.Set("aim_ready", Value::Bool(true));
     if (item.outfit > 0) out.Set("outfit", Value::Number(item.outfit));
     // A C Actor, and what it wears over its person and has taken off of it (core/dress.h): only an actor that has
     // any writes them, so a film without one is written as before.
@@ -855,6 +856,7 @@ void ReadItem(const Value& object, Item* item) {
   item->faced = BoolField(object, "faced", defaults.faced);
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));
+    item->aim_ready = BoolField(object, "aim_ready", false);
     item->outfit = std::max(0, IntField(object, "outfit", 0));
     item->custom = BoolField(object, "custom", false);
     ReadDress(object, item);

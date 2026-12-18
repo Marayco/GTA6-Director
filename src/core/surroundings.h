@@ -63,6 +63,7 @@ struct SceneUse {
   SceneSide side = SceneSide::Back;
   float standoff = 0.3f;      // metres from the face to the actor's feet
   int rank = 0;
+  bool rests = false;         // the arms or an elbow rest on its top (a railing's or a bar's, facing it or beside it)
 };
 SceneUse SceneUseOf(const std::string& path);
 
@@ -76,11 +77,18 @@ uint8_t KindsOf(const Surround& s);
 // Whether a scene's use fits a thing of `kinds` (KindsOf).
 inline bool Fits(const SceneUse& use, uint8_t kinds) { return use.fits && (use.kinds & kinds) != 0; }
 
+// The heights of a top the arms or an elbow rest on (SceneUse::rests): a railing's or a bar's. A car's side has none: at
+// those heights it has its door and window, and its top is the roof.
+inline constexpr float kRestLeast = 0.85f;
+inline constexpr float kRestMost = 1.3f;
+inline bool TopToRestOn(const Surround& s) { return s.top >= kRestLeast && s.top <= kRestMost; }
+
 // The scenes of `paths` that fit `s`, best first (by rank, then as listed). Against a vehicle, those played with the
-// back to it come first (a car is leaned on with the back); a drunk's or a sick one's come last.
+// back to it come first (a car is leaned on with the back); a drunk's or a sick one's come last. One that rests the arms
+// on its thing only where the thing's top is at a railing's height (TopToRestOn).
 std::vector<std::string> ScenesFor(const Surround& s, const std::vector<std::string>& paths);
-// The same for a thing of `kinds` (KindsOf).
-std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths);
+// The same for a thing of `kinds` (KindsOf), with or without a top to rest the arms on.
+std::vector<std::string> ScenesForKinds(uint8_t kinds, const std::vector<std::string>& paths, bool top_to_rest_on = true);
 
 // How the list of a thing is headed: "Against the wall", "On the car", "At the railing", "At the table", "On the
 // ledge", "On the curb", "Against the post".
