@@ -21,7 +21,7 @@
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
-#include "xhook/core/types.hpp"
+#include "kinhook/core/types.hpp"
 
 namespace gta6d::fly {
 namespace {
@@ -132,7 +132,7 @@ void LogHostWish() {
   for (const HostWish& wish : copy) {
     if (!wish.registered) continue;
     log::Line("fly: the host's own registration: usage %u, flags 0x%lX, window %s", wish.device.usUsage,
-              wish.device.dwFlags, xhook::HexAddress(reinterpret_cast<uintptr_t>(wish.device.hwndTarget)).c_str());
+              wish.device.dwFlags, kinhook::HexAddress(reinterpret_cast<uintptr_t>(wish.device.hwndTarget)).c_str());
   }
 }
 

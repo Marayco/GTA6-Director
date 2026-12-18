@@ -12,8 +12,8 @@
 #include "core/key_reads.h"
 #include "plugin/fly.h"
 #include "plugin/log.h"
-#include "xhook/core/types.hpp"
-#include "xhook/hooks/iat_hook.hpp"
+#include "kinhook/core/types.hpp"
+#include "kinhook/hooks/iat_hook.hpp"
 
 namespace gta6d::game_input {
 namespace {
@@ -57,7 +57,7 @@ constexpr const char* kImportNames[kImportCount] = {"the host's ClipCursor", "th
                                                     "the host's GetCursorPos", "the host's GetAsyncKeyState",
                                                     "the host's RegisterRawInputDevices",
                                                     "the host's GetForegroundWindow"};
-xhook::hooks::IatHook g_import[kImportCount];
+kinhook::hooks::IatHook g_import[kImportCount];
 uintptr_t g_import_detour[kImportCount] = {};
 
 std::mutex g_control;                 // Block, Shutdown and putting the hooks in, one at a time
@@ -310,8 +310,8 @@ BOOL WINAPI OnRegisterRawInputDevices(PCRAWINPUTDEVICE devices, UINT count, UINT
 
 // --- putting the hooks in and taking them out ---------------------------------------------------
 
-std::string StatusText(const xhook::Status& status) {
-  return std::string(xhook::StatusCodeName(status.code)) + (status.detail.empty() ? "" : " (" + status.detail + ")");
+std::string StatusText(const kinhook::Status& status) {
+  return std::string(kinhook::StatusCodeName(status.code)) + (status.detail.empty() ? "" : " (" + status.detail + ")");
 }
 
 void Note(std::string* problems, const std::string& text) {
@@ -321,14 +321,14 @@ void Note(std::string* problems, const std::string& text) {
 }
 
 void InstallImport(int index, HMODULE module, const char* function, uintptr_t detour, std::string* problems) {
-  xhook::hooks::IatHookConfig config;
+  kinhook::hooks::IatHookConfig config;
   config.name = kImportNames[index];
   config.module_base = reinterpret_cast<uintptr_t>(module);
   config.import_dll = "USER32.dll";
   config.import_function = function;
   config.detour = detour;
   g_import_detour[index] = detour;
-  const xhook::Status status = g_import[index].Install(config);
+  const kinhook::Status status = g_import[index].Install(config);
   if (!status) {
     Note(problems, std::string("cannot route ") + kImportNames[index] + " through the plugin: " + StatusText(status));
     return;
@@ -356,7 +356,7 @@ void InstallLocked() {
 
 // True when the import slot holds what it held before us again.
 bool RemoveImport(int index) {
-  xhook::hooks::IatHook& hook = g_import[index];
+  kinhook::hooks::IatHook& hook = g_import[index];
   if (!hook.installed()) return true;
   // Someone who patched the slot after us calls on into our detour. Putting ours back would
   // cut them out and leave them calling into this copy once it is gone: it stays, and with it
@@ -367,7 +367,7 @@ bool RemoveImport(int index) {
     log::Line("game input: %s was patched again by someone else: leaving the detour in", kImportNames[index]);
     return false;
   }
-  const xhook::Status status = hook.Remove();
+  const kinhook::Status status = hook.Remove();
   if (status) return true;
   log::Line("game input: %s could not be given back: %s", kImportNames[index], StatusText(status).c_str());
   return false;

@@ -8,8 +8,8 @@
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
-#include "xhook/core/types.hpp"
-#include "xhook/hooks/hook_engine.hpp"
+#include "kinhook/core/types.hpp"
+#include "kinhook/hooks/hook_engine.hpp"
 
 namespace gta6d::script_gate {
 namespace {
@@ -24,7 +24,7 @@ constexpr uint64_t kGetEntityScript = 0x5B4D4934A2E49B9Eull;
 constexpr uint64_t kRequestThreadExit = 0xA8529B93821B9BCEull;
 constexpr uint32_t kDrainMs = 5000;
 
-xhook::hooks::InlineHook g_hook;
+kinhook::hooks::InlineHook g_hook;
 uintptr_t g_target = 0;
 natives::Handler g_this_thread = nullptr;
 std::atomic<bool> g_on{false};
@@ -105,18 +105,18 @@ bool Install(std::string* error) {
   g_this_thread = reinterpret_cast<natives::Handler>(thread);
   g_target = target;
   g_gone.store(false);
-  xhook::hooks::InlineHookConfig config;
+  kinhook::hooks::InlineHookConfig config;
   config.name = "START_NEW_SCRIPT_WITH_NAME_HASH";
   config.target = target;
   config.detour = reinterpret_cast<uintptr_t>(&OnStart);
   // The handler's first instructions, as this build has them: push rsi; sub rsp, 30h;
   // cmp dword [rcx+10h], 0; mov rsi, rcx. Anything else there is somebody else's patch.
   config.preimages.push_back({"START_NEW_SCRIPT_WITH_NAME_HASH prologue", target, "56 48 83 EC 30 83 79 10 00 48 89 CE"});
-  const xhook::Status status = g_hook.Install(config);
+  const kinhook::Status status = g_hook.Install(config);
   if (!status) {
     g_gone.store(true);
     *error = std::string("cannot route START_NEW_SCRIPT_WITH_NAME_HASH through the plugin: ") +
-             xhook::StatusCodeName(status.code) + (status.detail.empty() ? "" : ": " + status.detail);
+             kinhook::StatusCodeName(status.code) + (status.detail.empty() ? "" : ": " + status.detail);
     return false;
   }
   // The plugin's own calls skip the detour.
@@ -130,16 +130,16 @@ bool Install(std::string* error) {
 bool Remove() {
   if (!g_on.load()) return true;
   natives::Rebind(kStartNewScriptWithNameHash, g_target);
-  const xhook::Status intact = g_hook.VerifyIntegrity();
+  const kinhook::Status intact = g_hook.VerifyIntegrity();
   if (!intact) {
     log::Line("scripts: START_NEW_SCRIPT_WITH_NAME_HASH was patched again by someone else: leaving the detour in");
     natives::Rebind(kStartNewScriptWithNameHash, g_hook.trampoline());
     return false;
   }
-  const xhook::Status status = g_hook.Remove(kDrainMs);
+  const kinhook::Status status = g_hook.Remove(kDrainMs);
   if (!status) {
     log::Line("scripts: START_NEW_SCRIPT_WITH_NAME_HASH could not be given back cleanly: %s %s",
-              xhook::StatusCodeName(status.code), status.detail.c_str());
+              kinhook::StatusCodeName(status.code), status.detail.c_str());
     if (g_hook.installed()) {
       g_hook.Rundown().Reset();
       natives::Rebind(kStartNewScriptWithNameHash, g_hook.trampoline());

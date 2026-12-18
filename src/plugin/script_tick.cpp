@@ -13,8 +13,8 @@
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
-#include "xhook/core/types.hpp"
-#include "xhook/hooks/hook_engine.hpp"
+#include "kinhook/core/types.hpp"
+#include "kinhook/hooks/hook_engine.hpp"
 
 namespace gta6d::script_tick {
 namespace {
@@ -26,7 +26,7 @@ constexpr int64_t kElectFrames = 60;   // frames an election watches the callers
 constexpr int64_t kLostFrames = 90;    // frames without the elected thread before another is elected
 constexpr uint32_t kDrainMs = 5000;
 
-xhook::hooks::InlineHook g_hook;
+kinhook::hooks::InlineHook g_hook;
 uintptr_t g_target = 0;                 // PLAYER_PED_ID's handler in the game
 natives::Handler g_frame_count = nullptr;
 natives::Handler g_this_thread = nullptr;
@@ -228,25 +228,25 @@ bool Install(std::string* error) {
   g_this_thread = reinterpret_cast<natives::Handler>(thread);
   g_target = ped;
   g_gone.store(false);
-  xhook::hooks::InlineHookConfig config;
+  kinhook::hooks::InlineHookConfig config;
   config.name = "PLAYER_PED_ID";
   config.target = ped;
   config.detour = reinterpret_cast<uintptr_t>(&OnPlayerPedId);
   // The handler's first instructions, as this build has them: push rsi; push rdi; push rbx; sub rsp, 30h.
   // Another script hook's detour there (ViceHook's) is refused rather than chained over.
   config.preimages.push_back({"PLAYER_PED_ID prologue", ped, "56 57 53 48 83 EC 30 83 79 10 00 48 89 CE"});
-  xhook::Status status = g_hook.Install(config);
+  kinhook::Status status = g_hook.Install(config);
   if (!status) {
     // With no free memory within reach of the game's image the detour is the long jump: 14 bytes,
     // which are exactly the first six instructions (checked above), none of them a jump's target.
-    log::Line("tick: the near detour did not go in (%s %s): trying the long one", xhook::StatusCodeName(status.code),
+    log::Line("tick: the near detour did not go in (%s %s): trying the long one", kinhook::StatusCodeName(status.code),
               status.detail.c_str());
     config.allow_far_patch = true;
     status = g_hook.Install(config);
   }
   if (!status) {
     g_gone.store(true);
-    *error = std::string("cannot route PLAYER_PED_ID through the plugin: ") + xhook::StatusCodeName(status.code) +
+    *error = std::string("cannot route PLAYER_PED_ID through the plugin: ") + kinhook::StatusCodeName(status.code) +
              (status.detail.empty() ? "" : ": " + status.detail);
     return false;
   }
@@ -264,15 +264,15 @@ bool Install(std::string* error) {
 bool Remove() {
   if (!g_hooked.load()) return true;
   natives::Rebind(kPlayerPedId, g_target);
-  const xhook::Status intact = g_hook.VerifyIntegrity();
+  const kinhook::Status intact = g_hook.VerifyIntegrity();
   if (!intact) {
     log::Line("tick: PLAYER_PED_ID was patched again by someone else: leaving the detour in");
     natives::Rebind(kPlayerPedId, g_hook.trampoline());
     return false;
   }
-  const xhook::Status status = g_hook.Remove(kDrainMs);
+  const kinhook::Status status = g_hook.Remove(kDrainMs);
   if (!status) {
-    log::Line("tick: PLAYER_PED_ID could not be given back cleanly: %s %s", xhook::StatusCodeName(status.code),
+    log::Line("tick: PLAYER_PED_ID could not be given back cleanly: %s %s", kinhook::StatusCodeName(status.code),
               status.detail.c_str());
     if (g_hook.installed()) {
       g_hook.Rundown().Reset();

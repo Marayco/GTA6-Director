@@ -7,7 +7,7 @@
 #include <cstring>
 #include <mutex>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -32,7 +32,7 @@ std::atomic<bool> g_faulted{false};
 
 bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
   uint8_t now[32] = {};
-  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+  return count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
 }
 
 bool Ready(std::string* why) {

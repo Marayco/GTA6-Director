@@ -1,7 +1,7 @@
 #pragma once
 
 // The probe layer: generic, engine-agnostic commands served over the pipe. They read and
-// write memory through xHook's fault-contained helpers, so a bad address is an error reply
+// write memory through KinHook's fault-contained helpers, so a bad address is an error reply
 // and never a crash in the host.
 
 #include <windows.h>
@@ -10,7 +10,7 @@
 
 #include "core/game_build.h"
 #include "plugin/game_image.h"
-#include "xhook/core/target.hpp"
+#include "kinhook/core/target.hpp"
 
 namespace gta6d {
 
@@ -19,7 +19,7 @@ inline constexpr char kPluginVersion[] = "0.1.0";
 struct Context {
   HMODULE self{nullptr};
   DWORD pid{0};
-  xhook::target::ModuleInfo exe;     // the process's own executable: the layer the game runs in
+  kinhook::target::ModuleInfo exe;     // the process's own executable: the layer the game runs in
   game_image::Image game;            // the game's image in it; base 0 when there is none
   const KnownBuild* build{nullptr};  // nullptr: not the supported build of the game
 };

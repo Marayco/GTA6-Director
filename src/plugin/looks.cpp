@@ -9,7 +9,7 @@
 #include <mutex>
 #include <vector>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "plugin/log.h"
 #include "core/look_wait.h"
@@ -75,7 +75,7 @@ std::atomic<bool> g_faulted{false};  // a fault in a call switches the looks off
 
 bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
   uint8_t now[32] = {};
-  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+  return count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
 }
 
 bool Check(std::string* why) {
@@ -165,7 +165,7 @@ int GuardedDress(uint64_t ped, const uint8_t* key16) {
   __try {
     const uint64_t record = reinterpret_cast<RecordFn>(g_base + kRecordRva)(key16);
     uint64_t stamp = 0;
-    if (!record || !xhook::memory::ReadSafe(record + kStampOff, &stamp, sizeof stamp)) return 2;
+    if (!record || !kinhook::memory::ReadSafe(record + kStampOff, &stamp, sizeof stamp)) return 2;
     return reinterpret_cast<DressFn>(g_base + kDressRva)(ped, key16, kWholeLook, stamp, &none[0], &none[1]) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_faulted.store(true);
@@ -175,7 +175,7 @@ int GuardedDress(uint64_t ped, const uint8_t* key16) {
 
 uint64_t ModelRecordOf(uint64_t ped) {
   uint64_t record = 0;
-  if (!ped || !xhook::memory::ReadSafe(ped + kModelInfoOff, &record, sizeof record)) return 0;
+  if (!ped || !kinhook::memory::ReadSafe(ped + kModelInfoOff, &record, sizeof record)) return 0;
   return record;
 }
 
@@ -191,7 +191,7 @@ int ModelBy(uint64_t key, Model* out) {
   *out = Model();
   const int found = GuardedModel(key, &out->number, &out->record);
   if (found <= 0) return found;
-  xhook::memory::ReadSafe(out->record + kFiledOff, &out->filed, sizeof out->filed);
+  kinhook::memory::ReadSafe(out->record + kFiledOff, &out->filed, sizeof out->filed);
   return 1;
 }
 

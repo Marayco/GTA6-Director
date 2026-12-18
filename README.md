@@ -71,7 +71,7 @@ It refuses any executable but the one build it was made for.
 
 ## Building
 
-You need Windows x64, the Visual Studio C++ build tools (x64) with the Windows SDK, Python 3.12 and a checkout of [xHook](https://github.com/Marayco/KinHook). Copy `local.example.json` to `local.json` and point it at xHook.
+You need Windows x64, the Visual Studio C++ build tools (x64) with the Windows SDK, Python 3.12 and a checkout of [KinHook](https://github.com/Marayco/KinHook). Copy `local.example.json` to `local.json` and point it at KinHook.
 
 Start the game through Vodka, then double-click **GTA6 Director.cmd** at the root: it builds the director the first time and attaches it to the running game.
 
@@ -105,7 +105,7 @@ Start the game through Vodka, then double-click **GTA6 Director.cmd** at the roo
 
 - A filmmaking tool for a game you already run. It does not start the game, and has no part in how the game is made to run.
 - One fixed build. The plugin refuses any other executable.
-- In-house hooking through [xHook](https://github.com/Marayco/KinHook), in memory only.
+- In-house hooking through [KinHook](https://github.com/Marayco/KinHook), in memory only.
 - This repository ships no game files. Dumps, databases and copies of the executable stay in `re/`, which git ignores.
 
 ## Related

@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "core/wardrobe_data.h"
 #include "plugin/game.h"
@@ -230,7 +230,7 @@ double Now() {
 
 bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
   uint8_t now[32] = {};
-  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+  return count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
 }
 
 // Says which routine is not as the build has it, and what is there, so a log from a layer that patches the image
@@ -240,7 +240,7 @@ bool Matches(const char* name, uint32_t rva, const uint8_t* bytes, size_t count)
   uint8_t now[32] = {};
   char want[64] = {}, got[64] = {};
   for (size_t i = 0; i < count && i < 16; ++i) std::snprintf(want + i * 3, 4, "%02X ", static_cast<unsigned>(bytes[i]));
-  if (count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count)) {
+  if (count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count)) {
     for (size_t i = 0; i < count && i < 16; ++i) std::snprintf(got + i * 3, 4, "%02X ", static_cast<unsigned>(now[i]));
   } else {
     std::snprintf(got, sizeof got, "unreadable");
@@ -254,7 +254,7 @@ bool Matches(const char* name, uint32_t rva, const uint8_t* bytes, size_t count)
 bool MatchesOrDetoured(const char* name, uint32_t rva, const uint8_t* bytes, size_t count, size_t prefix) {
   if (Same(rva, bytes, count)) return true;
   uint8_t now[32] = {};
-  if (prefix >= 5 && prefix < count && count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count)) {
+  if (prefix >= 5 && prefix < count && count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count)) {
     bool nops = true;
     for (size_t i = 5; i < prefix; ++i) nops = nops && now[i] == 0x90;
     if (now[0] == 0xE9 && nops && std::memcmp(now + prefix, bytes + prefix, count - prefix) == 0) {
@@ -325,7 +325,7 @@ bool CheckBake(std::string* why) {
     all = Matches("nop", kNopRva, kNopSig, sizeof kNopSig) && all;
     if (!all) {
       g_bake_why = "the game's look building routines are not where build 1.0.2.1 has them";
-    } else if (!xhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool)) {
+    } else if (!kinhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool)) {
       g_bake_why = "the game's list of peds could not be read";
     } else if (!natives::HandlerOf(kNewCollection) || !natives::HandlerOf(kCopyPed) ||
                !natives::HandlerOf(kFreeCollection)) {
@@ -505,7 +505,7 @@ int ItemFits(uint32_t item, int gender) {
 
 uint64_t ModelRecordOf(uint64_t object) {
   uint64_t record = 0;
-  if (!object || !xhook::memory::ReadSafe(object + kModelInfoOff, &record, sizeof record)) return 0;
+  if (!object || !kinhook::memory::ReadSafe(object + kModelInfoOff, &record, sizeof record)) return 0;
   return record;
 }
 
@@ -513,14 +513,14 @@ uint64_t ModelRecordOf(uint64_t object) {
 int GenderOf(uint64_t object) {
   const uint64_t record = ModelRecordOf(object);
   uint32_t field = 0;
-  if (!record || !xhook::memory::ReadSafe(record + kGenderOff, &field, sizeof field)) return -1;
+  if (!record || !kinhook::memory::ReadSafe(record + kGenderOff, &field, sizeof field)) return -1;
   return field != 0 && field != kGenderOther ? 1 : 0;
 }
 
 // The ped's MetaPed object; 0 for none (or a fault: g_faulted says).
 uint64_t MetaOf(uint64_t object) {
   uint32_t ecs = 0;
-  if (!object || !xhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs) || !ecs) return 0;
+  if (!object || !kinhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs) || !ecs) return 0;
   return GuardedMeta(ecs);
 }
 
@@ -539,26 +539,26 @@ struct Component {
 bool ReadComponents(uint64_t meta, std::vector<Component>* out) {
   out->clear();
   uint32_t count = 0;
-  if (!xhook::memory::ReadSafe(meta + kCountOff, &count, sizeof count) || count > kMostComponents) return false;
+  if (!kinhook::memory::ReadSafe(meta + kCountOff, &count, sizeof count) || count > kMostComponents) return false;
   out->reserve(count);
   uint64_t block = 0;
   for (uint32_t i = 0; i < count; ++i) {
-    if (i % 3 == 0 && !xhook::memory::ReadSafe(meta + kBlocksOff + static_cast<uint64_t>(i / 3) * 8, &block, sizeof block)) {
+    if (i % 3 == 0 && !kinhook::memory::ReadSafe(meta + kBlocksOff + static_cast<uint64_t>(i / 3) * 8, &block, sizeof block)) {
       return false;
     }
     uint64_t entry[2] = {};   // the definition, the record
-    if (!block || !xhook::memory::ReadSafe(block + static_cast<uint64_t>(i % 3) * kEntrySize, entry, sizeof entry)) {
+    if (!block || !kinhook::memory::ReadSafe(block + static_cast<uint64_t>(i % 3) * kEntrySize, entry, sizeof entry)) {
       return false;
     }
     uint32_t named[2] = {};   // its item, its category
-    if (!entry[0] || !xhook::memory::ReadSafe(entry[0] + kItemOff, named, sizeof named)) return false;
+    if (!entry[0] || !kinhook::memory::ReadSafe(entry[0] + kItemOff, named, sizeof named)) return false;
     Component component;
     component.definition = entry[0];
     component.item = named[0];
     component.category = named[1];
     // Its key, from its record once checked: its item first, the 0xFF that ends every key.
     uint8_t record[kRecordScan + 12];
-    if (component.item && entry[1] && xhook::memory::ReadSafe(entry[1], record, sizeof record)) {
+    if (component.item && entry[1] && kinhook::memory::ReadSafe(entry[1], record, sizeof record)) {
       for (uint32_t at = 0; at <= kRecordScan; at += 4) {
         uint32_t item = 0;
         std::memcpy(&item, record + at, 4);
@@ -645,15 +645,15 @@ bool IsAccessory(uint32_t category) { return In(kAccessories, category); }
 bool PoolHandle(uint64_t object, uint32_t* handle) {
   uint64_t pool = 0, first = 0, flags = 0;
   uint32_t size = 0;
-  if (!xhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool) || !pool ||
-      !xhook::memory::ReadSafe(pool, &first, sizeof first) || !xhook::memory::ReadSafe(pool + 8, &size, sizeof size) ||
-      !xhook::memory::ReadSafe(pool + 0x28, &flags, sizeof flags)) {
+  if (!kinhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool) || !pool ||
+      !kinhook::memory::ReadSafe(pool, &first, sizeof first) || !kinhook::memory::ReadSafe(pool + 8, &size, sizeof size) ||
+      !kinhook::memory::ReadSafe(pool + 0x28, &flags, sizeof flags)) {
     return false;
   }
   if (!first || !size || !flags || object < first) return false;
   const uint32_t index = static_cast<uint32_t>((object - first) / size) & 0x1FFFFu;
   uint32_t flag = 0;
-  if (!xhook::memory::ReadSafe(flags + static_cast<uint64_t>(index) * 4, &flag, sizeof flag)) return false;
+  if (!kinhook::memory::ReadSafe(flags + static_cast<uint64_t>(index) * 4, &flag, sizeof flag)) return false;
   *handle = (flag & 0xFFFE0000u) | index;
   return true;
 }
@@ -1353,7 +1353,7 @@ bool TryNext(Job& job, double now) {
     if (!job.other_off && !job.other_pack.empty()) {
       job.other_off = true;
       uint32_t ecs = 0;
-      if (xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs) {
+      if (kinhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs) {
         for (uint32_t item : job.other_pack) {
           if (!GuardedRemoveItem(ecs, item)) return Faulted(job, "the piece removal");
         }
@@ -1439,7 +1439,7 @@ bool Replace(Job& job, double now) {
     }
     if (!job.replaced.empty()) {
       uint32_t ecs = 0;
-      if (!xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
+      if (!kinhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
         job.replaced.clear();   // nothing was taken off
         return FinishWorn(job, now);
       }
@@ -1531,7 +1531,7 @@ bool AdvanceWear(Job& job, double now) {
       log::Line("wardrobe: %08X on ped %llX: key %016llX %08X taken but nothing changed: trying its next item",
                 job.ask.piece.item, static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(key.lo), key.hi);
       uint32_t ecs = 0;
-      if (xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs && !GuardedRemoveItem(ecs, ItemOf(key))) {
+      if (kinhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs && !GuardedRemoveItem(ecs, ItemOf(key))) {
         return Faulted(job, "the piece removal");
       }
       job.frames = kAfterRemoval;
@@ -1585,7 +1585,7 @@ bool AdvanceRemove(Job& job, double now) {
         return Failed(job, "Hair is only ever changed for another hairstyle.");
       }
       uint32_t ecs = 0;
-      if (!xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
+      if (!kinhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
         return Failed(job, "The ped's MetaPed look could not be found.");
       }
       if (!GuardedRemoveItem(ecs, job.item)) return Faulted(job, "the piece removal");

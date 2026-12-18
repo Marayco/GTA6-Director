@@ -4,7 +4,7 @@
 
 #include <cstring>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -31,7 +31,7 @@ constexpr uint32_t kClipSecondsOff = 0x78;                // in a clip: its leng
 
 template <typename T>
 bool Read(uintptr_t at, T* out) {
-  return at >= 0x10000 && xhook::memory::ReadSafe(at, out, sizeof(T));
+  return at >= 0x10000 && kinhook::memory::ReadSafe(at, out, sizeof(T));
 }
 
 bool ThisBuild(std::string* why) {
@@ -196,7 +196,7 @@ bool ClipsOf(uint32_t dict, std::vector<ClipName>* out, std::string* why) {
       } name = {};
       if (Read(three[1] + kClipNameOff, &name) && name.text && name.length && name.length < 512) {
         std::string text(name.length, '\0');
-        if (xhook::memory::ReadSafe(name.text, text.data(), name.length)) {
+        if (kinhook::memory::ReadSafe(name.text, text.data(), name.length)) {
           if (text.rfind("pack:/", 0) == 0) text.erase(0, 6);
           if (text.size() > 5 && text.compare(text.size() - 5, 5, ".clip") == 0) text.erase(text.size() - 5);
           clip.name = text;

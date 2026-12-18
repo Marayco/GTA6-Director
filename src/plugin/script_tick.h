@@ -4,7 +4,7 @@
 //
 // Natives may only be called where a game script calls them: on a script worker thread, with a
 // game script thread current. Nearly every script calls PLAYER_PED_ID every frame, so that
-// native's handler is routed through the plugin (the method is ViceHook's; the hook is xHook's),
+// native's handler is routed through the plugin (the method is ViceHook's; the hook is KinHook's),
 // and once per game frame the plugin does its own work there: the frame's steps first (the
 // camera, the cast), then whatever was asked for from other threads.
 //

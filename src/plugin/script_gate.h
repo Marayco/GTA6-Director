@@ -5,7 +5,7 @@
 // A story mission is a script the game's flow starts by its name's hash
 // (START_NEW_SCRIPT_WITH_NAME_HASH). Asked to exit, a mission's script goes, and the flow starts it
 // again from its beginning: a film set inside a mission is interrupted by the mission's cutscenes
-// and its failures. The gate routes that one native through the plugin (an xHook inline hook, in
+// and its failures. The gate routes that one native through the plugin (an KinHook inline hook, in
 // memory only), notes every start, and refuses the scripts that are held: with the mission held
 // and its thread asked to exit, the world stays and the mission does not come back.
 

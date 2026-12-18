@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -55,7 +55,7 @@ std::unordered_map<uint32_t, int32_t> g_colours;
 
 bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
   uint8_t now[32] = {};
-  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+  return count <= sizeof now && kinhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
 }
 
 bool Check(std::string* why) {
@@ -160,7 +160,7 @@ bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs) {
   *ecs = 0;
   if (!Check(nullptr)) return false;
   const uint64_t record = GuardedVehicle(vehicle.a, vehicle.b);
-  return record && xhook::memory::ReadSafe(record + kEcsOff, ecs, sizeof *ecs) && *ecs;
+  return record && kinhook::memory::ReadSafe(record + kEcsOff, ecs, sizeof *ecs) && *ecs;
 }
 
 bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why) {
@@ -168,7 +168,7 @@ bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why) {
   if (!Check(why)) return false;
   const uint64_t record = GuardedVehicle(vehicle.a, vehicle.b);
   uint32_t ecs = 0;
-  if (!record || !xhook::memory::ReadSafe(record + kEcsOff, &ecs, sizeof ecs) || !ecs) {
+  if (!record || !kinhook::memory::ReadSafe(record + kEcsOff, &ecs, sizeof ecs) || !ecs) {
     if (why) *why = g_faulted.load() ? "the game's vehicle routine faulted" : "the game has no such vehicle";
     return false;
   }

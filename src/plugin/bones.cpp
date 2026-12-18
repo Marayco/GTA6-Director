@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include <xhook/core/memory.hpp>
+#include <kinhook/core/memory.hpp>
 
 #include "plugin/clip_player.h"
 #include "plugin/game_image.h"
@@ -59,7 +59,7 @@ int IndexOf(const natives::Entity& ped, const std::string& name, std::string* wh
   }
   if (g_checked == 0) {
     uint8_t now[sizeof kBoneIndexSig] = {};
-    g_checked = xhook::memory::ReadSafe(image.base + kBoneIndexRva, now, sizeof now) &&
+    g_checked = kinhook::memory::ReadSafe(image.base + kBoneIndexRva, now, sizeof now) &&
                         std::memcmp(now, kBoneIndexSig, sizeof now) == 0
                     ? 1
                     : -1;
@@ -71,14 +71,14 @@ int IndexOf(const natives::Entity& ped, const std::string& name, std::string* wh
   }
   const uintptr_t object = static_cast<uintptr_t>(wardrobe::ObjectOf(ped));
   uintptr_t table = 0, getter = 0;
-  if (!object || !xhook::memory::ReadSafe(object, &table, sizeof table) || !InImage(table) ||
-      !xhook::memory::ReadSafe(table + kSkeletonGetter, &getter, sizeof getter) || !InImage(getter)) {
+  if (!object || !kinhook::memory::ReadSafe(object, &table, sizeof table) || !InImage(table) ||
+      !kinhook::memory::ReadSafe(table + kSkeletonGetter, &getter, sizeof getter) || !InImage(getter)) {
     *why = "the ped is not readable";
     return -1;
   }
   const uintptr_t skeleton = GuardedSkeleton(getter, object);
   uintptr_t first = 0;
-  if (skeleton < 0x10000 || !xhook::memory::ReadSafe(skeleton, &first, sizeof first)) {
+  if (skeleton < 0x10000 || !kinhook::memory::ReadSafe(skeleton, &first, sizeof first)) {
     *why = "the ped has no skeleton yet";
     return -1;
   }

@@ -111,7 +111,7 @@ DWORD WINAPI Worker(LPVOID) {
   Context context;
   context.self = g_self;
   context.pid = GetCurrentProcessId();
-  xhook::target::QueryMainModule(&context.exe);
+  kinhook::target::QueryMainModule(&context.exe);
   if (game_image::Find(&context.game)) {
     context.build = MatchBuild({context.game.timestamp, context.game.size});
   }

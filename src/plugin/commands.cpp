@@ -58,7 +58,7 @@
 #include "plugin/steering.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
-#include "xhook/core/memory.hpp"
+#include "kinhook/core/memory.hpp"
 
 namespace gta6d {
 namespace {
@@ -172,7 +172,7 @@ std::string Read(const Context& context, const Tokens& t) {
     return protocol::Error("length must be 1..1048576");
   }
   std::vector<uint8_t> buffer(static_cast<size_t>(length));
-  if (!xhook::memory::ReadSafe(address, buffer.data(), buffer.size())) {
+  if (!kinhook::memory::ReadSafe(address, buffer.data(), buffer.size())) {
     return protocol::Error("memory not readable");
   }
   std::string hex = protocol::ToHex(buffer.data(), buffer.size());
@@ -189,7 +189,7 @@ std::string Write(const Context& context, const Tokens& t) {
   std::vector<uint8_t> bytes;
   if (!ResolveAddress(context, t[1], &address, &error)) return protocol::Error(error);
   if (!protocol::ParseHexBytes(t[2], &bytes)) return protocol::Error("bad hex bytes");
-  if (!xhook::memory::WriteSafe(address, bytes.data(), bytes.size())) {
+  if (!kinhook::memory::WriteSafe(address, bytes.data(), bytes.size())) {
     return protocol::Error("memory not writable");
   }
   return Reply().Bool("ok", true).Addr("addr", address).U64("written", bytes.size()).Done();
@@ -212,7 +212,7 @@ std::string ReadString(const Context& context, const Tokens& t) {
     size_t chunk = kPage - (cursor & (kPage - 1));
     if (chunk > limit - text.size()) chunk = static_cast<size_t>(limit - text.size());
     char buffer[kPage];
-    if (!xhook::memory::ReadSafe(cursor, buffer, chunk)) {
+    if (!kinhook::memory::ReadSafe(cursor, buffer, chunk)) {
       if (text.empty()) return protocol::Error("memory not readable");
       break;
     }
@@ -269,8 +269,8 @@ std::string Query(const Context& context, const Tokens& t) {
       .Str("state", StateName(mbi.State))
       .Str("type", TypeName(mbi.Type))
       .Addr("protect", mbi.Protect);
-  xhook::target::ModuleInfo owner;
-  if (mbi.Type == MEM_IMAGE && xhook::target::QueryModuleByAddress(address, &owner)) {
+  kinhook::target::ModuleInfo owner;
+  if (mbi.Type == MEM_IMAGE && kinhook::target::QueryModuleByAddress(address, &owner)) {
     reply.Str("module", owner.name).Addr("rva", address - owner.base);
   }
   return reply.Done();
@@ -284,21 +284,21 @@ std::string Scan(const Context& context, const Tokens& t) {
   if (!ParseCount(t, 3, 16, &max_hits) || max_hits == 0 || max_hits > 4096) {
     return protocol::Error("max must be 1..4096");
   }
-  std::vector<xhook::target::PatternByte> parsed;
-  if (!xhook::target::ParsePattern(t[1], &parsed) || parsed.empty()) {
+  std::vector<kinhook::target::PatternByte> parsed;
+  if (!kinhook::target::ParsePattern(t[1], &parsed) || parsed.empty()) {
     return protocol::Error("bad pattern");
   }
   // The game's image when there is one: that is where the patterns are.
-  xhook::target::ModuleInfo module = context.exe;
-  if (context.game.base && !xhook::target::QueryModuleByAddress(context.game.base, &module)) {
+  kinhook::target::ModuleInfo module = context.exe;
+  if (context.game.base && !kinhook::target::QueryModuleByAddress(context.game.base, &module)) {
     return protocol::Error("the game's image cannot be read");
   }
   const char* section = t.size() > 2 && t[2] != "*" ? t[2].c_str() : nullptr;
-  const auto hits = xhook::target::ScanModuleSection(module, t[1], section, static_cast<size_t>(max_hits));
+  const auto hits = kinhook::target::ScanModuleSection(module, t[1], section, static_cast<size_t>(max_hits));
   std::string list = "[";
   for (const uintptr_t hit : hits) {
     if (list.size() > 1) list.push_back(',');
-    list += "\"" + xhook::HexAddress(hit) + "\"";
+    list += "\"" + kinhook::HexAddress(hit) + "\"";
   }
   list.push_back(']');
   return Reply().Bool("ok", true).U64("count", hits.size()).Raw("hits", list).Done();
@@ -403,7 +403,7 @@ std::string Find(const Tokens& t) {
         size_t want = region_end - at;
         if (want > kChunk + needle_size - 1) want = kChunk + needle_size - 1;
         if (want < needle_size) break;
-        if (!xhook::memory::ReadSafe(at, buffer, want)) continue;  // changed under us
+        if (!kinhook::memory::ReadSafe(at, buffer, want)) continue;  // changed under us
         scanned += want < kChunk ? want : kChunk;
         const uint8_t* p = buffer;
         const uint8_t* end = buffer + want - needle_size + 1;
@@ -413,7 +413,7 @@ std::string Find(const Tokens& t) {
           const uintptr_t hit = at + static_cast<uintptr_t>(p - buffer);
           if (hit % align == 0 && std::memcmp(p, needle, needle_size) == 0) {
             if (list.size() > 1) list.push_back(',');
-            list += "\"" + xhook::HexAddress(hit) + "\"";
+            list += "\"" + kinhook::HexAddress(hit) + "\"";
             ++count;
           }
           ++p;
@@ -509,9 +509,9 @@ std::string WriteTyped(const Context& context, const Tokens& t, WriteKind kind) 
 
   uint8_t before[8]{};
   uint8_t after[8]{};
-  if (!xhook::memory::ReadSafe(address, before, width)) return protocol::Error("memory not readable");
-  if (!xhook::memory::WriteSafe(address, &value, width)) return protocol::Error("memory not writable");
-  if (!xhook::memory::ReadSafe(address, after, width)) return protocol::Error("memory not readable after the write");
+  if (!kinhook::memory::ReadSafe(address, before, width)) return protocol::Error("memory not readable");
+  if (!kinhook::memory::WriteSafe(address, &value, width)) return protocol::Error("memory not writable");
+  if (!kinhook::memory::ReadSafe(address, after, width)) return protocol::Error("memory not readable after the write");
 
   Reply reply;
   reply.Bool("ok", true).Addr("addr", address);
@@ -708,7 +708,7 @@ std::string NativeCommand(const Context& context, const Tokens& t) {
   std::string cells = "[";
   for (int i = 0; i < 4; ++i) {
     if (i) cells.push_back(',');
-    cells += "\"" + xhook::HexAddress(result.cells[i]) + "\"";
+    cells += "\"" + kinhook::HexAddress(result.cells[i]) + "\"";
   }
   cells.push_back(']');
   const natives::Vec3 v = result.Vector();
@@ -2007,8 +2007,8 @@ std::string RayCommand(const Tokens& t) {
   reply.Bool("ok", true)
       .Bool("hit", found)
       .Raw("at", Floats(hit, 3))
-      .Str("entity_a", xhook::HexAddress(entity[0]))
-      .Str("entity_b", xhook::HexAddress(entity[1]));
+      .Str("entity_a", kinhook::HexAddress(entity[0]))
+      .Str("entity_b", kinhook::HexAddress(entity[1]));
   // The water's surface over where the line ended (the game's lines go through it).
   if (wet) reply.Raw("water", Number(surface));
   return reply.Done();
@@ -2476,8 +2476,8 @@ std::string FlyCommand(const Tokens& t) {
       devices += Reply()
                      .U64("page", d.page)
                      .U64("usage", d.usage)
-                     .Str("flags", xhook::HexAddress(d.flags))
-                     .Str("window", xhook::HexAddress(d.window))
+                     .Str("flags", kinhook::HexAddress(d.flags))
+                     .Str("window", kinhook::HexAddress(d.window))
                      .U64("thread", d.thread)
                      .Str("class", d.window_class)
                      .Done();
