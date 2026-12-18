@@ -58,7 +58,9 @@
 // of the film's own, which the city's game draws where the film has them, the Light page on the first)
 // and lights-city-empty (that page with no light yet), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
-// browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses). look-dof-opening,
+// browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses), actor-wardrobe (a C Actor in
+// the store, on Hoodies), actor-wardrobe-wearing (on what it wears), actor-wardrobe-person (on its person) and
+// actor-wardrobe-unmade (on Hoodies before its person is made). look-dof-opening,
 // browser-opening and settings-opening catch
 // that window as it pops out, 30 ms after it opened.
 //
@@ -86,6 +88,7 @@
 #include "core/anim_names.h"
 #include "core/cast.h"
 #include "core/chord_reader.h"
+#include "core/dress.h"
 #include "core/film.h"
 #include "core/places.h"
 #include "core/keymap.h"
@@ -647,6 +650,12 @@ class LabHost : public ui::Host {
     soldiers_.push_back(soldier);
     return soldier.id;
   }
+  // The same for a kind by its id (the C Actor's, ui::kCustomActorKind), which the cast keeper then leaves as it is.
+  uint64_t MadeAs(uint64_t kind, const float place[3]) {
+    const uint64_t soldier = MadeNow(0, place);
+    made_kinds_[soldier] = kind;
+    return soldier;
+  }
   // Every soldier of the lab's level, with the actor that has him.
   std::vector<ui::SoldierChoice> Castable() const override {
     std::vector<ui::SoldierChoice> out;
@@ -840,6 +849,162 @@ class LabHost : public ui::Host {
       return made;
     }();
     return shop;
+  }
+  // C Actors ("actor-wardrobe"): the wardrobe the plugin carries (data/wardrobe.txt), and a stand-in for what the game
+  // puts on a C Actor's person: the film's list, read back at once, with a T-shirt and a hairstyle of its own look under
+  // it. The game would not put on the first piece of the second men's hoodie, so a refused piece is in the picture.
+  bool dress_ = false;
+  std::string framed_;   // the part of the actor the camera was last brought to ("feet"); "" none yet
+  bool at_store_ = false;
+  int store_item_ = 0;
+  bool CanDress() const override { return dress_; }
+  WardrobePtr Wardrobe() const override {
+    if (!dress_) return nullptr;
+    static const WardrobePtr wardrobe = []() -> WardrobePtr {
+      const HRSRC found = FindResourceW(nullptr, L"WARDROBE", MAKEINTRESOURCEW(10));   // RT_RCDATA
+      const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+      const void* bytes = loaded ? LockResource(loaded) : nullptr;
+      if (!bytes) return nullptr;
+      auto read = std::make_shared<WardrobeData>();
+      std::string error;
+      if (!ParseWardrobe(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)), read.get(), &error)) {
+        std::fprintf(stderr, "the wardrobe could not be read: %s\n", error.c_str());
+        return nullptr;
+      }
+      return read;
+    }();
+    return wardrobe;
+  }
+  // The first piece of the `skip`th men's garment of a category the game's shops sell: what the stand-in dresses with.
+  static const WardrobePiece* MensPiece(const WardrobeData& data, const char* key, size_t skip = 0) {
+    GarmentFilter filter;
+    filter.sex = Sex::Man;
+    filter.kit_gear = false;
+    for (const WardrobeCategory& category : data.categories) {
+      if (category.key == key) filter.category = category.index;
+    }
+    if (filter.category < 0) return nullptr;
+    size_t seen = 0;
+    for (const int g : FindGarments(data, filter)) {
+      const WardrobeGarment& garment = data.garments[static_cast<size_t>(g)];
+      if (garment.pieces.empty() || data.pieces[static_cast<size_t>(garment.pieces.front())].source != PieceSource::Catalog) continue;
+      if (seen++ == skip) return &data.pieces[static_cast<size_t>(garment.pieces.front())];
+    }
+    return nullptr;
+  }
+  ui::WardrobeNowPtr WardrobeOf(int item_id) const override {
+    const WardrobePtr data = Wardrobe();
+    if (!data || !film_) return nullptr;
+    const Item* actor = nullptr;
+    for (const Item& one : film_->shot().items) {
+      if (one.id == item_id && one.kind == ItemKind::Actor) actor = &one;
+    }
+    if (!actor || !actor->custom) return nullptr;
+    auto now = std::make_shared<ui::WardrobeNow>();
+    now->lead = "Lucia";   // the character the person plays, whose clothes DressLikeLead copies
+    now->ready = leases_.count(item_id) > 0;   // its person is made
+    if (!now->ready) {
+      // As the plugin says while the person is being made ("actor-wardrobe-unmade").
+      now->busy = true;
+      now->note = actor->name + "'s person is on its way.";
+      return now;
+    }
+    now->sex = Sex::Man;
+    now->body = true;
+    now->looks = outfits_;
+    const auto category_of = [&data](uint32_t item, uint32_t pack) {
+      const WardrobePiece* piece = FindPiece(*data, item, pack);
+      const WardrobeCategory* category = piece ? CategoryOf(*data, *piece) : nullptr;
+      return category ? category->index : -1;
+    };
+    for (const DressPiece& piece : actor->dress) {
+      if (std::find(given_up_.begin(), given_up_.end(), PieceKey(piece.item, piece.pack)) != given_up_.end()) continue;
+      ui::WornPiece worn;
+      worn.item = piece.item;
+      worn.pack = piece.pack;
+      worn.name = ItemName(*data, piece.item, piece.pack);
+      worn.category = category_of(piece.item, piece.pack);
+      worn.listed = true;
+      now->worn.push_back(worn);
+    }
+    // Its own look's T-shirt and hair, unless taken off or a piece of the film's list took their place.
+    const auto own = [&](const WardrobePiece* piece, bool hair) {
+      if (!piece) return;
+      const int category = category_of(piece->item, piece->pack);
+      for (const ui::WornPiece& worn : now->worn) {
+        if (worn.category == category) return;
+      }
+      if (std::find(actor->undress.begin(), actor->undress.end(), piece->item) != actor->undress.end()) return;
+      ui::WornPiece worn;
+      worn.item = piece->item;
+      worn.pack = piece->pack;
+      worn.name = PieceName(*data, *piece);
+      worn.category = category;
+      worn.own = true;
+      worn.hair = hair;
+      now->worn.push_back(worn);
+    };
+    own(MensPiece(*data, "T-Shirts & Tops"), false);
+    own(MensPiece(*data, "Hairstyles"), true);
+    now->given_up = given_up_;
+    return now;
+  }
+  std::vector<uint64_t> given_up_;   // PieceKey of the pieces the stand-in's game would not put on
+  bool FrameDress(int, DressView view) override {
+    if (!dress_) return false;
+    const char* const names[] = {"body", "head", "top", "legs", "feet"};
+    const size_t at = static_cast<size_t>(view);
+    framed_ = at < 5 ? names[at] : "body";
+    return true;
+  }
+  // The trip ends at once: the actor is at the store or back on its mark the moment it is asked.
+  bool GoToStore(int item, bool go, std::string* error) override {
+    if (!dress_) {
+      *error = "There is no store here";
+      return false;
+    }
+    at_store_ = go;
+    store_item_ = go ? item : 0;
+    return true;
+  }
+  ui::StoreNow StoreState() const override {
+    ui::StoreNow now;
+    now.can = dress_;
+    now.at_store = at_store_;
+    now.item = store_item_;
+    now.name = "A1 Fashions, Southside";
+    return now;
+  }
+  // The stand-in's Lucia wears the first men's hoodie and pants the store sells: Dress like Lucia puts both on the
+  // C Actor's list, one undo step, as the plugin puts on what the character wears.
+  bool DressLikeLead(int item_id, std::string* error) override {
+    const WardrobePtr data = Wardrobe();
+    if (!data || !film_) {
+      *error = "There is no character to copy here";
+      return false;
+    }
+    std::string name;
+    for (const Item& one : film_->shot().items) {
+      if (one.id == item_id && one.kind == ItemKind::Actor && one.custom) name = one.name;
+    }
+    if (name.empty()) {
+      *error = "Only a C Actor is dressed like Lucia";
+      return false;
+    }
+    const WardrobePiece* top = MensPiece(*data, "Hoodies");
+    const WardrobePiece* legs = MensPiece(*data, "Pants");
+    if (!top || !legs) {
+      *error = "Lucia wears nothing the store knows of";
+      return false;
+    }
+    Item* edit = film_->EditItem(item_id, "Dress " + name + " like Lucia");
+    if (!edit) {
+      *error = "The film has no actor " + std::to_string(item_id);
+      return false;
+    }
+    edit->dress = WithPiece(*data, edit->dress, DressPiece{top->item, top->pack}, &edit->undress);
+    edit->dress = WithPiece(*data, edit->dress, DressPiece{legs->item, legs->pack}, &edit->undress);
+    return true;
   }
   bool CanDrive() const override { return true; }
   // The city's drives are its game's physics: for what goes on wheels.
@@ -1096,6 +1261,41 @@ class LabHost : public ui::Host {
   std::vector<ui::SoldierKind> SoldierKinds() const override {
     std::vector<ui::SoldierKind> kinds;
     if (!makes_) return kinds;
+    // "actor-wardrobe": the city's (data/peds.txt), where the C Actor comes first and a few of the city's people
+    // follow by their models' names, as the plugin lists them.
+    if (dress_) {
+      ui::SoldierKind custom;
+      custom.id = ui::kCustomActorKind;
+      custom.name = "C Actor";
+      custom.kit = ui::kCustomActorModel;
+      custom.ready = true;
+      custom.group = "Custom";
+      kinds.push_back(custom);
+      static const struct {
+        const char* name;
+        const char* kit;
+        const char* group;
+      } people[] = {
+          {"a_m_y_aa_hiphop_casual_mixed_mid_00", "a_m_y_aa_hiphop_casual_mixed_mid_00", "Ambient Male"},
+          {"a_m_y_aa_hipsterarty_casual_mixed_mid_00", "a_m_y_aa_hipsterarty_casual_mixed_mid_00", "Ambient Male"},
+          {"a_m_x_aa_hiphop_casual_mixed_mid_00", "a_m_x_aa_hiphop_casual_mixed_mid_00", "Ambient Male"},
+          {"a_f_y_aa_hiphop_casual_mixed_mid_00", "a_f_y_aa_hiphop_casual_mixed_mid_00", "Ambient Female"},
+          {"a_f_y_aa_hipsterarty_casual_mixed_mid_00", "a_f_y_aa_hipsterarty_casual_mixed_mid_00", "Ambient Female"},
+          {"a_f_x_aa_hiphop_casual_mixed_mid_00", "a_f_x_aa_hiphop_casual_mixed_mid_00", "Ambient Female"},
+          {"Lucia (Player Model)", "player_story000_00", "Player & Protagonists"},
+          {"Jason (Player Model)", "player_story000_01", "Player & Protagonists"},
+      };
+      for (size_t i = 0; i < sizeof(people) / sizeof(people[0]); ++i) {
+        ui::SoldierKind kind;
+        kind.id = 0x5001 + i;
+        kind.name = people[i].name;
+        kind.kit = people[i].kit;
+        kind.group = people[i].group;
+        kind.ready = true;
+        kinds.push_back(kind);
+      }
+      return kinds;
+    }
     static const struct {
       const char* name;
       const char* kit;
@@ -1374,12 +1574,28 @@ class LabHost : public ui::Host {
       char row[768];
       std::snprintf(row, sizeof(row),
                     "%s{\"id\":%d,\"name\":\"%s\",\"kit\":\"%s\",\"weapon\":\"%s\",\"soldier\":\"%s\",\"marked\":%s,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
-                    "\"faced\":%s,\"heading\":%.1f,\"hidden\":%s,\"rides\":%d,\"seat\":%d,\"rides_from\":%d,\"clips\":[",
+                    "\"faced\":%s,\"heading\":%.1f,\"hidden\":%s,\"rides\":%d,\"seat\":%d,\"rides_from\":%d,\"outfit\":%d,",
                     out.empty() ? "" : ",", item.id, item.name.c_str(), item.kit.c_str(), item.weapon.c_str(), soldier.c_str(), item.marked ? "true" : "false",
                     static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
                     static_cast<double>(item.position[2]), item.faced ? "true" : "false", static_cast<double>(item.heading),
-                    item.hidden ? "true" : "false", item.rides, item.seat, item.rides_from);
+                    item.hidden ? "true" : "false", item.rides, item.seat, item.rides_from, item.outfit);
       out += row;
+      // A C Actor's list (core/dress.h): the pieces put on, each "ITEM:PACK" in hex, and the items of its own look
+      // taken off.
+      out += std::string("\"custom\":") + (item.custom ? "true" : "false") + ",\"dress\":[";
+      for (size_t d = 0; d < item.dress.size(); ++d) {
+        char piece[32];
+        std::snprintf(piece, sizeof(piece), "%s\"%08X:%08X\"", d ? "," : "", static_cast<unsigned>(item.dress[d].item),
+                      static_cast<unsigned>(item.dress[d].pack));
+        out += piece;
+      }
+      out += "],\"undress\":[";
+      for (size_t u = 0; u < item.undress.size(); ++u) {
+        char taken[16];
+        std::snprintf(taken, sizeof(taken), "%s\"%08X\"", u ? "," : "", static_cast<unsigned>(item.undress[u]));
+        out += taken;
+      }
+      out += "],\"clips\":[";
       // His performances on the timeline: what each plays, from which frame, for how many.
       for (size_t c = 0; c < item.clips.size(); ++c) {
         const Clip& clip = item.clips[c];
@@ -2348,6 +2564,45 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       editor->ShowShelf(state == "browser-poses" ? 2 : 0);
     }
   }
+  // "actor-wardrobe": C Actor 1 (Item::custom) on a mark in front of the camera, in the first men's shoes of the
+  // store, with its person made; the store open on Hoodies (wardrobe_ui.cpp). "actor-wardrobe-wearing": the store on
+  // what it wears (the shoes of the film's list, and a T-shirt and hair of its own look). "actor-wardrobe-person": on
+  // its person, with eight looks to step through and the city's people to choose from. "actor-wardrobe-unmade": on
+  // Hoodies, its person not made yet (the stand-in makes none), so the host says why it cannot read what it wears.
+  const bool unmade = state == "actor-wardrobe-unmade";
+  if (state == "actor-wardrobe" || state == "actor-wardrobe-wearing" || state == "actor-wardrobe-person" || unmade) {
+    host->makes_ = !unmade;
+    host->dress_ = true;
+    host->outfits_ = 8;
+    const int id = doc->AddItem(ItemKind::Actor, "C Actor 1");   // chosen: the Actor page shows it
+    Item* placed = doc->EditItem(id, "Place actor");
+    placed->position[0] = -964.0f;
+    placed->position[1] = 199.1f;
+    placed->position[2] = 171.0f;
+    placed->marked = true;
+    placed->custom = true;
+    placed->kit = ui::kCustomActorModel;
+    placed->outfit = 1;
+    if (const WardrobePtr wardrobe = host->Wardrobe()) {
+      if (const WardrobePiece* shoes = LabHost::MensPiece(*wardrobe, "Shoes")) placed->dress.push_back({shoes->item, shoes->pack});
+      // The second hoodie the store lists for men is one the stand-in's game would not put on.
+      if (const WardrobePiece* refused = LabHost::MensPiece(*wardrobe, "Hoodies", 1)) {
+        host->given_up_.push_back(PieceKey(refused->item, refused->pack));
+      }
+    }
+    if (!unmade) host->GiveSoldier(id, host->MadeAs(ui::kCustomActorKind, placed->position));
+    doc->EndGesture();
+    host->MarksChanged();
+    host->view_.position[0] = -963.0f;
+    host->view_.position[1] = 200.9f;
+    host->view_.position[2] = 177.0f;
+    host->view_.yaw = 0.15f;
+    host->view_.pitch = -0.12f;
+    host->view_.roll = 0.0f;
+    editor->ShowPage(ui::DirectorUi::Page::Actor);
+    editor->OpenWardrobe(id);
+    editor->ShowWardrobeView(state == "actor-wardrobe-wearing" ? "wearing" : state == "actor-wardrobe-person" ? "person" : "Hoodies");
+  }
   // "makes": the host makes soldiers, as the game does, and nothing is open yet. "makes-busy": it
   // is busy with soldiers of its own for the first frames, as the game is while it takes one away.
   if (state == "makes" || state == "makes-busy") host->makes_ = true;
@@ -2617,6 +2872,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
                  "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"
+                 "        actor-wardrobe actor-wardrobe-wearing actor-wardrobe-person actor-wardrobe-unmade\n"
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
@@ -2935,6 +3191,12 @@ int wmain(int argc, wchar_t** argv) {
           }
           int cameras = 0;
           for (const Item& item : document.shot().items) cameras += item.kind == ItemKind::Camera ? 1 : 0;
+          // The store of a C Actor (wardrobe_ui.cpp): the garment chosen in it, by name.
+          std::string garment_name;
+          if (const WardrobePtr wardrobe = host.Wardrobe(); wardrobe && editor.wardrobe_garment() >= 0 &&
+                                                            static_cast<size_t>(editor.wardrobe_garment()) < wardrobe->garments.size()) {
+            garment_name = wardrobe->garments[static_cast<size_t>(editor.wardrobe_garment())].name;
+          }
           const std::string panels = ",\"dpi\":" + std::to_string(options.dpi) + ",\"cameras\":" + std::to_string(cameras) +
                                      ",\"panel_sizes\":" + sizes +
                                      ",\"outliner_at\":" + place(laid.left) + ",\"properties_at\":" + place(laid.right) +
@@ -2968,7 +3230,16 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"take_name\":\"" + protocol::Escape(host.TakeState().name) + "\"" +
                                      ",\"take_answered\":\"" + host.answered_ + "\"" +
                                      ",\"looking_through\":" + (document.looking_through() ? "true" : "false") +
-                                     ",\"selected\":" + std::to_string(document.selected_id());
+                                     ",\"selected\":" + std::to_string(document.selected_id()) +
+                                     ",\"wardrobe_open\":" + (editor.wardrobe_open() ? "true" : "false") +
+                                     ",\"wardrobe_item\":" + std::to_string(editor.wardrobe_item()) +
+                                     ",\"wardrobe_view\":\"" + protocol::Escape(editor.wardrobe_view()) + "\"" +
+                                     ",\"wardrobe_listed\":" + std::to_string(editor.wardrobe_listed()) +
+                                     ",\"wardrobe_garment\":" + std::to_string(editor.wardrobe_garment()) +
+                                     ",\"wardrobe_garment_name\":\"" + protocol::Escape(garment_name) + "\"" +
+                                     ",\"wardrobe_search\":\"" + protocol::Escape(editor.wardrobe_search()) + "\"" +
+                                     ",\"wardrobe_note\":\"" + protocol::Escape(editor.wardrobe_note()) + "\"" +
+                                     ",\"frame_view\":\"" + host.framed_ + "\"" + ",\"store\":" + (host.at_store_ ? "true" : "false");
           std::printf("{\"ok\":true,\"width\":%d,\"height\":%d,\"scale\":%.2f,\"state\":\"%s\",\"accent\":\"%s\","
                       "\"camera_label\":%s,\"interface_size\":%.2f,\"playhead\":%d,\"length\":%d,\"playing\":%s,\"cinematic\":%s,\"frozen\":%s,\"film_frozen\":%.1f,"
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"

@@ -32,6 +32,7 @@
 #include "plugin/last_words.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/wardrobe.h"
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
@@ -144,6 +145,7 @@ DWORD WINAPI Worker(LPVOID) {
     walker::Init();
     record::Init();
     looks::Init();
+    wardrobe::Init();
     scenes::Init();
     fly::Init();
     director::Init();
@@ -175,6 +177,9 @@ DWORD WINAPI Worker(LPVOID) {
   // up as the camera went back stood the scripts, and the cast stayed in the game (2026-12-16). What still
   // stays is written down for the next plugin to take out.
   if (game) {
+    // The wardrobe's jobs and kit pins stop before the people they dress go.
+    Leaving("the wardrobe");
+    wardrobe::Shutdown();
     Leaving("the cast");
     std::vector<LeftEntity> left;
     actors::RemoveAllNow(&left);

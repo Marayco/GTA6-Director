@@ -250,7 +250,7 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
     const ImVec2 right_top(row.x + row_width_, beside ? field_box_.y + px(1) : after.y - px(4));
     if (CaptionButton("##keep-pose", keep_label, right_top,
                       "Keeps the moment of " + TitleOf(clip.label) +
-                          " at the playhead as a pose, to put on any actor from the animation browser or his menu")) {
+                          " at the playhead as a pose, to put on any actor from the animation browser or the actor's menu")) {
       OpenKeepPose();
     }
     const ImVec2 button_min = ImGui::GetItemRectMin();

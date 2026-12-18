@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/dress.h"
 #include "core/drive_plan.h"
 #include "core/walk_plan.h"
 #include "core/export_settings.h"
@@ -21,6 +22,7 @@
 #include "core/hands.h"
 #include "core/native_guard.h"
 #include "core/vehicle_shop.h"
+#include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -52,6 +54,7 @@
 #include "plugin/spawn.h"
 #include "plugin/steering.h"
 #include "plugin/travel.h"
+#include "plugin/wardrobe.h"
 #include "xhook/core/memory.hpp"
 
 namespace gta6d {
@@ -2006,6 +2009,33 @@ std::string AroundCommand(const Tokens& t) {
   return reply.Done();
 }
 
+// Two metres in front of the camera, on the floor under that spot, facing the camera: where `film actor` and `cactor`
+// put a new actor they were given no place for.
+bool PlaceInFront(float place[3], float* degrees, std::string* error) {
+  const fly::State camera = fly::Get();
+  if (!camera.flying) {
+    *error = "not flying: say where (x y z), or turn the free camera on";
+    return false;
+  }
+  place[0] = camera.position[0] - std::sin(camera.yaw) * 2.0f;
+  place[1] = camera.position[1];
+  place[2] = camera.position[2] - std::cos(camera.yaw) * 2.0f;
+  bool found = false;
+  float floor[3] = {};
+  const float from[3] = {place[0], place[1] + 0.5f, place[2]};
+  const float to[3] = {place[0], place[1] - 30.0f, place[2]};
+  if (!script_tick::Run([&] { found = game::Probe(from, to, floor, game::Player(), game::kProbeStanding); }, kTickWaitMs, error)) {
+    return false;
+  }
+  if (!found) {
+    *error = "no floor under the spot two metres in front of the camera: say where (x y z)";
+    return false;
+  }
+  place[1] = floor[1];
+  *degrees = (camera.yaw + 3.14159265f) * 180.0f / 3.14159265f;
+  return true;
+}
+
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
 // look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
 // remove <item> | scene <item> <words...>|off | scenes: the film, as the editor and the director's
@@ -2164,23 +2194,8 @@ std::string FilmCommand(const Tokens& t) {
     float degrees = 0;
     if (t.size() >= 6) {
       if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
-    } else {
-      // Two metres in front of the camera, on the floor under that spot, facing the camera.
-      const fly::State camera = fly::Get();
-      if (!camera.flying) return protocol::Error("not flying: say where (x y z), or turn the free camera on");
-      place[0] = camera.position[0] - std::sin(camera.yaw) * 2.0f;
-      place[1] = camera.position[1];
-      place[2] = camera.position[2] - std::cos(camera.yaw) * 2.0f;
-      bool found = false;
-      float floor[3] = {};
-      const float from[3] = {place[0], place[1] + 0.5f, place[2]};
-      const float to[3] = {place[0], place[1] - 30.0f, place[2]};
-      if (!script_tick::Run([&] { found = game::Probe(from, to, floor, game::Player(), game::kProbeStanding); }, kTickWaitMs, &error)) {
-        return protocol::Error(error);
-      }
-      if (!found) return protocol::Error("no floor under the spot two metres in front of the camera: say where (x y z)");
-      place[1] = floor[1];
-      degrees = (camera.yaw + 3.14159265f) * 180.0f / 3.14159265f;
+    } else if (!PlaceInFront(place, &degrees, &error)) {
+      return protocol::Error(error);
     }
     const int item = director::AddActor(t[2], place, degrees, &error);
     if (item == 0) return protocol::Error(error);
@@ -3075,6 +3090,284 @@ std::string PlaceCommand(const Tokens& t) {
       .Done();
 }
 
+// --- C Actors (core/dress.h) ---------------------------------------------------------------------------------
+
+// A plain woman for `cactor woman` (one of the people the store suggests); a plain man is ui::kCustomActorModel.
+constexpr char kCustomActressModel[] = "a_f_y_aa_hiphop_casual_mixed_mid_00";
+
+// An item or a pack as data/wardrobe.txt writes it: up to eight hexadecimal digits, with or without 0x.
+bool ParseHex32(const std::string& text, uint32_t* out) {
+  std::string digits = text;
+  if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) digits = digits.substr(2);
+  if (digits.empty() || digits.size() > 8) return false;
+  for (const char c : digits) {
+    if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+  }
+  *out = static_cast<uint32_t>(std::strtoul(digits.c_str(), nullptr, 16));
+  return true;
+}
+
+std::string Hex32(uint32_t value) {
+  char text[16];
+  std::snprintf(text, sizeof(text), "%08X", value);
+  return text;
+}
+
+const char* BodySexName(Sex sex) { return sex == Sex::Man ? "man" : sex == Sex::Woman ? "woman" : "any"; }
+
+std::string StoreJson(const ui::StoreNow& s) {
+  return Reply()
+      .Bool("can", s.can)
+      .Bool("at_store", s.at_store)
+      .Bool("going", s.going)
+      .U64("item", static_cast<uint64_t>(std::max(0, s.item)))
+      .Str("name", s.name)
+      .Str("note", s.note)
+      .Done();
+}
+
+// The C Actor `item` as the film has it and as its ped wears it now (`dress <item> state`).
+std::string DressReply(int item) {
+  director::DressNow dress;
+  std::string error;
+  if (!director::DressOf(item, &dress, &error)) return protocol::Error(error);
+  const WardrobePtr book = director::Wardrobe();
+  const auto name_of = [&](uint32_t one, uint32_t pack) { return book ? ItemName(*book, one, pack) : "Item " + Hex32(one); };
+  std::string listed = "[";
+  for (const DressPiece& piece : dress.dress) {
+    if (listed.size() > 1) listed += ",";
+    listed += Reply().Str("item", Hex32(piece.item)).Str("pack", Hex32(piece.pack)).Str("name", name_of(piece.item, piece.pack)).Done();
+  }
+  listed += "]";
+  std::string off = "[";
+  for (const uint32_t one : dress.undress) {
+    if (off.size() > 1) off += ",";
+    off += Reply().Str("item", Hex32(one)).Str("name", name_of(one, 0)).Done();
+  }
+  off += "]";
+  std::string why;
+  const bool can = director::CanDress(&why);
+  const ui::WardrobeNow none{};
+  const ui::WardrobeNow& now = dress.now ? *dress.now : none;
+  std::string worn = "[";
+  for (const ui::WornPiece& piece : now.worn) {
+    if (worn.size() > 1) worn += ",";
+    worn += Reply()
+                .Str("item", Hex32(piece.item))
+                .Str("pack", Hex32(piece.pack))
+                .Str("name", piece.name)
+                .Raw("category", std::to_string(piece.category))
+                .Bool("listed", piece.listed)
+                .Bool("own", piece.own)
+                .Bool("hair", piece.hair)
+                .Done();
+  }
+  worn += "]";
+  std::string given = "[";
+  for (const uint64_t key : now.given_up) {
+    if (given.size() > 1) given += ",";
+    given += "\"" + Hex32(static_cast<uint32_t>(key)) + ":" + Hex32(static_cast<uint32_t>(key >> 32)) + "\"";
+  }
+  given += "]";
+  return Reply()
+      .Bool("ok", true)
+      .U64("item", static_cast<uint64_t>(item))
+      .Str("name", dress.name)
+      .Bool("custom", dress.custom)
+      .Str("kit", dress.kit)
+      .U64("outfit", static_cast<uint64_t>(std::max(0, dress.outfit)))
+      .Raw("dress", listed)
+      .Raw("undress", off)
+      .Bool("can_dress", can)
+      .Str("why", can ? std::string() : why)
+      .Bool("shown", dress.now != nullptr)
+      .Bool("ready", now.ready)
+      .Bool("busy", now.busy)
+      .Str("note", now.note)
+      .Str("sex", BodySexName(now.sex))
+      .Bool("body", now.body)
+      .U64("looks", static_cast<uint64_t>(std::max(0, now.looks)))
+      .Str("lead", now.lead)
+      .Raw("worn", worn)
+      .Raw("given_up", given)
+      .U64("pins", static_cast<uint64_t>(std::max(0, wardrobe::Pins())))
+      .Raw("store", StoreJson(director::StoreState()))
+      .Done();
+}
+
+// dress find <words...>: the first 30 garments whose name or colours hold every word, with their pieces.
+// dress lead: what the character the person plays wears, as last read (only while the film has a C Actor).
+// dress <item> state | wear <item hex>[:<pack hex>] [<pack hex>] | off <item hex> | on <item hex> | clear |
+// frame body|head|top|legs|feet | custom on|off | like lead: a C Actor's clothes (core/dress.h) as the store's window
+// changes them, each edit one undo step, and what its ped wears now. `off` takes a piece off the list, or one of its
+// person's own look into what is taken off; `on` puts one of those back; `like lead` makes the list what the character
+// wears. Items and packs as data/wardrobe.txt has them.
+std::string DressCommand(const Tokens& t) {
+  const std::string usage =
+      "usage: dress find <words...> | dress lead | dress <item> state | wear <item hex>[:<pack hex>] [<pack hex>] | "
+      "off <item hex> | on <item hex> | clear | frame body|head|top|legs|feet | custom on|off | like lead";
+  if (t.size() == 2 && t[1] == "lead") {
+    const director::LeadNow lead = director::LeadWears();
+    std::string pieces = "[";
+    for (const director::LeadNow::Piece& one : lead.pieces) {
+      if (pieces.size() > 1) pieces += ",";
+      pieces += Reply()
+                    .Str("item", Hex32(one.item))
+                    .Bool("known", one.known)
+                    .Bool("hair", one.hair)
+                    .Str("as", one.known ? Hex32(one.piece.item) + ":" + Hex32(one.piece.pack) : std::string())
+                    .Str("name", one.name)
+                    .Done();
+    }
+    pieces += "]";
+    return Reply()
+        .Bool("ok", true)
+        .Str("name", lead.name)
+        .Str("sex", lead.male == 1 ? "man" : lead.male == 0 ? "woman" : "any")
+        .Raw("pieces", pieces)
+        .Done();
+  }
+  if (t.size() >= 2 && t[1] == "find") {
+    const WardrobePtr book = director::Wardrobe();
+    if (!book) return protocol::Error("the plugin carries no wardrobe");
+    GarmentFilter filter;
+    for (size_t i = 2; i < t.size(); ++i) filter.search += (i > 2 ? " " : "") + t[i];
+    const std::vector<int> found = FindGarments(*book, filter);
+    static constexpr const char* kSexes[] = {"u", "m", "f"};
+    static constexpr const char* kBuilds[] = {"r", "x", "b"};
+    static constexpr const char* kSources[] = {"c", "s", "k", "n"};
+    std::string list = "[";
+    for (size_t i = 0; i < found.size() && i < 30; ++i) {
+      const WardrobeGarment& garment = book->garments[static_cast<size_t>(found[i])];
+      std::string pieces = "[";
+      for (const int p : garment.pieces) {
+        const WardrobePiece& piece = book->pieces[static_cast<size_t>(p)];
+        if (pieces.size() > 1) pieces += ",";
+        pieces += Reply()
+                      .Str("item", Hex32(piece.item))
+                      .Str("pack", Hex32(piece.pack))
+                      .Str("variant", piece.variant)
+                      .Str("source", kSources[static_cast<size_t>(piece.source)])
+                      .Done();
+      }
+      pieces += "]";
+      const bool has_category = garment.category >= 0 && static_cast<size_t>(garment.category) < book->categories.size();
+      if (list.size() > 1) list += ",";
+      list += Reply()
+                  .U64("garment", static_cast<uint64_t>(found[i]))
+                  .Str("category", has_category ? book->categories[static_cast<size_t>(garment.category)].key : std::string())
+                  .Str("sex", kSexes[static_cast<size_t>(garment.sex)])
+                  .Str("build", kBuilds[static_cast<size_t>(garment.build)])
+                  .Str("name", garment.name)
+                  .Raw("pieces", pieces)
+                  .Done();
+    }
+    list += "]";
+    return Reply().Bool("ok", true).U64("matching", found.size()).Raw("garments", list).Done();
+  }
+  uint64_t number = 0;
+  if (t.size() < 3 || !protocol::ParseU64(t[1], &number) || number > 0x7FFFFFFFull) return protocol::Error(usage);
+  const int item = static_cast<int>(number);
+  const std::string& verb = t[2];
+  std::string error;
+  uint32_t piece = 0;
+  if (verb == "state" && t.size() == 3) return DressReply(item);
+  if (verb == "wear" && (t.size() == 4 || t.size() == 5)) {
+    uint32_t pack = 0;
+    const size_t colon = t[3].find(':');
+    if (!ParseHex32(t[3].substr(0, colon), &piece) || (colon != std::string::npos && !ParseHex32(t[3].substr(colon + 1), &pack)) ||
+        (t.size() == 5 && !ParseHex32(t[4], &pack))) {
+      return protocol::Error(usage);
+    }
+    if (!director::WearPiece(item, piece, pack, &error)) return protocol::Error(error);
+  } else if (verb == "off" && t.size() == 4) {
+    if (!ParseHex32(t[3], &piece)) return protocol::Error(usage);
+    if (!director::TakeOffPiece(item, piece, &error)) return protocol::Error(error);
+  } else if (verb == "on" && t.size() == 4) {
+    if (!ParseHex32(t[3], &piece)) return protocol::Error(usage);
+    if (!director::PutBackPiece(item, piece, &error)) return protocol::Error(error);
+  } else if (verb == "clear" && t.size() == 3) {
+    if (!director::ClearDress(item, &error)) return protocol::Error(error);
+  } else if (verb == "frame" && t.size() == 4) {
+    DressView view = DressView::Body;
+    if (t[3] == "head") {
+      view = DressView::Head;
+    } else if (t[3] == "top") {
+      view = DressView::Top;
+    } else if (t[3] == "legs") {
+      view = DressView::Legs;
+    } else if (t[3] == "feet") {
+      view = DressView::Feet;
+    } else if (t[3] != "body") {
+      return protocol::Error(usage);
+    }
+    if (!director::FrameDress(item, view, &error)) return protocol::Error(error);
+  } else if (verb == "custom" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {
+    if (!director::SetCustom(item, t[3] == "on", &error)) return protocol::Error(error);
+  } else if (verb == "like" && t.size() == 4 && t[3] == "lead") {
+    if (!director::DressLikeLead(item, &error)) return protocol::Error(error);
+  } else {
+    return protocol::Error(usage);
+  }
+  return DressReply(item);
+}
+
+// store [state] | go <item> | back: the store a C Actor is dressed in (ui::Host::GoToStore): its ped and the camera go
+// there, and back to the set.
+std::string StoreCommand(const Tokens& t) {
+  const std::string usage = "usage: store [state] | go <item> | back";
+  std::string error;
+  if (t.size() == 3 && t[1] == "go") {
+    uint64_t number = 0;
+    if (!protocol::ParseU64(t[2], &number) || number > 0x7FFFFFFFull) return protocol::Error(usage);
+    if (!director::GoToStore(static_cast<int>(number), true, &error)) return protocol::Error(error);
+  } else if (t.size() == 2 && t[1] == "back") {
+    if (!director::GoToStore(0, false, &error)) return protocol::Error(error);
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error(usage);
+  }
+  const ui::StoreNow s = director::StoreState();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("can", s.can)
+      .Bool("at_store", s.at_store)
+      .Bool("going", s.going)
+      .U64("item", static_cast<uint64_t>(std::max(0, s.item)))
+      .Str("name", s.name)
+      .Str("note", s.note)
+      .Done();
+}
+
+// cactor [man|woman] [model]: a new C Actor two metres in front of the camera, facing it, named "C Actor N"; its person
+// a plain man (ui::kCustomActorModel), a plain woman, or the model named.
+std::string CActorCommand(const Tokens& t) {
+  const std::string usage = "usage: cactor [man|woman] [model]";
+  std::string model = ui::kCustomActorModel;
+  size_t at = 1;
+  if (at < t.size() && (t[at] == "man" || t[at] == "woman")) {
+    if (t[at] == "woman") model = kCustomActressModel;
+    ++at;
+  }
+  if (at < t.size()) model = t[at++];
+  if (at != t.size()) return protocol::Error(usage);
+  float place[3] = {};
+  float degrees = 0;
+  std::string error;
+  if (!PlaceInFront(place, &degrees, &error)) return protocol::Error(error);
+  const int item = director::AddCustomActor(model, place, degrees, &error);
+  if (item == 0) return protocol::Error(error);
+  director::DressNow dress;
+  if (!director::DressOf(item, &dress, &error)) return protocol::Error(error);
+  return Reply()
+      .Bool("ok", true)
+      .U64("item", static_cast<uint64_t>(item))
+      .Str("name", dress.name)
+      .Str("model", model)
+      .Raw("position", Floats(place, 3))
+      .Raw("heading", Number(degrees))
+      .Done();
+}
+
 // window [state | full | minimise]: the game's window as the editor's title bar has it (plugin/game_window.h).
 std::string WindowCommand(const Tokens& t) {
   if (t.size() == 2 && t[1] == "full") {
@@ -3196,6 +3489,9 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "cast") return CastCommand(t);
+  if (name == "dress") return DressCommand(t);
+  if (name == "store") return StoreCommand(t);
+  if (name == "cactor") return CActorCommand(t);
   if (name == "place") return PlaceCommand(t);
   if (name == "window") return WindowCommand(t);
   if (name == "knob") return KnobCommand(t);

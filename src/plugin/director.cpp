@@ -17,6 +17,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include "core/actor_copy.h"
@@ -25,6 +26,7 @@
 #include "core/camera_track.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
+#include "core/dress.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
 #include "core/duo_list.h"
@@ -57,6 +59,7 @@
 #include "core/ride.h"
 #include "core/take.h"
 #include "core/walk_plan.h"
+#include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
 #include "core/world_time.h"
@@ -84,6 +87,7 @@
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/travel.h"
+#include "plugin/wardrobe.h"
 #include "ui/files.h"
 
 namespace gta6d::director {
@@ -426,6 +430,46 @@ LensTold g_lens_told;
 
 // --- the cast: which ped plays which actor of the film --------------------------------------------
 
+// What KeepWardrobe has done to a C Actor's ped (core/dress.h): its pieces go on one job at a time over its look,
+// and a new ped (every remake is a new Lease) starts with none of it, so the film's list goes on it again.
+struct DressKeep {
+  ULONGLONG seen_at = 0;               // GetTickCount64 when its ped was first seen here
+  ULONGLONG wait_until = 0;            // nothing is asked of the game before this (a look settling)
+  ULONGLONG read_at = 0;               // a ped with nothing to do is read again from this (the game may dress it anew)
+  int look = -1;                       // the look (Lease::outfit_told) its pieces went on over; -1 before the first
+  bool redressing = false;             // its look is being put on whole again (DressStep Redress)
+  int redress_fails = 0;
+  DressState before_redress;           // the state a Redress was asked from: back if the look did not go on, so it is asked again
+  bool done = false;                   // the last step was Done: nothing to do until something changes
+  bool gave_up = false;                // its peds were made anew for its clothes too often: tried again on a new list
+  DressState state;
+  enum class Job : uint8_t { None, Wear, Remove, Bake } job = Job::None;   // asked of plugin/wardrobe.h, not ended
+  ULONGLONG job_at = 0;                // GetTickCount64 when it was asked
+  DressPiece piece;                    // what a Wear was asked for
+  uint32_t item = 0;                   // what a Remove was asked for
+  uint64_t serial = 0;                 // wardrobe::JobNow::serial last seen
+  std::map<uint64_t, int> tries;       // Wear asks, by PieceKey
+  std::map<uint64_t, ULONGLONG> on_since;   // when each listed piece was first seen on, of late (by PieceKey)
+  std::map<uint64_t, int> unloaded;    // asks the game did not load the piece in time for (streaming, far away)
+  ULONGLONG retry_at = 0;              // given-up pieces are asked for again from this (0: none given up)
+  int retries = 0;                     // ... how many times that was done
+  std::map<uint64_t, int> fails;       // ... and how many of them the game did not take
+  std::map<uint32_t, int> removes;     // Remove asks, by item
+  std::set<uint32_t> stuck;            // items of Item::undress that would not come off: left on
+  std::vector<DressPiece> dress_seen;  // the film's list at the last pass: a piece new on it is tried anew
+  std::vector<uint32_t> undress_seen;
+  std::vector<wardrobe::Worn> worn;    // what it wore when last read
+  bool read = false;                   // ... and it has been read
+  int gender = -1;                     // wardrobe::Gender: the body its pieces' keys are built for
+  int male = -1;                       // game::Male: a man (1) or a woman (0), what its lists show first
+  bool body = false;                   // a body under its clothes (HasBodyLayers, or one of the leads)
+  bool busy = false;                   // dressing, or waiting to: the store's window says "Dressing"
+  std::string doing;                   // what it does or waits for now, as a sentence
+  std::string note;                    // why the last piece did not go on, as a sentence; empty when it did
+  bool fresh = false;                  // something changed since the editor was last given `shown`
+  ui::WardrobeNowPtr shown;            // what the editor is shown (Host::WardrobeOf)
+};
+
 struct Lease {
   uint64_t actor = 0;         // plugin/actors.h
   std::string kit;            // the actor's model when its ped was made: another (a recast, its undo) makes another
@@ -502,8 +546,52 @@ struct Lease {
   int fight_aim = -1;
   double gun_frame = -1;
   bool dead = false;
+  // A C Actor's clothes (KeepWardrobe): the film's list put on this ped over its look.
+  DressKeep dressed;
+  // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
+  // was; nothing of the film walks, seats, fights or plays it there.
+  bool at_store = false;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
+// Who plays a C Actor, as the editor says it (Played by, the new actor's notice): not its person's model, which is
+// only the face and body under the store's clothes. Its kind in the catalog has this name too.
+constexpr char kCustomActorShown[] = "C Actor";
+// The store a C Actor is dressed in: A1 Fashions on El Joven Blvd, Southside
+// (Kerosene's place L2361, game x -1679.7, y -2092.4; the shop's front is 12 m from there), a hundred metres from the
+// fuel station the person's sets are by, so no far load. Only the actor's ped goes there, and the camera: the person's
+// character stays where it is (a shop's own script dresses the real Lucia or Jason, Kerosene's KNOWN-LIMITS), and the
+// film does not change.
+// Measured in the game on 2026-12-17: the shop is closed in this build ("Sorry we're closed", "Store closing sale"),
+// and with the camera inside for 6 s it was black with no floor (Mami's Grocery next door no better), so no inside of
+// a shop can be used without the interior natives this project does not call. The actor stands outside, under the
+// walkway's roof in front of the shop's left window, its door to the actor's right in the picture, facing out to the
+// car park (the strip mall's front faces (0.77, 0.64)). A shopping cart stands about 2.5 m to the actor's left front:
+// the camera turns round the actor's right side, away from it. At first the actor stood 0.4 m from the window
+// (-1682.3, 2075.15): there, in the picture, its legs ended at the shins (the shop's front, with no floor behind the
+// glass, is that close); 1.2 m out the sidewalk reads 4.08 to 4.10 by lines straight down.
+constexpr char kStoreName[] = "A1 Fashions, Southside";
+constexpr float kStoreFeet[3] = {-1681.3f, 4.09f, 2076.0f};
+constexpr float kStoreHeading = 4.019f;                        // radians: faces (0.77, 0.64), out of the shop
+constexpr float kStoreCameraSide = 0.25f;                      // core/dress.h DressCameraFor: to the actor's right
+constexpr float kStoreFloorAbove = 1.5f;                       // the floor is looked for from this far over kStoreFeet
+constexpr float kStoreFloorBelow = 6.0f;                       // ... down to this far under it
+constexpr ULONGLONG kStoreGivesUpMs = 15000;                   // no floor found in this long: the actor stays on the set
+struct StoreTrip {
+  int item = 0;               // the actor there, or on its way; 0 none
+  bool floor_known = false;   // its floor was found: its ped stands there (KeepCast)
+  float feet[3] = {};
+  float heading = kStoreHeading;
+  ULONGLONG since = 0;        // GetTickCount64 when it set off
+  uint64_t ticks = 0;         // ticks of the trip, for asking the game to load the store's ground
+  bool stopped = false;       // the ped was stopped there (what it was playing ends)
+  bool back_kept = false;     // the camera on the set, to go back to
+  float back_position[3] = {};
+  float back_angles[3] = {};
+  float back_fov = 0;
+  bool back_looking = false;  // the person looked through the film's camera: they do again when it is back
+  std::string note;           // how the last trip went, as a sentence
+};
+StoreTrip g_store;
 // Where an actor's ped stood when another was asked to play it (Host::LetGoOfSoldier): the new one is put there,
 // as the game had the old one. The new ped
 // stood on the actor's first mark, where its recording began, while the film was held tens of metres on.
@@ -621,6 +709,7 @@ std::set<int> g_failed;                   // actors whose ped could not be made:
 struct Make {
   bool active = false;
   bool ui = false;
+  bool custom = false;        // the editor's ask was for a C Actor (ui::kCustomActorKind): it is named so
   int item = 0;
   std::string kit;
   uint64_t serial = 0;        // actors::State().serial when it was asked for
@@ -661,7 +750,7 @@ void PumpMaking() {
     g_new.failed = made.failed;
     g_new.note = made.failed ? Sentence("No ped could be made: " + made.note) : std::string();
     g_new.soldier = made.failed ? 0 : made.actor;
-    g_new.name = cast_list::ShownName(made.model);
+    g_new.name = g_make.custom ? std::string(kCustomActorShown) : cast_list::ShownName(made.model);
     return;
   }
   if (made.failed) {
@@ -754,13 +843,16 @@ void KeepCast() {
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Actor) continue;
     const auto found = g_leases.find(item.id);
-    const float heading = Radians(item.heading);
+    // At the store (GoToStore) once its floor is found: a ped made for it meanwhile (its person changed) is made there.
+    const bool stored = g_store.item == item.id && g_store.floor_known;
+    const float heading = stored ? g_store.heading : Radians(item.heading);
     if (found == g_leases.end()) {
       if (item.kit.empty() || !item.marked || g_make.active || g_failed.count(item.id) != 0) continue;
       const actors::Making now = actors::State();
       if (!now.can || now.busy) continue;
+      const float* place = stored ? g_store.feet : item.position;
       std::string error;
-      if (!actors::Make(item.kit, item.position, heading, true, &error)) {
+      if (!actors::Make(item.kit, place, heading, true, &error)) {
         g_failed.insert(item.id);
         log::Line("cast: actor %d has no ped: %s", item.id, error.c_str());
         continue;
@@ -770,23 +862,39 @@ void KeepCast() {
       g_make.item = item.id;
       g_make.kit = item.kit;
       g_make.serial = now.serial;
-      std::memcpy(g_make.mark, item.position, sizeof(g_make.mark));
+      std::memcpy(g_make.mark, place, sizeof(g_make.mark));
       g_make.heading = heading;
       continue;
     }
     Lease& lease = found->second;
+    lease.at_store = stored;
     // A passer-by of a recording outside its take is out of the scene: on foot a ghost, in a vehicle (which
-    // is one then) only not drawn (core/recorded_scene.h).
-    const bool present = InSceneNow(item);
+    // is one then) only not drawn (core/recorded_scene.h). At the store it is in the store's scene, and shown.
+    const bool present = InSceneNow(item) || stored;
     const bool ghost = !present && lease.ride == Lease::Ride::None;
     if (ghost != lease.ghosted) {
       actors::SetGhost(lease.actor, ghost);
       lease.ghosted = ghost;
     }
-    const bool visible = !item.hidden && present;
+    const bool visible = (!item.hidden && present) || stored;
     if (visible != lease.visible) {
       actors::SetVisible(lease.actor, visible);
       lease.visible = visible;
+    }
+    // At the store it stands where it is dressed until it goes back; its mark on the set is as it was, and it is put
+    // back there then (its place here is not the plan's: `moved` below).
+    if (stored) {
+      const bool there = lease.placed && lease.heading == g_store.heading && lease.mark[0] == g_store.feet[0] &&
+                         lease.mark[1] == g_store.feet[1] && lease.mark[2] == g_store.feet[2];
+      if (!there) {
+        actors::Move(lease.actor, g_store.feet, g_store.heading);
+        std::memcpy(lease.mark, g_store.feet, sizeof(lease.mark));
+        lease.heading = g_store.heading;
+        lease.placed = true;
+        lease.loose = false;
+        lease.landing = false;
+      }
+      continue;
     }
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
@@ -1359,11 +1467,12 @@ std::vector<ui::ActorInfo> ActorsLocked() {
   const fly::State camera = fly::Get();
   for (const auto& [item, lease] : g_leases) {
     actors::Actor actor;
-    if (!ActorItem(item) || !actors::Find(lease.actor, &actor)) continue;
+    const Item* film_actor = ActorItem(item);
+    if (!film_actor || !actors::Find(lease.actor, &actor)) continue;
     ui::ActorInfo info;
     info.item = item;
     info.id = actor.id;
-    info.name = cast_list::ShownName(actor.model);
+    info.name = film_actor->custom ? std::string(kCustomActorShown) : cast_list::ShownName(actor.model);
     info.visible = actor.visible;
     info.made = true;
     // Where the film has it, once it has been put there: the game reads a ped by its middle, and
@@ -1426,6 +1535,1034 @@ bool AnswerTakeLocked(bool keep, std::string* said);
 
 // A scene's way in and out in the film's seconds at its own speed, for the editor (KeepScenes keeps the book).
 ui::SceneEaseSeconds SceneEaseOf(const std::string& label);
+
+// --- C Actors: dressed piece by piece (core/dress.h, plugin/wardrobe.h) ------------------------------------
+
+// What can be worn (data/wardrobe.txt, packed into the plugin as WARDROBE): read once by Init and never changed after.
+WardrobePtr g_wardrobe;
+// The MetaPed categories the wardrobe's categories take (each with its alt and proxy copies), and which category: a
+// piece of an actor's own look in one of them is shown in the store, to be taken off; one in none of them (a part the
+// wardrobe has no list for) is not.
+std::unordered_map<uint32_t, int> g_wardrobe_parts;
+
+constexpr ULONGLONG kDressAfterMs = 1000;       // a ped is dressed from this long after it was first seen here
+constexpr ULONGLONG kDressAfterLookMs = 500;    // ... and this long after its look went on whole
+constexpr ULONGLONG kDressReadEveryMs = 500;    // a dressed ped is read again this often (the game may dress it anew)
+constexpr ULONGLONG kJobLostMs = 30000;         // a job the wardrobe says nothing of in this long is asked again
+constexpr int kMostWears = 3;                   // asks for one piece before it is given up
+constexpr ULONGLONG kDressStaysOnMs = 5000;     // ... counted again from none once it has stayed on this long
+constexpr int kMostFailedWears = 2;             // ... of them the game did not take
+constexpr int kMostUnloaded = 3;                // asks the game did not load in time before a piece is given up for now
+constexpr ULONGLONG kDressRetryMs = 60000;      // pieces given up are asked for again after this long ...
+constexpr int kMostDressRetries = 3;            // ... this many times, and again when the actor goes to the store
+constexpr int kMostRemoves = 2;                 // asks to take an item off before it is left on
+constexpr int kMostRedressFails = 3;            // a look put on whole that did not go on, again and again: a new ped
+constexpr int kMostRemakes = 2;                 // new peds for one actor's clothes before they are given up
+// The ped each actor's clothes went on, by actor: one no lease has any more (gone, made anew) is forgotten by the
+// wardrobe. And how many times an actor's ped was made anew for its clothes.
+std::map<int, natives::Entity> g_dressed;
+std::map<int, int> g_dress_remakes;
+
+// The character the person plays, as KeepWardrobe last read it (Host::DressLikeLead): the game's own shops and closets
+// dress only the character, so what is chosen there comes onto a C Actor by a copy of what it wears.
+struct LeadRead {
+  std::string name;                    // "Lucia", "Jason", "the character"; empty until it was read
+  int male = -1;                       // game::Male
+  std::vector<wardrobe::Worn> worn;
+  ULONGLONG read_at = 0;               // read again from this
+};
+LeadRead g_lead;
+constexpr ULONGLONG kLeadReadEveryMs = 1000;
+
+// Lucia and Jason have a body under their clothes the game knows of (Kerosene's storyPedNow), though Jason's look
+// lists neither pair of body layers.
+bool IsLead(const std::string& kit) {
+  static const uint64_t kLucia = ModelKey("player_story000_00");
+  static const uint64_t kJason = ModelKey("player_story000_01");
+  const uint64_t key = ModelKey(kit);
+  return key == kLucia || key == kJason;
+}
+
+// Whether KeepWardrobe has anything to do with an actor: a C Actor, or one with pieces on its lists or on its ped (a
+// C Actor made an ordinary actor is put back in its look).
+bool Dresses(const Item& item, const DressKeep& keep) {
+  return item.custom || !item.dress.empty() || !item.undress.empty() || !keep.state.applied.empty() ||
+         !keep.state.removed.empty();
+}
+
+// "C Actor 1", "C Actor 2"...: the first number no actor of the shot has (as FreeActorName does for "Actor N").
+std::string FreeCustomName(const Shot& shot) {
+  for (int n = 1;; ++n) {
+    const std::string name = std::string(kCustomActorShown) + " " + std::to_string(n);
+    const bool used = std::any_of(shot.items.begin(), shot.items.end(),
+                                  [&](const Item& one) { return one.kind == ItemKind::Actor && one.name == name; });
+    if (!used) return name;
+  }
+}
+
+std::string_view PackedWardrobe() {
+  HMODULE own = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&PackedWardrobe), &own)) {
+    return {};
+  }
+  const HRSRC found = FindResourceW(own, L"WARDROBE", MAKEINTRESOURCEW(10));   // RT_RCDATA
+  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
+  const void* bytes = loaded ? LockResource(loaded) : nullptr;
+  if (!bytes) return {};
+  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+}
+
+// Reads the wardrobe the plugin carries. Without it there are no C Actors (Host::CanDress).
+WardrobePtr LoadWardrobe() {
+  const auto started = std::chrono::steady_clock::now();
+  const std::string_view text = PackedWardrobe();
+  auto parsed = std::make_shared<WardrobeData>();
+  std::string error;
+  if (text.empty() || !ParseWardrobe(text, parsed.get(), &error)) {
+    log::Line("dress: the wardrobe could not be read: %s", text.empty() ? "it is not packed into the plugin" : error.c_str());
+    return nullptr;
+  }
+  static constexpr const char* kCopies[] = {"", "alt", "proxy"};
+  for (const WardrobeCategory& category : parsed->categories) {
+    for (const std::string& part : category.parts) {
+      for (const char* copy : kCopies) g_wardrobe_parts.emplace(Joaat(std::string(copy) + part), category.index);
+    }
+  }
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  log::Line("dress: the wardrobe has %zu categories, %zu garments, %zu pieces, %zu pinned items (%.0f ms)", parsed->categories.size(),
+            parsed->garments.size(), parsed->pieces.size(), parsed->pins.size(), ms);
+  return parsed;
+}
+
+// The film's lists as KeepWardrobe last saw them: a piece new on the list is tried anew though it was given up before
+// (the person asked for it again), and an item no longer to be taken off is not left on any more.
+void SeeLists(const Item& item, DressKeep* keep) {
+  if (item.dress == keep->dress_seen && item.undress == keep->undress_seen) return;
+  for (const DressPiece& piece : item.dress) {
+    if (std::find(keep->dress_seen.begin(), keep->dress_seen.end(), piece) != keep->dress_seen.end()) continue;
+    const uint64_t key = PieceKey(piece.item, piece.pack);
+    keep->state.given_up.erase(key);
+    keep->tries.erase(key);
+    keep->fails.erase(key);
+  }
+  for (auto stuck = keep->stuck.begin(); stuck != keep->stuck.end();) {
+    if (std::find(item.undress.begin(), item.undress.end(), *stuck) == item.undress.end()) {
+      keep->removes.erase(*stuck);
+      stuck = keep->stuck.erase(stuck);
+    } else {
+      ++stuck;
+    }
+  }
+  keep->dress_seen = item.dress;
+  keep->undress_seen = item.undress;
+  keep->done = false;
+  keep->gave_up = false;
+  keep->note.clear();
+  keep->fresh = true;
+}
+
+// The look went on whole: none of the pieces is on any more, and each is tried as if for the first time (but for those
+// the game would not put on this ped at all).
+void ResetDress(DressKeep* keep) {
+  keep->state.applied.clear();
+  keep->state.removed.clear();
+  keep->state.covering_since_bake = false;
+  keep->tries.clear();
+  keep->on_since.clear();
+  keep->unloaded.clear();
+  keep->fails.clear();
+  keep->removes.clear();
+  keep->stuck.clear();
+  keep->done = false;
+  keep->fresh = true;
+}
+
+// A piece is tried no more on this ped for now: pieces given up are asked for again after a while (DressOne), a few
+// times, and when the actor goes to the store (a piece refused far from the camera or while the world streamed in may
+// go on then).
+void GiveUpPiece(DressKeep* keep, uint64_t key) {
+  keep->state.given_up.insert(key);
+  if (keep->retry_at == 0) keep->retry_at = GetTickCount64() + kDressRetryMs;
+  keep->fresh = true;
+}
+
+// Every piece given up is asked for again from none.
+void RetryGivenUp(DressKeep* keep) {
+  keep->state.given_up.clear();
+  keep->tries.clear();
+  keep->fails.clear();
+  keep->unloaded.clear();
+  keep->retry_at = 0;
+  keep->done = false;
+  keep->note.clear();
+  keep->fresh = true;
+}
+
+// A job of the wardrobe's ended: what it did goes into what the ped wears, and into the film when the game took a
+// listed piece off for another (they share a part of the body the film's list could not know of).
+void TookJob(int item_id, const wardrobe::JobNow& job, DressKeep* keep) {
+  const WardrobeData& book = *g_wardrobe;
+  const Item* item = ActorItem(item_id);
+  const std::string name = item ? item->name : std::string("the actor");
+  const DressKeep::Job was = keep->job;
+  keep->job = DressKeep::Job::None;
+  keep->fresh = true;
+  const auto has = [](const std::vector<uint32_t>& items, uint32_t one) {
+    return std::find(items.begin(), items.end(), one) != items.end();
+  };
+  if (was == DressKeep::Job::Wear) {
+    const DressPiece asked = keep->piece;
+    const uint64_t key = PieceKey(asked.item, asked.pack);
+    const std::string piece_name = ItemName(book, asked.item, asked.pack);
+    if (!job.ok) {
+      // Not loaded in time (the world streaming, the actor far from the camera): asked again, and given up only for
+      // now, to be asked for again later (DressOne's retry).
+      if (job.unloaded) {
+        const int times = ++keep->unloaded[key];
+        log::Line("dress: actor %d: %s (%08X:%08X) was not loaded in time (%d): %s", item_id, piece_name.c_str(), asked.item,
+                  asked.pack, times, job.note.c_str());
+        if (times >= kMostUnloaded) {
+          GiveUpPiece(keep, key);
+          keep->note = Sentence("The game did not load " + piece_name + " for " + name + " yet: it is asked for again in a minute");
+        }
+        return;
+      }
+      const int fails = ++keep->fails[key];
+      log::Line("dress: actor %d: %s (%08X:%08X) did not go on (%d): %s", item_id, piece_name.c_str(), asked.item, asked.pack, fails,
+                job.note.c_str());
+      if (job.never || fails >= kMostFailedWears) {
+        GiveUpPiece(keep, key);
+        keep->note = Sentence("The game would not put " + piece_name + " on " + name + (job.note.empty() ? std::string() : ": " + job.note));
+      }
+      return;
+    }
+    // A listed piece the game wears by one of its alts went when that alt did: the list knows it by its own item
+    // (WithoutReplaced matches items), so it is counted as gone by that item, or it would be put on again and take
+    // the new piece's place.
+    const auto went = [&](const DressPiece& one) {
+      if (has(job.replaced, one.item)) return true;
+      const WardrobePiece* listed = FindPiece(book, one);
+      return listed && std::any_of(listed->alts.begin(), listed->alts.end(), [&](uint32_t alt) { return has(job.replaced, alt); });
+    };
+    const auto gone_items = [&](const std::vector<DressPiece>& dress) {
+      std::vector<uint32_t> items = job.replaced;
+      for (const DressPiece& one : dress) {
+        if (one != asked && went(one) && !has(items, one.item)) items.push_back(one.item);
+      }
+      return items;
+    };
+    std::vector<DressPiece>& applied = keep->state.applied;
+    applied.erase(std::remove_if(applied.begin(), applied.end(), [&](const DressPiece& one) { return one != asked && went(one); }),
+                  applied.end());
+    if (std::find(applied.begin(), applied.end(), asked) == applied.end()) applied.push_back(asked);
+    if (job.covering) keep->state.covering_since_bake = true;
+    keep->note.clear();
+    log::Line("dress: actor %d wears %s (%08X:%08X, as %08X) in %.1f s, %zu taken off for it%s", item_id, piece_name.c_str(), asked.item,
+              asked.pack, job.worn.item, job.seconds, job.replaced.size(), job.covering ? ", a covering piece" : "");
+    if (!item) return;
+    const bool listed_went = std::any_of(item->dress.begin(), item->dress.end(),
+                                         [&](const DressPiece& one) { return one != asked && went(one); });
+    if (!listed_went) return;
+    // The person sees why a piece left the list: the game wears one piece in each place (named before the list loses it).
+    std::string gone_names;
+    for (const DressPiece& one : item->dress) {
+      if (one == asked || !went(one)) continue;
+      gone_names += (gone_names.empty() ? "" : ", ") + ItemName(book, one.item, one.pack);
+    }
+    keep->note = Sentence(piece_name + " took the place of " + gone_names);
+    // Not an edit of the person's: what the game did. Only the film's states that list the piece that went on lose
+    // the pieces it took off (an undo to before it brings them back).
+    g_doc->AmendItem(item_id, [&](Item* one) {
+      if (std::find(one->dress.begin(), one->dress.end(), asked) == one->dress.end()) return;
+      one->dress = WithoutReplaced(one->dress, gone_items(one->dress), asked);
+    });
+    keep->dress_seen = WithoutReplaced(keep->dress_seen, gone_items(keep->dress_seen), asked);
+    log::Line("dress: actor %d: the game took listed pieces off for %s (%s); they are off the film's list too", item_id,
+              piece_name.c_str(), gone_names.c_str());
+    return;
+  }
+  if (was == DressKeep::Job::Remove) {
+    const std::string item_name = ItemName(book, keep->item);
+    if (!job.ok) {
+      log::Line("dress: actor %d: %s (%08X) did not come off: %s", item_id, item_name.c_str(), keep->item, job.note.c_str());
+      return;
+    }
+    if (item && has(item->undress, keep->item) && !has(keep->state.removed, keep->item)) keep->state.removed.push_back(keep->item);
+    std::vector<DressPiece>& applied = keep->state.applied;
+    const uint32_t gone = keep->item;
+    applied.erase(std::remove_if(applied.begin(), applied.end(), [&](const DressPiece& one) { return one.item == gone; }), applied.end());
+    // The game hides the body under clothes when it builds a look, not when a piece is taken off: a covering piece
+    // that came off is followed by a bake, as Kerosene's dressOverLook does after a removal.
+    const bool covering = std::any_of(keep->worn.begin(), keep->worn.end(), [&](const wardrobe::Worn& on) {
+      return on.item == gone && (IsCoveringCategory(on.category) ||
+                                 std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t c) { return IsCoveringCategory(c); }));
+    });
+    if (covering) keep->state.covering_since_bake = true;
+    log::Line("dress: actor %d: %s (%08X) is off in %.1f s", item_id, item_name.c_str(), keep->item, job.seconds);
+    return;
+  }
+  if (was == DressKeep::Job::Bake) {
+    // Done or not, it is not asked again until another covering piece goes on.
+    keep->state.covering_since_bake = false;
+    log::Line("dress: actor %d's look %s in %.1f s%s%s", item_id, job.ok ? "was built again" : "was not built again", job.seconds,
+              job.note.empty() ? "" : ": ", job.note.c_str());
+  }
+}
+
+// Whether a piece of the person's own look is shown in the store: not a part of its body, and in a part the wardrobe
+// has a list for (clothes, an accessory, hair), or a piece the wardrobe lists.
+bool OwnShown(const wardrobe::Worn& on, bool listed_piece) {
+  bool body_only = true;
+  bool known = listed_piece;
+  const auto see = [&](uint32_t category) {
+    if (!IsBodyCategory(category)) body_only = false;
+    if (IsCoveringCategory(category) || IsHairCategory(category) || g_wardrobe_parts.count(category) != 0) known = true;
+  };
+  see(on.category);
+  for (const uint32_t category : on.categories) see(category);
+  return !body_only && known;
+}
+
+bool HairWorn(const wardrobe::Worn& on) {
+  if (IsHairCategory(on.category)) return true;
+  return std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t category) { return IsHairCategory(category); });
+}
+
+int PartCategory(const wardrobe::Worn& on) {
+  const auto found = g_wardrobe_parts.find(on.category);
+  if (found != g_wardrobe_parts.end()) return found->second;
+  for (const uint32_t category : on.categories) {
+    const auto part = g_wardrobe_parts.find(category);
+    if (part != g_wardrobe_parts.end()) return part->second;
+  }
+  return -1;
+}
+
+// Whether `on` is the listed `piece` (its item or one of its alts). A keyed component carries its pack: NPC gear comes
+// as one item in many packs (styles, colours), and the same item under another pack is another piece.
+bool WornAs(const wardrobe::Worn& on, const DressPiece& piece, const WardrobePiece* found) {
+  const bool same_item = on.item == piece.item || (found && std::find(found->alts.begin(), found->alts.end(), on.item) != found->alts.end());
+  if (!same_item) return false;
+  return !on.keyed || static_cast<uint32_t>(on.key_lo >> 32) == piece.pack;
+}
+
+// A piece worn under another pack than the list's piece of the same item: as the list sees it, that piece is not on
+// yet (the wardrobe takes the other pack off before it puts this one on).
+bool OtherPackOfListed(const WardrobeData& book, const Item& item, const wardrobe::Worn& on) {
+  if (!on.keyed) return false;
+  for (const DressPiece& piece : item.dress) {
+    const WardrobePiece* found = FindPiece(book, piece);
+    const bool same_item = on.item == piece.item || (found && std::find(found->alts.begin(), found->alts.end(), on.item) != found->alts.end());
+    if (same_item) return !WornAs(on, piece, found);
+  }
+  return false;
+}
+
+// What the editor is shown of an actor's clothes (Host::WardrobeOf): the film's pieces it wears first, then the pieces
+// of its own look.
+ui::WardrobeNowPtr DressShown(const Item& item, const Lease& lease) {
+  const WardrobeData& book = *g_wardrobe;
+  const DressKeep& keep = lease.dressed;
+  auto shown = std::make_shared<ui::WardrobeNow>();
+  shown->ready = keep.read;
+  shown->busy = keep.busy;
+  shown->note = keep.note.empty() ? keep.doing : keep.note;
+  // The game's own answer, not the key's body: a man of the city (a_m_y_aa_hiphop_casual_mixed_mid_00) has the key
+  // body 0 (seen 2026-12-17), so the key's body showed him women's clothes first.
+  shown->sex = keep.male == 1 ? Sex::Man : keep.male == 0 ? Sex::Woman : Sex::Any;
+  shown->body = keep.body;
+  shown->looks = std::max(0, lease.outfits);
+  if (!g_lead.worn.empty()) shown->lead = g_lead.name;
+  shown->given_up.assign(keep.state.given_up.begin(), keep.state.given_up.end());
+  std::sort(shown->given_up.begin(), shown->given_up.end());
+  std::vector<bool> used(keep.worn.size(), false);
+  for (const DressPiece& piece : item.dress) {
+    const WardrobePiece* found = FindPiece(book, piece);
+    for (size_t i = 0; i < keep.worn.size(); ++i) {
+      if (used[i] || !WornAs(keep.worn[i], piece, found)) continue;
+      used[i] = true;
+      ui::WornPiece one;
+      one.item = piece.item;
+      one.pack = piece.pack;
+      one.name = found ? PieceName(book, *found) : ItemName(book, piece.item, piece.pack);
+      const WardrobeCategory* category = found ? CategoryOf(book, *found) : nullptr;
+      one.category = category ? category->index : PartCategory(keep.worn[i]);
+      one.listed = true;
+      one.hair = HairWorn(keep.worn[i]);
+      shown->worn.push_back(std::move(one));
+      break;
+    }
+  }
+  for (size_t i = 0; i < keep.worn.size(); ++i) {
+    if (used[i]) continue;
+    const wardrobe::Worn& on = keep.worn[i];
+    const uint32_t key_pack = on.keyed ? static_cast<uint32_t>(on.key_lo >> 32) : 0u;
+    const WardrobePiece* found = FindPiece(book, on.item, key_pack);
+    if (!found && key_pack != 0) found = FindPiece(book, on.item);
+    if (!OwnShown(on, found != nullptr)) continue;
+    ui::WornPiece one;
+    one.item = on.item;
+    one.pack = found ? found->pack : key_pack != 0 ? key_pack : kDefaultPack;
+    one.name = found ? PieceName(book, *found) : ItemName(book, on.item, key_pack);
+    const WardrobeCategory* category = found ? CategoryOf(book, *found) : nullptr;
+    one.category = category ? category->index : PartCategory(on);
+    one.own = true;
+    one.hair = HairWorn(on);
+    shown->worn.push_back(std::move(one));
+  }
+  return shown;
+}
+
+// The editor's copy made again when something changed.
+void ShowDress(const Item& item, Lease* lease) {
+  DressKeep& keep = lease->dressed;
+  if (keep.shown && !keep.fresh && keep.shown->looks == std::max(0, lease->outfits)) return;
+  keep.shown = DressShown(item, *lease);
+  keep.fresh = false;
+}
+
+// On the script thread: one step of putting the film's lists on an actor's ped. One job of the wardrobe's at a time,
+// each piece asked for a few times at most; a ped whose look will not go on whole is made anew (into `remade`).
+void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade) {
+  DressKeep& keep = lease->dressed;
+  const Item* item = ActorItem(item_id);
+  if (!item) return;
+  const WardrobeData& book = *g_wardrobe;
+  const std::string name = item->name;
+  const auto doing = [&](const std::string& text, bool busy) {
+    if (keep.doing == text && keep.busy == busy) return;
+    keep.doing = text;
+    keep.busy = busy;
+    keep.fresh = true;
+  };
+  const auto remake = [&](const std::string& why) {
+    if (g_dress_remakes[item_id] >= kMostRemakes) {
+      keep.gave_up = true;
+      keep.note = Sentence(name + "'s clothes could not be put on: " + why);
+      doing(std::string(), false);
+      log::Line("dress: actor %d's clothes are given up: %s", item_id, why.c_str());
+      return;
+    }
+    ++g_dress_remakes[item_id];
+    log::Line("dress: actor %d is made again: %s", item_id, why.c_str());
+    remade->push_back(item_id);
+  };
+  SeeLists(*item, &keep);
+  if (keep.gave_up) return;
+  actors::Actor actor;
+  if (lease->dead || !actors::Find(lease->actor, &actor) || !actor.there) {
+    doing(Sentence(name + " is not in the game now"), false);
+    return;
+  }
+  if (keep.seen_at == 0) {
+    keep.seen_at = now;
+    keep.serial = wardrobe::Of(actor.ped).serial;
+    keep.fresh = true;
+  }
+  // A job under way: its outcome first.
+  if (keep.job != DressKeep::Job::None) {
+    const wardrobe::JobNow job = wardrobe::Of(actor.ped);
+    if (job.busy) return;
+    if (job.serial == keep.serial) {
+      if (now - keep.job_at < kJobLostMs) return;
+      log::Line("dress: actor %d: the wardrobe said nothing of its job in %llu s; it is asked again", item_id,
+                static_cast<unsigned long long>((now - keep.job_at) / 1000));
+      keep.job = DressKeep::Job::None;
+    } else {
+      keep.serial = job.serial;
+      TookJob(item_id, job, &keep);
+      item = ActorItem(item_id);   // the game may have taken a listed piece off the film's list
+      if (!item) return;
+      keep.done = false;
+      keep.dress_seen = item->dress;
+    }
+  }
+  // Pieces given up a while ago are asked for again (a few times): the game may take them now.
+  if (keep.retry_at != 0 && now >= keep.retry_at && keep.job == DressKeep::Job::None) {
+    if (keep.retries < kMostDressRetries) {
+      ++keep.retries;
+      log::Line("dress: actor %d: %zu pieces given up are asked for again (%d)", item_id, keep.state.given_up.size(), keep.retries);
+      RetryGivenUp(&keep);
+    } else {
+      keep.retry_at = 0;
+    }
+  }
+  // Its look first: the pieces go on over it, and a look put on whole takes them all off.
+  const bool has_looks = looks::Ready(nullptr);
+  int wish = 0;
+  if (has_looks) {
+    if (lease->outfits < 0 || (item->outfit == 0 && lease->outfits > 0 && !lease->outfit_kept)) {
+      doing(Sentence("Waiting for " + name + "'s look"), true);
+      return;
+    }
+    const looks::Worn look = looks::Of(actor.ped);
+    wish = std::min(item->outfit, lease->outfits);
+    if (wish != lease->outfit_told || look.busy) {
+      doing(Sentence("Putting " + name + "'s look on"), true);
+      return;
+    }
+    if (keep.redressing) {
+      keep.redressing = false;
+      if (look.failed) {
+        log::Line("dress: actor %d's look did not go on whole (%d): %s", item_id, keep.redress_fails + 1, look.note.c_str());
+        if (++keep.redress_fails >= kMostRedressFails) {
+          remake("its look would not go on again");
+          return;
+        }
+        // Its pieces are still on as they were: the piece that came off the list is still worn and known as the
+        // film's, so the next step asks for the look again (a look the game dropped once went on at the next ask).
+        keep.state = keep.before_redress;
+      } else {
+        keep.redress_fails = 0;
+      }
+      keep.wait_until = now + kDressAfterLookMs;
+    }
+    if (keep.look != lease->outfit_told) {
+      if (keep.look >= 0) log::Line("dress: actor %d is in look %d now: its pieces go on again", item_id, lease->outfit_told);
+      keep.look = lease->outfit_told;
+      ResetDress(&keep);
+      keep.wait_until = now + kDressAfterLookMs;
+    }
+  }
+  if (now < keep.seen_at + kDressAfterMs || now < keep.wait_until) {
+    doing(Sentence("Getting " + name + " ready"), true);
+    return;
+  }
+  if (keep.done && now < keep.read_at) return;
+  std::vector<wardrobe::Worn> worn;
+  std::string why;
+  // A ped just made reads nothing, or nothing yet, for a moment (Kerosene: wait until it wears pieces).
+  if (!wardrobe::Read(actor.ped, &worn, &why) || worn.empty()) {
+    doing(Sentence("Reading what " + name + " wears"), true);
+    return;
+  }
+  const bool same = keep.read && worn.size() == keep.worn.size() &&
+                    std::equal(worn.begin(), worn.end(), keep.worn.begin(),
+                               [](const wardrobe::Worn& a, const wardrobe::Worn& b) {
+                                 return a.item == b.item && a.category == b.category && a.key_lo == b.key_lo;
+                               });
+  keep.body = keep.body || HasBodyLayers(wardrobe::CategoriesOf(worn)) || IsLead(lease->kit);
+  if (keep.gender < 0) {
+    keep.gender = wardrobe::Gender(actor.ped);
+    if (keep.gender >= 0) keep.fresh = true;
+  }
+  if (keep.male < 0) {
+    keep.male = game::Male(actor.ped);
+    if (keep.male >= 0) keep.fresh = true;
+  }
+  if (!same) keep.fresh = true;
+  keep.worn = std::move(worn);
+  keep.read = true;
+  // Worn as the step sees it: an item that would not come off is left out, so it is not asked again.
+  // One worn under another pack than the list's piece of its item is left out too: the list's piece is not on yet.
+  std::vector<uint32_t> items;
+  for (const wardrobe::Worn& one : keep.worn) {
+    const uint32_t on = one.item;
+    const bool listed = std::any_of(item->dress.begin(), item->dress.end(), [&](const DressPiece& piece) { return piece.item == on; });
+    if (OtherPackOfListed(book, *item, one)) continue;
+    if (keep.stuck.count(on) == 0 || listed) items.push_back(on);
+  }
+  // A listed piece seen on for a while: its asks start again from none. A piece is given up as never showing only when
+  // it was asked for again and again without staying on in between (one the game keeps dropping is still given up).
+  for (const DressPiece& piece : item->dress) {
+    const WardrobePiece* found = FindPiece(book, piece);
+    const uint64_t key = PieceKey(piece.item, piece.pack);
+    const bool on = std::any_of(keep.worn.begin(), keep.worn.end(), [&](const wardrobe::Worn& one) { return WornAs(one, piece, found); });
+    if (!on) {
+      keep.on_since.erase(key);
+      continue;
+    }
+    const auto since = keep.on_since.emplace(key, now).first;
+    if (now - since->second >= kDressStaysOnMs) keep.tries.erase(key);
+  }
+  keep.state.body = keep.body;
+  const DressStep step = NextDressStep(book, items, item->dress, item->undress, keep.state);
+  switch (step.kind) {
+    case DressStep::Kind::Done: {
+      if (!keep.done) {
+        log::Line("dress: actor %d is dressed: %zu pieces on its look, %zu of it off, %zu given up", item_id, keep.state.applied.size(),
+                  keep.state.removed.size(), keep.state.given_up.size());
+      }
+      keep.done = true;
+      keep.read_at = now + kDressReadEveryMs;
+      g_dress_remakes.erase(item_id);
+      doing(std::string(), false);
+      break;
+    }
+    case DressStep::Kind::Redress: {
+      if (!has_looks || lease->outfits <= 0) {
+        remake("a piece came off its list, and its model has no look to put on whole");
+        return;
+      }
+      const int index = std::clamp(wish, 1, lease->outfits) - 1;
+      std::string error;
+      if (!looks::Wear(actor.ped, index, 0, &error)) {
+        log::Line("dress: actor %d's look %d could not be asked for: %s", item_id, index + 1, error.c_str());
+        if (++keep.redress_fails >= kMostRedressFails) remake("its look would not go on again");
+        return;
+      }
+      log::Line("dress: actor %d's look %d goes on whole again (a piece came off its list or one of the look is wanted back)",
+                item_id, index + 1);
+      keep.before_redress = keep.state;
+      ResetDress(&keep);
+      keep.redressing = true;
+      doing(Sentence("Putting " + name + "'s look on again"), true);
+      break;
+    }
+    case DressStep::Kind::Remove: {
+      const std::string item_name = ItemName(book, step.item);
+      if (++keep.removes[step.item] > kMostRemoves) {
+        keep.stuck.insert(step.item);
+        keep.note = Sentence(item_name + " would not come off " + name);
+        keep.fresh = true;
+        log::Line("dress: actor %d: %s (%08X) is left on: it would not come off", item_id, item_name.c_str(), step.item);
+        break;
+      }
+      std::string error;
+      if (!wardrobe::Remove(actor.ped, step.item, &error)) {
+        log::Line("dress: actor %d: %s (%08X) could not be asked off: %s", item_id, item_name.c_str(), step.item, error.c_str());
+        break;
+      }
+      keep.job = DressKeep::Job::Remove;
+      keep.item = step.item;
+      keep.job_at = now;
+      doing(Sentence("Taking " + item_name + " off " + name), true);
+      break;
+    }
+    case DressStep::Kind::Wear: {
+      const uint64_t key = PieceKey(step.piece.item, step.piece.pack);
+      const WardrobePiece* found = FindPiece(book, step.piece);
+      const std::string piece_name = found ? PieceName(book, *found) : ItemName(book, step.piece.item, step.piece.pack);
+      if (!found) {
+        keep.state.given_up.insert(key);
+        keep.note = Sentence("The wardrobe has no " + piece_name);
+        keep.fresh = true;
+        break;
+      }
+      if (++keep.tries[key] > kMostWears) {
+        GiveUpPiece(&keep, key);
+        keep.note = Sentence(piece_name + " never showed on " + name);
+        log::Line("dress: actor %d: %s (%08X:%08X) is given up: it never showed", item_id, piece_name.c_str(), step.piece.item,
+                  step.piece.pack);
+        break;
+      }
+      wardrobe::PieceAsk ask;
+      ask.piece = step.piece;
+      ask.catalog = found->source == PieceSource::Catalog;
+      ask.alts = found->alts;
+      // A story or kit-table piece's alts hold its record: they go first (data/wardrobe.txt, Kerosene's wearOnPed).
+      ask.alts_first = found->source == PieceSource::Story || found->source == PieceSource::KitTable;
+      // Each item it may go on by is pinned by its own kits' models (Kerosene's loadBest: ensureKit per key).
+      const auto pins_of = [&](uint32_t one) {
+        std::vector<uint64_t> keys;
+        for (const std::string& model : PinModelsOf(book, one)) keys.push_back(ModelKey(model));
+        return keys;
+      };
+      ask.pins.emplace_back(step.piece.item, pins_of(step.piece.item));
+      for (const uint32_t alt : found->alts) ask.pins.emplace_back(alt, pins_of(alt));
+      ask.covers = CoveredCategories(book, *found);
+      const WardrobeCategory* category = CategoryOf(book, *found);
+      ask.stacks = category && StacksInCategory(*category);
+      ask.body = keep.body;
+      std::string error;
+      if (!wardrobe::Wear(actor.ped, ask, &error)) {
+        const int fails = ++keep.fails[key];
+        log::Line("dress: actor %d: %s (%08X:%08X) could not be asked for (%d): %s", item_id, piece_name.c_str(), step.piece.item,
+                  step.piece.pack, fails, error.c_str());
+        if (fails >= kMostFailedWears) {
+          GiveUpPiece(&keep, key);
+          keep.note = Sentence("The game would not put " + piece_name + " on " + name + ": " + error);
+        }
+        break;
+      }
+      keep.job = DressKeep::Job::Wear;
+      keep.piece = step.piece;
+      keep.job_at = now;
+      doing(Sentence("Putting " + piece_name + " on " + name), true);
+      break;
+    }
+    case DressStep::Kind::Bake: {
+      std::string error;
+      if (!wardrobe::Bake(actor.ped, &error)) {
+        keep.state.covering_since_bake = false;
+        log::Line("dress: actor %d's look could not be asked to be built again: %s", item_id, error.c_str());
+        break;
+      }
+      keep.job = DressKeep::Job::Bake;
+      keep.job_at = now;
+      doing(Sentence("Fitting " + name + "'s clothes"), true);
+      break;
+    }
+  }
+}
+
+// On the script thread, while the film has a C Actor: what the character the person plays wears, read now and then.
+void ReadLead(ULONGLONG now) {
+  if (now < g_lead.read_at) return;
+  g_lead.read_at = now + kLeadReadEveryMs;
+  const bool any = g_doc && std::any_of(g_doc->shot().items.begin(), g_doc->shot().items.end(),
+                                        [](const Item& item) { return item.kind == ItemKind::Actor && item.custom; });
+  if (!any) return;
+  const natives::Entity player = game::Player();
+  std::vector<wardrobe::Worn> worn;
+  if (!player.valid() || !wardrobe::Read(player, &worn, nullptr)) return;
+  const uint64_t model = game::ModelOf(player);
+  static const uint64_t kLucia = ModelKey("player_story000_00");
+  static const uint64_t kJason = ModelKey("player_story000_01");
+  const std::string name = model == kLucia ? "Lucia" : model == kJason ? "Jason" : "the character";
+  if (name != g_lead.name) {
+    for (auto& entry : g_leases) entry.second.dressed.fresh = true;   // the store's button names it
+  }
+  g_lead.name = name;
+  g_lead.male = game::Male(player);
+  g_lead.worn = std::move(worn);
+}
+
+// On the script thread, after KeepOutfits: each C Actor's ped wears the film's lists over its look (core/dress.h).
+void KeepWardrobe() {
+  if (!g_wardrobe || !wardrobe::Ready(nullptr)) return;
+  const ULONGLONG now = GetTickCount64();
+  ReadLead(now);
+  for (auto dressed = g_dressed.begin(); dressed != g_dressed.end();) {
+    const auto lease = g_leases.find(dressed->first);
+    actors::Actor actor;
+    const bool same = lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there && actor.ped == dressed->second;
+    if (same) {
+      ++dressed;
+      continue;
+    }
+    wardrobe::Forget(dressed->second);
+    dressed = g_dressed.erase(dressed);
+  }
+  std::vector<int> remade;
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    if (!item || !Dresses(*item, lease.dressed)) continue;
+    DressOne(item_id, &lease, now, &remade);
+    if (const Item* after = ActorItem(item_id)) ShowDress(*after, &lease);
+    actors::Actor actor;
+    if (actors::Find(lease.actor, &actor) && actor.there) g_dressed[item_id] = actor.ped;
+  }
+  for (const int item_id : remade) {
+    const auto lease = g_leases.find(item_id);
+    if (lease == g_leases.end()) continue;
+    actors::Actor actor;
+    if (actors::Find(lease->second.actor, &actor)) wardrobe::Forget(actor.ped);
+    actors::Remove(lease->second.actor);
+    g_dressed.erase(item_id);
+    g_leases.erase(lease);
+  }
+}
+
+// What the editor is shown of the actor `item_id`'s clothes (Host::WardrobeOf); with g_mutex held.
+ui::WardrobeNowPtr WardrobeOfLocked(int item_id) {
+  const Item* item = ActorItem(item_id);
+  if (!item || !item->custom || !g_wardrobe) return nullptr;
+  const auto lease = g_leases.find(item_id);
+  if (lease != g_leases.end() && lease->second.dressed.shown) return lease->second.dressed.shown;
+  auto shown = std::make_shared<ui::WardrobeNow>();
+  std::string why;
+  if (!wardrobe::Ready(&why)) {
+    shown->note = Sentence("The game's wardrobe cannot be reached: " + why);
+  } else if (!fly::Get().flying) {
+    shown->note = "Clothes go on while the director's camera is on.";
+  } else if (lease == g_leases.end()) {
+    shown->note = Sentence(item->name + "'s person is on its way");
+  } else {
+    shown->note = Sentence("Getting " + item->name + " ready");
+    shown->busy = true;
+  }
+  if (lease != g_leases.end()) shown->looks = std::max(0, lease->second.outfits);
+  return shown;
+}
+
+// The film's C Actor `item`, or null with why.
+const Item* CustomActorItem(int item, std::string* error) {
+  const Item* found = ActorItem(item);
+  if (!found) {
+    *error = "the film has no actor " + std::to_string(item);
+    return nullptr;
+  }
+  if (!found->custom) {
+    *error = found->name + " is not a C Actor (dress " + std::to_string(item) + " custom on makes it one)";
+    return nullptr;
+  }
+  if (!g_wardrobe) {
+    *error = "the plugin carries no wardrobe";
+    return nullptr;
+  }
+  return found;
+}
+
+// The wardrobe's piece a worn item is: by its item and the pack its key carries, by its item alone, or as an alt of a
+// piece (a story piece is worn by its record holder).
+const WardrobePiece* PieceWornAs(const WardrobeData& book, const wardrobe::Worn& on) {
+  const uint32_t pack = on.keyed ? static_cast<uint32_t>(on.key_lo >> 32) : 0u;
+  if (const WardrobePiece* piece = FindPiece(book, on.item, pack)) return piece;
+  if (pack != 0) {
+    if (const WardrobePiece* piece = FindPiece(book, on.item)) return piece;
+  }
+  for (const WardrobePiece& piece : book.pieces) {
+    if (pack != 0 && piece.pack != pack) continue;
+    if (std::find(piece.alts.begin(), piece.alts.end(), on.item) != piece.alts.end()) return &piece;
+  }
+  return nullptr;
+}
+
+// The actor `item_id`'s list made what the character wears now (Host::DressLikeLead), one undo step: the character's
+// pieces the wardrobe knows go on (its hair and body stay the actor's own person's), and the pieces of the actor's
+// own look that the copy does not wear come off (covering ones only over a body: without one they would leave a
+// hole). With g_mutex held.
+bool DressLikeLeadLocked(int item_id, std::string* error) {
+  const Item* found = CustomActorItem(item_id, error);
+  if (!found) return false;
+  if (g_lead.worn.empty()) {
+    *error = "What the character wears has not been read yet";
+    return false;
+  }
+  const WardrobeData& book = *g_wardrobe;
+  const std::string name = found->name;
+  const std::string lead = g_lead.name;
+  std::vector<DressPiece> dress;
+  for (const wardrobe::Worn& on : g_lead.worn) {
+    if (HairWorn(on) || IsBodyCategory(on.category)) continue;
+    const WardrobePiece* piece = PieceWornAs(book, on);
+    if (!piece) continue;
+    const DressPiece one{piece->item, piece->pack};
+    if (std::find(dress.begin(), dress.end(), one) == dress.end()) dress.push_back(one);
+  }
+  if (dress.empty()) {
+    *error = "The wardrobe knows none of what " + lead + " wears";
+    return false;
+  }
+  std::vector<uint32_t> undress;
+  const auto lease = g_leases.find(item_id);
+  if (lease != g_leases.end()) {
+    DressKeep& keep = lease->second.dressed;
+    for (const wardrobe::Worn& on : keep.worn) {
+      if (HairWorn(on) || IsBodyCategory(on.category)) continue;
+      // Of the list now (it comes off when the list changes) or of the copy: not the own look's.
+      const auto listed = [&](const std::vector<DressPiece>& list) {
+        return std::any_of(list.begin(), list.end(), [&](const DressPiece& piece) { return WornAs(on, piece, FindPiece(book, piece)); });
+      };
+      if (listed(found->dress) || listed(dress)) continue;
+      const WardrobePiece* piece = PieceWornAs(book, on);
+      if (!OwnShown(on, piece != nullptr)) continue;   // a part the store has no list for stays
+      const bool covering = IsCoveringCategory(on.category) ||
+                            std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t c) { return IsCoveringCategory(c); });
+      if (covering && !keep.body) continue;
+      if (std::find(undress.begin(), undress.end(), on.item) == undress.end()) undress.push_back(on.item);
+    }
+    if (g_lead.male >= 0 && keep.male >= 0 && g_lead.male != keep.male) {
+      keep.note = Sentence(lead + "'s clothes are made for a " + (g_lead.male == 1 ? "man" : "woman") + ": some may not go on " + name);
+      keep.fresh = true;
+    }
+  }
+  if (Item* edit = g_doc->EditItem(item_id, "Dress " + name + " like " + lead)) {
+    edit->dress = dress;
+    edit->undress = undress;
+  }
+  g_doc->EndGesture();
+  log::Line("dress: actor %d is dressed like %s: %zu pieces on, %zu of its own look off", item_id, lead.c_str(), dress.size(),
+            undress.size());
+  return true;
+}
+
+// --- the store a C Actor is dressed in ------------------------------------------------------------------
+
+// An actor's ped back from the store onto where the film has it at the playhead, now rather than at the next KeepCast:
+// a take started from the store (no KeepCast runs while it is recorded) and a film held in the middle of a walk
+// (KeepCast leaves a walking actor where the game has it) would leave it at the store. With g_mutex held.
+void BackFromStoreLocked(int item_id) {
+  const auto lease = g_leases.find(item_id);
+  if (lease == g_leases.end()) return;
+  Lease& held = lease->second;
+  held.at_store = false;
+  const Item* item = ActorItem(item_id);
+  if (!item || !item->marked) return;
+  const Standing stands = StandingOf(*item);
+  actors::Move(held.actor, stands.place, stands.heading);
+  std::memcpy(held.mark, stands.place, sizeof(held.mark));
+  held.heading = stands.heading;
+  held.placed = true;
+  held.loose = false;
+  held.landing = false;
+  held.act_told = false;
+}
+
+// The actor at the store, or on its way there, goes back to the set: its ped onto its mark, the camera (with
+// `camera`) where it was before the trip. `why`, when it was not asked for. With g_mutex held.
+void StoreBackLocked(const std::string& why, bool camera) {
+  if (g_store.item == 0) return;
+  BackFromStoreLocked(g_store.item);
+  if (camera && g_store.back_kept && fly::Get().flying) fly::Place(g_store.back_position, g_store.back_angles, g_store.back_fov);
+  if (g_store.back_looking && g_doc) g_doc->SetLookingThrough(true);
+  log::Line("store: actor %d is back on the set%s%s", g_store.item, why.empty() ? "" : ": ", why.c_str());
+  const Item* item = ActorItem(g_store.item);
+  StoreTrip after;
+  if (!why.empty()) after.note = Sentence((item ? item->name : std::string("The actor")) + " is back on the set: " + why);
+  g_store = after;
+}
+
+// On the script thread, before KeepCast: the store's floor found under the actor's place in it, the camera to it, and
+// what the actor played on the set stopped there. The trip ends when the film plays or a video is made; a still is
+// taken of the store as the camera sees it, the actor in it.
+void KeepStore() {
+  if (g_store.item == 0) return;
+  const Item* item = ActorItem(g_store.item);
+  if (!item || !item->custom) {
+    StoreBackLocked("it is no C Actor of the film's now", true);
+    return;
+  }
+  if (g_doc->playing() || g_exporting.load(std::memory_order_acquire)) {
+    StoreBackLocked(g_doc->playing() ? "the film plays" : "a video is made", true);
+    return;
+  }
+  const ULONGLONG now = GetTickCount64();
+  const auto lease = g_leases.find(g_store.item);
+  actors::Actor actor;
+  const bool there = lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there;
+  if (!g_store.floor_known) {
+    ++g_store.ticks;
+    if (g_store.ticks % 10 == 1) game::LoadCollisionAt(kStoreFeet);
+    const float from[3] = {kStoreFeet[0], kStoreFeet[1] + kStoreFloorAbove, kStoreFeet[2]};
+    const float to[3] = {kStoreFeet[0], kStoreFeet[1] - kStoreFloorBelow, kStoreFeet[2]};
+    float hit[3] = {};
+    if (game::Probe(from, to, hit, there ? actor.ped : natives::Entity{}, game::kProbeStanding)) {
+      g_store.floor_known = true;
+      g_store.feet[0] = kStoreFeet[0];
+      g_store.feet[1] = hit[1];
+      g_store.feet[2] = kStoreFeet[2];
+      g_store.heading = kStoreHeading;
+      const DressCamera view = DressCameraFor(g_store.feet, g_store.heading, DressView::Body, kStoreCameraSide);
+      if (fly::Get().flying) fly::Place(view.position, view.angles, view.fov);
+      g_store.note = Sentence(item->name + " is at " + kStoreName);
+      log::Line("store: actor %d is at %s, its floor at %.2f (%llu ticks)", g_store.item, kStoreName, hit[1],
+                static_cast<unsigned long long>(g_store.ticks));
+    } else if (now - g_store.since > kStoreGivesUpMs) {
+      StoreBackLocked(std::string("no floor was found in ") + kStoreName, true);
+    }
+    return;
+  }
+  // There: what it played on the set ends, and it stands to be dressed.
+  if (!g_store.stopped && there && lease->second.at_store) {
+    scenes::Stop(actor.ped);
+    g_store.stopped = true;
+  }
+}
+
+// Takes the actor `item_id` to the store (Host::GoToStore), or (go false) back to the set. With g_mutex held.
+bool GoToStoreLocked(int item_id, bool go, std::string* error) {
+  if (!go) {
+    if (g_store.item != 0) StoreBackLocked(std::string(), true);
+    return true;
+  }
+  const Item* item = ActorItem(item_id);
+  if (!item) {
+    *error = "The film has no actor " + std::to_string(item_id);
+    return false;
+  }
+  if (!item->custom) {
+    *error = "Only a C Actor is dressed in the store";
+    return false;
+  }
+  if (!fly::Get().flying) {
+    *error = "Turn the director's camera on to go to the store";
+    return false;
+  }
+  if (g_taking) {
+    *error = "Not while a take is recorded";
+    return false;
+  }
+  if (g_doc->playing()) {
+    *error = "Stop the film to go to the store";
+    return false;
+  }
+  if (g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire)) {
+    *error = "Not while a still or a video is made";
+    return false;
+  }
+  const auto lease = g_leases.find(item_id);
+  actors::Actor actor;
+  if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
+    *error = item->name + " has no person in the game yet";
+    return false;
+  }
+  const Lease& held = lease->second;
+  if (held.ride != Lease::Ride::None || held.put_away) {
+    *error = item->name + " sits in a vehicle at the playhead";
+    return false;
+  }
+  if (held.dead) {
+    *error = item->name + " lies dead at the playhead";
+    return false;
+  }
+  if (held.fighting || !held.act.empty()) {
+    *error = item->name + " is in a fight or an act at the playhead";
+    return false;
+  }
+  if (g_store.item == item_id) return true;
+  if (g_store.item != 0) {
+    // Another is there: it goes back to the set and this one comes; the camera goes back, later, to where it was
+    // before the first.
+    BackFromStoreLocked(g_store.item);
+    log::Line("store: actor %d goes back to the set, actor %d comes", g_store.item, item_id);
+  } else {
+    const fly::State before = fly::Get();
+    g_store = StoreTrip{};
+    g_store.back_kept = true;
+    std::memcpy(g_store.back_position, before.position, sizeof(g_store.back_position));
+    g_store.back_angles[0] = before.yaw;
+    g_store.back_angles[1] = before.pitch;
+    g_store.back_angles[2] = before.roll;
+    g_store.back_fov = before.fov;
+    g_store.back_looking = g_doc->looking_through();
+  }
+  g_store.item = item_id;
+  g_store.since = GetTickCount64();
+  g_store.ticks = 0;
+  g_store.stopped = false;
+  g_store.note = Sentence(item->name + " goes to " + kStoreName);
+  // The person looks at it now, near the camera: pieces given up on the set are asked for again.
+  lease->second.dressed.retries = 0;
+  RetryGivenUp(&lease->second.dressed);
+  g_doc->SetLookingThrough(false);
+  // The camera goes first: the store's ground streams in around it, and the floor is found under it (KeepStore).
+  const DressCamera view = DressCameraFor(g_store.floor_known ? g_store.feet : kStoreFeet, g_store.heading, DressView::Body, kStoreCameraSide);
+  fly::Place(view.position, view.angles, view.fov);
+  log::Line("store: actor %d goes to %s", item_id, kStoreName);
+  return true;
+}
+
+ui::StoreNow StoreStateLocked() {
+  ui::StoreNow now;
+  now.can = g_wardrobe != nullptr && script_tick::Get().hooked;
+  now.at_store = g_store.item != 0 && g_store.floor_known;
+  now.going = g_store.item != 0 && !g_store.floor_known;
+  now.item = g_store.item;
+  now.name = kStoreName;
+  now.note = g_store.note;
+  return now;
+}
+
+// The camera to a part of the actor `item_id` (Host::FrameDress), where its ped stands now. With g_mutex held.
+bool FrameDressLocked(int item_id, DressView view) {
+  if (!fly::Get().flying) return false;
+  // On its way to the store the camera is there already, for the store's ground to stream in (KeepStore).
+  if (g_store.item == item_id && !g_store.floor_known) return false;
+  const auto lease = g_leases.find(item_id);
+  actors::Actor actor;
+  if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) return false;
+  // The free camera is moved: the film's camera is no longer looked through (a key made now would be the store's).
+  if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+  const bool stored = lease->second.at_store && g_store.item == item_id && g_store.floor_known;
+  const float* feet = stored ? g_store.feet : actor.position;
+  const float heading = stored ? g_store.heading : lease->second.placed ? lease->second.heading : actor.heading;
+  const DressCamera camera = DressCameraFor(feet, heading, view, stored ? kStoreCameraSide : 0.25f);
+  fly::Place(camera.position, camera.angles, camera.fov);
+  return true;
+}
 
 class GtaHost : public ui::Host {
  public:
@@ -1847,6 +2984,15 @@ class GtaHost : public ui::Host {
   ui::FilmVehicleNow FilmVehicle(int item) const override { return FilmVehicleOf(item); }
   bool CanCustomise() const override { return !vehicles::Kinds().empty() && mod_shop::Can(nullptr); }
   VehicleShopPtr ShopOf(int item) const override { return ShopOfLocked(item); }
+  // C Actors (core/dress.h): their peds dressed piece by piece by the game's own MetaPed routines (plugin/wardrobe.h,
+  // KeepWardrobe), in the store (KeepStore) or on the set.
+  bool CanDress() const override { return g_wardrobe != nullptr && wardrobe::Ready(nullptr); }
+  WardrobePtr Wardrobe() const override { return g_wardrobe; }
+  ui::WardrobeNowPtr WardrobeOf(int item) const override { return WardrobeOfLocked(item); }
+  bool FrameDress(int item, DressView view) override { return FrameDressLocked(item, view); }
+  bool GoToStore(int item, bool go, std::string* error) override { return GoToStoreLocked(item, go, error); }
+  ui::StoreNow StoreState() const override { return StoreStateLocked(); }
+  bool DressLikeLead(int item, std::string* error) override { return DressLikeLeadLocked(item, error); }
   void RemakeVehicle(int item) override { ++g_vehicle_takes[item]; }
   // Drives drawn on the ground: the game's own physics carry the vehicle along the baked track (KeepDrives,
   // vehicles::TakeAlong), so its wheels turn.
@@ -1951,6 +3097,19 @@ class GtaHost : public ui::Host {
 
   std::vector<ui::SoldierKind> SoldierKinds() const override {
     std::vector<ui::SoldierKind> out;
+    // The C Actor first: a plain person dressed in the store.
+    ui::SoldierKind custom;
+    custom.id = ui::kCustomActorKind;
+    custom.name = kCustomActorShown;
+    custom.kit = ui::kCustomActorModel;
+    custom.group = "Custom";
+    // Only while it can be dressed: without the wardrobe (a fault switched it off, the plugin leaving) it would be
+    // the plain person, named a C Actor.
+    custom.ready = CanDress();
+    if (g_doc) {
+      for (const Item& item : g_doc->shot().items) custom.in_film += item.kind == ItemKind::Actor && item.custom ? 1 : 0;
+    }
+    out.push_back(std::move(custom));
     for (const cast_list::Kind& kind : cast_list::Offered()) {
       ui::SoldierKind one;
       one.id = kind.id;
@@ -1960,7 +3119,7 @@ class GtaHost : public ui::Host {
       one.ready = true;
       if (g_doc) {
         for (const Item& item : g_doc->shot().items) {
-          one.in_film += item.kind == ItemKind::Actor && item.kit == kind.model ? 1 : 0;
+          one.in_film += item.kind == ItemKind::Actor && item.kit == kind.model && !item.custom ? 1 : 0;
         }
       }
       out.push_back(std::move(one));
@@ -1969,8 +3128,12 @@ class GtaHost : public ui::Host {
   }
 
   bool MakeSoldier(uint64_t kind, const float place[3], float heading, bool grounded, std::string* error) override {
+    // A C Actor is a ped of its plain person, named and dressed as one when the editor makes the actor of it.
+    const bool custom = kind == ui::kCustomActorKind;
     cast_list::Kind found;
-    if (!cast_list::Find(kind, &found)) {
+    if (custom) {
+      found.model = ui::kCustomActorModel;
+    } else if (!cast_list::Find(kind, &found)) {
       *error = "Choose an actor from the list";
       return false;
     }
@@ -1989,6 +3152,7 @@ class GtaHost : public ui::Host {
     g_make = Make{};
     g_make.active = true;
     g_make.ui = true;
+    g_make.custom = custom;
     g_make.serial = now.serial;
     return true;
   }
@@ -2173,6 +3337,9 @@ constexpr float kRevealStep = 1.0f / 30.0f;
 float g_reveal_left = 0;       // of the world's time still to run for things just made
 uint32_t g_made_seen = 0;      // spawn's count of entities made, when last looked at
 bool g_made_known = false;
+uint64_t g_heights_seen = 0;   // actors::HeightChanges when last looked at
+bool g_heights_known = false;
+constexpr float kSettleSeconds = 0.5f;   // of the world's time for a ped put at another height
 // `film idle run`: the world runs while the film stands, as it did before 2026-12-17 (core/world_time.h).
 std::atomic<bool> g_idle_world_runs{false};
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
@@ -2193,6 +3360,8 @@ bool PreviewRuns() {
     // An act of the film's (a clip) is the film's: it stands with it.
     if ((lease.scene_hand != 0 && lease.scene_film == 0) || (!lease.act.empty() && !lease.act_film)) return true;
   }
+  // On the way to the store: its ground streams in around the camera (KeepStore).
+  if (g_store.item != 0 && !g_store.floor_known) return true;
   return travel::Get().going;
 }
 
@@ -2232,6 +3401,13 @@ void KeepWorld(float seconds) {
   }
   g_made_seen = made;
   g_made_known = true;
+  // A ped put higher or lower while the world stands is drawn at its old height until the world's time runs: half a
+  // metre up, the body stayed on the ground and its clothes stretched; at the store a C Actor's legs were in the floor
+  // (2026-12-17). The world runs a moment and it stands where it was put.
+  const uint64_t heights = actors::HeightChanges();
+  if (g_heights_known && heights != g_heights_seen && stands) RunTheWorldFor(kSettleSeconds, "an actor put at another height settles there");
+  g_heights_seen = heights;
+  g_heights_known = true;
   if (!stands) g_reveal_left = 0;
   float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
   float revealed = 0;
@@ -2428,7 +3604,7 @@ void KeepActs() {
       }
       continue;
     }
-    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None) continue;
+    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None || lease.at_store) continue;
     const DuoAct* act = FindDuoAct(lease.act);
     actors::Actor partner;
     const Lease& other = g_leases[lease.act_partner];
@@ -2525,6 +3701,8 @@ void KeepSeats() {
       }
       LeaveSeat(&lease);
     }
+    // Dressed in the store (KeepStore), it stands there: the ride is the set's, for when it is back.
+    if (lease.at_store) continue;
     // The ride that matters now (core/ride.h RideNear): the one it is in, else the last it got out of, else
     // its first.
     Ride ride_now;
@@ -2744,8 +3922,8 @@ void KeepWalks() {
     // In an act with another (KeepActs) it is not walked, nor while it fights in an aim or lies dead (KeepGuns).
     if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
     if (lease->second.fighting || lease->second.dead) return 0;
-    // Nor in a vehicle's seat, or getting into it (KeepSeats).
-    if (lease->second.ride != Lease::Ride::None || lease->second.put_away) return 0;
+    // Nor in a vehicle's seat, or getting into it (KeepSeats), nor while it is dressed in the store (KeepStore).
+    if (lease->second.ride != Lease::Ride::None || lease->second.put_away || lease->second.at_store) return 0;
     return lease->second.actor;
   };
   // A take goes as fast as the person went a moment later (a ped takes about that long to answer a new speed: asked
@@ -2949,7 +4127,7 @@ void KeepGuns() {
     }
     const GunAim* now = aim >= 0 ? &item->gun.aims[static_cast<size_t>(aim)] : nullptr;
     const natives::Entity target = now && now->target > 0 ? LivingPed(now->target) : natives::Entity{};
-    bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty();
+    bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store;
     if (fight && !lease.fighting) {
       // Only an aim the person stood for (and, begun ahead, stood still for until it).
       const WalkRestart restart = RestartNow(*item);
@@ -3127,9 +4305,9 @@ void KeepScenes() {
     // In an act with another the ped is the game's: a scene begins anew once the act is over.
     // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
     // And in a vehicle's seat (KeepSeats): a scene begins when it is on its feet again.
-    // And while it fights in an aim, or lies dead (KeepGuns).
+    // And while it fights in an aim, or lies dead (KeepGuns), or is dressed in the store (KeepStore).
     if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
-        lease.fighting || lease.dead) {
+        lease.fighting || lease.dead || lease.at_store) {
       lease.scene_told = 0;
       lease.scene_start = SceneStart{};
       lease.scene_seated = false;
@@ -3588,8 +4766,10 @@ void Tick(float seconds) {
     KeepWalks();
   }
   KeepGuns();
+  KeepStore();
   KeepCast();
   KeepOutfits();
+  KeepWardrobe();
   KeepActs();
   KeepScenes();
   KeepArms();
@@ -5137,6 +6317,7 @@ void Init() {
   script_tick::AddFrame(&TakeOutLeftBehind);
   ReadLeftBehind();
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_wardrobe) g_wardrobe = LoadWardrobe();
   Ensure();
   g_carry_watch.Came(SteadySeconds());
   CarryFilmIn();
@@ -5183,6 +6364,9 @@ void Shutdown() {
   if (g_kept_thread.joinable()) g_kept_thread.join();
   g_leases.clear();
   g_make = Make{};
+  g_store = StoreTrip{};
+  g_dressed.clear();   // the wardrobe drops its own on Shutdown
+  g_dress_remakes.clear();
 }
 
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error) {
@@ -5239,6 +6423,8 @@ void FlightEnded(bool for_a_recording) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_doc) g_doc->Stop();
+    // Without the director's camera there is no store to show: an actor there goes back onto its mark.
+    StoreBackLocked(for_a_recording ? "a take is recorded" : "the director's camera is off", false);
   }
   // The world at its own speed and the player drawn again, on the game's script thread.
   std::string ignored;
@@ -5317,6 +6503,7 @@ void RecordingStarted() {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   g_doc->Stop();
+  StoreBackLocked("a take is recorded", false);   // the people are the recorder's: none of them is in the store
   // Whose take it is, and where on the timeline it begins.
   const bool asked = g_take_asked != 0 && std::chrono::steady_clock::now() - g_take_asked_at < kTakeAskedFor;
   g_take_actor = asked && ActorItem(g_take_asked) ? g_take_asked : 0;
@@ -5846,7 +7033,8 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
   RecordedDriver driver;
   driver.kit = PersonModel();
   const Item* stood_in = ActorItem(g_recorded_actor);
-  driver.item = stood_in && stood_in->kit == driver.kit ? g_recorded_actor : 0;
+  // Never a C Actor, though its person be of the character's model: the recording's outfit would go over its clothes.
+  driver.item = stood_in && stood_in->kit == driver.kit && !stood_in->custom ? g_recorded_actor : 0;
   driver.name = driver.item ? std::string() : FreeActorName(g_doc->shot());
   driver.detail = cast_list::ShownName(driver.kit);
   const Recorded made = AddRecordedDrive(g_doc.get(), item, kind->path, title, kind->version, recording, MeasuredGaits(), &driver);
@@ -5886,7 +7074,8 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::
   recording.views = PlayerViewOf(played, first);
   recording.gun = GunOf(played, first);
   const Item* had = ActorItem(g_recorded_actor);
-  const int item = had && had->kit == model ? g_recorded_actor : 0;
+  // Never a C Actor (its clothes are its own): a new actor walks the recording.
+  const int item = had && had->kit == model && !had->custom ? g_recorded_actor : 0;
   const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
                                         cast_list::ShownName(model), recording, MeasuredGaits());
   if (!made.item) {
@@ -7075,6 +8264,271 @@ bool RemoveActor(int item, std::string* error) {
                     shot->items.end());
   KeepCast();
   return true;
+}
+
+// --- C Actors --------------------------------------------------------------------------------------------
+
+namespace {
+
+}  // namespace
+
+WardrobePtr Wardrobe() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_wardrobe;
+}
+
+bool CanDress(std::string* why) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_wardrobe) {
+    *why = "the plugin carries no wardrobe (data/wardrobe.txt)";
+    return false;
+  }
+  return wardrobe::Ready(why);
+}
+
+bool DressOf(int item, DressNow* out, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = ActorItem(item);
+  if (!found) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  out->name = found->name;
+  out->custom = found->custom;
+  out->kit = found->kit;
+  out->outfit = found->outfit;
+  out->dress = found->dress;
+  out->undress = found->undress;
+  out->now = WardrobeOfLocked(item);
+  return true;
+}
+
+bool WearPiece(int item, uint32_t piece_item, uint32_t pack, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = CustomActorItem(item, error);
+  if (!found) return false;
+  const WardrobeData& book = *g_wardrobe;
+  const WardrobePiece* piece = FindPiece(book, piece_item, pack);
+  if (!piece) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "the wardrobe has no piece %08X:%08X", piece_item, pack);
+    *error = text;
+    return false;
+  }
+  const DressPiece wanted{piece->item, piece->pack};
+  if (std::find(found->dress.begin(), found->dress.end(), wanted) != found->dress.end()) return true;
+  // A piece that goes on with another (an animal costume's head with its body) goes on with it.
+  const WardrobePiece* with = piece->with_item != 0 ? FindPiece(book, piece->with_item, piece->with_pack) : nullptr;
+  if (Item* edit = g_doc->EditItem(item, "Dress " + found->name + " in " + PieceName(book, *piece))) {
+    edit->dress = WithPiece(book, edit->dress, wanted, &edit->undress);
+    if (with) edit->dress = WithPiece(book, edit->dress, DressPiece{with->item, with->pack}, &edit->undress);
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
+bool TakeOffPiece(int item, uint32_t piece_item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = CustomActorItem(item, error);
+  if (!found) return false;
+  const WardrobeData& book = *g_wardrobe;
+  const std::string name = found->name;
+  // A piece of the list: off the list (each of its packs).
+  const bool listed = std::any_of(found->dress.begin(), found->dress.end(), [&](const DressPiece& one) { return one.item == piece_item; });
+  if (listed) {
+    const auto first = std::find_if(found->dress.begin(), found->dress.end(), [&](const DressPiece& one) { return one.item == piece_item; });
+    const WardrobePiece* piece = FindPiece(book, *first);
+    const std::string piece_name = piece ? PieceName(book, *piece) : ItemName(book, piece_item);
+    if (Item* edit = g_doc->EditItem(item, "Take " + piece_name + " off " + name)) {
+      std::vector<DressPiece> kept;
+      for (const DressPiece& one : edit->dress) {
+        if (one.item != piece_item) kept.push_back(one);
+      }
+      edit->dress = std::move(kept);
+    }
+    g_doc->EndGesture();
+    return true;
+  }
+  if (std::find(found->undress.begin(), found->undress.end(), piece_item) != found->undress.end()) return true;
+  // A piece of its person's own look, as its ped was last read: into the list of what is taken off. Hair is never
+  // just taken off (the ped would be left bald): another hairstyle takes its place.
+  const auto lease = g_leases.find(item);
+  const wardrobe::Worn* on = nullptr;
+  if (lease != g_leases.end()) {
+    for (const wardrobe::Worn& one : lease->second.dressed.worn) {
+      if (one.item == piece_item) on = &one;
+    }
+  }
+  if (!on) {
+    *error = name + " does not wear " + ItemName(book, piece_item) + " (as its person was last read)";
+    return false;
+  }
+  if (HairWorn(*on)) {
+    *error = "hair changes with another hairstyle: it is not just taken off";
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Take " + ItemName(book, piece_item) + " off " + name)) {
+    edit->undress = WithUndressed(edit->undress, piece_item);
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
+bool PutBackPiece(int item, uint32_t piece_item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = CustomActorItem(item, error);
+  if (!found) return false;
+  const WardrobeData& book = *g_wardrobe;
+  if (std::find(found->undress.begin(), found->undress.end(), piece_item) == found->undress.end()) {
+    *error = ItemName(book, piece_item) + " was not taken off " + found->name;
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, "Put " + ItemName(book, piece_item) + " back on " + found->name)) {
+    edit->undress = WithoutUndressed(edit->undress, piece_item);
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
+bool ClearDress(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = CustomActorItem(item, error);
+  if (!found) return false;
+  if (found->dress.empty() && found->undress.empty()) return true;
+  if (Item* edit = g_doc->EditItem(item, "Reset " + found->name + "'s clothes")) {
+    edit->dress.clear();
+    edit->undress.clear();
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
+bool DressLikeLead(int item, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  return DressLikeLeadLocked(item, error);
+}
+
+LeadNow LeadWears() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  LeadNow now;
+  now.name = g_lead.name;
+  now.male = g_lead.male;
+  if (!g_wardrobe) return now;
+  const WardrobeData& book = *g_wardrobe;
+  for (const wardrobe::Worn& on : g_lead.worn) {
+    if (IsBodyCategory(on.category)) continue;
+    LeadNow::Piece one;
+    one.item = on.item;
+    one.hair = HairWorn(on);
+    if (const WardrobePiece* piece = PieceWornAs(book, on)) {
+      one.known = true;
+      one.piece = DressPiece{piece->item, piece->pack};
+      one.name = PieceName(book, *piece);
+    } else {
+      one.name = ItemName(book, on.item);
+    }
+    now.pieces.push_back(std::move(one));
+  }
+  return now;
+}
+
+bool SetCustom(int item, bool custom, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* found = ActorItem(item);
+  if (!found) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  if (found->custom == custom) return true;
+  if (custom && !g_wardrobe) {
+    *error = "the plugin carries no wardrobe";
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(item, custom ? "Make " + found->name + " a C Actor" : "Make " + found->name + " an ordinary actor")) {
+    edit->custom = custom;
+    // An ordinary actor wears its look: its ped is put back in it (KeepWardrobe).
+    if (!custom) {
+      edit->dress.clear();
+      edit->undress.clear();
+    }
+  }
+  g_doc->EndGesture();
+  return true;
+}
+
+bool FrameDress(int item, DressView view, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(item)) {
+    *error = "the film has no actor " + std::to_string(item);
+    return false;
+  }
+  if (!fly::Get().flying) {
+    *error = "the director's camera is off (freecam on)";
+    return false;
+  }
+  if (!FrameDressLocked(item, view)) {
+    *error = "actor " + std::to_string(item) + " has no ped in the game now";
+    return false;
+  }
+  return true;
+}
+
+bool GoToStore(int item, bool go, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!GoToStoreLocked(item, go, error)) return false;
+  KeepCast();
+  return true;
+}
+
+ui::StoreNow StoreState() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return StoreStateLocked();
+}
+
+int AddCustomActor(const std::string& model, const float place[3], float degrees, std::string* error) {
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(place[i])) {
+      *error = "the place is not a place";
+      return 0;
+    }
+  }
+  if (model.empty() || !std::isfinite(degrees)) {
+    *error = "which model, and facing where?";
+    return 0;
+  }
+  cast_list::Kind kind;
+  cast_list::FindModel(model, &kind);   // a model the list lacks is tried all the same
+  if (kind.model.empty()) kind.model = model;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!g_wardrobe) {
+    *error = "the plugin carries no wardrobe";
+    return 0;
+  }
+  Document& doc = *g_doc;
+  constexpr char kGesture[] = "add-c-actor";
+  const int id = doc.AddItem(ItemKind::Actor, FreeCustomName(doc.shot()), kGesture, false);
+  if (Item* item = doc.EditItem(id, "Add C Actor", kGesture)) {
+    item->kit = kind.model;
+    item->detail = kind.name.empty() ? kind.model : kind.name;
+    item->custom = true;
+    for (int i = 0; i < 3; ++i) item->position[i] = place[i];
+    item->marked = true;
+    item->heading = degrees;
+    item->faced = true;
+  }
+  doc.EndGesture();
+  KeepCast();
+  return id;
 }
 
 }  // namespace gta6d::director

@@ -150,7 +150,7 @@ void DirectorUi::DrawActorMenu() {
     }
   }
   NoteBox("menu:perform");
-  MenuAction("draw-walk", walk_actor_ == id ? "Stop drawing his walk" : "Draw a walk", walk_actor_ == id);
+  MenuAction("draw-walk", walk_actor_ == id ? "Stop drawing the walk" : "Draw a walk", walk_actor_ == id);
   NoteBox("menu:walk");
   MenuAction("record-take", "Record a take", false, host_->CanRecord());
   NoteBox("menu:take");
@@ -167,7 +167,7 @@ void DirectorUi::DrawActorMenu() {
   {
     const Action* copy = FindAction("copy-performances");
     const std::string keys = copy ? ShortcutText(*copy) : std::string();
-    if (MenuRow("Copy his performances", keys.empty() ? nullptr : keys.c_str(), false, !actor.clips.empty())) {
+    if (MenuRow("Copy the performances", keys.empty() ? nullptr : keys.c_str(), false, !actor.clips.empty())) {
       CopyPerformances(id, true);
     }
     NoteBox("menu:copy");
@@ -189,7 +189,8 @@ void DirectorUi::DrawActorMenu() {
     if (recast_kinds_.empty()) MenuRow("No kinds of people read yet", nullptr, false, false);
     for (size_t i = 0; i < recast_kinds_.size(); ++i) {
       const SoldierKind& kind = recast_kinds_[i];
-      const bool his = !actor.kit.empty() && kind.kit == actor.kit;
+      // The C Actor's kind is a plain person's model too: it is the actor's own only while the actor is a C Actor.
+      const bool his = !actor.kit.empty() && kind.kit == actor.kit && (kind.id == kCustomActorKind) == actor.custom;
       ImGui::PushID(static_cast<int>(i));
       if (MenuRow(kind.name.c_str(), nullptr, his, kind.ready || his) && !his) RecastActor(id, kind);
       NoteBox("recast:" + std::to_string(i));
@@ -239,7 +240,7 @@ void DirectorUi::DuplicateActors() {
   }
   if (ids.empty() && ShownActor() != 0) ids.push_back(ShownActor());
   if (ids.empty()) {
-    Notify("Add an actor first: his copy is set down beside him.", 2);
+    Notify("Add an actor first: the copy is set down beside the actor.", 2);
     return;
   }
   // The ones that can be copied: of a kind (one of the level's own soldiers is never made again),
@@ -251,14 +252,14 @@ void DirectorUi::DuplicateActors() {
     if (!found) continue;
     Item source = *found;
     if (source.kit.empty()) {
-      refused = source.name + " is one of the game's own people: a copy needs a kind of person. Recast him "
-                              "first (right-click him), or add an actor with +.";
+      refused = source.name + " is one of the game's own people: a copy needs a kind of person. Recast " + source.name +
+                " first (right-click " + source.name + "), or add an actor with +.";
       continue;
     }
     if (!source.marked) {
       float feet[3];
       if (!ActorFeet(source, feet)) {
-        refused = source.name + " stands nowhere yet: drag him in the picture first.";
+        refused = source.name + " stands nowhere yet: drag " + source.name + " in the picture first.";
         continue;
       }
       for (int i = 0; i < 3; ++i) source.position[i] = feet[i];
@@ -277,7 +278,8 @@ void DirectorUi::DuplicateActors() {
     Item copy = CopyOfActor(source, BesideOffset(source));
     float floor = 0;
     if (FloorUnder(copy.position, &floor)) copy.position[1] = floor;   // beside him, on the floor there
-    copy.name = FreeActorName(doc_->shot());
+    // A copy of a C Actor is one too, in the same clothes (its lists come with it): named as one.
+    copy.name = copy.custom ? FreeCustomActorName(doc_->shot()) : FreeActorName(doc_->shot());
     made.push_back(doc_->AddCopy(copy, label, "duplicate-actors"));
   }
   doc_->EndGesture();
@@ -292,7 +294,8 @@ void DirectorUi::DuplicateActors() {
   panels_.right = true;
   const Item* first = ActorIn(doc_->shot(), made.front());
   Notify(made.size() == 1 && first
-             ? first->name + " is a copy of " + sources.front().name + ", beside him: his person is made on that mark."
+             ? first->name + " is a copy of " + sources.front().name + ", beside " + sources.front().name + ": " + first->name +
+                   "'s person is made on that mark."
              : std::to_string(made.size()) + " copies, each beside the one it copies. Ctrl+Z takes them away.",
          1);
   if (!refused.empty()) Notify(refused, 2);
@@ -350,7 +353,7 @@ void DirectorUi::PastePerformances(int item_id) {
   if (id == 0) id = picks_.size() == 1 ? *picks_.begin() : ShownActor();
   const Item* actor = ActorIn(doc_->shot(), id);
   if (!actor) {
-    Notify("Add an actor first: the performances go on his track.", 2);
+    Notify("Add an actor first: the performances go on the actor's track.", 2);
     return;
   }
   const int fps = std::max(1, doc_->film().fps);
@@ -391,7 +394,7 @@ void DirectorUi::PastePerformances(int item_id) {
            1);
   } else {
     Notify("Pasted " + std::to_string(count) + " of " + std::to_string(copied_clips_.size()) + " on " + name +
-               ": the others found no room on his track.",
+               ": the others found no room on " + name + "'s track.",
            2);
   }
 }
@@ -508,7 +511,7 @@ void DirectorUi::DrawActorTime() {
         }
       }
     }
-    const std::string where = first < 0 ? std::string("He does nothing on the timeline yet.")
+    const std::string where = first < 0 ? name + " does nothing on the timeline yet."
                                         : "Begins at " + FormatTimecode(first, fps) + ". Each change is one undo step.";
     DrawTextFit(list, fonts_.caption, ImVec2(content.x, row_y + px(40)), content.w, color::kTextFaint, where);
   }
@@ -519,19 +522,28 @@ void DirectorUi::DrawActorTime() {
 
 void DirectorUi::RecastActor(int item_id, const SoldierKind& kind) {
   const Item* actor = ActorIn(doc_->shot(), item_id);
-  if (!actor || kind.kit.empty() || actor->kit == kind.kit) return;
+  // Recast as the C Actor, it is one from then on, dressed in the store (wardrobe_ui.cpp), even when the game's person
+  // it was is the C Actor's own model; recast as any other kind, it is dressed as the game dresses that one.
+  const bool custom = kind.id == kCustomActorKind;
+  if (!actor || kind.kit.empty() || (actor->kit == kind.kit && actor->custom == custom)) return;
   // The keeper makes a soldier only for an actor with a mark: one who has none gets one where his
   // soldier stands.
   float feet[3];
   const bool marked = actor->marked;
   if (!marked && !ActorFeet(*actor, feet)) {
-    Notify(actor->name + " stands nowhere yet: drag him in the picture first.", 2);
+    Notify(actor->name + " stands nowhere yet: drag " + actor->name + " in the picture first.", 2);
     return;
   }
   const std::string name = actor->name;
   if (Item* edit = doc_->EditItem(item_id, "Recast actor")) {
     edit->kit = kind.kit;
     edit->outfit = 0;   // another model's looks: the new one keeps its own first look (core/first_look.h)
+    edit->custom = custom;
+    if (!custom) {
+      // The store's clothes were the C Actor's: the game's person wears its own.
+      edit->dress.clear();
+      edit->undress.clear();
+    }
     if (!marked) {
       for (int i = 0; i < 3; ++i) edit->position[i] = feet[i];
       edit->marked = true;
@@ -540,7 +552,12 @@ void DirectorUi::RecastActor(int item_id, const SoldierKind& kind) {
   host_->LetGoOfSoldier(item_id);
   host_->MarksChanged();
   actors_ = host_->Actors();
-  Notify(name + " is played by a new " + kind.name + ": his mark, his performances and his walks stay his.", 1);
+  if (custom && host_->CanDress()) {
+    Notify(name + " is a C Actor now: its mark, its performances and its walks stay its own. Dress it in the store.", 1);
+    OpenWardrobe(item_id);
+    return;
+  }
+  Notify(name + " is played by a new " + kind.name + ": " + name + "'s mark, performances and walks stay as they were.", 1);
 }
 
 // --- poses ---------------------------------------------------------------------------------------
@@ -670,7 +687,7 @@ void DirectorUi::DrawKeepPose() {
 void DirectorUi::PutPose(const Pose& pose, int item_id) {
   const Item* actor = item_id != 0 ? ActorIn(doc_->shot(), item_id) : BrowserActor(nullptr);
   if (!actor) {
-    Notify("Add an actor first: the pose goes on his track.", 2);
+    Notify("Add an actor first: the pose goes on the actor's track.", 2);
     return;
   }
   const std::string absent = ClipAbsence(pose.clip);

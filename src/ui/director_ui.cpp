@@ -293,7 +293,7 @@ void DirectorUi::BuildActions() {
         if (walk_gait_ == Gait::Crouch && !host_->CanCrouchWalk()) walk_gait_ = NextGait(walk_gait_);
       });
   // actor_menu.cpp: copies of actors and of what they do.
-  add("duplicate-actor", "Duplicate the picked actor beside him", "Actor", ImGuiKey_D, 1, false, [this] { DuplicateActors(); });
+  add("duplicate-actor", "Duplicate the picked actor: the copy stands beside the original", "Actor", ImGuiKey_D, 1, false, [this] { DuplicateActors(); });
   add("copy-performances", "Copy the picked performances", "Actor", ImGuiKey_C, 1, false,
       [this] { CopyPerformances(0, false); });
   add("paste-performances", "Paste performances on the actor at the playhead", "Actor", ImGuiKey_V, 1, false,
@@ -301,7 +301,7 @@ void DirectorUi::BuildActions() {
   add("shift-actor-time", "Move the actor's performances and walks in time", "Actor", ImGuiKey_None, 0, false, [this] {
     const int shown = picks_.size() == 1 ? *picks_.begin() : ShownActor();
     if (shown == 0) {
-      Notify("Add an actor first: what he does is moved in time.");
+      Notify("Add an actor first: what the actor does is moved in time.");
       return;
     }
     OpenActorTime(shown);
@@ -316,6 +316,33 @@ void DirectorUi::BuildActions() {
     }
     OpenActorMenu(shown, ImVec2(monitor_.x + monitor_.w * 0.5f, monitor_.y + monitor_.h * 0.5f));
   });
+  // wardrobe_ui.cpp: the store where a C Actor is dressed, by command as by its buttons. Each is for the actor the
+  // store is open for, else the picked or shown one.
+  add("wardrobe-open", "Dress the C Actor in the store", "Actor", ImGuiKey_None, 0, false, [this] {
+    const int shown = wardrobe_open_ ? wardrobe_item_ : picks_.size() == 1 ? *picks_.begin() : ShownActor();
+    if (shown == 0) {
+      Notify("Add a C Actor first: + and C Actor, then click the ground.", 2);
+      return;
+    }
+    OpenWardrobe(shown);
+  });
+  add("wardrobe-close", "Close the store", "Actor", ImGuiKey_None, 0, false, [this] { CloseWardrobe(); });
+  add("frame-body", "Store: show the whole of the C Actor", "Actor", ImGuiKey_None, 0, false,
+      [this] { FrameWardrobe(WardrobeActor(), DressView::Body, false); });
+  add("frame-head", "Store: show the C Actor's head", "Actor", ImGuiKey_None, 0, false,
+      [this] { FrameWardrobe(WardrobeActor(), DressView::Head, false); });
+  add("frame-top", "Store: show the C Actor's top", "Actor", ImGuiKey_None, 0, false,
+      [this] { FrameWardrobe(WardrobeActor(), DressView::Top, false); });
+  add("frame-legs", "Store: show the C Actor's legs", "Actor", ImGuiKey_None, 0, false,
+      [this] { FrameWardrobe(WardrobeActor(), DressView::Legs, false); });
+  add("frame-feet", "Store: show the C Actor's feet", "Actor", ImGuiKey_None, 0, false,
+      [this] { FrameWardrobe(WardrobeActor(), DressView::Feet, false); });
+  add("store-go", "Take the C Actor to the store", "Actor", ImGuiKey_None, 0, false,
+      [this] { StoreTrip(WardrobeActor(), true); });
+  add("store-back", "Bring the C Actor back from the store to its mark", "Actor", ImGuiKey_None, 0, false,
+      [this] { StoreTrip(WardrobeActor(), false); });
+  add("wardrobe-like-lead", "Store: dress the C Actor like the character you play", "Actor", ImGuiKey_None, 0, false,
+      [this] { DressLikeTheLead(WardrobeActor()); });
 
   // N plays and pauses the timeline, never the world. In the game the key is the watcher's (plugin/director.h
   // TogglePlay).
@@ -488,7 +515,7 @@ void DirectorUi::BuildActions() {
   add("guides", "Show or hide framing guides", "View", ImGuiKey_G, 0, false, [this] { guides_ = !guides_; });
   add("scene-arrows", "Show or hide the scenes that fit around an actor", "View", ImGuiKey_None, 0, false, [this] {
     fit_arrows_ = !fit_arrows_;
-    Notify(fit_arrows_ ? "A picked actor shows arrows to what his scenes can use: a wall, a car, a ledge..."
+    Notify(fit_arrows_ ? "A picked actor shows arrows to what the actor's scenes can use: a wall, a car, a ledge..."
                        : "No arrows around a picked actor.");
   });
   add("camera-monitor", "Pop out the camera monitor", "View", ImGuiKey_None, 0, false, [this] {
@@ -923,10 +950,19 @@ void DirectorUi::EndPlacing(bool keep) {
     doc_->EndGesture();
     if (!in_film()) return;
     std::string name;
+    bool custom = false;
     for (const Item& item : doc_->shot().items) {
-      if (item.id == item_id) name = item.name;
+      if (item.id != item_id) continue;
+      name = item.name;
+      custom = item.custom;
     }
     PickActor(item_id, false);
+    if (custom && host_->CanDress()) {
+      // A C Actor put down goes into the store, to be dressed (wardrobe_ui.cpp).
+      Notify(name + " is placed: dress it in the store. Drag it in the picture to move it, R turns it.", 1);
+      OpenWardrobe(item_id);
+      return;
+    }
     Notify(name + " is placed. Drag it in the picture to move it, R turns it.", 1);
     return;
   }
@@ -1064,7 +1100,8 @@ void DirectorUi::FollowNewSoldier() {
     host_->Recast();
     return;
   }
-  const int item = AddActorWith(now.soldier, now.name, new_place_, &new_degrees_, placing_kit_, placing_);
+  const int item = AddActorWith(now.soldier, now.name, new_place_, &new_degrees_, placing_kit_, placing_,
+                                placing_kind_ == kCustomActorKind);
   if (placing_) carrying_ = item;
 }
 
@@ -1080,8 +1117,9 @@ void DirectorUi::TakeActorFromLevel() {
 }
 
 int DirectorUi::AddActorWith(uint64_t soldier, const std::string& soldier_name, const float* place,
-                             const float* degrees, const std::string& kit, bool carried) {
-  const std::string name = FreeActorName(doc_->shot());   // core/actor_copy.h
+                             const float* degrees, const std::string& kit, bool carried, bool custom) {
+  // A C Actor is named apart from the game's people (wardrobe_ui.cpp): "C Actor 1", as + and the catalog say it.
+  const std::string name = custom ? FreeCustomActorName(doc_->shot()) : FreeActorName(doc_->shot());   // core/actor_copy.h
   // The add and the mark it gets where its soldier stands are one undo step (one gesture); a
   // carried one's goes on until it is put down. The selection stays on the camera it was on
   // (selecting would end the step).
@@ -1090,9 +1128,10 @@ int DirectorUi::AddActorWith(uint64_t soldier, const std::string& soldier_name, 
   host_->GiveSoldier(id, soldier);
   actors_ = host_->Actors();   // this frame's rows have it already
   const ActorInfo* info = ActorInfoOf(id);
-  if (info || place || !kit.empty()) {
+  if (info || place || !kit.empty() || custom) {
     if (Item* item = doc_->EditItem(id, "Add actor", gesture)) {
       item->kit = kit;   // one made for the film is made again of this kind where the film is opened
+      item->custom = custom;   // dressed piece by piece in the store, over its person's look
       if (info || place) {
         // Its mark is where it was asked to stand (a soldier just made may still be on his way
         // down to it), else where its soldier stands, on the floor under him.
@@ -1110,6 +1149,12 @@ int DirectorUi::AddActorWith(uint64_t soldier, const std::string& soldier_name, 
   if (carried) return id;
   doc_->EndGesture();
   PickActor(id, false);
+  if (custom && host_->CanDress()) {
+    // Straight into the store, as the game's own character creator opens on its new person.
+    Notify(name + " is made: dress it in the store.", 1);
+    OpenWardrobe(id);
+    return id;
+  }
   Notify(name + " is " + soldier_name + ".");
   return id;
 }
@@ -1659,8 +1704,8 @@ void DirectorUi::DrawActorsInPicture() {
       ImGui::SetMouseCursor(turning_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
       for (const Item& item : doc_->shot().items) {
         if (item.id != static_cast<int>(over)) continue;
-        Tooltip(item.name + (turning_ ? ": drag sideways to turn, Ctrl+click to pick more, right-click for his menu"
-                                      : ": drag to move, Ctrl+click to pick more, right-click for his menu"),
+        Tooltip(item.name + (turning_ ? ": drag sideways to turn, Ctrl+click to pick more, right-click for " + item.name + "'s menu"
+                                      : ": drag to move, Ctrl+click to pick more, right-click for " + item.name + "'s menu"),
                 {});
       }
     }
@@ -1830,12 +1875,15 @@ void DirectorUi::HandleShortcuts() {
       keep_pose_open_ = false;   // actor_menu.cpp: the small windows of an actor's menu, the last opened first
     } else if (time_open_) {
       time_open_ = false;
-    } else if (!popouts_.empty() && !io.WantTextInput) {
-      // The window of its own opened last closes. While the browser's search has the keyboard,
-      // Esc only lets go of it.
+    } else if (!popouts_.empty() && !io.WantTextInput && !(panels_.clean && popouts_.back() == kStoreWindow)) {
+      // The window of its own opened last closes. While the browser's or the store's search has the
+      // keyboard, Esc only lets go of it. The store is not drawn while the panels are hidden: Esc
+      // brings them back first.
       const Knob front = popouts_.back();
       if (front == Knob::Count) {
         browser_open_ = false;
+      } else if (front == kStoreWindow) {
+        CloseWardrobe();   // wardrobe_ui.cpp: an actor at the store comes back with it
       } else {
         settings_open_[static_cast<size_t>(front)] = false;
       }
@@ -2207,6 +2255,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   if (!panels_.clean) {
     DrawSettings();
     DrawAnimBrowser();
+    DrawWardrobe();   // wardrobe_ui.cpp: the store of a C Actor
     if (camera_monitor_) DrawCameraMonitor();
   }
   DrawCatalog();

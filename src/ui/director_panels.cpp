@@ -89,9 +89,9 @@ static_assert(kEaseChoices == kKeyEaseCount, "one choice for each ease");
 // What a camera does about an actor (core/camera_rig.h), in the order of CameraRig.
 const Choice kRigs[] = {
     {0.0f, "Own", "Flies its keys as they are"},
-    {1.0f, "Watch", "Its keys place it; its aim keeps the actor framed as each key framed him"},
-    {2.0f, "Follow", "Rides with the actor: its keys keep to where he is and the way he faces"},
-    {3.0f, "Eyes", "Sees from about where the actor's eyes are, turned with him"},
+    {1.0f, "Watch", "Its keys place it; its aim keeps the actor framed as each key framed the actor"},
+    {2.0f, "Follow", "Rides with the actor: its keys keep to where the actor is and the way the actor faces"},
+    {3.0f, "Eyes", "Sees from about where the actor's eyes are, turned with the actor's head"},
 };
 constexpr int kRigChoices = sizeof(kRigs) / sizeof(kRigs[0]);
 static_assert(kRigChoices == kCameraRigCount, "one choice for each rig");
@@ -573,7 +573,7 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
       }
       if (!ImGui::IsItemHovered() && info) {
         Tooltip(item.name + ": click to pick it, Ctrl+click to pick more, double-click to bring the camera to it, "
-                            "right-click for his menu",
+                            "right-click for " + item.name + "'s menu",
                 {});
       }
     }
@@ -1839,14 +1839,14 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
   } else if (!actor || shown == CameraRig::Own) {
     about = "Flies its keys as they are.";
   } else if (!actor->marked) {
-    about = actor->name + " has no mark: the editor follows his person, a video flies the camera's own keys.";
+    about = actor->name + " has no mark: the editor follows " + actor->name + "'s person, a video flies the camera's own keys.";
   } else if (shown == CameraRig::Watch) {
-    about = "Its keys place it; it turns to keep " + actor->name + " framed as each key framed him.";
+    about = "Its keys place it; it turns to keep " + actor->name + " framed as each key framed " + actor->name + ".";
   } else if (shown == CameraRig::Follow) {
-    about = "Its keys ride with " + actor->name + ", kept to where he is and the way he faces.";
+    about = "Its keys ride with " + actor->name + ", kept to where " + actor->name + " is and the way " + actor->name + " faces.";
   } else {
-    about = "Sees from about where " + actor->name +
-            "'s eyes are, turned with him; keys turn the look. His head is not read from the game.";
+    about = "Sees from about where " + actor->name + "'s eyes are, turned with " + actor->name +
+            "; keys turn the look. " + actor->name + "'s head is not read from the game.";
   }
   const ImVec2 at = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, at.x, at.y, row_width_, about.c_str());
@@ -1914,7 +1914,8 @@ void DirectorUi::OpenSettings(Knob knob) {
 void DirectorUi::DrawSettings() {
   const std::vector<Knob> open = popouts_;   // a window may close itself while drawn
   for (const Knob knob : open) {
-    if (knob != Knob::Count) DrawSettingsOf(knob);
+    // Knob::Count is the browser and kStoreWindow the store: windows of their own, drawn by their own code.
+    if (static_cast<size_t>(knob) < static_cast<size_t>(Knob::Count)) DrawSettingsOf(knob);
   }
 }
 
@@ -2153,6 +2154,7 @@ void DirectorUi::DrawActorPage() {
   const int id = chosen->id;
   const std::string name = chosen->name;
   const bool hidden = chosen->hidden;
+  const bool custom = chosen->custom;
   actor_ = id;
   const ActorInfo* found = ActorInfoOf(id);
   const bool here = found != nullptr;
@@ -2174,7 +2176,7 @@ void DirectorUi::DrawActorPage() {
     if (ImGui::IsItemDeactivated()) doc_->EndGesture();
     ImGui::PopFont();
   }
-  const std::string caption = !here         ? "No person of this level plays him"
+  const std::string caption = !here         ? "No person of this level plays " + name
                               : shown.made ? "Played by " + shown.name + ", made for the film"
                                            : "Played by " + shown.name + " of the level";
   DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(18), at.y + px(32)), row_width_ - px(18), color::kTextFaint, caption);
@@ -2197,6 +2199,18 @@ void DirectorUi::DrawActorPage() {
         if (Item* item = doc_->EditItem(id, "Change " + name + "'s outfit")) item->outfit = next;
       }
     }
+  }
+  // A C Actor is dressed piece by piece in the store, its window (wardrobe_ui.cpp).
+  if (custom && host_->CanDress()) {
+    const ImVec2 button_at = ImGui::GetCursorScreenPos();
+    if (TextButton("##dress", "Dress\xE2\x80\xA6", ImVec2(button_at.x, button_at.y + px(2)),
+                   ImVec2(button_at.x + row_width_, button_at.y + px(32)),
+                   "Opens the store: what " + name + " wears, and the person it is")) {
+      OpenWardrobe(id);
+    }
+    NoteBox("actor-dress");
+    ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(40)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
   if (picks_.size() > 1) {
@@ -2303,14 +2317,18 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
     // Or a new soldier of a kind, made on his mark (actor_menu.cpp RecastActor): his performances and walks stay his.
     if (!recast_kinds_.empty()) {
       std::string kit;
+      bool custom = false;
       for (const Item& item : doc_->shot().items) {
-        if (item.id == item_id) kit = item.kit;
+        if (item.id != item_id) continue;
+        kit = item.kit;
+        custom = item.custom;
       }
       ImGui::Separator();
       MenuRow("A new person of a kind", nullptr, false, false);
       for (size_t i = 0; i < recast_kinds_.size(); ++i) {
         const SoldierKind kind = recast_kinds_[i];
-        const bool his = !kit.empty() && kind.kit == kit;
+        // The C Actor's kind is a plain person's model too: the actor's own only while it is a C Actor (wardrobe_ui.cpp).
+        const bool his = !kit.empty() && kind.kit == kit && (kind.id == kCustomActorKind) == custom;
         ImGui::PushID(static_cast<int>(i) + 0x10000);
         if (MenuRow(kind.name.c_str(), nullptr, his, kind.ready || his) && !his) RecastActor(item_id, kind);
         NoteBox("played-by-kind:" + std::to_string(i));
@@ -2484,7 +2502,7 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     perform_at_ = Rect{at.x, at.y + px(4), row_width_, px(28)};
     if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + px(4)), ImVec2(at.x + row_width_, at.y + px(32)),
-                   "Ends what " + name + " is performing: he stands as he did") &&
+                   "Ends what " + name + " is performing: " + name + " stands as before") &&
         !stage.busy) {
       host_->StageStop(soldier);
     }
@@ -2504,7 +2522,7 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
     // Folded, Stop is still there while he performs: it is the one thing of it wanted at once.
     if (host_->Performing(soldier)) {
       if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y), ImVec2(at.x + row_width_, at.y + px(28)),
-                     "Ends what " + name + " is performing: he stands as he did") &&
+                     "Ends what " + name + " is performing: " + name + " stands as before") &&
           !stage.busy) {
         host_->StageStop(soldier);
       }
@@ -2537,7 +2555,7 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
   float top = px(24);
   if (host_->Performing(soldier)) {
     if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + top), ImVec2(at.x + row_width_, at.y + top + px(28)),
-                   "Ends what " + name + " is performing: he stands as he did") &&
+                   "Ends what " + name + " is performing: " + name + " stands as before") &&
         !stage.busy) {
       host_->StageStop(soldier);
     }

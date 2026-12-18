@@ -3230,6 +3230,119 @@ def test_customising_a_vehicle() -> None:
     check("the search keeps what is called that", found == ["shop-part:2"])
 
 
+def test_dressing_a_c_actor() -> None:
+    # "actor-wardrobe": C Actor 1 on a mark in the first men's shoes of the store, its person made, and the store open on
+    # Hoodies (wardrobe_ui.cpp). The stand-in reads the film's list back at once, with a T-shirt and a hairstyle of the
+    # person's own look under it.
+    def c_actor(result: dict) -> dict:
+        return next((one for one in actors(result) if one.get("name") == "C Actor 1"), {})
+
+    def top_down(result: dict, prefix: str) -> list:
+        """The controls the store noted whose names begin so, top to bottom."""
+        found = [(rect[1], rect[0], name) for name, rect in (result.get("boxes") or {}).items() if name.startswith(prefix)]
+        return [name for _, _, name in sorted(found)]
+
+    start = lab("wait", state="actor-wardrobe")
+    actor = c_actor(start)
+    check("a C Actor's store opens on Hoodies", start.get("wardrobe_open") is True and start.get("wardrobe_view") == "category:3")
+    check("for C Actor 1, a C Actor in the shoes of its list",
+          start.get("wardrobe_item") == actor.get("id") and actor.get("custom") is True and len(actor.get("dress") or []) == 1)
+    check("the camera came to its top as Hoodies was chosen", start.get("frame_view") == "top")
+    garments = top_down(start, "wardrobe-garment:")
+    check("the hoodies are listed", len(garments) > 3 and start.get("wardrobe_listed", 0) >= len(garments))
+    check("its Actor page has Dress", named(start, "actor-dress")[2] > 0)
+
+    # A garment chosen shows its colours; a colour clicked goes on at once, one undo step, and the store stays open.
+    choose = f"move {middle_of(named(start, garments[0]))}; down; up; wait; wait"
+    chosen = lab(choose, state="actor-wardrobe")
+    chips = top_down(chosen, "wardrobe-variant:")
+    check("a garment clicked is chosen and its colours show as chips", chosen.get("wardrobe_garment", -1) >= 0 and len(chips) >= 1)
+    check("one click on a garment puts nothing on", c_actor(chosen).get("dress") == actor.get("dress"))
+    chip = middle_of(named(chosen, chips[0]))
+    dressed = lab(f"{choose}; move {chip}; down; up; wait; wait", state="actor-wardrobe")
+    check("a colour clicked goes on the actor", len(c_actor(dressed).get("dress") or []) == 2)
+    check("as one undo step", (dressed.get("undo") or "").startswith("Dress C Actor 1 in "))
+    check("and the store stays open to click on", dressed.get("wardrobe_open") is True)
+    undone = lab(f"{choose}; move {chip}; down; up; wait; wait; run undo; wait", state="actor-wardrobe")
+    check("undo takes it off again", c_actor(undone).get("dress") == actor.get("dress"))
+
+    # The search narrows the list.
+    searched = lab(f"move {middle_of(named(start, 'wardrobe-search'))}; down; up; wait; type zipped; wait; wait", state="actor-wardrobe")
+    check("the search keeps the zipped hoodies",
+          searched.get("wardrobe_search") == "zipped" and 0 < searched.get("wardrobe_listed", 0) < start.get("wardrobe_listed", 0))
+
+    # The camera to a part, the store and back, and Esc.
+    framed = lab(f"move {middle_of(named(start, 'frame:feet'))}; down; up; wait", state="actor-wardrobe")
+    check("Feet brings the camera to its feet", framed.get("frame_view") == "feet")
+    trip = f"move {middle_of(named(start, 'store-go'))}; down; up; wait; wait"
+    gone = lab(trip, state="actor-wardrobe")
+    check("Go to the store takes it there", gone.get("store") is True)
+    back = lab(f"{trip}; down; up; wait; wait", state="actor-wardrobe")
+    check("and Back to the set brings it back", back.get("store") is False)
+    closed = lab("esc; esc up; wait", state="actor-wardrobe")
+    check("Esc closes the store", closed.get("wardrobe_open") is False)
+    reopened = lab(f"esc; esc up; wait; move {middle_of(named(start, 'actor-dress'))}; down; up; wait", state="actor-wardrobe")
+    check("Dress on the Actor page opens it again", reopened.get("wardrobe_open") is True)
+    left = lab(f"{trip}; esc; esc up; wait; wait", state="actor-wardrobe")
+    check("closed while the actor is at the store, the store brings it back to the set",
+          left.get("wardrobe_open") is False and left.get("store") is False)
+    # The window opened last closes first: the Animations browser opened over the store (while its search has the
+    # keyboard, the first Esc only lets go of it).
+    browsing = lab("run animations; wait; wait", state="actor-wardrobe")
+    escs = "esc; esc up; wait; wait; " * (2 if browsing.get("typing") else 1)
+    over = lab(f"run animations; wait; wait; {escs}wait", state="actor-wardrobe")
+    check("Esc closes the browser opened over the store, and the store stays",
+          browsing.get("browser_open") is True and over.get("browser_open") is False and over.get("wardrobe_open") is True)
+
+    # Dress like Lucia: what the character the person plays wears goes on the C Actor's list, one undo step.
+    lead = named(start, "wardrobe-like-lead")
+    check("Dress like Lucia is in the store's footer", lead[2] > 0)
+    like = lab(f"move {middle_of(lead)}; down; up; wait; wait", state="actor-wardrobe")
+    check("and puts what Lucia wears on C Actor 1's list, one undo step",
+          len(c_actor(like).get("dress") or []) == 3 and like.get("undo") == "Dress C Actor 1 like Lucia")
+    by_name = lab("wait; run wardrobe-like-lead; wait; wait", state="actor-wardrobe")
+    check("the action by its name does the same", c_actor(by_name).get("dress") == c_actor(like).get("dress"))
+
+    # Before its person is made, the footer gives the host's word on why, not that it reads what the actor wears.
+    unmade = lab("wait; wait", state="actor-wardrobe-unmade")
+    check("before its person is made, the store says what the host says",
+          unmade.get("wardrobe_open") is True and unmade.get("wardrobe_note") == "C Actor 1's person is on its way.")
+
+    # What it wears: the list's shoes, and the T-shirt and hair of its own look.
+    wearing = lab("wait", state="actor-wardrobe-wearing")
+    check("Wearing lists the shoes and the person's T-shirt and hair",
+          wearing.get("wardrobe_view") == "wearing" and wearing.get("wardrobe_listed") == 3)
+    check("the shoes and the T-shirt can be taken off, the hair only changed",
+          named(wearing, "wardrobe-remove:0")[2] > 0 and named(wearing, "wardrobe-remove:1")[2] > 0
+          and named(wearing, "wardrobe-remove:2")[2] == 0)
+    shoes_off = lab(f"move {middle_of(named(wearing, 'wardrobe-remove:0'))}; down; up; wait; wait", state="actor-wardrobe-wearing")
+    undo = shoes_off.get("undo") or ""
+    check("the shoes come off its list, one undo step",
+          c_actor(shoes_off).get("dress") == [] and undo.startswith("Take ") and undo.endswith(" off C Actor 1"))
+    take_own = f"move {middle_of(named(wearing, 'wardrobe-remove:1'))}; down; up; wait; wait"
+    own_off = lab(take_own, state="actor-wardrobe-wearing")
+    check("a piece of the person's own look comes off by the list too",
+          len(c_actor(own_off).get("undress") or []) == 1 and c_actor(own_off).get("dress") == c_actor(wearing).get("dress"))
+    check("and is listed as taken off, with Put back", named(own_off, "wardrobe-back:2")[2] > 0)
+    put_back = lab(f"{take_own}; move {middle_of(named(own_off, 'wardrobe-back:2'))}; down; up; wait; wait",
+                   state="actor-wardrobe-wearing")
+    check("Put back puts it on again", c_actor(put_back).get("undress") == []
+          and (put_back.get("undo") or "").endswith(" back on C Actor 1"))
+
+    # Its person: one of its model's looks, and another of the city's people under the same clothes.
+    person = lab("wait", state="actor-wardrobe-person")
+    check("Person lists the city's people, the C Actor itself left out",
+          person.get("wardrobe_view") == "person" and person.get("wardrobe_listed") == 8)
+    looked = lab(f"move {middle_of(named(person, 'wardrobe-look-next'))}; down; up; wait", state="actor-wardrobe-person")
+    check("the next look is one undo step", c_actor(looked).get("outfit") == 2 and looked.get("undo") == "Change C Actor 1's look")
+    changed = lab(f"move {middle_of(named(person, 'wardrobe-person-row:1'))}; down; up; wait; "
+                  f"move {middle_of(named(person, 'wardrobe-change-person'))}; down; up; wait; wait", state="actor-wardrobe-person")
+    check("a person chosen and Change makes it that person, in the same clothes",
+          c_actor(changed).get("kit") == "a_m_y_aa_hipsterarty_casual_mixed_mid_00" and c_actor(changed).get("custom") is True
+          and c_actor(changed).get("dress") == c_actor(person).get("dress"))
+    check("as one undo step", changed.get("undo") == "Change C Actor 1's person")
+
+
 def test_workspace_handles() -> None:
     r1 = lab("run workspace-in; wait")
     boxes = r1.get("boxes") or {}
@@ -3294,7 +3407,7 @@ def main() -> int:
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
-             test_customising_a_vehicle]
+             test_customising_a_vehicle, test_dressing_a_c_actor]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

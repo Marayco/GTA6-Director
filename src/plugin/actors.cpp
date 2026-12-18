@@ -26,6 +26,9 @@ constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 // Measured again on every ped made, a few frames after it was put on its mark.
 constexpr float kFeetGuess = 1.027f;
 constexpr int kMeasureAfter = 4;   // frames after a put
+// A put this much higher or lower than where the ped stood is counted (HeightChanges): the game brings the drawn body
+// to a new height over the world's time, so while the world stands it is drawn at the old one.
+constexpr float kHeightChange = 0.03f;
 
 struct Ask {
   bool waiting = false;       // asked, not yet handed to the game
@@ -49,6 +52,7 @@ Making g_making;
 uint64_t g_ids = 0;
 float g_feet = kFeetGuess;
 int g_frame = 0;
+uint64_t g_height_changes = 0;
 
 // Frames since each actor was last put on its mark, by its id (for the measuring).
 struct Put {
@@ -146,6 +150,7 @@ void Step(float) {
       Actor& actor = g_cast[i];
       if (actor.id != order.id) continue;
       if (order.kind == Order::kMove) {
+        if (actor.there && std::fabs(actor.mark[1] - actor.position[1]) > kHeightChange) ++g_height_changes;
         PutOnMark(actor);
       } else if (order.kind == Order::kShow) {
         game::Show(actor.ped, actor.visible && !actor.ghost);
@@ -324,6 +329,11 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
 float FeetBelow() {
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_feet;
+}
+
+uint64_t HeightChanges() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_height_changes;
 }
 
 }  // namespace gta6d::actors

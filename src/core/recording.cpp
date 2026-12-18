@@ -362,7 +362,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->marked = true;
       edit->faced = true;
       edit->hidden = false;
-      edit->outfit = std::max(0, recording.outfit);
+      // A C Actor's look is its person, chosen in the store: a recording never changes it.
+      if (!edit->custom) edit->outfit = std::max(0, recording.outfit);
       edit->walks.clear();
       // On foot before the first ride: from the film's start; after each, from the frame he is out at.
       for (size_t i = 0; i <= rides.size(); ++i) {
@@ -422,7 +423,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->heading = keys.front().heading * kDegrees;
     actor->faced = true;
     actor->hidden = false;
-    actor->outfit = std::max(0, recording.outfit);
+    if (!actor->custom) actor->outfit = std::max(0, recording.outfit);   // a C Actor keeps its person
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove

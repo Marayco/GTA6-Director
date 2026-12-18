@@ -112,7 +112,7 @@ void DirectorUi::StartWalkTool(int item_id) {
   }
   if (!actor) return;
   if (!actor->marked) {
-    Notify("Place " + actor->name + " first: a walk sets off from his mark.", 2);
+    Notify("Place " + actor->name + " first: a walk sets off from " + actor->name + "'s mark.", 2);
     return;
   }
   if (placing_) return;
@@ -444,7 +444,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     record_take_at_ = Rect{at.x + row_width_ - half, at.y + px(4), half, px(30)};
     if (TextButton("##record-take", "Record a take", ImVec2(at.x + row_width_ - half, at.y + px(4)),
                    ImVec2(at.x + row_width_, at.y + px(34)),
-                   "You take " + name + "'s place in first person: the way you go becomes his, from the playhead. F6 ends it")) {
+                   "You take " + name + "'s place in first person: the way you go becomes " + name + "'s, from the playhead. F6 ends it")) {
       StartActorTake(item_id);
     }
   }
@@ -518,7 +518,8 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     // Walk, run or crouch: one lit, as the rest of the editor's rows of choices.
     if (open && !IsTake(walk)) {
       ImGui::SetCursorScreenPos(at);
-      static const Choice kGaits[] = {{0.0f, "Walk", "He walks"}, {1.0f, "Run", "He runs"}, {2.0f, "Crouch", "He moves crouched"}};
+      static const Choice kGaits[] = {
+          {0.0f, "Walk", "The actor walks"}, {1.0f, "Run", "The actor runs"}, {2.0f, "Crouch", "The actor moves crouched"}};
       // A key diamond before the label: it keys the
       // gait at the playhead, so that he changes from walking to crouching to running along the walk. The row
       // shows the gait at the playhead; with keys, a gait chosen is keyed there, as a property with keyframes
@@ -547,7 +548,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
         }
         if (diamond_hovered) {
           Tooltip(key_here ? "A gait key is here: click to take it away"
-                           : inside ? "Key the gait here: from this frame on he goes in the gait chosen, until the next key"
+                           : inside ? "Key the gait here: from this frame on the actor goes in the gait chosen, until the next key"
                                     : "Put the playhead inside the walk, past its first frame, to key the gait there",
                   {});
         }

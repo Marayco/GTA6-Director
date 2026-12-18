@@ -69,6 +69,10 @@ bool MatchesSearch(const SoldierKind& kind, const std::vector<std::string>& word
   return true;
 }
 
+// What a kind's star is kept as (Settings::cast_stars): its model's kit, but the C Actor's is a name of its own, for
+// its kit is a plain person's model that is listed too, with a star of its own (no model is named so).
+std::string CastStarKey(const SoldierKind& kind) { return kind.id == kCustomActorKind ? std::string("C Actor") : kind.kit; }
+
 }  // namespace
 
 void DirectorUi::OpenCatalog() {
@@ -132,7 +136,10 @@ void DirectorUi::SelectFromCatalog() {
   if (kinds_.empty()) return;
   const SoldierKind kind = kinds_[static_cast<size_t>(std::max(0, std::min(catalog_index_, static_cast<int>(kinds_.size()) - 1)))];
   if (!kind.ready) {
-    Notify(kind.name + " cannot be made right now: the place of the level that makes him is busy.", 2);
+    // The host lists the C Actor as not ready when it cannot dress people (Host::CanDress).
+    Notify(kind.id == kCustomActorKind ? std::string("A C Actor cannot be made here: people cannot be dressed piece by piece now.")
+                                       : kind.name + " cannot be made right now: the place of the level that makes this kind is busy.",
+           2);
     return;
   }
   CloseCatalog();
@@ -297,7 +304,7 @@ void DirectorUi::DrawCatalog() {
       const bool twice = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       const ImGuiID card = ImGui::GetItemID();
       if (hovered) {
-        Tooltip(kind.name + (kind.ready ? "" : " (the place of the level that makes him is busy)") +
+        Tooltip(kind.name + (kind.ready ? "" : " (the place of the level that makes this kind is busy)") +
                     (kind.in_film == 1 ? ": 1 in the film" : kind.in_film > 1 ? ": " + std::to_string(kind.in_film) + " in the film" : ""),
                 "");
       }
@@ -414,7 +421,7 @@ void DirectorUi::DrawCatalog() {
 // Whether one of the people is starred in Select your actor: the person's stars once they have starred or taken
 // the star of anyone, the city's soldiers until then.
 bool DirectorUi::CastStarred(const SoldierKind& kind) const {
-  return settings_.cast_stars_set ? IsStarred(settings_.cast_stars, kind.kit) : kind.group == kStarredCastGroup;
+  return settings_.cast_stars_set ? IsStarred(settings_.cast_stars, CastStarKey(kind)) : kind.group == kStarredCastGroup;
 }
 
 // Stars one of kinds_ in Select your actor, or takes its star away, kept with the settings at once. The first
@@ -427,11 +434,11 @@ void DirectorUi::ToggleCastStar(int index) {
   if (!next.cast_stars_set) {
     next.cast_stars.clear();
     for (const SoldierKind& other : kinds_) {
-      if (other.group == kStarredCastGroup && !other.kit.empty()) ToggleStar(&next.cast_stars, other.kit);
+      if (other.group == kStarredCastGroup && !other.kit.empty()) ToggleStar(&next.cast_stars, CastStarKey(other));
     }
     next.cast_stars_set = true;
   }
-  const bool now = ToggleStar(&next.cast_stars, kind.kit);
+  const bool now = ToggleStar(&next.cast_stars, CastStarKey(kind));
   ChangeSettings(next);
   Notify(now ? kind.name + " is starred: listed first in Select your actor." : kind.name + " is not starred now.",
          now ? 1 : 0);
@@ -479,6 +486,11 @@ void DirectorUi::DrawCatalogList(bool first) {
   }
   // The starred first (core/stars.h), each part in the list's own order.
   catalog_rows_ = StarredFirst(catalog_rows_, [this](int i) { return CastStarred(kinds_[static_cast<size_t>(i)]); });
+  // The C Actor heads the list, starred or not: it is
+  // anyone at all, dressed in the store (wardrobe_ui.cpp).
+  const auto custom = std::find_if(catalog_rows_.begin(), catalog_rows_.end(),
+                                   [this](int i) { return kinds_[static_cast<size_t>(i)].id == kCustomActorKind; });
+  if (custom != catalog_rows_.end()) std::rotate(catalog_rows_.begin(), custom, custom + 1);
   catalog_starred_ = 0;
   for (const int i : catalog_rows_) catalog_starred_ += CastStarred(kinds_[static_cast<size_t>(i)]) ? 1 : 0;
   const int shown = static_cast<int>(catalog_rows_.size());

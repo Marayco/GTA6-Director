@@ -40,7 +40,7 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
   if (hovered && !open) {
-    Tooltip(kits ? "What " + name + " holds: one of the game's weapons, his kit's own, or nothing"
+    Tooltip(kits ? "What " + name + " holds: one of the game's weapons, " + name + "'s kit's own, or nothing"
                  : "What " + name + " holds: one of the game's weapons, or nothing",
             {});
   }
@@ -101,7 +101,7 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     if (chose && !SameWeapon(chosen, choice)) {
       const std::string label = chosen.empty() ? "Actor's own weapon" : chosen == kUnarmed ? "Disarm actor" : "Give actor a weapon";
       if (Item* edit = doc_->EditItem(item_id, label)) edit->weapon = chosen;
-      Notify(chosen.empty()          ? name + " gets his kit's own weapon back."
+      Notify(chosen.empty()          ? name + " gets the kit's own weapon back."
              : chosen == kUnarmed ? name + " puts everything away."
                                   : name + " gets the " + WeaponLabel(chosen) + ".");
     }

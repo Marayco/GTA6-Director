@@ -1,0 +1,289 @@
+#include "core/dress.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace gta6d {
+namespace {
+
+constexpr float kPi = 3.14159265358979f;
+
+bool HasItem(const std::vector<uint32_t>& items, uint32_t item) {
+  return std::find(items.begin(), items.end(), item) != items.end();
+}
+
+bool Listed(const std::vector<DressPiece>& dress, const DressPiece& piece) {
+  return std::find(dress.begin(), dress.end(), piece) != dress.end();
+}
+
+bool ListedItem(const std::vector<DressPiece>& dress, uint32_t item) {
+  return std::any_of(dress.begin(), dress.end(), [&](const DressPiece& one) { return one.item == item; });
+}
+
+// The category a piece is put on as, when it has one that takes a place: a piece the wardrobe does not list has none,
+// and nor has one in Other (NPC gear the kits file under no category): such a piece only replaces itself.
+const WardrobeCategory* PlacedCategory(const WardrobeData& data, const DressPiece& piece) {
+  const WardrobePiece* found = FindPiece(data, piece);
+  if (!found) return nullptr;
+  const WardrobeCategory* category = CategoryOf(data, *found);
+  if (!category || category->key == "Other") return nullptr;
+  return category;
+}
+
+// Whether the ped wears the piece: its item, or one of the items that hold the same look (an NPC piece may have gone
+// on as one of them).
+bool Wears(const WardrobeData& data, const std::vector<uint32_t>& worn, const DressPiece& piece) {
+  if (HasItem(worn, piece.item)) return true;
+  const WardrobePiece* found = FindPiece(data, piece);
+  if (!found) return false;
+  return std::any_of(found->alts.begin(), found->alts.end(), [&](uint32_t alt) { return HasItem(worn, alt); });
+}
+
+// Whether `item` is one a listed piece is worn as: its own item, or one of the items that hold its look.
+bool HoldsListed(const WardrobeData& data, const std::vector<DressPiece>& dress, uint32_t item) {
+  return std::any_of(dress.begin(), dress.end(), [&](const DressPiece& piece) {
+    if (piece.item == item) return true;
+    const WardrobePiece* found = FindPiece(data, piece);
+    return found && HasItem(found->alts, item);
+  });
+}
+
+bool Shares(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+  return std::any_of(a.begin(), a.end(), [&](uint32_t one) { return HasItem(b, one); });
+}
+
+// Whether `piece` takes the place of `old` on the ped as it goes on: another piece of its category (but for those
+// worn many at once), or one that takes the place of one of the same MetaPed categories (the wardrobe takes those off
+// before a piece goes on).
+bool TakesPlaceOf(const WardrobeData& data, const DressPiece& piece, const DressPiece& old) {
+  const WardrobePiece* found = FindPiece(data, piece);
+  const WardrobePiece* old_found = FindPiece(data, old);
+  if (!found || !old_found) return false;
+  const WardrobeCategory* category = PlacedCategory(data, piece);
+  if (category && category == PlacedCategory(data, old) && !StacksInCategory(*category)) return true;
+  return Shares(CoveredCategories(data, *found), CoveredCategories(data, *old_found));
+}
+
+// The listed piece, not on yet and not given up, that takes the place of `old` as it goes on (another colour of a
+// hoodie put on for the first); null when none does.
+const DressPiece* ComingInstead(const WardrobeData& data, const std::vector<uint32_t>& worn,
+                                const std::vector<DressPiece>& dress, const DressState& state, const DressPiece& old) {
+  for (const DressPiece& piece : dress) {
+    if (Wears(data, worn, piece) || state.given_up.count(PieceKey(piece.item, piece.pack)) != 0) continue;
+    if (TakesPlaceOf(data, piece, old)) return &piece;
+  }
+  return nullptr;
+}
+
+// Whether a category is clothing that covers the body (tops, legs, shoes, underwear, outfits): it takes a place on
+// the body other than the head, or one of its MetaPed parts is a covering one.
+bool CoversTheBody(const WardrobeCategory& category) {
+  if ((category.places & ~kPlaceHead) != 0) return true;
+  return std::any_of(category.parts.begin(), category.parts.end(),
+                     [](const std::string& part) { return IsCoveringCategory(Joaat(part)); });
+}
+
+// A piece of the ped's own look that a piece the film put on takes the place of, though the wardrobe left it on (it
+// is in another of the game's MetaPed categories than those the film's piece covers: the look's jeans under
+// basketball shorts, its hoodie over a T-shirt): Kerosene's places, as WithPiece keeps them on the list. 0 when none.
+// Only a listed piece on the ped since the look went on whole counts: when it leaves the list, the look goes on whole
+// again and brings back what it took off. Never an item a listed piece is worn as, one the person takes off anyway
+// (undress), a body layer, hair or make-up, or gear that takes no place; a covering piece only off a ped with a body
+// under its clothes (taken off alone, it would leave a hole).
+uint32_t DisplacedOwnPiece(const WardrobeData& data, const std::vector<uint32_t>& worn,
+                           const std::vector<DressPiece>& dress, const std::vector<uint32_t>& undress,
+                           const DressState& state) {
+  unsigned replaced = 0;
+  for (const DressPiece& piece : dress) {
+    const WardrobeCategory* category = PlacedCategory(data, piece);
+    if (category && Listed(state.applied, piece) && Wears(data, worn, piece)) replaced |= category->replaces;
+  }
+  if (replaced == 0) return 0;
+  for (const uint32_t item : worn) {
+    if (HasItem(undress, item) || HoldsListed(data, dress, item)) continue;
+    const WardrobePiece* own = FindPiece(data, item);
+    if (!own || (own->flags & kPieceBodyLayer) != 0) continue;
+    const WardrobeCategory* category = CategoryOf(data, *own);
+    if (!category || category->group != 0 || (category->places & replaced) == 0) continue;
+    if (!state.body && CoversTheBody(*category)) continue;
+    return item;
+  }
+  return 0;
+}
+
+float Wrapped(float angle) {
+  while (angle > kPi) angle -= 2.0f * kPi;
+  while (angle <= -kPi) angle += 2.0f * kPi;
+  return angle;
+}
+
+// What each framing shows: the height on the body it looks at, how much of the body fills the picture, the lens.
+struct Framing {
+  float aim;      // metres over the feet
+  float height;   // metres of the body in view
+  float fov;      // degrees, vertical
+};
+Framing FramingOf(DressView view) {
+  switch (view) {
+    case DressView::Head: return {1.62f, 0.45f, 24.0f};
+    case DressView::Top: return {1.3f, 0.9f, 32.0f};
+    case DressView::Legs: return {0.55f, 1.1f, 32.0f};
+    case DressView::Feet: return {0.12f, 0.45f, 24.0f};
+    case DressView::Body: break;
+  }
+  return {0.95f, 2.1f, 40.0f};
+}
+
+}  // namespace
+
+// StacksInCategory (dress.h) is in wardrobe_data.cpp, where CoveredCategories asks it too.
+
+std::vector<DressPiece> WithPiece(const WardrobeData& data, const std::vector<DressPiece>& dress, const DressPiece& piece,
+                                  std::vector<uint32_t>* undress) {
+  if (undress) *undress = WithoutUndressed(*undress, piece.item);
+  if (Listed(dress, piece)) return dress;
+  const WardrobeCategory* category = PlacedCategory(data, piece);
+  const WardrobePiece* found = FindPiece(data, piece);
+  uint16_t replaces = 0;
+  if (found && category) replaces = ReplacesOf(data, *found);
+  const bool stacks = category && StacksInCategory(*category);
+  std::vector<DressPiece> out;
+  out.reserve(dress.size() + 1);
+  for (const DressPiece& old : dress) {
+    // The game wears an item once: another colour of it takes its place.
+    if (old.item == piece.item) continue;
+    if (category) {
+      const WardrobeCategory* old_category = PlacedCategory(data, old);
+      if (old_category) {
+        if (old_category == category && !stacks) continue;
+        const WardrobePiece* old_found = FindPiece(data, old);
+        if (old_found && (replaces & PlacesOf(data, *old_found)) != 0) continue;
+      }
+    }
+    out.push_back(old);
+  }
+  out.push_back(piece);
+  return out;
+}
+
+std::vector<DressPiece> WithoutPiece(const std::vector<DressPiece>& dress, const DressPiece& piece) {
+  std::vector<DressPiece> out;
+  out.reserve(dress.size());
+  for (const DressPiece& one : dress) {
+    if (one != piece) out.push_back(one);
+  }
+  return out;
+}
+
+std::vector<uint32_t> WithUndressed(const std::vector<uint32_t>& undress, uint32_t item) {
+  std::vector<uint32_t> out = undress;
+  if (item != 0 && !HasItem(out, item)) out.push_back(item);
+  return out;
+}
+
+std::vector<uint32_t> WithoutUndressed(const std::vector<uint32_t>& undress, uint32_t item) {
+  std::vector<uint32_t> out;
+  out.reserve(undress.size());
+  for (const uint32_t one : undress) {
+    if (one != item) out.push_back(one);
+  }
+  return out;
+}
+
+DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
+                        const std::vector<uint32_t>& undress, const DressState& state) {
+  DressStep step;
+  // A piece put on over the look took the place of one of the look's own: taken off alone, it would leave a hole
+  // there. So a piece no longer wanted (and still on) and a piece of the look wanted back are both put right by the
+  // whole look. A piece no longer listed that is not on any more needs nothing (the game took it off for another).
+  // Nor does one that a listed piece not on yet takes the place of (another colour of the hoodie): that piece goes on
+  // and the wardrobe takes the old one off with it, rather than the whole look and every piece again. Should the old
+  // one stay on after all, it is a piece no longer wanted with nothing to take its place: the look.
+  const DressPiece* instead = nullptr;
+  for (const DressPiece& applied : state.applied) {
+    if (Listed(dress, applied) || !Wears(data, worn, applied)) continue;
+    const DressPiece* coming = ComingInstead(data, worn, dress, state, applied);
+    if (!coming) {
+      step.kind = DressStep::Kind::Redress;
+      return step;
+    }
+    if (!instead) instead = coming;
+  }
+  for (const uint32_t removed : state.removed) {
+    if (!HasItem(undress, removed)) {
+      step.kind = DressStep::Kind::Redress;
+      return step;
+    }
+  }
+  // A piece of the look to be taken off, unless the list wears the same item (the list wins: a piece put on later).
+  for (const uint32_t item : undress) {
+    if (HasItem(worn, item) && !ListedItem(dress, item)) {
+      step.kind = DressStep::Kind::Remove;
+      step.item = item;
+      return step;
+    }
+  }
+  if (instead) {
+    step.kind = DressStep::Kind::Wear;
+    step.piece = *instead;
+    return step;
+  }
+  for (const DressPiece& piece : dress) {
+    if (Wears(data, worn, piece) || state.given_up.count(PieceKey(piece.item, piece.pack)) != 0) continue;
+    step.kind = DressStep::Kind::Wear;
+    step.piece = piece;
+    return step;
+  }
+  // Every piece is on: a piece of the look one of them takes the place of comes off after it, so the actor is never
+  // bare there.
+  if (const uint32_t displaced = DisplacedOwnPiece(data, worn, dress, undress, state)) {
+    step.kind = DressStep::Kind::Remove;
+    step.item = displaced;
+    return step;
+  }
+  if (state.covering_since_bake) step.kind = DressStep::Kind::Bake;
+  return step;
+}
+
+std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, const std::vector<uint32_t>& replaced_items,
+                                        const DressPiece& kept) {
+  std::vector<DressPiece> out;
+  out.reserve(dress.size());
+  for (const DressPiece& one : dress) {
+    if (one == kept || !HasItem(replaced_items, one.item)) out.push_back(one);
+  }
+  return out;
+}
+
+DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side) {
+  const Framing framing = FramingOf(view);
+  const float half_fov = framing.fov * 0.5f * kPi / 180.0f;
+  const float distance = std::max(1.0f, framing.height * 0.5f / std::tan(half_fov) * 1.15f);
+  // The feet are looked at from a little above, so the shoes are seen from their tops; the rest straight on.
+  const float up = view == DressView::Feet ? 0.35f : 0.0f;
+  // In front of the actor (it faces (-sin h, 0, -cos h)), turned round it towards its right by up to 45 degrees
+  // (a side below 0 towards its left).
+  const float around = heading - std::clamp(side, -1.0f, 1.0f) * kPi * 0.25f;
+  DressCamera camera;
+  camera.position[0] = feet[0] - std::sin(around) * distance;
+  camera.position[1] = feet[1] + framing.aim + up;
+  camera.position[2] = feet[2] - std::cos(around) * distance;
+  camera.angles[0] = Wrapped(around + kPi);
+  camera.angles[1] = up > 0 ? -std::atan2(up, distance) : 0.0f;
+  camera.angles[2] = 0;
+  camera.fov = framing.fov;
+  return camera;
+}
+
+const char* DressViewName(DressView view) {
+  switch (view) {
+    case DressView::Body: return "Full body";
+    case DressView::Head: return "Head";
+    case DressView::Top: return "Top";
+    case DressView::Legs: return "Legs";
+    case DressView::Feet: return "Feet";
+  }
+  return "Full body";
+}
+
+}  // namespace gta6d

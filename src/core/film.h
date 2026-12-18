@@ -120,6 +120,16 @@ struct VehiclePart {
   bool operator==(const VehiclePart& other) const { return slot == other.slot && item == other.item; }
 };
 
+// A piece of clothing (or hair, make-up, a tattoo...) a C Actor wears in GTA VI (core/dress.h): the game's item and
+// the pack it comes in (its colour or style for NPC gear; kDefaultPack for the catalog's own pieces).
+inline constexpr uint32_t kDefaultPack = 0x44E21C90u;   // joaat("base")
+struct DressPiece {
+  uint32_t item = 0;
+  uint32_t pack = kDefaultPack;
+  bool operator==(const DressPiece& other) const { return item == other.item && pack == other.pack; }
+  bool operator!=(const DressPiece& other) const { return !(*this == other); }
+};
+
 // Another time an actor rides (core/ride.h; Item::later_rides): in the film's vehicle `vehicle` (its item), on
 // `seat`, from the frame `from` until the frame `until` he is out again from (-1: to the film's end).
 struct Ride {
@@ -162,6 +172,14 @@ struct Item {
   // as the game dressed it. Only a game whose people have outfits to choose from uses it (GTA VI:
   // a model's looks, plugin/looks.h).
   int outfit = 0;
+  // A C Actor (Custom Actor): an actor dressed piece by piece in the store (core/dress.h). Its person (face, skin,
+  // body, hair)
+  // is its model's look `outfit`; over it it wears `dress`, in that order (a later piece takes the place of an earlier
+  // one it covers), and the pieces of that look in `undress` are taken off. Saved as "custom", "dress" and
+  // "undress". Only a game whose people are dressed so has them (Host::CanDress; GTA VI).
+  bool custom = false;
+  std::vector<DressPiece> dress;
+  std::vector<uint32_t> undress;
   // The vehicle of the film an actor rides in (an item of his shot; 0: none), on which of its seats
   // (core/ride.h: 0 the driver's), the frame he is in it from (before that he is where his mark and his
   // walks have him) and the frame he is out of it again from (-1: he rides to the film's end; after it he

@@ -207,7 +207,7 @@ int DirectorUi::TravelsOf(const std::string& path, bool ask) {
 void DirectorUi::PutClipOnTimeline(const AnimInfo& clip, int start) {
   const Item* actor = BrowserActor(nullptr);
   if (!actor) {
-    Notify("Add an actor first: the clip goes on his track.", 2);
+    Notify("Add an actor first: the clip goes on the actor's track.", 2);
     return;
   }
   StageCue cue;
@@ -412,8 +412,8 @@ float DirectorUi::DrawFitChoice(ImVec2 min, float width) {
   const char* labels[4] = {best.c_str(), "All fitting", "Partial", "Every rig"};
   const char* tips[4] = {
       "Curated full-body performances and actions: hides short transitions, static poses, additives and seat fragments",
-      "Every full-body clip that fits his rig, including short transitions and poses",
-      "Also clips of his rig that move only part of him (upper body, weapon parts)",
+      "Every full-body clip that fits the actor's rig, including short transitions and poses",
+      "Also clips of the actor's rig that move only part of the body (upper body, weapon parts)",
       "Every clip, first-person arms, props and vehicles included: they may give a wrong pose",
   };
   Recessed(list, min, ImVec2(min.x + width, min.y + height), px(5), color::kInset);
@@ -567,7 +567,7 @@ void DirectorUi::DrawClipRows(float width) {
     const char* note = anims_.reading                          ? "Finding the level's clips\xE2\x80\xA6"
                        : anims_.read && anims_.shown.empty()   ? "No clips were found. Find again once the level has loaded."
                        : !anim_filter_.empty() || !browser_chips_.empty() ? "No clip here has those words in its name."
-                       : narrowed                              ? "No clip here fits all of him. And partial, or Every rig, shows more."
+                       : narrowed                              ? "No clip here fits all of the actor. And partial, or Every rig, shows more."
                                                                : "No clips here.";
     Note(fonts_.body, at.x + px(8), at.y + px(8), width - px(16), note);
     return;
@@ -800,8 +800,8 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   if (browser_chosen_.id == 0) {
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(2), min.y + px(14)), color::kTextFaint,
-                  anims_.scenes ? "Choose a scene, then play it on the actor or put it on his track."
-                                : "Choose a clip, then play it on the actor or put it on his track.");
+                  anims_.scenes ? "Choose a scene, then play it on the actor or put it on the actor's track."
+                                : "Choose a clip, then play it on the actor or put it on the actor's track.");
     return;
   }
   uint64_t soldier = 0;
@@ -818,7 +818,7 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   }
   const int first = list->VtxBuffer.Size;
   if (IconButton("##clip-play", Icon::Play, play_at, button,
-                 playable ? "Play it on " + who + " now, from his mark"
+                 playable ? "Play it on " + who + " now, from " + who + "'s mark"
                           : !browser_chosen_.loaded ? "Its animation is not loaded: it cannot be played"
                                                     : "No person of the level plays the actor",
                  {}) &&

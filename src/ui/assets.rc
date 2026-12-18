@@ -18,3 +18,6 @@ WEAPONS RCDATA "weapons.txt"
 PLACES RCDATA "places.txt"
 // The game's names of vehicle parts (data/vehicle_parts.txt; src/core/vehicle_shop.h PartNames reads it).
 PARTS RCDATA "vehicle_parts.txt"
+// Everything a C Actor can wear: the game's clothing catalog and its NPC gear (data/wardrobe.txt, made by
+// tools/gen_wardrobe_data.py; src/core/wardrobe_data.h reads it).
+WARDROBE RCDATA "wardrobe.txt"

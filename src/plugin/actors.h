@@ -63,4 +63,8 @@ void RemoveAllNow(std::vector<LeftEntity>* left);
 // How far a ped's own place (its middle) is above its feet, as measured on the last ped made.
 float FeetBelow();
 
+// How many puts have taken a ped to another height (more than 3 cm up or down from where it stood). The game brings
+// the drawn body there over the world's time: while the world stands the director lets it run a moment.
+uint64_t HeightChanges();
+
 }  // namespace gta6d::actors

@@ -170,6 +170,18 @@ Value PartsValue(const std::vector<VehiclePart>& parts) {
   return list;
 }
 
+// A C Actor's clothes (core/dress.h): [item, pack] a piece, in the order they are put on.
+Value DressValue(const std::vector<DressPiece>& dress) {
+  Value list = Value::Array();
+  for (const DressPiece& piece : dress) {
+    Value pair = Value::Array();
+    pair.Push(Value::Number(static_cast<double>(piece.item)));
+    pair.Push(Value::Number(static_cast<double>(piece.pack)));
+    list.Push(std::move(pair));
+  }
+  return list;
+}
+
 // A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
 // target, x, y, z]; its shots, [frame, target, x, y, z]. Only what it has is written.
 Value GunValue(const Gunplay& gun) {
@@ -308,6 +320,15 @@ Value ItemValue(const Item& item) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
     if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
     if (item.outfit > 0) out.Set("outfit", Value::Number(item.outfit));
+    // A C Actor, and what it wears over its person and has taken off of it (core/dress.h): only an actor that has
+    // any writes them, so a film without one is written as before.
+    if (item.custom) out.Set("custom", Value::Bool(true));
+    if (!item.dress.empty()) out.Set("dress", DressValue(item.dress));
+    if (!item.undress.empty()) {
+      Value undress = Value::Array();
+      for (const uint32_t one : item.undress) undress.Push(Value::Number(static_cast<double>(one)));
+      out.Set("undress", std::move(undress));
+    }
     if (item.rides > 0) {
       out.Set("rides", Value::Number(item.rides));
       if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
@@ -698,6 +719,26 @@ void ReadPlayed(const Value& object, Item* item) {
   }
 }
 
+// A C Actor's clothes: a piece that is not two whole numbers from 1 to 2^32-1 goes; of two pieces of one item (the
+// game wears an item once), the later in the file is kept, and put on last, as the store would have left the list.
+// A piece of its person's look taken off is one such number, each once.
+void ReadDress(const Value& object, Item* item) {
+  for (const Value& entry : ListField(object, "dress")) {
+    if (!entry.is_array() || entry.items().size() != 2) continue;
+    DressPiece piece;
+    if (!HashOf(entry.items()[0], &piece.item) || !HashOf(entry.items()[1], &piece.pack)) continue;
+    item->dress.erase(std::remove_if(item->dress.begin(), item->dress.end(),
+                                     [&](const DressPiece& other) { return other.item == piece.item; }),
+                      item->dress.end());
+    item->dress.push_back(piece);
+  }
+  for (const Value& entry : ListField(object, "undress")) {
+    uint32_t one = 0;
+    if (!HashOf(entry, &one)) continue;
+    if (std::find(item->undress.begin(), item->undress.end(), one) == item->undress.end()) item->undress.push_back(one);
+  }
+}
+
 void ReadParts(const Value& object, Item* item) {
   for (const Value& entry : ListField(object, "parts")) {
     if (!entry.is_array() || entry.items().size() != 2) continue;
@@ -815,6 +856,8 @@ void ReadItem(const Value& object, Item* item) {
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));
     item->outfit = std::max(0, IntField(object, "outfit", 0));
+    item->custom = BoolField(object, "custom", false);
+    ReadDress(object, item);
     item->rides = std::max(0, IntField(object, "rides", 0));
     item->seat = item->rides ? std::min(kMostSeats - 1, std::max(0, IntField(object, "seat", 0))) : 0;
     item->rides_from = item->rides ? std::max(0, IntField(object, "rides_from", 0)) : 0;

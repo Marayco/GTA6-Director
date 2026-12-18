@@ -180,7 +180,7 @@ void DirectorUi::DrawFitsList() {
       ImGui::PushFont(fonts_.caption);
       ImGui::PushStyleColor(ImGuiCol_Text, color::kTextDim);
       ImGui::TextUnformatted((std::string(SurroundHeading(fits_thing_.kind)) + ": " + actor->name +
-                              (actor->walks.empty() ? " is moved there" : " plays it where he stands"))
+                              (actor->walks.empty() ? " is moved there" : " plays it where " + actor->name + " stands"))
                                  .c_str());
       ImGui::PopStyleColor();
       ImGui::PopFont();

@@ -1,0 +1,1981 @@
+#include "plugin/wardrobe.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include <xhook/core/memory.hpp>
+
+#include "core/wardrobe_data.h"
+#include "plugin/game.h"
+#include "plugin/game_image.h"
+#include "plugin/log.h"
+#include "plugin/script_tick.h"
+
+namespace gta6d::wardrobe {
+namespace {
+
+// Only the build every offset below was read in: the PE header's stamp and the image's size (Kerosene checks both
+// before any call by address, src/metaped.cpp check()).
+constexpr uint32_t kBuild = 1794606036u;          // Xbox Series 1.0.2.1
+constexpr uint32_t kImageSize = 0x0B06D000u;
+
+// The routines, as offsets into the image of build 1.0.2.1, with their first bytes (Kerosene's src/metaped.cpp and
+// src/looks.cpp, research/wardrobe/NOTES.md):
+//   Resolve     (const ref16*): the CPed of an entity reference (the resolver the ped natives use)
+//   Model       (u64 key, u32* number out, u8 skip check): a model's record; reads only
+//   LookKey     (u8 key[12] out, u32 model number, u32 index): look `index` of the model as an asset key
+//   Resident    (const key*): the key's files are in
+//   Request     (key* out, const key*, 0, float pos[4], Delegate*, Delegate*): asks for the files; `out` is the
+//               key when the game took the ask
+//   Key         BuildItemKey (u8 key[12] out, u32 item, u32 gender, u32 pack): the game's key of a catalog piece for
+//               a body; an item it does not know for that body comes back zeroed
+//   Meta        (u32 ecs): the ped's MetaPed object, whose component list says what it wears
+//   RemoveItem  RemoveMetaPedItem (u32 ecs, u32 item, u32 hide proxy 0): every component of the item off
+//   Remove      (CPed*, const Slice*, void* removed out, u8 flags): every component in the categories off. A layer
+//               (Vodka 4.3) detours its entry with a jump and five NOPs over its first 10 bytes: the rest is checked
+constexpr uint32_t kResolveRva = 0x0526E340, kModelRva = 0x000BF810, kLookKeyRva = 0x05B56080,
+                   kResidentRva = 0x019E4DD0, kRequestRva = 0x007A0E80, kKeyRva = 0x01A67930, kMetaRva = 0x00FE83B0,
+                   kRemoveItemRva = 0x019E50C0, kRemoveRva = 0x027AB720;
+constexpr size_t kRemoveDetoured = 10;
+const uint8_t kResolveSig[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8};
+const uint8_t kModelSig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x85, 0xC9, 0x74, 0x4B, 0x44, 0x8B, 0x15};
+const uint8_t kLookKeySig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48,
+                               0x89, 0xCE, 0xC7, 0x41, 0x08, 0x00, 0x00, 0x03, 0xFF};
+const uint8_t kResidentSig[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x48, 0x8D,
+                                0x7C, 0x24, 0x20, 0x48, 0x89, 0xF9, 0x48, 0x89, 0xF2, 0xE8};
+const uint8_t kRequestSig[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x4C, 0x89, 0xC8, 0x4C, 0x8B, 0x8C, 0x24, 0xB8,
+                               0x00, 0x00, 0x00, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x8C, 0x24, 0xB0, 0x00, 0x00, 0x00};
+const uint8_t kKeySig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0, 0x44,
+                           0x89, 0xC5, 0x89, 0x11, 0x44, 0x89, 0x49, 0x04, 0x66, 0xC7, 0x41, 0x09};
+const uint8_t kMetaSig[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00};
+const uint8_t kRemoveItemSig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28,
+                                  0x44, 0x89, 0xC3, 0x89, 0xD6, 0x89, 0xCD, 0xE8};
+const uint8_t kRemoveSig[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x85, 0xC9, 0x74, 0x48,
+                              0x83, 0x7A, 0x08, 0x00, 0x48, 0x89, 0xD7, 0x74, 0x3F, 0x8B, 0xA9, 0x9C, 0x00, 0x00, 0x00};
+
+// A look built again as a whole (Kerosene's metaped::rebuild, from its pull request #159: the game's own mirror):
+//   PedPool     *(base + it): the game's pool of peds (element base, element size at +8, flags at +0x28): a ped's
+//               slot in it is the handle the build's completion finds the ped by
+//   Attach      (CPed*, u32 collection) -> bool: the collection tied to the ped
+//   BuildLook   (u32 collection, u8 1, Delegate* built, Delegate* failed) -> bool: built over the next frames; when
+//               built the game's own Built puts it on the ped and frees it, Failed frees it
+//   Built, Copy20, Failed, Copy4, Nop: the game's own delegate routines for that (0x0384FA70 passes the same)
+constexpr uint32_t kPedPoolRva = 0x0ABB6918, kAttachRva = 0x01AD8A60, kBuildLookRva = 0x027993D0,
+                   kBuiltRva = 0x0384FD20, kCopy20Rva = 0x02FA9450, kFailedRva = 0x02799220, kCopy4Rva = 0x013B41F0,
+                   kNopRva = 0x00004380;
+const uint8_t kAttachSig[] = {0x41, 0xB0, 0x02, 0xE9, 0xA8, 0x03, 0x00, 0x00};
+const uint8_t kBuildLookSig[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE};
+const uint8_t kBuiltSig[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x44, 0x8B, 0x01, 0x49, 0x81, 0xF8, 0xFF, 0xFF, 0x01,
+                             0x00, 0x0F, 0x84, 0xDA, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x15, 0xDB, 0x6B, 0x36, 0x07};
+const uint8_t kCopy20Sig[] = {0x48, 0x85, 0xC9, 0x74, 0x0E, 0x8B, 0x02, 0x89, 0x01};
+const uint8_t kFailedSig[] = {0x8B, 0x09, 0xE9, 0x99, 0x92, 0xFD, 0xFF};
+const uint8_t kCopy4Sig[] = {0x48, 0x85, 0xC9, 0x74, 0x04, 0x8B, 0x02, 0x89, 0x01, 0xC3};
+const uint8_t kNopSig[] = {0xC3};
+
+// The natives, each as Kerosene's own src calls it:
+//   Wear        _0x33E80177B03DA5B6 (Ped, key bytes 0-7, key bytes 8-11, TRUE: one piece) -> BOOL: finds the ped
+//               again from its reference and puts the loaded piece on (TRUE only says it was queued)
+//   NewCollection 0xF3C87E2F9F2FF6B1 () -> a collection; CopyPed 0x01905CE10F8F2159 (Ped, collection) -> BOOL:
+//               everything the ped wears copied into it; FreeCollection 0x8D7FC24751107432 (collection)
+constexpr uint64_t kWearNative = 0x33E80177B03DA5B6ull;
+constexpr uint64_t kNewCollection = 0xF3C87E2F9F2FF6B1ull, kCopyPed = 0x01905CE10F8F2159ull,
+                   kFreeCollection = 0x8D7FC24751107432ull;
+
+// The ped, its model and its MetaPed component list (Kerosene's metaped.cpp, read in build 1.0.2.1).
+constexpr uint32_t kModelInfoOff = 0x20;      // CPed -> its model's record
+constexpr uint32_t kGenderOff = 0x264;        // model record -> the field the game builds item keys by
+constexpr uint32_t kGenderOther = 0xF6A70676u;
+constexpr uint32_t kEcsOff = 0x9C;            // CPed -> its ECS handle
+constexpr uint32_t kCountOff = 0x160, kBlocksOff = 0x168, kEntrySize = 0x28;   // MetaPed -> its components
+constexpr uint32_t kItemOff = 0x50;           // a component's definition -> its item, and its category at +0x54
+constexpr uint32_t kRecordScan = 0x20;        // where in a component's record its key may begin
+constexpr uint32_t kNoModel = 0x3FFFFF;
+constexpr uint32_t kMostComponents = 512;
+constexpr uint8_t kRemoveFlags = 0x1D;        // as tested in the game by arcalone (Kerosene issue #13)
+
+// Key bytes 8-11 of a piece made by hand for a body: (gender << 4) | 1, 0x04 as the game's own records have it,
+// every LOD, 0xFF.
+constexpr uint32_t kHandKeyTail = (0x04u << 8) | (0x0Fu << 16) | (0xFFu << 24);
+
+// Categories by their hashes (Kerosene's src/metaped.cpp tables). The heads; hair strands, which only a hairstyle
+// takes the place of; the accessories, which come off any ped (covering clothes only off one with a body under them).
+constexpr uint32_t kHeads[] = {0x378AD10Cu, 0xC43CD230u, 0x61326BC9u};
+constexpr uint32_t kHairStrands[] = {0x38B84C7Du, 0xCDECC238u, 0x3C31D8BFu};
+constexpr uint32_t kAccessories[] = {
+    0x9925C067u, 0x1D79B81Cu, 0xF9C3EB12u, 0x119F1244u, 0xFC12C26Eu, 0x6AA98185u, 0x7505EF42u, 0xAD29236Eu,
+    0xD06BD5B2u, 0xD49A5421u, 0xBE054C73u, 0x1C1DD8CEu, 0x7A4CDFC3u, 0xBD36AE49u, 0x3599A872u, 0xBCC9A791u,
+    0xC721C2ABu, 0x29972BF5u, 0xCDD4AEB5u, 0x1B59D99Eu, 0x589AD0AEu, 0x83258230u, 0x515C25F5u, 0xD252B18Fu,
+    0xB8F8D0AEu, 0x2406AF37u, 0x5519B61Au, 0x5FC29285u, 0xFE75E818u, 0xE55253E8u, 0x284F1925u, 0xC9789984u,
+    0x357638EAu, 0x7939AA29u, 0x804BC50Du, 0x7B434C9Au, 0xE42FA6F7u, 0x7FE84E9Eu, 0xFA35111Fu, 0x5B72184Au,
+    0x1B2AE76Cu, 0x0F334493u, 0x4835F342u, 0x3F7F3587u, 0x35BC0933u, 0x3ABFC3EEu, 0xF833735Au, 0xF463F569u,
+    0x3620668Eu, 0x5374A87Eu, 0x98C1C4CEu, 0xAE0CADF3u, 0x2BBA24D3u, 0x71C2EC23u, 0x041E206Du, 0x877A2CF7u,
+    0x81332D8Cu, 0x507C807Du, 0x76F0E272u, 0x35C97FE3u, 0x1D59E7C9u, 0x9BD332FBu, 0x2BEF17A5u, 0x3EFBF17Au,
+    0xE193801Eu, 0xF6C29CF8u, 0x423D8367u, 0xECA1A362u, 0x95C392B3u, 0x813B3D06u, 0xA0D27180u, 0x874E227Fu,
+    0x1C25FCFFu, 0x8D150D40u, 0xB699A081u, 0x5FA93914u, 0xB57E3AA1u, 0x9B20585Au, 0x6A3525F3u, 0xBC87A0F7u,
+    0xF8F6EA7Du, 0xB6AA477Fu, 0x36F78B53u, 0x198C9A6Eu, 0xBB96160Du, 0x1ED4D745u, 0x75060BEDu, 0x9899D996u,
+    0xA478703Eu, 0x6D7004FEu, 0x3E433B5Fu, 0xEF9F3DC2u, 0x46B0D46Fu, 0x25EDE02Au, 0xBF718B3Au, 0xD2F55047u,
+    0x398A31B5u,
+};
+// The body itself (a man's, a woman's), which the catalog lists among its pieces: never taken off.
+constexpr uint32_t kBodyItems[] = {0x28B9713Fu, 0xF31883A7u};
+
+// How long things are waited for (Kerosene's src/wardrobe.cpp; the seconds are real ones, whatever the frame rate).
+constexpr double kLoadWait = 6.0;         // one key's files: a catalog piece comes in under a second, one that has not
+                                          // in 6 s never does
+constexpr double kLoadWaitAll = 10.0;     // every key of a piece with other items to try, together
+constexpr double kLoadGrace = 1.5;        // once one key is in, how much longer the better ones are waited for
+constexpr double kAskEvery = 1.0;         // a key's files asked for again
+constexpr double kResidentEvery = 0.1;
+constexpr double kSettleEvery = 0.2;      // the look after a change: changed, then the same for two looks; 3 s at most
+constexpr int kSettlePolls = 15, kSettleStill = 2;
+constexpr double kQuietEvery = 0.15;      // a look that has landed: the same for four looks, 3 s at most
+constexpr int kQuietPolls = 20, kQuietStill = 4;
+constexpr double kBuiltEvery = 0.1;       // a look built again lands 0.3 to 3 s later
+constexpr int kBuiltPolls = 40;
+constexpr double kBuiltWait = 3.0, kBuiltNotBefore = 0.3;
+constexpr int kAfterRemoval = 3;          // frames the game is given to take categories or a piece off
+// Kit pins (Kerosene's NOTES.md "kit registration"): NPC gear is known to the game only while a kit that defines it is
+// in, and asking for look 0 of a ped model whose kit does brings it in.
+constexpr double kPinWait = 8.0;          // for one model's kit (the first read is from disk)
+constexpr double kPinTotal = 12.0;        // for all of an item's models
+constexpr double kPinAskEvery = 1.0, kPinPoll = 0.1;
+constexpr double kPinKeep = 3.0;          // a pinned kit is asked for again this often, so the game keeps it
+constexpr double kPinIdle = 120.0;        // a pin none of whose pieces was seen on a dressed ped for this long is let go
+constexpr double kPinCheck = 10.0;
+constexpr double kKitRetry = 60.0;        // a kit that did not come in is not waited for again for this long
+constexpr size_t kPinMost = 24, kPinItems = 64;
+
+const char kFaultNote[] = "The wardrobe faulted and is off until the plugin is loaded again.";
+
+struct Delegate {
+  const void* context;
+  uint64_t invoke, copy, destroy;
+};
+static_assert(sizeof(Delegate) == 32, "the game copies a delegate as 32 bytes");
+struct Slice {
+  const uint32_t* categories;
+  uint32_t count;
+  uint32_t reserved;
+};
+static_assert(sizeof(Slice) == 16, "the MetaPed category list's layout");
+#pragma pack(push, 4)
+struct BuiltContext {
+  uint32_t ped_handle, collection;
+  uint8_t flag, pad[3];
+  uint32_t ref[2];
+};
+#pragma pack(pop)
+static_assert(sizeof(BuiltContext) == 0x14, "0x0384FA70's context: Copy20 copies 0x14 bytes");
+
+using ResolveFn = uint64_t(__fastcall*)(const void*);
+using ModelFn = uint64_t(__fastcall*)(uint64_t, uint32_t*, uint8_t);
+using LookKeyFn = uint8_t*(__fastcall*)(uint8_t*, uint32_t, uint32_t);
+using ResidentFn = uint8_t(__fastcall*)(const uint8_t*);
+using RequestFn = void*(__fastcall*)(uint8_t*, const uint8_t*, uint32_t, const float*, const Delegate*, const Delegate*);
+using KeyFn = uint8_t*(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t);
+using MetaFn = uint64_t(__fastcall*)(uint32_t);
+using RemoveItemFn = void(__fastcall*)(uint32_t, uint32_t, uint32_t);
+using RemoveFn = void(__fastcall*)(uint64_t, const Slice*, void*, uint8_t);
+using AttachFn = uint8_t(__fastcall*)(uint64_t, uint32_t);
+using BuildLookFn = uint8_t(__fastcall*)(uint32_t, uint8_t, const Delegate*, const Delegate*);
+
+std::mutex g_mutex;                    // the checks, the outcomes, the peds forgotten
+int g_state = 0;                       // 0 unchecked, 1 ready, -1 not this build
+std::string g_why;
+int g_bake_state = 0;
+std::string g_bake_why;
+uintptr_t g_base = 0;
+std::atomic<bool> g_faulted{false};    // a fault in a call switches the wardrobe off (and nothing else)
+std::atomic<bool> g_fault_said{false};
+std::atomic<bool> g_down{false};       // the plugin is leaving
+std::atomic<int> g_pin_count{0};
+
+bool Has(const std::vector<uint32_t>& list, uint32_t value) {
+  return std::find(list.begin(), list.end(), value) != list.end();
+}
+template <size_t N>
+bool In(const uint32_t (&table)[N], uint32_t value) {
+  return std::find(std::begin(table), std::end(table), value) != std::end(table);
+}
+
+std::string Hexes(const std::vector<uint32_t>& list) {
+  std::string text;
+  char one[16];
+  for (uint32_t value : list) {
+    std::snprintf(one, sizeof one, "%s%08X", text.empty() ? "" : " ", value);
+    text += one;
+  }
+  return text;
+}
+
+double Now() {
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+// ---- The build's routines, checked by their first bytes ----
+
+bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
+  uint8_t now[32] = {};
+  return count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count) && std::memcmp(now, bytes, count) == 0;
+}
+
+// Says which routine is not as the build has it, and what is there, so a log from a layer that patches the image
+// shows where (as Kerosene's sameLogged does).
+bool Matches(const char* name, uint32_t rva, const uint8_t* bytes, size_t count) {
+  if (Same(rva, bytes, count)) return true;
+  uint8_t now[32] = {};
+  char want[64] = {}, got[64] = {};
+  for (size_t i = 0; i < count && i < 16; ++i) std::snprintf(want + i * 3, 4, "%02X ", static_cast<unsigned>(bytes[i]));
+  if (count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count)) {
+    for (size_t i = 0; i < count && i < 16; ++i) std::snprintf(got + i * 3, 4, "%02X ", static_cast<unsigned>(now[i]));
+  } else {
+    std::snprintf(got, sizeof got, "unreadable");
+  }
+  log::Line("wardrobe: %s at game+0x%X: expected %s, found %s", name, rva, want, got);
+  return false;
+}
+
+// A layer may detour a routine's entry with a jump and NOPs (Vodka 4.3 does for Remove, Kerosene 0.12.1): the game's
+// own callers go through the detour too, and the rest of the routine is still the build's.
+bool MatchesOrDetoured(const char* name, uint32_t rva, const uint8_t* bytes, size_t count, size_t prefix) {
+  if (Same(rva, bytes, count)) return true;
+  uint8_t now[32] = {};
+  if (prefix >= 5 && prefix < count && count <= sizeof now && xhook::memory::ReadSafe(g_base + rva, now, count)) {
+    bool nops = true;
+    for (size_t i = 5; i < prefix; ++i) nops = nops && now[i] == 0x90;
+    if (now[0] == 0xE9 && nops && std::memcmp(now + prefix, bytes + prefix, count - prefix) == 0) {
+      log::Line("wardrobe: %s at game+0x%X is detoured by the layer (a jump over its first %zu bytes); the rest matches",
+                name, rva, prefix);
+      return true;
+    }
+  }
+  return Matches(name, rva, bytes, count);
+}
+
+bool Check(std::string* why) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_down.load()) {
+    if (why) *why = "the plugin is leaving";
+    return false;
+  }
+  if (g_faulted.load()) {
+    if (why) *why = "the wardrobe is off after a fault: load the plugin again";
+    return false;
+  }
+  if (g_state == 0) {
+    g_state = -1;
+    const game_image::Image& image = game_image::Get();
+    g_base = image.base;
+    if (!g_base) {
+      g_why = "the game's image was not found";
+    } else if (image.timestamp != kBuild || image.size != kImageSize) {
+      g_why = "dressing piece by piece needs the game's build 1.0.2.1";
+    } else {
+      // Each one checked and said, not only the first that differs.
+      bool all = Matches("resolve", kResolveRva, kResolveSig, sizeof kResolveSig);
+      all = Matches("model", kModelRva, kModelSig, sizeof kModelSig) && all;
+      all = Matches("look key", kLookKeyRva, kLookKeySig, sizeof kLookKeySig) && all;
+      all = Matches("resident", kResidentRva, kResidentSig, sizeof kResidentSig) && all;
+      all = Matches("request", kRequestRva, kRequestSig, sizeof kRequestSig) && all;
+      all = Matches("item key", kKeyRva, kKeySig, sizeof kKeySig) && all;
+      all = Matches("metaped", kMetaRva, kMetaSig, sizeof kMetaSig) && all;
+      all = Matches("remove item", kRemoveItemRva, kRemoveItemSig, sizeof kRemoveItemSig) && all;
+      all = MatchesOrDetoured("remove", kRemoveRva, kRemoveSig, sizeof kRemoveSig, kRemoveDetoured) && all;
+      if (!all) {
+        g_why = "the game's MetaPed routines are not where build 1.0.2.1 has them";
+      } else if (!natives::HandlerOf(kWearNative)) {
+        g_why = "the game's native that puts a piece on is not in this build";
+      } else {
+        g_state = 1;
+      }
+    }
+    log::Line("wardrobe: %s", g_state > 0 ? "ready" : g_why.c_str());
+  }
+  if (g_state < 0 && why) *why = g_why;
+  return g_state > 0;
+}
+
+// A look built again as a whole needs more of the game (asked only when a bake is).
+bool CheckBake(std::string* why) {
+  if (!Check(why)) return false;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_bake_state == 0) {
+    g_bake_state = -1;
+    uint64_t pool = 0;
+    bool all = Matches("attach", kAttachRva, kAttachSig, sizeof kAttachSig);
+    all = Matches("build look", kBuildLookRva, kBuildLookSig, sizeof kBuildLookSig) && all;
+    all = Matches("built", kBuiltRva, kBuiltSig, sizeof kBuiltSig) && all;
+    all = Matches("copy 20", kCopy20Rva, kCopy20Sig, sizeof kCopy20Sig) && all;
+    all = Matches("failed", kFailedRva, kFailedSig, sizeof kFailedSig) && all;
+    all = Matches("copy 4", kCopy4Rva, kCopy4Sig, sizeof kCopy4Sig) && all;
+    all = Matches("nop", kNopRva, kNopSig, sizeof kNopSig) && all;
+    if (!all) {
+      g_bake_why = "the game's look building routines are not where build 1.0.2.1 has them";
+    } else if (!xhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool)) {
+      g_bake_why = "the game's list of peds could not be read";
+    } else if (!natives::HandlerOf(kNewCollection) || !natives::HandlerOf(kCopyPed) ||
+               !natives::HandlerOf(kFreeCollection)) {
+      g_bake_why = "the game's natives for a look's collection are not in this build";
+    } else {
+      g_bake_state = 1;
+    }
+    if (g_bake_state < 0) log::Line("wardrobe: bake: %s", g_bake_why.c_str());
+  }
+  if (g_bake_state < 0 && why) *why = g_bake_why;
+  return g_bake_state > 0;
+}
+
+// ---- Calls into the game: one function each, with no C++ object to unwind around the handler ----
+
+uint64_t GuardedResolve(uint64_t a, uint64_t b) {
+  alignas(16) uint64_t reference[2] = {a, b};
+  __try {
+    return reinterpret_cast<ResolveFn>(g_base + kResolveRva)(reference);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return 0;
+  }
+}
+// 1 found, 0 not in the game's list of models, -1 a fault.
+int GuardedModel(uint64_t key, uint32_t* number) {
+  __try {
+    uint32_t n = kNoModel;
+    const uint64_t record = reinterpret_cast<ModelFn>(g_base + kModelRva)(key, &n, 1);
+    *number = n & kNoModel;
+    return record && *number != kNoModel ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+// A fault here is asked again (Kerosene: it can fault right after a model change), so it switches nothing off.
+int GuardedLookKey(uint32_t number, uint32_t index, uint8_t* key16) {
+  __try {
+    std::memset(key16, 0, 16);
+    reinterpret_cast<LookKeyFn>(g_base + kLookKeyRva)(key16, number, index);
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+int GuardedResident(const uint8_t* key16) {
+  __try {
+    return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key16) ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+// 1 the game took the ask, 0 it did not, -1 a fault.
+int GuardedRequest(const uint8_t* key16) {
+  alignas(16) uint8_t out[16] = {};
+  alignas(16) float place[4] = {};   // read with an aligned load
+  alignas(16) Delegate none[2] = {};
+  __try {
+    reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key16, 0, place, &none[0], &none[1]);
+    return std::memcmp(out, key16, 12) == 0 ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+// 1 ran, -1 a fault.
+int GuardedKey(uint32_t item, uint32_t gender, uint32_t pack, uint8_t* key16) {
+  __try {
+    std::memset(key16, 0, 16);
+    reinterpret_cast<KeyFn>(g_base + kKeyRva)(key16, item, gender, pack);
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+uint64_t GuardedMeta(uint32_t ecs) {
+  __try {
+    return reinterpret_cast<MetaFn>(g_base + kMetaRva)(ecs);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return 0;
+  }
+}
+bool GuardedRemoveItem(uint32_t ecs, uint32_t item) {
+  __try {
+    reinterpret_cast<RemoveItemFn>(g_base + kRemoveItemRva)(ecs, item, 0);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return false;
+  }
+}
+bool GuardedRemove(uint64_t object, const uint32_t* categories, uint32_t count) {
+  const Slice slice = {categories, count, 0};
+  __try {
+    reinterpret_cast<RemoveFn>(g_base + kRemoveRva)(object, &slice, nullptr, kRemoveFlags);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return false;
+  }
+}
+// 1 tied, 0 the game said no, -1 a fault.
+int GuardedAttach(uint64_t object, uint32_t collection) {
+  __try {
+    return reinterpret_cast<AttachFn>(g_base + kAttachRva)(object, collection) ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+// 1 the build started, 0 the game said no, -1 a fault. The game copies both delegates and their contexts (Copy20
+// copies the 0x14 bytes of the built one), so they may live on this stack.
+int GuardedBuildLook(uint32_t collection, uint32_t ped_handle) {
+  BuiltContext built = {ped_handle, collection, 0, {0, 0, 0}, {0u, 0u}};
+  uint32_t failed_context = collection;
+  alignas(16) Delegate on_built = {&built, g_base + kBuiltRva, g_base + kCopy20Rva, g_base + kNopRva};
+  alignas(16) Delegate on_failed = {&failed_context, g_base + kFailedRva, g_base + kCopy4Rva, g_base + kNopRva};
+  __try {
+    return reinterpret_cast<BuildLookFn>(g_base + kBuildLookRva)(collection, 1, &on_built, &on_failed) ? 1 : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return -1;
+  }
+}
+
+// ---- The ped, read ----
+
+// A piece's 12-byte key: item and pack (bytes 0-7), (gender << 4) | 1, 0x00 or 0x04, the LODs, 0xFF (bytes 8-11).
+struct ItemKey {
+  uint64_t lo = 0;
+  uint32_t hi = 0;
+};
+uint32_t ItemOf(const ItemKey& key) { return static_cast<uint32_t>(key.lo); }
+uint32_t PackOf(const ItemKey& key) { return static_cast<uint32_t>(key.lo >> 32); }
+// Every LOD, as the game's own StreamAndEquipItem asks for a piece (key byte 10).
+uint32_t AllLods(uint32_t hi) { return (hi & ~0x00FF0000u) | 0x000F0000u; }
+void ToBytes(const ItemKey& key, uint8_t* key16) {
+  std::memset(key16, 0, 16);
+  std::memcpy(key16, &key.lo, 8);
+  std::memcpy(key16 + 8, &key.hi, 4);
+}
+
+// 1 in, 0 not yet, -1 a fault.
+int Resident(const ItemKey& key) {
+  alignas(16) uint8_t bytes[16];
+  ToBytes(key, bytes);
+  return GuardedResident(bytes);
+}
+// 1 the game took the ask, 0 not, -1 a fault.
+int Request(const ItemKey& key) {
+  alignas(16) uint8_t bytes[16];
+  ToBytes(key, bytes);
+  return GuardedRequest(bytes);
+}
+// The game's key of a catalog piece for a body: 1 built, 0 the game has no version of it for that body, -1 a fault.
+int BuildKey(uint32_t item, int gender, uint32_t pack, ItemKey* out) {
+  alignas(16) uint8_t key[16];
+  if (GuardedKey(item, static_cast<uint32_t>(gender), pack, key) < 0) return -1;
+  uint32_t got = 0;
+  std::memcpy(&got, key, 4);
+  if (got != item) return 0;
+  key[10] = 0x0F;   // every LOD (0x02F800E0 does the same)
+  std::memcpy(&out->lo, key, 8);
+  std::memcpy(&out->hi, key + 8, 4);
+  return 1;
+}
+// Whether the game knows the item for that body now (its key builder does: the catalog, and NPC gear while a kit
+// that defines it is in). 1 yes, 0 no, -1 a fault.
+int ItemFits(uint32_t item, int gender) {
+  ItemKey key;
+  return BuildKey(item, gender, 0, &key);
+}
+
+uint64_t ModelRecordOf(uint64_t object) {
+  uint64_t record = 0;
+  if (!object || !xhook::memory::ReadSafe(object + kModelInfoOff, &record, sizeof record)) return 0;
+  return record;
+}
+
+// The body as the game builds item keys for it (0x02F800E0's own test): 1 a man's, 0 a woman's, -1 unread.
+int GenderOf(uint64_t object) {
+  const uint64_t record = ModelRecordOf(object);
+  uint32_t field = 0;
+  if (!record || !xhook::memory::ReadSafe(record + kGenderOff, &field, sizeof field)) return -1;
+  return field != 0 && field != kGenderOther ? 1 : 0;
+}
+
+// The ped's MetaPed object; 0 for none (or a fault: g_faulted says).
+uint64_t MetaOf(uint64_t object) {
+  uint32_t ecs = 0;
+  if (!object || !xhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs) || !ecs) return 0;
+  return GuardedMeta(ecs);
+}
+
+// One component of the ped's look.
+struct Component {
+  uint32_t category = 0;
+  uint32_t item = 0;
+  uint64_t definition = 0;   // where its definition is (two different pieces never share one at a time)
+  bool keyed = false;
+  uint64_t key_lo = 0;
+  uint32_t key_hi = 0;
+};
+
+// The component list: count at +0x160, blocks of three entries from +0x168, an entry's definition at +0 and its record
+// (which holds the piece's key once it is worn) at +8. False when any of it cannot be read.
+bool ReadComponents(uint64_t meta, std::vector<Component>* out) {
+  out->clear();
+  uint32_t count = 0;
+  if (!xhook::memory::ReadSafe(meta + kCountOff, &count, sizeof count) || count > kMostComponents) return false;
+  out->reserve(count);
+  uint64_t block = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (i % 3 == 0 && !xhook::memory::ReadSafe(meta + kBlocksOff + static_cast<uint64_t>(i / 3) * 8, &block, sizeof block)) {
+      return false;
+    }
+    uint64_t entry[2] = {};   // the definition, the record
+    if (!block || !xhook::memory::ReadSafe(block + static_cast<uint64_t>(i % 3) * kEntrySize, entry, sizeof entry)) {
+      return false;
+    }
+    uint32_t named[2] = {};   // its item, its category
+    if (!entry[0] || !xhook::memory::ReadSafe(entry[0] + kItemOff, named, sizeof named)) return false;
+    Component component;
+    component.definition = entry[0];
+    component.item = named[0];
+    component.category = named[1];
+    // Its key, from its record once checked: its item first, the 0xFF that ends every key.
+    uint8_t record[kRecordScan + 12];
+    if (component.item && entry[1] && xhook::memory::ReadSafe(entry[1], record, sizeof record)) {
+      for (uint32_t at = 0; at <= kRecordScan; at += 4) {
+        uint32_t item = 0;
+        std::memcpy(&item, record + at, 4);
+        if (item != component.item || record[at + 11] != 0xFF) continue;
+        std::memcpy(&component.key_lo, record + at, 8);
+        std::memcpy(&component.key_hi, record + at + 8, 4);
+        component.keyed = true;
+        break;
+      }
+    }
+    out->push_back(component);
+  }
+  return true;
+}
+
+// What the ped (its CPed) wears, component by component.
+bool LookOf(uint64_t object, std::vector<Component>* out, std::string* why) {
+  out->clear();
+  const uint64_t meta = MetaOf(object);
+  if (!meta) {
+    if (why) *why = g_faulted.load() ? "reading the ped faulted" : object ? "it has no MetaPed look" : "the game has no ped there";
+    return false;
+  }
+  if (!ReadComponents(meta, out)) {
+    out->clear();
+    if (why) *why = "its component list could not be read";
+    return false;
+  }
+  return true;
+}
+
+// Whether the look changed: by category and definition, in any order (Kerosene's metaped::differs).
+bool Differs(const std::vector<Component>& a, const std::vector<Component>& b) {
+  if (a.size() != b.size()) return true;
+  const auto pairs = [](const std::vector<Component>& look) {
+    std::vector<std::pair<uint32_t, uint64_t>> out;
+    out.reserve(look.size());
+    for (const Component& c : look) out.emplace_back(c.category, c.definition);
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  return pairs(a) != pairs(b);
+}
+
+// The pieces of a look, one each (alt and proxy copies of a piece are components with the same item).
+std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
+  std::vector<Worn> out;
+  for (const Component& c : look) {
+    Worn* piece = nullptr;
+    for (Worn& w : out) {
+      if (w.item == c.item) {
+        piece = &w;
+        break;
+      }
+    }
+    if (!piece) {
+      out.emplace_back();
+      piece = &out.back();
+      piece->item = c.item;
+      piece->category = c.category;
+    }
+    if (!Has(piece->categories, c.category)) piece->categories.push_back(c.category);
+    if (!piece->keyed && c.keyed) {
+      piece->keyed = true;
+      piece->key_lo = c.key_lo;
+      piece->key_hi = c.key_hi;
+    }
+  }
+  return out;
+}
+
+std::vector<uint32_t> CategoriesOfItem(const std::vector<Component>& look, uint32_t item) {
+  std::vector<uint32_t> out;
+  for (const Component& c : look) {
+    if (c.item == item && !Has(out, c.category)) out.push_back(c.category);
+  }
+  return out;
+}
+
+bool IsHairPlace(uint32_t category) { return IsHairCategory(category) || In(kHairStrands, category); }
+bool IsAccessory(uint32_t category) { return In(kAccessories, category); }
+
+// The ped's slot in the game's pool of peds, as 0x0384FA70 works it out: the handle the build's completion finds it by.
+bool PoolHandle(uint64_t object, uint32_t* handle) {
+  uint64_t pool = 0, first = 0, flags = 0;
+  uint32_t size = 0;
+  if (!xhook::memory::ReadSafe(g_base + kPedPoolRva, &pool, sizeof pool) || !pool ||
+      !xhook::memory::ReadSafe(pool, &first, sizeof first) || !xhook::memory::ReadSafe(pool + 8, &size, sizeof size) ||
+      !xhook::memory::ReadSafe(pool + 0x28, &flags, sizeof flags)) {
+    return false;
+  }
+  if (!first || !size || !flags || object < first) return false;
+  const uint32_t index = static_cast<uint32_t>((object - first) / size) & 0x1FFFFu;
+  uint32_t flag = 0;
+  if (!xhook::memory::ReadSafe(flags + static_cast<uint64_t>(index) * 4, &flag, sizeof flag)) return false;
+  *handle = (flag & 0xFFFE0000u) | index;
+  return true;
+}
+
+// ---- Kit pins ----
+
+// A kit held in: asked for again every few seconds while a piece it was pinned for is on a ped this dressed.
+struct Pin {
+  uint64_t model = 0;
+  double used = 0, next_ask = 0;
+  std::vector<uint32_t> items;   // the pieces it was pinned for (the newest)
+};
+std::vector<Pin> g_pins;   // script thread only
+double g_pin_check_at = 0;
+
+// Look 0 of the model asked for, as a ped of it would (its key's +4 is the model's kit, so the game streams and
+// registers the kit: Kerosene's gamePin). 1 asked, 0 no such model or look, -1 a fault.
+int AskForKit(uint64_t model, std::string* why) {
+  uint32_t number = 0;
+  const int found = GuardedModel(model, &number);
+  if (found < 0) return -1;
+  if (!found) {
+    if (why) *why = "that model is not in the game's list of models";
+    return 0;
+  }
+  alignas(16) uint8_t key[16] = {};
+  int got = -1;
+  for (int i = 0; i < 3 && got < 0; ++i) got = GuardedLookKey(number, 0, key);
+  uint32_t id = 0;
+  if (got > 0) std::memcpy(&id, key, 4);
+  if (!id) {
+    if (why) *why = "that model has no look of its own";
+    return 0;
+  }
+  const int taken = GuardedRequest(key);
+  if (taken < 0) return -1;
+  if (!taken) {
+    if (why) *why = "the game would not load its look";
+    return 0;
+  }
+  return 1;
+}
+
+void KeepPin(uint64_t model, uint32_t item, double now) {
+  for (Pin& pin : g_pins) {
+    if (pin.model != model) continue;
+    pin.used = now;
+    if (!Has(pin.items, item)) pin.items.push_back(item);
+    if (pin.items.size() > kPinItems) pin.items.erase(pin.items.begin());
+    return;
+  }
+  if (g_pins.size() >= kPinMost) {
+    g_pins.erase(std::min_element(g_pins.begin(), g_pins.end(), [](const Pin& a, const Pin& b) { return a.used < b.used; }));
+  }
+  Pin pin;
+  pin.model = model;
+  pin.used = now;
+  pin.next_ask = now + kPinKeep;
+  pin.items.push_back(item);
+  g_pins.push_back(pin);
+  g_pin_count.store(static_cast<int>(g_pins.size()));
+}
+
+// A piece the game knows already because a pinned kit defines it: that pin is kept for it too.
+void NotePinned(const std::vector<uint64_t>& models, uint32_t item, double now) {
+  for (uint64_t model : models) {
+    for (const Pin& pin : g_pins) {
+      if (pin.model == model) return KeepPin(model, item, now);
+    }
+  }
+}
+
+// The models whose kit makes the item known, as the ask lists them for that item (the piece's own or one of its
+// alts: each has kits of its own, Kerosene's kitPins); none when it lists no kit for it.
+const std::vector<uint64_t>& PinsOf(const PieceAsk& ask, uint32_t item) {
+  static const std::vector<uint64_t> none;
+  for (const auto& listed : ask.pins) {
+    if (listed.first == item) return listed.second;
+  }
+  return none;
+}
+
+// ---- Jobs ----
+
+using PedKey = std::pair<uint64_t, uint64_t>;
+PedKey KeyOf(const natives::Entity& ped) { return {ped.a, ped.b}; }
+
+enum class Kind : uint8_t { Wear, Remove, Bake };
+enum class Stage : uint8_t {
+  Begin,
+  Kits,          // Wear: the kits that make its NPC gear known brought in
+  Load,          // Wear: its keys' files asked for until they are in
+  Try,           // Wear: the next key that is in
+  Put,           // Wear: the wear native, after the categories it takes the place of came off
+  Settle,        // Wear: the look watched
+  Replace,       // Wear: the pieces it took the place of taken off
+  Resettle,      // Wear: the look watched again
+  Off,           // Remove: the look watched after the item came off
+  OffByCategory, // Remove: after its categories came off
+  QuietBefore,   // Bake: the last change landed
+  Landing,       // Bake: the look built again lands
+  QuietAfter,    // Bake: and is still
+};
+
+// One key a piece may go on by: its own item's, or another item's that holds the same look.
+struct Try {
+  ItemKey key;
+  int mode = 2;          // 2 waited for, 1 asked for once (it did not load earlier this session), 0 out
+  bool loaded = false;   // its files are in (this round of loading)
+  bool refused = false;  // the game turned its ask away, or its kit did not come in
+  bool ever_in = false;
+  bool no_kit = false;
+  bool kit_late = false;  // its kit is listed but did not come in in time (it may later): not one the game has none of
+};
+
+struct Watch {
+  std::vector<Component> from, last;
+  bool changed = false;
+  int still = 0, polls = 0;
+};
+
+struct Job {
+  Kind kind = Kind::Wear;
+  natives::Entity ped;
+  uint64_t model_record = 0;   // its model's record when it was asked: the same ped at every step
+  uint64_t object = 0;         // its CPed, found again at each step
+  Stage stage = Stage::Begin;
+  double began = 0;
+  double next = 0;             // not before then
+  int frames = 0;              // frames to let pass first
+  Watch watch;
+  std::vector<Component> before;
+  JobNow result;
+  // Wear
+  PieceAsk ask;
+  int gender = -1;
+  std::vector<Try> tries;
+  size_t at = 0;               // the try (or kit) being seen to
+  size_t key = 0;              // the try being worn
+  int remembered = 0;          // tries that did not load earlier this session
+  double started = 0;          // when loading began (kits not counted: kit_seconds)
+  bool pinning = false;
+  size_t pin = 0;              // the try's item's model being asked
+  double kit_began = 0, model_began = 0, next_pin = 0, kit_seconds = 0;
+  int pin_asks = 0;
+  uint64_t pin_asked = 0;      // the model last asked for the try's item's kit (0: none yet)
+  std::vector<uint64_t> pins_failed;   // the try's item's models that did not bring its kit in
+  std::string kit_note;
+  std::vector<uint32_t> other_pack;    // the asked item worn in another pack: off before it goes on
+  bool other_off = false;
+  double load_began = 0, limit = 0, total_limit = 0, next_ask = 0, first_in = -1;
+  bool first = true, timed_out = false;
+  int asks = 0;
+  bool off_done = false, any_loaded = false, any_taken = false, shows = false;
+  size_t tried = 0;
+  std::vector<uint32_t> off, into, replaced;
+  std::vector<uint32_t> displaced;   // what the game itself took off as it went on (counted with replaced)
+  // Remove
+  uint32_t item = 0;
+  std::vector<uint32_t> categories;
+  bool by_category = false;
+  // Bake
+  std::vector<uint32_t> pieces_before;
+  double bake_began = 0;
+};
+
+std::vector<Job> g_jobs;   // script thread only
+// The peds this dressed, and the pieces it put on them: a kit pin is kept while one of its pieces is on one.
+struct Dressed {
+  natives::Entity ped;
+  std::vector<uint32_t> added;
+};
+std::map<PedKey, Dressed> g_dressed;   // script thread only
+// Per session (Kerosene's wardrobe.cpp): the other item a piece showed by, keys that did not load, kits that did not
+// come in.
+std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_kit_worked;              // (item, pack) -> the item that showed
+std::set<std::pair<uint64_t, uint32_t>> g_never_loaded;                      // keys
+// A kit that did not come in: when, why, and whether its time ran out (late: it may come in when asked again) rather
+// than no kit being listed for the item at all.
+struct KitMiss {
+  double when = 0;
+  std::string why;
+  bool late = false;
+};
+std::map<std::pair<uint32_t, int>, KitMiss> g_kit_failed;                    // (item, gender)
+
+std::map<PedKey, JobNow> g_now;    // under g_mutex
+std::vector<PedKey> g_forgotten;   // under g_mutex: taken by the script thread
+uint64_t g_serial = 0;             // under g_mutex
+
+const char* NameOf(Kind kind) {
+  switch (kind) {
+    case Kind::Wear: return "wear";
+    case Kind::Remove: return "remove";
+    case Kind::Bake: return "bake";
+  }
+  return "job";
+}
+
+bool Failed(Job& job, const std::string& note) {
+  job.result.ok = false;
+  job.result.note = note;
+  return true;
+}
+
+// A guarded call faulted: the wardrobe is off for the rest of the session, and every job ends.
+bool Faulted(Job& job, const char* what) {
+  g_faulted.store(true);
+  if (!g_fault_said.exchange(true)) {
+    log::Line("wardrobe: %s faulted: the wardrobe is off until the plugin is loaded again", what);
+  }
+  return Failed(job, kFaultNote);
+}
+
+double LoadingFor(const Job& job, double now) { return now - job.started - job.kit_seconds; }
+
+uint64_t SameObject(const Job& job) {
+  if (!game::Exists(job.ped)) return 0;
+  const uint64_t object = GuardedResolve(job.ped.a, job.ped.b);
+  return object && ModelRecordOf(object) == job.model_record ? object : 0;
+}
+
+void BeginWatch(Job& job, const std::vector<Component>& from, double now) {
+  job.watch.from = from;
+  job.watch.last = from;
+  job.watch.changed = false;
+  job.watch.still = 0;
+  job.watch.polls = 0;
+  job.next = now + kSettleEvery;
+}
+
+// Kerosene's settle: the look read every 0.2 s until it has changed and then stayed the same for two looks, 3 s at
+// most. True when it is over (watch.changed says whether it changed; watch.last is the look last read).
+bool Settled(Job& job, double now) {
+  Watch& watch = job.watch;
+  std::vector<Component> look;
+  if (!LookOf(job.object, &look, nullptr)) return true;
+  if (Differs(watch.from, look)) watch.changed = true;
+  watch.still = watch.changed && !Differs(watch.last, look) ? watch.still + 1 : 0;
+  watch.last = look;
+  ++watch.polls;
+  if (watch.still >= kSettleStill || watch.polls >= kSettlePolls) return true;
+  job.next = now + kSettleEvery;
+  return false;
+}
+
+// A look that has landed: the same for four looks 0.15 s apart, 3 s at most. False at once when it cannot be read.
+bool BeginQuiet(Job& job, double now) {
+  job.watch.still = 0;
+  job.watch.polls = 0;
+  if (!LookOf(job.object, &job.watch.last, nullptr)) return false;
+  job.next = now + kQuietEvery;
+  return true;
+}
+bool Quiet(Job& job, double now) {
+  Watch& watch = job.watch;
+  std::vector<Component> look;
+  if (!LookOf(job.object, &look, nullptr)) return true;
+  watch.still = Differs(watch.last, look) ? 0 : watch.still + 1;
+  watch.last = look;
+  ++watch.polls;
+  if (watch.still >= kQuietStill || watch.polls >= kQuietPolls) return true;
+  job.next = now + kQuietEvery;
+  return false;
+}
+
+// ---- Wear: Kerosene's wearOnPed, a frame at a time ----
+
+bool StartLoad(Job& job, double now);
+bool TryNext(Job& job, double now);
+
+bool BeginWear(Job& job, double now) {
+  if (game::Down(job.ped)) return Failed(job, "The ped is dead.");
+  job.gender = GenderOf(job.object);
+  if (job.gender < 0) return Failed(job, "Its body could not be read.");
+  const DressPiece& piece = job.ask.piece;
+  // The key for this body: a catalog piece's is the game's; NPC gear's is made the way the game makes one, as the key
+  // builder only knows the gear while a kit that defines it is in.
+  ItemKey key;
+  if (job.ask.catalog) {
+    const int built = BuildKey(piece.item, job.gender, piece.pack == kDefaultPack ? 0 : piece.pack, &key);
+    if (built < 0) return Faulted(job, "the item key");
+    if (built == 0) {
+      job.result.never = true;
+      log::Line("wardrobe: %08X on ped %llX: no key for gender %d", piece.item, static_cast<unsigned long long>(job.ped.b),
+                job.gender);
+      return Failed(job, "The game has no such piece for this body.");
+    }
+  } else {
+    key.lo = piece.item | (static_cast<uint64_t>(piece.pack ? piece.pack : kDefaultPack) << 32);
+    key.hi = static_cast<uint32_t>((job.gender << 4) | 1) | kHandKeyTail;
+  }
+  // The items it may go on by: its own and the others that hold its look (Kerosene 0.12.0: a tag variant with no
+  // record of its own never loads, and a family's top item loads and shows nothing), the one that showed last time
+  // first. A story or kit-table piece tries its alts (the record holders) before its own item, which has no record
+  // to load by; an NPC kit piece its own item first (Kerosene's wearOnPed).
+  std::vector<uint32_t> items;
+  if (!job.ask.alts_first) items.push_back(piece.item);
+  for (uint32_t alt : job.ask.alts) {
+    if (alt && !Has(items, alt)) items.push_back(alt);
+  }
+  if (!Has(items, piece.item)) items.push_back(piece.item);
+  const auto worked = g_kit_worked.find(std::make_pair(piece.item, piece.pack));
+  if (worked != g_kit_worked.end() && Has(items, worked->second)) {
+    items.erase(std::remove(items.begin(), items.end(), worked->second), items.end());
+    items.insert(items.begin(), worked->second);
+  }
+  for (uint32_t item : items) {
+    Try attempt;
+    if (item == piece.item) {
+      attempt.key = key;
+    } else if (job.ask.catalog) {
+      const int built = BuildKey(item, job.gender, PackOf(key) == kDefaultPack ? 0 : PackOf(key), &attempt.key);
+      if (built < 0) return Faulted(job, "the item key");
+      if (built == 0) continue;
+    } else {
+      attempt.key.lo = item | (key.lo & 0xFFFFFFFF00000000ull);
+      attempt.key.hi = key.hi;
+    }
+    attempt.key.hi = AllLods(attempt.key.hi);
+    if (!job.ask.catalog && g_never_loaded.count(std::make_pair(attempt.key.lo, attempt.key.hi))) {
+      attempt.mode = 1;
+      ++job.remembered;
+    }
+    job.tries.push_back(attempt);
+  }
+  // Already on: wearing it again changes nothing, which read as a piece that shows nothing. A component whose record
+  // carries its key says its pack too: the same item in another pack (another colour or style of the garment) is not
+  // the piece asked for, so it comes off before that one goes on (TryNext). One with no key read is taken as the
+  // piece, as before.
+  std::vector<Component> look;
+  if (LookOf(job.object, &look, nullptr)) {
+    for (const Try& attempt : job.tries) {
+      const uint32_t item = ItemOf(attempt.key);
+      bool on = false, keyed = false, same_pack = false;
+      uint32_t worn_pack = 0;
+      for (const Component& c : look) {
+        if (c.item != item) continue;
+        on = true;
+        if (!c.keyed) continue;
+        keyed = true;
+        worn_pack = static_cast<uint32_t>(c.key_lo >> 32);
+        same_pack = same_pack || worn_pack == PackOf(attempt.key);
+      }
+      if (!on) continue;
+      if (keyed && !same_pack) {
+        if (!Has(job.other_pack, item)) job.other_pack.push_back(item);
+        log::Line("wardrobe: %08X on ped %llX: item %08X is worn in pack %08X: it comes off for pack %08X", piece.item,
+                  static_cast<unsigned long long>(job.ped.b), item, worn_pack, PackOf(attempt.key));
+        continue;
+      }
+      job.result.ok = true;
+      job.result.worn = DressPiece{item, piece.pack};
+      job.result.into = CategoriesOfItem(look, item);
+      job.result.note = "It was on already.";
+      log::Line("wardrobe: %08X on ped %llX: already on (item %08X)", piece.item, static_cast<unsigned long long>(job.ped.b),
+                item);
+      return true;
+    }
+  }
+  job.started = now;
+  job.total_limit = job.tries.size() > 1 ? kLoadWaitAll : kLoadWait;
+  job.at = 0;
+  if (job.ask.catalog) return StartLoad(job, now);
+  job.stage = Stage::Kits;
+  return false;
+}
+
+// `late`: the try's kit is listed and its time ran out (it may come in when asked again), not that none is listed.
+void KitFailed(Job& job, Try& attempt, bool late, double now) {
+  attempt.mode = 0;
+  attempt.refused = attempt.no_kit = true;
+  attempt.kit_late = late;
+  const std::pair<uint32_t, int> id{ItemOf(attempt.key), static_cast<int>((attempt.key.hi & 0xFFu) >> 4)};
+  for (auto failed = g_kit_failed.begin(); failed != g_kit_failed.end();) {
+    failed = now - failed->second.when >= kKitRetry ? g_kit_failed.erase(failed) : std::next(failed);
+  }
+  KitMiss& miss = g_kit_failed[id];
+  miss.when = now;
+  miss.why = job.kit_note;
+  miss.late = late;
+}
+
+// Whether the game knows the try's item for the body now; when it does, the kit last asked for (the one that brought
+// it in) is pinned for it. 1 known, 0 not yet, -1 a fault.
+int KitIn(Job& job, uint32_t item, int gender, double now) {
+  const int fits = ItemFits(item, gender);
+  if (fits == 1 && job.pin_asked) {
+    KeepPin(job.pin_asked, item, now);
+    log::Line("wardrobe: kit for %08X: brought in by model %016llX's kit, %.1f s after its first kit was asked for", item,
+              static_cast<unsigned long long>(job.pin_asked), now - job.kit_began);
+  }
+  return fits;
+}
+
+// The kit of each try that the game does not know for this body, brought in by asking for look 0 of a ped model whose
+// kit defines that try's item (its own models, as Kerosene's ensureKit asks per key: an alt's kits are often not the
+// piece's): every second, up to 8 s a model and 12 s an item. The time it takes is not counted in the loading's.
+bool Kits(Job& job, double now) {
+  while (job.at < job.tries.size()) {
+    Try& attempt = job.tries[job.at];
+    const uint32_t item = ItemOf(attempt.key);
+    const int gender = static_cast<int>((attempt.key.hi & 0xFFu) >> 4);
+    const std::vector<uint64_t>& pins = PinsOf(job.ask, item);
+    if (!job.pinning) {
+      if (!attempt.mode) {
+        ++job.at;
+        continue;
+      }
+      const int in = Resident(attempt.key);
+      if (in < 0) return Faulted(job, "the loader");
+      const int fits = in == 1 ? 1 : ItemFits(item, gender);
+      if (fits < 0) return Faulted(job, "the item key");
+      if (fits == 1) {
+        NotePinned(pins, item, now);
+        g_kit_failed.erase(std::make_pair(item, gender));
+        ++job.at;
+        continue;
+      }
+      const auto failed = g_kit_failed.find(std::make_pair(item, gender));
+      if (failed != g_kit_failed.end() && now - failed->second.when < kKitRetry) {
+        job.kit_note = failed->second.why;
+        attempt.mode = 0;
+        attempt.refused = attempt.no_kit = true;
+        attempt.kit_late = failed->second.late;
+        ++job.at;
+        continue;
+      }
+      if (pins.empty()) {
+        job.kit_note = "no NPC kit the game has defines it for this body";
+        log::Line("wardrobe: kit for %08X: the game does not know it for gender %d and no kit to bring in is listed", item,
+                  gender);
+        KitFailed(job, attempt, false, now);
+        ++job.at;
+        continue;
+      }
+      // A model that did not bring one item's kit in may still define another's: each try asks its own models afresh.
+      job.pinning = true;
+      job.pin = 0;
+      job.kit_began = job.model_began = now;
+      job.next_pin = 0;
+      job.pin_asks = 0;
+      job.pin_asked = 0;
+      job.pins_failed.clear();
+    }
+    bool known = false;
+    while (job.pin < pins.size()) {
+      // Looked at before any window is: the script thread may have stood (a notice, a far trip) while the kit came in,
+      // and an answer that comes late is still an answer.
+      if (job.pin_asked) {
+        const int fits = KitIn(job, item, gender, now);
+        if (fits < 0) return Faulted(job, "the item key");
+        if (fits == 1) {
+          known = true;
+          break;
+        }
+      }
+      if (now - job.kit_began >= kPinTotal) break;
+      const uint64_t model = pins[job.pin];
+      const bool tried_here = std::find(job.pins_failed.begin(), job.pins_failed.end(), model) != job.pins_failed.end();
+      if (tried_here || now - job.model_began >= kPinWait) {
+        if (!tried_here) {
+          log::Line("wardrobe: kit for %08X: model %016llX's kit did not bring it in (%d asks, %.1f s)", item,
+                    static_cast<unsigned long long>(model), job.pin_asks, now - job.model_began);
+          job.pins_failed.push_back(model);
+        }
+        ++job.pin;
+        job.model_began = now;
+        job.next_pin = 0;
+        job.pin_asks = 0;
+        continue;
+      }
+      if (now >= job.next_pin) {
+        std::string why;
+        const int asked = AskForKit(model, &why);
+        if (asked < 0) return Faulted(job, "the kit's ask");
+        if (asked == 0) {
+          log::Line("wardrobe: kit for %08X: model %016llX: %s", item, static_cast<unsigned long long>(model), why.c_str());
+          job.pins_failed.push_back(model);
+          continue;
+        }
+        ++job.pin_asks;
+        job.pin_asked = model;
+        job.next_pin = now + kPinAskEvery;
+      }
+      const int fits = ItemFits(item, gender);
+      if (fits < 0) return Faulted(job, "the item key");
+      if (fits == 1) {
+        KeepPin(model, item, now);
+        log::Line("wardrobe: kit for %08X: brought in by model %016llX's kit in %.1f s (%d asks)", item,
+                  static_cast<unsigned long long>(model), now - job.model_began, job.pin_asks);
+        known = true;
+        break;
+      }
+      job.next = now + kPinPoll;
+      return false;
+    }
+    // Once more before it is given up, for the same reason: the windows may have run out while the scripts stood.
+    if (!known && job.pin_asked) {
+      const int fits = KitIn(job, item, gender, now);
+      if (fits < 0) return Faulted(job, "the item key");
+      known = fits == 1;
+    }
+    job.kit_seconds += now - job.kit_began;
+    job.pinning = false;
+    if (known) {
+      g_kit_failed.erase(std::make_pair(item, gender));
+    } else {
+      // Late when a model was asked for and its time ran out; when none of them could even be asked (not in the
+      // game's list of models, no look of its own) it is not coming later either.
+      job.kit_note = "the NPC kit it comes from did not load";
+      KitFailed(job, attempt, job.pin_asked != 0, now);
+    }
+    ++job.at;
+  }
+  return StartLoad(job, now);
+}
+
+// One round of loading (Kerosene's loadBest): every key still in the running asked for together, best first.
+bool StartLoad(Job& job, double now) {
+  job.stage = Stage::Load;
+  job.load_began = now;
+  job.next_ask = 0;
+  job.first_in = -1;
+  job.first = true;
+  job.timed_out = false;
+  for (Try& attempt : job.tries) attempt.loaded = false;
+  job.limit = std::max(0.1, job.total_limit - LoadingFor(job, now));
+  job.next = 0;
+  return false;
+}
+
+// Over as soon as the best key that can still come is in, 1.5 s after any key is in, when the game refused them all,
+// or when the time is up.
+bool Load(Job& job, double now) {
+  for (Try& attempt : job.tries) {
+    if (!attempt.mode || attempt.loaded || attempt.refused) continue;
+    const int in = Resident(attempt.key);
+    if (in < 0) return Faulted(job, "the loader");
+    if (in == 1) attempt.loaded = true;
+  }
+  size_t best = job.tries.size();
+  bool any = false, waiting = false;
+  for (size_t i = 0; i < job.tries.size(); ++i) {
+    const Try& attempt = job.tries[i];
+    if (!attempt.mode || attempt.refused || (!attempt.loaded && attempt.mode == 1 && !job.first)) continue;
+    any = any || attempt.loaded;
+    if (best == job.tries.size()) best = i;
+    waiting = waiting || (!attempt.loaded && attempt.mode == 2);
+  }
+  if (any && job.first_in < 0) job.first_in = now;
+  bool over = false;
+  if (best < job.tries.size() && job.tries[best].loaded) {
+    over = true;
+  } else if (!job.first && !waiting) {
+    over = true;
+  } else if (any && now - job.first_in >= kLoadGrace) {
+    over = true;
+  } else if (now - job.load_began >= job.limit) {
+    job.timed_out = true;
+    over = true;
+  }
+  if (over) {
+    job.stage = Stage::Try;
+    job.at = 0;
+    return TryNext(job, now);
+  }
+  if (now >= job.next_ask) {
+    for (Try& attempt : job.tries) {
+      if (!attempt.mode || attempt.loaded || attempt.refused || (attempt.mode != 2 && !job.first)) continue;
+      const int taken = Request(attempt.key);
+      if (taken < 0) return Faulted(job, "the loader");
+      if (!taken) attempt.refused = true;
+    }
+    ++job.asks;
+    job.next_ask = now + kAskEvery;
+  }
+  job.first = false;
+  job.next = now + kResidentEvery;
+  return false;
+}
+
+// The categories the piece takes the place of on this ped, as Kerosene's coveredBy: hair for a hairstyle,
+// accessories always, covering clothes only over a body; never the body. None for a piece that stacks (a ring, a
+// chain, a tattoo): it goes on beside the others in its category.
+std::vector<uint32_t> CoveredOnPed(const Job& job, const std::vector<Component>& look) {
+  if (job.ask.stacks) return {};
+  std::vector<uint32_t> on, off;
+  for (const Component& c : look) on.push_back(c.category);
+  const bool body = job.ask.body || HasBodyLayers(on);
+  for (uint32_t category : job.ask.covers) {
+    if (!Has(on, category) || Has(off, category)) continue;
+    const bool hair = IsHairPlace(category);
+    if (!hair && IsBodyCategory(category)) continue;
+    if (hair || IsAccessory(category) || (body && IsCoveringCategory(category))) off.push_back(category);
+  }
+  return off;
+}
+
+void NoteLoads(Job& job, double now) {
+  if (job.ask.catalog) return;
+  const bool late = LoadingFor(job, now) >= job.total_limit;
+  for (const Try& attempt : job.tries) {
+    const std::pair<uint64_t, uint32_t> id{attempt.key.lo, attempt.key.hi};
+    if (attempt.ever_in) {
+      g_never_loaded.erase(id);
+    } else if (!attempt.no_kit && (attempt.mode == 1 || job.timed_out || late)) {
+      g_never_loaded.insert(id);
+    }
+  }
+}
+
+bool FinishUnworn(Job& job, double now) {
+  NoteLoads(job, now);
+  job.result.worn = job.ask.piece;
+  const unsigned long long ped = job.ped.b;
+  if (!job.any_loaded) {
+    std::string keys;
+    for (const Try& attempt : job.tries) {
+      if (attempt.ever_in) continue;
+      char one[24];
+      std::snprintf(one, sizeof one, "%s%016llX", keys.empty() ? "" : " ", static_cast<unsigned long long>(attempt.key.lo));
+      keys += one;
+    }
+    log::Line("wardrobe: %08X on ped %llX: not loaded after %.1f s (%d requests; %zu keys: %s)%s%s", job.ask.piece.item, ped,
+              now - job.started, job.asks, job.tries.size(), keys.c_str(), job.kit_note.empty() ? "" : ": ",
+              job.kit_note.c_str());
+    // Out for good only when the game turned every key's ask away or has no kit listed for its item. A key that was
+    // waited for (now or earlier this session) and did not come, or a kit whose time ran out, may come when asked
+    // again later: the world streaming, the ped far from the camera.
+    bool for_good = true;
+    for (const Try& attempt : job.tries) for_good = for_good && attempt.refused && !attempt.kit_late;
+    job.result.never = for_good;
+    job.result.unloaded = !for_good;
+    if (!job.kit_note.empty()) return Failed(job, "The game did not load it (" + job.kit_note + ").");
+    if (job.remembered > 0 && job.remembered == static_cast<int>(job.tries.size())) {
+      return Failed(job, "The game did not load it earlier, so it is not waited for again.");
+    }
+    return Failed(job, "The game did not load it.");
+  }
+  if (!job.any_taken) {
+    log::Line("wardrobe: %08X on ped %llX: the game would not put any of its %zu loaded keys on", job.ask.piece.item, ped,
+              job.tried);
+    return Failed(job, "The game would not put it on (the ped may be too far away to change).");
+  }
+  log::Line("wardrobe: %08X on ped %llX: none of its %zu loaded items changed anything on screen", job.ask.piece.item, ped,
+            job.tried);
+  job.result.never = true;
+  return Failed(job, "It was put on, but nothing changed on screen (it may not fit this body).");
+}
+
+// Every loaded key tried and none worn: another round of loading while keys are still worth waiting for.
+bool AfterTries(Job& job, double now) {
+  if (!job.ask.catalog && !job.timed_out) {
+    bool wait_more = false;
+    for (const Try& attempt : job.tries) wait_more = wait_more || attempt.mode == 2;
+    if (wait_more && LoadingFor(job, now) < job.total_limit) return StartLoad(job, now);
+  }
+  return FinishUnworn(job, now);
+}
+
+bool TryNext(Job& job, double now) {
+  while (job.at < job.tries.size()) {
+    Try& attempt = job.tries[job.at];
+    if (!attempt.loaded || !attempt.mode) {
+      ++job.at;
+      continue;
+    }
+    // Once, before anything else comes off and only now that a key is in (so a piece that never loads leaves the old
+    // one on): the asked item worn in another pack (BeginWear) comes off by its item, and the game is given three
+    // frames for it before the categories are read. This try is seen to again after them.
+    if (!job.other_off && !job.other_pack.empty()) {
+      job.other_off = true;
+      uint32_t ecs = 0;
+      if (xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs) {
+        for (uint32_t item : job.other_pack) {
+          if (!GuardedRemoveItem(ecs, item)) return Faulted(job, "the piece removal");
+        }
+        job.frames = kAfterRemoval;
+        job.next = 0;
+        return false;
+      }
+    }
+    attempt.mode = 0;   // tried
+    attempt.ever_in = true;
+    job.any_loaded = true;
+    ++job.tried;
+    job.key = job.at;
+    job.stage = Stage::Put;
+    // Once: the categories it takes the place of come off, and the game is given three frames for it.
+    if (!job.off_done) {
+      job.off_done = true;
+      std::vector<Component> look;
+      if (LookOf(job.object, &look, nullptr)) job.off = CoveredOnPed(job, look);
+      if (!job.off.empty()) {
+        if (!GuardedRemove(job.object, job.off.data(), static_cast<uint32_t>(job.off.size()))) {
+          return Faulted(job, "the category removal");
+        }
+        job.frames = kAfterRemoval;
+      }
+    }
+    job.next = 0;
+    return false;
+  }
+  return AfterTries(job, now);
+}
+
+bool Put(Job& job, double now) {
+  const Try& attempt = job.tries[job.key];
+  LookOf(job.object, &job.before, nullptr);
+  const natives::Result taken =
+      natives::Call(kWearNative, natives::Args().E(job.ped).U(attempt.key.lo).U(attempt.key.hi).B(true));
+  if (!taken.ok) return Faulted(job, "the wear native");
+  if (!taken.Bool()) {
+    log::Line("wardrobe: %08X on ped %llX: the game refused it (key %016llX %08X, gender %d)", job.ask.piece.item,
+              static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(attempt.key.lo), attempt.key.hi,
+              job.gender);
+    ++job.at;
+    job.stage = Stage::Try;
+    job.next = 0;
+    return false;
+  }
+  job.any_taken = true;
+  BeginWatch(job, job.before, now);
+  job.stage = Stage::Settle;
+  return false;
+}
+
+bool FinishWorn(Job& job, double now);
+
+// What it takes the place of, now that it is on: the other pieces in the categories it went into (a new hair colour
+// the old one, a hat the hat, a bag the bag; Kerosene: without this colours and accessories piled up and the first
+// kept showing). Covering clothes only come off a ped with a body under them; the body never.
+bool Replace(Job& job, double now) {
+  const uint32_t worn_item = ItemOf(job.tries[job.key].key);
+  std::vector<Component> look;
+  if (LookOf(job.object, &look, nullptr)) {
+    std::vector<uint32_t> on;
+    for (const Component& c : look) {
+      on.push_back(c.category);
+      if (c.item == worn_item && !Has(job.into, c.category)) job.into.push_back(c.category);
+    }
+    const bool body = job.ask.body || HasBodyLayers(on);
+    // The game's own wear can put it in another piece's place: a vest went into the hoodie's category and the hoodie
+    // was gone from the look, which kept its 21 components. That piece went for this one as much as those below.
+    for (const Component& b : job.before) {
+      if (!b.item || b.item == worn_item || In(kBodyItems, b.item) || IsBodyCategory(b.category)) continue;
+      const bool still = std::any_of(look.begin(), look.end(), [&](const Component& c) { return c.item == b.item; });
+      if (!still && !Has(job.displaced, b.item)) job.displaced.push_back(b.item);
+    }
+    // A piece that stacks goes on beside the others in its categories: none of them is taken off for it (what the
+    // game itself took off is still counted, above).
+    for (const Component& c : look) {
+      if (job.ask.stacks) break;
+      if (!c.item || c.item == worn_item || In(kBodyItems, c.item) || IsBodyCategory(c.category)) continue;
+      if (!Has(job.into, c.category) || (IsCoveringCategory(c.category) && !body)) continue;
+      if (!Has(job.replaced, c.item)) job.replaced.push_back(c.item);
+    }
+    if (!job.replaced.empty()) {
+      uint32_t ecs = 0;
+      if (!xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
+        job.replaced.clear();   // nothing was taken off
+        return FinishWorn(job, now);
+      }
+      for (uint32_t item : job.replaced) {
+        if (!GuardedRemoveItem(ecs, item)) return Faulted(job, "the piece removal");
+      }
+      const std::vector<Component> worn_look = job.watch.last;   // the look with the piece on, before these came off
+      BeginWatch(job, worn_look, now);
+      job.stage = Stage::Resettle;
+      return false;
+    }
+  }
+  return FinishWorn(job, now);
+}
+
+bool FinishWorn(Job& job, double now) {
+  NoteLoads(job, now);
+  const ItemKey& key = job.tries[job.key].key;
+  const uint32_t worn_item = ItemOf(key);
+  const DressPiece& piece = job.ask.piece;
+  if (!job.ask.catalog && job.shows) {
+    if (worn_item != piece.item) {
+      g_kit_worked[std::make_pair(piece.item, piece.pack)] = worn_item;
+    } else {
+      g_kit_worked.erase(std::make_pair(piece.item, piece.pack));
+    }
+  }
+  log::Line("wardrobe: %08X on ped %llX: key %016llX %08X gender %d, loaded in %.2f s (%d requests), took off [%s], went into "
+            "[%s], replaced [%s], displaced [%s], look %zu -> %zu components, %s",
+            piece.item, static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(key.lo), key.hi,
+            job.gender, LoadingFor(job, now), job.asks, Hexes(job.off).c_str(), Hexes(job.into).c_str(),
+            Hexes(job.replaced).c_str(), Hexes(job.displaced).c_str(), job.before.size(), job.watch.last.size(),
+            job.shows ? "changed" : "UNCHANGED");
+  for (uint32_t item : job.displaced) {
+    if (!Has(job.replaced, item)) job.replaced.push_back(item);
+  }
+  // The asked item that was worn in another pack came off for this one, but it is the piece the director asked for,
+  // not one this took the place of.
+  for (uint32_t item : job.other_pack) {
+    job.replaced.erase(std::remove(job.replaced.begin(), job.replaced.end(), item), job.replaced.end());
+  }
+  job.result.into = job.into;
+  job.result.replaced = job.replaced;
+  // What this ped wears of this wardrobe's doing, for the kit pins.
+  Dressed& dressed = g_dressed[KeyOf(job.ped)];
+  dressed.ped = job.ped;
+  for (const std::vector<uint32_t>* gone : {&job.replaced, &job.other_pack}) {
+    for (uint32_t item : *gone) {
+      dressed.added.erase(std::remove(dressed.added.begin(), dressed.added.end(), item), dressed.added.end());
+    }
+  }
+  if (!job.shows) {
+    job.result.never = true;
+    return Failed(job, "It was put on, but nothing changed on screen (it may not fit this body).");
+  }
+  if (!Has(dressed.added, worn_item)) dressed.added.push_back(worn_item);
+  job.result.worn = DressPiece{worn_item, PackOf(key)};
+  job.result.ok = true;
+  job.result.covering = std::any_of(job.into.begin(), job.into.end(), [](uint32_t c) { return IsCoveringCategory(c); });
+  job.result.note = "It went on.";
+  return true;
+}
+
+bool AdvanceWear(Job& job, double now) {
+  switch (job.stage) {
+    case Stage::Begin:
+      return BeginWear(job, now);
+    case Stage::Kits:
+      return Kits(job, now);
+    case Stage::Load:
+      return Load(job, now);
+    case Stage::Try:
+      return TryNext(job, now);
+    case Stage::Put:
+      return Put(job, now);
+    case Stage::Settle: {
+      if (!Settled(job, now)) return false;
+      job.shows = job.watch.changed;
+      bool more = false;   // another key to try: in, or still coming
+      for (const Try& attempt : job.tries) {
+        more = more || (attempt.mode != 0 && (attempt.loaded || (attempt.mode == 2 && !job.timed_out)));
+      }
+      if (job.shows || !more) {
+        job.stage = Stage::Replace;
+        return Replace(job, now);
+      }
+      // Taken, and nothing to see: off again (it changed nothing, so that changes nothing either), the next item.
+      const ItemKey& key = job.tries[job.key].key;
+      log::Line("wardrobe: %08X on ped %llX: key %016llX %08X taken but nothing changed: trying its next item",
+                job.ask.piece.item, static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(key.lo), key.hi);
+      uint32_t ecs = 0;
+      if (xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) && ecs && !GuardedRemoveItem(ecs, ItemOf(key))) {
+        return Faulted(job, "the piece removal");
+      }
+      job.frames = kAfterRemoval;
+      ++job.at;
+      job.stage = Stage::Try;
+      job.next = 0;
+      return false;
+    }
+    case Stage::Replace:
+      return Replace(job, now);
+    case Stage::Resettle:
+      if (!Settled(job, now)) return false;
+      job.shows = job.watch.changed || job.shows;
+      return FinishWorn(job, now);
+    default:
+      return Failed(job, "The wardrobe lost its place.");
+  }
+}
+
+// ---- Remove: Kerosene's takeOffPed ----
+
+bool FinishRemove(Job& job, bool gone) {
+  Dressed& dressed = g_dressed[KeyOf(job.ped)];
+  dressed.ped = job.ped;
+  dressed.added.erase(std::remove(dressed.added.begin(), dressed.added.end(), job.item), dressed.added.end());
+  log::Line("wardrobe: took %08X off ped %llX %s: look %zu -> %zu components, %s", job.item,
+            static_cast<unsigned long long>(job.ped.b), job.by_category ? "by its category" : "by its item", job.before.size(),
+            job.watch.last.size(), gone ? "changed" : "unchanged");
+  if (!gone) return Failed(job, "The game keeps it on.");
+  job.result.ok = true;
+  job.result.note = "It came off.";
+  return true;
+}
+
+bool AdvanceRemove(Job& job, double now) {
+  switch (job.stage) {
+    case Stage::Begin: {
+      std::string why;
+      if (!LookOf(job.object, &job.before, &why)) return Failed(job, "What it wears could not be read: " + why + ".");
+      job.categories = CategoriesOfItem(job.before, job.item);
+      if (job.categories.empty()) {
+        job.result.ok = true;
+        job.result.note = "It was not worn.";
+        return true;
+      }
+      const bool body = In(kBodyItems, job.item) ||
+                        std::all_of(job.categories.begin(), job.categories.end(), [](uint32_t c) { return IsBodyCategory(c); });
+      if (body) return Failed(job, "It is part of the person, and never comes off.");
+      // A ped's own hair often has no key of its own: taken off, it would leave the ped bald (Kerosene).
+      if (std::any_of(job.categories.begin(), job.categories.end(), [](uint32_t c) { return IsHairCategory(c); })) {
+        return Failed(job, "Hair is only ever changed for another hairstyle.");
+      }
+      uint32_t ecs = 0;
+      if (!xhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
+        return Failed(job, "The ped's MetaPed look could not be found.");
+      }
+      if (!GuardedRemoveItem(ecs, job.item)) return Faulted(job, "the piece removal");
+      BeginWatch(job, job.before, now);
+      job.stage = Stage::Off;
+      return false;
+    }
+    case Stage::Off: {
+      if (!Settled(job, now)) return false;
+      if (job.watch.changed) return FinishRemove(job, true);
+      // The game kept it: by its categories, those no other piece is in (never the body's, never hair).
+      std::vector<Component> look;
+      LookOf(job.object, &look, nullptr);
+      std::vector<uint32_t> off;
+      for (uint32_t category : job.categories) {
+        if (IsBodyCategory(category) || IsHairPlace(category)) continue;
+        if (!IsCoveringCategory(category) && !IsAccessory(category)) continue;
+        const bool others = std::any_of(look.begin(), look.end(), [&](const Component& c) {
+          return c.category == category && c.item != job.item;
+        });
+        if (!others) off.push_back(category);
+      }
+      if (off.empty()) return FinishRemove(job, false);
+      if (!GuardedRemove(job.object, off.data(), static_cast<uint32_t>(off.size()))) return Faulted(job, "the category removal");
+      job.by_category = true;
+      const std::vector<Component> from = job.before;
+      BeginWatch(job, from, now);
+      job.stage = Stage::OffByCategory;
+      return false;
+    }
+    case Stage::OffByCategory:
+      if (!Settled(job, now)) return false;
+      return FinishRemove(job, job.watch.changed);
+    default:
+      return Failed(job, "The wardrobe lost its place.");
+  }
+}
+
+// ---- Bake: Kerosene's metaped::rebuild and wearlook bake ----
+
+std::vector<uint32_t> PieceItems(const std::vector<Component>& look) {
+  std::vector<uint32_t> out;
+  for (const Component& c : look) {
+    if (c.item && !IsBodyCategory(c.category) && !Has(out, c.item)) out.push_back(c.item);
+  }
+  return out;
+}
+
+// The look the ped wears now copied into a collection of the game's, tied to the ped and built as a whole; the game's
+// own completion puts it on and frees the collection.
+bool Rebuild(Job& job, double now) {
+  uint32_t handle = 0;
+  if (!PoolHandle(job.object, &handle)) return Failed(job, "Its place in the game's list of peds could not be read.");
+  const natives::Result made = natives::Call(kNewCollection);
+  if (!made.ok) return Faulted(job, "the collection native");
+  const uint32_t collection = static_cast<uint32_t>(made.cells[0]);
+  if (!collection || (collection & 0xFFFFu) == 0xFFFFu) return Failed(job, "The game gave no collection to build the look in.");
+  const natives::Args freed = natives::Args().I(static_cast<int32_t>(collection));
+  const natives::Result copied = natives::Call(kCopyPed, natives::Args().E(job.ped).I(static_cast<int32_t>(collection)));
+  if (!copied.ok) return Faulted(job, "the native that copies a ped's look");
+  if (!copied.Bool()) {
+    natives::Call(kFreeCollection, freed);
+    return Failed(job, "The game would not copy what it wears.");
+  }
+  const int tied = GuardedAttach(job.object, collection);
+  if (tied < 0) return Faulted(job, "the look's attach");
+  if (!tied) {
+    natives::Call(kFreeCollection, freed);
+    return Failed(job, "The game would not tie the look to it.");
+  }
+  const int started = GuardedBuildLook(collection, handle);
+  if (started < 0) return Faulted(job, "the look's build");
+  if (!started) return Failed(job, "The game did not start the build.");
+  job.bake_began = now;
+  job.watch.polls = 0;
+  job.stage = Stage::Landing;
+  job.next = now + kBuiltEvery;
+  return false;
+}
+
+bool FinishBake(Job& job) {
+  std::vector<Component> look;
+  if (!LookOf(job.object, &look, nullptr)) return Failed(job, "Its look could not be read after the build.");
+  const std::vector<uint32_t> after = PieceItems(look);
+  std::vector<uint32_t> gone;
+  for (uint32_t item : job.pieces_before) {
+    if (!Has(after, item)) gone.push_back(item);
+  }
+  const bool head = std::any_of(look.begin(), look.end(), [](const Component& c) { return In(kHeads, c.category); });
+  log::Line("wardrobe: ped %llX: the look built again as a whole: %zu pieces before, %zu after, %zu -> %zu components%s%s%s",
+            static_cast<unsigned long long>(job.ped.b), job.pieces_before.size(), after.size(), job.before.size(), look.size(),
+            gone.empty() ? "" : ", gone: ", Hexes(gone).c_str(), head ? "" : ", NO HEAD");
+  if (!head) return Failed(job, "The build left the look without a head.");
+  if (!gone.empty()) return Failed(job, "The build dropped pieces of the look.");
+  job.result.ok = true;
+  job.result.note = "The look was built again as a whole.";
+  return true;
+}
+
+bool AdvanceBake(Job& job, double now) {
+  switch (job.stage) {
+    case Stage::Begin: {
+      std::string why;
+      if (!CheckBake(&why)) return Failed(job, "The look cannot be built again here: " + why + ".");
+      if (!LookOf(job.object, &job.before, &why)) return Failed(job, "What it wears could not be read: " + why + ".");
+      job.pieces_before = PieceItems(job.before);
+      job.stage = Stage::QuietBefore;
+      if (BeginQuiet(job, now)) return false;
+      return Rebuild(job, now);
+    }
+    case Stage::QuietBefore:
+      if (!Quiet(job, now)) return false;
+      return Rebuild(job, now);
+    case Stage::Landing: {
+      std::vector<Component> look;
+      ++job.watch.polls;
+      const double since = now - job.bake_began;
+      const bool landed = LookOf(job.object, &look, nullptr) && Differs(job.before, look) && since > kBuiltNotBefore;
+      if (!landed && job.watch.polls < kBuiltPolls && since < kBuiltWait) {
+        job.next = now + kBuiltEvery;
+        return false;
+      }
+      job.stage = Stage::QuietAfter;
+      if (BeginQuiet(job, now)) return false;
+      return FinishBake(job);
+    }
+    case Stage::QuietAfter:
+      if (!Quiet(job, now)) return false;
+      return FinishBake(job);
+    default:
+      return Failed(job, "The wardrobe lost its place.");
+  }
+}
+
+// One step of a job. True when it is over (its result filled in).
+bool Advance(Job& job, double now) {
+  if (g_faulted.load()) return Failed(job, kFaultNote);
+  if (job.frames > 0) {
+    --job.frames;
+    return false;
+  }
+  if (now < job.next) return false;
+  job.object = SameObject(job);
+  if (!job.object) return Failed(job, g_faulted.load() ? kFaultNote : "The ped is gone.");
+  switch (job.kind) {
+    case Kind::Wear: return AdvanceWear(job, now);
+    case Kind::Remove: return AdvanceRemove(job, now);
+    case Kind::Bake: return AdvanceBake(job, now);
+  }
+  return Failed(job, "The wardrobe lost its place.");
+}
+
+// The job's result, for Of; `more` another job for the same ped waits.
+void Publish(Job& job, bool more, double now) {
+  job.result.busy = more;
+  job.result.seconds = now - job.began;
+  const uint32_t item = job.kind == Kind::Wear ? job.ask.piece.item : job.item;
+  log::Line("wardrobe: %s %08X on ped %llX: %s %s (%.2f s)", NameOf(job.kind), item, static_cast<unsigned long long>(job.ped.b),
+            job.result.ok ? "done:" : "not done:", job.result.note.c_str(), job.result.seconds);
+  std::lock_guard<std::mutex> lock(g_mutex);
+  JobNow& now_of = g_now[KeyOf(job.ped)];
+  job.result.serial = ++g_serial;
+  now_of = job.result;
+}
+
+// The peds Forget was told of since the last step: their jobs and what is known of them go.
+void TakeForgotten() {
+  std::vector<PedKey> gone;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    gone.swap(g_forgotten);
+  }
+  for (const PedKey& key : gone) {
+    g_jobs.erase(std::remove_if(g_jobs.begin(), g_jobs.end(), [&key](const Job& job) { return KeyOf(job.ped) == key; }),
+                 g_jobs.end());
+    g_dressed.erase(key);
+  }
+}
+
+// The pinned kits asked for again, so the game keeps them in. A model the game no longer has is let go.
+void KeepPins(double now) {
+  for (size_t i = 0; i < g_pins.size();) {
+    Pin& pin = g_pins[i];
+    if (now < pin.next_ask) {
+      ++i;
+      continue;
+    }
+    pin.next_ask = now + kPinKeep;
+    std::string why;
+    const int asked = AskForKit(pin.model, &why);
+    if (asked > 0) {
+      ++i;
+      continue;
+    }
+    log::Line("wardrobe: kit pin for model %016llX let go: %s", static_cast<unsigned long long>(pin.model),
+              asked < 0 ? "the game's loader faulted" : why.c_str());
+    if (asked < 0) {
+      g_pins.clear();
+      break;
+    }
+    g_pins.erase(g_pins.begin() + static_cast<ptrdiff_t>(i));
+  }
+  g_pin_count.store(static_cast<int>(g_pins.size()));
+}
+
+// Every 10 s while a kit is pinned: a pin is kept while one of its pieces is on a ped this dressed (what was put on it,
+// when the ped cannot be read); one not needed for two minutes is let go, so the game can drop that kit again.
+void PinsInUse(double now) {
+  if (g_pins.empty() || now < g_pin_check_at) return;
+  g_pin_check_at = now + kPinCheck;
+  std::vector<uint32_t> on;
+  for (auto it = g_dressed.begin(); it != g_dressed.end();) {
+    if (!game::Exists(it->second.ped)) {
+      it = g_dressed.erase(it);
+      continue;
+    }
+    std::vector<Component> look;
+    if (LookOf(GuardedResolve(it->second.ped.a, it->second.ped.b), &look, nullptr)) {
+      for (const Component& c : look) {
+        if (c.item) on.push_back(c.item);
+      }
+    } else {
+      on.insert(on.end(), it->second.added.begin(), it->second.added.end());
+    }
+    ++it;
+  }
+  std::sort(on.begin(), on.end());
+  for (size_t i = 0; i < g_pins.size();) {
+    Pin& pin = g_pins[i];
+    const bool worn = std::any_of(pin.items.begin(), pin.items.end(),
+                                  [&on](uint32_t item) { return std::binary_search(on.begin(), on.end(), item); });
+    if (worn) pin.used = now;
+    if (now - pin.used < kPinIdle) {
+      ++i;
+      continue;
+    }
+    log::Line("wardrobe: kit pin for model %016llX let go: none of its %zu pieces worn for %.0f s",
+              static_cast<unsigned long long>(pin.model), pin.items.size(), now - pin.used);
+    g_pins.erase(g_pins.begin() + static_cast<ptrdiff_t>(i));
+  }
+  g_pin_count.store(static_cast<int>(g_pins.size()));
+}
+
+void Step(float) {
+  if (g_down.load()) {
+    g_jobs.clear();
+    g_pins.clear();
+    g_dressed.clear();
+    return;
+  }
+  TakeForgotten();
+  const double now = Now();
+  // The first job of each ped goes on; one asked after it for the same ped waits for it.
+  std::vector<PedKey> stepped;
+  for (size_t i = 0; i < g_jobs.size();) {
+    const PedKey key = KeyOf(g_jobs[i].ped);
+    if (std::find(stepped.begin(), stepped.end(), key) != stepped.end()) {
+      ++i;
+      continue;
+    }
+    stepped.push_back(key);
+    if (!Advance(g_jobs[i], now)) {
+      ++i;
+      continue;
+    }
+    const bool more =
+        std::count_if(g_jobs.begin(), g_jobs.end(), [&key](const Job& job) { return KeyOf(job.ped) == key; }) > 1;
+    Publish(g_jobs[i], more, now);
+    g_jobs.erase(g_jobs.begin() + static_cast<ptrdiff_t>(i));
+  }
+  if (g_faulted.load()) {
+    if (!g_pins.empty()) log::Line("wardrobe: %zu kit pins let go after the fault", g_pins.size());
+    g_pins.clear();
+    g_pin_count.store(0);
+    return;
+  }
+  KeepPins(now);
+  PinsInUse(now);
+}
+
+// A job asked for: the ped found, its model noted. False, with why, when it cannot even be asked.
+bool Queue(Job job, std::string* error) {
+  std::string why;
+  if (!Check(&why)) {
+    if (error) *error = why;
+    return false;
+  }
+  if (!script_tick::OnThread()) {
+    if (error) *error = "the wardrobe is only asked on the game's script thread";
+    return false;
+  }
+  if (!game::Exists(job.ped)) {
+    if (error) *error = "no ped";
+    return false;
+  }
+  const uint64_t object = GuardedResolve(job.ped.a, job.ped.b);
+  if (!object) {
+    if (error) *error = g_faulted.load() ? "reading the ped faulted" : "the game has no ped there";
+    return false;
+  }
+  job.model_record = ModelRecordOf(object);
+  job.began = Now();
+  job.result.worn = job.ask.piece;
+  TakeForgotten();
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_now[KeyOf(job.ped)].busy = true;
+  }
+  g_jobs.push_back(std::move(job));
+  return true;
+}
+
+}  // namespace
+
+void Init() { script_tick::AddFrame(&Step); }
+
+void Shutdown() {
+  g_down.store(true);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_now.clear();
+    g_forgotten.clear();
+  }
+  g_pin_count.store(0);
+  // The jobs and the pins are the script thread's: cleared here when this is it, else by its next step.
+  if (script_tick::OnThread()) {
+    g_jobs.clear();
+    g_pins.clear();
+    g_dressed.clear();
+  }
+}
+
+bool Ready(std::string* why) { return Check(why); }
+
+bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why) {
+  worn->clear();
+  if (!Check(why)) return false;
+  if (!script_tick::OnThread()) {
+    if (why) *why = "the wardrobe is only read on the game's script thread";
+    return false;
+  }
+  if (!game::Exists(ped)) {
+    if (why) *why = "no ped";
+    return false;
+  }
+  std::vector<Component> look;
+  if (!LookOf(GuardedResolve(ped.a, ped.b), &look, why)) return false;
+  // Right after the game made a ped its list is empty for a moment: its look is not built yet.
+  if (look.empty()) {
+    if (why) *why = "its look is not built yet";
+    return false;
+  }
+  *worn = PiecesOf(look);
+  return true;
+}
+
+std::vector<uint32_t> CategoriesOf(const std::vector<Worn>& worn) {
+  std::vector<uint32_t> out;
+  for (const Worn& piece : worn) {
+    for (uint32_t category : piece.categories) {
+      if (!Has(out, category)) out.push_back(category);
+    }
+  }
+  return out;
+}
+
+int Gender(const natives::Entity& ped) {
+  if (!Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return -1;
+  return GenderOf(GuardedResolve(ped.a, ped.b));
+}
+
+bool Wear(const natives::Entity& ped, const PieceAsk& ask, std::string* error) {
+  if (!ask.piece.item) {
+    if (error) *error = "no piece";
+    return false;
+  }
+  Job job;
+  job.kind = Kind::Wear;
+  job.ped = ped;
+  job.ask = ask;
+  return Queue(std::move(job), error);
+}
+
+bool Remove(const natives::Entity& ped, uint32_t item, std::string* error) {
+  if (!item) {
+    if (error) *error = "no piece";
+    return false;
+  }
+  Job job;
+  job.kind = Kind::Remove;
+  job.ped = ped;
+  job.item = item;
+  job.ask.piece = DressPiece{item, kDefaultPack};
+  return Queue(std::move(job), error);
+}
+
+bool Bake(const natives::Entity& ped, std::string* error) {
+  if (!CheckBake(error)) return false;
+  Job job;
+  job.kind = Kind::Bake;
+  job.ped = ped;
+  job.ask.piece = DressPiece{0, kDefaultPack};
+  return Queue(std::move(job), error);
+}
+
+JobNow Of(const natives::Entity& ped) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto found = g_now.find(KeyOf(ped));
+  return found == g_now.end() ? JobNow() : found->second;
+}
+
+void Forget(const natives::Entity& ped) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_now.erase(KeyOf(ped));
+  g_forgotten.push_back(KeyOf(ped));
+}
+
+int Pins() { return g_pin_count.load(); }
+
+}  // namespace gta6d::wardrobe

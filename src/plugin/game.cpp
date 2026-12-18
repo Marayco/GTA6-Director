@@ -59,6 +59,7 @@ constexpr uint64_t kGetEntityPopulationType = 0x492847A4521D779Dull;   // (entit
 constexpr uint64_t kIsPedAPlayer = 0x73934974EDACB3CBull;             // (ped)
 constexpr uint64_t kIsPedDeadOrDying = 0x7736AFC7CCE82124ull;         // (ped, bool)
 constexpr uint64_t kIsPedHuman = 0x566D8862467FF9E2ull;              // (ped)
+constexpr uint64_t kIsPedMale = 0x8B7745B99260A055ull;               // (ped): Kerosene's src/wardrobe.cpp asks it so
 constexpr uint64_t kGetPlayersLastVehicle = 0xF4F4E615D069188Dull;    // ()
 constexpr uint64_t kSetPedDensityThisFrame = 0x20E10293D13ADD21ull;
 constexpr uint64_t kSetScenarioPedDensityThisFrame = 0x5E3FC76785AA9EBCull;
@@ -442,6 +443,11 @@ void Ghost(const Entity& entity, bool gone) {
 
 bool Down(const Entity& ped) { return ped.valid() && Call(id::kIsPedDeadOrDying, Args().E(ped).B(true)).Bool(); }
 bool Human(const Entity& ped) { return ped.valid() && Call(id::kIsPedHuman, Args().E(ped)).Bool(); }
+int Male(const Entity& ped) {
+  if (!ped.valid()) return -1;
+  const natives::Result male = Call(id::kIsPedMale, Args().E(ped));
+  return male.ok ? (male.Bool() ? 1 : 0) : -1;
+}
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
 void Jump(const Entity& ped) {

@@ -49,6 +49,8 @@
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
+#include "core/wardrobe_data.h"
+#include "core/dress.h"
 #include "imgui.h"
 #include "ui/files.h"
 #include "ui/ui_style.h"
@@ -398,6 +400,49 @@ struct SceneEaseSeconds {
   bool out_known = false;
 };
 
+// The C Actor's kind in the catalog (Host::SoldierKinds):
+// placing one makes an actor of a plain person (kCustomActorModel) dressed in the store (core/dress.h).
+inline constexpr uint64_t kCustomActorKind = 0xCA0000000000C0DEull;
+inline constexpr const char* kCustomActorModel = "a_m_y_aa_hiphop_casual_mixed_mid_00";
+
+// A piece a C Actor wears now, as the host read it from the game (Host::WardrobeOf).
+struct WornPiece {
+  uint32_t item = 0;
+  uint32_t pack = kDefaultPack;
+  std::string name;          // the wardrobe's name for it ("Baddie Zipped Hoodie (Lilac)"), or "Item 1A2B3C4D"
+  int category = -1;         // its wardrobe category (WardrobeData::categories), -1 when it is not listed
+  bool listed = false;       // it is on the film's list (Item::dress)
+  bool own = false;          // a piece of the person's own look (not on the list): it can be taken off (Item::undress)
+  bool hair = false;         // hair or a beard: only ever replaced by another, never just taken off
+};
+
+// A C Actor's wardrobe as the host has it now: asked every frame while the store shows it.
+struct WardrobeNow {
+  bool ready = false;        // its ped is made and was read
+  bool busy = false;         // the host is dressing it
+  std::string note;          // what it is doing, or why a piece did not go on, as a sentence
+  Sex sex = Sex::Any;        // its body: what its list shows first
+  bool body = false;         // a body under its clothes: covering clothes can be changed; without, accessories only
+  std::vector<WornPiece> worn;           // what it wears now, the film's pieces first
+  std::vector<uint64_t> given_up;        // PieceKey of pieces the game would not put on it
+  int looks = 0;             // how many looks its model has (its person: Item::outfit)
+  // The character the person plays ("Lucia", "Jason"), whose clothes can be put on this actor (Host::DressLikeLead);
+  // empty when there is none to copy. The game's own shops and closets dress only the character: what is chosen
+  // there comes onto a C Actor this way.
+  std::string lead;
+};
+using WardrobeNowPtr = std::shared_ptr<const WardrobeNow>;
+
+// The store (Host::GoToStore): where a C Actor is dressed, away from the set.
+struct StoreNow {
+  bool can = false;          // the host has a store to go to
+  bool at_store = false;     // an actor is there now (its ped; its mark on the set does not change)
+  bool going = false;        // on the way there or back
+  int item = 0;              // which actor
+  std::string name;          // the store's name ("A1 Fashions, Southside")
+  std::string note;          // how the last trip went, as a sentence
+};
+
 class Host {
  public:
   virtual ~Host() = default;
@@ -595,6 +640,30 @@ class Host {
   // What the game offers the film's vehicle `item`: ready once the host has read it, some frames after it is first
   // asked for and the vehicle is made. Asked every frame while the page shows it; null when the host has none.
   virtual VehicleShopPtr ShopOf(int item) const { return nullptr; }
+  // C Actors (core/dress.h): actors dressed piece by piece. CanDress: the host dresses them at all. Wardrobe: what can
+  // be worn (data/wardrobe.txt), any thread. WardrobeOf: what the actor `item` wears now, read from the game: null
+  // when the host has none; ready some frames after it is first asked for and the ped is made. The film's list
+  // (Item::dress, Item::undress) is the person's; the host puts it on the ped whenever it is made, over its look.
+  virtual bool CanDress() const { return false; }
+  virtual WardrobePtr Wardrobe() const { return nullptr; }
+  virtual WardrobeNowPtr WardrobeOf(int item) const { return nullptr; }
+  // Brings the camera to show a part of the actor `item` as a store does (core/dress.h DressCameraFor), where its ped
+  // stands now. False when there is no camera to move or no ped.
+  virtual bool FrameDress(int item, DressView view) { return false; }
+  // Takes the actor `item` (its ped and the camera) to the store, or (go false) back to the set: the camera where it
+  // was, the ped on its mark. The film does not change.
+  virtual bool GoToStore(int item, bool go, std::string* error) {
+    *error = "There is no store here";
+    return false;
+  }
+  virtual StoreNow StoreState() const { return {}; }
+  // The actor `item`'s list made what the character the person plays wears now (WardrobeNow::lead), one undo step:
+  // the character's pieces the wardrobe knows go on, and the pieces of its own look that the copy does not wear come
+  // off. False, with why, when there is nothing to copy.
+  virtual bool DressLikeLead(int item, std::string* error) {
+    *error = "There is no character to copy here";
+    return false;
+  }
   virtual bool CanBlowUp() const { return true; }
   virtual std::vector<VehicleKind> VehicleKinds() const { return {}; }
   virtual FilmVehicleNow FilmVehicle(int item) const { return {}; }
@@ -784,7 +853,7 @@ class DirectorUi {
   bool HasSettings(Knob knob) const;
   void OpenSettings(Knob knob);
   // The windows of their own that are open, the one in front last; Knob::Count is the
-  // animation browser.
+  // animation browser, kStoreWindow (one past it) the store of a C Actor.
   const std::vector<Knob>& popouts() const { return popouts_; }
   // File > Export video's and File > Export still's windows.
   bool export_open() const { return export_open_; }
@@ -924,6 +993,25 @@ class DirectorUi {
   const Rect& first_pose_row() const { return first_pose_at_; }
   // Shows the browser's Favourites (0), Recent (1) or Poses (2), as a click on its row does.
   void ShowShelf(int which);
+  // wardrobe_ui.cpp: the store, a window of its own where a C Actor is dressed piece by piece and its person chosen
+  // (core/dress.h). Opened for the actor `item_id` (a C Actor, when the host dresses
+  // people), from its Actor page's Dress button and when one is placed.
+  void OpenWardrobe(int item_id);
+  void CloseWardrobe();
+  bool wardrobe_open() const { return wardrobe_open_; }
+  int wardrobe_item() const { return wardrobe_open_ ? wardrobe_item_ : 0; }
+  // What its list shows: "person", "wearing", "category:<n>" or "theme:<n>" (of WardrobeData's categories and
+  // themes). ShowWardrobeView shows one of those, or a category by its key ("Hoodies"), as a click on its row does;
+  // false for none of them.
+  std::string wardrobe_view() const;
+  bool ShowWardrobeView(const std::string& view);
+  // As of the last frame: how many rows its list showed (garments, or people on the Person view), the garment
+  // chosen (of WardrobeData::garments; -1 none) and what is typed into its search.
+  int wardrobe_listed() const { return wardrobe_listed_; }
+  int wardrobe_garment() const { return wardrobe_garment_; }
+  const std::string& wardrobe_search() const { return wardrobe_search_; }
+  // The sentence its footer showed in the last frame (what the host is doing, or why); "" for none.
+  const std::string& wardrobe_note() const { return wardrobe_note_; }
   // Where some controls stood in the last frame, by a name of their own: the actor's menu rows
   // ("menu:duplicate"), its Recast as and Put a pose rows ("recast:0", "pose:0"), Played by and its
   // kinds ("played-by", "played-by-kind:0"), the Weapon row, its list's rows and a kind's weapons ("weapon",
@@ -1014,9 +1102,10 @@ class DirectorUi {
   void TakeActorFromLevel();
   // place and degrees: where the actor was asked to stand and face, when it was made for it; kit:
   // the kind it was made of. A carried one is left in the step that adds it, for the pointer to
-  // place (EndPlacing ends the step). Returns the actor's item.
+  // place (EndPlacing ends the step). `custom`: it is a C Actor (kCustomActorKind), named "C Actor N" and dressed in
+  // the store, which opens for it once it is placed. Returns the actor's item.
   int AddActorWith(uint64_t soldier, const std::string& soldier_name, const float* place = nullptr,
-                   const float* degrees = nullptr, const std::string& kit = {}, bool carried = false);
+                   const float* degrees = nullptr, const std::string& kit = {}, bool carried = false, bool custom = false);
   void FollowNewSoldier();
   bool makes_soldiers_ = false;        // the host can make soldiers (NewSoldierNow::can), as of this frame
   bool making_soldier_ = false;        // a soldier was asked for and is on its way
@@ -2015,7 +2104,70 @@ class DirectorUi {
   unsigned browser_rows_version_ = ~0u;
   uint64_t browser_pending_clip_ = 0;  // OpenBrowser's clip, chosen once the clips are there
 
+  // wardrobe_ui.cpp: the store (OpenWardrobe). Its left column chooses what its list shows: the person (its model and
+  // look), what it wears, a category of clothes, hair and body, or a theme of the game's people's gear.
+  enum class WardrobeView { Person, Wearing, Category, Theme };
+  void DrawWardrobe();
+  // Shows a view (`index`: its category or theme), as a click on its row does, and brings the camera to the part of
+  // the actor it dresses.
+  void ShowWardrobe(WardrobeView view, int index);
+  // The rows of its list and the counts beside its views, found again when the wardrobe, the actor's body, the
+  // source, the search or the view changed.
+  void PrepareWardrobe(const WardrobeData& data, Sex sex);
+  // `bare`: why the categories of covering clothes are dimmed (the actor's person has no body under its clothes);
+  // "" when they are not.
+  void DrawWardrobeViews(const WardrobeData& data, Sex sex, int wearing, const std::string& bare, float width);
+  void DrawGarmentRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now, Sex sex, float width);
+  void DrawGarmentChips(const WardrobeData& data, const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max);
+  void DrawWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now, float width);
+  void DrawPersonView(const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max);
+  // `lead_row`: Dress like <lead> has a row of buttons of its own, above the others (they leave it no room).
+  void DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max, bool lead_row);
+  // The store's edits of the film's actor `item_id`, each one undo step named for it.
+  void PutOnPiece(int item_id, const WardrobeData& data, const WardrobePiece& piece);
+  void TakeOffPiece(int item_id, const WardrobeData& data, const DressPiece& piece);
+  void TakeOffOwn(int item_id, const WardrobeData& data, uint32_t item);
+  void PutBackOwn(int item_id, const WardrobeData& data, uint32_t item);
+  void ChangePerson(int item_id, const SoldierKind& kind);
+  void ChangeLook(int item_id, int look);
+  // The camera to a part of it (Host::FrameDress), and the actor to the store or back (Host::GoToStore).
+  void FrameWardrobe(int item_id, DressView view, bool quiet);
+  void StoreTrip(int item_id, bool go);
+  // The actor's list made what the character the person plays wears now (Host::DressLikeLead), one undo step.
+  void DressLikeTheLead(int item_id);
+  // The C Actor the store's actions are for: the window's, else the picked or shown actor when it is one; 0 none.
+  int WardrobeActor() const;
+  // The body the store shows clothes for when the host has not said: by the model's name (a_f_..., Lucia).
+  static Sex SexOfModel(const std::string& kit);
+  // "C Actor N": the first such name no actor of the shot has, as a new C Actor and a copy of one are named.
+  static std::string FreeCustomActorName(const Shot& shot);
+  bool wardrobe_open_ = false;
+  bool wardrobe_focus_ = false;        // it comes to the front in its next frame
+  int wardrobe_item_ = 0;              // the actor it dresses
+  WardrobeView wardrobe_view_ = WardrobeView::Wearing;
+  int wardrobe_index_ = -1;            // the category or the theme it shows
+  int wardrobe_source_ = 0;            // 0 the store's (the game's catalog), 1 gear (what the game's people wear), 2 both
+  std::string wardrobe_search_;
+  int wardrobe_garment_ = -1;          // of the data's garments: the one chosen, whose pieces the chips show
+  int wardrobe_listed_ = 0;
+  WardrobePtr wardrobe_data_;          // as the host last gave it: held, so that the rows found in it stay good
+  std::vector<int> wardrobe_rows_;     // of the data's garments: those the list shows
+  std::vector<int> wardrobe_counts_;   // by category: the garments the search leaves
+  std::vector<int> wardrobe_present_;  // by category: the garments there are with no search (0: none for this body)
+  std::vector<int> wardrobe_theme_counts_;
+  std::vector<int> wardrobe_theme_present_;
+  std::string wardrobe_rows_for_;      // the data, body, source, search and view the rows were found for
+  std::string wardrobe_base_for_;      // the data, body and source the counts with no search were found for
+  std::vector<SoldierKind> wardrobe_people_;   // the host's kinds, for the Person view; the C Actor's left out
+  double wardrobe_people_at_ = -1;     // ImGui time they were read
+  std::vector<int> wardrobe_people_rows_;      // of wardrobe_people_, as listed; kSuggestedRow and kEveryoneRow head the parts
+  std::string wardrobe_people_rows_for_;       // the search those rows were found for; "" when the people changed
+  std::string wardrobe_person_;        // the kit of the person chosen on the Person view
+  std::string wardrobe_note_;          // wardrobe_note()
+
   std::vector<Knob> popouts_;          // open windows of their own, the front one last; Count: the browser
+  // The store's place among them (wardrobe_ui.cpp), past the knobs and the browser: Esc closes the window opened last.
+  static constexpr Knob kStoreWindow = static_cast<Knob>(static_cast<int>(Knob::Count) + 1);
   bool settings_open_[static_cast<size_t>(Knob::Count)] = {};
   ImVec2 settings_anchor_[static_cast<size_t>(Knob::Count)] = {};
   Knob settings_focus_ = Knob::Count;  // the settings window to bring to the front next frame

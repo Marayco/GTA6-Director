@@ -18,10 +18,12 @@
 #include <string>
 #include <vector>
 
+#include "core/dress.h"
 #include "core/drive.h"
 #include "core/left_behind.h"
 #include "core/path_preview.h"
 #include "core/walk_plan.h"
+#include "core/wardrobe_data.h"
 #include "plugin/record.h"
 #include "ui/director_ui.h"
 
@@ -325,6 +327,59 @@ struct SceneNow {
   bool act_told = false;
 };
 std::vector<SceneNow> SceneStates();
+
+// --- C Actors (core/dress.h): actors dressed piece by piece, in the store or by command ---
+// What can be worn (data/wardrobe.txt, read once when the plugin came); null when the plugin carries none.
+WardrobePtr Wardrobe();
+// Whether the film's C Actors are dressed here: the wardrobe was read and the game's routines are where it knows
+// them. False, with why, when not.
+bool CanDress(std::string* why);
+// A C Actor as the film has it and as its ped wears it now (`dress <item> state`).
+struct DressNow {
+  std::string name;
+  bool custom = false;
+  std::string kit;              // its person: the model whose look (`outfit`) it wears under the list
+  int outfit = 0;
+  std::vector<DressPiece> dress;
+  std::vector<uint32_t> undress;
+  ui::WardrobeNowPtr now;       // as the store's window is shown it; null while the director has nothing to show
+};
+bool DressOf(int item, DressNow* out, std::string* error);
+// Edits of a C Actor's list, each one undo step, as the store's window makes them: a piece put on (`pack` 0: the
+// item's first piece; core/dress.h WithPiece); an item taken off (a piece of the list off it, or one of its person's
+// own look into Item::undress; hair is never just taken off); one taken off put back on; both lists emptied; and
+// whether the actor is a C Actor at all (off empties the lists: an ordinary actor wears its look).
+bool WearPiece(int item, uint32_t piece_item, uint32_t pack, std::string* error);
+bool TakeOffPiece(int item, uint32_t piece_item, std::string* error);
+bool PutBackPiece(int item, uint32_t piece_item, std::string* error);
+bool ClearDress(int item, std::string* error);
+bool SetCustom(int item, bool custom, std::string* error);
+// The list made what the character the person plays wears now (ui::Host::DressLikeLead), one undo step: the game's own
+// shops and closets dress only the character, so what is chosen there comes onto a C Actor this way.
+bool DressLikeLead(int item, std::string* error);
+// What the character wears, as last read (while the film has a C Actor): each piece, and whether the wardrobe knows it.
+struct LeadNow {
+  std::string name;             // "Lucia", "Jason", "the character"; empty when not read
+  int male = -1;
+  struct Piece {
+    uint32_t item = 0;
+    bool known = false;         // the wardrobe has it: `piece` goes on a C Actor
+    bool hair = false;          // hair stays the actor's own person's
+    DressPiece piece;
+    std::string name;
+  };
+  std::vector<Piece> pieces;
+};
+LeadNow LeadWears();
+// The camera shows a part of the actor as a store does (core/dress.h DressCameraFor), where its ped stands now.
+bool FrameDress(int item, DressView view, std::string* error);
+// The store (ui::Host::GoToStore): the actor's ped there and the camera with it, or (go false) the ped back on its
+// mark and the camera where it was. The film does not change.
+bool GoToStore(int item, bool go, std::string* error);
+ui::StoreNow StoreState();
+// By command: a new C Actor whose person is a ped of this model, its feet at `place` (the director's space), facing
+// `degrees`, named "C Actor N". Returns its item, 0 with the reason. Its ped comes over the next frames.
+int AddCustomActor(const std::string& model, const float place[3], float degrees, std::string* error);
 
 // File > Export video and Export still, for commands (the editor asks its host). An empty path is a
 // file named by the clock in Documents\GTA6 Director. False, with the reason, when one is under way.

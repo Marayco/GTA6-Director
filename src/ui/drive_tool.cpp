@@ -1082,8 +1082,9 @@ void DirectorUi::DrawDriveSection(int item_id) {
     }
     int n = 0;
     for (const auto& [actor, frame] : passes) {
-      told("drive:warning:" + std::to_string(n++),
-           "Goes through " + std::string(NameOf(*doc_, actor)) + " at " + ClockOf(frame, fps) + ": move him, or the " + word + ".",
+      const std::string who = NameOf(*doc_, actor);
+      // One line on the page: on two, the Explosion button under it went below the page at 1551 x 845.
+      told("drive:warning:" + std::to_string(n++), "Goes through " + who + " at " + ClockOf(frame, fps) + ": move either one.",
            kWarning, frame);
     }
   }

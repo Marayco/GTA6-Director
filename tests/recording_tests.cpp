@@ -198,6 +198,27 @@ void TestARecordingOnFootIsAnActorsWalk() {
   CHECK(doc.shot().length == 3 * fps);
 }
 
+// A C Actor's look is its person, chosen in the store (core/dress.h): an actor's take recorded as it keeps that look
+// and its clothes, whatever the person's character wore.
+void TestARecordingKeepsACActorsPerson() {
+  Document doc(GameFilm());
+  const int item = doc.AddItem(ItemKind::Actor, "C Actor 1");
+  if (Item* made = doc.EditItem(item, "Add C Actor")) {
+    made->kit = "a_m_y_aa_hiphop_casual_mixed_mid_00";
+    made->custom = true;
+    made->outfit = 3;
+    made->dress = {DressPiece{0x1A2B3C4Du, kDefaultPack}};
+    made->undress = {0x0BADF00Du};
+  }
+  Recording walked = AWalk(4.0);
+  walked.outfit = 12;
+  const Recorded take = AddRecordedWalk(&doc, item, "", "", "", walked, MeasuredGaits());
+  const Item* actor = Find(doc, take.item);
+  CHECK(take.item == item && actor && actor->walks.size() == 1);
+  CHECK(actor && actor->custom && actor->outfit == 3);
+  CHECK(actor && actor->dress.size() == 1 && actor->dress[0].item == 0x1A2B3C4Du && actor->undress.size() == 1);
+}
+
 // Another item's recording that runs longer keeps the film that long: recording a second car does not cut
 // the first one's drive short.
 void TestAnEarlierRecordingIsNotCutShort() {
@@ -535,6 +556,7 @@ int main() {
   TestADriveBegunWithTheRecordingStartsTheFilm();
   TestAVehicleStandsAsItStoodBeforeItsDrive();
   TestARecordingOnFootIsAnActorsWalk();
+  TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();
   TestARecordingWithNothingInItChangesNothing();
   TestASavedFilmKeepsTheDrive();

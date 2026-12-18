@@ -47,7 +47,7 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   const int current = ridden ? code(ridden->id, actor->seat) : 0;
   int chosen = current;
   if (DropdownField("seat", "Seat", options, current,
-                    "Where " + name + " sits: on a seat of one of the film's vehicles, where he goes with it, or on foot", &chosen)) {
+                    "Where " + name + " sits: on a seat of one of the film's vehicles, going where it goes, or on foot", &chosen)) {
     const int vehicle = chosen ? (chosen - 1) / kMostSeats : 0;
     const int seat = chosen ? (chosen - 1) % kMostSeats : 0;
     std::string taken;
@@ -76,7 +76,7 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   if (playhead > 0 && playhead != from) starts.push_back({playhead + 1, "From the playhead", FormatTimecode(playhead, fps)});
   int start = from + 1;
   if (DropdownField("seat-from", "In it from", starts, from + 1,
-                    "From when " + name + " is in the seat: before that he is where his mark and his walks have him, and gets in when the film comes there",
+                    "From when " + name + " is in the seat: before that " + name + " is where its mark and walks have it, and gets in when the film comes there",
                     &start)) {
     if (SetRideStart(doc_, item_id, start - 1)) host_->Recast();
     return;
@@ -88,7 +88,7 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   if (playhead > from && playhead != until) ends.push_back({playhead + 1, "Out at the playhead", FormatTimecode(playhead, fps)});
   int end = until + 1;
   if (DropdownField("seat-until", "In it until", ends, until + 1,
-                    "When " + name + " gets out: from then on he stands beside the door, and his walks after it set off from there",
+                    "When " + name + " gets out: from then on " + name + " stands beside the door, and its walks after it set off from there",
                     &end)) {
     if (SetRideEnd(doc_, item_id, end - 1)) {
       host_->Recast();
