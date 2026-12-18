@@ -1922,6 +1922,11 @@ void Shutdown() {
 
 bool Ready(std::string* why) { return Check(why); }
 
+uint64_t ObjectOf(const natives::Entity& ped) {
+  if (!ped.valid() || !Check(nullptr)) return 0;
+  return GuardedResolve(ped.a, ped.b);
+}
+
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why) {
   worn->clear();
   if (!Check(why)) return false;

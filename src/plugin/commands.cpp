@@ -19,6 +19,7 @@
 #include "core/model_key.h"
 #include "core/png_writer.h"
 #include "core/protocol.h"
+#include "core/hand_props.h"
 #include "core/hands.h"
 #include "core/native_guard.h"
 #include "core/vehicle_shop.h"
@@ -47,6 +48,7 @@
 #include "plugin/natives.h"
 #include "plugin/notices.h"
 #include "plugin/population.h"
+#include "plugin/props.h"
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
 #include "plugin/record.h"
@@ -2256,6 +2258,17 @@ std::string FilmCommand(const Tokens& t) {
     float place[3], degrees = 0;
     if (!ParseFloats(t, 3, place, 3) || (t.size() == 7 && !ParseNumber(t[6], &degrees))) return protocol::Error(usage);
     if (director::AddVehicle(t[2], place, degrees, &error) == 0) return protocol::Error(error);
+  } else if (verb == "hold" && t.size() == 5 && (t[3] == "right" || t[3] == "left") && protocol::ParseU64(t[2], &number)) {
+    // film hold <actor> right|left <prop|none> (core/hand_props.h)
+    if (!director::HoldBy(static_cast<int>(number), t[3] == "left", t[4] == "none" ? std::string() : t[4], &error)) {
+      return protocol::Error(error);
+    }
+  } else if (verb == "cash" && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
+    // film cash <actor> <count>: bills and stacks on the floor around it
+    uint64_t count = 0;
+    if (!protocol::ParseU64(t[3], &count) || !director::CashBy(static_cast<int>(number), static_cast<int>(count), &error)) {
+      return protocol::Error(error.empty() ? usage : error);
+    }
   } else if (verb == "perch" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::PerchActorBy(static_cast<int>(number), 0, std::string(), &error)) return protocol::Error(error);
   } else if (verb == "perch" && t.size() == 5 && protocol::ParseU64(t[2], &number)) {
@@ -3685,6 +3698,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "fly") return FlyCommand(t);
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
+  if (name == "prop") return PropCommand(t);
   if (name == "cast") return CastCommand(t);
   if (name == "dress") return DressCommand(t);
   if (name == "store") return StoreCommand(t);

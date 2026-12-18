@@ -34,6 +34,9 @@ void Shutdown();
 
 // Whether this build's routines and natives are where the wardrobe knows them. Any thread.
 bool Ready(std::string* why);
+// The ped's object in the game's memory (its CPed), through the resolver the ped natives use; 0 when the wardrobe's
+// routines are not where it knows them, or the ped is not there. On the script thread.
+uint64_t ObjectOf(const natives::Entity& ped);
 
 // A piece on a ped, as read from its MetaPed component list (dealt with by item: alt and proxy copies of a piece are
 // one piece).

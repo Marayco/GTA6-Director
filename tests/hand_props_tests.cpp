@@ -1,0 +1,133 @@
+// What an actor holds and the cash around it (core/hand_props.h): the list, the spread, the film's edits and its file.
+
+#include <cmath>
+#include <set>
+#include <string>
+
+#include "check.h"
+#include "core/actor_copy.h"
+#include "core/film.h"
+#include "core/film_io.h"
+#include "core/hand_props.h"
+#include "core/model_key.h"
+
+using namespace gta6d;
+
+namespace {
+
+const Item* Find(const Document& doc, int id) {
+  for (const Item& item : doc.shot().items)
+    if (item.id == id) return &item;
+  return nullptr;
+}
+
+// Every prop once, by a key the film can keep, and a model of the game's own (Kerosene's data/objects.txt names).
+void TestTheList() {
+  std::set<std::string> keys, models;
+  for (const HandProp& prop : HandProps()) {
+    CHECK(keys.insert(prop.key).second);
+    CHECK(models.insert(prop.model).second);
+    CHECK(std::string(prop.model).rfind("prop_am_", 0) == 0);
+    CHECK(ModelKey(prop.model) != 0);
+    CHECK(FindHandProp(prop.key) == &prop);
+    const HandFit right = FitFor(prop, false), left = FitFor(prop, true);
+    // The prop handles of the hands, where the game fastens what a hand holds: seen in the game, a stack held right.
+    CHECK(std::string(right.bone) == "ph_r_hand" && std::string(left.bone) == "ph_l_hand");
+  }
+  CHECK(keys.count("cash-stack") && keys.count("cash-roll") && keys.count("used-bills") && keys.count("cigar"));
+  CHECK(FindHandProp("") == nullptr && FindHandProp("briefcase") == nullptr);
+}
+
+// Cash on the floor: as many as asked (no more than the most), around the feet but never on them, and the same each time.
+void TestTheSpread() {
+  CHECK(SpreadCash(0).empty() && SpreadCash(-3).empty());
+  CHECK(SpreadCash(kMostFloorCash + 10).size() == static_cast<size_t>(kMostFloorCash));
+  const std::vector<FloorCash> some = SpreadCash(14);
+  CHECK(some.size() == 14u);
+  for (const FloorCash& one : some) {
+    const float reach = std::hypot(one.across, one.along);
+    CHECK(reach >= 0.44f && reach <= 2.0f);
+    CHECK(one.turn >= 0 && one.turn < 6.3f);
+    CHECK(std::string(one.model).find("cash") != std::string::npos);
+  }
+  const std::vector<FloorCash> again = SpreadCash(14);
+  for (size_t i = 0; i < some.size(); ++i) CHECK(some[i].across == again[i].across && some[i].model == again[i].model);
+  // A bigger spread keeps the smaller one's pieces where they were: more cash only adds.
+  const std::vector<FloorCash> more = SpreadCash(24);
+  for (size_t i = 0; i < some.size(); ++i) CHECK(more[i].along == some[i].along);
+}
+
+// One undo step each; nothing for what is not an actor, a prop not listed, or what is there already.
+void TestTheFilmKeepsThem() {
+  Document doc(GameFilm());
+  const int car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  CHECK(HoldInHand(&doc, ann, false, "cash-stack"));
+  CHECK(Find(doc, ann)->hold_right == "cash-stack" && Find(doc, ann)->hold_left.empty());
+  CHECK(!HoldInHand(&doc, ann, false, "cash-stack"));
+  CHECK(!HoldInHand(&doc, ann, true, "briefcase"));
+  CHECK(!HoldInHand(&doc, car, false, "cigar"));
+  CHECK(HoldInHand(&doc, ann, true, "cigar"));
+  CHECK(CashOnTheFloor(&doc, ann, 14));
+  CHECK(!CashOnTheFloor(&doc, ann, 14));
+  CHECK(!CashOnTheFloor(&doc, car, 6));
+  CHECK(CashOnTheFloor(&doc, ann, 999) && Find(doc, ann)->floor_cash == kMostFloorCash);
+  CHECK(doc.Undo());
+  CHECK(Find(doc, ann)->floor_cash == 14);
+  CHECK(doc.Undo());
+  CHECK(Find(doc, ann)->floor_cash == 0 && Find(doc, ann)->hold_left == "cigar");
+  CHECK(doc.Undo());
+  CHECK(Find(doc, ann)->hold_left.empty() && Find(doc, ann)->hold_right == "cash-stack");
+  CHECK(HoldInHand(&doc, ann, false, std::string()));
+  CHECK(Find(doc, ann)->hold_right.empty());
+  // A copy of an actor holds what it held.
+  CHECK(HoldInHand(&doc, ann, false, "cash-roll"));
+  const Item copy = CopyOfActor(*Find(doc, ann), {1.0f, 0.0f, 0.0f});
+  CHECK(copy.hold_right == "cash-roll");
+}
+
+// A saved film keeps them; a prop this editor does not know, or too much cash, is read as none or as the most.
+void TestASavedFilmKeepsThem() {
+  Document doc(GameFilm());
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  const int bob = doc.AddItem(ItemKind::Actor, "Bob");
+  CHECK(HoldInHand(&doc, ann, false, "used-bills"));
+  CHECK(HoldInHand(&doc, ann, true, "cash-envelope"));
+  CHECK(CashOnTheFloor(&doc, ann, 24));
+  const std::string text = FilmToText(doc.film());
+  CHECK(text.find("\"hold_right\": \"used-bills\"") != std::string::npos);
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(text, &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == ann) CHECK(item.hold_right == "used-bills" && item.hold_left == "cash-envelope" && item.floor_cash == 24);
+    if (item.id == bob) CHECK(item.hold_right.empty() && item.hold_left.empty() && item.floor_cash == 0);
+  }
+  Film odd = doc.film();
+  for (Item& item : odd.shots[0].items) {
+    if (item.id == ann) {
+      item.hold_right = "golden-gun";
+      item.floor_cash = 5000;
+    }
+  }
+  Film mended;
+  CHECK(FilmFromText(FilmToText(odd), &mended, &error));
+  for (const Item& item : mended.shots[0].items) {
+    if (item.id == ann) CHECK(item.hold_right.empty() && item.hold_left == "cash-envelope" && item.floor_cash == kMostFloorCash);
+  }
+  // A film without them is written as before.
+  Document plain(GameFilm());
+  plain.AddItem(ItemKind::Actor, "Cy");
+  const std::string plain_text = FilmToText(plain.film());
+  CHECK(plain_text.find("hold_") == std::string::npos && plain_text.find("floor_cash") == std::string::npos);
+}
+
+}  // namespace
+
+int main() {
+  TestTheList();
+  TestTheSpread();
+  TestTheFilmKeepsThem();
+  TestASavedFilmKeepsThem();
+  return test::Finish("hand_props_tests");
+}

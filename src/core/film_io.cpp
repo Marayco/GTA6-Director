@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/camera_rig.h"
+#include "core/hand_props.h"
 #include "core/json.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
@@ -353,6 +354,10 @@ Value ItemValue(const Item& item) {
       out.Set("perch", Value::Number(item.perch));
       out.Set("perch_spot", Value::String(item.perch_spot));
     }
+    // Only an actor with something in a hand, or cash around it, writes it.
+    if (!item.hold_right.empty()) out.Set("hold_right", Value::String(item.hold_right));
+    if (!item.hold_left.empty()) out.Set("hold_left", Value::String(item.hold_left));
+    if (item.floor_cash > 0) out.Set("floor_cash", Value::Number(item.floor_cash));
     // Only an actor with a weapon of the director's choosing writes it.
     if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
     // And only one that plays a recording's gun, or is shot dead in one.
@@ -884,6 +889,12 @@ void ReadItem(const Value& object, Item* item) {
     item->perch = item->rides ? 0 : std::max(0, IntField(object, "perch", 0));
     item->perch_spot = item->perch ? TextField(object, "perch_spot") : std::string();
     if (item->perch_spot.empty()) item->perch = 0;
+    // A prop the editor does not know (a newer film's) is left out.
+    item->hold_right = TextField(object, "hold_right");
+    item->hold_left = TextField(object, "hold_left");
+    if (!FindHandProp(item->hold_right)) item->hold_right.clear();
+    if (!FindHandProp(item->hold_left)) item->hold_left.clear();
+    item->floor_cash = std::clamp(IntField(object, "floor_cash", 0), 0, kMostFloorCash);
     const std::vector<Value>& aim_pt = ListField(object, "aim_point");
     if (aim_pt.size() == 3 && std::all_of(aim_pt.begin(), aim_pt.end(), [](const Value& v) { return v.is_number(); })) {
       item->aim_has_point = true;

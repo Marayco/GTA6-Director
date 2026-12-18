@@ -12,7 +12,7 @@ std::string LeftText(const std::vector<LeftEntity>& left) {
   std::string out;
   char line[96];
   for (const LeftEntity& one : left) {
-    std::snprintf(line, sizeof(line), "%s 0x%llX 0x%llX 0x%llX\n", one.vehicle ? "vehicle" : "person",
+    std::snprintf(line, sizeof(line), "%s 0x%llX 0x%llX 0x%llX\n", one.object ? "object" : one.vehicle ? "vehicle" : "person",
                   static_cast<unsigned long long>(one.a), static_cast<unsigned long long>(one.b),
                   static_cast<unsigned long long>(one.model));
     out += line;
@@ -32,6 +32,7 @@ std::vector<LeftEntity> ReadLeftText(std::string_view text) {
     if (!protocol::Tokenize(line, &words, &error) || words.size() != 4) continue;
     LeftEntity one;
     if (words[0] == "vehicle") one.vehicle = true;
+    else if (words[0] == "object") one.object = true;
     else if (words[0] != "person") continue;
     if (!protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) || !protocol::ParseU64(words[3], &one.model)) continue;
     if ((one.a == 0 && one.b == 0) || one.model == 0) continue;

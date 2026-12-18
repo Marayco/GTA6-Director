@@ -198,6 +198,11 @@ struct Item {
   // `rides`. Only a game whose people can be put on a vehicle uses it (Host::CanPerch; GTA VI).
   int perch = 0;
   std::string perch_spot;
+  // What an actor holds in its right and left hands (core/hand_props.h keys: "cash-stack", "cigar"...; empty:
+  // nothing), and how many bills and stacks lie on the floor around its mark (0..kMostFloorCash), for the whole
+  // film. Only a game that makes props uses them (Host::MakesProps; GTA VI).
+  std::string hold_right, hold_left;
+  int floor_cash = 0;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

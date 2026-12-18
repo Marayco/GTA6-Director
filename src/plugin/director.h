@@ -271,6 +271,11 @@ bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::str
 // By command: the film's actor `actor` on a spot of the film's vehicle `vehicle` (core/car_perch.h: "hood", "roof"...);
 // a vehicle of 0 takes it off. And the spots a vehicle has now, as JSON, for `perch spots`.
 bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* error);
+// A prop in an actor's hand (core/hand_props.h; an empty key: nothing), and cash on the floor around it.
+bool HoldBy(int actor, bool left, const std::string& key, std::string* error);
+bool CashBy(int actor, int count, std::string* error);
+// A hand's fit for a prop tried in the game until the plugin goes (an empty bone: the list's own again).
+void TryFit(const std::string& key, bool left, const std::string& bone, const float offset[3], const float rotation[3]);
 std::string PerchState(int vehicle);
 struct FilmRide {
   int actor = 0;

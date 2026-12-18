@@ -78,6 +78,7 @@ constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
 constexpr uint64_t kDeleteVehicle = 0x73B58F071DF56F62ull;
+constexpr uint64_t kDeleteEntity = 0x42E65B68B32C7387ull;   // Kerosene's src/game.cpp deleteEntity, for an object
 constexpr uint64_t kSetEntityCoordsNoOffset = 0x53E25C7ADC65CCAEull;
 constexpr uint64_t kGetGameplayCamCoord = 0xF467A691A6ACDFDFull;
 constexpr uint64_t kGetGameplayCamRot = 0xA7D6A859FDAD2D4Aull;
@@ -514,6 +515,14 @@ void DeleteVehicle(Entity* vehicle) {
   alignas(16) uint64_t reference[2] = {vehicle->a, vehicle->b};
   Call(id::kDeleteVehicle, Args().U(reinterpret_cast<uint64_t>(reference)));
   *vehicle = Entity{};
+}
+
+void DeleteObject(Entity* object) {
+  if (!object->valid()) return;
+  Call(id::kSetEntityAsMissionEntity, Args().E(*object).B(true).B(true));
+  alignas(16) uint64_t reference[2] = {object->a, object->b};
+  Call(id::kDeleteEntity, Args().U(reinterpret_cast<uint64_t>(reference)));
+  *object = Entity{};
 }
 
 bool GameplayView(View* out) {

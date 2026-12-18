@@ -25,6 +25,7 @@
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/car_perch.h"
+#include "core/hand_props.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
 #include "core/dress.h"
@@ -88,6 +89,7 @@
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/performances.h"
+#include "plugin/props.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
@@ -3231,6 +3233,7 @@ class GtaHost : public ui::Host {
   // (KeepSeats); until then two for what is ridden astride and four for the rest.
   bool CanSeat() const override { return true; }
   bool CanPerch() const override { return true; }
+  bool MakesProps() const override { return true; }
   std::vector<ui::PerchSpotNow> PerchSpots(int item) const override {
     // Asked for, its shape is read and its pose kept up on the script thread for a while (KeepPerches).
     PerchShape& keep = g_perch_shapes[item];
@@ -4870,6 +4873,67 @@ void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const
   lease->placed = false;   // KeepCast puts it where the film has it
 }
 
+// What the film's actors hold, and the cash around them (core/hand_props.h, plugin/props.h): made, fastened to a
+// hand, laid on the floor, and taken away again with the actor or the wish.
+struct TriedFit {
+  std::string bone;
+  float offset[3] = {};
+  float rotation[3] = {};
+};
+std::map<std::string, TriedFit> g_tried_fits;   // TryFit's, by "<prop>/<right|left>"; with g_mutex held
+
+void KeepProps() {
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    const Item* item = ActorItem(item_id);
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    std::vector<props::Want> wants;
+    const auto hand = [&](const std::string& key, bool left) {
+      const HandProp* prop = FindHandProp(key);
+      if (!prop) return;
+      const HandFit fit = FitFor(*prop, left);
+      props::Want want;
+      want.key = left ? "left" : "right";
+      want.model = ModelKey(prop->model);
+      want.bone = fit.bone;
+      const auto tried = g_tried_fits.find(std::string(prop->key) + (left ? "/left" : "/right"));
+      for (int i = 0; i < 3; ++i) {
+        want.offset[i] = tried != g_tried_fits.end() ? tried->second.offset[i] : fit.offset[i];
+        const float degrees = tried != g_tried_fits.end() ? tried->second.rotation[i] : fit.rotation[i];
+        want.rotation[i] = degrees * 0.0174532925f;   // this build's attach takes radians
+      }
+      if (tried != g_tried_fits.end()) want.bone = tried->second.bone;
+      wants.push_back(want);
+    };
+    if (!lease.dead) {
+      hand(item->hold_right, false);
+      hand(item->hold_left, true);
+    }
+    if (item->floor_cash > 0) {
+      // Around the mark, each on the ground there and turned its own way (fastened to a stand-in: plugin/props.h).
+      const float turn = item->heading * 0.0174532925f;
+      const float c = std::cos(turn), s = std::sin(turn);
+      int number = 0;
+      for (const FloorCash& one : SpreadCash(item->floor_cash)) {
+        props::Want want;
+        want.key = "floor " + std::to_string(number++);
+        want.model = ModelKey(one.model);
+        want.place[0] = item->position[0] + one.across * c + one.along * s;
+        want.place[1] = item->position[1];
+        want.place[2] = item->position[2] - one.across * s + one.along * c;
+        want.heading = turn + one.turn;
+        wants.push_back(want);
+      }
+    }
+    props::StandIn stand_in;
+    stand_in.model = ModelKey(lease.kit);
+    for (int i = 0; i < 3; ++i) stand_in.place[i] = item->position[i];
+    stand_in.heading = item->heading * 0.0174532925f;
+    props::Keep(item_id, actor.ped, wants, stand_in);
+  }
+  props::EndTick();
+}
+
 void KeepPerformances() {
   if (performances::All().empty()) return;
   const int fps = std::max(1, g_doc->film().fps);
@@ -5608,6 +5672,7 @@ void Tick(float seconds) {
   timed("director: view at rest", [] { KeepViewRest(); });
   timed("director: aims", [] { KeepAims(); });
   timed("director: performances", [] { KeepPerformances(); });
+  timed("director: props", [] { KeepProps(); });
   timed("director: store", [] { KeepStore(); });
   timed("director: cast", [] { KeepCast(); });
   timed("director: outfits", [] { KeepOutfits(); });
@@ -6885,11 +6950,12 @@ void TakeOutLeftBehind(float) {
       ++gone;
       continue;
     }
-    if (one.vehicle ? same(entity, in) || same(entity, last) : same(entity, player)) {
+    if (!one.object && (one.vehicle ? same(entity, in) || same(entity, last) : same(entity, player))) {
       ++kept;
       continue;
     }
-    if (one.vehicle) game::DeleteVehicle(&entity);
+    if (one.object) game::DeleteObject(&entity);
+    else if (one.vehicle) game::DeleteVehicle(&entity);
     else game::DeletePed(&entity);
     ++out;
   }
@@ -8933,6 +8999,58 @@ bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::str
     return false;
   }
   return true;
+}
+
+bool HoldBy(int actor, bool left, const std::string& key, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(actor)) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  if (!key.empty() && !FindHandProp(key)) {
+    *error = "no prop \"" + key + "\": one of";
+    for (const HandProp& prop : HandProps()) *error += std::string(" ") + prop.key;
+    return false;
+  }
+  if (!HoldInHand(g_doc.get(), actor, left, key)) {
+    *error = "it holds that already";
+    return false;
+  }
+  return true;
+}
+
+bool CashBy(int actor, int count, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!ActorItem(actor)) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  if (count < 0 || count > kMostFloorCash) {
+    *error = "from 0 to " + std::to_string(kMostFloorCash);
+    return false;
+  }
+  if (!CashOnTheFloor(g_doc.get(), actor, count)) {
+    *error = "that much lies there already";
+    return false;
+  }
+  return true;
+}
+
+void TryFit(const std::string& key, bool left, const std::string& bone, const float offset[3], const float rotation[3]) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const std::string name = key + (left ? "/left" : "/right");
+  if (bone.empty()) {
+    g_tried_fits.erase(name);
+    return;
+  }
+  TriedFit& fit = g_tried_fits[name];
+  fit.bone = bone;
+  for (int i = 0; i < 3; ++i) {
+    fit.offset[i] = offset[i];
+    fit.rotation[i] = rotation[i];
+  }
 }
 
 bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* error) {

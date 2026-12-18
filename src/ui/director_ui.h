@@ -486,6 +486,8 @@ class Host {
   // the spots the vehicle `item` has (its hood, its roof...), where they are in the level now. Empty until the host
   // has looked at the vehicle's shape.
   virtual bool CanPerch() const { return false; }
+  // Props of the game's own an actor holds, and cash on the floor around it (core/hand_props.h, Item::hold_right).
+  virtual bool MakesProps() const { return false; }
   virtual std::vector<PerchSpotNow> PerchSpots(int item) const {
     (void)item;
     return {};
@@ -1990,6 +1992,7 @@ class DirectorUi {
   void DrawPlayedBy(int item_id, const std::string& name, const ActorInfo* here);
   void DrawWeapon(int item_id, const std::string& name);   // weapon_ui.cpp
   void DrawSeat(int item_id, const std::string& name);
+  void DrawHands(int item_id, const std::string& name);   // hand_props_ui.cpp: what the hands hold, cash around
   void DrawPerch(int item_id, const std::string& name);   // seat_ui.cpp: on a vehicle's hood or roof     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.

@@ -1,6 +1,6 @@
 #pragma once
 
-// Making a ped or a vehicle.
+// Making a ped, a vehicle or an object.
 //
 // GTA VI has no CREATE_PED: a script asks for a ped with an asynchronous native that hands back a
 // task, and the ped is there when the task is done, some frames later. The call needs a token for
@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "plugin/natives.h"
 
@@ -35,6 +36,8 @@ struct Ticket {
 uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
 // The same for a vehicle.
 uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
+// The same for an object (a prop): no heading, it comes as the model stands.
+uint32_t AskObject(uint64_t model, const natives::Vec3& place, std::string* error);
 // An inventory item (a weapon is one) for a ped. The ticket is done with no entity.
 enum class Fit {
   kKeep,         // held or worn if there is room for it
@@ -43,6 +46,11 @@ enum class Fit {
 };
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error);
 bool Busy();
+// How many asks are running or not yet taken.
+size_t InFlight();
+
+// What was made and not yet taken by whoever asked: the city's sweep leaves these alone.
+std::vector<natives::Entity> Unclaimed();
 // Every frame: looks whether the task is done.
 void Step();
 // How the ask stands. A ticket that is done or failed is forgotten once read with `take`.

@@ -39,6 +39,16 @@ int main() {
   CHECK_EQ(mixed.size(), 2u);
   CHECK(mixed[0].vehicle && mixed[0].a == 0xA && mixed[0].b == 0xB && mixed[0].model == 0xC);
   CHECK(!mixed[1].vehicle && mixed[1].model == 0x9);
+  // A prop (core/hand_props.h): neither a vehicle nor a person, and back as one.
+  std::vector<LeftEntity> prop(1);
+  prop[0].object = true;
+  prop[0].a = 0x4A372BED82D73857ull;
+  prop[0].b = 0x200F36B2571EEull;
+  prop[0].model = 0xEFFFD54F1D2716A5ull;
+  CHECK(LeftText(prop).rfind("object ", 0) == 0);
+  const std::vector<LeftEntity> back = ReadLeftText(LeftText(prop));
+  CHECK_EQ(back.size(), 1u);
+  CHECK(back[0].object && !back[0].vehicle && back[0].b == prop[0].b && back[0].model == prop[0].model);
   CHECK(ReadLeftText("").empty());
   CHECK(LeftText({}).empty());
   return test::Finish("left_behind_tests");

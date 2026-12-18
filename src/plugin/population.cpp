@@ -14,6 +14,8 @@
 #include "plugin/game.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/props.h"
+#include "plugin/spawn.h"
 #include "plugin/vehicles.h"
 
 namespace gta6d::population {
@@ -84,6 +86,8 @@ void Sweep(double now) {
   // What is the person's or the film's, never taken.
   std::vector<Entity> kept_people{player};
   for (const actors::Actor& actor : actors::List()) AddOnce(&kept_people, actor.ped);
+  for (const Entity& stand_in : props::StandIns()) AddOnce(&kept_people, stand_in);   // what floor cash is fastened to
+  for (const Entity& made : spawn::Unclaimed()) AddOnce(&kept_people, made);  // made, not yet taken by who asked
   std::vector<Entity> kept_vehicles;
   AddOnce(&kept_vehicles, game::VehicleOf(player));
   AddOnce(&kept_vehicles, game::LastVehicle());

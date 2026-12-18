@@ -37,6 +37,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
+#include "plugin/props.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/pipe_server.h"
@@ -186,6 +187,7 @@ DWORD WINAPI Worker(LPVOID) {
     std::vector<LeftEntity> left;
     actors::RemoveAllNow(&left);
     vehicles::RemoveAllNow(&left);
+    props::RemoveAllNow(&left);
     director::LeaveBehind(left);
   }
   Leaving("the notices' watch");

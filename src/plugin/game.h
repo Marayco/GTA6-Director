@@ -145,6 +145,7 @@ uint64_t ModelOf(const Entity& entity);
 // Takes a ped this director made out of the world. The reference is none afterwards.
 void DeletePed(Entity* ped);
 void DeleteVehicle(Entity* vehicle);
+void DeleteObject(Entity* object);
 
 // The game's own camera (the one behind the player), and the view the frame is drawn from.
 bool GameplayView(View* out);

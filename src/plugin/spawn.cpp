@@ -24,6 +24,9 @@ constexpr uint64_t kCreatePed = 0x84FAC91ED5FE7B56ull;   // VI_CREATE_PED_ASYNC
 constexpr uint64_t kVehicleTask = 0xB160382E3F59FF92ull;
 constexpr uint64_t kCreateVehicle = 0xE964952958DEF7B3ull;   // VI_CREATE_VEHICLE_ASYNC
 constexpr uint64_t kGiveItem = 0xF6B90B9A3B4F8493ull;        // VI_GIVE_ITEM_TO_PED_ASYNC
+// Objects: the game's object task and VI_CREATE_OBJECT_ASYNC, as Kerosene's src/spawn.cpp (object) calls them.
+constexpr uint64_t kObjectTask = 0x5A67CA801EB43EC7ull;
+constexpr uint64_t kCreateObject = 0xB5D931480F975EE7ull;
 // How long the game is given to make one. A model that is not in memory yet is read from the disc first, and
 // the game's frames slow to fifteen a second while the person uses the desktop: at 600 frames two cars were
 // given up that the game then made anyway, and they stood in the scene as nobody's (2026-12-15).
@@ -253,6 +256,14 @@ uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, s
   return Ask("vehicle", kVehicleTask, kCreateVehicle, cells, 14, true, error);
 }
 
+uint32_t AskObject(uint64_t model, const natives::Vec3& place, std::string* error) {
+  // The game's own calls (Kerosene's src/spawn.cpp object): model, position, false, true, (unread), false, false, 0,
+  // the cancel token, the type's token.
+  uint64_t cells[11] = {model, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+  std::memcpy(&cells[1], &place, 16);
+  return Ask("object", kObjectTask, kCreateObject, cells, 11, true, error);
+}
+
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error) {
   // The ped, then the 48-byte block the game's scripts fill (Kerosene's src/spawn.cpp giveItemRaw and
   // research/weapons/NOTES.md): an empty guid, the item, the count with -1 above it, the reason
@@ -336,6 +347,20 @@ void Step() {
       ++i;
     }
   }
+}
+
+size_t InFlight() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_running.size();
+}
+
+std::vector<natives::Entity> Unclaimed() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<natives::Entity> out;
+  for (const Pending& pending : g_running) {
+    if (pending.ticket.stage == Stage::kDone && pending.ticket.entity.valid()) out.push_back(pending.ticket.entity);
+  }
+  return out;
 }
 
 Ticket Look(uint32_t ticket, bool take) {

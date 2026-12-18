@@ -1,0 +1,442 @@
+#include "plugin/props.h"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include <set>
+
+#include "plugin/bones.h"
+#include "plugin/game.h"
+#include "plugin/log.h"
+#include "plugin/script_tick.h"
+#include "plugin/spawn.h"
+
+namespace gta6d::props {
+namespace {
+
+constexpr uint64_t kAttachEntityToEntity = 0x54F86920946442C7ull;   // Kerosene's spooner.cpp applyAttach
+constexpr uint64_t kIsEntityAttached = 0x40A63F48119529C5ull;
+constexpr uint64_t kDetachEntity = 0x4071352C9B321629ull;   // (entity, false, false): Kerosene's spooner.cpp
+// What plugin/actors.cpp tells a ped it makes: the film's, deaf to the street, standing still.
+constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
+constexpr uint64_t kSetBlockingOfNonTemporaryEvents = 0x9268240B607556B2ull;
+constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;
+// A prop the game would not make is asked again only after this long.
+constexpr ULONGLONG kAskAgainAfter = 5000;
+
+struct Made {
+  Want want;
+  uint32_t ticket = 0;          // the ask while the game makes it
+  natives::Entity object;
+  natives::Entity on;           // the ped it is fastened to
+  int bone = -1;                // that ped's bone index for want.bone (0: the ped itself)
+  float fastened[6] = {};       // the offset and rotation it was fastened with
+  bool grounded = false;        // a floor piece: the ground under its place was looked for
+  float ground = 0;             // the height it lies at
+  // A floor piece: what the game's frame for the ped's bone 0 (its skeleton's root, a few degrees and centimetres off
+  // the ped's own place and heading, and moving with its pose) asks besides: found by where the piece lies.
+  float correction[4] = {};     // across, along, up (the ped's axes), turn
+  int settled = 0;              // ticks since it was last fastened: the game moves it in its own time
+  ULONGLONG failed_at = 0;
+  std::string why;
+};
+
+// An owner's stand-in, for what lies on the ground (Want).
+struct Stand {
+  StandIn asked;
+  uint32_t ticket = 0;
+  natives::Entity ped;
+  bool put = false;             // standing where `asked` says
+  ULONGLONG failed_at = 0;
+};
+
+std::mutex g_mutex;   // State and RemoveAllNow read from other threads
+std::map<int, std::map<std::string, Made>> g_made;
+std::map<int, Stand> g_stands;
+std::set<int> g_kept;              // owners kept this tick
+std::vector<uint32_t> g_orphans;        // asks whose prop is no longer wanted: what they make goes at once
+std::vector<uint32_t> g_orphan_peds;    // the same for stand-ins
+
+void Delete(Made& made) {
+  if (made.object.valid() && game::Exists(made.object)) game::DeleteObject(&made.object);
+  made.object = natives::Entity{};
+  if (made.ticket) g_orphans.push_back(made.ticket);
+  made.ticket = 0;
+  made.on = natives::Entity{};
+  made.bone = -1;
+  for (float& one : made.correction) one = 0;
+}
+
+bool Same(const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; }
+
+// The offset and turn from the ped's origin at which a floor piece lies where it goes (the game's axes: x right,
+// y forward, z up, about the ped's heading). False while the ped is not readable.
+bool FromThePed(Made& made, const natives::Entity& ped, float fit[6]) {
+  const Want& want = made.want;
+  if (!made.grounded) {
+    // On the ground under its place (the mark's height is where the feet were asked for, not the asphalt's).
+    made.ground = want.place[1];
+    const float from[3] = {want.place[0], want.place[1] + 1.0f, want.place[2]};
+    const float to[3] = {want.place[0], want.place[1] - 1.5f, want.place[2]};
+    float hit[3];
+    if (game::Probe(from, to, hit, natives::Entity{}, 1)) made.ground = hit[1] + 0.005f;
+    made.grounded = true;
+  }
+  float origin[3];
+  float heading = 0;
+  if (!game::Where(ped, origin, &heading)) return false;
+  const float lies[3] = {want.place[0], made.ground, want.place[2]};
+  const natives::Vec3 piece = game::ToGame(lies), from = game::ToGame(origin);
+  const float dx = piece.x - from.x, dy = piece.y - from.y, dz = piece.z - from.z;
+  const float c = std::cos(heading), s = std::sin(heading);
+  fit[0] = dx * c + dy * s;
+  fit[1] = -dx * s + dy * c;
+  fit[2] = dz;
+  fit[3] = 0;
+  fit[4] = 0;
+  fit[5] = want.heading - heading;
+  // Where it lies now against where it should: what is off goes into the correction (in the ped's axes), when off by
+  // more than can be seen. Read in the game, 2026-12-18: up to 11 cm aside, 15 cm up and 4 degrees without it.
+  float at[3];
+  float turned = 0;
+  if (made.object.valid() && made.on.valid() && made.settled >= 3 && game::Where(made.object, at, &turned)) {
+    const natives::Vec3 now = game::ToGame(at);
+    const float ex = piece.x - now.x, ey = piece.y - now.y, ez = piece.z - now.z;
+    float eh = std::remainder(want.heading - turned, 6.28318531f);
+    if (std::fabs(ex) + std::fabs(ey) + std::fabs(ez) > 0.012f || std::fabs(eh) > 0.012f) {
+      made.correction[0] += ex * c + ey * s;
+      made.correction[1] += -ex * s + ey * c;
+      made.correction[2] += ez;
+      made.correction[3] += eh;
+    }
+  }
+  for (int i = 0; i < 3; ++i) fit[i] += made.correction[i];
+  fit[5] += made.correction[3];
+  return true;
+}
+
+// The ask, once the game has answered it: its prop taken (or why not). False while it still runs. Every tick, whether
+// the prop can be fastened yet or not: an answer nobody takes holds one of spawn's few places.
+bool TakeTicket(Made& made) {
+  if (made.object.valid() && !game::Exists(made.object)) {
+    made.object = natives::Entity{};
+    made.on = natives::Entity{};
+  }
+  if (!made.ticket) return true;
+  const spawn::Ticket ticket = spawn::Look(made.ticket, false);
+  if (ticket.stage == spawn::Stage::kRunning) return false;
+  spawn::Look(made.ticket, true);
+  made.ticket = 0;
+  if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
+    made.failed_at = GetTickCount64();
+    made.why = ticket.error.empty() ? "the game did not make it" : ticket.error;
+    log::Line("props: %s not made: %s", made.want.key.c_str(), made.why.c_str());
+    return true;
+  }
+  made.object = ticket.entity;
+  made.why.clear();
+  game::Collides(made.object, false);
+  return true;
+}
+
+void StepOne(Made& made, const natives::Entity& ped) {
+  const Want& want = made.want;
+  const ULONGLONG now = GetTickCount64();
+  if (!TakeTicket(made)) return;
+  if (!made.object.valid()) {
+    if (made.failed_at && now - made.failed_at < kAskAgainAfter) return;
+    // Two places at most: the film's people and vehicles are asked for through the same few.
+    if (spawn::InFlight() >= 2) return;
+    // Made at the ped, so the game streams it in where it is seen.
+    float at[3];
+    float heading = 0;
+    if (!game::Where(ped, at, &heading)) return;
+    std::string error;
+    made.ticket = spawn::AskObject(want.model, game::ToGame(at), &error);
+    if (!made.ticket) {
+      made.failed_at = now;
+      made.why = error;
+      log::Line("props: %s not asked for: %s", want.key.c_str(), error.c_str());
+    }
+    return;
+  }
+  float fit[6] = {want.offset[0], want.offset[1], want.offset[2], want.rotation[0], want.rotation[1], want.rotation[2]};
+  const bool in_hand = !want.bone.empty();
+  ++made.settled;
+  if (!Same(made.on, ped)) {
+    for (float& one : made.correction) one = 0;   // another ped: its frame is found again
+  }
+  if (!in_hand && !FromThePed(made, ped, fit)) return;
+  // Again when the ped is another, the fit another (a floor piece's as the ped moves or turns), or the game let it go.
+  bool fresh = !Same(made.on, ped) || made.bone < 0;
+  for (int i = 0; i < 6 && !fresh; ++i) fresh = std::fabs(fit[i] - made.fastened[i]) > (i < 3 ? 0.005f : 0.003f);
+  const bool attached = natives::Call(kIsEntityAttached, natives::Args().E(made.object)).Bool();
+  if (!fresh && attached) return;
+  // Fastened again with another fit, it keeps the first unless let go first (seen in the game: the cash went along).
+  if (attached) natives::Call(kDetachEntity, natives::Args().E(made.object).B(false).B(false));
+  if (!Same(made.on, ped) || made.bone < 0) {
+    if (in_hand) {
+      std::string why;
+      made.bone = bones::IndexOf(ped, want.bone, &why);
+      if (made.bone < 0) {
+        if (made.why != why) log::Line("props: %s: no bone %s: %s", want.key.c_str(), want.bone.c_str(), why.c_str());
+        made.why = why;
+        return;
+      }
+      log::Line("props: %s fastened to bone %s (%d)", want.key.c_str(), want.bone.c_str(), made.bone);
+    } else {
+      made.bone = 0;
+    }
+  }
+  natives::Vec3 offset;
+  offset.x = fit[0];
+  offset.y = fit[1];
+  offset.z = fit[2];
+  natives::Vec3 turn;
+  turn.x = fit[3];
+  turn.y = fit[4];
+  turn.z = fit[5];
+  natives::Call(kAttachEntityToEntity, natives::Args()
+                                           .E(made.object)
+                                           .E(ped)
+                                           .I(made.bone)
+                                           .V(offset)
+                                           .V(turn)
+                                           .B(false)
+                                           .B(false)
+                                           .B(false)
+                                           .B(false)
+                                           .I(2));
+  made.on = ped;
+  made.settled = 0;
+  for (int i = 0; i < 6; ++i) made.fastened[i] = fit[i];
+}
+
+void DropStandLocked(Stand& stand) {
+  if (stand.ped.valid() && game::Exists(stand.ped)) game::DeletePed(&stand.ped);
+  stand.ped = natives::Entity{};
+  if (stand.ticket) g_orphan_peds.push_back(stand.ticket);
+  stand.ticket = 0;
+  stand.put = false;
+}
+
+void DropStand(int owner) {
+  const auto found = g_stands.find(owner);
+  if (found == g_stands.end()) return;
+  DropStandLocked(found->second);
+  g_stands.erase(found);
+}
+
+// The owner's stand-in, made and put where it is asked to stand; none until it is there.
+natives::Entity KeepStand(int owner, const StandIn& asked) {
+  Stand& stand = g_stands[owner];
+  const ULONGLONG now = GetTickCount64();
+  if (stand.ped.valid() && (!game::Exists(stand.ped) || stand.asked.model != asked.model)) DropStandLocked(stand);
+  bool moved = std::fabs(stand.asked.heading - asked.heading) > 1e-4f;
+  for (int i = 0; i < 3; ++i) moved = moved || std::fabs(stand.asked.place[i] - asked.place[i]) > 1e-4f;
+  if (moved) stand.put = false;
+  stand.asked = asked;
+  if (stand.ticket) {
+    const spawn::Ticket ticket = spawn::Look(stand.ticket, false);
+    if (ticket.stage == spawn::Stage::kRunning) return natives::Entity{};
+    spawn::Look(stand.ticket, true);
+    stand.ticket = 0;
+    if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
+      stand.failed_at = now;
+      log::Line("props: owner %d's stand-in not made: %s", owner, ticket.error.c_str());
+      return natives::Entity{};
+    }
+    stand.ped = ticket.entity;
+    natives::Call(kSetEntityAsMissionEntity, natives::Args().E(stand.ped).B(true).B(true));
+    natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(stand.ped).B(true));
+    natives::Call(kTaskStandStill, natives::Args().E(stand.ped).I(-1));
+    game::Ghost(stand.ped, true);
+    log::Line("props: owner %d has a stand-in for what lies on the ground", owner);
+  }
+  if (!stand.ped.valid()) {
+    if (stand.failed_at && now - stand.failed_at < kAskAgainAfter) return natives::Entity{};
+    if (spawn::InFlight() >= 2) return natives::Entity{};
+    std::string error;
+    stand.ticket = spawn::AskPed(asked.model, game::ToGame(asked.place), asked.heading, &error);
+    if (!stand.ticket) {
+      stand.failed_at = now;
+      log::Line("props: owner %d's stand-in not asked for: %s", owner, error.c_str());
+    }
+    return natives::Entity{};
+  }
+  if (!stand.put) {
+    game::Freeze(stand.ped, false);
+    game::Put(stand.ped, asked.place, asked.heading);
+    game::Freeze(stand.ped, true);
+    stand.put = true;
+  }
+  return stand.ped;
+}
+
+}  // namespace
+
+void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants, const StandIn& stand_in) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_kept.insert(owner);
+  std::map<std::string, Made>& mine = g_made[owner];
+  bool lies = false;
+  for (const Want& want : wants) lies = lies || want.bone.empty();
+  const natives::Entity floor = lies ? KeepStand(owner, stand_in) : natives::Entity{};
+  if (!lies) DropStand(owner);
+  std::set<std::string> wanted;
+  for (const Want& want : wants) {
+    wanted.insert(want.key);
+    Made& made = mine[want.key];
+    if (made.want.model != want.model || made.want.bone != want.bone) {
+      Delete(made);
+      made.failed_at = 0;
+      made.why.clear();
+    }
+    bool moved = false;
+    for (int i = 0; i < 3; ++i) moved = moved || std::fabs(made.want.place[i] - want.place[i]) > 1e-4f;
+    if (moved) made.grounded = false;   // the ground under its new place is looked for again
+    made.want = want;
+    const natives::Entity& to = want.bone.empty() ? floor : ped;
+    if (to.valid() && game::Exists(to)) StepOne(made, to);
+    else TakeTicket(made);
+  }
+  for (auto it = mine.begin(); it != mine.end();) {
+    if (wanted.count(it->first)) {
+      ++it;
+      continue;
+    }
+    Delete(it->second);
+    it = mine.erase(it);
+  }
+}
+
+void EndTick() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (auto it = g_made.begin(); it != g_made.end();) {
+    if (g_kept.count(it->first)) {
+      ++it;
+      continue;
+    }
+    for (auto& one : it->second) Delete(one.second);
+    it = g_made.erase(it);
+  }
+  for (auto it = g_stands.begin(); it != g_stands.end();) {
+    if (g_kept.count(it->first)) {
+      ++it;
+      continue;
+    }
+    DropStandLocked(it->second);
+    it = g_stands.erase(it);
+  }
+  g_kept.clear();
+  // What an ask no longer wanted made, out again.
+  for (const bool peds : {false, true}) {
+    std::vector<uint32_t>& orphans = peds ? g_orphan_peds : g_orphans;
+    for (size_t i = 0; i < orphans.size();) {
+      const spawn::Ticket ticket = spawn::Look(orphans[i], false);
+      if (ticket.stage == spawn::Stage::kRunning) {
+        ++i;
+        continue;
+      }
+      spawn::Look(orphans[i], true);
+      natives::Entity made = ticket.entity;
+      if (made.valid() && game::Exists(made)) {
+        if (peds) game::DeletePed(&made);
+        else game::DeleteObject(&made);
+      }
+      orphans.erase(orphans.begin() + static_cast<ptrdiff_t>(i));
+    }
+  }
+}
+
+std::vector<natives::Entity> StandIns() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<natives::Entity> out;
+  for (const auto& stand : g_stands) {
+    if (stand.second.ped.valid()) out.push_back(stand.second.ped);
+  }
+  return out;
+}
+
+std::string State(bool with_places) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::string out = "{\"ok\":true,\"owners\":[";
+  bool first_owner = true;
+  for (const auto& owner : g_made) {
+    if (!first_owner) out += ",";
+    first_owner = false;
+    out += "{\"owner\":" + std::to_string(owner.first) + ",\"props\":[";
+    bool first = true;
+    for (const auto& one : owner.second) {
+      const Made& made = one.second;
+      // Where it is and, for a floor piece, where it should be (the director's space), when read on the script thread.
+      float at[3] = {};
+      float heading = 0;
+      const bool seen = with_places && made.object.valid() && game::Where(made.object, at, &heading);
+      char line[768];
+      std::snprintf(line, sizeof line,
+                    "%s{\"key\":\"%s\",\"model\":\"0x%016llX\",\"bone\":\"%s\",\"bone_index\":%d,\"made\":%s,\"asking\":%s,"
+                    "\"fastened\":%s,\"why\":\"%s\",\"at\":[%.3f,%.3f,%.3f,%.3f],\"wanted\":[%.3f,%.3f,%.3f,%.3f]}",
+                    first ? "" : ",", one.first.c_str(), static_cast<unsigned long long>(made.want.model), made.want.bone.c_str(),
+                    made.bone, made.object.valid() ? "true" : "false", made.ticket ? "true" : "false",
+                    made.on.valid() ? "true" : "false", made.why.c_str(), seen ? at[0] : 0.0f, seen ? at[1] : 0.0f,
+                    seen ? at[2] : 0.0f, seen ? heading : 0.0f, made.want.place[0], made.ground, made.want.place[2],
+                    made.want.heading);
+      out += line;
+      first = false;
+    }
+    out += "]}";
+  }
+  out += "],\"orphans\":" + std::to_string(g_orphans.size()) + "}";
+  return out;
+}
+
+void RemoveAllNow(std::vector<LeftEntity>* left) {
+  std::string error;
+  const bool ran = script_tick::Run(
+      [] {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        size_t count = 0;
+        for (auto& owner : g_made) {
+          for (auto& one : owner.second) {
+            if (one.second.object.valid()) ++count;
+            Delete(one.second);
+          }
+        }
+        g_made.clear();
+        for (auto& stand : g_stands) {
+          if (stand.second.ped.valid()) ++count;
+          DropStandLocked(stand.second);
+        }
+        g_stands.clear();
+        if (count) log::Line("props: %zu props and stand-ins taken out of the game", count);
+      },
+      script_tick::kLeavingWaitMs, &error);
+  if (ran) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& owner : g_made) {
+    for (const auto& one : owner.second) {
+      if (!one.second.object.valid()) continue;
+      LeftEntity entity;
+      entity.object = true;
+      entity.a = one.second.object.a;
+      entity.b = one.second.object.b;
+      entity.model = one.second.want.model;
+      left->push_back(entity);
+    }
+  }
+  for (const auto& stand : g_stands) {
+    if (!stand.second.ped.valid()) continue;
+    LeftEntity entity;
+    entity.a = stand.second.ped.a;
+    entity.b = stand.second.ped.b;
+    entity.model = stand.second.asked.model;
+    left->push_back(entity);
+  }
+  log::Line("props: the props stay in the game (for the next plugin to take out): %s", error.c_str());
+}
+
+}  // namespace gta6d::props

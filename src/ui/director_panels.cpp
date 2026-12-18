@@ -2228,6 +2228,7 @@ void DirectorUi::DrawActorPage() {
   if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
   DrawSeat(id, name);   // seat_ui.cpp: on a seat of one of the film's vehicles
   DrawPerch(id, name);  // seat_ui.cpp: on its hood, its roof...
+  DrawHands(id, name);  // hand_props_ui.cpp: cash in a hand, cash on the floor
   DrawMark(id, name, here ? &shown : nullptr);
   DrawClipTiming(id, name);   // clip_timing.cpp
   if (here) DrawStage(shown.id, name);
