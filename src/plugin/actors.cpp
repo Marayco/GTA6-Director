@@ -387,4 +387,9 @@ uint64_t HeightChanges() {
   return g_height_changes;
 }
 
+void HeightChanged() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ++g_height_changes;
+}
+
 }  // namespace gta6d::actors

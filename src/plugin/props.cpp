@@ -254,7 +254,7 @@ natives::Entity KeepStand(int owner, const StandIn& asked) {
     natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(stand.ped).B(true));
     natives::Call(kTaskStandStill, natives::Args().E(stand.ped).I(-1));
     game::Ghost(stand.ped, true);
-    log::Line("props: owner %d has a stand-in for what lies on the ground", owner);
+    log::Line("props: owner %d has a stand-in", owner);
   }
   if (!stand.ped.valid()) {
     if (stand.failed_at && now - stand.failed_at < kAskAgainAfter) return natives::Entity{};
@@ -311,6 +311,12 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
     Delete(it->second);
     it = mine.erase(it);
   }
+}
+
+natives::Entity Anchor(int key, const StandIn& at) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_kept.insert(key);
+  return KeepStand(key, at);
 }
 
 void EndTick() {

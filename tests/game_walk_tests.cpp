@@ -333,6 +333,19 @@ void AStandingPedTurnsOnTheSpot() {
   CHECK_NEAR(TurnOnTheSpot(1.0f, 2.0f, 5.0f), 1.0 + kTurnRate * 0.1, 1e-5);   // a long frame is no jump
 }
 
+// Where its plan stands a ped faces the way the plan does: at a pause, and on the take's end too. Fails if a turn the
+// person made after the last step is left out (the actor of a take that turned 160 degrees and moved 0.17 m faced its
+// first way throughout, 2026-12-18), or a ped still walking in to the end is turned.
+void APedFacesThePlanAtTheEnd() {
+  CHECK_NEAR(WayToFace(true, false, 5.0f, 2.0f, true, 1.0f, 1.0f), 2.0, 1e-6);    // a pause
+  CHECK_NEAR(WayToFace(false, true, 0.1f, 3.5f, true, 0.1f, 1.0f), 3.5, 1e-6);    // on the end
+  CHECK_NEAR(WayToFace(false, true, 0.1f, 3.5f, false, 0.0f, 0.0f), 3.5, 1e-6);   // never sent: it hardly moved
+  CHECK_NEAR(WayToFace(false, true, 0.9f, 3.5f, true, 0.9f, 1.0f), 1.0, 1e-6);    // still walking in: its way
+  CHECK_NEAR(WayToFace(false, false, 4.0f, 3.5f, true, 2.0f, 1.0f), 1.0, 1e-6);   // under way
+  CHECK(std::isnan(WayToFace(false, false, 4.0f, 3.5f, true, 0.2f, 1.0f)));        // nearly there: left be
+  CHECK(std::isnan(WayToFace(false, true, 0.1f, std::nanf(""), true, 0.1f, 1.0f)));   // past the take: nobody said
+}
+
 }  // namespace
 
 // A walker that stands off where its plan stands is shifted toward it each frame, a part of the way and never faster
@@ -367,6 +380,7 @@ void AWalkerIsKeptOnItsPlan() {
 int main() {
   AWalkerIsKeptOnItsPlan();
   AStandingPedTurnsOnTheSpot();
+  APedFacesThePlanAtTheEnd();
   ARunnerBehindIsPushed();
   ASprintPlaysTheLegsFaster();
   BehindItsPlanItKeepsThePace();

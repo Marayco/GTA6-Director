@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/ride.h"
 
@@ -376,6 +377,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         walk.name = out.name;   // one recording: the walks and the drives have its name
         walk.take = std::move(walked);
         walk.jumps = JumpsOfBody(part);
+        walk.climbs = ClimbsOfBody(part);
         edit->walks.push_back(std::move(walk));
       }
       edit->rides = edit->seat = edit->rides_from = 0;
@@ -419,6 +421,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   walk.name = NextRecordingName(doc->shot());
   walk.take = keys;
   walk.jumps = JumpsOfBody(recording.body);   // and where they jumped
+  walk.climbs = ClimbsOfBody(recording.body);   // and climbed
   out.name = walk.name;
   if (Item* actor = doc->EditItem(item, kLabel, kGesture)) {
     for (int i = 0; i < 3; ++i) actor->position[i] = keys.front().place[static_cast<size_t>(i)];

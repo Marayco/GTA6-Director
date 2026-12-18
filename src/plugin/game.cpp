@@ -37,6 +37,8 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
+constexpr uint64_t kIsPedClimbing = 0xB74019DCAC1734B0ull;          // (ped): Kerosene's player.cpp
+constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Kerosene's player.cpp
 // The gun, each as Kerosene's src calls it.
 constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
 constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
@@ -450,6 +452,10 @@ int Male(const Entity& ped) {
   return male.ok ? (male.Bool() ? 1 : 0) : -1;
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
+
+bool Climbing(const Entity& ped) {
+  return ped.valid() && (Call(id::kIsPedClimbing, Args().E(ped)).Bool() || Call(id::kIsPedVaulting, Args().E(ped)).Bool());
+}
 
 void Jump(const Entity& ped) {
   if (ped.valid()) Call(id::kTaskJump, Args().E(ped).B(true));

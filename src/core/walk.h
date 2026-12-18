@@ -42,6 +42,18 @@ struct GaitKey {
   bool operator==(const GaitKey& other) const { return at == other.at && gait == other.gait; }
 };
 
+// A climb or vault in a take (core/climbs.h): from `from` until `until` seconds into it the person climbed, their
+// character playing the game's clip `clip` of the dictionary `dict` (its whole name).
+struct WalkClimb {
+  float from = 0;
+  float until = 0;
+  std::string dict;
+  std::string clip;
+  bool operator==(const WalkClimb& other) const {
+    return from == other.from && until == other.until && dict == other.dict && clip == other.clip;
+  }
+};
+
 // A path he walks from the frame `start`: he sets off from where he stands then (his mark, or where
 // the walk before left him), so the first point of the path is never stored, and goes through
 // `points` in order. Its length on the timeline follows from the path and the gait.
@@ -65,6 +77,8 @@ struct Walk {
   // A take's jumps (the person jumped there): the seconds into the take at which each began, in order. The
   // actor jumps at those moments as the film plays through them.
   std::vector<float> jumps;
+  // A take's climbs and vaults (core/climbs.h), in order and apart: the actor plays them as the film comes to them.
+  std::vector<WalkClimb> climbs;
 };
 
 }  // namespace gta6d

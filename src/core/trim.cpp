@@ -6,6 +6,7 @@
 
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/own_light.h"
 
@@ -257,6 +258,7 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits) 
       const double to = (end - block.start) / rate;
       cut.take = CutTake(walk.take, from, to);
       cut.jumps = CutJumps(walk.jumps, from, to);
+      cut.climbs = CutClimbs(walk.climbs, from, to);
       if (cut.take.size() < 2) continue;
     } else if (block.start < first) {
       cut.points = PointsAhead(walk.points, stand.position);

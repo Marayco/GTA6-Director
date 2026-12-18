@@ -3518,37 +3518,37 @@ Money|Done with the stack (both hands, from the left hand)|ambient@iteminteracti
 Money|Done with the stack (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|finish|3.000|
 Money|Done with the stack (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|finish|3.000|
 Money|Done with the stack (both hands, from the right hand, held low)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@low|finish|3.000|
-Money|Fan the stack (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|sweep|4.000|
-Money|Fan the stack (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|sweep|4.000|
-Money|Fan the stack (left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h|sweep|4.000|
-Money|Fan the stack (right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@1h|sweep|4.000|
+Money|Spread the stack in a fan (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|sweep|4.000|
+Money|Spread the stack in a fan (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|sweep|4.000|
+Money|Spread the stack in a fan (left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h|sweep|4.000|
+Money|Spread the stack in a fan (right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@1h|sweep|4.000|
 Money|Flick a bill (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|throw_touchpad|0.700|
 Money|Flick a bill (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|throw_touchpad|1.200|
 Money|Flick a bill (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|throw_touchpad|0.700|
 Money|Flick a bill (both hands, from the right hand, held low)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@low|throw_touchpad|1.200|
-Money|Flick through the stack (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|chug|6.433|
-Money|Flick through the stack (both hands, from the left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@mid|chug|8.700|
-Money|Flick through the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug|2.300|
-Money|Flick through the stack (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|chug|8.667|
-Money|Flick through the stack (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|chug|6.433|
-Money|Flick through the stack (both hands, from the right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@mid|chug|8.700|
-Money|Flick through the stack (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug|2.300|
-Money|Flick through the stack (both hands, from the right hand, held low)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@low|chug|8.667|
-Money|Flick through the stack (left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h|chug|4.200|
-Money|Flick through the stack (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug|4.200|
-Money|Flick through the stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug|4.167|
-Money|Flick through the stack (right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@1h|chug|4.200|
-Money|Flick through the stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug|4.167|
-Money|Flick through the stack, again and again (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_loop|2.300|loop
-Money|Flick through the stack, again and again (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_loop|2.300|loop
-Money|Flick through the stack, again and again (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_loop|0.967|loop
-Money|Flick through the stack, again and again (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_loop|2.033|loop
-Money|Flick through the stack, again and again (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_loop|0.967|loop
-Money|Flick through the stack, again and again (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_loop|2.033|loop
-Money|Flick through to the last bill (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|chug_finish|3.000|
-Money|Flick through to the last bill (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|chug_finish|3.000|
-Money|Flick through to the last bill (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_finish|2.733|
-Money|Flick through to the last bill (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_finish|2.733|
+Money|Make it rain, spreading the stack (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|chug|6.433|
+Money|Make it rain, spreading the stack (both hands, from the left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@mid|chug|8.700|
+Money|Make it rain, spreading the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug|2.300|
+Money|Make it rain, spreading the stack (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|chug|8.667|
+Money|Make it rain, spreading the stack (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|chug|6.433|
+Money|Make it rain, spreading the stack (both hands, from the right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@mid|chug|8.700|
+Money|Make it rain, spreading the stack (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug|2.300|
+Money|Make it rain, spreading the stack (both hands, from the right hand, held low)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@low|chug|8.667|
+Money|Make it rain, spreading the stack (left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h|chug|4.200|
+Money|Make it rain, spreading the stack (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug|4.200|
+Money|Make it rain, spreading the stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug|4.167|
+Money|Make it rain, spreading the stack (right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@1h|chug|4.200|
+Money|Make it rain, spreading the stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug|4.167|
+Money|Make it rain, spreading the stack again and again (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_loop|2.300|loop
+Money|Make it rain, spreading the stack again and again (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_loop|2.300|loop
+Money|Make it rain, spreading the stack again and again (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_loop|0.967|loop
+Money|Make it rain, spreading the stack again and again (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_loop|2.033|loop
+Money|Make it rain, spreading the stack again and again (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_loop|0.967|loop
+Money|Make it rain, spreading the stack again and again (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_loop|2.033|loop
+Money|Make it rain to the last bill (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|chug_finish|3.000|
+Money|Make it rain to the last bill (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|chug_finish|3.000|
+Money|Make it rain to the last bill (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_finish|2.733|
+Money|Make it rain to the last bill (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_finish|2.733|
 Money|Hold the stack (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|base|5.667|loop
 Money|Hold the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|base|5.667|loop
 Money|Hold the stack (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|base|5.667|loop
@@ -3650,22 +3650,22 @@ Money|Show off a big stack (left hand)|ambient@iteminteraction@misc@moneystack@l
 Money|Show off a big stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|base_max_hold|5.667|loop
 Money|Show off a big stack (right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@1h|base_max_hold|5.667|loop
 Money|Show off a big stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|base_max_hold|5.667|loop
-Money|Start flicking through the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_intro|1.200|
-Money|Start flicking through the stack (both hands, from the left hand, held high) (2)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_intro_to_1h|1.200|
-Money|Start flicking through the stack (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_intro|1.200|
-Money|Start flicking through the stack (both hands, from the right hand, held high) (2)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_intro_to_1h|1.200|
-Money|Start flicking through the stack (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_intro|1.433|
-Money|Start flicking through the stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_intro|1.200|
-Money|Start flicking through the stack (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_intro|1.433|
-Money|Start flicking through the stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_intro|1.200|
-Money|Stop flicking through the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_outro_to_2h|1.400|
-Money|Stop flicking through the stack (both hands, from the left hand, held high) (2)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_outro|1.633|
-Money|Stop flicking through the stack (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_outro_to_2h|1.400|
-Money|Stop flicking through the stack (both hands, from the right hand, held high) (2)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_outro|1.633|
-Money|Stop flicking through the stack (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_outro|0.467|
-Money|Stop flicking through the stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_outro|0.700|
-Money|Stop flicking through the stack (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_outro|0.467|
-Money|Stop flicking through the stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_outro|0.700|
+Money|Start making it rain, spreading the stack (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_intro|1.200|
+Money|Start making it rain, spreading the stack (both hands, from the left hand, held high) (2)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_intro_to_1h|1.200|
+Money|Start making it rain, spreading the stack (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_intro|1.200|
+Money|Start making it rain, spreading the stack (both hands, from the right hand, held high) (2)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_intro_to_1h|1.200|
+Money|Start making it rain, spreading the stack (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_intro|1.433|
+Money|Start making it rain, spreading the stack (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_intro|1.200|
+Money|Start making it rain, spreading the stack (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_intro|1.433|
+Money|Start making it rain, spreading the stack (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_intro|1.200|
+Money|Stop making it rain (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_outro_to_2h|1.400|
+Money|Stop making it rain (both hands, from the left hand, held high) (2)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|chug_outro|1.633|
+Money|Stop making it rain (both hands, from the right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_outro_to_2h|1.400|
+Money|Stop making it rain (both hands, from the right hand, held high) (2)|ambient@iteminteraction@misc@moneystack@righthand@male@2h@high|chug_outro|1.633|
+Money|Stop making it rain (left hand, at the chest)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@mid|chug_outro|0.467|
+Money|Stop making it rain (left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@1h@high|chug_outro|0.700|
+Money|Stop making it rain (right hand, at the chest)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@mid|chug_outro|0.467|
+Money|Stop making it rain (right hand, held high)|ambient@iteminteraction@misc@moneystack@righthand@male@1h@high|chug_outro|0.700|
 Money|Take a big stack in both hands (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|2h_to_max_hold|2.000|
 Money|Take a big stack in both hands (both hands, from the left hand, held high)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@high|2h_to_max_hold|1.367|
 Money|Take a big stack in both hands (both hands, from the right hand)|ambient@iteminteraction@misc@moneystack@righthand@male@2h|2h_to_max_hold|2.000|
@@ -3742,64 +3742,64 @@ Money/Sitting|Flick a bill (both hands, from the right hand, Man) (2)|ambient@it
 Money/Sitting|Flick a bill (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|throw_touchpad|0.700|
 Money/Sitting|Flick a bill (both hands, from the right hand, Man) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|throw_touchpad|0.700|
 Money/Sitting|Flick a bill (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|throw_touchpad|0.700|
-Money/Sitting|Flick through the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug|6.433|
-Money/Sitting|Flick through the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug|6.433|
-Money/Sitting|Flick through the stack (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug|4.600|
-Money/Sitting|Flick through the stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug|4.600|
-Money/Sitting|Flick through the stack from one hand (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_from_1h|6.600|
-Money/Sitting|Flick through the stack from one hand (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_from_1h|6.600|
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_loop|2.267|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_loop|2.300|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_loop|2.267|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_loop|2.033|loop
-Money/Sitting|Flick through the stack, again and again (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_loop|2.033|loop
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@low|chug_finish_low|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@low|chug_finish_low|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_finish|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_finish|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_finish|2.633|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@low|chug_finish_low|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@low|chug_finish_low|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_finish|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_finish|3.000|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_finish|2.633|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_finish|2.733|
-Money/Sitting|Flick through to the last bill (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_finish|1.833|
-Money/Sitting|Flick through to the last bill (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_finish|1.833|
+Money/Sitting|Make it rain, spreading the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug|6.433|
+Money/Sitting|Make it rain, spreading the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug|6.433|
+Money/Sitting|Make it rain, spreading the stack (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug|4.600|
+Money/Sitting|Make it rain, spreading the stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug|4.600|
+Money/Sitting|Make it rain from one hand, spreading the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_from_1h|6.600|
+Money/Sitting|Make it rain from one hand, spreading the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_from_1h|6.600|
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_loop|2.267|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_loop|2.300|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_loop|2.267|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_loop|2.033|loop
+Money/Sitting|Make it rain, spreading the stack again and again (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_loop|2.033|loop
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@low|chug_finish_low|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@low|chug_finish_low|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_finish|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_finish|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_finish|2.633|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@low|chug_finish_low|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@low|chug_finish_low|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_finish|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_finish|3.000|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_finish|2.633|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_finish|2.733|
+Money/Sitting|Make it rain to the last bill (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_finish|1.833|
+Money/Sitting|Make it rain to the last bill (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_finish|1.833|
 Money/Sitting|Hold the stack (both hands, from the left hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@low|base|5.633|loop
 Money/Sitting|Hold the stack (both hands, from the left hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@low|base|3.467|loop
 Money/Sitting|Hold the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|base|5.633|loop
@@ -3895,62 +3895,62 @@ Money/Sitting|Show off a big stack (left hand, Man)|ambient@iteminteraction@scen
 Money/Sitting|Show off a big stack (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|max_hold|5.667|loop
 Money/Sitting|Show off a big stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|max_hold|5.667|loop
 Money/Sitting|Show off a big stack (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|max_hold|5.667|loop
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@low|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@low|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_intro_to_1h|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Man) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_intro_to_1h|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the left hand, Woman) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@low|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@low|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_intro_to_1h|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Man) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_intro_to_1h|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (both hands, from the right hand, Woman) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_intro|1.200|
-Money/Sitting|Start flicking through the stack (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_intro|1.200|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_outro|1.267|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_outro|1.167|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_outro|1.267|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_outro|1.267|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_outro|1.167|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_outro|1.267|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_outro|1.300|
-Money/Sitting|Stop flicking through the stack (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_outro|0.700|
-Money/Sitting|Stop flicking through the stack (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_outro|0.700|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@low|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@low|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_intro_to_1h|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Man) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_intro_to_1h|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the left hand, Woman) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, held low, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@low|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, held low, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@low|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_intro_to_1h|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Man) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_intro_to_1h|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (both hands, from the right hand, Woman) (4)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_intro|1.200|
+Money/Sitting|Start making it rain, spreading the stack (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_intro|1.200|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|chug_outro|1.267|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@close|chug_outro|1.167|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h@far|chug_outro|1.267|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|chug_outro|1.300|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@close|chug_outro|1.300|
+Money/Sitting|Stop making it rain (both hands, from the left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h@far|chug_outro|1.300|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|chug_outro|1.267|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@close|chug_outro|1.167|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h@far|chug_outro|1.267|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h|chug_outro|1.300|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@close|chug_outro|1.300|
+Money/Sitting|Stop making it rain (both hands, from the right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@2h@far|chug_outro|1.300|
+Money/Sitting|Stop making it rain (left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h|chug_outro|0.700|
+Money/Sitting|Stop making it rain (left hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@close|chug_outro|0.700|
+Money/Sitting|Stop making it rain (left hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@1h@far|chug_outro|0.700|
+Money/Sitting|Stop making it rain (left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h|chug_outro|0.700|
+Money/Sitting|Stop making it rain (left hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@close|chug_outro|0.700|
+Money/Sitting|Stop making it rain (left hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@1h@far|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Man) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@close|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Man) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@1h@far|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Woman) (2)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@close|chug_outro|0.700|
+Money/Sitting|Stop making it rain (right hand, Woman) (3)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@female@1h@far|chug_outro|0.700|
 Money/Sitting|Take a big stack in both hands (both hands, from the left hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@male@2h|2h_to_max_hold|1.367|
 Money/Sitting|Take a big stack in both hands (both hands, from the left hand, Woman)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@lefthand@storyped@female@2h|2h_to_max_hold|1.367|
 Money/Sitting|Take a big stack in both hands (both hands, from the right hand, Man)|ambient@iteminteraction@scenarios@sit@sofa@vip@joh@misc@moneystack@righthand@storyped@male@2h|2h_to_max_hold|1.367|

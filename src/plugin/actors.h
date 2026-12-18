@@ -76,5 +76,8 @@ float FeetBelow();
 // How many puts have taken a ped to another height (more than 3 cm up or down from where it stood). The game brings
 // the drawn body there over the world's time: while the world stands the director lets it run a moment.
 uint64_t HeightChanges();
+// One more of those, for a ped the plugin moved some other way (fastened to an anchor at another height:
+// director.cpp KeepClimbs).
+void HeightChanged();
 
 }  // namespace gta6d::actors

@@ -156,6 +156,7 @@ struct BodySample {
   float pitch = 0;   // a vehicle's (BodyKey::pitch, roll)
   float roll = 0;
   bool jumping = false;   // a person's: in a jump at that moment (the game's IS_PED_JUMPING)
+  bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by
 // more than these, and one at least every kTakeMostSeconds.

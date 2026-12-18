@@ -144,6 +144,7 @@ void Step(float) {
     // A ped is read by its middle; a recording is of its feet, as a walk's points are.
     body.place = {place[0], place[1] - actors::FeetBelow(), place[2]};
     body.jumping = game::Jumping(player);
+    body.climbing = game::Climbing(player);   // a climb or a vault (core/climbs.h)
   }
   CarSample car;
   car.seconds = now;

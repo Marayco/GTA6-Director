@@ -98,6 +98,19 @@ Value WalksValue(const std::vector<Walk>& walks) {
       entry.Set("take", BodyKeysValue(walk.take));
       // Its jumps, seconds into it: only a take with some writes them.
       if (!walk.jumps.empty()) entry.Set("jumps", Numbers(walk.jumps.data(), walk.jumps.size()));
+      // Its climbs (core/climbs.h): only a take with some writes them.
+      if (!walk.climbs.empty()) {
+        Value climbs = Value::Array();
+        for (const WalkClimb& climb : walk.climbs) {
+          Value one = Value::Object();
+          one.Set("from", Value::Number(climb.from));
+          one.Set("until", Value::Number(climb.until));
+          one.Set("dict", Value::String(climb.dict));
+          one.Set("clip", Value::String(climb.clip));
+          climbs.Push(std::move(one));
+        }
+        entry.Set("climbs", std::move(climbs));
+      }
       list.Push(std::move(entry));
       continue;
     }
@@ -603,6 +616,21 @@ void ReadWalks(const Value& object, Item* item) {
         if (!at.is_number() || !(seconds >= 0.0f) || seconds > walk.take.back().seconds) continue;
         if (!walk.jumps.empty() && !(seconds > walk.jumps.back())) continue;
         walk.jumps.push_back(seconds);
+      }
+      // Its climbs: within the take, in order and apart, each with a clip; anything else is left out.
+      for (const Value& one : ListField(entry, "climbs")) {
+        if (!one.is_object()) continue;
+        WalkClimb climb;
+        climb.from = ToFloat(one.Find("from"), -1.0f);
+        climb.until = ToFloat(one.Find("until"), -1.0f);
+        const Value* dict = one.Find("dict");
+        const Value* clip = one.Find("clip");
+        if (!dict || !dict->is_string() || !clip || !clip->is_string() || dict->as_string().empty() || clip->as_string().empty()) continue;
+        climb.dict = dict->as_string();
+        climb.clip = clip->as_string();
+        if (!(climb.from >= 0.0f) || !(climb.until > climb.from) || climb.until > walk.take.back().seconds) continue;
+        if (!walk.climbs.empty() && climb.from < walk.climbs.back().until) continue;
+        walk.climbs.push_back(std::move(climb));
       }
     }
     item->walks.push_back(std::move(walk));

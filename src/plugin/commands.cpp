@@ -3711,6 +3711,14 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
   if (name == "anim") return AnimCommand(t);
+  // climb now: whether the character climbs or vaults now (core/climbs.h).
+  if (name == "climb") {
+    if (t.size() != 2 || t[1] != "now") return protocol::Error("usage: climb now");
+    bool climbing = false;
+    std::string why;
+    if (!script_tick::Run([&] { climbing = game::Climbing(game::Player()); }, 1500, &why)) return protocol::Error(why);
+    return Reply().Bool("ok", true).Bool("climbing", climbing).Done();
+  }
   if (name == "light") return LightCommand(t);
   if (name == "video") return VideoCommand(t);
   if (name == "still") return StillCommand(t);

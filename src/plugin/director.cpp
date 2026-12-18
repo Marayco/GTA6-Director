@@ -25,6 +25,7 @@
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/car_perch.h"
+#include "core/climbs.h"
 #include "core/hand_props.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
@@ -74,6 +75,7 @@
 #include "plugin/arms.h"
 #include "plugin/around.h"
 #include "plugin/cast_list.h"
+#include "plugin/clip_player.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -556,6 +558,15 @@ struct Lease {
   float perch_place[3] = {};
   float perch_heading = 0;
   DWORD perch_checked = 0;
+  // In a climb of a take (KeepClimbs, core/climbs.h): fastened to its anchor (props::Anchor), carried along the places
+  // the person went and playing the game's clip for it. The walk and its climb; where the attach has it (the anchor's
+  // axes, metres) and its turn; the seconds into the take its clip was told for (below 0: not yet).
+  bool climbing = false;
+  int climb_walk = -1;
+  int climb_index = -1;
+  float climb_at[4] = {};
+  double climb_told = -1;
+  props::StandIn climb_anchor;   // where its anchor was asked to stand
   // A recording's gun (KeepGuns, core/gunplay.h): in an aim at someone it is held where the film has it and the
   // game fights that one (TASK_COMBAT_PED; `fight_told` once it was told, the tick after it was put there);
   // the aim; the film's frame at the last tick, for the shots it plays through. `dead`: shot dead at its frame
@@ -986,8 +997,8 @@ void KeepCast() {
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
     if (lease.ride != Lease::Ride::None || lease.put_away) continue;
-    // On a vehicle's hood or roof (KeepPerches): fastened there.
-    if (lease.perched) continue;
+    // On a vehicle's hood or roof (KeepPerches), or in a climb (KeepClimbs): fastened there.
+    if (lease.perched || lease.climbing) continue;
     // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
     // facing what it aims at (KeepAims).
     if (lease.fighting || lease.dead || lease.weapon_told) continue;
@@ -3867,7 +3878,10 @@ void KeepActs() {
       }
       continue;
     }
-    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None || lease.at_store || lease.perched) continue;
+    if (lease.act.empty() || lease.act_told || !there || lease.ride != Lease::Ride::None || lease.at_store || lease.perched ||
+        lease.climbing) {
+      continue;
+    }
     const DuoAct* act = FindDuoAct(lease.act);
     actors::Actor partner;
     const Lease& other = g_leases[lease.act_partner];
@@ -4409,6 +4423,193 @@ void KeepSeats() {
   }
 }
 
+// --- a take's climbs and vaults (core/climbs.h) ---------------------------------------------------------------
+
+constexpr double kClimbReadyAhead = 4.0;   // seconds before a climb its anchor is made and its clip asked for
+constexpr float kClimbBlendIn = 2.0f;      // the clip's (clip_player.h: 0 at once, 8 some tenths of a second)
+constexpr float kClimbMoved = 0.003f;      // metres, or radians: the attach is made again when it is further off
+constexpr uint64_t kClipHolds = 2;         // clip_player.h ClipAsk::flags: stands on its last moment past its end
+constexpr double kClimbSlowest = 0.5;      // the clip's rate, fitted to how long the person's climb took
+constexpr double kClimbFastest = 2.0;
+
+// The climb is over (or the film left it): the actor is let go of where it is, on what it climbed onto, its clip ended;
+// the walk takes it on from there, or KeepCast puts it where the film has it.
+void LetGoOfTheClimb(Lease* lease, int item_id) {
+  if (!lease->climbing) return;
+  actors::Actor actor;
+  if (actors::Find(lease->actor, &actor) && actor.there) {
+    if (natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
+      natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
+    }
+    natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
+  }
+  log::Line("climbs: actor %d is done with its climb", item_id);
+  lease->climbing = false;
+  lease->climb_walk = -1;
+  lease->climb_index = -1;
+  lease->climb_told = -1;
+  lease->placed = false;
+}
+
+// On the script thread, before KeepWalks: each actor whose take is in a climb at the playhead is fastened to its anchor
+// (a hidden stand-in where the climb begins, made a few seconds ahead), where the person was at that moment, playing the
+// game's clip for the climb from that moment of it; the walk is not the game's
+// meanwhile, and the actor is let go of where the climb ends.
+void KeepClimbs() {
+  const int fps = std::max(1, g_doc->film().fps);
+  const GaitTable gaits = MeasuredGaits();
+  const double time = g_doc->scene_time();
+  const bool moving = !WorldStands() && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    bool any = false;
+    if (item) {
+      for (const Walk& walk : item->walks) any = any || !walk.climbs.empty();
+    }
+    actors::Actor actor;
+    const bool free = any && lease.ride == Lease::Ride::None && !lease.put_away && !lease.perched && lease.act.empty() &&
+                      !lease.act_ending && !lease.dead && !lease.fighting && !lease.at_store;
+    if (!free || !actors::Find(lease.actor, &actor) || !actor.there) {
+      LetGoOfTheClimb(&lease, item_id);
+      continue;
+    }
+    const WalkRestart restart = RestartNow(*item);
+    const Stand stand = StandOf(*item, time, fps, gaits, &restart);
+    // The climb the playhead is in, else the next one of the walk it is in or the next walk with any: its anchor and
+    // clip are made ready.
+    int walk_index = -1, climb_index = -1, ready_walk = -1, ready_climb = -1;
+    if (stand.walk >= 0 && stand.walk < static_cast<int>(item->walks.size())) {
+      const Walk& walk = item->walks[static_cast<size_t>(stand.walk)];
+      if (IsTake(walk)) {
+        climb_index = ClimbAt(walk.climbs, stand.seconds);
+        if (climb_index >= 0) walk_index = stand.walk;
+        for (size_t c = 0; c < walk.climbs.size() && ready_climb < 0; ++c) {
+          if (walk.climbs[c].until > stand.seconds && walk.climbs[c].from - stand.seconds < kClimbReadyAhead) {
+            ready_walk = stand.walk;
+            ready_climb = static_cast<int>(c);
+          }
+        }
+      }
+    }
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, &restart);
+    if (ready_climb < 0) {
+      // A walk not begun yet whose first climb is near.
+      for (size_t w = 0; w < item->walks.size() && w < blocks.size() && ready_climb < 0; ++w) {
+        const Walk& walk = item->walks[w];
+        if (walk.climbs.empty() || !IsTake(walk)) continue;
+        const double at = blocks[w].start + walk.climbs.front().from * fps;
+        if (at >= time && at - time < kClimbReadyAhead * fps) {
+          ready_walk = static_cast<int>(w);
+          ready_climb = 0;
+        }
+      }
+    }
+    if (climb_index < 0 && ready_climb < 0) {
+      LetGoOfTheClimb(&lease, item_id);
+      continue;
+    }
+    // The anchor stands where the climb (the one under way, else the next) begins, facing 0: its axes are the game's.
+    const int anchor_walk = climb_index >= 0 ? walk_index : ready_walk;
+    const int anchor_climb = climb_index >= 0 ? climb_index : ready_climb;
+    if (anchor_walk >= static_cast<int>(blocks.size())) continue;
+    const Walk& anchor_walk_of = item->walks[static_cast<size_t>(anchor_walk)];
+    const WalkClimb& anchor_climb_of = anchor_walk_of.climbs[static_cast<size_t>(anchor_climb)];
+    const WalkBlock& anchor_block = blocks[static_cast<size_t>(anchor_walk)];
+    // While one is fastened to it, the anchor stays where it was.
+    props::StandIn at;
+    at.model = ModelKey(lease.kit);
+    if (lease.climbing && lease.climb_walk == anchor_walk && lease.climb_index == anchor_climb) {
+      at = lease.climb_anchor;
+    } else {
+      const OnPath begins = TakeAt(anchor_walk_of.take, anchor_block.from, anchor_block.from_heading, anchor_climb_of.from);
+      for (int i = 0; i < 3; ++i) at.place[i] = begins.position[static_cast<size_t>(i)];
+      at.heading = 0;
+    }
+    // Its clip's dictionary, asked for ahead.
+    const int clip_index = FindClimbClip(anchor_climb_of.dict, anchor_climb_of.clip);
+    const uint32_t dict = clip_player::Joaat(anchor_climb_of.dict);
+    if (clip_index >= 0 && !clip_player::DictLoaded(dict)) clip_player::RequestDict(dict);
+    const natives::Entity anchor = props::Anchor(-item_id, at);
+    if (climb_index < 0) {
+      LetGoOfTheClimb(&lease, item_id);
+      continue;
+    }
+    if (!anchor.valid() || !game::Exists(anchor)) continue;   // not made yet: the actor goes on as it went
+    const Walk& walk = item->walks[static_cast<size_t>(walk_index)];
+    const WalkClimb& climb = walk.climbs[static_cast<size_t>(climb_index)];
+    const WalkBlock& block = blocks[static_cast<size_t>(walk_index)];
+    if (lease.climbing && (lease.climb_walk != walk_index || lease.climb_index != climb_index)) LetGoOfTheClimb(&lease, item_id);
+    const bool fresh = !lease.climbing;
+    if (fresh) {
+      // The walk lets go of it first (the walker clears its tasks): its clip is told the tick after.
+      walker::Halt(lease.actor);
+      if (lease.scene_told) scenes::Stop(actor.ped);
+      lease.scene_told = 0;
+      lease.climbing = true;
+      lease.climb_walk = walk_index;
+      lease.climb_index = climb_index;
+      lease.climb_told = -1;
+      lease.climb_anchor = at;
+      for (float& one : lease.climb_at) one = 1e9f;
+      log::Line("climbs: actor %d climbs %.2f s into its take (%s %s)", item_id, stand.seconds, climb.dict.c_str(), climb.clip.c_str());
+    }
+    // Where the person was then, as the ped's middle, in the anchor's axes.
+    const OnPath now = TakeAt(walk.take, block.from, block.from_heading, stand.seconds);
+    float middle[3] = {now.position[0], now.position[1] + actors::FeetBelow(), now.position[2]};
+    float anchor_at[3] = {};
+    float anchor_heading = 0;
+    if (!game::Where(anchor, anchor_at, &anchor_heading)) continue;
+    const natives::Vec3 to = game::ToGame(middle);
+    const natives::Vec3 from = game::ToGame(anchor_at);
+    const float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+    const float c = std::cos(anchor_heading), sn = std::sin(anchor_heading);
+    const float offset[4] = {dx * c + dy * sn, -dx * sn + dy * c, dz, std::remainder(now.heading - anchor_heading, 6.2831853f)};
+    bool moved = false;
+    for (int i = 0; i < 4; ++i) moved = moved || std::fabs(offset[i] - lease.climb_at[i]) > kClimbMoved;
+    if (moved || !natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
+      game::Freeze(actor.ped, false);
+      if (natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
+        natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
+      }
+      natives::Vec3 place;
+      place.x = offset[0];
+      place.y = offset[1];
+      place.z = offset[2];
+      natives::Vec3 turn;
+      turn.z = offset[3];
+      natives::Call(kAttachEntityToEntity,
+                    natives::Args().E(actor.ped).E(anchor).I(0).V(place).V(turn).B(false).B(false).B(false).B(false).I(2));
+      // While the world stands the game draws it at its old height until some world time runs (KeepWorld runs it).
+      if (!moving && std::fabs(offset[2] - lease.climb_at[2]) > 0.03f) actors::HeightChanged();
+      std::memcpy(lease.climb_at, offset, sizeof(offset));
+    }
+    // Its clip from this moment of the climb: told once as the film plays through it, and again for each moment it is
+    // put at while it stands (still there: rate 0).
+    if (clip_index < 0 || fresh || walker::Busy(lease.actor) || !clip_player::DictLoaded(dict)) continue;
+    const double into = stand.seconds - climb.from;
+    const bool tell = lease.climb_told < 0 || (!moving && std::fabs(stand.seconds - lease.climb_told) > 0.5 / fps);
+    if (!tell) continue;
+    // The clip lasts as long as the person's climb did: its rate is made to fit (the game's clip for the climb was not
+    // seen, and the one picked for it may be longer or shorter).
+    const ClimbClip& one = ClimbClips()[static_cast<size_t>(clip_index)];
+    const double lasts = std::max(0.1, static_cast<double>(climb.until - climb.from));
+    clip_player::ClipAsk ask;
+    ask.dict = dict;
+    ask.clip = clip_player::Joaat(one.clip);
+    ask.phase = static_cast<float>(std::clamp(into / lasts, 0.0, 0.999));
+    ask.rate = moving ? static_cast<float>(std::clamp(one.seconds / lasts, kClimbSlowest, kClimbFastest)) : 0.0f;
+    ask.blend_in = lease.climb_told < 0 && into < 0.2 ? kClimbBlendIn : 0.0f;
+    ask.flags = kClipHolds;
+    std::string why;
+    if (clip_player::Play(actor.ped, ask, &why)) {
+      lease.climb_told = stand.seconds;
+    } else {
+      log::Line("climbs: actor %d's clip not played: %s", item_id, why.c_str());
+      lease.climb_told = stand.seconds;   // not asked again every tick
+    }
+  }
+}
+
 constexpr double kSetsOffAhead = 0.6;   // seconds
 
 // Whether the camera's picture has a person standing with its feet there (or near its edge), not too far to be seen:
@@ -4448,8 +4649,8 @@ void KeepWalks() {
     if (lease->second.fighting || lease->second.dead) return 0;
     // Nor in a vehicle's seat, or getting into it (KeepSeats), nor while it is dressed in the store (KeepStore).
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away || lease->second.at_store) return 0;
-    // Nor while it is on a vehicle's hood or roof (KeepPerches).
-    if (lease->second.perched) return 0;
+    // Nor while it is on a vehicle's hood or roof (KeepPerches), or carried through a climb (KeepClimbs).
+    if (lease->second.perched || lease->second.climbing) return 0;
     return lease->second.actor;
   };
   // A take goes as fast as the person went a moment later (a ped takes about that long to answer a new speed: asked
@@ -4654,7 +4855,7 @@ void KeepGuns() {
     const GunAim* now = aim >= 0 ? &item->gun.aims[static_cast<size_t>(aim)] : nullptr;
     const natives::Entity target = now && now->target > 0 ? LivingPed(now->target) : natives::Entity{};
     bool fight = target.valid() && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store &&
-                 !lease.perched;
+                 !lease.perched && !lease.climbing;
     if (fight && !lease.fighting) {
       // Only an aim the person stood for (and, begun ahead, stood still for until it).
       const WalkRestart restart = RestartNow(*item);
@@ -4793,7 +4994,7 @@ void KeepAims() {
                        !lease.perf_hand.empty();
     const bool free = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.fighting &&
                       lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
-                      !lease.perched && !g_walk_follower.Walking(item_id);
+                      !lease.perched && !lease.climbing && !g_walk_follower.Walking(item_id);
     if (!free || move == WeaponMove::None) {
       if (lease.weapon_move != WeaponMove::None) {
         // A scene or a recording's fight told over it has its own task now: left to it.
@@ -4981,7 +5182,7 @@ void KeepPerformances() {
     // is not told to an actor on a vehicle (KeepActs): there it keeps its spot's pose.
     const bool scene = lease.scene_told != 0 || lease.scene_leaving != 0;
     const bool busy = lease.dead || lease.fighting || lease.ride != Lease::Ride::None || lease.put_away ||
-                      (!lease.act.empty() && !lease.perched) || lease.at_store || g_walk_follower.Walking(item_id);
+                      (!lease.act.empty() && !lease.perched) || lease.at_store || lease.climbing || g_walk_follower.Walking(item_id);
     if (one && scene && !busy) {
       // A scene played by hand gives way: KeepScenes ends it this tick, and the performance is told the next.
       lease.scene_hand = 0;
@@ -5187,7 +5388,7 @@ void KeepScenes() {
     // And in a vehicle's seat (KeepSeats): a scene begins when it is on its feet again.
     // And while it fights in an aim, or lies dead (KeepGuns), or is dressed in the store (KeepStore).
     if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
-        lease.fighting || lease.dead || lease.at_store || lease.perched) {
+        lease.fighting || lease.dead || lease.at_store || lease.perched || lease.climbing) {
       // A scene asked for by hand on a vehicle's spot is not played there (it keeps the spot's pose): it is over, and the
       // world it would run stands again.
       if (lease.perched) lease.scene_hand = 0;
@@ -5665,6 +5866,7 @@ void Tick(float seconds) {
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (!g_held.holding()) {
     timed("director: seats", [] { KeepSeats(); });
+    timed("director: climbs", [] { KeepClimbs(); });
     timed("director: walks", [] { KeepWalks(); });
   }
   timed("director: perches", [] { KeepPerches(); });
@@ -7592,7 +7794,7 @@ namespace {
 // A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
 // place as its mark.
 bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps,
-                        std::string* name, std::string* error) {
+                        const std::vector<WalkClimb>& climbs, std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -7610,6 +7812,7 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, c
   if (name) *name = take.name;
   take.take = keys;
   take.jumps = jumps;
+  take.climbs = climbs;
   if (!actor->marked) {
     Item* marked = g_doc->EditItem(item, kLabel, kGesture);
     for (int i = 0; i < 3; ++i) marked->position[i] = keys.front().place[static_cast<size_t>(i)];
@@ -8023,7 +8226,9 @@ int AddTake(const record::Played& played, std::string* error) {
     // From its place: what came before is the person's character on the way there.
     const WalkPoint at{in.body[0], in.body[1], in.body[2]};
     const std::vector<BodySample> taken = in.actor == actor ? FromArrival(played.body, at, kArrivedWithin) : played.body;
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), &question.name, error)) return 0;
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), &question.name, error)) {
+      return 0;
+    }
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;

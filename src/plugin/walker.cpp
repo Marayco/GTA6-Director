@@ -320,7 +320,7 @@ void Step(float seconds) {
     // turned before setting off); sent off, the way it goes. The go-to's own turn took a ped two seconds to come round
     // half a turn and three to reach its run, where the person turned in 0.8 s and sprinted (2026-12-16).
     if (!state.jumping && state.speed < kTurnsBelow) {
-      const float to = waiting ? going.face : going.told && way > 0.3f ? std::atan2(-dx, -dz) : NAN;
+      const float to = WayToFace(waiting, pursuit.to_end, from_end, going.face, going.told, way, std::atan2(-dx, -dz));
       if (std::isfinite(to)) {
         const float turned = TurnOnTheSpot(going.facing, to, seconds);
         if (turned != going.facing) {

@@ -165,6 +165,18 @@ inline float TurnOnTheSpot(float facing, float to, float seconds) {
   return std::remainder(facing + std::clamp(off, -most, most), kTau);
 }
 
+// The way a standing ped is turned to (TurnOnTheSpot); not a number for none. Where its plan stands (a pause in a take,
+// or the take's end, which it stands on within kFacesAtTheEnd) the way the plan faces; sent off, the way it goes,
+// once that is more than kFacesItsWay off. A turn after the person's last step, or in a take that hardly moved, was
+// never made: only a pause before the path's end counted as standing (2026-12-18).
+inline constexpr float kFacesAtTheEnd = 0.35f;   // metres
+inline constexpr float kFacesItsWay = 0.3f;      // metres
+inline float WayToFace(bool plan_stands, bool at_the_end, float from_end, float plan_faces, bool sent, float way,
+                       float toward) {
+  if (plan_stands || (at_the_end && from_end < kFacesAtTheEnd)) return plan_faces;
+  return sent && way > kFacesItsWay ? toward : NAN;
+}
+
 // Not every ped goes as fast at the same ratio: on 2026-12-15 Jason walked 1.9 m/s at the ratio Lucia
 // walked 1.7 at, and side by side he drew ahead until he was held back. So what a ped makes of its
 // ratio is learnt as it goes: `pace` is its speed over the table's for the ratio it has (1 for a ped

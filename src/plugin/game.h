@@ -125,6 +125,9 @@ int Male(const Entity& ped);
 // one (TASK_JUMP, as its npc.cpp gives it): from where it stands, or on along where it goes.
 bool Jumping(const Entity& ped);
 void Jump(const Entity& ped);
+// Climbing or vaulting (IS_PED_CLIMBING, IS_PED_VAULTING): over the whole of a climb onto a car's roof, never jumping
+// (measured 2026-12-18).
+bool Climbing(const Entity& ped);
 // The gun, each native called as Kerosene's src calls it: the weapon in a
 // ped's hand (GET_CURRENT_PED_WEAPON; the game's Unarmed or 0 for nothing); whether a shot left its weapon in
 // this frame (IS_PED_SHOOTING); whether the person aims (IS_PLAYER_FREE_AIMING), and at whom
