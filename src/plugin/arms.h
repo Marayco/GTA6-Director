@@ -29,8 +29,10 @@ const std::vector<std::string>& List();
 // `wish` is the weapon's hash, or 0 for empty hands. The weapon is given once (again when the ped
 // is found without it), then put in its hands. `key` is the caller's number for the ped's part (the
 // film's actor); a new ped under the same key starts anew. `carry`, with empty hands: a weapon it is to have on
-// it, given and not drawn (it draws it later in the film: a recording's gun, core/gunplay.h).
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0);
+// it, given and not drawn (it draws it later in the film: a recording's gun, core/gunplay.h). `hands_free`: nothing
+// else has its hands (no scene, act or ride): what it holds is looked at now and then and put back in its hand, since
+// the game puts a weapon away for a scene and leaves it away when the scene is cleared (2026-12-17).
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false);
 // The part is gone (its actor left the film, its ped went).
 void Forget(int key);
 // Once a tick, before the parts are kept.
@@ -45,6 +47,9 @@ struct Arm {
   std::string problem;    // why it does not hold it, when it does not
 };
 std::vector<Arm> State();
+
+// Puts a weapon it carries in its hands at once (SET_CURRENT_PED_WEAPON). On the script thread.
+void Hold(const natives::Entity& ped, uint32_t weapon);
 
 // Whether the ped carries the weapon on its body now. On the script thread.
 bool Carries(const natives::Entity& ped, uint32_t weapon);

@@ -70,6 +70,18 @@ inline constexpr int kMostTells = 30;
 inline constexpr uint64_t kLostForMs = 2500;
 inline constexpr int kMostLosses = 12;
 
+// The world's time a scene told while the world stands is let run (the film paused, frozen or scrubbed). Told by the
+// film, it takes its pose (kScenePoseSeconds). Played by hand from the animation browser with its way in, the whole way
+// in runs first, up to ten seconds of it: 2026-12-17, a film's C Actor stood with a newspaper half out after "Check
+// Map" was played on a paused film (its way in had 1.2 s of the world, the scene was dropped mid-way and took no other).
+inline constexpr float kScenePoseSeconds = 1.2f;
+inline constexpr float kLongestHandWaySeconds = 10.0f;
+inline float WorldForATell(bool by_hand_with_its_way_in, float way_in_seconds) {
+  if (!by_hand_with_its_way_in) return kScenePoseSeconds;
+  const float way = way_in_seconds > 0 ? way_in_seconds : 0.0f;
+  return (way < kLongestHandWaySeconds ? way : kLongestHandWaySeconds) + kScenePoseSeconds;
+}
+
 // What to do now for an actor who is to play `wanted` (not 0). `active`: the game says its ped is in a scenario.
 // `has_task`: it has the task of one (on its way in, or in it). `stands`: the world's time stands now and no moment of
 // it is being let run. `known`: the way that worked for this scene before (None when it was not played yet).

@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "core/weapon_names.h"
+#include "plugin/game.h"
 #include "plugin/log.h"
 #include "plugin/spawn.h"
 
@@ -20,6 +21,7 @@ constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;   // (ped, weap
 constexpr uint32_t kUnarmed = 0x5595784Fu;                         // the game's "Unarmed"
 constexpr int kMostGives = 4;
 constexpr uint64_t kGiveAgainMs = 1500;   // the game takes some frames to put a given weapon on the body
+constexpr uint64_t kLookInHandMs = 1000;  // how often a held weapon is looked for in the hand
 
 struct Part {
   natives::Entity ped;
@@ -29,6 +31,7 @@ struct Part {
   int gives = 0;
   uint64_t given_at = 0;
   uint32_t carried = 0;     // the weapon it was last found to have on it with empty hands (Keep's `carry`)
+  uint64_t looked_at = 0;   // when the hand was last looked at
   std::string problem;
 };
 
@@ -37,10 +40,6 @@ std::map<int, Part> g_parts;   // owned by the script thread
 std::vector<uint32_t> g_orphans;   // gives of parts that are gone: taken when they end
 std::mutex g_mutex;            // g_seen is read from other threads
 std::vector<Arm> g_seen;
-
-void Hold(const natives::Entity& ped, uint32_t weapon) {
-  Call(kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
-}
 
 void Tell() {
   std::vector<Arm> seen;
@@ -58,6 +57,10 @@ void Tell() {
 }
 
 }  // namespace
+
+void Hold(const natives::Entity& ped, uint32_t weapon) {
+  Call(kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
+}
 
 void Init() {
   HMODULE module = nullptr;
@@ -80,7 +83,7 @@ bool Carries(const natives::Entity& ped, uint32_t weapon) {
   return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -111,6 +114,15 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry) {
     changed = true;
   }
   if (wish == part.held && (need == 0 || wish != 0 || part.carried == need)) {
+    // Held, as far as it was told: a scene the game played put it away (the person's C Actor, its pistol gone after a
+    // map was read and stood empty-handed from then on), so with its hands free again it goes back in them.
+    if (hands_free && wish != 0 && now - part.looked_at >= kLookInHandMs) {
+      part.looked_at = now;
+      if (game::HeldWeapon(ped) != wish && Carries(ped, wish)) {
+        Hold(ped, wish);
+        log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
+      }
+    }
     if (changed) Tell();
     return;
   }

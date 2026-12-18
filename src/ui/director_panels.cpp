@@ -2248,7 +2248,9 @@ void DirectorUi::DrawActorPage() {
     if (aim_options.size() > 1) {
       int chosen_target = aim_item->aim_target;
       if (DropdownField("aim-at", "Aim at", aim_options, aim_item->aim_target,
-                        "Turn " + name + " continuously to face the chosen camera, vehicle, or actor", &chosen_target)) {
+                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand and an actor chosen, " +
+                            name + " raises it on them without firing: up while the film stands, at the ready while it plays",
+                        &chosen_target)) {
         Item* edit = doc_->EditItem(id, "Aim actor");
         edit->aim_target = chosen_target;
         edit->aim_has_point = false;
