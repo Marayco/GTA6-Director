@@ -45,7 +45,7 @@ void Step(float) {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&Step); }
+void Init() { script_tick::AddFrame(&Step, "lights"); }
 
 void Show(std::vector<Light> lights) {
   std::lock_guard<std::mutex> lock(g_mutex);

@@ -137,12 +137,14 @@ constexpr double kLoadWaitAll = 10.0;     // every key of a piece with other ite
 constexpr double kLoadGrace = 1.5;        // once one key is in, how much longer the better ones are waited for
 constexpr double kAskEvery = 1.0;         // a key's files asked for again
 constexpr double kResidentEvery = 0.1;
-constexpr double kSettleEvery = 0.2;      // the look after a change: changed, then the same for two looks; 3 s at most
-constexpr int kSettlePolls = 15, kSettleStill = 2;
-constexpr double kQuietEvery = 0.15;      // a look that has landed: the same for four looks, 3 s at most
-constexpr int kQuietPolls = 20, kQuietStill = 4;
-constexpr double kBuiltEvery = 0.1;       // a look built again lands 0.3 to 3 s later
-constexpr int kBuiltPolls = 40;
+// The look after a change is watched until it has changed and then stood still this long; one that has landed until it
+// has stood still this long. Kerosene read it every 0.2 s and waited for two (four) reads alike, 0.4 s (0.6 s) at
+// least: each piece took 0.7 s, a piece taken off as long (the latency pass, 2026-12-18). Read now every 0.05 s.
+constexpr double kWatchEvery = 0.05;
+constexpr double kSettleStillFor = 0.25, kSettleLongest = 3.0;
+constexpr double kQuietStillFor = 0.25, kQuietLongest = 3.0;
+constexpr double kBuiltEvery = 0.05;      // a look built again lands 0.3 to 3 s later
+constexpr int kBuiltPolls = 80;
 constexpr double kBuiltWait = 3.0, kBuiltNotBefore = 0.3;
 constexpr int kAfterRemoval = 3;          // frames the game is given to take categories or a piece off
 // Kit pins (Kerosene's NOTES.md "kit registration"): NPC gear is known to the game only while a kit that defines it is
@@ -771,6 +773,9 @@ struct Watch {
   std::vector<Component> from, last;
   bool changed = false;
   int still = 0, polls = 0;
+  double began = 0;      // when the watch began
+  double moved = 0;      // when the look was last seen to change (began until it does)
+  int changes = 0;       // reads that differed from the one before
 };
 
 struct Job {
@@ -880,21 +885,35 @@ void BeginWatch(Job& job, const std::vector<Component>& from, double now) {
   job.watch.changed = false;
   job.watch.still = 0;
   job.watch.polls = 0;
-  job.next = now + kSettleEvery;
+  job.watch.began = job.watch.moved = now;
+  job.watch.changes = 0;
+  job.next = now + kWatchEvery;
 }
 
-// Kerosene's settle: the look read every 0.2 s until it has changed and then stayed the same for two looks, 3 s at
+void SayWatched(const Job& job, const char* what, double now) {
+  const Watch& watch = job.watch;
+  log::Line("wardrobe: %s on ped %llX: the look changed %d time(s), the last %.2f s in; over after %.2f s (%d reads)", what,
+            static_cast<unsigned long long>(job.ped.b), watch.changes, watch.moved - watch.began, now - watch.began, watch.polls);
+}
+
+// Kerosene's settle, by the clock: the look read until it has changed and then stood still for kSettleStillFor, 3 s at
 // most. True when it is over (watch.changed says whether it changed; watch.last is the look last read).
 bool Settled(Job& job, double now) {
   Watch& watch = job.watch;
   std::vector<Component> look;
   if (!LookOf(job.object, &look, nullptr)) return true;
   if (Differs(watch.from, look)) watch.changed = true;
-  watch.still = watch.changed && !Differs(watch.last, look) ? watch.still + 1 : 0;
+  if (Differs(watch.last, look)) {
+    watch.moved = now;
+    ++watch.changes;
+  }
   watch.last = look;
   ++watch.polls;
-  if (watch.still >= kSettleStill || watch.polls >= kSettlePolls) return true;
-  job.next = now + kSettleEvery;
+  if ((watch.changed && now - watch.moved >= kSettleStillFor) || now - watch.began >= kSettleLongest) {
+    SayWatched(job, "settle", now);
+    return true;
+  }
+  job.next = now + kWatchEvery;
   return false;
 }
 
@@ -902,19 +921,27 @@ bool Settled(Job& job, double now) {
 bool BeginQuiet(Job& job, double now) {
   job.watch.still = 0;
   job.watch.polls = 0;
+  job.watch.began = job.watch.moved = now;
+  job.watch.changes = 0;
   if (!LookOf(job.object, &job.watch.last, nullptr)) return false;
-  job.next = now + kQuietEvery;
+  job.next = now + kWatchEvery;
   return true;
 }
 bool Quiet(Job& job, double now) {
   Watch& watch = job.watch;
   std::vector<Component> look;
   if (!LookOf(job.object, &look, nullptr)) return true;
-  watch.still = Differs(watch.last, look) ? 0 : watch.still + 1;
+  if (Differs(watch.last, look)) {
+    watch.moved = now;
+    ++watch.changes;
+  }
   watch.last = look;
   ++watch.polls;
-  if (watch.still >= kQuietStill || watch.polls >= kQuietPolls) return true;
-  job.next = now + kQuietEvery;
+  if (now - watch.moved >= kQuietStillFor || now - watch.began >= kQuietLongest) {
+    SayWatched(job, "quiet", now);
+    return true;
+  }
+  job.next = now + kWatchEvery;
   return false;
 }
 
@@ -1681,6 +1708,8 @@ bool AdvanceBake(Job& job, double now) {
         job.next = now + kBuiltEvery;
         return false;
       }
+      log::Line("wardrobe: bake on ped %llX: %s after %.2f s (%d reads)", static_cast<unsigned long long>(job.ped.b),
+                landed ? "the built look landed" : "no new look seen", since, job.watch.polls);
       job.stage = Stage::QuietAfter;
       if (BeginQuiet(job, now)) return false;
       return FinishBake(job);
@@ -1873,7 +1902,7 @@ bool Queue(Job job, std::string* error) {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&Step); }
+void Init() { script_tick::AddFrame(&Step, "wardrobe"); }
 
 void Shutdown() {
   g_down.store(true);

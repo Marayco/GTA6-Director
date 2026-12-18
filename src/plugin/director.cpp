@@ -728,17 +728,24 @@ std::set<int> g_failed;                   // actors whose ped could not be made:
 
 // The ped being made: for the editor (it makes the actor of it when it is there), or for an actor
 // the film already has (a film opened, an undo, an actor added by command).
+// Several are under way at once (actors::Make), each for its own actor; the editor's own ask is one at a time.
 struct Make {
-  bool active = false;
   bool ui = false;
   bool custom = false;        // the editor's ask was for a C Actor (ui::kCustomActorKind): it is named so
   int item = 0;
   std::string kit;
-  uint64_t serial = 0;        // actors::State().serial when it was asked for
+  uint64_t ask = 0;           // actors::Make's number for it
   float mark[3] = {};
   float heading = 0;
 };
-Make g_make;
+std::vector<Make> g_makes;
+
+bool MakingFor(int item) {
+  return std::any_of(g_makes.begin(), g_makes.end(), [item](const Make& make) { return !make.ui && make.item == item; });
+}
+bool EditorMaking() {
+  return std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return make.ui; });
+}
 ui::NewSoldierNow g_new;                  // how the editor's last ask went
 
 const Item* ActorItem(int id) {
@@ -763,40 +770,57 @@ std::string OutfitNote(const looks::Worn& worn) {
 
 // The ask under way has ended: the ped is the editor's to give, or the actor's it was made for.
 void PumpMaking() {
-  if (!g_make.active || g_taking) return;   // a new actor on its way is placed after the take (KeepCast)
-  const actors::Making made = actors::State();
-  if (made.busy || made.serial == g_make.serial) return;
-  g_make.active = false;
-  if (g_make.ui) {
-    ++g_new.serial;
-    g_new.failed = made.failed;
-    g_new.note = made.failed ? Sentence("No ped could be made: " + made.note) : std::string();
-    g_new.soldier = made.failed ? 0 : made.actor;
-    g_new.name = g_make.custom ? std::string(kCustomActorShown) : cast_list::ShownName(made.model);
-    return;
+  if (g_taking) return;   // a new actor on its way is placed after the take (KeepCast)
+  for (auto make = g_makes.begin(); make != g_makes.end();) {
+    // Asked first: an ask that ends leaves the asks and is among the outcomes at once (under one lock).
+    if (actors::Asking(make->ask)) {
+      ++make;
+      continue;
+    }
+    actors::Making made;
+    if (!actors::Outcome(make->ask, &made)) {
+      // Lost to the outcomes nobody read (never while this reads them each tick): the actor is asked for again.
+      make = g_makes.erase(make);
+      continue;
+    }
+    const Make done = *make;
+    make = g_makes.erase(make);
+    if (done.ui) {
+      ++g_new.serial;
+      g_new.failed = made.failed;
+      g_new.note = made.failed ? Sentence("No ped could be made: " + made.note) : std::string();
+      g_new.soldier = made.failed ? 0 : made.actor;
+      g_new.name = done.custom ? std::string(kCustomActorShown) : cast_list::ShownName(made.model);
+      continue;
+    }
+    if (made.failed) {
+      g_failed.insert(done.item);
+      log::Line("cast: actor %d has no ped: %s", done.item, made.note.c_str());
+      continue;
+    }
+    // The actor left the film, or has a ped already, while this one was made: it goes.
+    if (g_leases.count(done.item) != 0) {
+      actors::Remove(made.actor);
+      continue;
+    }
+    Lease lease;
+    lease.actor = made.actor;
+    lease.kit = done.kit;
+    lease.made_at = GetTickCount64();
+    lease.placed = true;
+    std::memcpy(lease.mark, done.mark, sizeof(lease.mark));
+    lease.heading = done.heading;
+    // Played by another: where the one before it stood.
+    const auto stood = g_stood_in.find(done.item);
+    if (stood != g_stood_in.end() && GetTickCount64() - stood->second.at < kStoodInFor) {
+      std::memcpy(lease.mark, stood->second.place, sizeof(lease.mark));
+      lease.heading = stood->second.heading;
+      actors::Move(made.actor, lease.mark, lease.heading);
+    }
+    g_stood_in.erase(done.item);
+    g_leases[done.item] = lease;
+    log::Line("cast: actor %d is played by ped %llu", done.item, static_cast<unsigned long long>(made.actor));
   }
-  if (made.failed) {
-    g_failed.insert(g_make.item);
-    log::Line("cast: actor %d has no ped: %s", g_make.item, made.note.c_str());
-    return;
-  }
-  Lease lease;
-  lease.actor = made.actor;
-  lease.kit = g_make.kit;
-  lease.made_at = GetTickCount64();
-  lease.placed = true;
-  std::memcpy(lease.mark, g_make.mark, sizeof(lease.mark));
-  lease.heading = g_make.heading;
-  // Played by another: where the one before it stood.
-  const auto stood = g_stood_in.find(g_make.item);
-  if (stood != g_stood_in.end() && GetTickCount64() - stood->second.at < kStoodInFor) {
-    std::memcpy(lease.mark, stood->second.place, sizeof(lease.mark));
-    lease.heading = stood->second.heading;
-    actors::Move(made.actor, lease.mark, lease.heading);
-  }
-  g_stood_in.erase(g_make.item);
-  g_leases[g_make.item] = lease;
-  log::Line("cast: actor %d is played by ped %llu", g_make.item, static_cast<unsigned long long>(made.actor));
 }
 
 // The film's actors and the game's peds are brought together: a ped whose actor left the film goes,
@@ -869,23 +893,22 @@ void KeepCast() {
     const bool stored = g_store.item == item.id && g_store.floor_known;
     const float heading = stored ? g_store.heading : Radians(item.heading);
     if (found == g_leases.end()) {
-      if (item.kit.empty() || !item.marked || g_make.active || g_failed.count(item.id) != 0) continue;
+      if (item.kit.empty() || !item.marked || MakingFor(item.id) || g_failed.count(item.id) != 0) continue;
       const actors::Making now = actors::State();
       if (!now.can || now.busy) continue;
       const float* place = stored ? g_store.feet : item.position;
       std::string error;
-      if (!actors::Make(item.kit, place, heading, true, &error)) {
+      Make make;
+      if (!actors::Make(item.kit, place, heading, true, &error, &make.ask)) {
         g_failed.insert(item.id);
         log::Line("cast: actor %d has no ped: %s", item.id, error.c_str());
         continue;
       }
-      g_make = Make{};
-      g_make.active = true;
-      g_make.item = item.id;
-      g_make.kit = item.kit;
-      g_make.serial = now.serial;
-      std::memcpy(g_make.mark, place, sizeof(g_make.mark));
-      g_make.heading = heading;
+      make.item = item.id;
+      make.kit = item.kit;
+      std::memcpy(make.mark, place, sizeof(make.mark));
+      make.heading = heading;
+      g_makes.push_back(make);
       continue;
     }
     Lease& lease = found->second;
@@ -952,7 +975,7 @@ void KeepCast() {
 
 // A ped no actor has goes out of the game: one the editor asked for and then gave up.
 void DropSpares() {
-  if (g_make.active) return;
+  if (!g_makes.empty()) return;
   for (const actors::Actor& actor : actors::List()) {
     bool leased = false;
     for (const auto& [item, lease] : g_leases) leased = leased || lease.actor == actor.id;
@@ -1600,8 +1623,10 @@ WardrobePtr g_wardrobe;
 // wardrobe has no list for) is not.
 std::unordered_map<uint32_t, int> g_wardrobe_parts;
 
-constexpr ULONGLONG kDressAfterMs = 1000;       // a ped is dressed from this long after it was first seen here
-constexpr ULONGLONG kDressAfterLookMs = 500;    // ... and this long after its look went on whole
+// A ped is dressed from this long after it was first seen here, and after its look went on whole (1 s and 0.5 s until
+// the latency pass, 2026-12-18; a ped that reads nothing yet is waited for anyway, and each change is watched).
+constexpr ULONGLONG kDressAfterMs = 250;
+constexpr ULONGLONG kDressAfterLookMs = 250;
 constexpr ULONGLONG kDressReadEveryMs = 500;    // a dressed ped is read again this often (the game may dress it anew)
 constexpr ULONGLONG kJobLostMs = 30000;         // a job the wardrobe says nothing of in this long is asked again
 constexpr int kMostWears = 3;                   // asks for one piece before it is given up
@@ -3148,7 +3173,7 @@ class GtaHost : public ui::Host {
     ui::NewSoldierNow out = g_new;
     const actors::Making now = actors::State();
     out.can = now.can && script_tick::Get().hooked;
-    out.busy = g_make.active || now.busy;
+    out.busy = EditorMaking() || now.busy;
     return out;
   }
 
@@ -3196,21 +3221,20 @@ class GtaHost : public ui::Host {
     }
     PumpMaking();
     const actors::Making now = actors::State();
-    if (g_make.active || now.busy) {
+    if (EditorMaking() || now.busy) {
       *error = "Another actor is still on its way";
       return false;
     }
     std::string why;
-    if (!actors::Make(found.model, place, heading, grounded, &why)) {
+    Make make;
+    if (!actors::Make(found.model, place, heading, grounded, &why, &make.ask)) {
       *error = Sentence(why);
       if (!error->empty() && error->back() == '.') error->pop_back();
       return false;
     }
-    g_make = Make{};
-    g_make.active = true;
-    g_make.ui = true;
-    g_make.custom = custom;
-    g_make.serial = now.serial;
+    make.ui = true;
+    make.custom = custom;
+    g_makes.push_back(make);
     return true;
   }
 
@@ -4594,6 +4618,10 @@ void KeepScenes() {
       NoteSceneWay(wanted, true, static_cast<double>(now - lease.scene_start.told_ms));
     }
     lease.scene_held = held;
+    // Held on its way in as the world stands: the world runs until the game plays it (core/scene_start.h).
+    if (asked && WorldRunsForATell(g_world_stood, has_task, active, lease.scene_start.settled, now - lease.scene_start.told_ms)) {
+      RunTheWorldFor(0.5f, "a scene on its way in reaches its pose");
+    }
     // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.
     const bool world_stands = g_world_stood && g_reveal_left <= 0;
     switch (NextSceneStep(&lease.scene_start, wanted, active, has_task, world_stands, known == g_scene_ways.end() ? SceneWay::None : known->second,
@@ -4901,37 +4929,42 @@ void Tick(float seconds) {
     return;
   }
   seconds += TakeOwed();
-  if (g_doc) HoldForTheFilmsScene();
-  population::Step(static_cast<double>(GetTickCount64()) / 1000.0);
+  // Each part's time is counted (`tick parts`, the latency pass of 2026-12-18).
+  const auto timed = [](const char* name, auto&& part) {
+    script_tick::Timed timer(name);
+    part();
+  };
+  if (g_doc) timed("director: the film's scene held", [] { HoldForTheFilmsScene(); });
+  timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0); });
   if (!g_doc) return;
   g_doc->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film, the editor up or not
   walker::Hold(g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial()));
-  KeepWorld(seconds);
+  timed("director: world", [&] { KeepWorld(seconds); });
   if (g_doc->playing()) g_doc->Advance(seconds);
   if (GamePlays()) g_held.Played(g_doc->scene_time(), g_doc->serial());
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (!g_held.holding()) {
-    KeepSeats();
-    KeepWalks();
+    timed("director: seats", [] { KeepSeats(); });
+    timed("director: walks", [] { KeepWalks(); });
   }
-  KeepGuns();
-  KeepAims();
-  KeepStore();
-  KeepCast();
-  KeepOutfits();
-  KeepWardrobe();
-  KeepActs();
-  KeepScenes();
-  KeepArms();
-  KeepVehicles();
-  KeepShops();
-  KeepWrecks();
-  ReadDriveGround();
-  KeepDrives();
-  KeepLights();
-  Apply();
-  KeepLens();
-  KeepGrade();
+  timed("director: guns", [] { KeepGuns(); });
+  timed("director: aims", [] { KeepAims(); });
+  timed("director: store", [] { KeepStore(); });
+  timed("director: cast", [] { KeepCast(); });
+  timed("director: outfits", [] { KeepOutfits(); });
+  timed("director: wardrobe", [] { KeepWardrobe(); });
+  timed("director: acts", [] { KeepActs(); });
+  timed("director: scenes", [] { KeepScenes(); });
+  timed("director: arms", [] { KeepArms(); });
+  timed("director: vehicles", [] { KeepVehicles(); });
+  timed("director: shops", [] { KeepShops(); });
+  timed("director: wrecks", [] { KeepWrecks(); });
+  timed("director: drive ground", [] { ReadDriveGround(); });
+  timed("director: drives", [] { KeepDrives(); });
+  timed("director: lights", [] { KeepLights(); });
+  timed("director: camera", [] { Apply(); });
+  timed("director: lens", [] { KeepLens(); });
+  timed("director: grade", [] { KeepGrade(); });
 }
 
 // --- stills and videos ---------------------------------------------------------------------------
@@ -6462,9 +6495,9 @@ constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
 
 void Init() {
   fly::SetTick(&Tick);
-  script_tick::AddFrame(&AnswerRays);
-  script_tick::AddFrame(&FilmFilesStep);
-  script_tick::AddFrame(&TakeOutLeftBehind);
+  script_tick::AddFrame(&AnswerRays, "rays");
+  script_tick::AddFrame(&FilmFilesStep, "film files");
+  script_tick::AddFrame(&TakeOutLeftBehind, "left behind");
   ReadLeftBehind();
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -6513,7 +6546,7 @@ void Shutdown() {
   g_files_off = true;
   if (g_kept_thread.joinable()) g_kept_thread.join();
   g_leases.clear();
-  g_make = Make{};
+  g_makes.clear();
   g_store = StoreTrip{};
   g_dressed.clear();   // the wardrobe drops its own on Shutdown
   g_dress_remakes.clear();
@@ -7805,6 +7838,9 @@ std::vector<SceneNow> SceneStates() {
     now.act = lease.act;
     now.act_with = lease.act.empty() ? 0 : lease.act_partner;
     now.act_told = lease.act_told;
+    now.held = lease.scene_held;
+    now.tells = lease.scene_start.tells;
+    now.since_tell_ms = lease.scene_told ? g_world_clock.ms() - static_cast<double>(lease.scene_start.told_ms) : 0;
     out.push_back(std::move(now));
   }
   return out;

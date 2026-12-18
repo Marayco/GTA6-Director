@@ -3,11 +3,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <unordered_map>
 
+#include "core/native_cache.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "ui/files.h"
 
 namespace gta6d::natives {
 namespace {
@@ -80,23 +83,81 @@ uint32_t Invoke(uintptr_t handler, Context* context) {
 
 }  // namespace
 
+namespace {
+
+// Documents\GTA6 Director\natives-<timestamp>-<size>.txt for this image; empty when there is no such folder.
+std::string CachePath(const game_image::Image& image) {
+  const std::string home = ui::HomeFolder();
+  return home.empty() ? std::string() : home + "\\" + NativeCacheName(image.timestamp, image.size);
+}
+
+// The handlers the cache names, each checked on its own function. False when the cache is not this image's or one of
+// them is not what it says.
+bool FromCache(const game_image::Image& image, const std::string& path, std::unordered_map<uint64_t, uintptr_t>* out) {
+  std::string text, error;
+  NativeCache cache;
+  if (path.empty() || !ui::FileExists(path) || !ui::ReadText(path, &text, &error) || !ReadNativeCache(text, &cache)) return false;
+  if (cache.timestamp != image.timestamp || cache.size != image.size) return false;
+  const uint32_t text0 = static_cast<uint32_t>(image.text_begin - image.base);
+  const uint32_t text1 = static_cast<uint32_t>(image.text_end - image.base);
+  std::unordered_map<uint64_t, uintptr_t> found;
+  found.reserve(cache.natives.size());
+  for (const CachedNative& one : cache.natives) {
+    if (one.begin < text0 || one.end > text1 || one.end - one.begin < 0x10 || IdOf(image, one.begin, one.end) != one.id) {
+      log::Line("natives: the cache names 0x%016llX at +0x%X, which is not its handler: the image is scanned again",
+                static_cast<unsigned long long>(one.id), one.begin);
+      return false;
+    }
+    found[one.id] = image.base + one.begin;
+  }
+  if (found.size() != cache.natives.size()) return false;
+  *out = std::move(found);
+  return true;
+}
+
+}  // namespace
+
 size_t Scan() {
+  const auto started = std::chrono::steady_clock::now();
+  const auto took_ms = [&started] {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  };
   const game_image::Image& image = game_image::Get();
   if (!image.base) return 0;
   const RUNTIME_FUNCTION* table = nullptr;
   size_t count = 0;
   if (!FunctionTable(image, &table, &count)) return 0;
+  const std::string path = CachePath(image);
+  std::unordered_map<uint64_t, uintptr_t> found;
+  if (FromCache(image, path, &found)) {
+    log::Line("natives: %zu handlers from the cache, each checked, in %.0f ms", found.size(), took_ms());
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_handlers = std::move(found);
+    return g_handlers.size();
+  }
   const uint32_t text0 = static_cast<uint32_t>(image.text_begin - image.base);
   const uint32_t text1 = static_cast<uint32_t>(image.text_end - image.base);
-  std::unordered_map<uint64_t, uintptr_t> found;
+  std::unordered_map<uint64_t, CachedNative> where;
   std::unordered_map<uint64_t, int> seen;
   for (size_t i = 0; i < count; ++i) {
     const uint32_t begin = table[i].BeginAddress, end = table[i].EndAddress;
     if (begin < text0 || end > text1 || end <= begin || end - begin < 0x10) continue;
     const uint64_t id = IdOf(image, begin, end);
     if (!id) continue;
-    if (++seen[id] == 1) found[id] = image.base + begin;
-    else found.erase(id);   // two handlers with one id: never bound
+    if (++seen[id] == 1) where[id] = CachedNative{id, begin, end};
+    else where.erase(id);   // two handlers with one id: never bound
+  }
+  NativeCache cache;
+  cache.timestamp = image.timestamp;
+  cache.size = image.size;
+  for (const auto& [id, one] : where) {
+    found[id] = image.base + one.begin;
+    cache.natives.push_back(one);
+  }
+  log::Line("natives: the image scanned in %.0f ms", took_ms());
+  std::string error;
+  if (!path.empty() && !cache.natives.empty() && !ui::WriteText(path, NativeCacheText(cache), &error)) {
+    log::Line("natives: the handlers found could not be kept for the next plugin: %s", error.c_str());
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   g_handlers = std::move(found);

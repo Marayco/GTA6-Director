@@ -555,8 +555,33 @@ std::string Info(const Context& context) {
 }
 
 // tick [state]: the plugin's place on the game's script thread.
+// What each part of the frame cost (script_tick::Costs), costliest first; `clear` starts counting again.
+std::string TickParts() {
+  std::string list = "[";
+  for (const PartCost& part : script_tick::Costs()) {
+    if (list.size() > 1) list.push_back(',');
+    list += Reply()
+                .Str("name", part.name)
+                .Raw("average_ms", Number(part.average_ms))
+                .Raw("last_ms", Number(part.last_ms))
+                .Raw("worst_ms", Number(part.worst_ms))
+                .Raw("total_ms", Number(part.total_ms))
+                .U64("runs", part.runs)
+                .Done();
+  }
+  list.push_back(']');
+  return Reply().Bool("ok", true).Raw("parts", list).Done();
+}
+
 std::string TickCommand(const Tokens& t) {
-  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state]");
+  if (t.size() >= 2 && t[1] == "parts") {
+    if (t.size() == 3 && t[2] == "clear") {
+      script_tick::ClearCosts();
+      return Reply().Bool("ok", true).Done();
+    }
+    if (t.size() == 2) return TickParts();
+  }
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick parts [clear]");
   const script_tick::State s = script_tick::Get();
   return Reply()
       .Bool("ok", true)
@@ -1051,6 +1076,7 @@ std::string ActorsReply() {
       .Bool("ok", true)
       .Bool("can", making.can)
       .Bool("busy", making.busy)
+      .U64("asks", making.asks)
       .U64("serial", making.serial)
       .Bool("failed", making.failed)
       .Str("note", making.note)
@@ -1100,12 +1126,12 @@ std::string ActorCommand(const Tokens& t) {
       if (!ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
       if (t.size() == 7 && !ParseNumber(t[6], &heading)) return protocol::Error(usage);
     }
-    const uint64_t before = actors::State().serial;
-    if (!actors::Make(t[2], place, heading, grounded, &error)) return protocol::Error(error);
+    uint64_t asked = 0;
+    if (!actors::Make(t[2], place, heading, grounded, &error, &asked)) return protocol::Error(error);
     const ULONGLONG deadline = GetTickCount64() + 30000;
     while (GetTickCount64() < deadline) {
-      const actors::Making making = actors::State();
-      if (!making.busy && making.serial != before) {
+      actors::Making making;
+      if (actors::Outcome(asked, &making)) {
         if (making.failed) return protocol::Error(making.note);
         return ActorsReply();
       }
@@ -2078,6 +2104,9 @@ std::string FilmCommand(const Tokens& t) {
                   .Str("act", now.act)
                   .U64("act_with", static_cast<uint64_t>(now.act_with))
                   .Bool("act_told", now.act_told)
+                  .Raw("held", std::to_string(now.held))
+                  .Raw("tells", std::to_string(now.tells))
+                  .Raw("since_tell_ms", Number(now.since_tell_ms))
                   .Done();
     }
     return Reply().Bool("ok", true).Raw("scenes", list + "]").Done();

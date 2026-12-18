@@ -377,7 +377,7 @@ Going* Find(uint64_t actor) {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&Step); }
+void Init() { script_tick::AddFrame(&Step, "walker"); }
 
 void WorldScale(float scale) { g_world_scale.store(std::isfinite(scale) ? scale : 1.0f, std::memory_order_relaxed); }
 

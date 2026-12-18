@@ -54,7 +54,13 @@ std::mutex g_state_mutex;
 State g_state;
 std::atomic<int64_t> g_last_tick_count{0};
 
-std::vector<void (*)(float)> g_steps;
+struct Step {
+  void (*step)(float);
+  const char* name;
+};
+std::vector<Step> g_steps;
+std::mutex g_costs_mutex;
+PartCosts g_costs;
 
 std::mutex g_jobs_mutex;
 std::vector<std::function<void()>> g_jobs;
@@ -113,8 +119,12 @@ void RunJobs() {
     std::lock_guard<std::mutex> lock(g_jobs_mutex);
     jobs.swap(g_jobs);
   }
-  for (auto& job : jobs) job();
-  if (!jobs.empty()) {
+  if (jobs.empty()) return;
+  {
+    Timed timed("jobs posted by other threads");
+    for (auto& job : jobs) job();
+  }
+  {
     std::lock_guard<std::mutex> lock(g_state_mutex);
     g_state.jobs += jobs.size();
   }
@@ -140,8 +150,14 @@ void Tick() {
   g_last_tick_count.store(now.QuadPart);
 
   g_tick_thread.store(GetCurrentThreadId());
-  for (auto step : g_steps) step(seconds);
-  RunJobs();
+  {
+    Timed whole("the whole tick");
+    for (const Step& step : g_steps) {
+      Timed timed(step.name);
+      step.step(seconds);
+    }
+    RunJobs();
+  }
   g_tick_thread.store(0);
 
   ++g_rate_ticks;
@@ -304,7 +320,22 @@ bool OnThread() {
   return thread != 0 && thread == GetCurrentThreadId();
 }
 
-void AddFrame(void (*step)(float seconds)) { g_steps.push_back(step); }
+void AddFrame(void (*step)(float seconds), const char* name) { g_steps.push_back({step, name}); }
+
+void Count(const char* name, double ms) {
+  std::lock_guard<std::mutex> lock(g_costs_mutex);
+  g_costs.Add(name, ms);
+}
+
+std::vector<PartCost> Costs() {
+  std::lock_guard<std::mutex> lock(g_costs_mutex);
+  return g_costs.Sorted();
+}
+
+void ClearCosts() {
+  std::lock_guard<std::mutex> lock(g_costs_mutex);
+  g_costs.Clear();
+}
 
 void Post(std::function<void()> job) {
   std::lock_guard<std::mutex> lock(g_jobs_mutex);

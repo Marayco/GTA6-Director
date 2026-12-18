@@ -82,6 +82,16 @@ inline float WorldForATell(bool by_hand_with_its_way_in, float way_in_seconds) {
   return (way < kLongestHandWaySeconds ? way : kLongestHandWaySeconds) + kScenePoseSeconds;
 }
 
+// A scene told while the film played and not yet in its pose when the film stopped: the game holds its task, and with no
+// time passing it never goes in (the latency pass, 2026-12-18: after a plugin swap three leans told 0.3 s into a play
+// held their tasks for the 2.5 s it played, and stood empty from the stop on). While the world stands such a tell is
+// let run its time until the game plays it, for at most kTellRunsMs of the world after the tell: the first tells after a
+// plugin swap played 3.75 to 3.98 s of the world after them, and once not within 6 s (the clips load for new peds).
+inline constexpr uint64_t kTellRunsMs = 10000;
+inline bool WorldRunsForATell(bool world_stands, bool has_task, bool active, bool settled, uint64_t world_ms_since_tell) {
+  return world_stands && has_task && !active && !settled && world_ms_since_tell < kTellRunsMs;
+}
+
 // What to do now for an actor who is to play `wanted` (not 0). `active`: the game says its ped is in a scenario.
 // `has_task`: it has the task of one (on its way in, or in it). `stands`: the world's time stands now and no moment of
 // it is being let run. `known`: the way that worked for this scene before (None when it was not played yet).

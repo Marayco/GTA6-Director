@@ -325,6 +325,9 @@ struct SceneNow {
   std::string act;         // the act with another it is in ("" for none), the other's item, and
   int act_with = 0;        // whether its ped was told its part
   bool act_told = false;
+  int held = -1;           // what the game held of it at the last look: -1 not asked, 0 nothing, 1 its task, 2 in it
+  int tells = 0;           // tells of it so far
+  double since_tell_ms = 0;   // the world's time since the last tell
 };
 std::vector<SceneNow> SceneStates();
 

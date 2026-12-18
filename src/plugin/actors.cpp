@@ -31,6 +31,7 @@ constexpr int kMeasureAfter = 4;   // frames after a put
 constexpr float kHeightChange = 0.03f;
 
 struct Ask {
+  uint64_t id = 0;            // Make's number for it
   bool waiting = false;       // asked, not yet handed to the game
   std::string model;
   float place[3] = {};
@@ -47,7 +48,13 @@ struct Order {
 std::mutex g_mutex;           // everything below
 std::vector<Actor> g_cast;
 std::vector<Order> g_orders;
-Ask g_ask;
+// Several peds are made at once (the latency pass, 2026-12-18: made one after another, a film's four people took 4.7 s
+// to come, the slowest alone 2.1 s). One place of the game's four (spawn.h) is left for a vehicle or a weapon.
+constexpr size_t kAsksAtOnce = 3;
+constexpr size_t kOutcomesKept = 64;   // ended asks nobody read
+std::vector<Ask> g_asks;
+std::vector<Making> g_outcomes;        // the ended asks, by `ask`, until Outcome reads them
+uint64_t g_asked = 0;
 Making g_making;
 uint64_t g_ids = 0;
 float g_feet = kFeetGuess;
@@ -73,12 +80,20 @@ void PutOnMark(const Actor& actor) {
   g_puts.push_back({actor.id, g_frame});
 }
 
-void Fail(const std::string& why) {
-  g_ask = Ask{};
-  g_making.busy = false;
-  g_making.failed = true;
-  g_making.note = why;
+// An ask has ended (with g_mutex held): its outcome is kept for Outcome, and is the last one State gives.
+void Ended(const Ask& ask, bool failed, const std::string& note, uint64_t actor) {
+  g_making.failed = failed;
+  g_making.note = note;
+  g_making.actor = actor;
+  g_making.model = ask.model;
+  g_making.ask = ask.id;
   ++g_making.serial;
+  g_outcomes.push_back(g_making);
+  if (g_outcomes.size() > kOutcomesKept) g_outcomes.erase(g_outcomes.begin());
+}
+
+void Fail(const Ask& ask, const std::string& why) {
+  Ended(ask, true, why, 0);
   log::Line("actors: no ped: %s", why.c_str());
 }
 
@@ -97,51 +112,63 @@ void Step(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 
-  if (g_ask.waiting && spawn::Busy()) {
-    // The game is making something else (a vehicle): this ask's turn comes.
-  } else if (g_ask.waiting) {
-    g_ask.waiting = false;
-    float place[3] = {g_ask.place[0], g_ask.place[1], g_ask.place[2]};
-    if (!g_ask.grounded) {
-      // The floor under the place: a line straight down from a little above it. Not the ground the
-      // game finds from 1,000 m up, which indoors is the roof.
-      const float from[3] = {place[0], place[1] + 1.5f, place[2]};
-      const float to[3] = {place[0], place[1] - 60.0f, place[2]};
-      float hit[3];
-      if (game::Probe(from, to, hit, game::Player(), game::kProbeStanding)) place[1] = hit[1];
-      g_ask.place[1] = place[1];
+  for (auto ask = g_asks.begin(); ask != g_asks.end();) {
+    if (ask->waiting && spawn::Busy()) {
+      // The game is making as much as it takes at once: this ask's turn comes.
+      ++ask;
+      continue;
     }
-    std::string error;
-    g_ask.ticket = spawn::AskPed(ModelKey(g_ask.model), game::ToGame(place), g_ask.heading, &error);
-    if (!g_ask.ticket) Fail(error);
-  } else if (g_ask.ticket) {
+    if (ask->waiting) {
+      ask->waiting = false;
+      float place[3] = {ask->place[0], ask->place[1], ask->place[2]};
+      if (!ask->grounded) {
+        // The floor under the place: a line straight down from a little above it. Not the ground the
+        // game finds from 1,000 m up, which indoors is the roof.
+        const float from[3] = {place[0], place[1] + 1.5f, place[2]};
+        const float to[3] = {place[0], place[1] - 60.0f, place[2]};
+        float hit[3];
+        if (game::Probe(from, to, hit, game::Player(), game::kProbeStanding)) place[1] = hit[1];
+        ask->place[1] = place[1];
+      }
+      std::string error;
+      ask->ticket = spawn::AskPed(ModelKey(ask->model), game::ToGame(place), ask->heading, &error);
+      if (!ask->ticket) {
+        Fail(*ask, error);
+        ask = g_asks.erase(ask);
+        continue;
+      }
+      ++ask;
+      continue;
+    }
     // The ground there loaded: the game waits for it before it puts the ped down.
-    if (g_frame % 10 == 0) game::LoadCollisionAt(g_ask.place);
-    const spawn::Ticket ticket = spawn::Look(g_ask.ticket, true);
+    if (g_frame % 10 == 0) game::LoadCollisionAt(ask->place);
+    const spawn::Ticket ticket = spawn::Look(ask->ticket, true);
     if (ticket.stage == spawn::Stage::kFailed || ticket.stage == spawn::Stage::kNone) {
-      Fail(ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error);
-    } else if (ticket.stage == spawn::Stage::kDone) {
-      Settle(ticket.entity);
-      Actor actor;
-      actor.id = ++g_ids;
-      actor.model = g_ask.model;
-      actor.ped = ticket.entity;
-      actor.heading = g_ask.heading;
-      for (int i = 0; i < 3; ++i) actor.mark[i] = actor.position[i] = g_ask.place[i];
-      actor.there = true;
-      PutOnMark(actor);
-      g_cast.push_back(actor);
-      g_ask = Ask{};
-      g_making.busy = false;
-      g_making.failed = false;
-      g_making.note.clear();
-      g_making.actor = actor.id;
-      g_making.model = actor.model;
-      ++g_making.serial;
-      log::Line("actors: %s is actor %llu (made in %d frames)", actor.model.c_str(),
-                static_cast<unsigned long long>(actor.id), ticket.frames);
+      Fail(*ask, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error);
+      ask = g_asks.erase(ask);
+      continue;
     }
+    if (ticket.stage != spawn::Stage::kDone) {
+      ++ask;
+      continue;
+    }
+    Settle(ticket.entity);
+    Actor actor;
+    actor.id = ++g_ids;
+    actor.model = ask->model;
+    actor.ped = ticket.entity;
+    actor.heading = ask->heading;
+    for (int i = 0; i < 3; ++i) actor.mark[i] = actor.position[i] = ask->place[i];
+    actor.there = true;
+    PutOnMark(actor);
+    g_cast.push_back(actor);
+    log::Line("actors: %s is actor %llu (made in %d frames)", actor.model.c_str(), static_cast<unsigned long long>(actor.id),
+              ticket.frames);
+    Ended(*ask, false, std::string(), actor.id);
+    ask = g_asks.erase(ask);
   }
+  g_making.busy = g_asks.size() >= kAsksAtOnce;
+  g_making.asks = g_asks.size();
 
   std::vector<Order> orders;
   orders.swap(g_orders);
@@ -200,9 +227,9 @@ void Step(float) {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&Step); }
+void Init() { script_tick::AddFrame(&Step, "actors"); }
 
-bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error) {
+bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error, uint64_t* asked) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -212,20 +239,44 @@ bool Make(const std::string& model, const float place[3], float heading, bool gr
     return false;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_making.busy) {
-    *error = "another ped is still being made";
+  if (g_asks.size() >= kAsksAtOnce) {
+    *error = "other peds are still being made";
     return false;
   }
-  g_ask = Ask{};
-  g_ask.waiting = true;
-  g_ask.model = model;
-  for (int i = 0; i < 3; ++i) g_ask.place[i] = place[i];
-  g_ask.heading = heading;
-  g_ask.grounded = grounded;
-  g_making.busy = true;
-  g_making.failed = false;
-  g_making.note.clear();
+  Ask ask;
+  ask.id = ++g_asked;
+  ask.waiting = true;
+  ask.model = model;
+  for (int i = 0; i < 3; ++i) ask.place[i] = place[i];
+  ask.heading = heading;
+  ask.grounded = grounded;
+  g_asks.push_back(ask);
+  g_making.busy = g_asks.size() >= kAsksAtOnce;
+  g_making.asks = g_asks.size();
+  if (asked) *asked = ask.id;
   return true;
+}
+
+bool Outcome(uint64_t ask, Making* out) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (auto it = g_outcomes.begin(); it != g_outcomes.end(); ++it) {
+    if (it->ask != ask) continue;
+    *out = *it;
+    out->busy = g_asks.size() >= kAsksAtOnce;
+    out->asks = g_asks.size();
+    out->can = g_making.can;
+    g_outcomes.erase(it);
+    return true;
+  }
+  return false;
+}
+
+bool Asking(uint64_t ask) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Ask& one : g_asks) {
+    if (one.id == ask) return true;
+  }
+  return false;
 }
 
 Making State() {

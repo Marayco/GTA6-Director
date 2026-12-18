@@ -145,7 +145,7 @@ void Init() {
     }
     log::Line("cast list: %zu ped models listed%s%s", g_kinds.size(), g_problem.empty() ? "" : ": ", g_problem.c_str());
   }
-  script_tick::AddFrame(&Step);
+  script_tick::AddFrame(&Step, "cast list");
 }
 
 std::vector<Kind> All() {

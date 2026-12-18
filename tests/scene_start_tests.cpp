@@ -233,7 +233,20 @@ void AGivenUpSceneIsAskedAgain() {
 
 }  // namespace
 
+// Told as the film played, and the film stopped before the game played it: the world runs until it does, ten seconds of
+// it at most (2026-12-18, three leans held their tasks and stood empty after a stop).
+void AnUnfinishedTellGetsTheWorldsTime() {
+  CHECK(WorldRunsForATell(true, true, false, false, 0));
+  CHECK(WorldRunsForATell(true, true, false, false, kTellRunsMs - 1));
+  CHECK(!WorldRunsForATell(true, true, false, false, kTellRunsMs));
+  CHECK(!WorldRunsForATell(false, true, false, false, 100));   // the world runs anyway
+  CHECK(!WorldRunsForATell(true, true, true, false, 100));     // in it
+  CHECK(!WorldRunsForATell(true, true, false, true, 100));     // it played already
+  CHECK(!WorldRunsForATell(true, false, false, false, 100));   // nothing held: told again by NextSceneStep
+}
+
 int main() {
+  AnUnfinishedTellGetsTheWorldsTime();
   ASceneStartsInPlace();
   ASeatsSceneIsToldAtASeat();
   LyingDownTakesItsTime();

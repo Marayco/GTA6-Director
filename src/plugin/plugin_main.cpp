@@ -137,7 +137,7 @@ DWORD WINAPI Worker(LPVOID) {
     const size_t bound = natives::Scan();
     log::Line("natives: %zu bound", bound);
     keys::Load();
-    script_tick::AddFrame(&LearnStep);
+    script_tick::AddFrame(&LearnStep, "learning");
     cast_list::Init();
     actors::Init();
     vehicles::Init();

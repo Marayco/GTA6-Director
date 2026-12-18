@@ -297,7 +297,7 @@ void Step(float) {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&Step); }
+void Init() { script_tick::AddFrame(&Step, "looks"); }
 
 bool Ready(std::string* why) { return Check(why); }
 

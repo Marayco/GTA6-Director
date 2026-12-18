@@ -662,7 +662,7 @@ void StopInput() {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&FrameStep); }
+void Init() { script_tick::AddFrame(&FrameStep, "the flight and the director"); }
 
 bool Start(std::string* error) {
   std::lock_guard<std::mutex> lock(g_control);

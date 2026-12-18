@@ -759,7 +759,7 @@ void Init() {
   const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(PackedList());
   KnowVehicleSizes(sizes);
   log::Line("vehicles: %zu kinds listed, %zu models with their sizes", g_kinds.size(), sizes.size());
-  script_tick::AddFrame(&Step);
+  script_tick::AddFrame(&Step, "vehicles");
 }
 
 const std::vector<VehicleKind>& Kinds() { return g_kinds; }

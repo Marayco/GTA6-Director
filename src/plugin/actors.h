@@ -28,10 +28,12 @@ struct Actor {
   bool there = false;         // the game still has it
 };
 
-// How the last ask went.
+// How the last ask went (State), or one ask (Outcome).
 struct Making {
   bool can = false;           // the game's scripts run and this build can make peds
-  bool busy = false;
+  bool busy = false;          // as many asks run as are taken at once: Make refuses another
+  size_t asks = 0;            // asks under way
+  uint64_t ask = 0;           // the ask this is the outcome of (Make's `asked`)
   uint64_t serial = 0;        // counts finished asks
   bool failed = false;
   std::string note;
@@ -41,9 +43,17 @@ struct Making {
 
 // Adds the cast's step to the script tick. Before script_tick::Install.
 void Init();
-// Asks for a ped of this model with its feet at `place`. Returns at once: State says how it went.
-// With `grounded` false the ped is put on the ground under the place.
-bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error);
+// Asks for a ped of this model with its feet at `place`. Returns at once: Outcome(`asked`) says how it went once it
+// has ended. With `grounded` false the ped is put on the ground under the place. Several are made at once; false
+// (and why) when as many are under way as the game is given at once.
+bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error,
+          uint64_t* asked = nullptr);
+// How an ask ended, once it has (and only once: it is forgotten then). False while it is under way, and for an ask
+// nobody read for 64 asks after.
+bool Outcome(uint64_t ask, Making* out);
+// Whether an ask is still under way.
+bool Asking(uint64_t ask);
+// The last ask that ended, and whether another is taken now.
 Making State();
 std::vector<Actor> List();
 bool Find(uint64_t id, Actor* out);

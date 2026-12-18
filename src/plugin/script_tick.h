@@ -12,9 +12,13 @@
 // thread that set them, so the thread that calls PLAYER_PED_ID on the most frames is elected and
 // kept; when it stops, another is elected.
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
+
+#include "core/part_costs.h"
 
 namespace gta6d::script_tick {
 
@@ -40,8 +44,27 @@ State Get();
 // True on the script thread, inside a tick.
 bool OnThread();
 
-// A step of every frame, with the seconds since the last one. Added before Install, never removed.
-void AddFrame(void (*step)(float seconds));
+// A step of every frame, with the seconds since the last one. Added before Install, never removed. `name` (a literal)
+// is what its time is shown as (Costs).
+void AddFrame(void (*step)(float seconds), const char* name = "a step");
+
+// What each part of the frame cost (core/part_costs.h), costliest first; Count adds one part's time, from any thread
+// (a part of the director's tick: Timed). ClearCosts starts the table again.
+void Count(const char* name, double ms);
+std::vector<PartCost> Costs();
+void ClearCosts();
+// Counts the time from here to the end of the scope as `name`'s.
+class Timed {
+ public:
+  explicit Timed(const char* name) : name_(name), start_(std::chrono::steady_clock::now()) {}
+  ~Timed() { Count(name_, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count()); }
+  Timed(const Timed&) = delete;
+  Timed& operator=(const Timed&) = delete;
+
+ private:
+  const char* name_;
+  std::chrono::steady_clock::time_point start_;
+};
 
 // Runs `job` inside the next tick and waits for it. False, with the reason, when no tick came in
 // time (the game is loading or paused) or the tick is not installed. Called on the script thread
