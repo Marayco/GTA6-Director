@@ -20,6 +20,10 @@ std::mutex g_mutex;
 std::atomic<bool> g_on{false};   // read without the lock too: a tick reads the game only during a recording
 Played g_played;
 uint64_t g_ticks = 0;
+// The script thread's own: the car whose lift was last measured, and that lift (CarSample::lift).
+natives::Entity g_lift_car;
+uint64_t g_lift_model = 0;
+float g_lift = 0;
 
 double Seconds() {
   static const double frequency = [] {
@@ -145,7 +149,26 @@ void Step(float) {
   car.seconds = now;
   car.car = game::VehicleOf(player);
   const bool car_read = car.car.valid() && game::Origin(car.car, car.place) && game::Turn(car.car, car.turn);
-  if (car_read) car.model = game::ModelOf(car.car);
+  if (car_read) {
+    car.model = game::ModelOf(car.car);
+    // How far its origin rests over the ground, measured here on the script thread: asked of a tick after the
+    // recording, with the film's lock held, the tick waited on that lock and the ask always ran out (1.5 s a car).
+    if (!(car.car == g_lift_car) || car.model != g_lift_model) {
+      g_lift_car = car.car;
+      g_lift_model = car.model;
+      g_lift = 0;
+    }
+    if (g_lift <= 0) {
+      const float down[3] = {car.place[0], car.place[1] - 3.0f, car.place[2]};
+      float hit[3] = {};
+      if (game::Probe(car.place, down, hit, car.car, 1)) {
+        const float found = car.place[1] - hit[1];
+        if (found > 0.15f && found < 1.5f) g_lift = found;   // a car in the air or on a ramp tries again next tick
+      }
+    }
+    car.lift = g_lift;
+  }
+  const uint64_t person_model = body_read ? game::ModelOf(player) : 0;
   // What the game shows, each tick: the first is where the director's camera comes back to, and all of them
   // are the player view.
   game::View view;
@@ -183,6 +206,7 @@ void Step(float) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     ++g_ticks;
+    if (person_model != 0 && g_played.person_model == 0) g_played.person_model = person_model;
     if (body_read) {
       if (body.jumping && (g_played.body.empty() || !g_played.body.back().jumping)) {
         jumped_at = g_played.body.empty() ? 0.0 : now - g_played.body.front().seconds;

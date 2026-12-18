@@ -1,4 +1,6 @@
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -307,7 +309,42 @@ void TheFilmsOwnAreAlwaysThere() {
 
 }  // namespace
 
+// A recording as long as the person's (47 s at 30 samples a second, a winding walk, 7 people and 4 cars around it, the
+// game's view each tick) comes into the film quickly: it is added with the director's lock held, and the editor draws no
+// frame meanwhile (2026-12-18: 1.5 s after each of the person's takes), three such in the film already. Fails if it
+// takes more than 250 ms.
+void ALongRecordingComesInQuickly() {
+  Document doc(GameFilm());
+  Recording recording;
+  recording.seconds = 47.2;
+  for (int i = 0; i <= 47 * 30; ++i) {
+    const double t = i / 30.0;
+    BodySample sample;
+    sample.seconds = t;
+    sample.place = {static_cast<float>(t * 1.4), 2, static_cast<float>(std::sin(t * 0.4) * 6.0)};
+    sample.heading = static_cast<float>(std::cos(t * 0.4));
+    recording.body.push_back(sample);
+    PlayedView view;
+    view.frame = t;
+    view.position[0] = static_cast<float>(t * 1.4 - 3.0);
+    view.position[1] = 3.5f;
+    view.position[2] = sample.place[2] + 1.0f;
+    recording.views.push_back(view);
+  }
+  for (int i = 0; i < 7; ++i) recording.others.push_back(APerson(0.0, 45.0, 4.0f + static_cast<float>(i) * 2.0f));
+  for (int i = 0; i < 4; ++i) recording.others.push_back(ACar(static_cast<double>(i) * 5.0, 30.0, 8.0f + static_cast<float>(i) * 4.0f));
+  // Three recordings in the film before it, as in the person's film.
+  for (int i = 0; i < 3; ++i) AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const auto began = std::chrono::steady_clock::now();
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+  std::printf("a 47 s recording with 11 around it came in in %.1f ms (%zu items in the film)\n", ms, doc.shot().items.size());
+  CHECK(made.item > 0 && made.others.size() >= 11);
+  CHECK(ms < 250.0);
+}
+
 int main() {
+  ALongRecordingComesInQuickly();
   APersonIsPlayedOnFootInOnePiece();
   TheNearestAreKept();
   TheSceneComesWithTheRecording();

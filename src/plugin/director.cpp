@@ -3424,6 +3424,7 @@ constexpr float kSettleSeconds = 0.5f;   // of the world's time for a ped put at
 // `film idle run`: the world runs while the film stands, as it did before 2026-12-17 (core/world_time.h).
 std::atomic<bool> g_idle_world_runs{false};
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
+std::atomic<uint64_t> g_player_model{0};   // the model of the person's character, read each tick (KeepWorld)
 WorldClock g_world_clock;      // the world's own time the director has let run (core/world_time.h)
 
 // While the world stands: it runs `seconds` of its time, in frames of a thirtieth of a second, for something the
@@ -3502,6 +3503,7 @@ void KeepWorld(float seconds) {
   // And not while it sits in one of the film's vehicles: it is the driver the recording had. Nor while it
   // is down: a dying character is the game's (core/own_character.h).
   const natives::Entity player = game::Player();
+  if (player.valid()) g_player_model.store(game::ModelOf(player), std::memory_order_release);
   const bool hide = GhostTheCharacter(g_hide_player, fly::Get().flying, vehicles::IdOf(game::VehicleOf(player)) != 0,
                                       game::Down(player));
   if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
@@ -6913,10 +6915,13 @@ namespace {
 // A recording of the person driving: the vehicle they drove is the film's, standing where the drive
 // began, with the drive on its row. The game's vehicle itself stays in the scene as that one.
 // The model of the person's character, as the cast's list names it.
-std::string PersonModel() {
-  uint64_t key = 0;
-  std::string ignored;
-  script_tick::Run([&] { key = game::ModelOf(game::Player()); }, 1500, &ignored);
+std::string PersonModel(const record::Played& played) {
+  // As the recorder read it, else as KeepWorld reads it each tick. Never asked of a tick here: the film's lock is held
+  // and the director's tick waits on it, so the ask ran out every time (the editor stood 1.5 s after each take) and
+  // the model was always Lucia's.
+  uint64_t key = played.person_model;
+  if (key == 0) key = g_player_model.load(std::memory_order_acquire);
+  if (key == 0) log::Line("take: the character's model was not read: Lucia's is taken");
   std::string model = "player_story000_00";
   for (const cast_list::Kind& kind : cast_list::All()) {
     if (key != 0 && ModelKey(kind.model) == key) model = kind.model;
@@ -7048,25 +7053,18 @@ const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
   return nullptr;
 }
 
-// How far a vehicle's origin rests over the ground: as it was measured for one of the director's, else by
-// a look down from it now.
-float RecordedLift(const natives::Entity& car) {
+// How far a vehicle's origin rests over the ground: as it was measured for one of the director's, else as the
+// recorder measured it (record::CarSample::lift). Never asked of a tick here: the film's lock is held, and the tick
+// waits on it, so the ask always ran out (1.5 s a car, 2026-12-18) and the lift was a guess.
+float RecordedLift(const natives::Entity& car, const std::vector<record::CarSample>& samples) {
   const uint64_t had = vehicles::IdOf(car);
   vehicles::Vehicle known;
-  float lift = had && vehicles::Find(had, &known) ? known.lift : 0.0f;
+  const float lift = had && vehicles::Find(had, &known) ? known.lift : 0.0f;
   if (lift > 0) return lift;
-  float found = 0;
-  std::string ignored;
-  script_tick::Run(
-      [&] {
-        float at[3] = {};
-        if (!game::Origin(car, at)) return;
-        const float down[3] = {at[0], at[1] - 3.0f, at[2]};
-        float hit[3] = {};
-        if (game::Probe(at, down, hit, car, 1)) found = at[1] - hit[1];
-      },
-      1500, &ignored);
-  return found > 0.15f && found < 1.5f ? found : known.floor > 0 ? known.floor : 0.6f;
+  for (const record::CarSample& sample : samples) {
+    if (sample.lift > 0) return sample.lift;
+  }
+  return known.floor > 0 ? known.floor : 0.6f;
 }
 
 // A vehicle's samples as a drive's: the ground under its origin.
@@ -7160,7 +7158,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
     *error = text;
     return 0;
   }
-  const float lift = RecordedLift(car);
+  const float lift = RecordedLift(car, samples);
   Recording recording;
   recording.seconds = played.seconds;
   // How far into the recording the drive began, counted from the first tick the recorder had: with the
@@ -7195,7 +7193,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
                 static_cast<unsigned long long>(theirs.front().model));
       continue;
     }
-    other.lift = RecordedLift(other.car);
+    other.lift = RecordedLift(other.car, theirs);
     RecordedCar recorded;
     recorded.samples = RecordedGround(theirs, other.lift);
     recorded.item = FilmVehicleOf(other.car);
@@ -7214,7 +7212,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
   recording.views = PlayerViewOf(played, first);
   recording.gun = GunOf(played, first);
   RecordedDriver driver;
-  driver.kit = PersonModel();
+  driver.kit = PersonModel(played);
   const Item* stood_in = ActorItem(g_recorded_actor);
   // Never a C Actor, though its person be of the character's model: the recording's outfit would go over its clothes.
   driver.item = stood_in && stood_in->kit == driver.kit && !stood_in->custom ? g_recorded_actor : 0;
@@ -7245,7 +7243,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
 // A recording on foot: an actor of the person's character's model stands where they began, with the walk
 // on its row, which the game walks while the film plays (KeepWalks).
 int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::string* error) {
-  const std::string model = PersonModel();
+  const std::string model = PersonModel(played);
   Recording recording;
   recording.seconds = played.seconds;
   recording.body = played.body;
@@ -7275,7 +7273,12 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::
 }  // namespace
 
 int AddTake(const record::Played& played, std::string* error) {
+  const auto asked = std::chrono::steady_clock::now();
+  const auto ms_since = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+  };
   std::lock_guard<std::mutex> lock(g_mutex);
+  const double waited = ms_since(asked);
   Ensure();
   g_taking = false;
   // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
@@ -7310,8 +7313,10 @@ int AddTake(const record::Played& played, std::string* error) {
   // long as it (core/recording.h). No camera is made of it.
   Recording probe;
   for (const record::CarSample& sample : played.car) probe.car.push_back(BodySample{sample.seconds});
+  const auto add_from = std::chrono::steady_clock::now();
   const int item = IsRecordedDrive(probe) ? AddRecordedDriveLocked(played, &question.name, error)
                                           : AddRecordedWalkLocked(played, &question.name, error);
+  const double add_ms = ms_since(add_from);
   if (!item) return 0;
   question.asking = true;
   question.step = g_doc->last_step();
@@ -7322,8 +7327,11 @@ int AddTake(const record::Played& played, std::string* error) {
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
     fly::Place(played.view.position, angles, played.view.fov);
   }
+  const auto cast_from = std::chrono::steady_clock::now();
   KeepCast();
   Apply();
+  log::Line("take: in the film after %.0f ms (the film's lock %.0f, the take %.0f, the cast %.0f)", ms_since(asked), waited, add_ms,
+            ms_since(cast_from));
   return item;
 }
 

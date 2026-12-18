@@ -24,6 +24,7 @@ struct CarSample {
   uint64_t model = 0;
   float place[3] = {};
   float turn[3] = {};
+  float lift = 0;   // how far its origin was over the ground when the recorder first measured this car; 0 unknown
 };
 
 // One of the others around the person (core/recorded_scene.h): a vehicle someone drove or a person on foot,
@@ -69,7 +70,8 @@ struct GunTick {
 struct Played {
   double seconds = 0;              // from Begin to End, by the clock
   double began = 0;                // the clock at Begin: a sample's seconds less this is how far in it is
-  std::vector<BodySample> body;    // the character with each tick: its feet, the way it faced
+  uint64_t person_model = 0;       // the person's character's model, read on the script thread; 0 unread
+  std::vector<BodySample> body;   // the character with each tick: its feet, the way it faced
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
   bool has_view = false;
   game::View view;                 // what the game showed when it began
