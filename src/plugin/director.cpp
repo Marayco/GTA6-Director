@@ -444,6 +444,8 @@ struct Lease {
   uint32_t scene_told = 0;    // the one the ped was last told to play
   SceneStart scene_start;     // how that one is being started (core/scene_start.h)
   uint32_t scene_refused = 0; // the last one the game took neither way; 0 for none
+  int scene_refused_frame = 0;      // the playhead then, and whether the film ran: it is asked again when that changes
+  bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
   // Told at a seat, the ped is off its mark (its middle is at the seat): where the mark was then,
   // and for how many frames the mark has stood where it is now.
   bool scene_seated = false;
@@ -3039,11 +3041,17 @@ void OffSeat(Lease* lease) {
 // (2026-12-17); given 0.6 s the world stood again first and the game dropped it, tell after tell.
 constexpr float kScenePoseSeconds = 1.2f;
 
+// Said by the editor once (EditorFrame): a scene the game would not start, or none at all.
+std::string g_scene_notice;
+bool g_said_no_scenes = false;   // the whole-game note was given; again only after a scene played
+
 void KeepScenes() {
   if (scenes::All().empty()) return;
   const int frame = g_doc->scene_frame();
+  const bool runs = g_doc->playing() || g_exporting.load(std::memory_order_acquire);
   // The world's time, not the wall's: while the world stands, the game takes no scene and none is given up.
   const uint64_t now = static_cast<uint64_t>(g_world_clock.ms());
+  int wished = 0, refused = 0, played = 0;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
@@ -3093,6 +3101,16 @@ void KeepScenes() {
     // Another scene, or the same one asked for again: it is started anew. Where it plays is its mark, or where a
     // walk left the ped standing, taken once: a scene after it is played there too.
     if (wanted != lease.scene_told) {
+      lease.scene_start = SceneStart{};
+      lease.scene_refused = 0;
+    }
+    // Given up: asked for again once the person moves the mark, plays, stops, or moves the playhead.
+    if (SceneTriedAgain(lease.scene_start.failed && lease.scene_start.scene == wanted, !stands, runs, lease.scene_refused_ran, frame,
+                        lease.scene_refused_frame)) {
+      log::Pass("scene: actor %d: \"%s\" is asked for again (%s)", item_id, scenes::NameOf(wanted).c_str(),
+                !stands                            ? "its mark moved"
+                : runs != lease.scene_refused_ran ? (runs ? "the film plays" : "the film stopped")
+                                                   : "the playhead moved");
       lease.scene_start = SceneStart{};
       lease.scene_refused = 0;
     }
@@ -3161,14 +3179,37 @@ void KeepScenes() {
         scenes::Stop(actor.ped);
         OffSeat(&lease);
         lease.scene_refused = wanted;
+        lease.scene_refused_frame = frame;
+        lease.scene_refused_ran = runs;
         if (lease.scene_hand == wanted) lease.scene_hand = 0;
         log::Line("scenes: the game took \"%s\" neither in place nor at a seat for actor %d", scenes::NameOf(wanted).c_str(), item_id);
         log::Pass("scene: actor %d: the game took \"%s\" neither in place nor at a seat", item_id, scenes::NameOf(wanted).c_str());
+        {
+          const std::string name = scenes::NameOf(wanted);
+          g_scene_notice = "The game did not start \"" + name + "\" on " + item->name + ".";
+          // A scene the game keeps for women (or men) is refused on the other: its name says which.
+          const auto ends = [&](std::string_view tail) { return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0; };
+          if (ends("(Female)")) g_scene_notice += " Its name says it is for women only.";
+          if (ends("(Male)")) g_scene_notice += " Its name says it is for men only.";
+          // A clip of the film is asked for again; one played by hand from the browser is over.
+          if (film) g_scene_notice += " It is asked for again when you move the playhead, play, or move " + item->name + ".";
+        }
         break;
       case SceneStep::Nothing:
         break;
     }
     if (lease.scene_start.settled && !lease.scene_start.failed) g_scene_ways[wanted] = lease.scene_start.way;
+    ++wished;
+    if (lease.scene_start.failed) ++refused;
+    if (lease.scene_start.settled && !lease.scene_start.failed) ++played;
+  }
+  // Every scene of the film refused: the game itself takes none now. On 2026-12-17, hours into a session, it dropped
+  // every scene on every actor 0.67 s after its tell, anywhere in the city; a restart of the game was the only cure.
+  if (played > 0) g_said_no_scenes = false;
+  if (wished >= 2 && refused == wished && !g_said_no_scenes) {
+    g_said_no_scenes = true;
+    g_scene_notice = "The game is starting no scene for any actor. This has happened after a long session, and a "
+                     "restart of the game brought them back (the film comes back with it).";
   }
 }
 
@@ -4531,6 +4572,10 @@ void EditorFrame(void* context) {
   if (!g_kept_notice.empty()) {
     g_ui->Notify(g_kept_notice, 1);
     g_kept_notice.clear();
+  }
+  if (!g_scene_notice.empty()) {
+    g_ui->Notify(g_scene_notice, 2);
+    g_scene_notice.clear();
   }
   g_ui->SetFonts(fonts);
   // Actions asked for by command run here, where the editor runs its own; a take shown in the editor

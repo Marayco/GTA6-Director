@@ -207,6 +207,30 @@ void ASeatHasAHeight() {
   CHECK(!MarkIsOnASeat(4.45f, false, 0.0f));   // nothing found
 }
 
+// 2026-12-17: a game that took no scene at all had every actor's scene given up, and it stayed off. A given-up scene
+// is asked for again when they do something.
+void AGivenUpSceneIsAskedAgain() {
+  // Not given up: nothing to ask again.
+  CHECK(!SceneTriedAgain(false, true, true, false, 10, 200));
+  // Given up and nothing done: left alone (thirty tells run the world for half a minute).
+  CHECK(!SceneTriedAgain(true, false, false, false, 188, 188));
+  CHECK(!SceneTriedAgain(true, false, true, true, 300, 188));   // the film plays on through it
+  // The mark moved, the film started or stopped, or the playhead was moved: again.
+  CHECK(SceneTriedAgain(true, true, false, false, 188, 188));
+  CHECK(SceneTriedAgain(true, false, true, false, 188, 188));
+  CHECK(SceneTriedAgain(true, false, false, true, 400, 188));
+  CHECK(SceneTriedAgain(true, false, false, false, 189, 188));
+  // From its first tell.
+  SceneStart start;
+  CHECK(NextSceneStep(&start, kDance, false, false, true, SceneWay::None, false, 0) == SceneStep::TellInPlace);
+  start.failed = true;
+  start.settled = true;
+  CHECK(NextSceneStep(&start, kDance, false, false, true, SceneWay::None, false, 900) == SceneStep::Nothing);
+  start = SceneStart{};
+  CHECK(NextSceneStep(&start, kDance, false, false, true, SceneWay::None, false, 1000) == SceneStep::TellInPlace);
+  CHECK(start.tells == 1 && !start.failed && !start.straight);
+}
+
 }  // namespace
 
 int main() {
@@ -221,5 +245,6 @@ int main() {
   AnotherSceneBeginsAnew();
   ASceneWaitsForTheMark();
   ASeatHasAHeight();
+  AGivenUpSceneIsAskedAgain();
   return test::Finish("scene_start_tests");
 }

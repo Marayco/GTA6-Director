@@ -167,6 +167,18 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
   return SceneStep::GiveUp;
 }
 
+// A scene given up is asked for again, from its first tell, when the person does something that would show it: the
+// mark moved, the film started or stopped playing, or the playhead was moved while the film stands. Given up for good,
+// it stayed off whatever they did until the playhead left the clip (2026-12-17: after a long session the game took no
+// scene at all, and rebuilding the film did not help; after a restart of the game the same film played them at the
+// first tell). Nothing is asked again by itself:
+// thirty tells run the world for half a minute.
+inline bool SceneTriedAgain(bool failed, bool mark_moved, bool runs_now, bool ran_then, int frame_now, int frame_then) {
+  if (!failed) return false;
+  if (mark_moved || runs_now != ran_then) return true;
+  return !runs_now && frame_now != frame_then;
+}
+
 // A scene's way in (a ped sits down, lies down, takes out its phone) is played when the film plays through the
 // clip's first frames, or the person plays it by hand from the browser. Told anywhere else (the playhead put
 // inside the clip, paused there, played on from its middle) the ped goes straight into the scene: a scene put
