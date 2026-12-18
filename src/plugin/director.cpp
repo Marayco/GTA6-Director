@@ -49,6 +49,7 @@
 #include "core/scene_ease.h"
 #include "core/scene_start.h"
 #include "core/aim_pose.h"
+#include "core/weapon_moves.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
@@ -547,16 +548,14 @@ struct Lease {
   int fight_aim = -1;
   double gun_frame = -1;
   bool dead = false;
-  // Aim at another actor with a weapon in hand (KeepAims, Item::aim_target): the weapon raised at them, never fired.
-  // `aim_told` once the game was told; `aim_quiet` while its shoot rate is 0 (given back before a recording's fight).
-  int aiming_at = 0;
-  bool aim_told = false;
-  bool aim_fired = false;   // IS_PED_SHOOTING the last tick, while it aims
-  int aim_shots = 0;
-  double aim_told_ms = 0;   // the world's clock when the aim was told
-  bool aim_held = false;    // its reach cut, so it holds the aim and never fires
-  bool aim_ready = false;   // told to hold it at the ready (Item::aim_ready), not up
-  bool aim_quiet = false;
+  // A weapon move (KeepAims, core/weapon_moves.h): the one it is in, the clip's start (-1 for one played by hand), told,
+  // the point it aims at; `weapon_hand` the move the animation browser plays on it by hand.
+  WeaponMove weapon_move = WeaponMove::None;
+  WeaponMove weapon_hand = WeaponMove::None;
+  int weapon_clip = -1;
+  bool weapon_told = false;
+  bool weapon_fresh = false;
+  float weapon_point[3] = {};
   // A C Actor's clothes (KeepWardrobe): the film's list put on this ped over its look.
   DressKeep dressed;
   // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
@@ -945,9 +944,9 @@ void KeepCast() {
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
     if (lease.ride != Lease::Ride::None || lease.put_away) continue;
-    // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); aiming at whom the Actor page
-    // has it aim at, where it was put facing them (KeepAims).
-    if (lease.fighting || lease.dead || lease.aim_told) continue;
+    // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
+    // facing what it aims at (KeepAims).
+    if (lease.fighting || lease.dead || lease.weapon_told) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
     if (g_walk_follower.Walking(item.id)) continue;
     const Standing stands = StandingOf(item);
@@ -974,14 +973,10 @@ void KeepCast() {
   }
 }
 
-bool IsLens(uint64_t ped);   // KeepAims' stand-ins at the camera
-bool LensComing();
-
 // A ped no actor has goes out of the game: one the editor asked for and then gave up.
 void DropSpares() {
-  if (!g_makes.empty() || LensComing()) return;
+  if (!g_makes.empty()) return;
   for (const actors::Actor& actor : actors::List()) {
-    if (IsLens(actor.id)) continue;
     bool leased = false;
     for (const auto& [item, lease] : g_leases) leased = leased || lease.actor == actor.id;
     if (!leased) actors::Remove(actor.id);
@@ -2997,6 +2992,9 @@ class GtaHost : public ui::Host {
     now.said = state.said;
     return now;
   }
+  // The browser's ids of the weapon moves: past every scenario's hash.
+  static constexpr uint64_t kWeaponMoveIds = 0x100000000ull;
+  static constexpr uint64_t kWeaponSceneIds = 0x200000000ull;
   // The stage: the game's scenes (plugin/scenes.h). There are no cues of a level here: every scene
   // is in the animation browser, and the Actor page keeps only the button that stops one.
   ui::StageNow StageState() const override {
@@ -3018,8 +3016,22 @@ class GtaHost : public ui::Host {
       ++listing.matching;
       if (listing.shown.size() >= most) continue;
       ui::AnimInfo info;
-      info.id = scene.hash;
+      // A scene listed again in the Weapon folder has an id of its own: the browser tells its rows apart by it.
+      info.id = scene.group == "Weapon" ? kWeaponSceneIds | scene.hash : scene.hash;
       info.name = scene.path;
+      listing.shown.push_back(std::move(info));
+    }
+    // The weapon moves (core/weapon_moves.h), in the Weapon folder beside the game's scenes with a weapon.
+    for (const WeaponMoveInfo& move : WeaponMoves()) {
+      const std::string path = WeaponMovePath(move.move);
+      ++listing.total;
+      if (!ClipMatches(path, filter)) continue;
+      ++listing.matching;
+      if (listing.shown.size() >= most) continue;
+      ui::AnimInfo info;
+      info.id = kWeaponMoveIds + static_cast<uint64_t>(move.move);
+      info.name = path;
+      info.sixtieths = static_cast<int>(std::lround(move.seconds * 60.0f));
       listing.shown.push_back(std::move(info));
     }
     std::sort(listing.shown.begin(), listing.shown.end(),
@@ -3029,6 +3041,15 @@ class GtaHost : public ui::Host {
   // A scene is played where the actor stands.
   int ClipTravels(const std::string&) const override { return 0; }
   void StagePlayClip(uint64_t id, const std::string& path) override {
+    if (const WeaponMove move = WeaponMoveOf(path); move != WeaponMove::None) {
+      for (auto& [item, lease] : g_leases) {
+        if (lease.actor != id) continue;
+        lease.scene_hand = 0;
+        lease.weapon_hand = move;
+        lease.weapon_move = WeaponMove::None;   // asked for again starts it again
+      }
+      return;
+    }
     const uint32_t scene = scenes::HashOf(path);
     for (auto& [item, lease] : g_leases) {
       if (lease.actor != id || !scene) continue;
@@ -3038,13 +3059,16 @@ class GtaHost : public ui::Host {
   }
   bool Performing(uint64_t id) const override {
     for (const auto& [item, lease] : g_leases) {
-      if (lease.actor == id) return lease.scene_hand != 0;
+      if (lease.actor == id) return lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None;
     }
     return false;
   }
   void StageStop(uint64_t id) override {
     for (auto& [item, lease] : g_leases) {
-      if (lease.actor == id) lease.scene_hand = 0;
+      if (lease.actor == id) {
+        lease.scene_hand = 0;
+        lease.weapon_hand = WeaponMove::None;
+      }
     }
   }
 
@@ -3653,12 +3677,6 @@ constexpr int kCombatCanChaseOnFoot = 17;
 constexpr int kCombatDisableFlee = 43;
 constexpr int kCombatUseCover = 102;
 constexpr uint64_t kTaskTurnPedToFaceEntity = 0xEEACAC53A52DC2BFull; // (ped, whom, -1 for good, 0, 0, 0)
-// SET_PED_SHOOT_RATE 0 and 1 did not keep a fighter from firing (2026-12-17: 76 shots in 8 s). SET_COMBAT_FLOAT (as Kerosene's bodyguards set it) and its MaxShootingDistance, CombatFloats 30 in 1.0.2.1 (Kerosene's
-// builds/b1794606036.h, read from the game's executable).
-constexpr uint64_t kSetCombatFloat = 0xBE1267E300BE4B4Eull;   // (ped, id, value)
-constexpr int kCombatMaxShootingDistance = 30;
-constexpr float kShootsAsFarAsUsual = 100.0f;   // Kerosene's bodyguards' reach
-constexpr float kShootsNowhere = 0.01f;
 
 // How much of the world's time an act told while the world stands is let run: the two turn to each other, one falls.
 constexpr float kActPoseSeconds = 1.0f;
@@ -4290,11 +4308,6 @@ void KeepGuns() {
       Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatCanChaseOnFoot).B(false));
       Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatAlwaysFight).B(true));
       Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatDisableFlee).B(true));
-      // An aim of the Actor page held its shots back: a recording's fight fires as the game's fighter does.
-      if (lease.aim_quiet) {
-        Call(kSetCombatFloat, Args().E(actor.ped).I(kCombatMaxShootingDistance).F(kShootsAsFarAsUsual));
-        lease.aim_quiet = false;
-      }
       Call(kTaskCombatPed, Args().E(actor.ped).E(target).U(0).I(0).I(0).I(0));
       lease.fight_told = true;
       log::Line("guns: actor %d fights actor %d (aim %d, frames %d to %d)", item_id, now->target, aim, now->from, now->until);
@@ -4329,110 +4342,50 @@ void KeepGuns() {
   }
 }
 
-// The Actor page's Aim at, with a weapon in hand and another actor or a camera to aim at: the game's fight, from where the
-// film has the actor, its shooting reach cut before its first shot (core/aim_pose.h): the weapon comes up on them and never
-// fires. Not while a recording's gun fights (KeepGuns), nor in a vehicle, an act, a scene,
-// a walk, at the store, or dead.
-//
-// The game's fight raises a weapon only on a person: aimed at a camera, the actor aims at a stand-in, a ghost (unseen, no
-// collision, frozen) of the actor's own model with its chest at the lens (LensStandIn). While the film stands the stand-in goes
-// where the view came to rest and the aim is told again from there: let the world run on for it to follow, the game let the
-// raised weapon sink to the waist, and raised the one at the ready (2026-12-18). While it plays it goes with the view.
-constexpr float kLensChest = 1.35f;     // how far under the lens the stand-in's feet are: the fight aims at the chest
-std::atomic<double> g_aim_up_ms{kAimUpMs};   // core/aim_pose.h; `film aimup <ms>` tries another
-std::atomic<float> g_raise_seconds{kAimRaiseSeconds};   // core/aim_pose.h; `film aimup <ms> <s>` tries another
-struct LensStandIn {
-  uint64_t ask = 0;     // actors::Make's ask while the stand-in is being made
-  uint64_t ped = 0;     // the stand-in (an actors:: id); 0 none yet
-  double retry_ms = 0;  // a refused ask is asked again from then (the machine's clock)
-  bool placed = false;
-  float feet[3] = {};
-};
-std::map<int, LensStandIn> g_lenses;   // by the aiming actor's item
+// Weapon moves (core/weapon_moves.h): what an actor does with the weapon in its hands while the playhead is in a clip
+// "Scenes/Weapon/<move>" of its track, or while the animation browser plays one on it by hand. The game's fight the
+// Actor page's Aim at used to tell made the actor fight the camera, with another animation each time, and drift off
+// its mark. An aim is now the game's aim while
+// going to a place (TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD), sent to where the actor stands, at a point the move gives
+// (what Aim at names, the ground ahead, the sky): no fight, no shot, no step. With its time -1 it never ends (with 0 it
+// ended 3.5 s of the world after the tell, with 20000 after 1.6 s).
+// TASK_RELOAD_WEAPON (0xA94632D29D2D6E90) did nothing on a full magazine, and SET_AMMO_IN_CLIP crashes 1.0.2.1 (Kerosene
+// ammo.cpp): no Reload move until a clip of the game can be played.
+constexpr uint64_t kTaskGoToCoordWhileAimingAtCoord = 0xC7A4753FEECEA54Cull;   // (ped, go to, aim at, blend, radius,
+                                                                                //  time, flags: 0x40 shoots, firing, go-to entity)
+constexpr uint64_t kGetScriptTaskStatus = 0x79CD772A880E4147ull;               // (ped, the task's script id, false): 7 none
+constexpr int kAimWhileGoingTask = 84;   // the script id GO_TO_COORD_WHILE_AIMING_AT_COORD gives its task (1.0.2.1)
+constexpr int kTaskGone = 7;
 
-// Whether `ped` (an actors:: id) is an aim's stand-in, or a stand-in is being made (DropSpares leaves those).
-bool IsLens(uint64_t ped) {
-  for (const auto& [item, lens] : g_lenses) {
-    if (lens.ped == ped) return true;
-  }
-  return false;
-}
-bool LensComing() {
-  for (const auto& [item, lens] : g_lenses) {
-    if (lens.ask != 0) return true;
-  }
-  return false;
-}
-
-// The stand-in for an actor aiming at the camera: made, put where the camera is (where it came to rest while the world
-// stands), its ped once the game has it. `moved` when it was put elsewhere this tick.
-natives::Entity LensFor(int item_id, const Item& item, bool* moved) {
-  *moved = false;
-  LensStandIn& lens = g_lenses[item_id];
-  float at[3] = {};
-  if (g_world_stood && g_view_rest.known) {
-    std::memcpy(at, g_view_rest.rested, sizeof(at));
-  } else {
-    std::memcpy(at, fly::Get().position, sizeof(at));
-  }
-  const float feet[3] = {at[0], at[1] - kLensChest, at[2]};
-  if (lens.ask != 0 && !actors::Asking(lens.ask)) {
-    actors::Making made;
-    if (actors::Outcome(lens.ask, &made) && !made.failed && made.actor != 0) {
-      lens.ped = made.actor;
-      actors::SetGhost(lens.ped, true);
-      log::Line("aims: actor %d's stand-in at the camera is ped %llu", item_id, static_cast<unsigned long long>(lens.ped));
-    } else {
-      lens.retry_ms = ClockMs() + 2000.0;
-      log::Line("aims: actor %d's stand-in at the camera was not made: %s", item_id, made.note.c_str());
-    }
-    lens.ask = 0;
-  }
-  if (lens.ped == 0 && lens.ask == 0 && ClockMs() >= lens.retry_ms) {
-    std::string error;
-    if (!actors::Make(item.kit, feet, 0.0f, false, &error, &lens.ask)) {
-      lens.ask = 0;
-      lens.retry_ms = ClockMs() + 2000.0;
-    }
-  }
-  actors::Actor stand_in;
-  if (lens.ped == 0 || !actors::Find(lens.ped, &stand_in) || !stand_in.there) return natives::Entity{};
-  const float apart = std::hypot(feet[0] - lens.feet[0], feet[1] - lens.feet[1], feet[2] - lens.feet[2]);
-  if (!lens.placed || apart > 0.05f) {
-    actors::Move(lens.ped, feet, 0.0f);
-    std::memcpy(lens.feet, feet, sizeof(lens.feet));
-    *moved = lens.placed;
-    lens.placed = true;
-  }
-  return stand_in.ped;
-}
-
-// The stand-ins no actor aims through any more go out of the game (one still being made, once it is there).
-void DropLenses(const std::vector<int>& used) {
-  for (auto it = g_lenses.begin(); it != g_lenses.end();) {
-    if (std::find(used.begin(), used.end(), it->first) != used.end()) {
-      ++it;
-      continue;
-    }
-    LensStandIn& lens = it->second;
-    if (lens.ask != 0) {
-      if (actors::Asking(lens.ask)) {
-        ++it;
-        continue;
+// The point an actor's move aims at, from where the film has it: Aim at's actor (its chest), vehicle or camera (where the
+// camera rests while the film stands, else where it is), else straight ahead.
+void WeaponPointOf(const Item& item, WeaponMove move, const Standing& stands, float out[3]) {
+  float toward[3] = {};
+  bool has = false;
+  if (item.aim_target > 0 && item.aim_target != item.id) {
+    for (const Item& one : g_doc->shot().items) {
+      if (one.id != item.aim_target) continue;
+      if (one.kind == ItemKind::Actor) {
+        const natives::Entity ped = LivingPed(one.id);
+        has = ped.valid() && ChestOf(ped, toward);
+      } else if (one.kind == ItemKind::Camera) {
+        if (g_world_stood && g_view_rest.known) {
+          std::memcpy(toward, g_view_rest.rested, sizeof(toward));
+        } else {
+          std::memcpy(toward, fly::Get().position, sizeof(toward));
+        }
+        has = true;
       }
-      actors::Making made;
-      if (actors::Outcome(lens.ask, &made) && !made.failed && made.actor != 0) actors::Remove(made.actor);
+      if (!has) has = PlaceOfTarget(one.id, toward);
     }
-    if (lens.ped != 0) actors::Remove(lens.ped);
-    log::Line("aims: actor %d's stand-in at the camera goes", it->first);
-    it = g_lenses.erase(it);
   }
+  WeaponMovePoint(move, stands.place, stands.heading, has ? toward : nullptr, out);
 }
 
 void KeepAims() {
   using natives::Args;
   using natives::Call;
-  std::vector<int> lenses_used;
+  const int frame = g_doc->playhead();
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
@@ -4444,80 +4397,71 @@ void KeepAims() {
       const uint32_t held = HeldAt(item->gun, g_doc->scene_time(), &recorded);
       if (recorded) weapon = held;
     }
-    const Item* aimed = nullptr;
-    if (there && item->aim_target > 0 && item->aim_target != item_id) {
-      for (const Item& one : g_doc->shot().items) {
-        if (one.id == item->aim_target) aimed = &one;
+    // The move: one of the film's clips at the playhead, else one played by hand from the browser.
+    WeaponMove move = WeaponMove::None;
+    int clip_start = -1;
+    if (there) {
+      const int at = WeaponMoveAt(item->clips, frame);
+      if (at >= 0) {
+        move = WeaponMoveOf(item->clips[static_cast<size_t>(at)].label);
+        clip_start = item->clips[static_cast<size_t>(at)].start;
+        lease.weapon_hand = WeaponMove::None;   // the film's clip takes over from one played by hand
+      } else {
+        move = lease.weapon_hand;
       }
     }
     const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
-    const bool free_to_aim = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.fighting &&
-                             lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
-                             !g_walk_follower.Walking(item_id);
-    natives::Entity target;
-    bool lens_moved = false;
-    if (free_to_aim && aimed && aimed->kind == ItemKind::Actor) {
-      target = LivingPed(aimed->id);
-    } else if (free_to_aim && aimed && aimed->kind == ItemKind::Camera) {
-      lenses_used.push_back(item_id);
-      target = LensFor(item_id, *item, &lens_moved);
-    }
-    const bool wanted = target.valid();
-    if (!wanted) {
-      if (lease.aim_told || lease.aiming_at != 0) {
+    const bool free = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.fighting &&
+                      lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
+                      !g_walk_follower.Walking(item_id);
+    if (!free || move == WeaponMove::None) {
+      if (lease.weapon_move != WeaponMove::None) {
         // A scene or a recording's fight told over it has its own task now: left to it.
-        if (there && lease.aim_told && !scene && !lease.fighting) Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
-        log::Line("aims: actor %d no longer aims", item_id);
-        lease.aim_told = false;
-        lease.aiming_at = 0;
+        if (there && !scene && !lease.fighting) Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
+        log::Line("weapon: actor %d is done with \"%s\"", item_id, WeaponMovePath(lease.weapon_move).c_str());
+        lease.weapon_move = WeaponMove::None;
+        lease.weapon_told = false;
         lease.placed = false;   // KeepCast puts it where the film has it
       }
       continue;
     }
-    if (lease.aiming_at != aimed->id || lease.aim_ready != item->aim_ready) {
-      // This tick KeepCast puts it on its place facing them (StandingOf turns it to its Aim at); told the next.
-      lease.aiming_at = aimed->id;
-      lease.aim_ready = item->aim_ready;
-      lease.aim_told = false;
+    if (lease.weapon_move != move || lease.weapon_clip != clip_start) {
+      // A move begins: this tick KeepCast puts it on its place facing what it aims at; told the next.
+      if (lease.weapon_move != WeaponMove::None) Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
+      lease.weapon_move = move;
+      lease.weapon_clip = clip_start;
+      lease.weapon_told = false;
+      lease.weapon_fresh = true;
       lease.placed = false;
       continue;
     }
-    // The camera came to rest elsewhere while the film stands: told again, as the first time.
-    if (lease.aim_told && lens_moved && g_world_stood) lease.aim_told = false;
-    if (lease.aim_told) {
-      game::Freeze(actor.ped, false);   // were it put on its mark again: frozen, it would hold the weapon low
-      if (!lease.aim_held && WorldMs() - lease.aim_told_ms >= g_aim_up_ms.load()) {
-        Call(kSetCombatFloat, Args().E(actor.ped).I(kCombatMaxShootingDistance).F(kShootsNowhere));
-        lease.aim_held = true;
-        log::Line("aims: actor %d holds its aim (%.0f ms of the world after the tell)", item_id, WorldMs() - lease.aim_told_ms);
-      }
-      const bool fired = game::Shooting(actor.ped);
-      if (fired && !lease.aim_fired) log::Line("aims: actor %d fired (shot %d while aiming)", item_id, ++lease.aim_shots);
-      lease.aim_fired = fired;
-      continue;
+    game::Freeze(actor.ped, false);   // were it put on its mark again: frozen, it plays nothing
+    const Standing stands = StandingOf(*item);
+    float point[3] = {};
+    WeaponPointOf(*item, move, stands, point);
+    if (lease.weapon_told) {
+      // Told again when what it aims at moved, or the game took the task from it (KeepCast put it on its mark again).
+      const bool turned = AimTurnBetween(stands.place, lease.weapon_point, point) > kWeaponAimTurn;
+      const bool gone = Call(kGetScriptTaskStatus, Args().E(actor.ped).I(kAimWhileGoingTask).B(false)).Int() == kTaskGone;
+      if (!turned && !gone) continue;
+      if (gone) log::Line("weapon: actor %d's aim was gone: told again", item_id);
     }
-    Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
-    game::Freeze(actor.ped, false);
-    Call(kSetPedCombatMovement, Args().E(actor.ped).I(0));
-    Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatUseCover).B(false));
-    Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatCanCharge).B(false));
-    Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatCanChaseOnFoot).B(false));
-    Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatAlwaysFight).B(true));
-    Call(kSetPedCombatAttributes, Args().E(actor.ped).I(kCombatDisableFlee).B(true));
-    // In its hand first: a fight told with the weapon put away (by a scene before it) stood with empty hands.
-    if (arms::Carries(actor.ped, weapon)) arms::Hold(actor.ped, weapon);
-    Call(kSetCombatFloat, Args().E(actor.ped).I(kCombatMaxShootingDistance).F(kShootsAsFarAsUsual));
-    lease.aim_quiet = true;
-    lease.aim_held = false;
-    lease.aim_told_ms = WorldMs();
-    Call(kTaskCombatPed, Args().E(actor.ped).E(target).U(0).I(0).I(0).I(0));
-    lease.aim_told = true;
-    log::Line("aims: actor %d aims at %s %d (weapon %08X, %s)", item_id, aimed->kind == ItemKind::Camera ? "the camera" : "actor",
-              aimed->id, weapon, item->aim_ready ? "at the ready" : "up");
-    // While the film stands the world runs only as long as the weapon is to come up: run on, the game lowers it.
-    RunTheWorldFor(item->aim_ready ? RaiseSeconds(true) : g_raise_seconds.load(), "an actor raises its weapon to aim");
+    if (lease.weapon_fresh) {
+      Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
+      if (arms::Carries(actor.ped, weapon)) arms::Hold(actor.ped, weapon);
+    }
+    Call(kTaskGoToCoordWhileAimingAtCoord, Args().E(actor.ped).V(game::ToGame(stands.place)).V(game::ToGame(point))
+                                               .F(1.0f).F(0.0f).I(-1).I(0).U(0).E(natives::Entity{}));
+    std::memcpy(lease.weapon_point, point, sizeof(point));
+    if (!lease.weapon_told) {
+      log::Line("weapon: actor %d: \"%s\" at (%.2f, %.2f, %.2f), weapon %08X", item_id, WeaponMovePath(move).c_str(), point[0],
+                point[1], point[2], weapon);
+    }
+    lease.weapon_told = true;
+    // While the film stands the world runs as long as the weapon takes to come up.
+    if (lease.weapon_fresh) RunTheWorldFor(kWeaponRaiseSeconds, "an actor raises its weapon");
+    lease.weapon_fresh = false;
   }
-  DropLenses(lenses_used);
 }
 
 // How far apart two places are along the ground, metres.
@@ -6706,7 +6650,6 @@ void Shutdown() {
   if (g_kept_thread.joinable()) g_kept_thread.join();
   g_leases.clear();
   g_makes.clear();
-  g_lenses.clear();   // their peds go with the rest of the cast (actors::RemoveAllNow)
   g_store = StoreTrip{};
   g_dressed.clear();   // the wardrobe drops its own on Shutdown
   g_dress_remakes.clear();
@@ -7879,6 +7822,19 @@ const Scene* FindScene(const std::string& words) {
   return nullptr;
 }
 
+// A weapon move named by its path or its title ("Scenes/Weapon/Low Ready", "low ready"); None for other words.
+WeaponMove WeaponMoveNamed(const std::string& words) {
+  const auto lower = [](std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const std::string wanted = lower(words);
+  for (const WeaponMoveInfo& info : WeaponMoves()) {
+    if (wanted == lower(info.title) || wanted == lower(WeaponMovePath(info.move))) return info.move;
+  }
+  return WeaponMove::None;
+}
+
 bool PlayScene(int item, const std::string& words, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
@@ -7889,6 +7845,13 @@ bool PlayScene(int item, const std::string& words, std::string* error) {
   }
   if (words == "off") {
     lease->second.scene_hand = 0;
+    lease->second.weapon_hand = WeaponMove::None;
+    return true;
+  }
+  if (const WeaponMove move = WeaponMoveNamed(words); move != WeaponMove::None) {
+    lease->second.scene_hand = 0;
+    lease->second.weapon_hand = move;
+    lease->second.weapon_move = WeaponMove::None;   // asked for again starts it again
     return true;
   }
   const Scene* scene = FindScene(words);
@@ -7909,8 +7872,9 @@ bool AddSceneClip(int item, int start, int frames, const std::string& words, std
     *error = "the film has no actor " + std::to_string(item);
     return false;
   }
-  const Scene* scene = FindScene(words);
-  if (!scene) {
+  const WeaponMove move = WeaponMoveNamed(words);
+  const Scene* scene = move == WeaponMove::None ? FindScene(words) : nullptr;
+  if (!scene && move == WeaponMove::None) {
     *error = "no scene of that name";
     return false;
   }
@@ -7922,7 +7886,7 @@ bool AddSceneClip(int item, int start, int frames, const std::string& words, std
     Clip clip;
     clip.start = start;
     clip.length = frames;
-    clip.label = scene->path;
+    clip.label = scene ? scene->path : WeaponMovePath(move);
     edit->clips.push_back(clip);
     std::sort(edit->clips.begin(), edit->clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
   }
@@ -8062,7 +8026,7 @@ bool MoveActor(int item, const float place[3], const float* degrees, std::string
   return true;
 }
 
-bool SetAimTarget(int item, int target, int ready, std::string* error) {
+bool SetAimTarget(int item, int target, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
   if (!ActorItem(item)) {
@@ -8082,15 +8046,9 @@ bool SetAimTarget(int item, int target, int ready, std::string* error) {
   if (Item* edit = g_doc->EditItem(item, "Aim at")) {
     edit->aim_target = target;
     edit->aim_has_point = false;
-    if (ready >= 0) edit->aim_ready = ready == 1;
   }
   KeepCast();
   return true;
-}
-
-void SetAimUpMs(double ms, float raise_seconds) {
-  g_aim_up_ms.store(ms);
-  if (raise_seconds > 0) g_raise_seconds.store(raise_seconds);
 }
 
 bool SetHidden(int item, bool hidden, std::string* error) {

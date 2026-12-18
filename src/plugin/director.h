@@ -214,11 +214,9 @@ std::vector<ui::ActorInfo> Actors();
 int AddActor(const std::string& model, const float place[3], float degrees, std::string* error);
 bool MoveActor(int item, const float place[3], const float* degrees, std::string* error);
 // The Actor page's Aim at: another actor, a vehicle or a camera of the shot; 0 for none. One undo step.
-bool SetAimTarget(int item, int target, int ready, std::string* error);   // ready: 1 at the ready, 0 up, -1 as it was
+bool SetAimTarget(int item, int target, std::string* error);
 // The track's eye: an item hidden in the picture (it stays in the film). One undo step.
 bool SetHidden(int item, bool hidden, std::string* error);
-// The world's time from an aim's tell to the cut of its reach (core/aim_pose.h kAimUpMs), for trying.
-void SetAimUpMs(double ms, float raise_seconds);
 bool RemoveActor(int item, std::string* error);
 // By command: the film's actor `item` gets a walk from `start` (a frame) through the points, as drawn
 // with the walk tool; its walks are settled as the editor settles them. And all its walks go.

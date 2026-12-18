@@ -11,6 +11,7 @@
 #include "core/act_clips.h"
 #include "core/anim_names.h"
 #include "core/performance.h"
+#include "core/weapon_moves.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
 
@@ -107,7 +108,7 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
   // it starts and when it ends, and there is no speed, direction or moment of it to choose.
   if (IsScenePath(clip.label) || IsActPath(clip.label)) {
     Section("Timing", false);
-    const bool eases = IsScenePath(clip.label) && host_->EasesScenes();
+    const bool eases = IsScenePath(clip.label) && !IsWeaponMovePath(clip.label) && host_->EasesScenes();
     // A scene's ease (core/scene_ease.h): off, a cut into its pose and out of it; on, the game's own way in played
     // before the clip and its way out after it, drawn as ramps on its bar.
     if (eases) {

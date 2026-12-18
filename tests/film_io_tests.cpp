@@ -1046,7 +1046,6 @@ void TestActorAimTargetRoundTrip() {
   const int cam_id = shot.items.front().id;
   Item a = NewItem(3, ItemKind::Actor, "Actor 1");
   a.aim_target = cam_id;  // Camera 1
-  a.aim_ready = true;     // held at the ready, not up at the shoulder
   Item b = NewItem(4, ItemKind::Actor, "Actor 2");
   b.aim_has_point = true;
   b.aim_point[0] = 10.0f;
@@ -1066,11 +1065,8 @@ void TestActorAimTargetRoundTrip() {
       if (one.id == id) return &one;
     return nullptr;
   };
-  CHECK(find(3) && find(3)->aim_target == cam_id && !find(3)->aim_has_point && find(3)->aim_ready);
+  CHECK(find(3) && find(3)->aim_target == cam_id && !find(3)->aim_has_point);
   CHECK(find(4) && find(4)->aim_target == 0 && find(4)->aim_has_point && std::fabs(find(4)->aim_point[2] - (-5.0f)) < 1e-4f);
-  CHECK(find(4) && !find(4)->aim_ready);
-  // Only an actor held at the ready writes it: a film without one is written as before.
-  CHECK(FilmToText(GameFilm()).find("aim_ready") == std::string::npos);
   CHECK(find(5) && find(5)->aim_target == 0);
 }
 

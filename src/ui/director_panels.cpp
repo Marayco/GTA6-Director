@@ -17,6 +17,7 @@
 #include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/timeline_snap.h"
+#include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
@@ -96,12 +97,6 @@ const Choice kRigs[] = {
 };
 constexpr int kRigChoices = sizeof(kRigs) / sizeof(kRigs[0]);
 
-// How an actor holds its weapon on what it aims at (Item::aim_ready).
-const Choice kStances[] = {
-    {0.0f, "Aim", "Up at the shoulder, on the target, while the film stands"},
-    {1.0f, "Ready", "Across the body in both hands, turned to the target"},
-};
-constexpr int kStanceChoices = sizeof(kStances) / sizeof(kStances[0]);
 static_assert(kRigChoices == kCameraRigCount, "one choice for each rig");
 
 const char* EaseLabel(KeyEase ease) {
@@ -2256,8 +2251,8 @@ void DirectorUi::DrawActorPage() {
     if (aim_options.size() > 1) {
       int chosen_target = aim_item->aim_target;
       if (DropdownField("aim-at", "Aim at", aim_options, aim_item->aim_target,
-                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand and an actor or a camera "
-                            "chosen, " + name + " holds it on them without firing; while the film plays the game lowers it to the ready",
+                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand, its Aim clips point "
+                            "the weapon at them",
                         &chosen_target)) {
         Item* edit = doc_->EditItem(id, "Aim actor");
         edit->aim_target = chosen_target;
@@ -2265,19 +2260,40 @@ void DirectorUi::DrawActorPage() {
         host_->MarksChanged();
       }
     }
-    // With a weapon in hand and someone or a camera to hold it on: up at the shoulder, or at the ready.
-    const Item* aimed = nullptr;
-    for (const Item& one : doc_->shot().items) {
-      if (one.id == aim_item->aim_target) aimed = &one;
-    }
+    // With a weapon in hand: what it does with it, as clips on its track (core/weapon_moves.h).
     const bool armed = !aim_item->weapon.empty() && aim_item->weapon != kUnarmed;
-    if (armed && aimed && (aimed->kind == ItemKind::Actor || aimed->kind == ItemKind::Camera)) {
-      const int stance = ChoiceField("Stance", kStances, kStanceChoices, aim_item->aim_ready ? 1.0f : 0.0f);
-      if (stance >= 0 && (stance == 1) != aim_item->aim_ready) {
-        Item* edit = doc_->EditItem(id, "Weapon stance");
-        edit->aim_ready = stance == 1;
-        host_->MarksChanged();
+    if (armed) {
+      const std::vector<WeaponMoveInfo>& moves = WeaponMoves();
+      std::vector<Choice> choices;
+      for (size_t i = 0; i < moves.size(); ++i) choices.push_back({static_cast<float>(i), moves[i].title, moves[i].about});
+      const int move_at = WeaponMoveAt(aim_item->clips, doc_->playhead());
+      const WeaponMove now = move_at >= 0 ? WeaponMoveOf(aim_item->clips[static_cast<size_t>(move_at)].label) : WeaponMove::None;
+      float move_shown = -1.0f;
+      for (size_t i = 0; i < moves.size(); ++i) {
+        if (moves[i].move == now) move_shown = static_cast<float>(i);
       }
+      const int picked = ChoiceField("Weapon move", choices.data(), static_cast<int>(choices.size()), move_shown);
+      if (picked >= 0 && picked < static_cast<int>(moves.size())) {
+        const WeaponMoveInfo& move = moves[static_cast<size_t>(picked)];
+        if (move_at >= 0) {
+          if (move.move != now) {
+            if (Item* edit = doc_->EditItem(id, "Weapon move")) edit->clips[static_cast<size_t>(move_at)].label = WeaponMovePath(move.move);
+          }
+        } else {
+          StageCue cue;
+          cue.name = WeaponMovePath(move.move);
+          cue.seconds = move.seconds;
+          cue.loops = false;
+          AddClip(id, cue);
+        }
+      }
+      const ImVec2 note_at = ImGui::GetCursorScreenPos();
+      const std::string note = move_at >= 0 ? "The playhead is in " + name + "'s " + WeaponMoveInfoOf(now)->title +
+                                             " clip: another choice changes it. Move and trim it on the timeline."
+                                       : "A choice puts it on " + name + "'s track at the playhead, as a clip to move and trim. " +
+                                             "Aim at says what an aim points at.";
+      Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_, note.c_str());
+      ImGui::Dummy(ImVec2(row_width_, px(6)));
     }
   }
   DrawAnimations();

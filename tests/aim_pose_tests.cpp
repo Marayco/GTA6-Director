@@ -1,4 +1,4 @@
-// An actor turned to what it aims at, its aim held before the fight's first shot (core/aim_pose.h), and the world's time
+// An actor turned to what it aims at (core/aim_pose.h), and the world's time
 // a scene told while the world stands is given (core/scene_start.h WorldForATell).
 
 #include <cmath>
@@ -42,26 +42,6 @@ void TooNearToTurn() {
   CHECK(!FacingStep(at, near_one, &heading) && heading == 1.0f);
 }
 
-// The fight is told with its reach and held 0.3 s of the world later: a pistol's first shot came 1.6 s after the tell, an
-// assault rifle's told again right after its aim was taken off 0.59 s after (2026-12-18: held at 1 s it fired 4 shots).
-void TheAimIsHeldBeforeItsFirstShot() {
-  CHECK(!AimToBeHeld(5000.0, 5000.0));
-  CHECK(!AimToBeHeld(5000.0, 5349.0));
-  CHECK(AimToBeHeld(5000.0, 5350.0));
-  CHECK(kAimUpMs < 590.0);
-  CHECK(kAimUpMs >= 300.0);   // the weapon was seen raised when held at 0.3 s
-}
-
-// While the film stands the world runs for the aim only as long as the weapon is up: run on, the game lowers it to the
-// ready (2026-12-18: up when stopped at 0.4 to 0.7 s, at the ready after 2 s). The reach is cut before the world stops.
-void AnAimStopsTheWorldWithTheWeaponUp() {
-  CHECK(RaiseSeconds(false) == kAimRaiseSeconds);
-  CHECK(RaiseSeconds(true) == kReadySeconds);
-  CHECK(kAimRaiseSeconds * 1000.0 > kAimUpMs);
-  CHECK(kAimRaiseSeconds >= 0.4f && kAimRaiseSeconds <= 0.7f);
-  CHECK(kReadySeconds >= 2.0f);
-}
-
 // 2026-12-17: "Check Map" played by hand on a paused film had 1.2 s of the world, and the C Actor stood with the map
 // half out like a newspaper, every scene after it cut off. Played by hand with its way in, the whole way in runs.
 void AHandSceneGoesAllTheWayIn() {
@@ -76,8 +56,6 @@ void AHandSceneGoesAllTheWayIn() {
 int main() {
   ItFacesWhatItAimsAt();
   TooNearToTurn();
-  TheAimIsHeldBeforeItsFirstShot();
-  AnAimStopsTheWorldWithTheWeaponUp();
   AHandSceneGoesAllTheWayIn();
   return test::Finish("aim_pose_tests");
 }

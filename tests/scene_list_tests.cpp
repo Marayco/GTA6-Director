@@ -87,12 +87,22 @@ void TestTheShippedList() {
   const std::vector<Scene> scenes = ParseScenes(all);
   CHECK(scenes.size() > 1000);
   CHECK(scenes.size() == lines);
+  // A hash twice only in the Weapon folder: the game's scenes with a weapon, listed again beside the weapon moves.
   std::set<uint32_t> hashes;
+  size_t weapon = 0;
   for (const Scene& scene : scenes) {
-    hashes.insert(scene.hash);
     CHECK(IsScenePath(scene.path) && ClipFolder(scene.path) == scene.group);
+    if (scene.group == "Weapon") {
+      ++weapon;
+    } else {
+      hashes.insert(scene.hash);
+    }
   }
-  CHECK(hashes.size() == scenes.size());
+  CHECK(hashes.size() == scenes.size() - weapon);
+  CHECK(weapon >= 7);
+  for (const Scene& scene : scenes) {
+    if (scene.group == "Weapon") CHECK(hashes.count(scene.hash) == 1);
+  }
   // Each chip the browser offers for scenes finds some of them, and none finds them all.
   for (const std::string& chip : SceneChips()) {
     size_t found = 0;

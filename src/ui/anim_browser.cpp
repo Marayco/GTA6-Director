@@ -11,6 +11,7 @@
 #include "core/act_clips.h"
 #include "core/anim_names.h"
 #include "core/clip_fit.h"
+#include "core/weapon_moves.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -217,7 +218,8 @@ void DirectorUi::PutClipOnTimeline(const AnimInfo& clip, int start) {
   // in and a little of it, and is made as long as it should be on the timeline.
   if (cue.seconds <= 0 && IsScenePath(clip.name)) cue.seconds = kSceneSeconds;
   // It lasts until the actor's next clip or the film's end, and grows with the film (Clip::to_end).
-  cue.to_end = IsScenePath(clip.name);
+  // A weapon move (core/weapon_moves.h) is as long as it was asked for: a spot on the timeline to move and trim.
+  cue.to_end = IsScenePath(clip.name) && !IsWeaponMovePath(clip.name);
   cue.loops = ClipLoops(clip.name);
   AddClip(actor->id, cue, start);
 }

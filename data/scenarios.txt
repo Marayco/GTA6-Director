@@ -1427,3 +1427,11 @@ Animals|0x78D7B3A9|Animals Reptile scenario 78D7B3A9
 Animals|0xA23E1E6E|Animals Reptile scenario A23E1E6E
 Animals|0xA70A9FBA|Animals Reptile scenario A70A9FBA
 Animals|0xEA0F719A|Animals Reptile scenario EA0F719A
+# The game's scenes with a weapon, again in a folder of their own beside the weapon moves (core/weapon_moves.h).
+Weapon|0x8FB274F4|Guard Rifle (Male)
+Weapon|0x2705AAFA|Guard Rifle Bored (Male)
+Weapon|0x002EFCE3|Patrol Military (Male)
+Weapon|0x797321EB|Police Guard (Female, Male)
+Weapon|0x7D0BA167|Chair Guard Rifle (Male)
+Weapon|0xE514302F|Chair Guard Rifle Bored (Male)
+Weapon|0x34A2ABE4|Sit Chair Clean Rifle (Male)
