@@ -46,6 +46,30 @@ inline float LightBrightOfPower(float power) {
   return std::clamp(std::log10(power / kLightPowerLeast) / 4.0f, 0.0f, 1.0f);
 }
 
+// One track follows the active lens. Ordinary switch keys keep each flash editable and frame accurate.
+inline void CameraLightCue(Item& light, int frame, int fps, int length, bool flash) {
+  const auto put = [&](int at, bool on) {
+    const auto key = std::lower_bound(light.keys.begin(), light.keys.end(), at);
+    const auto index = key - light.keys.begin();
+    light.switches.resize(light.keys.size(), 1);
+    if (key != light.keys.end() && *key == at) {
+      light.switches[static_cast<size_t>(index)] = on;
+    } else {
+      light.keys.insert(key, at);
+      light.switches.insert(light.switches.begin() + index, on);
+    }
+  };
+  if (!flash) {
+    put(frame, LightAt(light, frame) != 1);
+    return;
+  }
+  put(frame, true);
+  const int end = frame + std::max(1, static_cast<int>(std::lround(fps * 0.12)));
+  // Never overwrite a nearby cue or extend the shot when flashing on its last frame.
+  const auto next = std::upper_bound(light.keys.begin(), light.keys.end(), frame);
+  if (end < length && (next == light.keys.end() || *next > end)) put(end, false);
+}
+
 // The colours a light is offered in: lamps a film set has, and gels.
 struct LightColour {
   const char* name;

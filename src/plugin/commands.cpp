@@ -40,6 +40,7 @@
 #include "plugin/game.h"
 #include "plugin/game_window.h"
 #include "plugin/game_image.h"
+#include "plugin/upscale_tap.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -2560,6 +2561,82 @@ bool SafeName(const std::string& name) {
   return true;
 }
 
+// tap on | off | state: the game's upscaler call watched (plugin/upscale_tap.h): what it carries, nothing changed.
+std::string TapCommand(const Tokens& t) {
+  const std::string usage = "usage: tap on [ngx|xess] | off | state";
+  if (t.size() < 2 || t.size() > 3) return protocol::Error(usage);
+  if (t[1] == "on") {
+    std::string error;
+    if (!upscale_tap::Install(t.size() == 3 ? t[2] : "ngx", &error)) return protocol::Error(error);
+  } else if (t[1] == "off") {
+    if (!upscale_tap::Remove()) return protocol::Error("the call could not be given back cleanly (see the log)");
+  } else if (t[1] != "state") {
+    return protocol::Error(usage);
+  }
+  const upscale_tap::State s = upscale_tap::Get();
+  const auto resource = [](const upscale_tap::Resource& r) {
+    char text[256];
+    std::snprintf(text, sizeof(text), "{\"pointer\":\"0x%llx\",\"table\":\"0x%llx\",\"module\":\"%s\",\"type\":%u,\"format\":%u,\"size\":[%u,%u],\"state\":%u}",
+                  static_cast<unsigned long long>(r.pointer), static_cast<unsigned long long>(r.table), r.table_module.c_str(),
+                  r.type, r.format, r.width, r.height, r.state);
+    return std::string(text);
+  };
+  const float numbers[6] = {s.near_plane, s.far_plane, s.fov, s.meters, s.pre_exposure, s.frame_ms};
+  char list[64];
+  std::snprintf(list, sizeof(list), "\"0x%llx\"", static_cast<unsigned long long>(s.command_list));
+  return Reply()
+      .Bool("ok", true)
+      .Bool("on", s.on)
+      .Str("problem", s.problem)
+      .U64("calls", s.calls)
+      .U64("upscales", s.upscales)
+      .U64("last_type", s.last_type)
+      .Bool("readable", s.readable)
+      .Raw("render", "[" + std::to_string(s.render_width) + "," + std::to_string(s.render_height) + "]")
+      .Raw("upscale", "[" + std::to_string(s.upscale_width) + "," + std::to_string(s.upscale_height) + "]")
+      .Raw("jitter", Floats(s.jitter, 2))
+      .Raw("near_far_fov_meters_exposure_ms", Floats(numbers, 6))
+      .Bool("reset", s.reset)
+      .U64("flags", s.flags)
+      .Raw("command_list", list)
+      .Str("command_list_module", s.command_list_module)
+      .Raw("color", resource(s.color))
+      .Raw("depth", resource(s.depth))
+      .Raw("motion", resource(s.motion))
+      .Raw("output", resource(s.output))
+      .Done();
+}
+
+// prop state | list | fit <prop> right|left <bone> ox oy oz rx ry rz | fit <prop> right|left off: the film's props in
+// the game (plugin/props.h), the props a hand can hold, and a hand's fit tried until the plugin goes.
+std::string PropCommand(const Tokens& t) {
+  const std::string usage = "usage: prop state | places | list | fit <prop> right|left <bone> <ox> <oy> <oz> <rx> <ry> <rz> | fit <prop> right|left off";
+  if (t.size() == 2 && t[1] == "state") return props::State();
+  if (t.size() == 2 && t[1] == "places") {
+    std::string out, error;
+    if (!script_tick::Run([&] { out = props::State(true); }, kTickWaitMs, &error)) return protocol::Error(error);
+    return out;
+  }
+  if (t.size() == 2 && t[1] == "list") {
+    std::string list;
+    for (const HandProp& prop : HandProps()) list += std::string(list.empty() ? "" : " ") + prop.key;
+    return Reply().Bool("ok", true).Str("props", list).Done();
+  }
+  if (t.size() >= 5 && t[1] == "fit" && (t[3] == "right" || t[3] == "left")) {
+    if (!FindHandProp(t[2])) return protocol::Error("no prop \"" + t[2] + "\"");
+    const float none[3] = {};
+    if (t.size() == 5 && t[4] == "off") {
+      director::TryFit(t[2], t[3] == "left", std::string(), none, none);
+      return props::State();
+    }
+    float numbers[6] = {};
+    if (t.size() != 11 || !ParseFloats(t, 5, numbers, 6)) return protocol::Error(usage);
+    director::TryFit(t[2], t[3] == "left", t[4], numbers, numbers + 3);
+    return props::State();
+  }
+  return protocol::Error(usage);
+}
+
 // frame stats | frame save <name> [editor]: the next frame the game presents, measured, or as a PNG
 // in the "shots" folder next to the plugin: the game's own picture, with "editor" the picture with
 // the editor drawn over it. Only the game's frame is read: never the screen.
@@ -3699,6 +3776,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "input") return InputCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "prop") return PropCommand(t);
+  if (name == "tap") return TapCommand(t);
   if (name == "cast") return CastCommand(t);
   if (name == "dress") return DressCommand(t);
   if (name == "store") return StoreCommand(t);

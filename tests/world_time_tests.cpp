@@ -41,6 +41,12 @@ void TestAPreviewRunsTheWorldWhileTheFilmStands() {
   WorldWants held = idle_runs;
   held.held = true;
   CHECK(WorldStandsFor(held));
+  held.audition = true;
+  CHECK(!WorldStandsFor(held));
+  held.frozen = true;
+  CHECK(!WorldStandsFor(held));
+  held.exporting = true;
+  CHECK(WorldStandsFor(held));
   WorldWants scrubbed = preview;
   scrubbed.scrubbing = true;
   CHECK(WorldStandsFor(scrubbed));

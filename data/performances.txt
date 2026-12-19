@@ -2722,6 +2722,25 @@ Gestures/Yes and no|Shake the head, frustrated (street, Man) 3|gameplay@gestures
 Gestures/Yes and no|Shake the head, frustrated (street, Woman) 1|gameplay@gestures@amb@female@street@shover@standing|shov_frustr_headshake_001|5.833|
 Gestures/Yes and no|Shake the head, frustrated (street, Woman) 2|gameplay@gestures@amb@female@street@shover@standing|shov_frustr_headshake_002|4.300|
 Gestures/Yes and no|Shake the head, in front, both hands (Woman) 4|gameplay@gestures@amb@female@common@standing|f_headshake_punct_frontmid_lr_004|3.733|
+Guns/Carry|Carry by the hip|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_hip@rh@idle|idle|7.167|rifle shotgun sniper heavy loop
+Guns/Carry|Compact SMG held low|gameplay@ai_combat@gang_m@smg_compact@base@standing@hold@idle@stance_lw@rh_2h|idle_v01|8.267|smg loop
+Guns/Carry|Cradle the rifle|gameplay@ai_combat@amb_m@longarm@base@standing@hold@idle@stance_lw@rh_2h|idle_v01|7.533|rifle loop
+Guns/Carry|High across the chest|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@2h_carry_high@rh@idle|idle|12.033|rifle shotgun sniper heavy loop
+Guns/Carry|Micro SMG at the side|gameplay@ai_combat@gang_m@smg_micro@base@standing@hold@idle@stance_rw@rh_1h|idle_v01|4.567|smg loop
+Guns/Carry|Muzzle down at the side|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_trso_stok_up@rh@idle|idle|17.100|rifle smg shotgun sniper heavy loop
+Guns/Carry|On back, pistol raised|scripted@non_interactive_events@selfie@regular@ground@laying_back@m|action_ped_00|9.167|pistol revolver
+Guns/Carry|One hand out front|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@water_wading@1h_shldr_mid_top_horizontal@rh@idle|idle|4.300|smg sniper loop
+Guns/Carry|Out to the side|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@water_wading@1h_shldr_mid_bottom_horizontal@rh@idle|idle|4.300|rifle shotgun loop
+Guns/Carry|Over the shoulder|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_lo@rh@idle|idle|5.233|rifle sniper loop
+Guns/Carry|Pistol by the thigh|gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@1h_hip@rh@idle|idle|4.667|pistol loop
+Guns/Carry|Raise overhead, one hand|gameplay@gestures@amb@male@neutral@standing|mnu_pos_cheer_fronthigh_r_003|3.800|gun
+Guns/Carry|Relaxed low hold|gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@2h_front_low@rh@idle|idle|7.067|pistol revolver loop
+Guns/Carry|Rest against the hip|gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@1h_hip_front@rh@idle|idle|7.233|pistol revolver loop
+Guns/Carry|Shotgun across the waist|gameplay@ai_combat@gang_m@shotgun@base@standing@hold@idle@stance_lw@rh_2h|idle_v01|7.533|shotgun loop
+Guns/Carry|Shoulder carry|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_hi@rh@idle|idle|7.900|sniper loop
+Guns/Carry|Tucked in at the waist|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_retention@rh@idle|idle|11.433|rifle smg loop
+Guns/Carry|Two hands at the chest|gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@2h_front_high@rh@idle|idle|4.967|pistol revolver loop
+Guns/Carry|Upright beside the face|gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_higher@rh@idle|idle|7.900|gun loop
 Guns/Draw and put away|Discard (discard normal crouch)|gameplay@inventory@weapons@discard@normal@crouch@lwide@2h_shldr@rh@bk_r@gentle@right@lg|discard|3.467|
 Guns/Draw and put away|Discard (discard normal crouch) (2)|gameplay@inventory@weapons@discard@normal@crouch@lwide@rh_gentle@right@rpg@2h_shldr|discard|3.733|
 Guns/Draw and put away|Unholster (equip normal stand)|gameplay@inventory@weapons@equip@normal@stand@cover@lwide@1h_lo@hg@rh@back@lg@front_top_hrzntl@bk_r@to_2h_trso_stck_up|unholster|5.200|

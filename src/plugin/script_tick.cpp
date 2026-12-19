@@ -12,6 +12,7 @@
 #include "core/thread_choice.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/lights.h"
 #include "plugin/natives.h"
 #include "kinhook/core/types.hpp"
 #include "kinhook/hooks/hook_engine.hpp"
@@ -134,7 +135,12 @@ void Tick() {
   const int64_t frame = CallInt(g_frame_count);
   if (frame == g_last_frame) return;
   const int64_t thread = CallInt(g_this_thread);
-  if (thread <= 0 || !Elected(frame, thread)) return;
+  if (thread <= 0) return;
+  if (!Elected(frame, thread)) {
+    // The flow script misses frames. One-frame lights must still be submitted on those frames.
+    if (g_chosen >= 0) lights::DrawOnce(frame);
+    return;
+  }
   g_last_frame = frame;
 
   LARGE_INTEGER now;
@@ -156,6 +162,7 @@ void Tick() {
       Timed timed(step.name);
       step.step(seconds);
     }
+    lights::DrawOnce(frame);
     RunJobs();
   }
   g_tick_thread.store(0);

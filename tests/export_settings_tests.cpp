@@ -461,7 +461,33 @@ void FramesOfSeveralAndMotionBlur() {
 
 }  // namespace
 
+void DeliveryDimensionsAndRate() {
+  ExportSettings settings;
+  settings.width = 3840;
+  settings.height = 2160;
+  settings.fps = 120;
+  settings.folder = "D:\\Video Exports";
+  auto plan = PlanExport(settings, Source());
+  CHECK(plan.ok && plan.width == 3840 && plan.height == 2160);
+  CHECK(plan.fps == 120 && plan.frames == 481);
+  ExportSettings restored;
+  ReadExportSettings(ExportSettingsValue(settings), &restored);
+  CHECK(restored == settings);
+  settings.width = 1919;
+  CHECK(!PlanExport(settings, Source()).ok);
+  settings.width = 1080;
+  settings.height = 1920;
+  settings.fps = 97;
+  plan = PlanExport(settings, Source());
+  CHECK(plan.ok && plan.width == 1080 && plan.height == 1920 && plan.fps == 97);
+  std::vector<uint8_t> input(4 * 2 * 3, 0), out;
+  for (int i : {1, 2, 5, 6}) for (int c = 0; c < 3; ++c) input[i*3+c] = 255;
+  ShrinkRgb(input.data(), 4, 2, 4, 2, 2, &out);
+  for (auto v : out) CHECK(v == 255);
+}
+
 int main() {
+  DeliveryDimensionsAndRate();
   FramesOfSeveralAndMotionBlur();
   TheNoteNamesTheFolderItWentTo();
   TheBandOnTheTimeline();

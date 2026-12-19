@@ -18,6 +18,7 @@ std::string FilmsFolder();
 std::string StillsFolder();
 // Where videos go: Documents\GTA6 Director\Videos, made when it is not there. Empty when it cannot be.
 std::string VideosFolder();
+std::string PickVideoFolder();
 // The extension of a film's file.
 constexpr char kFilmExtension[] = ".gta6film";
 

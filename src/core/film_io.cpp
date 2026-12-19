@@ -291,6 +291,7 @@ Value ItemValue(const Item& item) {
       out.Set("colour", Value::String(colour));
       out.Set("bright", Value::Number(item.light_bright));
       out.Set("reach", Value::Number(item.light_reach));
+      if (item.light_camera) out.Set("camera_light", Value::Bool(true));
       // Its keys, where it has any: how bright, how far and what colour over the film.
       if (!item.light_bright_keys.empty()) out.Set("bright_keys", LookKeysValue(item.light_bright_keys));
       if (!item.light_reach_keys.empty()) out.Set("reach_keys", LookKeysValue(item.light_reach_keys));
@@ -857,6 +858,7 @@ void ReadItem(const Value& object, Item* item) {
       if (const Value* colour = object.Find("colour"); colour && colour->is_string()) {
         LightColourFromText(colour->as_string(), &item->light_colour);
       }
+      item->light_camera = BoolField(object, "camera_light", false);
       item->light_bright = std::clamp(FloatField(object, "bright", defaults.light_bright), 0.0f, 1.0f);
       item->light_reach = std::clamp(FloatField(object, "reach", defaults.light_reach), kLightReachLeast, kLightReachMost);
       for (int i = 0; i < kLightValueCount; ++i) {

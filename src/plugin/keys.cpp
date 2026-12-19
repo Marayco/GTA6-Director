@@ -1,3 +1,4 @@
+#include "plugin/game_window.h"
 #include "plugin/keys.h"
 
 #include <windows.h>
@@ -30,13 +31,7 @@ std::atomic<ULONGLONG> g_capture_until{0};
 // the director's keys work again.
 constexpr ULONGLONG kCaptureRestMs = 400;
 
-bool InFront() {
-  const HWND front = GetForegroundWindow();
-  if (!front) return false;
-  DWORD pid = 0;
-  GetWindowThreadProcessId(front, &pid);
-  return pid == GetCurrentProcessId();
-}
+bool InFront() { return game_window::HasInputFocus(); }
 
 std::wstring Wide(const std::string& text) {
   const int count = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);

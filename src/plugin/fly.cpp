@@ -1,3 +1,4 @@
+#include "plugin/game_window.h"
 #include "plugin/fly.h"
 
 #include <windows.h>
@@ -194,13 +195,7 @@ constexpr ButtonKey kButtonKeys[] = {
     {RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, VK_XBUTTON2},
 };
 
-bool InFront() {
-  const HWND front = GetForegroundWindow();
-  if (!front) return false;
-  DWORD pid = 0;
-  GetWindowThreadProcessId(front, &pid);
-  return pid == GetCurrentProcessId();
-}
+bool InFront() { return game_window::HasInputFocus(); }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   if (message == WM_INPUT) {
@@ -213,7 +208,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) !=
         static_cast<UINT>(-1);
     if (!read) g_raw_unread.fetch_add(1, std::memory_order_relaxed);
-    if (session && read) {
+    if (session && read && !InFront()) {
+      for (auto& button : g_button) button.store(false);
+      std::fill(std::begin(session->keys), std::end(session->keys), false);
+      session->press_count = 0;
+      session->wheel = session->mouse_x = session->mouse_y = 0;
+    } else if (session && read) {
       if (input.header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE& mouse = input.data.mouse;
         if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {

@@ -1799,24 +1799,25 @@ void DirectorUi::DrawActorsInPicture() {
       ImGui::SetMouseCursor(turning_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
       for (const Item& item : doc_->shot().items) {
         if (item.id != static_cast<int>(over)) continue;
-        Tooltip(item.name + (turning_ ? ": drag sideways to turn, Ctrl+click to pick more, right-click for " + item.name + "'s menu"
-                                      : ": drag to move, Ctrl+click to pick more, right-click for " + item.name + "'s menu"),
+        Tooltip(item.name + (turning_ ? ": drag sideways to turn, Ctrl+click to pick more, Ctrl+right-click for " + item.name + "'s menu"
+                                      : ": drag to move, Ctrl+click to pick more, Ctrl+right-click for " + item.name + "'s menu"),
                 {});
       }
     }
   }
-  // A right click on an actor opens his menu (actor_menu.cpp): a
+  // Ctrl+right click on an actor opens his menu (actor_menu.cpp): a
   // right press let go at once where it began. Held or moved it was the free camera's flight, as
   // everywhere in the picture, and opens nothing. The walk tool's right click ends the walk instead, and
   // the drive tool's the drive.
-  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !placing_ && !following_ && walk_actor_ == 0 &&
+  if (hovered && io.KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !placing_ && !following_ && walk_actor_ == 0 &&
       drive_vehicle_ == 0 && !picking_light_) {
     right_press_actor_ = static_cast<int>(SoldierAt(view, aspect, u, v, candidates, kReach));
     right_press_at_ = ImGui::GetTime();
   }
   if (right_press_actor_ != 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
     const float still = px(5);
-    if (ImGui::GetTime() - right_press_at_ <= 0.35 && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] <= still * still) {
+    if (hovered && !flying && ImGui::IsMousePosValid() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+        ImGui::GetTime() - right_press_at_ <= 0.35 && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] <= still * still) {
       OpenActorMenu(right_press_actor_, io.MousePos);
     }
     right_press_actor_ = 0;

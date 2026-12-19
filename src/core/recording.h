@@ -91,6 +91,9 @@ struct RecordedDriver {
   std::string kit;      // the model of the person's character
   std::string name;     // a new actor's name
   std::string detail;   // and its line
+  // The actor a take was recorded for (Actor page, Record a take): it drives in its own model and look, whatever
+  // the person's character is.
+  bool picked = false;
 };
 // How far the person must have gone on foot before they got in (or after they got out) for it to be a walk
 // of the film, metres.

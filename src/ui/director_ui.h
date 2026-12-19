@@ -22,6 +22,7 @@
 // tooltips and the shortcut sheet are all generated from it, so they cannot disagree.
 
 #include <array>
+#include <future>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -761,6 +762,7 @@ class Host {
   virtual int ClipTravels(const std::string& path) const { return -1; }
   // The animation browser's folder of performances for the weapon of that path (GTA VI, core/game_performances.h):
   // empty where there are none.
+  virtual int WeaponPerformanceRank(const std::string&, const std::string&) const { return 0; }
   virtual std::string PerformanceFolder(const std::string& weapon) const { return {}; }
   // The soldier plays the clip from its start, as the Actor page's Perform plays a cue: it goes on
   // from where the film has him, and he goes back to his mark when it is over.
@@ -1208,6 +1210,7 @@ class DirectorUi {
   int clip_index_ = -1;
   bool clip_focus_ = false;            // the last click picked a clip: Delete removes it
   int clip_drag_ = 0;                  // 0 none, 1 the clip is moved, 2 its end is
+  float stretch_span_ = 0;  // Source frames at the beginning of a Shift-drag.
   int clip_grab_ = 0;                  // frames from the clip's start to where it was grabbed
   int snap_line_ = -1;                 // the frame a dragged clip or walk snapped to (-1: none)
   // clip_timing.cpp: how the picked clip is performed: its speed, its direction, where in its cue it begins
@@ -1911,6 +1914,8 @@ class DirectorUi {
   std::string open_path_;              // the film to open once the question is answered
 
   Settings settings_;                  // the person's, as the host last gave them
+  bool custom_size_ = false, custom_rate_ = false;
+  std::future<std::string> export_folder_;
   bool export_open_ = false;           // File > Export video's window
   bool export_focus_ = false;          // brought to the front on its next frame
   bool still_open_ = false;            // File > Export still's window
@@ -2115,6 +2120,7 @@ class DirectorUi {
   unsigned browser_index_for_ = ~0u;   // the anims_version_ it was made for
   // One clip's row of the list, the cursor at its top left; `r` its place in the list (its id).
   void DrawClipRow(const AnimInfo& clip, size_t index, int r, float width, float height, bool* asked);
+  bool browser_weapon_ = false;
   std::string browser_folder_;         // the folder of that section it shows; "" the whole section
   std::set<std::string> browser_unfolded_;   // sections and folders of the tree that show what is in them
   AnimInfo browser_chosen_;            // the clip chosen in it; id 0 while none is

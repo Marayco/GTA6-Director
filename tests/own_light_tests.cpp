@@ -336,7 +336,34 @@ void ItsKeysAreSavedWithTheFilm() {
   }
 }
 
+void CameraCuesFollowTheFilm() {
+  Item lamp = OwnLight({}, {});
+  lamp.light_camera = true;
+  CHECK(!OwnLightOn(lamp, 0));
+  CameraLightCue(lamp, 120, 60, 300, true);
+  CHECK(!OwnLightOn(lamp, 119));
+  CHECK(OwnLightOn(lamp, 120) && OwnLightOn(lamp, 126) && !OwnLightOn(lamp, 127));
+  CameraLightCue(lamp, 0, 24, 300, true);
+  CHECK(OwnLightOn(lamp, 0) && !OwnLightOn(lamp, 3));
+  CameraLightCue(lamp, 120, 60, 300, true);
+  CHECK(lamp.keys.size() == 4 && lamp.switches.size() == 4);
+  CameraLightCue(lamp, 160, 60, 300, false);
+  CameraLightCue(lamp, 250, 60, 300, false);
+  CHECK(OwnLightOn(lamp, 249) && !OwnLightOn(lamp, 250));
+  CameraLightCue(lamp, 299, 60, 300, true);
+  CHECK(lamp.keys.back() == 299);
+  Film film = GameFilm();
+  film.shots[0].items.push_back(lamp);
+  Film back;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &back, &error));
+  const auto& saved = back.shots[0].items.back();
+  CHECK(saved.light_camera && saved.keys == lamp.keys && saved.switches == lamp.switches);
+  CHECK(FilmToText(GameFilm()).find("camera_light") == std::string::npos);
+}
+
 int main() {
+  CameraCuesFollowTheFilm();
   ItsValuesAreKeyedOverTheFilm();
   ItsKeysAreSavedWithTheFilm();
   ItIsOnWhereNoKeySaysOtherwise();

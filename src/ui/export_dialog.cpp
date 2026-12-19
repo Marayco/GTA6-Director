@@ -1,7 +1,5 @@
-// File > Export video: a small window of its own beside the timeline. A preset
-// sets the file and how carefully each frame is made; the stretch, size and rate are chosen under
-// it. The bottom line says what will be made and about how long it takes, or why it cannot be.
-
+// Video delivery settings. The output dimensions are independent of the editor window.
+#include <chrono>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +10,7 @@
 
 #include "core/export_settings.h"
 #include "core/file_names.h"
+#include "core/video_writer.h"
 #include "ui/director_ui.h"
 #include "ui/files.h"
 
@@ -19,16 +18,6 @@ namespace gta6d::ui {
 
 namespace {
 
-constexpr Choice kPresets[] = {
-    {0, "Quick", "An MP4 of the picture as it is: the fastest"},
-    {1, "Best", "An MP4 at its best quality, drawn at twice the size: slow"},
-    {2, "For editing", "16-bit PNG frames drawn at twice the size, without loss, for an editing program: slow"},
-};
-constexpr Choice kDetail[] = {
-    {1.0f, "1x", "The picture as the game draws it"},
-    {1.5f, "1.5x", "Drawn at 1.5 times the size and made smaller by the game: finer, about four times as slow"},
-    {2.0f, "2x", "Drawn at twice the size: the finest, about ten times as slow"},
-};
 // A frame of the game's several (core/render_samples.h), and the shutter they are spread over.
 constexpr Choice kSamples[] = {
     {1.0f, "Off", "Each frame of the video is one of the game's"},
@@ -47,14 +36,8 @@ constexpr Choice kRanges[] = {
     {1, "Whole film", "From the film's first frame to its last"},
     {2, "Custom", "From one frame to another of your own"},
 };
-constexpr Choice kRates[] = {
-    {0, "Film's", "The film's own frames a second"},
-    {24, "24", "24 frames a second, as cinema"},
-    {30, "30", "30 frames a second"},
-    {60, "60", "60 frames a second"},
-};
 constexpr Choice kFiles[] = {
-    {0, "MP4", "H.264 in an MP4: plays anywhere"},
+    {0, "H.264 MP4", "H.264 in an MP4: plays anywhere"},
     {1, "PNG frames", "A folder of numbered pictures and timing.json, without loss"},
     {2, "PNG 16-bit", "The same with every shade the game drew (it draws 10 bits), for grading"},
 };
@@ -63,7 +46,13 @@ constexpr Choice kQualities[] = {
     {1, "High", "Film grain and fine ground keep their detail"},
     {2, "Best", "As clean as the encoder gets it: a large file"},
 };
-constexpr const char* kHeightNames[] = {"720p", "1080p", "1440p", "2160p"};
+const std::vector<DropdownOption> kSizes = {
+    {720, "1280 x 720", "HD"}, {1080, "1920 x 1080", "Full HD"},
+    {1440, "2560 x 1440", "QHD"}, {2160, "3840 x 2160", "4K UHD"}, {-1, "Custom", "Width and height"}};
+int StandardHeight(int w, int h) {
+  for (int height : kExportHeights) if (height == h && w == h * 16 / 9) return h;
+  return -1;
+}
 
 ExportRange RangeOf(float value) {
   return value > 1.5f ? ExportRange::Custom : value > 0.5f ? ExportRange::WholeFilm : ExportRange::CameraKeys;
@@ -85,6 +74,9 @@ void DirectorUi::OpenExportDialog() {
     export_open_ = false;
     return;
   }
+  custom_size_ = settings_.video.width > 0 && StandardHeight(settings_.video.width, settings_.video.height) < 0;
+  const int fps = settings_.video.fps;
+  custom_rate_ = fps != 0 && fps != 24 && fps != 25 && fps != 30 && fps != 50 && fps != 60 && fps != 120 && fps != 240;
   export_open_ = true;
   export_focus_ = true;
 }
@@ -99,7 +91,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
     // A player view goes from its first moment to its last.
     if (int first = 0, last = 0; IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
   }
-  source.picture_width = static_cast<uint32_t>(std::max(0.0f, in_->width));
+  source.picture_width = static_cast<uint32_t>(std::round(in_->height * in_->picture_aspect));
   source.picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   return source;
 }
@@ -113,14 +105,21 @@ void DirectorUi::DrawExportDialog() {
   }
   ExportSettings chosen = settings_.video;
   const ExportSource source = ExportSourceNow();
-  const ExportPlan plan = PlanExport(chosen, source);
+  if (chosen.width == 0) {
+    if (chosen.height <= 0) chosen.height = 1080;
+    chosen.width = chosen.height * 16 / 9;
+  }
+  if (export_folder_.valid() && export_folder_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    const auto path = export_folder_.get();
+    if (!path.empty()) chosen.folder = path;
+  }
   const bool mp4 = chosen.format == ExportFormat::Mp4;
   const bool custom = chosen.range == ExportRange::Custom;
-  const bool larger = host_->StillState().supersample;   // drawing larger needs the game's settings
   const bool blasted = video.level_blasted;
-  const int rows = 9 + (custom ? 2 : 0) + (mp4 ? 1 : 0) + (video.finer ? 2 : 0);
+  static bool advanced = false;
+  const int rows = 6 + (video.hides_interface ? 1 : 0) + (video.passes ? 2 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 1 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
   const float strip = px(46);
-  const float width = px(440);
+  const float width = px(520);
   const float blast_extra = blasted ? px(34) : 0.0f;
   const float height = strip + px(10) + px(34) * static_cast<float>(rows) + px(12) + blast_extra + px(40) + px(32) + px(18);
   // Beside the outliner, over the top of the picture, as the other small windows are.
@@ -134,18 +133,12 @@ void DirectorUi::DrawExportDialog() {
     const float page_width = row_width_;
     const float page_share = label_share_;
     row_width_ = content.w;
-    label_share_ = 0.26f;
+    label_share_ = 0.29f;
     ImGui::SetCursorScreenPos(ImVec2(content.x, content.y));
     // Each row from the content's left edge: the window has no padding of its own, so a new line
     // would start at its very edge (regression, 2026-12-08: every row under the first fell off it).
     const auto row = [&] { ImGui::SetCursorScreenPos(ImVec2(content.x, ImGui::GetCursorScreenPos().y)); };
 
-    ExportPreset preset = ExportPreset::Quick;
-    const float lit = PresetOf(chosen, &preset) ? static_cast<float>(preset) : NAN;
-    const int picked = ChoiceField("Preset", kPresets, 3, lit);
-    if (picked >= 0) gta6d::ApplyPreset(static_cast<ExportPreset>(picked), &chosen);
-
-    row();
     const int range = ChoiceField("Range", kRanges, 3, ValueOf(chosen.range));
     if (range >= 0) {
       chosen.range = RangeOf(kRanges[range].value);
@@ -171,38 +164,60 @@ void DirectorUi::DrawExportDialog() {
       if (SliderField("To", &out, 0, last, at(out))) chosen.out = static_cast<int>(std::lround(out));
     }
 
-    // The picture's size, or a smaller one of the usual heights.
-    std::vector<Choice> sizes{{0, "Picture", "The game's picture as it is"}};
-    for (size_t i = 0; i < std::size(kExportHeights); ++i) {
-      if (static_cast<float>(kExportHeights[i]) < in_->height - 0.5f) {
-        sizes.push_back({static_cast<float>(kExportHeights[i]), kHeightNames[i], "Made smaller, in linear light"});
-      }
+    row();
+    int resolution = custom_size_ ? -1 : StandardHeight(chosen.width, chosen.height);
+    if (DropdownField("resolution", "Resolution", kSizes, resolution, "Output dimensions in pixels", &resolution)) {
+      custom_size_ = resolution < 0;
+      if (!custom_size_) { chosen.height = resolution; chosen.width = resolution * 16 / 9; }
     }
-    if (chosen.height > 0 && static_cast<float>(chosen.height) >= in_->height - 0.5f) chosen.height = 0;
+    if (custom_size_) {
+      row();
+      RowLabel("Width / height");
+      const float half = (row_width_ * (1 - label_share_) - px(12)) / 2;
+      ImGui::SetNextItemWidth(half);
+      ImGui::InputInt("##width", &chosen.width, 0, 0);
+      ImGui::SameLine(0, px(12));
+      ImGui::SetNextItemWidth(half);
+      ImGui::InputInt("##height", &chosen.height, 0, 0);
+      chosen.width = std::clamp(chosen.width, 1, 99999);
+      chosen.height = std::clamp(chosen.height, 1, 99999);
+    }
     row();
-    const int size = ChoiceField("Size", sizes.data(), static_cast<int>(sizes.size()), static_cast<float>(chosen.height));
-    if (size >= 0) chosen.height = static_cast<int>(sizes[static_cast<size_t>(size)].value);
-
-    row();
-    const int rate = ChoiceField("Rate", kRates, 4, static_cast<float>(chosen.fps));
-    if (rate >= 0) chosen.fps = static_cast<int>(kRates[rate].value);
-
-    row();
-    const int detail = ChoiceField("Detail", kDetail, larger ? 3 : 1, NearestSupersample(chosen.supersample));
-    if (detail >= 0) chosen.supersample = kDetail[detail].value;
-
+    std::vector<DropdownOption> rates{{0, "Match timeline (" + std::to_string(source.film_fps) + " fps)", ""}};
+    for (int fps : {24, 25, 30, 50, 60, 120, 240}) rates.push_back({fps, std::to_string(fps) + " fps", ""});
+    rates.push_back({-1, "Custom", "1 to 240 fps"});
+    int rate = custom_rate_ ? -1 : chosen.fps;
+    if (DropdownField("export-fps", "Frame rate", rates, rate, "Output frames per second. Duration stays the same.", &rate)) {
+      custom_rate_ = rate < 0;
+      if (!custom_rate_) chosen.fps = rate;
+      else if (!chosen.fps) chosen.fps = source.film_fps;
+    }
+    if (custom_rate_) {
+      row();
+      RowLabel("FPS");
+      if (ImGui::InputInt("##fps", &chosen.fps, 0, 0)) chosen.fps = std::clamp(chosen.fps, 1, 240);
+    }
+    chosen.supersample = 1.0f;
     if (video.finer) {
       row();
-      const int samples = ChoiceField("Smoothing", kSamples, 4, static_cast<float>(chosen.samples));
+      ToggleField("Advanced", &advanced);
+    }
+    if (video.finer && advanced) {
+      row();
+      const int samples = ChoiceField("Samples/frame", kSamples, 4, static_cast<float>(chosen.samples));
       if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       row();
-      const int blur = ChoiceField("Motion blur", kBlurs, 3, static_cast<float>(DegreesOfShutter(chosen.shutter)));
-      if (blur >= 0) chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+      const int blur = ChoiceField("Shutter angle", kBlurs, 3, static_cast<float>(DegreesOfShutter(chosen.shutter)));
+      if (blur >= 0) {
+        chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+        if (chosen.shutter > 0 && chosen.samples == 1) chosen.samples = 4;
+      }
+      if (samples == 0) chosen.shutter = 0;
     }
 
     row();
     const float file_lit = chosen.format == ExportFormat::Png16Sequence ? 2.0f : chosen.format == ExportFormat::PngSequence ? 1.0f : 0.0f;
-    const int file = ChoiceField("File", kFiles, 3, file_lit);
+    const int file = ChoiceField("Format", kFiles, 3, file_lit);
     if (file >= 0) {
       chosen.format = file == 2 ? ExportFormat::Png16Sequence : file == 1 ? ExportFormat::PngSequence : ExportFormat::Mp4;
     }
@@ -222,6 +237,17 @@ void DirectorUi::DrawExportDialog() {
       row();
       ToggleField("Clean plate pass", &chosen.pass_matte);
     }
+    row();
+    const std::string destination = chosen.folder.empty() ? VideosFolder() : chosen.folder;
+    RowLabel("Output folder");
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float browse = DialogButtonWidth("Browse...");
+    DrawTextFit(ImGui::GetWindowDrawList(), fonts_.body, ImVec2(pos.x, pos.y + px(6)),
+                content.right() - pos.x - browse - px(10), color::kTextDim, destination);
+    if (DialogButton("Browse...", ImVec2(content.right() - browse, pos.y), browse, 0, !export_folder_.valid()))
+      export_folder_ = std::async(std::launch::async, PickVideoFolder);
+    ImGui::SetCursorScreenPos(ImVec2(content.x, pos.y + px(36)));
+    const ExportPlan plan = PlanExport(chosen, source);
     row_width_ = page_width;
     label_share_ = page_share;
 
@@ -233,14 +259,20 @@ void DirectorUi::DrawExportDialog() {
                     "Level has blast damage: reload checkpoint for pristine walls before final export.", nullptr, content.w);
       y += px(34);
     }
-    const std::string line = ExportSummary(plan);
+    std::string line = ExportSummary(plan);
+    if (plan.ok && mp4) {
+      const auto bitrate = VideoBitrate(plan.width, plan.height, static_cast<uint32_t>(plan.fps), static_cast<int>(chosen.quality));
+      line += "  /  " + std::to_string((bitrate + 500000u) / 1000000u) + " Mbps";
+    }
+    if (plan.ok && (plan.width > source.picture_width || plan.height > source.picture_height)) line += "  /  Upscaled";
+    if (plan.ok && plan.width * source.picture_height != plan.height * source.picture_width) line += "  /  Center crop";
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), plan.ok ? color::kTextDim : color::kRecord,
                   line.c_str(), nullptr, content.w);
     const float button = std::max(px(110), DialogButtonWidth("Export"));
     const ImVec2 at(content.right() - button, y + px(44));
-    start = DialogButton("Export", at, button, 1, plan.ok);
-    if (CaptionButton("##show-videos", "Show the folder", ImVec2(at.x - px(12), at.y + px(6)), "Documents\\GTA6 Director\\Videos")) {
-      const std::string folder = VideosFolder();
+    start = DialogButton("Export", at, button, 1, plan.ok && !export_folder_.valid());
+    if (CaptionButton("##show-videos", "Show the folder", ImVec2(at.x - px(12), at.y + px(6)), destination.c_str())) {
+      const std::string folder = destination;
       std::string error;
       if (folder.empty() || !ShowFolder(folder, &error)) Notify("The videos folder cannot be shown: " + error, 2);
     }
@@ -273,7 +305,7 @@ void DirectorUi::StartExport() {
     Notify(plan.problem, 2);
     return;
   }
-  const std::string folder = VideosFolder();
+  const std::string folder = settings.folder.empty() ? VideosFolder() : settings.folder;
   if (folder.empty()) {
     Notify("Windows did not say where Documents is: the video has nowhere to go.", 2);
     return;

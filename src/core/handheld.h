@@ -51,7 +51,7 @@ inline float Wander(double seconds, float hz, uint32_t stream) {
 
 }  // namespace handheld_detail
 
-inline constexpr float kShakeMost = 1.0f;
+inline constexpr float kShakeMost = 2.0f;
 inline constexpr float kShakePaceLeast = 0.25f;
 inline constexpr float kShakePaceMost = 4.0f;
 
@@ -61,12 +61,14 @@ inline HandheldMove HandheldAt(float amount, float pace, double seconds, uint32_
   HandheldMove move;
   if (!(amount > 0) || !std::isfinite(amount) || !std::isfinite(seconds)) return move;
   if (amount > kShakeMost) amount = kShakeMost;
+  // Keep the strength response linear across playback and export.
+  amount *= 1.6f;
   if (!(pace >= kShakePaceLeast)) pace = kShakePaceLeast;
   if (pace > kShakePaceMost) pace = kShakePaceMost;
   using handheld_detail::Wander;
   constexpr float kDegree = 0.01745329252f;
   const uint32_t s = seed * 7919u;
-  // At full amount: up to about 1.2 degrees of turn and 0.9 of nod, 1.5 of tilt; 3 cm of the hands' bob.
+  // At 100%: up to about 1.92 degrees of turn and 1.44 of nod, 2.4 of tilt; 4.8 cm of the hands' bob.
   move.yaw = amount * 1.2f * kDegree * Wander(seconds, 0.35f * pace, s + 1);
   move.pitch = amount * 0.9f * kDegree * Wander(seconds, 0.42f * pace, s + 2);
   move.roll = amount * 1.5f * kDegree * Wander(seconds, 0.28f * pace, s + 3);

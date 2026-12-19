@@ -22,11 +22,13 @@ struct WorldWants {
   bool playing = false;      // the film plays
   bool exporting = false;    // a video is being made: its frames move the film
   bool previewing = false;   // a scene by hand, an act, a trip: the person wants to see the world move
+  bool audition = false;     // explicit performance preview at a paused playhead
   bool idle_runs = false;    // `film idle run`: the world runs whenever the film is not frozen or held
 };
 
 // Whether the world's time stands now (the game's time scale 0, its smallest step lowered).
 inline bool WorldStandsFor(const WorldWants& w) {
+  if (w.audition && !w.exporting && !w.playing && !w.scrubbing) return false;
   if (w.frozen || w.held) return true;
   if (w.scrubbing && !w.playing) return true;
   if (w.playing || w.exporting) return false;

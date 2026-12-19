@@ -1,3 +1,4 @@
+#include "plugin/game_window.h"
 #include "plugin/overlay.h"
 
 #include <windows.h>
@@ -36,6 +37,7 @@
 #include "plugin/fly.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/native_cursor.h"
 #include "plugin/record.h"
 #include "ui/key_codes.h"
 #include "ui/record_badge.h"
@@ -185,6 +187,7 @@ struct Renderer {
   UINT sized_width = 0;
   UINT sized_height = 0;
   UINT sized_dpi = 0;
+  UINT layout_width = 0;  // ImGui space uses the client aspect and the back buffer height.
   LONG sized_client_width = 0;   // and the window's picture on the screen (the frame shown smaller in a window)
   LONG sized_client_height = 0;
   ULONGLONG sized_at = 0;
@@ -789,10 +792,12 @@ bool FollowScale(Renderer& r) {
     r.sized_at = now;
     g_dpi.store(dpi);
   }
+  r.layout_width = shown_height > 0 ? static_cast<UINT>(std::lround(
+      static_cast<double>(shown_width) * r.height / shown_height)) : r.width;
+  if (!r.layout_width) r.layout_width = r.width;
   float wanted = WantedScale(r.width, r.height, dpi);
   if (shown_width > 0 && shown_height > 0 && (shown_width != static_cast<LONG>(r.width) || shown_height != static_cast<LONG>(r.height))) {
-    const float shrunk = std::min(static_cast<float>(shown_width) / static_cast<float>(r.width),
-                                  static_cast<float>(shown_height) / static_cast<float>(r.height));
+    const float shrunk = static_cast<float>(shown_height) / static_cast<float>(r.height);
     if (shrunk > 0.05f) {
       wanted = WantedScale(static_cast<UINT>(shown_width), static_cast<UINT>(shown_height), dpi) / shrunk;
       wanted = std::round(wanted * 100.0f) / 100.0f;   // a size a pixel apart is not another scale
@@ -1665,12 +1670,7 @@ bool KeptFromEditor(int vk, bool ctrl, bool shift, bool alt, bool text_field) {
 }
 
 // One of the game's windows is in front.
-bool GameInFront() {
-  const HWND front = GetForegroundWindow();
-  DWORD pid = 0;
-  if (front) GetWindowThreadProcessId(front, &pid);
-  return front && pid == GetCurrentProcessId();
-}
+bool GameInFront() { return game_window::HasInputFocus(); }
 
 // The window under the cursor is the game's own: nothing covers it there. WindowFromPoint sends
 // nothing to a window of another thread (it hit-tests those by their rectangles), so the
@@ -1716,8 +1716,12 @@ PointerMode PointerAt(Renderer& r, bool taking, const fly::State& flight, uint32
   now.steering = !taking && flight.flying && fly::Steering();
   POINT screen{};
   now.cursor = !taking && !now.steering && r.window && GetCursorPos(&screen);
-  now.in_front = now.cursor && GameInFront();
-  now.over_host = now.cursor && !now.in_front && OverGameWindow(r.window, screen);
+  if (!GameInFront()) {
+    r.gate.Away(buttons);
+    return PointerMode::Away;
+  }
+  now.in_front = now.cursor && OverGameWindow(r.window, screen);
+  now.over_host = false;
   now.down = buttons;
   *heard = r.gate.Hear(now);
   if (now.steering) return PointerMode::Flying;
@@ -1726,7 +1730,7 @@ PointerMode PointerAt(Renderer& r, bool taking, const fly::State& flight, uint32
   RECT client{};
   PicturePoint picture;
   if (!ScreenToClient(r.window, &point) || !GetClientRect(r.window, &client) ||
-      !ClientToPicture(point.x, point.y, client.right, client.bottom, r.width, r.height, &picture)) {
+      !ClientToPicture(point.x, point.y, client.right, client.bottom, r.layout_width, r.height, &picture)) {
     return PointerMode::Away;
   }
   *at = ImVec2(picture.x, picture.y);
@@ -1812,7 +1816,7 @@ void ReadHands(Renderer& r, ImGuiIO& io) {
           PicturePoint picture;
           if (r.window && GetClientRect(r.window, &client) &&
               ClientToPicture(static_cast<int>(std::lround(step.x)), static_cast<int>(std::lround(step.y)), client.right,
-                              client.bottom, r.width, r.height, &picture)) {
+                              client.bottom, r.layout_width, r.height, &picture)) {
             r.hand_x = picture.x;
             r.hand_y = picture.y;
           }
@@ -2232,16 +2236,15 @@ bool DrawFrame(IDXGISwapChain* swap) {
   const bool shown = taking && g_recording_shown.load(std::memory_order_acquire);
   const bool picture = (!taking || shown) && EnsurePicture(r, buffer);
   ImGuiIO& io = ImGui::GetIO();
-  io.DisplaySize = ImVec2(static_cast<float>(r.width), static_cast<float>(r.height));
+  io.DisplaySize = ImVec2(static_cast<float>(r.layout_width), static_cast<float>(r.height));
   io.DeltaTime = dt > 0.0001f ? (dt < 1.0f ? dt : 1.0f) : 0.0001f;
-  // The editor draws its pointer into the frame, at the system cursor's size: the game hides the
-  // system's own over its window, and the game's window is left as it is.
-  io.MouseDrawCursor = !taking;
+  // Fall back to the software pointer if the OS cannot show the requested shape.
+  io.MouseDrawCursor = !taking && (g_hands_on.load() || !native_cursor::Showing());
   ImGui::GetStyle().MouseCursorScale = 1.0f;
   ReadInput(r, io, taking);
   ImGui_ImplDX12_NewFrame();
   ImGui::NewFrame();
-  args.width = static_cast<float>(r.width);
+  args.width = io.DisplaySize.x;
   args.height = static_cast<float>(r.height);
   args.scale = r.scale;
   args.dt = io.DeltaTime;
@@ -2269,6 +2272,11 @@ bool DrawFrame(IDXGISwapChain* swap) {
     if (after_editor) FinishMeasure(false, Stats{}, {}, "the editor faulted in that frame");
     buffer->Release();
     return false;
+  }
+  if (!taking) {
+    const auto mode = static_cast<PointerMode>(g_pointer_mode.load());
+    native_cursor::Want(mode == PointerMode::Flying ? ImGuiMouseCursor_None :
+                        mode == PointerMode::Away ? ImGuiMouseCursor_Arrow : ImGui::GetMouseCursor());
   }
   if (r.path_frames.pending >= 0 && args.picture && args.path_sheet) {
     auto* list = ImGui::GetForegroundDrawList();
@@ -2306,6 +2314,26 @@ bool DrawFrame(IDXGISwapChain* swap) {
   }
   const int64_t rendering = Now();
   ImGui::Render();
+  // Vodka scales the fixed buffer to the window. Undo its horizontal stretch
+  // for UI geometry and scissors. Texture UVs and offscreen targets stay native.
+  if (r.layout_width != r.width) {
+    ImDrawData* data = ImGui::GetDrawData();
+    const float x = static_cast<float>(r.width) / r.layout_width;
+    data->DisplaySize.x = static_cast<float>(r.width);
+    for (int i = 0; i < data->CmdListsCount; ++i) {
+      ImDrawList& list = *data->CmdLists[i];
+      for (auto& vertex : list.VtxBuffer) vertex.pos.x *= x;
+      bool offscreen = false;
+      for (auto& cmd : list.CmdBuffer) {
+        if (cmd.UserCallback == BeginTile || cmd.UserCallback == BeginScrubRt) offscreen = true;
+        if (cmd.UserCallback == EndTile || cmd.UserCallback == EndScrubRt) offscreen = false;
+        if (!offscreen) {
+          cmd.ClipRect.x *= x;
+          cmd.ClipRect.z *= x;
+        }
+      }
+    }
+  }
   double render_ms = Milliseconds(rendering, Now());
 
   bool drawn = false;

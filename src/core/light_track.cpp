@@ -5,9 +5,9 @@
 namespace gta6d {
 
 int LightAt(const Item& item, int frame) {
-  if (item.kind != ItemKind::Light || item.keys.empty()) return kLightAsTheLevelHasIt;
+  if (item.kind != ItemKind::Light) return kLightAsTheLevelHasIt;
   const auto after = std::upper_bound(item.keys.begin(), item.keys.end(), frame);
-  if (after == item.keys.begin()) return kLightAsTheLevelHasIt;
+  if (after == item.keys.begin()) return item.light_camera ? 0 : kLightAsTheLevelHasIt;
   const size_t index = static_cast<size_t>(after - item.keys.begin()) - 1;
   if (index >= item.switches.size()) return 1;
   return item.switches[index] != 0 ? 1 : 0;

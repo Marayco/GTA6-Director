@@ -309,7 +309,7 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   // Last: both change what the rows were drawn from.
   if (framed != 0) {
     for (const Item& item : doc_->shot().items) {
-      if (item.id != framed) continue;
+      if (item.id != framed || item.light_camera) continue;
       const std::string name = item.name;
       if (!host_->FramePoint(item.position, kFrameMetres)) Notify("The camera cannot be brought to " + name + " now.", 2);
       break;
@@ -322,6 +322,44 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
 // how it is now, and its keys: on or off from each of them on, as the level has it before the first.
 void DirectorUi::DrawLightPage() {
   ImDrawList* list = ImGui::GetWindowDrawList();
+  if (host_->MakesLights()) {
+    const Item* lens = nullptr;
+    for (const Item& light : doc_->shot().items) {
+      if (Own(light) && light.light_camera && (!lens || light.id == light_)) lens = &light;
+    }
+    const int frame = doc_->playhead();
+    const bool lit = lens && OwnLightOn(*lens, frame);
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float mid = top.x + row_width_ * 0.5f;
+    const bool flash = TextButton("##camera-flash", "Camera flash", top, ImVec2(mid - px(2), top.y + px(30)),
+                                  "Flash the active camera for 0.12 seconds at the playhead");
+    NoteBox("light:flash");
+    const bool toggle = TextButton("##camera-light", lit ? "Light off" : "Camera light", ImVec2(mid + px(2), top.y),
+                                   ImVec2(top.x + row_width_, top.y + px(30)), "Switch the camera light from this frame");
+    NoteBox("light:camera");
+    if (flash || toggle) {
+      if (lens && lens->locked) {
+        Notify("Unlock the camera light first.", 2);
+      } else {
+        const int id = lens ? lens->id : doc_->AddItem(ItemKind::Light, "Camera light", "camera-light", false);
+        if (Item* edit = doc_->EditItem(id, flash ? "Camera flash" : "Camera light", "camera-light")) {
+          if (!lens) {
+            edit->light = LightKind::Own;
+            edit->light_camera = true;
+            edit->light_colour = 0xFFFFFF;
+            edit->light_bright = LightBrightOfPower(flash ? 3700.0f : 1500.0f);
+          }
+          edit->hidden = false;
+          CameraLightCue(*edit, frame, doc_->film().fps, doc_->shot().length, flash);
+          light_ = id;
+          lights_open_ = true;
+        }
+        doc_->EndGesture();
+      }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + px(39)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
+  }
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const int shown_id = ShownLight();
   const Item* chosen = nullptr;
@@ -464,15 +502,23 @@ void DirectorUi::DrawLightPage() {
       light_sliding_ = false;
     }
     const ImVec2 button_at = ImGui::GetCursorScreenPos();
-    if (TextButton("##light-here", "Bring to the camera", ImVec2(button_at.x, button_at.y + px(2)),
-                   ImVec2(button_at.x + row_width_, button_at.y + px(30)),
-                   "Puts the light where the camera is now: fly to where it should hang, then click")) {
+    if (TextButton("##light-here", item.light_camera ? "Detach from camera" : "Follow camera",
+                   ImVec2(button_at.x, button_at.y + px(2)), ImVec2(button_at.x + row_width_, button_at.y + px(30)),
+                   item.light_camera ? "Leave the light here in the scene" : "Move with the active lens throughout the shot")) {
       CameraView view;
-      if (!host_->View(&view)) {
+      if (item.locked) {
+        Notify("Unlock the light first.", 2);
+      } else if (!host_->View(&view)) {
         Notify("Turn the free camera on first (F8).", 2);
-      } else if (Item* edit = doc_->EditItem(item.id, "Move light")) {
+      } else if (Item* edit = doc_->EditItem(item.id, item.light_camera ? "Detach light" : "Follow camera")) {
+        // Preserve the state before the first key when moving between world and camera defaults.
+        if (edit->keys.empty() || edit->keys.front() > 0) {
+          edit->keys.insert(edit->keys.begin(), 0);
+          edit->switches.insert(edit->switches.begin(), item.light_camera ? 0 : 1);
+        }
+        edit->light_camera = !item.light_camera;
         for (int i = 0; i < 3; ++i) edit->position[i] = view.position[i];
-        Notify(item.name + " is where the camera is.", 1);
+        Notify(item.name + (edit->light_camera ? " follows the camera." : " stays here."), 1);
       }
     }
     NoteBox("light:here");
@@ -558,6 +604,7 @@ void DirectorUi::DrawLightPage() {
   if (item.keys.empty()) {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_,
+         item.light_camera ? "Off until its first key. Click Camera flash or Camera light above." :
          own ? "No keys: the light is on for the whole film. Move the playhead and choose Off above to switch it there."
              : "No keys yet: the light is as the level has it. Move the playhead and choose On or Off above.");
     ImGui::SetCursorScreenPos(ImVec2(note_at.x, ImGui::GetCursorScreenPos().y + px(4)));
@@ -769,7 +816,7 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
   ImVec2 under_at;
   float best = px(16);
   for (const Item& item : doc_->shot().items) {
-    if (!Own(item)) continue;
+    if (!Own(item) || item.light_camera) continue;
     ImVec2 centre;
     if (!at(item.position, &centre)) continue;
     const bool on = OwnLightOn(item, doc_->playhead());

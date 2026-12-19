@@ -1,3 +1,4 @@
+#include "plugin/game_window.h"
 #include "plugin/free_camera.h"
 
 #include <windows.h>
@@ -37,13 +38,7 @@ void Say(const std::string& text) {
   g_last = text;
 }
 
-bool InFront() {
-  const HWND front = GetForegroundWindow();
-  if (!front) return false;
-  DWORD pid = 0;
-  GetWindowThreadProcessId(front, &pid);
-  return pid == GetCurrentProcessId();
-}
+bool InFront() { return game_window::HasInputFocus(); }
 
 bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 

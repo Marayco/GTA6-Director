@@ -21,13 +21,14 @@ const GamePerformance* Find(const std::string& path);
 // On the script thread. Whether its dictionary is in memory, asking the game for it when it is not: the film's
 // performances are asked for ahead of their clips, so that none waits when its clip comes.
 bool Ready(const GamePerformance& performance);
+const GamePerformance* OtherTurn(const GamePerformance& performance);
 // Once a tick: a dictionary nothing asked for in a while is let go.
 void Tidy();
 
 struct Play {
   double phase = 0;       // where in the clip, 0 to 1
   float rate = 1.0f;      // of the world's time; 0 holds that moment
-  float blend_in = 8.0f;  // how slowly it blends in from what the ped did: 0 at once, 8 over some tenths of a second
+  float blend_in = kClipBlendIn;
   float feet[3] = {};     // the mark, the director's space
   float heading = 0;      // radians, the director's
   // Played where the ped is, not from the mark: a ped fastened to a vehicle (core/car_perch.h), which an anchored

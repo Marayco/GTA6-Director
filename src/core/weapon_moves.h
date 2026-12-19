@@ -41,13 +41,13 @@ const WeaponMoveInfo* WeaponMoveInfoOf(WeaponMove move);
 // The clip of a weapon move the frame is in (its index in `clips`); -1 when it is in none.
 int WeaponMoveAt(const std::vector<Clip>& clips, int frame);
 
-// A move that keeps the weapon on a point while its clip lasts (every move so far).
+// A move that keeps the weapon on a point while its clip lasts.
 bool AimsAPoint(WeaponMove move);
 
 // Where an actor standing at `feet` (the director's space, y up) points its weapon for a move that aims: `toward` is
 // the place it faces (the chest of whom it aims at, a camera's lens, or null: straight ahead along `heading`, radians,
-// the director's facing: 0 looks along -z). Aim: at `toward` itself (10 m ahead with none); Low Ready: at the ground
-// 2.2 m ahead; Skyward: steeply up ahead.
+// the director's facing: 0 looks along -z). Aim uses the target or a point 10 m ahead.
+// Low Ready and Aim at the Sky use scripted clips in KeepPerformances.
 void WeaponMovePoint(WeaponMove move, const float feet[3], float heading, const float* toward, float out[3]);
 
 // How far a point aimed at may move (seen from the actor's chest, radians) before the aim is told again.

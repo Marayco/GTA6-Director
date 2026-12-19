@@ -28,6 +28,7 @@
 #include "plugin/game_window.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
+#include "plugin/upscale_tap.h"
 #include "plugin/keys.h"
 #include "plugin/last_words.h"
 #include "plugin/log.h"
@@ -198,6 +199,8 @@ DWORD WINAPI Worker(LPVOID) {
   clean = overlay::Shutdown() && clean;
   Leaving("the game's input");
   clean = game_input::Shutdown() && clean;
+  Leaving("the upscaler's call");
+  clean = upscale_tap::Remove() && clean;
   if (game) {
     Leaving("the script camera");
     std::string error;

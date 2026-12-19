@@ -11,6 +11,7 @@
 #include "core/drive_plan.h"
 #include "core/handheld.h"
 #include "core/motion.h"
+#include "core/act_clips.h"
 #include "core/own_light.h"
 #include "core/performance.h"
 #include "core/scene_ease.h"
@@ -133,7 +134,7 @@ const KnobRow kRows[] = {
     {Page::Look, "Exposure", Knob::LookExposureFixed, "Fixed exposure", 0, 0, nullptr, kNone},
     {Page::Look, "Exposure", Knob::LookExposure, "Exposure", -6.0f, 6.0f, "%+.1f EV", Knob::LookExposureFixed},
     {Page::Look, "Depth of field", Knob::LookDof, "Depth of field", 0, 0, nullptr, kNone},
-    {Page::Look, "Depth of field", Knob::LookDofFocus, "Focus distance", 0.1f, 200.0f, "%.1f m", Knob::LookDof},
+    {Page::Look, "Depth of field", Knob::LookDofFocus, "Focus distance", 0.1f, 200.0f, "%.2f m", Knob::LookDof},
     {Page::Look, "Depth of field", Knob::LookDofBlur, "Blur", 0.0f, 2.0f, "%.2f", Knob::LookDof},
     {Page::Look, "Lens effects", Knob::LookBloom, "Bloom", 0, 0, nullptr, kNone},
     {Page::Look, "Lens effects", Knob::LookBloomAmount, "Bloom amount", 0.0f, 1.5f, "%.2f", Knob::LookBloom},
@@ -1064,7 +1065,7 @@ void DirectorUi::DrawPage(Page page) {
     const KnobRow& row = kRows[i];
     if (row.page != page || !host_->Has(row.knob)) continue;
     // The settings of an effect are in the effect's own window; the page keeps its switch.
-    if (row.needs != kNone && host_->Has(row.needs)) continue;
+    if (row.needs != kNone && row.needs != Knob::LookDof && host_->Has(row.needs)) continue;
     if (!section || std::strcmp(section, row.section) != 0) {
       section = row.section;
       if (Section(section, true)) {
@@ -1074,7 +1075,8 @@ void DirectorUi::DrawPage(Page page) {
       }
     }
     any = true;
-    DrawKnobRow(i, true);
+    DrawKnobRow(i, row.knob != Knob::LookDof);
+    if (row.knob == Knob::LookDof) DrawLookCurves();
     if (row.knob == Knob::WorldOwnSoldier) DrawOwnOutfit();
   }
   // The camera page ends with its path (how the camera comes to a key and leaves it) and the actor it
@@ -1093,7 +1095,7 @@ void DirectorUi::DrawPage(Page page) {
   }
   // The look page ends with the DoF auto-focus; the world page keeps Calm stage
   // above the fold and, for a film that has one, its speed ramp right below it.
-  if (page == Page::Look && any) DrawLookCurves();
+
   if (page == Page::World) {
     DrawClearLevel();
     DrawSpeedRamp();
@@ -1104,7 +1106,7 @@ void DirectorUi::DrawLookCurves() {
   // The keys of the look are set by the diamonds before their rows' names (DrawKnobRow): the buttons
   // that keyed four of them down here are gone.
   const Shot& shot = doc_->shot();
-  // Auto-focus onto an actor's chest.
+  // Auto-focus onto an actor's face.
   std::vector<DropdownOption> targets{{0, "Manual", "Keyed / fixed"}};
   for (const Item& item : shot.items) {
     if (item.kind == ItemKind::Actor) {
@@ -1112,13 +1114,21 @@ void DirectorUi::DrawLookCurves() {
     }
   }
   if (targets.size() > 1 && host_->Has(Knob::LookDofFocus)) {
-    Section("Focus", false);
+
     int chosen_actor = shot.dof_focus_actor;
     label_indent_ = KeyGutter();   // its name starts where the page's other names do
     const bool chose = DropdownField("auto-focus", "Auto-focus", targets, shot.dof_focus_actor,
                                      "Rack-focus Depth of Field automatically onto an actor, or use manual focus", &chosen_actor);
     label_indent_ = 0;
-    if (chose) doc_->EditShot("DoF auto-focus")->dof_focus_actor = chosen_actor;
+    if (chose) {
+      if (chosen_actor && !shot.dof_focus_keys.empty()) {
+        Notify("Focus keys control this shot. Remove them before choosing an actor.", 1);
+      } else {
+        host_->Set(Knob::LookDofFocus, host_->Get(Knob::LookDofFocus));
+        host_->Set(Knob::LookDof, 1.0f);
+        doc_->EditShot("DoF auto-focus")->dof_focus_actor = chosen_actor;
+      }
+    }
   }
 }
 
@@ -1587,7 +1597,13 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   } else if (row.format) {
     float value = animated ? key_value : host_->Get(row.knob);
     const bool levels_own = value < row.low;
-    if (SliderField(row.label, &value, row.low, row.high, levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
+    const bool focus = row.knob == Knob::LookDofFocus;
+    float position = focus ? std::log(std::max(row.low, value)) : value;
+    if (SliderField(row.label, &position, focus ? std::log(row.low) : row.low, focus ? std::log(row.high) : row.high,
+                    levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
+      value = focus ? std::exp(position) : position;
+      if (focus && doc_->shot().dof_focus_actor > 0)
+        doc_->EditShot("Use manual focus")->dof_focus_actor = 0;
       host_->Set(row.knob, value);
       if (animated) {
         Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
@@ -1609,7 +1625,11 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     }
   } else {
     bool on = host_->Get(row.knob) > 0.5f;
-    if (ToggleField(row.label, &on)) host_->Set(row.knob, on ? 1.0f : 0.0f);
+    if (ToggleField(row.label, &on)) {
+      if (row.knob == Knob::LookDof && !on && doc_->shot().dof_focus_actor)
+        doc_->EditShot("Disable automatic focus")->dof_focus_actor = 0;
+      host_->Set(row.knob, on ? 1.0f : 0.0f);
+    }
   }
   label_indent_ = 0;
   ImGui::EndDisabled();
@@ -1738,7 +1758,7 @@ void DirectorUi::DrawHandheld(const Item& camera) {
   Section("Handheld", false);
   const int camera_id = camera.id;
   float amount = camera.shake * 100.0f;
-  const bool amount_set = SliderField("Shake", &amount, 0.0f, 100.0f, amount < 0.5f ? std::string("Off") : Format("%.0f%%", amount));
+  const bool amount_set = SliderField("Shake", &amount, 0.0f, kShakeMost * 100.0f, amount < 0.5f ? std::string("Off") : Format("%.0f%%", amount));
   boxes_["camera:shake"] = field_box_;
   float pace = camera.shake_pace;
   const bool pace_set = SliderField("Pace", &pace, kShakePaceLeast, kShakePaceMost, Format("%.2fx", pace));
@@ -2307,6 +2327,10 @@ void DirectorUi::DrawActorPage() {
                        "posing and showing it off, to preview and put on the timeline")) {
           if (aim_item->id != actor_) PickActor(aim_item->id, false);
           OpenBrowser(folder);
+          browser_weapon_ = true;
+          browser_chosen_ = {};
+          anim_filter_.clear();
+          browser_chips_.clear();
         }
         ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
         ImGui::Dummy(ImVec2(row_width_, 0));
@@ -3254,7 +3278,7 @@ void DirectorUi::DrawTimeline() {
       // next key, a thin dark line while it is off; before its first key, nothing (the level's own).
       // One of the film's own (core/own_light.h) is on from the film's start until a key says otherwise.
       const bool own = item.light == LightKind::Own;
-      if (own) {
+      if (own && !item.light_camera) {
         const float x1 = item.keys.empty() ? lane_x + lane_w : frame_x(item.keys[0]);
         rows->AddRectFilled(ImVec2(frame_x(0), cy - px(4)), ImVec2(x1, cy + px(4)), Tape(item.tape, current ? 150u : 95u), px(2));
       }
@@ -3406,11 +3430,16 @@ void DirectorUi::DrawTimeline() {
           on_end = mouse.x >= x1 - px(6) && x1 - x0 >= px(12);
         }
       }
+      const auto stretchable = [](const Clip& c) {
+        return !c.hold && !IsActPath(c.label) && (!IsScenePath(c.label) || IsWeaponMovePath(c.label));
+      };
+      if (on_end && under >= 0 && !active && stretchable(item.clips[static_cast<size_t>(under)]))
+        ImGui::SetTooltip("Drag to trim   /   Shift + drag to time stretch");
       // walk_tool.cpp: his walks' bars, picked and moved; a clip over one is the clip's.
       const bool walk_bar = !death_row && WalkBarInput(item, under >= 0, lane_x, lane_w, length, lane_hovered, activated, active, deactivated);
       if (activated && !walk_bar) {
         StopPlayback();
-        if (under >= 0 && ImGui::GetIO().KeyShift && clip_item_ == item.id && clip_index_ >= 0 &&
+        if (under >= 0 && !on_end && ImGui::GetIO().KeyShift && clip_item_ == item.id && clip_index_ >= 0 &&
             clip_index_ < static_cast<int>(item.clips.size())) {
           // Shift+click: the run of his performances from the one picked to this one, to copy (Ctrl+C) or
           // remove (Delete) together. Nothing is dragged.
@@ -3425,6 +3454,9 @@ void DirectorUi::DrawTimeline() {
           clip_last_ = -1;
           clip_focus_ = true;
           clip_drag_ = on_end ? 2 : 1;
+          const Clip& source = item.clips[static_cast<size_t>(under)];
+          stretch_span_ = on_end && ImGui::GetIO().KeyShift && stretchable(source)
+                              ? static_cast<float>(source.length) * ClipSpeed(source.speed) : 0.0f;
           clip_grab_ = x_frame(mouse.x) - item.clips[static_cast<size_t>(under)].start;
           PickActor(item.id, false);
           actor_focus_ = false;   // Delete is the clip's now, not the actor's
@@ -3456,6 +3488,11 @@ void DirectorUi::DrawTimeline() {
             const int start = dragged.start;
             const int end = SnapFrame(target + 1, edges, reach, &snap_line_);   // the frame after its last
             ResizeClip(&clips, clip_index_, end - start, shot.length);
+            if (stretch_span_ > 0) {
+              auto& stretched = clips[static_cast<size_t>(clip_index_)];
+              stretched.speed = ClipSpeed(stretch_span_ / static_cast<float>(std::max(1, stretched.length)));
+              ImGui::SetTooltip("Time stretch   %.2fx   %d frames", stretched.speed, stretched.length);
+            }
           }
           if (index >= 0 && !SameClips(clips, item.clips)) {
             if (Item* edit = doc_->EditItem(item.id, clip_drag_ == 1 ? "Move performance" : "Change performance's length",

@@ -162,6 +162,37 @@ std::string PerformanceFolderFor(const std::vector<GamePerformance>& list, const
   return {};
 }
 
+int WeaponPick(const GamePerformance& one, const std::string& kind) {
+  if (one.weapons.empty() || !PerformanceSuits(one, kind)) return 0;
+  if (one.folder == "Guns/Carry") return one.weapons.size() == 1 && one.weapons[0] == kind ? 1 : 2;
+  if (kind == "melee") return 3;
+  if (one.folder == "Guns/Pistol/Inspect") {
+    if (one.clip.find("attachhelper") != std::string::npos) return 0;
+    const bool revolver = one.dict.find("@revolver@") != std::string::npos;
+    return (kind == "revolver") == revolver ? 3 : 4;
+  }
+  if (one.folder.find("Gang stances") != std::string::npos && one.seconds >= 1.0f) return 5;
+  if (one.folder.find("/Aim and gesture") != std::string::npos) {
+    // Head-only overlays and near-duplicate aim variations remain in the full browser.
+    if (one.clip.find("gunrotation") != std::string::npos || one.clip.find("gunside") != std::string::npos ||
+        one.clip.find("gunup") != std::string::npos) return 6;
+  }
+  return 0;
+}
+
+InspectionTime InspectionTurn(double seconds, double first, double other) {
+  if (!(first > 0 && other > 0)) return {};
+  const double at = std::fmod(std::max(0.0, seconds), first + other);
+  return at < first ? InspectionTime{false, at / first} : InspectionTime{true, (at - first) / other};
+}
+
+bool RepeatPerformance(const GamePerformance& one, const Clip& clip, int fps) {
+  if (one.loops) return true;
+  if (clip.hold || one.folder != "Guns/Pistol/Inspect") return false;
+  const double end = clip.reverse ? clip.start : static_cast<double>(clip.start) + clip.length;
+  return ClipMoment(clip, end, fps) > one.seconds * 60.0 + 0.5;
+}
+
 double PerformancePhase(const Clip& clip, double frame, int fps, float seconds, bool loops) {
   if (!(seconds > 0)) return 0;
   const double into = ClipMoment(clip, frame, fps) / 60.0 / static_cast<double>(seconds);

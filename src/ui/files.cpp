@@ -1,3 +1,4 @@
+#include "ui/dialog_input.h"
 #include "ui/files.h"
 
 #include <windows.h>
@@ -82,6 +83,37 @@ std::string StillsFolder() {
   if (home.empty()) return {};
   const std::string stills = home + "\\Stills";
   return MakeFolder(Wide(stills)) ? stills : std::string();
+}
+
+// Called on a dedicated STA so the editor continues to draw during selection.
+std::string PickVideoFolder() {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return {};
+  const HWND owner = folder_owner ? reinterpret_cast<HWND>(folder_owner()) : nullptr;
+  folder_open.store(true);
+  if (folder_input) folder_input(true);
+  IFileOpenDialog* picker = nullptr;
+  std::string result;
+  if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
+    FILEOPENDIALOGOPTIONS options = 0;
+    picker->GetOptions(&options);
+    picker->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    picker->SetTitle(L"Choose video output folder");
+    IShellItem* selected = nullptr;
+    if (SUCCEEDED(picker->Show(owner)) && SUCCEEDED(picker->GetResult(&selected))) {
+      PWSTR path = nullptr;
+      if (SUCCEEDED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = Narrow(path);
+        CoTaskMemFree(path);
+      }
+      selected->Release();
+    }
+    picker->Release();
+  }
+  if (folder_input) folder_input(false);
+  folder_closed_at.store(GetTickCount64());
+  folder_open.store(false);
+  CoUninitialize();
+  return result;
 }
 
 std::string VideosFolder() {

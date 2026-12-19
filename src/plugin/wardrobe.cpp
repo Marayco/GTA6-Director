@@ -857,6 +857,8 @@ const char* NameOf(Kind kind) {
 }
 
 bool Failed(Job& job, const std::string& note) {
+  // A failed swap may have already taken the old clothing off the actor.
+  if (job.kind == Kind::Wear && !job.off.empty()) job.result.replaced = job.off;
   job.result.ok = false;
   job.result.note = note;
   return true;

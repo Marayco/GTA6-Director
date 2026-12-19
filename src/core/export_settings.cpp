@@ -91,11 +91,20 @@ struct Cover {
   std::vector<double> weights;
 };
 
-std::vector<Cover> Covers(uint32_t from, uint32_t to) {
+std::vector<Cover> Covers(uint32_t from, uint32_t to, double scale) {
   std::vector<Cover> covers(to);
-  const double scale = static_cast<double>(from) / to;
+  const double offset = std::max(0.0, (from - to * scale) * 0.5);
   for (uint32_t o = 0; o < to; ++o) {
-    const double a = o * scale, b = (o + 1) * scale;
+    const double a = offset + o * scale, b = offset + (o + 1) * scale;
+    if (scale < 1.0) {
+      const double p = std::clamp((a + b - 1.0) * 0.5, 0.0, double(from - 1));
+      Cover& c = covers[o];
+      c.first = static_cast<uint32_t>(p);
+      const double t = p - c.first;
+      c.weights.push_back(1.0 - t);
+      if (t > 0) c.weights.push_back(t);
+      continue;
+    }
     Cover& cover = covers[o];
     cover.first = static_cast<uint32_t>(std::floor(a));
     for (uint32_t i = cover.first; i < from && i < b; ++i) {
@@ -267,6 +276,19 @@ ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source
   plan.seconds = static_cast<double>(plan.frames) / plan.fps;
   ExportSize(source.picture_width, source.picture_height, settings.height, settings.format == ExportFormat::Mp4,
              &plan.width, &plan.height);
+  if (settings.width != 0) {
+    if (settings.width < 16 || settings.height < 16 || settings.width > 7680 || settings.height > 7680 ||
+        static_cast<int64_t>(settings.width) * settings.height > 7680 * 4320) {
+      plan.problem = "Choose dimensions of at least 16 px and at most 33.2 megapixels (7680 px per side).";
+      return plan;
+    }
+    if (settings.format == ExportFormat::Mp4 && ((settings.width | settings.height) & 1)) {
+      plan.problem = "H.264 requires even width and height.";
+      return plan;
+    }
+    plan.width = static_cast<uint32_t>(settings.width);
+    plan.height = static_cast<uint32_t>(settings.height);
+  }
   const double settle = std::clamp(settings.settle_ms, kExportSettleLeast, kExportSettleMost) / 1000.0;
   // Each frame waits for its settling and for the game to draw it a few times; drawn larger, the
   // game draws far fewer frames a second, and it first takes a while to make its buffers again.
@@ -344,6 +366,11 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     }
     if (!ParseInt(value, &number) || number < kExportFpsLeast || number > kExportFpsMost) return wrong("1 to 240, or film");
     settings->fps = number;
+    return true;
+  }
+  if (key == "width") {
+    if (!ParseInt(value, &number) || number < 16 || number > 7680) return wrong("16 to 7680 pixels");
+    settings->width = number;
     return true;
   }
   if (key == "height") {
@@ -433,6 +460,8 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("range", json::Value::String(ExportRangeName(settings.range)));
   value.Set("in", json::Value::Number(settings.in));
   value.Set("out", json::Value::Number(settings.out));
+  value.Set("width", json::Value::Number(settings.width));
+  value.Set("folder", json::Value::String(settings.folder));
   value.Set("fps", json::Value::Number(settings.fps));
   value.Set("height", json::Value::Number(settings.height));
   value.Set("format", json::Value::String(ExportFormatName(settings.format)));
@@ -452,6 +481,12 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
   std::string ignored;
   for (const auto& [key, member] : value.members()) {
     if (key == "preset") continue;
+    if (key == "folder" && member.is_string()) { settings->folder = member.as_string(); continue; }
+    if (key == "width" && member.is_number()) {
+      const double w = member.as_number();
+      if (w >= 0 && w <= 7680) settings->width = static_cast<int>(w);
+      continue;
+    }
     if (member.is_bool()) {
       ApplyExportOption(key, member.as_bool() ? "on" : "off", settings, &ignored);
     } else if (member.is_string()) {
@@ -481,8 +516,10 @@ void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t str
   if (!rgb || !width || !height || !out_width || !out_height) return;
   float linear[256];
   for (int i = 0; i < 256; ++i) linear[i] = ToLinear(static_cast<uint8_t>(i));
-  const std::vector<Cover> across = Covers(width, out_width);
-  const std::vector<Cover> down = Covers(height, out_height);
+  // Fill the requested frame with a centred crop, without distorting the image.
+  const double scale = std::min(double(width) / out_width, double(height) / out_height);
+  const std::vector<Cover> across = Covers(width, out_width, scale);
+  const std::vector<Cover> down = Covers(height, out_height, scale);
   std::vector<double> row(static_cast<size_t>(out_width) * 3);
   for (uint32_t oy = 0; oy < out_height; ++oy) {
     std::fill(row.begin(), row.end(), 0.0);
@@ -519,8 +556,10 @@ void ShrinkRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t 
   out->assign(static_cast<size_t>(out_width) * out_height * 3, 0);
   if (!rgb || !width || !height || !out_width || !out_height) return;
   const std::vector<float>& linear = LinearTable16();
-  const std::vector<Cover> across = Covers(width, out_width);
-  const std::vector<Cover> down = Covers(height, out_height);
+  // Fill the requested frame with a centred crop, without distorting the image.
+  const double scale = std::min(double(width) / out_width, double(height) / out_height);
+  const std::vector<Cover> across = Covers(width, out_width, scale);
+  const std::vector<Cover> down = Covers(height, out_height, scale);
   std::vector<double> row(static_cast<size_t>(out_width) * 3);
   for (uint32_t oy = 0; oy < out_height; ++oy) {
     std::fill(row.begin(), row.end(), 0.0);

@@ -186,7 +186,7 @@ void TestTheBrowserTakesAPerformance() {
 // The clip player's blend in is the bigger the slower: 0 is at once, and 1000 (GTA V's at once) was never seen.
 void TestAMomentIsToldAtOnce() {
   CHECK(kClipAtOnce == 0.0f);
-  CHECK(kClipBlendIn > kClipAtOnce && kClipBlendIn < 100.0f);
+  CHECK(kClipBlendIn > kClipAtOnce && kClipBlendIn <= 0.2f);
 }
 
 // A clip told with neither the loop nor the hold flag was over at once in the game (2026-12-18): a held moment of a paused
@@ -197,6 +197,31 @@ void TestAClipIsNeverToldToEndAtOnce() {
   CHECK((ClipFlagsFor(true) & kClipLoops) != 0);
   CHECK((ClipFlagsFor(false) & kClipHoldsLast) != 0);
   CHECK((ClipFlagsFor(false) & kClipLoops) == 0);
+}
+
+void TestExtendedInspection() {
+  GamePerformance one;
+  one.folder = "Guns/Pistol/Inspect";
+  one.seconds = 1.4f;
+  Clip clip = ClipOf(196, 84);
+  CHECK(!RepeatPerformance(one, clip, 60));
+  clip.length = 240;
+  CHECK(RepeatPerformance(one, clip, 60));
+  CHECK(!InspectionTurn(0.7, 1.4, 1.2).other && Near(InspectionTurn(0.7, 1.4, 1.2).phase, 0.5));
+  CHECK(InspectionTurn(1.4, 1.4, 1.2).other && Near(InspectionTurn(1.4, 1.4, 1.2).phase, 0.0));
+  CHECK(InspectionTurn(2.0, 1.4, 1.2).other && Near(InspectionTurn(2.0, 1.4, 1.2).phase, 0.5));
+  CHECK(!InspectionTurn(3.3, 1.4, 1.2).other && Near(InspectionTurn(3.3, 1.4, 1.2).phase, 0.5));
+  clip.hold = true;
+  CHECK(!RepeatPerformance(one, clip, 60));
+  clip.hold = false;
+  clip.speed = 0.25f;
+  CHECK(!RepeatPerformance(one, clip, 60));
+  clip.in = 36;
+  CHECK(RepeatPerformance(one, clip, 60));
+  clip.reverse = true;
+  CHECK(RepeatPerformance(one, clip, 60));
+  one.folder = "Money";
+  CHECK(!RepeatPerformance(one, clip, 60));
 }
 
 void TestTheShippedList() {
@@ -215,6 +240,21 @@ void TestTheShippedList() {
   }
   // What the person asked for has a folder of its own.
   for (const char* folder : {"Guns", "Money", "Gang signs", "Gestures", "Flexing", "Dances"}) CHECK(folders.count(folder) == 1);
+  std::set<std::set<std::string>> shelves;
+  for (const char* kind : {"pistol", "revolver", "rifle", "smg", "shotgun", "sniper", "heavy"}) {
+    std::set<std::string> picks;
+    for (const auto& one : list) {
+      if (!WeaponPick(one, kind)) continue;
+      CHECK(one.clip.find("attachhelper") == std::string::npos);
+      CHECK(PerformanceSuits(one, kind));
+      picks.insert(one.dict + "/" + one.clip);
+    }
+    CHECK(picks.size() >= 4);
+    CHECK(shelves.insert(picks).second);
+  }
+  for (const char* name : {"Raise overhead, one hand", "Relaxed low hold", "Muzzle down at the side", "On back, pistol raised"}) {
+    CHECK(FindPerformance(list, std::string("Performances/Guns/Carry/") + name) != nullptr);
+  }
   // A performance for each kind of gun an actor is given most.
   for (const char* kind : {"pistol", "rifle", "smg", "shotgun"}) CHECK(!PerformanceFolderFor(list, kind).empty());
 }
@@ -229,6 +269,7 @@ int main() {
   TestTheBrowserTakesAPerformance();
   TestAMomentIsToldAtOnce();
   TestAClipIsNeverToldToEndAtOnce();
+  TestExtendedInspection();
   TestTheShippedList();
   return test::Finish("game_performances_tests");
 }

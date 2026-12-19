@@ -31,6 +31,8 @@ struct ExportSettings {
   ExportRange range = ExportRange::CameraKeys;
   int in = 0;              // Custom: the first frame of the film
   int out = 0;             //         and the last
+  int width = 0;           // Explicit dimensions when positive. Zero keeps legacy height-only exports.
+  std::string folder;
   int fps = 0;             // the video's frames a second; 0: the film's own
   int height = 0;          // the video's height in pixels; 0: the picture's own (never larger than it)
   ExportFormat format = ExportFormat::Mp4;
@@ -47,7 +49,7 @@ struct ExportSettings {
   float shutter = 0.0f;
 
   bool operator==(const ExportSettings& other) const {
-    return range == other.range && in == other.in && out == other.out && fps == other.fps && height == other.height &&
+    return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && pass_depth == other.pass_depth &&
            pass_matte == other.pass_matte && samples == other.samples && shutter == other.shutter;

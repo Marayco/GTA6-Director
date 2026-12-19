@@ -100,6 +100,61 @@ class Out:
             stream.write('%s|%s|%s|%s|%.3f|%s\n' % (folder, title, d, clip, seconds, tags))
 
 
+# Additional standing carries verified through anim clips on build 1.0.2.1.
+def carries(out):
+    out.add('Guns/Carry', 'Cradle the rifle',
+            'gameplay@ai_combat@amb_m@longarm@base@standing@hold@idle@stance_lw@rh_2h',
+            'idle_v01', 7.533, 'rifle loop')
+    out.add('Guns/Carry', 'Shotgun across the waist',
+            'gameplay@ai_combat@gang_m@shotgun@base@standing@hold@idle@stance_lw@rh_2h',
+            'idle_v01', 7.533, 'shotgun loop')
+    out.add('Guns/Carry', 'Compact SMG held low',
+            'gameplay@ai_combat@gang_m@smg_compact@base@standing@hold@idle@stance_lw@rh_2h',
+            'idle_v01', 8.267, 'smg loop')
+    out.add('Guns/Carry', 'Micro SMG at the side',
+            'gameplay@ai_combat@gang_m@smg_micro@base@standing@hold@idle@stance_rw@rh_1h',
+            'idle_v01', 4.567, 'smg loop')
+    out.add('Guns/Carry', 'Pistol by the thigh',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@1h_hip@rh@idle',
+            'idle', 4.667, 'pistol loop')
+    out.add('Guns/Carry', 'Rest against the hip',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@1h_hip_front@rh@idle',
+            'idle', 7.233, 'pistol revolver loop')
+    out.add('Guns/Carry', 'Two hands at the chest',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@2h_front_high@rh@idle',
+            'idle', 4.967, 'pistol revolver loop')
+    out.add('Guns/Carry', 'Relaxed low hold',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@handgun@2h_front_low@rh@idle',
+            'idle', 7.067, 'pistol revolver loop')
+    out.add('Guns/Carry', 'Carry by the hip',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_hip@rh@idle',
+            'idle', 7.167, 'rifle shotgun sniper heavy loop')
+    out.add('Guns/Carry', 'Tucked in at the waist',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_retention@rh@idle',
+            'idle', 11.433, 'rifle smg loop')
+    out.add('Guns/Carry', 'Shoulder carry',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_hi@rh@idle',
+            'idle', 7.9, 'sniper loop')
+    out.add('Guns/Carry', 'Upright beside the face',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_higher@rh@idle',
+            'idle', 7.9, 'gun loop')
+    out.add('Guns/Carry', 'Over the shoulder',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_shldr_lo@rh@idle',
+            'idle', 5.233, 'rifle sniper loop')
+    out.add('Guns/Carry', 'Muzzle down at the side',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@1h_trso_stok_up@rh@idle',
+            'idle', 17.1, 'rifle smg shotgun sniper heavy loop')
+    out.add('Guns/Carry', 'High across the chest',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@2h_carry_high@rh@idle',
+            'idle', 12.033, 'rifle shotgun sniper heavy loop')
+    out.add('Guns/Carry', 'Out to the side',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@water_wading@1h_shldr_mid_bottom_horizontal@rh@idle',
+            'idle', 4.3, 'rifle shotgun loop')
+    out.add('Guns/Carry', 'One hand out front',
+            'gameplay@combat@generic@normal@stand@loco@normal@neutral@long_gun@water_wading@1h_shldr_mid_top_horizontal@rh@idle',
+            'idle', 4.3, 'smg sniper loop')
+
+
 def natural(text):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', text)]
 
@@ -662,6 +717,12 @@ def main(paths):
                 gesture(out, d, parts, clip, seconds, kinds_seen)
             else:
                 rule(out, d, parts, clip, seconds)
+    carries(out)
+    # An alternate title in the weapon shortcut. Preserve the original gesture path for existing films.
+    out.rows[('Guns/Carry', 'Raise overhead, one hand')] = (
+        'gameplay@gestures@amb@male@neutral@standing', 'mnu_pos_cheer_fronthigh_r_003', 3.8, 'gun')
+    out.rows[('Guns/Carry', 'On back, pistol raised')] = (
+        'scripted@non_interactive_events@selfie@regular@ground@laying_back@m', 'action_ped_00', 9.167, 'pistol revolver')
     out.cap(MOST_ALIKE)
     out.write(sys.stdout)
     folders = defaultdict(int)

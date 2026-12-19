@@ -70,7 +70,8 @@ Fonts LoadFonts(ImGuiIO& io, float scale) {
   const auto load = [&](const std::string& file, float size) -> ImFont* {
     ImFontConfig config;
     config.OversampleH = 2;
-    config.OversampleV = 2;
+    config.OversampleV = 1;
+    config.RasterizerMultiply = 1.24f;
     config.PixelSnapH = true;
     const float pixels = std::round(size * scale);
     if (!file.empty()) {

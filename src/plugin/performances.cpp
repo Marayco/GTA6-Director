@@ -25,6 +25,12 @@ constexpr ULONGLONG kAskAgain = 1000;
 std::vector<GamePerformance> g_list;
 std::unordered_map<std::string, size_t> g_by_path;
 
+struct Turns {
+  const GamePerformance* front = nullptr;
+  const GamePerformance* back = nullptr;
+};
+std::unordered_map<std::string, Turns> g_turns;
+
 struct Held {
   ULONGLONG wanted = 0;    // when something last asked for it
   ULONGLONG asked = 0;     // when the game was last asked to load it
@@ -50,7 +56,13 @@ std::string_view PackedList() {
 void Init() {
   g_list = ParsePerformances(PackedList());
   g_by_path.clear();
-  for (size_t i = 0; i < g_list.size(); ++i) g_by_path.emplace(g_list[i].path, i);
+  g_turns.clear();
+  for (size_t i = 0; i < g_list.size(); ++i) {
+    const auto& one = g_list[i];
+    g_by_path.emplace(one.path, i);
+    if (one.clip == "flip_to_front") g_turns[one.dict].front = &one;
+    if (one.clip == "flip_to_back") g_turns[one.dict].back = &one;
+  }
   log::Line("performances: %zu listed", g_list.size());
 }
 
@@ -59,6 +71,12 @@ const std::vector<GamePerformance>& All() { return g_list; }
 const GamePerformance* Find(const std::string& path) {
   const auto found = g_by_path.find(path);
   return found == g_by_path.end() ? nullptr : &g_list[found->second];
+}
+
+const GamePerformance* OtherTurn(const GamePerformance& performance) {
+  const auto found = g_turns.find(performance.dict);
+  if (found == g_turns.end()) return nullptr;
+  return performance.clip == "flip_to_front" ? found->second.back : found->second.front;
 }
 
 bool Ready(const GamePerformance& performance) {

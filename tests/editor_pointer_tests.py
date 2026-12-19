@@ -1273,6 +1273,13 @@ def test_a_citys_lights() -> None:
     # front of the camera (-963, 200.9, 177), Light 1 warm and keyed off at 120 and on at 300, Light 2 blue
     # with no keys, the playhead at 200, the page on Light 1.
     empty = lab("wait", state="lights-city-empty")
+    flash_click = f"move {middle_of(named(empty, 'light:flash'))}; down; up; wait; wait"
+    flashed = lab(flash_click, state="lights-city-empty")
+    lamp = (lights(flashed) or [{}])[0]
+    cues = lamp.get("keys", [])
+    check("camera flash creates one white light with an on and off key",
+          lamp.get("colour") == "FFFFFF" and len(cues) == 2 and cues[0][1] == 1 and cues[1][1] == 0)
+    check("undo removes the entire flash", not lights(lab(flash_click + "; run undo; wait", state="lights-city-empty")))
     add = named(empty, "light:add")
     check("the Light page offers to add a light", add[2] > add[0] and lights(empty) == [])
     added = lab(f"move {middle_of(add)}; down; up; wait; wait", state="lights-city-empty")
@@ -1335,7 +1342,8 @@ def test_a_citys_lights() -> None:
     back = lab(f"move {cx:.0f},{cy:.0f}; down; move {cx + 120:.0f},{cy - 80:.0f}; wait; up; wait; run undo; wait", state="lights-city")
     check("and the drag is one step of undo", lights(back)[0].get("at") == was)
     here = lab(f"move {middle_of(named(start, 'light:here'))}; down; up; wait", state="lights-city")
-    check("Bring to the camera puts it where the camera is", lights(here)[0].get("at") == [-963.0, 200.9, 177.0])
+    check("Follow camera puts it at the active lens", lights(here)[0].get("at") == [-963.0, 200.9, 177.0])
+    check("following keeps the original switches and starts on", lights(here)[0].get("keys") == [[0, 1], [120, 0], [300, 1]])
 
     # A level's lamps are still picked in the picture where the game has lamps to take.
     level = lab("run add-light; wait; wait", state="lights-empty")
@@ -2670,23 +2678,23 @@ def block(result: dict, item: int, frame: float) -> str:
 def test_an_actors_menu() -> None:
     start = lab("wait", state="actor-cast")
     one, two = (actors(start) + [{}, {}])[:2]
-    right_click = f"move {on_him(start)}; wait; rdown; rup; wait; wait"
+    right_click = f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait"
     opened = lab(right_click, state="actor-cast")
     menu = box(opened, "actor_menu_at")
-    check("a right click on an actor in the picture opens his menu", opened.get("actor_menu") == one.get("id"))
+    check("a Ctrl+right click on an actor in the picture opens his menu", opened.get("actor_menu") == one.get("id"))
     check("small, beside the pointer and all on the screen",
           0 < menu[2] - menu[0] < 320 and menu[0] >= 0 and menu[1] >= 0 and menu[2] <= 1551 and menu[3] <= 845)
     rows = ("rename", "visible", "perform", "walk", "take", "duplicate", "copy", "paste", "time", "recast", "pose", "remove")
     # (A menu row's box reaches a little past the menu's edges, into its padding.)
     check("with his actions in it", all(within(named(opened, f"menu:{row}"), menu, slack=4) for row in rows))
 
-    held = lab(f"move {on_him(start)}; wait; rdown; wait; wait; wait; wait; wait; wait; wait; wait; rup; wait; wait",
+    held = lab(f"move {on_him(start)}; wait; ctrl on; rdown; wait; wait; wait; wait; wait; wait; wait; wait; rup; ctrl off; wait; wait",
                state="actor-cast")
     check("held down longer, the right button is the camera's flight: no menu", held.get("actor_menu") == 0)
     x, y = (int(v) for v in on_him(start).split(","))
-    moved = lab(f"move {x},{y}; wait; rdown; move {x + 40},{y + 10}; rup; wait; wait", state="actor-cast")
+    moved = lab(f"move {x},{y}; wait; ctrl on; rdown; move {x + 40},{y + 10}; rup; ctrl off; wait; wait", state="actor-cast")
     check("moved while down, no menu either", moved.get("actor_menu") == 0)
-    nobody = lab(f"move {in_picture(start, 0.15, 0.25)}; wait; rdown; rup; wait; wait", state="actor-cast")
+    nobody = lab(f"move {in_picture(start, 0.15, 0.25)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-cast")
     check("a right click on nobody opens nothing", nobody.get("actor_menu") == 0)
 
     row = middle_of(named(start, f"outliner:{two.get('id')}"))
@@ -2721,9 +2729,9 @@ def test_an_actors_menu() -> None:
 def test_duplicating_an_actor() -> None:
     start = lab("wait", state="actor-cast")
     one = actors(start)[0] if actors(start) else {}
-    opened = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-cast")
+    opened = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-cast")
     duplicate = middle_of(named(opened, "menu:duplicate"))
-    made = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait; move {duplicate}; down; up; wait; {ARRIVE}; wait",
+    made = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {duplicate}; down; up; wait; {ARRIVE}; wait",
                state="actor-cast")
     cast = actors(made)
     copy = cast[2] if len(cast) == 3 else {}
@@ -2734,7 +2742,7 @@ def test_duplicating_an_actor() -> None:
     check("set down a metre beside him, on a mark", copy.get("marked") is True and 0.9 < apart(feet(copy), feet(one)) < 1.1)
     check("a soldier of his kind is made on that mark", copy.get("soldier", "") != "" and made.get("made") == 2)
     check("one undo step", made.get("undo") == "Duplicate actor")
-    undone = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait; move {duplicate}; down; up; wait; {ARRIVE}; "
+    undone = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {duplicate}; down; up; wait; {ARRIVE}; "
                  "run undo; wait", state="actor-cast")
     check("which one undo takes away", [a.get("name") for a in actors(undone)] == ["Actor 1", "Actor 2"])
 
@@ -2779,8 +2787,8 @@ def test_copying_performances() -> None:
     check("Delete takes the run away, one undo step", bool(actors(gone)) and actors(gone)[0].get("clips") == []
           and gone.get("undo") == "Remove performances")
 
-    opened = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-cast")
-    by_menu = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait; move {middle_of(named(opened, 'menu:copy'))}; "
+    opened = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-cast")
+    by_menu = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {middle_of(named(opened, 'menu:copy'))}; "
                   "down; up; wait", state="actor-cast")
     check("his menu's Copy his performances copies all of them", by_menu.get("copied") == 2)
 
@@ -2822,8 +2830,8 @@ def test_moving_an_actor_in_time() -> None:
     check("and the whole drag is one undo step", starts(actors(undone)[0]) == [90, 260])
 
     cast = lab("wait", state="actor-cast")
-    opened = lab(f"move {on_him(cast)}; wait; rdown; rup; wait; wait", state="actor-cast")
-    by_menu = lab(f"move {on_him(cast)}; wait; rdown; rup; wait; wait; move {middle_of(named(opened, 'menu:time'))}; "
+    opened = lab(f"move {on_him(cast)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-cast")
+    by_menu = lab(f"move {on_him(cast)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {middle_of(named(opened, 'menu:time'))}; "
                   "down; up; wait", state="actor-cast")
     check("his menu's Move in time opens it", by_menu.get("time_open") is True)
     closed = lab("esc; esc up; wait", state="actor-time")
@@ -2833,7 +2841,7 @@ def test_moving_an_actor_in_time() -> None:
 def test_recasting_an_actor() -> None:
     start = lab("wait", state="actor-cast")
     one = actors(start)[0] if actors(start) else {}
-    open_menu = f"move {on_him(start)}; wait; rdown; rup; wait; wait"
+    open_menu = f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait"
     opened = lab(open_menu, state="actor-cast")
     recast_row = middle_of(named(opened, "menu:recast"))
     listed = lab(f"{open_menu}; move {recast_row}; wait; wait", state="actor-cast")
@@ -3052,11 +3060,11 @@ def test_two_actors_together() -> None:
           all(math.dist(feet(undone.get(i, {})), feet(before.get(i, {"x": 9e9}))) < 0.01 for i in (a, b)))
 
     # The same list from an actor's own menu, first of all.
-    menu = lab(f"{pick}; move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-duo")
+    menu = lab(f"{pick}; move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-duo")
     together = named(menu, "menu:duo")
     check("with two picked an actor's menu begins with Together with the other",
           together[2] > together[0] and together[3] <= named(menu, "menu:rename")[1])
-    alone = lab(f"move {on_him(start)}; wait; rdown; rup; wait; wait", state="actor-duo")
+    alone = lab(f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="actor-duo")
     check("and has no such row with one picked", named(alone, "menu:duo")[2] == 0 and named(alone, "menu:rename")[2] > 0)
 
 
@@ -3110,12 +3118,12 @@ def test_poses() -> None:
           [p.get("name") for p in (removed.get("shelf") or {}).get("poses", [])] == ["Kneel and watch", "Door half open"])
 
     # "browser-poses" has three poses on the shelf: his menu, opened by a right click on him, lists them.
-    menu = lab(f"move {on_him(cast)}; wait; rdown; rup; wait; wait", state="browser-poses")
+    menu = lab(f"move {on_him(cast)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait", state="browser-poses")
     pose_row = middle_of(named(menu, "menu:pose"))
-    poses_open = lab(f"move {on_him(cast)}; wait; rdown; rup; wait; wait; move {pose_row}; wait; wait", state="browser-poses")
+    poses_open = lab(f"move {on_him(cast)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {pose_row}; wait; wait", state="browser-poses")
     braced = named(poses_open, "pose:1")
     check("his menu's Put a pose lists the shelf's poses", braced[2] > braced[0] and named(poses_open, "pose:2")[2] > 0)
-    on = lab(f"move {on_him(cast)}; wait; rdown; rup; wait; wait; move {pose_row}; wait; wait; "
+    on = lab(f"move {on_him(cast)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; move {pose_row}; wait; wait; "
              f"move {braced[0] + 20:.0f},{(braced[1] + braced[3]) / 2:.0f}; down; up; wait", state="browser-poses")
     clips = actors(on)[0].get("clips", []) if actors(on) else []
     check("and one chosen there is put on him, held",

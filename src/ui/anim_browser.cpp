@@ -130,6 +130,7 @@ void DirectorUi::ReadClipsAgain() {
 void DirectorUi::ChooseClip(const AnimInfo& clip) { browser_chosen_ = clip; }
 
 void DirectorUi::OpenBrowser(const std::string& folder, uint64_t clip) {
+  browser_weapon_ = false;
   browser_open_ = true;
   browser_focus_ = true;
   browser_section_ = -1;
@@ -221,6 +222,11 @@ void DirectorUi::PutClipOnTimeline(const AnimInfo& clip, int start) {
   // A weapon move (core/weapon_moves.h) is as long as it was asked for: a spot on the timeline to move and trim.
   cue.to_end = IsScenePath(clip.name) && !IsWeaponMovePath(clip.name);
   cue.loops = ClipLoops(clip.name);
+  if (IsPerformancePath(clip.name)) {
+    uint64_t id = 0;
+    BrowserActor(&id);
+    if (id) host_->StageStop(id);
+  }
   AddClip(actor->id, cue, start);
 }
 
@@ -251,6 +257,8 @@ void DirectorUi::PrepareBrowser() {
   }
   std::string key = anim_filter_ + '\n' + std::to_string(browser_section_) + '\n' + browser_folder_ + '\n' +
                     std::to_string(browser_fit_) + '\n' + std::to_string(browser_rig_version_);
+  const Item* armed = browser_weapon_ ? BrowserActor(nullptr) : nullptr;
+  if (armed) key += "\nweapon " + armed->weapon;
   for (const std::string& chip : browser_chips_) key += '\n' + chip;
   if (browser_rows_version_ == anims_version_ && browser_rows_for_ == key) return;
   browser_rows_version_ = anims_version_;
@@ -268,6 +276,7 @@ void DirectorUi::PrepareBrowser() {
   const std::string filter = FilterWithChips(anim_filter_, browser_chips_);
   const bool curated = browser_fit_ == 0 && !anims_.scenes;
   const bool partial = browser_fit_ >= 2 || anims_.scenes, every_rig = browser_fit_ >= 3 || anims_.scenes;
+  std::vector<int> ranks(anims_.shown.size());
   for (size_t i = 0; i < anims_.shown.size(); ++i) {
     const AnimInfo& clip = anims_.shown[i];
     if (curated && !ClipCurated(clip.name, clip.sixtieths)) continue;
@@ -284,14 +293,19 @@ void DirectorUi::PrepareBrowser() {
         if (slash == std::string::npos) break;
       }
     }
-    if (browser_section_ == -1 || (static_cast<int>(section) == browser_section_ && ClipInFolder(clip.name, browser_folder_))) {
+    if (armed) {
+      ranks[i] = host_->WeaponPerformanceRank(clip.name, armed->weapon);
+      if (ranks[i]) browser_rows_.push_back(i);
+    } else if (browser_section_ == -1 || (static_cast<int>(section) == browser_section_ && ClipInFolder(clip.name, browser_folder_))) {
       browser_rows_.push_back(i);
     }
   }
+  if (armed && browser_chosen_.id && !host_->WeaponPerformanceRank(browser_chosen_.name, armed->weapon)) browser_chosen_ = {};
   // By title, as a person reads them ("Death from front 1" before "Death from front 2"), then by path.
   std::vector<std::string> titles(anims_.shown.size());
   for (const size_t i : browser_rows_) titles[i] = TitleOf(anims_.shown[i].name);
-  std::stable_sort(browser_rows_.begin(), browser_rows_.end(), [&titles](size_t a, size_t b) {
+  std::stable_sort(browser_rows_.begin(), browser_rows_.end(), [&titles, &ranks](size_t a, size_t b) {
+    if (ranks[a] != ranks[b]) return ranks[a] < ranks[b];
     if (titles[a] != titles[b]) return ClipNameLess(titles[a], titles[b]);
     return false;
   });
@@ -321,7 +335,7 @@ void DirectorUi::DrawAnimBrowser() {
   // In the title strip: how many there are, and reading them again.
   {
     const float title_end = window_min.x + px(16) + TextWidth(fonts_.title, "Animations") + px(14);
-    const std::string status = ClipStatus();
+    const std::string status = browser_weapon_ ? std::to_string(browser_rows_.size()) + " for this weapon  /  Click to preview" : ClipStatus();
     float right = area.right() - px(36);
     if (anims_.can_read && anims_.read && !anims_.reading && !anims_.scenes) {
       const float again = TextWidth(fonts_.caption, "Find again") + px(12);
@@ -492,7 +506,7 @@ void DirectorUi::DrawFolderTree(float width) {
     const bool clicked = ImGui::InvisibleButton("##folder", ImVec2(width, height));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
-    const bool current = browser_section_ == section && browser_folder_ == path;
+    const bool current = !browser_weapon_ && browser_section_ == section && browser_folder_ == path;
     const bool unfolded = browser_unfolded_.count(key) != 0;
     RowPlate(list, ImVec2(at.x + px(2), at.y + px(1)), ImVec2(at.x + width - px(2), at.y + height - px(1)), current, hovered);
     const float indent = at.x + px(8) + px(13) * static_cast<float>(depth);
@@ -525,6 +539,7 @@ void DirectorUi::DrawFolderTree(float width) {
           browser_unfolded_.insert(key);
         }
       } else {
+        browser_weapon_ = false;
         browser_section_ = section;
         browser_folder_ = path;
         if (parent) browser_unfolded_.insert(key);
@@ -639,7 +654,14 @@ void DirectorUi::DrawClipRow(const AnimInfo& clip, size_t index, int r, float wi
   }
   ImGui::PopID();
   ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + height));
-  if (clicked && !star_hovered) ChooseClip(clip);
+  if (clicked && !star_hovered) {
+    ChooseClip(clip);
+    if (browser_weapon_ && clip.loaded) {
+      uint64_t id = 0;
+      BrowserActor(&id);
+      if (id) host_->StagePlayClip(id, clip.name);
+    }
+  }
 }
 
 // A clip's star, centred at `centre` (drawn only when `shown`): a click stars it or takes its star
@@ -678,6 +700,7 @@ bool DirectorUi::StarMark(ImVec2 centre, bool starred, bool shown, const char* t
 }
 
 void DirectorUi::ShowShelf(int which) {
+  browser_weapon_ = false;
   browser_section_ = which == 0 ? kShelfFavourites : which == 1 ? kShelfRecent : kShelfPoses;
   browser_folder_.clear();
 }

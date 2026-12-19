@@ -319,7 +319,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   if (driver) {
     int actor = driver->item;
     const Item* had = ItemOf(doc->shot(), actor, ItemKind::Actor);
-    if (!had || had->kit != driver->kit) {
+    if (!had || (!driver->picked && had->kit != driver->kit)) {
       actor = doc->AddItem(ItemKind::Actor, driver->name.empty() ? std::string("You") : driver->name, kGesture, false);
       if (Item* made = doc->EditItem(actor, kLabel, kGesture)) {
         made->kit = driver->kit;
@@ -364,7 +364,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->faced = true;
       edit->hidden = false;
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
-      if (!edit->custom) edit->outfit = std::max(0, recording.outfit);
+      // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
+      if (!edit->custom && !driver->picked) edit->outfit = std::max(0, recording.outfit);
       edit->walks.clear();
       // On foot before the first ride: from the film's start; after each, from the frame he is out at.
       for (size_t i = 0; i <= rides.size(); ++i) {

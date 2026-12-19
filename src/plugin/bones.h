@@ -16,6 +16,7 @@
 namespace gta6d::bones {
 
 // The bone's index in this ped's skeleton (e.g. "skel_r_hand"), or -1 with the reason.
+bool FacePosition(const natives::Entity& ped, float out[3]);
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why);
 
 }  // namespace gta6d::bones

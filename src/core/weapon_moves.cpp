@@ -9,8 +9,8 @@ namespace gta6d {
 const std::vector<WeaponMoveInfo>& WeaponMoves() {
   static const std::vector<WeaponMoveInfo> moves = {
       {WeaponMove::Aim, "Aim", 4.0f, "Up at the shoulder on what the actor aims at (Aim at on the Actor page), or straight ahead"},
-      {WeaponMove::LowReady, "Low Ready", 4.0f, "In both hands, pointed at the ground a couple of steps ahead"},
-      {WeaponMove::Skyward, "Aim at the Sky", 4.0f, "Up at the shoulder, pointed steeply up ahead"},
+      {WeaponMove::LowReady, "Low Ready", 4.0f, "Relaxed carry, muzzle down, with no aiming task"},
+      {WeaponMove::Skyward, "Aim at the Sky", 4.0f, "One arm overhead, facing the camera"},
   };
   return moves;
 }
@@ -48,46 +48,16 @@ int WeaponMoveAt(const std::vector<Clip>& clips, int frame) {
   return -1;
 }
 
-bool AimsAPoint(WeaponMove move) { return move == WeaponMove::Aim || move == WeaponMove::LowReady || move == WeaponMove::Skyward; }
+bool AimsAPoint(WeaponMove move) { return move == WeaponMove::Aim; }
 
 void WeaponMovePoint(WeaponMove move, const float feet[3], float heading, const float* toward, float out[3]) {
-  // Along the ground toward what it faces; with nothing to face, along its heading.
-  float dx = -std::sin(heading), dz = -std::cos(heading);
-  if (toward) {
-    const float x = toward[0] - feet[0], z = toward[2] - feet[2];
-    const float flat = std::sqrt(x * x + z * z);
-    if (flat > 0.05f) {
-      dx = x / flat;
-      dz = z / flat;
-    }
+  if (AimsAPoint(move) && toward) {
+    std::memcpy(out, toward, sizeof(float) * 3);
+    return;
   }
-  const float chest = feet[1] + kWeaponChestHeight;
-  switch (move) {
-    case WeaponMove::Aim:
-      if (toward) {
-        std::memcpy(out, toward, sizeof(float) * 3);
-      } else {
-        out[0] = feet[0] + dx * 10.0f;
-        out[1] = chest;
-        out[2] = feet[2] + dz * 10.0f;
-      }
-      return;
-    case WeaponMove::LowReady:
-      out[0] = feet[0] + dx * 2.2f;
-      out[1] = feet[1] + 0.1f;
-      out[2] = feet[2] + dz * 2.2f;
-      return;
-    case WeaponMove::Skyward:
-      out[0] = feet[0] + dx * 4.0f;
-      out[1] = chest + 9.0f;
-      out[2] = feet[2] + dz * 4.0f;
-      return;
-    default:
-      out[0] = feet[0] + dx * 10.0f;
-      out[1] = chest;
-      out[2] = feet[2] + dz * 10.0f;
-      return;
-  }
+  out[0] = feet[0] - std::sin(heading) * 10.0f;
+  out[1] = feet[1] + kWeaponChestHeight;
+  out[2] = feet[2] - std::cos(heading) * 10.0f;
 }
 
 float AimTurnBetween(const float feet[3], const float a[3], const float b[3]) {

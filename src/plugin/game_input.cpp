@@ -1,3 +1,4 @@
+#include "plugin/game_window.h"
 #include "plugin/game_input.h"
 
 #include <windows.h>
@@ -129,12 +130,7 @@ POINT Still() {
 
 // One of the game's windows is in front. A clip on the cursor is then the game's; otherwise
 // it belongs to whoever is in front, and is not touched.
-bool GameInFront() {
-  const HWND front = GetForegroundWindow();
-  DWORD pid = 0;
-  if (front) GetWindowThreadProcessId(front, &pid);
-  return front && pid == GetCurrentProcessId();
-}
+bool GameInFront() { return game_window::HasInputFocus(); }
 
 // --- the cursor and the keys --------------------------------------------------------------------
 

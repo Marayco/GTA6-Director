@@ -20,6 +20,7 @@ struct Light {
 
 // Adds the lights' step to the script tick. Before script_tick::Install.
 void Init();
+void DrawOnce(int64_t frame);
 // The film's lights, drawn from the next tick on in place of those before. From any thread.
 void Show(std::vector<Light> lights);
 std::vector<Light> Shown();

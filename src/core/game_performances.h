@@ -32,7 +32,7 @@ inline constexpr const char* kPerformanceRoot = "Performances/";
 // How a clip comes in over what the ped did (the clip player's blend in, plugin/clip_player.h): the bigger the slower,
 // and 0 at once. Not GTA V's speed, where 1000 was at once: told with 1000 a clip was never seen (the actor stood
 // upright on the hood it was to sit on, 2026-12-18).
-inline constexpr float kClipBlendIn = 8.0f;     // into a clip as it begins: over some tenths of a second
+inline constexpr float kClipBlendIn = 0.12f;   // 8 swallowed short gestures on this build
 inline constexpr float kClipAtOnce = 0.0f;      // a moment posed, a correction, a pose held on a vehicle
 // The clip player's first flag set (plugin/clip_player.h): bit 0 loops, bit 1 holds the last moment. A clip told with
 // neither is over at once, whatever its rate (its task gone in under 0.15 s, 2026-12-18): a
@@ -64,6 +64,15 @@ std::string WeaponKindOf(const std::string& weapon_path);
 bool PerformanceSuits(const GamePerformance& performance, const std::string& kind);
 // The folder of the list with the performances for a kind of weapon ("Guns/Pistol"); empty for none.
 std::string PerformanceFolderFor(const std::vector<GamePerformance>& list, const std::string& kind);
+
+// Lower ranks come first in the weapon shortcut. Zero keeps a clip in the full library only.
+int WeaponPick(const GamePerformance& one, const std::string& kind);
+struct InspectionTime {
+  bool other = false;
+  double phase = 0;
+};
+InspectionTime InspectionTurn(double seconds, double first, double other);
+bool RepeatPerformance(const GamePerformance& one, const Clip& clip, int fps);
 
 // Where in its clip (0 to 1) a performance on the timeline is at the film's `frame` (at `fps`), with its speed,
 // direction, start and freeze frame (core/performance.h ClipMoment): one that loops starts over past its end, one that

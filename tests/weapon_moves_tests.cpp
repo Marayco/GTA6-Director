@@ -29,7 +29,7 @@ void PathsGoBothWays() {
   CHECK(WeaponMoveOf("Scenes/Weapon/Aim2") == WeaponMove::None);
   CHECK(WeaponMoveOf("Scenes/Stand/Aim") == WeaponMove::None);
   CHECK(WeaponMoveOf("Scenes/Weapon/Reload") == WeaponMove::None);   // TASK_RELOAD_WEAPON shows nothing on a full magazine
-  CHECK(AimsAPoint(WeaponMove::Aim) && AimsAPoint(WeaponMove::LowReady) && AimsAPoint(WeaponMove::Skyward));
+  CHECK(AimsAPoint(WeaponMove::Aim) && !AimsAPoint(WeaponMove::LowReady) && !AimsAPoint(WeaponMove::Skyward));
   CHECK(!AimsAPoint(WeaponMove::None));
 }
 
@@ -55,12 +55,6 @@ void PointsAreWhereTheMoveSays() {
   float at[3];
   WeaponMovePoint(WeaponMove::Aim, feet, 1.0f, target, at);
   CHECK(Near(at[0], 10.0f) && Near(at[1], 3.5f) && Near(at[2], 10.0f));
-  // Low: on the ground two steps toward the target, whatever the heading says.
-  WeaponMovePoint(WeaponMove::LowReady, feet, 1.0f, target, at);
-  CHECK(Near(at[0], 10.0f) && Near(at[1], 2.1f) && Near(at[2], 17.8f));
-  // Up: high over the chest, a little ahead.
-  WeaponMovePoint(WeaponMove::Skyward, feet, 1.0f, target, at);
-  CHECK(Near(at[2], 16.0f) && at[1] > feet[1] + kWeaponChestHeight + 8.0f);
   // Nothing aimed at: along the heading (0 looks along -z).
   WeaponMovePoint(WeaponMove::Aim, feet, 0.0f, nullptr, at);
   CHECK(Near(at[0], 10.0f) && Near(at[1], 2.0f + kWeaponChestHeight) && Near(at[2], 10.0f));

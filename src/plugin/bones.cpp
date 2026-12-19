@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 
 #include <kinhook/core/memory.hpp>
 
@@ -51,7 +52,7 @@ int g_checked = 0;   // 1 the routine is where 1.0.2.1 has it, -1 not
 
 }  // namespace
 
-int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why) {
+static int Locate(const natives::Entity& ped, const std::string& name, std::string* why, uintptr_t* skel) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) {
     *why = "bones are only known on Xbox Series 1.0.2.1";
@@ -94,7 +95,40 @@ int IndexOf(const natives::Entity& ped, const std::string& name, std::string* wh
     *why = "the skeleton has no bone \"" + name + "\"";
     return -1;
   }
+  if (skel) *skel = skeleton;
   return index;
+}
+
+int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why) {
+  return Locate(ped, name, why, nullptr);
+}
+
+// Kerosene bodyshape.cpp worldPos, Xbox Series 1.0.2.1. Coordinates in Director space.
+static bool WorldPoint(uintptr_t fn, uintptr_t skeleton, int index, float out[3]) {
+  alignas(16) float v[4] = {};
+  __try {
+    reinterpret_cast<void (*)(uintptr_t, float*, int)>(fn)(skeleton, v, index);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+  if (!std::isfinite(v[0] + v[1] + v[2])) return false;
+  out[0] = v[0];
+  out[1] = v[2];
+  out[2] = -v[1];
+  return true;
+}
+
+bool FacePosition(const natives::Entity& ped, float out[3]) {
+  uintptr_t skel = 0;
+  std::string why;
+  int index = Locate(ped, "fb_l_eyeball", &why, &skel);
+  if (index < 0) index = Locate(ped, "skel_head", &why, &skel);
+  if (index < 0) return false;
+  const uintptr_t fn = game_image::Get().base + 0x04FB4F10;
+  constexpr uint8_t sig[] = {0x56,0x57,0x48,0x83,0xEC,0x68,0xC5,0xF8,0x29,0x74,0x24,0x50,0x41,0x83,0xF8,0xFF};
+  uint8_t bytes[sizeof sig] = {};
+  return InImage(fn) && kinhook::memory::ReadSafe(fn, bytes, sizeof bytes) &&
+         !std::memcmp(bytes, sig, sizeof sig) && WorldPoint(fn, skel, index, out);
 }
 
 }  // namespace gta6d::bones

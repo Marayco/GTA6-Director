@@ -1,3 +1,4 @@
+#include "ui/dialog_input.h"
 #include "plugin/game_window.h"
 
 #include <windows.h>
@@ -11,6 +12,7 @@
 #include <thread>
 
 #include "plugin/log.h"
+#include "plugin/native_cursor.h"
 #include "plugin/overlay.h"
 
 namespace gta6d::game_window {
@@ -123,7 +125,26 @@ bool PlaceClient(HWND window, const PixelRect& client, const FrameInsets& insets
   return true;
 }
 
+// Director supplies the title bar while visible. Keep the native resize frame
+// and restore only the caption bits we removed, preserving later style changes.
+void SetCaption(HWND window, LONG style) {
+  if (!SetWindowLongW(window, GWL_STYLE, style)) {
+    Problem("Could not change the window caption (%lu)", GetLastError());
+    return;
+  }
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void Run() {
+  bool opening = true;
+  HWND caption_removed = nullptr;
+  auto restore_caption = [&] {
+    DWORD pid = 0;
+    if (caption_removed && GetWindowThreadProcessId(caption_removed, &pid) && pid == GetCurrentProcessId())
+      SetCaption(caption_removed, GetWindowLongW(caption_removed, GWL_STYLE) | WS_CAPTION);
+    caption_removed = nullptr;
+  };
   log::Line("window: the thread is up");
   SizeSettle settle;
   DWORD sized_at = 0;
@@ -147,6 +168,21 @@ void Run() {
     }
     const DWORD now = GetTickCount();
     HWND window = FindTheWindow();
+    const auto picture = overlay::Get();
+    const bool editor = picture.visible;
+    if (editor && window && !picture.recording && !ui::folder_open.load() && !IsIconic(window))
+      native_cursor::Take(reinterpret_cast<uintptr_t>(window));
+    else
+      native_cursor::Give();
+    if (!editor) opening = true;
+    if (caption_removed && (!editor || caption_removed != window)) restore_caption();
+    if (window && editor && !caption_removed) {
+      const LONG style = GetWindowLongW(window, GWL_STYLE);
+      if ((style & WS_CAPTION) == WS_CAPTION) {
+        SetCaption(window, style & ~WS_CAPTION);
+        if (!(GetWindowLongW(window, GWL_STYLE) & WS_CAPTION)) caption_removed = window;
+      }
+    }
     State state;
     state.running = true;
     state.found = window != nullptr;
@@ -158,6 +194,8 @@ void Run() {
       g_state.problem = problem;
       continue;
     }
+    const bool maximised = editor && IsZoomed(window) && !IsIconic(window) && picture.width && picture.height;
+    if (maximised) ShowWindow(window, SW_SHOWNOACTIVATE);
     RECT window_rect{};
     PixelRect client{};
     GetWindowRect(window, &window_rect);
@@ -171,6 +209,16 @@ void Run() {
     const bool minimised = IsIconic(window) != 0;
     uint64_t moves = 0;
     uint64_t sizes = 0;
+    const PixelRect fullscreen = monitor;
+    if ((opening || maximised) && editor && have_client && have_monitor && !minimised &&
+        picture.width && picture.height && !wish.toggle && wish.hold == Hold::None) {
+      opening = false;
+      const PixelRect target = maximised ? fullscreen : client;
+      if (!Same(target, client) && PlaceClient(window, target, insets, true)) {
+        ++sizes;
+        settle = SizeSettle{now, overlay::PresentCount()};
+      }
+    }
 
     if (wish.close) {
       log::Line("window: the game is asked to close");
@@ -182,7 +230,7 @@ void Run() {
     }
     if (wish.toggle && have_client && have_monitor && !minimised) {
       if (MaySizeAgain(settle, now, true, overlay::PresentCount())) {
-        const FullScreenMove move = ToggledFullScreen(client, insets, monitor, work, before);
+        FullScreenMove move = ToggledFullScreen(client, insets, monitor, fullscreen, before);
         if (move.entering) before = client;
         log::Line("window: %s, the picture %dx%d at (%d, %d)", move.entering ? "full screen" : "back to its size", move.client.width(),
                   move.client.height(), move.client.left, move.client.top);
@@ -244,7 +292,7 @@ void Run() {
     state.monitor = monitor;
     state.work = work;
     state.before = before;
-    state.full_screen = have_monitor && FillsScreen(client, monitor, work);
+    state.full_screen = have_monitor && FillsScreen(client, monitor, fullscreen);
     state.minimised = IsIconic(window) != 0;
     state.active = GetForegroundWindow() == window;
     state.style = static_cast<uint32_t>(GetWindowLongW(window, GWL_STYLE));
@@ -258,6 +306,7 @@ void Run() {
     state.age_ms = 0;
     g_state = state;
   }
+  restore_caption();
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_state.running = false;
@@ -287,6 +336,21 @@ void Ask(const std::function<void(Wish&)>& change) {
 }
 
 }  // namespace
+
+uintptr_t Handle() { return reinterpret_cast<uintptr_t>(FindTheWindow()); }
+
+bool HasInputFocus() {
+  // Same-process shell dialogs have their own HWND. PID alone lets their
+  // keystrokes and pointer events through to the game.
+  if (ui::folder_open.load()) return false;
+  const auto closed = ui::folder_closed_at.load();
+  if (closed && GetTickCount64() - closed < 180) return false;
+  const HWND front = GetForegroundWindow();
+  if (!front) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(front, &pid);
+  return pid == GetCurrentProcessId() && IsWindowEnabled(front) && front == FindTheWindow();
+}
 
 void BeginDrag() {
   const PixelPoint cursor = CursorNow();
@@ -380,7 +444,7 @@ bool Shutdown() {
     return false;
   }
   g_thread.join();
-  return true;
+  return native_cursor::Shutdown();
 }
 
 }  // namespace gta6d::game_window

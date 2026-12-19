@@ -22,6 +22,9 @@
 
 namespace gta6d::game_window {
 
+uintptr_t Handle();
+bool HasInputFocus();
+
 // The top bar was pressed where there is no control (BeginDrag), is held (Drag, every frame), was let go
 // (EndDrag): the window follows the system cursor. A drag that hears nothing for a moment ends.
 void BeginDrag();

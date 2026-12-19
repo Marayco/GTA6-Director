@@ -375,6 +375,34 @@ void TestARecordedDriveHasItsDriver() {
   CHECK(you && you->position[0] == 100 && you->position[2] == 200);
 }
 
+// Record a take on an actor, then drive: the take is the vehicle's drive with
+// that actor at the wheel, its own model and look kept, though the person's character is of another model.
+void TestAnActorsTakeDrivenIsTheDrive() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Stage stage = Set(&doc);
+  {
+    Item* ann = doc.EditItem(stage.ann, "Set", "set");
+    ann->kit = "s_m_y_marine_01";
+    ann->outfit = 3;
+    doc.EndGesture();
+  }
+  RecordedDriver driver;
+  driver.item = stage.ann;
+  driver.kit = "player_story000_00";   // the person's character
+  driver.picked = true;
+  Recording recording = OnFootThenDriving();
+  const Recorded made = AddRecordedDrive(&doc, stage.car, "", "", "", recording, MeasuredGaits(), &driver);
+  const Item* ann = Find(doc, stage.ann);
+  CHECK(made.item == stage.car && made.driver == stage.ann);
+  CHECK(ann && ann->kit == "s_m_y_marine_01" && ann->outfit == 3 && ann->name == "Ann");
+  CHECK(ann && ann->rides == stage.car && ann->seat == 0 && ann->rides_from == 4 * fps);
+  CHECK(Find(doc, stage.car)->drives.size() == 1);
+  int actors = 0;
+  for (const Item& item : doc.shot().items) actors += item.kind == ItemKind::Actor ? 1 : 0;
+  CHECK(actors == 2);   // Ann and Bob: no new actor
+}
+
 // They got out before the recording ended: the actor gets out at that frame, and walks on as they did.
 void TestARecordedDriverGetsOut() {
   Document doc(GameFilm());
@@ -673,6 +701,7 @@ int main() {
   TestSeatsHaveNames();
   TestASavedFilmKeepsTheSeats();
   TestARecordedDriveHasItsDriver();
+  TestAnActorsTakeDrivenIsTheDrive();
   TestARecordedDriverGetsOut();
   TestStandingBeforeGettingInIsNoWalk();
   TestTheRecordingTakesTheWheel();
