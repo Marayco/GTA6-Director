@@ -209,6 +209,8 @@ void Pause();
 bool Play(std::string* error);
 bool Unkey(int frame, std::string* error);
 bool SetLength(int frames, std::string* error);
+bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error);
+bool SetBokeh(float radius, float highlights, float blades, std::string* error);
 // A new, empty film; its peds go out of the game.
 void Clear();
 

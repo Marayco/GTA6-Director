@@ -332,6 +332,9 @@ struct Shot {
   bool dof_enabled = false, dof_bypass = false;
   bool optical_pull = true;   // interpolate manual focus in dioptres
   float focus_metres = 5.0f, blur_amount = 0.5f;
+  float bokeh_radius = 0.0f;   // 0 keeps the native lens, otherwise maximum radius at 1080p
+  float bokeh_highlights = 0.35f;
+  int bokeh_blades = 0;        // round
 };
 
 // The keys of one of a shot's look channels.

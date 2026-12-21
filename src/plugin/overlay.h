@@ -95,6 +95,9 @@ uintptr_t OutputWindow();
 // The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before
 // the editor is drawn over it and before a still or a video takes it. One that changes nothing costs
 // nothing. From any thread.
+// True once the post-process has an aligned depth copy. Otherwise leave the native lens on.
+bool DepthLensReady();
+bool DepthLens(float radius, float highlights, int blades, float focus, float blur, float fov);
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key);
 struct GradeNow {
   Grade grade;
@@ -144,8 +147,7 @@ bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = null
 // video's frames at their best.
 bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16);
 
-// The depth of a frame. Not read in this game yet (MeasureDepth says so): frame generation is off
-// under Vodka, so the host hands Streamline no depth to take a copy of.
+// Director's copy of the game camera depth plane.
 struct DepthStats {
   uint32_t width = 0;          // of the part in use (the tag's extent)
   uint32_t height = 0;
@@ -160,7 +162,7 @@ struct DepthStats {
   float centre = 0;            // raw value of the middle pixel
   float zero_share = 0;        // of the pixels, the share exactly 0 and exactly 1: where nothing
   float one_share = 0;         // was drawn, depending on which way the depth runs
-  float near_plane = 0;        // the camera, as the game gave it to Streamline
+  float near_plane = 0;        // camera calibration for the supported build
   float far_plane = 0;
   int inverted = 2;            // 0 no, 1 yes, 2 not said
   float centre_metres = -1;    // the middle pixel's distance along the view; -1 unknown

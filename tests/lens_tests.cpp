@@ -1,6 +1,7 @@
 // The Look page's blur amount as the game's aperture (core/lens.h).
 
 #include "core/lens.h"
+#include "core/scene_depth.h"
 #include "core/cast.h"
 
 #include <cmath>
@@ -54,5 +55,19 @@ int main() {
   const float side[3] = {1, 0, -5}, behind[3] = {0, 0, 5}, outside[3] = {30, 0, -5};
   CHECK(Near(FocusDepth(view, 1.5f, side), 5));
   CHECK(!FocusDepth(view, 1.5f, behind) && !FocusDepth(view, 1.5f, outside));
+  for (int inverted : {0, 1}) {
+    DepthRange range{0.1f, 1000.f, inverted};
+    CHECK(Near(range.Metres(float(inverted)), 0.1f));
+    CHECK(Near(range.Metres(float(!inverted)), 1000.f));
+    CHECK(range.Preview(float(!inverted)) == 0);
+    CHECK(range.Preview(float(inverted)) > range.Preview(inverted ? .01f : .99f));
+    CHECK(range.Metres(-0.5f) < 0);
+    CHECK(range.Metres(std::numeric_limits<float>::quiet_NaN()) < 0);
+  }
+  // Centre samples taken one metre apart during a two-metre dolly.
+  const DepthRange street{0.15f, 10000.f, 1};
+  CHECK(std::fabs(street.Metres(.03089f) - street.Metres(.03891f) - 1.f) < .01f);
+  CHECK(std::fabs(street.Metres(.03891f) - street.Metres(.05254f) - 1.f) < .01f);
+  CHECK(!DepthRange{}.Valid());
   return test::Finish("lens_tests");
 }

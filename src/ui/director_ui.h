@@ -475,6 +475,7 @@ class Host {
   // finished picture (core/grade.h), added to what the game draws, and not the game's own settings:
   // its presets then say and set what the pass adds.
   virtual bool GradesItself() const { return false; }
+  virtual bool DepthLensReady() const { return false; }
   virtual void Fly() = 0;                            // the editor goes down and the camera is flown
   // Record mode: the person plays while the host records, and what was recorded comes back into the
   // film as the host has it (in GTA one bar as long as the recording, a vehicle's drive or a walk, and

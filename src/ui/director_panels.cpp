@@ -1070,6 +1070,9 @@ static void ResetLens(Shot* shot) {
   shot->focus_u = shot->focus_v = 0.5f;
   shot->focus_metres = defaults.focus_metres;
   shot->blur_amount = defaults.blur_amount;
+  shot->bokeh_radius = defaults.bokeh_radius;
+  shot->bokeh_highlights = defaults.bokeh_highlights;
+  shot->bokeh_blades = 0;
   shot->dof_enabled = false;
   shot->optical_pull = true;
   shot->dof_bypass = true;
@@ -1169,7 +1172,7 @@ void DirectorUi::DrawPage(Page page) {
     if (page == Page::Look && look_filter_[0] && !ImStristr(row.label, nullptr, look_filter_, nullptr) &&
         !ImStristr(row.section, nullptr, look_filter_, nullptr) &&
         !(std::strcmp(row.section, "Depth of field") == 0 &&
-          ImStristr("dof focus distance auto-focus pin track aperture f-stop blur smoothing offset", nullptr, look_filter_, nullptr))) continue;
+          ImStristr("dof focus distance auto-focus pin track aperture f-stop blur smoothing offset bokeh shape blades highlights", nullptr, look_filter_, nullptr))) continue;
     // Show primary strength sliders inline when their effect is switched on (Vignette amount, Grain amount) so
     // first-time users immediately see them; detailed sub-controls stay in the pop-out window.
     const bool inline_strength = (row.knob == Knob::LookVignetteAmount || row.knob == Knob::LookGrainAmount) &&
@@ -1188,7 +1191,9 @@ void DirectorUi::DrawPage(Page page) {
     }
     any = true;
     DrawKnobRow(i, row.knob != Knob::LookDof && row.knob != Knob::LookVignette);
-    if (row.knob == Knob::LookDof) DrawLookCurves();
+    // Keep the keyable focus and blur controls above the optional lens settings.
+    if (row.knob == Knob::LookDofBlur || (row.knob == Knob::LookDof && !host_->Has(Knob::LookDofBlur)))
+      DrawLookCurves();
     if (row.knob == Knob::WorldOwnSoldier) DrawOwnOutfit();
   }
   // The camera page ends with its path (how the camera comes to a key and leaves it) and the actor it
@@ -1295,6 +1300,41 @@ void DirectorUi::DrawLookCurves() {
       else edit->blur_amount = value;
       host_->Set(Knob::LookDofBlur, value);
       host_->Set(Knob::LookDof, 1.0f);
+    }
+  }
+  if (host_->GradesItself()) {
+    next();
+    bool bokeh = shot.bokeh_radius > 0;
+    if (ToggleField("Depth bokeh", &bokeh)) {
+      Shot* edit = doc_->EditShot("Switch depth bokeh");
+      edit->bokeh_radius = bokeh ? 12.f : 0.f;
+      if (bokeh) {
+        edit->dof_enabled = true;
+        edit->dof_bypass = false;
+        host_->Set(Knob::LookDof, 1);
+      }
+    }
+    if (bokeh) {
+      next();
+      float radius = shot.bokeh_radius, gain = shot.bokeh_highlights;
+      if (SliderField("Max radius", &radius, 1, 24, Format("%.1f px", radius))) {
+        doc_->EditShot("Bokeh radius", "bokeh-radius")->bokeh_radius = radius;
+        look_sliding_ = true;
+      }
+      next();
+      int shape = shot.bokeh_blades;
+      if (DropdownField("bokeh-shape", "Shape", {{0,"Round",""}, {3,"Triangle",""}, {4,"Square",""}, {5,"Pentagon",""},
+                        {6,"Hexagon",""}, {7,"Heptagon",""}, {8,"Octagon",""}, {9,"Nonagon",""}}, shape,
+                        "The outline of defocused lights", &shape))
+        doc_->EditShot("Aperture shape")->bokeh_blades = shape;
+      next();
+      if (SliderField("Highlights", &gain, 0, 1, Format("%.0f%%", gain * 100))) {
+        doc_->EditShot("Bokeh highlights", "bokeh-gain")->bokeh_highlights = gain;
+        look_sliding_ = true;
+      }
+      next();
+      ImGui::TextDisabled("%s", host_->DepthLensReady() ? "Scene depth active" : "Using the game lens");
+      ImGui::Dummy(ImVec2(0, px(5)));
     }
   }
   label_indent_ = 0;
@@ -2261,7 +2301,8 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
   const KnobRow& effect = kRows[own];
   const float strip = px(46);
   const int target = doc_->shot().dof_focus_actor;
-  const int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
+  int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
+  if (knob == Knob::LookDof && host_->GradesItself()) extra += doc_->shot().bokeh_radius > 0 ? 5 : 1;
   const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size() + extra) + px(14);
   ImVec2 anchor = settings_anchor_[k];
   if (anchor.x <= 0 && anchor.y <= 0) {
@@ -2308,7 +2349,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
       ImGui::SetCursorScreenPos(ImVec2(content.x, y));
       DrawKnobRow(i, false);
       y = ImGui::GetCursorScreenPos().y;
-      if (i == own && knob == Knob::LookDof) {
+      if (i == shown.back() && knob == Knob::LookDof) {
         ImGui::SetCursorScreenPos(ImVec2(content.x, y));
         DrawLookCurves();
         y = ImGui::GetCursorScreenPos().y;

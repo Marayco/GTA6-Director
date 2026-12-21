@@ -2111,6 +2111,22 @@ std::string FilmCommand(const Tokens& t) {
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
+  if (t.size() == 3 && t[1] == "copy") {
+    if (t[2].empty() || t[2].size() > 80 || t[2].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+      return protocol::Error("Use a new film name with letters, digits, dashes or underscores");
+    std::string path, why;
+    if (!director::SaveSceneCopy(t[2], &path, &why)) return protocol::Error(why);
+    return Reply().Bool("ok", true).Str("path", path).Done();
+  }
+  if (t.size() >= 2 && t[1] == "bokeh") {
+    if (t.size() != 2) {
+      float v[3] = {};
+      std::string why;
+      if (t.size() != 5 || !ParseFloats(t, 2, v, 3)) return protocol::Error("film bokeh [radius highlights blades]");
+      if (!director::SetBokeh(v[0], v[1], v[2], &why)) return protocol::Error(why);
+    }
+    return Reply().Bool("ok", true).Bool("depth_active", overlay::DepthLensReady()).Done();
+  }
   if (t.size() == 2 && t[1] == "scenes") {
     std::string list = "[";
     for (const director::SceneNow& now : director::SceneStates()) {
@@ -2655,7 +2671,7 @@ std::string PropCommand(const Tokens& t) {
 // in the "shots" folder next to the plugin: the game's own picture, with "editor" the picture with
 // the editor drawn over it. Only the game's frame is read: never the screen.
 std::string FrameCommand(const Context& context, const Tokens& t) {
-  const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor]";
+  const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor|depth]";
   overlay::Stats stats;
   std::string error;
   if (t.size() == 2 && t[1] == "stats") {
@@ -2670,7 +2686,7 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
         .Raw("change", Number(stats.change))
         .Done();
   }
-  if ((t.size() != 3 && t.size() != 4) || t[1] != "save" || (t.size() == 4 && t[3] != "editor") || !SafeName(t[2])) {
+  if ((t.size() != 3 && t.size() != 4) || t[1] != "save" || (t.size() == 4 && t[3] != "editor" && t[3] != "depth") || !SafeName(t[2])) {
     return protocol::Error(usage);
   }
   const std::wstring folder = PluginFolder(context);
@@ -2679,7 +2695,12 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
   CreateDirectoryW(shots.c_str(), nullptr);
   const std::wstring path = shots + L"\\" + Widen(t[2]) + L".png";
   std::vector<uint8_t> pixels;
-  if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4)) return protocol::Error(error);
+  overlay::DepthStats depth;
+  if (t.size() == 4 && t[3] == "depth") {
+    if (!overlay::MeasureDepth(&depth, &error, &pixels)) return protocol::Error(error);
+    stats.width = depth.width;
+    stats.height = depth.height;
+  } else if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4)) return protocol::Error(error);
   const std::vector<uint8_t> png = EncodePng(stats.width, stats.height, pixels);
   if (png.empty()) return protocol::Error("the frame came back without its pixels");
   const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2688,6 +2709,12 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
   const BOOL ok = WriteFile(file, png.data(), static_cast<DWORD>(png.size()), &written, nullptr);
   CloseHandle(file);
   if (!ok || written != png.size()) return protocol::Error("cannot write " + Narrow(path));
+  if (depth.width) {
+    return Reply().Bool("ok", true).Str("path", Narrow(path)).U64("width", depth.width).U64("height", depth.height)
+        .U64("format", depth.format).U64("frame", depth.frame).Bool("reversed", depth.inverted == 1)
+        .Raw("near", Number(depth.near_plane)).Raw("far", Number(depth.far_plane)).Raw("min", Number(depth.min))
+        .Raw("max", Number(depth.max)).Raw("centre_metres", Number(depth.centre_metres)).Done();
+  }
   return Reply()
       .Bool("ok", true)
       .Str("path", Narrow(path))

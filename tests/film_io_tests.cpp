@@ -1024,6 +1024,9 @@ void TestLookAndSpeedCurvesRoundTrip() {
   shot.dof_enabled = true;
   shot.focus_metres = 12.34f;
   shot.blur_amount = 0.8f;
+  shot.bokeh_radius = 15.f;
+  shot.bokeh_highlights = 0.75f;
+  shot.bokeh_blades = 6;
 
   const std::string text = FilmToText(film);
   CHECK(text.find("look_keys") != std::string::npos);
@@ -1051,6 +1054,7 @@ void TestLookAndSpeedCurvesRoundTrip() {
   CHECK(out.speed_keys.size() == 3 && std::fabs(out.speed_keys[1].speed - 0.25f) < 1e-4f);
   CHECK(out.dof_focus_actor == 3);
   CHECK(out.optical_pull);
+  CHECK(out.bokeh_radius == 15 && out.bokeh_highlights == 0.75f && out.bokeh_blades == 6);
   CHECK(Exact(out.focus_seconds, shot.focus_seconds) && Exact(out.focus_offset, shot.focus_offset));
   CHECK(Exact(out.focus_u, shot.focus_u) && Exact(out.focus_v, shot.focus_v));
   CHECK(out.dof_enabled && Exact(out.focus_metres, shot.focus_metres) && Exact(out.blur_amount, shot.blur_amount));

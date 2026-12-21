@@ -1,0 +1,30 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace gta6d {
+
+struct DepthRange {
+  float near_plane = 0, far_plane = 0;
+  int inverted = 2;
+
+  bool Valid() const {
+    return near_plane > 0 && far_plane > near_plane && std::isfinite(far_plane) && (inverted == 0 || inverted == 1);
+  }
+
+  // Perspective hardware depth, measured along the view axis in metres.
+  float Metres(float raw) const {
+    if (!Valid() || !(raw >= 0 && raw <= 1)) return -1;
+    const float near_weight = inverted ? raw : 1 - raw;
+    return 1 / (near_weight / near_plane + (1 - near_weight) / far_plane);
+  }
+  uint8_t Preview(float raw) const {
+    const float distance = Metres(raw);
+    if (distance < 0 || raw == (inverted ? 0 : 1)) return 0;
+    return static_cast<uint8_t>(std::clamp(255.0f / (1 + distance * 0.08f), 0.f, 255.f));
+  }
+};
+
+}  // namespace gta6d

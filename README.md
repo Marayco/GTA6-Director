@@ -59,6 +59,12 @@ No packaged release yet.
 - **Transfer.** Set the range, size, frame rate and destination in Export video. **File > Export camera motion** writes a camera script for Blender or After Effects. Choose a planned rig or a keyed path. Scripts omit live bone motion and scene geometry. The JSX exporter accepts up to 99 fps.
 - **Updates.** The launcher checks GitHub on startup for source installs. Press **U** to update a clean main checkout and rebuild. Local edits or a diverged branch stop the update.
 
+### Depth bokeh
+
+In **Look → Depth of field**, set focus in metres or pick a subject. Enable **Depth bokeh** for a depth-aware lens. Blur controls the aperture. Max radius caps the size of out-of-focus lights in pixels at 1080p. Shape changes their outline and Highlights gives brighter lights more weight. The shot saves all three settings and uses the existing focus and blur keys.
+
+Look for **Scene depth active** during gameplay. Director samples the game's depth plane on supported Direct3D 12 builds. The focus scale is calibrated for the Series S camera. When the feed is unavailable, Director uses the game's lens. Older films keep their original look until you enable the option.
+
 ## Features
 
 - **Free camera and camera paths.** Fly with the script camera behind Vodka's frame generation, key views onto the timeline, choose per-key easing, undo and redo, save and reopen films, and run Play Cine (F3). Supports multiple cameras (Standard, Handheld, Phone vertical, Phone horizontal, Vertical clean), Handheld shake and pace, Phone walk with footsteps and wrist movement, Phone overlay with timer and zoom (0.5x to 8x), Vertical 9:16 framing, Player view recording, and frame-lag compensation so overlays stay locked to moving marks.
@@ -138,9 +144,14 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 | `gta6d cmd ui show`, `ui page <name>`, `ui action <id>` | Open the editor, switch pages, or trigger any action |
 | `gta6d cmd ui do "move 580,243; click; type techno; key Enter"` | Drive pointer and keys one frame per step (`ui hands off` releases input) |
 | `gta6d cmd frame save <name> editor` | Save a PNG of the presented frame into `build\live\shots` |
+| `gta6d cmd frame save <name> depth` | Save a grayscale depth preview and report the centre distance in metres |
+| `gta6d cmd film copy <name>` | Save a separate film without changing the current filename or overwriting an existing film |
+| `gta6d cmd film bokeh [radius highlights blades]` | Check the live depth status or set radius (0–24, 0 disables), highlights (0–1) and blades (0 for round or 3–9) |
 | `gta6d cmd game key W 1500` | Hold a game key for a duration (milliseconds) |
 | `gta6d cmd game notice [answer\|on\|off]` | Check, answer, or toggle the notice watcher |
 | `gta6d cmd car ...`, `film ...`, `fly to ...`, `knob ...` | Control vehicles, the film, camera and knobs directly |
+
+To keep a study before starting the next film, pause on a camera with at least two keys. Run `./scripts/save-study.ps1 -Name FocusPull01 -Depth` in PowerShell. This saves a named film in Films and a copy with the still and silent 1080p/24 camera-range MP4 in Videos/Studies. The optional depth preview uses the current frame. Choose a new name each time.
 
 Session activity and per-second entity drift diagnostics are written to `build\live\pass.log` beside the plugin log.
 

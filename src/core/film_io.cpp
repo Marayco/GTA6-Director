@@ -531,6 +531,9 @@ Value ShotValue(const Shot& shot) {
   if (shot.dof_bypass) out.Set("dof_bypass", Value::Bool(true));
   if (shot.focus_metres != 5.0f) out.Set("focus_metres", Value::Number(shot.focus_metres));
   if (shot.blur_amount != 0.5f) out.Set("blur_amount", Value::Number(shot.blur_amount));
+  if (shot.bokeh_radius > 0) out.Set("bokeh_radius", Value::Number(shot.bokeh_radius));
+  if (shot.bokeh_highlights != 0.35f) out.Set("bokeh_highlights", Value::Number(shot.bokeh_highlights));
+  if (shot.bokeh_blades) out.Set("bokeh_blades", Value::Number(shot.bokeh_blades));
   return out;
 }
 
@@ -1313,6 +1316,10 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     shot.dof_bypass = BoolField(shot_value, "dof_bypass", false);
     shot.focus_metres = std::clamp(FloatField(shot_value, "focus_metres", 5), 0.1f, 500.0f);
     shot.blur_amount = std::clamp(FloatField(shot_value, "blur_amount", 0.5f), 0.0f, 2.0f);
+    shot.bokeh_radius = std::clamp(FloatField(shot_value, "bokeh_radius", 0), 0.f, 24.f);
+    shot.bokeh_highlights = std::clamp(FloatField(shot_value, "bokeh_highlights", 0.35f), 0.f, 1.f);
+    const int blades = IntField(shot_value, "bokeh_blades", 0);
+    shot.bokeh_blades = blades >= 3 && blades <= 9 ? blades : 0;
     result.shots.push_back(std::move(shot));
   }
   GiveIds(&result);

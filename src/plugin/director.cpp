@@ -3101,6 +3101,7 @@ class GtaHost : public ui::Host {
 
   bool CanFly() const override { return fly::Get().flying; }
   bool GradesItself() const override { return true; }
+  bool DepthLensReady() const override { return overlay::DepthLensReady(); }
   // A still or a video is the game's own frames, read before the editor is drawn into them. The
   // game's interface cannot be taken out of them and it draws at one size only: the dialogs leave
   // those choices out.
@@ -6352,6 +6353,8 @@ void KeepLens() {
     lens.on = true;
   }
   if (shot.dof_bypass) lens.on = false;
+  const bool custom = overlay::DepthLens(camera >= 0 && lens.on ? shot.bokeh_radius : 0, shot.bokeh_highlights,
+                                         shot.bokeh_blades, lens.focus, lens.blur, fly::Get().fov);
   if (camera < 0) {
     g_lens_told = LensTold();
     g_lens_now = lens;
@@ -6364,7 +6367,7 @@ void KeepLens() {
   }
   // A camera that never had a lens is left as the game made it: all of its picture sharp.
   if (!lens.on && !g_lens_told.lens) return;
-  const float f_number = lens.on ? FNumberOfBlur(lens.blur) : kSharpFNumber;
+  const float f_number = lens.on && !custom ? FNumberOfBlur(lens.blur) : kSharpFNumber;
   if (g_lens_told.lens && g_lens_told.f_number == f_number && (!lens.on || g_lens_told.focus == lens.focus)) return;
   if (g_lens_told.f_number != f_number || std::fabs(lens.focus - g_lens_told.settled_target) > 0.01f) {
     g_lens_told.settled_target = lens.focus;
@@ -9490,6 +9493,37 @@ bool Unkey(int frame, std::string* error) {
     return false;
   }
   Apply();
+  return true;
+}
+
+bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const auto folder = ui::FilmsFolder();
+  if (folder.empty()) { *error = "No Films folder"; return false; }
+  *path = folder + "\\" + name + ".gta6film";
+  if (ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
+  Film film = g_doc->film();
+  film.title = name;
+  return ui::WriteText(*path, FilmToText(film), error);
+}
+
+bool SetBokeh(float radius, float highlights, float blades, std::string* error) {
+  if (!(radius >= 0 && radius <= 24 && highlights >= 0 && highlights <= 1 &&
+        (blades == 0 || (blades >= 3 && blades <= 9 && blades == std::floor(blades))))) {
+    *error = "Use radius 0..24, highlights 0..1, blades 0 or 3..9";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  auto* shot = g_doc->EditShot("Set depth bokeh");
+  shot->bokeh_radius = radius;
+  shot->bokeh_highlights = highlights;
+  shot->bokeh_blades = static_cast<int>(blades);
+  if (radius > 0) {
+    shot->dof_enabled = true;
+    shot->dof_bypass = false;
+  }
   return true;
 }
 

@@ -38,6 +38,7 @@
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
 #include "core/seen_pose.h"
+#include "core/scene_depth.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/native_cursor.h"
@@ -60,7 +61,7 @@ namespace {
 constexpr size_t kPresentSlot = 8;     // IDXGISwapChain::Present
 constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
-constexpr UINT kTextures = 11;          // room in the texture heap; the font takes the first
+constexpr UINT kTextures = 13;          // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -145,6 +146,7 @@ struct Renderer {
   // The grade (core/grade.h): the game's frame is copied into `grade_source` and drawn back into its
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
+  bool depth_bound = false;
   ID3D12PipelineState* grade_pipeline = nullptr;
   ID3D12PipelineState* smoke_pipeline = nullptr;
   bool smoke_failed = false;
@@ -391,6 +393,7 @@ Timing TimingOf(Clock& part, int64_t now) {
 // --- finding the present call ---------------------------------------------------------------
 
 struct PresentCalls {
+  uintptr_t barrier = 0;
   uintptr_t present = 0;
   uintptr_t present1 = 0;
   uintptr_t queue_table = 0;
@@ -500,6 +503,22 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
     calls->present1 = reinterpret_cast<uintptr_t>(table[kPresent1Slot]);
     calls->queue_table = *reinterpret_cast<uintptr_t*>(real_queue.object ? real_queue.object : queue);
     calls->wrapped = real_swap.object != nullptr;
+    ID3D12CommandAllocator* allocator = nullptr;
+    ID3D12GraphicsCommandList* commands = nullptr;
+    if (SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
+      if (SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&commands)))) {
+        Behind native = BehindWrapper(commands);
+        ID3D12GraphicsCommandList7* list7 = nullptr;
+        if (SUCCEEDED((native.object ? native.object : commands)->QueryInterface(IID_PPV_ARGS(&list7)))) {
+          calls->barrier = (*reinterpret_cast<uintptr_t**>(list7))[80]; // ID3D12GraphicsCommandList7::Barrier
+          list7->Release();
+        }
+        GiveBack(&native);
+        commands->Close();
+        commands->Release();
+      }
+      allocator->Release();
+    }
     GiveBack(&real_swap);
     GiveBack(&real_queue);
     std::string owner;
@@ -532,6 +551,8 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12
   barrier.Transition.StateAfter = after;
   list->ResourceBarrier(1, &barrier);
 }
+
+#include "plugin/scene_depth.inl"
 
 // The soldiers' portraits as they were given (SetPortrait), and which of them the sheet on the
 // graphics card does not have yet. Under a lock of its own, taken last.
@@ -620,6 +641,7 @@ void ReleaseRenderer() {
   Release(r.grade_pipeline);
   Release(r.smoke_pipeline);
   Release(r.grade_root);
+  r.depth_bound = false;
   Release(r.portraits);
   Release(r.portrait_upload);
   ForgetPortraitUploads();   // a renderer made later starts with an empty sheet
@@ -731,6 +753,10 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
     null_srv.Texture2D.MipLevels = 1;
     D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     slot_cpu.ptr += static_cast<SIZE_T>(kRamPreviewSlot) * r.texture_size;
+    r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    slot_cpu.ptr += 11 * r.texture_size;
+    null_srv.Format = DXGI_FORMAT_R32_FLOAT;
     r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
   }
   r.sized_dpi = WindowDpi(desc.OutputWindow);
@@ -941,7 +967,8 @@ V main(uint id : SV_VertexID) {
 }
 )";
 constexpr char kGradePixel[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 optical; };
+Texture2D<float> sceneDepth : register(t3);
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
 Texture2D t2 : register(t2);
@@ -950,6 +977,50 @@ float3 picture(float2 uv, uint pick) {
   [branch] if (pick == 1) return t1.SampleLevel(s0,uv,0).rgb;
   [branch] if (pick == 2) return t2.SampleLevel(s0,uv,0).rgb;
   return t0.SampleLevel(s0,uv,0).rgb;
+}
+// Signed disk radius in pixels at 1080p. A point sample keeps both sides of a silhouette distinct.
+float disk(float2 uv) {
+  int2 p = int2(clamp(uv * zparams.zw, 0, zparams.zw - 1));
+  float power = zparams.x + sceneDepth.Load(int3(p,0)) * zparams.y;
+  return clamp((lens.w - power) * optical.x / (1 - optical.y), -lens.x, lens.x);
+}
+float3 depthBlur(float2 uv, float3 original) {
+  float center = disk(uv);
+  float span = abs(center);
+  float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
+  // Look for foreground discs covering this pixel even when its own surface is sharp.
+  [unroll] for (int j=0; j<8; ++j) {
+    float a = j * .78539816;
+    float reach = lens.x * ((j & 1) ? .63 : .28);
+    float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
+    if (front > reach) span = max(span, front);
+  }
+  if (span < .5) return original;
+  float3 energy = original * original;
+  float weight = 1;
+  float2 dir = float2(1,0);
+  [loop] for (int i=0; i<48; ++i) {
+    float dist = sqrt((i+.5)/48.) * span;
+    if (lens.z >= 3) {
+      float sector = 6.2831853/lens.z;
+      float theta = (frac(i*2.39996323/sector+.5)-.5)*sector;
+      dist *= cos(.5*sector)/cos(theta);
+    }
+    float2 where = uv + dir*dist*pixel;
+    dir = float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y);
+    float other = disk(where);
+    float coverage = saturate(abs(other)-dist+.5);
+    // A sharp foreground can't be painted with a more distant surface.
+    float w = other < center-.5 ? coverage : saturate(abs(center)-dist+.5)*coverage;
+    if (w > 0) {
+      float3 sampleColor = t0.SampleLevel(s0,where,0).rgb;
+      float bright = smoothstep(.75,1.,max(sampleColor.r,max(sampleColor.g,sampleColor.b)));
+      w *= 1 + 5 * lens.y * bright;
+      energy += w * sampleColor * sampleColor;
+      weight += w;
+    }
+  }
+  return lerp(original,sqrt(energy/weight),smoothstep(.5,1.5,span));
 }
 float speck(float2 p, float seed) {
   float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
@@ -1097,6 +1168,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
   } else {
     c = picture(sampleUV, pick);
   }
+  [branch] if (lens.x > 0) c = depthBlur(sampleUV,c);
   if (opt.z > 0.001) {
     float2 blurRad = k3.xy * (opt.z * 3.8);
     float3 b = c * 0.20;
@@ -1277,14 +1349,20 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     D3D12_DESCRIPTOR_RANGE range{};
     range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     range.NumDescriptors = 3;
-    D3D12_ROOT_PARAMETER parameters[2] = {};
+    D3D12_ROOT_PARAMETER parameters[3] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 12);
+    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 24);
     parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable.NumDescriptorRanges = 1;
     parameters[1].DescriptorTable.pDescriptorRanges = &range;
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_DESCRIPTOR_RANGE depth_range = range;
+    depth_range.NumDescriptors = 1;
+    depth_range.BaseShaderRegister = 3;
+    parameters[2] = parameters[1];
+    parameters[2].DescriptorTable.pDescriptorRanges = &depth_range;
+    parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1292,7 +1370,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC root{};
-    root.NumParameters = 2;
+    root.NumParameters = 3;
     root.pParameters = parameters;
     root.NumStaticSamplers = 1;
     root.pStaticSamplers = &sampler;
@@ -1403,7 +1481,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     return false;
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
-  float k[kGradeFloats + 12];
+  float k[kGradeFloats + 24] = {};
   GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
   GradeOptics(grade, k + kGradeFloats + 4);
   k[kGradeFloats + 8] = std::clamp(grade.fisheye, 0.0f, 1.0f);
@@ -1460,7 +1538,36 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   r.list->SetPipelineState(r.grade_pipeline);
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 12, k, 0);
+  auto depth_srv = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  UINT depth_index = 11;  // typed null, including when the option is disabled
+  if (scene_depth::requested.load()) {
+    std::lock_guard<std::mutex> lock(scene_depth::mutex);
+    const auto& z = scene_depth::snapshot;
+    if (scene_depth::texture && scene_depth::Available()) {
+      if (!r.depth_bound) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        auto cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += 12 * r.texture_size;
+        r.device->CreateShaderResourceView(scene_depth::texture, &srv, cpu);
+        r.depth_bound = true;
+      }
+      depth_index = 12;
+      float* values = k + kGradeFloats + 12;
+      values[0] = 1.f / (z.inverted ? z.far_plane : z.near_plane);
+      values[1] = 1.f / (z.inverted ? z.near_plane : z.far_plane) - values[0];
+      values[2] = static_cast<float>(z.width);
+      values[3] = static_cast<float>(z.height);
+      std::copy_n(scene_depth::lens, 6, values + 4);
+      k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
+    }
+  }
+  depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 24, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
@@ -1468,6 +1575,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->DrawInstanced(3, 1, 0, 0);
   Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
   if (FAILED(r.list->Close())) return false;
+  if (depth_index == 12) scene_depth::rendered.store(GetTickCount64());
   r.light_present = present;
   r.light_key = light_key;
   r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
@@ -2455,8 +2563,9 @@ bool Average(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foot
 // Copies the buffer (in COPY_SOURCE) to memory the processor can read, waits for it, and
 // measures it. Runs on the presenting thread, once for each measurement asked for.
 bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* out, std::vector<uint8_t>* pixels,
-                   std::vector<uint16_t>* deep, std::string* error) {
+                   std::vector<uint16_t>* deep, std::string* error, DepthStats* depth = nullptr) {
   const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
+  const auto rest = depth ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_PRESENT;
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
   UINT64 total = 0;
   r.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
@@ -2478,7 +2587,7 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
   }
   bool ok = false;
   if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(r.list->Reset(slot.allocator, nullptr))) {
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(r.list, buffer, rest, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION to{};
     to.pResource = readback;
     to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -2488,7 +2597,7 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
     from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     from.SubresourceIndex = 0;
     r.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, rest);
     if (SUCCEEDED(r.list->Close())) {
       ID3D12CommandList* lists[] = {r.list};
       r.queue->ExecuteCommandLists(1, lists);
@@ -2505,7 +2614,35 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
       *error = "the copy of the picture cannot be read";
       ok = false;
     } else {
-      ok = Average(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
+      if (depth) {
+        const DepthRange range_z{depth->near_plane, depth->far_plane, depth->inverted};
+        const size_t count = static_cast<size_t>(depth->width) * depth->height;
+        if (pixels) pixels->resize(count * 3);
+        depth->min = 1;
+        depth->max = 0;
+        size_t zeros = 0, ones = 0, valid = 0;
+        for (UINT y = 0; y < depth->height; ++y) {
+          const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped) + y * footprint.Footprint.RowPitch);
+          for (UINT x = 0; x < depth->width; ++x) {
+            const float z = row[x];
+            if (!(z >= 0 && z <= 1)) continue;
+            ++valid;
+            zeros += z == 0;
+            ones += z == 1;
+            depth->min = std::min(depth->min, z);
+            depth->max = std::max(depth->max, z);
+            if (x == depth->width / 2 && y == depth->height / 2) {
+              depth->centre = z;
+              depth->centre_metres = range_z.Metres(z);
+            }
+            if (pixels) std::fill_n(pixels->data() + (y * depth->width + x) * 3, 3, range_z.Preview(z));
+          }
+        }
+        depth->zero_share = static_cast<float>(zeros) / static_cast<float>(count);
+        depth->one_share = static_cast<float>(ones) / static_cast<float>(count);
+        ok = valid == count && depth->max > depth->min;
+        if (!ok) *error = "Empty or invalid depth frame.";
+      } else ok = Average(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
       const D3D12_RANGE none{0, 0};
       readback->Unmap(0, &none);
     }
@@ -2576,7 +2713,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&buffer)))) return false;
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
-  if (g_grade_active.load(std::memory_order_acquire)) {
+  if (g_grade_active.load(std::memory_order_acquire) ||
+      (scene_depth::requested.load() && scene_depth::Available())) {
     Grade grade;
     std::vector<SmokeSprite> smoke;
     Trails trails;
@@ -2618,7 +2756,20 @@ bool DrawFrame(IDXGISwapChain* swap) {
   const bool measure = g_measure_wanted.load(std::memory_order_acquire);
   const bool after_editor =
       measure && g_measure_editor.load(std::memory_order_acquire) && g_visible.load(std::memory_order_acquire);
-  if (measure && !after_editor) TakeMeasure(r, buffer, slot);
+  if (measure && g_measure_depth.load()) {
+    std::lock_guard<std::mutex> depth_lock(scene_depth::mutex);
+    if (scene_depth::recorded != scene_depth::consumed &&
+        scene_depth::last_copy.load() >= scene_depth::measure_after.load()) {
+      scene_depth::consumed = scene_depth::recorded;
+      Stats stats;
+      std::vector<uint8_t> pixels;
+      std::string error;
+      g_depth_stats = scene_depth::snapshot;
+      const bool ok = MeasureBuffer(r, scene_depth::texture, slot, &stats, g_measure_keep.load() ? &pixels : nullptr,
+                                    nullptr, &error, &g_depth_stats);
+      FinishMeasure(ok, stats, std::move(pixels), error);
+    }
+  } else if (measure && !after_editor) TakeMeasure(r, buffer, slot);
   if (!g_visible.load(std::memory_order_acquire)) {
     buffer->Release();
     return true;
@@ -2959,6 +3110,48 @@ bool RemoveOne(kinhook::hooks::InlineHook* hook, const char* name) {
   return false;
 }
 
+namespace scene_depth {
+
+void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, const D3D12_BARRIER_GROUP* barriers) {
+  Inside inside;
+  const auto admitted = barriers_hook.Rundown().TryEnter();
+  if (!admitted) {
+    WaitForOwnBytes();
+    return barriers_fn(list, count, barriers);
+  }
+  const auto call = barriers_hook.Original<BarriersFn>();
+  call(list, count, barriers);
+  if (!Wanted() || !barriers) return;
+  for (UINT i = 0; i < count; ++i) {
+    const auto& group = barriers[i];
+    if (group.Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
+    for (UINT j = 0; j < group.NumBarriers; ++j) {
+      const auto& b = group.pTextureBarriers[j];
+      if (b.LayoutBefore != D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE ||
+          b.LayoutAfter != D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ ||
+          b.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || b.Subresources.FirstPlane ||
+          b.Flags || !b.pResource || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) continue;
+      const auto d = b.pResource->GetDesc();
+      if (d.Format != DXGI_FORMAT_R32G8X24_TYPELESS || d.MipLevels != 1 || d.DepthOrArraySize != 1 ||
+          d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+          d.Width < 800 || d.Width > 4096 || d.Height < 450 || d.Height > 2160 ||
+          d.Width * 9 != d.Height * 16 || d.Width > g_width.load() || d.Height > g_height.load()) continue;
+      Capture(list, b, d, call);
+      return;
+    }
+  }
+}
+
+bool Start(std::string* error) {
+  if (enabled.load()) return true;
+  if (!barriers_fn) { *error = "Enhanced barriers are unavailable."; return false; }
+  if (!InstallOne(&barriers_hook, "ID3D12GraphicsCommandList7::Barrier",
+                  reinterpret_cast<uintptr_t>(barriers_fn), &OnBarriers, error)) return false;
+  enabled.store(true);
+  return true;
+}
+}  // namespace scene_depth
+
 bool InstallHooks(std::string* error) {
   PresentCalls calls;
   if (!FindPresentCalls(&calls, error)) return false;
@@ -2970,6 +3163,7 @@ bool InstallHooks(std::string* error) {
   g_present_target = calls.present;
   g_present1_target = calls.present1;
   g_queue_table = calls.queue_table;
+  scene_depth::barriers_fn = reinterpret_cast<scene_depth::BarriersFn>(calls.barrier);
   if (calls.wrapped) log::Line("interface: the host presents through Streamline; drawing on the real swap chain behind it");
   g_gone.store(false);
   if (!InstallOne(&g_present_hook, "IDXGISwapChain::Present", calls.present, &OnPresent, error)) return false;
@@ -2993,6 +3187,10 @@ bool Show(bool visible, std::string* error) {
       return false;
     }
     if (!InstallHooks(error)) return false;
+  }
+  if (visible && !scene_depth::enabled.load()) {
+    std::string problem;
+    if (!scene_depth::Start(&problem)) log::Line("depth: %s", problem.c_str());
   }
   if (visible != g_visible.load()) log::Line(visible ? "interface: shown" : "interface: hidden");
   if (visible && !g_visible.load()) g_showings.fetch_add(1, std::memory_order_acq_rel);
@@ -3021,7 +3219,7 @@ void SetRecording(bool on, bool editor_shown) {
 namespace {
 
 bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool depth,
-                 std::vector<uint16_t>* deep = nullptr) {
+                 std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_hooked.load()) {
@@ -3031,6 +3229,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
         return false;
       }
     }
+    if (depth && !scene_depth::Start(error)) return false;
   }
   std::unique_lock<std::mutex> lock(g_measure_mutex);
   // One frame is read at a time: a still, a video's frame, the notices' watch and `frame save` wait for
@@ -3045,6 +3244,8 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   g_measure_keep.store(pixels != nullptr, std::memory_order_release);
   g_measure_deep.store(deep != nullptr, std::memory_order_release);
   g_measure_editor.store(with_editor, std::memory_order_release);
+  // During a seek an older command list can still be queued for presentation.
+  if (depth) scene_depth::measure_after.store(PresentCount() + 1);
   g_measure_depth.store(depth, std::memory_order_release);
   g_measure_wanted.store(true, std::memory_order_release);
   const bool answered = g_measure_done.wait_for(lock, std::chrono::milliseconds(3000), [] { return g_measure_phase != 1; });
@@ -3058,6 +3259,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
     *error = g_measure_error;
   } else {
     *out = g_measure;
+    if (result) *result = g_depth_stats;
     if (pixels) *pixels = std::move(g_measure_pixels);
     if (deep) *deep = std::move(g_measure_deep_pixels);
     ok = true;
@@ -3080,9 +3282,12 @@ bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16) {
 }
 
 bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels) {
-  (void)out;
-  (void)pixels;
-  *error = "the frame's depth is not read in this game yet";
+  Stats ignored;
+  if (MeasureNext(&ignored, error, pixels, false, true, nullptr, out)) return true;
+  if (*error == "no frame was presented within 3 s") {
+    std::lock_guard<std::mutex> lock(scene_depth::mutex);
+    *error = scene_depth::reason;
+  }
   return false;
 }
 
@@ -3195,6 +3400,32 @@ uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
 
 uintptr_t OutputWindow() { return g_output_window.load(std::memory_order_acquire); }
 
+bool DepthLensReady() {
+  const auto last = scene_depth::rendered.load();
+  return last && scene_depth::requested.load() && GetTickCount64() - last < 250;
+}
+
+bool DepthLens(float radius, float highlights, int blades, float focus, float blur, float fov) {
+  using namespace scene_depth;
+  if (!(radius > 0 && blur > .02f && focus > 0 && fov > 1 && fov < 179 && enabled.load() && g_visible.load())) {
+    requested.store(false);
+    rendered.store(0);
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(scene_depth::mutex);
+    lens[0] = radius;
+    lens[1] = highlights;
+    lens[2] = static_cast<float>(blades);
+    lens[3] = 1.f / focus;
+    const float mm = 12.f / std::tan(fov * 0.00872664626f);
+    lens[4] = mm * mm * blur * (1080.f / (2.f * 24.f * 1400.f));
+    lens[5] = std::min(0.95f, mm / (1000.f * focus));
+  }
+  requested.store(true);
+  return DepthLensReady();
+}
+
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
   g_grade = grade;
@@ -3301,9 +3532,11 @@ bool Shutdown() {
   g_closing.store(true, std::memory_order_release);
   bool clean = true;
   if (g_hooked.load()) {
+    scene_depth::enabled.store(false);
+    const bool barriers = RemoveOne(&scene_depth::barriers_hook, "ID3D12GraphicsCommandList7::Barrier");
     const bool first = RemoveOne(&g_present_hook, "IDXGISwapChain::Present");
     const bool second = RemoveOne(&g_present1_hook, "IDXGISwapChain1::Present1");
-    clean = first && second;
+    clean = first && second && barriers;
     g_gone.store(true, std::memory_order_release);
     if (clean) g_hooked.store(false);
   }
@@ -3317,6 +3550,9 @@ bool Shutdown() {
   }
   {
     std::lock_guard<std::mutex> draw(g_draw);
+    if (clean && scene_depth::texture && !g_broken.load() && g_renderer.queue && Drain(g_renderer)) {
+      Release(scene_depth::texture);
+    }
     if (!g_broken.load()) ReleaseRenderer();
   }
   if (clean && g_tls != TLS_OUT_OF_INDEXES) {
