@@ -61,12 +61,19 @@ bool Same(const PixelRect& a, const PixelRect& b) {
   return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 
-// The game's window: this process's visible top-level window of the class Vodka makes for the game.
+// The game's window: prefer the DXGI swap chain's output window (the real visible rendering window,
+// e.g. class "larp" when launched via Vodka CLI, or "sgaWindowClass"). Fall back to enumerating this
+// process's visible top-level windows before the swap chain binds.
 HWND FindTheWindow() {
+  if (HWND output = reinterpret_cast<HWND>(overlay::OutputWindow()); output && IsWindow(output)) {
+    g_window.store(reinterpret_cast<uintptr_t>(output), std::memory_order_release);
+    return output;
+  }
   HWND known = reinterpret_cast<HWND>(g_window.load(std::memory_order_acquire));
-  if (known && IsWindow(known)) return known;
+  if (known && IsWindow(known) && IsWindowVisible(known)) return known;
   struct Search {
-    HWND found = nullptr;
+    HWND visible = nullptr;
+    HWND hidden = nullptr;
   } search;
   EnumWindows(
       [](HWND candidate, LPARAM param) -> BOOL {
@@ -75,13 +82,19 @@ HWND FindTheWindow() {
         if (pid != GetCurrentProcessId()) return TRUE;
         wchar_t name[64] = {};
         GetClassNameW(candidate, name, 64);
-        if (wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
-        reinterpret_cast<Search*>(param)->found = candidate;
-        return FALSE;
+        if (wcscmp(name, L"larp") != 0 && wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
+        auto* s = reinterpret_cast<Search*>(param);
+        if (IsWindowVisible(candidate)) {
+          s->visible = candidate;
+          return FALSE;
+        }
+        if (!s->hidden) s->hidden = candidate;
+        return TRUE;
       },
       reinterpret_cast<LPARAM>(&search));
-  g_window.store(reinterpret_cast<uintptr_t>(search.found), std::memory_order_release);
-  return search.found;
+  HWND found = search.visible ? search.visible : search.hidden;
+  g_window.store(reinterpret_cast<uintptr_t>(found), std::memory_order_release);
+  return found;
 }
 
 bool ClientOnScreen(HWND window, PixelRect* client) {
@@ -176,7 +189,7 @@ void Run() {
       native_cursor::Give();
     if (!editor) opening = true;
     if (caption_removed && (!editor || caption_removed != window)) restore_caption();
-    if (window && editor && !caption_removed) {
+    if (window && editor) {
       const LONG style = GetWindowLongW(window, GWL_STYLE);
       if ((style & WS_CAPTION) == WS_CAPTION) {
         SetCaption(window, style & ~WS_CAPTION);
@@ -210,7 +223,8 @@ void Run() {
     uint64_t moves = 0;
     uint64_t sizes = 0;
     const PixelRect fullscreen = work;
-    const bool covers_taskbar = !Same(monitor, work) && Same(client, monitor);
+    const bool covers_taskbar = !Same(monitor, work) &&
+                                (Same(client, monitor) || client.bottom > work.bottom || client.right > work.right);
     if ((opening || maximised || covers_taskbar) && editor && have_client && have_monitor && !minimised &&
         picture.width && picture.height && !wish.toggle && wish.hold == Hold::None) {
       opening = false;

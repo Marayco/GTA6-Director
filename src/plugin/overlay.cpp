@@ -295,6 +295,7 @@ std::atomic<uint64_t> g_skipped{0};
 std::atomic<uint32_t> g_thread{0};
 std::atomic<uintptr_t> g_bound{0};
 std::atomic<uintptr_t> g_queue{0};
+std::atomic<uintptr_t> g_output_window{0};
 std::atomic<uint32_t> g_width{0};
 std::atomic<uint32_t> g_height{0};
 std::atomic<uint32_t> g_dpi{0};
@@ -634,6 +635,7 @@ void ReleaseRenderer() {
   r = Renderer{};
   g_bound.store(0);
   g_queue.store(0);
+  g_output_window.store(0);
 }
 
 // The command queue a swap chain presents with. A frame has to be drawn on exactly that
@@ -750,6 +752,7 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
   QueryPerformanceCounter(&r.last_time);
   g_bound.store(r.swap_chain);
   g_queue.store(reinterpret_cast<uintptr_t>(r.queue));
+  g_output_window.store(reinterpret_cast<uintptr_t>(r.window));
   g_buffers.store(r.buffers);
   g_format.store(static_cast<uint32_t>(r.format));
   log::Line("interface: drawing on swap chain 0x%llX with queue 0x%llX (%ux%u, %u buffers, format %u), presented by "
@@ -3181,6 +3184,8 @@ void Portraits(size_t* kept, size_t* uploaded) {
 }
 
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
+
+uintptr_t OutputWindow() { return g_output_window.load(std::memory_order_acquire); }
 
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);

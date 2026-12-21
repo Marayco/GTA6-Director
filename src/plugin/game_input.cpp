@@ -1,5 +1,6 @@
 #include "plugin/game_window.h"
 #include "plugin/game_input.h"
+#include "plugin/overlay.h"
 
 #include <windows.h>
 
@@ -232,13 +233,15 @@ SHORT WINAPI OnKeyState(int virtual_key) {
   return g_import[I].Original<KeyFn>()(virtual_key);
 }
 
-// The game's own window: the host's top-level window of the class it makes for the game.
+// The game's own window: prefer the DXGI swap chain's output window (visible "larp" or "sgaWindowClass").
 HWND GameWindow() {
+  if (HWND output = reinterpret_cast<HWND>(overlay::OutputWindow()); output && IsWindow(output)) return output;
   static std::atomic<HWND> known{nullptr};
   HWND window = known.load(std::memory_order_acquire);
-  if (window && IsWindow(window)) return window;
+  if (window && IsWindow(window) && IsWindowVisible(window)) return window;
   struct Search {
-    HWND found = nullptr;
+    HWND visible = nullptr;
+    HWND hidden = nullptr;
   } search;
   EnumWindows(
       [](HWND candidate, LPARAM param) -> BOOL {
@@ -247,13 +250,19 @@ HWND GameWindow() {
         if (pid != GetCurrentProcessId()) return TRUE;
         wchar_t name[64] = {};
         GetClassNameW(candidate, name, 64);
-        if (wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
-        reinterpret_cast<Search*>(param)->found = candidate;
-        return FALSE;
+        if (wcscmp(name, L"larp") != 0 && wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
+        auto* s = reinterpret_cast<Search*>(param);
+        if (IsWindowVisible(candidate)) {
+          s->visible = candidate;
+          return FALSE;
+        }
+        if (!s->hidden) s->hidden = candidate;
+        return TRUE;
       },
       reinterpret_cast<LPARAM>(&search));
-  known.store(search.found, std::memory_order_release);
-  return search.found;
+  HWND found = search.visible ? search.visible : search.hidden;
+  known.store(found, std::memory_order_release);
+  return found;
 }
 
 // GetForegroundWindow: the truth, except while the director presses a key for the game: then the
