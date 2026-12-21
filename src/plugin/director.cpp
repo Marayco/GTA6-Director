@@ -393,7 +393,7 @@ bool g_hide_player = true;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
-bool WorldStands() { return g_world_frozen || (g_doc && g_doc->frozen()); }
+bool WorldStands() { return g_world_frozen || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time()))); }
 // The moment a paused or frozen film stands at, as the game played it to (core/held_moment.h): while it is held,
 // the world's time stands and nobody of the film is put anywhere. Under g_mutex.
 HeldMoment g_held;
@@ -437,7 +437,6 @@ struct Lens {
   float focus = kDofFocus;
   float blur = kDofBlur;
 };
-Lens g_lens;                             // as the Look page has it
 Lens g_lens_now;                         // with the film's keys: what the camera has, and the page shows
 Grade g_grade;                           // the picture's grade as the Look page has it (core/grade.h)
 Grade g_grade_now;                       // with the film's keys of exposure and fade: what the picture gets
@@ -2900,6 +2899,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue:
       case Knob::LookGrainMoving:
       case Knob::LookGrainSoft:
+      case Knob::LookContrast:
+      case Knob::LookSaturation:
+      case Knob::LookTemperature:
       case Knob::LookHalation:
       case Knob::LookChromatic:
       case Knob::LookFisheye:
@@ -2941,6 +2943,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: return g_grade_now.grain_hue;
       case Knob::LookGrainMoving: return g_grade_now.grain_moving ? 1.0f : 0.0f;
       case Knob::LookGrainSoft: return g_grade_now.grain_soft ? 1.0f : 0.0f;
+      case Knob::LookContrast: return g_grade_now.contrast * 100.f;
+      case Knob::LookSaturation: return g_grade_now.saturation * 100.f;
+      case Knob::LookTemperature: return g_grade_now.temperature * 100.f;
       case Knob::LookHalation: return g_grade_now.halation * 100.0f;
       case Knob::LookChromatic: return g_grade_now.chromatic * 100.0f;
       case Knob::LookFisheye: return g_grade_now.fisheye * 100.0f;
@@ -2991,13 +2996,13 @@ class GtaHost : public ui::Host {
         population::Choose(value < 0.5f);
         return;
       case Knob::LookDof:
-        g_lens.on = g_lens_now.on = value > 0.5f;
+        g_lens_now.on = value > 0.5f;
         return;
       case Knob::LookDofFocus:
-        g_lens.focus = g_lens_now.focus = ClampLookValue(LookChannel::DofFocus, value);
+        g_lens_now.focus = ClampLookValue(LookChannel::DofFocus, value);
         return;
       case Knob::LookDofBlur:
-        g_lens.blur = g_lens_now.blur = ClampLookValue(LookChannel::DofBlur, value);
+        g_lens_now.blur = ClampLookValue(LookChannel::DofBlur, value);
         return;
       case Knob::LookBrightness: g_grade.brightness = g_grade_now.brightness = std::clamp(value, -1.0f, 1.0f); return;
       case Knob::LookSharpness: g_grade.sharpness = g_grade_now.sharpness = std::clamp(value, 0.0f, 3.0f); return;
@@ -3016,6 +3021,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: g_grade.grain_hue = g_grade_now.grain_hue = std::clamp(value, 0.0f, 360.0f); return;
       case Knob::LookGrainMoving: g_grade.grain_moving = g_grade_now.grain_moving = value > 0.5f; return;
       case Knob::LookGrainSoft: g_grade.grain_soft = g_grade_now.grain_soft = value > 0.5f; return;
+      case Knob::LookContrast: g_grade.contrast = g_grade_now.contrast = std::clamp(value / 100.f, -1.f, 1.f); return;
+      case Knob::LookSaturation: g_grade.saturation = g_grade_now.saturation = std::clamp(value / 100.f, -1.f, 1.f); return;
+      case Knob::LookTemperature: g_grade.temperature = g_grade_now.temperature = std::clamp(value / 100.f, -1.f, 1.f); return;
       case Knob::LookHalation: g_grade.halation = g_grade_now.halation = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
       case Knob::LookChromatic: g_grade.chromatic = g_grade_now.chromatic = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
       case Knob::LookFisheye: g_grade.fisheye = g_grade_now.fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
@@ -3053,6 +3061,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: Set(knob, Grade().grain_hue); return;
       case Knob::LookGrainMoving: Set(knob, Grade().grain_moving ? 1.0f : 0.0f); return;
       case Knob::LookGrainSoft: Set(knob, Grade().grain_soft ? 1.0f : 0.0f); return;
+      case Knob::LookContrast: Set(knob, 0.0f); return;
+      case Knob::LookSaturation: Set(knob, 0.0f); return;
+      case Knob::LookTemperature: Set(knob, 0.0f); return;
       case Knob::LookHalation: Set(knob, 0.0f); return;
       case Knob::LookChromatic: Set(knob, 0.0f); return;
       case Knob::LookFisheye: Set(knob, 0.0f); return;
@@ -3890,7 +3901,7 @@ bool PreviewRuns() {
 
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld(float seconds) {
-  const float film = g_doc && g_doc->playing() && !g_stride.warming ? g_doc->speed() : 1.0f;
+  const float film = g_doc && g_doc->playing() && !g_stride.warming ? g_doc->PlaybackRate(seconds) : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
   WorldWants wants;
   wants.frozen = WorldStands();
@@ -6212,52 +6223,139 @@ ui::FilmLightNow FilmLightOf(int item_id) {
 // On the script thread: the script camera's lens as the Look page has it, and over that as the film
 // keys it at the playhead: a key of the focus or of the blur, or an actor to keep in focus, turns the
 // depth of field on. The game is told when something changed, and once for a new camera.
-void KeepLens() {
-  const int camera = game::camera::Handle();
-  if (camera < 0) {
-    g_lens_told = LensTold();
-    g_lens_now = g_lens;
-    return;
+// The skeleton is only available on the game thread. Resolve it here after
+// positioning the cast, including during a video frame's settle ticks.
+void KeepCameraBone() {
+  const Item* cam = CameraInUse();
+  if (!cam || !cam->camera_bone || (cam->rig != CameraRig::Watch && cam->rig != CameraRig::Eyes) ||
+      IsPlayerView(*cam) || travel::Get().going || g_taking || g_still_taking.load()) return;
+  const bool video = g_exporting.load();
+  if (!video && !FliesThePath(*g_doc)) return;
+  const auto lease = g_leases.find(cam->subject);
+  actors::Actor actor;
+  float target[3] = {};
+  if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there ||
+      !bones::CameraPoint(actor.ped, cam->camera_bone, target) ||
+      std::hypot(target[0]-actor.position[0], target[1]-actor.position[1], target[2]-actor.position[2]) > 4.f) return;
+  const auto now = fly::Get();
+  if (!now.flying || (!video && now.steering)) return;
+  float position[3] = {now.position[0], now.position[1], now.position[2]};
+  float angles[3] = {now.yaw, now.pitch, now.roll};
+  float fov = now.fov;
+  if (video) {
+    std::lock_guard<std::mutex> lock(g_force_mutex);
+    if (!g_forced.on) return;
+    std::copy_n(g_forced.position, 3, position);
+    std::copy_n(g_forced.angles, 3, angles);
+    fov = g_forced.fov;
   }
-  Lens lens = g_lens;
+  if (cam->rig == CameraRig::Watch) {
+    const float x = target[0]-position[0], y = target[1]-position[1], z = target[2]-position[2];
+    if (std::hypot(x, y, z) < .05f) return;
+    angles[0] = std::atan2(-x,-z);
+    angles[1] = std::atan2(y,std::hypot(x,z));
+  } else {
+    const float forward = kEyeAhead * std::cos(angles[1]);
+    position[0] = target[0] - forward * std::sin(angles[0]);
+    position[1] = target[1] + kEyeAhead * std::sin(angles[1]);
+    position[2] = target[2] - forward * std::cos(angles[0]);
+  }
+  fly::Place(position, angles, fov);
+}
+
+// Ask the script thread directly. Placement rays deliberately skip our cars and can guess a
+// floor on a miss. Neither behaviour belongs in a rack focus.
+float ReadingAtLens(const Shot& shot, const CameraView& view) {
+  float point[3] = {};
+  const int id = shot.dof_focus_actor;
+  if (id == -1) {
+    float origin[3], ray[3], end[3];
+    RayThrough(view, g_picture_aspect, shot.focus_u, shot.focus_v, origin, ray);
+    for (int i = 0; i < 3; ++i) end[i] = origin[i] + 500 * ray[i];
+    if (!game::Probe(origin, end, point, game::Player(), game::kProbeStanding | 8)) return 0;
+  } else {
+    const auto item = std::find_if(shot.items.begin(), shot.items.end(), [id](const Item& i) { return i.id == id; });
+    if (item == shot.items.end() || item->hidden) return 0;
+    if (item->kind == ItemKind::Vehicle) {
+      const auto parked = g_parked.find(id);
+      vehicles::Vehicle car;
+      if (parked == g_parked.end() || !vehicles::Find(parked->second.vehicle, &car) || !car.there) return 0;
+      std::copy_n(car.position, 3, point);
+    } else {
+      const auto lease = g_leases.find(id);
+      actors::Actor subject;
+      if (lease == g_leases.end() || !actors::Find(lease->second.actor, &subject) || !subject.there) return 0;
+      if (!bones::FacePosition(subject.ped, point) ||
+          !(std::hypot(point[0] - subject.position[0], point[1] - subject.position[1],
+                       point[2] - subject.position[2]) < 4.0f)) {
+        std::copy_n(subject.position, 3, point);
+        point[1] += 1.45f;
+      }
+    }
+  }
+  const float depth = FocusDepth(view, g_picture_aspect, point);
+  return depth > 0 ? std::clamp(depth + shot.focus_offset, 0.1f, 500.0f) : 0;
+}
+
+struct TrackingLens {
+  FocusPull pull;
+  uint64_t serial = 0, revision = 0;
+  int shot = 0, camera = 0;
+  bool exporting = false;
+  CameraView view;
+};
+
+void KeepLens() {
+  static TrackingLens track;
+  const int camera = game::camera::Handle();
   const Shot& shot = g_doc->shot();
+  Lens lens{shot.dof_enabled, shot.focus_metres, shot.blur_amount};
   const double frame = g_doc->time();
   float keyed = 0;
-  if (SampleLookCurve(shot.dof_focus_keys, frame, &keyed)) {
+  const bool manual = SampleFocusCurve(shot.dof_focus_keys, frame, shot.optical_pull, &keyed);
+  if (manual) {
     lens.focus = ClampLookValue(LookChannel::DofFocus, keyed);
     lens.on = true;
-  } else if (shot.dof_focus_actor > 0) {
-    const auto lease = g_leases.find(shot.dof_focus_actor);
-    actors::Actor subject;
-    float eye[3] = {};
-    if (lease != g_leases.end() && actors::Find(lease->second.actor, &subject) && subject.there &&
-        bones::FacePosition(subject.ped, eye) &&
-        std::hypot(eye[0]-subject.position[0], eye[1]-subject.position[1], eye[2]-subject.position[2]) < 4.0f) {
-      const auto cam = fly::Get();
-      const float depth = -(eye[0]-cam.position[0])*std::sin(cam.yaw)*std::cos(cam.pitch)
-                          + (eye[1]-cam.position[1])*std::sin(cam.pitch)
-                          - (eye[2]-cam.position[2])*std::cos(cam.yaw)*std::cos(cam.pitch);
-      lens.focus = ClampLookValue(LookChannel::DofFocus, depth);
-      lens.on = true;
-    } else if (lease != g_leases.end() && (lease->second.placed || lease->second.perched)) {
-      float walked[3] = {};
-      bool walking = walker::Where(lease->second.actor, walked, nullptr);
-      actors::Actor rider;
-      if (!walking && lease->second.ride != Lease::Ride::None && actors::Find(lease->second.actor, &rider) && rider.there) {
-        std::memcpy(walked, rider.position, sizeof(walked));   // in a vehicle's seat: where the vehicle has it
-        walking = true;
-      }
-      if (!walking && lease->second.perched) {
-        std::memcpy(walked, lease->second.perch_place, sizeof(walked));   // on a vehicle's spot, not its mark (KeepPerches)
-        walking = true;
-      }
-      lens.focus = AutoFocusDistance(fly::Get().position, walking ? walked : lease->second.mark);
-      lens.on = true;
-    }
+  }
+  if (camera >= 0 && !manual && !shot.dof_bypass && shot.dof_focus_actor != 0) {
+    const auto cam = fly::Get();
+    CameraView view;
+    std::copy_n(cam.position, 3, view.position);
+    view.yaw = cam.yaw;
+    view.pitch = cam.pitch;
+    view.roll = cam.roll;
+    view.fov = cam.fov >= 1 ? cam.fov : kLensWithoutOne;
+    const Item* in_use = CameraInUse();
+    const int id = in_use ? in_use->id : 0;
+    const bool exporting = g_exporting.load();
+    const double time = frame / std::max(1, g_doc->film().fps);
+    const bool reframe = !exporting && !g_doc->playing() &&
+        (time != track.pull.time || !SameView(view, track.view));
+    if (camera != g_lens_told.camera || track.serial != g_doc->serial() || track.shot != shot.id ||
+        track.revision != g_doc->revision() || track.camera != id || track.exporting != exporting)
+      track.pull = {};
+    track.serial = g_doc->serial();
+    track.revision = g_doc->revision();
+    track.shot = shot.id;
+    track.camera = id;
+    track.exporting = exporting;
+    track.view = view;
+    const float depth = ReadingAtLens(shot, view);
+    const float focus = track.pull.Sample(time, depth, reframe ? 0 : shot.focus_seconds);
+    if (focus > 0) lens.focus = focus;
+    lens.on = true;
+  } else {
+    track = {};
   }
   if (SampleLookCurve(shot.dof_blur_keys, frame, &keyed)) {
     lens.blur = ClampLookValue(LookChannel::DofBlur, keyed);
     lens.on = true;
+  }
+  if (shot.dof_bypass) lens.on = false;
+  if (camera < 0) {
+    g_lens_told = LensTold();
+    g_lens_now = lens;
+    return;
   }
   g_lens_now = lens;
   if (g_lens_told.camera != camera) {
@@ -6294,6 +6392,12 @@ Grade GradeAt(double frame) {
   if (SampleLookCurve(shot.sharpness_keys, frame, &keyed)) grade.sharpness = ClampLookValue(LookChannel::Sharpness, keyed);
   // The vignette's and the grain's keys say how much; their switches still say whether.
   if (SampleLookCurve(shot.vignette_keys, frame, &keyed)) grade.vignette_amount = ClampLookValue(LookChannel::Vignette, keyed);
+  if (SampleLookCurve(shot.contrast_keys, frame, &keyed)) grade.contrast = ClampLookValue(LookChannel::Contrast, keyed) / 100.f;
+  if (SampleLookCurve(shot.saturation_keys, frame, &keyed)) grade.saturation = ClampLookValue(LookChannel::Saturation, keyed) / 100.f;
+  if (SampleLookCurve(shot.temperature_keys, frame, &keyed)) grade.temperature = ClampLookValue(LookChannel::Temperature, keyed) / 100.f;
+  if (SampleLookCurve(shot.halation_keys, frame, &keyed)) grade.halation = ClampLookValue(LookChannel::Halation, keyed) / 100.f;
+  if (SampleLookCurve(shot.chromatic_keys, frame, &keyed)) grade.chromatic = ClampLookValue(LookChannel::Chromatic, keyed) / 100.f;
+  if (SampleLookCurve(shot.fisheye_keys, frame, &keyed)) grade.fisheye = ClampLookValue(LookChannel::Fisheye, keyed) / 100.f;
   if (SampleLookCurve(shot.grain_keys, frame, &keyed)) grade.grain_amount = ClampLookValue(LookChannel::Grain, keyed);
   return grade;
 }
@@ -6419,7 +6523,7 @@ void Tick(float seconds) {
   timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0); });
   if (!g_doc) return;
   g_doc->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film, the editor up or not
-  const bool held = g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial());
+  const bool held = g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time()), g_doc->serial());
   PrepareStride(seconds);
   walker::Hold(held || g_stride.ready);
   walker::Pose(g_stride.warming);
@@ -6452,7 +6556,7 @@ void Tick(float seconds) {
   timed("director: drive ground", [] { ReadDriveGround(); });
   std::vector<DriftTrail> trails;
   timed("director: drives", [&] { KeepDrives(); });
-  timed("director: camera", [] { Apply(true, true); });
+  timed("director: camera", [] { Apply(true, true); KeepCameraBone(); });
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });
   timed("director: grade", [&] { KeepGrade(std::move(trails)); });
@@ -9184,6 +9288,9 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"grain", Knob::LookGrain},         {"grain-amount", Knob::LookGrainAmount}, {"grain-size", Knob::LookGrainSize},
     {"grain-saturation", Knob::LookGrainSaturation}, {"grain-hue", Knob::LookGrainHue},
     {"grain-moving", Knob::LookGrainMoving}, {"grain-soft", Knob::LookGrainSoft},
+    {"contrast", Knob::LookContrast},
+    {"saturation", Knob::LookSaturation},
+    {"temperature", Knob::LookTemperature},
     {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
     {"fisheye", Knob::LookFisheye},
 };
@@ -9208,6 +9315,17 @@ bool SetKnob(const std::string& name, float value, std::string* error) {
       return false;
     }
     g_host.Set(named.knob, value);
+    if (g_doc && (named.knob == Knob::LookDof || named.knob == Knob::LookDofFocus || named.knob == Knob::LookDofBlur)) {
+      Shot* shot = g_doc->EditShot("Set depth of field");
+      if (named.knob == Knob::LookDof) {
+        shot->dof_enabled = g_lens_now.on;
+        shot->dof_bypass = !g_lens_now.on;
+      } else if (named.knob == Knob::LookDofFocus) {
+        shot->focus_metres = g_lens_now.focus;
+      } else {
+        shot->blur_amount = g_lens_now.blur;
+      }
+    }
     return true;
   }
   *error = "no such knob: " + name;

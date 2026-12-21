@@ -8,6 +8,7 @@
 // soft or a sharp picture and not one game's unit.
 
 #include <algorithm>
+#include <cmath>
 
 namespace gta6d {
 
@@ -26,5 +27,31 @@ inline float FNumberOfBlur(float blur) {
   if (!(blur > 0.02f)) return kSharpFNumber;
   return std::max(kWidestFNumber, kBlurOfFNumber / blur);
 }
+
+// A critically damped pull in optical power. At the chosen duration a step is 95% settled.
+// Repeated script ticks on one film sample must not speed up a pull or creep during a pause.
+struct FocusPull {
+  double time = -1, power = 0, velocity = 0;
+  float Sample(double seconds, float metres, float duration) {
+    if (seconds < time || seconds - time > 0.5) power = velocity = 0;
+    const double dt = seconds - time;
+    time = seconds;
+    if (!(metres >= 0.1f && metres <= 500.0f)) {
+      velocity = 0;
+    } else if (!power || !(duration > 0)) {
+      power = 1.0 / metres;
+      velocity = 0;
+    } else if (dt > 0) {
+      const double omega = 4.744 / duration;
+      const double target = 1.0 / metres;
+      const double difference = power - target;
+      const double rate = velocity + omega * difference;
+      const double decay = std::exp(-omega * dt);
+      power = target + (difference + rate * dt) * decay;
+      velocity = (velocity - rate * omega * dt) * decay;
+    }
+    return power > 0 ? static_cast<float>(1.0 / power) : 0.0f;
+  }
+};
 
 }  // namespace gta6d

@@ -195,6 +195,13 @@ bool PictureSegment(const CameraView& view, float aspect, const float a[3], cons
   return true;
 }
 
+float FocusDepth(const CameraView& view, float aspect, const float world[3]) {
+  float x = 0, y = 0, depth = 0;
+  if (!Project(view, AxesOf(view), aspect, world, &x, &y, &depth) ||
+      !(x >= 0 && x <= Wide(aspect) && y >= 0 && y <= 1 && depth <= 500)) return 0;
+  return depth;
+}
+
 bool PictureOf(const CameraView& view, float aspect, const float world[3], float* u, float* v) {
   const Axes axes = AxesOf(view);
   float x = 0, y = 0, depth = 0;

@@ -2,6 +2,7 @@
 
 #include "check.h"
 #include "core/camera_track.h"
+#include "core/camera_transfer.h"
 #include "core/film_io.h"
 #include "core/fly_camera.h"
 
@@ -183,6 +184,13 @@ void TestRecordedPathSmoothingSoftensSpikesAndUnwrapsAngles() {
 }  // namespace
 
 int main() {
+  const auto cam = Seen(2, 3, -4, .5f, .1f, .2f, 55.f);
+  const auto script = CameraScript({cam, cam}, 1920, 1080, 30, false);
+  CHECK(script.find("w=1920,h=1080,fps=30") != std::string::npos);
+  CHECK(script.find("ADBE Camera Zoom") != std::string::npos);
+  CHECK(CameraScript({cam}, 1080, 1920, 24, true).find("w,h,fps = 1080,1920,24") != std::string::npos);
+  CHECK(CameraScript({}, 1920, 1080, 30, false).empty());
+
   TestAViewIsAPoseAndALens();
   TestTheKeysOfACameraAreItsPath();
   TestAKeysEaseGoesIntoThePath();

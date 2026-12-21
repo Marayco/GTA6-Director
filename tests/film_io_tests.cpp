@@ -1005,10 +1005,25 @@ void TestLookAndSpeedCurvesRoundTrip() {
   SetLookKey(&shot.vignette_keys, 0, 0.0f, KeyEase::Ease);
   SetLookKey(&shot.vignette_keys, 90, 1.75f, KeyEase::Ease);
   SetLookKey(&shot.grain_keys, 45, 6.5f, KeyEase::Hold);
+  shot.markers[35] = "First cut";
+  shot.capture_in = 20;
+  shot.capture_out = 97;
+  shot.items.front().camera_bone = 3;
+  shot.HoldSpan(46, 66);
+  SetLookKey(&shot.temperature_keys, 50, -35);
+  SetLookKey(&shot.fisheye_keys, 55, 85);
+  SetLookKey(&shot.contrast_keys, 50, 40);
   SetSpeedKey(&shot.speed_keys, 0, 1.0f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 60, 0.25f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 120, 1.0f, KeyEase::Ease);
   shot.dof_focus_actor = 3;
+  shot.focus_seconds = 0.67f;
+  shot.focus_offset = -0.24f;
+  shot.focus_u = 0.75f;
+  shot.focus_v = 0.3f;
+  shot.dof_enabled = true;
+  shot.focus_metres = 12.34f;
+  shot.blur_amount = 0.8f;
 
   const std::string text = FilmToText(film);
   CHECK(text.find("look_keys") != std::string::npos);
@@ -1017,6 +1032,9 @@ void TestLookAndSpeedCurvesRoundTrip() {
   const Film back = Opened(text);
   CHECK(back.shots.size() == 1);
   const Shot& out = back.shots[0];
+  CHECK(out.markers == shot.markers && out.freezes == shot.freezes);
+  CHECK(out.capture_in == 20 && out.capture_out == 97);
+  CHECK(out.items.front().camera_bone == 3);
   CHECK(out.dof_focus_keys.size() == 2 && out.dof_focus_keys[1].frame == 120 && out.dof_focus_keys[1].ease == KeyEase::Ease);
   CHECK(std::fabs(out.dof_focus_keys[1].value - 22.5f) < 1e-4f);
   CHECK(out.dof_blur_keys.size() == 1 && out.dof_blur_keys[0].ease == KeyEase::Linear);
@@ -1032,6 +1050,10 @@ void TestLookAndSpeedCurvesRoundTrip() {
   }
   CHECK(out.speed_keys.size() == 3 && std::fabs(out.speed_keys[1].speed - 0.25f) < 1e-4f);
   CHECK(out.dof_focus_actor == 3);
+  CHECK(out.optical_pull);
+  CHECK(Exact(out.focus_seconds, shot.focus_seconds) && Exact(out.focus_offset, shot.focus_offset));
+  CHECK(Exact(out.focus_u, shot.focus_u) && Exact(out.focus_v, shot.focus_v));
+  CHECK(out.dof_enabled && Exact(out.focus_metres, shot.focus_metres) && Exact(out.blur_amount, shot.blur_amount));
 
   // A film without curves omits the keys cleanly for backward compatibility.
   const std::string plain = FilmToText(GameFilm());

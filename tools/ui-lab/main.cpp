@@ -491,6 +491,7 @@ class LabHost : public ui::Host {
  public:
   LabHost() {
     const float defaults[] = {55.0f, 0.0f, 6.0f,                      // fov, roll, fly speed
+                              0.0f, 0.0f, 0.0f,                       // contrast, saturation, temperature
                               0.0f, 0.0f, 1.0f, 4.0f,                 // brightness, fade, sharpness, tone
                               0.0f, 0.0f, 0.0f,                       // exposure shift, fixed, exposure
                               1.0f, -1.0f, 1.0f, 1.0f, 1.0f,          // bloom and its amount, vignette and its, grain
@@ -3070,6 +3071,7 @@ int wmain(int argc, wchar_t** argv) {
           if (up) name.resize(name.size() - 3);
           ImGuiKey key = ImGuiKey_None;
           if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z') key = static_cast<ImGuiKey>(ImGuiKey_A + (name[0] - 'a'));
+          if (name == "tab") key = ImGuiKey_Tab;
           if (name == "delete") key = ImGuiKey_Delete;
           if (name == "backspace") key = ImGuiKey_Backspace;
           if (key == ImGuiKey_None) {

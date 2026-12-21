@@ -16,6 +16,7 @@
 namespace gta6d {
 
 struct Grade {
+  float contrast = 0, saturation = 0, temperature = 0;   // signed changes from neutral (-1..1)
   float exposure = 0.0f;        // EV: +1 is twice the light, -1 half
   float brightness = 0.0f;      // -1 darker to 1 brighter in the middle tones; black and white stay
   float fade = 0.0f;            // 0 none to 1 black
@@ -44,7 +45,8 @@ inline constexpr float kGrainStrength = 0.005f;
 
 // Whether the pass has anything to do: a grade that changes nothing costs nothing.
 inline bool GradeActive(const Grade& g) {
-  return std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
+  return std::fabs(g.contrast) > .001f || std::fabs(g.saturation) > .001f || std::fabs(g.temperature) > .001f ||
+         std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
          (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
          g.fisheye > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f;

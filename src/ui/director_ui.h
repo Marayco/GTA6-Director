@@ -66,6 +66,7 @@ enum class Knob {
   CameraFov,          // degrees
   CameraRoll,         // degrees, positive tips the camera to the right
   FlySpeed,           // metres a second
+  LookContrast, LookSaturation, LookTemperature,
   LookBrightness,     // 0 is the game's own; -1 darker to 1 brighter
   LookFade,           // 0 none to 1 black
   LookSharpness,      // 1 is the game's own; 0 soft to 3 crisp
@@ -1211,6 +1212,9 @@ class DirectorUi {
   ExportSource ExportSourceNow() const;
   uint64_t video_serial_ = 0;          // the last video whose outcome has been shown
   void SyncWorkspaceLoop();
+  void RememberRange();
+  int marker_frame_ = -1;
+  char marker_name_[96] = {};
   // The film cut to frames `first` to `last` (core/trim.h), one undo step: Trim film start/end to the playhead, Trim
   // film to work area.
   void TrimFilm(int first, int last);
@@ -1350,6 +1354,16 @@ class DirectorUi {
   bool camera_monitor_ = false;
   bool focus_monitor_ = false;
   void DrawCameraMonitor();
+  void CameraMove(bool orbit, int subject);
+  void ExportMotion(bool blender);
+  char look_filter_[80] = {};
+  void DrawMultiView();
+  bool multi_view_ = false, focus_multi_ = false;
+  int multi_page_ = 0;
+  int survey_return_ = 0, survey_frame_ = -1, survey_wait_ = 0;
+  uint64_t survey_serial_ = 0, survey_revision_ = 0;
+  int survey_shot_ = -1;
+  std::vector<int> survey_;
   int gait_key_item_ = 0;              // the gait key picked on such a row: its actor, walk and frame in it
   int gait_key_walk_ = -1;
   int gait_key_at_ = 0;

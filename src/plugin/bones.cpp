@@ -119,10 +119,16 @@ static bool WorldPoint(uintptr_t fn, uintptr_t skeleton, int index, float out[3]
 }
 
 bool FacePosition(const natives::Entity& ped, float out[3]) {
+  return CameraPoint(ped, 1, out);
+}
+
+bool CameraPoint(const natives::Entity& ped, int point, float out[3]) {
+  constexpr const char* names[] = {"", "fb_l_eyeball", "skel_spine3", "skel_l_hand", "skel_r_hand", "skel_pelvis"};
+  if (point < 1 || point > 5) return false;
   uintptr_t skel = 0;
   std::string why;
-  int index = Locate(ped, "fb_l_eyeball", &why, &skel);
-  if (index < 0) index = Locate(ped, "skel_head", &why, &skel);
+  int index = Locate(ped, names[point], &why, &skel);
+  if (point == 1 && index < 0) index = Locate(ped, "skel_head", &why, &skel);
   if (index < 0) return false;
   const uintptr_t fn = game_image::Get().base + 0x04FB4F10;
   constexpr uint8_t sig[] = {0x56,0x57,0x48,0x83,0xEC,0x68,0xC5,0xF8,0x29,0x74,0x24,0x50,0x41,0x83,0xF8,0xFF};

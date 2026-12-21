@@ -305,6 +305,20 @@ void NothingToTrim() {
 }  // namespace
 
 int main() {
+  {
+    Shot shot;
+    shot.length = 120;
+    shot.capture_in = 22;
+    shot.capture_out = 66;
+    shot.markers = {{8,"intro"}, {23,"turn"}, {90,"tail"}};
+    shot.HoldSpan(12, 33);
+    shot.HoldSpan(50, 80);
+    CHECK(TrimShot(&shot, 22, 66, 30, MeasuredGaits()));
+    CHECK(shot.capture_in == -1 && shot.capture_out == -1);
+    CHECK(shot.markers.size() == 1 && shot.markers.at(1) == "turn");
+    CHECK(shot.FrozenAt(0) && !shot.FrozenAt(11) && shot.FrozenAt(44));
+    CHECK_NEAR(shot.SceneAt(44), 17, .001);
+  }
   ATakeIsCutAndTheActorStartsWhereItHadHim();
   TrimmedAtTheEndTheMarkStays();
   APasserByOutOfTheStretchGoes();

@@ -1,6 +1,7 @@
 // The Look page's blur amount as the game's aperture (core/lens.h).
 
 #include "core/lens.h"
+#include "core/cast.h"
 
 #include <cmath>
 #include <limits>
@@ -32,5 +33,26 @@ int main() {
   CHECK(FNumberOfBlur(0.0f) == kSharpFNumber);
   CHECK(FNumberOfBlur(-1.0f) == kSharpFNumber);
   CHECK(FNumberOfBlur(std::numeric_limits<float>::quiet_NaN()) == kSharpFNumber);
+  FocusPull pull;
+  CHECK(Near(pull.Sample(0, 2, 0.4f), 2));
+  CHECK(Near(pull.Sample(0, 8, 0.4f), 2));
+  const float halfway = pull.Sample(0.2, 8, 0.4f);
+  CHECK(halfway > 2 && halfway < 8);
+  CHECK(Near(pull.Sample(0.2, 8, 0.4f), halfway));
+  CHECK(Near(pull.Sample(0.3, 0, 0.4f), halfway));
+  CHECK(Near(pull.Sample(0.31, 5, 0), 5));
+  CHECK(Near(pull.Sample(0.0, 9, 0.4f), 9));
+  CHECK(Near(pull.Sample(3, 2, 0.4f), 2));
+  for (int fps : {24, 60, 120}) {
+    FocusPull track;
+    track.Sample(0, 2, 0.5f);
+    float at = 0;
+    for (int i = 1; i <= fps / 2; ++i) at = track.Sample(double(i) / fps, 8, 0.5f);
+    CHECK(Near(1.0f / at, 0.125f + 0.375f * 0.05f));
+  }
+  CameraView view;
+  const float side[3] = {1, 0, -5}, behind[3] = {0, 0, 5}, outside[3] = {30, 0, -5};
+  CHECK(Near(FocusDepth(view, 1.5f, side), 5));
+  CHECK(!FocusDepth(view, 1.5f, behind) && !FocusDepth(view, 1.5f, outside));
   return test::Finish("lens_tests");
 }

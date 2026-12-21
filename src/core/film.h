@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -254,6 +255,7 @@ struct Item {
 
   // Camera.
   CameraRig rig = CameraRig::Own;
+  int camera_bone = 0;   // 0 planned, 1 face, 2 chest, 3 left hand, 4 right hand, 5 pelvis
   int subject = 0;           // the actor it watches or rides (an item of the shot); 0 for none
   float focal_mm = 35.0f;
   float aperture = 2.8f;
@@ -315,8 +317,21 @@ struct Shot {
   std::vector<LookKey> sharpness_keys;
   std::vector<LookKey> vignette_keys;
   std::vector<LookKey> grain_keys;
+  std::vector<LookKey> contrast_keys, saturation_keys, temperature_keys, halation_keys, chromatic_keys, fisheye_keys;
   std::vector<SpeedKey> speed_keys;
-  int dof_focus_actor = 0;   // >0: live auto-focus onto this actor item's chest
+  std::map<int, std::string> markers;
+  std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
+  int capture_in = -1, capture_out = -1;
+  bool capture_whole = false;
+  double SceneAt(double frame) const;
+  bool FrozenAt(double frame) const;
+  void HoldSpan(int first, int end);
+  int dof_focus_actor = 0;   // existing file key. Positive IDs follow actors or cars, -1 follows the pin.
+  float focus_seconds = 0.32f, focus_offset = 0.0f;
+  float focus_u = 0.5f, focus_v = 0.5f;
+  bool dof_enabled = false, dof_bypass = false;
+  bool optical_pull = true;   // interpolate manual focus in dioptres
+  float focus_metres = 5.0f, blur_amount = 0.5f;
 };
 
 // The keys of one of a shot's look channels.
@@ -329,6 +344,12 @@ inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
     case LookChannel::Brightness: return shot.brightness_keys;
     case LookChannel::Sharpness: return shot.sharpness_keys;
     case LookChannel::Vignette: return shot.vignette_keys;
+    case LookChannel::Contrast: return shot.contrast_keys;
+    case LookChannel::Saturation: return shot.saturation_keys;
+    case LookChannel::Temperature: return shot.temperature_keys;
+    case LookChannel::Halation: return shot.halation_keys;
+    case LookChannel::Chromatic: return shot.chromatic_keys;
+    case LookChannel::Fisheye: return shot.fisheye_keys;
     case LookChannel::Grain: return shot.grain_keys;
   }
   return shot.dof_focus_keys;
@@ -494,6 +515,7 @@ class Document {
   static constexpr float kSlowest = 0.05f;
   static constexpr float kFastest = 4.0f;
   float speed() const { return speed_; }
+  float PlaybackRate(float seconds) const;
   void SetSpeed(float speed);
   // Whether the view is the film's camera: while it is, the view follows the camera's path at the
   // playhead, standing or playing; while it is not, the director's own camera stays where it is
@@ -514,8 +536,8 @@ class Document {
   // FAF let go: the playhead on the frozen frame, the film paused there.
   void LetGoOfFrame();
   // The moment the film's people, vehicles and lights are where the film has them: the playhead's, or the frozen one.
-  double scene_time() const { return frozen() ? frozen_at_ : time(); }
-  int scene_frame() const { return frozen() ? static_cast<int>(frozen_at_) : playhead_; }
+  double scene_time() const { return shot().SceneAt(frozen() ? frozen_at_ : time()); }
+  int scene_frame() const { return static_cast<int>(scene_time()); }
 
   bool CanUndo() const { return !undo_.empty(); }
   bool CanRedo() const { return !redo_.empty(); }

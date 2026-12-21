@@ -75,6 +75,8 @@ uint64_t SoldierInTheMiddle(const CameraView& view, float aspect, const std::vec
 // Clip a whole segment before perspective division. Both endpoints may be outside the picture.
 bool PictureSegment(const CameraView& view, float aspect, const float a[3], const float b[3], float uv[4]);
 bool PictureOf(const CameraView& view, float aspect, const float world[3], float* u, float* v);
+// Distance along the lens axis. Zero means outside the frame or lens range.
+float FocusDepth(const CameraView& view, float aspect, const float world[3]);
 
 // The point of the level plane `height` metres up that shows at (u, v) in the picture: where a
 // click there puts an actor's feet. False when the line from the camera through (u, v) does not

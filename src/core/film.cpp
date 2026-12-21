@@ -396,9 +396,45 @@ void Document::ClearLoopRange() {
   loop_out_ = -1;
 }
 
+double Shot::SceneAt(double frame) const {
+  double scene = frame;
+  for (const auto& [start, end] : freezes) {
+    if (frame <= start) break;
+    scene -= std::min(frame, static_cast<double>(end)) - start;
+  }
+  return scene;
+}
+
+bool Shot::FrozenAt(double frame) const {
+  const auto after = freezes.upper_bound(static_cast<int>(frame));
+  return after != freezes.begin() && frame < std::prev(after)->second;
+}
+
+void Shot::HoldSpan(int first, int end) {
+  first = std::max(0, first);
+  end = std::min(length, end);
+  if (first >= end) return;
+  auto at = freezes.lower_bound(first);
+  if (at != freezes.begin() && std::prev(at)->second >= first) --at;
+  while (at != freezes.end() && at->first <= end) {
+    first = std::min(first, at->first);
+    end = std::max(end, at->second);
+    at = freezes.erase(at);
+  }
+  freezes.emplace(first, end);
+}
+
+// Use the same midpoint sample as BuildRampedFrames for the camera and world.
+float Document::PlaybackRate(float seconds) const {
+  const auto& keys = shot().speed_keys;
+  if (keys.empty()) return speed_;
+  const double half = .5 * seconds * speed_ * std::max(1, film().fps);
+  return speed_ * SampleSpeedRamp(keys, time() + half * SampleSpeedRamp(keys, time()));
+}
+
 void Document::Advance(float seconds) {
   if (!playing_ || !(seconds > 0.0f)) return;
-  seconds *= speed_;
+  seconds *= PlaybackRate(seconds);
   const int shot_end = std::max(0, shot().length - 1);
   if (!cinematic_ && stop_at_ < 0 && loop_in_ >= 0 && loop_out_ > loop_in_) {
     const int lo = std::clamp(loop_in_, 0, shot_end);
@@ -589,6 +625,7 @@ bool Document::DuplicateShot() {
     const auto found = copied.find(id);
     return found == copied.end() ? 0 : found->second;
   };
+  if (copy.dof_focus_actor > 0) copy.dof_focus_actor = copy_of(copy.dof_focus_actor);
   for (Item& item : copy.items) {
     if (item.subject != 0) item.subject = copy_of(item.subject);
     if (item.perch != 0) {
@@ -651,6 +688,7 @@ bool Document::RemoveSelected() {
   BeginEdit("Remove " + FindItem(state_.selected)->name, {});
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
   const int id = state_.selected;
+  if (current.dof_focus_actor == id) current.dof_focus_actor = 0;
   current.items.erase(std::remove_if(current.items.begin(), current.items.end(),
                                      [id](const Item& item) { return item.id == id; }),
                       current.items.end());

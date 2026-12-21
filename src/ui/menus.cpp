@@ -127,6 +127,11 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("show-stills");
       const VideoNow video = host_->VideoState();
       MenuAction("export-video", video.busy ? "Exporting a video..." : "Export video...", false, video.can && !video.busy);
+      if (BeginMenuRow("Export camera motion", !video.busy && Camera() != nullptr)) {
+        MenuAction("export-ae");
+        MenuAction("export-blender");
+        ImGui::EndMenu();
+      }
       MenuAction("show-videos");
       if (host_->HasWindow()) {
         ImGui::Separator();
@@ -147,6 +152,19 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("unkey", nullptr, false, state >= 2);
       ImGui::Separator();
       MenuAction("add-camera");
+      if (BeginMenuRow("Create camera move")) {
+        MenuAction("dolly-in");
+        MenuAction("dolly-out");
+        ImGui::Separator();
+        int subject = 0;
+        for (const auto& item : doc_->shot().items) {
+          if (item.hidden || (item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle)) continue;
+          const std::string title = "Orbit " + item.name + "##" + std::to_string(item.id);
+          if (ImGui::MenuItem(title.c_str())) subject = item.id;
+        }
+        if (subject) CameraMove(true, subject);
+        ImGui::EndMenu();
+      }
       MenuAction("remove-camera");
       ImGui::Separator();
       MenuAction("add-actor", "Add an actor...");
@@ -166,6 +184,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("toggle-timeline", "Timeline", panels_.timeline);
       MenuAction("toggle-right", "Properties", panels_.right);
       ImGui::Separator();
+      MenuAction("cycle-camera");
       MenuAction("camera-monitor", "Camera monitor", camera_monitor_);
       MenuAction("guides", "Framing guides", guides_);
       MenuAction("camera-label", "Camera label", settings_.camera_label);
@@ -191,6 +210,24 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("play", doc_->playing() ? "Pause" : "Play");
       MenuAction("record", "Record", false, host_->CanRecord());
       ImGui::Separator();
+      if (BeginMenuRow("Markers")) {
+        MenuAction("marker");
+        MenuAction("remove-marker", nullptr, false, doc_->shot().markers.count(doc_->playhead()) != 0);
+        MenuAction("prev-marker");
+        MenuAction("next-marker");
+        if (!doc_->shot().markers.empty()) ImGui::Separator();
+        for (const auto& [frame, name] : doc_->shot().markers) {
+          const std::string title = std::to_string(frame) + "    " + name;
+          if (ImGui::MenuItem(title.c_str())) { StopPlayback(); doc_->SetPlayhead(frame); }
+        }
+        ImGui::EndMenu();
+      }
+      if (BeginMenuRow("Time effects")) {
+        MenuAction("bullet-time");
+        MenuAction("freeze-range", nullptr, false, settings_.video.range == ExportRange::Custom);
+        MenuAction("remove-freeze", nullptr, false, doc_->shot().FrozenAt(doc_->time()));
+        ImGui::EndMenu();
+      }
       MenuAction("workspace-in");
       MenuAction("workspace-out");
       MenuAction("workspace-clear", nullptr, false, settings_.video.range == ExportRange::Custom);

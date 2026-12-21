@@ -507,7 +507,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
             float value = colour + (colour - around) * k[2];
             value = std::clamp(value * k[0], 0.0f, 1.0f);
             value = std::pow(std::max(value, 0.000001f), k[1]);
-            c[i] = value * shade;
+            c[i] = value;
           }
         } else {
           const uint32_t left = x > 0 ? x - 1 : 0, right = std::min(x + 1, w - 1);
@@ -518,8 +518,15 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
             float value = colour + (colour - around) * k[2];
             value = std::clamp(value * k[0], 0.0f, 1.0f);
             value = std::pow(std::max(value, 0.000001f), k[1]);
-            c[i] = value * shade;
+            c[i] = value;
           }
+        }
+        c[0] *= 1.f + .18f * grade.temperature;
+        c[2] *= 1.f - .18f * grade.temperature;
+        const float grey = .2126f*c[0] + .7152f*c[1] + .0722f*c[2];
+        for (float& channel : c) {
+          channel += (channel - grey) * grade.saturation;
+          channel = std::clamp(channel + (channel - .5f) * grade.contrast, 0.f, 1.f) * shade;
         }
         if (k[5] > 0) {
           const float cx = (x + 0.5f) / k[6], cy = (y + 0.5f) / k[6];

@@ -613,6 +613,7 @@ void ReleaseRenderer() {
   r.ram_preview_width = r.ram_preview_height = 0;
   r.ram_preview_tag = 0;
   Release(r.path_sheet);
+  r.path_frames = {};
   Release(r.picture);
   r.picture_ready = false;
   for (auto& texture : r.grade_source) Release(texture);
@@ -907,7 +908,7 @@ bool GradeFormat(DXGI_FORMAT format) {
 // One triangle over the whole picture, and the grade of a pixel: core/grade.h GradedPixel, and the
 // grain. k0 to k3 are GradeConstants' sixteen floats.
 constexpr char kGradeVertex[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; };
 Texture2D currentFrame : register(t0);
 Texture2D previousFrame : register(t1);
 Texture2D olderFrame : register(t2);
@@ -940,7 +941,7 @@ V main(uint id : SV_VertexID) {
 }
 )";
 constexpr char kGradePixel[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
 Texture2D t2 : register(t2);
@@ -1142,6 +1143,10 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
   }
   c = saturate(c * (k0.x * opt.w));
   c = pow(max(c, 0.000001), k0.y);
+  c *= float3(1.0 + temperature * 0.18, 1.0, 1.0 - temperature * 0.18);
+  float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
+  c = lerp(grey.xxx, c, 1.0 + saturation);
+  c = saturate((c - 0.5) * (1.0 + contrast) + 0.5);
   float2 d = (frameUV - 0.5) * 2.0;
   float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
   c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);
@@ -1274,7 +1279,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     range.NumDescriptors = 3;
     D3D12_ROOT_PARAMETER parameters[2] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[0].Constants.Num32BitValues = kSmokeFloats + 1;  // sprite plus aspect, shared with grade
+    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 12);
     parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -1398,10 +1403,13 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     return false;
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
-  float k[kGradeFloats + 9];
+  float k[kGradeFloats + 12];
   GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
   GradeOptics(grade, k + kGradeFloats + 4);
   k[kGradeFloats + 8] = std::clamp(grade.fisheye, 0.0f, 1.0f);
+  k[kGradeFloats + 9] = grade.contrast;
+  k[kGradeFloats + 10] = grade.saturation;
+  k[kGradeFloats + 11] = grade.temperature;
   k[15] = static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
   k[kGradeFloats] = portrait ? 1.0f : 0.0f;
   const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
@@ -1452,7 +1460,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   r.list->SetPipelineState(r.grade_pipeline);
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 9, k, 0);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 12, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);

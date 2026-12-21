@@ -132,6 +132,13 @@ void AutoFocusComputesChestDistance() {
 }  // namespace
 
 int main() {
+  const std::vector<LookKey> rack{{0, 2, KeyEase::Linear}, {60, 10, KeyEase::Linear}};
+  float distance = 0;
+  CHECK(SampleFocusCurve(rack, 30, true, &distance) && std::fabs(distance - 1.0f / 0.3f) < 1e-5f);
+  CHECK(SampleFocusCurve(rack, 30, false, &distance) && distance == 6);
+  const std::vector<LookKey> held{{0, 1, KeyEase::Hold}, {10, 2, KeyEase::Hold}, {20, 4, KeyEase::Hold}};
+  CHECK(SampleFocusCurve(held, 9.9, true, &distance) && distance == 1);
+  CHECK(SampleFocusCurve(held, 10, true, &distance) && distance == 2);
   ChannelNamesAndClamping();
   LookCurveInterpolationAndMonotonicity();
   LinearAndEaseSegments();

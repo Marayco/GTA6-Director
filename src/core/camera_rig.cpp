@@ -197,7 +197,11 @@ SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& sourc
 SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source) {
   const Item* item = ItemIn(shot, subject);
   if (!item || (item->kind != ItemKind::Actor && item->kind != ItemKind::Vehicle)) return {};
-  return [item = *item, source](double time) { return PlannedSubject(item, time, source); };
+  Shot timing;
+  timing.freezes = shot.freezes;
+  return [item = *item, source, timing = std::move(timing)](double time) {
+    return PlannedSubject(item, timing.SceneAt(time), source);
+  };
 }
 
 const Item* RigSubject(const Shot& shot, const Item& camera) {

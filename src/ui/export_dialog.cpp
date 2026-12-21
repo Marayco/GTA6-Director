@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "core/export_settings.h"
+#include "core/camera_transfer.h"
+#include "core/handheld.h"
 #include "core/file_names.h"
 #include "core/video_writer.h"
 #include "ui/director_ui.h"
@@ -25,11 +27,6 @@ constexpr Choice kSamples[] = {
                 "edges and hair, about four times as slow"},
     {8.0f, "8", "8 of the game's: smoother, about eight times as slow"},
     {16.0f, "16", "16 of the game's: the smoothest, slowest"},
-};
-constexpr Choice kBlurs[] = {
-    {0.0f, "Off", "Each frame one moment: no motion blur"},
-    {180.0f, "180\xC2\xB0", "A film camera's motion blur: the frame's samples spread over half its time"},
-    {360.0f, "360\xC2\xB0", "The samples spread over all of the frame's time: strong motion blur"},
 };
 constexpr Choice kRanges[] = {
     {0, "Camera keys", "The camera's path, from its first key to its last"},
@@ -106,6 +103,54 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.picture_width = static_cast<uint32_t>(std::round(in_->height * in_->picture_aspect));
   source.picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   return source;
+}
+
+void DirectorUi::ExportMotion(bool blender) {
+  const Item* camera = Camera();
+  if (!camera) { Notify("Choose a camera first."); return; }
+  if (camera->camera_bone && (camera->rig == CameraRig::Watch || camera->rig == CameraRig::Eyes)) {
+    Notify("Live bones need the game. Choose Planned to export camera keys.", 2);
+    return;
+  }
+  const ExportSource source = ExportSourceNow();
+  const ExportPlan plan = PlanExport(settings_.video, source);
+  if (!plan.ok) { Notify(plan.problem, 2); return; }
+  if (!blender && plan.fps > 99) { Notify("Set the video rate below 100 fps for After Effects."); return; }
+  const Shot& shot = doc_->shot();
+  const int fps = std::max(1, doc_->film().fps);
+  const CameraPath path = PathOf(*camera, fps);
+  const SubjectPlan subject = RigPlanOf(*camera);
+  std::vector<double> times;
+  if (!shot.speed_keys.empty())
+    times = BuildRampedFrames(plan.first, plan.last, fps, plan.fps, doc_->speed(), shot.speed_keys);
+  const int count = times.empty() ? plan.frames : static_cast<int>(times.size());
+  std::vector<CameraView> samples;
+  samples.reserve(count);
+  for (int i = 0; i < count; ++i) {
+    const double frame = times.empty() ? plan.first + i * plan.step : times[i];
+    FlyPose pose;
+    float fov = 0;
+    if (!IsPlayerView(*camera) && RigsSubject(*camera)) {
+      CameraView view;
+      if (!CameraViewAt(*camera, frame, fps, subject, &view)) { Notify("No camera view for this range."); return; }
+      pose = PoseOf(view);
+      fov = view.fov;
+    } else if (!path.Sample(static_cast<float>(frame / fps), &pose, &fov)) {
+      Notify("Add camera keys before exporting motion.");
+      return;
+    }
+    pose = WithHandheld(pose, HandheldAt(camera->shake, camera->shake_pace, frame / fps, static_cast<uint32_t>(camera->id)));
+    samples.push_back(ViewOf(pose, fov));
+  }
+  const std::string folder = settings_.video.folder.empty() ? VideosFolder() : settings_.video.folder;
+  const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  const std::string target = folder + "\\Camera " + std::to_string(stamp) + (blender ? ".py" : ".jsx");
+  const std::string script = CameraScript(samples, plan.width, plan.height, plan.fps, blender);
+  if (folder.empty() || script.empty()) { Notify("Check the export folder, image size and camera lens.", 2); return; }
+  std::string error;
+  if (!WriteText(target, script, &error)) { Notify(error, 2); return; }
+  Notify("Saved " + std::to_string(count) + " camera frames in " + target);
 }
 
 void DirectorUi::DrawExportDialog() {
@@ -237,10 +282,17 @@ void DirectorUi::DrawExportDialog() {
       const int samples = ChoiceField("Samples/frame", kSamples, 4, static_cast<float>(chosen.samples));
       if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       row();
-      const int blur = ChoiceField("Shutter angle", kBlurs, 3, static_cast<float>(DegreesOfShutter(chosen.shutter)));
-      if (blur >= 0) {
-        chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
-        if (chosen.shutter > 0 && chosen.samples == 1) chosen.samples = 4;
+      float angle = static_cast<float>(DegreesOfShutter(chosen.shutter));
+      const int shutter_rate = chosen.fps > 0 ? chosen.fps : source.film_fps;
+      char shutter[64] = "Off";
+      if (angle > 0) std::snprintf(shutter, sizeof(shutter), "%.0f\xC2\xB0   1/%.0f s", angle, shutter_rate * 360.0 / angle);
+      if (SliderField("Shutter angle", &angle, 0, 360, shutter)) {
+        int degrees = static_cast<int>(std::lround(angle));
+        for (int stop : {0, 45, 90, 180, 270, 360}) {
+          if (std::abs(degrees - stop) <= 2) degrees = stop;
+        }
+        chosen.shutter = ShutterOfDegrees(degrees);
+        if (degrees && chosen.samples == 1) chosen.samples = 4;
       }
       if (samples == 0) chosen.shutter = 0;
     }

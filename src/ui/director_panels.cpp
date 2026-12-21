@@ -10,6 +10,7 @@
 #include "core/cast.h"
 #include "core/drive_plan.h"
 #include "core/handheld.h"
+#include "core/lens.h"
 #include "core/motion.h"
 #include "core/act_clips.h"
 #include "core/own_light.h"
@@ -109,6 +110,9 @@ const KnobRow kRows[] = {
     {Page::Camera, "Lens", Knob::CameraFov, "Field of view", 5.0f, 150.0f, "%.0f\xC2\xB0", kNone},
     {Page::Camera, "Lens", Knob::CameraRoll, "Roll", -180.0f, 180.0f, "%.1f\xC2\xB0", kNone},
     {Page::Camera, "Flight", Knob::FlySpeed, "Fly speed", 0.5f, 50.0f, "%.1f m/s", kNone},
+    {Page::Look, "Picture", Knob::LookContrast, "Contrast", -100.0f, 100.0f, "%+.0f%%", kNone},
+    {Page::Look, "Picture", Knob::LookSaturation, "Saturation", -100.0f, 100.0f, "%+.0f%%", kNone},
+    {Page::Look, "Picture", Knob::LookTemperature, "Temperature", -100.0f, 100.0f, "%+.0f%%", kNone},
     {Page::Look, "Picture", Knob::LookBrightness, "Brightness", -1.0f, 1.0f, "%+.2f", kNone},
     {Page::Look, "Picture", Knob::LookSharpness, "Sharpness", 0.0f, 3.0f, "%.2f", kNone},
     {Page::Look, "Picture", Knob::LookTone, "Tone", 0, 0, nullptr, kNone},   // a choice: kTones
@@ -117,7 +121,7 @@ const KnobRow kRows[] = {
     {Page::Look, "Exposure", Knob::LookExposureFixed, "Fixed exposure", 0, 0, nullptr, kNone},
     {Page::Look, "Exposure", Knob::LookExposure, "Exposure", -6.0f, 6.0f, "%+.1f EV", Knob::LookExposureFixed},
     {Page::Look, "Depth of field", Knob::LookDof, "Depth of field", 0, 0, nullptr, kNone},
-    {Page::Look, "Depth of field", Knob::LookDofFocus, "Focus distance", 0.1f, 200.0f, "%.2f m", Knob::LookDof},
+    {Page::Look, "Depth of field", Knob::LookDofFocus, "Focus distance", 0.1f, 500.0f, "%.2f m", Knob::LookDof},
     {Page::Look, "Depth of field", Knob::LookDofBlur, "Blur", 0.0f, 2.0f, "%.2f", Knob::LookDof},
     {Page::Look, "Lens effects", Knob::LookBloom, "Bloom", 0, 0, nullptr, kNone},
     {Page::Look, "Lens effects", Knob::LookBloomAmount, "Bloom amount", 0.0f, 1.5f, "%.2f", Knob::LookBloom},
@@ -165,6 +169,12 @@ struct KeyedKnob {
 const KeyedKnob kKeyed[] = {
     {Knob::LookDofFocus, LookChannel::DofFocus, false},     {Knob::LookDofBlur, LookChannel::DofBlur, false},
     {Knob::LookExposureShift, LookChannel::Exposure, false}, {Knob::LookFade, LookChannel::Fade, false},
+    {Knob::LookContrast, LookChannel::Contrast, true},
+    {Knob::LookSaturation, LookChannel::Saturation, true},
+    {Knob::LookTemperature, LookChannel::Temperature, true},
+    {Knob::LookHalation, LookChannel::Halation, true},
+    {Knob::LookChromatic, LookChannel::Chromatic, true},
+    {Knob::LookFisheye, LookChannel::Fisheye, true},
     {Knob::LookBrightness, LookChannel::Brightness, true},  {Knob::LookSharpness, LookChannel::Sharpness, true},
     {Knob::LookVignetteAmount, LookChannel::Vignette, true}, {Knob::LookGrainAmount, LookChannel::Grain, true},
 };
@@ -219,6 +229,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
 // The look's knobs a preset sets. Depth of field belongs to the shot, not to the look, and
 // is left as it is.
 const Knob kLookKnobs[] = {
+    Knob::LookContrast, Knob::LookSaturation, Knob::LookTemperature,
     Knob::LookBrightness, Knob::LookSharpness,   Knob::LookTone,           Knob::LookFade,
     Knob::LookExposureShift, Knob::LookExposureFixed, Knob::LookExposure, Knob::LookBloom,
     Knob::LookBloomAmount, Knob::LookVignette,   Knob::LookVignetteAmount, Knob::LookGrain,
@@ -1018,7 +1029,10 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
   if (hovered && !open && !tip.empty()) Tooltip(tip, {});
   if (clicked) ImGui::OpenPopup("##dropdown-list");
   bool changed = false;
-  ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
+  const float below = ImGui::GetIO().DisplaySize.y - box_max.y;
+  const bool above = below < std::min(px(340), px(12 + 32 * static_cast<float>(options.size()))) && box_min.y > below;
+  ImGui::SetNextWindowPos(ImVec2(box_min.x, above ? box_min.y - px(4) : box_max.y + px(4)),
+                          ImGuiCond_Always, ImVec2(0, above ? 1.0f : 0.0f));
   ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(360), px(340)));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
   ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
@@ -1046,6 +1060,19 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
   ImGui::Dummy(ImVec2(row_width_, 0));
   return changed;
+}
+
+static void ResetLens(Shot* shot) {
+  const Shot defaults;
+  shot->dof_focus_actor = 0;
+  shot->focus_seconds = defaults.focus_seconds;
+  shot->focus_offset = defaults.focus_offset;
+  shot->focus_u = shot->focus_v = 0.5f;
+  shot->focus_metres = defaults.focus_metres;
+  shot->blur_amount = defaults.blur_amount;
+  shot->dof_enabled = false;
+  shot->optical_pull = true;
+  shot->dof_bypass = true;
 }
 
 void DirectorUi::DrawPage(Page page) {
@@ -1130,11 +1157,19 @@ void DirectorUi::DrawPage(Page page) {
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
+  if (page == Page::Look) {
+    ImGui::SetNextItemWidth(row_width_);
+    ImGui::InputTextWithHint("##find-look", "Search effects", look_filter_, sizeof(look_filter_));
+  }
   bool any = false;
   const char* section = nullptr;
   for (size_t i = 0; i < kRowCount; ++i) {
     const KnobRow& row = kRows[i];
     if (row.page != page || !host_->Has(row.knob)) continue;
+    if (page == Page::Look && look_filter_[0] && !ImStristr(row.label, nullptr, look_filter_, nullptr) &&
+        !ImStristr(row.section, nullptr, look_filter_, nullptr) &&
+        !(std::strcmp(row.section, "Depth of field") == 0 &&
+          ImStristr("dof focus distance auto-focus pin track aperture f-stop blur smoothing offset", nullptr, look_filter_, nullptr))) continue;
     // Show primary strength sliders inline when their effect is switched on (Vignette amount, Grain amount) so
     // first-time users immediately see them; detailed sub-controls stay in the pop-out window.
     const bool inline_strength = (row.knob == Knob::LookVignetteAmount || row.knob == Knob::LookGrainAmount) &&
@@ -1143,8 +1178,8 @@ void DirectorUi::DrawPage(Page page) {
     if (!section || std::strcmp(section, row.section) != 0) {
       section = row.section;
       if (Section(section, true)) {
-        if (page == Page::Look && std::strcmp(section, "Depth of field") == 0 && doc_->shot().dof_focus_actor != 0) {
-          doc_->EditShot("Reset depth of field")->dof_focus_actor = 0;
+        if (page == Page::Look && std::strcmp(section, "Depth of field") == 0) {
+          ResetLens(doc_->EditShot("Reset depth of field"));
         }
         for (const KnobRow& other : kRows) {
           if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
@@ -1167,7 +1202,7 @@ void DirectorUi::DrawPage(Page page) {
   if (!any && page != Page::Camera) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.body, at.x, at.y + px(6), row_width_,
-         page == Page::Look ? "None of the game's picture settings can be reached yet."
+         page == Page::Look ? (look_filter_[0] ? "No matching effects." : "No picture controls available.")
                             : "None of the world's settings can be reached yet.");
   }
   // The look page ends with the DoF auto-focus; the world page keeps Calm stage
@@ -1188,33 +1223,81 @@ void DirectorUi::DrawPage(Page page) {
 }
 
 void DirectorUi::DrawLookCurves() {
-  // The keys of the look are set by the diamonds before their rows' names (DrawKnobRow): the buttons
-  // that keyed four of them down here are gone.
+  if (!host_->Has(Knob::LookDofFocus)) return;
   const Shot& shot = doc_->shot();
-  // Auto-focus onto an actor's face.
-  std::vector<DropdownOption> targets{{0, "Manual", "Keyed / fixed"}};
+  const int target = shot.dof_focus_actor;
+  const float left = ImGui::GetCursorScreenPos().x;
+  const auto next = [&] { ImGui::SetCursorScreenPos(ImVec2(left, ImGui::GetCursorScreenPos().y)); };
+  std::vector<DropdownOption> targets{{0, "Manual", "Fixed or keyed"}, {-1, "Follow pin", "Scene surface"}};
   for (const Item& item : shot.items) {
-    if (item.kind == ItemKind::Actor) {
-      targets.push_back({item.id, item.name, "Actor"});
+    if (item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle)
+      targets.push_back({item.id, item.name, item.kind == ItemKind::Vehicle ? "Vehicle" : "Face"});
+  }
+  label_indent_ = KeyGutter();
+  int chosen = target;
+  if (DropdownField("auto-focus", "Focus on", targets, target,
+                    "Follow a face, vehicle or surface under the pin. Missing targets hold the last distance.", &chosen)) {
+    if (chosen && !shot.dof_focus_keys.empty()) {
+      Notify("Focus keys control this shot. Remove them before tracking.", 1);
+    } else {
+      const float distance = host_->Get(Knob::LookDofFocus);
+      Shot* edit = doc_->EditShot("Change focus target");
+      edit->dof_focus_actor = chosen;
+      edit->focus_metres = std::clamp(distance, 0.1f, 500.0f);
+      edit->dof_enabled = true;
+      edit->dof_bypass = false;
+      host_->Set(Knob::LookDof, 1.0f);
     }
   }
-  if (targets.size() > 1 && host_->Has(Knob::LookDofFocus)) {
-
-    int chosen_actor = shot.dof_focus_actor;
-    label_indent_ = KeyGutter();   // its name starts where the page's other names do
-    const bool chose = DropdownField("auto-focus", "Auto-focus", targets, shot.dof_focus_actor,
-                                     "Rack-focus Depth of Field automatically onto an actor, or use manual focus", &chosen_actor);
-    label_indent_ = 0;
-    if (chose) {
-      if (chosen_actor && !shot.dof_focus_keys.empty()) {
-        Notify("Focus keys control this shot. Remove them before choosing an actor.", 1);
-      } else {
-        host_->Set(Knob::LookDofFocus, host_->Get(Knob::LookDofFocus));
-        host_->Set(Knob::LookDof, 1.0f);
-        doc_->EditShot("DoF auto-focus")->dof_focus_actor = chosen_actor;
+  if (!shot.dof_focus_keys.empty()) {
+    next();
+    int optical = shot.optical_pull;
+    if (DropdownField("lens-pull", "Focus pull", {{1, "Optical", "Even blur"}, {0, "Metres", "Even distance"}},
+                      optical, "Optical eases through lens power. Metres uses the original focus curve.", &optical))
+      doc_->EditShot("Change focus pull")->optical_pull = optical != 0;
+  }
+  if (target && shot.dof_focus_keys.empty()) {
+    const auto adjust = [&](const char* name, float Shot::*member, float low, float high, const std::string& text) {
+      next();
+      float value = shot.*member;
+      if (SliderField(name, &value, low, high, text)) {
+        doc_->EditShot(name, "focus-control")->*member = value;
+        look_sliding_ = true;
       }
+    };
+    if (target == -1) {
+      adjust("Pin X", &Shot::focus_u, 0, 1, Format("%.1f%%", shot.focus_u * 100));
+      adjust("Pin Y", &Shot::focus_v, 0, 1, Format("%.1f%%", shot.focus_v * 100));
+    }
+    adjust("Smoothing", &Shot::focus_seconds, 0, 3, shot.focus_seconds == 0 ? "Instant" : Format("%.2f s", shot.focus_seconds));
+    adjust("Focus offset", &Shot::focus_offset, -5, 5, Format("%+.2f m", shot.focus_offset));
+  }
+  if (host_->Has(Knob::LookDofBlur)) {
+    float blur = host_->Get(Knob::LookDofBlur);
+    const bool animated = SampleLookCurve(shot.dof_blur_keys, doc_->time(), &blur);
+    const float aperture = FNumberOfBlur(blur);
+    int current = 0;
+    std::vector<DropdownOption> stops;
+    for (int stop : {10, 14, 20, 28, 40, 56, 80, 110, 160, 220}) {
+      if (std::fabs(aperture - stop * 0.1f) < 0.005f) current = stop;
+      stops.push_back({stop, Format("f/%.1f", stop * 0.1f), stop == 10 ? "Wide" : stop == 220 ? "Narrow" : ""});
+    }
+    if (!current) stops.insert(stops.begin(), {0, aperture == kSharpFNumber ? "Sharp" : Format("f/%.2f", aperture), "Current"});
+    int stop = current;
+    next();
+    if (DropdownField("lens-stop", "Aperture", stops, current,
+                      "Lower f-numbers give more blur. Uses the same keys as Blur.", &stop) && stop > 0) {
+      const float value = kBlurOfFNumber / (stop * 0.1f);
+      Shot* edit = doc_->EditShot("Set aperture");
+      edit->dof_enabled = true;
+      edit->dof_bypass = false;
+      if (animated) SetLookKey(&edit->dof_blur_keys, doc_->playhead(), value);
+      else edit->blur_amount = value;
+      host_->Set(Knob::LookDofBlur, value);
+      host_->Set(Knob::LookDof, 1.0f);
     }
   }
+  label_indent_ = 0;
 }
 
 // A row of a value's keys on the timeline, as a property with keyframes shows them under its layer: a
@@ -1651,7 +1734,9 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), keyed->channel);
     const int frame = doc_->playhead();
     key_count = keys.size();
-    animated = SampleLookCurve(keys, doc_->time(), &key_value);
+    animated = keyed->channel == LookChannel::DofFocus
+                   ? SampleFocusCurve(keys, doc_->time(), doc_->shot().optical_pull, &key_value)
+                   : SampleLookCurve(keys, doc_->time(), &key_value);
     key_here = std::any_of(keys.begin(), keys.end(), [frame](const LookKey& key) { return key.frame == frame; });
     const std::string tip =
         key_here   ? "A key is here: click to take it away. Right-click for its other keys"
@@ -1690,10 +1775,19 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     const bool focus = row.knob == Knob::LookDofFocus;
     float position = phone_zoom ? PhoneZoom(value) : focus ? std::log(std::max(row.low, value)) : value;
     if (SliderField(row.label, &position, focus ? std::log(row.low) : row.low, focus ? std::log(row.high) : row.high,
-                    phone_zoom ? Format("%.1fx", PhoneZoom(value)) : levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
+                    phone_zoom ? Format("%.1fx", PhoneZoom(value)) :
+                    row.knob == Knob::CameraFov && value > 0
+                        ? Format(row.format, value) + Format("   %.1f mm", 12.0 / std::tan(value * 0.00872664626))
+                        : levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
       value = phone_zoom ? PhoneFov(position) : focus ? std::exp(position) : position;
-      if (focus && doc_->shot().dof_focus_actor > 0)
-        doc_->EditShot("Use manual focus")->dof_focus_actor = 0;
+      if (!animated && (focus || row.knob == Knob::LookDofBlur)) {
+        Shot* edit = doc_->EditShot(focus ? "Focus distance" : "Lens blur", "look-key");
+        if (focus) {
+          edit->dof_focus_actor = 0;
+          edit->focus_metres = std::clamp(value, row.low, row.high);
+        } else edit->blur_amount = value;
+        look_sliding_ = true;
+      }
       host_->Set(row.knob, value);
       if (animated) {
         Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
@@ -1716,8 +1810,11 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   } else {
     bool on = host_->Get(row.knob) > 0.5f;
     if (ToggleField(row.label, &on)) {
-      if (row.knob == Knob::LookDof && !on && doc_->shot().dof_focus_actor)
-        doc_->EditShot("Disable automatic focus")->dof_focus_actor = 0;
+      if (row.knob == Knob::LookDof) {
+        Shot* edit = doc_->EditShot("Toggle depth of field");
+        edit->dof_enabled = on;
+        edit->dof_bypass = !on;
+      }
       host_->Set(row.knob, on ? 1.0f : 0.0f);
     }
   }
@@ -1739,7 +1836,9 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       RemoveLookKey(&LookKeysOf(*doc_->EditShot(std::string("Remove key of ") + row.label), channel), frame);
     } else if (mark_hit) {
       const float value = ClampLookValue(channel, animated ? key_value : host_->Get(row.knob));
-      SetLookKey(&LookKeysOf(*doc_->EditShot(std::string("Key ") + row.label), channel), frame, value);
+      Shot* edit = doc_->EditShot(std::string("Key ") + row.label);
+      if (channel == LookChannel::DofFocus) edit->dof_focus_actor = 0;
+      SetLookKey(&LookKeysOf(*edit, channel), frame, value);
     }
     // Right-click: to the key before or after the playhead, and all of them away.
     ImGui::PushID(row.label);
@@ -2031,6 +2130,15 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
   ImGui::EndDisabled();
+  if (subject && subject->kind == ItemKind::Actor && (shown == CameraRig::Watch || shown == CameraRig::Eyes)) {
+    const std::vector<DropdownOption> targets = {{0, "Planned", "Use the keyed rig"}, {1, "Face", "Eyes or head"},
+        {2, "Chest", "Upper spine"}, {3, "Left hand", ""}, {4, "Right hand", ""}, {5, "Pelvis", ""}};
+    int next = 0;
+    if (DropdownField("rig-bone", shown == CameraRig::Watch ? "Aim at" : "Mount on", targets, camera.camera_bone,
+                      "Follow a live bone. Falls back to the planned rig if unavailable.", &next)) {
+      if (Item* edit = doc_->EditItem(camera_id, "Change camera bone")) edit->camera_bone = next;
+    }
+  }
   if (subjects.empty()) Fade(list, first_vertex, 0.4f);
 
   // What it does, in a line.
@@ -2041,6 +2149,10 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
     about = "Flies its keys as they are.";
   } else if (!subject->marked) {
     about = subject->name + " has no mark: the editor follows its live position.";
+  } else if (subject->kind == ItemKind::Actor && camera.camera_bone && shown == CameraRig::Watch) {
+    about = "Keys place the camera. The chosen bone stays centered.";
+  } else if (subject->kind == ItemKind::Actor && camera.camera_bone && shown == CameraRig::Eyes) {
+    about = "Mounts ahead of this bone. Keys control the view direction.";
   } else if (shown == CameraRig::Watch) {
     about = "Its keys place it; it turns to keep " + subject->name + " framed as each key framed it.";
   } else if (shown == CameraRig::Follow) {
@@ -2148,7 +2260,9 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
   }
   const KnobRow& effect = kRows[own];
   const float strip = px(46);
-  const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size()) + px(14);
+  const int target = doc_->shot().dof_focus_actor;
+  const int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
+  const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size() + extra) + px(14);
   ImVec2 anchor = settings_anchor_[k];
   if (anchor.x <= 0 && anchor.y <= 0) {
     // Opened without a row to stand beside (from the palette): beside the properties panel,
@@ -2175,6 +2289,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
     const float reset_height = fonts_.caption->FontSize + px(8);
     if (CaptionButton("##reset", "Reset", ImVec2(window.x + window_width - px(46), window.y + std::round((strip - reset_height) * 0.5f)),
                       std::string("Put the game's own ") + effect.label + " back")) {
+      if (knob == Knob::LookDof) ResetLens(doc_->EditShot("Reset depth of field"));
       host_->Reset(knob);
       for (const size_t i : rows) host_->Reset(kRows[i].knob);
     }
@@ -2193,6 +2308,11 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
       ImGui::SetCursorScreenPos(ImVec2(content.x, y));
       DrawKnobRow(i, false);
       y = ImGui::GetCursorScreenPos().y;
+      if (i == own && knob == Knob::LookDof) {
+        ImGui::SetCursorScreenPos(ImVec2(content.x, y));
+        DrawLookCurves();
+        y = ImGui::GetCursorScreenPos().y;
+      }
     }
     row_width_ = page_width;
     label_share_ = page_share;
@@ -3165,6 +3285,7 @@ void DirectorUi::DrawTimeline() {
       if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         workspace_drag_ = 0;
         ChangeSettings(settings_);
+        RememberRange();
       }
     } else if (on_left || on_right || on_bar) {
       workspace_owned_mouse = true;
@@ -3282,19 +3403,62 @@ void DirectorUi::DrawTimeline() {
       }
     }
 
+    for (const auto& [start, end] : shot.freezes) {
+      const float mark_x = frame_x(start), y = frame_x(end);
+      list->AddRectFilled(ImVec2(mark_x, body_top), ImVec2(y, body_top + ruler - px(4)), Hex(0x65BDFF, 43));
+      list->AddRectFilled(ImVec2(mark_x, body_top), ImVec2(y, body_top + px(2)), Hex(0x65BDFF));
+    }
+    int near_mark = -1;
+    float closest = px(6);
+    for (const auto& mark : shot.markers) {
+      const float mark_x = frame_x(mark.first);
+      const float dist = std::fabs(ImGui::GetIO().MousePos.x - mark_x);
+      if (dist <= closest) { closest = dist; near_mark = mark.first; }
+      VLine(list, mark_x, body_top, body_top + ruler - px(4), Hex(0xF1B853));
+      list->AddTriangleFilled(ImVec2(mark_x - px(5), body_top), ImVec2(mark_x + px(5), body_top),
+                              ImVec2(mark_x, body_top + px(7)), Hex(0xF1B853));
+    }
     // Scrub by dragging in the ruler (yields when a workspace In/Out handle or bar is grabbed).
     if (!workspace_owned_mouse) {
       ImGui::SetCursorScreenPos(ImVec2(area.x + header, body_top));
       ImGui::InvisibleButton("##ruler", ImVec2(area.w - header, ruler));
+      if (ImGui::IsItemHovered() && near_mark >= 0)
+        ImGui::SetTooltip("%s  /  %d", shot.markers.at(near_mark).c_str(), near_mark);
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        marker_frame_ = near_mark >= 0 ? near_mark : x_frame(ImGui::GetIO().MousePos.x);
+        std::snprintf(marker_name_, sizeof(marker_name_), "%s",
+                      near_mark >= 0 ? shot.markers.at(near_mark).c_str() : "");
+        ImGui::OpenPopup("##marker-popup");
+      }
       if (ImGui::IsItemActive()) {
         scrubbing_ = true;
         StopPlayback();
-        doc_->SetPlayhead(x_frame(ImGui::GetIO().MousePos.x));
+        doc_->SetPlayhead(near_mark >= 0 && !ImGui::GetIO().KeyAlt ? near_mark : x_frame(ImGui::GetIO().MousePos.x));
       }
       if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
   }
 
+  if (ImGui::BeginPopup("##marker-popup")) {
+    ImGui::TextDisabled("MARKER    %d", marker_frame_);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(px(202));
+    const bool enter = ImGui::InputTextWithHint("##mark", "Name this moment", marker_name_, sizeof(marker_name_),
+                                               ImGuiInputTextFlags_EnterReturnsTrue);
+    if (enter || ImGui::Button("Save")) {
+      doc_->EditShot("Name marker")->markers[marker_frame_] =
+          marker_name_[0] ? std::string(marker_name_) : "Marker " + std::to_string(marker_frame_);
+      ImGui::CloseCurrentPopup();
+    }
+    if (shot.markers.count(marker_frame_)) {
+      ImGui::SameLine();
+      if (ImGui::Button("Remove")) {
+        doc_->EditShot("Remove marker")->markers.erase(marker_frame_);
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    ImGui::EndPopup();
+  }
   // Rows scroll; the ruler does not.
   const float rows_top = body_top + ruler + Pixel();   // below the ruler's seam
   const float rows_height = area.bottom() - rows_top;

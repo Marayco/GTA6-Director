@@ -11,6 +11,11 @@ namespace gta6d {
 std::vector<int> SnapEdges(const Shot& shot, int playhead, int fps, int skip_item, int skip_clip, int skip_walk,
                           int skip_drive) {
   std::vector<int> edges = {0, std::max(0, shot.length), std::max(0, playhead)};
+  for (const auto& mark : shot.markers) edges.push_back(mark.first);
+  for (const auto& hold : shot.freezes) {
+    edges.push_back(hold.first);
+    edges.push_back(hold.second);
+  }
   const GaitTable gaits = MeasuredGaits();
   for (const Item& item : shot.items) {
     for (size_t i = 0; i < item.clips.size(); ++i) {

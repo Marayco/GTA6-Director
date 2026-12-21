@@ -282,6 +282,7 @@ Value ItemValue(const Item& item) {
   // A camera that works with an actor (core/camera_rig.h): how, and whom. One of its own with none is
   // written as cameras were before.
   if (item.kind == ItemKind::Camera) {
+    if (item.camera_bone) out.Set("camera_bone", Value::Number(item.camera_bone));
     if (item.rig != CameraRig::Own) out.Set("rig", Value::String(CameraRigName(item.rig)));
     if (item.subject != 0) out.Set("subject", Value::Number(item.subject));
   }
@@ -480,6 +481,31 @@ Value ShotValue(const Shot& shot) {
   out.Set("name", Value::String(shot.name));
   out.Set("length", Value::Number(shot.length));
   out.Set("note", Value::String(shot.note));
+  if (shot.capture_whole) out.Set("capture_whole", Value::Bool(true));
+  if (shot.capture_out > shot.capture_in && shot.capture_in >= 0) {
+    out.Set("capture_in", Value::Number(shot.capture_in));
+    out.Set("capture_out", Value::Number(shot.capture_out));
+  }
+  if (!shot.markers.empty()) {
+    Value markers = Value::Array();
+    for (const auto& [frame, name] : shot.markers) {
+      Value mark = Value::Object();
+      mark.Set("frame", Value::Number(frame));
+      mark.Set("name", Value::String(name));
+      markers.Push(std::move(mark));
+    }
+    out.Set("markers", std::move(markers));
+  }
+  if (!shot.freezes.empty()) {
+    Value holds = Value::Array();
+    for (const auto& [start, end] : shot.freezes) {
+      Value span = Value::Object();
+      span.Set("first", Value::Number(start));
+      span.Set("end", Value::Number(end));
+      holds.Push(std::move(span));
+    }
+    out.Set("freezes", std::move(holds));
+  }
   Value entries = Value::Array();
   for (const Item& item : shot.items) entries.Push(ItemValue(item));
   out.Set("items", std::move(entries));
@@ -495,7 +521,16 @@ Value ShotValue(const Shot& shot) {
     out.Set("look_keys", std::move(look));
   }
   if (!shot.speed_keys.empty()) out.Set("speed_keys", SpeedKeysValue(shot.speed_keys));
-  if (shot.dof_focus_actor > 0) out.Set("dof_focus_actor", Value::Number(shot.dof_focus_actor));
+  if (shot.dof_focus_actor != 0) out.Set("dof_focus_actor", Value::Number(shot.dof_focus_actor));
+  if (shot.focus_seconds != 0.32f) out.Set("focus_seconds", Value::Number(shot.focus_seconds));
+  if (shot.focus_offset != 0) out.Set("focus_offset", Value::Number(shot.focus_offset));
+  if (shot.focus_u != 0.5f) out.Set("focus_u", Value::Number(shot.focus_u));
+  if (shot.focus_v != 0.5f) out.Set("focus_v", Value::Number(shot.focus_v));
+  if (shot.dof_enabled) out.Set("dof_enabled", Value::Bool(true));
+  if (!shot.dof_focus_keys.empty() || !shot.optical_pull) out.Set("optical_pull", Value::Bool(shot.optical_pull));
+  if (shot.dof_bypass) out.Set("dof_bypass", Value::Bool(true));
+  if (shot.focus_metres != 5.0f) out.Set("focus_metres", Value::Number(shot.focus_metres));
+  if (shot.blur_amount != 0.5f) out.Set("blur_amount", Value::Number(shot.blur_amount));
   return out;
 }
 
@@ -941,6 +976,8 @@ void ReadItem(const Value& object, Item* item) {
   // A way of working with an actor this version does not know is a camera of its own (its actor is
   // kept for the person to choose another way); whom is seen to once every item has its id (Rigs).
   if (item->kind == ItemKind::Camera) {
+    const int bone = IntField(object, "camera_bone", 0);
+    item->camera_bone = bone >= 1 && bone <= 5 ? bone : 0;
     if (const Value* rig = object.Find("rig"); rig && rig->is_string()) CameraRigFromName(rig->as_string(), &item->rig);
     item->subject = std::max(0, IntField(object, "subject", defaults.subject));
   }
@@ -1225,6 +1262,19 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       }
       shot.items.push_back(std::move(item));
     }
+    shot.capture_whole = BoolField(shot_value, "capture_whole", false);
+    const int from = IntField(shot_value, "capture_in", -1);
+    const int to = IntField(shot_value, "capture_out", -1);
+    if (!shot.capture_whole && from >= 0 && to > from && from < shot.length - 1) {
+      shot.capture_in = from;
+      shot.capture_out = std::min(to, shot.length - 1);
+    }
+    for (const auto& mark : ListField(shot_value, "markers")) {
+      const int frame = IntField(mark, "frame", -1);
+      if (frame >= 0 && frame < shot.length) shot.markers[frame] = TextField(mark, "name");
+    }
+    for (const auto& span : ListField(shot_value, "freezes"))
+      shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));
     // Optional keyframeable Look & Speed-Ramp curves (backward-compatible).
     const auto read_look_list = [&](const Value& obj, std::string_view key, LookChannel ch, std::vector<LookKey>* dst) {
       for (const Value& entry : ListField(obj, key)) {
@@ -1252,7 +1302,17 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       SetSpeedKey(&shot.speed_keys, f, spd, ease);
       if (f >= shot.length) shot.length = f + 1;
     }
-    shot.dof_focus_actor = std::max(0, IntField(shot_value, "dof_focus_actor", 0));
+    shot.dof_focus_actor = std::max(-1, IntField(shot_value, "dof_focus_actor", 0));
+    shot.focus_seconds = std::clamp(FloatField(shot_value, "focus_seconds", 0.32f), 0.0f, 3.0f);
+    shot.focus_offset = std::clamp(FloatField(shot_value, "focus_offset", 0), -5.0f, 5.0f);
+    shot.focus_u = std::clamp(FloatField(shot_value, "focus_u", 0.5f), 0.0f, 1.0f);
+    shot.focus_v = std::clamp(FloatField(shot_value, "focus_v", 0.5f), 0.0f, 1.0f);
+    shot.dof_enabled = BoolField(shot_value, "dof_enabled", false);
+    // Before optical pulls, a keyed rack was interpolated in metres.
+    shot.optical_pull = BoolField(shot_value, "optical_pull", shot.dof_focus_keys.empty());
+    shot.dof_bypass = BoolField(shot_value, "dof_bypass", false);
+    shot.focus_metres = std::clamp(FloatField(shot_value, "focus_metres", 5), 0.1f, 500.0f);
+    shot.blur_amount = std::clamp(FloatField(shot_value, "blur_amount", 0.5f), 0.0f, 2.0f);
     result.shots.push_back(std::move(shot));
   }
   GiveIds(&result);

@@ -155,9 +155,11 @@ void TestShots() {
   CHECK(doc.UndoLabel() == "Add shot");
 
   doc.SelectShot(0);
+  doc.EditShot("Focus")->dof_focus_actor = doc.shot().items.front().id;
   CHECK(doc.DuplicateShot());
   CHECK(doc.film().shots.size() == 4 && doc.shot_index() == 1);
   CHECK(doc.shot().name == "One copy" && doc.shot().items.size() == 2);
+  CHECK(doc.shot().dof_focus_actor == doc.shot().items.front().id);
   std::set<int> ids;
   size_t count = 0;
   for (const Shot& shot : doc.film().shots) {
@@ -1057,6 +1059,25 @@ int main() {
   TestAGestureCutByAnUndoGivesNoneOfItBack();
   TestAGestureGivenUpAfterItsCutStartsAfresh();
   TestDrivesUndoAndRedo();
+  {
+    Document doc(TwoShots());
+    auto* shot = doc.EditShot("Time");
+    shot->HoldSpan(12, 20);
+    shot->HoldSpan(16, 24);
+    shot->HoldSpan(30, 42);
+    CHECK(shot->freezes.size() == 2);
+    CHECK(shot->FrozenAt(12) && !shot->FrozenAt(24));
+    CHECK(std::fabs(shot->SceneAt(21.5) - 12) < .001);
+    CHECK(std::fabs(shot->SceneAt(42.5) - 18.5) < .001);
+    SetSpeedKey(&shot->speed_keys, 0, .5f);
+    doc.SetPlayhead(12);
+    doc.Play();
+    doc.Advance(.5f);
+    CHECK(std::fabs(doc.time() - 18) < .001);
+    CHECK(std::fabs(doc.scene_time() - 12) < .001);
+    doc.Advance(1.f);
+    CHECK(std::fabs(doc.scene_time() - 18) < .001);
+  }
   TestWorkspaceAutoLoop();
   return test::Finish("film_tests");
 }

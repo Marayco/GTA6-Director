@@ -25,7 +25,7 @@ bool SampleScalar(const std::vector<Key>& keys, double frame, ValueOf value_of, 
   }
   // Find segment [i, i+1] bracketing `frame`.
   size_t i = 0;
-  while (i + 1 < keys.size() && frame > keys[i + 1].frame) ++i;
+  while (i + 1 < keys.size() && frame >= keys[i + 1].frame) ++i;
   const Key& a = keys[i];
   const Key& b = keys[i + 1];
   const double span = static_cast<double>(b.frame - a.frame);
@@ -89,6 +89,12 @@ const char* LookChannelName(LookChannel channel) {
     case LookChannel::Brightness: return "brightness";
     case LookChannel::Sharpness: return "sharpness";
     case LookChannel::Vignette: return "vignette";
+    case LookChannel::Contrast: return "contrast";
+    case LookChannel::Saturation: return "saturation";
+    case LookChannel::Temperature: return "temperature";
+    case LookChannel::Halation: return "halation";
+    case LookChannel::Chromatic: return "chromatic";
+    case LookChannel::Fisheye: return "fisheye";
     case LookChannel::Grain: return "grain";
   }
   return "dof-focus";
@@ -96,6 +102,10 @@ const char* LookChannelName(LookChannel channel) {
 
 bool LookChannelFromName(std::string_view name, LookChannel* out) {
   if (!out) return false;
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    const auto channel = static_cast<LookChannel>(i);
+    if (name == LookChannelName(channel)) { *out = channel; return true; }
+  }
   if (name == "dof-focus" || name == "focus") {
     *out = LookChannel::DofFocus;
     return true;
@@ -141,6 +151,12 @@ float ClampLookValue(LookChannel channel, float value) {
     case LookChannel::Brightness: return std::clamp(value, -1.0f, 1.0f);
     case LookChannel::Sharpness: return std::clamp(value, 0.0f, 3.0f);
     case LookChannel::Vignette: return std::clamp(value, 0.0f, 2.0f);
+    case LookChannel::Contrast:
+    case LookChannel::Saturation:
+    case LookChannel::Temperature: return std::clamp(value, -100.0f, 100.0f);
+    case LookChannel::Halation:
+    case LookChannel::Chromatic:
+    case LookChannel::Fisheye: return std::clamp(value, 0.0f, 100.0f);
     case LookChannel::Grain: return std::clamp(value, 0.0f, 12.0f);
   }
   return value;
@@ -198,6 +214,14 @@ bool RemoveSpeedKey(std::vector<SpeedKey>* keys, int frame) {
 
 bool SampleLookCurve(const std::vector<LookKey>& keys, double frame, float* out) {
   return SampleScalar(keys, frame, [](const LookKey& k) { return k.value; }, out);
+}
+
+bool SampleFocusCurve(const std::vector<LookKey>& keys, double frame, bool optical, float* out) {
+  if (!optical) return SampleLookCurve(keys, frame, out);
+  if (!out || !SampleScalar(keys, frame, [](const LookKey& k) { return 1.0f / std::max(0.1f, k.value); }, out))
+    return false;
+  *out = 1.0f / *out;
+  return true;
 }
 
 float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame) {

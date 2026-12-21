@@ -79,13 +79,18 @@ std::vector<WalkPoint> PointsAhead(const std::vector<WalkPoint>& points, const W
 
 // Keys of a value (a look channel, a light's brightness or reach): those in [first, end) moved to the trimmed
 // clock; a side cut away leaves a key at the cut with what the curve made there.
-void TrimValueKeys(std::vector<LookKey>* keys, int first, int end) {
+void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical = false) {
   if (keys->empty()) return;
   const bool cut_before = keys->front().frame < first;
   const bool cut_after = keys->back().frame >= end;
   float at_first = 0, at_last = 0;
-  SampleLookCurve(*keys, first, &at_first);
-  SampleLookCurve(*keys, end - 1, &at_last);
+  if (optical) {
+    SampleFocusCurve(*keys, first, true, &at_first);
+    SampleFocusCurve(*keys, end - 1, true, &at_last);
+  } else {
+    SampleLookCurve(*keys, first, &at_first);
+    SampleLookCurve(*keys, end - 1, &at_last);
+  }
   KeyEase ease_first = KeyEase::Smooth;
   for (const LookKey& key : *keys) {
     if (key.frame < first) ease_first = key.ease;
@@ -447,44 +452,59 @@ bool CanTrimShot(const Shot& shot, int first, int last) {
   return first >= 0 && last > first && last < shot.length && !(first == 0 && last == shot.length - 1);
 }
 
+static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits) {
+  switch (item.kind) {
+    case ItemKind::Camera:
+      TrimCamera(&item, first, end, fps);
+      break;
+    case ItemKind::Light:
+      TrimLight(&item, first, end);
+      break;
+    case ItemKind::Actor:
+      TrimWalks(&item, first, end, fps, gaits);
+      TrimRides(&item, first, end);
+      TrimGun(&item.gun, first, end);
+      if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
+      TrimFrames(&item.keys, first, end);
+      break;
+    case ItemKind::Vehicle: {
+      TrimDrives(&item, first, end, fps);
+      std::vector<VehicleCue> cues;
+      for (VehicleCue cue : item.cues) {
+        if (cue.frame >= end) continue;
+        cue.frame = std::max(0, cue.frame - first);
+        if (!cues.empty() && cues.back() == cue) continue;
+        cues.push_back(cue);
+      }
+      item.cues = cues;
+      if (item.spin_out >= 0) item.spin_out = item.spin_out >= end ? -1 : std::max(0, item.spin_out - first);
+      TrimFrames(&item.keys, first, end);
+      break;
+    }
+    case ItemKind::World:
+      TrimFrames(&item.keys, first, end);
+      break;
+  }
+  TrimClips(&item.clips, first, end, fps);
+}
+
 bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits) {
   if (!shot || !CanTrimShot(*shot, first, last)) return false;
   const int end = last + 1;
+  const int action_first = static_cast<int>(shot->SceneAt(first));
+  const int action_end = static_cast<int>(shot->SceneAt(last)) + 1;
   for (Item& item : shot->items) {
-    switch (item.kind) {
-      case ItemKind::Camera:
-        TrimCamera(&item, first, end, fps);
-        break;
-      case ItemKind::Light:
-        TrimLight(&item, first, end);
-        break;
-      case ItemKind::Actor:
-        TrimWalks(&item, first, end, fps, gaits);
-        TrimRides(&item, first, end);
-        TrimGun(&item.gun, first, end);
-        if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
-        TrimFrames(&item.keys, first, end);
-        break;
-      case ItemKind::Vehicle: {
-        TrimDrives(&item, first, end, fps);
-        std::vector<VehicleCue> cues;
-        for (VehicleCue cue : item.cues) {
-          if (cue.frame >= end) continue;
-          cue.frame = std::max(0, cue.frame - first);
-          if (!cues.empty() && cues.back() == cue) continue;
-          cues.push_back(cue);
-        }
-        item.cues = cues;
-        if (item.spin_out >= 0) item.spin_out = item.spin_out >= end ? -1 : std::max(0, item.spin_out - first);
-        TrimFrames(&item.keys, first, end);
-        break;
-      }
-      case ItemKind::World:
-        TrimFrames(&item.keys, first, end);
-        break;
-    }
-    TrimClips(&item.clips, first, end, fps);
+    TrimItemForRange(item, item.kind == ItemKind::Camera ? first : action_first,
+                     item.kind == ItemKind::Camera ? end : action_end, fps, gaits);
   }
+  auto markers = std::move(shot->markers);
+  shot->markers.clear();
+  for (const auto& [frame, name] : markers)
+    if (frame >= first && frame < end) shot->markers[frame - first] = name;
+  auto holds = std::move(shot->freezes);
+  shot->freezes.clear();
+  for (const auto& [start, stop] : holds) shot->HoldSpan(start - first, std::min(stop, end) - first);
+  shot->capture_in = shot->capture_out = -1;
   // A passer-by is in the scene only while one of its walks or drives plays (or the vehicle it rides is): one with
   // nothing left in the stretch goes, and so does one riding only a vehicle that went.
   std::set<int> gone;
@@ -507,12 +527,13 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits) 
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& item) { return gone.count(item.id) != 0; }),
                     shot->items.end());
+  if (gone.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
   for (Item& item : shot->items) {
     if (item.rides != 0 && gone.count(item.rides) != 0) TrimRides(&item, 0, 0);
   }
-  for (LookChannel channel : {LookChannel::DofFocus, LookChannel::DofBlur, LookChannel::Exposure, LookChannel::Fade,
-                              LookChannel::Brightness, LookChannel::Sharpness, LookChannel::Vignette, LookChannel::Grain}) {
-    TrimValueKeys(&LookKeysOf(*shot, channel), first, end);
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    const auto channel = static_cast<LookChannel>(i);
+    TrimValueKeys(&LookKeysOf(*shot, channel), first, end, channel == LookChannel::DofFocus && shot->optical_pull);
   }
   TrimSpeedKeys(&shot->speed_keys, first, end);
   shot->length = end - first;

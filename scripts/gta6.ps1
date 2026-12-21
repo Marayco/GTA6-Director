@@ -61,8 +61,61 @@ function Invoke-DirectorCommand {
   return $reply
 }
 
+# Source installs only. Never prompt for credentials, block an offline launch,
+# switch a branch, discard edits or run code from a different remote.
+function Test-DirectorOrigin {
+  if (-not (Get-Command git.exe -ErrorAction SilentlyContinue) -or
+      -not (Test-Path -LiteralPath (Join-Path $root '.git'))) { return $false }
+  $url = & git.exe -C $root remote get-url origin 2>$null
+  return $LASTEXITCODE -eq 0 -and $url -match '^https://github\.com/Marayco/GTA6-Director(\.git)?/?$'
+}
+
+function Show-DirectorVersion {
+  try {
+    if (-not (Test-DirectorOrigin)) { return }
+    $local = & git.exe -C $root rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { return }
+    Write-Host "Build $($local.Substring(0,7))" -ForegroundColor DarkGray
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = 'git.exe'
+    $info.Arguments = 'ls-remote --heads origin main'
+    $info.WorkingDirectory = $root
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.CreateNoWindow = $true
+    $info.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+    $info.EnvironmentVariables['GCM_INTERACTIVE'] = 'Never'
+    $check = [Diagnostics.Process]::Start($info)
+    try {
+      if (-not $check.WaitForExit(1800)) { $check.Kill(); return }
+      if ($check.ExitCode -ne 0) { return }
+      $remote = ($check.StandardOutput.ReadToEnd() -split '\s+')[0]
+      if ($remote -match '^[a-f0-9]{40}$' -and $remote -ne $local) {
+        Write-Host "GitHub main differs ($($remote.Substring(0,7))). Press U to check and update." -ForegroundColor Yellow
+      }
+    } finally { $check.Dispose() }
+  } catch { Write-Host 'Version check unavailable.' -ForegroundColor DarkGray }
+}
+
+function Update-DirectorSource {
+  if (-not (Test-DirectorOrigin)) { throw 'Update requires the original GitHub checkout.' }
+  $branch = & git.exe -C $root branch --show-current
+  if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Update only works on main.' }
+  $changes = & git.exe -C $root status --porcelain
+  if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Local edits found. Update stopped to keep your work.' }
+  & git.exe -C $root fetch --no-tags origin refs/heads/main
+  if ($LASTEXITCODE -ne 0) { throw 'Could not fetch main. Your working files are unchanged.' }
+  & git.exe -C $root merge --ff-only FETCH_HEAD
+  if ($LASTEXITCODE -ne 0) { throw 'Branches diverged. No reset or rebase was attempted.' }
+  Invoke-Build 'plugin'
+  Invoke-Build 'tool'
+  Write-Host 'Build ready. Reopen Director to load it.' -ForegroundColor Green
+}
+
 if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
+  Show-DirectorVersion
   Write-Host 'Start GTA VI through Vodka and wait until you can move in game.'
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {
@@ -72,8 +125,9 @@ if ($Verb -eq 'launcher') {
       ForEach-Object { Write-Host "  $($_.BaseName)  $($_.LastWriteTime.ToString('MMM d, HH:mm'))" }
   }
   do {
-    $choice = Read-Host '[Enter] Open Director    [S] Choose a saved scene    [Q] Quit'
-  } until ($choice -in '', 's', 'q')
+    $choice = Read-Host '[Enter] Open Director    [S] Saved scenes    [U] Update    [Q] Quit'
+  } until ($choice -in '', 's', 'u', 'q')
+  if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; exit 0 }
   if ($choice -eq 'q') { exit 0 }
   $Verb = if ($choice -eq 's') { 'scenes' } else { 'editor' }
 }
@@ -82,6 +136,8 @@ switch ($Verb) {
   'help' {
     Get-Content -Path $PSCommandPath -TotalCount 16 | ForEach-Object { $_ -replace '^# ?', '' }
   }
+  'check-update' { Show-DirectorVersion }
+  'update' { Update-DirectorSource }
   'build' { Invoke-Build 'all' }
   'test' { Invoke-Build 'all' -tests }
   { $_ -in 'play', 'attach', 'editor', 'scenes' } {

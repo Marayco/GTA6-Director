@@ -11,6 +11,7 @@
 #include "core/actor_copy.h"
 #include "core/car_perch.h"
 #include "core/cast.h"
+#include "core/camera_track.h"
 #include "core/command_palette.h"
 #include "core/file_names.h"
 #include "core/motion.h"
@@ -171,6 +172,58 @@ void DirectorUi::BuildActions() {
       Notify(std::string("Playback at ") + choice.label + ": the camera, the actors and the world.");
     });
   }
+  add("marker", "Add marker", "Timeline", ImGuiKey_M, 0, false, [this] {
+    const int f = doc_->playhead();
+    if (!doc_->shot().markers.count(f))
+      doc_->EditShot("Add marker")->markers.emplace(f, "Marker " + std::to_string(f));
+    Notify("Right-click the marker on the ruler to name it.");
+  });
+  add("remove-marker", "Remove marker here", "Timeline", ImGuiKey_M, 4, false, [this] {
+    if (doc_->shot().markers.count(doc_->playhead()))
+      doc_->EditShot("Remove marker")->markers.erase(doc_->playhead());
+  });
+  for (bool forward : {false, true}) {
+    const ImGuiKey key = forward ? ImGuiKey_RightArrow : ImGuiKey_LeftArrow;
+    add(forward ? "next-marker" : "prev-marker", forward ? "Next marker" : "Previous marker", "Timeline", key, 1, true,
+        [this, forward] {
+          const auto& marks = doc_->shot().markers;
+          auto at = forward ? marks.upper_bound(doc_->playhead()) : marks.lower_bound(doc_->playhead());
+          if (forward ? at == marks.end() : at == marks.begin()) return;
+          if (!forward) --at;
+          StopPlayback();
+          doc_->SetPlayhead(at->first);
+          Notify(at->second);
+        });
+    add(forward ? "next-second" : "prev-second", forward ? "Forward one second" : "Back one second", "Playback",
+        key, 2, true, [this, step, forward] { step((forward ? 1 : -1) * doc_->film().fps); });
+  }
+  add("freeze-range", "Freeze scene from In to Out", "Timeline", ImGuiKey_None, 0, false, [this] {
+    const auto& v = settings_.video;
+    if (v.range != ExportRange::Custom || v.out <= v.in) { Notify("Set In and Out with I and O."); return; }
+    doc_->EditShot("Freeze scene")->HoldSpan(v.in, v.out);
+    Notify("Camera keeps moving. Scene resumes at Out.");
+  });
+  add("remove-freeze", "Remove freeze here", "Timeline", ImGuiKey_None, 0, false, [this] {
+    if (!doc_->shot().FrozenAt(doc_->time())) return;
+    auto& holds = doc_->EditShot("Remove freeze")->freezes;
+    holds.erase(std::prev(holds.upper_bound(doc_->playhead())));
+  });
+  add("bullet-time", "Bullet time at playhead", "Timeline", ImGuiKey_B, 2, false, [this] {
+    const int fps = std::max(1, doc_->film().fps);
+    const int f = doc_->playhead(), last = doc_->shot().length - 1;
+    const int a = std::max(0, f - fps / 2), b = std::min(last, f + fps / 2);
+    if (b <= a + 1) return;
+    const auto& old = doc_->shot().speed_keys;
+    if (std::any_of(old.begin(), old.end(), [=](const SpeedKey& k) { return k.frame >= a && k.frame <= b; })) {
+      Notify("Choose a second without speed keys."); return;
+    }
+    const float left = SampleSpeedRamp(old, a), right = SampleSpeedRamp(old, b);
+    auto& keys = doc_->EditShot("Bullet time")->speed_keys;
+    if (a < f) SetSpeedKey(&keys, a, left);
+    SetSpeedKey(&keys, f, .1f);
+    if (b > f) SetSpeedKey(&keys, b, right);
+    Notify("Speed dips to 10% at the playhead.");
+  });
   add("step-back", "Step back one frame", "Playback", ImGuiKey_LeftArrow, 0, true, [step] { step(-1); });
   add("step-forward", "Step forward one frame", "Playback", ImGuiKey_RightArrow, 0, true, [step] { step(1); });
   add("to-start", "Go to the start", "Playback", ImGuiKey_Home, 0, false, [step] { step(-1000000); });
@@ -536,6 +589,30 @@ void DirectorUi::BuildActions() {
     Notify(fit_arrows_ ? "A picked actor shows arrows to what the actor's scenes can use: a wall, a car, a ledge..."
                        : "No arrows around a picked actor.");
   });
+  add("multi-view", "Multi-view (experimental)", "View", ImGuiKey_None, 0, false, [this] {
+    multi_view_ = !multi_view_;
+    focus_multi_ = multi_view_;
+  });
+  add("cycle-camera", "Switch camera", "View", ImGuiKey_Tab, 0, false, [this] {
+    if (doc_->cinematic() || in_->recording) return;
+    const Item* active = Camera();
+    const Item* next = nullptr;
+    bool found = !active;
+    for (const auto& item : doc_->shot().items) {
+      if (item.kind != ItemKind::Camera || item.hidden || item.keys.empty()) continue;
+      if (!next) next = &item;
+      if (found) { next = &item; break; }
+      found = &item == active;
+    }
+    if (next) {
+      survey_.clear();
+      doc_->Select(next->id);
+      doc_->SetLookingThrough(true);
+      through_for_player_view_ = false;
+    }
+  });
+  add("dolly-in", "Dolly in from this view", "Camera", ImGuiKey_None, 0, false, [this] { CameraMove(false, 0); });
+  add("dolly-out", "Dolly out from this view", "Camera", ImGuiKey_None, 0, false, [this] { CameraMove(false, -1); });
   add("camera-monitor", "Pop out the camera monitor", "View", ImGuiKey_None, 0, false, [this] {
     camera_monitor_ = !camera_monitor_;
     focus_monitor_ = camera_monitor_;
@@ -570,6 +647,8 @@ void DirectorUi::BuildActions() {
   });
   // A video of the film, into Documents\GTA6
   // Director\Videos, as the Export video window says (export_dialog.cpp).
+  add("export-ae", "After Effects camera (.jsx)", "File", ImGuiKey_None, 0, false, [this] { ExportMotion(false); });
+  add("export-blender", "Blender camera (.py)", "File", ImGuiKey_None, 0, false, [this] { ExportMotion(true); });
   add("export-video", "Export video", "File", ImGuiKey_None, 0, false, [this] { OpenExportDialog(); });
   add("phone-take", "Record or stop a phone take", "Camera", ImGuiKey_None, 0, false, [this] { TogglePhoneTake(); });
   add("show-videos", "Show the videos folder", "File", ImGuiKey_None, 0, false, [this] {
@@ -714,6 +793,58 @@ int DirectorUi::KeyState() const {
   CameraView now;
   if (host_->KeyView(&now) && !SameView(now, *key)) return 2;
   return 3;
+}
+
+// Bake a move to editable keys on its own camera. The original lens is untouched.
+void DirectorUi::CameraMove(bool orbit, int subject) {
+  CameraView start;
+  if (!host_->KeyView(&start)) { Notify("Turn on the free camera first."); return; }
+  const Shot& shot = doc_->shot();
+  const int fps = std::max(1, doc_->film().fps);
+  const int first = shot.capture_in >= 0 ? shot.capture_in : doc_->playhead();
+  const int last = shot.capture_out >= 0 ? shot.capture_out : std::min(shot.length-1, first + fps * (orbit ? 4 : 2));
+  if (last <= first) { Notify("Leave room for the move after the playhead."); return; }
+  Item move;
+  move.name = orbit ? "Orbit" : (subject < 0 ? "Dolly out" : "Dolly in");
+  move.kind = ItemKind::Camera;
+  const int steps = orbit ? std::min(16, last-first) : 1;
+  PlanSource source = host_->CameraRigSource();
+  source.fps = fps;
+  const auto plan = PlanOf(shot, subject, source);
+  const SubjectAt anchor = plan ? plan(first) : SubjectAt{};
+  if (orbit && !anchor.known) { Notify("Place this subject in the scene first."); return; }
+  const float dx = start.position[0] - anchor.place.position[0];
+  const float dz = start.position[2] - anchor.place.position[2];
+  const float radius = std::hypot(dx,dz);
+  if (orbit && radius < .25f) { Notify("Move the camera farther from the subject."); return; }
+  float matrix[16] = {};
+  WriteFlyMatrix(PoseOf(start), matrix);
+  for (int i = 0; i <= steps; ++i) {
+    const int frame = first + (last-first)*i/steps;
+    const float t = static_cast<float>(frame-first)/(last-first);
+    CameraView key = start;
+    if (orbit) {
+      const auto at = plan(frame);
+      if (!at.known) { Notify("Subject unavailable during this move."); return; }
+      key.yaw = std::atan2(dx,dz) + t * 1.57079633f;
+      key.position[0] = at.place.position[0] + radius * std::sin(key.yaw);
+      key.position[2] = at.place.position[2] + radius * std::cos(key.yaw);
+      key.position[1] += at.place.position[1] - anchor.place.position[1];
+      key.pitch = std::atan2(at.place.position[1] + 1.1f - key.position[1], radius);
+      key.ease = KeyEase::Smooth;
+    } else {
+      for (int j = 0; j < 3; ++j) key.position[j] += (subject < 0 ? 2.f : -2.f) * t * matrix[8+j];
+      key.ease = KeyEase::Ease;
+    }
+    move.keys.push_back(frame);
+    move.views.push_back(key);
+  }
+  StopPlayback();
+  doc_->AddCopy(std::move(move), "Add camera move");
+  doc_->SetPlayhead(first);
+  doc_->SetLookingThrough(true);
+  through_for_player_view_ = false;
+  Notify("New camera ready. F3 previews the move.");
 }
 
 void DirectorUi::KeyCamera() {
@@ -1590,6 +1721,33 @@ void DirectorUi::DrawActorsInPicture() {
   DrawFitsList();
   DrawWalkTool(list);   // walk_tool.cpp: a chip with buttons, while a walk is drawn
   DrawDriveTool(list);  // drive_tool.cpp: the same while a drive is drawn
+  // Keep the pin in picture coordinates. This handle is editor chrome and never part of the grade.
+  const Shot& shot = doc_->shot();
+  if (shot.dof_focus_actor == -1 && shot.dof_focus_keys.empty() && !shot.dof_bypass &&
+      (page_ == Page::Look || settings_open_[static_cast<size_t>(Knob::LookDof)]) &&
+      !placing_ && !placing_vehicle_ && !picking_light_ && !walk_actor_ && !drive_vehicle_) {
+    const ImVec2 pin(monitor_.x + monitor_.w * shot.focus_u, monitor_.y + monitor_.h * shot.focus_v);
+    const float reach = px(13);
+    ImGui::SetCursorScreenPos(ImVec2(pin.x - reach, pin.y - reach));
+    ImGui::InvisibleButton("##focus-pin", ImVec2(2 * reach, 2 * reach));
+    NoteBox("focus-pin");
+    const bool moving = ImGui::IsItemActive();
+    if (moving || ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (moving && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      const ImVec2 pointer = ImGui::GetIO().MousePos;
+      const float x = std::clamp((pointer.x - monitor_.x) / monitor_.w, 0.0f, 1.0f);
+      const float y = std::clamp((pointer.y - monitor_.y) / monitor_.h, 0.0f, 1.0f);
+      if (x != shot.focus_u || y != shot.focus_v) {
+        Shot* edit = doc_->EditShot("Move focus pin", "focus-pin");
+        edit->focus_u = x;
+        edit->focus_v = y;
+      }
+    }
+    if (ImGui::IsItemDeactivated()) doc_->EndGesture();
+    list->AddCircle(pin, px(9), IM_COL32(0, 0, 0, 180), 32, px(4));
+    list->AddCircle(pin, px(9), IM_COL32(125, 255, 195, 255), 32, px(2));
+    list->AddCircleFilled(pin, px(2), IM_COL32(255, 255, 255, 255));
+  }
   // The input: one button over the whole picture, submitted last so that the chips on it win.
   ImGui::SetCursorScreenPos(Min(monitor_));
   ImGui::InvisibleButton("##picture-input", ImVec2(monitor_.w, monitor_.h));
@@ -2360,6 +2518,13 @@ void DirectorUi::Frame(const FrameInput& input) {
   }
   window_ = host_->HasWindow() ? host_->WindowState() : WindowNow{};
   FollowSettings();
+  if (!workspace_drag_) {
+    const Shot& current = doc_->shot();
+    settings_.video.range = current.capture_whole ? ExportRange::WholeFilm :
+                            current.capture_in >= 0 ? ExportRange::Custom : ExportRange::CameraKeys;
+    settings_.video.in = std::max(0, current.capture_in);
+    settings_.video.out = current.capture_out >= 0 ? current.capture_out : current.length - 1;
+  }
   SyncWorkspaceLoop();
   SetAccent(settings_.accent);
   Advance(input.dt);
@@ -2417,6 +2582,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     DrawAnimBrowser();
     DrawWardrobe();   // wardrobe_ui.cpp: the store of a C Actor
     if (camera_monitor_) DrawCameraMonitor();
+    if (multi_view_) DrawMultiView();
   }
   DrawCatalog();
   DrawVehiclePicker();   // vehicles_ui.cpp
@@ -2642,6 +2808,19 @@ void DirectorUi::DrawPicture() {
   }
 }
 
+void DirectorUi::RememberRange() {
+  const auto& v = settings_.video;
+  const auto& shot = doc_->shot();
+  const bool custom = v.range == ExportRange::Custom && v.out > v.in;
+  const int first = custom ? v.in : -1, last = custom ? v.out : -1;
+  const bool whole = v.range == ExportRange::WholeFilm;
+  if (first == shot.capture_in && last == shot.capture_out && whole == shot.capture_whole) return;
+  Shot* changed = doc_->EditShot("Change capture range");
+  changed->capture_in = first;
+  changed->capture_out = last;
+  changed->capture_whole = whole;
+}
+
 void DirectorUi::SyncWorkspaceLoop() {
   if (!doc_) return;
   if (settings_.video.range == ExportRange::Custom && settings_.video.out > settings_.video.in) {
@@ -2723,6 +2902,109 @@ void DirectorUi::ClearWorkspace() {
 
 // Pin a keyed camera independently of selection. When flying freely, use
 // the matching frame from its last pass, never the editor's own picture.
+// One game renderer. Keep the selected lens live and label every other
+// picture with the actual sample frame. Never reuse a different shot/edit.
+void DirectorUi::DrawMultiView() {
+  std::vector<const Item*> cameras;
+  for (const Item& item : doc_->shot().items)
+    if (item.kind == ItemKind::Camera && !item.hidden && !item.keys.empty()) cameras.push_back(&item);
+  const int count = static_cast<int>(cameras.size());
+  multi_page_ = std::clamp(multi_page_, 0, std::max(0, (count - 1) / 4));
+  const int first = multi_page_ * 4, last = std::min(count, first + 4);
+  const bool live = doc_->looking_through() || doc_->cinematic();
+  const Item* active = live ? Camera() : nullptr;
+  const bool available = !in_->recording && !host_->VideoState().busy && !doc_->cinematic();
+  const int frame = doc_->playhead(), fps = std::max(1, doc_->film().fps);
+  const bool busy = !survey_.empty();
+  const auto choose = [&](int id) {
+    doc_->Select(id);
+    doc_->SetLookingThrough(true);
+    through_for_player_view_ = false;
+  };
+  Rect box;
+  const ImVec2 anchor(monitor_.right() - px(8), monitor_.y + px(8));
+  const bool open = BeginPopOut("##multi-view", "Multi-view", ImVec2(px(568), px(378)), ImVec2(px(340), px(250)),
+                                &multi_view_, focus_multi_, &box, &anchor);
+  focus_multi_ = false;
+  if (open) {
+    auto* list = ImGui::GetWindowDrawList();
+    const int cols = last - first > 1 ? 2 : 1, rows = last - first > 2 ? 2 : 1;
+    const float gap = px(6), width = (box.w + gap) / cols - gap, height = (box.h - px(32) + gap) / rows - gap;
+    if (!count) DrawTextFit(list, fonts_.caption, Min(box), box.w, color::kTextDim, "Key a camera to compare angles.");
+    for (int i = first; i < last; ++i) {
+      const Item& camera = *cameras[i];
+      const bool selected = &camera == active;
+      const Rect cell{box.x + ((i-first) % cols) * (width + gap), box.y + ((i-first) / cols) * (height + gap), width, height};
+      const Rect image = FitAspect({cell.x, cell.y, cell.w, cell.h - px(21)}, in_->picture_aspect > 0 ? in_->picture_aspect : 16.f/9);
+      list->AddRectFilled(Min(cell), Max(cell), Hex(0x101113), px(4));
+      const PathPreview* sheet = in_->path_frames;
+      const int tile = sheet ? sheet->Find({doc_->serial(), doc_->revision(), doc_->shot_index(), camera.id, frame},
+                                            doc_->playing() ? std::max(1, fps/8) : 0) : -1;
+      std::string label;
+      if (selected && in_->picture && !in_->effects_pending && previous_lens_ == camera.id) {
+        list->AddImage(in_->picture, Min(image), Max(image), in_->picture_uv0, in_->picture_uv1);
+        label = "LIVE";
+      } else if (tile >= 0 && in_->path_sheet) {
+        const float x = static_cast<float>(tile % PathPreview::columns), y = static_cast<float>(tile / PathPreview::columns);
+        const auto uv = [](float u, float v) { return ImVec2(u / PathPreview::columns, v / PathPreview::rows); };
+        list->AddImage(in_->path_sheet, Min(image), Max(image), uv(x+.003f,y+.004f), uv(x+.997f,y+.996f));
+        label = "Frame " + std::to_string(sheet->samples[tile].frame);
+      } else {
+        DrawTextFit(list, fonts_.caption, ImVec2(image.x + px(10), image.y + image.h*.43f), width - px(20),
+                    color::kTextDim, busy ? "Sampling..." : "Click to view");
+        label = "No sample";
+      }
+      DrawTextFit(list, fonts_.caption, ImVec2(cell.x+px(8), cell.bottom()-px(17)), width-px(14),
+                  selected ? color::Accent() : color::kText, label + "    " + camera.name);
+      if (selected) list->AddRect(Min(cell), Max(cell), color::Accent(), px(4), 0, px(1.5f));
+      ImGui::SetCursorScreenPos(Min(cell));
+      if (ImGui::InvisibleButton(("##angle"+std::to_string(i)).c_str(), ImVec2(width,height)) && available) {
+        survey_.clear();
+        choose(camera.id);
+      }
+      NoteBox("angle-" + std::to_string(i));
+    }
+    const float y = box.bottom() - px(26);
+    const bool sample = available && !doc_->playing() && active && !manual_view_ && in_->path_sheet && count > 1;
+    if (busy || sample) {
+      if (TextButton("##survey", busy ? "Cancel" : "Refresh angles", ImVec2(box.x, y), ImVec2(box.x+px(126), box.bottom()),
+                     "Visit each lens at this frame, then return to your camera")) {
+        if (busy) { survey_.clear(); choose(survey_return_); }
+        else {
+          survey_return_ = doc_->selected_id();
+          survey_frame_ = frame;
+          survey_shot_ = doc_->shot_index();
+          survey_revision_ = doc_->revision();
+          survey_serial_ = doc_->serial();
+          for (int i = last - 1; i >= first; --i) survey_.push_back(cameras[i]->id);
+          survey_wait_ = 0;
+          choose(survey_.back());
+        }
+      }
+    } else {
+      DrawTextFit(list, fonts_.caption, ImVec2(box.x, y + px(5)), box.w-px(76), color::kTextDim,
+                  "Tab switches angles. Pause on a camera to refresh.");
+    }
+    if (count > 4 && !busy && TextButton("##more-angles", "Next  >", ImVec2(box.right()-px(70),y), Max(box),
+                                         "Next group of cameras")) multi_page_ = last == count ? 0 : multi_page_ + 1;
+    NoteBox("multi-view");
+  }
+  EndPopOut();
+  if (busy && !survey_.empty()) {
+    if (survey_serial_ != doc_->serial() || survey_shot_ != doc_->shot_index() || survey_revision_ != doc_->revision() ||
+        frame != survey_frame_ || doc_->playing() || !available || !active || active->id != survey_.back() || in_->steering) {
+      survey_.clear();
+    } else if (!multi_view_ || ++survey_wait_ > 150) {
+      survey_.clear();
+      choose(survey_return_);
+    } else if (survey_wait_ >= 8 && !in_->effects_pending && in_->path_frames && in_->path_frames->pending >= 0) {
+      survey_.pop_back();
+      survey_wait_ = 0;
+      choose(survey_.empty() ? survey_return_ : survey_.back());
+    }
+  }
+}
+
 void DirectorUi::DrawCameraMonitor() {
   std::vector<const Item*> paths;
   for (const auto& item : doc_->shot().items)
@@ -2947,9 +3229,9 @@ void DirectorUi::DrawTopBar() {
         "Camera", view_key);
     if (hovered) {
       Tooltip(on ? std::string("Looking through the film's camera: the view follows its path at the playhead. "
-                               "Click to fly your own camera again")
+                               "Click to fly your own camera again. Right-click for the camera monitor")
                  : std::string("Your own camera: moving the playhead leaves it where it is, and a playing film "
-                               "brings it back when it stops. Click to look through the film's camera"),
+                               "brings it back when it stops. Click to look through the camera. Right-click for the camera monitor"),
               view_key);
     }
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {

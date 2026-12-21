@@ -1350,6 +1350,24 @@ def test_a_citys_lights() -> None:
     check("where the lights are the level's, + still picks one in the picture", lights(level) == [])
 
 
+def test_focus_pin() -> None:
+    def focus(script):
+        return lab("wait; wait; wait; " + script, state="look-dof", size="1551x845", scale="0.8")
+
+    start = focus("wait")
+    opening = f"move {middle_of(named(start, 'auto-focus'))}; down; up; wait; wait"
+    menu = focus(opening)
+    select = opening + f"; move {middle_of(named(menu, 'auto-focus:1'))}; down; up; wait; wait; wait"
+    pinned = focus(select)
+    pin = named(pinned, "focus-pin")
+    check("Follow pin puts a handle over the picture", pin[0] > 0 and pin[1] > 0)
+    drag = select + f"; move {middle_of(pin)}; down; move 580,280; move 463,301; up; wait; wait"
+    moved = named(focus(drag), "focus-pin")
+    check("the pin follows the drag", moved[0] < 463 < moved[2] and moved[1] < 301 < moved[3])
+    check("one undo restores the pin", named(focus(drag + "; run undo; wait"), "focus-pin") == pin)
+    check("the aperture and tracking fields align", named(pinned, "lens-stop")[0] == named(pinned, "auto-focus")[0])
+
+
 def test_a_citys_look() -> None:
     # The city (GTA VI, 2026-12-15): the Look page's vignette, grain and the rest are the editor's own pass
     # over the game's picture, so a preset sets what the pass adds, starting from nothing added. Where the
@@ -3411,7 +3429,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_focus_pin, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,

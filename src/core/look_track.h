@@ -21,8 +21,9 @@ enum class LookChannel : uint8_t {
   Sharpness,   // 0 soft, 1 as it is, 3 sharpest
   Vignette,    // how dark the corners are (0..2)
   Grain,       // how strong the grain is (0..12)
+  Contrast, Saturation, Temperature, Halation, Chromatic, Fisheye,
 };
-inline constexpr int kLookChannelCount = 8;
+inline constexpr int kLookChannelCount = 14;
 
 struct LookKey {
   int frame = 0;
@@ -55,6 +56,7 @@ bool RemoveSpeedKey(std::vector<SpeedKey>* keys, int frame);
 // Smooth, smoothstep/cubic shaping for Ease/EaseIn/EaseOut, linear for Linear, and step for Hold.
 // Returns false when `keys` is empty.
 bool SampleLookCurve(const std::vector<LookKey>& keys, double frame, float* out);
+bool SampleFocusCurve(const std::vector<LookKey>& keys, double frame, bool optical, float* out);
 // Evaluates the timeline speed multiplier at `frame` (1.0 when `keys` is empty).
 float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame);
 
