@@ -118,6 +118,8 @@ struct VideoWriter::Impl {
   Session* session = nullptr;
   IMFSinkWriter* writer = nullptr;
   DWORD stream = 0;
+  DWORD audio_stream = 0;
+  uint64_t audio_frames = 0;
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t fps = 0;
@@ -195,6 +197,24 @@ bool VideoWriter::Open(const std::wstring& path, uint32_t width, uint32_t height
         encoding->SetUINT32(CODECAPI_AVEncMPVGOPSize, options.keyframe_every);
       }
       if (SUCCEEDED(hr)) hr = writer->SetInputMediaType(impl_->stream, in, encoding);
+      if (SUCCEEDED(hr) && options.audio) {
+        impl_->audio_frames = 0;
+        for (bool encoded : {true, false}) {
+          IMFMediaType* type = nullptr;
+          hr = MFCreateMediaType(&type);
+          if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+          if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, encoded ? MFAudioFormat_AAC : MFAudioFormat_PCM);
+          if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+          if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+          if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+          if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, encoded ? 24000 : 192000);
+          if (SUCCEEDED(hr) && !encoded) hr = type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
+          if (SUCCEEDED(hr)) hr = encoded ? writer->AddStream(type, &impl_->audio_stream)
+                                          : writer->SetInputMediaType(impl_->audio_stream, type, nullptr);
+          Release(type);
+          if (FAILED(hr)) break;
+        }
+      }
       if (SUCCEEDED(hr)) hr = writer->BeginWriting();
       ok = SUCCEEDED(hr);
       if (!ok) *error = Failure("Windows has no H.264 encoder for this picture", hr);
@@ -269,6 +289,42 @@ bool VideoWriter::Write(const uint8_t* rgb, uint32_t stride_width, std::string* 
     return false;
   }
   ++s.frames;
+  return true;
+}
+
+bool VideoWriter::WriteAudio(const int16_t* pcm, uint32_t frames, std::string* error) {
+  auto& s = *impl_;
+  if (!s.writer || !pcm || !frames) return false;
+  IMFMediaBuffer* buffer = nullptr;
+  IMFSample* sample = nullptr;
+  const DWORD size = frames * 4;
+  HRESULT hr = MFCreateMemoryBuffer(size, &buffer);
+  if (SUCCEEDED(hr)) {
+    BYTE* bytes = nullptr;
+    hr = buffer->Lock(&bytes, nullptr, nullptr);
+    if (SUCCEEDED(hr)) {
+      std::memcpy(bytes, pcm, size);
+      buffer->Unlock();
+      hr = buffer->SetCurrentLength(size);
+    }
+  }
+  if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
+  if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
+  if (SUCCEEDED(hr)) {
+    // In units of 100 ns, from the frame's number: no error adds up over a long film.
+    const LONGLONG start = static_cast<LONGLONG>(s.audio_frames * 10000000ull / 48000);
+    const LONGLONG next = static_cast<LONGLONG>((s.audio_frames + frames) * 10000000ull / 48000);
+    sample->SetSampleTime(start);
+    sample->SetSampleDuration(next - start);
+    hr = s.writer->WriteSample(s.audio_stream, sample);
+  }
+  Release(sample);
+  Release(buffer);
+  if (FAILED(hr)) {
+    *error = Failure("audio could not be encoded", hr);
+    return false;
+  }
+  s.audio_frames += frames;
   return true;
 }
 

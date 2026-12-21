@@ -205,6 +205,28 @@ void TheCardsEncoderWithKeyframes() {
   DeleteFileW(path.c_str());
 }
 
+void StereoAudioIsMuxed() {
+  const auto path = TempFile(L"gta6d-stereo.mp4");
+  VideoOptions options;
+  options.audio = true;
+  VideoWriter writer;
+  std::string error;
+  CHECK(writer.Open(path, 320, 240, 24, options, &error));
+  std::vector<int16_t> pcm(4000);
+  for (int i = 0; i < 24; ++i) {
+    if (!writer.Write(Picture(320, 240, i).data(), 320, &error) ||
+        !writer.WriteAudio(pcm.data(), 2000, &error)) {
+      CHECK(false);
+      break;
+    }
+  }
+  CHECK(writer.Close(&error));
+  VideoInfo info;
+  CHECK(ReadVideoInfo(path, &info, &error));
+  CHECK_EQ(info.frames, uint64_t{24});
+  DeleteFileW(path.c_str());
+}
+
 void BadRequestsAreRefused() {
   VideoWriter writer;
   std::string error;
@@ -225,6 +247,7 @@ int main() {
   AVideoIsWrittenAndReadsBack();
   AnOddSizeReadsBackUpright();
   TheCardsEncoderWithKeyframes();
+  StereoAudioIsMuxed();
   BadRequestsAreRefused();
   return test::Finish("video_writer_tests");
 }

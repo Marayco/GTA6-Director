@@ -85,6 +85,9 @@ struct Going {
   float jump_rose = 0;          // the most it has risen over that since
   float rate_told = 1.0f;       // its legs' rate (kSetPedMoveRateOverride)
   RunPush push;                 // a runner behind its plan pushed along (core/game_walk.h)
+  bool run = false;
+  bool drawn = false;
+  bool posing = false;
   bool held_still = false;      // frozen where it is while the film is held (Hold)
   float face = NAN;             // the way its plan faces now (Steer); not a number when nobody said
   float stalled = 0;            // seconds it has stood while its plan runs (before a corner it was sent to)
@@ -105,6 +108,7 @@ constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 std::mutex g_mutex;
 std::atomic<float> g_world_scale{1.0f};   // WorldScale
 std::vector<Going> g_going;
+bool g_pose = false;
 bool g_hold = false;            // Hold: a paused or frozen film holds its walkers where they are
 bool g_keep = true;             // Keep: walkers are shifted onto their plans
 uint64_t g_trace_actor = 0;     // Trace: one line a tick about this actor's walk into the log, until g_trace_until
@@ -148,7 +152,9 @@ void Step(float seconds) {
     State& state = going.state;
     // Held: frozen where it is (the game's time scale 0 still lets about a hundredth of the time by, and a held
     // runner crept 5 cm a second), and nothing counted: three seconds without way would give its walk up.
-    if (g_hold) {
+    // Warm the native gait in place. Director keeps the runner on the exact
+    // camera mark, so distance travelled cannot tell us when to hold the pose.
+    if (g_hold || (g_pose && going.posing && state.seconds >= 1.35f)) {
       if (!going.held_still) game::Freeze(actor.ped, true);
       going.held_still = true;
       continue;
@@ -157,15 +163,21 @@ void Step(float seconds) {
       going.held_still = false;
       game::Freeze(actor.ped, false);
       std::copy(actor.position, actor.position + 3, going.last);
-      going.told = false;   // its go-to told again, from where it stands
+      if (!going.run) going.told = false;   // a running task survives the hold
     }
+    going.posing = g_pose && state.wanted >= 0;
     const float from[3] = {going.from[0], going.from[1], going.from[2]};
     if (going.frames == 0) {
       float facing = going.heading;
       float where[3] = {};
       game::Where(actor.ped, where, &facing);
-      if (!StaysWhereItStopped(actor.position, from) || Turn(facing, going.heading) > kPutTurn) {
+      if (going.posing || !StaysWhereItStopped(actor.position, from) || Turn(facing, going.heading) > kPutTurn) {
         game::Put(actor.ped, from, going.heading);
+      } else if (state.wanted >= 0 && Flat(actor.position, going.from) < .08f &&
+                 std::fabs(actor.position[1] - from[1]) < .25f) {
+        // The actors step already placed this timeline walker on its mark.
+        // Start the task this tick. Only a new placement needs to settle.
+        going.frames = kSettleFrames;
       }
       std::copy(actor.position, actor.position + 3, going.at);
       going.facing = facing;
@@ -267,7 +279,10 @@ void Step(float seconds) {
       going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
     }
     state.pace = going.pace;
-    const float ratio = MoveRatioForSpeed(speed / going.pace);
+    // Enter the hold at playback pace to avoid overshooting on resume.
+    if (going.posing) speed = state.speed_asked;
+    const bool run = going.run && !waiting && !state.jumping;
+    const float ratio = run ? RunBlend(speed, state.speed_asked, going.pace) : MoveRatioForSpeed(speed / going.pace);
     // Faster than the fastest ratio (a recorded sprint): its legs played faster.
     const float rate = leave || waiting || state.jumping ? 1.0f : LegRateForSpeed(speed, going.pace);
     if (rate > 1.0f || going.rate_told != 1.0f) Call(kSetPedMoveRateOverride, Args().E(actor.ped).F(rate));
@@ -305,10 +320,12 @@ void Step(float seconds) {
     state.push = push;
     // Kept on its plan (core/game_walk.h KeepOnPlan): the way its legs did not make, shifted, on its feet only.
     state.kept = 0;
-    if (g_keep && state.wanted >= 0 && !state.jumping && going.told) {
+    if (!going.drawn && !g_pose && g_keep && state.wanted >= 0 && !state.jumping && going.told) {
       const WalkPoint plan = PlaceOn(going.path, std::clamp(state.wanted, 0.0f, going.path.metres()));
       float x = 0, z = 0;
-      KeepOnPlan(plan[0] - where[0], plan[2] - where[2], seconds, !waiting || state.speed > kTurnsBelow, going.seen, &x, &z);
+      // Offscreen position corrections interrupt native locomotion for several frames.
+      // Keep a runner moving through camera cuts, with the same large-error snap as on screen.
+      KeepOnPlan(plan[0] - where[0], plan[2] - where[2], seconds, !waiting || state.speed > kTurnsBelow, going.seen || run, &x, &z);
       if ((x != 0 || z != 0) && !Call(kIsEntityInAir, Args().E(actor.ped)).Bool() &&
           !Call(kIsPedRagdoll, Args().E(actor.ped)).Bool() && Call(kIsPedOnFoot, Args().E(actor.ped)).Bool()) {
         const float origin[3] = {where[0] + x, where[1], where[2] + z};
@@ -399,12 +416,14 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
   g_going.push_back(std::move(going));
 }
 
-void Steer(uint64_t actor, float metres, float speed, float stand_at, float face) {
+void Steer(uint64_t actor, float metres, float speed, float stand_at, float face, bool run, bool drawn) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (Going* going = Find(actor)) {
     going->state.wanted = metres < 0 ? -1.0f : metres;
     going->state.stand_at = stand_at < 0 ? -1.0f : stand_at;
     going->face = face;
+    going->run = run;
+    going->drawn = drawn;
     if (speed >= 0) going->state.speed_asked = speed;
   }
 }
@@ -442,6 +461,18 @@ void Keep(bool on) {
 bool Keeps() {
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_keep;
+}
+
+bool Posed() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& going : g_going)
+    if (!going.halt && going.state.wanted >= 0 && !going.held_still) return false;
+  return true;
+}
+
+void Pose(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_pose = on;
 }
 
 void Hold(bool on) {

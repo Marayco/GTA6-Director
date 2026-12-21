@@ -32,24 +32,6 @@ using Page = DirectorUi::Page;
 ImVec2 Min(const Rect& r) { return ImVec2(r.x, r.y); }
 ImVec2 Max(const Rect& r) { return ImVec2(r.right(), r.bottom()); }
 
-// A name set in the title face. It reads as a heading; its well shows when it is pointed at
-// or being typed in, which is what says it can be edited.
-bool TitleField(const char* id, std::string* text, ImVec2 pos, float width, float height, float pad, float rounding) {
-  const ImVec2 max(pos.x + width, pos.y + height);
-  ImDrawList* list = ImGui::GetWindowDrawList();
-  const bool active = ImGui::GetActiveID() == ImGui::GetID(id);
-  if (active || ImGui::IsMouseHoveringRect(pos, max)) {
-    Recessed(list, pos, max, rounding, active ? color::kInsetHover : color::kInset);
-  }
-  if (active) FocusRim(list, pos, max, rounding);
-  ImGui::SetCursorScreenPos(pos);
-  PushWellStyle(pad, height);
-  ImGui::SetNextItemWidth(width);
-  const bool changed = InputString(id, text);
-  PopWellStyle();
-  return changed;
-}
-
 // A panel body: shaded from the top, with a seam along the side that faces the picture.
 void PanelBody(ImDrawList* list, const Rect& panel, bool seam_right) {
   FillV(list, Min(panel), Max(panel), color::kPanelTop, color::kPanelBottom);
@@ -71,6 +53,7 @@ std::string KeyCount(size_t keys) {
 // A camera's line: its keys, or for a player view its recording and how long it is ("Recording 1, 31.5 s").
 std::string CameraCaption(const Item& camera, int fps) {
   int first = 0, last = 0;
+  if (EmptyPhone(camera)) return "Ready to record";
   if (!IsPlayerView(camera) || !CameraSpan(camera, &first, &last)) return KeyCount(camera.keys.size());
   char seconds[32];
   std::snprintf(seconds, sizeof(seconds), "%.1f s", static_cast<double>(last - first) / std::max(1, fps));
@@ -89,12 +72,12 @@ const Choice kEases[] = {
 constexpr int kEaseChoices = sizeof(kEases) / sizeof(kEases[0]);
 static_assert(kEaseChoices == kKeyEaseCount, "one choice for each ease");
 
-// What a camera does about an actor (core/camera_rig.h), in the order of CameraRig.
+// What a camera does about an actor or vehicle (core/camera_rig.h), in the order of CameraRig.
 const Choice kRigs[] = {
     {0.0f, "Own", "Flies its keys as they are"},
-    {1.0f, "Watch", "Its keys place it; its aim keeps the actor framed as each key framed the actor"},
-    {2.0f, "Follow", "Rides with the actor: its keys keep to where the actor is and the way the actor faces"},
-    {3.0f, "Eyes", "Sees from about where the actor's eyes are, turned with the actor's head"},
+    {1.0f, "Watch", "Its keys place it; its aim keeps the actor or vehicle framed as each key framed it"},
+    {2.0f, "Follow", "Rides with the actor or mounts to the vehicle: keys move and turn with it"},
+    {3.0f, "Eyes", "Sees from about eye/roof height, turned with the subject"},
 };
 constexpr int kRigChoices = sizeof(kRigs) / sizeof(kRigs[0]);
 
@@ -147,6 +130,9 @@ const KnobRow kRows[] = {
     {Page::Look, "Lens effects", Knob::LookGrainHue, "Grain colour", 0.0f, 360.0f, "%.0f\xC2\xB0", Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainMoving, "Moving grain", 0, 0, nullptr, Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainSoft, "Soft grain", 0, 0, nullptr, Knob::LookGrain},
+    {Page::Look, "Lens effects", Knob::LookHalation, "Halation", 0.0f, 100.0f, "%.0f%%", kNone},
+    {Page::Look, "Lens effects", Knob::LookChromatic, "Chromatic aberration", 0.0f, 100.0f, "%.0f%%", kNone},
+    {Page::Look, "Lens effects", Knob::LookFisheye, "Fisheye", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookLens, "Lens distortion", 0, 0, nullptr, kNone},
     {Page::Look, "Light", Knob::LookOcclusion, "Ambient occlusion", 0, 0, nullptr, kNone},
     {Page::Look, "Light", Knob::LookReflections, "Reflections", 0, 0, nullptr, kNone},
@@ -155,6 +141,7 @@ const KnobRow kRows[] = {
     {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
     {Page::World, "Sky", Knob::WorldClock, "Clock runs", 0, 0, nullptr, kNone},
     {Page::World, "Sky", Knob::WorldWeather, "Weather", 0, 0, nullptr, kNone},   // a choice: Host::Weathers
+    {Page::World, "Sky", Knob::WorldWetness, "Wet tarmac", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::World, "Light", Knob::WorldNight, "Night", 0, 0, nullptr, kNone},
     {Page::World, "Light", Knob::WorldSun, "Sun", 0, 0, nullptr, kNone},
     {Page::World, "Interface", Knob::WorldInterface, "Game interface", 0, 0, nullptr, kNone},
@@ -198,6 +185,37 @@ const Choice kTones[] = {
     {0.0f, "Flat", "Less contrast: brighter shadows, softer highlights"},
 };
 
+const char* KnobTip(Knob knob, bool phone_zoom) {
+  switch (knob) {
+    case Knob::CameraFov: return phone_zoom ? "Phone optical/digital zoom factor (scroll wheel also zooms)"
+                                            : "Vertical field of view: smaller is zoomed in, larger is wide angle";
+    case Knob::CameraRoll: return "Dutch tilt / roll angle in degrees (Z and C roll smoothly while flying)";
+    case Knob::FlySpeed: return "Free-camera flight speed (Shift flies faster, Ctrl flies slower)";
+    case Knob::LookBrightness: return "Overall picture lift/brightness";
+    case Knob::LookSharpness: return "Post-process edge sharpening (1.00 is neutral)";
+    case Knob::LookFade: return "Fade the picture smoothly to black (keyframeable for fade-ins and outs)";
+    case Knob::LookExposureShift: return "Exposure offset in stops (EV)";
+    case Knob::LookDof: return "Shallow depth-of-field background blur";
+    case Knob::LookDofFocus: return "Distance from the camera to the sharp focal plane";
+    case Knob::LookDofBlur: return "Strength of out-of-focus background blur";
+    case Knob::LookVignette: return "Darkens the corners of the frame like a real lens";
+    case Knob::LookVignetteAmount: return "Strength of corner darkening";
+    case Knob::LookGrain: return "Adds film grain texture over the image (click the sliders icon for fine tuning)";
+    case Knob::LookGrainAmount: return "Intensity of the film grain";
+    case Knob::LookHalation: return "Warm red/amber glow around bright taillights, headlights, and exhaust flames";
+    case Knob::LookChromatic: return "Subtle color fringing near the edges of the frame";
+    case Knob::LookFisheye: return "Wide-angle barrel / fisheye lens warp (keeps corners filled, leaves phone HUD crisp)";
+    case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
+    case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
+    case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59)";
+    case Knob::WorldClock: return "Whether the in-game sun and clock advance automatically";
+    case Knob::WorldWetness: return "Wet tarmac & puddle reflections (great for night shots and taillights)";
+    case Knob::WorldOwnSoldier: return "Show or hide your own player character in the shot";
+    case Knob::WorldSoldiers: return "Show or clear ambient street traffic and pedestrians";
+    default: return nullptr;
+  }
+}
+
 // The look's knobs a preset sets. Depth of field belongs to the shot, not to the look, and
 // is left as it is.
 const Knob kLookKnobs[] = {
@@ -205,8 +223,8 @@ const Knob kLookKnobs[] = {
     Knob::LookExposureShift, Knob::LookExposureFixed, Knob::LookExposure, Knob::LookBloom,
     Knob::LookBloomAmount, Knob::LookVignette,   Knob::LookVignetteAmount, Knob::LookGrain,
     Knob::LookGrainAmount, Knob::LookGrainSize,  Knob::LookGrainSaturation, Knob::LookGrainHue,
-    Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookLens,           Knob::LookOcclusion,
-    Knob::LookReflections,
+    Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookHalation,       Knob::LookChromatic,
+    Knob::LookFisheye,     Knob::LookLens,       Knob::LookOcclusion,      Knob::LookReflections,
 };
 
 struct PresetValue {
@@ -253,7 +271,8 @@ bool SameClips(const std::vector<Clip>& a, const std::vector<Clip>& b) {
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].start != b[i].start || a[i].length != b[i].length || a[i].label != b[i].label ||
         a[i].speed != b[i].speed || a[i].reverse != b[i].reverse || a[i].in != b[i].in || a[i].hold != b[i].hold ||
-        a[i].to_end != b[i].to_end || a[i].ease_in != b[i].ease_in || a[i].ease_out != b[i].ease_out) {
+        a[i].to_end != b[i].to_end || a[i].ease_in != b[i].ease_in || a[i].ease_out != b[i].ease_out ||
+        a[i].upper_body != b[i].upper_body) {
       return false;
     }
   }
@@ -291,10 +310,38 @@ void DirectorUi::DrawOutliner() {
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float width = ImGui::GetContentRegionAvail().x;
   const int fps = std::max(1, doc_->film().fps);
-  const Item* in_use = Camera();
-
   // Cameras.
-  if (SectionHeader("Cameras", true, "Add a camera")) RunAction("add-camera");
+  if (SectionHeader("Cameras", true, "Choose camera type")) ImGui::OpenPopup("##camera-types");
+  if (ImGui::BeginPopup("##camera-types")) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(14), px(8)));
+    ImGui::PushFont(fonts_.body);
+    const char* types[] = {"Standard", "Handheld", "Phone (vertical)", "Phone (horizontal)", "Vertical (clean)"};
+    const char* hints[] = {"Keyframed 16:9", "Keyframed + shake", "9:16 + phone UI", "16:9 + phone UI", "Keyframed 9:16"};
+    for (int type = 0; type < 5; ++type) {
+      if (!MenuRow(types[type], hints[type])) continue;
+      int number = 1;
+      for (const Item& item : doc_->shot().items) if (item.kind == ItemKind::Camera) ++number;
+      const std::string name = type == 0 ? "Camera" : types[type];
+      const int id = doc_->AddItem(ItemKind::Camera, name + " " + std::to_string(number), "camera-type");
+      if (Item* camera = doc_->EditItem(id, "Add camera", "camera-type")) {
+        camera->shake = type == 1 ? 0.55f : 0.0f;
+        camera->phone_walk = camera->phone_overlay = type == 2 || type == 3;
+        camera->phone_portrait = type == 2 || type == 4;
+        if (type == 2 || type == 3) {
+          camera->rattle = 0.65f;
+          camera->af_breathe = true;
+        }
+      }
+      doc_->EndGesture();
+      PickCamera(id);
+      page_ = Page::Camera;
+      if (type == 2 || type == 3) TogglePhoneTake();
+    }
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
+    ImGui::EndPopup();
+  }
+  const Item* in_use = Camera();
   int cameras = 0;
   for (const Item& item : doc_->shot().items) cameras += item.kind == ItemKind::Camera ? 1 : 0;
   int remove = 0;
@@ -349,7 +396,7 @@ void DirectorUi::DrawOutliner() {
     EtchH(list, at.x + px(14), at.x + width - px(14), at.y);
   }
   in_use = Camera();
-  if (in_use) DrawKeyList(list, width, fps, *in_use);   // removes a key only once its list is drawn
+  if (in_use && !EmptyPhone(*in_use) && !in_use->phone_seed) DrawKeyList(list, width, fps, *in_use);   // removes a key only once its list is drawn
   DrawActorList(list, width);
   DrawLightList(list, width);   // lights_ui.cpp
   DrawVehicleList(list, width);   // vehicles_ui.cpp
@@ -1031,6 +1078,10 @@ void DirectorUi::DrawPage(Page page) {
     return;
   }
   if (page == Page::Look && host_->Has(Knob::LookVignette)) PresetRow();
+  if (page == Page::World && host_->TravelState().can) {
+    Section("Location", false);
+    DrawGoToPlace();
+  }
 
   if (page == Page::Camera) {
     const Item* camera = Camera();
@@ -1055,7 +1106,27 @@ void DirectorUi::DrawPage(Page page) {
       list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(at.x + px(18), at.y + px(32)), color::kTextFaint,
                     CameraCaption(*now, doc_->film().fps).c_str());
     }
-    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(52)));
+    float after = at.y + px(52);
+    const Item* selected = Camera();
+    if (phone_take_.armed() || phone_take_.active() || (selected && (selected->phone_walk || selected->phone_portrait || selected->phone_overlay || selected->phone_seed))) {
+      const bool taking = phone_take_.active();
+      const bool armed = phone_take_.armed();
+      const float end = at.x + row_width_ - (armed ? px(88) : 0);
+      if (TextButton("##phone-take", taking ? "Stop & export phone take" : armed ? "Start recording  (Space)" : "Record phone take",
+                     ImVec2(at.x, after), ImVec2(end, after + px(30)),
+                     taking ? "Space also stops recording and opens export"
+                            : armed ? "Use this angle as the opening frame and start playback"
+                                    : "Pause to frame your first shot. Space starts and stops recording.")) {
+        TogglePhoneTake();
+      }
+      NoteBox("camera:phone-take");
+      if (armed && TextButton("##cancel-phone", "Cancel", ImVec2(end + px(6), after),
+                              ImVec2(at.x + row_width_, after + px(30)), "Leave setup without recording")) {
+        phone_take_.Cancel();
+      }
+      after += px(36);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x, after));
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
@@ -1064,18 +1135,24 @@ void DirectorUi::DrawPage(Page page) {
   for (size_t i = 0; i < kRowCount; ++i) {
     const KnobRow& row = kRows[i];
     if (row.page != page || !host_->Has(row.knob)) continue;
-    // The settings of an effect are in the effect's own window; the page keeps its switch.
-    if (row.needs != kNone && row.needs != Knob::LookDof && host_->Has(row.needs)) continue;
+    // Show primary strength sliders inline when their effect is switched on (Vignette amount, Grain amount) so
+    // first-time users immediately see them; detailed sub-controls stay in the pop-out window.
+    const bool inline_strength = (row.knob == Knob::LookVignetteAmount || row.knob == Knob::LookGrainAmount) &&
+                                 row.needs != kNone && host_->Has(row.needs) && host_->Get(row.needs) > 0.5f;
+    if (row.needs != kNone && row.needs != Knob::LookDof && !inline_strength && host_->Has(row.needs)) continue;
     if (!section || std::strcmp(section, row.section) != 0) {
       section = row.section;
       if (Section(section, true)) {
+        if (page == Page::Look && std::strcmp(section, "Depth of field") == 0 && doc_->shot().dof_focus_actor != 0) {
+          doc_->EditShot("Reset depth of field")->dof_focus_actor = 0;
+        }
         for (const KnobRow& other : kRows) {
           if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
         }
       }
     }
     any = true;
-    DrawKnobRow(i, row.knob != Knob::LookDof);
+    DrawKnobRow(i, row.knob != Knob::LookDof && row.knob != Knob::LookVignette);
     if (row.knob == Knob::LookDof) DrawLookCurves();
     if (row.knob == Knob::WorldOwnSoldier) DrawOwnOutfit();
   }
@@ -1083,8 +1160,8 @@ void DirectorUi::DrawPage(Page page) {
   // works with, below it so that the path's controls stay where they were.
   if (page == Page::Camera) {
     // A player view has no path of keys and works with no actor: what the game showed is all it is.
-    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawKeyEase(*camera);
-    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera)) DrawCameraRig(*camera);
+    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera) && !EmptyPhone(*camera)) DrawKeyEase(*camera);
+    if (const Item* camera = Camera(); camera && !IsPlayerView(*camera) && !EmptyPhone(*camera)) DrawCameraRig(*camera);
     if (const Item* camera = Camera()) DrawHandheld(*camera);
   }
   if (!any && page != Page::Camera) {
@@ -1097,6 +1174,14 @@ void DirectorUi::DrawPage(Page page) {
   // above the fold and, for a film that has one, its speed ramp right below it.
 
   if (page == Page::World) {
+    Section("Cleanup", false);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    if (TextButton("##hide-outside", "Hide car in center of view", at, ImVec2(at.x + row_width_, at.y + px(28)),
+                   "Aim at an empty street or leftover car outside your film to hide it. Move closer if it is too far away.")) host_->HideOutsideCar();
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
+    const int result = host_->HiddenCarResult();
+    if (result) Notify(result > 0 ? "Vehicle hidden." : "Aim at an empty car outside the film.", result > 0 ? 1 : 0);
     DrawClearLevel();
     DrawSpeedRamp();
   }
@@ -1400,9 +1485,8 @@ void DirectorUi::DrawClearLevel() {
     clear_armed_ = false;
     // A game whose people cannot be taken away may still have a mission to hold (GTA VI: the button
     // was never drawn there, because this page's end stopped here; seen in the game 2026-12-15).
-    if (host_->MissionState().can || host_->NoticeState().can || host_->TravelState().can) {
+    if (host_->MissionState().can || host_->NoticeState().can) {
       Section("Game", false);
-      DrawGoToPlace();
       DrawMissionHold();
       DrawNoticeSwitch();
     }
@@ -1460,7 +1544,6 @@ void DirectorUi::DrawClearLevel() {
   }
   ImGui::SetCursorScreenPos(ImVec2(reset_at.x, reset_at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));
-  DrawGoToPlace();
   DrawMissionHold();
   DrawNoticeSwitch();
 }
@@ -1536,7 +1619,14 @@ void DirectorUi::DrawOwnOutfit() {
 }
 
 void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
-  const KnobRow& row = kRows[index];
+  KnobRow row = kRows[index];
+  const Item* lens = row.knob == Knob::CameraFov ? Camera() : nullptr;
+  const bool phone_zoom = lens && (lens->phone_overlay || lens->phone_walk || lens->phone_portrait);
+  if (phone_zoom) {
+    row.label = "Phone zoom";
+    row.low = 0.5f;
+    row.high = 8.0f;
+  }
   ImDrawList* list = ImGui::GetWindowDrawList();
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const bool live = row.needs == kNone || (host_->Has(row.needs) && host_->Get(row.needs) > 0.5f);
@@ -1598,10 +1688,10 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     float value = animated ? key_value : host_->Get(row.knob);
     const bool levels_own = value < row.low;
     const bool focus = row.knob == Knob::LookDofFocus;
-    float position = focus ? std::log(std::max(row.low, value)) : value;
+    float position = phone_zoom ? PhoneZoom(value) : focus ? std::log(std::max(row.low, value)) : value;
     if (SliderField(row.label, &position, focus ? std::log(row.low) : row.low, focus ? std::log(row.high) : row.high,
-                    levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
-      value = focus ? std::exp(position) : position;
+                    phone_zoom ? Format("%.1fx", PhoneZoom(value)) : levels_own ? std::string(kLevelsOwn) : Format(row.format, value))) {
+      value = phone_zoom ? PhoneFov(position) : focus ? std::exp(position) : position;
       if (focus && doc_->shot().dof_focus_actor > 0)
         doc_->EditShot("Use manual focus")->dof_focus_actor = 0;
       host_->Set(row.knob, value);
@@ -1630,6 +1720,12 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
         doc_->EditShot("Disable automatic focus")->dof_focus_actor = 0;
       host_->Set(row.knob, on ? 1.0f : 0.0f);
     }
+  }
+  if (const char* tip = KnobTip(row.knob, phone_zoom);
+      tip && !ImGui::IsAnyItemActive() &&
+      ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
+                                 ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
+    Tooltip(tip, {});
   }
   label_indent_ = 0;
   ImGui::EndDisabled();
@@ -1756,21 +1852,103 @@ void DirectorUi::DrawKeyEase(const Item& camera) {
 // shake at the same moment of the film while looking through, played and in a video.
 void DirectorUi::DrawHandheld(const Item& camera) {
   Section("Handheld", false);
+  const auto tip_field = [&](const char* text) {
+    if (!ImGui::IsAnyItemActive() &&
+        ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
+                                   ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
+      Tooltip(text, {});
+    }
+  };
   const int camera_id = camera.id;
+  const bool has_smooth = IsPlayerView(camera) || EmptyPhone(camera);
+  float smooth = camera.smooth * 100.0f;
+  const bool smooth_set = has_smooth && SliderField("Smooth", &smooth, 0.0f, 100.0f,
+                                                    smooth < 0.5f ? std::string("Off") : Format("%.0f%%", smooth));
+  if (has_smooth) {
+    boxes_["camera:smooth"] = field_box_;
+    tip_field("Smooths sharp mouse flicks on recorded phone/player takes");
+  }
   float amount = camera.shake * 100.0f;
   const bool amount_set = SliderField("Shake", &amount, 0.0f, kShakeMost * 100.0f, amount < 0.5f ? std::string("Off") : Format("%.0f%%", amount));
   boxes_["camera:shake"] = field_box_;
+  tip_field("Organic handheld sway & breathing (deterministic across playback and export)");
   float pace = camera.shake_pace;
+  const bool shake_on = camera.shake > 0.005f;
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const int pace_vtx = list->VtxBuffer.Size;
+  ImGui::BeginDisabled(!shake_on);
   const bool pace_set = SliderField("Pace", &pace, kShakePaceLeast, kShakePaceMost, Format("%.2fx", pace));
+  ImGui::EndDisabled();
+  if (!shake_on) Fade(list, pace_vtx, 0.4f);
   boxes_["camera:shake-pace"] = field_box_;
+  tip_field(shake_on ? "Speed of the handheld shake motion" : "Turn Shake above 0% to adjust its pace");
+  float rattle = camera.rattle * 100.0f;
+  const bool rattle_set = SliderField("Shockwave rattle", &rattle, 0.0f, 100.0f,
+                                      rattle < 0.5f ? std::string("Off") : Format("%.0f%%", rattle));
+  boxes_["camera:rattle"] = field_box_;
+  tip_field("Subtle bass micro-jolt when nearby cars launch, burnout, or shoot exhaust flames");
+  bool walk = camera.phone_walk, overlay = camera.phone_overlay;
+  const bool walk_set = ToggleField("Phone walk", &walk);
+  boxes_["camera:phone-walk"] = field_box_;
+  tip_field("Walk at eye level with WASD + natural footstep bob while recording a phone take");
+  float stride = camera.phone_pace;
+  const bool stride_set = walk && SliderField("Walk pace", &stride, 0.5f, 1.6f, Format("%.2fx", stride));
+  if (walk) {
+    boxes_["camera:phone-pace"] = field_box_;
+    tip_field("Step cadence and walking speed in Phone walk mode");
+  }
+  float flash = camera.phone_flash * 100.0f;
+  const bool flash_set = SliderField("Phone flash", &flash, 0.0f, 100.0f,
+                                     flash < 0.5f ? std::string("Off") : Format("%.0f%%", flash));
+  boxes_["camera:phone-flash"] = field_box_;
+  tip_field("Camera-mounted phone LED flashlight to catch paint, carbon, and tire smoke at night");
+  bool breathe = camera.af_breathe;
+  const bool breathe_set = ToggleField("AF & AE breathe", &breathe);
+  boxes_["camera:af-breathe"] = field_box_;
+  tip_field("Real phone exposure dip and tiny autofocus hunt when bright flames or smoke pass the lens");
+  const bool overlay_set = ToggleField("Phone overlay", &overlay);
+  boxes_["camera:phone-overlay"] = field_box_;
+  tip_field("Draws the phone camera HUD and live recording timer in viewport and export");
+  bool portrait = camera.phone_portrait;
+  const bool portrait_set = ToggleField("Vertical 9:16", &portrait);
+  boxes_["camera:phone-portrait"] = field_box_;
+  tip_field("Crops viewport and export to vertical 9:16 framing (TikTok / Reels / Shorts)");
   const ImVec2 at = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, at.x, at.y, row_width_,
-       camera.shake > 0 ? "Sways and steadies like a camera in someone's hands, the same at each moment of the film."
+       portrait ? "Only the center 9:16 frame is exported. Widen the field of view to fit more in the shot."
+       : walk ? "Walk at a level height with WASD. Footsteps follow playback and export. The overlay appears in the video when on."
+       : overlay ? "The phone controls and recording timer appear in the picture and the exported video."
+       : camera.shake > 0 ? "Sways and steadies like a camera in someone's hands, the same at each moment of the film."
                         : "Off: the camera flies its keys steadily. Shake moves it like a camera held by hand.");
   ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(6)));
   ImGui::Dummy(ImVec2(row_width_, 0));
   // Last: `camera` lies in the document, which this changes. A drag is one step of undo.
-  if (amount_set || pace_set) {
+  if (walk_set || overlay_set || stride_set || portrait_set || breathe_set) {
+    if (Item* edit = doc_->EditItem(
+            camera_id,
+            breathe_set ? "AF & AE breathe"
+            : portrait_set ? "Vertical 9:16"
+            : walk_set ? "Phone walk"
+            : overlay_set ? "Phone overlay" : "Walk pace",
+            stride_set ? "camera-phone-pace" : "")) {
+      if (walk_set) edit->phone_walk = walk;
+      if (overlay_set) edit->phone_overlay = overlay;
+      if (portrait_set) edit->phone_portrait = portrait;
+      if (stride_set) edit->phone_pace = std::round(stride * 20.0f) / 20.0f;
+      if (breathe_set) edit->af_breathe = breathe;
+    }
+    if (stride_set) shake_sliding_ = true;
+  } else if (smooth_set || rattle_set || flash_set) {
+    if (Item* edit = doc_->EditItem(
+            camera_id,
+            smooth_set ? "Camera smooth" : rattle_set ? "Shockwave rattle" : "Phone flash",
+            smooth_set ? "camera-smooth" : rattle_set ? "camera-rattle" : "camera-phone-flash")) {
+      if (smooth_set) edit->smooth = std::clamp(std::round(smooth) / 100.0f, 0.0f, 1.0f);
+      if (rattle_set) edit->rattle = std::clamp(std::round(rattle) / 100.0f, 0.0f, 1.0f);
+      if (flash_set) edit->phone_flash = std::clamp(std::round(flash) / 100.0f, 0.0f, 1.0f);
+    }
+    shake_sliding_ = true;
+  } else if (amount_set || pace_set) {
     if (Item* edit = doc_->EditItem(camera_id, amount_set ? "Camera shake" : "Camera shake pace", amount_set ? "camera-shake" : "camera-shake-pace")) {
       if (amount_set) edit->shake = std::clamp(std::round(amount) / 100.0f, 0.0f, kShakeMost);
       if (pace_set) edit->shake_pace = std::clamp(std::round(pace * 20.0f) / 20.0f, kShakePaceLeast, kShakePaceMost);
@@ -1783,32 +1961,31 @@ void DirectorUi::DrawHandheld(const Item& camera) {
   }
 }
 
-// A camera that watches, rides or sees through the eyes of an actor: the way it works with him, and whom. Dimmed,
-// saying why, while the film has no
-// actor.
+// A camera that watches, rides/mounts to, or sees through an actor or vehicle (core/camera_rig.h):
+// the way it works with it, and which subject. Dimmed while the film has neither an actor nor a vehicle.
 void DirectorUi::DrawCameraRig(const Item& camera) {
-  Section("Actor", false);
+  Section("Target / car rig", false);
   const int camera_id = camera.id;
   const CameraRig rig = camera.rig;
-  std::vector<const Item*> actors;
-  const Item* actor = nullptr;
+  std::vector<const Item*> subjects;
+  const Item* subject = nullptr;
   for (const Item& item : doc_->shot().items) {
-    if (item.kind != ItemKind::Actor) continue;
-    actors.push_back(&item);
-    if (item.id == camera.subject) actor = &item;
+    if (item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle) continue;
+    subjects.push_back(&item);
+    if (item.id == camera.subject) subject = &item;
   }
-  const CameraRig shown = actor ? rig : CameraRig::Own;
+  const CameraRig shown = subject ? rig : CameraRig::Own;
   ImDrawList* list = ImGui::GetWindowDrawList();
   const int first_vertex = list->VtxBuffer.Size;
-  ImGui::BeginDisabled(actors.empty());
+  ImGui::BeginDisabled(subjects.empty());
   rig_list_at_ = Rect{};
   const int chosen = ChoiceField("Mode", kRigs, kRigChoices, static_cast<float>(static_cast<int>(shown)), &rig_mode_at_);
 
-  // Whom: the film's actors, in a list under the box.
-  int picked = -1;   // an actor's id, 0 for none
+  // Whom: the film's actors and vehicles, in a list under the box.
+  int picked = -1;   // an actor's or vehicle's id, 0 for none
   {
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    RowLabel("Actor");
+    RowLabel("Subject");
     const ImVec2 box_min = ImGui::GetCursorScreenPos();
     const ImVec2 box_max(at.x + row_width_, box_min.y + px(28));
     rig_actor_at_ = Rect{box_min.x, box_min.y, box_max.x - box_min.x, box_max.y - box_min.y};
@@ -1817,13 +1994,13 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
     const bool hovered = ImGui::IsItemHovered();
     const bool open = ImGui::IsPopupOpen("##rig-actors");
     Recessed(list, box_min, box_max, px(5), hovered || open ? color::kInsetHover : color::kInset);
-    const std::string label = actor ? actor->name : std::string(actors.empty() ? "No actors" : "Choose an actor");
+    const std::string label = subject ? subject->name : std::string(subjects.empty() ? "No actors or vehicles" : "Choose actor or vehicle");
     DrawTextFit(list, fonts_.body, ImVec2(box_min.x + px(8), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
-                box_max.x - box_min.x - px(30), actor ? color::kText : color::kTextDim, label);
+                box_max.x - box_min.x - px(30), subject ? color::kText : color::kTextDim, label);
     const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
     list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                             hovered || open ? color::kText : color::kTextDim);
-    if (hovered && !open) Tooltip("The actor " + camera.name + " watches, rides with or sees through", {});
+    if (hovered && !open) Tooltip("The actor or vehicle " + camera.name + " watches, mounts to, or rides with", {});
     if (clicked) ImGui::OpenPopup("##rig-actors");
     ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
     ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), px(420)));
@@ -1837,11 +2014,12 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
       rig_list_at_ = Rect{list_at.x, list_at.y, list_size.x, list_size.y};
       ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
       ImGui::PushFont(fonts_.body);
-      if (ImGui::MenuItem("None", nullptr, actor == nullptr) && actor) picked = 0;
-      for (const Item* one : actors) {
+      if (ImGui::MenuItem("None", nullptr, subject == nullptr) && subject) picked = 0;
+      for (const Item* one : subjects) {
         ImGui::PushID(one->id);
-        const bool mine = actor && actor->id == one->id;
-        if (ImGui::MenuItem(one->name.c_str(), one->marked ? nullptr : "no mark", mine) && !mine) picked = one->id;
+        const bool mine = subject && subject->id == one->id;
+        const char* hint = !one->marked ? "no mark" : one->kind == ItemKind::Vehicle ? "vehicle" : nullptr;
+        if (ImGui::MenuItem(one->name.c_str(), hint, mine) && !mine) picked = one->id;
         ImGui::PopID();
       }
       ImGui::PopFont();
@@ -1853,48 +2031,59 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
   ImGui::EndDisabled();
-  if (actors.empty()) Fade(list, first_vertex, 0.4f);
+  if (subjects.empty()) Fade(list, first_vertex, 0.4f);
 
   // What it does, in a line.
   std::string about;
-  if (actors.empty()) {
-    about = "Add an actor to the film for the camera to watch, ride with or see through.";
-  } else if (!actor || shown == CameraRig::Own) {
+  if (subjects.empty()) {
+    about = "Add an actor or vehicle to the film for the camera to watch, mount to, or follow.";
+  } else if (!subject || shown == CameraRig::Own) {
     about = "Flies its keys as they are.";
-  } else if (!actor->marked) {
-    about = actor->name + " has no mark: the editor follows " + actor->name + "'s person, a video flies the camera's own keys.";
+  } else if (!subject->marked) {
+    about = subject->name + " has no mark: the editor follows its live position.";
   } else if (shown == CameraRig::Watch) {
-    about = "Its keys place it; it turns to keep " + actor->name + " framed as each key framed " + actor->name + ".";
+    about = "Its keys place it; it turns to keep " + subject->name + " framed as each key framed it.";
   } else if (shown == CameraRig::Follow) {
-    about = "Its keys ride with " + actor->name + ", kept to where " + actor->name + " is and the way " + actor->name + " faces.";
+    about = subject->kind == ItemKind::Vehicle
+                ? "Car-mounted rig: keys stay locked to " + subject->name + " as it drives and turns (fender, hood, or chase)."
+                : "Its keys ride with " + subject->name + ", moving and turning with them.";
   } else {
-    about = "Sees from about where " + actor->name + "'s eyes are, turned with " + actor->name +
-            "; keys turn the look. " + actor->name + "'s head is not read from the game.";
+    about = subject->kind == ItemKind::Vehicle
+                ? "Roof/hood POV over " + subject->name + ", turned with its heading; keys turn the look."
+                : "Sees from about where " + subject->name + "'s eyes are, turned with them; keys turn the look.";
   }
   const ImVec2 at = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, at.x, at.y, row_width_, about.c_str());
   ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(6)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 
-  // Last: `camera` lies in the document, which these change. A way chosen without an actor takes the
-  // first with a mark; an actor chosen for a camera of its own is watched.
+  // Last: `camera` lies in the document, which these change. A way chosen without a subject takes the
+  // first with a mark; a subject chosen for a camera of its own is watched (or Follow for vehicles).
   if (chosen >= 0 && chosen != static_cast<int>(shown)) {
     const CameraRig want = static_cast<CameraRig>(chosen);
-    int who = actor ? actor->id : 0;
+    int who = subject ? subject->id : 0;
     if (want != CameraRig::Own && who == 0) {
-      for (const Item* one : actors) {
+      for (const Item* one : subjects) {
         if (one->marked) {
           who = one->id;
           break;
         }
       }
-      if (who == 0 && !actors.empty()) who = actors.front()->id;
+      if (who == 0 && !subjects.empty()) who = subjects.front()->id;
     }
     SetRig(camera_id, want, want == CameraRig::Own ? camera.subject : who);
   } else if (picked == 0) {
     SetRig(camera_id, CameraRig::Own, 0);
   } else if (picked > 0) {
-    SetRig(camera_id, shown == CameraRig::Own ? CameraRig::Watch : shown, picked);
+    CameraRig want = shown;
+    if (want == CameraRig::Own) {
+      const Item* chosen_item = nullptr;
+      for (const Item* one : subjects) {
+        if (one->id == picked) chosen_item = one;
+      }
+      want = chosen_item && chosen_item->kind == ItemKind::Vehicle ? CameraRig::Follow : CameraRig::Watch;
+    }
+    SetRig(camera_id, want, picked);
   }
 }
 
@@ -2211,6 +2400,8 @@ void DirectorUi::DrawActorPage() {
     if (Item* item = doc_->EditItem(id, visible ? "Show actor" : "Hide actor")) item->hidden = !visible;
     host_->Recast();
   }
+  DrawPlayedBy(id, name, here ? &shown : nullptr);
+  if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
 
   // Which of its model's outfits the actor wears: the film's, so it comes back with the film.
   if (here) {
@@ -2244,100 +2435,115 @@ void DirectorUi::DrawActorPage() {
     ImGui::Dummy(ImVec2(row_width_, px(6)));
   }
   DrawDuo(id, name);   // duo_ui.cpp: two picked actors together
-  DrawPlayedBy(id, name, here ? &shown : nullptr);
-  if (host_->CanArm()) DrawWeapon(id, name);   // weapon_ui.cpp
-  DrawSeat(id, name);   // seat_ui.cpp: on a seat of one of the film's vehicles
-  DrawPerch(id, name);  // seat_ui.cpp: on its hood, its roof...
-  DrawHands(id, name);  // hand_props_ui.cpp: cash in a hand, cash on the floor
-  DrawMark(id, name, here ? &shown : nullptr);
+
+  // Performance, clip timing & walking near the top — where directors spend most of their time.
+  DrawAnimations();
   DrawClipTiming(id, name);   // clip_timing.cpp
   if (here) DrawStage(shown.id, name);
   if (host_->CanWalk()) DrawWalkSection(id, name);   // walk_tool.cpp
-  // Dynamic aim / look-at target (tracks moving vehicles, actors, or the active camera).
+
+  // Aim target, weapon stances, and hand/floor props grouped cleanly together.
   const Item* aim_item = nullptr;
   for (const Item& one : doc_->shot().items) {
     if (one.id == id) aim_item = &one;
   }
-  if (aim_item && aim_item->marked) {
-    std::vector<DropdownOption> aim_options{{0, "None", "Static facing"}};
-    for (const Item& other : doc_->shot().items) {
-      if (other.id == id) continue;
-      if (other.kind == ItemKind::Camera) {
-        aim_options.push_back({other.id, other.name, "Camera"});
-      } else if (other.kind == ItemKind::Vehicle) {
-        aim_options.push_back({other.id, other.name, "Vehicle"});
-      } else if (other.kind == ItemKind::Actor) {
-        aim_options.push_back({other.id, other.name, "Actor"});
+  const bool has_aim = aim_item && aim_item->marked && doc_->shot().items.size() > 1;
+  const bool armed_now = aim_item && !aim_item->weapon.empty() && aim_item->weapon != kUnarmed;
+  if (has_aim || armed_now || host_->MakesProps()) {
+    Section("Props & aim", false);
+    if (aim_item && aim_item->marked) {
+      std::vector<DropdownOption> aim_options{{0, "None", "Static facing"}};
+      for (const Item& other : doc_->shot().items) {
+        if (other.id == id) continue;
+        if (other.kind == ItemKind::Camera) {
+          aim_options.push_back({other.id, other.name, "Camera"});
+        } else if (other.kind == ItemKind::Vehicle) {
+          aim_options.push_back({other.id, other.name, "Vehicle"});
+        } else if (other.kind == ItemKind::Actor) {
+          aim_options.push_back({other.id, other.name, "Actor"});
+        }
       }
-    }
-    if (aim_options.size() > 1) {
-      int chosen_target = aim_item->aim_target;
-      if (DropdownField("aim-at", "Aim at", aim_options, aim_item->aim_target,
-                        "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand, its Aim clips point "
-                            "the weapon at them",
-                        &chosen_target)) {
-        Item* edit = doc_->EditItem(id, "Aim actor");
-        edit->aim_target = chosen_target;
-        edit->aim_has_point = false;
-        host_->MarksChanged();
+      if (aim_options.size() > 1) {
+        int chosen_target = aim_item->aim_target;
+        if (DropdownField("aim-at", "Aim at", aim_options, aim_item->aim_target,
+                          "Turn " + name + " to face the chosen camera, vehicle, or actor. With a weapon in hand, its Aim clips point "
+                              "the weapon at them",
+                          &chosen_target)) {
+          Item* edit = doc_->EditItem(id, "Aim actor");
+          edit->aim_target = chosen_target;
+          edit->aim_has_point = false;
+          host_->MarksChanged();
+        }
       }
-    }
-    // With a weapon in hand: what it does with it, as clips on its track (core/weapon_moves.h).
-    const bool armed = !aim_item->weapon.empty() && aim_item->weapon != kUnarmed;
-    if (armed) {
-      const std::vector<WeaponMoveInfo>& moves = WeaponMoves();
-      std::vector<Choice> choices;
-      for (size_t i = 0; i < moves.size(); ++i) choices.push_back({static_cast<float>(i), moves[i].title, moves[i].about});
-      const int move_at = WeaponMoveAt(aim_item->clips, doc_->playhead());
-      const WeaponMove now = move_at >= 0 ? WeaponMoveOf(aim_item->clips[static_cast<size_t>(move_at)].label) : WeaponMove::None;
-      float move_shown = -1.0f;
-      for (size_t i = 0; i < moves.size(); ++i) {
-        if (moves[i].move == now) move_shown = static_cast<float>(i);
-      }
-      const int picked = ChoiceField("Weapon move", choices.data(), static_cast<int>(choices.size()), move_shown);
-      if (picked >= 0 && picked < static_cast<int>(moves.size())) {
-        const WeaponMoveInfo& move = moves[static_cast<size_t>(picked)];
-        if (move_at >= 0) {
-          if (move.move != now) {
-            if (Item* edit = doc_->EditItem(id, "Weapon move")) edit->clips[static_cast<size_t>(move_at)].label = WeaponMovePath(move.move);
+      if (armed_now) {
+        const std::vector<WeaponMoveInfo>& moves = WeaponMoves();
+        std::vector<Choice> choices;
+        for (size_t i = 0; i < moves.size(); ++i) choices.push_back({static_cast<float>(i), moves[i].title, moves[i].about});
+        const int move_at = WeaponMoveAt(aim_item->clips, doc_->playhead());
+        const WeaponMove now = move_at >= 0 ? WeaponMoveOf(aim_item->clips[static_cast<size_t>(move_at)].label) : WeaponMove::None;
+        float move_shown = -1.0f;
+        for (size_t i = 0; i < moves.size(); ++i) {
+          if (moves[i].move == now) move_shown = static_cast<float>(i);
+        }
+        const int picked = ChoiceField("Weapon move", choices.data(), static_cast<int>(choices.size()), move_shown);
+        if (picked >= 0 && picked < static_cast<int>(moves.size())) {
+          const WeaponMoveInfo& move = moves[static_cast<size_t>(picked)];
+          if (move_at >= 0) {
+            if (move.move != now) {
+              if (Item* edit = doc_->EditItem(id, "Weapon move")) edit->clips[static_cast<size_t>(move_at)].label = WeaponMovePath(move.move);
+            }
+          } else {
+            StageCue cue;
+            cue.name = WeaponMovePath(move.move);
+            cue.seconds = move.seconds;
+            cue.loops = false;
+            AddClip(id, cue);
           }
-        } else {
-          StageCue cue;
-          cue.name = WeaponMovePath(move.move);
-          cue.seconds = move.seconds;
-          cue.loops = false;
-          AddClip(id, cue);
+        }
+        const ImVec2 note_at = ImGui::GetCursorScreenPos();
+        const std::string note = move_at >= 0 ? "The playhead is in " + name + "'s " + WeaponMoveInfoOf(now)->title +
+                                               " clip: another choice changes it. Move and trim it on the timeline."
+                                         : "A choice puts it on " + name + "'s track at the playhead, as a clip to move and trim. " +
+                                               "Aim at says what an aim points at.";
+        Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_, note.c_str());
+        ImGui::Dummy(ImVec2(row_width_, px(6)));
+        const std::string folder = host_->PerformanceFolder(aim_item->weapon);
+        if (!folder.empty()) {
+          const ImVec2 button_at = ImGui::GetCursorScreenPos();
+          if (TextButton("##weapon-performances", "Performances with this weapon", button_at,
+                         ImVec2(button_at.x + row_width_, button_at.y + px(30)),
+                         "Opens the animation browser at the game's own clips for " + name + "'s weapon: inspecting it, "
+                         "posing and showing it off, to preview and put on the timeline")) {
+            if (aim_item->id != actor_) PickActor(aim_item->id, false);
+            OpenBrowser(folder);
+            browser_weapon_ = true;
+            browser_chosen_ = {};
+            anim_filter_.clear();
+            browser_chips_.clear();
+          }
+          ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
+          ImGui::Dummy(ImVec2(row_width_, 0));
         }
       }
-      const ImVec2 note_at = ImGui::GetCursorScreenPos();
-      const std::string note = move_at >= 0 ? "The playhead is in " + name + "'s " + WeaponMoveInfoOf(now)->title +
-                                             " clip: another choice changes it. Move and trim it on the timeline."
-                                       : "A choice puts it on " + name + "'s track at the playhead, as a clip to move and trim. " +
-                                             "Aim at says what an aim points at.";
-      Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_, note.c_str());
-      ImGui::Dummy(ImVec2(row_width_, px(6)));
-      // The game's own performances with a weapon of its kind (core/game_performances.h), in the animation browser:
-      // to preview on the actor and put on its track.
-      const std::string folder = host_->PerformanceFolder(aim_item->weapon);
-      if (!folder.empty()) {
-        const ImVec2 button_at = ImGui::GetCursorScreenPos();
-        if (TextButton("##weapon-performances", "Performances with this weapon", button_at,
-                       ImVec2(button_at.x + row_width_, button_at.y + px(30)),
-                       "Opens the animation browser at the game's own clips for " + name + "'s weapon: inspecting it, "
-                       "posing and showing it off, to preview and put on the timeline")) {
-          if (aim_item->id != actor_) PickActor(aim_item->id, false);
-          OpenBrowser(folder);
-          browser_weapon_ = true;
-          browser_chosen_ = {};
-          anim_filter_.clear();
-          browser_chips_.clear();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
-        ImGui::Dummy(ImVec2(row_width_, 0));
-      }
+    }
+    DrawHands(id, name);  // hand_props_ui.cpp: cash in a hand, cash on the floor
+  }
+
+  // Vehicle seat & hood/roof perch (only shown when the film has at least one vehicle).
+  bool any_vehicle = false;
+  for (const Item& one : doc_->shot().items) {
+    if (one.kind == ItemKind::Vehicle) {
+      any_vehicle = true;
+      break;
     }
   }
-  DrawAnimations();
+  if (any_vehicle && (host_->CanSeat() || host_->CanPerch())) {
+    Section("Vehicle", false);
+    DrawSeat(id, name);   // seat_ui.cpp: on a seat of one of the film's vehicles
+    DrawPerch(id, name);  // seat_ui.cpp: on its hood, its roof...
+  }
+
+  DrawMark(id, name, here ? &shown : nullptr);
 }
 
 // Who plays the actor: any soldier of the level but the person's own, chosen from a list, nearest

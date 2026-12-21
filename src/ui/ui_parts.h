@@ -17,6 +17,9 @@ std::string Format(const char* format, double value);
 // A stock text input on a std::string of up to 255 bytes. True when the text changed.
 bool InputString(const char* id, std::string* text, ImGuiInputTextFlags flags = 0);
 
+// A name set in the title face: reads as a heading, reveals its recessed well on hover or focus.
+bool TitleField(const char* id, std::string* text, ImVec2 pos, float width, float height, float pad, float rounding);
+
 // A stock text input placed inside a well the editor has drawn: no frame of its own, the text
 // centred on the well's height. Pop after the input.
 void PushWellStyle(float pad_x, float height);

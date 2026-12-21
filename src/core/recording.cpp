@@ -176,12 +176,29 @@ int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const st
   drive.start = start;
   drive.name = name;
   drive.take = keys;
+  // Capture edges before key reduction discards stationary samples.
+  bool active = false;
+  for (const auto& sample : samples) {
+
+    const float at = static_cast<float>(sample.seconds - samples.front().seconds);
+    if (sample.wheels.valid && at >= 0 && at <= keys.back().seconds &&
+        (drive.wheels.empty() || at > drive.wheels.back().time)) {
+      drive.wheels.push_back(sample.wheels);
+      drive.wheels.back().time = at;
+    }
+    if (sample.burnout == active) continue;
+    if (at < 0 || at >= keys.back().seconds || (!drive.burnouts.empty() && at <= drive.burnouts.back())) continue;
+    drive.burnouts.push_back(at);
+    active = sample.burnout;
+  }
+  if (active) drive.burnouts.push_back(keys.back().seconds);
   if (Item* vehicle = doc->EditItem(item, kLabel, kGesture)) {
     // It stands where the drive began: a take is played from where its vehicle stands.
     for (int i = 0; i < 3; ++i) vehicle->position[i] = keys.front().place[static_cast<size_t>(i)];
     vehicle->heading = keys.front().heading * kDegrees;
     vehicle->hidden = false;
     vehicle->engine = true;
+    vehicle->burnout_start = -1;
     vehicle->drives.clear();
     vehicle->drives.push_back(std::move(drive));
   }

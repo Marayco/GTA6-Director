@@ -35,6 +35,9 @@
 #include "plugin/commands.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "core/handheld.h"
+#include "core/phone_zoom_ui.h"
+#include "core/seen_pose.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/native_cursor.h"
@@ -57,7 +60,7 @@ namespace {
 constexpr size_t kPresentSlot = 8;     // IDXGISwapChain::Present
 constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
-constexpr UINT kTextures = 8;          // room in the texture heap; the font takes the first
+constexpr UINT kTextures = 11;          // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -143,12 +146,19 @@ struct Renderer {
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
   ID3D12PipelineState* grade_pipeline = nullptr;
+  ID3D12PipelineState* smoke_pipeline = nullptr;
+  bool smoke_failed = false;
   DXGI_FORMAT grade_format = DXGI_FORMAT_UNKNOWN;
-  ID3D12Resource* grade_source = nullptr;
+  // Three raw frames. The descriptor table wraps so t0 is always current.
+  ID3D12Resource* grade_source[3] = {};
+  UINT source_index = 0;
+  unsigned light_history = 0;
+  uint64_t light_key = 0, light_present = 0;
   UINT grade_width = 0;
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
   bool grade_failed = false;             // its shaders or its pipeline could not be made: not tried again
+  PhoneZoomUi zoom_ui;
   unsigned grade_frame = 0;
   UINT picture_width = 0;
   UINT picture_height = 0;
@@ -604,8 +614,9 @@ void ReleaseRenderer() {
   Release(r.path_sheet);
   Release(r.picture);
   r.picture_ready = false;
-  Release(r.grade_source);
+  for (auto& texture : r.grade_source) Release(texture);
   Release(r.grade_pipeline);
+  Release(r.smoke_pipeline);
   Release(r.grade_root);
   Release(r.portraits);
   Release(r.portrait_upload);
@@ -867,6 +878,13 @@ bool EnsurePicture(Renderer& r, ID3D12Resource* buffer) {
 // What the Look page asks of the picture (core/grade.h), as the director last said.
 std::mutex g_grade_mutex;
 Grade g_grade;
+using Trails = std::shared_ptr<const std::vector<DriftTrail>>;
+PoseHistory<Trails> g_smoke;
+uint64_t g_last_smoke = 0;
+int g_phone_seconds = -1;
+double g_export_time = -1;
+uint64_t g_light_key = 0;
+bool g_portrait = false;
 std::string g_grade_problem;
 std::atomic<bool> g_grade_active{false};
 std::atomic<uint64_t> g_graded{0};
@@ -886,18 +904,49 @@ bool GradeFormat(DXGI_FORMAT format) {
 // One triangle over the whole picture, and the grade of a pixel: core/grade.h GradedPixel, and the
 // grain. k0 to k3 are GradeConstants' sixteen floats.
 constexpr char kGradeVertex[] = R"(
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; };
+Texture2D currentFrame : register(t0);
+Texture2D previousFrame : register(t1);
+Texture2D olderFrame : register(t2);
+SamplerState s0 : register(s0);
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; nointerpolation uint useFrame : TEXCOORD1; };
+// A script light lasts one game tick. A present can land between submissions.
+// Compare a sparse grid once per vertex, then select a whole picture, never
+// a per-pixel maximum (which leaves bright trails on moving vehicles).
+uint chooseFrame() {
+  if (history < 1) return 0;
+  float3 sums = 0;
+  const float3 weights = float3(.21,.72,.07);
+  [loop] for (int i = 0; i < 64; ++i) {
+    float2 p = (float2(i % 8, i / 8) + .5) / 8;
+    if (portrait > 0) p.x = (p.x - .5) / max(1., k3.z * (16./9.)) + .5;
+    sums.x += dot(currentFrame.SampleLevel(s0,p,0).rgb, weights);
+    sums.y += dot(previousFrame.SampleLevel(s0,p,0).rgb, weights);
+    if (history > 1) sums.z += dot(olderFrame.SampleLevel(s0,p,0).rgb, weights);
+  }
+  float peak = max(sums.y, sums.z);
+  if (sums.x >= peak * .70 || peak - sums.x < 1.28) return 0;
+  return sums.y >= .74 * peak ? 1 : 2;
+}
 V main(uint id : SV_VertexID) {
   V o;
+  o.useFrame = chooseFrame();
   o.uv = float2((id << 1) & 2, id & 2);
   o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
   return o;
 }
 )";
 constexpr char kGradePixel[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; };
 Texture2D t0 : register(t0);
+Texture2D t1 : register(t1);
+Texture2D t2 : register(t2);
 SamplerState s0 : register(s0);
+float3 picture(float2 uv, uint pick) {
+  [branch] if (pick == 1) return t1.SampleLevel(s0,uv,0).rgb;
+  [branch] if (pick == 2) return t2.SampleLevel(s0,uv,0).rgb;
+  return t0.SampleLevel(s0,uv,0).rgb;
+}
 float speck(float2 p, float seed) {
   float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
   p3 += dot(p3, p3.yzx + 33.33);
@@ -910,16 +959,187 @@ float smooth(float2 cell, float seed) {
   return lerp(lerp(speck(i, seed), speck(i + float2(1, 0), seed), f.x),
               lerp(speck(i + float2(0, 1), seed), speck(i + float2(1, 1), seed), f.x), f.y);
 }
-float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  float3 c = t0.SampleLevel(s0, uv, 0).rgb;
+// Phone viewfinder, in logical pixels at 1080p. Use distance fields for
+// smooth edges at the actual capture resolution, independent of editor DPI.
+float edge(float d) {
+  float unit = portrait > 0 ? max(1080 * k3.x, 1920 * k3.y) : 1080 * k3.y;
+  return saturate(0.5 - d / unit);
+}
+float boxDistance(float2 p, float2 halfSize, float corner) {
+  float2 d = abs(p) - halfSize + corner;
+  return length(max(d, 0)) + min(max(d.x, d.y), 0) - corner;
+}
+float stroke(float2 p, float2 a, float2 b) {
+  float2 delta = b - a;
+  return length(p - a - delta * saturate(dot(p - a, delta) / dot(delta, delta)));
+}
+// Rounded numerals on a 12 by 21 unit face.
+float numeral(float2 p, int digit) {
+  if (digit == 0) return abs(boxDistance(p, float2(6,10.5), 6));
+  if (digit == 1) return min(stroke(p, float2(-4,-7), float2(1,-10.5)), stroke(p, float2(1,-10.5), float2(1,10.5)));
+  if (digit == 2) {
+    float arc = abs(length(p - float2(0,-4.5)) - 6);
+    return min(min(max(arc, min(p.y + 4.5, -p.x + p.y - 4.0 + 4.5)),
+                   stroke(p, float2(4.5,-0.5), float2(-6,10.5))),
+                   stroke(p, float2(-6,10.5), float2(6,10.5)));
+  }
+  if (digit == 3 || digit == 8) {
+    float2 q = float2(p.x, abs(p.y) - 5.25);
+    float ring = abs(length(q) - 5.25);
+    if (digit == 8) return ring;
+    // Leave the left side open after the stroke width is applied.
+    float arc = max(ring, -q.x);
+    float cap = stroke(float2(q.x, abs(q.y)), float2(0,5.25), float2(-4,3.7));
+    return min(arc, cap);
+  }
+  if (digit == 4) {
+    return min(stroke(p, float2(3,-10.5), float2(3,10.5)),
+               min(stroke(p, float2(3,-10.5), float2(-7,4)), stroke(p, float2(-7,4), float2(6,4))));
+  }
+  if (digit == 5) {
+    float loopD = abs(length(p - float2(0,4.3)) - 6.2);
+    return min(max(loopD, min(-p.x, 3.4 - abs(p.y - 4.3))),
+               min(stroke(p, float2(-5,-10.5), float2(5,-10.5)), stroke(p, float2(-5,-10.5), float2(-5.8,1))));
+  }
+  if (digit == 7) return min(stroke(p, float2(-6,-10.5), float2(6,-10.5)), stroke(p, float2(6,-10.5), float2(-3,10.5)));
+  if (digit == 9) p = -p;
+  return min(abs(length(p - float2(0,4.5)) - 6), stroke(p, float2(-5.2,1.5), float2(2,-10.5)));
+}
+float3 phoneUI(float3 c, float2 uv) {
+  bool upright = portrait > 0;
+  float2 p = (uv - 0.5) * (upright ? float2(1080,1920) : float2(1080 * k3.z, 1080));
+  float2 clockPos = p + float2(0, upright ? 864 : 476);
+  if (abs(clockPos.x) < 115 && abs(clockPos.y) < 32) {
+    c = lerp(c, 0, 0.56 * edge(boxDistance(clockPos, float2(106,27), 27)));
+    c = lerp(c, float3(1,0.17,0.2), edge(length(clockPos + float2(79,0)) - 8.5));
+    float2 q = clockPos - float2(13,0);
+    uint sec = (uint)k3.w - 1u;
+    uint pair = q.x < -24 ? (sec / 3600u) % 100u : q.x > 24 ? sec % 60u : (sec / 60u) % 60u;
+    float dots = length(float2(abs(q.x) - 24, abs(q.y) - 5.2));
+    q.x -= q.x < -24 ? -48 : q.x > 24 ? 48 : 0;
+    float glyph = numeral(float2(q.x - (q.x < 0 ? -9 : 9), q.y), q.x < 0 ? pair / 10u : pair % 10u);
+    c = lerp(c, 1, edge(min(dots - 1.95, glyph - 1.65)));
+  }
+  // Stop, pause, and still shutter. They are graphics in the recording,
+  // never hit targets for the editor.
+  float2 buttons = p - (upright ? float2(0,780) : float2(540 * k3.z - 100, 0));
+  float2 offset = upright ? float2(282,0) : float2(0,177);
+  if (all(abs(buttons) < offset + 81)) {
+    float r = length(buttons);
+    c = lerp(c, 0, edge(r - 74) * 0.30);
+    c = lerp(c, 1, edge(abs(r - 69) - 3.6));
+    c = lerp(c, float3(1,0.18,0.20), edge(boxDistance(buttons, float2(31,31), 8)));
+    float2 pausePos = buttons + offset;
+    c = lerp(c, 0, edge(length(pausePos) - 45) * 0.52);
+    c = lerp(c, 1, edge(boxDistance(float2(abs(pausePos.x) - 9,pausePos.y), float2(5.2,17), 2.5)));
+    float photo = length(buttons - offset);
+    c = lerp(c, 0, edge(photo - 45) * 0.34);
+    c = lerp(c, 1, edge(min(photo - 37, abs(photo - 43) - 1.8)));
+  }
+  float2 zoom = p - float2(0, upright ? 584 : 452);
+  if (abs(zoom.x) < 163 && abs(zoom.y) < 46) {
+    c = lerp(c, 0, 0.44 * edge(boxDistance(zoom, float2(156,40), 40)));
+    int lens = (int)clamp(floor(zoom.x / 75) + 2, 0, 3);
+    float2 tick = zoom - float2((lens - 1.5) * 75,0);
+    zoom.x -= (badgePosition - 1.5) * 75;
+    float visibility = smoothstep(0.36, 0.86, abs(lens - badgePosition));
+    float digit = numeral(tick - float2(lens == 0 ? 3 : 0,0), lens == 0 ? 5 : lens) - 1.55;
+    if (lens == 0) digit = min(digit, length(tick - float2(-8,9)) - 1.9);
+    c = lerp(c, 1, visibility * edge(digit));
+    if (abs(zoom.x) < 37) {
+      c = lerp(c, 0.18, 0.93 * edge(length(zoom) - 34));
+      uint tenths = (uint)clamp(round(magnification * 10), 1, 999);
+      bool decimal = tenths < 100;
+      bool wide = !decimal;
+      float2 z = zoom / 0.87;
+      float2 x = z - float2(decimal ? 21 : wide ? 18 : 8,3);
+      float symbol = max(abs(abs(x.x) - abs(x.y)) * 0.707 - 1.5, max(abs(x.x) - 6,abs(x.y) - 7));
+      float digits = numeral(z + float2(decimal ? 19 : wide ? 17 : 8,0), wide ? tenths / 100 : tenths / 10);
+      if (decimal || wide) digits = min(digits, numeral(z - float2(decimal ? 4 : 1,0), decimal ? tenths % 10 : (tenths / 10) % 10));
+      if (decimal) digits = min(digits, length(z - float2(-7,9)) - 0.55);
+      c = lerp(c, float3(1,0.82,0.1), edge(min(symbol, digits - 1.65)));
+    }
+  }
+  return c;
+}
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uint pick : TEXCOORD1) : SV_Target {
+  // The editor and the game's camera keep their normal coordinates. Fit
+  // the same centred crop as ShrinkRgb, with a pixel for its filter taps.
+  float2 frameUV = uv;
+  float2 cropScale = float2(1.0, 1.0);
+  if (portrait > 0) {
+    float ratio = k3.z * (16.0 / 9.0);
+    cropScale = max(float2(ratio, 1 / ratio), 1.0);
+    frameUV = (uv - 0.5) * cropScale + 0.5;
+    if (any(abs(frameUV - 0.5) > 0.5 + k3.xy * cropScale)) return float4(0,0,0,1);
+  }
+  float2 sampleUV = uv;
+  if (fisheye > 0.001) {
+    float aspect = portrait > 0 ? (9.0 / 16.0) : max(0.1, k3.z);
+    float2 p = frameUV - 0.5;
+    float2 a = aspect >= 1.0 ? float2(p.x * aspect, p.y) : float2(p.x, p.y / aspect);
+    float maxR2 = aspect >= 1.0 ? (0.25 * aspect * aspect + 0.25) : (0.25 + 0.25 / (aspect * aspect));
+    float r2 = dot(a, a) / maxR2;
+    float k = fisheye * 1.6;
+    float2 warped = p * ((1.0 + k * r2) / (1.0 + k));
+    sampleUV = warped / cropScale + 0.5;
+  }
+  float3 c;
+  if (opt.y > 0.001) {
+    float2 rad = frameUV - 0.5;
+    float r2 = dot(rad, rad);
+    float2 shift = rad * (r2 * opt.y * 0.009);
+    c = float3(picture(sampleUV + shift, pick).r, picture(sampleUV, pick).g, picture(sampleUV - shift, pick).b);
+  } else {
+    c = picture(sampleUV, pick);
+  }
+  if (opt.z > 0.001) {
+    float2 blurRad = k3.xy * (opt.z * 3.8);
+    float3 b = c * 0.20;
+    b += picture(sampleUV + float2( blurRad.x, 0), pick) * 0.10;
+    b += picture(sampleUV + float2(-blurRad.x, 0), pick) * 0.10;
+    b += picture(sampleUV + float2(0,  blurRad.y), pick) * 0.10;
+    b += picture(sampleUV + float2(0, -blurRad.y), pick) * 0.10;
+    b += picture(sampleUV + float2( blurRad.x,  blurRad.y) * 0.7071, pick) * 0.10;
+    b += picture(sampleUV + float2(-blurRad.x,  blurRad.y) * 0.7071, pick) * 0.10;
+    b += picture(sampleUV + float2( blurRad.x, -blurRad.y) * 0.7071, pick) * 0.10;
+    b += picture(sampleUV + float2(-blurRad.x, -blurRad.y) * 0.7071, pick) * 0.10;
+    c = b;
+  }
   if (k0.z != 0) {
-    float3 around = (t0.SampleLevel(s0, uv + float2(k3.x, 0), 0).rgb + t0.SampleLevel(s0, uv - float2(k3.x, 0), 0).rgb +
-                     t0.SampleLevel(s0, uv + float2(0, k3.y), 0).rgb + t0.SampleLevel(s0, uv - float2(0, k3.y), 0).rgb) * 0.25;
+    float3 around = (picture(sampleUV + float2(k3.x, 0), pick) + picture(sampleUV - float2(k3.x, 0), pick) +
+                     picture(sampleUV + float2(0, k3.y), pick) + picture(sampleUV - float2(0, k3.y), pick)) * 0.25;
     c += (c - around) * k0.z;
   }
-  c = saturate(c * k0.x);
+  if (opt.x > 0.001) {
+    float2 unit = float2(1.0 / (1080.0 * max(0.1, k3.z)), 1.0 / 1080.0);
+    float3 inner = 0, outer = 0;
+    static const float2 dirs[8] = {
+      float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
+      float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071)
+    };
+    [unroll] for (int i = 0; i < 8; ++i) {
+      float3 s1 = picture(sampleUV + dirs[i] * unit * 7.0, pick);
+      float m1 = max(s1.r, max(s1.g, s1.b));
+      float w1 = smoothstep(0.56, 1.0, m1);
+      float warm1 = saturate((s1.r - s1.b) * 1.4);
+      inner += s1 * (w1 * (0.65 + 0.85 * warm1));
+
+      float2 d2 = float2(dirs[i].x * 0.9239 - dirs[i].y * 0.3827, dirs[i].x * 0.3827 + dirs[i].y * 0.9239);
+      float3 s2 = picture(sampleUV + d2 * unit * 20.0, pick);
+      float m2 = max(s2.r, max(s2.g, s2.b));
+      float w2 = smoothstep(0.52, 1.0, m2);
+      float warm2 = saturate((s2.r - s2.b) * 1.6);
+      outer += s2 * (w2 * (0.40 + 1.10 * warm2));
+    }
+    inner *= 0.125;
+    outer *= 0.125;
+    float3 halo = inner * float3(1.0, 0.86, 0.78) * 0.55 + outer * float3(1.0, 0.36, 0.14) * 0.68;
+    c = c + halo * opt.x * (1.0 - c * 0.45);
+  }
+  c = saturate(c * (k0.x * opt.w));
   c = pow(max(c, 0.000001), k0.y);
-  float2 d = (uv - 0.5) * 2.0;
+  float2 d = (frameUV - 0.5) * 2.0;
   float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
   c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);
   if (k1.y > 0) {
@@ -936,9 +1156,105 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     c += n * 2.0 * k1.y * (1.0 - 0.6 * luma) * lerp(0.35, 1.0, saturate(luma * 5.0)) * k2.rgb;
   }
   c *= k0.w;
+  if (k3.w > 0) c = phoneUI(c, frameUV);
   return float4(saturate(c), 1.0);
 }
 )";
+
+// Draw the projected clouds into the scene before taking the grade's copy.
+// Only pixels inside each small quad evaluate the noise. Seeds and motion
+// follow the film clock, including when paused or rendering subframes.
+constexpr UINT kSmokeFloats = 25;
+static_assert(sizeof(SmokeSprite) == kSmokeFloats * sizeof(float));
+constexpr char kSmokeShader[] = R"(
+cbuffer S : register(b0) {
+  float4 puff, motion, lowA, lowB, highA, highB;
+  float feather, aspect;
+};
+struct V { float4 pos : SV_Position; float2 q : TEXCOORD0; };
+V vs(uint id : SV_VertexID) {
+  V v;
+  v.q = float2(id & 1, id >> 1) * 2 - 1;
+  v.pos = float4((puff.xy + v.q * puff.z) * float2(2 / aspect, -2), 0, 1);
+  return v;
+}
+float hash2(float2 p) {
+  float3 h = frac(p.xyx * 0.1031);
+  h += dot(h, h.yzx + 33.33);
+  return frac((h.x + h.y) * h.z);
+}
+float noise2(float2 p) {
+  float2 i = floor(p), f = frac(p);
+  f = f * f * (3 - 2 * f);
+  return lerp(lerp(hash2(i), hash2(i + float2(1,0)), f.x),
+              lerp(hash2(i + float2(0,1)), hash2(i + 1), f.x), f.y);
+}
+float4 ps(V v) : SV_Target {
+  float2 q = v.q;
+  float fade = saturate(1 - dot(q, q));
+  fade *= smoothstep(-1.05, -0.45, dot(q, motion.zw));
+  // Attenuate the whole cloud based on its centre. Cutting each pixel
+  // against the projected hull stamps the same polygon into every puff.
+  float2 p = puff.xy;
+  float4 x = float4(1,.92388,.707107,.382683);
+  float4 y = float4(0,.382683,.707107,.92388);
+  float4 a = p.x * x + p.y * y;
+  float4 b = p.y * x - p.x * y;
+  float4 outside = max(max(lowA - a, a - highA), max(lowB - b, b - highB));
+  float gap = max(max(outside.x, outside.y), max(outside.z, outside.w));
+  float width = max(2.0 * feather, puff.z);
+  fade *= lerp(0.045, 1.0, smoothstep(-0.25 * width, 0.85 * width, gap));
+  if (fade <= 0) discard;
+  float2 cell = q * 3.1 + motion.y + motion.x * float2(0.26, 0.58);
+  float n = noise2(cell);
+  n = 0.55 * n + 0.28 * noise2(cell * 2.17 + n) + 0.17 * noise2(cell * 5.6 + n);
+  float density = puff.w * fade * fade * smoothstep(0.12, 0.86, n) * 2.1;
+  return float4(float3(0.60, 0.62, 0.65) * (0.84 + 0.30 * n), 1 - exp(-density));
+}
+)";
+
+bool EnsureSmoke(Renderer& r) {
+  if (r.smoke_pipeline) return true;
+  if (r.smoke_failed) return false;
+  ID3DBlob *vs = nullptr, *ps = nullptr;
+  const auto compile = [](const char* entry, const char* target, ID3DBlob** shader) {
+    ID3DBlob* errors = nullptr;
+    const HRESULT hr = D3DCompile(kSmokeShader, sizeof(kSmokeShader) - 1, nullptr, nullptr, nullptr, entry,
+                                  target, 0, 0, shader, &errors);
+    if (errors) {
+      log::Line("tire smoke: %s", static_cast<const char*>(errors->GetBufferPointer()));
+      errors->Release();
+    }
+    return SUCCEEDED(hr);
+  };
+  if (compile("vs", "vs_5_0", &vs) && compile("ps", "ps_5_0", &ps)) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = r.grade_root;
+    desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    auto& blend = desc.BlendState.RenderTarget[0];
+    blend.BlendEnable = TRUE;
+    blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+    blend.DestBlendAlpha = D3D12_BLEND_ONE;
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = r.grade_format;
+    desc.SampleDesc.Count = 1;
+    if (FAILED(r.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&r.smoke_pipeline))))
+      log::Line("tire smoke: pipeline creation failed");
+  }
+  if (vs) vs->Release();
+  if (ps) ps->Release();
+  r.smoke_failed = !r.smoke_pipeline;
+  return !r.smoke_failed;
+}
 
 // The pass's shaders, pipeline and source texture, made when the first graded frame comes and anew
 // when the picture's size or format changes. False when this picture cannot be graded.
@@ -952,21 +1268,21 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
   if (!r.grade_root) {
     D3D12_DESCRIPTOR_RANGE range{};
     range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    range.NumDescriptors = 1;
+    range.NumDescriptors = 3;
     D3D12_ROOT_PARAMETER parameters[2] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[0].Constants.Num32BitValues = kGradeFloats;
-    parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[0].Constants.Num32BitValues = kSmokeFloats + 1;  // sprite plus aspect, shared with grade
+    parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable.NumDescriptorRanges = 1;
     parameters[1].DescriptorTable.pDescriptorRanges = &range;
-    parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC root{};
     root.NumParameters = 2;
     root.pParameters = parameters;
@@ -986,6 +1302,8 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     if (r.grade_pipeline) {
       Drain(r);
       Release(r.grade_pipeline);
+      Release(r.smoke_pipeline);
+      r.smoke_failed = false;
     }
     ID3DBlob* vertex = nullptr;
     ID3DBlob* pixel = nullptr;
@@ -1024,10 +1342,10 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     }
     r.grade_format = desc.Format;
   }
-  if (!r.grade_source || r.grade_width != desc.Width || r.grade_height != desc.Height || r.grade_source_format != desc.Format) {
-    if (r.grade_source) {
+  if (!r.grade_source[0] || r.grade_width != desc.Width || r.grade_height != desc.Height || r.grade_source_format != desc.Format) {
+    if (r.grade_source[0]) {
       Drain(r);
-      Release(r.grade_source);
+      for (auto& texture : r.grade_source) Release(texture);
     }
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1039,10 +1357,14 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     texture.MipLevels = 1;
     texture.Format = desc.Format;
     texture.SampleDesc.Count = 1;
-    if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                 IID_PPV_ARGS(&r.grade_source)))) {
-      GradeProblem("Direct3D 12 gives no memory for the grade's copy of the picture");
-      return false;
+    r.light_history = 0;
+    for (auto& source : r.grade_source) {
+      if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+          D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&source)))) {
+        for (auto& allocated : r.grade_source) Release(allocated);
+        GradeProblem("Could not allocate grade history");
+        return false;
+      }
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = desc.Format;
@@ -1051,7 +1373,10 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     view.Texture2D.MipLevels = 1;
     D3D12_CPU_DESCRIPTOR_HANDLE at = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     at.ptr += static_cast<SIZE_T>(kGradeSlot) * r.texture_size;
-    r.device->CreateShaderResourceView(r.grade_source, &view, at);
+    for (UINT i = 0; i < 5; ++i) {
+      r.device->CreateShaderResourceView(r.grade_source[i % 3], &view, at);
+      at.ptr += r.texture_size;
+    }
     r.grade_width = static_cast<UINT>(desc.Width);
     r.grade_height = desc.Height;
     r.grade_source_format = desc.Format;
@@ -1062,39 +1387,80 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
 // Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
 // commands of its own, given to the queue before anything else of this frame: a measurement and the
 // editor's copy of the picture then find the graded frame.
-bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade) {
+bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade,
+                const std::vector<SmokeSprite>& smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   if (!EnsureGrade(r, buffer)) return false;
   if (!slot.grade_allocator &&
       FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator)))) {
     return false;
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
-  float k[kGradeFloats];
+  float k[kGradeFloats + 9];
   GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  r.list->CopyResource(r.grade_source, buffer);
-  Transition(r.list, r.grade_source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  GradeOptics(grade, k + kGradeFloats + 4);
+  k[kGradeFloats + 8] = std::clamp(grade.fisheye, 0.0f, 1.0f);
+  k[15] = static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
+  k[kGradeFloats] = portrait ? 1.0f : 0.0f;
+  const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
+  k[kGradeFloats + 1] = zoom;
+  if (phone_seconds < 0) r.zoom_ui = {};
+  const double now = export_time >= 0 ? export_time :
+      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  k[kGradeFloats + 2] = phone_seconds >= 0 ? r.zoom_ui.Update(zoom, now, export_time >= 0) : 0.f;
   D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
   target.ptr += static_cast<SIZE_T>(index) * r.target_size;
   r.device->CreateRenderTargetView(buffer, nullptr, target);
-  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(r.grade_width), static_cast<float>(r.grade_height), 0.0f, 1.0f};
   const D3D12_RECT all{0, 0, static_cast<LONG>(r.grade_width), static_cast<LONG>(r.grade_height)};
   r.list->RSSetViewports(1, &viewport);
   r.list->RSSetScissorRects(1, &all);
   r.list->SetGraphicsRootSignature(r.grade_root);
+  if (!smoke.empty() && EnsureSmoke(r)) {
+    Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+    r.list->SetPipelineState(r.smoke_pipeline);
+    r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    const float aspect = viewport.Width / viewport.Height;
+    r.list->SetGraphicsRoot32BitConstants(0, 1, &aspect, kSmokeFloats);
+    const float half = portrait ? std::min(aspect, 9.0f / 16.0f) * 0.5f : aspect * 0.5f;
+    if (portrait) {
+      const LONG left = std::max(0L, static_cast<LONG>(viewport.Width * 0.5f - half * viewport.Height) - 2);
+      const D3D12_RECT crop{left, 0, all.right - left, all.bottom};
+      r.list->RSSetScissorRects(1, &crop);
+    }
+    for (const SmokeSprite& s : smoke) {
+      if (s.x + s.radius < -half || s.x - s.radius > half) continue;
+      r.list->SetGraphicsRoot32BitConstants(0, kSmokeFloats, &s, 0);
+      r.list->DrawInstanced(4, 1, 0, 0);
+    }
+    if (portrait) r.list->RSSetScissorRects(1, &all);
+    Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  } else {
+    Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  }
+  const uint64_t present = PresentCount();
+  if (!light_key || light_key != r.light_key || present != r.light_present + 1) r.light_history = 0;
+  k[kGradeFloats + 3] = static_cast<float>(r.light_history);
+  auto* current = r.grade_source[r.source_index];
+  Transition(r.list, current, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  r.list->CopyResource(current, buffer);
+  Transition(r.list, current, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   r.list->SetPipelineState(r.grade_pipeline);
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats, k, 0);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 9, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
-  source.ptr += static_cast<UINT64>(kGradeSlot) * r.texture_size;
+  source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
   r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   r.list->DrawInstanced(3, 1, 0, 0);
   Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-  Transition(r.list, r.grade_source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   if (FAILED(r.list->Close())) return false;
+  r.light_present = present;
+  r.light_key = light_key;
+  r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
+  r.source_index = (r.source_index + 2) % 3;
   ID3D12CommandList* lists[] = {r.list};
   r.queue->ExecuteCommandLists(1, lists);
   ++r.fence_value;
@@ -2201,11 +2567,36 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   if (g_grade_active.load(std::memory_order_acquire)) {
     Grade grade;
+    std::vector<SmokeSprite> smoke;
+    Trails trails;
+    int phone_seconds;
+    double export_time;
+    uint64_t light_key;
+    bool portrait;
     {
       std::lock_guard<std::mutex> lock(g_grade_mutex);
       grade = g_grade;
+      g_smoke.Seen(PresentCount(), fly::SeenLag(), &trails);
+      phone_seconds = g_phone_seconds;
+      export_time = g_export_time;
+      light_key = g_light_key;
+      portrait = g_portrait;
     }
-    if (GradeFrame(r, buffer, slot, index, grade)) {
+    // Match the trail, the car mask and the camera to the same presented
+    // picture. The script thread is several frames ahead of that picture.
+    if (trails) {
+      const auto shown = fly::Seen();
+      CameraView view;
+      std::copy_n(shown.position, 3, view.position);
+      view.yaw = shown.yaw;
+      view.pitch = shown.pitch;
+      view.roll = shown.roll;
+      view.fov = shown.fov;
+      if (shown.flying) {
+        for (const auto& t : *trails) ProjectTireSmoke(view, t.pose, t.size, t.clouds, &smoke);
+      }
+    }
+    if (GradeFrame(r, buffer, slot, index, grade, smoke, phone_seconds, portrait, export_time, light_key)) {
       g_graded.fetch_add(1, std::memory_order_relaxed);
       GradeProblem("");
     }
@@ -2791,10 +3182,22 @@ void Portraits(size_t* kept, size_t* uploaded) {
 
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
 
-void SetGrade(const Grade& grade) {
+void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
   g_grade = grade;
-  g_grade_active.store(GradeActive(grade), std::memory_order_release);
+  const uint64_t present = PresentCount();
+  Trails trails;
+  if (!smoke.empty()) {
+    trails = std::make_shared<const std::vector<DriftTrail>>(std::move(smoke));
+    g_last_smoke = present;
+  }
+  g_smoke.Push(present, trails);
+  g_phone_seconds = phone_seconds;
+  g_export_time = export_time;
+  g_light_key = light_key;
+  g_portrait = portrait;
+  const bool visible = trails || (g_last_smoke && present <= g_last_smoke + fly::SeenLag());
+  g_grade_active.store(light_key || GradeActive(grade) || visible || phone_seconds >= 0 || portrait, std::memory_order_release);
 }
 
 GradeNow GetGrade() {

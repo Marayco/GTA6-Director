@@ -67,6 +67,9 @@ void DirectorUi::DrawStillDialog() {
   if (!still_open_) return;
   const StillNow still = host_->StillState();
   StillSettings chosen = settings_.still;
+  const Item* camera = Camera();
+  const bool portrait = camera && camera->phone_portrait;
+  const bool single = portrait && camera->phone_overlay;
   const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, in_->width));
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   const int rows = still.finer ? 6 : 5;
@@ -102,7 +105,7 @@ void DirectorUi::DrawStillDialog() {
     // narrower views offers those instead, and the frames each is made of.
     row();
     if (still.finer) {
-      const int parts = ChoiceField("Detail", kStillParts, 3, static_cast<float>(chosen.parts));
+      const int parts = ChoiceField("Detail", kStillParts, single ? 1 : 3, single ? 1.0f : static_cast<float>(chosen.parts));
       if (parts >= 0) chosen.parts = static_cast<int>(kStillParts[parts].value);
       row();
       const int samples = ChoiceField("Smoothing", kStillSamples, 4, static_cast<float>(chosen.samples));
@@ -114,7 +117,7 @@ void DirectorUi::DrawStillDialog() {
     }
 
     // The picture's size, or a smaller one of the usual heights.
-    const float largest = in_->height * static_cast<float>(still.finer ? std::max(1, chosen.parts) : 1);
+    const float largest = in_->height * static_cast<float>(still.finer && !single ? std::max(1, chosen.parts) : 1);
     std::vector<Choice> sizes{{0, "Picture", still.finer && chosen.parts > 1 ? "As large as the views make it" : "The game's picture as it is"}};
     for (size_t i = 0; i < std::size(kStillHeights); ++i) {
       if (static_cast<float>(kStillHeights[i]) < largest - 0.5f) {
@@ -140,7 +143,8 @@ void DirectorUi::DrawStillDialog() {
     StillSettings shown = chosen;
     if (!still.supersample) shown.supersample = 1.0f;
     if (!still.finer) shown.samples = shown.parts = 1;
-    const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height));
+    if (single) shown.parts = 1;
+    const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
     const char* label = still.busy ? "Taking..." : "Take still";
@@ -182,11 +186,14 @@ void DirectorUi::StartStill() {
   std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
   const std::string name = SafeFileName(FilmName());
   StillSettings settings = settings_.still;
+  const Item* camera = Camera();
+  const bool portrait = camera && camera->phone_portrait;
+  if (portrait && camera->phone_overlay) settings.parts = 1;
   if (!still.supersample) settings.supersample = 1.0f;
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
-                                   static_cast<uint32_t>(std::max(0.0f, in_->height)));
+                                   static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +
                                  (plan.parts > 1 ? " in " + std::to_string(plan.parts * plan.parts) + " views" : std::string()) +
                                  ": about " + std::to_string(static_cast<int>(std::lround(plan.estimate))) + " s. Leave the camera be..."

@@ -19,7 +19,7 @@ namespace {
 // the ground may take in all before the trip is given up: counted in the game's ticks, since a far trip has the
 // game load the place first, its scripts standing the while (52 s to the coast guard in Vice-Dale, 2026-12-16).
 constexpr ULONGLONG kSettleMs = 400;
-constexpr ULONGLONG kGiveUpMs = 15000;
+constexpr ULONGLONG kGiveUpMs = 30000;
 constexpr ULONGLONG kLongestTickMs = 100;   // a tick after a stand counts as this long
 // A trip that has had no tick for this long (the camera went off) is over, and another may set off: longer than
 // the game's longest load seen.
@@ -121,24 +121,31 @@ bool Go(const Place& place, std::string* error) {
     *error = "Turn the free camera on first: the place streams in around it";
     return false;
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
-  const ULONGLONG now = GetTickCount64();
-  if (g_trip.going && now - g_trip.last_tick < kStaleMs) {
-    *error = "Still on the way to " + g_trip.place.name;
-    return false;
+  float yaw = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const ULONGLONG now = GetTickCount64();
+    if (g_trip.going && now - g_trip.last_tick < kStaleMs) {
+      *error = "Still on the way to " + g_trip.place.name;
+      return false;
+    }
+    g_trip = Trip{};
+    g_trip.going = true;
+    g_trip.place = place;
+    g_trip.started = g_trip.last_tick = now;
+    // A preset says how the camera looks at it; any other place is looked at the way the camera looks now.
+    g_trip.yaw = place.has_look ? place.look : flight.yaw;
+    yaw = g_trip.yaw;
+    for (int i = 0; i < 3; ++i) g_trip.back[i] = flight.position[i];
+    g_trip.back_angles[0] = flight.yaw;
+    g_trip.back_angles[1] = flight.pitch;
+    g_trip.back_angles[2] = flight.roll;
+    g_state.going = true;
+    g_state.to = place.name;
   }
-  g_trip = Trip{};
-  g_trip.going = true;
-  g_trip.place = place;
-  g_trip.started = g_trip.last_tick = now;
-  // A preset says how the camera looks at it; any other place is looked at the way the camera looks now.
-  g_trip.yaw = place.has_look ? place.look : flight.yaw;
-  for (int i = 0; i < 3; ++i) g_trip.back[i] = flight.position[i];
-  g_trip.back_angles[0] = flight.yaw;
-  g_trip.back_angles[1] = flight.pitch;
-  g_trip.back_angles[2] = flight.roll;
-  g_state.going = true;
-  g_state.to = place.name;
+  // Move the free camera toward the destination right away so the very next flight step jumps there
+  // instead of waiting for a later script tick.
+  PlaceCamera(place, place.height, yaw);
   log::Line("travel: setting off for %s (%.1f, %.1f)", place.name.c_str(), place.x, place.z);
   return true;
 }
@@ -157,11 +164,17 @@ void Step() {
   Trip& trip = g_trip;
   const float spot[3] = {trip.place.x, trip.place.height, trip.place.z};
   if (trip.stage == 0) {
-    // The camera first, a little way up over the height the place gives (or the sea's): the world comes in
-    // around it.
+    // The camera first, a little way up over the height the place gives (or the sea's), with focus and
+    // collision requested there so the world streams in around the destination immediately.
     PlaceCamera(trip.place, trip.place.height, trip.yaw);
+    game::Focus(spot);
+    game::LoadCollisionAt(spot);
     trip.stage = 1;
     return;
+  }
+  if (!trip.have) {
+    game::Focus(spot);
+    game::LoadCollisionAt(spot);
   }
   float found = 0;
   if (game::Ground(spot, &found)) {

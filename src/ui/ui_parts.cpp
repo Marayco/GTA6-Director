@@ -7,6 +7,7 @@
 #include <cstring>
 #include <vector>
 
+#include "imgui_internal.h"
 #include "ui/ui_style.h"
 
 namespace gta6d::ui {
@@ -23,6 +24,22 @@ bool InputString(const char* id, std::string* text, ImGuiInputTextFlags flags) {
   if (!ImGui::InputText(id, buffer, sizeof(buffer), flags)) return false;
   *text = buffer;
   return true;
+}
+
+bool TitleField(const char* id, std::string* text, ImVec2 pos, float width, float height, float pad, float rounding) {
+  const ImVec2 max(pos.x + width, pos.y + height);
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const bool active = ImGui::GetActiveID() == ImGui::GetID(id);
+  if (active || ImGui::IsMouseHoveringRect(pos, max)) {
+    Recessed(list, pos, max, rounding, active ? color::kInsetHover : color::kInset);
+  }
+  if (active) FocusRim(list, pos, max, rounding);
+  ImGui::SetCursorScreenPos(pos);
+  PushWellStyle(pad, height);
+  ImGui::SetNextItemWidth(width);
+  const bool changed = InputString(id, text);
+  PopWellStyle();
+  return changed;
 }
 
 void PushWellStyle(float pad_x, float height) {

@@ -80,6 +80,13 @@ inline float LegRateForSpeed(float speed, float pace) {
   return std::min(kFastestLegRate, speed / fastest);
 }
 
+// A run may come out of a hold ahead of its mark. Avoid braking down to
+// walking speed to erase a small lead. Preserve slow authored paces.
+inline float RunBlend(float speed, float asked, float pace) {
+  const float floor = std::min(2.05f, asked);
+  return MoveRatioForSpeed(std::max(floor, speed / (pace > 0 ? pace : 1.0f)));
+}
+
 // A runner behind its plan is pushed along the ground. A ped takes two and a half seconds to come to its run where
 // the person sprinted off at once, and a recorded sprint came back 12 to 13 m behind the recording for the whole of
 // it (2026-12-16), the leg rate above only keeping the gap from growing. As Kerosene's Run Speed (src/player.cpp):
@@ -134,6 +141,16 @@ inline constexpr float kKeepGain = 4.0f;    // of what it is off, a second
 inline constexpr float kKeepSpeed = 3.0f;   // metres a second at most: past it feet are seen to slide
 inline constexpr float kKeepSnap = 25.0f;   // metres: put, it stands a moment and gathers speed again
 inline constexpr float kKeepWithin = 0.03f; // metres: nearer, it is left alone
+// Anchor authored locomotion to the current scene sample, including a paused
+// seek. Its path describes the feet, while the game reports the body's origin.
+inline bool MatchWalkFrame(const WalkPoint& mark, float origin[3]) {
+  const float error = std::hypot(mark[0] - origin[0], mark[2] - origin[2]);
+  if (!std::isfinite(error) || error <= .01f) return false;
+  origin[0] = mark[0];
+  origin[2] = mark[2];
+  return true;
+}
+
 inline void KeepOnPlan(float off_x, float off_z, float seconds, bool moving, bool seen, float* x, float* z) {
   *x = 0.0f;
   *z = 0.0f;

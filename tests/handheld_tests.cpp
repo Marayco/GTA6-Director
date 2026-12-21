@@ -6,6 +6,7 @@
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/handheld.h"
+#include "core/phone_zoom_ui.h"
 
 namespace gta6d {
 namespace {
@@ -13,6 +14,104 @@ namespace {
 #define CHECK_NEAR(a, b, within) CHECK(std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= (within))
 
 constexpr float kDegree = 0.01745329252f;
+
+void TestPhoneZoomUi() {
+  PhoneZoomUi ui;
+  CHECK_NEAR(ui.Update(1, 0, false), 1, 1e-5);
+  const float sliding = ui.Update(2, 0.05, false);
+  CHECK(sliding > 1 && sliding < 2);
+  for (int fps : {24, 30, 60, 120}) {
+    PhoneZoomUi render;
+    render.Update(1, 0, true);
+    for (int i = 1; i <= fps / 6; ++i) {
+      const double t = static_cast<double>(i) / fps;
+      const float first = render.Update(3, t, true);
+      CHECK(first >= 1 && first < 3);
+      CHECK_NEAR(render.Update(3, t, true), first, 1e-6);
+    }
+    CHECK_NEAR(render.current.x, 3 - 2 * (1 + 31.0 / 6) * std::exp(-31.0 / 6), 1e-5);
+    CHECK_NEAR(render.Update(0.5f, 0, true), 0, 1e-5);
+    CHECK_NEAR(render.Update(2, 0, true), 2, 1e-5);
+  }
+  CHECK_NEAR(ui.Update(8, 2, false), 3, 1e-5);
+}
+
+void TestPhoneWalk() {
+  PhoneLensMotion lens;
+  float zoom = 55;
+  for (int dir : {1, -1}) {
+    for (int i = 0; i < 90; ++i) {
+      const float next = lens.Step(zoom, i == 0 ? static_cast<float>(dir) : 0.f, 1.f / 60);
+      CHECK(dir * (zoom - next) >= -.0001f);
+      CHECK(std::fabs(zoom - next) < .6f);
+      zoom = next;
+    }
+    CHECK_NEAR(PhoneZoom(zoom), dir == 1 ? 1.08f : 1.f, .0001f);
+  }
+  for (int i = 0; i < 90; ++i) zoom = lens.Step(zoom, i < 10 ? 8.f : 0.f, 1.f/30);
+  CHECK_NEAR(PhoneZoom(zoom), 8, .001f);
+  for (int i = 0; i < 90; ++i) zoom = lens.Step(zoom, i < 10 ? -8.f : 0.f, 1.f/30);
+  CHECK_NEAR(PhoneZoom(zoom), .5f, .001f);
+  const auto grip = PhoneGripAt(4, 55, 2, 0);
+  const auto tight = PhoneGripAt(4, PhoneFov(8), 2, 0);
+  CHECK(std::fabs(grip.yaw) + std::fabs(grip.pitch) > 0);
+  CHECK(PhoneGripAt(4.5, 55, 2, 0).yaw != grip.yaw);
+  CHECK(PhoneGripAt(4, 55, 2, 0).yaw == grip.yaw);
+  CHECK_NEAR(tight.yaw * 8, grip.yaw, 1e-7);
+  CHECK_NEAR(tight.pitch * 8, grip.pitch, 1e-7);
+  CHECK(grip.roll == tight.roll);
+  CHECK(grip.position[0] == 0 && grip.position[1] == 0 && grip.position[2] == 0);
+  CHECK(PhoneGripAt(4, 55, 2, 1).yaw == 0);
+  CHECK_NEAR(PhoneGripAt(4, 55, 2, .5f).roll, grip.roll * .5f, 1e-7);
+  CameraPath path;
+  FlyPose phone;
+  phone.position[0] = -7100.04736f;
+  phone.position[2] = 6258.73145f;
+  path.Set(0, phone, 55);
+  phone.yaw = 1;
+  phone.pitch = 0.5f;
+  phone.position[1] = 1.7f;
+  path.Set(2, phone, PhoneFov(8), KeyEase::Linear);
+  for (int i = 0; i <= 120; ++i) {
+    const double time = i / 60.;
+    const auto move = PhoneWalkAt(time, 1, 4, PhoneStride(path, time, 1));
+    CHECK(move.yaw == 0 && move.pitch == 0 && move.roll == 0);
+    CHECK(move.position[0] == 0 && move.position[1] == 0 && move.position[2] == 0);
+  }
+  phone.position[0] += 1.4f;
+  path.Set(3, phone, 55, KeyEase::Linear);
+  CHECK(PhoneStride(path, 2.5, 1) == 1);
+  CHECK(PhoneStride(path, 3.2, 1) == 0);
+  CHECK(PhoneStride(path, 2.5, 1) == 1);
+  CHECK_NEAR(PhoneZoom(55), 1, 1e-5);
+  CHECK_NEAR(PhoneZoom(PhoneFov(0.1f)), 0.5, 1e-5);
+  CHECK_NEAR(PhoneZoom(PhoneFov(22)), 8, 1e-5);
+  CHECK_NEAR(PhoneZoom(PhoneFov(2.7f)), 2.7, 1e-5);
+  FlyInput input;
+  input.forward = 1;
+  FlyPose base;
+  base.pitch = -0.8f;
+  base.position[1] = 1.6f;
+  const FlyPose walk = StepPhone(base, input, 1.0f, FlyTuning{}, 1.0f);
+  CHECK_NEAR(walk.position[1], 1.6f, 0.0001);
+  CHECK_NEAR(walk.position[2], -1.4f, 0.0001);
+  CHECK_NEAR(walk.pitch, base.pitch, 0.0001);
+  const auto start = PhoneWalkAt(4, 1, 2);
+  const auto next = PhoneWalkAt(4.25, 1, 2);
+  CHECK(std::fabs(next.position[1] - start.position[1]) > 0.01f);
+  CHECK(PhoneWalkAt(4, 1, 2).roll == start.roll);
+  // Half pace reaches the same point in the stride with less energy.
+  const auto slow = PhoneWalkAt(8, 0.5f, 2);
+  CHECK(slow.position[2] * start.position[2] > 0);
+  CHECK(std::fabs(slow.position[2]) < std::fabs(start.position[2]));
+  CHECK(PhoneWalkAt(4, 0, 2).pitch == 0);
+  for (int i = 0; i < 600; ++i) {
+    const auto a = PhoneWalkAt(i / 60.0, 1.0f, 2);
+    const auto b = PhoneWalkAt((i + 1) / 60.0, 1.0f, 2);
+    CHECK(std::fabs(a.roll) < 0.05f && std::fabs(a.position[1]) < 0.06f);
+    CHECK(std::fabs(a.position[1] - b.position[1]) < 0.012f);
+  }
+}
 
 void TestNoShakeLeavesThePoseAlone() {
   const HandheldMove none = HandheldAt(0.0f, 1.0f, 12.5, 3);
@@ -80,11 +179,17 @@ void TestTheFilmKeepsTheShake() {
   camera.name = "Camera 1";
   camera.shake = 0.45f;
   camera.shake_pace = 1.5f;
+  camera.phone_walk = true;
+  camera.phone_portrait = true;
+  camera.phone_pace = 1.25f;
   film.shots[0].items.push_back(camera);
   Item steady = camera;
   steady.id = 5;
   steady.shake = 0;
   steady.shake_pace = 1.0f;
+  steady.phone_walk = false;
+  steady.phone_portrait = false;
+  steady.phone_overlay = true;
   film.shots[0].items.push_back(steady);
   const std::string text = FilmToText(film);
   Film back;
@@ -94,6 +199,10 @@ void TestTheFilmKeepsTheShake() {
   if (back.shots.size() == 1 && back.shots[0].items.size() == 2) {
     CHECK_NEAR(back.shots[0].items[0].shake, 0.45f, 1e-5);
     CHECK_NEAR(back.shots[0].items[0].shake_pace, 1.5f, 1e-5);
+    CHECK(back.shots[0].items[0].phone_walk && !back.shots[0].items[0].phone_overlay);
+    CHECK(back.shots[0].items[0].phone_portrait && !back.shots[0].items[1].phone_portrait);
+    CHECK_NEAR(back.shots[0].items[0].phone_pace, 1.25f, 1e-5);
+    CHECK(!back.shots[0].items[1].phone_walk && back.shots[0].items[1].phone_overlay);
     CHECK_NEAR(back.shots[0].items[1].shake, 0.0f, 1e-6);
     CHECK_NEAR(back.shots[0].items[1].shake_pace, 1.0f, 1e-6);
   }
@@ -139,15 +248,108 @@ void TestAKeyIsMadeWithoutTheShake() {
   CHECK_NEAR(same.yaw, steady.yaw, 1e-7);
 }
 
+void TestShockwaveRattleAndPhoneBreathe() {
+  const float cam[3] = {0, 1.5f, 0};
+  const float near_car[3] = {0, 1.0f, -3.0f};
+  const float far_car[3] = {0, 1.0f, -30.0f};
+  CHECK(AcousticFalloff(cam, near_car) > 0.5f);
+  CHECK(AcousticFalloff(cam, far_car) == 0.0f);
+  // Shockwave burst is crisp near the exhaust and decays to zero after 0.34 s.
+  const HandheldMove peak = ShockwaveAt(0.03, cam, near_car, 1.0f, 1.0f, 7);
+  const HandheldMove tail = ShockwaveAt(0.28, cam, near_car, 1.0f, 1.0f, 7);
+  const HandheldMove done = ShockwaveAt(0.40, cam, near_car, 1.0f, 1.0f, 7);
+  CHECK(std::fabs(peak.pitch) + std::fabs(peak.roll) > 1e-3f);
+  CHECK(std::fabs(tail.pitch) + std::fabs(tail.roll) < std::fabs(peak.pitch) + std::fabs(peak.roll));
+  CHECK(done.pitch == 0.0f && done.yaw == 0.0f && done.roll == 0.0f);
+  CHECK(ShockwaveAt(0.03, cam, far_car, 1.0f, 1.0f, 7).pitch == 0.0f);
+  // Burnout rumble is active near the car and silent far away.
+  const HandheldMove rumble = BurnoutRumbleAt(2.3, cam, near_car, 1.0f, 1.0f, 3);
+  CHECK(std::fabs(rumble.pitch) + std::fabs(rumble.yaw) + std::fabs(rumble.roll) > 0.0f);
+  CHECK(BurnoutRumbleAt(2.3, cam, far_car, 1.0f, 1.0f, 3).pitch == 0.0f);
+  // Phone AF/AE breathe responds to an exhaust flash and recovers back to 0.
+  PhoneBreathe breathe;
+  breathe.Step(0.0, 55.0f, 0.0f, 0.0f);
+  for (int i = 1; i <= 5; ++i) breathe.Step(i / 60.0, 55.0f, 1.0f, 0.0f);
+  CHECK(breathe.af_blur > 0.2f && breathe.ae_ev < -0.15f);
+  for (int i = 6; i <= 90; ++i) breathe.Step(i / 60.0, 55.0f, 0.0f, 0.0f);
+  CHECK(breathe.af_blur < 0.01f && std::fabs(breathe.ae_ev) < 0.01f);
+  // Film JSON round-trip preserves rattle, phone_flash, and af_breathe.
+  Film film;
+  film.shots.resize(1);
+  Item camera;
+  camera.id = 9;
+  camera.kind = ItemKind::Camera;
+  camera.name = "Phone 1";
+  camera.rattle = 0.7f;
+  camera.phone_flash = 0.8f;
+  camera.af_breathe = true;
+  film.shots[0].items.push_back(camera);
+  Film back;
+  std::string err;
+  CHECK(FilmFromText(FilmToText(film), &back, &err));
+  CHECK(back.shots.size() == 1 && back.shots[0].items.size() == 1);
+  CHECK_NEAR(back.shots[0].items[0].rattle, 0.7f, 1e-4);
+  CHECK_NEAR(back.shots[0].items[0].phone_flash, 0.8f, 1e-4);
+  CHECK(back.shots[0].items[0].af_breathe);
+}
+
 }  // namespace
+void TestShockwaveRattleAndPhoneBreathe() {
+  const float cam[3] = {0, 1.5f, 0};
+  const float near_car[3] = {0, 1.0f, -3.0f};
+  const float far_car[3] = {0, 1.0f, -30.0f};
+  CHECK(AcousticFalloff(cam, near_car) > 0.5f);
+  CHECK(AcousticFalloff(cam, far_car) == 0.0f);
+  // Shockwave burst is crisp near the exhaust and decays to zero after 0.34 s.
+  const HandheldMove peak = ShockwaveAt(0.03, cam, near_car, 1.0f, 1.0f, 7);
+  const HandheldMove tail = ShockwaveAt(0.28, cam, near_car, 1.0f, 1.0f, 7);
+  const HandheldMove done = ShockwaveAt(0.40, cam, near_car, 1.0f, 1.0f, 7);
+  CHECK(std::fabs(peak.pitch) + std::fabs(peak.roll) > 1e-3f);
+  CHECK(std::fabs(tail.pitch) + std::fabs(tail.roll) < std::fabs(peak.pitch) + std::fabs(peak.roll));
+  CHECK(done.pitch == 0.0f && done.yaw == 0.0f && done.roll == 0.0f);
+  CHECK(ShockwaveAt(0.03, cam, far_car, 1.0f, 1.0f, 7).pitch == 0.0f);
+  // Burnout rumble is active near the car and silent far away.
+  const HandheldMove rumble = BurnoutRumbleAt(2.3, cam, near_car, 1.0f, 1.0f, 3);
+  CHECK(std::fabs(rumble.pitch) + std::fabs(rumble.yaw) + std::fabs(rumble.roll) > 0.0f);
+  CHECK(BurnoutRumbleAt(2.3, cam, far_car, 1.0f, 1.0f, 3).pitch == 0.0f);
+  // Phone AF/AE breathe responds to an exhaust flash and recovers back to 0.
+  PhoneBreathe breathe;
+  breathe.Step(0.0, 55.0f, 0.0f, 0.0f);
+  for (int i = 1; i <= 5; ++i) breathe.Step(i / 60.0, 55.0f, 1.0f, 0.0f);
+  CHECK(breathe.af_blur > 0.2f && breathe.ae_ev < -0.15f);
+  for (int i = 6; i <= 90; ++i) breathe.Step(i / 60.0, 55.0f, 0.0f, 0.0f);
+  CHECK(breathe.af_blur < 0.01f && std::fabs(breathe.ae_ev) < 0.01f);
+  // Film JSON round-trip preserves rattle, phone_flash, and af_breathe.
+  Film film;
+  film.shots.resize(1);
+  Item camera;
+  camera.id = 9;
+  camera.kind = ItemKind::Camera;
+  camera.name = "Phone 1";
+  camera.rattle = 0.7f;
+  camera.phone_flash = 0.8f;
+  camera.af_breathe = true;
+  film.shots[0].items.push_back(camera);
+  Film back;
+  std::string err;
+  CHECK(FilmFromText(FilmToText(film), &back, &err));
+  CHECK(back.shots.size() == 1 && back.shots[0].items.size() == 1);
+  CHECK_NEAR(back.shots[0].items[0].rattle, 0.7f, 1e-4);
+  CHECK_NEAR(back.shots[0].items[0].phone_flash, 0.8f, 1e-4);
+  CHECK(back.shots[0].items[0].af_breathe);
+}
+
 }  // namespace gta6d
 
 int main() {
+  gta6d::TestPhoneZoomUi();
+  gta6d::TestPhoneWalk();
   gta6d::TestAKeyIsMadeWithoutTheShake();
   gta6d::TestNoShakeLeavesThePoseAlone();
   gta6d::TestTheSameMomentShakesTheSame();
   gta6d::TestTheShakeIsSmallAndAlive();
   gta6d::TestTwoCamerasShakeApartAndPaceQuickens();
   gta6d::TestTheFilmKeepsTheShake();
+  gta6d::TestShockwaveRattleAndPhoneBreathe();
   return test::Finish("handheld_tests");
 }

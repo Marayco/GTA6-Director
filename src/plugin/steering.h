@@ -22,4 +22,7 @@ bool Set(const natives::Entity& vehicle, float steer, std::string* why = nullptr
 // _GET_VEHICLE_STEERING_ANGLE, read from the same block: asked only when the block is there). False when unread.
 bool Read(const natives::Entity& vehicle, float* steer);
 
+// Renew the playback vehicle's short-lived pedal channels on the script tick.
+bool SpinTires(const natives::Entity& vehicle, bool brake = true);
+
 }  // namespace gta6d::steering

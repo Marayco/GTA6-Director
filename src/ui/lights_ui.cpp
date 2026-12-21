@@ -87,7 +87,7 @@ void DirectorUi::StartPickingLight() {
   }
   CameraView view;
   if (!host_->View(&view)) {
-    Notify("Turn the free camera on first (F8): a light is picked in the picture.", 2);
+    Notify("Turn the free camera on first (" + FreeCamKey() + "): a light is picked in the picture.", 2);
     return;
   }
   if (placing_) EndPlacing(false);
@@ -149,7 +149,7 @@ void DirectorUi::AddLightFrom(const LightInfo& light) {
 void DirectorUi::AddOwnLight() {
   CameraView view;
   if (!host_->View(&view)) {
-    Notify("Turn the free camera on first (F8): a light is put in front of the camera.", 2);
+    Notify("Turn the free camera on first (" + FreeCamKey() + "): a light is put in front of the camera.", 2);
     return;
   }
   const auto used = [this](const std::string& name) {
@@ -401,10 +401,20 @@ void DirectorUi::DrawLightPage() {
   const FilmLightNow now = host_->FilmLight(item.id);
   const bool own = Own(item);
 
-  list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(at.x, at.y + px(2)), color::kText, item.name.c_str());
+  TapeStrip(list, ImVec2(at.x, at.y + px(4)), ImVec2(at.x + px(5), at.y + px(46)), Tape(item.tape), px(1.5f));
+  {
+    ImGui::PushFont(fonts_.title);
+    std::string typed = item.name;
+    if (TitleField("##light-name", &typed, ImVec2(at.x + px(12), at.y + px(1)), row_width_ - px(12), px(30), px(6), px(5)) &&
+        !typed.empty()) {
+      if (Item* edit = doc_->EditItem(item.id, "Rename " + item.name, "name")) edit->name = typed;
+    }
+    if (ImGui::IsItemDeactivated()) doc_->EndGesture();
+    ImGui::PopFont();
+  }
   std::string caption = own ? OwnText(item, doc_->playhead()) : NowText(item.light, now);
   if (now.distance >= 0) caption += ", " + LightDistance(now.distance) + " away";
-  DrawTextFit(list, fonts_.caption, ImVec2(at.x, at.y + px(30)), row_width_, color::kTextFaint, caption);
+  DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(18), at.y + px(32)), row_width_ - px(18), color::kTextFaint, caption);
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(52)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 
@@ -509,7 +519,7 @@ void DirectorUi::DrawLightPage() {
       if (item.locked) {
         Notify("Unlock the light first.", 2);
       } else if (!host_->View(&view)) {
-        Notify("Turn the free camera on first (F8).", 2);
+        Notify("Turn the free camera on first (" + FreeCamKey() + ").", 2);
       } else if (Item* edit = doc_->EditItem(item.id, item.light_camera ? "Detach light" : "Follow camera")) {
         // Preserve the state before the first key when moving between world and camera defaults.
         if (edit->keys.empty() || edit->keys.front() > 0) {
@@ -522,8 +532,14 @@ void DirectorUi::DrawLightPage() {
       }
     }
     NoteBox("light:here");
-    ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(38)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
+    ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(36)));
+    if (!item.light_camera) {
+      Note(fonts_.caption, button_at.x, button_at.y + px(36), row_width_,
+           "Drag the light's marker in the picture to move it in the scene.");
+      ImGui::Dummy(ImVec2(row_width_, px(4)));
+    } else {
+      ImGui::Dummy(ImVec2(row_width_, 0));
+    }
   }
 
   // At the playhead: on or off from here on, a key at the playhead (a new one, or the one there).

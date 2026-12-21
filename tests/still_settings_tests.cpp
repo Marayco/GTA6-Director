@@ -147,6 +147,11 @@ void KeptInTheSettingsFile() {
 }  // namespace
 
 int main() {
+  StillSettings single;
+  single.parts = 1;
+  const auto portrait = PlanStill(single, 1920, 1080, true);
+  CHECK(portrait.width == 603 && portrait.height == 1072);
+  CHECK(PlanStill(single, 1920, 1080).width == 1920);
   AStillStartsAtItsBest();
   PresetsSetTheFileAndTheDetail();
   ThePlanSaysWhatIsMade();

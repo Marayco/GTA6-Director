@@ -1373,6 +1373,16 @@ std::string CarCommand(const Tokens& t) {
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return VehiclesReply();
+  if (t[1] == "tune" && t.size() == 8) {
+    uint64_t v[6] = {};
+    for (int i = 0; i < 6; ++i)
+      if (!protocol::ParseU64(t[i+2], &v[i])) return protocol::Error("car tune <id> <grip> <style> <size> <interval> <colour>");
+    vehicles::Vehicle car;
+    if (!vehicles::Find(v[0], &car) || v[1]<45 || v[1]>150 || v[2]>2 || v[3]<25 || v[3]>200 ||
+        v[4]<100 || v[4]>1200 || v[5]>4) return protocol::Error("unknown car or invalid tuning");
+    vehicles::Tune(v[0], {int(v[1]), int(v[2]), int(v[3]), int(v[4]), int(v[5])}, v[2] != 0);
+    return VehiclesReply();
+  }
   // car items <id>: every mod item on it, as the game's own list has them, with the slot each goes in.
   if (t[1] == "items" && t.size() == 3) {
     uint64_t id = 0;
@@ -2130,6 +2140,10 @@ std::string FilmCommand(const Tokens& t) {
   float value = 0;
   if (verb == "key" && t.size() == 2) {
     if (!director::KeyHere(&error)) return protocol::Error(error);
+  } else if (verb == "rig" && (t.size() == 3 || t.size() == 4)) {
+    uint64_t subject = 0;
+    if (t.size() == 4 && !protocol::ParseU64(t[3], &subject)) return protocol::Error(usage);
+    if (!director::SetRig(t[2], static_cast<int>(subject), &error)) return protocol::Error(error);
   } else if (verb == "unkey" && t.size() == 2) {
     if (!director::UnkeyLast(&error)) return protocol::Error(error);
   } else if (verb == "unkey" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
@@ -2949,6 +2963,15 @@ std::string AnimCommand(const Tokens& t) {
         ask.flags = std::strtoull(t[++i].c_str(), nullptr, 16);
       } else if (t[i] == "flags2" && i + 1 < t.size()) {
         ask.flags2 = std::strtoull(t[++i].c_str(), nullptr, 16);
+      } else if (t[i] == "flags3" && i + 1 < t.size()) {
+        ask.flags3 = std::strtoull(t[++i].c_str(), nullptr, 16);
+      } else if (t[i] == "filter" && i + 1 < t.size()) {
+        ask.filter = static_cast<uint32_t>(std::strtoul(t[++i].c_str(), nullptr, 16));
+      } else if (t[i] == "upper") {
+        ask.flags2 |= clip_player::kSecondaryUpperFlags2;
+        ask.filter = clip_player::kUpperBodyFilter;
+        ask.blend_in = 0.18f;
+        ask.blend_out = clip_player::kUpperBodyBlendOut;
       } else if (t[i] == "time" && i + 1 < t.size()) {
         ask.time_ms = std::atoi(t[++i].c_str());
       } else if (t[i] == "anchor" && i + 2 < t.size()) {
@@ -3358,7 +3381,7 @@ std::string PlaceCommand(const Tokens& t) {
       index = order.front();
     }
     std::string error;
-    if (!travel::Go(places[static_cast<size_t>(index)], &error)) return protocol::Error(error);
+    if (!director::GoToPlace(places[static_cast<size_t>(index)], &error)) return protocol::Error(error);
     return Reply().Bool("ok", true).Raw("place", entry(index, 0)).Done();
   }
   if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error(usage);

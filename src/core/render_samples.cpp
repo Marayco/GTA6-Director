@@ -462,31 +462,64 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
   return true;
 }
 
-void GradePicture(const Grade& grade, unsigned frame, Picture16* picture) {
+void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait) {
   if (!picture || !GradeActive(grade) || picture->width == 0 || picture->height == 0) return;
   const uint32_t w = picture->width, h = picture->height;
   if (picture->rgb.size() != static_cast<size_t>(w) * h * 3) return;
   float k[kGradeFloats];
   GradeConstants(grade, w, h, frame, k);
+  const float ratio = portrait ? (static_cast<float>(w) / h) * (16.0f / 9.0f) : 1.0f;
+  const float scale_x = std::max(ratio, 1.0f), scale_y = std::max(1.0f / ratio, 1.0f);
+  const float fisheye = std::clamp(grade.fisheye, 0.0f, 1.0f);
+  const float fish_aspect = portrait ? (9.0f / 16.0f) : std::max(0.1f, static_cast<float>(w) / static_cast<float>(h));
   const std::vector<uint16_t> source = picture->rgb;
   OverRows(h, [&](uint32_t first, uint32_t last) {
+    const auto at = [&](uint32_t px, uint32_t py, int c) {
+      return source[(static_cast<size_t>(py) * w + px) * 3 + c] / 65535.0f;
+    };
+    const auto sample_uv = [&](float su, float sv, int c) {
+      const float fx = std::clamp(su * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
+      const float fy = std::clamp(sv * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
+      const uint32_t x0 = static_cast<uint32_t>(fx), y0 = static_cast<uint32_t>(fy);
+      const uint32_t x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+      const float tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
+      const float top = at(x0, y0, c) * (1.0f - tx) + at(x1, y0, c) * tx;
+      const float bot = at(x0, y1, c) * (1.0f - tx) + at(x1, y1, c) * tx;
+      return top * (1.0f - ty) + bot * ty;
+    };
     for (uint32_t y = first; y < last; ++y) {
       for (uint32_t x = 0; x < w; ++x) {
-        const auto at = [&](uint32_t px, uint32_t py, int c) {
-          return source[(static_cast<size_t>(py) * w + px) * 3 + c] / 65535.0f;
-        };
-        const uint32_t left = x > 0 ? x - 1 : 0, right = std::min(x + 1, w - 1);
-        const uint32_t above = y > 0 ? y - 1 : 0, below = std::min(y + 1, h - 1);
         const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
-        const float shade = 1.0f - k[4] * VignetteShade(u, v);
+        const float frame_u = (u - 0.5f) * scale_x + 0.5f;
+        const float frame_v = (v - 0.5f) * scale_y + 0.5f;
+        const float shade = 1.0f - k[4] * VignetteShade(frame_u, frame_v);
         float c[3];
-        for (int i = 0; i < 3; ++i) {
-          const float colour = at(x, y, i);
-          const float around = (at(left, y, i) + at(right, y, i) + at(x, above, i) + at(x, below, i)) * 0.25f;
-          float value = colour + (colour - around) * k[2];
-          value = std::clamp(value * k[0], 0.0f, 1.0f);
-          value = std::pow(std::max(value, 0.000001f), k[1]);
-          c[i] = value * shade;
+        if (fisheye > 0.001f) {
+          float wu = frame_u, wv = frame_v;
+          FisheyeWarp(frame_u, frame_v, fisheye, fish_aspect, &wu, &wv);
+          const float su = (wu - 0.5f) / scale_x + 0.5f;
+          const float sv = (wv - 0.5f) / scale_y + 0.5f;
+          const float du = 1.0f / static_cast<float>(w), dv = 1.0f / static_cast<float>(h);
+          for (int i = 0; i < 3; ++i) {
+            const float colour = sample_uv(su, sv, i);
+            const float around = (sample_uv(su - du, sv, i) + sample_uv(su + du, sv, i) +
+                                  sample_uv(su, sv - dv, i) + sample_uv(su, sv + dv, i)) * 0.25f;
+            float value = colour + (colour - around) * k[2];
+            value = std::clamp(value * k[0], 0.0f, 1.0f);
+            value = std::pow(std::max(value, 0.000001f), k[1]);
+            c[i] = value * shade;
+          }
+        } else {
+          const uint32_t left = x > 0 ? x - 1 : 0, right = std::min(x + 1, w - 1);
+          const uint32_t above = y > 0 ? y - 1 : 0, below = std::min(y + 1, h - 1);
+          for (int i = 0; i < 3; ++i) {
+            const float colour = at(x, y, i);
+            const float around = (at(left, y, i) + at(right, y, i) + at(x, above, i) + at(x, below, i)) * 0.25f;
+            float value = colour + (colour - around) * k[2];
+            value = std::clamp(value * k[0], 0.0f, 1.0f);
+            value = std::pow(std::max(value, 0.000001f), k[1]);
+            c[i] = value * shade;
+          }
         }
         if (k[5] > 0) {
           const float cx = (x + 0.5f) / k[6], cy = (y + 0.5f) / k[6];

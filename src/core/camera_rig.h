@@ -78,20 +78,24 @@ struct PlanSource {
   // Then moves him on by what is not the film's (in the game: a cue played by hand from the Actor
   // page). Returns true when it moved him.
   std::function<bool(int item, Placement* place)> carried;
+  // Where a vehicle is at `time` (frames at `fps`), from its baked DriveTrack (core/drive_plan.h).
+  // Returns true when a drive track places the vehicle at `time`; false falls back to its mark.
+  std::function<bool(int item, double time, Placement* out)> vehicle_at;
 };
 
-// Where the film has `actor` at `time` (frames at source.fps): his mark (or `unmarked`), turned by his
-// facing (or `facing`), then along his walks (StandAt), then on by his clips (TravelAlong), then by
-// `carried`. Unknown for an item that is no actor, or one that nothing places.
+// Where the film has `actor` (or a vehicle) at `time` (frames at source.fps): for an actor, his mark
+// (or `unmarked`), turned by his facing (or `facing`), then along his walks (StandAt), then on by his
+// clips (TravelAlong), then by `carried`; for a vehicle, `vehicle_at` (its DriveTrack) or its mark.
+// Unknown for an item that is neither actor nor vehicle, or one that nothing places.
 SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& source);
 
 // Where the subject is at a time (frames).
 using SubjectPlan = std::function<SubjectAt(double time)>;
-// The plan of the actor `subject` of `shot` (none when it is not one of its actors).
+// The plan of the actor or vehicle `subject` of `shot` (none when it is neither).
 SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source);
 
-// A camera's actor in its shot: the actor its rig uses, or null when it has no rig, no subject, or
-// the subject is not an actor of the shot.
+// A camera's actor or vehicle in its shot: the subject its rig uses, or null when it has no rig, no
+// subject, or the subject is neither an actor nor a vehicle of the shot.
 const Item* RigSubject(const Shot& shot, const Item& camera);
 
 // What `camera` sees at `time` (frames at `fps`): its own path for Own, or for a rig whose subject the

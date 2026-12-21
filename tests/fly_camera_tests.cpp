@@ -338,6 +338,101 @@ void TestAMoveAloneKeepsTheAnglesUnlessItGivesThem() {
   CHECK(Near(taken.pose.position[0], 4) && Near(taken.pose.yaw, 0.1f) && !taken.placed);
 }
 
+void TestHumanizedRollEasesInCoastsOutAndLevelsSmoothly() {
+  RollMotion motion;
+  float roll = 0.0f;
+  const float rate = 0.7853981634f;
+  const float dt = 1.0f / 60.0f;
+  // Ease-in: first frame moves gently, well below full constant speed.
+  const float first = motion.Step(roll, 1.0f, false, dt, rate);
+  CHECK(first > 0.0f && first < rate * dt * 0.25f);
+  roll = first;
+  // Holding builds smoothly toward steady cruise speed.
+  float prev_step = first;
+  for (int i = 0; i < 30; ++i) {
+    const float next = motion.Step(roll, 1.0f, false, dt, rate);
+    const float step = next - roll;
+    CHECK(step >= prev_step - 1e-5f && step <= rate * dt + 1e-5f);
+    prev_step = step;
+    roll = next;
+  }
+  CHECK(motion.velocity > rate * 0.9f);
+  // Release: coasts smoothly to rest without reversing or jumping.
+  const float at_release = roll;
+  for (int i = 0; i < 60; ++i) {
+    const float next = motion.Step(roll, 0.0f, false, dt, rate);
+    CHECK(next >= roll - 1e-6f);
+    roll = next;
+  }
+  CHECK(roll > at_release + 0.03f && roll < at_release + 0.12f);
+  CHECK(motion.velocity == 0.0f);
+  // Leveling: eases back to 0 smoothly instead of snapping in one frame.
+  const float first_level = motion.Step(roll, 0.0f, true, dt, rate);
+  CHECK(first_level < roll && first_level > roll * 0.8f);
+  roll = first_level;
+  for (int i = 0; i < 120; ++i) roll = motion.Step(roll, 0.0f, false, dt, rate);
+  CHECK(Near(roll, 0.0f, 1e-3f) && !motion.leveling);
+  // Framerate independence: 30fps and 120fps coast to the same angle.
+  RollMotion m30, m120;
+  float r30 = 0.0f, r120 = 0.0f;
+  for (int i = 0; i < 15; ++i) r30 = m30.Step(r30, 1.0f, false, 1.0f / 30.0f, rate);
+  for (int i = 0; i < 30; ++i) r30 = m30.Step(r30, 0.0f, false, 1.0f / 30.0f, rate);
+  for (int i = 0; i < 60; ++i) r120 = m120.Step(r120, 1.0f, false, 1.0f / 120.0f, rate);
+  for (int i = 0; i < 120; ++i) r120 = m120.Step(r120, 0.0f, false, 1.0f / 120.0f, rate);
+  CHECK(Near(r30, r120, 5e-3f));
+}
+
+void TestHumanizedMouseLookSmoothsFlicksAndWrapsCleanly() {
+  LookMotion look;
+  float yaw = 3.1f, pitch = 0.0f;  // near +pi seam
+  const float dt = 1.0f / 60.0f;
+  const float rpc = 0.0022f;
+  const float limit = 1.553f;
+  const float rate = 12.5f;
+  // Sharp 1-frame mouse flick to the left (-200 counts -> +0.44 rad across +pi into -pi) and up (+100 counts -> +0.22 rad).
+  look.Step(&yaw, &pitch, -200.0f, 100.0f, dt, rpc, limit, rate);
+  // First frame moves only a small fraction of the flick (smooth ease-in, no sudden snap).
+  CHECK(pitch > 0.0f && pitch < 0.02f);
+  float prev_pitch = pitch;
+  for (int i = 0; i < 60; ++i) {
+    look.Step(&yaw, &pitch, 0.0f, 0.0f, dt, rpc, limit, rate);
+    // Critically damped: never overshoots target pitch (0.22 rad) and moves monotonically.
+    CHECK(pitch >= prev_pitch - 1e-6f && pitch <= 0.22f + 1e-4f);
+    // Yaw stays near +/-pi across the wrap seam, never swinging through 0.
+    CHECK(std::fabs(yaw) > 2.5f);
+    prev_pitch = pitch;
+  }
+  CHECK(Near(pitch, 0.22f, 2e-3f));
+  CHECK(Near(std::remainder(yaw - (3.1f + 0.44f), 6.28318530718f), 0.0f, 2e-3f));
+}
+
+void TestHumanizedWalkInertiaEasesInAndPlantsSmoothly() {
+  WalkMotion walk;
+  FlyPose pose;
+  FlyInput fwd;
+  fwd.forward = 1.0f;
+  const float dt = 1.0f / 60.0f;
+  const float speed = 1.4f;
+  // First step accelerates gently instead of snapping to full 1.4 m/s.
+  const float frac1 = walk.Step(&pose, fwd, dt, speed);
+  CHECK(frac1 > 0.05f && frac1 < 0.25f);
+  CHECK(pose.position[2] < 0.0f && std::fabs(pose.position[2]) < speed * dt * 0.25f);
+  // Holding builds up smoothly toward full stride speed.
+  for (int i = 0; i < 40; ++i) walk.Step(&pose, fwd, dt, speed);
+  const float cruise = walk.Step(&pose, fwd, dt, speed);
+  CHECK(cruise > 0.95f);
+  // Release plants smoothly to rest without reversing.
+  const float z_release = pose.position[2];
+  FlyInput idle;
+  for (int i = 0; i < 60; ++i) {
+    const float prev_z = pose.position[2];
+    walk.Step(&pose, idle, dt, speed);
+    CHECK(pose.position[2] <= prev_z + 1e-6f);
+  }
+  CHECK(pose.position[2] < z_release - 0.05f && pose.position[2] > z_release - 0.25f);
+  CHECK(walk.vz == 0.0f && walk.vx == 0.0f);
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +450,9 @@ int main() {
   TestRollTipsTheHorizonAndLeavesTheViewDirectionAlone();
   TestARolledViewSurvivesARoundTrip();
   TestTheRollKeysTurnAtTheirRateAndLevelPutsItBack();
+  TestHumanizedRollEasesInCoastsOutAndLevelsSmoothly();
+  TestHumanizedMouseLookSmoothsFlicksAndWrapsCleanly();
+  TestHumanizedWalkInertiaEasesInAndPlantsSmoothly();
   TestFlyingGoesTheSameWayHoweverTheCameraIsRolled();
   TestTheSpeedKeysStepTheSpeed();
   TestTheWheelZooms();

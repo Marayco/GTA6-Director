@@ -49,6 +49,9 @@ constexpr Choice kQualities[] = {
 const std::vector<DropdownOption> kSizes = {
     {720, "1280 x 720", "HD"}, {1080, "1920 x 1080", "Full HD"},
     {1440, "2560 x 1440", "QHD"}, {2160, "3840 x 2160", "4K UHD"}, {-1, "Custom", "Width and height"}};
+const std::vector<DropdownOption> kPortraitSizes = {
+    {720, "720 x 1280", "HD"}, {1080, "1080 x 1920", "Full HD"},
+    {1440, "1440 x 2560", "QHD"}, {2160, "2160 x 3840", "4K UHD"}, {-1, "Custom", "9:16 dimensions"}};
 int StandardHeight(int w, int h) {
   for (int height : kExportHeights) if (height == h && w == h * 16 / 9) return h;
   return -1;
@@ -64,6 +67,11 @@ float ValueOf(ExportRange range) {
 }  // namespace
 
 void DirectorUi::OpenExportDialog() {
+  if (phone_take_.active()) {
+    doc_->Stop();  // the next editor frame finishes the take before opening export
+    return;
+  }
+  if (phone_take_.armed()) phone_take_.Cancel();
   const VideoNow video = host_->VideoState();
   if (!video.can) {
     Notify("A video cannot be made here yet.", 2);
@@ -75,8 +83,11 @@ void DirectorUi::OpenExportDialog() {
     return;
   }
   custom_size_ = settings_.video.width > 0 && StandardHeight(settings_.video.width, settings_.video.height) < 0;
+  transpose_custom_size_ = settings_.video.width >= settings_.video.height;
   const int fps = settings_.video.fps;
   custom_rate_ = fps != 0 && fps != 24 && fps != 25 && fps != 30 && fps != 50 && fps != 60 && fps != 120 && fps != 240;
+  const Item* camera = Camera();
+  export_phone_range_ = camera && camera->phone_seed > 0 && IsPlayerView(*camera);
   export_open_ = true;
   export_focus_ = true;
 }
@@ -87,6 +98,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
   if (const Item* camera = Camera()) {
+    source.portrait = camera->phone_portrait;
     source.camera_keys = camera->keys;
     // A player view goes from its first moment to its last.
     if (int first = 0, last = 0; IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
@@ -104,6 +116,7 @@ void DirectorUi::DrawExportDialog() {
     return;
   }
   ExportSettings chosen = settings_.video;
+  if (export_phone_range_) chosen.range = ExportRange::CameraKeys;
   const ExportSource source = ExportSourceNow();
   if (chosen.width == 0) {
     if (chosen.height <= 0) chosen.height = 1080;
@@ -117,7 +130,7 @@ void DirectorUi::DrawExportDialog() {
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
   static bool advanced = false;
-  const int rows = 6 + (video.hides_interface ? 1 : 0) + (video.passes ? 2 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 1 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
+  const int rows = 6 + (video.hides_interface ? 1 : 0) + (video.passes ? 2 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
   const float strip = px(46);
   const float width = px(520);
   const float blast_extra = blasted ? px(34) : 0.0f;
@@ -139,8 +152,12 @@ void DirectorUi::DrawExportDialog() {
     // would start at its very edge (regression, 2026-12-08: every row under the first fell off it).
     const auto row = [&] { ImGui::SetCursorScreenPos(ImVec2(content.x, ImGui::GetCursorScreenPos().y)); };
 
-    const int range = ChoiceField("Range", kRanges, 3, ValueOf(chosen.range));
+    constexpr Choice phone_ranges[] = {{0, "Phone take", "Just the recorded camera movement"}, kRanges[1], kRanges[2]};
+    const Item* active_camera = Camera();
+    const bool phone = active_camera && active_camera->phone_seed > 0 && IsPlayerView(*active_camera);
+    const int range = ChoiceField("Range", phone ? phone_ranges : kRanges, 3, ValueOf(chosen.range));
     if (range >= 0) {
+      export_phone_range_ = phone && range == 0;
       chosen.range = RangeOf(kRanges[range].value);
       // A stretch of one's own starts as the camera's path, or the whole film without one.
       if (chosen.range == ExportRange::Custom && chosen.out <= chosen.in) {
@@ -166,21 +183,30 @@ void DirectorUi::DrawExportDialog() {
 
     row();
     int resolution = custom_size_ ? -1 : StandardHeight(chosen.width, chosen.height);
-    if (DropdownField("resolution", "Resolution", kSizes, resolution, "Output dimensions in pixels", &resolution)) {
+    if (DropdownField("resolution", "Resolution", source.portrait ? kPortraitSizes : kSizes, resolution,
+                      source.portrait ? "Vertical phone video (9:16)" : "Output dimensions in pixels", &resolution)) {
       custom_size_ = resolution < 0;
-      if (!custom_size_) { chosen.height = resolution; chosen.width = resolution * 16 / 9; }
+      if (!custom_size_) {
+        chosen.height = resolution;
+        chosen.width = resolution * 16 / 9;
+        transpose_custom_size_ = true;
+      }
     }
     if (custom_size_) {
       row();
+      const ImVec2 at = ImGui::GetCursorScreenPos();
       RowLabel("Width / height");
       const float half = (row_width_ * (1 - label_share_) - px(12)) / 2;
       ImGui::SetNextItemWidth(half);
-      ImGui::InputInt("##width", &chosen.width, 0, 0);
+      const bool transpose = source.portrait && transpose_custom_size_;
+      ImGui::InputInt("##width", transpose ? &chosen.height : &chosen.width, 0, 0);
       ImGui::SameLine(0, px(12));
       ImGui::SetNextItemWidth(half);
-      ImGui::InputInt("##height", &chosen.height, 0, 0);
+      ImGui::InputInt("##height", transpose ? &chosen.width : &chosen.height, 0, 0);
       chosen.width = std::clamp(chosen.width, 1, 99999);
       chosen.height = std::clamp(chosen.height, 1, 99999);
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+      ImGui::Dummy(ImVec2(row_width_, 0));
     }
     row();
     std::vector<DropdownOption> rates{{0, "Match timeline (" + std::to_string(source.film_fps) + " fps)", ""}};
@@ -194,8 +220,12 @@ void DirectorUi::DrawExportDialog() {
     }
     if (custom_rate_) {
       row();
+      const ImVec2 at = ImGui::GetCursorScreenPos();
       RowLabel("FPS");
+      ImGui::SetNextItemWidth(row_width_ * (1 - label_share_));
       if (ImGui::InputInt("##fps", &chosen.fps, 0, 0)) chosen.fps = std::clamp(chosen.fps, 1, 240);
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+      ImGui::Dummy(ImVec2(row_width_, 0));
     }
     chosen.supersample = 1.0f;
     if (video.finer) {
@@ -225,6 +255,12 @@ void DirectorUi::DrawExportDialog() {
       row();
       const int quality = ChoiceField("Quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
       if (quality >= 0) chosen.quality = static_cast<ExportQuality>(quality);
+      row();
+      ToggleField("Game audio", &chosen.game_audio);
+      if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
+                                     ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
+        Tooltip("Records real-time game audio in an extra pass and muxes it into the MP4", {});
+      }
     }
     // What this host cannot do is not offered.
     if (video.hides_interface) {
@@ -260,6 +296,9 @@ void DirectorUi::DrawExportDialog() {
       y += px(34);
     }
     std::string line = ExportSummary(plan);
+    if (!plan.ok && chosen.range == ExportRange::CameraKeys && source.camera_keys.size() < 2) {
+      line += " — or switch Range to Whole film.";
+    }
     if (plan.ok && mp4) {
       const auto bitrate = VideoBitrate(plan.width, plan.height, static_cast<uint32_t>(plan.fps), static_cast<int>(chosen.quality));
       line += "  /  " + std::to_string((bitrate + 500000u) / 1000000u) + " Mbps";
@@ -278,6 +317,7 @@ void DirectorUi::DrawExportDialog() {
     }
   }
   EndPopOut();
+  if (export_phone_range_) chosen.range = settings_.video.range;
   if (chosen != settings_.video) {
     Settings next = settings_;
     next.video = chosen;
@@ -295,6 +335,7 @@ void DirectorUi::StartExport() {
   const VideoNow video = host_->VideoState();
   if (!video.can || video.busy) return;
   ExportSettings settings = settings_.video;
+  if (export_phone_range_) settings.range = ExportRange::CameraKeys;
   if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
   if (!video.finer) {
     settings.samples = 1;

@@ -75,7 +75,16 @@ void Stop();
 State Get();
 // The pose of the picture being presented: given to the game SeenLag() presented frames ago (the game draws a
 // frame while its scripts make the next). The editor draws its marks over the picture with it.
-State Seen();
+State Seen(bool without_phone = false);
+// Called by the film tick on the flight thread before the camera step.
+// Negative stride selects live movement, including while recording a phone take.
+void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, bool phone, float rattle = 0.0f);
+// Reported by vehicles on the script thread when exhaust flames pop or tires burn out nearby.
+void PulseExhaust(const float position[3], float strength, double scene_seconds);
+void ReportBurnout(const float position[3], float slip_strength);
+// Current distance-attenuated exhaust flash pulse (0..1) and nearby burnout intensity (0..1)
+// at the camera, for phone auto-focus and auto-exposure breathing.
+void OpticsStimulus(float* flash_pulse, float* smoke_near);
 void SetSeenLag(int frames);   // 0..8; 0 is the newest pose
 int SeenLag();
 // The camera turns at a steady rate for a while (a test of the lag above; `fly sweep`).

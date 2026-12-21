@@ -1,4 +1,5 @@
 #pragma once
+#include "core/wheel_sample.h"
 
 // How an actor's walks (core/walk.h) go: how long each lasts, where he is along it at any moment,
 // and what to ask of the game while the film plays. Nothing here knows the game.
@@ -156,6 +157,8 @@ struct BodySample {
   float pitch = 0;   // a vehicle's (BodyKey::pitch, roll)
   float roll = 0;
   bool jumping = false;   // a person's: in a jump at that moment (the game's IS_PED_JUMPING)
+  bool burnout = false;
+  WheelSample wheels{};   // vehicle state sampled before pose compression
   bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by

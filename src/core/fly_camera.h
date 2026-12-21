@@ -37,6 +37,45 @@ struct FlyTuning {
   float roll_rate = 0.7853981634f;   // radians a second: 45 degrees
 };
 
+// Smooth, weighted camera roll for Z/C keys and level-out: eases into speed on press,
+// coasts softly to rest on release, reverses through zero without a snap, and eases
+// back to level when requested.
+struct RollMotion {
+  float velocity = 0;
+  bool leveling = false;
+
+  float Step(float roll, float input_roll, bool level, float seconds, float rate = 0.7853981634f);
+  void Reset() {
+    velocity = 0;
+    leveling = false;
+  }
+};
+
+// Smooth, weighted mouse look (yaw & pitch): turns raw mouse flicks and polling steps into
+// continuous human wrist/head motion via a framerate-independent critically damped spring.
+struct LookMotion {
+  bool active = false;
+  float target_yaw = 0, target_pitch = 0;
+  float vel_yaw = 0, vel_pitch = 0;
+
+  void Step(float* yaw, float* pitch, float turn_counts, float look_up_counts, float seconds,
+            float radians_per_count, float pitch_limit, float rate);
+  void Reset() {
+    active = false;
+    vel_yaw = 0;
+    vel_pitch = 0;
+  }
+};
+
+// Smooth, weighted WASD stepping for Phone mode: eases up to stride speed on press
+// and plants softly on release, returning the horizontal speed fraction (0..1) for gait.
+struct WalkMotion {
+  float vx = 0, vy = 0, vz = 0;
+
+  float Step(FlyPose* pose, const FlyInput& input, float seconds, float speed);
+  void Reset() { vx = vy = vz = 0; }
+};
+
 FlyPose ReadFlyMatrix(const float matrix[16]);
 void WriteFlyMatrix(const FlyPose& pose, float matrix[16]);
 FlyPose StepFly(const FlyPose& pose, const FlyInput& input, float seconds, const FlyTuning& tuning);

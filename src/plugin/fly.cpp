@@ -12,6 +12,7 @@
 
 #include "core/camera_path.h"
 #include "core/fly_camera.h"
+#include "core/handheld.h"
 #include "core/flight_keys.h"
 #include "core/keymap.h"
 #include "core/seen_pose.h"
@@ -147,6 +148,15 @@ void AddTo(std::atomic<float>& total, float amount) {
 // came in through them (the keys held, the mouse's way, the wheel, the presses) is written there
 // and taken by the step on the game's script thread, both under g_input. The pose is the step's.
 struct Session {
+  PhoneLensMotion zoom;
+  RollMotion roll;
+  LookMotion look;
+  WalkMotion walk;
+  double walk_time = 0;
+  float walk_mix = 0;
+  bool floor_known = false;
+  float floor_y = 0;
+  FlyPose shown;
   float fov = 0;
   HWND window = nullptr;
   bool input = false;                  // the raw mouse and keyboard were taken (the host's are in g_host)
@@ -379,13 +389,46 @@ void ReturnInput(Session* session) {
 // The poses the flight gave the game, each with the count of frames presented when it was given: the editor's
 // marks in the picture are drawn with the one the picture was drawn from (Seen; core/seen_pose.h). Under
 // g_state_mutex.
-PoseHistory<State> g_given;
+struct Presented {
+  State base;
+  FlyPose shown;
+};
+PoseHistory<Presented> g_given;
+FlyPose g_shown;
+// Script thread only. The unshifted session pose remains the basis for
+// navigation, keys, and the next export sample.
+struct Phone {
+  float pace = 0;
+  uint32_t seed = 0;
+  double time = 0;
+  float stride = -1;
+  bool phone = false;
+  float rattle = 0;
+};
+Phone g_phone;
+
+struct ExhaustPulse {
+  float position[3] = {};
+  float strength = 0;
+  double time = -10.0;
+  uint32_t seed = 0;
+};
+constexpr int kMaxPulses = 8;
+ExhaustPulse g_pulses[kMaxPulses];
+int g_pulse_next = 0;
+uint32_t g_pulse_seq = 0;
+float g_burnout_pos[3] = {};
+float g_burnout_slip = 0.0f;
+uint64_t g_burnout_tick = 0;
+uint64_t g_fly_tick = 0;
+float g_last_flash_stimulus = 0.0f;
+float g_last_smoke_stimulus = 0.0f;
 std::atomic<int> g_seen_lag{kPictureLagFrames};
 // A sweep asked for by command (`fly sweep`): the camera turns at a steady rate, to measure the lag above.
 std::atomic<float> g_sweep_rate{0};      // radians a second
 std::atomic<ULONGLONG> g_sweep_until{0};
 
-void Publish(const Session& session, bool flying) {
+void Publish(const Session& session, bool flying, bool stepped = false) {
   std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.flying = flying;
   g_state.input = session.input;
@@ -399,7 +442,8 @@ void Publish(const Session& session, bool flying) {
   g_state.mouse_events = session.mouse_events;
   g_state.key_events = session.key_events;
   g_state.restored = g_host_count.load();
-  g_given.Push(overlay::PresentCount(), g_state);
+  g_shown = stepped ? session.shown : session.pose;
+  g_given.Push(overlay::PresentCount(), {g_state, g_shown});
 }
 
 // The flight under way, for the step on the game's script thread: set by the input thread once it
@@ -431,6 +475,11 @@ void Step(Session* session, float seconds) {
       asked.place_order = g_place_asked;
       const FlyTaken taken = TakeAsked(session->pose, asked);
       session->pose = taken.pose;
+      if (taken.placed || asked.move_angles) {
+        session->roll.Reset();
+        session->look.Reset();
+      }
+      if (taken.placed || asked.move) session->walk.Reset();
       if (taken.placed) {
         path_fov = taken.fov;
         on_path = true;
@@ -517,6 +566,7 @@ void Step(Session* session, float seconds) {
   // The field of view is the flight's own: the wheel, a command or the film changes it.
   {
     const float asked = g_fov_request.exchange(kNoRequest);
+    if (on_path || !g_phone.phone) session->zoom = {};
     float wanted = session->fov;
     if (on_path) {
       // A field of view asked for after the place was (SetFov) is the newer word.
@@ -527,26 +577,131 @@ void Step(Session* session, float seconds) {
       }
     } else {
       if (asked != kNoRequest) wanted = StepFlyFov(asked, 0);
-      if (wheel != 0) wanted = StepFlyFov(wanted, wheel);
+      if (g_phone.phone) {
+        if (asked != kNoRequest) session->zoom.target = std::clamp(PhoneZoom(wanted), .5f, 8.f);
+        wanted = session->zoom.Step(session->fov, wheel, seconds);
+      } else if (wheel != 0) {
+        wanted = StepFlyFov(wanted, wheel);
+      }
     }
     session->fov = wanted;
   }
 
   if (!on_path && GetTickCount64() < g_sweep_until.load(std::memory_order_relaxed)) {
     session->pose.yaw += g_sweep_rate.load(std::memory_order_relaxed) * seconds;
+    session->look.Reset();
   }
   if (!on_path) {
+    const float previous_y = session->pose.position[1];
     FlyTuning tuning;
     tuning.speed = g_speed.load();
     tuning.radians_per_count *= FlyLookScale(session->fov);
-    session->pose = StepFly(session->pose, input, seconds, tuning);
+    const float roll_input = input.roll;
+    const bool level_input = input.level;
+    const float turn_input = input.turn;
+    const float look_up_input = input.look_up;
+    input.roll = 0;
+    input.level = false;
+    input.turn = 0;
+    input.look_up = 0;
+    // Smooth mouse look first so WASD moves along the smoothed heading.
+    const float look_rate = g_phone.phone ? 12.5f : 18.0f;
+    session->look.Step(&session->pose.yaw, &session->pose.pitch, turn_input, look_up_input, seconds,
+                       tuning.radians_per_count, tuning.pitch_limit, look_rate);
+    if (g_phone.pace > 0) {
+      session->walk_mix = session->walk.Step(&session->pose, input, seconds, 1.4f * g_phone.pace);
+    } else {
+      session->walk.Reset();
+      session->pose = StepFly(session->pose, input, seconds, tuning);
+    }
+    session->pose.roll = session->roll.Step(session->pose.roll, roll_input, level_input, seconds, tuning.roll_rate);
+    if (g_phone.phone) {
+      // Probe locally so a garage roof or bridge above us is not the floor.
+      float floor = 0;
+      if (game::Ground(session->pose.position, &floor, previous_y + 0.65f)) {
+        session->floor_y = floor;
+        session->floor_known = true;
+      }
+      const float limit = session->floor_known ? session->floor_y + 0.32f : previous_y;
+      session->pose.position[1] = std::max(session->pose.position[1], limit);
+    } else {
+      session->floor_known = false;
+    }
+  } else {
+    session->roll.Reset();
+    session->look.Reset();
+    session->walk.Reset();
+    session->floor_known = false;
   }
 
+  session->shown = session->pose;
+  if (g_phone.pace > 0) {
+    float stride = g_phone.stride;
+    double time = g_phone.time;
+    if (stride < 0) {
+      if (session->walk_mix < 0.01f) session->walk_time = time;
+      session->walk_time += seconds;
+      time = session->walk_time;
+      stride = session->walk_mix;
+    } else {
+      session->walk_mix = 0;
+    }
+    HandheldMove move = PhoneWalkAt(time, g_phone.pace, g_phone.seed, stride);
+    const auto grip = PhoneGripAt(g_phone.time, session->fov, g_phone.seed, stride);
+    move.yaw += grip.yaw;
+    move.pitch += grip.pitch;
+    move.roll += grip.roll;
+    session->shown = WithHandheld(session->pose, move);
+  } else {
+    session->walk_mix = 0;
+  }
+  // Exhaust pop shockwave & burnout rumble (distance-attenuated at the camera).
+  ++g_fly_tick;
+  {
+    const double now = g_phone.time;
+    const bool burnout_fresh = g_burnout_slip > 0.01f && g_fly_tick <= g_burnout_tick + 2;
+    float flash_stim = 0.0f;
+    HandheldMove shock;
+    for (const auto& pulse : g_pulses) {
+      if (!(pulse.strength > 0.0f)) continue;
+      const double age = now - pulse.time;
+      if (age < 0.0 || age >= 0.34) continue;
+      const float falloff = AcousticFalloff(session->shown.position, pulse.position);
+      if (age < 0.20) {
+        const float env = std::exp(-12.0f * static_cast<float>(age));
+        flash_stim = std::max(flash_stim, std::clamp(pulse.strength * falloff * env * 1.4f, 0.0f, 1.0f));
+      }
+      if (g_phone.rattle > 0.001f) {
+        const HandheldMove m = ShockwaveAt(age, session->shown.position, pulse.position, pulse.strength, g_phone.rattle,
+                                           pulse.seed);
+        shock.yaw += m.yaw;
+        shock.pitch += m.pitch;
+        shock.roll += m.roll;
+        for (int i = 0; i < 3; ++i) shock.position[i] += m.position[i];
+      }
+    }
+    float smoke_stim = 0.0f;
+    if (burnout_fresh) {
+      const float falloff = AcousticFalloff(session->shown.position, g_burnout_pos);
+      smoke_stim = std::clamp(g_burnout_slip * falloff * 1.3f, 0.0f, 1.0f);
+      if (g_phone.rattle > 0.001f) {
+        const HandheldMove r = BurnoutRumbleAt(now, session->shown.position, g_burnout_pos, g_burnout_slip,
+                                               g_phone.rattle, g_phone.seed);
+        shock.yaw += r.yaw;
+        shock.pitch += r.pitch;
+        shock.roll += r.roll;
+        for (int i = 0; i < 3; ++i) shock.position[i] += r.position[i];
+      }
+    }
+    g_last_flash_stimulus = flash_stim;
+    g_last_smoke_stimulus = smoke_stim;
+    if (g_phone.rattle > 0.001f) session->shown = WithHandheld(session->shown, shock);
+  }
   game::View view;
-  for (int i = 0; i < 3; ++i) view.position[i] = session->pose.position[i];
-  view.yaw = session->pose.yaw;
-  view.pitch = session->pose.pitch;
-  view.roll = session->pose.roll;
+  for (int i = 0; i < 3; ++i) view.position[i] = session->shown.position[i];
+  view.yaw = session->shown.yaw;
+  view.pitch = session->shown.pitch;
+  view.roll = session->shown.roll;
   view.fov = session->fov;
   game::camera::Set(view);
   game::camera::KeepUp(view);
@@ -563,7 +718,7 @@ void FrameStep(float seconds) {
   if (!g_session) return;
   if (const Tick tick = g_tick.load(std::memory_order_acquire)) tick(seconds);
   Step(g_session, seconds);
-  Publish(*g_session, true);
+  Publish(*g_session, true, true);
   g_steps.fetch_add(1);
 }
 
@@ -749,17 +904,44 @@ void Stop() {
   StopInput();
 }
 
-State Seen() {
+void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, bool phone, float rattle) {
+  g_phone = {pace, seed, film_seconds, stride, phone, std::clamp(rattle, 0.0f, 1.0f)};
+}
+
+void PulseExhaust(const float position[3], float strength, double scene_seconds) {
+  ExhaustPulse& p = g_pulses[g_pulse_next];
+  g_pulse_next = (g_pulse_next + 1) % kMaxPulses;
+  for (int i = 0; i < 3; ++i) p.position[i] = position[i];
+  p.strength = std::clamp(strength, 0.0f, 1.5f);
+  p.time = scene_seconds;
+  p.seed = ++g_pulse_seq;
+}
+
+void ReportBurnout(const float position[3], float slip_strength) {
+  if (!(slip_strength > 0.01f)) return;
+  if (g_fly_tick > g_burnout_tick + 1 || slip_strength >= g_burnout_slip) {
+    for (int i = 0; i < 3; ++i) g_burnout_pos[i] = position[i];
+    g_burnout_slip = std::clamp(slip_strength, 0.0f, 1.0f);
+    g_burnout_tick = g_fly_tick;
+  }
+}
+
+void OpticsStimulus(float* flash_pulse, float* smoke_near) {
+  if (flash_pulse) *flash_pulse = g_last_flash_stimulus;
+  if (smoke_near) *smoke_near = g_last_smoke_stimulus;
+}
+
+State Seen(bool without_phone) {
   State state = Get();
   std::lock_guard<std::mutex> lock(g_state_mutex);
   const uint64_t lag = static_cast<uint64_t>(std::max(0, g_seen_lag.load(std::memory_order_relaxed)));
-  State given;
-  if (lag == 0 || !g_given.Seen(overlay::PresentCount(), lag, &given)) return state;
-  for (int i = 0; i < 3; ++i) state.position[i] = given.position[i];
-  state.yaw = given.yaw;
-  state.pitch = given.pitch;
-  state.roll = given.roll;
-  state.fov = given.fov;
+  Presented given{g_state, g_shown};
+  if (lag > 0) g_given.Seen(overlay::PresentCount(), lag, &given);
+  for (int i = 0; i < 3; ++i) state.position[i] = without_phone ? given.base.position[i] : given.shown.position[i];
+  state.yaw = without_phone ? given.base.yaw : given.shown.yaw;
+  state.pitch = without_phone ? given.base.pitch : given.shown.pitch;
+  state.roll = without_phone ? given.base.roll : given.shown.roll;
+  state.fov = given.base.fov;
   return state;
 }
 

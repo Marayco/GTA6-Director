@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "core/grade.h"
+#include "core/tire_smoke.h"
 
 namespace gta6d::overlay {
 
@@ -92,7 +93,7 @@ uint64_t PresentCount();
 // The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before
 // the editor is drawn over it and before a still or a video takes it. One that changes nothing costs
 // nothing. From any thread.
-void SetGrade(const Grade& grade);
+void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key);
 struct GradeNow {
   Grade grade;
   bool active = false;       // it changes the picture

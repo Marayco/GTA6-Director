@@ -146,6 +146,7 @@ bool Play(const natives::Entity& ped, const ClipAsk& ask, std::string* why) {
   std::memcpy(d + 0x0C, &ask.rate, 4);
   const float one = 1.0f;
   std::memcpy(d + 0x10, &one, 4);
+  if (ask.filter) std::memcpy(d + 0x14, &ask.filter, 4);
   std::memcpy(d + 0x18, &ask.blend_in, 4);
   std::memcpy(d + 0x1C, &ask.blend_out, 4);
   std::memcpy(d + 0x20, &ask.time_ms, 4);

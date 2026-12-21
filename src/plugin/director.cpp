@@ -24,6 +24,7 @@
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
 #include "core/camera_path.h"
+#include "core/camera_rig.h"
 #include "core/camera_track.h"
 #include "core/car_perch.h"
 #include "core/climbs.h"
@@ -33,6 +34,7 @@
 #include "core/dress.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
+#include "core/tire_smoke.h"
 #include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/film.h"
@@ -59,6 +61,7 @@
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
 #include "core/video_writer.h"
+#include "plugin/game_audio.h"
 #include "core/grade.h"
 #include "core/held_moment.h"
 #include "core/own_light.h"
@@ -80,6 +83,7 @@
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
+#include "plugin/heat.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -401,11 +405,14 @@ natives::Entity g_hidden_ped;
 // loading the whole while (2026-12-16). As Kerosene's Never Wanted (src/player.cpp): the game's cap of stars at 0
 // and any stars cleared; the cap the game had goes back when the camera goes off, so a recording is played with
 // the police as the game has them. Below 0: not held.
-constexpr uint64_t kGetPlayerWantedLevel = 0xF6740262543ACD06ull;   // (player ped)
-constexpr uint64_t kClearPlayerWantedLevel = 0x6D738559B1B46693ull; // (player ped)
-constexpr uint64_t kGetMaxWantedLevel = 0x1D4867B52FB3052Eull;      // ()
-constexpr uint64_t kSetMaxWantedLevel = 0x11DC91E6D75B42D3ull;      // (stars)
+constexpr uint64_t kGetPlayerWantedLevel = 0xF6740262543ACD06ull;       // (player ped)
+constexpr uint64_t kClearPlayerWantedLevel = 0x6D738559B1B46693ull;     // (player ped)
+constexpr uint64_t kGetMaxWantedLevel = 0x1D4867B52FB3052Eull;          // ()
+constexpr uint64_t kSetMaxWantedLevel = 0x11DC91E6D75B42D3ull;          // (stars)
+constexpr uint64_t kSetDisablePlayerWantedLevel = 0xC6E004E4798B2EC7ull;// (player ped, bool)
 int g_wanted_cap = -1;
+uint64_t g_heat_cleared_seen = 0;
+std::atomic<ULONGLONG> g_exhaust_until{0};
 
 // The World page's sky. The time of day is the game's clock: read every frame, set when the page
 // asks (g_hour_wish, below 0 for nothing asked), and stopped when the page says so. The weather is
@@ -417,6 +424,9 @@ bool g_clock_stopped = false;            // what the game was last told
 int g_weather = -1;
 int g_weather_told = -1;
 uint32_t g_weather_before = 0;           // the game's own weather when the director first set one
+float g_wetness = 0.0f;                  // 0..1: road puddles/wetness (MISC::SET_RAIN)
+float g_wetness_told = -1.0f;
+PhoneBreathe g_phone_breathe;
 
 // The Look page's depth of field: the script camera's lens (game::camera::Lens). The film's keys and
 // its auto-focus go over what the page has, and turn the lens on (KeepLens).
@@ -596,6 +606,7 @@ struct Lease {
   PerformanceTell perf;
   double perf_world_ms = 0;
   int perf_tells = 0;
+  bool perf_upper = false;
   std::string perf_hand;
   double perf_hand_ms = -1;
   int preview_frame = -1;
@@ -688,6 +699,16 @@ int CabinSeatsKnown(const std::string& model) {
   const auto known = g_cabin_seats.find(model);
   return known == g_cabin_seats.end() ? 0 : known->second;
 }
+// A seek has a position but no live locomotion task. After the drag settles,
+// let the native runner find its stride on the mark without advancing film time.
+struct StridePreview {
+  double frame = -1;
+  uint64_t serial = 0, revision = 0;
+  float quiet = 0, elapsed = 0;
+  bool warming = false, ready = false;
+  std::set<int> runners;
+} g_stride;
+
 WalkFollower g_walk_follower;             // which actor the game walks now (core/walk_plan.h)
 
 // Where an actor's walks go on after it got out of a vehicle (core/ride.h RideRestart): beside the door,
@@ -1016,8 +1037,9 @@ void KeepCast() {
     // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
     // facing what it aims at (KeepAims).
     if (lease.fighting || lease.dead || lease.weapon_told) continue;
-    // In a performance it is where the game's clip has it, which starts on its mark (KeepPerformances).
-    if (!lease.perf.path.empty()) continue;
+    // Only a full-body performance owns the feet. A scrubbed run must
+    // still place the actor on its path while a gesture is playing.
+    if (!lease.perf.path.empty() && !lease.perf_upper) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
     if (g_walk_follower.Walking(item.id)) continue;
     const Standing stands = StandingOf(item);
@@ -1164,6 +1186,7 @@ constexpr uint64_t kShopAgainTicks = 120;
 // The film's drives as tracks (core/drive_plan.h), baked again when the film or the ground read under
 // them changes. A recorded drive (a take) needs no ground: it goes where it went. A drawn one is baked
 // with the map's heights along its path (ReadDriveGround).
+std::atomic<double> g_phone_export_seconds{-1};
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
 DriveBakery g_drive_bakery;
 DriveWorld g_drive_world;
@@ -1341,6 +1364,7 @@ void KeepVehicles() {
     if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
     KeepLook(item, parked.vehicle);
     vehicles::SetSwitches(parked.vehicle, item.vehicle_switches);
+    vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     if (item.engine != parked.engine) {
       vehicles::SetEngine(parked.vehicle, item.engine);
       parked.engine = item.engine;
@@ -1503,6 +1527,7 @@ void KeepDrives() {
     const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : 0.6f;
     const VehiclePose pose = TrackAt(*track, frame);
     vehicles::Going going;
+    going.scene_seconds = frame / fps;
     going.place[0] = pose.position[0];
     going.place[1] = pose.position[1] - kVehicleRest + rest;
     going.place[2] = pose.position[2];
@@ -1523,7 +1548,10 @@ void KeepDrives() {
         while (turned < -kPi) turned += 2 * kPi;
         going.spin = turned * static_cast<float>(fps / (after - before));
       }
-      going.rolling = DriveRolls(going.velocity, going.spin);
+      going.burnout = track->Burning(frame) || (item->burnout_start >= 0 && frame >= item->burnout_start &&
+                          frame < item->burnout_start + item->burnout_seconds * fps);
+      going.wheels = WheelAt(track->wheels, static_cast<float>(going.scene_seconds));
+      going.rolling = going.burnout || DriveRolls(going.velocity, going.spin);
       if (MoverOf(item->kit) == VehicleMover::Ground) going.steer = TrackSteering(*track, frame, kSteerWheelbase);
     }
     vehicles::Go(parked.vehicle, going);
@@ -2776,6 +2804,63 @@ bool FrameDressLocked(int item_id, DressView view, float across) {
   return true;
 }
 
+PlanSource RigSourceLocked(int fps) {
+  PlanSource source;
+  source.fps = std::max(1, fps);
+  const std::shared_ptr<const DriveTracks> tracks = g_doc ? g_drive_bakery.Get(*g_doc, g_drive_world) : nullptr;
+  source.vehicle_at = [tracks](int item_id, double time, Placement* out) -> bool {
+    if (!tracks || !out) return false;
+    const auto track = TrackOf(*tracks, item_id);
+    if (!track || track->poses.empty()) return false;
+    const VehiclePose pose = TrackAt(*track, time);
+    out->position[0] = pose.position[0];
+    out->position[1] = pose.position[1] - kVehicleRest;
+    out->position[2] = pose.position[2];
+    out->heading = pose.heading;
+    return true;
+  };
+  source.unmarked = [](int item_id, Placement* out) -> bool {
+    if (!out) return false;
+    const auto lease = g_leases.find(item_id);
+    if (lease != g_leases.end()) {
+      actors::Actor actor;
+      if (actors::Find(lease->second.actor, &actor) && actor.there) {
+        for (int i = 0; i < 3; ++i) out->position[i] = actor.position[i];
+        out->heading = actor.heading;
+        return true;
+      }
+    }
+    const auto parked = g_parked.find(item_id);
+    if (parked != g_parked.end()) {
+      vehicles::Vehicle car;
+      if (vehicles::Find(parked->second.vehicle, &car) && car.there) {
+        out->position[0] = car.position[0];
+        out->position[1] = car.position[1] - car.lift;
+        out->position[2] = car.position[2];
+        out->heading = car.heading;
+        return true;
+      }
+    }
+    return false;
+  };
+  return source;
+}
+
+bool SampleCameraLocked(const Shot& shot, const Item* camera, double time, int fps, FlyPose* pose, float* fov) {
+  if (!camera || !pose || !fov) return false;
+  if (!IsPlayerView(*camera) && RigsSubject(*camera)) {
+    CameraView view;
+    const SubjectPlan plan = PlanOf(shot, camera->subject, RigSourceLocked(fps));
+    if (!CameraViewAt(*camera, time, fps, plan, &view)) return false;
+    *pose = PoseOf(view);
+    *fov = view.fov;
+    return true;
+  }
+  return g_path.Sample(static_cast<float>(time / std::max(1, fps)), pose, fov);
+}
+
+void StreamAroundLocked(const float point[3]);
+
 class GtaHost : public ui::Host {
  public:
   bool Has(Knob knob) const override {
@@ -2794,6 +2879,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour:
       case Knob::WorldClock:
       case Knob::WorldWeather:
+      case Knob::WorldWetness:
       case Knob::WorldSoldiers:
         return script_tick::Get().hooked;
       case Knob::LookDof:
@@ -2814,6 +2900,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue:
       case Knob::LookGrainMoving:
       case Knob::LookGrainSoft:
+      case Knob::LookHalation:
+      case Knob::LookChromatic:
+      case Knob::LookFisheye:
         // The grade is the editor's own pass over the game's frames (core/grade.h, KeepGrade): the
         // director's picture has it, the game played without its camera has not.
         return fly::Get().flying;
@@ -2834,6 +2923,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour: return g_hour_wish >= 0 ? g_hour_wish : g_hour;
       case Knob::WorldClock: return g_clock_runs ? 1.0f : 0.0f;
       case Knob::WorldWeather: return static_cast<float>(g_weather);
+      case Knob::WorldWetness: return g_wetness * 100.0f;
       case Knob::WorldSoldiers: return population::Get().held ? 0.0f : 1.0f;
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
@@ -2851,6 +2941,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: return g_grade_now.grain_hue;
       case Knob::LookGrainMoving: return g_grade_now.grain_moving ? 1.0f : 0.0f;
       case Knob::LookGrainSoft: return g_grade_now.grain_soft ? 1.0f : 0.0f;
+      case Knob::LookHalation: return g_grade_now.halation * 100.0f;
+      case Knob::LookChromatic: return g_grade_now.chromatic * 100.0f;
+      case Knob::LookFisheye: return g_grade_now.fisheye * 100.0f;
       default: return 0.0f;
     }
   }
@@ -2891,6 +2984,9 @@ class GtaHost : public ui::Host {
         g_weather = kind >= 0 && kind < kWeatherKindCount ? kind : -1;
         return;
       }
+      case Knob::WorldWetness:
+        g_wetness = std::clamp(value / 100.0f, 0.0f, 1.0f);
+        return;
       case Knob::WorldSoldiers:
         population::Choose(value < 0.5f);
         return;
@@ -2920,6 +3016,9 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: g_grade.grain_hue = g_grade_now.grain_hue = std::clamp(value, 0.0f, 360.0f); return;
       case Knob::LookGrainMoving: g_grade.grain_moving = g_grade_now.grain_moving = value > 0.5f; return;
       case Knob::LookGrainSoft: g_grade.grain_soft = g_grade_now.grain_soft = value > 0.5f; return;
+      case Knob::LookHalation: g_grade.halation = g_grade_now.halation = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+      case Knob::LookChromatic: g_grade.chromatic = g_grade_now.chromatic = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+      case Knob::LookFisheye: g_grade.fisheye = g_grade_now.fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
       default:
         return;
     }
@@ -2936,6 +3035,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
       case Knob::WorldClock: g_clock_runs = true; return;
       case Knob::WorldWeather: g_weather = -1; return;
+      case Knob::WorldWetness: g_wetness = 0.0f; return;
       case Knob::WorldSoldiers: population::Choose(false); return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
@@ -2953,16 +3053,30 @@ class GtaHost : public ui::Host {
       case Knob::LookGrainHue: Set(knob, Grade().grain_hue); return;
       case Knob::LookGrainMoving: Set(knob, Grade().grain_moving ? 1.0f : 0.0f); return;
       case Knob::LookGrainSoft: Set(knob, Grade().grain_soft ? 1.0f : 0.0f); return;
+      case Knob::LookHalation: Set(knob, 0.0f); return;
+      case Knob::LookChromatic: Set(knob, 0.0f); return;
+      case Knob::LookFisheye: Set(knob, 0.0f); return;
       default: return;
     }
   }
 
   bool View(CameraView* view) const override { return SeenView(view, false); }
   bool KeyView(CameraView* view) const override { return SeenView(view, true); }
+  bool PhoneLens(CameraView* view) const override {
+    if (g_exporting.load() || g_still_taking.load()) return false;
+    const auto state = fly::Get();
+    if (!state.flying) return false;
+    std::copy_n(state.position, 3, view->position);
+    view->yaw = state.yaw;
+    view->pitch = state.pitch;
+    view->roll = state.roll;
+    view->fov = state.fov;
+    return true;
+  }
 
   // The pose the presented picture was drawn from; for a key, without the hands' shake (g_shook).
   static bool SeenView(CameraView* view, bool steady) {
-    const fly::State state = fly::Seen();
+    const fly::State state = fly::Seen(steady);
     if (!state.flying) return false;
     FlyPose pose;
     for (int i = 0; i < 3; ++i) pose.position[i] = state.position[i];
@@ -3073,6 +3187,12 @@ class GtaHost : public ui::Host {
   std::vector<Place> Places() const override { return travel::Places(); }
   bool GoToPlace(const Place& place, std::string* error) override {
     if (!travel::Go(place, error)) return false;
+    // Detach from the film camera right away so Apply() never snaps the camera back to the old keyframe
+    // while the destination streams in.
+    if (g_doc) {
+      if (g_doc->playing()) g_doc->Stop();
+      if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+    }
     return true;
   }
   ui::TravelNow TravelState() const override {
@@ -3086,7 +3206,11 @@ class GtaHost : public ui::Host {
     now.said = state.said;
     return now;
   }
-  // The browser's ids of the weapon moves: past every scenario's hash.
+  // The film's subject plan source (core/camera_rig.h): resolves baked DriveTracks for vehicles
+  // and live positions for unmarked actors or vehicles.
+  PlanSource CameraRigSource() const override {
+    return RigSourceLocked(g_doc ? g_doc->film().fps : 30);
+  }
   static constexpr uint64_t kWeaponMoveIds = 0x100000000ull;
   static constexpr uint64_t kWeaponSceneIds = 0x200000000ull;
   static constexpr uint64_t kPerformanceIds = 0x300000000ull;
@@ -3278,6 +3402,24 @@ class GtaHost : public ui::Host {
   // Drives drawn on the ground: the game's own physics carry the vehicle along the baked track (KeepDrives,
   // vehicles::TakeAlong), so its wheels turn.
   bool CanDrive() const override { return true; }
+  void TestExhaust(int item, CarTune tune) override {
+    const auto it = g_parked.find(item);
+    if (it != g_parked.end() && !g_exporting.load()) {
+      g_exhaust_until = GetTickCount64() + 850;
+      vehicles::Tune(it->second.vehicle, tune, true);
+    }
+  }
+  void HideOutsideCar() override {
+    const auto view = fly::Seen();
+    FlyPose pose;
+    pose.yaw = view.yaw;
+    pose.pitch = view.pitch;
+    float matrix[16], end[3];
+    WriteFlyMatrix(pose, matrix);
+    for (int i = 0; i < 3; ++i) end[i] = view.position[i] - 65.f * matrix[8+i];
+    vehicles::HideAt(view.position, end);
+  }
+  int HiddenCarResult() override { return vehicles::HideResult(); }
   // For what goes on wheels: a car and a motorcycle were taken along drives in the game (2026-12-16); a
   // boat and an aircraft were not tried, and the track of one is not the ground's.
   bool CanDriveKind(const std::string& kit) const override { return DrivenKind(kit); }
@@ -3480,12 +3622,28 @@ class GtaHost : public ui::Host {
   bool FramePoint(const float point[3], float metres) override {
     const fly::State camera = fly::Get();
     if (!camera.flying || !(metres >= 0)) return false;
+    if (g_doc && g_doc->looking_through()) g_doc->SetLookingThrough(false);
     const float forward[3] = {-std::sin(camera.yaw) * std::cos(camera.pitch), std::sin(camera.pitch),
                               -std::cos(camera.yaw) * std::cos(camera.pitch)};
     float position[3];
     for (int i = 0; i < 3; ++i) position[i] = point[i] - forward[i] * metres;
+    position[1] = std::max(position[1], point[1] + 0.35f);
     const float angles[3] = {camera.yaw, camera.pitch, camera.roll};
     fly::Place(position, angles, 0);
+    StreamAroundLocked(point);
+    return true;
+  }
+
+  bool JumpCamera(const CameraView& view, const float focus[3]) override {
+    const fly::State camera = fly::Get();
+    if (!camera.flying) return false;
+    if (g_doc) {
+      if (g_doc->playing()) g_doc->Stop();
+      if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+    }
+    const float angles[3] = {view.yaw, view.pitch, view.roll};
+    fly::Place(view.position, angles, view.fov);
+    StreamAroundLocked(focus ? focus : view.position);
     return true;
   }
 
@@ -3545,10 +3703,16 @@ void CinematicOver(const Document& doc) {
 // Brings the camera to the film: when the playhead or the camera's keys changed since the last
 // time, the camera is put where its path is at the playhead. `place` false only notes where things
 // are, so that a new flight starts where it is.
-void Apply(bool place = true) {
+void Apply(bool place = true, bool scene_tick = false) {
   if (!g_doc) return;
   Document& doc = *g_doc;
-  if (!g_was_cinematic && doc.cinematic()) { CinematicBegan(doc); g_placed_time = -1; }
+  // A button or command can start playback between simulation ticks. Cut to
+  // the first key only once the game thread has placed the cast for it.
+  if (!g_was_cinematic && doc.cinematic()) {
+    if (!scene_tick) return;
+    CinematicBegan(doc);
+    g_placed_time = -1;
+  }
   if (g_was_cinematic && !doc.cinematic()) CinematicOver(doc);
   g_was_cinematic = doc.cinematic();
   // Looking through the camera again: the view goes to the path at once.
@@ -3558,29 +3722,55 @@ void Apply(bool place = true) {
   }
   const Item* camera = CameraInUse();
   const int fps = std::max(1, doc.film().fps);
-  CameraPath path = camera ? PathOf(*camera, fps) : CameraPath();
   const int id = camera ? camera->id : 0;
-  // A shake changed on the Camera page shows at once, paused too.
+  // Recorded cameras are immutable between document edits. Avoid rebuilding
+  // thousands of samples every playback tick and every export subsample.
+  static uint64_t recorded_serial = 0;
+  static int recorded_rate = 0;
+  const bool recorded = camera && IsPlayerView(*camera);
+  const bool cached = recorded && id == g_path_camera && recorded_rate == fps && recorded_serial == doc.serial();
+  CameraPath path = camera && !cached ? PathOf(*camera, fps) : CameraPath();
+  recorded_rate = recorded ? fps : 0;
+  recorded_serial = doc.serial();
+  // A shake or rig changed on the Camera page shows at once, paused too.
   static float shown_shake = 0, shown_pace = 1;
+  static CameraRig shown_rig = CameraRig::Own;
+  static int shown_subject = 0;
   const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
-  const bool changed = id != g_path_camera || !SameKeys(path, g_path) || shake != shown_shake || pace != shown_pace;
+  const CameraRig rig = camera ? camera->rig : CameraRig::Own;
+  const int subject = camera ? camera->subject : 0;
+  const bool changed = id != g_path_camera || (!cached && !SameKeys(path, g_path)) || shake != shown_shake ||
+                       pace != shown_pace || rig != shown_rig || subject != shown_subject;
   shown_shake = shake;
   shown_pace = pace;
+  shown_rig = rig;
+  shown_subject = subject;
   if (changed) {
-    g_path = std::move(path);
+    if (!cached) g_path = std::move(path);
     g_path_camera = id;
   }
   const double time = doc.time();
   if (!changed && time == g_placed_time) return;
   g_placed_time = time;
   // While a video is made its frames put the camera (Force): the path is only kept up to date.
+  // While traveling to a place on the map, never overwrite the camera's jump to the destination.
+  const bool rigged = camera && !IsPlayerView(*camera) && RigsSubject(*camera);
   if (!place || g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire) ||
-      g_path.size() == 0 || !FliesThePath(doc)) {
+      travel::Get().going || (g_path.size() == 0 && !(rigged && camera->rig == CameraRig::Eyes)) ||
+      !FliesThePath(doc)) {
     return;
   }
   FlyPose pose;
   float fov = 0;
-  if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
+  if (rigged) {
+    CameraView rigged_view;
+    const SubjectPlan plan = PlanOf(doc.shot(), camera->subject, RigSourceLocked(fps));
+    if (!CameraViewAt(*camera, time, fps, plan, &rigged_view)) return;
+    pose = PoseOf(rigged_view);
+    fov = rigged_view.fov;
+  } else {
+    if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
+  }
   // Held by hand: the same shake at the same moment, in the picture and in a video (core/handheld.h). What it
   // added is kept, so a key made from this view is made without it (KeyView).
   const FlyPose steady = pose;
@@ -3617,6 +3807,11 @@ bool KeepSky() {
     g_clock_stopped = !g_clock_runs;
   }
   g_hour = game::ClockHours();
+  if (std::fabs(g_wetness - g_wetness_told) > 0.001f) {
+    game::SetWetness(g_wetness);
+    g_wetness_told = g_wetness;
+    changed = true;
+  }
   if (g_weather == g_weather_told) return changed;
   if (g_weather >= 0) {
     if (g_weather_told < 0) g_weather_before = game::WeatherNow();
@@ -3665,6 +3860,19 @@ void RunTheWorldFor(float seconds, const char* why) {
   g_reveal_left = std::max(g_reveal_left, seconds);
 }
 
+// Temporary collision-streaming focus after jumping the camera across the map (e.g. opening a film or
+// double-clicking a distant actor/vehicle). Held under g_mutex.
+float g_stream_focus[3] = {};
+ULONGLONG g_stream_until = 0;
+ULONGLONG g_stream_world_until = 0;
+
+void StreamAroundLocked(const float point[3]) {
+  for (int i = 0; i < 3; ++i) g_stream_focus[i] = point[i];
+  const ULONGLONG now = GetTickCount64();
+  g_stream_until = now + 3000;
+  g_stream_world_until = now + 1500;
+}
+
 // What the person asked to see move while the film stands: a scene played by hand from the browser, two actors
 // in an act, a trip to a place (the world streams around the camera).
 bool PreviewRuns() {
@@ -3676,12 +3884,13 @@ bool PreviewRuns() {
   }
   // On the way to the store: its ground streams in around the camera (KeepStore).
   if (g_store.item != 0 && !g_store.floor_known) return true;
+  if (GetTickCount64() < g_stream_world_until) return true;
   return travel::Get().going;
 }
 
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld(float seconds) {
-  const float film = g_doc && g_doc->playing() ? g_doc->speed() : 1.0f;
+  const float film = g_doc && g_doc->playing() && !g_stride.warming ? g_doc->speed() : 1.0f;
   const float video = g_export_scale.load(std::memory_order_acquire);
   WorldWants wants;
   wants.frozen = WorldStands();
@@ -3697,7 +3906,7 @@ void KeepWorld(float seconds) {
       wants.audition = true;
     }
   }
-  wants.previewing = PreviewRuns();
+  wants.previewing = g_stride.warming || PreviewRuns() || GetTickCount64() < g_exhaust_until.load();
   wants.idle_runs = g_idle_world_runs.load(std::memory_order_relaxed);
   // A still of several frames, and a video's samples taken at one moment of the world (a speed of 0), stand it.
   const bool stands = WorldStandsFor(wants) || g_still_taking.load(std::memory_order_acquire) ||
@@ -3730,6 +3939,11 @@ void KeepWorld(float seconds) {
   if (g_heights_known && heights != g_heights_seen && stands) RunTheWorldFor(kSettleSeconds, "an actor put at another height settles there");
   g_heights_seen = heights;
   g_heights_known = true;
+  const uint64_t heat_cleared = heat::ClearedSerial();
+  if (heat_cleared != g_heat_cleared_seen) {
+    g_heat_cleared_seen = heat_cleared;
+    if (stands) RunTheWorldFor(0.8f, "police heat cleared so the HUD hides its stars and minimap");
+  }
   if (!stands) g_reveal_left = 0;
   float step = stands ? g_still_step.load(std::memory_order_relaxed) : game::GamesSmallestStep();
   // The renderer barely adjusts focus at the normal one-microsecond pause step.
@@ -4156,6 +4370,7 @@ void Unperch(Lease* lease, const natives::Entity* ped, int item_id, const char* 
   lease->perch_spot.clear();
   lease->perf = PerformanceTell{};
   lease->perf_tells = 0;
+  lease->perf_upper = false;
   lease->placed = false;
 }
 
@@ -4244,6 +4459,7 @@ void KeepPerches() {
       if (fresh) {
         lease.perf = PerformanceTell{};
         lease.perf_tells = 0;
+        lease.perf_upper = false;
       }
       log::Pass("perch: actor %d on the %s: %s, at (%.2f across, %.2f along, %.2f up, turned %.2f)", item_id, on->name.c_str(), kind->name,
                 place.across, place.along, place.up, place.turn);
@@ -4697,13 +4913,61 @@ bool SeenByTheCamera(const float feet[3]) {
   return false;
 }
 
+void PrepareStride(float seconds) {
+  auto& pose = g_stride;
+  const double frame = g_doc->scene_time();
+  // Play Cine can cut straight to the middle of a run, even at quarter speed.
+  // Prepare the same stride as a seek before letting the camera clock advance.
+  // A pause/resume keeps its live task.
+  const bool opening = g_doc->cinematic() && g_doc->playing() && (!g_was_cinematic || pose.warming);
+  if ((g_doc->playing() && !opening) || g_exporting.load() || g_taking || g_held.holding() ||
+      WorldStands() || (!opening && (Scrubbing() || PreviewRuns() || g_idle_world_runs.load())) ||
+      std::fabs(g_world_speed - 1.0f) >= .01f) {
+    pose = {};
+    return;
+  }
+  if (pose.serial != g_doc->serial() || pose.revision != g_doc->revision() || pose.frame != frame) {
+    pose = {};
+    pose.frame = frame;
+    pose.serial = g_doc->serial();
+    pose.revision = g_doc->revision();
+    if (!opening) return;
+  }
+  if (pose.ready || g_still_taking.load()) return;
+  if (pose.warming) {
+    pose.elapsed += std::min(seconds, .1f);
+    if (walker::Posed() || pose.elapsed >= 2.5f) {
+      pose.ready = true;
+      pose.warming = false;
+    }
+    return;
+  }
+  pose.quiet += seconds;
+  if (!opening && pose.quiet < .12f) return;
+  pose.quiet = 0;
+  const int fps = std::max(1, g_doc->film().fps);
+  for (const auto& item : g_doc->shot().items) {
+    if (!item.marked || item.walks.empty() || item.kind != ItemKind::Actor) continue;
+    const auto lease = g_leases.find(item.id);
+    if (lease == g_leases.end() || !lease->second.placed) continue;
+    const WalkRestart restart = RestartNow(item);
+    const Stand at = StandOf(item, frame, fps, MeasuredGaits(), &restart);
+    if (at.walk < 0 || at.metres < .1) continue;
+    const Walk& walk = item.walks[at.walk];
+    if (!IsTake(walk) && GaitAtSeconds(walk, at.seconds, fps) == Gait::Run)
+      pose.runners.insert(item.id);
+  }
+  pose.warming = !pose.runners.empty();
+}
+
 void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool game_walks = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const bool game_walks = world && (g_doc->playing() || g_exporting.load() || g_stride.warming || g_stride.ready);
   const double time = g_doc->scene_time();
   const auto ped_of = [](int item) -> uint64_t {
+    if (!g_stride.runners.empty() && !g_stride.runners.count(item)) return 0;
     const auto lease = g_leases.find(item);
     // In an act with another (KeepActs) it is not walked, nor while it fights in an aim or lies dead (KeepGuns).
     if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
@@ -4779,10 +5043,21 @@ void KeepWalks() {
       stand_at = std::max(0.0f, static_cast<float>(TakeStandAhead(walk.take, stand.seconds + kSetsOffAhead)) - lease.walk_from);
     }
     // While a take stands, the way the person faced (they looked round, or turned before setting off).
+    const bool drawn = inside && !IsTake(walk);
     walker::Steer(lease.actor, metres, speed_of(walk, inside ? stand.seconds : 1e9), stand_at,
-                  inside && IsTake(walk) ? stand.heading : NAN);
+                  inside && IsTake(walk) ? stand.heading : NAN,
+                  drawn && GaitAtSeconds(walk, stand.seconds, fps) == Gait::Run, drawn);
     actors::Actor walked;
-    if (actors::Find(lease.actor, &walked) && walked.there) walker::Seen(lease.actor, SeenByTheCamera(walked.position));
+    if (actors::Find(lease.actor, &walked) && walked.there) {
+      walker::Seen(lease.actor, SeenByTheCamera(walked.position));
+      // A drawn path and its camera sample the same fractional frame. Keep the
+      // engine's feet on the terrain and leave recorded jumps and climbs alone.
+      if (drawn && walker::Keeps()) {
+        float origin[3] = {};
+        if (game::Where(walked.ped, origin, nullptr) && MatchWalkFrame(stand.position, origin))
+          game::Shift(walked.ped, origin, true);
+      }
+    }
     // Where the person jumped: the game's own jump as the film plays through the moment.
     if (inside && IsTake(walk)) {
       if (JumpsPlayed(walk.jumps, lease.take_seconds, stand.seconds) > 0) {
@@ -5127,13 +5402,17 @@ constexpr double kPerformanceGoneMs = 600;         // a tell this old (the world
 constexpr int kPerchPoseStart = -2;                // PerformanceTell::clip_start of a vehicle spot's own pose (KeepPerches)
 float WorldPerFilm();
 
-void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const char* why) {
+void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const char* why, bool keep_placed = false) {
   if (lease->perf.path.empty()) return;
-  if (ped) performances::Stop(*ped);
+  if (ped) {
+    if (lease->perf_upper) performances::StopUpperBody(*ped);
+    else performances::Stop(*ped);
+  }
   log::Line("performance: actor %d is done with \"%s\" (%s; told %d times)", item_id, lease->perf.path.c_str(), why, lease->perf_tells);
   lease->perf = PerformanceTell{};
   lease->perf_tells = 0;
-  lease->placed = false;   // KeepCast puts it where the film has it
+  lease->perf_upper = false;
+  if (!keep_placed) lease->placed = false;   // KeepCast puts it where the film has it
 }
 
 // What the film's actors hold, and the cash around them (core/hand_props.h, plugin/props.h): made, fastened to a
@@ -5280,6 +5559,7 @@ void KeepPerformances() {
     if (!there) {
       lease.perf_pinned = lease.perf_pin_requested = false;
       lease.perf = PerformanceTell{};
+      lease.perf_upper = false;
       lease.perf_hand.clear();
       continue;
     }
@@ -5302,26 +5582,36 @@ void KeepPerformances() {
       perch_pose = one != nullptr;
     }
     const bool by_hand = one && !clip && !perch_pose;
-    // Anything else that has the ped comes first: a walk, a seat, a recording's fight, an act, the store, a scene. An act
-    // is not told to an actor on a vehicle (KeepActs): there it keeps its spot's pose.
+    // Hard-busy states (dead, fighting, put away, act, store, climbing, scene) own the ped exclusively.
+    // Walking and riding in a vehicle allow performance clips to layer onto the upper body via the secondary task tree.
     const bool scene = lease.scene_told != 0 || lease.scene_leaving != 0;
-    const bool busy = lease.dead || lease.fighting || lease.ride != Lease::Ride::None || lease.put_away ||
-                      (!lease.act.empty() && !lease.perched) || lease.at_store || lease.climbing || g_walk_follower.Walking(item_id);
-    if (one && scene && !busy) {
+    // The follower is idle on a seek and can start later than the timeline
+    // when a ped is streaming. Keep the same blend mode across play/pause.
+    bool moving_or_seated = lease.ride != Lease::Ride::None || g_walk_follower.Walking(item_id);
+    if (!moving_or_seated && one && item->marked && !item->walks.empty() && !lease.perched) {
+      const WalkRestart restart = RestartNow(*item);
+      moving_or_seated = WalkAt(WalkBlocksOf(*item, fps, MeasuredGaits(), &restart), frame) >= 0;
+    }
+    const bool hard_busy = lease.dead || lease.fighting || lease.put_away ||
+                           (!lease.act.empty() && !lease.perched) || lease.at_store || lease.climbing;
+    if (one && scene && !hard_busy) {
       // A scene played by hand gives way: KeepScenes ends it this tick, and the performance is told the next.
       lease.scene_hand = 0;
       continue;
     }
-    if (!one || busy || scene) {
-      // What has the ped now told it its own task this tick (a seat, a walk, a fight run before this): the clip's task
-      // is not cleared over it, only forgotten. Over with nothing else, it is cleared.
+    if (!one || hard_busy || scene) {
       if (lease.perf_pinned && !lease.perched && !lease.climbing && lease.ride == Lease::Ride::None)
         natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
       lease.perf_pinned = lease.perf_pin_requested = false;
-      EndPerformance(&lease, busy || scene ? nullptr : &actor.ped, item_id, !one ? "its clip is over" : "something else has the actor");
-      if (busy) lease.perf_hand.clear();
+      // If a full-body clip was superseded by something else (hard_busy, scene, or a walk/seat that started), don't
+      // clear primary tasks over it. If an upper-body clip ended while walking/seated, clear only the secondary task.
+      const bool stop_ped = !hard_busy && !scene && (lease.perf_upper || !moving_or_seated);
+      EndPerformance(&lease, stop_ped ? &actor.ped : nullptr, item_id, !one ? "its clip is over" : "something else has the actor",
+                     moving_or_seated);
+      if (hard_busy) lease.perf_hand.clear();
       continue;
     }
+    const bool upper_body = !perch_pose && ((clip && clip->upper_body) || moving_or_seated);
     // A turn to the front ends in exactly the pose where the turn to the back begins.
     bool loops = clip ? RepeatPerformance(*one, *clip, fps) : one->loops;
     double turn_phase = -1;
@@ -5381,31 +5671,50 @@ void KeepPerformances() {
     const bool was_pinned = lease.perf_pinned;
     // A support may take a second to appear. Prepare it while posing a sitting or lying actor. Until it
     // arrives, keep playing on the old mark instead of dropping and restarting with every step of a drag.
-    const bool prepare = !runs && (one->dict.find("@laying") != std::string::npos ||
-                                   one->dict.find("@lying") != std::string::npos ||
-                                   one->dict.find("@sit_chair") != std::string::npos);
-    const bool pinned = PinPerformance(lease, actor, item_id, want, prepare);
-    if (!pinned && lease.perf_pin_requested && !lease.perf.path.empty())
-      std::memcpy(want.place, lease.perf.place, sizeof(want.place));
-    if (pinned && was_pinned) {
-      std::memcpy(lease.perf.place, want.place, sizeof(want.place));
-      lease.perf.heading = want.heading;
+    bool pinned = false;
+    if (upper_body) {
+      if (lease.perf_pinned && !lease.perched && !lease.climbing && lease.ride == Lease::Ride::None)
+        natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
+      lease.perf_pinned = lease.perf_pin_requested = false;
+    } else {
+      const bool prepare = !runs && (one->dict.find("@laying") != std::string::npos ||
+                                     one->dict.find("@lying") != std::string::npos ||
+                                     one->dict.find("@sit_chair") != std::string::npos);
+      pinned = PinPerformance(lease, actor, item_id, want, prepare);
+      if (!pinned && lease.perf_pin_requested && !lease.perf.path.empty())
+        std::memcpy(want.place, lease.perf.place, sizeof(want.place));
+      if (pinned && was_pinned) {
+        std::memcpy(lease.perf.place, want.place, sizeof(want.place));
+        lease.perf.heading = want.heading;
+      }
     }
-    const bool changed = lease.perf.path != want.path || lease.perf.clip_start != want.clip_start;
+    // An upper-body task follows the ped. Changes to the path alone must
+    // not restart the gesture or its blend at every step.
+    if (upper_body && lease.perf_upper) {
+      std::memcpy(want.place, lease.perf.place, sizeof(want.place));
+      want.heading = lease.perf.heading;
+    }
+    const bool mode_changed = !lease.perf.path.empty() && lease.perf_upper != upper_body;
+    const bool changed = lease.perf.path != want.path || lease.perf.clip_start != want.clip_start || mode_changed;
     bool tell = changed || restart || (pinned && !was_pinned);
     if (!by_hand && !perch_pose && !tell)
       tell = TellAgain(lease.perf, want, fps, one->seconds, speed, loops, want.rate == 0 ? 0.001f : kPerformanceTolerance);
-    if (by_hand && !pinned && !tell) {
+    if (by_hand && !pinned && !upper_body && !tell) {
       for (int i = 0; i < 3; ++i) tell = tell || std::fabs(lease.perf.place[i] - want.place[i]) > 0.001f;
       tell = tell || std::fabs(lease.perf.heading - want.heading) > 0.002f;
     }
     // The game dropped it (something cleared the ped's tasks): told again, once the world has run a while since the tell.
+    const int expected_task = upper_body ? clip_player::kScriptedAnimSecondaryTask : kScriptedAnimTask;
     if (!tell && world_ms - lease.perf_world_ms >= kPerformanceGoneMs &&
-        natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(kScriptedAnimTask).B(false)).Int() == kTaskGone) {
+        natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(expected_task).B(false)).Int() == kTaskGone) {
       log::Line("performance: actor %d's \"%s\" was gone: told again", item_id, want.path.c_str());
       tell = true;
     }
     if (!tell) continue;
+    if (mode_changed) {
+      if (lease.perf_upper) performances::StopUpperBody(actor.ped);
+      else if (!moving_or_seated) performances::Stop(actor.ped);
+    }
     const bool fresh = changed || restart;
     performances::Play play;
     play.phase = want.phase;
@@ -5416,8 +5725,9 @@ void KeepPerformances() {
                                                                                                           : kPerformanceCut;
     std::memcpy(play.feet, want.place, sizeof(play.feet));
     play.heading = want.heading;
-    play.where_it_is = lease.perched || pinned;
+    play.where_it_is = lease.perched || pinned || upper_body;
     play.loops = perch_pose || loops;   // else held on its last moment (performances::Start)
+    play.upper_body = upper_body;
     std::string why;
     if (!performances::Start(actor.ped, *one, play, &why)) {
       log::Line("performance: actor %d: \"%s\" was not played: %s", item_id, want.path.c_str(), why.c_str());
@@ -5425,11 +5735,13 @@ void KeepPerformances() {
     }
     if (fresh) {
       lease.perf_tells = 0;
-      log::Pass("performance: actor %d plays \"%s\" (%s/%s) from %.3f at rate %.2f%s", item_id, want.path.c_str(), one->dict.c_str(),
-                one->clip.c_str(), want.phase, static_cast<double>(want.rate), by_hand ? ", by hand" : "");
+      log::Pass("performance: actor %d plays \"%s\" (%s/%s) from %.3f at rate %.2f%s%s", item_id, want.path.c_str(), one->dict.c_str(),
+                one->clip.c_str(), want.phase, static_cast<double>(want.rate), upper_body ? ", upper body" : "",
+                by_hand ? ", by hand" : "");
     }
     ++lease.perf_tells;
     lease.perf = want;
+    lease.perf_upper = upper_body;
     lease.perf_world_ms = world_ms;
     // While the world stands, it runs long enough for the moment to be drawn.
     if (want.rate == 0 || by_hand || perch_pose) RunTheWorldFor(kPerformancePoseSeconds, "a performance's moment is posed");
@@ -5824,7 +6136,9 @@ void KeepArms() {
 
 // On the script thread: the film's own lights that are on at the playhead (core/own_light.h), for the
 // lights' step to ask the game for in this frame and every one after (plugin/lights.h).
+int g_lens_light = 0;
 void KeepLights() {
+  g_lens_light = 0;
   std::vector<lights::Light> shown;
   const int frame = g_doc->scene_frame();
   for (const Item& item : g_doc->shot().items) {
@@ -5834,6 +6148,7 @@ void KeepLights() {
     if (item.light_camera) {
       const auto lens = fly::Get();
       if (!lens.flying) continue;
+      g_lens_light = item.id;
       std::memcpy(light.position, lens.position, sizeof(light.position));
     } else {
       std::memcpy(light.position, item.position, sizeof(light.position));
@@ -5847,6 +6162,30 @@ void KeepLights() {
     light.range = LightReachAt(item, time);
     light.power = LightPower(LightBrightAt(item, time));
     shown.push_back(light);
+  }
+  // Camera-mounted phone LED flashlight (forward-projected cool-white pair).
+  if (const Item* camera = CameraInUse(); camera && camera->phone_flash > 0.001f) {
+    const auto lens = fly::Get();
+    if (lens.flying) {
+      const float sy = std::sin(lens.yaw), cy = std::cos(lens.yaw);
+      const float sp = std::sin(lens.pitch), cp = std::cos(lens.pitch);
+      const float fwd[3] = {-sy * cp, sp, -cy * cp};
+      const float strength = std::clamp(camera->phone_flash, 0.0f, 1.0f);
+      const auto add_flash = [&](int key_offset, float dist, float range, float power) {
+        lights::Light flash;
+        flash.key = camera->id * 16 + key_offset;
+        for (int i = 0; i < 3; ++i) flash.position[i] = lens.position[i] + fwd[i] * dist;
+        flash.colour[0] = 242;
+        flash.colour[1] = 247;
+        flash.colour[2] = 255;
+        flash.range = range;
+        flash.power = power * strength;
+        shown.push_back(flash);
+      };
+      add_flash(1, 1.15f, 10.5f, 58.0f);
+      add_flash(2, 4.20f, 16.0f, 38.0f);
+      if (!g_lens_light) g_lens_light = camera->id;
+    }
   }
   lights::Show(std::move(shown));
 }
@@ -5959,11 +6298,40 @@ Grade GradeAt(double frame) {
   return grade;
 }
 
-void KeepGrade() {
-  const Grade grade = GradeAt(g_doc->time());
+void KeepGrade(std::vector<DriftTrail> trails) {
+  const Item* camera = CameraInUse();
+  const double seconds = g_doc->time() / std::max(1, g_doc->film().fps);
+  const bool flying = fly::Get().flying;
+  const float pace = camera && camera->phone_walk ? camera->phone_pace : 0.0f;
+  const bool path = FliesThePath(*g_doc) || g_exporting.load() || g_still_taking.load();
+  fly::PhoneWalk(pace,
+                 camera ? static_cast<uint32_t>(camera->phone_seed > 0 ? camera->phone_seed : camera->id) : 0, seconds,
+                 path ? PhoneStride(g_path, seconds, pace) : -1.f,
+                 camera && (camera->phone_walk || camera->phone_overlay || camera->phone_portrait),
+                 camera ? camera->rattle : 0.0f);
+  Grade grade = GradeAt(g_doc->time());
+  if (flying && camera && camera->af_breathe) {
+    float flash_stim = 0.0f, smoke_stim = 0.0f;
+    fly::OpticsStimulus(&flash_stim, &smoke_stim);
+    g_phone_breathe.Step(seconds, fly::Get().fov, flash_stim, smoke_stim);
+    grade.af_blur = g_phone_breathe.af_blur;
+    grade.ae_ev = g_phone_breathe.ae_ev;
+  } else {
+    g_phone_breathe.Reset();
+  }
   g_grade_now = grade;
   // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
-  overlay::SetGrade(fly::Get().flying && !g_grade_raw.load(std::memory_order_acquire) ? grade : Grade());
+  const double export_time = g_phone_export_seconds.load();
+  int elapsed = export_time < 0 ? -1 : static_cast<int>(export_time);
+  if (elapsed < 0) {
+    const double start = camera && IsPlayerView(*camera) ? camera->played.front().frame : 0;
+    elapsed = static_cast<int>(std::max(0.0, seconds - start / std::max(1, g_doc->film().fps)));
+  }
+  overlay::SetGrade(flying && !g_grade_raw.load(std::memory_order_acquire) ? grade : Grade(), std::move(trails),
+                    flying && camera && camera->phone_overlay ? elapsed : -1,
+                    flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()), export_time,
+                    flying && camera && g_lens_light && !g_exporting.load() && !g_still_taking.load()
+                        ? (static_cast<uint64_t>(camera->id) << 32) | static_cast<uint32_t>(g_lens_light) : 0);
 }
 
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
@@ -5987,23 +6355,30 @@ void HoldForTheFilmsScene() {
 
 // On the script thread, each tick of the director's camera (Tick).
 void KeepThePoliceAway() {
+  const natives::Entity player = game::Player();
   if (g_wanted_cap < 0) {
     g_wanted_cap = natives::Call(kGetMaxWantedLevel).Int();
     natives::Call(kSetMaxWantedLevel, natives::Args().I(0));
+    if (player.valid()) natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(true));
     log::Line("police: the character is wanted by nobody while the camera is on (the game's cap was %d)", g_wanted_cap);
+    heat::ClearAsync();
   }
-  const natives::Entity player = game::Player();
   if (!player.valid()) return;
+  natives::Call(kSetMaxWantedLevel, natives::Args().I(0));
+  natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(true));
   const int stars = natives::Call(kGetPlayerWantedLevel, natives::Args().E(player)).Int();
   if (stars > 0) {
     natives::Call(kClearPlayerWantedLevel, natives::Args().E(player));
     log::Line("police: %d stars taken away", stars);
+    heat::ClearAsync();
   }
 }
 
 // The game's own cap back (script thread): a cap of 0 found is put back as the game's usual 5.
 void LetThePoliceBack() {
   if (g_wanted_cap < 0) return;
+  const natives::Entity player = game::Player();
+  if (player.valid()) natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(false));
   natives::Call(kSetMaxWantedLevel, natives::Args().I(g_wanted_cap > 0 ? std::min(g_wanted_cap, 5) : 5));
   g_wanted_cap = -1;
 }
@@ -6040,12 +6415,17 @@ void Tick(float seconds) {
     part();
   };
   if (g_doc) timed("director: the film's scene held", [] { HoldForTheFilmsScene(); });
+  if (GetTickCount64() < g_stream_until && !travel::Get().going) game::LoadCollisionAt(g_stream_focus);
   timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0); });
   if (!g_doc) return;
   g_doc->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film, the editor up or not
-  walker::Hold(g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial()));
+  const bool held = g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen(), g_doc->serial());
+  PrepareStride(seconds);
+  walker::Hold(held || g_stride.ready);
+  walker::Pose(g_stride.warming);
   timed("director: world", [&] { KeepWorld(seconds); });
-  if (g_doc->playing()) g_doc->Advance(seconds);
+  if (g_ui) g_ui->SamplePhoneTake();
+  if (g_doc->playing() && !g_stride.warming && !g_stride.ready) g_doc->Advance(seconds);
   if (GamePlays()) g_held.Played(g_doc->scene_time(), g_doc->serial());
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (!g_held.holding()) {
@@ -6070,11 +6450,12 @@ void Tick(float seconds) {
   timed("director: shops", [] { KeepShops(); });
   timed("director: wrecks", [] { KeepWrecks(); });
   timed("director: drive ground", [] { ReadDriveGround(); });
-  timed("director: drives", [] { KeepDrives(); });
-  timed("director: camera", [] { Apply(); });
+  std::vector<DriftTrail> trails;
+  timed("director: drives", [&] { KeepDrives(); });
+  timed("director: camera", [] { Apply(true, true); });
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });
-  timed("director: grade", [] { KeepGrade(); });
+  timed("director: grade", [&] { KeepGrade(std::move(trails)); });
 }
 
 // --- stills and videos ---------------------------------------------------------------------------
@@ -6275,6 +6656,15 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
 // a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill). On its own thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
+  bool portrait = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (const Item* camera = CameraInUse()) {
+      portrait = camera->phone_portrait;
+      // A viewfinder drawn into every tile would be repeated in the join.
+      if (portrait && camera->phone_overlay) settings.parts = 1;
+    }
+  }
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
@@ -6288,7 +6678,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     Grade grade;
     unsigned frame = 0;
     if (TakeFinerStill(settings, &picture, &grade, &frame, &why)) {
-      GradePicture(grade, frame, &picture);
+      GradePicture(grade, frame, &picture, portrait);
       deep = std::move(picture.rgb);
       picture_width = picture.width;
       picture_height = picture.height;
@@ -6305,7 +6695,11 @@ void TakeStill(const std::string& path, StillSettings settings) {
   }
   uint32_t width = 0, height = 0;
   if (error.empty()) {
-    ExportSize(picture_width, picture_height, settings.height, false, &width, &height);
+    StillSettings finished = settings;
+    finished.parts = 1;  // any tiles have already been joined
+    const StillPlan size = PlanStill(finished, picture_width, picture_height, portrait);
+    width = size.width;
+    height = size.height;
     const uint16_t* pixels = deep.data();
     uint32_t stride = picture_width;
     std::vector<uint16_t> smaller;
@@ -6376,6 +6770,9 @@ struct VideoOut {
   bool deep = false;                // png: 16 bits a channel
   std::string path;
   VideoWriter mp4;
+  std::vector<int16_t> audio;
+  std::vector<double> boundaries;
+  int fps = 0;
   bool opened = false;
   uint32_t width = 0, height = 0;   // as written
   std::string stem;                 // png: the frames' name before their number
@@ -6400,6 +6797,8 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
     const int quality = settings.quality == ExportQuality::Good ? 0 : settings.quality == ExportQuality::Best ? 2 : 1;
     options.bits_per_second = VideoBitrate(width, height, static_cast<uint32_t>(plan.fps), quality);
     options.hardware = true;
+    options.audio = !out->audio.empty();
+    out->fps = plan.fps;
     options.keyframe_every = static_cast<uint32_t>(plan.fps);   // a whole picture every second
     if (!out->mp4.Open(file.wstring(), width, height, static_cast<uint32_t>(plan.fps), options, error)) return false;
   }
@@ -6408,7 +6807,32 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
 }
 
 bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int index, std::string* error) {
-  if (!out->png) return out->mp4.Write(rgb, stride, error);
+  if (!out->png) {
+    if (!out->mp4.Write(rgb, stride, error)) return false;
+    if (out->audio.empty()) return true;
+    // Round absolute sample boundaries so non-divisor frame rates never drift.
+    const auto sample = [&](int i) { return 48000LL * i / out->fps; };
+    const auto count = static_cast<uint32_t>(sample(index + 1) - sample(index));
+    std::vector<int16_t> pcm(count * 2);
+    const double start = out->boundaries[index];
+    const double step = (out->boundaries[index + 1] - start) / count;
+    for (uint32_t i = 0; i < count; ++i) {
+      const double at = start + step * i;
+      const size_t j = static_cast<size_t>(at);
+      if (2 * j + 3 >= out->audio.size()) break;
+      const double fraction = at - static_cast<double>(j);
+      for (int c = 0; c < 2; ++c) {
+        const auto* p = &out->audio[2 * j + c];
+        pcm[2 * i + c] = static_cast<int16_t>(std::lround(p[0] + fraction * (p[2] - p[0])));
+      }
+    }
+    if (index < 3) {
+      int peak = 0;
+      for (int v : pcm) peak = std::max(peak, std::abs(v));
+      log::Line("game sound: at %.1f step %.3f peak %d", start, step, peak);
+    }
+    return out->mp4.WriteAudio(pcm.data(), count, error);
+  }
   char number[16];
   std::snprintf(number, sizeof(number), "%06d", index + 1);
   return WritePngFile(std::filesystem::u8path(out->stem + number + ".png").wstring(), rgb, out->width, out->height, stride,
@@ -6451,6 +6875,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   double speed = 1.0;   // of the film: at 0.25 each frame of the video is a quarter of one of the film
   double time_before = 0;
   bool on_path = false; // the camera has keys: it is put on its path at each frame
+  bool portrait = false;
   float shake = 0, shake_pace = 1;   // held by hand (core/handheld.h)
   uint32_t shake_seed = 0;
   FreePose own;         // the director's own camera, to go back to when the view is not the film's
@@ -6471,6 +6896,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     const Item* camera = CameraInUse();
     if (camera) source.camera_keys.assign(camera->keys.begin(), camera->keys.end());
     if (camera) {
+      source.portrait = portrait = camera->phone_portrait;
       shake = camera->shake;
       shake_pace = camera->shake_pace;
       shake_seed = static_cast<uint32_t>(camera->id);
@@ -6489,7 +6915,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       g_exporting.store(true);   // from here, until everything is put back below
       film_fps = source.film_fps;
       speed = source.film_speed;
-      on_path = !source.camera_keys.empty();
+      on_path = !source.camera_keys.empty() ||
+                (camera && !IsPlayerView(*camera) && RigsSubject(*camera) && camera->rig == CameraRig::Eyes);
       speed_keys = g_doc->shot().speed_keys;
       time_before = g_doc->time();
       g_doc->Stop();
@@ -6556,10 +6983,57 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   std::vector<uint16_t> smaller_deep;
   const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
   const Clock::time_point began = Clock::now();
+  // Capture the game's mix at source speed. The offline picture pass has variable
+  // latency, so resample from the same film positions used by that pass.
+  if (!out.png && settings.game_audio) {
+    for (int i = 0; i < plan.frames; ++i) {
+      const double at = ramped_frames.empty() ? plan.first + i * plan.step : ramped_frames[i];
+      out.boundaries.push_back((at - plan.first) * 48000.0 / film_fps);
+    }
+    const double tail = plan.frames > 1 ? out.boundaries.back() - out.boundaries[plan.frames - 2]
+                                       : plan.step * 48000.0 / film_fps;
+    out.boundaries.push_back(out.boundaries.back() + tail);
+    const auto advance = [&](double seconds) {
+      if (g_video_cancel.load()) return false;
+      std::lock_guard<std::mutex> lock(g_mutex);
+      const double at = std::min<double>(plan.last, plan.first + seconds * film_fps);
+      if (!g_doc || !fly::Get().flying) { error = "the camera was closed"; return false; }
+      if (on_path) {
+        FlyPose pose;
+        float fov = 0;
+        const Item* cam = CameraInUse();
+        if (!SampleCameraLocked(g_doc->shot(), cam, at, film_fps, &pose, &fov)) {
+          error = "the camera path could not be read";
+          return false;
+        }
+        pose = WithHandheld(pose, HandheldAt(shake, shake_pace, at / film_fps, shake_seed));
+        const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
+        Force(pose.position, angles, fov);
+      }
+      g_doc->SetTime(at);
+      Apply(false);
+      return true;
+    };
+    g_export_scale.store(0);
+    if (advance(0)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      g_export_scale.store(static_cast<float>(world_speed));
+      if (!CaptureGameAudio(GetCurrentProcessId(), out.boundaries.back() / 48000.0, advance, &out.audio, &error))
+        out.audio.clear();
+      g_export_scale.store(0);
+      int peak = 0;
+      for (int v : out.audio) peak = std::max(peak, std::abs(v));
+      log::Line("game sound: pid %lu, %zu stereo frames, peak %d, wanted %.0f", GetCurrentProcessId(),
+                out.audio.size() / 2, peak, out.boundaries.back());
+      if (error.empty()) advance(0);
+    }
+    cancelled = g_video_cancel.load();
+    g_export_scale.store(static_cast<float>(world_step(plan.first) / frame_seconds));
+  }
   // The file is started before the first frame: starting the graphics card's encoder took a second
   // and a half (seen live), which the world would otherwise run through between the first frame and
   // the second.
-  {
+  if (!cancelled && error.empty()) {
     overlay::Stats stats;
     std::string why;
     if (!overlay::Measure(&stats, &why, nullptr, false)) {
@@ -6568,7 +7042,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       picture_width = stats.width;
       picture_height = stats.height;
       uint32_t w = 0, h = 0;
-      if (settings.width > 0) { w = plan.width; h = plan.height; }
+      if (settings.width > 0 || portrait) { w = plan.width; h = plan.height; }
       else ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
       if (!OpenVideoOut(&out, w, h, plan, settings, &why)) {
         error = "the file could not be started (" + why + ")";
@@ -6620,11 +7094,13 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       *fov = held_fov;
       return true;
     }
-    if (!g_path.Sample(static_cast<float>(at / film_fps), pose, fov)) return false;
+    if (!SampleCameraLocked(g_doc->shot(), CameraInUse(), at, film_fps, pose, fov)) return false;
     *pose = WithHandheld(*pose, HandheldAt(shake, shake_pace, at / film_fps, shake_seed));
     return true;
   };
+  float last_light = 0;
   for (int i = 0; i < plan.frames && error.empty(); ++i) {
+    g_phone_export_seconds.store(static_cast<double>(i) / plan.fps);
     if (g_video_cancel.load()) {
       cancelled = true;
       break;
@@ -6712,7 +7188,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         std::lock_guard<std::mutex> lock(g_mutex);
         grade = GradeAt(frame);
       }
-      GradePicture(grade, static_cast<unsigned>(i), &picture);
+      GradePicture(grade, static_cast<unsigned>(i), &picture, portrait);
       const Clock::time_point read = Clock::now();
       const bool resized = out.height != picture_height || out.width != picture_width;
       const uint16_t* frame_deep = picture.rgb.data();
@@ -6762,7 +7238,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       if (on_path) {
         FlyPose pose;
         float fov = 0;
-        if (!g_path.Sample(static_cast<float>(frame / film_fps), &pose, &fov)) {
+        if (!SampleCameraLocked(g_doc->shot(), CameraInUse(), frame, film_fps, &pose, &fov)) {
           error = "the camera's path could not be read";
           break;
         }
@@ -6816,6 +7292,28 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       error = "the game's frame could not be read (" + why + ")";
       break;
     }
+    // A one-frame game light can miss a render tick. Re-read the same
+    // pose on a sharp drop, never blend adjacent timeline frames.
+    const auto brightness = [](const overlay::Stats& s) {
+      return 0.21f * s.mean[0] + 0.72f * s.mean[1] + 0.07f * s.mean[2];
+    };
+    const bool lit = !out.deep && !lights::Shown().empty();
+    if (lit && (last_light == 0 || brightness(stats) < last_light * 0.72f)) {
+      for (int retry = 0; retry < 2 && !g_video_cancel.load(); ++retry) {
+        if (!WaitForPresents(overlay::Get().presents, 1, 1.0)) break;
+        overlay::Stats next;
+        std::vector<uint8_t> fresh;
+        if (!overlay::Measure(&next, &why, &fresh, false) ||
+            next.width != stats.width || next.height != stats.height) break;
+        if (brightness(next) > brightness(stats) * 1.15f) {
+          log::Line("video: recovered light at frame %d (%.3f to %.3f)", i, brightness(stats), brightness(next));
+          pixels.swap(fresh);
+          stats = next;
+        }
+        if (brightness(stats) >= last_light * 0.85f) break;
+      }
+    }
+    last_light = lit ? brightness(stats) : 0;
     const Clock::time_point read = Clock::now();
     if (stats.width != picture_width || stats.height != picture_height) {
       error = "the picture changed its size";
@@ -6877,6 +7375,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   g_grade_raw.store(false, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_phone_export_seconds.store(-1);
     g_exporting.store(false);
     Unforce();
     if (g_doc) {
@@ -7665,6 +8164,9 @@ void Shutdown() {
         g_clock_stopped = false;
         if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
         g_weather_told = g_weather = -1;
+        if (g_wetness_told > 0.0f) game::SetWetness(-1.0f);
+        g_wetness = 0.0f;
+        g_wetness_told = -1.0f;
       },
       script_tick::kLeavingWaitMs, &ignored);
   fly::SetTick(nullptr);
@@ -8210,6 +8712,8 @@ std::vector<BodySample> RecordedGround(const std::vector<record::CarSample>& sam
     body.seconds = sample.seconds;
     body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
     body.heading = sample.turn[2];
+    body.burnout = sample.burnout;
+      body.wheels = sample.wheels;
     body.pitch = sample.turn[0];
     body.roll = sample.turn[1];
     out.push_back(body);
@@ -8581,8 +9085,42 @@ bool KeyHere(std::string* error) {
   // A key past the end makes the film longer, in the same undo step as the key.
   if (frame >= doc.shot().length) doc.EditShot("Add key", kGesture)->length = frame + 1;
   if (!doc.playing()) doc.SetPlayhead(frame);
-  doc.KeyCamera(id, view, kGesture);
+  const Item kept = *camera;
+  const SubjectPlan plan = kept.subject ? PlanOf(doc.shot(), kept.subject, RigSourceLocked(doc.film().fps)) : SubjectPlan{};
+  const CameraView keyed = AnchoredView(kept, view, frame, plan);
+  doc.KeyCamera(id, keyed, kGesture);
   doc.EndGesture();
+  Apply();
+  return true;
+}
+
+bool SetRig(const std::string& mode, int subject, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  const Item* camera = CameraInUse();
+  if (!camera) {
+    if (error) *error = "the film has no camera";
+    return false;
+  }
+  CameraRig rig = CameraRig::Own;
+  if (!CameraRigFromName(mode, &rig)) {
+    if (error) *error = "rig must be own, watch, follow or eyes";
+    return false;
+  }
+  const int target = rig == CameraRig::Own ? 0 : subject;
+  if (rig != CameraRig::Own && target <= 0) {
+    if (error) *error = "a subject item id is needed";
+    return false;
+  }
+  const PlanSource source = RigSourceLocked(g_doc->film().fps);
+  if (!SetCameraRig(g_doc.get(), camera->id, rig, target, source)) {
+    // Allow setting to the already-active rig without failing.
+    const Item* now = CameraInUse();
+    if (!now || now->rig != rig || now->subject != target) {
+      if (error) *error = "no such actor or vehicle for the camera rig";
+      return false;
+    }
+  }
   Apply();
   return true;
 }
@@ -8640,11 +9178,14 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"people", Knob::WorldSoldiers},
     {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
     {"hour", Knob::WorldHour},          {"clock", Knob::WorldClock},       {"weather", Knob::WorldWeather},
+    {"wetness", Knob::WorldWetness},
     {"brightness", Knob::LookBrightness}, {"sharpness", Knob::LookSharpness}, {"fade", Knob::LookFade},
     {"exposure", Knob::LookExposureShift}, {"vignette", Knob::LookVignette}, {"vignette-amount", Knob::LookVignetteAmount},
     {"grain", Knob::LookGrain},         {"grain-amount", Knob::LookGrainAmount}, {"grain-size", Knob::LookGrainSize},
     {"grain-saturation", Knob::LookGrainSaturation}, {"grain-hue", Knob::LookGrainHue},
     {"grain-moving", Knob::LookGrainMoving}, {"grain-soft", Knob::LookGrainSoft},
+    {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
+    {"fisheye", Knob::LookFisheye},
 };
 
 }  // namespace
@@ -8734,6 +9275,15 @@ void SetLookingThrough(bool on) {
   Ensure();
   g_doc->SetLookingThrough(on);
   Apply();
+}
+
+bool GoToPlace(const Place& place, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!travel::Go(place, error)) return false;
+  if (g_doc->playing()) g_doc->Stop();
+  if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+  return true;
 }
 
 State Get() {

@@ -2,6 +2,7 @@
 
 #include "check.h"
 #include "core/camera_track.h"
+#include "core/film_io.h"
 #include "core/fly_camera.h"
 
 using namespace gta6d;
@@ -140,6 +141,45 @@ void TestTheGamesOwnAxes() {
   CHECK(Near(view.position[2], 171.02f));
 }
 
+void TestRecordedPathSmoothingSoftensSpikesAndUnwrapsAngles() {
+  Item camera = Camera();
+  camera.phone_seed = 10;
+  // 30 samples at 30 Hz (every 2 film frames) with a sharp yaw snap across +/-pi and a sharp position step.
+  constexpr float kPi = 3.14159265f;
+  for (int i = 0; i < 30; ++i) {
+    PlayedView v;
+    v.frame = i * 2.0;
+    v.position[0] = i < 15 ? 0.0f : 2.0f;
+    v.yaw = i < 15 ? (kPi - 0.1f) : (-kPi + 0.1f);  // 0.2 rad step across the wrap seam
+    v.pitch = 0.0f;
+    v.roll = i < 15 ? 0.0f : 0.4f;
+    v.fov = 55.0f;
+    camera.played.push_back(v);
+  }
+  const CameraPath raw = PathOf(camera, 60);
+  camera.smooth = 0.5f;
+  const CameraPath smoothed = PathOf(camera, 60);
+  CHECK(raw.size() == 30 && smoothed.size() == 30);
+  // Measure max frame-to-frame position jump: smoothing should cut it sharply.
+  float raw_max = 0, smooth_max = 0;
+  for (size_t i = 1; i < 30; ++i) {
+    raw_max = std::max(raw_max, std::fabs(raw.keys()[i].pose.position[0] - raw.keys()[i - 1].pose.position[0]));
+    smooth_max = std::max(smooth_max, std::fabs(smoothed.keys()[i].pose.position[0] - smoothed.keys()[i - 1].pose.position[0]));
+    // Yaw must stay near +/-pi across the seam, never jumping through 0.
+    CHECK(std::fabs(smoothed.keys()[i].pose.yaw) > 2.8f);
+  }
+  CHECK(raw_max > 1.9f && smooth_max < 0.4f);
+  // Film JSON round-trip preserves smooth.
+  Film film;
+  film.shots.resize(1);
+  film.shots[0].items.push_back(camera);
+  Film back;
+  std::string err;
+  CHECK(FilmFromText(FilmToText(film), &back, &err));
+  CHECK(back.shots.size() == 1 && back.shots[0].items.size() == 1);
+  CHECK(Near(back.shots[0].items[0].smooth, 0.5f, 1e-4f));
+}
+
 }  // namespace
 
 int main() {
@@ -149,6 +189,7 @@ int main() {
   TestACameraWithoutKeysHasNoPath();
   TestKeysWithoutViewsAreLeftOut();
   TestAViewFromTheAxesItWasDrawnWith();
+  TestRecordedPathSmoothingSoftensSpikesAndUnwrapsAngles();
   TestTheGamesOwnAxes();
   return test::Finish("camera_track_tests");
 }

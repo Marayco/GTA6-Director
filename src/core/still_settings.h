@@ -71,7 +71,7 @@ struct StillPlan {
   int bits = 8;                // a channel
   double estimate = 0;         // seconds it should take
 };
-StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height);
+StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait = false);
 
 // "1920 x 1030 PNG, 16 bits a channel, drawn at 3840 x 2060: about 4 s".
 std::string StillSummary(const StillPlan& plan);

@@ -58,13 +58,63 @@ CameraPath PathOf(const Item& camera, int fps) {
   const float rate = static_cast<float>(std::max(1, fps));
   // A player view's path is its moments, straight from one to the next (core/film.h PlayedView).
   if (IsPlayerView(camera)) {
-    for (const PlayedView& seen : camera.played) {
+    const float smooth = std::clamp(camera.smooth, 0.0f, 1.0f);
+    const KeyEase ease = camera.phone_seed ? KeyEase::Smooth : KeyEase::Linear;
+    const size_t n = camera.played.size();
+    if (!(smooth > 0.0f) || n < 3) {
+      for (const PlayedView& seen : camera.played) {
+        FlyPose pose;
+        for (int i = 0; i < 3; ++i) pose.position[i] = seen.position[i];
+        pose.yaw = seen.yaw;
+        pose.pitch = seen.pitch;
+        pose.roll = seen.roll;
+        path.Set(static_cast<float>(seen.frame / rate), pose, seen.fov, ease);
+      }
+      return path;
+    }
+    // Zero-phase Gaussian smoothing in film time: removes sharp mouse flicks,
+    // abrupt WASD starts/stops and hard roll edges without lagging behind the shot.
+    constexpr float kTurn = 6.28318530718f;
+    const double sigma = static_cast<double>(smooth) * 0.28;
+    const double radius = 3.2 * sigma;
+    const double inv2s2 = 0.5 / (sigma * sigma);
+    std::vector<double> times(n), yaws(n), rolls(n);
+    times[0] = camera.played[0].frame / rate;
+    yaws[0] = camera.played[0].yaw;
+    rolls[0] = camera.played[0].roll;
+    for (size_t i = 1; i < n; ++i) {
+      times[i] = camera.played[i].frame / rate;
+      yaws[i] = yaws[i - 1] + std::remainder(static_cast<double>(camera.played[i].yaw) - yaws[i - 1], kTurn);
+      rolls[i] = rolls[i - 1] + std::remainder(static_cast<double>(camera.played[i].roll) - rolls[i - 1], kTurn);
+    }
+    size_t lo = 0, hi = 0;
+    for (size_t i = 0; i < n; ++i) {
+      const double ti = times[i];
+      while (lo < i && ti - times[lo] > radius) ++lo;
+      if (hi < i) hi = i;
+      while (hi + 1 < n && times[hi + 1] - ti <= radius) ++hi;
+      double wsum = 0, px = 0, py = 0, pz = 0, yw = 0, pt = 0, rl = 0, lf = 0;
+      for (size_t j = lo; j <= hi; ++j) {
+        const double dt = times[j] - ti;
+        const double w = std::exp(-dt * dt * inv2s2);
+        wsum += w;
+        px += w * camera.played[j].position[0];
+        py += w * camera.played[j].position[1];
+        pz += w * camera.played[j].position[2];
+        yw += w * yaws[j];
+        pt += w * camera.played[j].pitch;
+        rl += w * rolls[j];
+        lf += w * std::log(std::max(1.0, static_cast<double>(camera.played[j].fov)));
+      }
       FlyPose pose;
-      for (int i = 0; i < 3; ++i) pose.position[i] = seen.position[i];
-      pose.yaw = seen.yaw;
-      pose.pitch = seen.pitch;
-      pose.roll = seen.roll;
-      path.Set(static_cast<float>(seen.frame / rate), pose, seen.fov, KeyEase::Linear);
+      pose.position[0] = static_cast<float>(px / wsum);
+      pose.position[1] = static_cast<float>(py / wsum);
+      pose.position[2] = static_cast<float>(pz / wsum);
+      pose.yaw = static_cast<float>(std::remainder(yw / wsum, kTurn));
+      pose.pitch = static_cast<float>(pt / wsum);
+      pose.roll = static_cast<float>(std::remainder(rl / wsum, kTurn));
+      const float fov = static_cast<float>(std::exp(lf / wsum));
+      path.Set(static_cast<float>(ti), pose, fov, ease);
     }
     return path;
   }

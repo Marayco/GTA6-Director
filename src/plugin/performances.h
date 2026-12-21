@@ -35,11 +35,16 @@ struct Play {
   // clip would pull off it. And over and over (a pose held for as long as the actor is there).
   bool where_it_is = false;
   bool loops = false;
+  // Layered on the upper body only (secondary scripted anim task + upper-body bone mask), so a walking or seated
+  // actor keeps moving / stays seated while performing the clip.
+  bool upper_body = false;
 };
 // Plays it on the ped from that moment, its start at the mark facing the heading (or where it is). On the script
 // thread.
 bool Start(const natives::Entity& ped, const GamePerformance& performance, const Play& play, std::string* why);
 // Ends whatever the ped plays at once, with whatever a clip put in its hands. On the script thread.
 void Stop(const natives::Entity& ped);
+// Ends only the ped's secondary (upper-body) task without disturbing walking or vehicle seating. On the script thread.
+void StopUpperBody(const natives::Entity& ped);
 
 }  // namespace gta6d::performances

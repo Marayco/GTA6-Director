@@ -209,11 +209,12 @@ void Run() {
     const bool minimised = IsIconic(window) != 0;
     uint64_t moves = 0;
     uint64_t sizes = 0;
-    const PixelRect fullscreen = monitor;
-    if ((opening || maximised) && editor && have_client && have_monitor && !minimised &&
+    const PixelRect fullscreen = work;
+    const bool covers_taskbar = !Same(monitor, work) && Same(client, monitor);
+    if ((opening || maximised || covers_taskbar) && editor && have_client && have_monitor && !minimised &&
         picture.width && picture.height && !wish.toggle && wish.hold == Hold::None) {
       opening = false;
-      const PixelRect target = maximised ? fullscreen : client;
+      const PixelRect target = (maximised || covers_taskbar) ? fullscreen : client;
       if (!Same(target, client) && PlaceClient(window, target, insets, true)) {
         ++sizes;
         settle = SizeSettle{now, overlay::PresentCount()};

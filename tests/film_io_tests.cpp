@@ -1136,6 +1136,79 @@ void TestAnActorsWeaponIsWrittenAndRead() {
   }
 }
 
+void TestClipUpperBodyRoundTrip() {
+  Film film = GameFilm();
+  Item lead = NewItem(3, ItemKind::Actor, "Lead");
+  Clip plain{0, 120, "Performances/Gestures/Wave"};
+  Clip layered{120, 180, "Performances/Gestures/Flex"};
+  layered.upper_body = true;
+  lead.clips = {plain, layered};
+  film.shots[0].items.push_back(lead);
+
+  const std::string text = FilmToText(film);
+  CHECK(text.find("\"upper_body\": true") != std::string::npos);
+
+  Film loaded;
+  std::string error;
+  CHECK(FilmFromText(text, &loaded, &error));
+  const Item* back = nullptr;
+  for (const Item& item : loaded.shots[0].items) {
+    if (item.id == 3) back = &item;
+  }
+  CHECK(back != nullptr && back->clips.size() == 2);
+  if (back && back->clips.size() == 2) {
+    CHECK(!back->clips[0].upper_body);
+    CHECK(back->clips[1].upper_body);
+  }
+}
+
+void TestOpeningViewOf() {
+  CameraView view;
+  float focus[3] = {};
+  bool lock = false;
+  // Empty game film has no scene location yet.
+  CHECK(!OpeningViewOf(GameFilm().shots[0], 2, &view, focus, &lock));
+
+  // Unkeyed camera + placed actor (like leftoff.gta6film): frames the actor in front of them.
+  {
+    Film film = GameFilm();
+    Item actor = NewItem(3, ItemKind::Actor, "C Actor 1");
+    actor.marked = true;
+    actor.position[0] = 2125.86f;
+    actor.position[1] = 2.41f;
+    actor.position[2] = -404.83f;
+    actor.faced = true;
+    actor.heading = 112.87f;
+    film.shots[0].items.push_back(actor);
+    CHECK(OpeningViewOf(film.shots[0], 2, &view, focus, &lock));
+    CHECK(!lock);
+    CHECK(std::fabs(focus[0] - 2125.86f) < 1e-2f && std::fabs(focus[2] - (-404.83f)) < 1e-2f);
+    CHECK(view.position[1] > actor.position[1] + 1.0f);
+    const float dx = view.position[0] - actor.position[0];
+    const float dz = view.position[2] - actor.position[2];
+    const float dist = std::sqrt(dx * dx + dz * dz);
+    CHECK(dist > 4.0f && dist < 7.0f);
+  }
+
+  // Keyed preferred camera: uses its opening key and locks camera view.
+  {
+    Film film = GameFilm();
+    Item& cam = film.shots[0].items[0];
+    CameraView k0;
+    k0.position[0] = -6956.5f;
+    k0.position[1] = 10.0f;
+    k0.position[2] = 6402.9f;
+    k0.yaw = 0.5f;
+    k0.fov = 38.0f;
+    cam.keys = {0};
+    cam.views = {k0};
+    CHECK(OpeningViewOf(film.shots[0], cam.id, &view, focus, &lock));
+    CHECK(lock);
+    CHECK(std::fabs(view.position[0] - k0.position[0]) < 1e-3f);
+    CHECK(std::fabs(view.fov - 38.0f) < 1e-3f);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1192,5 +1265,7 @@ int main() {
   TestARigWithoutItsActorIsItsOwn();
   TestLookAndSpeedCurvesRoundTrip();
   TestActorAimTargetRoundTrip();
+  TestClipUpperBodyRoundTrip();
+  TestOpeningViewOf();
   return test::Finish("film_io_tests");
 }

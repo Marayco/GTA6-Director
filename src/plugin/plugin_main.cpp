@@ -17,6 +17,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
+#include "plugin/wheel_feed.h"
 #include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
@@ -26,6 +27,7 @@
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
+#include "plugin/heat.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/upscale_tap.h"
@@ -143,6 +145,7 @@ DWORD WINAPI Worker(LPVOID) {
     script_tick::AddFrame(&LearnStep, "learning");
     cast_list::Init();
     actors::Init();
+    wheel_feed::Init();
     vehicles::Init();
     arms::Init();
     walker::Init();
@@ -174,6 +177,8 @@ DWORD WINAPI Worker(LPVOID) {
   // and the editor is down.
   Leaving("the free camera");
   free_camera::Shutdown();
+  Leaving("the police heat watch");
+  heat::Shutdown();
   Leaving("the film");
   director::Shutdown();
   // The film's people and vehicles out while the notices' watch still answers the game (it reads the
@@ -215,6 +220,7 @@ DWORD WINAPI Worker(LPVOID) {
     Leaving("the script gate");
     clean = script_gate::Remove() && clean;
     Leaving("the script tick");
+    clean = wheel_feed::Stop() && clean;
     clean = script_tick::Remove() && clean;
   }
   StopWatchingTheWayOut();

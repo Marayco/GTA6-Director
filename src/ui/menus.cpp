@@ -141,25 +141,27 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("redo", redo.c_str(), false, doc_->CanRedo());
       ImGui::Separator();
       const int state = KeyState();
-      MenuAction("key", state == 3 ? "Remove the key at the playhead" : state == 2 ? "Update the key at the playhead"
+      MenuAction("key", state == 3 ? "View already keyed" : state == 2 ? "Update the key at the playhead"
                                                                                   : "Key the camera at the playhead",
-                 false, state != 0);
+                 false, state == 1 || state == 2);
       MenuAction("unkey", nullptr, false, state >= 2);
       ImGui::Separator();
       MenuAction("add-camera");
       MenuAction("remove-camera");
+      ImGui::Separator();
+      MenuAction("add-actor", "Add an actor...");
       if (host_->CanLight()) {
-        ImGui::Separator();
         MenuAction("add-light", host_->MakesLights() ? "Add a light" : picking_light_ ? "Stop picking a light" : "Add a light...",
                    picking_light_);
       }
       if (host_->CanVehicle()) {
-        if (!host_->CanLight()) ImGui::Separator();
         MenuAction("add-vehicle", vehicle_picker_open_ ? "Close the vehicle picker" : "Add a vehicle...", vehicle_picker_open_);
       }
       break;
     }
     case 2: {   // View
+      MenuAction("jump-to-scene", "Jump camera to scene");
+      ImGui::Separator();
       MenuAction("toggle-left", "Outliner", panels_.left);
       MenuAction("toggle-timeline", "Timeline", panels_.timeline);
       MenuAction("toggle-right", "Properties", panels_.right);
@@ -184,6 +186,8 @@ void DirectorUi::DrawMenu(int menu) {
     case 3: {   // Timeline
       const bool cine = CinematicCamera(doc_->shot(), doc_->selected_id()) != nullptr;
       MenuAction("cinematic", doc_->cinematic() ? "Stop cinematic" : "Play cinematic", false, cine || doc_->cinematic());
+      MenuAction("cine-here", nullptr, false, cine);
+      MenuAction("cine-segment", nullptr, false, cine);
       MenuAction("play", doc_->playing() ? "Pause" : "Play");
       MenuAction("record", "Record", false, host_->CanRecord());
       ImGui::Separator();
@@ -210,18 +214,34 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("look-game", "Look: the game's own");
       MenuAction("look-natural", "Look: natural");
       MenuAction("look-film", "Look: film");
-      ImGui::Separator();
-      for (const char* id : {"exposure-settings", "dof-settings", "bloom-settings", "vignette-settings", "grain-settings"}) {
-        const Action* action = FindAction(id);
+      struct EffectMenu {
+        const char* id;
+        Knob knob;
+      };
+      static const EffectMenu kEffectMenus[] = {
+          {"exposure-settings", Knob::LookExposureFixed}, {"dof-settings", Knob::LookDof},
+          {"bloom-settings", Knob::LookBloom},            {"vignette-settings", Knob::LookVignette},
+          {"grain-settings", Knob::LookGrain},
+      };
+      bool sep = false;
+      for (const EffectMenu& one : kEffectMenus) {
+        if (!HasSettings(one.knob)) continue;
+        const Action* action = FindAction(one.id);
         if (!action) continue;
+        if (!sep) {
+          ImGui::Separator();
+          sep = true;
+        }
         const std::string label = action->title + "...";
-        MenuAction(id, label.c_str());
+        MenuAction(one.id, label.c_str());
       }
-      ImGui::Separator();
-      const bool canvas = host_->Has(Knob::WorldCanvas) && host_->Get(Knob::WorldCanvas) > 0.5f;
-      const bool interface = host_->Has(Knob::WorldInterface) && host_->Get(Knob::WorldInterface) > 0.5f;
-      MenuAction("canvas", "Blank canvas", canvas, host_->Has(Knob::WorldCanvas));
-      MenuAction("interface", "The game's interface", interface, host_->Has(Knob::WorldInterface));
+      const bool has_canvas = host_->Has(Knob::WorldCanvas);
+      const bool has_interface = host_->Has(Knob::WorldInterface);
+      if (has_canvas || has_interface) {
+        ImGui::Separator();
+        if (has_canvas) MenuAction("canvas", "Blank canvas", host_->Get(Knob::WorldCanvas) > 0.5f, true);
+        if (has_interface) MenuAction("interface", "The game's interface", host_->Get(Knob::WorldInterface) > 0.5f, true);
+      }
       break;
     }
     case 5: {   // Settings

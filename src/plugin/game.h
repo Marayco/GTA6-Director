@@ -58,7 +58,7 @@ void PutOrigin(const Entity& entity, const float position[3], float heading);
 // does): a ped or vehicle asked for far from the camera waits for it (a car 140 m away took 33 s, 2026-12-17).
 void LoadCollisionAt(const float place[3]);
 // Moves an entity's origin there, its heading and what it is doing left as they are (a walker kept on its plan).
-void Shift(const Entity& entity, const float origin[3]);
+void Shift(const Entity& entity, const float origin[3], bool keep_motion = false);
 // Turns it to face `heading` (radians) where it stands.
 void Face(const Entity& entity, float heading);
 void Freeze(const Entity& entity, bool frozen);
@@ -154,7 +154,7 @@ void DeleteObject(Entity* object);
 bool GameplayView(View* out);
 bool RenderedView(View* out);
 // The height of the ground under a place (the highest ground below 1,000 m). False for none.
-bool Ground(const float position[3], float* height);
+bool Ground(const float position[3], float* height, float from_height = 1000.0f);
 
 // The height of the water's surface over a place whose ground is at `ground` (GET_WATER_HEIGHT_NO_WAVES, as
 // Kerosene's src/teleport.cpp asks it). False when there is none there, or it is not over that ground.
@@ -200,6 +200,8 @@ void KeepWeather(uint32_t name);
 uint32_t WeatherNow();
 // The weather back to the game: its cycle goes on, from `before` (the weather it had) where it can.
 void FreeWeather(uint32_t before);
+// Road wetness and puddles (0..1), or negative to return to weather-driven default.
+void SetWetness(float level);
 
 // The director's own camera: a script camera of the game's, placed every frame.
 namespace camera {

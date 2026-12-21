@@ -18,6 +18,9 @@ namespace {
 
 // The measured ratios, and evenly between them; never outside what was measured.
 void ASpeedTakesARatio() {
+  CHECK_NEAR(RunBlend(1.65f, 2.2f, 1.1f), MoveRatioForSpeed(2.05f), 1e-5);
+  CHECK_NEAR(RunBlend(1.2f, 1.2f, 1.0f), MoveRatioForSpeed(1.2f), 1e-5);
+  CHECK_NEAR(RunBlend(4.4f, 4.4f, 1.0f), MoveRatioForSpeed(4.4f), 1e-5);
   CHECK_NEAR(MoveRatioForSpeed(1.68f), 1.0, 1e-4);
   CHECK_NEAR(MoveRatioForSpeed(1.13f), 0.5, 1e-4);
   CHECK_NEAR(MoveRatioForSpeed(0.81f), 0.25, 1e-4);
@@ -377,7 +380,29 @@ void AWalkerIsKeptOnItsPlan() {
   CHECK(x == 0.0f && z == 0.0f);
 }
 
+// A late-started run used to be 2.7 m behind the camera at frame 383.
+void SeekAndCineAgreeOnADrawnRun() {
+  Walk run;
+  run.gait = Gait::Run;
+  run.pace = .5f;
+  run.curve = 1;
+  run.points = {{6, 0, -5}, {6.5f, 0, -16}, {10, 0, -34}};
+  const auto gaits = MeasuredGaits();
+  for (double f : {263., 317., 350., 374., 383.5, 398., 422., 454., 481., 494., 510., 540.}) {
+    const Stand mark = StandAt({run}, {0, 0, 0}, 0, f, 60, gaits);
+    CHECK(mark.walk == 0);
+    for (float drift : {-2.7f, .3f, 2.7f}) {
+      float ped[] = {mark.position[0], 1.2f, mark.position[2] + drift};
+      CHECK(MatchWalkFrame(mark.position, ped));
+      CHECK_NEAR(ped[2], mark.position[2], 1e-5);
+      CHECK_NEAR(ped[1], 1.2f, 1e-5);
+      CHECK(!MatchWalkFrame(mark.position, ped));
+    }
+  }
+}
+
 int main() {
+  SeekAndCineAgreeOnADrawnRun();
   AWalkerIsKeptOnItsPlan();
   AStandingPedTurnsOnTheSpot();
   APedFacesThePlanAtTheEnd();

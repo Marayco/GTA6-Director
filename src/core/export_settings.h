@@ -40,6 +40,7 @@ struct ExportSettings {
   bool hide_interface = true;   // the game's HUD off while it is made, put back after
   int settle_ms = 75;           // how long the game has to draw a frame once it is placed
   float supersample = 1.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
+  bool game_audio = true;
   bool pass_depth = false;      // synchronized Z-buffer depth pass (requires DLSS/DLAA)
   bool pass_matte = false;      // synchronized matte/clean-plate pass (ground, sky, particles off)
   // Finer than the game draws it (core/render_samples.h): each frame the mean of `samples` of the game's frames,
@@ -50,7 +51,7 @@ struct ExportSettings {
 
   bool operator==(const ExportSettings& other) const {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
-           format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
+           game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && pass_depth == other.pass_depth &&
            pass_matte == other.pass_matte && samples == other.samples && shutter == other.shutter;
   }
@@ -118,6 +119,7 @@ struct ExportSource {
   std::vector<int> camera_keys;      // the camera in use's keys, ascending
   uint32_t picture_width = 0;        // the game's picture, 0 when it is not known
   uint32_t picture_height = 0;
+  bool portrait = false;            // the selected camera uses a 9:16 viewfinder
 };
 
 // What will be made.

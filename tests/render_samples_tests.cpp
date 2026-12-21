@@ -276,6 +276,32 @@ void TheGradeAsThePassDoesIt() {
   int most = 0;
   for (size_t i = 0; i < p.rgb.size(); ++i) most = std::max(most, std::abs(static_cast<int>(a.rgb[i]) - static_cast<int>(p.rgb[i])));
   CHECK(most <= static_cast<int>(6.0f * kGrainStrength * 1.6f * 65535.0f) + 2);
+  // Fisheye: best-quality CPU grading warps pixels radially toward the center (matching the D3D12 shader).
+  Picture16 grid;
+  grid.width = 64;
+  grid.height = 36;
+  grid.rgb.resize(static_cast<size_t>(grid.width) * grid.height * 3);
+  for (uint32_t y = 0; y < grid.height; ++y) {
+    for (uint32_t x = 0; x < grid.width; ++x) {
+      const uint16_t rr = static_cast<uint16_t>((x * 65535u) / (grid.width - 1));
+      const uint16_t gg = static_cast<uint16_t>((y * 65535u) / (grid.height - 1));
+      grid.rgb[(y * grid.width + x) * 3 + 0] = rr;
+      grid.rgb[(y * grid.width + x) * 3 + 1] = gg;
+      grid.rgb[(y * grid.width + x) * 3 + 2] = 32768;
+    }
+  }
+  Grade fish;
+  fish.fisheye = 0.85f;
+  Picture16 warped = grid;
+  GradePicture(fish, 0, &warped);
+  // Mid-edge pixel at (56, 18) samples closer to center than x=56, so its red channel drops noticeably.
+  const uint16_t orig_r = grid.rgb[(18 * grid.width + 56) * 3 + 0];
+  const uint16_t warp_r = warped.rgb[(18 * grid.width + 56) * 3 + 0];
+  CHECK(warp_r < orig_r - 3000);
+  // Center pixel stays unchanged.
+  const uint16_t orig_mid = grid.rgb[(18 * grid.width + 32) * 3 + 0];
+  const uint16_t warp_mid = warped.rgb[(18 * grid.width + 32) * 3 + 0];
+  CHECK(std::abs(static_cast<int>(warp_mid) - static_cast<int>(orig_mid)) <= 600);
 }
 
 // The frames' levels read in the game on 2026-12-17 (the green mean, thousandths, a frame each): a frame without its

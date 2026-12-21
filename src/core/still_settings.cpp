@@ -57,12 +57,17 @@ const char* StillPresetName(StillPreset preset) { return preset == StillPreset::
 
 const char* StillFormatName(StillFormat format) { return format == StillFormat::Png16 ? "png16" : "png"; }
 
-StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height) {
+StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait) {
   StillPlan plan;
   plan.parts = std::clamp(settings.parts, 1, kMostStillParts);
   plan.samples = std::clamp(settings.samples, 1, kMostStillSamples);
   ExportSize(picture_width * static_cast<uint32_t>(plan.parts), picture_height * static_cast<uint32_t>(plan.parts),
              settings.height, false, &plan.width, &plan.height);
+  if (portrait) {
+    const uint32_t units = std::min(plan.width / 9, plan.height / 16);
+    plan.width = units * 9;
+    plan.height = units * 16;
+  }
   const float supersample = NearestSupersample(settings.supersample);
   plan.supersample = supersample;
   plan.drawn_width = static_cast<uint32_t>(std::lround(picture_width * static_cast<double>(supersample)));

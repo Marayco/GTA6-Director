@@ -263,6 +263,9 @@ struct DriveClash {
 // drive it stands on its mark, between two drives where the one before left it. `clash.frame` >= 0: it
 // holds there from that frame on.
 struct DriveTrack {
+  std::vector<WheelSample> wheels;
+  std::vector<double> burnout_frames;
+  bool Burning(double frame) const;
   int item = 0;
   int fps = 60;
   std::vector<VehiclePose> poses;

@@ -38,11 +38,13 @@ std::string ClipTimingText(const Clip& clip) {
   const auto add = [&](const std::string& part) { text += (text.empty() ? "" : ", ") + part; };
   if (clip.hold) {
     add("frozen" + (clip.in > 0 ? " at " + SecondsText(clip.in) : std::string()));
+    if (clip.upper_body) add("upper body");
     return text;
   }
   if (ClipSpeed(clip.speed) != 1.0f) add(SpeedText(ClipSpeed(clip.speed)));
   if (clip.reverse) add("reversed");
   if (clip.in > 0) add("from " + SecondsText(clip.in));
+  if (clip.upper_body) add("upper body");
   return text;
 }
 
@@ -163,6 +165,7 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
     plain.reverse = false;
     plain.in = 0;
     plain.hold = false;
+    plain.upper_body = false;
     StoreClip(item_id, index, plain, "Reset performance's timing", "");
     Notify(TitleOf(clip.label) + " plays as the game plays it again.", 1);
     return;
@@ -260,12 +263,23 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
     ImGui::SetCursorScreenPos(beside ? after : ImVec2(after.x, button_max.y + px(6)));
   }
   {
+    bool upper = clip.upper_body;
+    if (ToggleField("Upper body", &upper)) {
+      changed.upper_body = upper;
+      label = upper ? "Layer performance on upper body" : "Play performance full body";
+    }
+    clip_boxes_.upper_body = field_box_;
+  }
+  {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     std::string text;
     if (clip.hold) {
       text = name + " holds this moment for the whole clip.";
     } else if (!GamePlaysClip(clip)) {
       text = name + " is posed at each moment by the director: the game plays a cue only forward at its own speed.";
+    }
+    if (clip.upper_body) {
+      text += (text.empty() ? "" : " ") + name + " plays this on the upper body only, keeping walks and vehicle seats.";
     }
     if (!text.empty()) {
       Note(fonts_.caption, at.x, at.y, row_width_, text.c_str());

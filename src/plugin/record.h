@@ -1,4 +1,5 @@
 #pragma once
+#include "core/wheel_sample.h"
 
 // Record mode's recorder: while a recording runs, the person's own character and the vehicle it is in are
 // sampled once in every tick of the game's scripts, with the moment by the machine's clock. Starting and
@@ -19,6 +20,8 @@ namespace gta6d::record {
 // The vehicle the person was in at one tick: its origin and its turn as the game has it (nose up,
 // leaning, heading; radians).
 struct CarSample {
+  bool burnout = false;
+  WheelSample wheels{};
   double seconds = 0;
   natives::Entity car;
   uint64_t model = 0;

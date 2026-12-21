@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "plugin/actors.h"
+#include "plugin/wheel_feed.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/vehicles.h"
@@ -132,6 +133,36 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
 }
 
 // On the script thread, once a tick: the player's ped and the vehicle it is in.
+// Base guards can fight even with zero wanted stars. Kerosene player.cpp
+// uses both the ped and the player index on this build.
+game::Entity protected_player;
+void Ignore(const game::Entity& player, bool on) {
+  const auto index = natives::Call(0x26A8372BB81C7A4Full);
+  for (const auto id : {0x76DA47ADCB9CF589ull, 0x3CDC5451252F7504ull}) {
+    if (game::Exists(player)) natives::Call(id, natives::Args().E(player).B(on));
+    if (index.ok) natives::Call(id, natives::Args().I(index.Int()).B(on));
+  }
+}
+void Protect(const game::Entity& player) {
+  if (protected_player != player) {
+    if (protected_player.valid()) Ignore(protected_player, false);
+    protected_player = player;
+    log::Line("take: security protection %s", player.valid() ? "on" : "off");
+  }
+  if (!player.valid()) return;
+  Ignore(player, true);
+  if (natives::Call(0xF6740262543ACD06ull, natives::Args().E(player)).Int() > 0)
+    natives::Call(0x6D738559B1B46693ull, natives::Args().E(player));
+  std::vector<game::Entity> nearby;
+  if (!game::Nearby(player, false, &nearby)) return;
+  for (const auto& ped : nearby) {
+    if (ped == player || !game::Exists(ped) || game::IsPlayer(ped) ||
+        !natives::Call(0x9959D871B7A60E03ull, natives::Args().E(ped).E(player)).Bool()) continue;
+    natives::Call(0xC2735C01B8F8163Dull, natives::Args().E(ped).E(player));
+    natives::Call(0xE9500D321E10C3EDull, natives::Args().E(ped).B(false).B(false));
+  }
+}
+
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
   const double now = Seconds();
@@ -139,6 +170,7 @@ void Step(float) {
   body.seconds = now;
   float place[3] = {};
   const game::Entity player = game::Player();
+  Protect(player);
   const bool body_read = player.valid() && game::Where(player, place, &body.heading);
   if (body_read) {
     // A ped is read by its middle; a recording is of its feet, as a walk's points are.
@@ -152,6 +184,10 @@ void Step(float) {
   const bool car_read = car.car.valid() && game::Origin(car.car, car.place) && game::Turn(car.car, car.turn);
   if (car_read) {
     car.model = game::ModelOf(car.car);
+    car.wheels = wheel_feed::Read(car.car);
+    // IS_VEHICLE_IN_BURNOUT reports the vehicle's state regardless of input device.
+    const auto spin = natives::Call(0x03F9F3B7C0AFD657ull, natives::Args().E(car.car));
+    car.burnout = spin.ok && spin.Bool();
     // How far its origin rests over the ground, measured here on the script thread: asked of a tick after the
     // recording, with the film's lock held, the tick waited on that lock and the ask always ran out (1.5 s a car).
     if (!(car.car == g_lift_car) || car.model != g_lift_model) {
@@ -255,6 +291,7 @@ Played End() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_on) g_played.seconds = Seconds() - g_played.began;
   g_on = false;
+  script_tick::Post([] { if (!g_on.load()) Protect({}); });
   return std::exchange(g_played, Played{});
 }
 

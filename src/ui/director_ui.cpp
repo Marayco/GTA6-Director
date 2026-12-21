@@ -69,6 +69,11 @@ DirectorUi::DirectorUi(Document* document, Host* host) : doc_(document), host_(h
 
 float DirectorUi::px(float units) const { return std::round(units * s_); }
 
+std::string DirectorUi::FreeCamKey() const {
+  const Chord key = settings_.keys.Get("free-camera");
+  return key.key != 0 ? ChordText(key) : std::string("F2");
+}
+
 // --- actions ---------------------------------------------------------------------------------
 
 void DirectorUi::BuildActions() {
@@ -133,17 +138,32 @@ void DirectorUi::BuildActions() {
   // In the game the director's keys (F3 here, N for freeze) are the free camera watcher's: the
   // overlay never gives them to the editor, so a key shown beside an action does one thing.
   add("cinematic", "Play cinematic", "Playback", ImGuiKey_F3, 0, false, [this] {
+    if (const Item* camera = Camera(); camera && EmptyPhone(*camera) && !doc_->cinematic()) {
+      if (!phone_take_.armed()) TogglePhoneTake();
+      else Notify("Frame the phone and press Space to record.");
+      return;
+    }
     if (doc_->cinematic()) {
       StopPlayback();
     } else if (!doc_->PlayCinematic()) {
       Notify("Place two keys or more on a camera, then play it as a cinematic.", 2);
     }
   });
+  add("cine-here", "Play Cine from playhead", "Playback", ImGuiKey_Space, 2, false, [this] {
+    if (!doc_->PlayCinematic(Document::Preview::FromHere))
+      Notify("Place the playhead before the camera's last key.");
+  });
+  add("cine-segment", "Preview selected keys or current segment", "Playback", ImGuiKey_Space, 1, false, [this] {
+    const Item* cam = CinematicCamera(doc_->shot(), doc_->selected_id());
+    if (!cam || !doc_->PlayCinematic(Document::Preview::Segment, KeysToEase(*cam)))
+      Notify("Choose a camera with at least two keys.");
+  });
   add("camera-view", "Look through the film's camera, or fly your own", "Camera", ImGuiKey_V, 0, false, [this] {
     doc_->SetLookingThrough(!doc_->looking_through());
     through_for_player_view_ = false;   // the person's own choice from now on
     Notify(doc_->looking_through() ? "Looking through the film's camera." : "Your own camera: it stays where you put it.");
   });
+  add("jump-to-scene", "Jump camera to scene", "Camera", ImGuiKey_None, 0, false, [this] { JumpToScene(true); });
   // The playback speed, as host_timescale.
   for (const SpeedChoice& choice : kSpeeds) {
     add(choice.action, choice.title, "Playback", ImGuiKey_None, 0, false, [this, choice] {
@@ -175,11 +195,8 @@ void DirectorUi::BuildActions() {
   });
 
   add("key", "Key the camera at the playhead", "Camera", ImGuiKey_K, 0, false, [this] {
-    if (KeyState() == 3) {
-      RemoveKeyAtPlayhead();
-    } else {
-      KeyCamera();
-    }
+    if (KeyState() == 3) Notify("This view is already keyed. Del removes it.", 1);
+    else KeyCamera();
   });
   // Delete: the performance picked on the timeline, the picked actors or the picked keys when the
   // last click picked one of them, else the camera's key at the playhead.
@@ -400,7 +417,7 @@ void DirectorUi::BuildActions() {
     panels_.right = true;
   });
   // vehicles_ui.cpp: the film's vehicles.
-  add("add-vehicle", "Add a vehicle: a tank, a helicopter, a jet...", "Vehicle", ImGuiKey_None, 0, false, [this] {
+  add("add-vehicle", "Add a vehicle: cars, bikes, helicopters, boats...", "Vehicle", ImGuiKey_None, 0, false, [this] {
     if (vehicle_picker_open_) {
       CloseVehiclePicker();
     } else {
@@ -554,6 +571,7 @@ void DirectorUi::BuildActions() {
   // A video of the film, into Documents\GTA6
   // Director\Videos, as the Export video window says (export_dialog.cpp).
   add("export-video", "Export video", "File", ImGuiKey_None, 0, false, [this] { OpenExportDialog(); });
+  add("phone-take", "Record or stop a phone take", "Camera", ImGuiKey_None, 0, false, [this] { TogglePhoneTake(); });
   add("show-videos", "Show the videos folder", "File", ImGuiKey_None, 0, false, [this] {
     const std::string folder = VideosFolder();
     std::string error;
@@ -569,7 +587,7 @@ void DirectorUi::BuildActions() {
     }
     host_->Window(WindowAct::Minimise);
   });
-  add("full-screen", "Full screen on or off", "Window", ImGuiKey_F11, 0, false, [this] {
+  add("full-screen", "Maximize or restore", "Window", ImGuiKey_F11, 0, false, [this] {
     if (!host_->HasWindow()) {
       Notify("There is no window to fill the screen with here.");
       return;
@@ -704,13 +722,17 @@ void DirectorUi::KeyCamera() {
     Notify("Add a camera first: the plus in the outliner.", 2);
     return;
   }
+  if (EmptyPhone(*camera) || camera->phone_seed) {
+    Notify("Phones record live movement. Use Record phone take or choose Standard for camera keys.");
+    return;
+  }
   if (IsPlayerView(*camera)) {
     Notify(camera->name + " is what the game showed while you played: it takes no keys. Pick another camera to key.", 2);
     return;
   }
   CameraView view;
   if (!host_->KeyView(&view)) {
-    Notify("There is no view to key. Turn the free camera on first: F8.", 2);
+    Notify("There is no view to key. Turn the free camera on first (" + FreeCamKey() + ").", 2);
     return;
   }
   // A playing film plays on.
@@ -1896,8 +1918,8 @@ void DirectorUi::DrawVideoProgress() {
     FillV(list, ImVec2(bar_min.x + Pixel(), bar_min.y + Pixel()), ImVec2(fill_max.x - Pixel(), fill_max.y - Pixel()),
           color::Accent(), Shade(color::Accent(), 0.78f), px(5));
   }
-  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, panel.y + panel.h - px(40)), color::kTextFaint,
-                "Leave the camera where it is until this is done.");
+  if (host_->HasWindow() && DialogButton("Minimize", ImVec2(x, panel.bottom() - px(50)), DialogButtonWidth("Minimize"), 0))
+    host_->Window(WindowAct::Minimise);
   const float button = DialogButtonWidth("Cancel");
   if (DialogButton("Cancel", ImVec2(panel.right() - px(22) - button, panel.bottom() - px(50)), button, 0)) host_->CancelVideo();
   ImGui::End();
@@ -2238,8 +2260,50 @@ void DirectorUi::RowPlate(ImDrawList* list, ImVec2 min, ImVec2 max, bool selecte
 
 // --- frame -----------------------------------------------------------------------------------
 
+void DirectorUi::TogglePhoneTake() {
+  if (phone_take_.active()) {
+    doc_->Stop();
+    return;
+  }
+  if (phone_take_.armed()) {
+    doc_->PlayRange(doc_->playhead(), doc_->shot().length - 1);
+    return;
+  }
+  const Item* camera = Camera();
+  CameraView view;
+  if (!camera || !host_->PhoneLens(&view) || export_open_) {
+    Notify("Close export and select a camera to record a phone take.", 2);
+    return;
+  }
+  if (!phone_take_.Arm(*doc_, *camera)) {
+    Notify("Stop cinematic playback, unfreeze the film and move to the start of your shot.", 2);
+    return;
+  }
+  through_for_player_view_ = false;
+  Notify("Phone ready. Frame the start with right mouse and WASD, then press Space to record.");
+}
+
+void DirectorUi::SamplePhoneTake() {
+  if (!phone_take_.Matches(*doc_)) return;
+  CameraView lens;
+  if (host_->PhoneLens(&lens)) phone_take_.Tick(*doc_, lens);
+}
+
 void DirectorUi::Frame(const FrameInput& input) {
   in_ = &input;
+  if (phone_take_.armed() && !phone_take_.Matches(*doc_)) phone_take_.Cancel();
+  if (phone_take_.active() && (!doc_->playing() || !phone_take_.Matches(*doc_))) {
+    SamplePhoneTake();
+    const int take = phone_take_.Finish(*doc_);
+    if (take) {
+      PickCamera(take);
+      page_ = Page::Camera;
+      Notify("Phone take saved. Export now or close the dialog to preview.", 1);
+      OpenExportDialog();
+    } else {
+      Notify("Phone take ended without enough camera samples.", 2);
+    }
+  }
   scrubbing_ = false;
   doc_->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film
   EndPlayerViewLook();
@@ -2852,10 +2916,27 @@ void DirectorUi::DrawTopBar() {
     if (hovered) {
       Tooltip(stop ? std::string("Stop cinematic playback")
               : camera == nullptr ? std::string("Play Cine plays a camera's path once the camera has two keys")
-                                : "Look through " + camera->name + " and play its path once, from its first key to its last",
+                                : "Play " + camera->name + " from first to last key. Right-click for shorter previews.",
               {});
     }
     if (clicked && cine_action) cine_action->run();
+    if (hovered && !stop && camera && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+      ImGui::OpenPopup("##cine-preview");
+    ImGui::SetNextWindowPos(ImVec2(cine_x, layout_.top.bottom()));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(8), px(9)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(9)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+    if (ImGui::BeginPopup("##cine-preview")) {
+      ImGui::PushFont(fonts_.body);
+      const bool selection = camera && KeysToEase(*camera).size() >= 2;
+      MenuAction("cinematic", "Play full camera path", false, camera != nullptr);
+      MenuAction("cine-here", "Play from here");
+      MenuAction("cine-segment", selection ? "Play selected range" : "Play this segment",
+                 false, camera && !IsPlayerView(*camera));
+      ImGui::PopFont();
+      ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(3);
   }
   // Camera: look through the film's camera, or keep the director's own.
   {
@@ -3233,20 +3314,39 @@ void DirectorUi::DrawStatus() {
   std::string hint;
   const Item* camera = Camera();
   const int key = KeyState();
-  if (doc_->playing()) {
-    hint = "Playing. N or Space pauses.";
+  const TravelNow travel = host_->TravelState();
+  if (travel.going) {
+    hint = "Moving camera to " + travel.to + " \xE2\x80\x94 waiting for ground to stream in\xE2\x80\xA6";
+  } else if (phone_take_.active()) {
+    hint = "Recording phone take. WASD walks, right mouse steers, Space finishes and opens export.";
+  } else if (phone_take_.armed()) {
+    hint = "Phone take ready. Frame your opening angle, then press Space to record (Esc cancels).";
+  } else if (placing_) {
+    hint = "Placing actor. Click the ground in the picture to drop them (Esc cancels).";
+  } else if (placing_vehicle_) {
+    hint = "Placing vehicle. Click clear ground in the picture to put it down (Esc cancels).";
+  } else if (picking_light_) {
+    hint = "Picking a light. Click a light dot in the picture to add it (Esc cancels).";
+  } else if (walk_actor_ != 0) {
+    hint = "Drawing walk path. Click the ground for each waypoint (Enter or Esc finishes).";
+  } else if (drive_vehicle_ != 0) {
+    hint = "Drawing drive path. Click the ground for each waypoint (Enter or Esc finishes).";
+  } else if (doc_->playing()) {
+    hint = "Playing. Space pauses.";
   } else if (doc_->paused()) {
-    hint = "Paused. N or Space plays on from here.";
+    hint = "Paused. Space plays on from here.";
   } else if (!camera) {
-    hint = "Add a camera with the plus in the outliner.";
+    hint = "Add a camera with the + button in the outliner.";
   } else if (key == 2) {
-    hint = "The view has changed since this key. K keys it anew, Del removes the key.";
+    hint = "The view has changed since this key. K updates it, Del removes the key.";
   } else if (key == 3) {
-    hint = "On a key of " + camera->name + ". Drag it on its track to retime it, Del removes it.";
+    hint = "On a key of " + camera->name + ". Drag it on the timeline to retime it, Del removes it.";
   } else if (camera->keys.empty()) {
-    hint = "Hold the right mouse button to fly. Click the middle button, or press K, to key the view here.";
+    hint = "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
+  } else if (camera->keys.size() == 1) {
+    hint = "1 key set. Scrub the timeline, move the camera, and press K for a second key to make a path.";
   } else {
-    hint = "K keys " + camera->name + " here from the view. [ and ] jump between keys. Space plays.";
+    hint = "K keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
   DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), right - px(24) - bar.x, color::kTextDim, hint);
 }

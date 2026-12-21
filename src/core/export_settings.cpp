@@ -232,8 +232,23 @@ void ExportSize(uint32_t width, uint32_t height, int height_wanted, bool even, u
   *out_height = h;
 }
 
-ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source) {
+ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& source) {
   ExportPlan plan;
+  // Keep shared export preferences unchanged when switching cameras.
+  // A height-only preset names the short edge, as in the resolution list.
+  ExportSettings settings = requested;
+  if (source.portrait) {
+    if (settings.width == 0) {
+      settings.width = settings.height > 0 ? settings.height : 1080;
+      if (settings.width <= 7680) settings.height = settings.width * 16 / 9;
+    } else if (settings.width > settings.height) {
+      std::swap(settings.width, settings.height);
+    }
+    if (int64_t(settings.width) * 16 != int64_t(settings.height) * 9) {
+      plan.problem = "Vertical cameras need 9:16 dimensions, such as 1080 x 1920.";
+      return plan;
+    }
+  }
   const int film_fps = std::max(1, source.film_fps);
   plan.fps = settings.fps > 0 ? std::clamp(settings.fps, kExportFpsLeast, kExportFpsMost) : film_fps;
   double speed = source.film_speed > 0 && std::isfinite(source.film_speed) ? source.film_speed : 1.0;
@@ -427,16 +442,16 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     settings->shutter = ShutterOfDegrees(number);
     return true;
   }
-  if (key == "depth" || key == "matte" || key == "clean") {
+  if (key == "audio" || key == "depth" || key == "matte" || key == "clean") {
     bool on = false;
     if (value == "on" || value == "true" || value == "1") on = true;
     else if (value == "off" || value == "false" || value == "0") on = false;
     else return wrong("on or off");
-    (key == "depth" ? settings->pass_depth : settings->pass_matte) = on;
+    (key == "audio" ? settings->game_audio : key == "depth" ? settings->pass_depth : settings->pass_matte) = on;
     return true;
   }
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, depth, "
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio, depth, "
            "matte, clean)";
   return false;
 }
@@ -469,6 +484,7 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("interface", json::Value::String(settings.hide_interface ? "hide" : "show"));
   value.Set("settle", json::Value::Number(settings.settle_ms));
   value.Set("supersample", json::Value::Number(settings.supersample));
+  value.Set("audio", json::Value::Bool(settings.game_audio));
   value.Set("depth", json::Value::Bool(settings.pass_depth));
   value.Set("matte", json::Value::Bool(settings.pass_matte));
   value.Set("samples", json::Value::Number(settings.samples));

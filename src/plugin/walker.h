@@ -60,7 +60,9 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
 // (a take's pause); the ped is sent no further and stands there until that changes. Below 0: nowhere
 // before the end. `face`: the way the plan has it face now (radians; not a number for none): while it stands where
 // its plan stands, it is turned to it on the spot.
-void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f, float face = NAN);
+// Drawn paths are already positioned by Director at the exact scene frame.
+void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f, float face = NAN,
+           bool run = false, bool drawn = false);
 // It jumps where it is, with the game's own jump, and goes on along its path once it has landed (a take's
 // jump, Walk::jumps). On the next tick, or once it has been sent off.
 void Jump(uint64_t actor);
@@ -77,6 +79,9 @@ bool Where(uint64_t actor, float position[3], float* heading);
 // The film is held (core/held_moment.h): each walker is frozen where it is and nothing of it goes on, until it is
 // let go, when it is sent on from there.
 void Hold(bool on);
+// Warm up a timeline run in place after a seek.
+void Pose(bool on);
+bool Posed();
 // Whether walkers are shifted onto their plans (core/game_walk.h KeepOnPlan); on unless switched off (`walk keep off`).
 void Keep(bool on);
 // Whether the camera sees the actor: one it does not is put on its plan each frame (core/game_walk.h KeepOnPlan).

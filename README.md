@@ -33,13 +33,39 @@ Checked in the running game (Xbox Series 1.0.2.1, started through Vodka) without
 |---|---|
 | F2 | The editor and the free camera, on and off |
 | Right mouse button, held | Fly: W A S D, Space or E up, Ctrl or Q down, Z and C roll, R levels, Shift faster, Alt slower, the mouse to look, the wheel to zoom |
-| K, or middle click while flying | Key the camera at the playhead |
-| F3, F4 | Play the camera's move from its first key to its last; stop |
+| K, or middle click while flying | Add or update the camera view at the playhead. Delete removes a key. |
+| F3, F4 | Play the full camera path or stop playback |
+| Shift+Space | Play Cine from the playhead to the last key |
+| Ctrl+Space | Preview between two or more selected camera keys, or play the segment at the playhead |
 | N or Space | Play and pause the timeline |
 | V | Look through the camera, so a plain Play moves the view too |
 | Ctrl+K | Search every action of the editor |
 
+Right-click **Play Cine** for the same preview options. Use **[** and **]** to step between keys on the selected track.
+
 Vodka keeps F5 to F10 for itself, so the director uses none of them. Every key can be changed in Settings.
+
+### Filming a drift
+
+Drift and burnout smoke comes from the game's tire simulation. Four-wheel driving takes store individual wheel speeds in radians per second alongside the vehicle path. Older takes use the recorded movement and any saved burnout intervals. Start playback a little before the slide to let the particles build up. Seeking directly into a cloud cannot restore particles emitted earlier.
+
+Under **Vehicle > Performance > Tire smoke**, **Density** adds smoke at both rear wheels during recorded burnouts and slides. Stock leaves the game's own smoke alone. **Linger** sets how long extra emitters stay along the path after the car passes (0 to 12 seconds, default 2.5). Existing particles still fade naturally. **Smoke light** illuminates the cloud and nearby surfaces with a chosen color. Natural leaves the scene lighting alone. These per-car settings apply in playback and export without changing grip or wheel speeds. The old overlay settings are ignored.
+
+On **Camera â†’ Handheld**, turn on **Phone walk** for footsteps, weight shifts and wrist movement. Position the camera at eye level, then use the usual movement keys. Forward and sideways motion stay level even when you aim up or down. **Walk pace** changes walking speed and cadence. Footsteps follow horizontal travel in live view, recorded takes and exports. Zooming, turning or changing height while standing still adds no steps. The separate handheld shake control still works at rest.
+
+**Phone overlay** independently adds a recording timer and phone controls to the picture, including exports. The timer follows the film playhead. The controls are graphics. Turn the overlay off for clean footage with the same walk.
+
+Click **+** beside **Cameras** to choose Standard, Handheld, Phone (vertical), Phone (horizontal) or Vertical (clean). Phone controls keep the lens at least 32 cm above detected ground when steering manually. The wheel and Phone zoom slider cover 0.5x to 8x, with 55 degrees at 1x. The overlay reads the actual lens during playback and export. Previously recorded paths stay intact.
+
+**F11** maximizes within the desktop work area and leaves room for the taskbar. Click **Minimize** on the export progress dialog to render in the background. The phone timer starts at zero in the exported video.
+
+New driving takes store the game's burnout state, including stationary burnouts. During playback Director runs the vehicle’s drivetrain during those intervals. The game supplies wheel rotation and tire particles. Seek or pause stops the simulation.
+
+To film by hand, scrub to the opening frame and choose a phone orientation from **Cameras → +**. The new phone waits while you aim with the right mouse button, move with WASD and zoom. Press **Space** or **Start recording** to capture that opening angle and follow the action. Press **Space** again or click **Stop & export phone take**. The take fills the empty phone slot. To record another angle, select a phone and click **Record phone take**. Director keeps the previous take. Click **Export** to render, or close the dialog and use **Play Cine** to review.
+
+**Game audio** is on by default for MP4. Director plays the selected section once to capture the game's stereo output, then renders the picture. Film speed and speed ramps change the sound's speed and pitch together. Only sounds the game produces during replay are available. Turn this off for silent renders. PNG sequences contain pictures only.
+
+Turn on **Vertical 9:16** to frame a portrait shot. The center of the picture is your export, and the phone controls move to the bottom. The video resolution list switches to portrait sizes, including 1080 × 1920. The game still renders at its window resolution, so a 1080p landscape source gives about 608 × 1080 pixels before upscaling. Widen the field of view if the car leaves the frame. Portrait stills with the phone overlay use a single view so the controls appear only once.
 
 ## How it runs
 

@@ -376,6 +376,31 @@ void ThePlayingFilmSendsHimOffOnceAtTheStart() {
   CHECK(follower.Walking(7));
 }
 
+void RunAndOverlappingGestureShareOneClock() {
+  const auto table = Table();
+  auto shot = ShotWith({MakeWalk(60, Gait::Run, {{35, 0, 0}})});
+  auto& actor = shot.items.front();
+  actor.walks.front().pace = .5f;
+  actor.clips.emplace_back();
+  actor.clips.back().start = 124;
+  actor.clips.back().length = 1830;
+  WalkFollower follower;
+  const auto blocks = WalkBlocksOf(actor, 60, table);
+  CHECK(follower.Tick(shot, 59.99, 60, true, Soldier, table).empty());
+  const auto start = follower.Tick(shot, 60, 60, true, Soldier, table);
+  CHECK_EQ(start.size(), size_t{1});
+  CHECK_NEAR(start.front().from[0], 0, .001);
+  follower.Tick(shot, 124, 60, false, Soldier, table);
+  CHECK(!follower.Walking(7));
+  CHECK_EQ(WalkAt(blocks, 324), 0);
+  const auto later = StandOf(actor, 324, 60, table);
+  CHECK(later.position[0] > StandOf(actor, 124, 60, table).position[0]);
+  const auto resume = follower.Tick(shot, 324, 60, true, Soldier, table);
+  CHECK_EQ(resume.size(), size_t{1});
+  CHECK_NEAR(resume.front().from[0], later.position[0], .001);
+  CHECK_EQ(WalkAt(blocks, blocks.front().start + blocks.front().frames), -1);
+}
+
 void AFilmThatStopsOrAWorldTooSlowHaltsHim() {
   const GaitTable table = Table();
   const Shot shot = ShotWith({MakeWalk(0, Gait::Walk, {{10, 0, 0}})});
@@ -1386,6 +1411,7 @@ int main() {
   AnActorsWalksGoFromHisMark();
   APointIsPickedWhereItIsSeen();
   ThePlayingFilmSendsHimOffOnceAtTheStart();
+  RunAndOverlappingGestureShareOneClock();
   AFilmThatStopsOrAWorldTooSlowHaltsHim();
   AtTheWalksEndHeIsLetGoAfterAMoment();
   OnceHeStandsHeIsLetGoAtTheWalksEnd();

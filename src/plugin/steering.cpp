@@ -81,6 +81,28 @@ bool HasBlock(const natives::Entity& vehicle, std::string* why) {
 
 }  // namespace
 
+bool SpinTires(const natives::Entity& vehicle, bool brake) {
+  // Kerosene drivetrain_car.cpp, build 1.0.2.1. Never retain a controller
+  // pointer or send input to the player's device.
+  constexpr uint32_t channel = 0x5299a50;
+  const uint8_t sig[] = {0x48,0x83,0xec,0x38,0x8b,0x44,0x24,0x60,0x4d,0x8b,0x10,0x4c,0x8d,0x44,0x24,0x30};
+  uint32_t ecs = 0;
+  if (!Ready(nullptr) || !Same(channel, sig, sizeof sig) || !mod_shop::EcsOf(vehicle, &ecs)) return false;
+  const uint64_t block = GuardedBlock(ecs);
+  if (!block) return false;
+  using Post = int64_t (*)(uint64_t, uint64_t, const float*, int, int);
+  const auto post = reinterpret_cast<Post>(g_base + channel);
+  const float pair[] = {1.f, 0.f};
+  __try {
+    if (brake) post(block, 0x0E83633C00000000ull, pair, 1, 55);
+    post(block, 0xEA0151DC00000000ull, pair, 1, 55);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted.store(true);
+    return false;
+  }
+}
+
 bool Read(const natives::Entity& vehicle, float* steer) {
   if (!HasBlock(vehicle, nullptr)) return false;
   const natives::Result read = natives::Call(kGetSteeringAngle, natives::Args().E(vehicle));

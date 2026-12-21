@@ -16,6 +16,8 @@ namespace {
 
 // As plugin/scenes.cpp clears a scene: whatever the ped plays ends at once, and what a clip put in its hands goes.
 constexpr uint64_t kClearPedTasksImmediately = 0x834CDF67555CB075ull;   // (ped, false, false)
+// CLEAR_PED_SECONDARY_TASK (build 1.0.2.1 0x44F75D0): clears secondary task tree only, leaving walks and seats intact.
+constexpr uint64_t kClearPedSecondaryTask = 0x06DF28F8E8931309ull;      // (ped)
 
 // A dictionary not asked for in this long is let go (REMOVE_ANIM_DICT): the film's are asked for every tick.
 constexpr ULONGLONG kKeepFor = 20000;
@@ -127,7 +129,7 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
   // turned to the mark's heading (the game's heading in degrees is the director's in radians, the same way round).
   const float origin[3] = {play.feet[0], play.feet[1] + actors::FeetBelow(), play.feet[2]};
   const natives::Vec3 at = game::ToGame(origin);
-  ask.anchored = !play.where_it_is;
+  ask.anchored = !play.where_it_is && !play.upper_body;
   if (ask.anchored) {
     ask.place[0] = at.x;
     ask.place[1] = at.y;
@@ -136,10 +138,18 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
   }
   // Looped, or held on its last moment: told with neither, the game ends the clip at once (plugin/clip_player.h).
   ask.flags |= ClipFlagsFor(play.loops);
-  game::Freeze(ped, false);   // frozen, it plays nothing
+  if (play.upper_body) {
+    ask.flags2 |= clip_player::kSecondaryUpperFlags2;
+    ask.filter = clip_player::kUpperBodyFilter;
+    ask.blend_out = clip_player::kUpperBodyBlendOut;
+  } else {
+    game::Freeze(ped, false);   // frozen, it plays nothing
+  }
   return clip_player::Play(ped, ask, why);
 }
 
 void Stop(const natives::Entity& ped) { natives::Call(kClearPedTasksImmediately, natives::Args().E(ped).B(false).B(false)); }
+
+void StopUpperBody(const natives::Entity& ped) { natives::Call(kClearPedSecondaryTask, natives::Args().E(ped)); }
 
 }  // namespace gta6d::performances

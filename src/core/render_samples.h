@@ -122,6 +122,6 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
 
 // The Look page's grade done to `picture` as the editor's pass does it to the game's frames (core/grade.h
 // GradedPixel, and the grain, the same specks as the pass's, `frame` choosing them while the grain moves).
-void GradePicture(const Grade& grade, unsigned frame, Picture16* picture);
+void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait = false);
 
 }  // namespace gta6d

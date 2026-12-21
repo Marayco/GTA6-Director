@@ -27,9 +27,22 @@ namespace gta6d::clip_player {
 uint32_t Joaat(const std::string& text);
 
 constexpr uint64_t kLoops = 1;   // ClipAsk::flags (core/game_performances.h ClipFlagsFor)
+// Upper-body / secondary scripted anim settings on build 1.0.2.1 (disassembled from PLAY_ENTITY_SCRIPTED_ANIM
+// 0x44F2BC0, AttachToPedAnimGraph 0x1115000, and verified live on running & seated peds):
+//   flags2 bit 0 (0x1) schedules CTaskScriptedAnimation into secondary task tree 0x98 (script task 152) and binds
+//   Ped Anim Graph secondary slot 0xE8046E9F so primary tasks (walking, running, vehicle seating) keep running;
+//   bit 5 (0x20) keeps the secondary task alive across ped/vehicle states (required for seated gestures).
+//   filter joaat("UpperBody_filter") = 0x35B1D869 masks the clip cleanly onto the upper body (spine/head/arms)
+//   without suppressing arm motion or disturbing leg locomotion.
+//   Secondary blend_out uses 0.25 s (the default 8.0 s swallows short gestures on build 1.0.2.1).
+constexpr int kScriptedAnimSecondaryTask = 152;
+constexpr uint64_t kSecondaryUpperFlags2 = 0x21ull;
+constexpr uint32_t kUpperBodyFilter = 0x35B1D869u;   // joaat("UpperBody_filter")
+constexpr float kUpperBodyBlendOut = 0.25f;
 
 struct ClipAsk {
   uint32_t dict = 0, clip = 0;
+  uint32_t filter = 0;   // +0x14: bone mask hash (0: full body)
   float phase = 0.0f, rate = 1.0f;
   float blend_in = 8.0f, blend_out = 8.0f;   // the bigger the slower: 0 at once, 8 some tenths of a second, 100 never seen
   // The first flag set (+0x30): bit 0 loops, bit 1 holds the last moment. Measured 2026-12-18: a clip told with

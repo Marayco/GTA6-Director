@@ -1,4 +1,5 @@
 #pragma once
+#include "core/wheel_sample.h"
 
 // The film's vehicles in the game: the ones this director made.
 //
@@ -11,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/car_tune.h"
 #include "core/left_behind.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_parts.h"
@@ -106,6 +108,9 @@ bool SetGhost(uint64_t id, bool gone);
 // leaning, heading; radians), how fast it goes (metres a second, the director's axes) and how fast its
 // heading turns (radians a second).
 struct Going {
+  double scene_seconds = 0;
+  WheelSample wheels{};
+  bool burnout = false;
   float place[3] = {};
   float turn[3] = {};
   float velocity[3] = {};
@@ -168,6 +173,9 @@ Driven DriveOf(uint64_t id);
 // drive's speed, the game's speed before and after), and forgets them. How many there were.
 int LogTheTrace();
 bool SetEngine(uint64_t id, bool on);
+void Tune(uint64_t id, CarTune tune, bool preview = false);
+void HideAt(const float from[3], const float to[3]);
+int HideResult();
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits.
 bool Remove(uint64_t id);
 // An ask not yet made is dropped. False when there is none with this tag.

@@ -7,6 +7,7 @@
 
 #include "core/load_fade.h"
 #include "plugin/game.h"
+#include "plugin/heat.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
@@ -111,6 +112,7 @@ void Step(float) {
     if (natives::Call(kGetPlayerWantedLevel, natives::Args().E(player)).Int() > 0) {
       natives::Call(kClearPlayerWantedLevel, natives::Args().E(player));
       log::Line("mission: the wanted level the mission left was cleared");
+      heat::ClearAsync();
     }
   }
   // The load's fade, which the held mission would have had lifted (plugin/picture.h).

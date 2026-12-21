@@ -720,9 +720,9 @@ def test_a_notice_of_the_games() -> None:
 
 def test_going_to_a_place() -> None:
     # The World page has
-    # Go to a place; its window lists the director's presets first, the Military Base the first of them, then the
-    # city's places, and a search finds one by its name or its area.
-    reach = "move 1400,400; wheel -12; wait; wait"
+    # Go to a place right at the top; its window lists the director's presets first, the Military Base the first of them,
+    # then the city's places, and a search finds one by its name or its area.
+    reach = "wait"
     page = lab(reach, state="world-places")
     button = box(page, "places_button_at")
     check("the World page has Go to a place",

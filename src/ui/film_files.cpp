@@ -98,6 +98,21 @@ bool DirectorUi::WriteFilm(const std::string& path) {
   return true;
 }
 
+bool DirectorUi::JumpToScene(bool notify) {
+  CameraView opening;
+  float focus[3] = {};
+  bool lock_camera = false;
+  const Item* cam = Camera();
+  if (!OpeningViewOf(doc_->shot(), cam ? cam->id : 0, &opening, focus, &lock_camera)) {
+    if (notify) Notify("Nothing in this film has a location yet.", 2);
+    return false;
+  }
+  const bool moved = host_->JumpCamera(opening, focus);
+  if (lock_camera) doc_->SetLookingThrough(true);
+  if (notify) Notify(moved || lock_camera ? "Moved camera to the scene." : "Could not move the camera to the scene.", moved || lock_camera ? 1 : 2);
+  return moved || lock_camera;
+}
+
 bool DirectorUi::ReadFilm(const std::string& path) {
   std::string text;
   std::string error;
@@ -109,6 +124,7 @@ bool DirectorUi::ReadFilm(const std::string& path) {
   StopPlayback();
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);
+  JumpToScene(false);
   Notify("Opened " + FilmName() + ".", 1);
   return true;
 }

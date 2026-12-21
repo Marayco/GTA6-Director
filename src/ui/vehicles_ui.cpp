@@ -112,7 +112,7 @@ void DirectorUi::OpenVehiclePicker() {
   }
   CameraView view;
   if (!host_->View(&view)) {
-    Notify("Turn the free camera on first (F8): a vehicle is placed in the picture.", 2);
+    Notify("Turn the free camera on first (" + FreeCamKey() + "): a vehicle is placed in the picture.", 2);
     return;
   }
   std::vector<VehicleKind> kinds = host_->VehicleKinds();
@@ -829,7 +829,7 @@ void DirectorUi::DrawVehicleList(ImDrawList* list, float width) {
   for (const Item& item : doc_->shot().items) vehicles += item.kind == ItemKind::Vehicle ? 1 : 0;
   const std::string count = vehicles == 0 ? "None" : vehicles == 1 ? "1 vehicle" : std::to_string(vehicles) + " vehicles";
   if (FoldHeader("Vehicles", &vehicles_open_, count, true,
-                 vehicle_picker_open_ ? "Close the vehicle picker" : "Add a vehicle: a tank, a helicopter, a jet...")) {
+                 vehicle_picker_open_ ? "Close the vehicle picker" : "Add a vehicle: cars, bikes, helicopters, boats...")) {
     if (vehicle_picker_open_) {
       CloseVehiclePicker();
     } else {
@@ -953,10 +953,20 @@ void DirectorUi::DrawVehiclePage() {
   const Item item = *chosen;
   const FilmVehicleNow now = host_->FilmVehicle(item.id);
 
-  list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(at.x, at.y + px(2)), color::kText, item.name.c_str());
+  TapeStrip(list, ImVec2(at.x, at.y + px(4)), ImVec2(at.x + px(5), at.y + px(46)), Tape(item.tape), px(1.5f));
+  {
+    ImGui::PushFont(fonts_.title);
+    std::string typed = item.name;
+    if (TitleField("##vehicle-name", &typed, ImVec2(at.x + px(12), at.y + px(1)), row_width_ - px(12), px(30), px(6), px(5)) &&
+        !typed.empty()) {
+      if (Item* edit = doc_->EditItem(item.id, "Rename " + item.name, "name")) edit->name = typed;
+    }
+    if (ImGui::IsItemDeactivated()) doc_->EndGesture();
+    ImGui::PopFont();
+  }
   std::string caption = StateText(item, now);
   if (now.distance >= 0) caption += ", " + Metres(now.distance) + " away";
-  DrawTextFit(list, fonts_.caption, ImVec2(at.x, at.y + px(30)), row_width_, color::kTextFaint, caption);
+  DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(18), at.y + px(32)), row_width_ - px(18), color::kTextFaint, caption);
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(52)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 
@@ -1025,8 +1035,12 @@ void DirectorUi::DrawVehiclePage() {
     }
   }
 
-  if (host_->CanSwitchVehicles() && !now.wrecked) DrawSwitchSection(item, now);
+  if (host_->CanDrive() && !now.wrecked) DrawPerformance(item);
   if (host_->CanCustomise()) DrawCustomiseSection(item, now);
+  // Where it goes (drive_tool.cpp) and timeline cues (Explode) right near the top for fast access.
+  DrawDriveSection(item.id);
+  DrawCueSection(item.id);
+  if (host_->CanSwitchVehicles() && !now.wrecked) DrawSwitchSection(item, now);
 
   // Where it stands: X, Y and Z, each a field dragged sideways or double-clicked to type; the way it
   // faces the same way.
@@ -1045,19 +1059,19 @@ void DirectorUi::DrawVehiclePage() {
     const ImVec2 fields_at = ImGui::GetCursorScreenPos();
     const float gap = px(6);
     const float width = std::floor((row_width_ - gap * 2) / 3);
-    const char* axes[3] = {"X %.2f", "Y %.2f", "Z %.2f"};
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(5));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(8), std::round((px(28) - fonts_.body->FontSize) * 0.5f)));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, color::kInset);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, color::kInsetHover);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, color::kInsetHover);
-    ImGui::PushFont(fonts_.body);
+    const float height = px(28);
+    static const char* const kAxes[3] = {"X", "Y", "Z"};
+    static const ImU32 kAxisColours[3] = {Hex(0xD9665B), Hex(0x86BF5A), Hex(0x5E9AE0)};
+    PushWellField();
     bool changed = false, done = false, height_changed = false;
     for (int i = 0; i < 3; ++i) {
-      ImGui::SetCursorScreenPos(ImVec2(fields_at.x + (width + gap) * static_cast<float>(i), fields_at.y));
+      const ImVec2 min(fields_at.x + (width + gap) * static_cast<float>(i), fields_at.y);
+      const ImVec2 max(min.x + width, min.y + height);
+      Recessed(list, min, max, px(5), color::kInset);
+      ImGui::SetCursorScreenPos(min);
       ImGui::SetNextItemWidth(width);
       ImGui::PushID(i);
-      const bool one = ImGui::DragFloat("##vehicle-axis", &position[i], 0.05f, 0.0f, 0.0f, axes[i]);
+      const bool one = ImGui::DragFloat("##vehicle-axis", &position[i], 0.05f, 0.0f, 0.0f, "%.2f");
       changed = one || changed;
       height_changed = (one && i == 1) || height_changed;
       done = ImGui::IsItemDeactivatedAfterEdit() || done;
@@ -1066,16 +1080,36 @@ void DirectorUi::DrawVehiclePage() {
                        : "Drag sideways, or double-click to type",
                 {});
       }
+      if (!ImGui::IsItemActive() || !ImGui::GetIO().WantTextInput) {
+        list->AddText(fonts_.caption, fonts_.caption->FontSize,
+                      ImVec2(min.x + px(8), min.y + std::round((height - fonts_.caption->FontSize) * 0.5f)), kAxisColours[i],
+                      kAxes[i]);
+      }
       ImGui::PopID();
     }
+    PopWellField();
     ImGui::SetCursorScreenPos(ImVec2(fields_at.x, fields_at.y + px(34)));
-    ImGui::SetNextItemWidth(row_width_);
-    const bool turned = ImGui::DragFloat("##vehicle-heading", &degrees, 0.5f, 0.0f, 0.0f, "Heading %.0f\xC2\xB0");
+    RowLabel("Heading");
+    const ImVec2 hmin = ImGui::GetCursorScreenPos();
+    const float hwidth = row_width_ - (hmin.x - fields_at.x);
+    Recessed(list, hmin, ImVec2(hmin.x + hwidth, hmin.y + height), px(5), color::kInset);
+    PushWellField();
+    ImGui::SetCursorScreenPos(hmin);
+    ImGui::SetNextItemWidth(hwidth);
+    const bool typing = ImGui::GetActiveID() == ImGui::GetID("##vehicle-heading") && ImGui::GetIO().WantTextInput;
+    if (!typing) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
+    const bool turned = ImGui::DragFloat("##vehicle-heading", &degrees, 0.5f, 0.0f, 0.0f, "%.0f\xC2\xB0");
+    if (!typing) ImGui::PopStyleColor();
     const bool turn_done = ImGui::IsItemDeactivatedAfterEdit();
     if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) Tooltip("Drag sideways to turn it, or double-click to type", {});
-    ImGui::PopFont();
-    ImGui::PopStyleColor(3);
-    ImGui::PopStyleVar(2);
+    if (!typing) {
+      char shown[32];
+      std::snprintf(shown, sizeof(shown), "%.0f\xC2\xB0", degrees);
+      list->AddText(fonts_.body, fonts_.body->FontSize,
+                    ImVec2(hmin.x + px(8), hmin.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
+                    color::kText, shown);
+    }
+    PopWellField();
     char gesture[32];
     std::snprintf(gesture, sizeof(gesture), "vehicle-%d", item.id);
     // Moved along the ground it stands on the ground under where it goes; a height given by hand is
@@ -1095,11 +1129,6 @@ void DirectorUi::DrawVehiclePage() {
     ImGui::SetCursorScreenPos(ImVec2(fields_at.x, fields_at.y + px(68)));
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
-
-  // Where it goes (drive_tool.cpp): its drives or flights, drawn in the picture; a gun has none.
-  DrawDriveSection(item.id);
-  // What happens to it on the timeline: Explode (vehicle_cue_ui.cpp).
-  DrawCueSection(item.id);
 
   // How the game keeps it, when there is something to say.
   std::string note;

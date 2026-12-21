@@ -29,6 +29,11 @@ struct Grade {
   float grain_hue = 0.0f;       // degrees
   bool grain_moving = true;     // a new grain every frame
   bool grain_soft = true;       // smoothed from speck to speck
+  float halation = 0.0f;        // 0..1: red/amber halo & glow on bright taillights/flames
+  float chromatic = 0.0f;       // 0..1: subtle radial edge chromatic aberration
+  float fisheye = 0.0f;         // 0..1: wide-angle barrel / fisheye lens distortion
+  float af_blur = 0.0f;         // 0..1: transient phone auto-focus hunt blur
+  float ae_ev = 0.0f;           // transient phone auto-exposure shift in EV
 };
 
 inline constexpr float kGradeExposureMost = 3.0f;   // EV either way
@@ -41,7 +46,8 @@ inline constexpr float kGrainStrength = 0.005f;
 inline bool GradeActive(const Grade& g) {
   return std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
-         (g.grain && g.grain_amount > 0.001f);
+         (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
+         g.fisheye > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f;
 }
 
 // The pass's numbers:
@@ -90,6 +96,40 @@ inline void GradeConstants(const Grade& g, unsigned width, unsigned height, unsi
   out[13] = height ? 1.0f / static_cast<float>(height) : 0.0f;
   out[14] = height ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
   out[15] = 0.0f;
+}
+
+// Optical post-process parameters uploaded as float4 opt (after the 20 base floats):
+//  0 halation (0..1)
+//  1 chromatic aberration (0..1)
+//  2 auto-focus hunt blur (0..1)
+//  3 auto-exposure gain (2^(ae_ev / 2.2), 1.0 when idle)
+inline void GradeOptics(const Grade& g, float out[4]) {
+  out[0] = std::clamp(g.halation, 0.0f, 1.0f);
+  out[1] = std::clamp(g.chromatic, 0.0f, 1.0f);
+  out[2] = std::clamp(g.af_blur, 0.0f, 1.0f);
+  out[3] = std::pow(2.0f, std::clamp(g.ae_ev, -1.5f, 1.5f) / 2.2f);
+}
+
+// Radial barrel / fisheye lens warp (matches the D3D12 grade shader in plugin/overlay.cpp): maps an
+// output frame coordinate (u, v) in [0, 1]^2 to the source sample coordinate. Corners stay pinned to
+// [0, 1]^2 so black borders never creep in; the center magnifies and edges bow outward.
+inline void FisheyeWarp(float u, float v, float fisheye, float aspect, float* out_u, float* out_v) {
+  const float f = std::clamp(fisheye, 0.0f, 1.0f);
+  if (f <= 0.001f) {
+    *out_u = u;
+    *out_v = v;
+    return;
+  }
+  const float a = std::max(0.1f, aspect);
+  const float px = u - 0.5f, py = v - 0.5f;
+  const float ax = a >= 1.0f ? px * a : px;
+  const float ay = a >= 1.0f ? py : py / a;
+  const float max_r2 = a >= 1.0f ? (0.25f * a * a + 0.25f) : (0.25f + 0.25f / (a * a));
+  const float r2 = (ax * ax + ay * ay) / max_r2;
+  const float k = f * 1.6f;
+  const float scale = (1.0f + k * r2) / (1.0f + k);
+  *out_u = px * scale + 0.5f;
+  *out_v = py * scale + 0.5f;
 }
 
 // How dark the vignette makes a place of the picture: 0 in the middle and out to a third of the way,

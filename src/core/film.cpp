@@ -304,10 +304,34 @@ void Document::PlayRange(int first, int last) {
   cinematic_ = false;
 }
 
-bool Document::PlayCinematic() {
+bool Document::PlayCinematic(Preview range, const std::vector<int>& picked) {
   const Item* camera = CinematicCamera(shot(), state_.selected);
   int first = 0, last = 0;
   if (!camera || !CameraSpan(*camera, &first, &last)) return false;
+  if (range == Preview::FromHere) {
+    if (playhead_ >= last) return false;
+    first = std::max(first, playhead_);
+  } else if (range == Preview::Segment) {
+    const auto& keys = camera->keys;
+    if (keys.size() < 2 || IsPlayerView(*camera)) return false;
+    // Ignore stale picks after undo or retiming. A single pick follows the playhead.
+    int lo = last, hi = first;
+    for (const int frame : picked) {
+      if (!std::binary_search(keys.begin(), keys.end(), frame)) continue;
+      lo = std::min(lo, frame);
+      hi = std::max(hi, frame);
+    }
+    if (lo < hi) {
+      first = lo;
+      last = hi;
+    } else {
+      auto end = std::upper_bound(keys.begin(), keys.end(), playhead_);
+      if (end == keys.end()) --end;
+      if (end == keys.begin()) ++end;
+      first = *(end - 1);
+      last = *end;
+    }
+  }
   Select(camera->id);
   PlayRange(first, last);
   cinematic_ = true;
@@ -906,6 +930,89 @@ bool CameraSpan(const Item& camera, int* first, int* last) {
   *first = camera.keys.front();
   *last = camera.keys.back();
   return true;
+}
+
+bool OpeningViewOf(const Shot& shot, int preferred_camera_id, CameraView* view, float focus[3],
+                   bool* lock_camera) {
+  if (!view || !focus) return false;
+  if (lock_camera) *lock_camera = false;
+  const auto from_camera = [&](const Item& cam, bool is_preferred) -> bool {
+    if (cam.kind != ItemKind::Camera || cam.hidden) return false;
+    if (!cam.views.empty()) {
+      *view = cam.views.front();
+      for (int i = 0; i < 3; ++i) focus[i] = view->position[i];
+      if (lock_camera) *lock_camera = is_preferred;
+      return true;
+    }
+    if (!cam.played.empty()) {
+      const PlayedView& p = cam.played.front();
+      CameraView v;
+      for (int i = 0; i < 3; ++i) v.position[i] = p.position[i];
+      v.yaw = p.yaw;
+      v.pitch = p.pitch;
+      v.roll = p.roll;
+      v.fov = p.fov > 1.0f ? p.fov : 50.0f;
+      *view = v;
+      for (int i = 0; i < 3; ++i) focus[i] = v.position[i];
+      if (lock_camera) *lock_camera = is_preferred;
+      return true;
+    }
+    return false;
+  };
+  const Item* preferred = ViewCamera(shot, preferred_camera_id);
+  if (preferred && from_camera(*preferred, true)) return true;
+  for (const Item& item : shot.items) {
+    if (preferred && item.id == preferred->id) continue;
+    if (from_camera(item, false)) return true;
+  }
+  // No camera has keys or recorded frames yet: frame the first placed actor, vehicle, or light.
+  static constexpr float kPi = 3.14159265358979323846f;
+  const auto wrap = [](float a) {
+    a = std::fmod(a + kPi, 2.0f * kPi);
+    if (a < 0) a += 2.0f * kPi;
+    return a - kPi;
+  };
+  const auto frame_spot = [&](const float target[3], float yaw, float back, float cam_up, float look_up) {
+    CameraView v;
+    v.position[0] = target[0] + back * std::sin(yaw);
+    v.position[1] = target[1] + cam_up;
+    v.position[2] = target[2] + back * std::cos(yaw);
+    v.yaw = wrap(yaw);
+    v.pitch = -std::atan2(v.position[1] - (target[1] + look_up), back);
+    v.roll = 0.0f;
+    v.fov = 50.0f;
+    *view = v;
+    for (int i = 0; i < 3; ++i) focus[i] = target[i];
+    return true;
+  };
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Actor) continue;
+    if (item.marked) {
+      const float heading = item.heading * kPi / 180.0f;
+      const float yaw = item.faced ? wrap(heading + kPi) : 0.0f;
+      return frame_spot(item.position, yaw, 5.5f, 2.0f, 1.2f);
+    }
+    if (!item.walks.empty() && !item.walks.front().points.empty()) {
+      return frame_spot(item.walks.front().points.front().data(), 0.0f, 5.5f, 2.0f, 1.2f);
+    }
+  }
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Vehicle) continue;
+    if (item.marked) {
+      const float heading = item.heading * kPi / 180.0f;
+      const float yaw = item.faced ? wrap(heading + kPi + 0.55f) : 0.55f;
+      return frame_spot(item.position, yaw, 9.0f, 2.8f, 1.0f);
+    }
+    if (!item.drives.empty() && !item.drives.front().points.empty()) {
+      return frame_spot(item.drives.front().points.front().data(), 0.55f, 9.0f, 2.8f, 1.0f);
+    }
+  }
+  for (const Item& item : shot.items) {
+    if (item.kind == ItemKind::Light && item.marked) {
+      return frame_spot(item.position, 0.0f, 6.0f, 2.2f, 0.0f);
+    }
+  }
+  return false;
 }
 
 }  // namespace gta6d

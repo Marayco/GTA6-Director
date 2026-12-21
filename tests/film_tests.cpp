@@ -503,6 +503,20 @@ void TestPlayingTheCinematic() {
   CHECK(doc.selected_id() == 3 && doc.playing() && doc.playhead() == 0);
   doc.Advance(10.0f);
   CHECK(!doc.playing() && doc.playhead() == 60);
+  doc.SetPlayhead(18);
+  CHECK(doc.PlayCinematic(Document::Preview::FromHere) && doc.playhead() == 18);
+  doc.Advance(10);
+  CHECK(doc.playhead() == 60 && !doc.PlayCinematic(Document::Preview::FromHere));
+  CHECK(doc.PlayCinematic(Document::Preview::Segment) && doc.playhead() == 30);
+  doc.Advance(10);
+  CHECK(doc.playhead() == 60 && !doc.playing());
+  doc.SetPlayhead(14);
+  CHECK(doc.PlayCinematic(Document::Preview::Segment, {9, 20}) && doc.playhead() == 0);
+  doc.Advance(10);
+  CHECK(doc.playhead() == 30 && !doc.cinematic());
+  CHECK(doc.PlayCinematic(Document::Preview::Segment, {60, 0, 17}) && doc.playhead() == 0);
+  doc.Advance(10);
+  CHECK(doc.playhead() == 60);
   CHECK(!doc.dirty() && doc.UndoLabel() == "Add key");   // playing is not an edit
   Document none(TwoShots());
   none.SelectShot(1);                                 // a shot without cameras

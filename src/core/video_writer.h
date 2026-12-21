@@ -25,6 +25,7 @@ struct VideoOptions {
   // to the game); the processor's when it does not, or when this is false.
   bool hardware = true;
   uint32_t keyframe_every = 0;    // frames from one whole picture to the next (an editor scrubs by them); 0: the encoder's own
+  bool audio = false;
 };
 
 class VideoWriter {
@@ -43,6 +44,7 @@ class VideoWriter {
   // The next frame: `rgb` is a picture of the size given to Open (8 bits a channel, rows top to
   // bottom, `stride_width` pixels to a row: the picture's own width, which may be the odd one).
   bool Write(const uint8_t* rgb, uint32_t stride_width, std::string* error);
+  bool WriteAudio(const int16_t* pcm, uint32_t frames, std::string* error);
   // Finishes the file. Without it the file cannot be played.
   bool Close(std::string* error);
 

@@ -486,7 +486,43 @@ void DeliveryDimensionsAndRate() {
   for (auto v : out) CHECK(v == 255);
 }
 
+void VerticalPhoneVideo() {
+  ExportSource source = Source();
+  source.portrait = true;
+  ExportSettings settings;
+  ExportPlan plan = PlanExport(settings, source);
+  CHECK(plan.ok && plan.width == 1080 && plan.height == 1920);
+  for (int height : kExportHeights) {
+    settings.height = height;
+    settings.width = height * 16 / 9;
+    const auto saved = settings;
+    plan = PlanExport(settings, source);
+    CHECK(plan.ok && plan.width == static_cast<unsigned>(height) && plan.height == plan.width * 16 / 9);
+    CHECK(settings == saved);
+    const auto wide = PlanExport(settings, Source());
+    CHECK(wide.ok && wide.width == plan.height && wide.height == plan.width);
+  }
+  settings.width = 1080;
+  settings.height = 1920;
+  CHECK(PlanExport(settings, source).width == 1080);
+  settings.height = 1080;
+  CHECK(!PlanExport(settings, source).ok);
+  settings.width = 0;
+  settings.height = 720;
+  plan = PlanExport(settings, source);
+  CHECK(plan.ok && plan.width == 720 && plan.height == 1280);
+  // Only the nine middle columns of a 25 x 16 image should be kept.
+  std::vector<uint8_t> input(25 * 16 * 3, 0), output;
+  for (int row = 0; row < 16; ++row) {
+    for (int col = 8; col < 17; ++col) input[(row * 25 + col) * 3] = 255;
+  }
+  ShrinkRgb(input.data(), 25, 16, 25, 9, 16, &output);
+  CHECK(output.size() == 9 * 16 * 3);
+  for (size_t i = 0; i < output.size(); i += 3) CHECK(output[i] == 255);
+}
+
 int main() {
+  VerticalPhoneVideo();
   DeliveryDimensionsAndRate();
   FramesOfSeveralAndMotionBlur();
   TheNoteNamesTheFolderItWentTo();

@@ -339,6 +339,15 @@ bool StopRecording(std::string* error) {
   log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle, %zu others around; %s", played.seconds,
             static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(), played.others.size(),
             take ? "on the timeline" : take_error.c_str());
+  if (!played.car.empty()) {
+    size_t valid = 0;
+    float peak = 0;
+    for (const auto& sample : played.car) if (sample.wheels.valid) {
+      ++valid;
+      for (float omega : sample.wheels.omega) peak = std::max(peak, std::abs(omega));
+    }
+    log::Line("wheels: %zu of %zu samples, peak %.2f rad/s", valid, played.car.size(), peak);
+  }
   for (const record::Other& other : played.others) {
     if (other.samples.empty()) continue;
     double metres = 0;

@@ -10,6 +10,7 @@
 #include "core/gunplay.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
+#include "core/tire_smoke.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -549,6 +550,36 @@ void TestARecordingKillsWhomItShot() {
 }
 
 int main() {
+  {
+    Document doc(GameFilm());
+    Recording rec = ADrive(3);
+    for (auto& s : rec.car) s.wheels = {0, {1, 2, -31, -47}, true};
+    for (size_t i = 0; i < rec.car.size(); ++i)
+      rec.car[i].burnout = (i >= 3 && i < 12) || (i >= 16 && i < 25);
+    const auto made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", rec, MeasuredGaits());
+    Film saved;
+    std::string why;
+    CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+    const auto tracks = BakeDrives(saved.shots.front().items, saved.fps, DriveWorld());
+    const auto track = TrackOf(tracks, made.item);
+    CHECK(track != nullptr);
+    if (track) {
+      CHECK(!track->Burning(0));
+      const auto w = WheelAt(track->wheels, .25f);
+      CHECK(w.valid && w.omega[0] == 1 && w.omega[3] == -47);
+      CHECK(!WheelAt(track->wheels, 10).valid);
+      CHECK(track->Burning(0.25 * saved.fps));
+      CHECK(!track->Burning(0.5 * saved.fps));
+      CHECK(track->Burning(0.7 * saved.fps));
+      CHECK(!track->Burning(0.95 * saved.fps));
+      std::vector<TireCloud> smoke;
+      EmitTireSmoke(*track, 0.35 * saved.fps, {4.6f, 1.9f}, 100, 1.8f, &smoke);
+      CHECK(smoke.empty());  // Native tire effects only.
+      smoke.clear();
+      EmitTireSmoke(*track, 2.8 * saved.fps, {4.6f, 1.9f}, 100, 1.8f, &smoke);
+      CHECK(smoke.empty());
+    }
+  }
   TestTheFilmIsAsLongAsTheRecording();
   TestARecordingIsOneBarAndNoKeys();
   TestTheVehicleGoesWhereThePersonDroveIt();

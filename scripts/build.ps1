@@ -41,7 +41,7 @@ function Add-Time([string]$what, [double]$seconds) { $times.Add([pscustomobject]
 
 $wantTests = $Target -in 'all', 'tests'
 $wantPlugin = $Target -in 'all', 'plugin'
-$wantTool = $Target -in 'all', 'tool'
+$wantTool = $Target -in 'all', 'tool', 'plugin'
 $wantUi = $Target -in 'all', 'ui'
 
 $kinhookLib = $null

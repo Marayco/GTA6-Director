@@ -62,8 +62,10 @@ void DirectorUi::GoToChosenPlace() {
     Notify(error + ".", 2);
     return;
   }
+  if (doc_->playing()) doc_->Stop();
+  if (doc_->looking_through()) doc_->SetLookingThrough(false);
   ClosePlaces();
-  Notify("Going to " + place.name + "\xE2\x80\xA6");
+  Notify("Moving camera to " + place.name + " (streaming ground\xE2\x80\xA6)");
 }
 
 // How the last trip went, told once it is over.

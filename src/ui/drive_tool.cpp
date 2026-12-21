@@ -834,6 +834,130 @@ void DirectorUi::DrawDriveTool(ImDrawList* list) {
 
 // --- the page -------------------------------------------------------------------------------------------
 
+void DirectorUi::DrawPerformance(const Item& vehicle) {
+  if (DriveTimingOf(vehicle.kit).mover != VehicleMover::Ground) return;
+  CarTune tune = vehicle.tune;
+  ImGui::PushID(vehicle.id);
+  const ImU32 yellow = IM_COL32(255, 215, 27, 255);
+  const ImU32 white = IM_COL32(242, 242, 238, 255);
+  const auto id = ImGui::GetID("performance-open");
+  auto* storage = ImGui::GetStateStorage();
+  bool open = storage->GetBool(id);
+  auto* draw = ImGui::GetWindowDrawList();
+  ImGui::Dummy(ImVec2(0, px(4)));
+  const auto head = ImGui::GetCursorScreenPos();
+  const float right = head.x + row_width_;
+  const float h = px(34);
+  if (ImGui::InvisibleButton("##fold", ImVec2(row_width_, h))) {
+    open = !open;
+    storage->SetBool(id, open);
+  }
+  const auto hovered = ImGui::IsItemHovered();
+  const ImVec2 end(right, head.y+h);
+  draw->AddRectFilled(head,end,hovered ? IM_COL32(52,47,28,255) : IM_COL32(21,21,23,255),px(6));
+  draw->AddRect(head,end,hovered ? yellow : IM_COL32(102,87,29,255),px(6));
+  const float y = head.y + h*.5f, x = head.x + px(14), r = px(4);
+  if (open) draw->AddTriangleFilled({x-r,y-r*.6f},{x+r,y-r*.6f},{x,y+r*.65f},yellow);
+  else draw->AddTriangleFilled({x-r*.6f,y-r},{x-r*.6f,y+r},{x+r*.65f,y},yellow);
+  const std::string summary = tune.smoke_boost ? Format("Smoke %.0f%%", tune.smoke_boost) :
+                              tune.flames ? "Flames on" : Format("Grip %.0f%%", tune.grip);
+  const float sw = TextWidth(fonts_.caption, summary);
+  const bool show = !open && row_width_ > sw + TextWidth(fonts_.body,"Performance") + px(54);
+  DrawTextFit(draw, fonts_.body, {head.x+px(27),y-fonts_.body->FontSize*.5f},
+              row_width_-px(36)-(show ? sw+px(10) : 0),yellow,"Performance");
+  if (show) draw->AddText(fonts_.caption, fonts_.caption->FontSize,
+                          {right-px(10)-sw,y-fonts_.caption->FontSize*.5f},white,summary.c_str());
+  if (open) {
+    const auto group = [&](const char* title) {
+      const auto p = ImGui::GetCursorScreenPos();
+      const float mid = p.y + px(16);
+      draw->AddText(fonts_.caption,fonts_.caption->FontSize,
+                    {p.x+px(3),mid-fonts_.caption->FontSize*.5f},yellow,title);
+      draw->AddLine({p.x+TextWidth(fonts_.caption,title)+px(13),mid},{right,mid},IM_COL32(87,76,34,255));
+      ImGui::Dummy(ImVec2(row_width_,px(29)));
+    };
+    const auto save = [&](const char* key) {
+      if (Item* edit = doc_->EditItem(vehicle.id, "Tune vehicle", key)) edit->tune = tune;
+    };
+    const auto slider = [&](const char* label, int& value, int lo, int hi, const std::string& text) {
+      const auto p = ImGui::GetCursorScreenPos();
+      const float left = p.x + px(11);
+      const float width = std::max(1.f,row_width_-px(22));
+      const float height = px(45);
+      ImGui::InvisibleButton(label,ImVec2(row_width_,height));
+      const bool active = ImGui::IsItemActive();
+      const bool hot = active || ImGui::IsItemHovered();
+      if (active) {
+        const float t = std::clamp((ImGui::GetIO().MousePos.x-left)/width,0.f,1.f);
+        const int next = lo + static_cast<int>(std::round(t*(hi-lo)));
+        if (next != value) { value = next; save(label); }
+      }
+      if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+      if (ImGui::IsItemDeactivated()) doc_->EndGesture();
+      draw->AddRectFilled(p,{right,p.y+height-px(2)},hot ? IM_COL32(35,34,29,255) : IM_COL32(22,22,25,255),px(5));
+      const float tw = TextWidth(fonts_.body,text);
+      DrawTextFit(draw,fonts_.body,{left,p.y+px(5)},width-tw-px(6),white,label);
+      draw->AddText(fonts_.body,fonts_.body->FontSize,{left+width-tw,p.y+px(5)},yellow,text.c_str());
+      const float line = p.y+px(31);
+      const float knob = left + width*(value-lo)/(hi-lo);
+      draw->AddLine({left,line},{left+width,line},IM_COL32(100,100,106,255),px(3));
+      draw->AddLine({left,line},{knob,line},yellow,px(3));
+      draw->AddCircleFilled({knob,line},px(hot ? 6.f : 5.f),yellow);
+    };
+    group("TRACTION");
+    slider("Grip", tune.grip, 45, 150, Format("%.0f%%", tune.grip));
+    if (ImGui::IsItemHovered()) Tooltip("Lower grip for drifting. Stock grip is 100%.", {});
+    group("TIRE SMOKE");
+    slider("Density", tune.smoke_boost, 0, 100, tune.smoke_boost ? Format("+%.0f%%", tune.smoke_boost) : "Stock");
+    if (ImGui::IsItemHovered()) Tooltip("Extra smoke during recorded burnouts and slides. Zero keeps the game's smoke.", {});
+    slider("Linger", tune.smoke_tail, 0, CarTune::kMaxSmokeTail, Format("%.1f s", tune.smoke_tail * .1));
+    if (ImGui::IsItemHovered()) Tooltip("How long tire smoke stays hanging in the air after wheelspin.", {});
+    static const std::vector<DropdownOption> colours = {
+      {0, "Natural", ""}, {1, "Amber", ""}, {2, "Blue", ""}, {3, "Violet", ""},
+      {4, "Green", ""}, {5, "Red", ""}, {6, "Pink", ""}};
+    int picked = 0;
+    if (DropdownField("smoke-light", "Smoke light", colours, tune.smoke_light,
+                      "Lights the smoke and nearby surfaces during playback. Natural adds no light.", &picked)) {
+      tune.smoke_light = picked;
+      save("Smoke light");
+      doc_->EndGesture();
+    }
+    group("EXHAUST");
+    static const Choice flames[] = {{0, "Off", "No flames"}, {1, "Shift", "Quickshift"}, {2, "Backfire", "Backfire"}};
+    const int effect = ChoiceField("Flames", flames, 3, static_cast<float>(tune.flames));
+    if (effect >= 0 && effect != tune.flames) {
+      tune.flames = effect;
+      save("Flames");
+      doc_->EndGesture();
+    }
+    if (tune.flames) {
+      static const std::vector<DropdownOption> tints(colours.begin(), colours.begin()+5);
+      if (DropdownField("flame-colour", "Flame color", tints, tune.colour, "Exhaust flame color", &picked)) {
+        tune.colour = picked;
+        save("Flame color");
+        doc_->EndGesture();
+      }
+      slider("Size", tune.size, 25, 200, Format("%.0f%%", tune.size));
+      if (ImGui::IsItemHovered()) Tooltip("Visual scale of the exhaust flames.", {});
+      slider("Interval", tune.interval, 100, 1200, Format("%.0f ms", tune.interval));
+      if (ImGui::IsItemHovered()) Tooltip("Time between exhaust flame pops (lower is faster).", {});
+    }
+    const auto at = ImGui::GetCursorScreenPos();
+    const float half = std::floor((row_width_ - px(6)) * .5f);
+    if (tune.flames && TextButton("##test", "Test flames", ImVec2(at.x,at.y+px(6)),
+             ImVec2(at.x+half,at.y+px(36)), "Preview the exhaust on this car")) host_->TestExhaust(vehicle.id, tune);
+    if (TextButton("##stock", "Restore stock", ImVec2(at.x+(tune.flames ? row_width_-half : 0.f),at.y+px(6)),
+                   ImVec2(at.x+row_width_,at.y+px(36)), "Reset grip, extra smoke and exhaust settings")) {
+      tune = {};
+      save("stock");
+      doc_->EndGesture();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x,at.y+px(40)));
+    ImGui::Dummy(ImVec2(row_width_,0));
+  }
+  ImGui::PopID();
+}
+
 void DirectorUi::DrawDriveSection(int item_id) {
   if (!host_->CanDrive()) return;
   FollowDrawnDrive();

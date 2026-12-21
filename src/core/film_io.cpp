@@ -146,6 +146,15 @@ Value DrivesValue(const std::vector<Drive>& drives) {
     if (!drive.take.empty()) {
       entry.Set("name", Value::String(drive.name));
       entry.Set("take", BodyKeysValue(drive.take));
+      if (!drive.wheels.empty()) {
+        Value wheels = Value::Array();
+        for (const auto& w : drive.wheels) {
+          wheels.Push(Value::Number(w.time));
+          for (float v : w.omega) wheels.Push(Value::Number(v));
+        }
+        entry.Set("wheel_rad_s", std::move(wheels));
+      }
+      if (!drive.burnouts.empty()) entry.Set("burnouts", Numbers(drive.burnouts.data(), drive.burnouts.size()));
       list.Push(std::move(entry));
       continue;
     }
@@ -324,6 +333,7 @@ Value ItemValue(const Item& item) {
     if (clip.to_end) entry.Set("to_end", Value::Bool(true));
     if (clip.ease_in) entry.Set("ease_in", Value::Bool(true));
     if (clip.ease_out) entry.Set("ease_out", Value::Bool(true));
+    if (clip.upper_body) entry.Set("upper_body", Value::Bool(true));
     clips.Push(std::move(entry));
   }
   out.Set("clips", std::move(clips));
@@ -386,6 +396,20 @@ Value ItemValue(const Item& item) {
   if (!item.walks.empty()) out.Set("walks", WalksValue(item.walks));
   // The same for drives: a film without any is written as before drives were.
   if (!item.drives.empty()) out.Set("drives", DrivesValue(item.drives));
+  if (item.burnout_start >= 0) {
+    out.Set("burnout_start", Value::Number(item.burnout_start));
+    out.Set("burnout_seconds", Value::Number(item.burnout_seconds));
+  }
+  if (item.tune.grip != 100) out.Set("grip", Value::Number(item.tune.grip));
+  if (item.tune.flames) out.Set("flames", Value::Number(item.tune.flames));
+  if (item.tune.size != 100) out.Set("flame_size", Value::Number(item.tune.size));
+  if (item.tune.interval != 320) out.Set("flame_interval", Value::Number(item.tune.interval));
+  if (item.tune.colour) out.Set("flame_colour", Value::Number(item.tune.colour));
+  if (item.tune.smoke_tail != 25) out.Set("smoke_tail_ds", Value::Number(item.tune.smoke_tail));
+  if (item.tune.smoke_light) out.Set("smoke_light", Value::Number(item.tune.smoke_light));
+  if (item.tune.smoke_boost) out.Set("smoke_boost", Value::Number(item.tune.smoke_boost));
+  if (item.tire_smoke != 100) out.Set("tire_smoke", Value::Number(item.tire_smoke));
+  if (item.smoke_linger != 1.8f) out.Set("smoke_linger", Value::Number(item.smoke_linger));
   if (!item.cues.empty()) out.Set("cues", CuesValue(item.cues));
   // A vehicle's look, [slot, item] a part: only once it is known (a film from before is written as before).
   if (!item.parts.empty()) out.Set("parts", PartsValue(item.parts));
@@ -408,6 +432,15 @@ Value ItemValue(const Item& item) {
   out.Set("focus_m", Value::Number(item.focus_m));
   out.Set("shake", Value::Number(item.shake));
   if (item.shake_pace != 1.0f) out.Set("shake_pace", Value::Number(item.shake_pace));
+  if (item.smooth > 0.0f) out.Set("smooth", Value::Number(item.smooth));
+  if (item.rattle > 0.0f) out.Set("rattle", Value::Number(item.rattle));
+  if (item.phone_flash > 0.0f) out.Set("phone_flash", Value::Number(item.phone_flash));
+  if (item.af_breathe) out.Set("af_breathe", Value::Bool(true));
+  if (item.phone_walk) out.Set("phone_walk", Value::Bool(true));
+  if (item.phone_overlay) out.Set("phone_overlay", Value::Bool(true));
+  if (item.phone_portrait) out.Set("phone_portrait", Value::Bool(true));
+  if (item.phone_seed > 0) out.Set("phone_seed", Value::Number(item.phone_seed));
+  if (item.phone_pace != 1.0f) out.Set("phone_pace", Value::Number(item.phone_pace));
   // Only a player view has it: a film of cameras with keys is written as before.
   if (!item.played.empty()) out.Set("played", PlayedValue(item.played));
   out.Set("time_of_day", Value::Number(item.time_of_day));
@@ -548,6 +581,7 @@ Clip ReadClip(const Value& object) {
   clip.to_end = BoolField(object, "to_end", defaults.to_end);
   clip.ease_in = BoolField(object, "ease_in", defaults.ease_in);
   clip.ease_out = BoolField(object, "ease_out", defaults.ease_out);
+  clip.upper_body = BoolField(object, "upper_body", defaults.upper_body);
   return clip;
 }
 
@@ -659,6 +693,30 @@ void ReadDrives(const Value& object, Item* item) {
     drive.rolling_start = BoolField(entry, "rolling_start", false);
     drive.rolling_end = BoolField(entry, "rolling_end", false);
     if (entry.Find("take") && !ReadTake(entry, &drive.take, &drive.name)) continue;
+    if (!drive.take.empty()) {
+      const auto& rates = ListField(entry, "wheel_rad_s");
+      for (size_t j = 0; j + 4 < rates.size(); j += 5) {
+        WheelSample w;
+        w.time = ToFloat(&rates[j], -1);
+        if (!(w.time >= 0 && w.time <= drive.take.back().seconds) ||
+            (!drive.wheels.empty() && w.time <= drive.wheels.back().time)) continue;
+        w.valid = true;
+        for (size_t k = 0; k < 4; ++k) {
+          w.omega[k] = ToFloat(&rates[j+1+k], 9999);
+          if (!(std::abs(w.omega[k]) < 800.f)) w.valid = false;
+        }
+        if (w.valid) drive.wheels.push_back(w);
+      }
+      const auto& times = ListField(entry, "burnouts");
+      for (size_t i = 1; i < times.size(); i += 2) {
+        const float start = ToFloat(&times[i - 1], -1), end = ToFloat(&times[i], -1);
+        if (start >= 0 && end > start && end <= drive.take.back().seconds &&
+            (drive.burnouts.empty() || start > drive.burnouts.back())) {
+          drive.burnouts.push_back(start);
+          drive.burnouts.push_back(end);
+        }
+      }
+    }
     item->drives.push_back(std::move(drive));
   }
   std::stable_sort(item->drives.begin(), item->drives.end(), [](const Drive& a, const Drive& b) { return a.start < b.start; });
@@ -940,6 +998,18 @@ void ReadItem(const Value& object, Item* item) {
   // Only a vehicle drives: drives on any other item are left out.
   if (item->kind == ItemKind::Vehicle) {
     ReadDrives(object, item);
+    item->burnout_start = std::max(-1, IntField(object, "burnout_start", -1));
+    item->burnout_seconds = std::clamp(FloatField(object, "burnout_seconds", 4.5f), 0.1f, 60.0f);
+    item->tune.grip = std::clamp(IntField(object, "grip", 100), 45, 150);
+    item->tune.flames = std::clamp(IntField(object, "flames", 0), 0, 2);
+    item->tune.size = std::clamp(IntField(object, "flame_size", 100), 25, 200);
+    item->tune.interval = std::clamp(IntField(object, "flame_interval", 320), 100, 1200);
+    item->tune.colour = std::clamp(IntField(object, "flame_colour", 0), 0, 4);
+    item->tune.smoke_tail = std::clamp(IntField(object, "smoke_tail_ds", 25), 0, CarTune::kMaxSmokeTail);
+    item->tune.smoke_light = std::clamp(IntField(object, "smoke_light", 0), 0, 6);
+    item->tune.smoke_boost = std::clamp(IntField(object, "smoke_boost", 0), 0, 100);
+    item->tire_smoke = std::clamp(IntField(object, "tire_smoke", 100), 0, 300);
+    item->smoke_linger = std::clamp(FloatField(object, "smoke_linger", 1.8f), 0.5f, 4.0f);
     ReadCues(object, item);
     ReadParts(object, item);
     item->spin_out = std::max(-1, IntField(object, "spin_out", -1));
@@ -959,6 +1029,17 @@ void ReadItem(const Value& object, Item* item) {
   item->focus_m = FloatField(object, "focus_m", defaults.focus_m);
   item->shake = FloatField(object, "shake", defaults.shake);
   item->shake_pace = FloatField(object, "shake_pace", defaults.shake_pace);
+  if (item->kind == ItemKind::Camera) {
+    item->smooth = std::clamp(FloatField(object, "smooth", 0.0f), 0.0f, 1.0f);
+    item->rattle = std::clamp(FloatField(object, "rattle", 0.0f), 0.0f, 1.0f);
+    item->phone_flash = std::clamp(FloatField(object, "phone_flash", 0.0f), 0.0f, 1.0f);
+    item->af_breathe = BoolField(object, "af_breathe", false);
+    item->phone_walk = BoolField(object, "phone_walk", false);
+    item->phone_overlay = BoolField(object, "phone_overlay", false);
+    item->phone_portrait = BoolField(object, "phone_portrait", false);
+    item->phone_seed = std::max(0, IntField(object, "phone_seed", 0));
+    item->phone_pace = std::clamp(FloatField(object, "phone_pace", 1.0f), 0.5f, 1.6f);
+  }
   if (item->kind == ItemKind::Camera) ReadPlayed(object, item);
   item->time_of_day = FloatField(object, "time_of_day", defaults.time_of_day);
   item->fog = FloatField(object, "fog", defaults.fog);

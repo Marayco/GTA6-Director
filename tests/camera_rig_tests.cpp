@@ -618,6 +618,65 @@ void TestTheOutlinerSaysWhom() {
   CHECK(!none || !none(0).known);
 }
 
+void TestVehicleWatchAndCarMountedFollow() {
+  Item car;
+  car.id = 10;
+  car.kind = ItemKind::Vehicle;
+  car.name = "Emerus";
+  car.marked = true;
+  car.faced = true;
+  car.position[0] = 0.0f;
+  car.position[1] = 1.0f;
+  car.position[2] = 0.0f;
+  car.heading = 0.0f;  // facing -Z
+
+  // Vehicle drives forward along -Z and turns 90 deg left (to -X) by frame 60.
+  PlanSource src = Source();
+  src.vehicle_at = [](int item, double time, Placement* out) {
+    if (item != 10) return false;
+    const float t = static_cast<float>(std::clamp(time / 60.0, 0.0, 1.0));
+    out->position[0] = -10.0f * t;
+    out->position[1] = 1.0f;
+    out->position[2] = -20.0f * t;
+    out->heading = (kPi * 0.5f) * t;
+    return true;
+  };
+
+  Film film;
+  film.fps = kFps;
+  film.shots.resize(1);
+  film.shots[0].length = 120;
+  Item cam = Camera(1, CameraRig::Own, 0);
+  // Fender-mounted shot: 2.0 m to the car's right (+X when heading=0), 0.7 m up, looking back at the car.
+  Key(&cam, 0, Seen(2.0f, 1.7f, 0.0f, 1.2f, -0.05f, 0.0f, 45.0f));
+  film.shots[0].items = {cam, car};
+  Document doc(film);
+
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Follow, 10, src));
+  const Item* rig_sub = RigSubject(doc.shot(), doc.shot().items[0]);
+  CHECK(rig_sub && rig_sub->id == 10);
+
+  const SubjectPlan plan = PlanOf(doc.shot(), 10, src);
+  CameraView v0, v60;
+  CHECK(CameraViewAt(doc.shot().items[0], 0.0, kFps, plan, &v0));
+  CHECK(CameraViewAt(doc.shot().items[0], 60.0, kFps, plan, &v60));
+  // At frame 0, matches the keyed fender position.
+  CHECK(Near(v0.position[0], 2.0f) && Near(v0.position[1], 1.7f) && Near(v0.position[2], 0.0f));
+  // At frame 60, car is at (-10, 1, -20) facing +90 deg left (heading = pi/2, forward = -X, right = -Z).
+  // Local (+2, +0.7, 0) rotated by pi/2 gives (0, +0.7, -2) -> world (-10, 1.7, -22)!
+  CHECK(Near(v60.position[0], -10.0f, 1e-3f) && Near(v60.position[1], 1.7f, 1e-3f) &&
+        Near(v60.position[2], -22.0f, 1e-3f));
+  CHECK(NearAngle(v60.yaw, 1.2f + kPi * 0.5f, 1e-3f));
+
+  // Switch to Watch: camera stays at (2, 1.7, 0) and turns to track the car at (-10, 1, -20).
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Watch, 10, src));
+  CameraView w60;
+  CHECK(CameraViewAt(doc.shot().items[0], 60.0, kFps, plan, &w60));
+  CHECK(Near(w60.position[0], 2.0f, 1e-3f) && Near(w60.position[1], 1.7f, 1e-3f) &&
+        Near(w60.position[2], 0.0f, 1e-3f));
+  CHECK(w60.yaw != v0.yaw);
+}
+
 }  // namespace
 
 int main() {
@@ -667,5 +726,6 @@ int main() {
   TestSettingARigAnchorsTheKeys();
   TestACopiedShotKeepsItsRigs();
   TestTheOutlinerSaysWhom();
+  TestVehicleWatchAndCarMountedFollow();
   return test::Finish("camera_rig_tests");
 }

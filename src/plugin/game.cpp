@@ -115,6 +115,7 @@ constexpr uint64_t kClearOverrideWeather = 0x9001C33C7F5C670Eull;
 constexpr uint64_t kClearWeatherTypePersist = 0xECE1B51627A201A3ull;
 constexpr uint64_t kGetForcedWeather = 0x0A2C87B322A9F541ull;
 constexpr uint64_t kSetRandomWeatherType = 0x1354C38D91A58041ull;
+constexpr uint64_t kSetRain = 0xD97CF029E6C203FAull;
 constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
 constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
 }  // namespace id
@@ -321,8 +322,8 @@ void LoadCollisionAt(const float place[3]) {
   Call(kRequestCollisionAtCoord, Args().V(ToGame(place)));
 }
 
-void Shift(const Entity& entity, const float origin[3]) {
-  if (entity.valid()) Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(false).B(false).B(false).F(-1.0f));
+void Shift(const Entity& entity, const float origin[3], bool keep_motion) {
+  if (entity.valid()) Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(keep_motion).B(keep_motion).B(false).F(-1.0f));
 }
 
 void Face(const Entity& entity, float heading) {
@@ -539,9 +540,9 @@ bool RenderedView(View* out) {
   return ViewFrom(id::kGetFinalRenderedCamCoord, id::kGetFinalRenderedCamRot, id::kGetFinalRenderedCamFov, out);
 }
 
-bool Ground(const float position[3], float* height) {
+bool Ground(const float position[3], float* height, float from_height) {
   Vec3 from = ToGame(position);
-  from.z = 1000.0f;
+  from.z = from_height;
   alignas(16) float found[4] = {};
   alignas(16) float normal[4] = {};
   const natives::Result result = Call(id::kGetGroundZAndNormal, Args()
@@ -736,6 +737,11 @@ void FreeWeather(uint32_t before) {
     Call(id::kSetRandomWeatherType, Args().B(false).B(false));
     SetWeather(WeatherNow(), false);
   }
+}
+
+void SetWetness(float level) {
+  const float value = level > 0.001f ? std::clamp(level, 0.0f, 1.0f) : -1.0f;
+  Call(id::kSetRain, Args().F(value));
 }
 
 namespace camera {

@@ -326,6 +326,17 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       const double from = std::max(0.0, (first - block.start) / rate);
       cut.take = CutTake(drive.take, from, (end - block.start) / rate);
       if (cut.take.size() < 2) continue;
+      cut.wheels.clear();
+      for (auto w : drive.wheels) {
+        w.time -= static_cast<float>(from);
+        if (w.time >= 0 && w.time <= cut.take.back().seconds) cut.wheels.push_back(w);
+      }
+      cut.burnouts.clear();
+      for (size_t j = 1; j < drive.burnouts.size(); j += 2) {
+        const float start = std::max(0.f, static_cast<float>(drive.burnouts[j - 1] - from));
+        const float stop = std::min(cut.take.back().seconds, static_cast<float>(drive.burnouts[j] - from));
+        if (stop > start) { cut.burnouts.push_back(start); cut.burnouts.push_back(stop); }
+      }
     } else if (block.start < first) {
       cut.points = PointsAhead(drive.points, place);
       cut.rolling_start = true;   // it is under way at the cut

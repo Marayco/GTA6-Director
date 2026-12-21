@@ -22,6 +22,7 @@
 #include "core/drive.h"
 #include "core/left_behind.h"
 #include "core/path_preview.h"
+#include "core/places.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"
 #include "plugin/record.h"
@@ -133,6 +134,8 @@ std::string LastNotice();
 // Keys the camera in use at the playhead with what the flown camera sees.
 bool KeyHere(std::string* error);
 bool UnkeyLast(std::string* error);
+// Sets the camera in use to "own", "watch", "follow", or "eyes" targeting `subject` (actor or vehicle item; 0 for none).
+bool SetRig(const std::string& mode, int subject, std::string* error);
 // Looks through the camera and plays its path once, first key to last.
 bool PlayCinematic(std::string* error);
 void Stop();
@@ -167,6 +170,9 @@ bool SetKnob(const std::string& name, float value, std::string* error);
 bool SetLookKey(const std::string& channel, int frame, const float* value, std::string* error);
 // Whether the view is the film's camera while the film stands (Document::looking_through).
 void SetLookingThrough(bool on);
+// Takes the free camera to a place on the map (plugin/travel.h), stopping playback and detaching
+// from the film camera first so the path cannot snap the camera back while the destination streams in.
+bool GoToPlace(const Place& place, std::string* error);
 
 struct State {
   int fps = 0;

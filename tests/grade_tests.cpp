@@ -231,6 +231,51 @@ void ThePicturesSizeIsTold() {
   CHECK(k[12] == 0.0f && k[13] == 0.0f && k[14] == 1.0f);
 }
 
+void OpticalExtrasActivateAndPackCleanly() {
+  Grade g;
+  float opt[4] = {};
+  GradeOptics(g, opt);
+  CHECK(opt[0] == 0.0f && opt[1] == 0.0f && opt[2] == 0.0f && Near(opt[3], 1.0f));
+  g.halation = 0.6f;
+  CHECK(GradeActive(g));
+  GradeOptics(g, opt);
+  CHECK(Near(opt[0], 0.6f));
+  g = Grade();
+  g.chromatic = 0.4f;
+  CHECK(GradeActive(g));
+  g = Grade();
+  g.af_blur = 0.3f;
+  g.ae_ev = -0.35f;
+  CHECK(GradeActive(g));
+  GradeOptics(g, opt);
+  CHECK(Near(opt[2], 0.3f) && opt[3] < 0.95f && opt[3] > 0.8f);
+}
+
+void FisheyeBarrelDistortion() {
+  Grade g;
+  g.fisheye = 0.7f;
+  CHECK(GradeActive(g));
+  float u = 0, v = 0;
+  // Off: identity everywhere.
+  FisheyeWarp(0.2f, 0.8f, 0.0f, 16.0f / 9.0f, &u, &v);
+  CHECK(Near(u, 0.2f) && Near(v, 0.8f));
+  // Center stays centered.
+  FisheyeWarp(0.5f, 0.5f, 1.0f, 16.0f / 9.0f, &u, &v);
+  CHECK(Near(u, 0.5f) && Near(v, 0.5f));
+  // Corners remain pinned to [0, 1] so no black borders creep in (both landscape and portrait).
+  for (float aspect : {16.0f / 9.0f, 9.0f / 16.0f}) {
+    for (float cu : {0.0f, 1.0f}) {
+      for (float cv : {0.0f, 1.0f}) {
+        FisheyeWarp(cu, cv, 1.0f, aspect, &u, &v);
+        CHECK(Near(u, cu) && Near(v, cv));
+      }
+    }
+  }
+  // Mid-edge samples pull closer to center than corners -> barrel bulge outward.
+  FisheyeWarp(0.5f, 0.25f, 1.0f, 16.0f / 9.0f, &u, &v);
+  CHECK(Near(u, 0.5f) && v > 0.25f && v < 0.5f);
+}
+
 }  // namespace
 
 int main() {
@@ -242,5 +287,7 @@ int main() {
   TheVignetteDarkensTheCorners();
   TheGrainsNumbers();
   ThePicturesSizeIsTold();
+  OpticalExtrasActivateAndPackCleanly();
+  FisheyeBarrelDistortion();
   return test::Finish("grade_tests");
 }

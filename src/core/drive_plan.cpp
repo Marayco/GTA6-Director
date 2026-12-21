@@ -333,7 +333,7 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 }
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
-  if (a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
+  if (a.burnout_frames != b.burnout_frames || a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
     return false;
@@ -898,6 +898,10 @@ float LandPitch(const GroundProfile& profile, double metres, float length) {
 
 // --- the track ---
 
+bool DriveTrack::Burning(double frame) const {
+  return (std::upper_bound(burnout_frames.begin(), burnout_frames.end(), frame) - burnout_frames.begin()) % 2 != 0;
+}
+
 VehiclePose TrackAt(const DriveTrack& track, double frame) {
   if (track.poses.empty()) return {};
   if (!(frame > 0)) return track.poses.front();
@@ -1257,6 +1261,17 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->item = v.item->id;
     track->fps = rate;
     track->poses = std::move(poses[i]);
+    for (const auto& plan : v.plans) {
+      if (!plan.take) continue;
+      for (auto w : plan.drive->wheels) {
+        w.time += static_cast<float>(plan.block.start) / rate;
+        track->wheels.push_back(w);
+      }
+      for (float time : plan.drive->burnouts)
+        track->burnout_frames.push_back(plan.block.start + static_cast<double>(time) * rate);
+    }
+    std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
+    std::sort(track->burnout_frames.begin(), track->burnout_frames.end());
     track->profiled = v.profiled;
     track->moves_from = v.plans.empty() ? 0 : v.plans.front().block.start;
     track->flies = v.timing.mover == VehicleMover::Air;
@@ -1300,6 +1315,12 @@ uint64_t FingerprintOf(const Document& doc) {
       for (const WalkPoint& point : drive.points) {
         for (const float v : point) h = MixFloat(h, v);
       }
+      h = MixInt(h, static_cast<int64_t>(drive.burnouts.size()));
+      for (const auto& w : drive.wheels) {
+        h = MixFloat(h, w.time);
+        for (float v : w.omega) h = MixFloat(h, v);
+      }
+      for (float t : drive.burnouts) h = MixFloat(h, t);
       h = MixInt(h, static_cast<int64_t>(drive.take.size()));
       for (const BodyKey& key : drive.take) {
         h = MixFloat(h, key.seconds);

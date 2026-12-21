@@ -138,7 +138,7 @@ void Tick() {
   if (thread <= 0) return;
   if (!Elected(frame, thread)) {
     // The flow script misses frames. One-frame lights must still be submitted on those frames.
-    if (g_chosen >= 0) lights::DrawOnce(frame);
+    lights::DrawOnce(frame);  // Keep lights alive even during script re-election.
     return;
   }
   g_last_frame = frame;

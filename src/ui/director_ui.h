@@ -39,6 +39,7 @@
 #include "core/drive_plan.h"
 #include "core/duo_list.h"
 #include "core/film.h"
+#include "core/phone_take.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
 #include "core/motion.h"
@@ -83,6 +84,9 @@ enum class Knob {
   LookGrainHue,       // degrees: the grain's colour, as a hue (core/grain_tint.h)
   LookGrainMoving,    // switch: a new grain every frame, as on film; off, one pattern holds still
   LookGrainSoft,      // switch: the grain smoothed, as the level has it; off, crisp to the pixel
+  LookHalation,       // percent: 0 none to 100 warm red/amber glow around taillights & flames
+  LookChromatic,      // percent: 0 none to 100 subtle radial edge chromatic aberration
+  LookFisheye,        // percent: 0 none to 100 wide-angle barrel / fisheye lens warp
   LookLens,           // switch: the game's lens bends the picture and fringes its edges with colour
   LookOcclusion,      // switch: ambient occlusion, the shade in corners and under things
   LookReflections,    // switch: screen-space reflections
@@ -104,6 +108,7 @@ enum class Knob {
   WorldHour,          // the game's time of day, in hours: 0 midnight, 13.5 half past one
   WorldClock,         // switch: the game's clock runs; off, the time of day stands
   WorldWeather,       // which of Host::Weathers() the sky has; below 0: the game's own, as it changes
+  WorldWetness,       // percent: 0 default/dry to 100 soaked puddles on the tarmac
   Count,
 };
 
@@ -463,6 +468,7 @@ class Host {
   virtual bool View(CameraView* view) const = 0;     // what the camera sees now; false with none to read
   // The view as a camera key is made of it: without a shake the film put into the camera (core/handheld.h).
   virtual bool KeyView(CameraView* view) const { return View(view); }
+  virtual bool PhoneLens(CameraView* view) const { return false; }
   virtual bool CanFly() const = 0;                   // there is a flight to hand the keys back to
   // The Look page's exposure, vignette, grain and the like are the editor's own pass over the game's
   // finished picture (core/grade.h), added to what the game draws, and not the game's own settings:
@@ -624,6 +630,13 @@ class Host {
   virtual bool FrameActor(uint64_t id) { return false; }
   // The same for a point: the camera, facing the way it does, backs away from it to `metres`.
   virtual bool FramePoint(const float point[3], float metres) { return false; }
+  // Teleports the free camera directly to `view` and streams world collision around `focus`
+  // (e.g. when opening a saved film located elsewhere on the map). False when no camera can move.
+  virtual bool JumpCamera(const CameraView& view, const float focus[3]) {
+    (void)view;
+    (void)focus;
+    return false;
+  }
   // The level's lights (plugin/lights.h): lamps
   // and lights by themselves, which a light of the film switches on and off at its keys. The host
   // holds each light of the film as the film says at the playhead while the camera flies, and gives
@@ -648,6 +661,9 @@ class Host {
   // What a game may not have for its vehicles yet: going along drives drawn in the picture, and
   // blowing up at a cue. The editor leaves out what it cannot have.
   virtual bool CanDrive() const { return true; }
+  virtual void TestExhaust(int, CarTune) {}
+  virtual void HideOutsideCar() {}
+  virtual int HiddenCarResult() { return 0; }
   // Whether a vehicle of this kind (an item's kit) can be given a drive, in a game that has drives: one
   // whose drives are the game's own physics may have them for some ways of moving only.
   virtual bool CanDriveKind(const std::string& kit) const { return true; }
@@ -837,6 +853,7 @@ struct ClipTimingBoxes {
   Rect reverse;
   Rect in;
   Rect hold;
+  Rect upper_body;
   Rect fit;
   Rect keep_pose;   // Keep pose: the moment at the playhead, kept on the browser's shelf
 };
@@ -850,6 +867,7 @@ class DirectorUi {
 
   void SetFonts(const Fonts& fonts) { fonts_ = fonts; }
   void Frame(const FrameInput& input);
+  void SamplePhoneTake();  // script tick before advancing the film
 
   PanelState& panels() { return panels_; }
   void ShowPage(Page page) { page_ = page; }
@@ -1097,7 +1115,7 @@ class DirectorUi {
   // picking one looks through it; picking another camera after it gives the view back as it was.
   void PickCamera(int item_id);
   void EndPlayerViewLook();
-  // What the key button does now: 0 nothing to key, 1 add, 2 update, 3 remove.
+  // What the key button does now: 0 nothing to key, 1 add, 2 update, 3 already keyed.
   int KeyState() const;
   void KeyCamera();
   void RemoveKeyAtPlayhead();
@@ -1185,6 +1203,9 @@ class DirectorUi {
   void DrawVideoProgress();            // over the workspace while a video is written
   // export_dialog.cpp: File > Export video, a small window of its own (core/export_settings.h).
   void OpenExportDialog();
+  void TogglePhoneTake();
+  PhoneTake phone_take_;
+  bool export_phone_range_ = false;
   void DrawExportDialog();
   void StartExport();                  // as the window's choices (settings_.video) say
   ExportSource ExportSourceNow() const;
@@ -1365,6 +1386,7 @@ class DirectorUi {
   float GroundUnderDrivePoint(const Item& item, const WalkPoint& point) const;
   // The tool's pop-up in the picture's corner (a flight's height, Done): before the picture's input.
   void DrawDriveTool(ImDrawList* list);
+  void DrawPerformance(const Item& vehicle);
   void DrawDriveSection(int item_id);   // the Vehicle page
   void DrawSwitchSection(const Item& item, const FilmVehicleNow& now);   // its Lights and doors
   // Its Customise (vehicle_shop_ui.cpp): the game's mod shop for it, group by group, a box a slot.
@@ -1667,6 +1689,7 @@ class DirectorUi {
   void Then(AfterSave then);
   bool WriteFilm(const std::string& path);
   bool ReadFilm(const std::string& path);
+  bool JumpToScene(bool notify = false);
   void ShowFilmsFolder();
   void DrawFilmDialog();
   void DrawUnsavedQuestion();
@@ -1723,6 +1746,7 @@ class DirectorUi {
 
   // Building blocks.
   float px(float units) const;
+  std::string FreeCamKey() const;
   // The editor's small motions (core/motion.h). The motion `id` eased toward `target` over about
   // `seconds`; the first time an id is asked for, it starts at its target, so nothing slides in
   // when it is first drawn. With the motions off (Settings > Editor), the target at once.
@@ -1915,6 +1939,7 @@ class DirectorUi {
 
   Settings settings_;                  // the person's, as the host last gave them
   bool custom_size_ = false, custom_rate_ = false;
+  bool transpose_custom_size_ = false;  // fixed while editing either field
   std::future<std::string> export_folder_;
   bool export_open_ = false;           // File > Export video's window
   bool export_focus_ = false;          // brought to the front on its next frame

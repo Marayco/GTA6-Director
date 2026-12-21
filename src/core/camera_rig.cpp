@@ -127,6 +127,34 @@ bool RigsSubject(const Item& camera) {
 
 SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& source) {
   SubjectAt out;
+  if (actor.kind == ItemKind::Vehicle) {
+    Placement place;
+    if (source.vehicle_at && source.vehicle_at(actor.id, time, &place)) {
+      out.known = true;
+      out.planned = true;
+      out.place = place;
+      return out;
+    }
+    if (actor.marked) {
+      out.known = true;
+      out.planned = actor.faced;
+      for (int i = 0; i < 3; ++i) place.position[i] = actor.position[i];
+      if (actor.faced) {
+        place.heading = MarkHeading(actor);
+      } else {
+        float heading = 0;
+        place.heading = source.facing && source.facing(actor.id, &heading) ? heading : 0.0f;
+      }
+      out.place = place;
+      return out;
+    }
+    if (source.unmarked && source.unmarked(actor.id, &place)) {
+      out.known = true;
+      out.planned = false;
+      out.place = place;
+    }
+    return out;
+  }
   if (actor.kind != ItemKind::Actor) return out;
   const int fps = std::max(1, source.fps);
   if (!actor.marked) {
@@ -167,15 +195,15 @@ SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& sourc
 }
 
 SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source) {
-  const Item* actor = ItemIn(shot, subject);
-  if (!actor || actor->kind != ItemKind::Actor) return {};
-  return [actor = *actor, source](double time) { return PlannedSubject(actor, time, source); };
+  const Item* item = ItemIn(shot, subject);
+  if (!item || (item->kind != ItemKind::Actor && item->kind != ItemKind::Vehicle)) return {};
+  return [item = *item, source](double time) { return PlannedSubject(item, time, source); };
 }
 
 const Item* RigSubject(const Shot& shot, const Item& camera) {
   if (!RigsSubject(camera)) return nullptr;
-  const Item* actor = ItemIn(shot, camera.subject);
-  return actor && actor->kind == ItemKind::Actor ? actor : nullptr;
+  const Item* item = ItemIn(shot, camera.subject);
+  return item && (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) ? item : nullptr;
 }
 
 bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& subject, CameraView* out) {
@@ -282,7 +310,7 @@ bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, cons
   const Item* camera = ItemIn(shot, camera_id);
   if (!camera || camera->kind != ItemKind::Camera) return false;
   const Item* actor = ItemIn(shot, subject);
-  if (subject != 0 && (!actor || actor->kind != ItemKind::Actor)) return false;
+  if (subject != 0 && (!actor || (actor->kind != ItemKind::Actor && actor->kind != ItemKind::Vehicle))) return false;
   if (rig != CameraRig::Own && subject == 0) return false;
   if (camera->rig == rig && camera->subject == subject) return false;
   // Another actor: each key is marked with where the film has him at it, so it keeps the framing it

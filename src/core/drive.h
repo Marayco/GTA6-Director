@@ -1,4 +1,5 @@
 #pragma once
+#include "core/wheel_sample.h"
 
 // A film vehicle's drive, as the film keeps it. How long it
 // lasts, where the vehicle is along it and how it leans: core/drive_plan.h.
@@ -38,6 +39,9 @@ struct Drive {
   // has keys, the drive is the take: points, curve, speed and the rolling ends are not used.
   std::string name;
   std::vector<BodyKey> take;
+  // Alternating start/end times in seconds on this drive's own clock.
+  std::vector<float> burnouts;
+  std::vector<WheelSample> wheels;
 };
 
 }  // namespace gta6d
