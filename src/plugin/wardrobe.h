@@ -108,5 +108,7 @@ void Forget(const natives::Entity& ped);
 
 // The kits held in now, for the state and the log. Any thread.
 int Pins();
+// Where the game keeps the ped and its look (its MetaPed), for research (`actor memory`). On the script thread.
+bool Places(const natives::Entity& ped, uint64_t* object, uint64_t* meta);
 
 }  // namespace gta6d::wardrobe

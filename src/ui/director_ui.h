@@ -300,6 +300,7 @@ struct VideoNow {
   bool passes = true;            // it can make a depth pass and a clean plate beside the video
   bool finer = false;            // it can make each frame of several, and blur them (ExportSettings::samples, shutter)
   bool busy = false;
+  bool settling = false;      // while busy: it waits for the first view's light and detail
   int frame = 0;              // while busy: frames written, of `frames`
   int frames = 0;
   uint64_t serial = 0;        // counts finished videos, so the editor sees a new outcome
@@ -389,6 +390,8 @@ struct StillNow {
   bool finer = false;         // and make it of several frames and views (StillSettings::samples, parts)
   bool hides_interface = true;   // and take the game's interface out of it
   bool busy = false;
+  bool settling = false;      // while busy: it waits for the view's light and detail
+  int done = 0, steps = 0;    // while busy: the game's frames read, of all it is made of (0: of one)
   uint64_t serial = 0;        // counts finished stills, so the editor sees a new outcome
   bool failed = false;
   std::string note;           // the outcome, as a sentence
@@ -476,6 +479,11 @@ class Host {
   // its presets then say and set what the pass adds.
   virtual bool GradesItself() const { return false; }
   virtual bool DepthLensReady() const { return false; }
+  // The focus view: what is out of focus greyed, warm in front of the focus and cool behind it. In the editor
+  // only, never in a still or a video. False from CanShowFocus: the host has no depth to tell it by.
+  virtual bool CanShowFocus() const { return false; }
+  virtual bool FocusShown() const { return false; }
+  virtual void ShowFocus(bool shown) {}
   virtual void Fly() = 0;                            // the editor goes down and the camera is flown
   // Record mode: the person plays while the host records, and what was recorded comes back into the
   // film as the host has it (in GTA one bar as long as the recording, a vehicle's drive or a walk, and
@@ -746,6 +754,7 @@ class Host {
   // request: StillNow says how it went.
   virtual StillNow StillState() const { return {}; }
   virtual void ExportStill(const std::string& path, const StillSettings& settings) {}
+  virtual void CancelStill() {}
   // A video of the film: the stretch, rate, size and file `settings` say (core/export_settings.h), frame by
   // frame, without the editor, written to `path` (an MP4, or a folder of PNG frames). Only a
   // request: it takes far longer than the film is, VideoNow says how far it is, and CancelVideo
@@ -882,6 +891,8 @@ class DirectorUi {
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);
   bool RunAction(const std::string& id);
+  // Opens a film without the dialog, as `film open` does. It replaces the one that is open: the caller asks first.
+  bool OpenFilmFile(const std::string& path) { return ReadFilm(path); }
   // "add-actor-here:<n>" is one too: a new actor of the n-th kind in the middle of the picture. And
   // "remove-actor:<item>": that actor of the film goes, as Remove this actor (for a command).
   bool HasAction(const std::string& id) const {
@@ -1112,6 +1123,7 @@ class DirectorUi {
   void HandleShortcuts();
   void Advance(float dt);
   void StopPlayback();
+  bool ExportInTheWay();   // a still or a video has the film: said, and nothing plays
   const Item* Camera() const;          // the camera in use: the selected one, else the first
   // A camera picked by a click (the outliner, its track). A Player view is only ever looked through, so
   // picking one looks through it; picking another camera after it gives the view back as it was.
@@ -1203,6 +1215,8 @@ class DirectorUi {
   void DrawStillDialog();
   void StartStill();                   // as the window's choices (settings_.still) say
   void DrawVideoProgress();            // over the workspace while a video is written
+  void DrawStillProgress();            // and while a still is taken, once that takes a moment
+  bool ProgressCard(const char* id, const char* title, const std::string& line, float share);   // true: Cancel
   // export_dialog.cpp: File > Export video, a small window of its own (core/export_settings.h).
   void OpenExportDialog();
   void TogglePhoneTake();
@@ -1645,6 +1659,8 @@ class DirectorUi {
 
   // The World page's last row: the level's soldiers taken away, asked twice.
   void DrawLookCurves();
+  // The focus view can be switched on: the lens blurs now. Asked of the lens itself, which keys alone turn on too.
+  bool OffersFocusView() const { return host_->CanShowFocus() && host_->Get(Knob::LookDof) > 0.5f; }
   void DrawSpeedRamp();
   void DrawClearLevel();
   void DrawMissionHold();
@@ -2139,6 +2155,7 @@ class DirectorUi {
                       std::string* name);
   float drag_origin_[3] = {};          // the point of the ground the drag started on
   float drag_x_ = 0;                   // where the pointer was when a turning drag started
+  float still_busy_ = 0;               // seconds the still being taken has taken so far
   uint64_t still_serial_ = 0;          // the last still whose outcome has been shown
 
   AnimListing anims_;                  // as the host last gave it: every clip while the browser is open

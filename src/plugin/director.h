@@ -138,7 +138,7 @@ bool UnkeyLast(std::string* error);
 bool SetRig(const std::string& mode, int subject, std::string* error);
 // Looks through the camera and plays its path once, first key to last.
 bool PlayCinematic(std::string* error);
-void Stop();
+bool Stop();   // false while a still or a video is made: it is of the film as it was
 // Plays, or pauses where it is. Returns whether the film plays now.
 bool TogglePlay();
 bool SetSpeed(float speed, std::string* error);
@@ -210,6 +210,8 @@ bool Play(std::string* error);
 bool Unkey(int frame, std::string* error);
 bool SetLength(int frames, std::string* error);
 bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error);
+// A film of the Films folder by its name, in place of the open one. Not over changes that are not saved.
+bool OpenScene(const std::string& name, std::string* error);
 bool SetBokeh(float radius, float highlights, float blades, std::string* error);
 // A new, empty film; its peds go out of the game.
 void Clear();
@@ -410,6 +412,7 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error);
 ui::VideoNow VideoState();
 void CancelVideo();
+void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
 ui::StillNow StillState();
 

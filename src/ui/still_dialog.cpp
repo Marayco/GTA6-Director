@@ -196,7 +196,7 @@ void DirectorUi::StartStill() {
                                    static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +
                                  (plan.parts > 1 ? " in " + std::to_string(plan.parts * plan.parts) + " views" : std::string()) +
-                                 ": about " + std::to_string(static_cast<int>(std::lround(plan.estimate))) + " s. Leave the camera be..."
+                                 ": about " + std::to_string(static_cast<int>(std::lround(plan.estimate))) + " s."
          : settings.supersample > 1.0f ? "Taking a still, drawn larger: a few seconds..."
                                        : "Taking a still...");
 }

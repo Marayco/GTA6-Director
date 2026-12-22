@@ -1099,10 +1099,19 @@ std::string ActorsReply() {
 std::string ActorCommand(const Tokens& t) {
   const std::string usage = "usage: actor list | actor make <model> [<x> <y> <z> [heading]] | "
                             "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id> | "
-                            "actor give <id>|me <item> [keep|swap|store]";
+                            "actor give <id>|me <item> [keep|swap|store] | actor memory <id>";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return ActorsReply();
+  if (t[1] == "memory" && t.size() == 3) {   // where the game keeps it, to read with `r`
+    uint64_t id = 0, object = 0, meta = 0;
+    actors::Actor actor;
+    if (!protocol::ParseU64(t[2], &id) || !actors::Find(id, &actor) || !actor.there) return protocol::Error("no such actor in the game");
+    bool found = false;
+    if (!script_tick::Run([&] { found = wardrobe::Places(actor.ped, &object, &meta); }, kTickWaitMs, &error)) return protocol::Error(error);
+    if (!found) return protocol::Error("its look could not be found");
+    return Reply().Bool("ok", true).Addr("object", object).Addr("look", meta).Done();
+  }
   if (t[1] == "make" && (t.size() == 3 || t.size() == 6 || t.size() == 7)) {
     float place[3] = {};
     float heading = 0;
@@ -2102,7 +2111,7 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
-      "length <frames> | clear | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
+      "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
@@ -2111,10 +2120,14 @@ std::string FilmCommand(const Tokens& t) {
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
-  if (t.size() == 3 && t[1] == "copy") {
+  if (t.size() == 3 && (t[1] == "copy" || t[1] == "open")) {
     if (t[2].empty() || t[2].size() > 80 || t[2].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
-      return protocol::Error("Use a new film name with letters, digits, dashes or underscores");
+      return protocol::Error("Use a film name with letters, digits, dashes or underscores");
     std::string path, why;
+    if (t[1] == "open") {
+      if (!director::OpenScene(t[2], &why)) return protocol::Error(why);
+      return FilmReply();
+    }
     if (!director::SaveSceneCopy(t[2], &path, &why)) return protocol::Error(why);
     return Reply().Bool("ok", true).Str("path", path).Done();
   }
@@ -2171,7 +2184,7 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "pause" && t.size() == 2) {
     director::Pause();
   } else if (verb == "stop" && t.size() == 2) {
-    director::Stop();
+    if (!director::Stop()) return protocol::Error("a still or a video is being made: it is of the film as it was");
   } else if (verb == "seek" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {
     if (!director::SetPlayhead(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
@@ -2816,7 +2829,7 @@ std::string VideoCommand(const Tokens& t) {
 // still export [key=value ...] [path] | still state: a still of the game's picture (director.h
 // ExportStill; core/still_settings.h ApplyStillOption), and how the last one went.
 std::string StillCommand(const Tokens& t) {
-  const std::string usage = "usage: still export [preset|format|height=<value> ...] [path] | still state";
+  const std::string usage = "usage: still export [preset|format|height=<value> ...] [path] | still cancel | still state";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "export") {
@@ -2836,6 +2849,8 @@ std::string StillCommand(const Tokens& t) {
       path += t[i];
     }
     if (!director::ExportStill(path, settings, &error)) return protocol::Error(error);
+  } else if (t[1] == "cancel" && t.size() == 2) {
+    director::CancelStill();
   } else if (t[1] != "state" || t.size() != 2) {
     return protocol::Error(usage);
   }
@@ -2843,6 +2858,9 @@ std::string StillCommand(const Tokens& t) {
   return Reply()
       .Bool("ok", true)
       .Bool("busy", still.busy)
+      .Bool("settling", still.settling)
+      .U64("done", static_cast<uint64_t>(still.done))
+      .U64("steps", static_cast<uint64_t>(still.steps))
       .U64("serial", still.serial)
       .Bool("failed", still.failed)
       .Str("note", still.note)

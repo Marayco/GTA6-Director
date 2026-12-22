@@ -4,7 +4,7 @@ namespace scene_depth {
 std::mutex mutex;
 std::atomic<bool> enabled{false}, requested{false};
 std::atomic<ULONGLONG> rendered{0};
-float lens[6] = {};
+EditorLens lens;
 std::atomic<uint64_t> last_copy{0};
 // The graphics thread can record several lists ahead, or present twice
 // between copies. Sampling does not consume a texture. Expire it on a gap.
@@ -13,6 +13,10 @@ bool Available() {
   return frame && PresentCount() - frame <= 2;
 }
 ID3D12Resource* texture = nullptr;
+ID3D12Resource* retired = nullptr;      // the copy before a change of size, let go when no frame can read it
+uint64_t retired_at = 0;
+uint32_t generation = 0;                // of `texture`: each has a descriptor of its own
+constexpr uint64_t kDepthRest = 30;     // presents
 DepthStats snapshot;
 uint64_t recorded = 0, consumed = 0;
 std::atomic<uint64_t> measure_after{0};
@@ -30,6 +34,19 @@ void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
              const D3D12_RESOURCE_DESC& d, BarriersFn call) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!Wanted()) return;
+  if (retired && PresentCount() - retired_at > kDepthRest) {
+    retired->Release();
+    retired = nullptr;
+  }
+  if (texture && (snapshot.width != d.Width || snapshot.height != d.Height)) {
+    // The game renders at another size now (its quality, its window): a new copy, once nothing of the old size has
+    // come for a while, so two sizes in one frame do not take turns. The old one may still be read by the card.
+    if (retired || PresentCount() - last_copy.load() <= kDepthRest) return;
+    retired = texture;
+    retired_at = PresentCount();
+    texture = nullptr;
+    snapshot = {};
+  }
   if (!texture) {
     ID3D12Device* device = nullptr;
     if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
@@ -42,10 +59,7 @@ void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&texture));
     device->Release();
     if (FAILED(hr)) { reason = "Cannot allocate depth copy."; return; }
-  }
-  if (snapshot.width && (snapshot.width != d.Width || snapshot.height != d.Height)) {
-    reason = "Depth dimensions changed. Reload Director.";
-    return;
+    ++generation;
   }
 
   // The original transition already put this plane in a copy-readable layout.

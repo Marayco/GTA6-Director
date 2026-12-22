@@ -66,6 +66,7 @@ bool EnterLocked(std::string* error) {
 void LeaveLocked() {
   director::FlightEnded();
   fly::Stop();
+  overlay::DepthLens({});   // the director's lens goes with its camera
   game_input::Block(false);
   g_on.store(false);
   // The editor goes down with the free camera: outside it the keys are the game's.
@@ -142,8 +143,9 @@ void Act(DirectorAction action, int shown = -1) {
       break;
     case DirectorAction::StopPath:
       fly::PathStop();
-      director::Stop();
-      Say("film stopped");
+      done = director::Stop();
+      if (done) Say("film stopped");
+      else error = "a still or a video is being made";
       break;
     case DirectorAction::ToggleEditor: {
       // The tools and the pointer go away, and come back; either way the right mouse button flies.
@@ -288,6 +290,7 @@ bool StartRecording(bool editor_shown, std::string* error) {
   // flight gives the input back, and the game has its own camera and the player again.
   director::FlightEnded(true);
   fly::Stop();
+  overlay::DepthLens({});   // the focus view stayed over the game's own picture with the editor shown
   game_input::Block(false);
   g_on.store(false);
   director::RecordingStarted();

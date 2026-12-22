@@ -1368,6 +1368,30 @@ def test_focus_pin() -> None:
     check("the aperture and tracking fields align", named(pinned, "lens-stop")[0] == named(pinned, "auto-focus")[0])
 
 
+def test_the_focus_view() -> None:
+    # The lens is on and the shot does not say so ("look-dof-city"), as with focus keys alone: the row was missing, the
+    # action said the lens was off, and the window was a row short, so its last switch was cut in half (found by
+    # reading, 2026-12-21).
+    settled = "wait; wait; wait"
+    start = lab(settled, state="look-dof-city")
+    window = named(start, "effect-window:Depth of field")
+    shows, bokeh = named(start, "look:show-focus"), named(start, "look:depth-bokeh")
+    check("the lens's window has the focus view's switch", window[0] < shows[0] < shows[2] < window[2])
+    check("and all of its rows are inside it", 0 < shows[3] < bokeh[1] and bokeh[3] + 4 <= window[3])
+    clicked = lab(f"{settled}; move {middle_of(shows)}; down; up; wait", state="look-dof-city")
+    check("a click shows the focus", start.get("focus_shown") is False and clicked.get("focus_shown") is True)
+    again = lab(f"{settled}; run show-focus; wait; run show-focus; wait", state="look-dof-city")
+    once = lab(f"{settled}; run show-focus; wait", state="look-dof-city")
+    check("so does its action, and a second one stops it", once.get("focus_shown") is True and again.get("focus_shown") is False)
+    check("which does not call the lens off while it is on", "Depth of field is off" not in once.get("said", ""))
+    off = lab("wait; run show-focus; wait", state="look-city")
+    check("with the lens off it says so, and the page has no switch for it",
+          "Depth of field is off" in off.get("said", "") and named(off, "look:show-focus")[2] == 0)
+    wide = lab(f"{settled}; move {middle_of(bokeh)}; down; up; wait; wait", state="look-dof-city")
+    check("with depth bokeh on the window has room for its rows too",
+          named(wide, "bokeh-shape")[3] + 60 < named(wide, "effect-window:Depth of field")[3])
+
+
 def test_a_citys_look() -> None:
     # The city (GTA VI, 2026-12-15): the Look page's vignette, grain and the rest are the editor's own pass
     # over the game's picture, so a preset sets what the pass adds, starting from nothing added. Where the
@@ -1430,10 +1454,20 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     check("which takes all its keys away", look_keys(cleared, "fade") == [])
     none = lab(f"move {middle_of(fade)}; rdown; rup; wait; wait", state="look-city")
     check("a value without keys has no such menu", named(none, "look:key-menu:clear:fade")[2] == 0)
-    # Its keys stand on the timeline too, on a row of their own under the tracks.
+    # Its keys stand on the timeline too, on a row of their own under the cameras' tracks.
     row, on_row = named(keyed, "look-keys:fade"), named(keyed, "look-key:fade:0")
     check("a keyed value has a row with its keys on the timeline, and one without has none",
           row[2] > row[0] and on_row[2] > on_row[0] and named(start, "look-keys:fade")[2] == 0 and named(keyed, "look-keys:exposure")[2] == 0)
+    # Under the cameras, before the lights: at the foot of the list "Focus distance" read as the last car's.
+    at_look = lab("run page-look; wait; wait", state="lights-city")
+    among = lab(f"run page-look; wait; move {middle_of(named(at_look, 'look:key:fade'))}; down; up; wait", state="lights-city")
+    lamps = [named(among, f"track-visible:{light['id']}") for light in lights(among)]
+    cameras = [box for name, box in (among.get("boxes") or {}).items()
+               if name.startswith("track-visible:") and int(name.split(":")[1]) not in [light["id"] for light in lights(among)]]
+    look_row = named(among, "look-keys:fade")
+    check("the look's rows stand under the cameras, before the lights",
+          len(lamps) > 0 and look_row[3] > look_row[1] and all(lamp[1] >= look_row[3] - 1 for lamp in lamps)
+          and len(cameras) == 2 and all(y + h <= look_row[1] + 1 for _, y, _, h in cameras))
     x, y = (on_row[0] + on_row[2]) / 2, (on_row[1] + on_row[3]) / 2
     key_it = f"move {middle_of(fade)}; down; up; wait"
     moved = lab(f"{key_it}; move {x:.0f},{y:.0f}; down; move {x - 100:.0f},{y:.0f}; wait; move {x - 200:.0f},{y:.0f}; wait; up; wait", state="look-city")
@@ -3417,6 +3451,30 @@ def test_workspace_handles() -> None:
     check("workspace-clear removes the custom workspace bar", "workspace-bar" not in (r6.get("boxes") or {}))
 
 
+def test_the_card_of_a_still() -> None:
+    # A still of many frames takes up to half a minute: the editor says how far it is, and it can be ended.
+    a_moment = "; ".join(["wait"] * 12)   # 0.6 s: a still of one frame is done before, and has no card
+    for state in ("still-settling", "still-frames"):
+        card = lab(a_moment, state=state)
+        cancel = named(card, "progress-cancel")
+        check(f"{state}: a card with Cancel is over the editor", cancel[2] > cancel[0])
+        ended = lab(f"{a_moment}; move {middle_of(cancel)}; down; up; wait; wait", state=state)
+        check(f"{state}: Cancel ends the still", "progress-cancel" not in (ended.get("boxes") or {}))
+        escaped = lab(f"{a_moment}; esc; esc up; wait; wait", state=state)
+        check(f"{state}: so does Esc", "progress-cancel" not in (escaped.get("boxes") or {}))
+    check("no card when nothing is made", "progress-cancel" not in (lab(a_moment).get("boxes") or {}))
+    # Nothing plays while one is taken: the still is of the moment it was asked for (found by review, 2026-12-21: the
+    # editor's own Play ran the film on under it).
+    for action in ("play", "pause", "cinematic", "cine-here", "cine-segment"):
+        held = lab(f"wait; run {action}; wait", state="still-frames")
+        check(f"{action} waits for the still, and says so",
+              held.get("playing") is False and "still is being taken" in held.get("said", ""))
+        made = lab(f"wait; run {action}; wait", state="video")
+        check(f"{action} waits for a video, and says so",
+              made.get("playing") is False and "video is being made" in made.get("said", ""))
+    check("with no still about it plays", lab("wait; run play; wait").get("playing") is True)
+
+
 def main() -> int:
     if not os.path.exists(LAB):
         print("SKIP editor_pointer_tests: the UI lab is not built (gta6 build, or scripts/build.ps1 -Target ui)")
@@ -3429,7 +3487,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_focus_pin, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
@@ -3437,7 +3495,7 @@ def main() -> int:
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
-             test_customising_a_vehicle, test_dressing_a_c_actor]
+             test_customising_a_vehicle, test_dressing_a_c_actor, test_the_card_of_a_still]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

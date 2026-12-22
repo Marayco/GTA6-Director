@@ -14,6 +14,7 @@
 // early has the actor in the scene a moment before the clip, and one that ends late is a cut into the pose.
 // A way out is played to its end in any case: the ramp on the bar is how long it is expected to take.
 
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -34,6 +35,28 @@ inline constexpr float kLongestWaySeconds = 20.0f;
 inline float WorldPerFilmSecond(float world_told, float film_speed) {
   if (!(film_speed > 0) || !(world_told > 0)) return 1.0f;
   return world_told / film_speed;
+}
+
+// A scene told with a time to leave it (a clip's ease out) leaves by the game's own clock. Told again, its ped drops the
+// pose and takes it anew in plain sight: so only when that time is no longer its clip's end as the film starts to run,
+// or once the film was put elsewhere while it plays (a loop, a seek). A slow drift is left: under a speed ramp past the
+// world's own pace it would be told twice a second.
+inline constexpr double kLeaveSlackMs = 500;
+struct SceneLeave {
+  double at_ms = 0;    // the world's time it was told to leave at
+  double off_ms = 0;   // how far that was from its clip's end at the last look
+  bool ran = false;    // the film ran then
+};
+// Each tick the scene is on. `timed`: it was told with a time; `runs`: the film runs, or a video is about to; `plays`: it
+// plays by itself (a video's frames only ever go on); `ends_ms`: the world's time at its clip's end, as the film is now.
+inline bool LeaveAnew(SceneLeave* leave, bool timed, bool runs, bool plays, double ends_ms) {
+  const double off = leave->at_ms - ends_ms;
+  const bool began = !leave->ran;
+  const bool jumped = plays && std::fabs(off - leave->off_ms) > kLeaveSlackMs;
+  leave->off_ms = off;
+  leave->ran = runs;
+  if (!runs) return false;
+  return !timed || ((began || jumped) && std::fabs(off) > kLeaveSlackMs);
 }
 
 // The frames of the film a scene's way in takes before its clip, and its way out after it, at `world_per_film`:

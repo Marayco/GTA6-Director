@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "core/grade.h"
+#include "core/lens.h"
 #include "core/tire_smoke.h"
 
 namespace gta6d::overlay {
@@ -97,7 +98,17 @@ uintptr_t OutputWindow();
 // nothing. From any thread.
 // True once the post-process has an aligned depth copy. Otherwise leave the native lens on.
 bool DepthLensReady();
-bool DepthLens(float radius, float highlights, int blades, float focus, float blur, float fov);
+// The editor's own lens (core/lens.h) as the grade pass does it. `most` 0 turns it off.
+struct EditorLens {
+  BokehLens seen;
+  float highlights = 0;
+  int blades = 0;         // below 3 is a round iris
+  bool blurs = true;      // false: the game's own lens blurs, and this one only says where it is sharp
+  bool shows_focus = false;   // tint what is out of focus (the editor's focus view)
+  int looks = 128;        // the most samples of the picture for a pixel
+  bool averaged = false;  // several frames make one picture: each looks in other places
+};
+bool DepthLens(const EditorLens& lens);
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key);
 struct GradeNow {
   Grade grade;

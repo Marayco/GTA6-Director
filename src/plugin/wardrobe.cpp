@@ -2012,6 +2012,12 @@ void Forget(const natives::Entity& ped) {
   g_forgotten.push_back(KeyOf(ped));
 }
 
+bool Places(const natives::Entity& ped, uint64_t* object, uint64_t* meta) {
+  *object = GuardedResolve(ped.a, ped.b);
+  *meta = MetaOf(*object);
+  return *object && *meta;
+}
+
 int Pins() { return g_pin_count.load(); }
 
 }  // namespace gta6d::wardrobe

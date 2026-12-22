@@ -227,6 +227,21 @@ void StereoAudioIsMuxed() {
   DeleteFileW(path.c_str());
 }
 
+// A video stopped before its first frame: the file cannot be finished, and is let go of so that it can be removed.
+void AFileWithoutFramesIsLetGoOf() {
+  const std::wstring path = TempFile(L"gta6d-video-no-frames.mp4");
+  DeleteFileW(path.c_str());
+  std::string error;
+  VideoWriter writer;
+  CHECK(writer.Open(path, 320, 240, 30, 1000000, &error));
+  CHECK(!writer.Close(&error));
+  CHECK(!error.empty());
+  VideoInfo info;
+  CHECK(!ReadVideoInfo(path, &info, &error));
+  DeleteFileW(path.c_str());
+  CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
 void BadRequestsAreRefused() {
   VideoWriter writer;
   std::string error;
@@ -248,6 +263,7 @@ int main() {
   AnOddSizeReadsBackUpright();
   TheCardsEncoderWithKeyframes();
   StereoAudioIsMuxed();
+  AFileWithoutFramesIsLetGoOf();
   BadRequestsAreRefused();
   return test::Finish("video_writer_tests");
 }

@@ -52,6 +52,43 @@ void AnEaseStopsAtTheNextClip() {
   CHECK(span.after == 60);
 }
 
+// A clip told with its time to leave is told again only when that time is no longer its end: each tell is seen.
+void ALeaveIsToldAgainOnlyWhenItIsOff() {
+  // Told as the film plays, 10 s from the end; the world and the film go on together.
+  SceneLeave leave{10000, 0, true};
+  bool again = false;
+  for (int ms = 0; ms < 9000; ms += 33) again = again || LeaveAnew(&leave, true, true, true, ms + (10000.0 - ms));
+  CHECK(!again);
+  // Under a ramp the film runs ahead of the world, by a little each tick: left alone, however far it comes to.
+  double film = 0;
+  for (int ms = 0; ms < 5000; ms += 33) {
+    film += 66;
+    again = again || LeaveAnew(&leave, true, true, true, ms + (10000.0 - film));
+  }
+  CHECK(!again);
+  // The film loops back into the clip: its end is somewhere else at once.
+  leave = SceneLeave{10000, 0, true};
+  CHECK(!LeaveAnew(&leave, true, true, true, 10000));
+  CHECK(LeaveAnew(&leave, true, true, true, 14000));
+  // Put elsewhere while it stood, it is told as it runs on; put back where it was, it is not.
+  leave = SceneLeave{10000, 0, true};
+  CHECK(!LeaveAnew(&leave, true, false, false, 10000));
+  CHECK(!LeaveAnew(&leave, true, false, false, 16000));
+  SceneLeave moved = leave;
+  CHECK(LeaveAnew(&moved, true, true, true, 16000));
+  CHECK(!LeaveAnew(&leave, true, true, true, 10200));
+  // Told with no time (the film stood): told as soon as it runs, not before.
+  leave = SceneLeave{};
+  CHECK(!LeaveAnew(&leave, false, false, false, 9000));
+  CHECK(LeaveAnew(&leave, false, true, true, 9000));
+  // In a video the frames move the film: a stall between two of them is no jump.
+  leave = SceneLeave{10000, 0, true};
+  CHECK(!LeaveAnew(&leave, true, true, false, 11500));
+  // But its first frame may be another pass over the film than the one it was told in.
+  leave.ran = false;
+  CHECK(LeaveAnew(&leave, true, true, false, 11500));
+}
+
 // The world's seconds against the film's: at half the World page's speed a way of 5 s takes 10 s of the film; at
 // 2x of the film the world runs at most at its own pace, a way of 5 s takes the film 10 s too.
 void AnEaseIsTimedByTheWorld() {
@@ -154,6 +191,7 @@ int main() {
   AnEaseThatCannotLandIsACut();
   AnEaseStopsAtTheNextClip();
   AnEaseIsTimedByTheWorld();
+  ALeaveIsToldAgainOnlyWhenItIsOff();
   TheEaseIsPlayedOnlyWhileTheFilmRuns();
   AnotherClipComesFirst();
   AWayErrsLong();

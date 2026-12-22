@@ -102,7 +102,9 @@ void DirectorUi::BuildActions() {
 
   // The button is the pause key (N): a playing film pauses where it is, a paused one goes on, a
   // stopped one plays from the playhead.
-  add("play", "Play or pause", "Playback", ImGuiKey_Space, 0, false, [this] { doc_->TogglePlay(); });
+  add("play", "Play or pause", "Playback", ImGuiKey_Space, 0, false, [this] {
+    if (!ExportInTheWay()) doc_->TogglePlay();
+  });
   // The Tracks' FAF, Freeze at Frame: everything but the cameras holds at the playhead's
   // moment and the world's time stands, so a camera path plays through a still (Document::Freeze); the playhead then
   // goes to the start, paused.
@@ -146,15 +148,19 @@ void DirectorUi::BuildActions() {
     }
     if (doc_->cinematic()) {
       StopPlayback();
+    } else if (ExportInTheWay()) {
+      return;
     } else if (!doc_->PlayCinematic()) {
       Notify("Place two keys or more on a camera, then play it as a cinematic.", 2);
     }
   });
   add("cine-here", "Play Cine from playhead", "Playback", ImGuiKey_Space, 2, false, [this] {
+    if (ExportInTheWay()) return;
     if (!doc_->PlayCinematic(Document::Preview::FromHere))
       Notify("Place the playhead before the camera's last key.");
   });
   add("cine-segment", "Preview selected keys or current segment", "Playback", ImGuiKey_Space, 1, false, [this] {
+    if (ExportInTheWay()) return;
     const Item* cam = CinematicCamera(doc_->shot(), doc_->selected_id());
     if (!cam || !doc_->PlayCinematic(Document::Preview::Segment, KeysToEase(*cam)))
       Notify("Choose a camera with at least two keys.");
@@ -417,7 +423,9 @@ void DirectorUi::BuildActions() {
 
   // N plays and pauses the timeline, never the world. In the game the key is the watcher's (plugin/director.h
   // TogglePlay).
-  add("pause", "Play or pause the timeline", "Playback", ImGuiKey_N, 0, false, [this] { doc_->TogglePlay(); });
+  add("pause", "Play or pause the timeline", "Playback", ImGuiKey_N, 0, false, [this] {
+    if (!ExportInTheWay()) doc_->TogglePlay();
+  });
   // The world's clock alone, as the World page's switch: no key until the person gives it one. A film
   // plays on through a frozen world, its actors posed by the director.
   add("freeze", "Freeze or unfreeze the world", "World", ImGuiKey_None, 0, false, [this] {
@@ -534,6 +542,11 @@ void DirectorUi::BuildActions() {
       return;
     }
     RemoveLight(shown);
+  });
+  add("show-focus", "Show focus: tint what is out of focus, or stop", "Look", ImGuiKey_None, 0, false, [this] {
+    if (!host_->CanShowFocus()) return;
+    host_->ShowFocus(!host_->FocusShown());
+    if (host_->FocusShown() && !OffersFocusView()) Notify("Depth of field is off: turn it on to see its focus.", 0);
   });
   add("look-game", "Look: the game's own", "Look", ImGuiKey_None, 0, false, [this] { ApplyPreset(LookPreset::Game); });
   add("look-natural", "Look: natural", "Look", ImGuiKey_None, 0, false, [this] { ApplyPreset(LookPreset::Natural); });
@@ -724,6 +737,14 @@ bool DirectorUi::RunAction(const std::string& id) {
   // which would put back what was changed since.
   FollowSettings();
   action->run();
+  return true;
+}
+
+bool DirectorUi::ExportInTheWay() {
+  // A playing film can always be paused: a still of one is of the moment it was asked for.
+  const bool video = host_->VideoState().busy;
+  if (doc_->playing() || (!video && !host_->StillState().busy)) return false;
+  Notify(video ? "A video is being made. The film plays once it is done." : "A still is being taken. The film plays once it is done.");
   return true;
 }
 
@@ -2043,6 +2064,10 @@ void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspec
   list->AddCircle(head, radius, line, 24, px(2.0f));
 }
 
+// What an export's card says while its first view settles (the game's light and its finest meshes come late; a frozen
+// moment keeps its light, and only the meshes come).
+constexpr char kSettlingText[] = "Waiting for the view to settle...";
+
 // While a video is written the editor waits behind a panel that says how far it is: the camera is
 // the exporter's, frame after frame.
 void DirectorUi::DrawVideoProgress() {
@@ -2052,35 +2077,60 @@ void DirectorUi::DrawVideoProgress() {
     if (!video.note.empty()) Notify(video.note, video.failed ? 2 : 1);
   }
   if (!video.busy) return;
-  const Rect panel = BeginDialog("##video-progress", px(420), px(170));
-  ImDrawList* list = ImGui::GetWindowDrawList();
-  const float x = panel.x + px(22);
-  const float width = panel.w - px(44);
-  list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(x, panel.y + px(18)), color::kText,
-                video.png ? "Exporting the frames" : "Exporting the video");
   const int fps = std::max(1, video.fps > 0 ? video.fps : doc_->film().fps);
   std::string count = std::string("Getting ready...");
-  if (video.frames > 0) {
+  if (video.settling) {
+    count = kSettlingText;
+  } else if (video.frames > 0) {
     count = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames) + ", " +
             Format("%.1f s", static_cast<double>(video.frames) / fps) + " of video";
     if (video.frame > 0) count += ", about " + Format("%.0f s", std::max(1.0, video.seconds_left)) + " left";
   }
-  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, panel.y + px(50)), color::kTextDim, count.c_str());
+  const float share = video.frames > 0 ? static_cast<float>(video.frame) / static_cast<float>(video.frames) : 0.0f;
+  if (ProgressCard("##video-progress", video.png ? "Exporting the frames" : "Exporting the video", count, share)) host_->CancelVideo();
+}
+
+// A still made of many frames, or whose view has yet to settle, takes seconds to half a minute: said while it does,
+// and the camera kept from being flown out of it.
+void DirectorUi::DrawStillProgress() {
+  const StillNow still = host_->StillState();
+  still_busy_ = still.busy ? still_busy_ + ImGui::GetIO().DeltaTime : 0;
+  if (still_busy_ < 0.4f) return;   // most of one frame are done by then
+  std::string count = still.settling ? std::string(kSettlingText) : std::string("Reading the picture...");
+  float share = 0;
+  if (!still.settling && still.steps > 1) {
+    const int done = std::min(still.done, still.steps);
+    share = static_cast<float>(done) / static_cast<float>(still.steps);
+    count = done < still.steps ? "Frame " + std::to_string(done + 1) + " of the " + std::to_string(still.steps) + " it is made of"
+                               : std::string("Saving...");
+  }
+  if (ProgressCard("##still-progress", "Taking the still", count, share)) host_->CancelStill();
+}
+
+bool DirectorUi::ProgressCard(const char* id, const char* title, const std::string& line, float share) {
+  const Rect panel = BeginDialog(id, px(420), px(170));
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const float x = panel.x + px(22);
+  const float width = panel.w - px(44);
+  list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(x, panel.y + px(18)), color::kText, title);
+  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, panel.y + px(50)), color::kTextDim, line.c_str());
   // How far it is: a well that fills in the accent.
   const ImVec2 bar_min(x, panel.y + px(76));
   const ImVec2 bar_max(x + width, panel.y + px(88));
   Recessed(list, bar_min, bar_max, px(6), color::kInset);
-  const float share = video.frames > 0 ? std::min(1.0f, static_cast<float>(video.frame) / static_cast<float>(video.frames)) : 0.0f;
   if (share > 0) {
-    const ImVec2 fill_max(bar_min.x + std::max(px(12), (bar_max.x - bar_min.x) * share), bar_max.y);
+    const ImVec2 fill_max(bar_min.x + std::max(px(12), (bar_max.x - bar_min.x) * std::min(1.0f, share)), bar_max.y);
     FillV(list, ImVec2(bar_min.x + Pixel(), bar_min.y + Pixel()), ImVec2(fill_max.x - Pixel(), fill_max.y - Pixel()),
           color::Accent(), Shade(color::Accent(), 0.78f), px(5));
   }
   if (host_->HasWindow() && DialogButton("Minimize", ImVec2(x, panel.bottom() - px(50)), DialogButtonWidth("Minimize"), 0))
     host_->Window(WindowAct::Minimise);
   const float button = DialogButtonWidth("Cancel");
-  if (DialogButton("Cancel", ImVec2(panel.right() - px(22) - button, panel.bottom() - px(50)), button, 0)) host_->CancelVideo();
+  const ImVec2 cancel_at(panel.right() - px(22) - button, panel.bottom() - px(50));
+  boxes_["progress-cancel"] = Rect{cancel_at.x, cancel_at.y, button, px(32)};
+  const bool cancel = DialogButton("Cancel", cancel_at, button, 0);
   ImGui::End();
+  return cancel;
 }
 
 void DirectorUi::Advance(float dt) {
@@ -2095,6 +2145,11 @@ void DirectorUi::HandleShortcuts() {
   // A video being written has the editor to itself: Esc ends it, and nothing else is run.
   if (host_->VideoState().busy) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) host_->CancelVideo();
+    return;
+  }
+  // So has a still, for as long as its card is up.
+  if (still_busy_ >= 0.4f) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) host_->CancelStill();
     return;
   }
   // A take recorded with the editor shown: the keys are the game's (the host gives the editor none then).
@@ -2424,6 +2479,7 @@ void DirectorUi::TogglePhoneTake() {
     return;
   }
   if (phone_take_.armed()) {
+    if (ExportInTheWay()) return;
     doc_->PlayRange(doc_->playhead(), doc_->shot().length - 1);
     return;
   }
@@ -2513,7 +2569,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     const StillNow still = host_->StillState();
     if (still.serial != still_serial_) {
       still_serial_ = still.serial;
-      if (!still.note.empty()) Notify(still.note, still.failed ? 2 : 1);
+      if (!still.note.empty()) Notify(still.note, still.failed ? 2 : still.path.empty() ? 0 : 1);
     }
   }
   window_ = host_->HasWindow() ? host_->WindowState() : WindowNow{};
@@ -2595,6 +2651,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     DrawKeepPose();
   }
   DrawVideoProgress();
+  DrawStillProgress();
   DrawToasts();
   DrawPalette();
   DrawShortcutSheet();

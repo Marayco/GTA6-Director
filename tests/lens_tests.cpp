@@ -3,6 +3,7 @@
 #include "core/lens.h"
 #include "core/scene_depth.h"
 #include "core/cast.h"
+#include "core/render_samples.h"
 
 #include <cmath>
 #include <limits>
@@ -13,6 +14,90 @@ using namespace gta6d;
 
 namespace {
 bool Near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
+
+// A place a view sees, from its metres right of, above and ahead of the camera.
+struct Place { double at[3]; };
+Place FromView(const FlyPose& pose, double right, double up, double ahead) {
+  float m[16];
+  WriteFlyMatrix(pose, m);
+  Place p;
+  for (int i = 0; i < 3; ++i) p.at[i] = pose.position[i] + m[i] * right + m[4 + i] * up - m[8 + i] * ahead;
+  return p;
+}
+// Where a view sees it: -1 to 1 across and up, and its metres along the view's axis.
+struct Seen { double x, y, depth; };
+Seen InView(const FlyPose& pose, float fov, double aspect, const Place& p) {
+  float m[16];
+  WriteFlyMatrix(pose, m);
+  double r = 0, u = 0, a = 0;
+  for (int i = 0; i < 3; ++i) {
+    const double d = p.at[i] - pose.position[i];
+    r += d * m[i];
+    u += d * m[4 + i];
+    a -= d * m[8 + i];
+  }
+  const double tall = std::tan(fov * 0.00872664626);
+  return {r / a / (tall * aspect), u / a / tall, a};
+}
+double DiscIn(const BokehLens& lens, const Seen& s) {
+  return DiscOf(lens, static_cast<float>(1 / s.depth), static_cast<float>(s.x), static_cast<float>(s.y));
+}
+
+// A still of parts takes narrower, turned views of one shot. Whatever part sees a place, its disc must cover the
+// share of the finished picture that it covers in the shot itself.
+void StillPartsKeepTheShotsLens() {
+  const float aspect = 16.f / 9;
+  FlyPose shot;
+  shot.position[0] = 12;
+  shot.position[1] = 3;
+  shot.yaw = 0.7f;
+  shot.pitch = -0.2f;
+  shot.roll = 0.1f;
+  for (const float fov : {20.f, 37.f, 60.f}) {
+    const LensView whole{shot, fov};
+    // (metres in focus, the largest disc): one lens that never reaches its largest, and one that does.
+    for (const float most : {500.f, 9.f}) {
+      const BokehLens lens = BokehOf(most, 1.2f, 2.2f, whole, whole, aspect);
+      for (int parts : {2, 3}) {
+        for (const StillPart& part : PlanStillParts(shot, fov, aspect, parts, 0.12f)) {
+          const BokehLens turned = BokehOf(most, 1.2f, 2.2f, whole, {part.pose, part.fov}, aspect);
+          for (const double metres : {1.2, 2.2, 2.6, 5.0, 80.0}) {
+            for (const double x : {-0.6, 0.0, 0.5}) {
+              // A small square on the part's picture, and what it covers in the shot.
+              const double tall = std::tan(part.fov * 0.00872664626), step = 1e-3;
+              auto at = [&](double u, double v) {
+                return InView(shot, fov, aspect, FromView(part.pose, u * tall * aspect * metres, v * tall * metres, metres));
+              };
+              const Seen here = at(x, 0.3), right = at(x + step, 0.3), up = at(x, 0.3 + step);
+              const double area = std::fabs((right.x - here.x) * (up.y - here.y) - (right.y - here.y) * (up.x - here.x));
+              const double shrink = std::sqrt(area) / step;   // a length on the part, on the shot
+              const double wanted = DiscIn(lens, here);
+              const double got = DiscIn(turned, {x, 0.3, metres}) * shrink;
+              CHECK(std::fabs(got - wanted) < 0.05 + 0.02 * std::fabs(wanted));
+            }
+          }
+        }
+      }
+    }
+    // The game's own lens for a part: the same opening, and the shot's plane of focus through its middle.
+    const StillPart corner = PlanStillParts(shot, fov, aspect, 2, 0.12f)[0];
+    const NativeLens own = NativeOf(1.4f, 2.2f, whole, {corner.pose, corner.fov});
+    const double grown = std::tan(fov * 0.00872664626) / std::tan(corner.fov * 0.00872664626);
+    CHECK(std::fabs(own.f_number - 1.4 * grown) < 1e-3);
+    CHECK(std::fabs(InView(shot, fov, aspect, FromView(corner.pose, 0, 0, own.focus)).depth - 2.2) < 1e-3);
+    const NativeLens same = NativeOf(1.4f, 2.2f, whole, whole);
+    CHECK(Near(same.f_number, 1.4f) && Near(same.focus, 2.2f));
+    CHECK(NativeOf(kSharpFNumber, 2.2f, whole, {corner.pose, corner.fov}).f_number == kSharpFNumber);
+  }
+  // The shot's own picture is as it was: 35.9 mm at f/1.4 on 2.2 m, a far light.
+  const LensView plain{shot, 37.f};
+  const BokehLens lens = BokehOf(500, 1, 2.2f, plain, plain, aspect);
+  const float mm = 12.f / std::tan(37.f * 0.00872664626f);
+  const float far_disc = mm * mm / 1.4f / (2200 - mm) * 0.5f * 1080 / 24;
+  CHECK(std::fabs(DiscOf(lens, 0, 0.9f, -0.9f) - far_disc) < 0.01f);
+  CHECK(Near(DiscOf(lens, 1 / 2.2f, 0.9f, -0.9f), 0));
+  CHECK(DiscOf(lens, 1, 0, 0) < 0);
+}
 }  // namespace
 
 int main() {
@@ -69,5 +154,6 @@ int main() {
   CHECK(std::fabs(street.Metres(.03089f) - street.Metres(.03891f) - 1.f) < .01f);
   CHECK(std::fabs(street.Metres(.03891f) - street.Metres(.05254f) - 1.f) < .01f);
   CHECK(!DepthRange{}.Valid());
+  StillPartsKeepTheShotsLens();
   return test::Finish("lens_tests");
 }

@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/fly_camera.h"
+
 namespace gta6d {
 
 // An aperture so small that nothing is blurred at any focus distance: depth of field "off" for a
@@ -26,6 +28,66 @@ inline constexpr float kBlurOfFNumber = 1.4f;
 inline float FNumberOfBlur(float blur) {
   if (!(blur > 0.02f)) return kSharpFNumber;
   return std::max(kWidestFNumber, kBlurOfFNumber / blur);
+}
+
+// The editor's own lens, done to the game's picture by its depth (plugin/overlay.cpp's grade pass).
+//
+// A still of parts looks at one shot through several narrower, turned cameras (core/render_samples.h). A
+// real lens would blur more there: its focal length grows. What is wanted is the shot's own lens, cut
+// out and enlarged, so every constant is the shot's and a part only says how it sees the shot.
+struct LensView {
+  FlyPose pose;
+  float fov = 0;   // degrees from top to bottom
+};
+struct BokehLens {
+  float most = 0;      // the largest disc's radius in pixels at 1080p; 0 is no lens
+  float power = 0;     // 1 / the metres in focus, along the shot's axis
+  float scale = 0;     // pixels of radius for each 1/m away from that
+  float axis[3] = {1, 0, 0};   // metres along the shot's axis for each metre along the view's: at its middle, and
+                               // for each half picture to the right and up
+};
+
+namespace lens_detail {
+inline float Tall(float fov) { return std::tan(std::clamp(fov, 1.0f, 179.0f) * 0.00872664626f); }
+}  // namespace lens_detail
+
+inline BokehLens BokehOf(float most, float blur, float focus, const LensView& shot, const LensView& view, float aspect) {
+  BokehLens lens;
+  const float shot_tall = lens_detail::Tall(shot.fov), tall = lens_detail::Tall(view.fov);
+  const float grown = shot_tall / tall;
+  const float mm = 12.0f / shot_tall;
+  lens.most = most * grown;
+  lens.power = 1.0f / focus;
+  // f/1.4 at a blur of 1, on a frame 24 mm high.
+  lens.scale = grown * mm * mm * blur * (1080.0f / (2.0f * 24.0f * 1400.0f)) / (1.0f - std::min(0.95f, mm / (1000.0f * focus)));
+  float from[16], to[16];
+  WriteFlyMatrix(shot.pose, to);
+  WriteFlyMatrix(view.pose, from);
+  float along[3] = {};   // the shot's way ahead, on the view's own right, up and back
+  for (int row = 0; row < 3; ++row)
+    for (int i = 0; i < 3; ++i) along[row] -= from[row * 4 + i] * to[8 + i];
+  lens.axis[0] = -along[2];
+  lens.axis[1] = along[0] * tall * aspect;
+  lens.axis[2] = along[1] * tall;
+  return lens;
+}
+
+// The signed radius of the disc of a surface `power` (1 / its metres along the view's axis), seen at `x`, `y`
+// (-1 to 1, up); in front of the focus it is below 0. The pass's own sum (disk() in its shader): a change here is
+// a change there. Turning a view stretches its picture by the shot's metres to the power 1.5.
+inline float DiscOf(const BokehLens& lens, float power, float x, float y) {
+  const float ahead = std::max(0.1f, lens.axis[0] + lens.axis[1] * x + lens.axis[2] * y);
+  return std::clamp((lens.power - power / ahead) * lens.scale, -lens.most, lens.most) * ahead * std::sqrt(ahead);
+}
+
+// The game's own lens for a view of the shot: the shot's opening in millimetres, not its f-number, and the shot's
+// plane of focus where the view's middle crosses it.
+struct NativeLens { float f_number = kSharpFNumber, focus = 0; };
+inline NativeLens NativeOf(float f_number, float focus, const LensView& shot, const LensView& view) {
+  const BokehLens seen = BokehOf(1, 1, focus, shot, view, 1);
+  NativeLens lens{f_number, focus / std::max(0.1f, seen.axis[0])};
+  if (f_number < kSharpFNumber) lens.f_number = std::min(kSharpFNumber, f_number * seen.most);
+  return lens;
 }
 
 // A critically damped pull in optical power. At the chosen duration a step is 95% settled.

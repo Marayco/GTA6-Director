@@ -27,6 +27,67 @@ void TestTheWorldStandsWhenTheFilmDoesNotPlay() {
   CHECK(!WorldStandsFor(exporting));
 }
 
+// The camera put elsewhere while the world stands: the game's exposure follows only in the world's time, so a still
+// taken there came out black or burnt (2026-12-21).
+void TestAViewSettlesWhereTheCameraLands() {
+  constexpr double kTick = 1.0 / 30;
+  const float here[3] = {10, 2, 10}, near_by[3] = {14, 2, 10}, there[3] = {100, 2, 10};
+  // The seconds of the world asked for over `ticks` ticks at one place, and the ticks before they were.
+  const auto stay = [&](ViewSettle& view, const float at[3], bool runs, bool may, int ticks, int* after = nullptr) {
+    float asked = 0;
+    for (int i = 0; i < ticks; ++i) {
+      const float now = view.Step(kTick, at, runs, may);
+      if (now > 0 && after) *after = i;
+      asked += now;
+    }
+    return asked;
+  };
+  ViewSettle view;
+  CHECK(stay(view, here, false, true, 60) == 0);      // where the flight began: the game had settled there
+  CHECK(!view.owed());
+  CHECK(stay(view, near_by, false, true, 60) == 0);   // a step aside is the same light
+  int after = 0;
+  CHECK_NEAR(stay(view, there, false, true, 60, &after), ViewSettle::kSeconds, 1e-6);   // once, not again and again
+  CHECK(after >= 8 && after <= 11);                   // when the camera has come to rest
+  CHECK(!view.landed());                              // a second ago
+  view.Step(kTick, here, false, false);
+  CHECK(view.landed());
+  view.Step(kTick, there, false, false);
+  CHECK(view.landed());
+  CHECK(!view.owed());
+  // Flying on, nothing is asked until it rests.
+  float at[3] = {100, 2, 10};
+  float asked = 0;
+  for (int i = 0; i < 90; ++i) {
+    at[0] += 0.5f;
+    asked += view.Step(kTick, at, false, true);
+  }
+  CHECK(asked == 0 && view.owed());
+  // There and back again before it rested: the light of before is still right.
+  CHECK(stay(view, there, false, true, 60) == 0);
+  CHECK(!view.owed());
+  // A frozen or held moment is not moved on; it is owed until it may.
+  CHECK(stay(view, here, false, false, 120) == 0);
+  CHECK(view.owed());
+  CHECK_NEAR(stay(view, here, false, true, 60), ViewSettle::kSeconds, 1e-6);
+  // While the world runs the exposure follows the camera; only a cut leaves the rest of its time owed.
+  for (int i = 0; i < 90; ++i) {
+    at[0] += 0.5f;
+    CHECK(view.Step(kTick, at, true, true) == 0);
+  }
+  CHECK(stay(view, at, false, true, 60) == 0);
+  CHECK(stay(view, there, true, true, 15) == 0);
+  CHECK_NEAR(stay(view, there, false, true, 60), ViewSettle::kSeconds - 14 * kTick, 0.02);
+  // Owed as the world starts to run (a frozen moment let go of, a scene tried): it has its time from there, and is owed
+  // no longer. A still of a world that runs waited twenty seconds for it.
+  CHECK(stay(view, here, false, false, 30) == 0);
+  CHECK(view.owed());
+  view.Step(kTick, here, true, true);
+  CHECK(!view.owed());
+  CHECK(stay(view, here, true, true, 14) == 0);
+  CHECK_NEAR(stay(view, here, false, true, 60), ViewSettle::kSeconds - 15 * kTick, 0.02);
+}
+
 void TestAPreviewRunsTheWorldWhileTheFilmStands() {
   WorldWants preview;
   preview.previewing = true;
@@ -109,6 +170,7 @@ void TestAScenePlaysItsWayInOnlyInItsEase() {
 
 int main() {
   gta6d::TestTheWorldStandsWhenTheFilmDoesNotPlay();
+  gta6d::TestAViewSettlesWhereTheCameraLands();
   gta6d::TestAPreviewRunsTheWorldWhileTheFilmStands();
   gta6d::TestTheWorldClockRunsOnlyWithTheWorld();
   gta6d::TestASceneToldWhileTheWorldStandsWaitsForIt();

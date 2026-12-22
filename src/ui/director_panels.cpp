@@ -1302,10 +1302,21 @@ void DirectorUi::DrawLookCurves() {
       host_->Set(Knob::LookDof, 1.0f);
     }
   }
+  if (OffersFocusView()) {
+    next();
+    bool shown = host_->FocusShown();
+    const bool changed = ToggleField("Show focus", &shown);
+    boxes_["look:show-focus"] = field_box_;
+    if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h)))
+      Tooltip("What is sharp keeps its colour. Warm is nearer than the focus, cool is farther. Never in a still or a video", {});
+    if (changed) host_->ShowFocus(shown);
+  }
   if (host_->GradesItself()) {
     next();
     bool bokeh = shot.bokeh_radius > 0;
-    if (ToggleField("Depth bokeh", &bokeh)) {
+    const bool switched = ToggleField("Depth bokeh", &bokeh);
+    boxes_["look:depth-bokeh"] = field_box_;
+    if (switched) {
       Shot* edit = doc_->EditShot("Switch depth bokeh");
       edit->bokeh_radius = bokeh ? 12.f : 0.f;
       if (bokeh) {
@@ -1471,7 +1482,7 @@ std::vector<int> FramesOf(const std::vector<LookKey>& keys) {
 
 }  // namespace
 
-// The look's keys on the timeline: a row for each value of the Look page that has keys, under the tracks.
+// The look's keys on the timeline: a row for each value of the Look page that has keys, under the cameras' tracks.
 // A click on a row's name shows the Look page.
 void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
                              float span) {
@@ -2303,6 +2314,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
   const int target = doc_->shot().dof_focus_actor;
   int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
   if (knob == Knob::LookDof && host_->GradesItself()) extra += doc_->shot().bokeh_radius > 0 ? 5 : 1;
+  if (knob == Knob::LookDof && OffersFocusView()) ++extra;
   const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size() + extra) + px(14);
   ImVec2 anchor = settings_anchor_[k];
   if (anchor.x <= 0 && anchor.y <= 0) {
@@ -2327,6 +2339,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
                   from)) {
     const ImVec2 window = ImGui::GetWindowPos();
     const float window_width = ImGui::GetWindowSize().x;
+    boxes_[std::string("effect-window:") + effect.label] = Rect{window.x, window.y, window_width, ImGui::GetWindowSize().y};
     const float reset_height = fonts_.caption->FontSize + px(8);
     if (CaptionButton("##reset", "Reset", ImVec2(window.x + window_width - px(46), window.y + std::round((strip - reset_height) * 0.5f)),
                       std::string("Put the game's own ") + effect.label + " back")) {
@@ -3760,6 +3773,9 @@ void DirectorUi::DrawTimeline() {
   for (const Item& item : shot.items) {
     if (item.kind == ItemKind::Camera) keyed_track(item);
   }
+  // The look is of the picture, so its values are under the cameras: at the foot of the list "Focus distance" read
+  // as the last car's.
+  LookKeyRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);
 
   // The actors' tracks: what each performs, and when (core/performance.h). A clip is a cue of the
   // level, or a clip of the animation browser; it plays when the film's time reaches it while the
@@ -4129,7 +4145,6 @@ void DirectorUi::DrawTimeline() {
       }
     }
   }
-  LookKeyRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);
   if (dropped_clip >= 0) {
     const AnimInfo& clip = anims_.shown[static_cast<size_t>(dropped_clip)];
     StageCue cue;

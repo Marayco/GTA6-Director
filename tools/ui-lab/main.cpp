@@ -589,6 +589,11 @@ class LabHost : public ui::Host {
   // editor's own pass over the picture (core/grade.h), and its presets say what the pass adds.
   bool grades_itself_ = false;
   bool GradesItself() const override { return grades_itself_; }
+  // The focus view, in the lab of a host that has the scene's depth: only the switch, nothing is tinted.
+  bool focus_shown_ = false;
+  bool CanShowFocus() const override { return grades_itself_; }
+  bool FocusShown() const override { return focus_shown_; }
+  void ShowFocus(bool shown) override { focus_shown_ = shown; }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
     for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
@@ -1682,6 +1687,11 @@ class LabHost : public ui::Host {
   ui::VideoNow VideoState() const override { return video_; }
   ui::StillNow still_;
   ui::StillNow StillState() const override { return still_; }
+  void CancelStill() override {
+    still_.busy = false;
+    still_.note = "Stopped: no still was saved.";
+    ++still_.serial;
+  }
   // The lab's rigs: every soldier is of the one body.
   static constexpr uint64_t kSoldierRig = 0x7100, kArmsRig = 0x7200, kPropRig = 0x7300, kWholeBody = 0x8100, kUpperBody = 0x8200;
   ActorRig RigOf(uint64_t) const override { return ActorRig{{kSoldierRig}, {kWholeBody}}; }
@@ -2042,7 +2052,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->EndGesture();
     doc->SetPlayhead(150);
   }
-  if (state == "look-city") host->grades_itself_ = true;
+  if (state == "look-city" || state == "look-dof-city") host->grades_itself_ = true;
   if (state == "look" || state == "look-city") editor->ShowPage(ui::DirectorUi::Page::Look);
   if (state.rfind("world", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::World);
   // "world-ramp": a film made before the World page lost its Key speed row, with a speed ramp of two
@@ -2647,6 +2657,12 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->video_.frame = 212;
     host->video_.frames = 541;
   }
+  if (state == "still-settling" || state == "still-frames") {
+    host->still_.can = host->still_.finer = host->still_.busy = true;
+    host->still_.settling = state == "still-settling";
+    host->still_.done = 30;
+    host->still_.steps = 40;
+  }
   if (state == "export-video-finer") {
     // The Export video window of a host that averages several views a frame: Smoothing and Motion blur.
     host->video_.can = true;
@@ -2677,7 +2693,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->ShowPage(ui::DirectorUi::Page::Actor);
     editor->OpenBrowser("3P/Traversal", host->ClipEndingIn("A_3P_Vault_High_01"));
   }
-  if (state == "look-dof") {
+  if (state == "look-dof" || state == "look-dof-city") {
     // Depth of field switched on and its window open beside the page, as from its row's button.
     editor->ShowPage(ui::DirectorUi::Page::Look);
     host->Set(ui::Knob::LookDof, 1.0f);
@@ -2885,7 +2901,12 @@ int wmain(int argc, wchar_t** argv) {
   }
   const bool offscreen = !options.shot.empty();
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+  // Said, or a test that fails here (twice in one run of the suite, 2026-12-21, little memory free) looks like a fault of
+  // the editor's.
+  if (const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); FAILED(com)) {
+    std::fprintf(stderr, "cannot start COM (0x%08lx)\n", static_cast<unsigned long>(com));
+    return 1;
+  }
 
   WNDCLASSEXW cls{};
   cls.cbSize = sizeof(cls);
@@ -2900,7 +2921,10 @@ int wmain(int argc, wchar_t** argv) {
   const HWND hwnd = CreateWindowExW(0, cls.lpszClassName, L"GTA6 Director UI lab", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
                                     CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top, nullptr, nullptr,
                                     cls.hInstance, nullptr);
-  if (!hwnd) return 1;
+  if (!hwnd) {
+    std::fprintf(stderr, "cannot create the window (error %lu)\n", GetLastError());
+    return 1;
+  }
 
   if (!CreateDevice(hwnd, options.width, options.height, offscreen) || !CreatePicture(options)) {
     std::fprintf(stderr, "cannot create the Direct3D 11 device\n");
@@ -3353,7 +3377,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             look_keys += std::string(look_keys.empty() ? "\"" : ",\"") + LookChannelName(channel) + "\":[" + channel_keys + "]";
           }
-          std::printf("\"look_keys\":{%s},", look_keys.c_str());
+          std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
                       "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",

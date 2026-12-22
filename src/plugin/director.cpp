@@ -374,6 +374,7 @@ float g_game_fov = kLensWithoutOne;      // the lens the flight started with: wh
 std::mutex g_owed_mutex;
 float g_owed = 0;
 std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
+std::atomic<uint64_t> g_ticks_done{0};   // those that kept the film: not skipped for the editor's frame
 
 // The world's speed as the World page has it, and what the game was last told (the game takes a
 // speed for one frame, so one that is not its own is told again every frame).
@@ -391,6 +392,9 @@ HandheldShift g_shook;
 // and of which ped: a load or a switch of character gives the player another.
 bool g_hide_player = true;
 bool g_world_frozen = false;             // the World page's Frozen: the game's time stands, the camera flies on
+// The person stood the world (the World page's Frozen, the timeline's Freeze), not a freeze of the shot, which the
+// film runs through. Under g_mutex.
+bool StoodByHand() { return g_world_frozen || (g_doc && g_doc->frozen()); }
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
 bool WorldStands() { return g_world_frozen || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time()))); }
@@ -519,6 +523,7 @@ struct Lease {
   bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
   bool scene_entered = false;       // the scene was told with its way in (and so its way in can be timed)
   bool scene_timed = false;         // ... and with a time to leave it (a clip's ease out), so the game leaves it by itself
+  SceneLeave scene_end;             // ... which one (core/scene_ease.h)
   uint32_t scene_leaving = 0;       // the scene it leaves by its way out (a clip's ease out); 0 for none
   uint64_t scene_leave_ms = 0;      // the world's time it was let go then
   int scene_leave_frame = 0;        // and the film's frame
@@ -560,7 +565,7 @@ struct Lease {
   uint64_t ride_vehicle = 0;
   int ride_seat = 0;
   enum class Ride { None, Waiting, GettingIn, In, Probing, GettingOut } ride = Ride::None;
-  DWORD ride_since = 0;
+  double ride_since = 0;      // the world's clock (ms) then
   std::string seat_problem;
   bool put_away = false;
   // On one of the film's vehicles (KeepPerches, core/car_perch.h): fastened to the fleet's vehicle at a spot, in the
@@ -582,6 +587,7 @@ struct Lease {
   int climb_index = -1;
   float climb_at[4] = {};
   double climb_told = -1;
+  bool climb_runs = false;       // it was told at the climb's pace, not to stand at that moment
   props::StandIn climb_anchor;   // where its anchor was asked to stand
   // A recording's gun (KeepGuns, core/gunplay.h): in an aim at someone it is held where the film has it and the
   // game fights that one (TASK_COMBAT_PED; `fight_told` once it was told, the tick after it was put there);
@@ -705,8 +711,12 @@ struct StridePreview {
   uint64_t serial = 0, revision = 0;
   float quiet = 0, elapsed = 0;
   bool warming = false, ready = false;
+  bool coming = false;   // whether anyone needs one is not known yet: the playhead was only just put here
+  bool wide = false;     // the runners are everyone on their way, for a video (PrepareStride)
   std::set<int> runners;
 } g_stride;
+// Someone may still have to find their stride here (the end of Tick): a still waits for that (WaitForStride).
+std::atomic<bool> g_stride_comes{false};
 
 WalkFollower g_walk_follower;             // which actor the game walks now (core/walk_plan.h)
 
@@ -1187,6 +1197,23 @@ constexpr uint64_t kShopAgainTicks = 120;
 // with the map's heights along its path (ReadDriveGround).
 std::atomic<double> g_phone_export_seconds{-1};
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
+// And it is not at its frames yet: its file is started, its first view settles (SettleBeforeExport runs the world for
+// up to two seconds). The film stands meanwhile as a paused one does: taken as playing, a runner was metres ahead of
+// the first frame, and a clip or a scene two seconds on.
+std::atomic<bool> g_video_waits{false};
+// The film runs: it plays, or a video's frames move it on.
+bool FilmRuns() {
+  return g_doc->playing() || (g_exporting.load(std::memory_order_acquire) && !g_video_waits.load(std::memory_order_acquire));
+}
+// The last of that wait, the light and the people settled: what has to be under way in the first frame gets under way
+// (a runner finds its stride, a scene that leaves by itself is told when).
+std::atomic<bool> g_video_opens{false};
+std::atomic<bool> g_video_played{false};   // the film was played through already, for the video's sound
+// A video gets ready at its first frame, in a world that is not frozen.
+bool VideoGetsReady() { return g_exporting.load() && g_video_waits.load() && !WorldStands(); }
+// The moment to show: what happens at the very first frame of a video that gets ready (a blast, a death, a shot) is
+// still to come, or it would be over unseen.
+double MomentToShow(double frame) { return VideoGetsReady() ? frame - 0.001 : frame; }
 DriveBakery g_drive_bakery;
 DriveWorld g_drive_world;
 
@@ -1458,7 +1485,10 @@ void ReadDriveGround() {
 double g_cue_time = -1;
 std::chrono::steady_clock::time_point g_cue_rest_from{};
 
+bool g_wreck_goes = false;   // a wreck the film has whole again rests before it goes (kCueRewindRestNs)
+
 void KeepWrecks() {
+  g_wreck_goes = false;
   const double time = g_doc->scene_time();
   const auto now = std::chrono::steady_clock::now();
   if (time != g_cue_time) {
@@ -1467,7 +1497,7 @@ void KeepWrecks() {
   }
   const int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_cue_rest_from).count();
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const bool plays = world && FilmRuns();
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   for (auto it = g_parked.begin(); it != g_parked.end();) {
     Parked& parked = it->second;
@@ -1477,7 +1507,8 @@ void KeepWrecks() {
       continue;
     }
     const std::vector<VehicleCue>& cues = PlaybackCues(*item, TrackOf(*tracks, item->id).get());
-    const bool want = WreckWanted(cues, time, plays, parked.wrecked, rested);
+    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested);
+    if (parked.wrecked && !WreckedAt(cues, MomentToShow(time))) g_wreck_goes = true;
     if (want == parked.wrecked) {
       ++it;
       continue;
@@ -1504,7 +1535,7 @@ void KeepDrives() {
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   const int fps = std::max(1, g_doc->film().fps);
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const bool plays = world && FilmRuns();
   const double frame = g_doc->scene_time();
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0 || parked.wrecked) continue;
@@ -1712,6 +1743,15 @@ std::vector<ui::ActorInfo> ActorsLocked() {
 // --- stills and videos (made further down, where the camera's path is) ----------------------------
 
 std::atomic<bool> g_video_cancel{false};
+std::atomic<bool> g_still_running{false};   // from a still's start until it is saved
+std::atomic<bool> g_still_cancel{false};
+std::atomic<int> g_still_done{0}, g_still_steps{0};   // the game's frames of it read, of all
+std::atomic<bool> g_export_settles{false};  // an export waits for its view (SettleBeforeExport)
+
+// The person ended what is being made.
+bool ExportStopped() {
+  return (g_exporting.load() && g_video_cancel.load()) || (g_still_running.load() && g_still_cancel.load());
+}
 // The pose a video holds the camera at, placed on every step of the flight so that the hands do not
 // steer meanwhile. Its own lock: the flight's step never waits for the editor's frame.
 struct Forced {
@@ -1719,6 +1759,9 @@ struct Forced {
   float position[3] = {};
   float angles[3] = {};
   float fov = 0;
+  bool part = false;    // it is one part of a large still, whose own view is:
+  FlyPose whole;
+  float whole_fov = 0;
 };
 std::mutex g_force_mutex;
 Forced g_forced;
@@ -1730,6 +1773,12 @@ std::atomic<float> g_export_scale{-1.0f};
 std::atomic<bool> g_grade_raw{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
 std::atomic<bool> g_still_taking{false};
+// A still of one frame waits for its view to settle, the camera held at it; the world is as it was.
+std::atomic<bool> g_still_held{false};
+bool StillHolds() { return g_still_taking.load(std::memory_order_acquire) || g_still_held.load(std::memory_order_acquire); }
+std::atomic<bool> g_focus_shown{false};   // the editor's focus view (overlay::EditorLens::shows_focus)
+// Several of the game's frames make each picture of the still or the video being written.
+std::atomic<bool> g_averaged{false};
 std::mutex g_still_mutex;
 ui::StillNow g_still;
 std::thread g_still_thread;
@@ -2712,7 +2761,7 @@ bool GoToStoreLocked(int item_id, bool go, std::string* error) {
     *error = "Stop the film to go to the store";
     return false;
   }
-  if (g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire)) {
+  if (g_exporting.load(std::memory_order_acquire) || g_still_running.load(std::memory_order_acquire)) {
     *error = "Not while a still or a video is made";
     return false;
   }
@@ -3102,6 +3151,9 @@ class GtaHost : public ui::Host {
   bool CanFly() const override { return fly::Get().flying; }
   bool GradesItself() const override { return true; }
   bool DepthLensReady() const override { return overlay::DepthLensReady(); }
+  bool CanShowFocus() const override { return true; }
+  bool FocusShown() const override { return g_focus_shown.load(); }
+  void ShowFocus(bool shown) override { g_focus_shown.store(shown); }
   // A still or a video is the game's own frames, read before the editor is drawn into them. The
   // game's interface cannot be taken out of them and it draws at one size only: the dialogs leave
   // those choices out.
@@ -3112,8 +3164,12 @@ class GtaHost : public ui::Host {
     out.supersample = false;
     out.finer = true;
     out.hides_interface = false;
+    out.settling = g_export_settles.load();
+    out.done = g_still_done.load();
+    out.steps = g_still_steps.load();
     return out;
   }
+  void CancelStill() override { g_still_cancel.store(true); }
   void ExportStill(const std::string& path, const StillSettings& settings) override { StartStill(path, settings); }
   ui::VideoNow VideoState() const override {
     std::lock_guard<std::mutex> lock(g_video_mutex);
@@ -3122,6 +3178,7 @@ class GtaHost : public ui::Host {
     out.hides_interface = false;
     out.passes = false;
     out.finer = true;
+    out.settling = g_export_settles.load();
     return out;
   }
   void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
@@ -3763,11 +3820,15 @@ void Apply(bool place = true, bool scene_tick = false) {
   }
   const double time = doc.time();
   if (!changed && time == g_placed_time) return;
+  if (StillHolds()) {
+    g_placed_time = -1;   // a still holds the camera: it is put here once that is taken
+    return;
+  }
   g_placed_time = time;
   // While a video is made its frames put the camera (Force): the path is only kept up to date.
   // While traveling to a place on the map, never overwrite the camera's jump to the destination.
   const bool rigged = camera && !IsPlayerView(*camera) && RigsSubject(*camera);
-  if (!place || g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire) ||
+  if (!place || g_exporting.load(std::memory_order_acquire) ||
       travel::Get().going || (g_path.size() == 0 && !(rigged && camera->rig == CameraRig::Eyes)) ||
       !FliesThePath(doc)) {
     return;
@@ -3872,6 +3933,36 @@ void RunTheWorldFor(float seconds, const char* why) {
   g_reveal_left = std::max(g_reveal_left, seconds);
 }
 
+// The view settling where the camera was put (core/world_time.h ViewSettle).
+ViewSettle g_view_settle;
+double g_view_settle_time = 0;              // the film's moment when it last had
+std::atomic<bool> g_settle_asked{false};    // an export wants the view as it is now settled, whatever put it there
+std::atomic<uint64_t> g_view_landed{0};      // GetTickCount64 when the camera last came to be somewhere else
+bool g_view_owes = false;                   // the world still has to run for this view
+std::atomic<bool> g_view_unsettled{false};  // it does, or runs for something just made or told (the end of Tick)
+
+// On the script thread, each tick. A film that stands stays still after a seek, a scrub or in a frozen moment, so
+// there the view waits: for an export, or for the camera to be put somewhere by hand.
+void SettleTheView(float seconds, const WorldWants& wants, bool stands) {
+  const fly::State view = fly::Get();
+  if (!view.flying) return;
+  const bool asked = g_settle_asked.load(std::memory_order_acquire);
+  const bool busy = wants.exporting || g_still_taking.load(std::memory_order_acquire);
+  const double time = g_doc->time();
+  const bool by_the_playhead = FliesThePath(*g_doc) && time != g_view_settle_time;
+  // A video that gets ready settles its first view in a freeze of its shot too, and in a held moment: that was played
+  // to, but not always through this camera. A world stood by hand stays so.
+  const bool ready = wants.exporting && g_video_waits.load();
+  const bool frozen = ready ? StoodByHand() : wants.frozen;
+  const bool may = !frozen && (ready || !wants.held) && !travel::Get().going &&
+                   (asked || (!busy && !wants.scrubbing && !by_the_playhead));
+  const float run = g_view_settle.Step(seconds, view.position, !stands, may);
+  if (g_view_settle.landed()) g_view_landed.store(GetTickCount64(), std::memory_order_release);
+  if (run > 0) RunTheWorldFor(run, "the camera is somewhere else (the picture's exposure follows it)");
+  if (!g_view_settle.owed()) g_view_settle_time = time;
+  g_view_owes = may && g_view_settle.owed();
+}
+
 // Temporary collision-streaming focus after jumping the camera across the map (e.g. opening a film or
 // double-clicking a distant actor/vehicle). Held under g_mutex.
 float g_stream_focus[3] = {};
@@ -3903,9 +3994,10 @@ bool PreviewRuns() {
 // On the script thread: the world's speed and the player's ped as the World page has them.
 void KeepWorld(float seconds) {
   const float film = g_doc && g_doc->playing() && !g_stride.warming ? g_doc->PlaybackRate(seconds) : 1.0f;
-  const float video = g_export_scale.load(std::memory_order_acquire);
+  // A video that gets ready stands the world, but for a runner that finds its stride (PrepareStride).
+  const float video = g_stride.warming ? -1.0f : g_export_scale.load(std::memory_order_acquire);
   WorldWants wants;
-  wants.frozen = WorldStands();
+  wants.frozen = WorldStands() && !g_stride.warming;   // a video may open in a freeze of its shot, on someone running
   wants.held = g_held.holding();
   wants.scrubbing = Scrubbing();
   wants.playing = g_doc->playing();
@@ -3934,6 +4026,7 @@ void KeepWorld(float seconds) {
   if (speed != 1.0f || g_told_speed != 1.0f) game::TimeScale(speed);
   g_told_speed = speed;
   walker::WorldScale(speed);   // its walkers count the world's seconds
+  SettleTheView(seconds, wants, stands);
   // Read back each tick, not remembered: a floor another copy of the plugin could not give back (its jobs timed out
   // in a swap) is mended here.
   const uint32_t made = spawn::Get().entities;
@@ -4115,7 +4208,21 @@ void KeepActs() {
   // The film's acts (clips, core/act_clips.h): an actor inside one is in it, one whose act's clip is over is back on its
   // mark. An act started by hand ends when the film plays: it was only to be seen (it never ended before 2026-12-17,
   // and the two stayed in it through every play).
-  const std::map<int, ActPart> film_acts = ActsAt(g_doc->shot(), static_cast<double>(g_doc->scene_frame()));
+  std::map<int, ActPart> film_acts = ActsAt(g_doc->shot(), static_cast<double>(g_doc->scene_frame()));
+  // One that begins with a video's first frame begins with it, not while the video gets ready: a fight would be half
+  // over by then. One that began before is taken up meanwhile, as under a playhead put inside its clip, and from its
+  // marks: the pass for the video's sound, or a play before it, left a chase tens of metres on.
+  static int ready_ticks = 0, ready_frame = -1;
+  // In a freeze of the shot too, but only after that pass: until then they are as the paused picture has them.
+  const bool gets_ready = VideoGetsReady() || (g_exporting.load() && g_video_waits.load() && g_video_played.load() && !StoodByHand());
+  ready_ticks = gets_ready && ready_frame == g_doc->scene_frame() ? ready_ticks + 1 : 0;
+  ready_frame = g_doc->scene_frame();
+  if (gets_ready) {
+    for (auto part = film_acts.begin(); part != film_acts.end();) {
+      const bool first = VideoGetsReady() && part->second.start >= g_doc->scene_frame();
+      part = ready_ticks <= kMarkStandsFrames || first ? film_acts.erase(part) : std::next(part);
+    }
+  }
   for (auto& [item_id, lease] : g_leases) {
     const auto part = film_acts.find(item_id);
     if (part != film_acts.end()) {
@@ -4175,7 +4282,8 @@ void KeepActs() {
     TellPart(lease.act_leads ? act->first : act->second, actor.ped, partner.ped);
     lease.act_told = true;
     // Told while the world stands (the playhead put inside its clip): the world runs a moment so the two take it up.
-    if (lease.act_film) RunTheWorldFor(kActPoseSeconds, "an act told while it stands is taken up");
+    // Not in a video's frames, which alone move the world: everyone else would be that much ahead.
+    if (lease.act_film && (!g_exporting.load() || g_video_waits.load())) RunTheWorldFor(kActPoseSeconds, "an act told while it stands is taken up");
   }
 }
 
@@ -4497,11 +4605,12 @@ void KeepSeats() {
   ++g_seat_ticks;
   if (g_seat_probe.item != 0 && g_leases.count(g_seat_probe.item) == 0) g_seat_probe = SeatProbe{};
   const Shot& shot = g_doc->shot();
-  const int frame = g_doc->scene_frame();
+  const int frame = static_cast<int>(MomentToShow(g_doc->scene_time()));   // one who gets in at a video's first frame does so in it
   const int fps = std::max(1, g_doc->film().fps);
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool plays = world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
-  const DWORD now = GetTickCount();
+  const bool plays = world && FilmRuns();
+  // The world's time: a video's runs at a tenth of its pace, and by the wall's clock everyone sat after half a second.
+  const double now = g_world_clock.ms();
   // The person's character in a vehicle the film seats its own people in (after a recording it sits at
   // the wheel the recording's actor has): out and beside it, where it is hidden like anywhere else. It
   // stayed at the wheel until the frame the actor got in at, and the game showed its radar (2026-12-16).
@@ -4748,7 +4857,7 @@ void KeepClimbs() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   const double time = g_doc->scene_time();
-  const bool moving = !WorldStands() && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const bool moving = !WorldStands() && FilmRuns();
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     bool any = false;
@@ -4873,10 +4982,11 @@ void KeepClimbs() {
       std::memcpy(lease.climb_at, offset, sizeof(offset));
     }
     // Its clip from this moment of the climb: told once as the film plays through it, and again for each moment it is
-    // put at while it stands (still there: rate 0).
+    // put at while it stands (still there: rate 0); and when it runs on from there, or stops.
     if (clip_index < 0 || fresh || walker::Busy(lease.actor) || !clip_player::DictLoaded(dict)) continue;
     const double into = stand.seconds - climb.from;
-    const bool tell = lease.climb_told < 0 || (!moving && std::fabs(stand.seconds - lease.climb_told) > 0.5 / fps);
+    const bool tell = lease.climb_told < 0 || moving != lease.climb_runs ||
+                      (!moving && std::fabs(stand.seconds - lease.climb_told) > 0.5 / fps);
     if (!tell) continue;
     // The clip lasts as long as the person's climb did: its rate is made to fit (the game's clip for the climb was not
     // seen, and the one picked for it may be longer or shorter).
@@ -4890,6 +5000,7 @@ void KeepClimbs() {
     ask.blend_in = lease.climb_told < 0 && into < 0.2 ? kClimbBlendIn : 0.0f;
     ask.flags = kClipHolds;
     std::string why;
+    lease.climb_runs = moving;
     if (clip_player::Play(actor.ped, ask, &why)) {
       lease.climb_told = stand.seconds;
     } else {
@@ -4931,9 +5042,14 @@ void PrepareStride(float seconds) {
   // Play Cine can cut straight to the middle of a run, even at quarter speed.
   // Prepare the same stride as a seek before letting the camera clock advance.
   // A pause/resume keeps its live task.
-  const bool opening = g_doc->cinematic() && g_doc->playing() && (!g_was_cinematic || pose.warming);
-  if ((g_doc->playing() && !opening) || g_exporting.load() || g_taking || g_held.holding() ||
-      WorldStands() || (!opening && (Scrubbing() || PreviewRuns() || g_idle_world_runs.load())) ||
+  const bool cuts_in = g_doc->cinematic() && g_doc->playing() && (!g_was_cinematic || pose.warming);
+  // So does a video whose first frame is in the middle of a run: it opened on someone standing there. Found last of
+  // all before that frame; one found while the film was paused there is kept.
+  const bool exports = g_exporting.load(), waits = exports && g_video_waits.load();
+  const bool opens = waits && g_video_opens.load();
+  const bool opening = cuts_in || opens;
+  if ((g_doc->playing() && !opening) || (exports && !waits) || g_taking || g_held.holding() ||
+      (opens ? StoodByHand() : WorldStands()) || (!opening && (Scrubbing() || PreviewRuns() || g_idle_world_runs.load())) ||
       std::fabs(g_world_speed - 1.0f) >= .01f) {
     pose = {};
     return;
@@ -4943,7 +5059,53 @@ void PrepareStride(float seconds) {
     pose.frame = frame;
     pose.serial = g_doc->serial();
     pose.revision = g_doc->revision();
+    pose.coming = true;
     if (!opening) return;
+  }
+  // Who is on their way here; `coming` while one of them is still being made: looked at again.
+  const auto collect = [&] {
+    const int fps = std::max(1, g_doc->film().fps);
+    pose.coming = false;
+    for (const auto& item : g_doc->shot().items) {
+      if (!item.marked || item.walks.empty() || item.kind != ItemKind::Actor) continue;
+      const auto lease = g_leases.find(item.id);
+      const bool due = lease == g_leases.end() && !item.kit.empty() && g_failed.count(item.id) == 0;
+      if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
+      const WalkRestart restart = RestartNow(item);
+      const Stand at = StandOf(item, frame, fps, MeasuredGaits(), &restart);
+      if (at.walk < 0 || at.metres < .1) continue;
+      const Walk& walk = item.walks[at.walk];
+      // A video's first frame has everyone who is on their way moving, a recording's people too; a paused one the
+      // runners.
+      const bool goes = IsTake(walk) ? opens && TakeSpeed(walk.take, at.seconds) > kTakeStands &&
+                                           TakeSpeed(walk.take, at.seconds + kSetsOffAhead) > kTakeStands
+                                     : opens || GaitAtSeconds(walk, at.seconds, fps) == Gait::Run;
+      if (!goes) continue;
+      if (due) pose.coming = true;
+      else pose.runners.insert(item.id);
+    }
+    pose.wide = opens;
+  };
+  // Those an earlier look left out join (their ped was still being made, or only a video asks for them); the others keep
+  // their stride.
+  if ((pose.ready || pose.warming) && (pose.coming || (opens && !pose.wide)) && (!waits || opens) && !g_still_taking.load()) {
+    const size_t had = pose.runners.size();
+    collect();
+    const bool joined = pose.runners.size() > had;
+    if (joined) {
+      pose.ready = false;
+      pose.elapsed = 0;
+      pose.warming = true;
+    }
+    if (joined || pose.ready) return;   // the new one has no walk yet: walker::Posed says nothing of it
+  }
+  if (waits && !opens) {
+    pose.coming = pose.wide = false;   // looked at again as it opens
+    if (pose.ready) return;
+    pose.warming = false;
+    pose.elapsed = 0;
+    pose.runners.clear();
+    return;
   }
   if (pose.ready || g_still_taking.load()) return;
   if (pose.warming) {
@@ -4957,18 +5119,7 @@ void PrepareStride(float seconds) {
   pose.quiet += seconds;
   if (!opening && pose.quiet < .12f) return;
   pose.quiet = 0;
-  const int fps = std::max(1, g_doc->film().fps);
-  for (const auto& item : g_doc->shot().items) {
-    if (!item.marked || item.walks.empty() || item.kind != ItemKind::Actor) continue;
-    const auto lease = g_leases.find(item.id);
-    if (lease == g_leases.end() || !lease->second.placed) continue;
-    const WalkRestart restart = RestartNow(item);
-    const Stand at = StandOf(item, frame, fps, MeasuredGaits(), &restart);
-    if (at.walk < 0 || at.metres < .1) continue;
-    const Walk& walk = item.walks[at.walk];
-    if (!IsTake(walk) && GaitAtSeconds(walk, at.seconds, fps) == Gait::Run)
-      pose.runners.insert(item.id);
-  }
+  collect();
   pose.warming = !pose.runners.empty();
 }
 
@@ -4976,7 +5127,7 @@ void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool game_walks = world && (g_doc->playing() || g_exporting.load() || g_stride.warming || g_stride.ready);
+  const bool game_walks = (world && FilmRuns()) || g_stride.warming || g_stride.ready;   // PrepareStride asks the rest
   const double time = g_doc->scene_time();
   const auto ped_of = [](int item) -> uint64_t {
     if (!g_stride.runners.empty() && !g_stride.runners.count(item)) return 0;
@@ -5064,7 +5215,8 @@ void KeepWalks() {
       walker::Seen(lease.actor, SeenByTheCamera(walked.position));
       // A drawn path and its camera sample the same fractional frame. Keep the
       // engine's feet on the terrain and leave recorded jumps and climbs alone.
-      if (drawn && walker::Keeps()) {
+      // And one who finds their stride does so on the spot.
+      if ((drawn || (inside && g_stride.warming)) && walker::Keeps()) {
         float origin[3] = {};
         if (game::Where(walked.ped, origin, nullptr) && MatchWalkFrame(stand.position, origin))
           game::Shift(walked.ped, origin, true);
@@ -5144,7 +5296,7 @@ void KeepGuns() {
   using natives::Call;
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
-  const bool acting = !WorldStands() && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  const bool acting = !WorldStands() && FilmRuns();
   const double frame = g_doc->scene_time();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     const Item* item = ActorItem(it->first);
@@ -5155,7 +5307,7 @@ void KeepGuns() {
       ++it;
       continue;
     }
-    const bool due = DeadAt(item->dies_at, frame);
+    const bool due = DeadAt(item->dies_at, MomentToShow(frame));
     const bool down = game::Down(actor.ped);
     if (due && !down) {
       const natives::Entity killer = item->killed_by > 0 ? LivingPed(item->killed_by) : natives::Entity{};
@@ -5266,7 +5418,7 @@ void KeepGuns() {
         log::Line("guns: actor %d fires at frame %d", item_id, shot.frame);
       }
     }
-    lease.gun_frame = there && acting ? frame : -1;
+    lease.gun_frame = there && (acting || VideoGetsReady()) ? MomentToShow(frame) : -1;
   }
 }
 
@@ -5554,7 +5706,7 @@ void KeepPerformances() {
   if (performances::All().empty()) return;
   const int fps = std::max(1, g_doc->film().fps);
   const double frame = g_doc->scene_time();
-  const bool runs = (g_doc->playing() || g_exporting.load(std::memory_order_acquire)) && !WorldStands();
+  const bool runs = FilmRuns() && !WorldStands();
   const float per_film = std::max(0.001f, WorldPerFilm());
   const double world_ms = g_world_clock.ms();
   // Every performance of the film is asked for ahead of its clip: none waits for its dictionary when its clip comes.
@@ -5848,10 +6000,12 @@ ui::SceneEaseSeconds SceneEaseOf(const std::string& label) {
 }
 
 // The world's seconds in a second of the film as it is played now (core/scene_ease.h): as it plays, the World page's
-// speed times the film's, held to the world's own pace; as a video is made, the video's slow motion.
+// speed times the film's, held to the world's own pace. A video's frames move the two together at every speed of the
+// film (WriteVideo's world_step), so there it is the World page's speed alone: with the film's in it too, at 0.5x a
+// performance was told twice too fast and pulled back again and again, and a scene left halfway to its clip's end.
 float WorldPerFilm() {
   const float film = g_doc->speed() > 0 ? g_doc->speed() : 1.0f;
-  if (g_exporting.load(std::memory_order_acquire)) return std::max(0.001f, g_world_speed * film);
+  if (g_exporting.load(std::memory_order_acquire)) return std::max(0.001f, g_world_speed);
   return WorldPerFilmSecond(std::max(kSlowestWorld, std::min(kFastestWorld, g_world_speed * film)), film);
 }
 
@@ -5859,13 +6013,33 @@ void KeepScenes() {
   if (scenes::All().empty()) return;
   ReadSceneBook();
   const int frame = g_doc->scene_frame();
-  const bool runs = g_doc->playing() || g_exporting.load(std::memory_order_acquire);
+  const bool runs = FilmRuns();
   const int fps = std::max(1, g_doc->film().fps);
   const int film_length = g_doc->shot().length;
   const float per_film = WorldPerFilm();
   // The world's time, not the wall's: while the world stands, the game takes no scene and none is given up.
   const uint64_t now = static_cast<uint64_t>(g_world_clock.ms());
   int wished = 0, refused = 0, played = 0;
+  // The film moves on from here, or a video is about to: the time a scene has left is known.
+  const bool times = !StoodByHand() && !g_stride.warming && (runs || (g_video_waits.load() && g_video_opens.load()));
+  // A scene told in a world that stands has it run a moment. Not in a video's frames, which alone move it.
+  const bool may_pose = !runs || WorldStands();
+  // While a video gets ready each tell runs the world a moment, and everyone in it: a scene told its time before that
+  // would leave as much too early. Once nothing runs any more, all are told again together if one is off.
+  static int rounds = 0;
+  const bool opens = times && !runs;
+  if (!opens) rounds = 0;
+  bool together = false;
+  if (opens && g_world_stood && g_reveal_left <= 0 && rounds < 3) {
+    bool all_in = true;
+    for (const auto& [item_id, lease] : g_leases) {
+      if (!lease.scene_told || !lease.scene_timed || lease.scene_start.failed) continue;
+      all_in = all_in && lease.scene_start.settled;
+      together = together || std::fabs(lease.scene_end.off_ms) > kLeaveSlackMs;
+    }
+    together = together && all_in;
+    if (together) ++rounds;
+  }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
@@ -5972,12 +6146,21 @@ void KeepScenes() {
       lease.scene_start = SceneStart{};
       lease.scene_refused = 0;
     }
-    // A clip that eases out, played on from a tell with no time to leave it (told while the film stood): told again with
-    // one, so that the game leaves it by its own way out where the clip ends.
-    if (film && at_clip && at_clip->ease_out && runs && !lease.scene_timed && wanted == lease.scene_told && lease.scene_start.scene == wanted &&
-        !lease.scene_start.failed && !lease.scene_seated && lease.scene_start.way == SceneWay::InPlace) {
-      log::Pass("scene: actor %d: \"%s\" is told again with its time to leave (the film plays)", item_id, scenes::NameOf(wanted).c_str());
-      lease.scene_start = SceneStart{};
+    // A clip that eases out: how long the game has until it leaves it, in the world's time (which runs `per_film` of a
+    // second in each of the film's). Played on from a tell with none (told while the film stood), or with one that is no
+    // longer its end (another pass over the film), it is told again, so that it leaves by its own way out where it ends.
+    const bool eases_out = film && at_clip && at_clip->ease_out;
+    const double left_ms =
+        eases_out ? std::max(100.0, (at_clip->start + at_clip->length - g_doc->scene_time()) / fps * per_film * 1000.0) : 0;
+    if (eases_out && wanted == lease.scene_told && lease.scene_start.scene == wanted && !lease.scene_start.failed && !lease.scene_seated &&
+        lease.scene_start.way == SceneWay::InPlace) {
+      // In a freeze of the shot the world may run a moment while the film's time stands: looked at again after it.
+      const bool off = LeaveAnew(&lease.scene_end, lease.scene_timed, times && !(runs && WorldStands()), g_doc->playing(),
+                                 g_world_clock.ms() + std::max(0.0f, g_reveal_left) * 1000.0 + left_ms);
+      if (off || together) {
+        log::Pass("scene: actor %d: \"%s\" is told again with its time to leave", item_id, scenes::NameOf(wanted).c_str());
+        lease.scene_start = SceneStart{};
+      }
     }
     // Given up: asked for again once the person moves the mark, plays, stops, or moves the playhead.
     if (SceneTriedAgain(lease.scene_start.failed && lease.scene_start.scene == wanted, !stands, runs, lease.scene_refused_ran, frame,
@@ -6023,11 +6206,12 @@ void KeepScenes() {
     }
     lease.scene_held = held;
     // Held on its way in as the world stands: the world runs until the game plays it (core/scene_start.h).
-    if (asked && WorldRunsForATell(g_world_stood, has_task, active, lease.scene_start.settled, now - lease.scene_start.told_ms)) {
+    if (asked && may_pose && WorldRunsForATell(g_world_stood, has_task, active, lease.scene_start.settled, now - lease.scene_start.told_ms)) {
       RunTheWorldFor(0.5f, "a scene on its way in reaches its pose");
     }
     // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.
-    const bool world_stands = g_world_stood && g_reveal_left <= 0;
+    // Not while a sample of a video's frame is read: the world stands for that between two moments of a film that runs.
+    const bool world_stands = may_pose && g_world_stood && g_reveal_left <= 0;
     switch (NextSceneStep(&lease.scene_start, wanted, active, has_task, world_stands, known == g_scene_ways.end() ? SceneWay::None : known->second,
                           SceneIsForASeat(scenes::NameOf(wanted)), now)) {
       case SceneStep::TellInPlace: {
@@ -6044,14 +6228,11 @@ void KeepScenes() {
         // Told again (the game dropped it, or let it go): straight in.
         const bool enter = !lease.scene_start.straight && SceneEnters(by_hand, way_in);
         if (lease.scene_start.tells == 1 && lease.scene_start.lost_times == 0) lease.scene_entered = enter;
-        // A clip that eases out, the film playing: the game is told when to leave it, in its own time (the world's,
-        // which runs `per_film` of a second in each of the film's).
+        // A clip that eases out, the film moving on: told when to leave it, after the moment it takes its pose in.
         int leave_ms = -1;
-        if (film && at_clip && at_clip->ease_out && runs) {
-          const double frames_left = static_cast<double>(at_clip->start + at_clip->length) - g_doc->scene_time();
-          leave_ms = static_cast<int>(std::max(100.0, frames_left / fps * per_film * 1000.0));
-        }
+        if (eases_out && times) leave_ms = static_cast<int>(left_ms + (may_pose ? std::max(g_reveal_left, kScenePoseSeconds) * 1000.0 : 0.0));
         lease.scene_timed = leave_ms >= 0;
+        lease.scene_end = SceneLeave{g_world_clock.ms() + std::max(0, leave_ms), 0, times};
         scenes::Play(actor.ped, wanted, enter, leave_ms);
         log::Pass("scene: actor %d told \"%s\" in place at frame %d (%s%s), %.2f m from its place%s%s", item_id,
                   scenes::NameOf(wanted).c_str(), frame, enter ? "with its way in" : "straight in",
@@ -6063,14 +6244,15 @@ void KeepScenes() {
         // Played by hand with its way in, the film paused or frozen: the world runs through the whole way in. With only
         // the pose's moment the actor stood frozen halfway in (a map held up like a newspaper) and each scene after it
         // was cut off the same way (2026-12-17).
-        RunTheWorldFor(WorldForATell(by_hand && enter, WaysOf(g_scene_book, wanted).in),
-                       by_hand && enter ? "a scene played by hand goes all the way in" : "a scene told while it stands takes its pose");
+        if (may_pose)
+          RunTheWorldFor(WorldForATell(by_hand && enter, WaysOf(g_scene_book, wanted).in),
+                         by_hand && enter ? "a scene played by hand goes all the way in" : "a scene told while it stands takes its pose");
         break;
       }
       case SceneStep::TellAtSeat:
         TellAtSeat(&lease, actor.ped, wanted);
         log::Pass("scene: actor %d told \"%s\" at a seat at frame %d", item_id, scenes::NameOf(wanted).c_str(), frame);
-        RunTheWorldFor(kScenePoseSeconds, "a scene told while it stands takes its pose");
+        if (may_pose) RunTheWorldFor(kScenePoseSeconds, "a scene told while it stands takes its pose");
         break;
       case SceneStep::GiveUp:
         scenes::Stop(actor.ped);
@@ -6298,11 +6480,28 @@ float ReadingAtLens(const Shot& shot, const CameraView& view) {
   return depth > 0 ? std::clamp(depth + shot.focus_offset, 0.1f, 500.0f) : 0;
 }
 
+// The view the game draws now, and the shot it is a part of while a still of parts is taken.
+LensView SeenNow() {
+  const auto cam = fly::Get();
+  LensView view;
+  std::copy_n(cam.position, 3, view.pose.position);
+  view.pose.yaw = cam.yaw;
+  view.pose.pitch = cam.pitch;
+  view.pose.roll = cam.roll;
+  view.fov = cam.fov >= 1 ? cam.fov : kLensWithoutOne;
+  return view;
+}
+LensView StillWhole(const LensView& seen) {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  return g_forced.on && g_forced.part ? LensView{g_forced.whole, g_forced.whole_fov} : seen;
+}
+
 struct TrackingLens {
   FocusPull pull;
   uint64_t serial = 0, revision = 0;
   int shot = 0, camera = 0;
   bool exporting = false;
+  float reading = 0;   // the distance last read
   CameraView view;
 };
 
@@ -6318,20 +6517,21 @@ void KeepLens() {
     lens.focus = ClampLookValue(LookChannel::DofFocus, keyed);
     lens.on = true;
   }
+  const LensView seen = SeenNow();
+  // A part of a large still focuses as the whole still does, not on what it sees of it.
+  const LensView whole = StillWhole(seen);
   if (camera >= 0 && !manual && !shot.dof_bypass && shot.dof_focus_actor != 0) {
-    const auto cam = fly::Get();
     CameraView view;
-    std::copy_n(cam.position, 3, view.position);
-    view.yaw = cam.yaw;
-    view.pitch = cam.pitch;
-    view.roll = cam.roll;
-    view.fov = cam.fov >= 1 ? cam.fov : kLensWithoutOne;
+    std::copy_n(whole.pose.position, 3, view.position);
+    view.yaw = whole.pose.yaw;
+    view.pitch = whole.pose.pitch;
+    view.roll = whole.pose.roll;
+    view.fov = whole.fov;
     const Item* in_use = CameraInUse();
     const int id = in_use ? in_use->id : 0;
     const bool exporting = g_exporting.load();
     const double time = frame / std::max(1, g_doc->film().fps);
-    const bool reframe = !exporting && !g_doc->playing() &&
-        (time != track.pull.time || !SameView(view, track.view));
+    const bool moved = time != track.pull.time || !SameView(view, track.view);
     if (camera != g_lens_told.camera || track.serial != g_doc->serial() || track.shot != shot.id ||
         track.revision != g_doc->revision() || track.camera != id || track.exporting != exporting)
       track.pull = {};
@@ -6342,7 +6542,15 @@ void KeepLens() {
     track.exporting = exporting;
     track.view = view;
     const float depth = ReadingAtLens(shot, view);
-    const float focus = track.pull.Sample(time, depth, reframe ? 0 : shot.focus_seconds);
+    // The film's time stands: there is none to pull focus in, so a new view, or something that only now came (an
+    // actor made, the ground read in), is in focus at once. The same reading twice keeps a pull the pause stopped.
+    const bool stands = !exporting && !g_doc->playing();
+    const bool arrived = depth > 0 && std::fabs(1 / depth - 1 / std::max(0.01f, track.reading)) > 0.002f;
+    // And an export begins in focus, on what is there once its view has settled.
+    // (A still waits for its view too, but is of the moment the film shows, a pull half done and all.)
+    const bool at_once = (exporting && g_settle_asked.load(std::memory_order_acquire)) || (stands && (moved || arrived));
+    if (depth > 0) track.reading = depth;
+    const float focus = track.pull.Sample(time, depth, at_once ? 0 : shot.focus_seconds);
     if (focus > 0) lens.focus = focus;
     lens.on = true;
   } else {
@@ -6353,8 +6561,17 @@ void KeepLens() {
     lens.on = true;
   }
   if (shot.dof_bypass) lens.on = false;
-  const bool custom = overlay::DepthLens(camera >= 0 && lens.on ? shot.bokeh_radius : 0, shot.bokeh_highlights,
-                                         shot.bokeh_blades, lens.focus, lens.blur, fly::Get().fov);
+  const bool still = g_still_running.load(), video = g_exporting.load();
+  overlay::EditorLens own;
+  own.blurs = shot.bokeh_radius > 0;
+  own.shows_focus = g_focus_shown.load() && !still && !video;
+  if (camera >= 0 && lens.on && (own.blurs || own.shows_focus) && lens.blur > 0.02f && lens.focus > 0)
+    own.seen = BokehOf(own.blurs ? shot.bokeh_radius : 24.0f, lens.blur, lens.focus, whole, seen, g_picture_aspect);
+  own.highlights = shot.bokeh_highlights;
+  own.blades = shot.bokeh_blades;
+  own.averaged = (g_still_taking.load() || video) && g_averaged.load();
+  own.looks = still || video ? 256 : 160;
+  const bool custom = overlay::DepthLens(own);
   if (camera < 0) {
     g_lens_told = LensTold();
     g_lens_now = lens;
@@ -6367,7 +6584,12 @@ void KeepLens() {
   }
   // A camera that never had a lens is left as the game made it: all of its picture sharp.
   if (!lens.on && !g_lens_told.lens) return;
-  const float f_number = lens.on && !custom ? FNumberOfBlur(lens.blur) : kSharpFNumber;
+  float f_number = lens.on && !custom ? FNumberOfBlur(lens.blur) : kSharpFNumber;
+  if (lens.on && !custom) {
+    const NativeLens part = NativeOf(f_number, lens.focus, whole, seen);
+    f_number = part.f_number;
+    lens.focus = part.focus;
+  }
   if (g_lens_told.lens && g_lens_told.f_number == f_number && (!lens.on || g_lens_told.focus == lens.focus)) return;
   if (g_lens_told.f_number != f_number || std::fabs(lens.focus - g_lens_told.settled_target) > 0.01f) {
     g_lens_told.settled_target = lens.focus;
@@ -6494,14 +6716,25 @@ void LetThePoliceBack() {
 // walks and drives its people.
 bool GamePlays() {
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  return world && (g_doc->playing() || g_exporting.load(std::memory_order_acquire));
+  return world && FilmRuns();
+}
+
+// Someone or something the film has here is still being made, or goes to be made anew (one who died or blew up in an
+// earlier pass over the film): an export waits for them.
+bool SomeoneToCome() {
+  if (g_wreck_goes || std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return !make.ui; })) return true;
+  if (std::any_of(g_parked.begin(), g_parked.end(), [](const auto& one) { return one.second.vehicle == 0; })) return true;
+  const auto& items = g_doc->shot().items;
+  return std::any_of(items.begin(), items.end(), [](const Item& item) {
+    return item.kind == ItemKind::Actor && item.marked && !item.kit.empty() && g_leases.count(item.id) == 0 && g_failed.count(item.id) == 0;
+  });
 }
 
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   travel::Step();   // a trip to a place has its own lock: it goes on while the editor holds the film's
   KeepThePoliceAway();
-  if (g_exporting.load(std::memory_order_acquire) || g_still_taking.load(std::memory_order_acquire)) {
+  if (g_exporting.load(std::memory_order_acquire) || StillHolds()) {
     std::lock_guard<std::mutex> force(g_force_mutex);
     if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
   }
@@ -6525,15 +6758,36 @@ void Tick(float seconds) {
   if (GetTickCount64() < g_stream_until && !travel::Get().going) game::LoadCollisionAt(g_stream_focus);
   timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0); });
   if (!g_doc) return;
+  if (StillHolds() && g_doc->playing()) g_doc->TogglePlay();   // the still is of the moment it was asked for
+  if (g_exporting.load() && g_doc->playing()) g_doc->Stop();   // a video's frames alone move the film
   g_doc->KeepClipsToTheEnd();   // a scene lasting to the end grows with the film, the editor up or not
-  const bool held = g_held.Holds(GamePlays(), g_doc->scene_time(), g_doc->paused() || g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time()), g_doc->serial());
+  const auto holds = [](bool plays, double ran) {
+    // One that runs into a freeze of its shot is held where that begins: everyone stopped there, stood on their marks,
+    // and set off anew after it. `ran`: how far it ran on, in frames.
+    const bool freeze = g_doc->shot().FrozenAt(g_doc->time());
+    return g_held.Holds(plays, g_doc->scene_time(), g_doc->paused() || g_doc->frozen() || freeze, g_doc->serial(),
+                        freeze && FilmRuns() && !StoodByHand() ? ran : 0);
+  };
+  const bool played = GamePlays();
+  // A video that opens in such a freeze holds those who found their stride for it.
+  if (g_exporting.load() && FilmRuns() && g_stride.ready && !StoodByHand() && g_doc->shot().FrozenAt(g_doc->time()))
+    g_held.Played(g_doc->scene_time(), g_doc->serial());
+  // A video's frames are put between two ticks and only go on, so however far they went they ran.
+  const bool held = holds(played, g_exporting.load() ? 1e9 : 0);
+  // Read first: while these last PrepareStride looks for nobody, so the tick they end in must not say that nobody comes.
+  const bool moves = Scrubbing() || GetTickCount64() < g_stream_world_until;
   PrepareStride(seconds);
   walker::Hold(held || g_stride.ready);
   walker::Pose(g_stride.warming);
   timed("director: world", [&] { KeepWorld(seconds); });
   if (g_ui) g_ui->SamplePhoneTake();
+  const double before = g_doc->time();
   if (g_doc->playing() && !g_stride.warming && !g_stride.ready) g_doc->Advance(seconds);
-  if (GamePlays()) g_held.Played(g_doc->scene_time(), g_doc->serial());
+  if (GamePlays()) {
+    g_held.Played(g_doc->scene_time(), g_doc->serial());
+  } else if (played && holds(false, g_doc->time() - before + 1e-6)) {
+    walker::Hold(true);
+  }
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (!g_held.holding()) {
     timed("director: seats", [] { KeepSeats(); });
@@ -6563,6 +6817,13 @@ void Tick(float seconds) {
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });
   timed("director: grade", [&] { KeepGrade(std::move(trails)); });
+  // Last: what this tick told or made counts.
+  const bool stride = g_stride.coming || g_stride.warming;
+  const bool someone = SomeoneToCome();
+  g_stride_comes.store(stride || moves || Scrubbing() || someone, std::memory_order_release);
+  g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone,
+                         std::memory_order_release);
+  g_ticks_done.fetch_add(1, std::memory_order_release);
 }
 
 // --- stills and videos ---------------------------------------------------------------------------
@@ -6575,9 +6836,18 @@ void Force(const float position[3], const float angles[3], float fov) {
   g_forced.fov = fov;
 }
 
+// Until Unforce, the views forced are parts of this one: the lens stays its lens.
+void ForceAsPartsOf(const FlyPose& whole, float fov) {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  g_forced.part = true;
+  g_forced.whole = whole;
+  g_forced.whole_fov = fov;
+}
+
 void Unforce() {
   std::lock_guard<std::mutex> lock(g_force_mutex);
   g_forced.on = false;
+  g_forced.part = false;
 }
 
 // Waits, without a lock, until the game has presented `count` frames since it had presented `since`
@@ -6585,6 +6855,7 @@ void Unforce() {
 bool WaitForPresents(uint64_t since, uint64_t count, double most) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
   while (overlay::Get().presents < since + count) {
+    if (ExportStopped()) return false;
     if (std::chrono::steady_clock::now() >= end) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
@@ -6647,13 +6918,91 @@ void ForcePose(const FlyPose& pose, float fov) {
   Force(pose.position, angles, fov);
 }
 
+// How long the game may draw nothing before a still or a video is given up: with little memory free Windows reads
+// the game back from disk for ten seconds and more (seen live), and what was made before that is still good.
+constexpr double kStallSeconds = 45.0;
+
+// Until the director has kept the film for `count` whole ticks from here (without a flight, until the game's script
+// thread has run as many), through a stall of kStallSeconds. A single wait that timed out in one took the still of the
+// view the camera had just left (seen live). A stopped export does not wait on.
+bool WaitForTicks(int count) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(kStallSeconds);
+  // The tick under way began before this, and one that finds the editor's frame at work does nothing.
+  const uint64_t done = g_ticks_done.load(std::memory_order_acquire) + static_cast<uint64_t>(count) + 1;
+  std::string ignored;
+  int ran = 0;
+  while (!ExportStopped() && std::chrono::steady_clock::now() < end) {
+    if (fly::Get().flying) {
+      if (g_ticks_done.load(std::memory_order_acquire) >= done) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    } else if (script_tick::Run([] {}, 2000, &ignored) && ++ran >= count) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// People are drawn with the meshes the game has in: near the camera the finest come 1 to 10 s of real time after it
+// lands (measured 2026-12-21), and nothing found in the game's memory says which are in. A still taken before that
+// has a face of a few flat planes. A view held this long already is not waited for.
+constexpr uint64_t kDetailMs = 10000;
+// With hardly any memory free Windows reads the game back from disk: in a video the finest mesh of someone near came
+// 23 s after the camera had, two thirds of a second into it (seen 2026-12-21). A video is worth the longer wait.
+constexpr uint64_t kLateDetailMs = 30000;
+uint64_t DetailMs() {
+  MEMORYSTATUSEX memory = {sizeof(memory)};
+  const bool short_of_it = GlobalMemoryStatusEx(&memory) && memory.ullAvailPhys < (uint64_t{1} << 30);
+  return g_exporting.load() && short_of_it ? kLateDetailMs : kDetailMs;
+}
+
+// Until the world has nothing left to run for and the camera has been where it is for `detail` ms, for some of the
+// director's ticks on end: a scene is told a few after its actor was put on its mark. True when that took a wait.
+constexpr uint64_t kCalmTicks = 8;
+bool WaitForCalm(uint64_t detail) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(detail + 10000);
+  uint64_t calm = g_ticks_done.load(std::memory_order_acquire);
+  bool waited = false;
+  while (!ExportStopped() && fly::Get().flying && std::chrono::steady_clock::now() < end) {
+    const uint64_t done = g_ticks_done.load(std::memory_order_acquire);
+    if (g_view_unsettled.load(std::memory_order_acquire) || GetTickCount64() - g_view_landed.load(std::memory_order_acquire) < detail) {
+      waited = true;
+      calm = done;
+    } else if (done - calm >= kCalmTicks) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return waited;
+}
+
+// Before an export's first picture: the light of the view settled, its people in full detail, and what was just made
+// drawn whole. Not on the script thread, without the locks.
+void SettleBeforeExport() {
+  g_settle_asked.store(true, std::memory_order_release);
+  g_export_settles.store(true);
+  WaitForPresents(overlay::Get().presents, 3, kStallSeconds);
+  WaitForTicks(2);   // the camera has been seen where it is
+  const auto began = std::chrono::steady_clock::now();
+  bool waited = WaitForCalm(DetailMs());
+  if (g_exporting.load() && !ExportStopped()) {
+    g_video_opens.store(true);   // until its frames begin (WriteVideo)
+    WaitForTicks(1);
+    waited = WaitForCalm(0) || waited;
+  }
+  g_export_settles.store(false);
+  g_settle_asked.store(false, std::memory_order_release);
+  if (waited)
+    log::Line("export: waited %.1f s for the view to settle",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+}
+
 // One view of a still, or a frame of a video, as the mean of `samples` of the game's frames: the camera put at
 // `pose` and given `settle` of the game's frames, then a frame read; before each of the others the camera is
 // nudged by less than a pixel (a run of offsets that covers the pixel evenly) and given `each` frames. False with a
 // reason.
 bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error) {
   ForcePose(pose, fov);
-  if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, settle)), 10.0)) {
+  if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, settle)), kStallSeconds)) {
     *error = "the game drew no new frames";
     return false;
   }
@@ -6663,10 +7012,14 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
       float across = 0, down = 0;
       SampleOffset(j, &across, &down);
       ForcePose(NudgedByPixels(pose, fov, height, across, down), fov);
-      if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, each)), 5.0)) {
+      if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, each)), kStallSeconds)) {
         *error = "the game drew no new frames";
         return false;
       }
+    }
+    if (!fly::Get().flying) {
+      *error = "the free camera was left";   // the picture is the game's own view by now
+      return false;
     }
     overlay::Stats stats;
     std::vector<uint16_t> deep;
@@ -6679,8 +7032,18 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
       *error = "the picture changed its size";
       return false;
     }
+    g_still_done.fetch_add(1);
   }
   return true;
+}
+
+// A paused film put into the middle of a run has its runner find their stride (PrepareStride). That takes some of the
+// world's time, so a still waits for it before it stands the world: taken sooner, the runner stood there.
+void WaitForStride() {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);   // their ped may still have to be made
+  while (g_stride_comes.load(std::memory_order_acquire) && !ExportStopped() && fly::Get().flying && std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
 }
 
 // A still made finer than the game's frame (core/render_samples.h): the world stands, the film pauses where it is,
@@ -6690,6 +7053,11 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
 bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade, unsigned* frame, std::string* error) {
   FlyPose pose;
   float fov = 0;
+  // A Look through or a seek asked for just before the still has moved the camera by the second tick from here.
+  if (!WaitForTicks(2)) {
+    *error = "the game's scripts stand still";
+    return false;
+  }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     Ensure();
@@ -6707,12 +7075,49 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
     *grade = GradeAt(g_doc->time());
     *frame = static_cast<unsigned>(std::max(0, g_doc->playhead()));
   }
+  // The view asked for, held from here: the person may fly on meanwhile. The lens stays this view's for each part of it
+  // and each nudge of less than a pixel: taken for a new view, a nudge ended a focus pull the pause had stopped halfway.
+  ForceAsPartsOf(pose, fov);
+  ForcePose(pose, fov);
+  g_still_held.store(true, std::memory_order_release);
+  WaitForStride();
+  // A camera on someone's head or hand, or turned to it, goes with them (KeepCameraBone) through all that this still runs
+  // of the world: it is settled before its view is noted. Not in a world that runs on: nothing there would end that wait.
+  const auto on_a_bone = [] {   // under g_mutex
+    const Item* camera = CameraInUse();
+    return camera && camera->camera_bone && (camera->rig == CameraRig::Watch || camera->rig == CameraRig::Eyes) &&
+           !IsPlayerView(*camera) && FliesThePath(*g_doc);
+  };
+  bool follows = false;
+  if (WaitForTicks(1)) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    follows = g_world_stood && on_a_bone();
+  }
+  if (follows) SettleBeforeExport();
+  if (WaitForTicks(1)) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const fly::State view = fly::Get();
+    if (on_a_bone() && view.flying && !view.steering) {
+      std::copy_n(view.position, 3, pose.position);
+      pose.yaw = view.yaw;
+      pose.pitch = view.pitch;
+      pose.roll = view.roll;
+      fov = view.fov;
+      ForceAsPartsOf(pose, fov);
+      ForcePose(pose, fov);
+    }
+  }
   const int samples = std::clamp(settings.samples, 1, kMostStillSamples);
   const int parts = std::clamp(settings.parts, 1, kMostStillParts);
+  g_still_steps.store(samples * (parts > 1 ? parts * parts + 1 : 1));
   g_grade_raw.store(true, std::memory_order_release);
+  g_averaged.store(samples > 1);
   g_still_taking.store(true, std::memory_order_release);
+  g_still_held.store(false, std::memory_order_release);
   log::Line("still: %d frames a view, %d x %d views, from (%.2f, %.2f, %.2f) at %.1f degrees", samples, parts, parts,
             pose.position[0], pose.position[1], pose.position[2], fov);
+  if (follows) WaitForTicks(1);
+  else SettleBeforeExport();
   bool ok = true;
   LinearMean mean;
   Picture16 whole;
@@ -6793,11 +7198,35 @@ void TakeStill(const std::string& path, StillSettings settings) {
       error = why;
     }
   } else if (error.empty()) {
-    if (ReadSteadyFrame(&stats, &deep, &why)) {
+    // A playing film's still is of this moment, and so is one of a world that runs (a scene tried from the browser). Any
+    // other is of the view as it is now, held while it settles: the person may fly on meanwhile.
+    bool holds = false;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      holds = g_doc && !g_doc->playing() && fly::Get().flying && (g_world_stood || g_stride.warming);
+    }
+    // By the second tick the camera is where a Look through or a seek just asked for puts it, and the focus view is off.
+    if ((holds || (g_focus_shown.load() && fly::Get().flying)) && !WaitForTicks(2)) {
+      error = "the game's scripts stand still";
+    } else if (holds) {
+      ForcePose(SeenNow().pose, fly::Get().fov);
+      g_still_held.store(true, std::memory_order_release);
+      SettleBeforeExport();
+      if (!fly::Get().flying) error = "the free camera was left";
+    }
+    if (ExportStopped()) {
+      error = "it was stopped";
+    } else if (!error.empty()) {
+      // said below
+    } else if (ReadSteadyFrame(&stats, &deep, &why)) {
       picture_width = stats.width;
       picture_height = stats.height;
     } else {
       error = "the frame could not be read (" + why + ")";
+    }
+    if (holds) {
+      Unforce();
+      g_still_held.store(false, std::memory_order_release);
     }
   }
   uint32_t width = 0, height = 0;
@@ -6831,12 +7260,15 @@ void TakeStill(const std::string& path, StillSettings settings) {
   char detail[160];
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
+  const bool stopped = !error.empty() && g_still_cancel.load();
   std::lock_guard<std::mutex> lock(g_still_mutex);
+  g_still_running.store(false);
   g_still.busy = false;
-  g_still.failed = !error.empty();
+  g_still.failed = !error.empty() && !stopped;
   const std::string where = SavedWhere(path, ui::StillsFolder(), "Documents\\GTA6 Director\\Stills");
-  g_still.note = error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail + "."
-                               : "The still could not be saved: " + error + ".";
+  g_still.note = stopped         ? std::string("Stopped: no still was saved.")
+                 : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail + "."
+                                 : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   ++g_still.serial;
   log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
@@ -6849,6 +7281,10 @@ bool StartStill(const std::string& path, const StillSettings& settings) {
   if (g_still.busy) return false;
   if (g_still_thread.joinable()) g_still_thread.join();
   g_still.busy = true;
+  g_still_cancel.store(false);
+  g_still_done.store(0);
+  g_still_steps.store(0);
+  g_still_running.store(true);
   // Not on the caller's: the frame is read on the presenting thread, which may be drawing the call.
   g_still_thread = std::thread([path, settings]() { TakeStill(path, settings); });
   return true;
@@ -6987,6 +7423,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   uint32_t shake_seed = 0;
   FreePose own;         // the director's own camera, to go back to when the view is not the film's
   std::vector<SpeedKey> speed_keys;
+  Shot freezes;   // the shot's, alone: where its scene stands while the cameras go on
   std::string error;
   bool still_busy = false;
   {
@@ -7019,12 +7456,16 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     } else if (still_busy) {
       error = "a still is being taken";
     } else {
+      g_video_waits.store(true);
+      g_video_played.store(false);
+      g_export_scale.store(0.0f);
       g_exporting.store(true);   // from here, until everything is put back below
       film_fps = source.film_fps;
       speed = source.film_speed;
       on_path = !source.camera_keys.empty() ||
                 (camera && !IsPlayerView(*camera) && RigsSubject(*camera) && camera->rig == CameraRig::Eyes);
       speed_keys = g_doc->shot().speed_keys;
+      freezes.freezes = g_doc->shot().freezes;
       time_before = g_doc->time();
       g_doc->Stop();
       Apply(false);   // the path, as the keys are now
@@ -7069,15 +7510,21 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     g_video.ms_wait = g_video.ms_read = g_video.ms_resize = g_video.ms_write = 0;
     g_video.hardware = false;
   }
-  // The world runs as the World page has it (a frozen one stays frozen), slowed so that it moves on
-  // by `speed` frames' worth of the film in each frame's time.
-  // `world_step`: the seconds of the world one frame of the video shows at that frame of the film.
-  const double world_speed = g_world_speed;
-  const auto world_step = [&](double frame) {
-    const float ramp = speed_keys.empty() ? 1.0f : SampleSpeedRamp(speed_keys, frame);
-    return world_speed * std::clamp(static_cast<float>(speed) * ramp, kMinRampSpeed, kMaxRampSpeed) / plan.fps;
+  // Where the film is at a frame of the video, and one step past the last.
+  const auto film_at = [&](int i) {
+    if (!ramped_frames.empty()) return i < plan.frames ? ramped_frames[static_cast<size_t>(i)] : ramped_frames.back() + plan.step;
+    return i < plan.frames ? std::min(static_cast<double>(plan.last), plan.first + i * plan.step) : plan.first + i * plan.step;
   };
-  g_export_scale.store(static_cast<float>(world_step(plan.first) / frame_seconds));
+  // The world runs as the World page has it (a frozen one stays frozen), slowed so that it moves on in each frame's time
+  // by as much as the film's scene does. `world_step`: the seconds of the world from a frame of the video to the next.
+  // Taken from the film itself: worked out from the speed alone it ran on through a freeze, and the world was twice as
+  // fast after it until that was made up; and it was faster than the film where a ramp made that slower than 0.05x.
+  const double world_speed = g_world_speed;
+  const auto world_step = [&](int i) {
+    return world_speed * std::max(0.0, freezes.SceneAt(film_at(i + 1)) - freezes.SceneAt(film_at(i))) / film_fps;
+  };
+  // A frame's time on the clock: longer where a ramp takes the film further on than the world can run in it.
+  const auto share = [&](int i) { return std::max(frame_seconds, world_step(i) / kFastestWorld); };
   VideoOut out;
   out.png = settings.format != ExportFormat::Mp4;
   out.deep = settings.format == ExportFormat::Png16Sequence;
@@ -7094,7 +7541,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   // latency, so resample from the same film positions used by that pass.
   if (!out.png && settings.game_audio) {
     for (int i = 0; i < plan.frames; ++i) {
-      const double at = ramped_frames.empty() ? plan.first + i * plan.step : ramped_frames[i];
+      const double at = film_at(i);
       out.boundaries.push_back((at - plan.first) * 48000.0 / film_fps);
     }
     const double tail = plan.frames > 1 ? out.boundaries.back() - out.boundaries[plan.frames - 2]
@@ -7121,8 +7568,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       Apply(false);
       return true;
     };
-    g_export_scale.store(0);
     if (advance(0)) {
+      g_video_waits.store(false);   // the film is played through for its sound
       std::this_thread::sleep_for(std::chrono::milliseconds(300));
       g_export_scale.store(static_cast<float>(world_speed));
       if (!CaptureGameAudio(GetCurrentProcessId(), out.boundaries.back() / 48000.0, advance, &out.audio, &error))
@@ -7132,32 +7579,14 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       for (int v : out.audio) peak = std::max(peak, std::abs(v));
       log::Line("game sound: pid %lu, %zu stereo frames, peak %d, wanted %.0f", GetCurrentProcessId(),
                 out.audio.size() / 2, peak, out.boundaries.back());
-      if (error.empty()) advance(0);
-    }
-    cancelled = g_video_cancel.load();
-    g_export_scale.store(static_cast<float>(world_step(plan.first) / frame_seconds));
-  }
-  // The file is started before the first frame: starting the graphics card's encoder took a second
-  // and a half (seen live), which the world would otherwise run through between the first frame and
-  // the second.
-  if (!cancelled && error.empty()) {
-    overlay::Stats stats;
-    std::string why;
-    if (!overlay::Measure(&stats, &why, nullptr, false)) {
-      error = "the game's frame could not be read (" + why + ")";
-    } else {
-      picture_width = stats.width;
-      picture_height = stats.height;
-      uint32_t w = 0, h = 0;
-      if (settings.width > 0 || portrait) { w = plan.width; h = plan.height; }
-      else ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
-      if (!OpenVideoOut(&out, w, h, plan, settings, &why)) {
-        error = "the file could not be started (" + why + ")";
-      } else {
-        std::lock_guard<std::mutex> lock(g_video_mutex);
-        g_video.hardware = !out.png && out.mp4.hardware();
+      g_video_played.store(true);
+      g_video_waits.store(true);
+      if (error.empty() && advance(0)) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_held.Forget();   // where that pass had them is not the moment the video opens on
       }
     }
+    cancelled = g_video_cancel.load();
   }
   // The world's clock is read at every frame, and its speed is set so that it has moved on by one
   // frame of the video when the next is placed: a frame that took longer than its share (seen live:
@@ -7167,7 +7596,15 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   Clock::time_point clock_began_at;
   double world_wanted = 0;      // seconds the world should have moved when the frame being placed is placed
   int late = 0;                 // frames that took longer than their share
-  const Clock::time_point frames_began = Clock::now();
+  double shares = 0;            // of the frames placed so far
+  // What was told or made in a freeze of the shot ran the world a moment there (RunTheWorldFor): the film does not owe
+  // that back after it. Taken back, the world stood or crawled for as long.
+  const auto let_go = [&](int i, int64_t now, double wanted) {
+    if (i == 0 || now < 0 || clock_began < 0 || !freezes.FrozenAt(film_at(i - 1))) return;
+    const double ahead = (now - clock_began) / 1000.0 - wanted;
+    if (ahead > 0) clock_began += std::llround(ahead * 1000.0);
+  };
+  Clock::time_point frames_began = Clock::now();
   Clock::time_point due = Clock::now();
   // Each frame of several of the game's (core/render_samples.h): the world is moved on to the frame's opening
   // and the camera put there, then the samples are read as the world goes through the open shutter (or stands, for
@@ -7180,6 +7617,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   const double opening_seconds = kOpeningFrames / game_rate * 1.15;
   const double sample_seconds = kSampleFrames / game_rate * 1.15 + 0.05;
   double centre = 0;            // where the world should be at the middle of this frame's shutter, from the first opening
+  g_averaged.store(sampled && samples > 1);
   if (sampled) {
     g_grade_raw.store(true, std::memory_order_release);
     log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
@@ -7205,6 +7643,54 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     *pose = WithHandheld(*pose, HandheldAt(shake, shake_pace, at / film_fps, shake_seed));
     return true;
   };
+  // The first picture's own view and moment, its light settled: a film opening far from where the person was came
+  // out black or burnt for its first seconds.
+  if (error.empty() && !cancelled) {
+    const double at = film_at(0);
+    FlyPose pose;
+    float fov = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (fly::Get().flying && view_at(at, &pose, &fov)) {
+        g_doc->SetTime(at);
+        Apply(false);
+        ForcePose(pose, fov);
+      }
+    }
+    SettleBeforeExport();
+    cancelled = g_video_cancel.load();
+    if (!cancelled && !fly::Get().flying) error = "the free camera was left";
+  }
+  // The file is started before the first frame: starting the graphics card's encoder took a second
+  // and a half (seen live), which the world would otherwise run through between the first frame and
+  // the second. And after the wait above: stopped there, no file was touched.
+  if (!cancelled && error.empty()) {
+    overlay::Stats stats;
+    std::string why;
+    if (!overlay::Measure(&stats, &why, nullptr, false)) {
+      error = "the game's frame could not be read (" + why + ")";
+    } else {
+      picture_width = stats.width;
+      picture_height = stats.height;
+      uint32_t w = 0, h = 0;
+      if (settings.width > 0 || portrait) { w = plan.width; h = plan.height; }
+      else ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
+      if (!OpenVideoOut(&out, w, h, plan, settings, &why)) {
+        error = "the file could not be started (" + why + ")";
+      } else {
+        std::lock_guard<std::mutex> lock(g_video_mutex);
+        g_video.hardware = !out.png && out.mp4.hardware();
+      }
+    }
+  }
+  if (error.empty() && !cancelled) {
+    // The film runs from here: its people are told so while the world still stands, none of them ahead of the frame.
+    g_video_waits.store(false);
+    g_video_opens.store(false);
+    WaitForTicks(1);
+    g_export_scale.store(static_cast<float>(world_step(0) / share(0)));
+    frames_began = due = Clock::now();
+  }
   float last_light = 0;
   for (int i = 0; i < plan.frames && error.empty(); ++i) {
     g_phone_export_seconds.store(static_cast<double>(i) / plan.fps);
@@ -7212,16 +7698,12 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       cancelled = true;
       break;
     }
-    const double frame = !ramped_frames.empty() ? ramped_frames[static_cast<size_t>(i)]
-                                                : std::min(static_cast<double>(plan.last), plan.first + i * plan.step);
+    const double frame = film_at(i);
     if (sampled) {
       const Clock::time_point placed = Clock::now();
       // The film's frames from this frame of the video to the next, and the world's seconds.
-      const double next = i + 1 < plan.frames ? (!ramped_frames.empty() ? ramped_frames[static_cast<size_t>(i) + 1]
-                                                                          : std::min(static_cast<double>(plan.last), plan.first + (i + 1) * plan.step))
-                                              : frame + plan.step;
-      const double span = std::max(0.0, next - frame);
-      const double step = world_step(frame);
+      const double span = std::max(0.0, film_at(i + 1) - frame);
+      const double step = world_step(i);
       if (i == 0) centre = 0.5 * shutter * step;
       // Opening: the world to the first sample's moment, the camera to its place there.
       const int64_t clock_now = GameClock();
@@ -7229,6 +7711,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         clock_began = clock_now;
         clock_began_at = Clock::now();
       }
+      let_go(i, clock_now, centre + ShutterOffset(0, samples, shutter) * step);
       if (clock_now >= 0) clock_last = clock_now;
       FlyPose pose;
       float fov = 0;
@@ -7245,7 +7728,9 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
             error = "the camera's path could not be read";
             break;
           }
-          g_doc->SetTime(at);   // the film's people and vehicles at the sample's moment too
+          // The film's people and vehicles at the sample's moment too, but none before the first frame: a scene that
+          // begins with it was stopped there, and told anew in the picture.
+          g_doc->SetTime(std::max(at, film_at(0)));
           Apply(false);
         }
         float across = 0, down = 0;
@@ -7254,18 +7739,25 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
         // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over
         // there (ReadSteadyFrame) take none of its time.
+        double run = 0;   // seconds this wait has to last for the world to get there at its fastest: a film at 4x with a ramp
         {
           const int64_t clock = GameClock();
           if (clock >= 0) clock_last = clock;
           const double moved = clock >= 0 && clock_began >= 0 ? (clock - clock_began) / 1000.0 : centre;
           const double owed = centre + ShutterOffset(j, samples, shutter) * step - moved;
-          const double wait = j == 0 ? opening_seconds : sample_seconds;
+          run = std::clamp(owed, 0.0, step) / kFastestWorld;
+          const double wait = std::max(j == 0 ? opening_seconds : sample_seconds, run);
           g_export_scale.store(owed > 1e-4 ? static_cast<float>(owed / wait) : 0.0f);
         }
         const uint64_t since = overlay::Get().presents;
-        const uint64_t frames = j > 0 ? kSampleFrames : static_cast<uint64_t>(i == 0 ? kOpeningFrames * 3 : kOpeningFrames);
-        const bool drawn = WaitForPresents(since, frames, j > 0 ? 5.0 : 10.0);
+        const uint64_t least = j > 0 ? kSampleFrames : static_cast<uint64_t>(i == 0 ? kOpeningFrames * 3 : kOpeningFrames);
+        const uint64_t frames = std::max(least, static_cast<uint64_t>(std::ceil(run * game_rate)));
+        const bool drawn = WaitForPresents(since, frames, kStallSeconds);
         g_export_scale.store(0.0f);
+        if (!drawn && g_video_cancel.load()) {
+          cancelled = true;
+          break;
+        }
         if (!drawn) {
           error = "no fresh picture for frame " + std::to_string(i + 1);
           break;
@@ -7282,7 +7774,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
           break;
         }
       }
-      if (!error.empty()) break;
+      if (!error.empty() || cancelled) break;
       centre += step;
       world_wanted = centre;
       const Clock::time_point settled = Clock::now();
@@ -7364,19 +7856,23 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     // The flight's next step takes the pose; the clock is read right after it, on the same tick.
     const int64_t clock_now = GameClock();
     const Clock::time_point taken = Clock::now();
-    const double step = world_step(frame);
-    float scale = static_cast<float>(step / frame_seconds);
+    const double step = world_step(i);
+    const double frame_share = share(i);
+    float scale = static_cast<float>(step / frame_share);
+    let_go(i, clock_now, world_wanted);
     if (clock_now >= 0 && clock_began < 0) {
       clock_began = clock_now;
       clock_began_at = taken;
     } else if (clock_now >= 0 && i > 0) {
-      const double each = std::chrono::duration<double>(taken - clock_began_at).count() / i;
+      // How long this one will take: its share, by as much longer as those before it took than theirs.
+      const double each = frame_share * std::chrono::duration<double>(taken - clock_began_at).count() / shares;
       const double moved = (clock_now - clock_began) / 1000.0;
       const double need = world_wanted + step - moved;   // by the time the next frame is placed
       if (each > 0) scale = std::clamp(static_cast<float>(need / each), scale * 0.25f, scale * 2.0f);
     }
     if (clock_now >= 0) clock_last = clock_now;
     world_wanted += step;
+    if (clock_began >= 0) shares += frame_share;
     g_export_scale.store(scale);
     const uint64_t placed_presents = overlay::Get().presents;
     // A frame that took longer than its share starts the clock again from here.
@@ -7386,7 +7882,11 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     }
     std::this_thread::sleep_until(due + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(settle_seconds)));
     // And the game has drawn the new place a few times.
-    if (!WaitForPresents(placed_presents, kExportFramesEach, 5.0)) {
+    if (!WaitForPresents(placed_presents, kExportFramesEach, kStallSeconds)) {
+      if (g_video_cancel.load()) {
+        cancelled = true;
+        break;
+      }
       error = "no fresh picture for frame " + std::to_string(i + 1);
       break;
     }
@@ -7463,7 +7963,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
       g_video.seconds_left = each * (plan.frames - written);
     }
-    due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame_seconds));
+    due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame_share));
     std::this_thread::sleep_until(due);
   }
   // How far the world moved while the frames were made, against how long they play: the two agree
@@ -7471,12 +7971,18 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   if (clock_began >= 0 && clock_last > clock_began && written > 1) {
     log::Line("video: the world moved %.3f s from the first frame to the last, which are %.3f s apart in the video "
               "(%.3f s a frame, %d late, the game at %.1f frames a second)",
-              (clock_last - clock_began) / 1000.0, world_wanted - world_step(plan.first), frame_seconds, late, rate);
+              (clock_last - clock_began) / 1000.0, world_wanted - world_step(0), frame_seconds, late, rate);
   }
   if (sampled) log::Line("video: %u of the game's frames passed over, their light unsteady", g_frames_passed.load(std::memory_order_relaxed) - passed_before);
   std::string closing;
-  const bool closed = CloseVideoOut(&out, plan, written, film_fps, speed, &closing);
-  if (!closed && error.empty()) error = "the file could not be finished (" + closing + ")";
+  if (out.opened && written == 0) {
+    // Stopped (or failed) before the first frame: a file with nothing in it cannot be finished, and opens nowhere.
+    if (!out.png) out.mp4.Close(&closing);
+    std::error_code ignored;
+    std::filesystem::remove(std::filesystem::u8path(path), ignored);   // the file, or the folder while it is empty
+  } else if (!CloseVideoOut(&out, plan, written, film_fps, speed, &closing) && error.empty()) {
+    error = "the file could not be finished (" + closing + ")";
+  }
   // Everything back as it was: the world's speed, the grade, the camera, the playhead.
   g_export_scale.store(-1.0f);
   g_grade_raw.store(false, std::memory_order_release);
@@ -7484,6 +7990,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_phone_export_seconds.store(-1);
     g_exporting.store(false);
+    g_video_waits.store(false);
+    g_video_opens.store(false);
     Unforce();
     if (g_doc) {
       g_doc->SetTime(time_before);
@@ -7530,6 +8038,7 @@ bool StartVideo(const std::string& path, const ExportSettings& settings) {
 // The plugin leaves: a video under way stops at its next frame, and both threads are waited for.
 void StopExports() {
   g_video_cancel.store(true);
+  g_still_cancel.store(true);
   if (g_video_thread.joinable()) g_video_thread.join();
   if (g_still_thread.joinable()) g_still_thread.join();
 }
@@ -8309,6 +8818,7 @@ bool ExportVideo(const std::string& path, const ExportSettings& settings, std::s
 
 ui::VideoNow VideoState() { return g_host.VideoState(); }
 void CancelVideo() { g_video_cancel.store(true); }
+void CancelStill() { g_still_cancel.store(true); }
 
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error) {
   std::string to = path;
@@ -8336,7 +8846,10 @@ void FlightStarted() {
   const fly::State state = fly::Get();
   if (state.fov >= 1.0f) g_game_fov = state.fov;
   TakeOwed();     // seconds a tick left over from an earlier flight are not this one's
-  Apply(false);   // the camera starts where it is, not where the film was left
+  // The camera starts where it is, not where the film was left: so it is not looking through the film's camera,
+  // whatever it did before. Left on, the editor said Camera 1 and showed (and took stills of) another view.
+  if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+  Apply(false);
 }
 
 void FlightEnded(bool for_a_recording) {
@@ -9171,9 +9684,17 @@ std::string LastNotice() {
   return g_notice;
 }
 
+// A still or a video is of the film as it was asked for: nothing is played, stopped or keyed meanwhile. Says which.
+static bool TakenByAnExport(std::string* why) {
+  if (!StillHolds() && !g_exporting.load()) return false;
+  *why = g_exporting.load() ? "a video is being made" : "a still is being taken";
+  return true;
+}
+
 bool KeyHere(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  if (TakenByAnExport(error)) return false;
   CameraView view;
   if (!g_host.KeyView(&view)) {
     *error = "not flying: a key is what the flown camera sees";
@@ -9235,6 +9756,7 @@ bool SetRig(const std::string& mode, int subject, std::string* error) {
 bool UnkeyLast(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  if (TakenByAnExport(error)) return false;
   const Item* camera = CameraInUse();
   if (!camera || camera->keys.empty()) {
     *error = "the camera has no keys";
@@ -9251,6 +9773,7 @@ bool UnkeyLast(std::string* error) {
 bool PlayCinematic(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  if (TakenByAnExport(error)) return false;
   if (!g_doc->PlayCinematic()) {
     *error = "no camera has a path to play: place two keys or more";
     return false;
@@ -9259,14 +9782,19 @@ bool PlayCinematic(std::string* error) {
   return true;
 }
 
-void Stop() {
+bool Stop() {
   std::lock_guard<std::mutex> lock(g_mutex);
+  std::string ignored;
+  if (TakenByAnExport(&ignored)) return false;   // a pause let go of has its people stood on their marks
   if (g_doc) g_doc->Stop();
+  return true;
 }
 
 bool TogglePlay() {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  std::string ignored;
+  if (TakenByAnExport(&ignored)) return g_doc->playing();
   g_doc->TogglePlay();
   Apply();
   return g_doc->playing();
@@ -9476,9 +10004,9 @@ bool SetPlayhead(int frame, std::string* error) {
 }
 
 bool Play(std::string* error) {
-  (void)error;
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
+  if (TakenByAnExport(error)) return false;
   g_doc->Play();
   Apply();
   return true;
@@ -9496,6 +10024,9 @@ bool Unkey(int frame, std::string* error) {
   return true;
 }
 
+// The film as it was when `film copy` last wrote it whole: nothing of it is lost if another is opened.
+uint64_t g_copied_serial = 0, g_copied_revision = 0;
+
 bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   Ensure();
@@ -9505,7 +10036,10 @@ bool SaveSceneCopy(const std::string& name, std::string* path, std::string* erro
   if (ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
   Film film = g_doc->film();
   film.title = name;
-  return ui::WriteText(*path, FilmToText(film), error);
+  if (!ui::WriteText(*path, FilmToText(film), error)) return false;
+  g_copied_serial = g_doc->serial();
+  g_copied_revision = g_doc->revision();
+  return true;
 }
 
 bool SetBokeh(float radius, float highlights, float blades, std::string* error) {
@@ -9542,6 +10076,22 @@ bool SetLength(int frames, std::string* error) {
   g_doc->SetPlayhead(g_doc->playhead());
   Apply();
   return true;
+}
+
+bool OpenScene(const std::string& name, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  Ensure();
+  if (!g_ui) { *error = "the editor has not been drawn yet"; return false; }
+  if (g_exporting.load() || g_still_running.load()) { *error = "a still or a video is being made"; return false; }
+  if (g_taking) { *error = "a take is being recorded"; return false; }   // it goes into the film that is open when it ends
+  const std::string path = ui::FilmsFolder() + "\\" + name + ".gta6film";
+  if (!ui::FileExists(path)) { *error = "no film of that name"; return false; }
+  // Never over work that is not saved: `film copy <name>` keeps it, `film clear` lets it go.
+  const bool copied = g_doc->serial() == g_copied_serial && g_doc->revision() == g_copied_revision;
+  if (g_doc->dirty() && !copied) { *error = "the open film has changes that are not saved: film copy <name> or film clear first"; return false; }
+  if (g_ui->OpenFilmFile(path)) return true;
+  *error = "the film could not be read";
+  return false;
 }
 
 void Clear() {

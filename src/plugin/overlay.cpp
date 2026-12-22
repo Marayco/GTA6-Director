@@ -61,7 +61,7 @@ namespace {
 constexpr size_t kPresentSlot = 8;     // IDXGISwapChain::Present
 constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
-constexpr UINT kTextures = 13;          // room in the texture heap; the font takes the first
+constexpr UINT kTextures = 14;          // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -146,7 +146,7 @@ struct Renderer {
   // The grade (core/grade.h): the game's frame is copied into `grade_source` and drawn back into its
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
-  bool depth_bound = false;
+  uint32_t depth_bound = 0;   // the generation of the depth copy the heap describes
   ID3D12PipelineState* grade_pipeline = nullptr;
   ID3D12PipelineState* smoke_pipeline = nullptr;
   bool smoke_failed = false;
@@ -641,7 +641,7 @@ void ReleaseRenderer() {
   Release(r.grade_pipeline);
   Release(r.smoke_pipeline);
   Release(r.grade_root);
-  r.depth_bound = false;
+  r.depth_bound = 0;
   Release(r.portraits);
   Release(r.portrait_upload);
   ForgetPortraitUploads();   // a renderer made later starts with an empty sheet
@@ -967,7 +967,7 @@ V main(uint id : SV_VertexID) {
 }
 )";
 constexpr char kGradePixel[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 optical; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; };
 Texture2D<float> sceneDepth : register(t3);
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -978,49 +978,73 @@ float3 picture(float2 uv, uint pick) {
   [branch] if (pick == 2) return t2.SampleLevel(s0,uv,0).rgb;
   return t0.SampleLevel(s0,uv,0).rgb;
 }
-// Signed disk radius in pixels at 1080p. A point sample keeps both sides of a silhouette distinct.
+// Signed disc radius in pixels at 1080p (core/lens.h DiscOf). The nearest of the depths around a place, never their
+// mean: the depth is coarser than the picture (720 lines for 1080), and an edge of someone in focus taken for the
+// blurred street behind them left dark crumbs along their outline.
 float disk(float2 uv) {
-  int2 p = int2(clamp(uv * zparams.zw, 0, zparams.zw - 1));
-  float power = zparams.x + sceneDepth.Load(int3(p,0)) * zparams.y;
-  return clamp((lens.w - power) * optical.x / (1 - optical.y), -lens.x, lens.x);
+  float4 near4 = zparams.x + sceneDepth.GatherRed(s0, uv) * zparams.y;
+  float power = max(max(near4.x, near4.y), max(near4.z, near4.w));
+  float ahead = max(.1, dot(axis.xyz, float3(1, uv.x*2-1, 1-uv.y*2)));
+  return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
 }
+float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
 float3 depthBlur(float2 uv, float3 original) {
   float center = disk(uv);
   float span = abs(center);
   float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
   // Look for foreground discs covering this pixel even when its own surface is sharp.
-  [unroll] for (int j=0; j<8; ++j) {
-    float a = j * .78539816;
-    float reach = lens.x * ((j & 1) ? .63 : .28);
+  [unroll] for (int j=0; j<16; ++j) {
+    float a = j * 2.39996323 + axis.w;
+    float reach = lens.x * sqrt((j+.5)/16.);
     float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
     if (front > reach) span = max(span, front);
   }
   if (span < .5) return original;
-  float3 energy = original * original;
-  float weight = 1;
-  float2 dir = float2(1,0);
-  [loop] for (int i=0; i<48; ++i) {
-    float dist = sqrt((i+.5)/48.) * span;
-    if (lens.z >= 3) {
-      float sector = 6.2831853/lens.z;
-      float theta = (frac(i*2.39996323/sector+.5)-.5)*sector;
-      dist *= cos(.5*sector)/cos(theta);
+  // As many looks as the disc has room for: too few show as dots in a small light's disc.
+  int count = int(clamp(span*span, 24, lens.w));
+  // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
+  float backWeight = shine(original);
+  float3 back = original * original * backWeight;
+  float3 front = 0;
+  float frontWeight = 0, cover = 0;
+  float2 dir;
+  sincos(axis.w, dir.y, dir.x);
+  float sector = 6.2831853/max(3, iris.y);
+  [loop] for (int i=0; i<count; ++i) {
+    float dist = sqrt((i+iris.z)/count) * span;
+    float shape = 1;
+    if (iris.y >= 3) {
+      float theta = (frac((i*2.39996323+axis.w)/sector+.5)-.5)*sector;
+      shape = cos(.5*sector)/cos(theta);
     }
-    float2 where = uv + dir*dist*pixel;
+    float2 where = uv + dir*dist*shape*pixel;
     dir = float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y);
     float other = disk(where);
-    float coverage = saturate(abs(other)-dist+.5);
+    bool nearer = other < center-.5;
+    // In front of the focus this surface's own disc says how far the outline is soft, and what is behind shows through
+    // it, however sharp that is: counted by the disc behind, a blurred shoulder ended in a step.
+    float coverage = !nearer && center < 0 ? 1 : saturate(abs(other)-dist+.5);
     // A sharp foreground can't be painted with a more distant surface.
-    float w = other < center-.5 ? coverage : saturate(abs(center)-dist+.5)*coverage;
-    if (w > 0) {
-      float3 sampleColor = t0.SampleLevel(s0,where,0).rgb;
-      float bright = smoothstep(.75,1.,max(sampleColor.r,max(sampleColor.g,sampleColor.b)));
-      w *= 1 + 5 * lens.y * bright;
-      energy += w * sampleColor * sampleColor;
-      weight += w;
+    if (!nearer) coverage *= saturate(abs(center)-dist+.5);
+    if (coverage > 0) {
+      float3 light = t0.SampleLevel(s0,where,0).rgb;
+      float w = coverage * shine(light);
+      light *= light;
+      if (nearer) {
+        // Its light is spread over its own disc: that much of it is here.
+        float share = span*span/(count*max(.25,other*other));
+        cover += coverage*share;
+        front += w*share*light;
+        frontWeight += w*share;
+      } else {
+        back += w*light;
+        backWeight += w;
+      }
     }
   }
-  return lerp(original,sqrt(energy/weight),smoothstep(.5,1.5,span));
+  back /= backWeight;
+  if (cover > 0) back = lerp(back, front/frontWeight, saturate(cover));
+  return lerp(original,sqrt(back),smoothstep(.5,1.5,span));
 }
 float speck(float2 p, float seed) {
   float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
@@ -1168,7 +1192,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
   } else {
     c = picture(sampleUV, pick);
   }
-  [branch] if (lens.x > 0) c = depthBlur(sampleUV,c);
+  [branch] if (lens.w > 0) c = depthBlur(sampleUV,c);
   if (opt.z > 0.001) {
     float2 blurRad = k3.xy * (opt.z * 3.8);
     float3 b = c * 0.20;
@@ -1186,6 +1210,13 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
     float3 around = (picture(sampleUV + float2(k3.x, 0), pick) + picture(sampleUV - float2(k3.x, 0), pick) +
                      picture(sampleUV + float2(0, k3.y), pick) + picture(sampleUV - float2(0, k3.y), pick)) * 0.25;
     c += (c - around) * k0.z;
+  }
+  [branch] if (iris.w > 0) {
+    // The focus view: sharp keeps its colour, warm is in front of it and cool behind.
+    float off = disk(sampleUV);
+    float grey = dot(c, float3(.2126,.7152,.0722)) * .8 + .04;
+    float3 tint = off < 0 ? float3(1.25,.92,.62) : float3(.66,.92,1.28);
+    c = lerp(c, grey*tint, smoothstep(.8,2.4,abs(off)) * .85);
   }
   if (opt.x > 0.001) {
     float2 unit = float2(1.0 / (1080.0 * max(0.1, k3.z)), 1.0 / 1080.0);
@@ -1351,7 +1382,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     range.NumDescriptors = 3;
     D3D12_ROOT_PARAMETER parameters[3] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 24);
+    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 28);
     parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -1481,7 +1512,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     return false;
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
-  float k[kGradeFloats + 24] = {};
+  float k[kGradeFloats + 28] = {};
   GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
   GradeOptics(grade, k + kGradeFloats + 4);
   k[kGradeFloats + 8] = std::clamp(grade.fisheye, 0.0f, 1.0f);
@@ -1544,30 +1575,39 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     const auto& z = scene_depth::snapshot;
     if (scene_depth::texture && scene_depth::Available()) {
-      if (!r.depth_bound) {
+      depth_index = 12 + scene_depth::generation % 2;   // the last one's may still be in use
+      if (r.depth_bound != scene_depth::generation) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srv.Texture2D.MipLevels = 1;
         auto cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-        cpu.ptr += 12 * r.texture_size;
+        cpu.ptr += static_cast<SIZE_T>(depth_index) * r.texture_size;
         r.device->CreateShaderResourceView(scene_depth::texture, &srv, cpu);
-        r.depth_bound = true;
+        r.depth_bound = scene_depth::generation;
       }
-      depth_index = 12;
       float* values = k + kGradeFloats + 12;
       values[0] = 1.f / (z.inverted ? z.far_plane : z.near_plane);
       values[1] = 1.f / (z.inverted ? z.near_plane : z.far_plane) - values[0];
       values[2] = static_cast<float>(z.width);
       values[3] = static_cast<float>(z.height);
-      std::copy_n(scene_depth::lens, 6, values + 4);
+      const auto& lens = scene_depth::lens;
+      const auto& s = lens.seen;
+      // The pattern of the looks turns from frame to frame only where frames are averaged: a still pattern
+      // does not crawl in a picture that is watched.
+      const double seed = lens.averaged ? static_cast<double>(r.grade_frame % 4096) : 0.0;
+      const float turn = static_cast<float>(std::fmod(seed * 0.7548776662, 1.0) * 6.283185307);
+      const float inside = lens.averaged ? static_cast<float>(std::fmod(seed * 0.5698402910, 1.0)) : 0.5f;
+      const float told[] = {s.most, s.power, s.scale, static_cast<float>(lens.blurs ? lens.looks : 0), s.axis[0], s.axis[1], s.axis[2], turn,
+                            lens.highlights, static_cast<float>(lens.blades), inside, lens.shows_focus ? 1.f : 0.f};
+      std::copy_n(told, 12, values + 4);
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
     }
   }
   depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 24, k, 0);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 28, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
@@ -1575,7 +1615,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->DrawInstanced(3, 1, 0, 0);
   Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
   if (FAILED(r.list->Close())) return false;
-  if (depth_index == 12) scene_depth::rendered.store(GetTickCount64());
+  if (depth_index >= 12) scene_depth::rendered.store(GetTickCount64());
   r.light_present = present;
   r.light_key = light_key;
   r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
@@ -3405,25 +3445,19 @@ bool DepthLensReady() {
   return last && scene_depth::requested.load() && GetTickCount64() - last < 250;
 }
 
-bool DepthLens(float radius, float highlights, int blades, float focus, float blur, float fov) {
+bool DepthLens(const EditorLens& lens) {
   using namespace scene_depth;
-  if (!(radius > 0 && blur > .02f && focus > 0 && fov > 1 && fov < 179 && enabled.load() && g_visible.load())) {
+  if (!(lens.seen.most > 0 && enabled.load() && g_visible.load())) {
     requested.store(false);
     rendered.store(0);
     return false;
   }
   {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
-    lens[0] = radius;
-    lens[1] = highlights;
-    lens[2] = static_cast<float>(blades);
-    lens[3] = 1.f / focus;
-    const float mm = 12.f / std::tan(fov * 0.00872664626f);
-    lens[4] = mm * mm * blur * (1080.f / (2.f * 24.f * 1400.f));
-    lens[5] = std::min(0.95f, mm / (1000.f * focus));
+    scene_depth::lens = lens;
   }
   requested.store(true);
-  return DepthLensReady();
+  return lens.blurs && DepthLensReady();
 }
 
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
@@ -3552,6 +3586,7 @@ bool Shutdown() {
     std::lock_guard<std::mutex> draw(g_draw);
     if (clean && scene_depth::texture && !g_broken.load() && g_renderer.queue && Drain(g_renderer)) {
       Release(scene_depth::texture);
+      Release(scene_depth::retired);
     }
     if (!g_broken.load()) ReleaseRenderer();
   }
