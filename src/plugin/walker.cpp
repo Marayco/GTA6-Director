@@ -10,6 +10,7 @@
 #include "core/game_walk.h"
 #include "plugin/actors.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
 #include "plugin/script_tick.h"
@@ -86,7 +87,10 @@ struct Going {
   float rate_told = 1.0f;       // its legs' rate (kSetPedMoveRateOverride)
   RunPush push;                 // a runner behind its plan pushed along (core/game_walk.h)
   bool run = false;
-  bool drawn = false;
+  bool kept = false;            // the director puts it on its plan (Steer)
+  float shifted[2] = {0, 0};    // ... by this much since the last tick (Shifted)
+  float legs = 0;               // metres a second its own legs give it, over the last moments
+  float legs_now[2] = {0, 0};   // and over the last tick, along x and z
   bool posing = false;
   bool held_still = false;      // frozen where it is while the film is held (Hold)
   float face = NAN;             // the way its plan faces now (Steer); not a number when nobody said
@@ -106,7 +110,6 @@ constexpr float kJumpStepMetres = 3.0f;
 constexpr float kJumpStepSpeed = 2.0f;      // metres a second
 
 std::mutex g_mutex;
-std::atomic<float> g_world_scale{1.0f};   // WorldScale
 std::vector<Going> g_going;
 bool g_pose = false;
 bool g_hold = false;            // Hold: a paused or frozen film holds its walkers where they are
@@ -130,9 +133,13 @@ void Tell(const natives::Entity& ped, const WalkPoint& point, float ratio) {
        Args().E(ped).V(game::ToGame(place)).F(ratio).E(natives::Entity{}).B(false).I(kDrivingFlags).F(-1.0f));
 }
 
-void Step(float seconds) {
-  // The world's seconds: its walkers go at its pace (WorldScale).
-  seconds *= std::clamp(g_world_scale.load(std::memory_order_relaxed), 0.0f, 4.0f);
+void Step(float) {
+  // The world's seconds in which they went from where the last tick saw them to where they are: this frame's step is
+  // counted and not made yet. Over that one, someone who runs was seen to go at half or twice their speed at each uneven
+  // frame, and to stand all through a video made by exact steps. While the world stands it moves a hair a frame (its
+  // timer's least step), by which nothing is measured.
+  const double moved = game_clock::Made().world;
+  const float seconds = moved > 1e-4 ? static_cast<float>(moved) : 0.0f;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (size_t i = 0; i < g_going.size();) {
     Going& going = g_going[i];
@@ -159,11 +166,17 @@ void Step(float seconds) {
       going.held_still = true;
       continue;
     }
+    bool measured_anew = false;   // it was let go in this tick: how it went before says nothing of its legs
     if (going.held_still) {
       going.held_still = false;
       game::Freeze(actor.ped, false);
       std::copy(actor.position, actor.position + 3, going.last);
-      if (!going.run) going.told = false;   // a running task survives the hold
+      going.shifted[0] = going.shifted[1] = 0;
+      measured_anew = true;
+      if (!going.run) {   // a running task survives the hold; another is told again, and sets off from a stand
+        going.told = false;
+        going.legs_now[0] = going.legs_now[1] = 0;
+      }
     }
     going.posing = g_pose && state.wanted >= 0;
     const float from[3] = {going.from[0], going.from[1], going.from[2]};
@@ -192,10 +205,18 @@ void Step(float seconds) {
     float where[3] = {};
     game::Where(actor.ped, where, &going.facing);
     state.seconds += seconds;
-    const float step = std::hypot(actor.position[0] - going.last[0], actor.position[2] - going.last[2]);
+    const float step_x = actor.position[0] - going.last[0], step_z = actor.position[2] - going.last[2];
+    const float step = std::hypot(step_x, step_z);
+    const float own_x = step_x - going.shifted[0], own_z = step_z - going.shifted[1];
     std::copy(actor.position, actor.position + 3, going.last);
+    going.shifted[0] = going.shifted[1] = 0;
     state.gone += step;
-    if (seconds > 0) state.speed += (step / seconds - state.speed) * std::min(1.0f, seconds * 8.0f);
+    if (seconds > 0 && !measured_anew) {
+      state.speed += (step / seconds - state.speed) * std::min(1.0f, seconds * 8.0f);
+      going.legs += (std::hypot(own_x, own_z) / seconds - going.legs) * std::min(1.0f, seconds * 8.0f);
+      going.legs_now[0] = own_x / seconds;
+      going.legs_now[1] = own_z / seconds;
+    }
     if (state.moved_after < 0 && Flat(actor.position, going.from) > 0.05f) state.moved_after = state.seconds;
     // A jump of its take: the game's own, from where it is and on the way it goes. Its go-to waits, and is
     // told anew once it has landed.
@@ -276,7 +297,7 @@ void Step(float seconds) {
     // What this ped makes of its ratio, once it is under way with it.
     if (going.told && !leave && !state.jumping && going.rate_told <= 1.0f && going.push.ramp <= 0.0f && state.moved_after >= 0 &&
         state.seconds - state.moved_after > 1.5f && state.seconds - going.sent_at > 1.5f) {
-      going.pace = LearntPace(going.pace, state.speed, SpeedOfMoveRatio(going.ratio_told), seconds);
+      going.pace = LearntPace(going.pace, going.legs, SpeedOfMoveRatio(going.ratio_told), seconds);
     }
     state.pace = going.pace;
     // Enter the hold at playback pace to avoid overshooting on resume.
@@ -320,7 +341,7 @@ void Step(float seconds) {
     state.push = push;
     // Kept on its plan (core/game_walk.h KeepOnPlan): the way its legs did not make, shifted, on its feet only.
     state.kept = 0;
-    if (!going.drawn && !g_pose && g_keep && state.wanted >= 0 && !state.jumping && going.told) {
+    if (!going.kept && !g_pose && g_keep && state.wanted >= 0 && !state.jumping && going.told) {
       const WalkPoint plan = PlaceOn(going.path, std::clamp(state.wanted, 0.0f, going.path.metres()));
       float x = 0, z = 0;
       // Offscreen position corrections interrupt native locomotion for several frames.
@@ -364,9 +385,11 @@ void Step(float seconds) {
       Tell(actor.ped, carrot, ratio);
     }
     if (state.actor == g_trace_actor && GetTickCount64() < g_trace_until) {
-      log::Line("walk trace: %llu dt %.3f at %.2f %.2f step %.3f speed %.2f along %.2f wanted %.2f carrot %.2f%s planned %.2f "
+      const WalkPoint plan = PlaceOn(going.path, std::clamp(state.wanted, 0.0f, going.path.metres()));
+      log::Line("walk trace: %llu dt %.4f at %.2f %.2f off %.3f step %.3f legs %.2f speed %.2f along %.2f wanted %.2f carrot %.2f%s planned %.2f "
                 "ratio %.2f rate %.2f push %.2f told %d stalled %.2f facing %.2f",
-                static_cast<unsigned long long>(state.actor), seconds, where[0], where[2], step, state.speed, state.along,
+                static_cast<unsigned long long>(state.actor), seconds, where[0], where[2],
+                state.wanted >= 0 ? std::hypot(where[0] - plan[0], where[2] - plan[2]) : -1.0f, step, going.legs, state.speed, state.along,
                 state.wanted, carrot_at, to_end ? " (end)" : "", planned, going.ratio_told, rate, push, going.told ? 1 : 0,
                 going.stalled, going.facing);
     }
@@ -396,8 +419,6 @@ Going* Find(uint64_t actor) {
 
 void Init() { script_tick::AddFrame(&Step, "walker"); }
 
-void WorldScale(float scale) { g_world_scale.store(std::isfinite(scale) ? scale : 1.0f, std::memory_order_relaxed); }
-
 void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPoint& from, float heading) {
   if (points.empty()) return;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -416,16 +437,30 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
   g_going.push_back(std::move(going));
 }
 
-void Steer(uint64_t actor, float metres, float speed, float stand_at, float face, bool run, bool drawn) {
+void Steer(uint64_t actor, float metres, float speed, float stand_at, float face, bool run, bool kept) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (Going* going = Find(actor)) {
     going->state.wanted = metres < 0 ? -1.0f : metres;
     going->state.stand_at = stand_at < 0 ? -1.0f : stand_at;
     going->face = face;
     going->run = run;
-    going->drawn = drawn;
+    going->kept = kept;
     if (speed >= 0) going->state.speed_asked = speed;
   }
+}
+
+void Shifted(uint64_t actor, float x, float z) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (Going* going = Find(actor)) {
+    going->shifted[0] += x;
+    going->shifted[1] += z;
+  }
+}
+
+void LegsNow(uint64_t actor, float speed[2]) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const Going* going = Find(actor);
+  for (int i = 0; i < 2; ++i) speed[i] = going && !going->held_still ? going->legs_now[i] : 0.0f;
 }
 
 void Jump(uint64_t actor) {

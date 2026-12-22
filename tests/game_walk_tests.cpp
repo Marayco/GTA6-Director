@@ -392,11 +392,9 @@ void SeekAndCineAgreeOnADrawnRun() {
     const Stand mark = StandAt({run}, {0, 0, 0}, 0, f, 60, gaits);
     CHECK(mark.walk == 0);
     for (float drift : {-2.7f, .3f, 2.7f}) {
-      float ped[] = {mark.position[0], 1.2f, mark.position[2] + drift};
-      CHECK(MatchWalkFrame(mark.position, ped));
-      CHECK_NEAR(ped[2], mark.position[2], 1e-5);
-      CHECK_NEAR(ped[1], 1.2f, 1e-5);
-      CHECK(!MatchWalkFrame(mark.position, ped));
+      const float ped[] = {mark.position[0], 1.2f, mark.position[2] + drift};
+      const float off = std::fabs(mark.position[2] - ped[2]);
+      CHECK_NEAR(WalkShift(off, true, 0, 0), off, 1e-6);   // all of it, in one frame
     }
   }
 }

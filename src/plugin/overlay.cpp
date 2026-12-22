@@ -1513,7 +1513,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
   float k[kGradeFloats + 28] = {};
-  GradeConstants(grade, r.grade_width, r.grade_height, r.grade_frame++, k);
+  // The grain moves with each frame; in a video with its pictures, the same in each making of it.
+  const unsigned grain = export_time >= 0 ? static_cast<unsigned>(std::llround(export_time * 1000.0)) : r.grade_frame;
+  ++r.grade_frame;
+  GradeConstants(grade, r.grade_width, r.grade_height, grain, k);
   GradeOptics(grade, k + kGradeFloats + 4);
   k[kGradeFloats + 8] = std::clamp(grade.fisheye, 0.0f, 1.0f);
   k[kGradeFloats + 9] = grade.contrast;

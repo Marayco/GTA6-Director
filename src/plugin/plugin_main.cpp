@@ -155,6 +155,7 @@ DWORD WINAPI Worker(LPVOID) {
     scenes::Init();
     performances::Init();
     fly::Init();
+    vehicles::InitDrives();   // after the flight's step, in which the film moves on
     director::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
     mission::Init();

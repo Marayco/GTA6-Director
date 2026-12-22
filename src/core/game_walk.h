@@ -141,14 +141,21 @@ inline constexpr float kKeepGain = 4.0f;    // of what it is off, a second
 inline constexpr float kKeepSpeed = 3.0f;   // metres a second at most: past it feet are seen to slide
 inline constexpr float kKeepSnap = 25.0f;   // metres: put, it stands a moment and gathers speed again
 inline constexpr float kKeepWithin = 0.03f; // metres: nearer, it is left alone
-// Anchor authored locomotion to the current scene sample, including a paused
-// seek. Its path describes the feet, while the game reports the body's origin.
-inline bool MatchWalkFrame(const WalkPoint& mark, float origin[3]) {
-  const float error = std::hypot(mark[0] - origin[0], mark[2] - origin[2]);
-  if (!std::isfinite(error) || error <= .01f) return false;
-  origin[0] = mark[0];
-  origin[2] = mark[2];
-  return true;
+// A walker of the film is kept on its plan each frame, its legs going on (SET_ENTITY_COORDS_NO_OFFSET that keeps its
+// tasks, 2026-12-20; KeepOnPlan above is for a ped walked by hand, whose legs a shift would stop): the game's run is
+// slower than the person's sprint and takes a moment to come to it, and by its legs alone an actor went metres behind the
+// recording it was made from, its car and its camera. How far to move one that is `off` metres off. `at_once`: all of
+// it (a drawn walk, which shares its frame with its camera; one the camera does not see). Else, for a take whose plan
+// goes at `speed` in a frame of `seconds` of the film: by the plan's own way and a little more, so that a gap (a jump
+// the game made shorter) closes in stride; further off than kTakeSnap it is put.
+inline constexpr float kTakeSnap = 3.0f;      // metres
+inline constexpr float kTakeCatchUp = 3.0f;   // metres a second
+inline constexpr float kTakeWithin = 0.01f;   // metres: nearer, it is left alone
+inline constexpr float kTakeShownWithin = 0.0005f;   // the same in a video's picture, the world standing for it
+inline float WalkShift(float off, bool at_once, float speed, float seconds, float within = kTakeWithin) {
+  if (!std::isfinite(off) || off <= within) return 0.0f;
+  if (at_once || off > kTakeSnap) return off;
+  return std::min(off, (std::max(0.0f, speed) + kTakeCatchUp) * std::max(0.0f, seconds));
 }
 
 inline void KeepOnPlan(float off_x, float off_z, float seconds, bool moving, bool seen, float* x, float* z) {

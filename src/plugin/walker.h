@@ -47,10 +47,9 @@ struct State {
 
 // Adds the walker's step to the script tick. Before script_tick::Install.
 void Init();
-// The game's time scale (director.cpp KeepWorld): the walker counts the world's seconds, not the wall's. At a film
-// played at 0.25x it counted the wall's, found every walker four times too slow, and played its legs faster, pushed
-// it and turned it four times too fast.
-void WorldScale(float scale);
+// The walker counts the seconds the world moved (plugin/game_clock.h), not the wall's. At a film played at 0.25x it
+// counted the wall's, found every walker four times too slow, and played its legs faster, pushed it and turned it four
+// times too fast.
 // Sends an actor's ped along the points at `speed` metres a second. `from` and `heading` (radians)
 // are where the plan has it: a ped that stands far from there, or faces quite another way, is put
 // there first (core/game_walk.h StaysWhereItStopped). Whatever it was doing ends.
@@ -60,9 +59,14 @@ void Go(uint64_t actor, std::vector<WalkPoint> points, float speed, const WalkPo
 // (a take's pause); the ped is sent no further and stands there until that changes. Below 0: nowhere
 // before the end. `face`: the way the plan has it face now (radians; not a number for none): while it stands where
 // its plan stands, it is turned to it on the spot.
-// Drawn paths are already positioned by Director at the exact scene frame.
+// `kept`: the director puts it on its plan each frame itself (Shifted), its legs going on.
 void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f, float face = NAN,
-           bool run = false, bool drawn = false);
+           bool run = false, bool kept = false);
+// It was moved over the ground by this much, not by its own legs: what it makes of a ratio is learnt without that.
+void Shifted(uint64_t actor, float x, float z);
+// How fast its own legs took it over the ground since the last tick (metres in a second of the world's): what they will
+// about do in this frame too, after the scripts.
+void LegsNow(uint64_t actor, float speed[2]);
 // It jumps where it is, with the game's own jump, and goes on along its path once it has landed (a take's
 // jump, Walk::jumps). On the next tick, or once it has been sent off.
 void Jump(uint64_t actor);

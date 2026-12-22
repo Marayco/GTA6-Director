@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/thread_choice.h"
+#include "plugin/game_clock.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/lights.h"
@@ -38,6 +39,7 @@ std::atomic<bool> g_ticking{false};
 
 // Owned by the tick (one at a time, g_ticking).
 int64_t g_last_frame = -1;
+int64_t g_frame_seen = -1;   // the last a script called in, the director's tick or not
 int64_t g_elect_start = -1;
 int64_t g_chosen = -1;
 int64_t g_chosen_seen = 0;
@@ -134,6 +136,10 @@ void RunJobs() {
 void Tick() {
   const int64_t frame = CallInt(g_frame_count);
   if (frame == g_last_frame) return;
+  if (frame != g_frame_seen) {
+    g_frame_seen = frame;
+    game_clock::NewFrame(frame);
+  }
   const int64_t thread = CallInt(g_this_thread);
   if (thread <= 0) return;
   if (!Elected(frame, thread)) {
@@ -150,8 +156,10 @@ void Tick() {
     QueryPerformanceFrequency(&frequency);
     g_counts_per_second = static_cast<double>(frequency.QuadPart);
   }
-  float seconds = g_last_count.QuadPart ? static_cast<float>(static_cast<double>(now.QuadPart - g_last_count.QuadPart) / g_counts_per_second) : 0.0f;
-  if (seconds > 0.25f) seconds = 0.25f;   // a long stall is not flown through in one step
+  const double wall = g_last_count.QuadPart ? static_cast<double>(now.QuadPart - g_last_count.QuadPart) / g_counts_per_second : 0.0;
+  game_clock::Step(wall);
+  // The steps are given the seconds on the wall; what goes with the game's people and vehicles asks game_clock.
+  const float seconds = static_cast<float>(game_clock::Last().real);
   g_last_count = now;
   g_last_tick_count.store(now.QuadPart);
 

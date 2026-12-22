@@ -36,8 +36,13 @@ class HeldMoment {
   // After the film moved on in a tick the game played it: the moment it played it to.
   void Played(double scene_time, uint64_t film) {
     played_ = true;
+    holding_ = false;
     at_ = scene_time;
     film_ = film;
+  }
+  // The game had one more step to make when the film was paused, and the film went on by it (Document::RunOn).
+  void RanOn(double scene_time) {
+    if (played_) at_ = scene_time;
   }
   // Something else had the game's people since (a recording): the moment is gone.
   void Forget() {

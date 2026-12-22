@@ -38,23 +38,14 @@ inline bool WorldStandsFor(const WorldWants& w) {
   return !w.previewing && !w.idle_runs;
 }
 
-// The world's own time, in milliseconds, as the director has let it run: real seconds at the world's speed while
-// it runs, a revealing step's worth while it stands and is let run a moment (a step of the game's timer), nothing
-// while it stands.
+// The world's own time, in milliseconds, since the director's camera came on: what the game's timer counted
+// (core/game_timer.h), whatever let it run: the film, a preview, a moment's run of a world that stands.
 class WorldClock {
  public:
-  void Step(double real_seconds, float speed, bool stands, double revealed_seconds) {
-    if (real_seconds < 0) real_seconds = 0;
-    if (real_seconds > kLongestStep) real_seconds = kLongestStep;   // a stall is not a stretch of the world's time
-    if (!stands) {
-      ms_ += real_seconds * (speed > 0 ? speed : 0) * 1000.0;
-    } else if (revealed_seconds > 0) {
-      ms_ += revealed_seconds * 1000.0;
-    }
+  void Ran(double world_seconds) {
+    if (world_seconds > 0) ms_ += world_seconds * 1000.0;
   }
   double ms() const { return ms_; }
-
-  static constexpr double kLongestStep = 0.25;
 
  private:
   double ms_ = 0;
@@ -70,9 +61,9 @@ class ViewSettle {
   static constexpr float kCut = 5.0f;           // metres in one tick: not a flight
   static constexpr double kRest = 0.3;          // real seconds the camera stays where it is
 
-  // Each tick. `runs`: the world's time does; `may`: it can be let run (no frozen or held moment). The seconds to let
-  // the world run now, or 0.
-  float Step(double real_seconds, const float at[3], bool runs, bool may) {
+  // Each tick. `runs`: the world's time does, by `world_seconds`; `may`: it can be let run (no frozen or held moment).
+  // The seconds to let the world run now, or 0.
+  float Step(double real_seconds, double world_seconds, const float at[3], bool runs, bool may) {
     if (!known_) {
       Put(home_, at);
       Put(last_, at);
@@ -85,7 +76,7 @@ class ViewSettle {
     if (runs) {
       if (owed_) left_ = kSeconds;   // what it waited for begins now
       owed_ = false;
-      left_ = step > kCut ? kSeconds : std::max(0.0f, left_ - static_cast<float>(real_seconds));
+      left_ = step > kCut ? kSeconds : std::max(0.0f, left_ - static_cast<float>(world_seconds));
       Put(home_, at);
       return 0;
     }

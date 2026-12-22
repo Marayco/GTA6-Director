@@ -9,7 +9,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace gta6d {
 // Windows suppresses this game's own output when loopback runs inside the game.
 // Have the companion tool record just this process tree, with no audio on disk.
-bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<bool(double)>& advance,
+bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoes(double)>& goes,
                       std::vector<int16_t>* stereo, std::string* error) {
   if (!(seconds > 0 && seconds <= 400000000.0 / 96000)) {
     *error = "Choose a shorter range for game audio";
@@ -44,12 +44,15 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<bool(dou
     bool stopped = false;
     while (WaitForSingleObject(process.hProcess, 4) == WAIT_TIMEOUT) {
       const LONG now = InterlockedCompareExchange(&data->milliseconds, 0, 0);
-      if (GetTickCount64() > deadline || (now != last && !advance((now - 1) / 1000.0))) {
+      const bool late = GetTickCount64() > deadline;
+      const SoundGoes on = late ? SoundGoes::Stop : now != last ? goes((now - 1) / 1000.0) : SoundGoes::On;
+      if (on == SoundGoes::Stop) {
         InterlockedExchange(&data->stop, 1);
         stopped = true;
-        if (GetTickCount64() > deadline) *error = "Game audio timed out";
+        if (late) *error = "Game audio timed out";
         break;
       }
+      if (on == SoundGoes::Enough) InterlockedExchange(&data->stop, 2);   // it hands over what it has, and ends
       last = now;
     }
     if (!stopped) {

@@ -36,7 +36,7 @@ void TestAViewSettlesWhereTheCameraLands() {
   const auto stay = [&](ViewSettle& view, const float at[3], bool runs, bool may, int ticks, int* after = nullptr) {
     float asked = 0;
     for (int i = 0; i < ticks; ++i) {
-      const float now = view.Step(kTick, at, runs, may);
+      const float now = view.Step(kTick, runs ? kTick : 0, at, runs, may);
       if (now > 0 && after) *after = i;
       asked += now;
     }
@@ -50,9 +50,9 @@ void TestAViewSettlesWhereTheCameraLands() {
   CHECK_NEAR(stay(view, there, false, true, 60, &after), ViewSettle::kSeconds, 1e-6);   // once, not again and again
   CHECK(after >= 8 && after <= 11);                   // when the camera has come to rest
   CHECK(!view.landed());                              // a second ago
-  view.Step(kTick, here, false, false);
+  view.Step(kTick, 0, here, false, false);
   CHECK(view.landed());
-  view.Step(kTick, there, false, false);
+  view.Step(kTick, 0, there, false, false);
   CHECK(view.landed());
   CHECK(!view.owed());
   // Flying on, nothing is asked until it rests.
@@ -60,7 +60,7 @@ void TestAViewSettlesWhereTheCameraLands() {
   float asked = 0;
   for (int i = 0; i < 90; ++i) {
     at[0] += 0.5f;
-    asked += view.Step(kTick, at, false, true);
+    asked += view.Step(kTick, 0, at, false, true);
   }
   CHECK(asked == 0 && view.owed());
   // There and back again before it rested: the light of before is still right.
@@ -73,7 +73,7 @@ void TestAViewSettlesWhereTheCameraLands() {
   // While the world runs the exposure follows the camera; only a cut leaves the rest of its time owed.
   for (int i = 0; i < 90; ++i) {
     at[0] += 0.5f;
-    CHECK(view.Step(kTick, at, true, true) == 0);
+    CHECK(view.Step(kTick, kTick, at, true, true) == 0);
   }
   CHECK(stay(view, at, false, true, 60) == 0);
   CHECK(stay(view, there, true, true, 15) == 0);
@@ -82,10 +82,13 @@ void TestAViewSettlesWhereTheCameraLands() {
   // no longer. A still of a world that runs waited twenty seconds for it.
   CHECK(stay(view, here, false, false, 30) == 0);
   CHECK(view.owed());
-  view.Step(kTick, here, true, true);
+  view.Step(kTick, kTick, here, true, true);
   CHECK(!view.owed());
   CHECK(stay(view, here, true, true, 14) == 0);
   CHECK_NEAR(stay(view, here, false, true, 60), ViewSettle::kSeconds - 15 * kTick, 0.02);
+  // In slow motion the world's seconds count, not the wall's.
+  for (int i = 0; i < 60; ++i) CHECK(view.Step(kTick, kTick / 4, there, true, true) == 0);
+  CHECK_NEAR(stay(view, there, false, true, 60), ViewSettle::kSeconds - 59 * kTick / 4, 0.02);
 }
 
 void TestAPreviewRunsTheWorldWhileTheFilmStands() {
@@ -125,18 +128,13 @@ void TestAPreviewRunsTheWorldWhileTheFilmStands() {
 
 void TestTheWorldClockRunsOnlyWithTheWorld() {
   WorldClock clock;
-  clock.Step(0.1, 1.0f, false, 0);
+  clock.Ran(0.1);
   CHECK_NEAR(clock.ms(), 100.0, 1e-6);
-  clock.Step(0.1, 0.5f, false, 0);   // half speed
-  CHECK_NEAR(clock.ms(), 150.0, 1e-6);
-  for (int i = 0; i < 300; ++i) clock.Step(1.0 / 30, 1.0f, true, 0);   // ten seconds standing
-  CHECK_NEAR(clock.ms(), 150.0, 1e-6);
-  clock.Step(1.0 / 30, 1.0f, true, 1.0 / 30);   // a revealing step while it stands
-  CHECK_NEAR(clock.ms(), 150.0 + 1000.0 / 30, 1e-6);
-  clock.Step(5.0, 1.0f, false, 0);   // a stall is a quarter second of the world's time at most
-  CHECK_NEAR(clock.ms(), 150.0 + 1000.0 / 30 + 250.0, 1e-6);
-  clock.Step(-1.0, 1.0f, false, 0);
-  CHECK_NEAR(clock.ms(), 150.0 + 1000.0 / 30 + 250.0, 1e-6);
+  clock.Ran(0);      // it stands
+  clock.Ran(-1.0);
+  CHECK_NEAR(clock.ms(), 100.0, 1e-6);
+  clock.Ran(1.0 / 30);   // a step it was let run while it stands
+  CHECK_NEAR(clock.ms(), 100.0 + 1000.0 / 30, 1e-6);
 }
 
 // Timed by the world's clock, a scene told while the world stands is never given up nor told another way.
@@ -146,12 +144,12 @@ void TestASceneToldWhileTheWorldStandsWaitsForIt() {
   const uint32_t scene = 0x739EC644;
   CHECK(NextSceneStep(&start, scene, false, false, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::TellInPlace);
   for (int tick = 0; tick < 30 * 60; ++tick) {   // a minute standing
-    clock.Step(1.0 / 30, 1.0f, true, 0);
+    clock.Ran(1e-6);
     CHECK(NextSceneStep(&start, scene, false, true, true, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
   }
   CHECK(!start.tried_seat);
   // The world runs: the game takes it.
-  clock.Step(1.0 / 30, 1.0f, false, 0);
+  clock.Ran(1.0 / 30);
   CHECK(NextSceneStep(&start, scene, true, true, false, SceneWay::None, false, static_cast<uint64_t>(clock.ms())) == SceneStep::Nothing);
   CHECK(start.settled && !start.failed);
 }

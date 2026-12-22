@@ -23,6 +23,7 @@
 #include "core/left_behind.h"
 #include "core/path_preview.h"
 #include "core/places.h"
+#include "core/sync_watch.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"
 #include "plugin/record.h"
@@ -412,6 +413,25 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error);
 ui::VideoNow VideoState();
 void CancelVideo();
+// `video steps on|off`: whether the world makes one exact step to each of a video's pictures (core/exact_step.h), or runs
+// on slowly from one to the next as it did until 2026-12-22 (to compare the two).
+void VideoBySteps(bool on);
+bool VideoBySteps();
+// `sync start|stop|state|save`: how far each of the film's people, vehicles and clips is from where the film has it, tick
+// by tick while it runs (core/sync_watch.h).
+struct SyncNow {
+  struct One {
+    int item;
+    char kind;
+    SyncOff off;
+  };
+  bool on = false;
+  size_t rows = 0;
+  std::vector<One> offs;
+};
+void SyncWatchOn(bool on);
+SyncNow SyncState();
+std::string SyncCsv(bool pictures);
 void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
 ui::StillNow StillState();

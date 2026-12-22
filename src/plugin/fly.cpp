@@ -18,6 +18,7 @@
 #include "core/seen_pose.h"
 #include "plugin/director.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -65,6 +66,7 @@ float g_place_fov = 0;
 unsigned long long g_asked = 0, g_move_asked = 0, g_place_asked = 0;
 
 std::atomic<Tick> g_tick{nullptr};
+std::atomic<bool> g_with_the_film{false};   // GoesWithTheFilm
 std::atomic<float> g_held_wheel{0.0f};
 std::atomic<bool> g_steering{false};
 // The mouse buttons as the raw input reports them: left, right, middle. Read from the raw
@@ -717,7 +719,7 @@ void FrameStep(float seconds) {
   std::lock_guard<std::mutex> lock(g_session_mutex);
   if (!g_session) return;
   if (const Tick tick = g_tick.load(std::memory_order_acquire)) tick(seconds);
-  Step(g_session, seconds);
+  Step(g_session, g_with_the_film.load(std::memory_order_acquire) ? static_cast<float>(game_clock::Last().frame) : seconds);
   Publish(*g_session, true, true);
   g_steps.fetch_add(1);
 }
@@ -1127,6 +1129,7 @@ void Place(const float position[3], const float angles[3], float fov) {
 }
 
 void SetTick(Tick tick) { g_tick.store(tick, std::memory_order_release); }
+void GoesWithTheFilm(bool on) { g_with_the_film.store(on, std::memory_order_release); }
 
 float TakeWheel() { return g_held_wheel.exchange(0.0f); }
 

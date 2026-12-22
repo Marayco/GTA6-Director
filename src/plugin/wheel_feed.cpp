@@ -3,6 +3,7 @@
 #include <cmath>
 #include <mutex>
 #include <kinhook/hooks/mid_hook.hpp>
+#include "plugin/game_clock.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/mod_shop.h"
@@ -14,9 +15,12 @@ namespace {
 kinhook::hooks::MidHook hook;
 uintptr_t base;
 std::mutex mutex;
+// Asked for each tick; one nobody asks for any more is let go after these many (in milliseconds a slow frame let go of
+// the wheels of a drive under way, and a recording lost their turning).
+constexpr uint64_t kLeaseTicks = 3;
 struct Channel {
   uintptr_t box = 0;
-  ULONGLONG until = 0, updated = 0;
+  uint64_t until = 0, updated = 0;   // game_clock::Ticks
   WheelSample read, play;
   unsigned applied = 0;
 };
@@ -55,7 +59,7 @@ void Tick(kinhook::hooks::MidHookContext& ctx, void*) {
   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
   if (!lock || !enabled) return;
   for (auto& c : channels) if (c.box && c.box == ctx.rdi) {
-    const auto now = GetTickCount64();
+    const auto now = game_clock::Ticks();
     if (now <= c.until && Transfer(ctx,c)) { c.updated = now; c.read.valid = true; }
     break;
   }
@@ -66,18 +70,18 @@ WheelSample Exchange(const natives::Entity& car, WheelSample play) {
   const auto box = Gearbox(ecs);
   if (!box) return {};
   std::lock_guard<std::mutex> lock(mutex);
-  const auto now = GetTickCount64();
+  const auto now = game_clock::Ticks();
   Channel* free_slot = nullptr;
   for (auto& c : channels) {
     if (c.until < now) { free_slot = &c; continue; }
     if (c.box != box) continue;
-    c.until = now+100;
+    c.until = now+kLeaseTicks;
     if (c.applied && c.applied < 4) log::Line("wheels: physics applied %u updates, target %.1f %.1f %.1f %.1f rad/s",
         c.applied, play.omega[0], play.omega[1], play.omega[2], play.omega[3]);
     c.play = play;
-    return now-c.updated < 100 ? c.read : WheelSample{};
+    return now-c.updated <= kLeaseTicks ? c.read : WheelSample{};
   }
-  if (free_slot) *free_slot = {box,now+100,0,{},play};
+  if (free_slot) *free_slot = {box,now+kLeaseTicks,0,{},play};
   return {};
 }
 }

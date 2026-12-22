@@ -59,6 +59,7 @@
 #include "plugin/steering.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
+#include "ui/files.h"
 #include "kinhook/core/memory.hpp"
 
 namespace gta6d {
@@ -1355,6 +1356,7 @@ std::string VehiclesReply() {
                 .Raw("off", Number(vehicles::DriveOf(v.id).off))
                 .Raw("worst", Number(vehicles::DriveOf(v.id).worst))
                 .U64("placed", static_cast<uint64_t>(vehicles::DriveOf(v.id).placed))
+                .U64("shown_put", static_cast<uint64_t>(vehicles::DriveOf(v.id).shown_put))
                 .Raw("speed", Number(vehicles::DriveOf(v.id).speed))
                 .Done();
   }
@@ -2739,12 +2741,44 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
       .Done();
 }
 
-// video export [key=value ...] [path] | video state | video cancel | video info <path> |
+// sync start | sync stop | sync [state] | sync save <name> [pictures]: how far everything is from the film, tick by tick
+// while it runs (core/sync_watch.h); saved as a table in the plugin's shots folder, `pictures` a video's alone.
+std::string SyncCommand(const Context& context, const Tokens& t) {
+  const std::string usage = "usage: sync start | sync stop | sync [state] | sync save <name> [pictures]";
+  if (t.size() == 2 && (t[1] == "start" || t[1] == "stop")) {
+    director::SyncWatchOn(t[1] == "start");
+  } else if ((t.size() == 3 || (t.size() == 4 && t[3] == "pictures")) && t[1] == "save" && SafeName(t[2])) {
+    const std::wstring folder = PluginFolder(context);
+    if (folder.empty()) return protocol::Error("the plugin's folder is not known");
+    CreateDirectoryW((folder + L"shots").c_str(), nullptr);
+    const std::string path = Narrow(folder + L"shots\\" + Widen(t[2]) + L".csv");
+    std::string error;
+    if (!ui::WriteText(path, director::SyncCsv(t.size() == 4), &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).Str("path", path).Done();
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error(usage);
+  }
+  const director::SyncNow now = director::SyncState();
+  std::string list = "[";
+  for (const auto& one : now.offs) {
+    if (list.size() > 1) list.push_back(',');
+    char text[240];
+    std::snprintf(text, sizeof(text),
+                  "{\"item\":%d,\"kind\":\"%s\",\"ticks\":%u,\"over\":%u,\"most_cm\":%.2f,\"mean_cm\":%.2f,\"most_degrees\":%.2f,\"most_clip_ms\":%.1f}",
+                  one.item, one.kind == 'v' ? "vehicle" : one.kind == 'w' ? "walks" : one.kind == 'c' ? "clip" : one.kind == 'k' ? "camera" : "stands", one.off.rows, one.off.over,
+                  one.off.metres * 100, one.off.rows ? one.off.sum / one.off.rows * 100 : 0.0, one.off.degrees, one.off.clip_ms);
+    list += text;
+  }
+  list.push_back(']');
+  return Reply().Bool("ok", true).Bool("on", now.on).U64("rows", now.rows).Raw("items", list).Done();
+}
+
+// video export [key=value ...] [path] | video state | video cancel | video steps on|off | video info <path> |
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
   const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle=<value> ...] [path] | "
-                            "video state | video cancel | video info <path> | video frame <n> <path>";
+                            "video state | video cancel | video steps on|off | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);
   const auto rest = [&t](size_t from) {
     std::string text;
@@ -2769,6 +2803,8 @@ std::string VideoCommand(const Tokens& t) {
     if (!director::ExportVideo(rest(at), settings, &error)) return protocol::Error(error);
   } else if (t[1] == "cancel" && t.size() == 2) {
     director::CancelVideo();
+  } else if (t[1] == "steps" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    director::VideoBySteps(t[2] == "on");
   } else if (t[1] == "info" && t.size() >= 3) {
     VideoInfo info;
     if (!ReadVideoInfo(Widen(rest(2)), &info, &error)) return protocol::Error(error);
@@ -2818,6 +2854,7 @@ std::string VideoCommand(const Tokens& t) {
       .U64("fps", static_cast<uint64_t>(video.fps))
       .Bool("png", video.png)
       .Bool("hardware", video.hardware)
+      .Bool("steps", director::VideoBySteps())
       .Raw("seconds_left", Number(static_cast<float>(video.seconds_left)))
       .Raw("ms_wait", Number(static_cast<float>(video.ms_wait)))
       .Raw("ms_read", Number(static_cast<float>(video.ms_read)))
@@ -3867,6 +3904,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   }
   if (name == "light") return LightCommand(t);
   if (name == "video") return VideoCommand(t);
+  if (name == "sync") return SyncCommand(context, t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);
   if (name == "log") {

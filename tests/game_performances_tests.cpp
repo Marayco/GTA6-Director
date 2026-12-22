@@ -117,56 +117,58 @@ void TestWhereInItsClip() {
   CHECK(Near(PerformancePhase(clip, 0, fps, 0.0f, false), 0.0));   // no length: its start
 }
 
+// `frame`: of a film of 30 a second that goes as its world does.
 PerformanceTell Tell(double phase, float rate, double frame) {
   PerformanceTell tell;
   tell.path = "Performances/Money/Count it";
   tell.clip_start = 30;
   tell.phase = phase;
   tell.rate = rate;
-  tell.frame = frame;
+  tell.world_ms = frame / 30.0 * 1000.0;
   return tell;
 }
 
 void TestWhenItIsToldAgain() {
-  const int fps = 30;
   const float seconds = 4.0f;
-  // Played on from a tell at 0.25: 30 frames later the game is at 0.5.
+  // Played on from a tell at 0.25: a second of the world later the game is at 0.5.
   const PerformanceTell told = Tell(0.25, 1.0f, 60);
-  CHECK(Near(TellPhaseAt(told, 90, fps, seconds, 1.0f, false), 0.5));
-  CHECK(Near(TellPhaseAt(told, 90, fps, seconds, 2.0f, false), 0.75));
-  CHECK(Near(TellPhaseAt(told, 1000, fps, seconds, 1.0f, false), 1.0));
-  CHECK(Near(TellPhaseAt(told, 150, fps, seconds, 1.0f, true), 0.0));
-  CHECK(Near(TellPhaseAt(Tell(0.3, 0.0f, 60), 900, fps, seconds, 1.0f, false), 0.3));   // held
+  CHECK(Near(TellPhaseAt(told, 3000, seconds, false), 0.5));
+  CHECK(Near(TellPhaseAt(Tell(0.25, 2.0f, 60), 3000, seconds, false), 0.75));
+  CHECK(Near(TellPhaseAt(told, 1e6, seconds, false), 1.0));
+  CHECK(Near(TellPhaseAt(told, 5000, seconds, true), 0.0));
+  CHECK(Near(TellPhaseAt(Tell(0.3, 0.0f, 60), 30000, seconds, false), 0.3));   // held
 
   // The film where the game is: nothing to tell.
-  CHECK(!TellAgain(told, Tell(0.5, 1.0f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(!TellAgain(told, Tell(0.5, 1.0f, 90), seconds, false, kPerformanceTolerance));
   // Nothing told yet; another clip; another of the same.
-  CHECK(TellAgain(PerformanceTell{}, Tell(0.5, 1.0f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(PerformanceTell{}, Tell(0.5, 1.0f, 90), seconds, false, kPerformanceTolerance));
   PerformanceTell other = Tell(0.5, 1.0f, 90);
   other.path = "Performances/Money/Throw it";
-  CHECK(TellAgain(told, other, fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, other, seconds, false, kPerformanceTolerance));
   other = Tell(0.5, 1.0f, 90);
   other.clip_start = 200;
-  CHECK(TellAgain(told, other, fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, other, seconds, false, kPerformanceTolerance));
   // The film stopped (held), or plays at another speed.
-  CHECK(TellAgain(told, Tell(0.5, 0.0f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
-  CHECK(TellAgain(told, Tell(0.5, 0.5f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, Tell(0.5, 0.0f, 90), seconds, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, Tell(0.5, 0.5f, 90), seconds, false, kPerformanceTolerance));
   // The playhead moved: by a hair it is not told again, by a frame of the cue more it is.
-  CHECK(!TellAgain(told, Tell(0.51, 1.0f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
-  CHECK(TellAgain(told, Tell(0.6, 1.0f, 90), fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(!TellAgain(told, Tell(0.51, 1.0f, 90), seconds, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, Tell(0.6, 1.0f, 90), seconds, false, kPerformanceTolerance));
+  // The film was put back to the clip's start (a loop of the workspace, a seek): the game is a second further on.
+  CHECK(TellAgain(told, Tell(0.25, 1.0f, 90), seconds, false, kPerformanceTolerance));
   // Near the seam of a loop.
-  CHECK(!TellAgain(Tell(0.99, 1.0f, 0), Tell(0.995, 1.0f, 0), fps, seconds, 1.0f, true, kPerformanceTolerance));
-  CHECK(!TellAgain(Tell(0.999, 0.0f, 0), Tell(0.001, 0.0f, 0), fps, seconds, 1.0f, true, kPerformanceTolerance));
+  CHECK(!TellAgain(Tell(0.99, 1.0f, 0), Tell(0.995, 1.0f, 0), seconds, true, kPerformanceTolerance));
+  CHECK(!TellAgain(Tell(0.999, 0.0f, 0), Tell(0.001, 0.0f, 0), seconds, true, kPerformanceTolerance));
   // Held, scrubbed along it: told at each new moment.
-  CHECK(TellAgain(Tell(0.3, 0.0f, 60), Tell(0.4, 0.0f, 72), fps, seconds, 1.0f, false, kPerformanceTolerance));
-  CHECK(!TellAgain(Tell(0.3, 0.0f, 60), Tell(0.3, 0.0f, 72), fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(Tell(0.3, 0.0f, 60), Tell(0.4, 0.0f, 72), seconds, false, kPerformanceTolerance));
+  CHECK(!TellAgain(Tell(0.3, 0.0f, 60), Tell(0.3, 0.0f, 72), seconds, false, kPerformanceTolerance));
   // Its mark moved or turned.
   PerformanceTell moved = Tell(0.5, 1.0f, 90);
   moved.place[0] = 0.5f;
-  CHECK(TellAgain(told, moved, fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, moved, seconds, false, kPerformanceTolerance));
   moved = Tell(0.5, 1.0f, 90);
   moved.heading = 0.1f;
-  CHECK(TellAgain(told, moved, fps, seconds, 1.0f, false, kPerformanceTolerance));
+  CHECK(TellAgain(told, moved, seconds, false, kPerformanceTolerance));
 }
 
 void TestTheBrowserTakesAPerformance() {

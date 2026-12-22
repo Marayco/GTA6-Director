@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "core/game_timer.h"
 #include "plugin/natives.h"
 
 namespace gta6d::game {
@@ -124,6 +125,7 @@ int Male(const Entity& ped);
 // Whether a ped is in a jump (IS_PED_JUMPING, as Kerosene's player.cpp asks it), and the game's own jump for
 // one (TASK_JUMP, as its npc.cpp gives it): from where it stands, or on along where it goes.
 bool Jumping(const Entity& ped);
+bool OnItsFeet(const Entity& ped);   // on foot on the ground: not in a jump, a fall or the game's ragdoll
 void Jump(const Entity& ped);
 // Climbing or vaulting (IS_PED_CLIMBING, IS_PED_VAULTING): over the whole of a climb onto a car's roof, never jumping
 // (measured 2026-12-18).
@@ -179,6 +181,10 @@ void Focus(const float position[3]);
 void ClearFocus();
 // The world's speed: 1 its own. The game takes it for one frame: asked every frame while not 1.
 void TimeScale(float scale);
+float TimeScaleTold();   // the last one set (1 before that)
+// The game's timers (core/game_timer.h): the one the world moves by, and the same without the world's speed. Both are
+// updated once a frame, before the scripts run. False if this build's are not where they were read.
+bool Timers(GameTimer* plain, GameTimer* scaled);
 // The least the world moves in a frame, in seconds; under a ten-millionth (never 0: the timer keeps the step's
 // inverse) the game's own (1/3000 s). The game's
 // timer puts a scaled step under it up to it, so a time scale of 0 still runs the world about 1%: a held fight fired

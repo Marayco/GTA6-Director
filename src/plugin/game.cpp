@@ -37,6 +37,9 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
+constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;          // (ped)
+constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;           // (ped)
+constexpr uint64_t kIsPedOnFoot = 0x4C80A64DFE011982ull;            // (ped)
 constexpr uint64_t kIsPedClimbing = 0xB74019DCAC1734B0ull;          // (ped): Kerosene's player.cpp
 constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Kerosene's player.cpp
 // The gun, each as Kerosene's src calls it.
@@ -454,6 +457,11 @@ int Male(const Entity& ped) {
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
+bool OnItsFeet(const Entity& ped) {
+  return ped.valid() && !Jumping(ped) && !Call(id::kIsEntityInAir, Args().E(ped)).Bool() &&
+         !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && Call(id::kIsPedOnFoot, Args().E(ped)).Bool();
+}
+
 bool Climbing(const Entity& ped) {
   return ped.valid() && (Call(id::kIsPedClimbing, Args().E(ped)).Bool() || Call(id::kIsPedVaulting, Args().E(ped)).Bool());
 }
@@ -619,7 +627,15 @@ void Focus(const float position[3]) { Call(id::kSetFocusPosAndVel, Args().V(ToGa
 
 void ClearFocus() { Call(id::kClearFocus); }
 
-void TimeScale(float scale) { Call(id::kSetTimeScale, Args().F(scale)); }
+namespace {
+std::atomic<float> g_time_scale{1.0f};
+}
+
+void TimeScale(float scale) {
+  Call(id::kSetTimeScale, Args().F(scale));
+  g_time_scale.store(scale, std::memory_order_relaxed);
+}
+float TimeScaleTold() { return g_time_scale.load(std::memory_order_relaxed); }
 
 namespace {
 
@@ -658,6 +674,39 @@ float* SmallestStepCell() {
   return state > 0 ? cell : nullptr;
 }
 
+// The timers the frame's update (game+0x22266f0 on, 1.0.2.1) counts for the world: the one with the world's speed, and
+// one the same call for call but for a speed of 1. Their addresses are in the instructions that load them for it.
+struct TimerCode {
+  uintptr_t at;           // lea rcx, [rip + disp]
+  int32_t disp;
+  uint8_t after[11];      // the rest of the call's arguments
+};
+constexpr TimerCode kScaledTimer = {0x2226741, 0x089987F8, {0xC5, 0xF8, 0x28, 0xCF, 0xC5, 0x78, 0x29, 0xC2, 0x41, 0xB1, 0x01}};
+constexpr TimerCode kPlainTimer = {0x222678A, 0x0871CFD7, {0xC5, 0xF8, 0x28, 0xCF, 0x41, 0xB1, 0x01, 0xC5, 0x78, 0x29, 0xCA}};
+
+const void* TimerOf(const TimerCode& code) {
+  const uintptr_t base = game_image::Get().base;
+  const uintptr_t at = base + code.at;
+  if (!Readable(at, 7 + sizeof(code.after))) return nullptr;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(at);
+  if (bytes[0] != 0x48 || bytes[1] != 0x8D || bytes[2] != 0x0D || std::memcmp(bytes + 3, &code.disp, 4) != 0 ||
+      std::memcmp(bytes + 7, code.after, sizeof(code.after)) != 0) {
+    return nullptr;
+  }
+  const uintptr_t timer = at + 7 + static_cast<intptr_t>(code.disp);
+  return Readable(timer, sizeof(GameTimer)) ? reinterpret_cast<const void*>(timer) : nullptr;
+}
+
+bool CopyTimers(const void* plain, const void* scaled, GameTimer* to_plain, GameTimer* to_scaled) {
+  __try {
+    std::memcpy(to_plain, plain, sizeof(GameTimer));
+    std::memcpy(to_scaled, scaled, sizeof(GameTimer));
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
 bool WriteFloat(float* cell, float value) {
   __try {
     *reinterpret_cast<volatile float*>(cell) = value;
@@ -668,6 +717,19 @@ bool WriteFloat(float* cell, float value) {
 }
 
 }  // namespace
+
+bool Timers(GameTimer* plain, GameTimer* scaled) {
+  static const void* plain_at = nullptr;
+  static const void* scaled_at = nullptr;
+  static int checked = 0;   // 0 not yet, 1 as read, -1 not (the script thread's)
+  if (!game_image::Get().base) return false;
+  if (checked == 0) {
+    plain_at = TimerOf(kPlainTimer);
+    scaled_at = TimerOf(kScaledTimer);
+    checked = plain_at && scaled_at ? 1 : -1;
+  }
+  return checked > 0 && CopyTimers(plain_at, scaled_at, plain, scaled);
+}
 
 float GamesSmallestStep() {
   float games = 0.0f;

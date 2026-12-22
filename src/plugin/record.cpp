@@ -1,7 +1,5 @@
 #include "plugin/record.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -9,6 +7,7 @@
 #include <utility>
 
 #include "plugin/actors.h"
+#include "plugin/game_clock.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
@@ -26,16 +25,10 @@ natives::Entity g_lift_car;
 uint64_t g_lift_model = 0;
 float g_lift = 0;
 
-double Seconds() {
-  static const double frequency = [] {
-    LARGE_INTEGER f{};
-    QueryPerformanceFrequency(&f);
-    return static_cast<double>(f.QuadPart);
-  }();
-  LARGE_INTEGER now{};
-  QueryPerformanceCounter(&now);
-  return static_cast<double>(now.QuadPart) / frequency;
-}
+// Everything of a recording is stamped with the seconds the game counted (plugin/game_clock.h), as the film it is put
+// into goes by them. By the clock on the wall a hitch while recording was in the take as a car that all but stopped
+// for as long, and a recording at an uneven frame rate went faster and slower where the person had not.
+double Seconds() { return game_clock::FrameSeconds(); }
 
 // How far the line from the camera is followed for where an aim or a shot went, metres.
 constexpr float kAimReach = 200.0f;
@@ -165,7 +158,8 @@ void Protect(const game::Entity& player) {
 
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
-  const double now = Seconds();
+  // Where everyone is now is where the last frame left them: this one's step is counted already and not yet made.
+  const double now = Seconds() - game_clock::Frame().frame;
   BodySample body;
   body.seconds = now;
   float place[3] = {};
@@ -242,7 +236,8 @@ void Step(float) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
-    ++g_ticks;
+    // It begins where its first tick has everyone: asked for from another thread, the frame's step may be counted already.
+    if (g_ticks++ == 0) g_played.began = now;
     if (person_model != 0 && g_played.person_model == 0) g_played.person_model = person_model;
     if (body_read) {
       if (body.jumping && (g_played.body.empty() || !g_played.body.back().jumping)) {

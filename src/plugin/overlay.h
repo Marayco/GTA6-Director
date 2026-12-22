@@ -136,7 +136,7 @@ enum class Cost {
   Frame,      // director::Frame, the reading of the game's values in it included
   Reads,      // the game's values read once for a frame: the settings, the flight, the world's time
   Render,     // ImGui::Render and the Direct3D 12 backend's RenderDrawData
-  TickWait,   // the flight's tick taking the director's lock: it tries, and never waits
+  TickWait,   // the flight's tick taking the director's lock: 2 ms at most
   Scale,      // a new scale of the interface: the fonts and the renderer's device objects made again
   Count,
 };

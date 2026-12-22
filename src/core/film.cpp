@@ -410,6 +410,10 @@ bool Shot::FrozenAt(double frame) const {
   return after != freezes.begin() && frame < std::prev(after)->second;
 }
 
+double Shot::ThawsAt(double frame) const {
+  return FrozenAt(frame) ? std::prev(freezes.upper_bound(static_cast<int>(frame)))->second : -1.0;
+}
+
 void Shot::HoldSpan(int first, int end) {
   first = std::max(0, first);
   end = std::min(length, end);
@@ -432,39 +436,68 @@ float Document::PlaybackRate(float seconds) const {
   return speed_ * SampleSpeedRamp(keys, time() + half * SampleSpeedRamp(keys, time()));
 }
 
-void Document::Advance(float seconds) {
-  if (!playing_ || !(seconds > 0.0f)) return;
-  seconds *= PlaybackRate(seconds);
+void Document::Advance(float seconds) { AdvanceFilm(static_cast<double>(seconds) * PlaybackRate(seconds)); }
+
+void Document::AdvanceFilm(double seconds) {
+  if (!playing_ || !(seconds > 0.0)) return;
   const int shot_end = std::max(0, shot().length - 1);
   if (!cinematic_ && stop_at_ < 0 && loop_in_ >= 0 && loop_out_ > loop_in_) {
     const int lo = std::clamp(loop_in_, 0, shot_end);
     const int hi = std::clamp(loop_out_, lo, shot_end);
     if (hi > lo && playhead_ <= hi) {
-      const double now = time() + static_cast<double>(seconds) * std::max(1, state_.film.fps);
+      const double now = time() + seconds * std::max(1, state_.film.fps);
       if (now >= static_cast<double>(hi)) {
         const double span = static_cast<double>(hi - lo);
-        const double wrapped = static_cast<double>(lo) + std::fmod(now - static_cast<double>(lo), span);
-        playhead_ = static_cast<int>(wrapped);
-        fraction_ = wrapped - static_cast<double>(playhead_);
+        ComeTo(static_cast<double>(lo) + std::fmod(now - static_cast<double>(lo), span));
         return;
       }
-      playhead_ = static_cast<int>(now);
-      fraction_ = now - static_cast<double>(playhead_);
+      ComeTo(now);
       return;
     }
   }
   int last = shot_end;
   // A stretch ends on its own last frame, unless the playhead was moved on past it.
   if (stop_at_ >= 0 && playhead_ <= stop_at_) last = std::min(last, stop_at_);
-  const double now = time() + static_cast<double>(seconds) * std::max(1, state_.film.fps);
+  const double now = time() + seconds * std::max(1, state_.film.fps);
   if (now >= static_cast<double>(last)) {
     playhead_ = last;
     fraction_ = 0;
     Stop();
     return;
   }
+  ComeTo(now);
+}
+
+void Document::ComeTo(double now) {
+  // At a freeze's edge, or by the clock's last digits short of it: there. A hair before the freeze its world was told a
+  // whole step more, and everyone in it went on past the moment it holds.
+  constexpr double kThere = 1e-3;   // frames
+  const auto next = shot().freezes.upper_bound(static_cast<int>(now));
+  if (next != shot().freezes.end() && next->first - now < kThere) now = next->first;
+  const double ends = shot().ThawsAt(now);
+  if (ends >= 0 && ends - now < kThere) now = ends;
   playhead_ = static_cast<int>(now);
   fraction_ = now - static_cast<double>(playhead_);
+}
+
+double Document::ToThaw(double seconds) const {
+  const double ends = shot().ThawsAt(time());
+  return ends < 0 ? seconds : std::min(seconds, (ends - time()) / std::max(1, state_.film.fps));
+}
+
+double Document::ToFreeze() const {
+  if (shot().FrozenAt(time())) return -1;
+  const auto next = shot().freezes.upper_bound(playhead_);
+  return next == shot().freezes.end() ? -1 : (next->first - time()) / std::max(1, state_.film.fps);
+}
+
+void Document::RunOn(double seconds) {
+  if (playing_ || !paused_ || frozen() || !(seconds > 0.0)) return;
+  int last = std::max(0, shot().length - 1);
+  if (stop_at_ >= 0 && playhead_ <= stop_at_) last = std::min(last, stop_at_);
+  else if (!cinematic_ && stop_at_ < 0 && loop_in_ >= 0 && loop_out_ > loop_in_ && playhead_ <= loop_out_) last = std::min(last, loop_out_);
+  const double now = std::min(static_cast<double>(last), time() + seconds * std::max(1, state_.film.fps));
+  if (now > time()) ComeTo(now);
 }
 
 bool Document::NextKey(int* frame) const {

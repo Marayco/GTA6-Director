@@ -12,6 +12,7 @@
 #include "core/model_key.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -137,6 +138,8 @@ struct Kept {
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool ghost = false;     // out of the scene (SetGhost)
   bool has_going = false;
+  bool new_going = false;  // `going` was given since the last tick
+  float untold = 0;        // the world's seconds since it was
   bool burnout = false;
   Going going;
   float given = 0;        // the speed it was given a tick ago, while it is driven
@@ -163,14 +166,8 @@ struct Kept {
   int switches_at = -1;
 };
 
-// How hard a vehicle that is off its drive is pulled back to it: a metre off along the ground adds this
-// many metres a second, a metre too high or low this many (little: its springs settle its height, and
-// where the drive has it may be some centimetres off what they give), a radian off this many radians a
-// second.
-constexpr float kPull = 4.0f;
-constexpr float kPullUp = 1.0f;
-constexpr float kTurnPull = 6.0f;
-// When it is put on its drive at once, let arrive or held instead: src/core/drive_hold.h.
+// How hard a vehicle that is off its drive is pulled back to it, and when it is put on it at once, let arrive or held
+// instead: src/core/drive_hold.h.
 
 std::mutex g_mutex;           // everything below
 std::vector<Kept> g_fleet;
@@ -338,25 +335,47 @@ struct Traced {
   float up = 0;
   float steer = 0;   // the drive's steering, and the game's after it (-9 unread)
   float wheels = -9;
+  float step = 0;     // the world's seconds of this frame
+  float turned = 0;   // its heading from the drive's, radians
 };
 std::vector<Traced> g_trace;
 constexpr size_t kTraceTicks = 900;
 
-// One tick of a drive: the vehicle is where the drive has it, or on its way there.
-void TakeAlong(Kept* kept, float seconds) {
+// One tick of a drive: the vehicle is where the drive has it, or on its way there. `seconds`: the world's that its
+// physics are about to move it, `passed` those since the last tick, this frame's with them.
+void TakeAlong(Kept* kept, float seconds, float passed) {
   Vehicle& vehicle = kept->vehicle;
+  if (!kept->new_going && kept->going.moving) {
+    // The film's tick was left out in this frame (the editor had its lock), the world's is not: on along the drive at
+    // the speed it had, with any frame before this one that no script ran in. Told nothing for longer, nobody drives it.
+    Going& on = kept->going;
+    kept->untold += passed;
+    if (kept->untold > kDriveUntoldAtMost) {
+      on.moving = on.rolling = false;
+      std::memcpy(on.from, on.place, sizeof(on.from));
+      std::memcpy(on.from_turn, on.turn, sizeof(on.from_turn));
+    } else if (!on.coming) {
+      DriveGoesOn(on.place, &on.turn[2], on.velocity, on.spin, std::max(0.0f, passed - seconds));
+      std::memcpy(on.from, on.place, sizeof(on.from));
+      std::memcpy(on.from_turn, on.turn, sizeof(on.from_turn));
+      DriveGoesOn(on.place, &on.turn[2], on.velocity, on.spin, seconds);
+    }
+    on.coming = false;   // told a frame ahead: this is the frame
+  }
+  kept->new_going = false;
   const Going& going = kept->going;
   const natives::Entity entity = vehicle.entity;
   float at[3] = {};
   float turn[3] = {};
   const bool read = game::Origin(entity, at) && game::Turn(entity, turn);
   if (read) {
-    const float off = std::sqrt((at[0] - going.place[0]) * (at[0] - going.place[0]) + (at[1] - going.place[1]) * (at[1] - going.place[1]) +
-                                (at[2] - going.place[2]) * (at[2] - going.place[2]));
+    const float off = std::sqrt((at[0] - going.from[0]) * (at[0] - going.from[0]) + (at[1] - going.from[1]) * (at[1] - going.from[1]) +
+                                (at[2] - going.from[2]) * (at[2] - going.from[2]));
     kept->drive.off = off;
     if (going.moving && kept->was_moving) kept->drive.worst = std::max(kept->drive.worst, off);
-    if (kept->has_last && seconds > 0.001f) {
-      kept->drive.speed = std::sqrt((at[0] - kept->last[0]) * (at[0] - kept->last[0]) + (at[2] - kept->last[2]) * (at[2] - kept->last[2])) / seconds;
+    const float made = static_cast<float>(game_clock::Made().world);
+    if (kept->has_last && made > 0.001f) {
+      kept->drive.speed = std::sqrt((at[0] - kept->last[0]) * (at[0] - kept->last[0]) + (at[2] - kept->last[2]) * (at[2] - kept->last[2])) / made;
     }
     for (int i = 0; i < 3; ++i) kept->last[i] = at[i];
     kept->has_last = true;
@@ -367,8 +386,8 @@ void TakeAlong(Kept* kept, float seconds) {
   tick.drive_rolls = going.rolling;
   tick.was_taken = kept->was_moving;
   tick.read = read;
-  tick.across = read ? std::hypot(at[0] - going.place[0], at[2] - going.place[2]) : 0.0f;
-  tick.up = read ? std::fabs(at[1] - going.place[1]) : 0.0f;
+  tick.across = read ? std::hypot(at[0] - going.from[0], at[2] - going.from[2]) : 0.0f;
+  tick.up = read ? std::fabs(at[1] - going.from[1]) : 0.0f;
   tick.arriving = kept->arriving;
   tick.as_is = kept->as_is;
   tick.same_pose = kept->as_is;
@@ -388,8 +407,15 @@ void TakeAlong(Kept* kept, float seconds) {
   kept->arriving = held.arriving;
   switch (held.what) {
     case DriveHold::HoldAsIs:
-      // As it came to rest: how high it rides and how it leans are the game's physics'.
+      // As it came to rest: how high it rides and how it leans are the game's physics'. Over the ground, and the way
+      // it faces, where the film has it: left as much as 0.25 m off, it stood there for as long as the film did.
       game::Freeze(entity, true);
+      {
+        const float place[3] = {going.place[0], at[1], going.place[2]};
+        const float faces[3] = {turn[0], turn[1], going.turn[2]};
+        game::PutOrigin(entity, place, faces[2]);
+        game::SetTurn(entity, faces);
+      }
       kept->as_is = true;
       for (int i = 0; i < 3; ++i) {
         kept->as_is_place[i] = going.place[i];
@@ -427,30 +453,30 @@ void TakeAlong(Kept* kept, float seconds) {
   }
   if (held.what == DriveHold::Start) {
     // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
-    game::SetTurn(entity, going.turn);
-    game::PutOrigin(entity, going.place, going.turn[2]);
-    game::SetTurn(entity, going.turn);
-    if (!going.burnout && !going.wheels.valid) Forward(entity, going.velocity, going.turn[2]);
+    game::SetTurn(entity, going.from_turn);
+    game::PutOrigin(entity, going.from, going.from_turn[2]);
+    game::SetTurn(entity, going.from_turn);
+    if (!going.burnout && !going.wheels.valid) Forward(entity, going.velocity, going.from_turn[2]);
     game::SetVelocity(entity, going.velocity);
     kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
     const float spin[3] = {0, 0, going.spin};
     game::SetSpin(entity, spin);
   } else {
     // Its own speed, and more toward where it should be by now.
-    const float velocity[3] = {going.velocity[0] + kPull * (going.place[0] - at[0]),
-                               going.velocity[1] + kPullUp * (going.place[1] - at[1]),
-                               going.velocity[2] + kPull * (going.place[2] - at[2])};
-    if (!going.burnout && !going.wheels.valid) Forward(entity, velocity, turn[2]);
-    game::SetVelocity(entity, velocity);
-    kept->given = std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
-    // The game takes a spin about the world's axes: the nose's rise and the lean are about the vehicle's
-    // own, which its heading turns (a spin about the vehicle's axes given as the world's turned one that
-    // faced the other way onto its roof, 2026-12-15).
-    const float rise = kTurnPull * Wrapped(going.turn[0] - turn[0]);
-    const float lean = kTurnPull * Wrapped(going.turn[1] - turn[1]);
-    const float c = std::cos(turn[2]), n = std::sin(turn[2]);
-    const float spin[3] = {rise * c - lean * n, rise * n + lean * c, going.spin + kTurnPull * Wrapped(going.turn[2] - turn[2])};
-    game::SetSpin(entity, spin);
+    const DriveTold told = read ? DriveTell(at, turn, going.from, going.from_turn, going.velocity, going.spin)
+                                : DriveTell(going.from, going.from_turn, going.from, going.from_turn, going.velocity, going.spin);
+    if (!going.burnout && !going.wheels.valid) Forward(entity, told.velocity, read ? turn[2] : going.from_turn[2]);
+    game::SetVelocity(entity, told.velocity);
+    kept->given = std::sqrt(told.velocity[0] * told.velocity[0] + told.velocity[1] * told.velocity[1] + told.velocity[2] * told.velocity[2]);
+    if (going.shown && read && DriveShownOff(tick.across, Wrapped(going.turn[2] - turn[2]))) {
+      const float place[3] = {going.place[0], at[1], going.place[2]};
+      const float faces[3] = {turn[0], turn[1], going.turn[2]};
+      game::PutOrigin(entity, place, faces[2]);
+      game::SetTurn(entity, faces);
+      game::SetVelocity(entity, going.velocity);
+      ++kept->drive.shown_put;
+    }
+    game::SetSpin(entity, told.spin);
   }
   // The front wheels turned with the drive's curve (a vehicle without the game's control inputs is left as it is).
   // The game adds what is posted to the wheels' angle each tick (the drive's -0.02 to -0.5 ran a Banshee's wheels to
@@ -470,6 +496,7 @@ void TakeAlong(Kept* kept, float seconds) {
   if (going.moving) {
     Traced traced;
     traced.frame = g_frame;
+    traced.step = seconds;
     traced.what = static_cast<int>(held.what);
     traced.off = kept->drive.off;
     traced.along = -std::sin(going.turn[2]) * going.velocity[0] - std::cos(going.turn[2]) * going.velocity[2];
@@ -477,11 +504,12 @@ void TakeAlong(Kept* kept, float seconds) {
     traced.steer = sign * going.steer;
     steering::Read(entity, &traced.wheels);
     if (read) {
-      const float dx = at[0] - going.place[0], dz = at[2] - going.place[2];
-      const float c = std::cos(going.turn[2]), n = std::sin(going.turn[2]);
+      const float dx = at[0] - going.from[0], dz = at[2] - going.from[2];
+      const float c = std::cos(going.from_turn[2]), n = std::sin(going.from_turn[2]);
       traced.ahead = -n * dx - c * dz;
       traced.aside = c * dx - n * dz;
-      traced.up = at[1] - going.place[1];
+      traced.up = at[1] - going.from[1];
+      traced.turned = std::fabs(Wrapped(turn[2] - going.from_turn[2]));
     }
     const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
     traced.after = speed.ok ? speed.Float() : -1.0f;
@@ -884,7 +912,8 @@ void KeepSwitches(Kept* kept) {
   kept->switches_at = -1;
 }
 
-void Step(float seconds) {
+void Step(float) {
+  const float seconds = static_cast<float>(game_clock::Frame().world);
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 
@@ -1019,17 +1048,7 @@ void Step(float seconds) {
     KeepSwitches(&kept);
     if (!kept.ghost && !kept.leave) Performance(kept, seconds);
     TireSmoke(kept);
-    if (kept.driven) {
-      if (kept.has_going) TakeAlong(&kept, seconds);
-      if (kept.has_going && kept.going.moving && !kept.leave && !kept.ghost) {
-        const auto& g = kept.going;
-        if (g.wheels.valid) wheel_feed::Play(vehicle.entity, g.wheels);
-        if (burnout) steering::SpinTires(vehicle.entity);
-        else if (!g.wheels.valid && !g.afloat && std::fabs(g.velocity[0]*std::cos(g.turn[2]) -
-                 g.velocity[2]*std::sin(g.turn[2])) > 2.f) steering::SpinTires(vehicle.entity, false);
-      }
-      continue;
-    }
+    if (kept.driven) continue;   // on its drive: DriveStep, once the film has had its tick
     if (kept.drop_at >= 0 && g_frame >= kept.drop_at) Drop(&kept);
     if (kept.put_at >= 0 && g_frame - kept.put_at >= kSettleFrames) Hold(&kept);
   }
@@ -1037,7 +1056,28 @@ void Step(float seconds) {
   g_making.can = true;
 }
 
+// After the film's tick (fly::FrameStep), so that a vehicle is told the speed for the very frame the film was moved on
+// for. Told a tick later, with the step of the frame before, a car was left some centimetres behind in each bend and
+// thrown off by every slow frame.
+void DriveOn(float) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const float seconds = static_cast<float>(game_clock::Frame().world), passed = static_cast<float>(game_clock::Last().world);
+  for (Kept& kept : g_fleet) {
+    const Vehicle& vehicle = kept.vehicle;
+    if (!kept.driven || !kept.has_going || !vehicle.there || vehicle.wrecked || kept.sunk_at >= 0) continue;
+    TakeAlong(&kept, seconds, passed);
+    if (!kept.going.moving || kept.leave || kept.ghost) continue;
+    const auto& g = kept.going;
+    if (g.wheels.valid) wheel_feed::Play(vehicle.entity, g.wheels);
+    if (kept.burnout) steering::SpinTires(vehicle.entity);
+    else if (!g.wheels.valid && !g.afloat && std::fabs(g.velocity[0]*std::cos(g.turn[2]) -
+             g.velocity[2]*std::sin(g.turn[2])) > 2.f) steering::SpinTires(vehicle.entity, false);
+  }
+}
+
 }  // namespace
+
+void InitDrives() { script_tick::AddFrame(&DriveOn, "vehicles on their drives"); }
 
 void Init() {
   g_kinds = ParseVehicleList(PackedList());
@@ -1151,6 +1191,8 @@ bool Go(uint64_t id, const Going& going) {
     }
     kept.driven = true;
     kept.has_going = true;
+    kept.new_going = true;
+    kept.untold = 0;
     kept.going = going;
     return true;
   }
@@ -1290,8 +1332,9 @@ int LogTheTrace() {
   for (const Traced& t : g_trace) {
     if (t.frame != last + 1) log::Line("trace: ----");
     last = t.frame;
-    log::Line("trace: %d what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f steer %.3f wheels %.3f", t.frame,
-              t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.steer, t.wheels);
+    log::Line("trace: %d step %.4f what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f turned %.4f "
+              "steer %.3f wheels %.3f", t.frame, t.step, t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.turned,
+              t.steer, t.wheels);
   }
   const int count = static_cast<int>(g_trace.size());
   g_trace.clear();

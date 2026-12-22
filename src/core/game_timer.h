@@ -1,0 +1,195 @@
+#pragma once
+
+// The game's own timers, and the seconds a tick of the director takes from them.
+//
+// The game does not move its world by the seconds a frame took. Its timers' update (game+0x2226040 in 1.0.2.1, read
+// from its code on 2026-12-22) takes the frame's seconds, never more than a fifteenth and never less than its own
+// least step, times the world's speed, and never less than a floor. So in a frame of half a second the world moves
+// 0.067 s, and at a steady 30 frames a second it moves a little more than the clock on the wall, for each frame that
+// came early counts as a whole one.
+//
+// The director counted wall-clock seconds, up to a quarter of a second a frame. Each slow frame put the film ahead of
+// its own people and vehicles by the difference, and what they had been told (a speed, a clip's rate) was then wrong
+// until they were pulled or put back: Now the film
+// goes by the game's timers: a slow frame holds up the film and its world alike, and neither gains on the other.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace gta6d {
+
+// One of the game's timers as it lies in its memory.
+struct GameTimer {
+  uint32_t ms = 0;          // whole milliseconds since the game began (what GET_GAME_TIMER answers)
+  uint32_t frames = 0;
+  uint32_t before_ms = 0;   // `ms` a frame ago (only some of the timers keep it)
+  float step = 0;           // this frame's seconds
+  uint32_t step_ms = 0;
+  float rate = 0;           // 1 / step
+  float part = 0;           // of a millisecond, carried on: no time is lost by the whole ones
+};
+static_assert(sizeof(GameTimer) == 0x1C);
+
+constexpr float kLongestGameStep = 1.0f / 15.0f;
+constexpr float kLeastGameStep = 1.0f / 30.0f;   // what the game set its least to in the sessions measured
+
+// The step the game makes of a frame (its update, as read): `least` its own least step, `floor` the one the director
+// sets (game::SmallestStep). At a speed of exactly 1 the floor is not looked at.
+inline float GameStepOf(float seconds, float speed, float least, float floor) {
+  float step = std::min(seconds, kLongestGameStep);
+  if (seconds < least) step = least;
+  step *= speed;
+  if (speed == 1.0f) return step;
+  return step < floor ? floor : std::min(step, kLongestGameStep);
+}
+
+// The step to tell a world that is to stand in `left` of its seconds (a freeze of the shot is that near), so that its next
+// frame does not carry it past: all of the way when that is about a frame's, else a frame's as they come, told outright
+// (game_clock::StepOnce) since how long the next will take is not known. 0: no frame is long enough to pass it.
+inline double StepToAStand(double left, double frame, double speed) {
+  if (!(left > 0) || !(speed > 0) || left > kLongestGameStep * speed) return 0;
+  const double usual = std::clamp(frame, static_cast<double>(kLeastGameStep), static_cast<double>(kLongestGameStep)) * speed;
+  return left <= 1.5 * usual ? left : usual;
+}
+
+// A frame passes, as the game counts it. For the tests, which play the game.
+inline void PassFrame(GameTimer* timer, float step) {
+  const float part = timer->part + step * 1000.0f;
+  const float whole = std::trunc(part);
+  timer->before_ms = timer->ms;
+  timer->ms += static_cast<uint32_t>(whole);
+  timer->part = part - whole;
+  timer->step = step;
+  timer->step_ms = static_cast<uint32_t>(step * 1000.0f);
+  timer->rate = step > 0 ? 1.0f / step : 0.0f;
+  timer->frames += 1;
+}
+
+// Whether what was read can be a timer: a step the game makes, its inverse, and a part of a millisecond.
+inline bool LooksLikeATimer(const GameTimer& timer) {
+  if (!std::isfinite(timer.step) || timer.step < 0 || timer.step > 1.0f) return false;
+  if (!std::isfinite(timer.part) || timer.part < 0 || timer.part > 1.001f) return false;
+  return timer.step < 1e-5f || (std::isfinite(timer.rate) && std::fabs(timer.rate * timer.step - 1.0f) < 0.01f);
+}
+
+// What a timer moved since it was last asked, in seconds: over every frame since, also those no tick of the director
+// ran in (its lock was taken, the game's flow script skipped a frame). The first ask says nothing.
+class TimerReader {
+ public:
+  double Read(const GameTimer& now) {
+    double moved = 0;
+    if (known_) {
+      // The game's milliseconds go round after 49 days: the difference is right all the same.
+      moved = (static_cast<double>(static_cast<int32_t>(now.ms - last_.ms)) + (static_cast<double>(now.part) - last_.part)) / 1000.0;
+      if (!(moved > 0) || moved > kNotAPlay) moved = 0;   // a load began it anew
+    }
+    known_ = true;
+    last_ = now;
+    return moved;
+  }
+  void Forget() { known_ = false; }
+
+  static constexpr double kNotAPlay = 60.0;   // seconds in one tick: no run of frames without one is as long
+
+ private:
+  GameTimer last_;
+  bool known_ = false;
+};
+
+// The seconds of a tick, or of many.
+struct TickSeconds {
+  double real = 0;    // on the wall: for what follows the person's hand (the camera's flight)
+  double frame = 0;   // as the game counted its frames, before the world's speed: what the film goes by
+  double world = 0;   // what the world moved
+};
+
+// The director's clock: read once at the start of each of its ticks. The game counts a frame before its scripts run, and
+// its people and vehicles move after them: so `frame()` is the step they are about to make, and `total()` has it in.
+class GameClock {
+ public:
+  // `wall`: seconds on the wall since the last tick. `plain` and `scaled`: the game's timers without and with the world's
+  // speed; null when they are not to be read (another build), and then what they would say is worked out from the speed
+  // and the floor the world was told.
+  void Step(double wall, const GameTimer* plain, const GameTimer* scaled, float told_speed, float told_floor) {
+    const TickSeconds before = frame_;
+    TickSeconds last;
+    last.real = wall > 0 ? std::min(wall, kLongestReal) : 0;
+    if (plain && scaled) {
+      last.frame = plain_.Read(*plain);
+      last.world = scaled_.Read(*scaled);
+      frame_ = {last.real, last.frame > 0 ? static_cast<double>(plain->step) : 0, last.world > 0 ? static_cast<double>(scaled->step) : 0};
+    } else {
+      plain_.Forget();
+      scaled_.Forget();
+      if (wall > 0) {
+        const float seconds = static_cast<float>(std::min(wall, 1.0));
+        last.frame = GameStepOf(seconds, 1.0f, kLeastGameStep, 0);
+        last.world = GameStepOf(seconds, std::clamp(told_speed, 0.0f, 1.0f), kLeastGameStep, std::max(0.0f, told_floor));
+      }
+      frame_ = last;
+    }
+    // What has been moved since the tick before: the step that one was about to make, and those of the frames between.
+    made_ = {last.real, std::max(0.0, before.frame + last.frame - frame_.frame), std::max(0.0, before.world + last.world - frame_.world)};
+    last_ = last;
+    total_.real += last.real;
+    total_.frame += last.frame;
+    total_.world += last.world;
+  }
+  const TickSeconds& last() const { return last_; }     // since the tick before, the frames between with it
+  const TickSeconds& frame() const { return frame_; }   // this frame alone
+  // What the game has moved everything by since the tick before: this frame's step is still to be made. How fast
+  // something went is how far it went over these seconds, not over last().
+  const TickSeconds& made() const { return made_; }
+  const TickSeconds& total() const { return total_; }
+
+  static constexpr double kLongestReal = 0.25;   // a long stall is not flown through in one step
+
+ private:
+  TimerReader plain_, scaled_;
+  TickSeconds last_, frame_, made_, total_;
+};
+
+// What passed since one of the director's parts last asked (one that found its lock taken has it all the next time).
+class SincePart {
+ public:
+  TickSeconds Take(const TickSeconds& total) {
+    TickSeconds passed;
+    if (known_) passed = {total.real - last_.real, total.frame - last_.frame, total.world - last_.world};
+    known_ = true;
+    last_ = total;
+    return passed;
+  }
+  void Forget() { known_ = false; }
+
+ private:
+  TickSeconds last_;
+  bool known_ = false;
+};
+
+// How fast the film goes, and its world with it. The world moves in a frame at the speed it was told a tick before, so
+// the film moves in it at the rate it was told then. Moved at the rate of the moment, the film set off a frame before
+// its world and stayed that much ahead, and each change of a ramp left them further apart.
+class FilmTold {
+ public:
+  // Told at the end of a tick, with the world's speed: the film's seconds in a second of the frames' (0: it stands), and
+  // the world's in one (0: it stands, as in a freeze of the shot the camera moves on through).
+  void Tell(float film, float world) {
+    film_ = std::isfinite(film) && film > 0 ? film : 0;
+    world_ = std::isfinite(world) && world > 0 ? world : 0;
+  }
+  // The film's seconds in what passed. By the world's own steps where it runs: the game may cut one short of what it was
+  // told (its longest step, its floor), and the film is cut short with it.
+  double Film(const TickSeconds& passed) const {
+    if (film_ == 0) return 0;
+    const double seconds = world_ > 0 ? passed.world / world_ * film_ : passed.frame * film_;
+    return seconds > 0 ? seconds : 0;
+  }
+  float film() const { return film_; }
+  float world() const { return world_; }
+
+ private:
+  float film_ = 0, world_ = 0;
+};
+
+}  // namespace gta6d

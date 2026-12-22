@@ -143,6 +143,10 @@ void Place(const float position[3], const float angles[3], float fov);
 // the last one; null for none. It must not wait for anything that waits for the flight.
 using Tick = void (*)(float seconds);
 void SetTick(Tick tick);
+// Said by the film's tick: the film plays, and a camera flown by hand goes by the game's own seconds, as the film and its
+// people do (plugin/game_clock.h): what it shows of them, and a phone take's path over the film's frames, stay even in a
+// slow frame. Else by the clock on the wall.
+void GoesWithTheFilm(bool on);
 
 // The wheel turned while the editor has it, in notches, since the last call.
 float TakeWheel();

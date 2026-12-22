@@ -87,20 +87,28 @@ struct PerformanceTell {
   int clip_start = -1;     // the film's clip (its start), -1 for one played by hand
   double phase = 0;        // where in the clip it was told to start
   float rate = 0;          // how fast the game plays it, of the world's time: 0 holds that moment
-  double frame = 0;        // the film's frame when it was told
+  double world_ms = 0;     // the world's time when it was told (core/world_time.h WorldClock)
   float place[3] = {};     // the mark it was told at, and its heading (radians)
   float heading = 0;
 };
 
-// The moment of the clip the game shows at `frame`, from what it was told: the film's frames since the tell, at the
-// clip's speed of the film's time (a rate told is that speed over the world's seconds in a film's second).
-double TellPhaseAt(const PerformanceTell& told, double frame, int fps, float seconds, float speed, bool loops);
+// The moment of the clip the game shows at `world_ms`, from what it was told: the game plays it by the world's time.
+// Looked for by the film's time, a film that had left its world behind saw nothing wrong with its clips.
+double TellPhaseAt(const PerformanceTell& told, double world_ms, float seconds, bool loops);
 
 // Whether what the game plays must be told again for what the film wants now: another clip, played or held where
 // the other was not, another speed, the mark moved or turned, or the moment the game shows `tolerance` seconds of
 // the clip or more from the film's (the playhead moved, a clip that does not loop at its end, a reversed clip).
-bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, int fps, float seconds, float speed, bool loops,
-               float tolerance);
+bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float seconds, bool loops, float tolerance);
 inline constexpr float kPerformanceTolerance = 0.06f;   // seconds of the clip
+inline constexpr float kPictureTolerance = 0.0009f;     // the same for a video's picture, the world standing for it
+
+// The film's moment a clip is told for in a tick. The game plays what it is told on by the step it is about to make, so
+// a clip that plays on is told where it is as that step begins (`before`) and is where the film is (`now`) as it ends: told
+// for `now` it ran a frame ahead. Below 0: it begins within the step, and is told in the next tick.
+inline double MomentToTell(double before, double now, int clip_start, bool plays_on) {
+  if (!plays_on) return now;
+  return before < static_cast<double>(clip_start) ? -1.0 : before;
+}
 
 }  // namespace gta6d

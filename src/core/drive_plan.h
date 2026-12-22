@@ -287,6 +287,17 @@ VehiclePose TrackAt(const DriveTrack& track, double frame);
 // the difference of its poses half a frame either side (within the track). Nothing before its first pose,
 // at or after its last, or while the film stands (`rate == 0`).
 void TrackMotion(const DriveTrack& track, double frame, double rate, float velocity[3], float spin[3]);
+// One of the game's frames on a drive: where it has the vehicle as that frame begins and as it ends, and the speeds
+// (a second of the world's) that take it from the one to the other.
+struct DriveStep {
+  VehiclePose from, to;
+  float velocity[3] = {0, 0, 0};
+  float spin = 0;   // of its heading
+};
+// The step that ends at `frame` of the film (with a part of a frame): the film moves `film_frames` in it and the world
+// `world_seconds`. A film that does not move in it (it has just been told to play) has the vehicle where it is, at the
+// speed it goes with there.
+DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, double world_seconds, int fps);
 // Rotates a world-space vector into a vehicle's local frame (+Z forward, +X left, +Y up, matching
 // VehiclePlace / VehicleAttitude) using the conjugate of `rotation` (x y z w). Frostbite's MotionMachine
 // LinearVelocity and AngularVelocity are vehicle-local (verified live 2026-12-10 on Marauders facing -X/+Z

@@ -102,7 +102,7 @@ Played End();
 
 struct State {
   bool on = false;
-  double elapsed = 0;      // since it began, by the clock: what the timer shows
+  double elapsed = 0;      // since it began, as the game counted (plugin/game_clock.h): what the timer shows
   uint64_t ticks = 0;      // ticks of the game's scripts during it
   size_t body = 0;         // samples of the person's character so far
   size_t car = 0;          // samples of the vehicle it was in

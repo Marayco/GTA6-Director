@@ -59,6 +59,8 @@ struct Making {
 // Adds the vehicles' step to the script tick. Before script_tick::Install, and after actors::Init
 // (which steps the spawner). Reads the list of kinds the plugin carries (data/vehicles.txt).
 void Init();
+// Adds the step that takes the vehicles along their drives. After fly::Init, whose step moves the film on.
+void InitDrives();
 // The kinds the picker offers (core/vehicle_kinds.h ParseVehicleList).
 const std::vector<VehicleKind>& Kinds();
 // Asks for a vehicle of this model with the ground under its middle at `mark`. Returns at once;
@@ -109,6 +111,10 @@ bool SetGhost(uint64_t id, bool gone);
 // heading turns (radians a second).
 struct Going {
   double scene_seconds = 0;
+  // Where the drive has it as the game's frame begins, which is where it should be now: its physics move it after the
+  // scripts, by `velocity` for the world's seconds of the frame, to `place` and `turn` (core/drive_plan.h StepAlong).
+  float from[3] = {};
+  float from_turn[3] = {};
   WheelSample wheels{};
   bool burnout = false;
   float place[3] = {};
@@ -122,6 +128,11 @@ struct Going {
   // sets off, between two drives, after its end) lets the vehicle arrive and then holds it, as when the
   // film stands: left to the game there it comes to rest, and a vehicle at rest takes no velocity.
   bool rolling = false;
+  // Told a frame ahead: this frame of the game makes no step, the next one makes the one that is told here.
+  bool coming = false;
+  // The world stands while the film runs: a video's picture is made (core/exact_step.h). It is put exactly where the
+  // drive has it, and left to go.
+  bool shown = false;
   // A boat: the game anchors one far from the camera, which then takes no speed (core/drive_hold.h
   // kDriveAnchoredShare): it is put along its drive tick by tick while that lasts.
   bool afloat = false;
@@ -167,6 +178,7 @@ struct Driven {
   float worst = 0;      // the most that was while it moved, since the drive began
   float speed = 0;      // metres a second along the ground, measured from its places
   int placed = 0;       // ticks it was put along its drive since the drive began (the game took no speed from it)
+  int shown_put = 0;    // pictures of a video it was put on its drive for (the game's physics had left it a little off)
 };
 Driven DriveOf(uint64_t id);
 // Writes the last ticks of the drives into the log, one line each (what was done, how far off, the

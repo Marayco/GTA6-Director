@@ -325,6 +325,7 @@ struct Shot {
   bool capture_whole = false;
   double SceneAt(double frame) const;
   bool FrozenAt(double frame) const;
+  double ThawsAt(double frame) const;   // the end of the freeze `frame` is in; below 0 in none
   void HoldSpan(int first, int end);
   int dof_focus_actor = 0;   // existing file key. Positive IDs follow actors or cars, -1 follows the pin.
   float focus_seconds = 0.32f, focus_offset = 0.0f;
@@ -505,8 +506,16 @@ class Document {
   // Never an edit, and never anything to the world.
   void TogglePlay();
   void Stop();
-  // Moves the film on by `seconds` of the clock, times the playback speed.
+  // Moves the film on by `seconds` of the clock, times the playback speed; and by `seconds` of its own.
   void Advance(float seconds);
+  void AdvanceFilm(double seconds);
+  // Of `seconds` in which its world was told to stand, those the film may go on by: to the end of the freeze it is in
+  // and no further, for what comes after it is its world's to make.
+  double ToThaw(double seconds) const;
+  // The film's seconds until the shot's scene next comes to a stand in a freeze; below 0 when it does not.
+  double ToFreeze() const;
+  // Paused just now, on by the step its world still makes: the game had been told to go before the pause was pressed.
+  void RunOn(double seconds);
   // Workspace loop range: when set (`first >= 0 && last > first`), plain playback reaching `last`
   // automatically wraps back to `first` (wherever the workspace In marker sits on the timeline).
   void SetLoopRange(int first, int last);
@@ -589,6 +598,7 @@ class Document {
 
   State state_;
   int playhead_ = 0;
+  void ComeTo(double now);   // the playhead to a moment it plays to
   double fraction_ = 0;
   bool playing_ = false;
   bool paused_ = false;      // stopped by TogglePlay: it goes on as it was

@@ -956,6 +956,33 @@ void TrackMotion(const DriveTrack& track, double frame, double rate, float veloc
   for (int k = 0; k < 3; ++k) spin[k] = static_cast<float>(d[k] / sine * angle * inv_seconds);
 }
 
+DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, double world_seconds, int fps) {
+  DriveStep step;
+  step.to = TrackAt(track, frame);
+  step.from = step.to;
+  if (track.poses.empty()) return step;
+  const double last = static_cast<double>(track.poses.size() - 1);
+  double begins = frame, ends = frame, seconds = world_seconds;
+  // A step of the world far shorter than the film's (it hardly runs) has no speed that would make the film's way.
+  if (film_frames > 1e-6 && world_seconds > 1e-5 && world_seconds > 0.02 * film_frames / std::max(1, fps)) {
+    begins = std::max(0.0, frame - film_frames);
+    step.from = TrackAt(track, begins);
+    for (int k = 0; k < 3; ++k) {
+      step.velocity[k] = static_cast<float>((static_cast<double>(step.to.position[k]) - step.from.position[k]) / world_seconds);
+    }
+  } else {
+    float turning[3] = {};
+    TrackMotion(track, frame, fps, step.velocity, turning);
+    begins = std::max(0.0, frame - 0.5);
+    ends = std::min(last, frame + 0.5);
+    seconds = (ends - begins) / std::max(1, fps);
+  }
+  if (seconds > 0) {
+    step.spin = static_cast<float>(Wrapped(static_cast<double>(TrackAt(track, ends).heading) - TrackAt(track, begins).heading) / seconds);
+  }
+  return step;
+}
+
 void WorldToVehicleLocal(const float rotation[4], const float world[3], float local[3]) {
   const double len = std::sqrt(static_cast<double>(rotation[0]) * rotation[0] +
                                static_cast<double>(rotation[1]) * rotation[1] +

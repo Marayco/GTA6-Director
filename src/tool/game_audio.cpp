@@ -42,7 +42,7 @@ bool Failed(std::string* error, const char* operation, HRESULT hr) {
 }
 }  // namespace
 
-bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<bool(double)>& advance,
+bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoes(double)>& goes,
                       std::vector<int16_t>* stereo, std::string* error) {
   using Clock = std::chrono::steady_clock;
   Apartment apartment;
@@ -83,7 +83,8 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<bool(dou
   bool cancelled = false;
   while (SUCCEEDED(hr)) {
     const double t = std::chrono::duration<double>(Clock::now() - begin).count();
-    if (!advance(t)) { cancelled = true; break; }
+    const SoundGoes on = goes(t);
+    if (on == SoundGoes::Stop) { cancelled = true; break; }
     UINT32 count = 0;
     while (SUCCEEDED(hr = reader->GetNextPacketSize(&count)) && count) {
       BYTE* bytes = nullptr;
@@ -96,7 +97,7 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<bool(dou
       hr = reader->ReleaseBuffer(count);
       if (FAILED(hr)) break;
     }
-    if (t >= seconds + 0.04) break;
+    if (on == SoundGoes::Enough || t >= seconds + 0.04) break;
     Sleep(5);
   }
   client->Stop();
@@ -121,7 +122,8 @@ int RunAudioPass(const wchar_t* name, DWORD pid, DWORD samples) {
   std::string error;
   const bool ok = CaptureGameAudio(pid, samples / 96000.0, [&](double t) {
     InterlockedExchange(&data->milliseconds, static_cast<LONG>(t * 1000) + 1);
-    return !InterlockedCompareExchange(&data->stop, 0, 0);
+    const LONG stop = InterlockedCompareExchange(&data->stop, 0, 0);
+    return stop == 0 ? SoundGoes::On : stop == 2 ? SoundGoes::Enough : SoundGoes::Stop;
   }, &pcm, &error);
   if (ok) {
     data->count = static_cast<DWORD>(std::min<size_t>(samples, pcm.size()));
