@@ -8,6 +8,8 @@
 #include <limits>
 #include <string>
 
+#include "core/over_rows.h"
+
 namespace gta6d {
 
 namespace {
@@ -65,6 +67,34 @@ uint8_t FromLinear(double c) {
   const double s = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055;
   return static_cast<uint8_t>(std::lround(std::clamp(s, 0.0, 1.0) * 255));
 }
+
+// FromLinear without a power for each colour: a picture's six million of them took most of the 0.2 s it took to make one
+// frame of a video smaller (2026-12-22). `from[k]` is the least light that is written as k, found with FromLinear itself, so
+// what comes out is the same; `guess[i]` what the light i / kGuesses is written as, from where it is a step or two.
+struct LightSteps {
+  static constexpr int kGuesses = 4096;
+  double from[257] = {};
+  uint8_t guess[kGuesses + 1] = {};
+  LightSteps() {
+    from[256] = std::numeric_limits<double>::infinity();
+    for (int k = 1; k < 256; ++k) {
+      double low = 0, high = 1;
+      for (int i = 0; i < 60; ++i) {
+        const double middle = (low + high) / 2;
+        (FromLinear(middle) >= k ? high : low) = middle;
+      }
+      from[k] = high;
+    }
+    for (int i = 0; i <= kGuesses; ++i) guess[i] = FromLinear(static_cast<double>(i) / kGuesses);
+  }
+  uint8_t Of(double light) const {
+    if (!(light > 0)) return 0;
+    if (light >= 1) return 255;
+    int k = guess[static_cast<int>(light * kGuesses)];
+    while (light >= from[k + 1]) ++k;
+    return static_cast<uint8_t>(k);
+  }
+};
 
 // 16 bits a channel, to linear light and back.
 const std::vector<float>& LinearTable16() {
@@ -536,35 +566,38 @@ void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t str
   const double scale = std::min(double(width) / out_width, double(height) / out_height);
   const std::vector<Cover> across = Covers(width, out_width, scale);
   const std::vector<Cover> down = Covers(height, out_height, scale);
-  std::vector<double> row(static_cast<size_t>(out_width) * 3);
-  for (uint32_t oy = 0; oy < out_height; ++oy) {
-    std::fill(row.begin(), row.end(), 0.0);
-    double total_y = 0;
-    const Cover& cy = down[oy];
-    for (size_t j = 0; j < cy.weights.size(); ++j) {
-      const double wy = cy.weights[j];
-      if (wy <= 0) continue;
-      total_y += wy;
-      const uint8_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
-      for (uint32_t ox = 0; ox < out_width; ++ox) {
-        const Cover& cx = across[ox];
-        double sum[3] = {0, 0, 0};
-        double total_x = 0;
-        for (size_t i = 0; i < cx.weights.size(); ++i) {
-          const double wx = cx.weights[i];
-          if (wx <= 0) continue;
-          total_x += wx;
-          const uint8_t* p = line + static_cast<size_t>(cx.first + i) * 3;
-          for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+  static const LightSteps steps;
+  OverRows(out_height, [&](uint32_t first, uint32_t last) {
+    std::vector<double> row(static_cast<size_t>(out_width) * 3);
+    for (uint32_t oy = first; oy < last; ++oy) {
+      std::fill(row.begin(), row.end(), 0.0);
+      double total_y = 0;
+      const Cover& cy = down[oy];
+      for (size_t j = 0; j < cy.weights.size(); ++j) {
+        const double wy = cy.weights[j];
+        if (wy <= 0) continue;
+        total_y += wy;
+        const uint8_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
+        for (uint32_t ox = 0; ox < out_width; ++ox) {
+          const Cover& cx = across[ox];
+          double sum[3] = {0, 0, 0};
+          double total_x = 0;
+          for (size_t i = 0; i < cx.weights.size(); ++i) {
+            const double wx = cx.weights[i];
+            if (wx <= 0) continue;
+            total_x += wx;
+            const uint8_t* p = line + static_cast<size_t>(cx.first + i) * 3;
+            for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+          }
+          if (total_x <= 0) continue;
+          for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
         }
-        if (total_x <= 0) continue;
-        for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
       }
+      if (total_y <= 0) continue;
+      uint8_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
+      for (size_t i = 0; i < row.size(); ++i) to[i] = steps.Of(row[i] / total_y);
     }
-    if (total_y <= 0) continue;
-    uint8_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
-    for (size_t i = 0; i < row.size(); ++i) to[i] = FromLinear(row[i] / total_y);
-  }
+  });
 }
 
 void ShrinkRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,
@@ -576,35 +609,37 @@ void ShrinkRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t 
   const double scale = std::min(double(width) / out_width, double(height) / out_height);
   const std::vector<Cover> across = Covers(width, out_width, scale);
   const std::vector<Cover> down = Covers(height, out_height, scale);
-  std::vector<double> row(static_cast<size_t>(out_width) * 3);
-  for (uint32_t oy = 0; oy < out_height; ++oy) {
-    std::fill(row.begin(), row.end(), 0.0);
-    double total_y = 0;
-    const Cover& cy = down[oy];
-    for (size_t j = 0; j < cy.weights.size(); ++j) {
-      const double wy = cy.weights[j];
-      if (wy <= 0) continue;
-      total_y += wy;
-      const uint16_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
-      for (uint32_t ox = 0; ox < out_width; ++ox) {
-        const Cover& cx = across[ox];
-        double sum[3] = {0, 0, 0};
-        double total_x = 0;
-        for (size_t i = 0; i < cx.weights.size(); ++i) {
-          const double wx = cx.weights[i];
-          if (wx <= 0) continue;
-          total_x += wx;
-          const uint16_t* p = line + static_cast<size_t>(cx.first + i) * 3;
-          for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+  OverRows(out_height, [&](uint32_t first, uint32_t last) {
+    std::vector<double> row(static_cast<size_t>(out_width) * 3);
+    for (uint32_t oy = first; oy < last; ++oy) {
+      std::fill(row.begin(), row.end(), 0.0);
+      double total_y = 0;
+      const Cover& cy = down[oy];
+      for (size_t j = 0; j < cy.weights.size(); ++j) {
+        const double wy = cy.weights[j];
+        if (wy <= 0) continue;
+        total_y += wy;
+        const uint16_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
+        for (uint32_t ox = 0; ox < out_width; ++ox) {
+          const Cover& cx = across[ox];
+          double sum[3] = {0, 0, 0};
+          double total_x = 0;
+          for (size_t i = 0; i < cx.weights.size(); ++i) {
+            const double wx = cx.weights[i];
+            if (wx <= 0) continue;
+            total_x += wx;
+            const uint16_t* p = line + static_cast<size_t>(cx.first + i) * 3;
+            for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+          }
+          if (total_x <= 0) continue;
+          for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
         }
-        if (total_x <= 0) continue;
-        for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
       }
+      if (total_y <= 0) continue;
+      uint16_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
+      for (size_t i = 0; i < row.size(); ++i) to[i] = FromLinear16(row[i] / total_y);
     }
-    if (total_y <= 0) continue;
-    uint16_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
-    for (size_t i = 0; i < row.size(); ++i) to[i] = FromLinear16(row[i] / total_y);
-  }
+  });
 }
 
 void NarrowRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride, std::vector<uint8_t>* out) {

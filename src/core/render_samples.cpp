@@ -2,7 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
+
+#include "core/over_rows.h"
 
 namespace gta6d {
 
@@ -231,24 +232,6 @@ float SmoothSpeck(float cx, float cy, float seed) {
   const float a = Speck(ix, iy, seed), b = Speck(ix + 1, iy, seed), c = Speck(ix, iy + 1, seed), d = Speck(ix + 1, iy + 1, seed);
   const float top = a + (b - a) * fx, bottom = c + (d - c) * fx;
   return top + (bottom - top) * fy;
-}
-
-// Rows `first` to `last` (not included) of a job, on a few threads.
-template <typename Job>
-void OverRows(uint32_t rows, Job job) {
-  const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
-  if (threads <= 1 || rows < 64) {
-    job(0u, rows);
-    return;
-  }
-  std::vector<std::thread> pool;
-  const uint32_t each = (rows + threads - 1) / threads;
-  for (unsigned t = 0; t < threads; ++t) {
-    const uint32_t first = t * each, last = std::min(rows, first + each);
-    if (first >= last) break;
-    pool.emplace_back([&job, first, last] { job(first, last); });
-  }
-  for (std::thread& t : pool) t.join();
 }
 
 }  // namespace

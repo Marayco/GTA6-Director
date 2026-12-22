@@ -228,6 +228,48 @@ void AFrameMadeSmaller() {
   for (const uint8_t v : out) CHECK(v == 255);
 }
 
+// Every shade comes out as the whole calculation has it, on however many threads and without its powers: a picture of
+// noise, tall enough to be shared among them, pixel by pixel.
+void AFrameMadeSmallerIsTheSameToTheLastShade() {
+  constexpr uint32_t kWide = 96, kHigh = 192, kNewWide = 64, kNewHigh = 128;   // 1.5 to one, as 1080 to 720
+  std::vector<uint8_t> noise(kWide * kHigh * 3);
+  uint32_t seed = 7;
+  for (size_t i = 0; i < noise.size(); ++i) {
+    seed = seed * 1664525u + 1013904223u;
+    // A dark half: the steps between the shades are finest there.
+    noise[i] = static_cast<uint8_t>((seed >> 24) >> (i / 3 % kWide < kWide / 2 ? 0 : 4));
+  }
+  const auto linear = [](uint8_t v) {
+    const float c = v / 255.0f;
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+  };
+  std::vector<uint8_t> out;
+  ShrinkRgb(noise.data(), kWide, kHigh, kWide, kNewWide, kNewHigh, &out);
+  CHECK_EQ(out.size(), size_t{kNewWide * kNewHigh * 3});
+  int off = 0;
+  for (uint32_t y = 0; y < kNewHigh; ++y) {
+    for (uint32_t x = 0; x < kNewWide; ++x) {
+      for (uint32_t c = 0; c < 3; ++c) {
+        // Two old pixels to a new one each way: a whole one and half of its neighbour.
+        const uint32_t x0 = x * 3 / 2, y0 = y * 3 / 2;
+        const double wx0 = x % 2 ? 0.5 : 1.0, wy0 = y % 2 ? 0.5 : 1.0;
+        double sum = 0;
+        for (uint32_t j = 0; j < 2; ++j) {
+          for (uint32_t i = 0; i < 2; ++i) {
+            sum += (i ? 1.5 - wx0 : wx0) * (j ? 1.5 - wy0 : wy0) * linear(noise[((y0 + j) * kWide + x0 + i) * 3 + c]);
+          }
+        }
+        const double light = sum / 2.25;
+        const double shade = light <= 0.0031308 ? light * 12.92 : 1.055 * std::pow(light, 1 / 2.4) - 0.055;
+        // The last digits may fall either side of a step's very edge.
+        const double exact = shade * 255;
+        if (std::fabs(exact - std::floor(exact) - 0.5) > 1e-9 && std::lround(exact) != out[(y * kNewWide + x) * 3 + c]) ++off;
+      }
+    }
+  }
+  CHECK_EQ(off, 0);
+}
+
 // A
 // video may be drawn at 1.5 or 2 times the picture's size (the game makes it smaller itself), and
 // its frames written with every shade the game drew (16-bit PNG).
@@ -535,6 +577,7 @@ int main() {
   OptionsByCommand();
   KeptInTheSettingsFile();
   AFrameMadeSmaller();
+  AFrameMadeSmallerIsTheSameToTheLastShade();
   TheBestIsDrawnLargerAndKeepsEveryShade();
   TenBitsWidenedLoseNothing();
   ADeepFrameMadeSmaller();
