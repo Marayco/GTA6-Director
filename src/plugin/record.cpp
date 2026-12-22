@@ -25,6 +25,11 @@ double g_tick_before = -1;   // the moment of the recording's last tick; below 0
 natives::Entity g_lift_car;
 uint64_t g_lift_model = 0;
 float g_lift = 0;
+// ... and how far the person's middle is above their feet, over so many looks while they stood or walked.
+natives::Entity g_feet_of;
+float g_feet_below = actors::kMiddleOverFeet;
+int g_feet_looks = 0;
+constexpr int kFeetLooks = 30;
 
 // Everything of a recording is stamped with the seconds the game counted (plugin/game_clock.h), as the film it is put
 // into goes by them. By the clock on the wall a hitch while recording was in the take as a car that all but stopped
@@ -41,13 +46,18 @@ uint64_t g_looks = 0;   // ticks the others were followed in: the game's lists a
 // world has it), a person on foot (one in a vehicle is its driver or a passenger); never the person's own
 // character or vehicle, nor one of the director's. Then each one followed that the game still has is read.
 void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now) {
-  std::vector<std::pair<natives::Entity, bool>> followed;   // in the order of g_played.others
+  struct Followed {
+    natives::Entity entity;
+    bool vehicle = false;
+    float feet_below = actors::kMiddleOverFeet;
+  };
+  std::vector<Followed> followed;   // in the order of g_played.others
   bool look = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     look = g_looks++ % 5 == 0;
-    for (const Other& other : g_played.others) followed.emplace_back(other.entity, other.vehicle);
+    for (const Other& other : g_played.others) followed.push_back({other.entity, other.vehicle, other.feet_below});
   }
   std::vector<Other> found;
   float me[3] = {};
@@ -59,7 +69,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       for (const game::Entity& entity : list) {
         if (followed.size() >= kMostOthers) break;
         if (entity == player || entity == own_car) continue;
-        if (std::any_of(followed.begin(), followed.end(), [&](const auto& one) { return one.first == entity; })) continue;
+        if (std::any_of(followed.begin(), followed.end(), [&](const Followed& one) { return one.entity == entity; })) continue;
         if (vehicles ? vehicles::Owns(entity)
                      : std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == entity; })) {
           continue;
@@ -90,26 +100,29 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
           }
           // Its paint, livery and the rest, so the film makes it again as it was seen.
           other.parts = vehicles::ReadLook(entity);
+        } else {
+          const float up = game::MiddleOverFeet(entity);
+          other.feet_below = up > 0 ? up : actors::kMiddleOverFeet;
         }
+        followed.push_back({entity, vehicles, other.feet_below});
         found.push_back(std::move(other));
-        followed.emplace_back(entity, vehicles);
       }
     }
   }
   std::vector<std::pair<size_t, OtherSample>> read;
   for (size_t i = 0; i < followed.size(); ++i) {
-    const natives::Entity& entity = followed[i].first;
+    const natives::Entity& entity = followed[i].entity;
     if (!game::Exists(entity)) continue;
     OtherSample sample;
     sample.seconds = now;
-    if (followed[i].second) {
+    if (followed[i].vehicle) {
       if (!game::Origin(entity, sample.place) || !game::Turn(entity, sample.turn)) continue;
     } else {
       float at[3] = {};
       float heading = 0;
       if (!game::Where(entity, at, &heading)) continue;
       sample.place[0] = at[0];
-      sample.place[1] = at[1] - actors::FeetBelow();
+      sample.place[1] = at[1] - followed[i].feet_below;
       sample.place[2] = at[2];
       sample.turn[2] = heading;
       sample.seated = game::VehicleOf(entity).valid();
@@ -168,7 +181,12 @@ void Step(float) {
   const bool body_read = player.valid() && game::Where(player, place, &body.heading);
   if (body_read) {
     // A ped is read by its middle; a recording is of its feet, as a walk's points are.
-    body.place = {place[0], place[1] - actors::FeetBelow(), place[2]};
+    if (std::exchange(g_feet_of, player) != player) g_feet_looks = 0;
+    if (g_feet_looks < kFeetLooks) {
+      const float up = game::MiddleOverFeet(player);
+      if (up > 0) g_feet_below += (up - g_feet_below) / static_cast<float>(++g_feet_looks);
+    }
+    body.place = {place[0], place[1] - g_feet_below, place[2]};
     body.jumping = game::Jumping(player);
     body.climbing = game::Climbing(player);   // a climb or a vault (core/climbs.h)
   }

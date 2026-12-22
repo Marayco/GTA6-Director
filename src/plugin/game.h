@@ -58,6 +58,9 @@ void PutOrigin(const Entity& entity, const float position[3], float heading);
 // Asks the game to load the ground and buildings' collision there (REQUEST_COLLISION_AT_COORD, as Kerosene's teleport
 // does): a ped or vehicle asked for far from the camera waits for it (a car 140 m away took 33 s, 2026-12-17).
 void LoadCollisionAt(const float place[3]);
+// How far a person's middle (Where) is above their feet, from the ground under them; 0 when they are not on their feet, or
+// stand over an edge.
+float MiddleOverFeet(const Entity& ped);
 // Moves an entity's origin there, its heading and what it is doing left as they are (a walker kept on its plan).
 void Shift(const Entity& entity, const float origin[3], bool keep_motion = false);
 // Turns it to face `heading` (radians) where it stands.

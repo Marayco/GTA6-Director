@@ -30,6 +30,7 @@ struct Play {
   float rate = 1.0f;      // of the world's time; 0 holds that moment
   float blend_in = kClipBlendIn;
   float feet[3] = {};     // the mark, the director's space
+  float feet_below = 1.0f;   // how far the ped's middle is above its feet (actors::Actor::feet_below)
   float heading = 0;      // radians, the director's
   // Played where the ped is, not from the mark: a ped fastened to a vehicle (core/car_perch.h), which an anchored
   // clip would pull off it. And over and over (a pose held for as long as the actor is there).
@@ -38,6 +39,7 @@ struct Play {
   // Layered on the upper body only (secondary scripted anim task + upper-body bone mask), so a walking or seated
   // actor keeps moving / stays seated while performing the clip.
   bool upper_body = false;
+  bool held = false;      // its body held fast where it is, as everyone who stands on a mark is: nothing pushes it off
 };
 // Plays it on the ped from that moment, its start at the mark facing the heading (or where it is). On the script
 // thread.

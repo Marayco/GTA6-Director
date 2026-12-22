@@ -466,6 +466,15 @@ bool OnItsFeet(const Entity& ped) {
          !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && Call(id::kIsPedOnFoot, Args().E(ped)).Bool();
 }
 
+float MiddleOverFeet(const Entity& ped) {
+  float at[3] = {}, hit[3] = {};
+  if (!OnItsFeet(ped) || !Where(ped, at, nullptr)) return 0;
+  const float down[3] = {at[0], at[1] - 2.0f, at[2]};
+  if (!Probe(at, down, hit, ped, kProbeStanding)) return 0;
+  const float up = at[1] - hit[1];
+  return up > 0.85f && up < 1.15f ? up : 0;   // more or less is a step or a kerb's edge under them
+}
+
 bool Climbing(const Entity& ped) {
   return ped.valid() && (Call(id::kIsPedClimbing, Args().E(ped)).Bool() || Call(id::kIsPedVaulting, Args().E(ped)).Bool());
 }

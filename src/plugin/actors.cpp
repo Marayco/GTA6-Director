@@ -21,11 +21,6 @@ constexpr uint64_t kSetPedKeepTask = 0xF043FD1068E2C789ull;
 constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;
 constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 
-// A ped is put by its feet (SET_ENTITY_COORDS) and read by its middle (GET_ENTITY_COORDS), which
-// is about a metre higher: 1.027 m on the two story models measured on build 1.0.2.1 (2026-12-15).
-// Measured again on every ped made, a few frames after it was put on its mark.
-constexpr float kFeetGuess = 1.027f;
-constexpr int kMeasureAfter = 4;   // frames after a put
 // A put this much higher or lower than where the ped stood is counted (HeightChanges): the game brings the drawn body
 // to a new height over the world's time, so while the world stands it is drawn at the old one.
 constexpr float kHeightChange = 0.03f;
@@ -57,27 +52,21 @@ std::vector<Making> g_outcomes;        // the ended asks, by `ask`, until Outcom
 uint64_t g_asked = 0;
 Making g_making;
 uint64_t g_ids = 0;
-float g_feet = kFeetGuess;
 int g_frame = 0;
 uint64_t g_height_changes = 0;
 
-// Frames since each actor was last put on its mark, by its id (for the measuring).
-struct Put {
-  uint64_t id = 0;
-  int frame = 0;
-};
-std::vector<Put> g_puts;
-
-void PutOnMark(const Actor& actor) {
+void PutOnMark(Actor& actor) {
   game::Put(actor.ped, actor.mark, actor.heading);
-  game::Freeze(actor.ped, true);
-  for (Put& put : g_puts) {
-    if (put.id == actor.id) {
-      put.frame = g_frame;
-      return;
-    }
+  // It is put by its feet (SET_ENTITY_COORDS) and read by its middle (GET_ENTITY_COORDS): the game says at once how far
+  // that is above them. One height for all, the last ped's put, had every other body's feet up to 11 cm off (2026-12-22).
+  float at[3] = {};
+  if (game::Where(actor.ped, at, nullptr)) {
+    const float up = at[1] - actor.mark[1];
+    if (up > 0.4f && up < 1.6f) actor.feet_below = up;
   }
-  g_puts.push_back({actor.id, g_frame});
+  game::Freeze(actor.ped, true);
+  ++actor.puts;
+  actor.going = false;
 }
 
 // An ask has ended (with g_mutex held): its outcome is kept for Outcome, and is the last one State gives.
@@ -191,12 +180,6 @@ void Step(float) {
         natives::Entity ped = actor.ped;
         if (game::Exists(ped)) game::DeletePed(&ped);
         log::Line("actors: actor %llu is out of the game", static_cast<unsigned long long>(actor.id));
-        for (size_t p = 0; p < g_puts.size(); ++p) {
-          if (g_puts[p].id == actor.id) {
-            g_puts.erase(g_puts.begin() + static_cast<ptrdiff_t>(p));
-            break;
-          }
-        }
         g_cast.erase(g_cast.begin() + static_cast<ptrdiff_t>(i));
       }
       break;
@@ -209,16 +192,8 @@ void Step(float) {
     if (!actor.there) continue;
     float at[3];
     if (game::Where(actor.ped, at, nullptr)) {
-      for (const Put& put : g_puts) {
-        // Standing on its mark, a few frames after it was put there: how high its middle is.
-        const float up = at[1] - actor.mark[1];
-        if (put.id == actor.id && g_frame - put.frame == kMeasureAfter && std::fabs(at[0] - actor.mark[0]) < 0.05f &&
-            std::fabs(at[2] - actor.mark[2]) < 0.05f && up > 0.4f && up < 1.6f) {
-          g_feet = up;
-        }
-      }
       actor.position[0] = at[0];
-      actor.position[1] = at[1] - g_feet;
+      actor.position[1] = at[1] - actor.feet_below;
       actor.position[2] = at[2];
     }
   }
@@ -306,6 +281,7 @@ bool Move(uint64_t id, const float place[3], float heading) {
     if (actor.id != id) continue;
     for (int i = 0; i < 3; ++i) actor.mark[i] = place[i];
     actor.heading = heading;
+    actor.going = true;
     g_orders.push_back({Order::kMove, id});
     return true;
   }
@@ -359,7 +335,6 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         }
         if (!g_cast.empty()) log::Line("actors: %zu peds taken out of the game", g_cast.size());
         g_cast.clear();
-        g_puts.clear();
         g_orders.clear();
       },
       script_tick::kLeavingWaitMs, &error);
@@ -375,11 +350,6 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
     left->push_back(one);
   }
   log::Line("actors: the cast stays in the game (%zu peds, for the next plugin to take out): %s", g_cast.size(), error.c_str());
-}
-
-float FeetBelow() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return g_feet;
 }
 
 uint64_t HeightChanges() {

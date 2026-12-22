@@ -125,9 +125,9 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
   ask.phase = static_cast<float>(play.phase);
   ask.rate = play.rate;
   ask.blend_in = play.blend_in;
-  // Its start at the mark: the body's origin is the feet's height and the ped's middle over it (actors::FeetBelow),
+  // Its start at the mark: the body's origin is the feet's height and the ped's middle over it,
   // turned to the mark's heading (the game's heading in degrees is the director's in radians, the same way round).
-  const float origin[3] = {play.feet[0], play.feet[1] + actors::FeetBelow(), play.feet[2]};
+  const float origin[3] = {play.feet[0], play.feet[1] + play.feet_below, play.feet[2]};
   const natives::Vec3 at = game::ToGame(origin);
   ask.anchored = !play.where_it_is && !play.upper_body;
   if (ask.anchored) {
@@ -143,7 +143,7 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
     ask.filter = clip_player::kUpperBodyFilter;
     ask.blend_out = clip_player::kUpperBodyBlendOut;
   } else {
-    game::Freeze(ped, false);   // frozen, it plays nothing
+    game::Freeze(ped, play.held);
   }
   return clip_player::Play(ped, ask, why);
 }

@@ -16,6 +16,9 @@
 
 namespace gta6d::actors {
 
+// How far a grown person's middle is above their feet, about: a body not measured.
+inline constexpr float kMiddleOverFeet = 1.0f;
+
 struct Actor {
   uint64_t id = 0;            // the director's own number for it, never used twice
   std::string model;          // the model's name, such as "cs_abel"
@@ -23,9 +26,14 @@ struct Actor {
   float mark[3] = {};         // where the director keeps it, at the feet
   float heading = 0;
   float position[3] = {};     // where the game has it now, at the feet
+  // How far its middle, which is where the game says a ped is, is above its feet: its own body's (0.945 to 1.055 m on
+  // the peds of two films, 2026-12-22), read as it is put on its mark.
+  float feet_below = kMiddleOverFeet;
   bool visible = true;
   bool ghost = false;         // out of the scene (SetGhost)
   bool there = false;         // the game still has it
+  uint32_t puts = 0;          // how often it was put on its mark, which ends where a clip had it
+  bool going = false;         // a new mark it is put on in the next step
 };
 
 // How the last ask went (State), or one ask (Outcome).
@@ -69,9 +77,6 @@ bool Remove(uint64_t id);
 // Takes every ped out, on the script thread, waiting for it (the plugin is leaving). Those it could not take
 // out (the game's scripts stood) are added to `left`, for the next plugin (core/left_behind.h).
 void RemoveAllNow(std::vector<LeftEntity>* left);
-
-// How far a ped's own place (its middle) is above its feet, as measured on the last ped made.
-float FeetBelow();
 
 // How many puts have taken a ped to another height (more than 3 cm up or down from where it stood). The game brings
 // the drawn body there over the world's time: while the world stands the director lets it run a moment.

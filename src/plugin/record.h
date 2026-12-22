@@ -47,6 +47,7 @@ struct Other {
   uint64_t model = 0;
   uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
   natives::Entity driver_entity;
+  float feet_below = 0;  // a person's: how far their middle is above their feet
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<OtherSample> samples;

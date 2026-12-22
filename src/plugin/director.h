@@ -159,6 +159,9 @@ float RevealSeconds();
 // film idle run|stand: whether the world runs while the film stands (core/world_time.h; it stands by default).
 void SetIdleWorldRuns(bool runs);
 bool IdleWorldRuns();
+// film stands on|off: whether who only stands does so by the film's time (core/standing.h; on), or as the game has it.
+void SetStandsByTheFilm(bool on);
+bool StandsByTheFilm();
 // Whether the world's time stood at the last tick, and how much of it the director has let run (milliseconds).
 bool WorldStoodLast();
 double WorldMs();

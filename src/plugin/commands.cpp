@@ -1148,10 +1148,29 @@ std::string ActorsReply() {
 std::string ActorCommand(const Tokens& t) {
   const std::string usage = "usage: actor list | actor make <model> [<x> <y> <z> [heading]] | "
                             "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id> | "
-                            "actor give <id>|me <item> [keep|swap|store] | actor memory <id>";
+                            "actor give <id>|me <item> [keep|swap|store] | actor memory <id> | actor heights";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return ActorsReply();
+  if (t[1] == "heights" && t.size() == 2) {   // how high each one's middle is over the ground under it
+    std::string list = "[";
+    if (!script_tick::Run(
+            [&] {
+              for (const actors::Actor& actor : actors::List()) {
+                float at[3], hit[3];
+                if (!actor.there || !game::Where(actor.ped, at, nullptr)) continue;
+                const float to[3] = {at[0], at[1] - 3.0f, at[2]};
+                if (!game::Probe(at, to, hit, actor.ped, game::kProbeStanding)) continue;
+                if (list.size() > 1) list.push_back(',');
+                list += Reply().U64("id", actor.id).Str("model", actor.model).Raw("mark", Number(actor.mark[1])).Raw("ground", Number(hit[1]))
+                            .Raw("feet_below", Number(actor.feet_below)).Raw("over_ground", Number(at[1] - hit[1])).Done();
+              }
+            },
+            kTickWaitMs, &error)) {
+      return protocol::Error(error);
+    }
+    return Reply().Bool("ok", true).Raw("actors", list + "]").Done();
+  }
   if (t[1] == "memory" && t.size() == 3) {   // where the game keeps it, to read with `r`
     uint64_t id = 0, object = 0, meta = 0;
     actors::Actor actor;
@@ -2042,6 +2061,7 @@ std::string FilmReply() {
       .Raw("frozen_at", Number(s.frozen_at))
       .Raw("reveal_s", Number(director::RevealSeconds()))
       .Bool("idle_runs", director::IdleWorldRuns())
+      .Bool("stands", director::StandsByTheFilm())
       .Bool("world_stands", director::WorldStoodLast())
       .Raw("world_ms", Number(director::WorldMs()))
       .Bool("held", s.held)
@@ -2258,6 +2278,9 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "idle" && t.size() == 3 && (t[2] == "run" || t[2] == "stand")) {
     // film idle run|stand: the world runs, or stands, while the film does not play (core/world_time.h)
     director::SetIdleWorldRuns(t[2] == "run");
+  } else if (verb == "stands" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    // film stands on|off: who only stands does so by the film's time (core/standing.h), or as the game has it
+    director::SetStandsByTheFilm(t[2] == "on");
   } else if (verb == "speed" && t.size() == 3 && ParseNumber(t[2], &value)) {
     if (!director::SetSpeed(value, &error)) return protocol::Error(error);
   } else if (verb == "look" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
@@ -3132,7 +3155,7 @@ std::string AnimCommand(const Tokens& t) {
         // anchor <metres over the origin> <degrees added to the heading>: the clip starts at the actor's mark
         const float up = static_cast<float>(std::atof(t[i + 1].c_str()));
         const float turn = static_cast<float>(std::atof(t[i + 2].c_str()));
-        const float feet[3] = {found.mark[0], found.mark[1] + actors::FeetBelow() + up, found.mark[2]};
+        const float feet[3] = {found.mark[0], found.mark[1] + found.feet_below + up, found.mark[2]};
         const natives::Vec3 at = game::ToGame(feet);
         const float rot = found.heading * 57.2957795f + turn;
         const float zero = 0.0f;
@@ -3148,7 +3171,7 @@ std::string AnimCommand(const Tokens& t) {
         float place[3];
         if (!ParseFloats(t, i + 1, place, 3)) return protocol::Error(usage);
         ask.anchored = true;
-        place[1] += actors::FeetBelow();
+        place[1] += found.feet_below;
         const natives::Vec3 at = game::ToGame(place);
         ask.place[0] = at.x;
         ask.place[1] = at.y;
