@@ -576,6 +576,12 @@ class Host {
   // soldiers): how the editor knows where the floor is. False when it meets nothing or the host
   // cannot tell; the editor then guesses from where the soldiers stand.
   virtual bool Ground(const float from[3], const float to[3], float hit[3]) const { return false; }
+  // The same for what is only drawn, asked every frame: what is known of it now, no longer ago than fresh_ms, without
+  // waiting for the level. While `known` is false it was asked for, and is known a frame or two later.
+  virtual bool GroundSoon(const float from[3], const float to[3], double fresh_ms, float hit[3], bool* known) const {
+    *known = true;
+    return Ground(from, to, hit);
+  }
   // A soldier of the film's own: a new one, made by the game with its feet at place, turned to
   // heading (radians), rather than one of the level's taken over. kind is one of SoldierKinds,
   // or 0 for the level's ordinary soldier; grounded says place is on the ground the host told
@@ -1470,9 +1476,17 @@ class DirectorUi {
   Drive drawn_drive_;                  // that drive as the tool last saw it
   uint64_t drive_revision_ = 0;        // the film's revision when the tool last wrote it
   float drive_height_ = 30.0f;         // a flight's new points are this far over the ground
-  // Only for drawing overlays. Picking, dragging and baking still query live terrain.
-  std::map<std::array<float, 4>, float> drive_shadow_heights_;
-  std::map<WalkPoint, float> actor_ring_heights_;
+  // The ground under what is drawn in the picture (an actor's ring, a flight's shadow), by its place and what it is: as last
+  // told, asked again every kGroundAnew seconds while the film stands. The drawing never waits for it (Host::GroundSoon);
+  // picking, dragging and baking still ask the ground themselves.
+  struct DrawnGround {
+    float height = 0;
+    bool known = false;
+    double told = 0, used = 0;   // ImGui's seconds
+  };
+  std::map<std::array<float, 4>, DrawnGround> drawn_ground_;
+  double drawn_ground_swept_ = 0;
+  float GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise);
   // Cached drive spline polylines per (item_id, drive_index), rebuilt only when the film changes.
   struct CachedDriveCurve {
     int item = 0;
@@ -1487,10 +1501,6 @@ class DirectorUi {
   uint64_t drive_curve_rev_ = 0;
   int drive_curve_shot_ = -1;
   int drive_curve_fps_ = 0;
-  uint64_t overlay_document_ = 0;
-  uint64_t overlay_revision_ = 0;
-  int overlay_shot_ = -1;
-  double overlay_sample_time_ = -1.0;
   int drive_item_ = 0;                 // the drive picked: its vehicle, the drive, and a point of it (-1 none)
   int drive_index_ = -1;
   int drive_point_ = -1;

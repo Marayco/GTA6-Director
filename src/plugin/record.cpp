@@ -158,8 +158,7 @@ void Protect(const game::Entity& player) {
 
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
-  // Where everyone is now is where the last frame left them: this one's step is counted already and not yet made.
-  const double now = Seconds() - game_clock::Frame().frame;
+  const double now = Seconds();
   BodySample body;
   body.seconds = now;
   float place[3] = {};

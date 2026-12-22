@@ -514,6 +514,8 @@ class Document {
   double ToThaw(double seconds) const;
   // The film's seconds until the shot's scene next comes to a stand in a freeze; below 0 when it does not.
   double ToFreeze() const;
+  // The same, or until it comes to its end, whichever is first: its world stands there too. Below 0 when it goes round.
+  double ToAStand() const;
   // Paused just now, on by the step its world still makes: the game had been told to go before the pause was pressed.
   void RunOn(double seconds);
   // Workspace loop range: when set (`first >= 0 && last > first`), plain playback reaching `last`
@@ -605,6 +607,7 @@ class Document {
   bool cinematic_ = false;
   int stop_at_ = -1;         // PlayRange's last frame; -1: the shot's
   int loop_in_ = -1;         // workspace In frame for auto-loop; -1: disabled
+  bool GoesRound(int* from, int* to) const;
   int loop_out_ = -1;        // workspace Out frame for auto-loop; -1: disabled
   float speed_ = 1.0f;
   double frozen_at_ = -1.0;  // the moment the Freeze holds the scene at; negative: none

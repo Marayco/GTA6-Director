@@ -35,6 +35,7 @@ struct Vehicle {
   float floor = 0;            // how far its origin is over its box's floor; 0 when the game did not say
   bool settled = false;       // it is held now (not falling onto its mark)
   bool landed = false;        // it came to rest on its wheels there; false: it was stood there exactly
+  bool hung = false;          // it could not fall there (the world stood, or the camera was far): stood there till it can
   bool visible = true;
   bool engine = false;        // its engine runs
   bool there = false;         // the game still has it
@@ -71,6 +72,11 @@ const std::vector<VehicleKind>& Kinds();
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error,
           bool ghost = false, const std::vector<VehiclePart>& look = {});
 Making State();
+// Whether one near the camera was let go to fall onto its mark and is not down yet: with the world standing, a film has to
+// run it until then.
+bool Falling();
+// On the script thread: those that hung are let go again where they can fall now.
+void LetFall();
 std::vector<Vehicle> List();
 bool Find(uint64_t id, Vehicle* out);
 // Whether this entity of the game's is one of the director's vehicles.
@@ -111,16 +117,13 @@ bool SetGhost(uint64_t id, bool gone);
 // heading turns (radians a second).
 struct Going {
   double scene_seconds = 0;
-  // Where the drive has it as the game's frame begins, which is where it should be now: its physics move it after the
-  // scripts, by `velocity` for the world's seconds of the frame, to `place` and `turn` (core/drive_plan.h StepAlong).
-  float from[3] = {};
-  float from_turn[3] = {};
-  WheelSample wheels{};
-  bool burnout = false;
+  // Where the drive has it now, and the speeds that take it through the game's next frame (core/drive_plan.h StepAlong).
   float place[3] = {};
   float turn[3] = {};
   float velocity[3] = {};
   float spin = 0;
+  WheelSample wheels{};
+  bool burnout = false;
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the
   // speed that takes it there and left to the game's physics, so its wheels turn and its springs work.
   bool moving = false;
@@ -128,8 +131,6 @@ struct Going {
   // sets off, between two drives, after its end) lets the vehicle arrive and then holds it, as when the
   // film stands: left to the game there it comes to rest, and a vehicle at rest takes no velocity.
   bool rolling = false;
-  // Told a frame ahead: this frame of the game makes no step, the next one makes the one that is told here.
-  bool coming = false;
   // The world stands while the film runs: a video's picture is made (core/exact_step.h). It is put exactly where the
   // drive has it, and left to go.
   bool shown = false;
@@ -178,9 +179,19 @@ struct Driven {
   float worst = 0;      // the most that was while it moved, since the drive began
   float speed = 0;      // metres a second along the ground, measured from its places
   int placed = 0;       // ticks it was put along its drive since the drive began (the game took no speed from it)
-  int shown_put = 0;    // pictures of a video it was put on its drive for (the game's physics had left it a little off)
+  bool left = false;    // the game leaves it standing: it was put along its drive in the last tick
+  int shown_put = 0;    // pictures it was put on its drive for, on its way (the game's physics had left it a little off)
+  // The last tick of the film's it was put anywhere in, as game_clock::Ticks counts, and where: the picture made then has it
+  // there.
+  uint64_t put_tick = 0;
+  float put[3] = {0, 0, 0};
+  float put_heading = 0;
 };
 Driven DriveOf(uint64_t id);
+// Takes the vehicles that are on drives along, for this tick: by the director once it has said where they go, before its camera:
+// one that is put on its drive takes who is in it along at once, and a camera on their eyes is where they are only after that. In
+// a tick the film was left out of it is a step of its own.
+void DriveOnNow();
 // Writes the last ticks of the drives into the log, one line each (what was done, how far off, the
 // drive's speed, the game's speed before and after), and forgets them. How many there were.
 int LogTheTrace();

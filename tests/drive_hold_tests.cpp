@@ -3,6 +3,7 @@
 
 #include "check.h"
 #include "core/drive_hold.h"
+#include "core/vehicle_fall.h"
 
 using namespace gta6d;
 
@@ -114,18 +115,32 @@ void TestAVehicleTheGameLeavesStandingIsPutAlongItsDrive() {
   // In the game's physics it has the speed it was given: taken along by speed, its wheels turning.
   tick.stands = false;
   CHECK(DriveHoldOf(tick).what == DriveHold::Along);
-  // A drive that has only just set off is as slow as that itself: nothing is wrong yet.
-  tick.stands = true;
-  tick.drive_speed = 0.2f;
-  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
   // Where the drive has it already: no need to put it.
-  tick.drive_speed = 6.0f;
-  tick.across = 0.01f;
+  tick.stands = true;
+  tick.across = 0.001f;
   CHECK(DriveHoldOf(tick).what == DriveHold::Along);
   // And a drive that stands is the other rules' matter.
   DriveTick standing = Playing(false, true, 0.01f);
   standing.stands = true;
   CHECK(DriveHoldOf(standing).what == DriveHold::HoldAsIs);
+}
+
+// In the game, 2026-12-22: under a recorded burnout, which creeps and turns on the spot, a car the game left standing fell
+// 27 cm and 6 degrees behind, for the drive was never fast enough to have it put. It is moved along over the ground from the
+// first millimetres, by its place or by the way it faces, and keeps the height and the lean it stands with.
+void TestACarThatCreepsAndStandsIsMovedAlong() {
+  DriveTick tick = Playing(true, true, 0.01f);
+  tick.stands = true;
+  tick.drive_speed = 0.1f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Nudge);
+  tick.across = 0.001f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
+  tick.turned = -0.01f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Nudge);
+  // One that takes its speed is the game's, however slow the drive.
+  tick.stands = false;
+  tick.across = 0.03f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Along);
 }
 
 // In the game, 2026-12-16: a Como on the river, its drive going 6 m/s, was at 0.1 to 0.4 m/s a tick after it
@@ -173,20 +188,166 @@ void TestWhatAVehicleIsTold() {
   CHECK(gained < 0 && gained >= -0.2f);
 }
 
-// A frame the film could not be asked in: on at the speed it had, whole turns taken off its heading.
+// A frame the film could not be asked in: on at the speed it had, round its bend, whole turns taken off its heading.
 void TestADriveGoesOnThroughAFrameWithoutTheFilm() {
   float place[3] = {1, 2, 3}, heading = 3.1f;
-  const float velocity[3] = {10, 0, -20};
-  DriveGoesOn(place, &heading, velocity, 1.0f, 0.1f);
+  float velocity[3] = {10, 0, -20};
+  DriveGoesOn(place, &heading, velocity, 0, 0.1f);
   CHECK_NEAR(place[0], 2, 1e-6);
   CHECK_NEAR(place[1], 2, 1e-6);
   CHECK_NEAR(place[2], 1, 1e-6);
-  CHECK_NEAR(heading, 3.2 - 6.28318531, 1e-5);
+  CHECK_NEAR(heading, 3.1, 1e-6);
+  CHECK(velocity[0] == 10 && velocity[2] == -20);
+  // Round a circle of 10 m, nose first, half a turn in 40 frames: at its other side, going back.
+  float at[3] = {0, 0, 0}, faces = 0, goes[3] = {0, 1, -10};
+  for (int i = 0; i < 40; ++i) DriveGoesOn(at, &faces, goes, 1.0f, 3.14159265f / 40);
+  CHECK_NEAR(at[0], -20, 0.02);
+  CHECK_NEAR(at[1], 3.14159265, 1e-4);
+  CHECK_NEAR(at[2], 0, 0.02);
+  CHECK_NEAR(goes[0], 0, 1e-3);
+  CHECK_NEAR(goes[2], 10, 1e-3);
+  CHECK_NEAR(std::fabs(faces), 3.14159265, 1e-4);
+  float round[3] = {0, 0, 0}, nose = 0.4f, speed[3] = {-10 * std::sin(0.4f), 0, -10 * std::cos(0.4f)};
+  DriveGoesOn(round, &nose, speed, 0.7f, 0.5f);
+  CHECK_NEAR(speed[0], -10 * std::sin(nose), 1e-4);   // it goes where its nose points, as before
+  CHECK_NEAR(speed[2], -10 * std::cos(nose), 1e-4);
+}
+
+// The game's tyres take part of what a vehicle is told: up to so many metres a second and radians a second, in the
+// direction it goes (all of a speed under that).
+void TyresTake(float velocity[2], float* spin, float speed, float turn) {
+  const float goes = std::hypot(velocity[0], velocity[1]);
+  for (int i = 0; i < 2 && goes > 0; ++i) velocity[i] *= std::fmax(0.0f, 1 - speed / goes);
+  *spin -= std::copysign(std::fmin(std::fabs(*spin), turn), *spin);
+}
+
+// Measured on a recorded drift, 2026-12-22: 7 cm off its drive for as long as it went round, and 2.7 degrees.
+void TestWhatTheTyresTakeIsMadeGood() {
+  for (const bool learns : {false, true}) {
+    // Round a circle of 3 m at 1.2 m/s, its nose 40 degrees into it.
+    float at[3] = {3, 0, 0}, heading = 0.7f, most = 0, most_turn = 0;
+    DriveLoss loss;
+    for (int i = 0; i < 300; ++i) {
+      const float dt = i % 7 == 3 ? 1.0f / 15 : 1.0f / 30, t = static_cast<float>(i) / 30, next = 1.0f / 30, round = -0.4f;
+      static float now = 0;
+      if (i == 0) now = 0;
+      const float a = round * now, b = round * (now + next);
+      const float place[3] = {3 * std::cos(a), 0, -3 * std::sin(a)}, turn[3] = {0, 0, std::remainder(0.7f + a, 6.28318531f)};
+      const float velocity[3] = {(3 * std::cos(b) - place[0]) / next, 0, (-3 * std::sin(b) - place[2]) / next};
+      if (t > 3) most = std::fmax(most, std::hypot(at[0] - place[0], at[2] - place[2]));
+      if (t > 3) most_turn = std::fmax(most_turn, std::fabs(std::remainder(heading - turn[2], 6.28318531f)));
+      const float turns[3] = {0, 0, heading};
+      DriveTold told = DriveTell(at, turns, place, turn, velocity, round);
+      if (learns) {
+        loss.AddTo(&told, heading);
+        loss.Told(told, at, heading);
+      }
+      float made[2] = {told.velocity[0], told.velocity[2]}, spin = told.spin[2];
+      TyresTake(made, &spin, 0.6f, 0.28f);
+      at[0] += made[0] * dt;
+      at[2] += made[1] * dt;
+      heading = std::remainder(heading + spin * dt, 6.28318531f);
+      loss.Learn(at, heading, dt);
+      now += dt;
+    }
+    if (learns) CHECK(most < 0.01f && most_turn < 0.01f);
+    else CHECK(most > 0.06f && most_turn > 0.04f);
+  }
+  // Against a wall it is told no more than so much on top, and nothing once it was put elsewhere.
+  DriveLoss loss;
+  DriveTold told;
+  told.velocity[2] = -8;
+  told.spin[2] = 4;
+  const float at[3] = {0, 0, 0};
+  for (int i = 0; i < 100; ++i) {
+    loss.Told(told, at, 0);
+    loss.Learn(at, 0, 0.033f);
+  }
+  DriveTold more;
+  loss.AddTo(&more, 0);
+  CHECK_NEAR(more.velocity[2], -DriveLoss::kMostSpeed, 1e-4);
+  CHECK_NEAR(more.velocity[0], 0, 1e-4);
+  CHECK_NEAR(more.spin[2], DriveLoss::kMostSpin, 1e-4);
+  // Turned a quarter to its left, the same loss is along its nose there.
+  DriveTold turned;
+  loss.AddTo(&turned, 1.57079633f);
+  CHECK_NEAR(turned.velocity[0], -DriveLoss::kMostSpeed, 1e-4);
+  CHECK_NEAR(turned.velocity[2], 0, 1e-4);
+  loss.Forget();
+  DriveTold none;
+  loss.AddTo(&none, 0);
+  CHECK(none.velocity[2] == 0 && none.spin[2] == 0);
+  // A film at a tenth of its speed, 3 ms a tick: learnt from a few of them together, and as much.
+  DriveLoss slow;
+  float goes[3] = {-7086, 0, 6250};
+  for (int i = 0; i < 200; ++i) {
+    slow.Told(told, goes, 0);
+    goes[2] += (told.velocity[2] + 0.6f) * 0.0033f;
+    slow.Learn(goes, 0, 0.0033f);
+  }
+  DriveTold slowly;
+  slow.AddTo(&slowly, 0);
+  CHECK_NEAR(slowly.velocity[2], -0.6, 0.1);
+  // Put in the middle of them: that way was none of its own.
+  slow.Told(told, goes, 0);
+  goes[2] += (told.velocity[2] + 0.6f) * 0.0033f;
+  slow.Learn(goes, 0, 0.0033f);
+  goes[2] += 0.1f;
+  slow.Put();
+  slow.Told(told, goes, 0);
+  for (int i = 0; i < 4; ++i) {
+    goes[2] += (told.velocity[2] + 0.6f) * 0.0033f;
+    slow.Learn(goes, 0, 0.0033f);
+    slow.Told(told, goes, 0);
+  }
+  DriveTold as_before;
+  slow.AddTo(&as_before, 0);
+  CHECK_NEAR(as_before.velocity[2], -0.6, 0.1);
+  // The world stood: nothing is learnt from a vehicle that did not go.
+  loss.Told(told, at, 0);
+  loss.Learn(at, 0, 1e-6f);
+  loss.AddTo(&none, 0);
+  CHECK(none.velocity[2] == 0);
+}
+
+// As the Emerus came down on 2026-12-22, a tick a 30th of a second: it hung for 0.8 s, fell 15 cm, went 6 cm into its
+// springs and rocked. It was held in the middle of that.
+void TestACarIsDownOnceItStandsStill() {
+  constexpr float kTick = 1.0f / 30;
+  const auto height = [](float seconds) {
+    if (seconds < 0.8f) return 0.4462f;
+    const float since = seconds - 0.8f;
+    const float fallen = 0.4462f - 4.9f * since * since;
+    const float rests = 0.27f, rocks = 0.045f * std::exp(-3.0f * (since - 0.18f)) * std::cos(12.0f * (since - 0.18f));
+    return since < 0.18f ? fallen : rests + rocks;
+  };
+  VehicleFall fall;
+  fall.Begin(0.4462f);
+  float at = 0;
+  while (!fall.Over() && at < 10) {
+    fall.Tick(1e-6, 0.4462f);   // a tick in which the world stands says nothing
+    at += kTick;
+    fall.Tick(kTick, height(at));
+  }
+  CHECK(fall.fell() && at > 1.8f && at < VehicleFall::kLongest);
+  CHECK_NEAR(height(at), 0.27, 0.001);
+  // One the game does not let fall, however often it is asked while the world stands.
+  fall.Begin(0.4462f);
+  for (int i = 0; i < 1000; ++i) fall.Tick(1e-6, 0.4462f);
+  CHECK(!fall.Over());
+  for (int i = 0; i < 46; ++i) fall.Tick(kTick, 0.4462f);
+  CHECK(fall.Over() && !fall.fell());
+  // On the waves it never stands still: taken after a while.
+  fall.Begin(1.0f);
+  for (int i = 0; i < 121; ++i) fall.Tick(kTick, 0.1f * std::sin(static_cast<float>(i) * 0.2f));
+  CHECK(fall.Over() && fall.fell());
 }
 
 }  // namespace
 
 int main() {
+  TestACarIsDownOnceItStandsStill();
+  TestWhatTheTyresTakeIsMadeGood();
   TestAPausedVehicleGoesOnFromWhereItIsHeld();
   TestWhatAVehicleIsTold();
   TestADriveGoesOnThroughAFrameWithoutTheFilm();
@@ -197,6 +358,7 @@ int main() {
   TestTheHeightItCameToRestAtIsKept();
   TestAFilmStoppedInADriveHoldsTheVehicle();
   TestADriveRollsWhenItHasSpeedOrTurn();
+  TestACarThatCreepsAndStandsIsMovedAlong();
   TestAVehicleTheGameLeavesStandingIsPutAlongItsDrive();
   return test::Finish("drive_hold_tests");
 }

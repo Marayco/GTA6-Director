@@ -3,8 +3,9 @@
 // How far each of a film's people, vehicles and clips is from where the film has it, tick by tick (`sync` command):
 // measured in the game what tests/sync_tests.cpp measures of a game that is played.
 //
-// A tick is looked at as it begins, before anything is told or put: the game has just moved everything by the last
-// frame's step, and that is what its picture showed.
+// The camera and the clips are looked at as a tick begins, before anything is told or put: the game has just moved everything
+// by the last frame's step. People on foot and vehicles are looked at as it ends, once those the step left off are put where the
+// film has them: the picture shows them there.
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +29,7 @@ struct SyncRow {
   float place[3] = {};     // where the game has it
   float heading = 0;       // degrees
   float metres = 0;        // off, over the ground
-  float degrees = 0;
+  float degrees = 0;       // someone on foot is turned no faster than core/game_walk.h kTurnsWithThePlan: told, not held to the limit
   float clip_ms = 0;       // of the clip
   float points[9] = {};    // the left hand, the right hand and the pelvis, in the world: the pose
   bool posed = false;
@@ -64,7 +65,8 @@ class SyncWatch {
     off.degrees = std::max(off.degrees, row.degrees);
     off.clip_ms = std::max(off.clip_ms, row.clip_ms);
     off.sum += row.metres;
-    if (row.metres > kSyncMetres || row.degrees > kSyncDegrees || row.clip_ms > kSyncClipMs) ++off.over;
+    const bool on_foot = row.kind == 'w' || row.kind == 'p';
+    if (row.metres > kSyncMetres || (!on_foot && row.degrees > kSyncDegrees) || row.clip_ms > kSyncClipMs) ++off.over;
     if (rows_.size() < kMost) rows_.push_back(row);
   }
   size_t rows() const { return rows_.size(); }

@@ -3,11 +3,11 @@
 // The film went by the clock on the wall and the game
 // by its own timer, which counts no more than a fifteenth of a second a frame: so each slow frame left everything
 // behind the film. Here the game is played as its timer's code has it (GameStepOf): steady, slow and uneven frames, a
-// single long one, frames the director has no tick in; and the director as its tick goes (plugin/director.cpp Tick,
+// single long one, frames the director has no tick in; each counted, then its world moved by it, then its scripts run (as
+// measured in it, core/game_timer.h GameClock); and the director as its tick goes (plugin/director.cpp Tick,
 // plugin/vehicles.cpp TakeAlong). What is off is measured as each frame ends, when the picture is made.
 //
-// The limits, for every one of them: 5 cm (8 on foot, out of a freeze), 1 degree, a sixtieth of a second of a clip. A film played at twice its speed
-// may be off by twice the way: it is as far from its time.
+// The limits, for every one of them, at every speed the film is played at: 5 cm, 1 degree, a sixtieth of a second of a clip.
 
 #include <algorithm>
 #include <array>
@@ -38,7 +38,6 @@ namespace {
 constexpr double kMostMetres = 0.05;
 constexpr double kMostDegrees = 1.0;
 constexpr double kMostClipSeconds = 1.0 / 60;
-constexpr double kMostSetOffMetres = 0.08;   // someone held at a sprint sets off anew: how fast is seen a frame later
 constexpr double kMostFilmMs = 0.1;   // the film's time from the world's
 
 constexpr double kDegrees = 57.29577951308232;
@@ -91,8 +90,10 @@ std::vector<Frames> EveryKind() {
   return all;
 }
 
-// A drive as a recording has one: off from a stand to 16 m/s, through a bend at 8 m/s across, and to a stand.
-std::shared_ptr<DriveTrack> ADrive() {
+// A drive as a recording has one: off from a stand to 16 m/s, through a bend at 8 m/s across, and to a stand. `hit`: it runs
+// into something at kHitAt and is left half its speed.
+constexpr double kHitAt = 8.8;
+std::shared_ptr<DriveTrack> ADrive(bool hit = false) {
   auto track = std::make_shared<DriveTrack>();
   track->fps = kFps;
   double at[2] = {40, -12}, heading = 0.4, speed = 0;
@@ -107,7 +108,7 @@ std::shared_ptr<DriveTrack> ADrive() {
       pose.heading = static_cast<float>(std::remainder(heading, 2 * 3.14159265358979));
       track->poses.push_back(pose);
     }
-    const double push = t < 0.5 ? 0 : t < 4.5 ? 4.0 : t < 9 ? 0 : speed > 0 ? -6.0 : 0;
+    const double push = hit && t >= kHitAt && t < kHitAt + 1.0 / 30 ? -240.0 : t < 0.5 ? 0 : t < 4.5 ? 4.0 : t < 9 ? 0 : speed > 0 ? -6.0 : 0;
     speed = std::max(0.0, speed + push * kPart);
     const double across = t > 4.8 && t < 8.6 ? 8.0 * std::sin((t - 4.8) / 3.8 * 3.14159265358979) : 0;
     if (speed > 1) heading += across / speed * kPart;
@@ -118,13 +119,16 @@ std::shared_ptr<DriveTrack> ADrive() {
 }
 
 struct Off {
-  double film_ms = 0, metres = 0, degrees = 0, clip = 0, walk = 0;
+  double film_ms = 0, metres = 0, degrees = 0, clip = 0, walk = 0, turned = 0;
+  int puts = 0;
   void Most(const Off& other) {
     film_ms = std::max(film_ms, other.film_ms);
     metres = std::max(metres, other.metres);
     degrees = std::max(degrees, other.degrees);
     clip = std::max(clip, other.clip);
     walk = std::max(walk, other.walk);
+    turned = std::max(turned, other.turned);
+    puts = std::max(puts, other.puts);
   }
 };
 
@@ -140,14 +144,25 @@ double TakeMetresAt(double t) {
   return leg(1.0, 6.4, 4.0, t) + leg(5.4, 1.6, 11.0, t);
 }
 
+// And the way they face: they look about as they go, at up to 2 radians a second.
+double TakeHeadingAt(double t) { return 2.6 + 0.9 * std::sin(2.2 * t); }
+
 struct Told {
   float scale = 0, floor = 1e-6f;
 };
 
+// The game's physics move a vehicle by what it was told, `seconds` of the world's: the tyres take 0.6 m/s of it (measured
+// on a recorded drift, 2026-12-22) and part of its spin, and the road shakes it.
+void CarGoes(double car[3], double* heading, const float velocity[3], float spin, double seconds, Uneven* bumps) {
+  const double goes = std::hypot(velocity[0], velocity[2]), kept = goes > 0 ? std::max(0.0, 1 - 0.6 / goes) : 0;
+  for (int i = 0; i < 3; i += 2) car[i] += (velocity[i] * kept + (goes > 0 ? (bumps->Next() - 0.5) * 0.1 : 0)) * seconds;
+  *heading += std::copysign(std::max(0.0, std::fabs(spin) - 0.1), spin) * seconds;
+}
+
 // Plays the film through once and gives the most each thing was off. `pause_at`: the pause is pressed before this frame of
 // the game, and what is off is measured from then on, the film standing. `freezes`: the shot's scene stands twice on the
 // way, in the bend and at a sprint, while the film goes on.
-Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, size_t pause_at = 0, bool freezes = false) {
+Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, size_t pause_at = 0, bool freezes = false, bool hit = false) {
   Film made;
   made.fps = kFps;
   made.shots.resize(1);
@@ -165,7 +180,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   }
   Document doc(made);
   doc.SetSpeed(film_speed);
-  const std::shared_ptr<DriveTrack> track = ADrive();
+  const std::shared_ptr<DriveTrack> track = ADrive(hit);
   constexpr float kClipSeconds = 3.7f;   // a clip of the game's that loops
   constexpr int kSecondClip = 137;       // another begins here, the film under way
 
@@ -176,6 +191,8 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   double car[3] = {track->poses[0].position[0], 1.5, track->poses[0].position[2]}, car_heading = track->poses[0].heading;
   float car_velocity[3] = {}, car_spin = 0;
   double walker = 0, legs = 0, legs_told = 0;   // legs: metres a second
+  double faces = TakeHeadingAt(0);              // which its go-to turns as it likes, up to 25 radians a second
+  float faces_told = static_cast<float>(faces);
   Uneven bumps;
   double phase = 0;
   float clip_rate = 0;
@@ -188,15 +205,12 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   WorldClock world_clock;
   PerformanceTell clip_told;
   DriveStep going;             // the last told
+  DriveLoss loss;
   bool was_taken = false;
   double owed = 0, wall_since = 0;
   HeldMoment held_moment;
   FloorTold floor;
   double played_to = -1;
-  // How fast the walker's own legs go, as walker.cpp Step measures it: from where the last tick saw them and what it
-  // shifted them by.
-  double legs_seen = 0, walker_seen = 0, shifted = 0;
-  bool let_go = false;
   const auto game_plays = [&] { return doc.playing() && !doc.shot().FrozenAt(doc.time()); };
   doc.Play();
   int tick = 0, tells = 0, late = 0;
@@ -204,6 +218,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   double film_began = 0, world_began = 0;
   bool runs = false;
   Off most;
+  int puts = 0;   // times the vehicle was put on its drive on its way
 
   for (size_t f = 0; f < frames.seconds.size(); ++f) {
     const float wall = static_cast<float>(frames.seconds[f]);
@@ -213,6 +228,12 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
     PassFrame(&scaled, step);
     wall_since += wall;
     world_seconds += step;
+    // And it moves its people and vehicles.
+    CarGoes(car, &car_heading, car_velocity, car_spin, step, &bumps);
+    legs += (legs_told - legs) * std::min(1.0, step * 3.0);
+    walker += legs * step;
+    if (told.scale > 0) faces += (bumps.Next() < 0.1 ? 25.0 : 1.5) * (bumps.Next() - 0.5) * 2 * step;
+    phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
     if (pause_at != 0 && f == pause_at) doc.TogglePlay();
     // The scripts run: the director's tick.
     if (floor.TakeBack(static_cast<int64_t>(f))) told.floor = 1e-6f;
@@ -223,14 +244,9 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
       const float seconds = static_cast<float>(std::min(wall_since, 0.25));
       wall_since = 0;
       const bool locked = frames.locked_every != 0 && tick % frames.locked_every == 4;
-      if (let_go) legs_seen = 0;
-      else if (clock.made().world > 1e-4) legs_seen = (walker - walker_seen - shifted) / clock.made().world;
-      walker_seen = walker;
-      shifted = 0;
-      let_go = false;
       const auto take_along = [&](const DriveStep& step_told, bool moves = true) {
-        const float at[3] = {static_cast<float>(car[0]), static_cast<float>(car[1]), static_cast<float>(car[2])};
-        const float turn[3] = {0, 0, static_cast<float>(car_heading)};
+        float at[3] = {static_cast<float>(car[0]), static_cast<float>(car[1]), static_cast<float>(car[2])};
+        float turn[3] = {0, 0, static_cast<float>(car_heading)};
         const VehiclePose& from = by == By::Game ? step_told.from : step_told.to;
         const float from_turn[3] = {0, 0, from.heading};
         DriveTick on;
@@ -240,6 +256,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         on.read = true;
         on.across = std::hypot(at[0] - from.position[0], at[2] - from.position[2]);
         on.drive_speed = std::hypot(step_told.velocity[0], step_told.velocity[2]);
+        if (by == By::Game && was_taken) loss.Learn(at, turn[2], static_cast<float>(clock.last().world));
         const DriveHeld held = DriveHoldOf(on);
         // A pause holds it as it rides: put at the drive's own height and lean it was seen to stand up.
         if (!moves) CHECK(held.what == DriveHold::HoldAsIs || held.what == DriveHold::Stay);
@@ -248,9 +265,26 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
           car_heading = from.heading;
         }
         const bool goes = held.what == DriveHold::Start || held.what == DriveHold::Along || held.what == DriveHold::Arrive;
-        const DriveTold drive = DriveTell(at, turn, from.position, from_turn, step_told.velocity, step_told.spin);
-        for (int i = 0; i < 3; ++i) car_velocity[i] = !goes ? 0 : held.what == DriveHold::Start ? step_told.velocity[i] : drive.velocity[i];
-        car_spin = !goes ? 0 : held.what == DriveHold::Start ? step_told.spin : drive.spin[2];
+        if (by == By::Game && goes && held.what != DriveHold::Start && DriveShownOff(on.across, std::remainder(turn[2] - from.heading, 6.28318531f), false)) {
+          loss.Put();
+          ++puts;
+          car[0] = at[0] = from.position[0];
+          car[2] = at[2] = from.position[2];
+          car_heading = turn[2] = from.heading;
+        }
+        DriveTold drive = DriveTell(at, turn, from.position, from_turn, step_told.velocity, step_told.spin);
+        if (held.what == DriveHold::Start) {
+          drive = DriveTold{};
+          std::copy(step_told.velocity, step_told.velocity + 3, drive.velocity);
+          drive.spin[2] = step_told.spin;
+          loss.Forget();
+          loss.Told(drive, from.position, from.heading);
+        } else if (by == By::Game && goes) {
+          loss.AddTo(&drive, turn[2]);
+          loss.Told(drive, at, turn[2]);
+        }
+        for (int i = 0; i < 3; ++i) car_velocity[i] = goes ? drive.velocity[i] : 0;
+        car_spin = goes ? drive.spin[2] : 0;
         was_taken = goes;
       };
       // By the wall the vehicles' step came before the film's, with what the last tick had told.
@@ -259,29 +293,21 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         owed += seconds;
         if (by == By::Game) {
           // On along the drive at the speed it had (vehicles.cpp TakeAlong).
-          DriveGoesOn(going.to.position, &going.to.heading, going.velocity, going.spin, static_cast<float>(clock.last().world - clock.frame().world));
-          going.from = going.to;
-          DriveGoesOn(going.to.position, &going.to.heading, going.velocity, going.spin, step);
+          DriveGoesOn(going.from.position, &going.from.heading, going.velocity, going.spin, static_cast<float>(clock.last().world));
           take_along(going);
         }
       } else {
         const TickSeconds passed = since.Take(clock.total());
         const double film_seconds = pace.world() > 0 ? pace.Film(passed) : doc.ToThaw(pace.Film(passed));
-        double film_step = 0, film_ran = 0;
-        bool last_step = false;
+        double film_ran = 0;
         if (played_to >= 0 && doc.paused() && doc.time() == played_to) {
-          // The step the world was told before the pause is still made, and the film goes with it.
-          const double scene = doc.scene_time();
+          // The world made the step it was told before the pause, and the film goes with it.
           doc.RunOn(film_seconds);
           held_moment.RanOn(doc.scene_time());
-          last_step = doc.scene_time() > scene + 1e-6;
-          if (last_step) {
-            film_ran = doc.time() - played_to;
-            film_step = std::min(film_ran, pace.Film(clock.frame()) * kFps);
-          }
+          film_ran = doc.time() - played_to;
         }
         const bool played = game_plays();
-        const bool held = !last_step && held_moment.Holds(played, doc.scene_time(), doc.paused() || doc.shot().FrozenAt(doc.time()), 1);
+        bool held = held_moment.Holds(played, doc.scene_time(), doc.paused() || doc.shot().FrozenAt(doc.time()), 1);
         if (by == By::Wall) {
           doc.Advance(seconds + static_cast<float>(owed));
           owed = 0;
@@ -290,55 +316,54 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
           const double before = doc.time();
           doc.AdvanceFilm(film_seconds);
           film_ran = doc.time() - before;
-          film_step = std::min(film_ran, pace.Film(clock.frame()) * kFps);
-          last_step = played && !game_plays() && film_ran > 0;
+          // Run into a freeze: everyone is held where it begins, in the tick that finds it there.
+          if (played && !game_plays()) held = held_moment.Holds(false, doc.scene_time(), doc.shot().FrozenAt(doc.time()), 1, film_ran + 1e-6);
         }
         if (by == By::Game) world_clock.Ran(passed.world);
         // Everything is where the scene is: it stands in a freeze of the shot, the film going on.
-        const double now = doc.scene_time(), scene_step = now - doc.shot().SceneAt(doc.time() - film_step);
-        const bool goes_on = game_plays() || last_step;
+        const double now = doc.scene_time();
+        const bool goes_on = game_plays();
         if (goes_on) held_moment.Played(now, 1);
         played_to = doc.playing() ? doc.time() : -1;
         const float rate = doc.PlaybackRate(by == By::Wall ? seconds : static_cast<float>(clock.frame().frame));
         const float speed = std::clamp(rate, 0.05f, 1.0f);
         const float per_film = speed / rate;
         told = game_plays() ? Told{speed, 1.0f / 3000} : Told{0, 1e-6f};
-        const double to_freeze = by == By::Game && game_plays() ? StepToAStand(doc.ToFreeze() / rate * speed, clock.frame().frame, speed) : 0;
+        const double to_freeze = by == By::Game && game_plays() ? StepToAStand(doc.ToAStand() / rate * speed, clock.frame().frame, speed) : 0;
         if (to_freeze > 0) {
           told = Told{0, static_cast<float>(to_freeze)};
           floor.Tell(static_cast<int64_t>(f));
         }
         pace.Tell(doc.playing() ? rate : 0, game_plays() ? speed : 0);
-        // The vehicle.
-        going = StepAlong(*track, now, by == By::Wall ? 0 : scene_step, clock.frame().world, kFps);
+        // The vehicle, through the frame that comes: as long as the last, or the very step to a freeze.
+        const double coming = to_freeze > 0 ? to_freeze : LikelyStep(clock.frame().frame) * speed;
+        const double scene_step = goes_on && by == By::Game ? doc.shot().SceneAt(doc.time() + coming / speed * rate * kFps) - now : 0;
+        going = StepAlong(*track, now + scene_step, scene_step, coming, kFps);
         if (by == By::Game) take_along(going, goes_on);
         if (!goes_on) CHECK(held);
         CHECK(!goes_on || !held_moment.holding());   // they are told to go in the tick the world is
-        if (held) legs = legs_told = 0;   // frozen where it is (walker::Hold)
-        let_go = held && goes_on;
+        if (!goes_on) legs = legs_told = 0;   // frozen where it is (walker::Hold)
         // The walker: a take whose person outruns the game's legs.
         const double plan = TakeMetresAt(now / kFps), goes = (TakeMetresAt(now / kFps + 0.01) - plan) / 0.01;
-        const double off = held ? 0 : plan - (walker + legs_seen * step);
-        if (by == By::Game && scene_step > 0) {
-          shifted = std::copysign(WalkShift(static_cast<float>(std::fabs(off)), false, static_cast<float>(goes), static_cast<float>(film_ran / kFps)), off);
-          walker += shifted;
+        const double off = plan - walker;
+        if (by == By::Game && film_ran > 0) {
+          walker += std::copysign(WalkShift(static_cast<float>(std::fabs(off)), false, static_cast<float>(goes), static_cast<float>(film_ran / kFps)), off);
+          faces = faces_told = TurnWithThePlan(faces_told, static_cast<float>(TakeHeadingAt(now / kFps)), static_cast<float>(film_ran / kFps));
         }
         if (goes_on) legs_told = std::min(5.5, (TakeMetresAt(now / kFps + 0.46) - TakeMetresAt(now / kFps + 0.45)) / 0.01);
         // The clips: one from the film's start, another that begins while it plays, over and over.
         Clip clip;
         clip.start = now < kSecondClip ? 0 : kSecondClip;
         clip.length = 100000;
-        // The game plays on by the step it is about to make: a clip is told where it is as the frame begins.
-        const double moment = by == By::Wall ? now : MomentToTell(now - scene_step, now, clip.start, goes_on);
         PerformanceTell want;
         want.path = "Performances/Money/Count it";
         want.clip_start = clip.start;
-        want.world_ms = world_clock.ms() - (by == By::Wall ? 0 : clock.frame().world * 1000.0);
-        want.phase = PerformancePhase(clip, moment, kFps, kClipSeconds, true);
+        want.world_ms = world_clock.ms();
+        want.phase = PerformancePhase(clip, now, kFps, kClipSeconds, true);
         want.rate = goes_on ? 1.0f / per_film : 0.0f;
         PerformanceTell as_told = clip_told;
         if (by == By::Wall) as_told.world_ms = want.world_ms - (now - clip_told.world_ms) / kFps * 1000.0 * per_film;   // by the film's own time
-        if (moment >= 0 && TellAgain(as_told, want, kClipSeconds, true, want.rate == 0 ? 0.001f : kPerformanceTolerance)) {
+        if (TellAgain(as_told, want, kClipSeconds, true, want.rate == 0 ? 0.001f : kPerformanceTolerance)) {
           clip_told = want;
           if (by == By::Wall) clip_told.world_ms = now;
           phase = want.phase;
@@ -347,14 +372,13 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         }
       }
     }
-    // The game moves its people and vehicles. Its physics take a little of a speed they are given, and the road some more.
-    for (int i = 0; i < 3; i += 2) car[i] += (car_velocity[i] * 0.995 + (bumps.Next() - 0.5) * 0.1) * static_cast<double>(step);
-    car_heading += car_spin * static_cast<double>(step);
-    legs += (legs_told - legs) * std::min(1.0, step * 3.0);
-    walker += legs * step;
-    phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
     // The picture is made. In a frame with no tick the camera stands, as the film does, till the next.
     const bool shown = ticks && !(frames.locked_every != 0 && tick % frames.locked_every == 4);
+    if (pause_at != 0 && shown && f < pause_at) {   // from the last picture before the pause: the step made with it counts
+      runs = true;
+      film_began = doc.scene_time();
+      world_began = world_seconds;
+    }
     if (!shown || (!doc.playing() && pause_at == 0) || f < pause_at) continue;
     if (pause_at != 0 && f > pause_at + 8) break;
     if (!runs) {
@@ -379,9 +403,11 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
       ++late;   // it began within this frame's step: told in the next
     }
     off.walk = std::fabs(walker - TakeMetresAt(film / kFps));
+    off.turned = std::fabs(std::remainder(faces - TakeHeadingAt(film / kFps), 2 * 3.14159265358979)) * kDegrees;
     most.Most(off);
   }
   CHECK(late <= 1 && stood > 0);
+  most.puts = puts;
   if (print) {
     std::printf("  %-24s x%-4.2f%s  film %8.2f ms  vehicle %6.1f cm %6.2f deg  clip %6.1f ms (%d tells)  walker %6.1f cm\n", frames.name.c_str(),
                 film_speed, ramp ? " ramp" : freezes ? " held" : "     ", most.film_ms, most.metres * 100, most.degrees, most.clip * 1000, tells, most.walk * 100);
@@ -394,19 +420,45 @@ void TestEverythingKeepsToTheFilm(bool print) {
     for (const float speed : {1.0f, 0.25f, 2.0f}) {
       const Off off = Play(frames, By::Game, speed, false, print);
       CHECK(off.film_ms <= kMostFilmMs);
-      const double metres = kMostMetres * std::max(1.0f, speed);
-      CHECK(off.metres <= metres);
+      CHECK(off.metres <= kMostMetres);
       CHECK(off.degrees <= kMostDegrees);
       CHECK(off.clip <= kMostClipSeconds);
-      CHECK(off.walk <= metres);
+      CHECK(off.walk <= kMostMetres);
+      CHECK(off.turned <= kMostDegrees);
     }
     const Off off = Play(frames, By::Game, 1.0f, true, print);
     CHECK(off.metres <= kMostMetres && off.degrees <= kMostDegrees && off.clip <= kMostClipSeconds && off.walk <= kMostMetres);
+    CHECK(off.turned <= kMostDegrees);
     // Into a freeze of the shot and out of it, twice.
     const Off held = Play(frames, By::Game, 1.0f, false, print, 0, true);
     CHECK(held.film_ms <= kMostFilmMs);
-    CHECK(held.metres <= kMostMetres && held.degrees <= kMostDegrees && held.clip <= kMostClipSeconds);
-    CHECK(held.walk <= kMostSetOffMetres);
+    CHECK(held.metres <= kMostMetres && held.degrees <= kMostDegrees && held.clip <= kMostClipSeconds && held.walk <= kMostMetres);
+    CHECK(held.turned <= kMostDegrees);
+  }
+}
+
+// A long frame just as the car runs into something: nobody could tell that the frame would last, the car goes on at the speed
+// it had, and is where the film has it in that very picture. 16 cm off, and back within five frames, was seen in the game.
+void TestAHitchAtTheWorstMoment(bool print) {
+  Off most;
+  const size_t about = static_cast<size_t>(kHitAt * 30);
+  for (size_t at = about - 8; at < about + 8; ++at) {
+    Frames frames = Steady("a hitch at a hit", 1.0 / 30, 12);
+    frames.seconds[at] = 0.5;
+    most.Most(Play(frames, By::Game, 1.0f, false, false, 0, false, true));
+  }
+  if (print) std::printf("a hitch as it hits something: vehicle %.1f cm %.2f deg\n", most.metres * 100, most.degrees);
+  CHECK(most.metres <= kMostMetres && most.degrees <= kMostDegrees);
+}
+
+// At a tenth of its speed a frame moves the world 3 ms. What the tyres take is made up for there too: the car goes by itself,
+// and is not put back on its drive again and again.
+void TestASlowFilmGoesSmoothly(bool print) {
+  for (const double frame : {1.0 / 30, 1.0 / 60}) {
+    const Off off = Play(Steady("slow", frame, 110), By::Game, 0.1f, false, print);
+    CHECK(off.metres <= kMostMetres && off.degrees <= kMostDegrees && off.clip <= kMostClipSeconds && off.walk <= kMostMetres);
+    CHECK(off.puts <= 2);
+    if (print) std::printf("a tenth of the speed: put %d times\n", off.puts);
   }
 }
 
@@ -459,13 +511,13 @@ void TestARecordingIsEvenWhateverTheFramesWere(bool print) {
       PassFrame(&scaled, step);
       wall += frames.seconds[f];
       wall_since += frames.seconds[f];
+      world += step;
+      place = driven(world);
       if (frames.no_tick_every == 0 || f % static_cast<size_t>(frames.no_tick_every) != 7) {
         clock.Step(wall_since, &plain, &scaled, 1, 0);
         wall_since = 0;
-        samples.push_back({wall, clock.total().frame - clock.frame().frame, place});
+        samples.push_back({wall, clock.total().frame, place});
       }
-      world += step;
-      place = driven(world);
     }
     for (size_t i = 0; i < samples.size(); ++i) {
       for (int by = 0; by < 2; ++by) {
@@ -507,7 +559,6 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
   double car[3] = {begins.position[0], 1.5, begins.position[2]}, car_heading = begins.heading;
   float car_velocity[3] = {}, car_spin = 0;
   double walker = TakeMetresAt(first / kFps), legs = 0, legs_told = 0;
-  double legs_seen = 0, walker_seen = walker, shifted = 0;   // as walker.cpp Step measures them
   double phase = 0;
   float clip_rate = 0;
   Uneven bumps;
@@ -533,6 +584,11 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
     PassFrame(&plain, GameStepOf(wall, 1.0f, kLeastGameStep, 0));
     PassFrame(&scaled, step);
     wall_since += wall;
+    // The game moves its people and vehicles.
+    CarGoes(car, &car_heading, car_velocity, car_spin, step, &bumps);
+    legs += (legs_told - legs) * std::min(1.0, step * 3.0);
+    walker += legs * step;
+    phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
     // The video's thread, whenever it comes: asks for the next moment, or reads the picture.
     if (!asked) {
       const double from = picture == 0 ? first : first + (picture - 1) * each, end = first + picture * each;
@@ -561,17 +617,12 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
         wall_since = 0;
         const bool locked = frames.locked_every != 0 && tick % frames.locked_every == 4;
         world_clock.Ran(clock.last().world);
-        if (clock.made().world > 1e-4) legs_seen = (walker - walker_seen - shifted) / clock.made().world;
-        walker_seen = walker;
-        shifted = 0;
         if (!locked) {
           const StepOrder::Now now = order.Tick(clock.total().world, false);
-          const double before = film;
-          const bool here = now == StepOrder::Now::Make && clock.frame().world > StepOrder::kCreep;
           if (now == StepOrder::Now::Make) film = to;
-          if (now == StepOrder::Now::Tell || here) {
-            // The vehicle's speeds through the step: told before it, for a frame with no tick, and again in it.
-            const DriveStep along = StepAlong(*track, to, to - before, now == StepOrder::Now::Tell ? order.step() : clock.frame().world, kFps);
+          if (now == StepOrder::Now::Tell) {
+            // The vehicle's speeds through the step.
+            const DriveStep along = StepAlong(*track, to, to - film, order.step(), kFps);
             const float at[3] = {static_cast<float>(car[0]), 1.5f, static_cast<float>(car[2])};
             const float turn[3] = {0, 0, static_cast<float>(car_heading)}, from_turn[3] = {0, 0, along.from.heading};
             const DriveTold drive = DriveTell(at, turn, along.from.position, from_turn, along.velocity, along.spin);
@@ -579,24 +630,20 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
             car_spin = drive.spin[2];
           }
           if (now == StepOrder::Now::Make) {
-            const double at = walker;
-            walker = TakeMetresAt(to / kFps) - legs_seen * (here ? step : 0);
-            shifted += walker - at;
+            walker = TakeMetresAt(to / kFps);
             legs_told = std::min(5.5, (TakeMetresAt(to / kFps + 0.46) - TakeMetresAt(to / kFps + 0.45)) / 0.01);
           }
           if (now == StepOrder::Now::Stand) {
             // What the game's own physics and legs left a little off is put (vehicles.cpp TakeAlong, KeepWalks).
             const VehiclePose plan = TrackAt(*track, film);
             if (DriveShownOff(static_cast<float>(std::hypot(car[0] - plan.position[0], car[2] - plan.position[2])),
-                              static_cast<float>(std::remainder(car_heading - plan.heading, 2 * 3.14159265358979)))) {
+                              static_cast<float>(std::remainder(car_heading - plan.heading, 2 * 3.14159265358979)), true)) {
               car[0] = plan.position[0];
               car[2] = plan.position[2];
               car_heading = plan.heading;
             }
             const double off = TakeMetresAt(film / kFps) - walker;
-            const double shift = std::copysign(WalkShift(static_cast<float>(std::fabs(off)), true, 0, 0, kTakeShownWithin), off);
-            walker += shift;
-            shifted += shift;
+            walker += std::copysign(WalkShift(static_cast<float>(std::fabs(off)), true, 0, 0, kTakeShownWithin), off);
             // A clip is told while the world stands: whatever the game makes of its first frame, nothing passes in it.
             Clip clip;
             clip.start = 0;
@@ -619,12 +666,6 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
         }
       }
     }
-    // The game moves its people and vehicles.
-    for (int i = 0; i < 3; i += 2) car[i] += (car_velocity[i] * 0.995 + (bumps.Next() - 0.5) * 0.1) * static_cast<double>(step);
-    car_heading += car_spin * static_cast<double>(step);
-    legs += (legs_told - legs) * std::min(1.0, step * 3.0);
-    walker += legs * step;
-    phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
   }
   if (ticks_taken) *ticks_taken = f;
   return shown;
@@ -830,7 +871,7 @@ void TestTheClockLosesNothing() {
     PassFrame(&scaled, GameStepOf(wall, scale, kLeastGameStep, 1.0f / 3000));
     if (i % 7 != 3) {   // a frame without a tick is in the next one
       clock.Step(wall, &plain, &scaled, scale, 0);
-      made += clock.made().world;
+      made += clock.last().world;
     }
     if (i == 0) continue;   // the first says where the count stands
     frame += plain.step;
@@ -839,8 +880,8 @@ void TestTheClockLosesNothing() {
   }
   CHECK(std::fabs(clock.total().frame - frame) < 0.002);
   CHECK(std::fabs(clock.total().world - world) < 0.002);
-  // What was made since the tick before: every step but the one under way.
-  CHECK(std::fabs(made + clock.frame().world - world) < 0.002);
+  // What was moved from tick to tick is all of it, the frames without one with it.
+  CHECK(std::fabs(made - world) < 0.002);
   CHECK(LooksLikeATimer(plain) && LooksLikeATimer(scaled) && LooksLikeATimer(GameTimer{}));
   GameTimer other = plain;
   other.step = 40000.0f;
@@ -968,6 +1009,28 @@ void TestAFreezeEndsWhereItsWorldGoesOn() {
   CHECK(StepToAStand(-1, 0.03, 1) == 0 && StepToAStand(0.01, 0.03, 0) == 0);
 }
 
+// The film's end is a stand like a freeze: the world's last step ends on it. A car went 14 to 32 cm past it (2026-12-22).
+void TestTheFilmEndsWhereItsWorldDoes() {
+  Document doc{Film{}};
+  doc.EditShot("Length")->length = 61;
+  doc.EditShot("Freeze")->freezes.clear();
+  const int fps = std::max(1, doc.film().fps);
+  doc.SetPlayhead(50);
+  CHECK(std::fabs(doc.ToAStand() - 10.0 / fps) < 1e-12);
+  doc.Play();
+  const double left = doc.ToAStand();
+  doc.AdvanceFilm(left - 1e-9);   // the timer's last digits short of it
+  CHECK(!doc.playing() && doc.playhead() == 60);
+  // One that goes round does not stand at its end.
+  doc.SetLoopRange(10, 40);
+  doc.SetPlayhead(20);
+  CHECK(doc.ToAStand() < 0);
+  doc.ClearLoopRange();
+  // Nor past it already.
+  doc.SetPlayhead(60);
+  CHECK(doc.ToAStand() < 0);
+}
+
 void TestAStepAlongADrive() {
   const std::shared_ptr<DriveTrack> track = ADrive();
   // From where it is as the frame begins to where it is as it ends, at any step of the world.
@@ -1017,10 +1080,13 @@ int main(int argc, char** argv) {
   gta6d::TestTheFilmGoesByWhatItWasTold();
   gta6d::TestAPauseEndsWithTheStepUnderWay();
   gta6d::TestAFreezeEndsWhereItsWorldGoesOn();
+  gta6d::TestTheFilmEndsWhereItsWorldDoes();
   gta6d::TestAStepAlongADrive();
   gta6d::TestATakesShift();
   if (print) std::printf("by the game's timers:\n");
   gta6d::TestEverythingKeepsToTheFilm(print);
+  gta6d::TestAHitchAtTheWorstMoment(print);
+  gta6d::TestASlowFilmGoesSmoothly(print);
   gta6d::TestAPauseLeavesEverythingInItsPlace(print);
   if (print) std::printf("by the clock on the wall, as it was:\n");
   gta6d::TestByTheWallItDoesNot(print);

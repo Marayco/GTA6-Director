@@ -64,9 +64,6 @@ void Steer(uint64_t actor, float metres, float speed, float stand_at = -1.0f, fl
            bool run = false, bool kept = false);
 // It was moved over the ground by this much, not by its own legs: what it makes of a ratio is learnt without that.
 void Shifted(uint64_t actor, float x, float z);
-// How fast its own legs took it over the ground since the last tick (metres in a second of the world's): what they will
-// about do in this frame too, after the scripts.
-void LegsNow(uint64_t actor, float speed[2]);
 // It jumps where it is, with the game's own jump, and goes on along its path once it has landed (a take's
 // jump, Walk::jumps). On the next tick, or once it has been sent off.
 void Jump(uint64_t actor);
@@ -92,6 +89,10 @@ void Keep(bool on);
 void Seen(uint64_t actor, bool seen);
 // One line a tick about an actor's walk into the log, for `seconds` (`walk trace <actor> <seconds>`).
 void Trace(uint64_t actor, float seconds);
+// A video's world stands between two of its steps, some ten ticks a picture, and the game's brains run on in each: a go-to
+// asked again and again while nothing moved turned its ped away from its way, by a quarter of a turn within a second of the
+// film, and the walkers of a video went sideways (2026-12-22). `stands`: those under way are frozen until the next step.
+void BetweenSteps(bool stands);
 bool Keeps();
 std::vector<State> States();
 

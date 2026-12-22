@@ -548,6 +548,11 @@ void TestPausingAndPlayingAgain() {
   CHECK(!doc.playing() && doc.playhead() == 99);
   doc.TogglePlay();                                   // from the end: it starts over, as Play does
   CHECK(doc.playing() && doc.playhead() == 0);
+  doc.Advance(1.0f);
+  doc.TogglePlay();
+  doc.SetPlayhead(99);                                // paused on its last frame there is nothing to go on with either
+  doc.TogglePlay();
+  CHECK(doc.playing() && doc.playhead() == 0);
   CHECK(!doc.dirty() && !doc.CanUndo());              // not an edit
 }
 

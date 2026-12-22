@@ -44,12 +44,18 @@ inline float GameStepOf(float seconds, float speed, float least, float floor) {
   return step < floor ? floor : std::min(step, kLongestGameStep);
 }
 
+// How long the game's next frame will be, before the world's speed, going by the last (`frame`): nothing says it. What is
+// told for it is speeds, so a frame of another length is off by how much they change in it, not by the way.
+inline double LikelyStep(double frame) {
+  return std::clamp(frame, static_cast<double>(kLeastGameStep), static_cast<double>(kLongestGameStep));
+}
+
 // The step to tell a world that is to stand in `left` of its seconds (a freeze of the shot is that near), so that its next
 // frame does not carry it past: all of the way when that is about a frame's, else a frame's as they come, told outright
 // (game_clock::StepOnce) since how long the next will take is not known. 0: no frame is long enough to pass it.
 inline double StepToAStand(double left, double frame, double speed) {
   if (!(left > 0) || !(speed > 0) || left > kLongestGameStep * speed) return 0;
-  const double usual = std::clamp(frame, static_cast<double>(kLeastGameStep), static_cast<double>(kLongestGameStep)) * speed;
+  const double usual = LikelyStep(frame) * speed;
   return left <= 1.5 * usual ? left : usual;
 }
 
@@ -104,15 +110,16 @@ struct TickSeconds {
   double world = 0;   // what the world moved
 };
 
-// The director's clock: read once at the start of each of its ticks. The game counts a frame before its scripts run, and
-// its people and vehicles move after them: so `frame()` is the step they are about to make, and `total()` has it in.
+// The director's clock: read once at the start of each of its ticks. The game counts a frame, moves its people and vehicles
+// by it and then runs its scripts (measured 2026-12-22, `tick order`: a car thrown at 15 m/s had gone the way of just the
+// frames counted so far at every tick, 17 to 110 ms long). So the world is where `total()` has it, and what is told in a tick
+// (a speed, a clip's rate, the world's own speed) acts in the next frame, whose length nobody knows yet (LikelyStep).
 class GameClock {
  public:
   // `wall`: seconds on the wall since the last tick. `plain` and `scaled`: the game's timers without and with the world's
   // speed; null when they are not to be read (another build), and then what they would say is worked out from the speed
   // and the floor the world was told.
   void Step(double wall, const GameTimer* plain, const GameTimer* scaled, float told_speed, float told_floor) {
-    const TickSeconds before = frame_;
     TickSeconds last;
     last.real = wall > 0 ? std::min(wall, kLongestReal) : 0;
     if (plain && scaled) {
@@ -129,25 +136,21 @@ class GameClock {
       }
       frame_ = last;
     }
-    // What has been moved since the tick before: the step that one was about to make, and those of the frames between.
-    made_ = {last.real, std::max(0.0, before.frame + last.frame - frame_.frame), std::max(0.0, before.world + last.world - frame_.world)};
     last_ = last;
     total_.real += last.real;
     total_.frame += last.frame;
     total_.world += last.world;
   }
-  const TickSeconds& last() const { return last_; }     // since the tick before, the frames between with it
-  const TickSeconds& frame() const { return frame_; }   // this frame alone
-  // What the game has moved everything by since the tick before: this frame's step is still to be made. How fast
-  // something went is how far it went over these seconds, not over last().
-  const TickSeconds& made() const { return made_; }
+  // What the game moved everything by since the tick before, the frames between that had none with it.
+  const TickSeconds& last() const { return last_; }
+  const TickSeconds& frame() const { return frame_; }   // the last frame alone
   const TickSeconds& total() const { return total_; }
 
   static constexpr double kLongestReal = 0.25;   // a long stall is not flown through in one step
 
  private:
   TimerReader plain_, scaled_;
-  TickSeconds last_, frame_, made_, total_;
+  TickSeconds last_, frame_, total_;
 };
 
 // What passed since one of the director's parts last asked (one that found its lock taken has it all the next time).
@@ -167,8 +170,8 @@ class SincePart {
   bool known_ = false;
 };
 
-// How fast the film goes, and its world with it. The world moves in a frame at the speed it was told a tick before, so
-// the film moves in it at the rate it was told then. Moved at the rate of the moment, the film set off a frame before
+// How fast the film goes, and its world with it. The world moved in a frame at the speed it was told a tick before, so
+// the film moves by it at the rate it was told then. Moved at the rate of the moment, the film set off a frame before
 // its world and stayed that much ahead, and each change of a ramp left them further apart.
 class FilmTold {
  public:

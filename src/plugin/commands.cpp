@@ -36,6 +36,7 @@
 #include "plugin/clip_player.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "plugin/frame_order.h"
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -578,7 +579,46 @@ std::string TickParts() {
   return Reply().Bool("ok", true).Raw("parts", list).Done();
 }
 
-std::string TickCommand(const Tokens& t) {
+// tick order <vehicle id|0> <actor id|0> [thrown] [ticks]: what the game moves between two ticks (plugin/frame_order.h),
+// a table in the plugin's shots folder once they are over. tick stall <ms> [<every so many ticks> [<times>]] | tick stall
+// off: slow frames made on purpose.
+std::wstring PluginFolder(const Context& context);
+
+std::string TickOrder(const Context& context, const Tokens& t) {
+  const std::string usage = "usage: tick order <vehicle id|0> <actor id|0> [thrown] [ticks] | tick stall <ms> [<every> [<times>]] | tick stall off";
+  uint64_t numbers[3] = {};
+  if (t[1] == "stall") {
+    if (t.size() == 3 && t[2] == "off") {
+      frame_order::Stall(0, 0, 0);
+      return Reply().Bool("ok", true).Done();
+    }
+    if (t.size() < 3 || t.size() > 5) return protocol::Error(usage);
+    for (size_t i = 2; i < t.size(); ++i) {
+      if (!protocol::ParseU64(t[i], &numbers[i - 2]) || numbers[i - 2] > 100000) return protocol::Error(usage);
+    }
+    if (numbers[0] > 5000) return protocol::Error("a stall is 5000 ms at the most");
+    frame_order::Stall(static_cast<int>(numbers[0]), static_cast<int>(numbers[1]), static_cast<int>(numbers[2]));
+    return Reply().Bool("ok", true).Done();
+  }
+  const bool thrown = t.size() > 4 && t[4] == "thrown";
+  uint64_t ticks = 90;
+  if (t.size() < 4 || t.size() > 6 || !protocol::ParseU64(t[2], &numbers[0]) || !protocol::ParseU64(t[3], &numbers[1]) ||
+      (t.size() == (thrown ? 6u : 5u) && !protocol::ParseU64(t.back(), &ticks)) || (t.size() == 6 && !thrown) || ticks < 2 || ticks > 2000) {
+    return protocol::Error(usage);
+  }
+  const std::wstring folder = PluginFolder(context);
+  if (folder.empty()) return protocol::Error("the plugin's folder is not known");
+  frame_order::Watch(numbers[0], numbers[1], static_cast<int>(ticks), thrown);
+  for (uint64_t waited = 0; frame_order::Watching() && waited < 200 * ticks + 5000; waited += 20) Sleep(20);
+  CreateDirectoryW((folder + L"shots").c_str(), nullptr);
+  const std::string path = Narrow(folder + L"shots\\frame_order.csv");
+  std::string error;
+  if (!ui::WriteText(path, frame_order::Csv(), &error)) return protocol::Error(error);
+  return Reply().Bool("ok", true).Str("path", path).Done();
+}
+
+std::string TickCommand(const Context& context, const Tokens& t) {
+  if (t.size() >= 2 && (t[1] == "order" || t[1] == "stall")) return TickOrder(context, t);
   if (t.size() >= 2 && t[1] == "parts") {
     if (t.size() == 3 && t[2] == "clear") {
       script_tick::ClearCosts();
@@ -586,7 +626,7 @@ std::string TickCommand(const Tokens& t) {
     }
     if (t.size() == 2) return TickParts();
   }
-  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick parts [clear]");
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick parts [clear] | tick order ... | tick stall ...");
   const script_tick::State s = script_tick::Get();
   return Reply()
       .Bool("ok", true)
@@ -3868,7 +3908,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "q") return Query(context, t);
   if (name == "scan") return Scan(context, t);
   if (name == "find") return Find(t);
-  if (name == "tick") return TickCommand(t);
+  if (name == "tick") return TickCommand(context, t);
   if (name == "native") return NativeCommand(context, t);
   if (name == "game") return GameCommand(t);
   if (name == "cam") return CamCommand(t);

@@ -103,12 +103,4 @@ bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float
 inline constexpr float kPerformanceTolerance = 0.06f;   // seconds of the clip
 inline constexpr float kPictureTolerance = 0.0009f;     // the same for a video's picture, the world standing for it
 
-// The film's moment a clip is told for in a tick. The game plays what it is told on by the step it is about to make, so
-// a clip that plays on is told where it is as that step begins (`before`) and is where the film is (`now`) as it ends: told
-// for `now` it ran a frame ahead. Below 0: it begins within the step, and is told in the next tick.
-inline double MomentToTell(double before, double now, int clip_start, bool plays_on) {
-  if (!plays_on) return now;
-  return before < static_cast<double>(clip_start) ? -1.0 : before;
-}
-
 }  // namespace gta6d

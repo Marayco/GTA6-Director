@@ -44,7 +44,6 @@ void StepOnce(float seconds, float standing) {
 
 TickSeconds Last() { return g_clock.last(); }
 TickSeconds Frame() { return g_clock.frame(); }
-TickSeconds Made() { return g_clock.made(); }
 TickSeconds Total() { return g_clock.total(); }
 double FrameSeconds() { return g_frame_seconds.load(std::memory_order_acquire); }
 double WorldSeconds() { return g_world_seconds.load(std::memory_order_acquire); }

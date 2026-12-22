@@ -1181,6 +1181,30 @@ bool DirectorUi::FloorUnder(const float point[3], float* height) const {
   return true;
 }
 
+float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise) {
+  constexpr double kGroundAnew = 2.0, kUnused = 10.0;   // seconds
+  const double now = ImGui::GetTime();
+  if (now < drawn_ground_swept_ || now - drawn_ground_swept_ > kUnused) {
+    drawn_ground_swept_ = now;
+    for (auto it = drawn_ground_.begin(); it != drawn_ground_.end();) {
+      it = now < it->second.used || now - it->second.used > kUnused ? drawn_ground_.erase(it) : std::next(it);
+    }
+  }
+  DrawnGround& one = drawn_ground_[key];
+  one.used = now;
+  if (!one.known || (!doc_->playing() && (now < one.told || now - one.told >= kGroundAnew))) {
+    float hit[3];
+    bool known = false;
+    const bool met = host_->GroundSoon(from, to, one.known ? kGroundAnew * 500.0 : 1e9, hit, &known);
+    if (known) {
+      one.height = met ? hit[1] : otherwise;
+      one.known = true;
+      one.told = now;
+    }
+  }
+  return one.known ? one.height : otherwise;
+}
+
 bool DirectorUi::PlaceAt(const CameraView& view, float aspect, float u, float v, float guess, float out[3],
                          bool* grounded) const {
   constexpr float kFarthest = 400.0f;
@@ -1640,21 +1664,6 @@ void DirectorUi::DrawActorsInPicture() {
     *out = ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h);
     return true;
   };
-  // Heights are world-space. Reproject every frame, and resample stationary points only when
-  // the film changes or periodically while paused so playback never stalls on terrain raycasts.
-  const double sample_time = ImGui::GetTime();
-  const bool doc_changed = overlay_document_ != doc_->serial() || overlay_revision_ != doc_->revision() ||
-                           overlay_shot_ != doc_->shot_index();
-  const bool periodic_refresh = !doc_->playing() &&
-                                (sample_time < overlay_sample_time_ || sample_time - overlay_sample_time_ >= 2.0);
-  if (doc_changed || periodic_refresh) {
-    drive_shadow_heights_.clear();
-    actor_ring_heights_.clear();
-    overlay_document_ = doc_->serial();
-    overlay_revision_ = doc_->revision();
-    overlay_shot_ = doc_->shot_index();
-    overlay_sample_time_ = sample_time;
-  }
   DrawWalksInPicture(list, view, aspect);   // walk_tool.cpp: under the rings
   DrawDrivesInPicture(list, view, aspect);  // drive_tool.cpp: the vehicles' drives and flights
   const Item* fit_actor = nullptr;   // fits_ui.cpp: the one picked actor, and where he stands
@@ -1675,20 +1684,14 @@ void DirectorUi::DrawActorsInPicture() {
     }
     const bool picked = picks_.count(item.id) > 0 || item.id == carrying_;   // the one carried is lit as a picked one is
     // On the floor he stands on, whatever height his mark was given. While playing, use the
-    // already-grounded pose height instead of running live terrain raycasts on every Present. On a vehicle's
+    // already-grounded pose height: he goes on, and every place would be asked for. On a vehicle's
     // hood or roof (core/car_perch.h), on it.
     if (doc_->playing() || (taken && item.perch != 0)) {
       if (taken) feet[1] = stands[1];
     } else {
-      const WalkPoint mark{feet[0], feet[1], feet[2]};
-      float floor = 0;
-      const auto cached = actor_ring_heights_.find(mark);
-      if (cached != actor_ring_heights_.end()) {
-        feet[1] = cached->second;
-      } else if (FloorUnder(feet, &floor)) {
-        feet[1] = floor;
-        actor_ring_heights_.emplace(mark, floor);
-      }
+      const float from[3] = {feet[0], feet[1] + kFloorReach, feet[2]};
+      const float to[3] = {feet[0], feet[1] - kFloorDepth, feet[2]};
+      feet[1] = GroundDrawn({feet[0], feet[1], feet[2], 1e9f}, from, to, feet[1]);
     }
     if (picked && picks_.size() == 1 && picks_.count(item.id) > 0 && item.perch == 0) {
       fit_actor = &item;

@@ -342,10 +342,10 @@ void Document::TogglePlay() {
   if (playing_) {
     playing_ = false;
     paused_ = true;
-  } else if (paused_) {
+  } else if (paused_ && (cinematic_ || stop_at_ >= 0 || playhead_ < std::max(0, shot().length - 1))) {
     paused_ = false;
     playing_ = true;
-  } else {
+  } else {   // stopped, or paused on its last frame: there is nothing after it to go on with
     Play();
   }
 }
@@ -438,28 +438,38 @@ float Document::PlaybackRate(float seconds) const {
 
 void Document::Advance(float seconds) { AdvanceFilm(static_cast<double>(seconds) * PlaybackRate(seconds)); }
 
+namespace {
+constexpr double kThere = 1e-3;   // frames: this near a freeze or the end, the film is there
+}
+
+// Whether it goes round from here, and from where to where: a work area that lies past the film's end is none.
+bool Document::GoesRound(int* from, int* to) const {
+  if (cinematic_ || stop_at_ >= 0 || loop_in_ < 0 || loop_out_ <= loop_in_) return false;
+  const int shot_end = std::max(0, shot().length - 1);
+  *from = std::clamp(loop_in_, 0, shot_end);
+  *to = std::clamp(loop_out_, *from, shot_end);
+  return *to > *from && playhead_ <= *to;
+}
+
 void Document::AdvanceFilm(double seconds) {
   if (!playing_ || !(seconds > 0.0)) return;
   const int shot_end = std::max(0, shot().length - 1);
-  if (!cinematic_ && stop_at_ < 0 && loop_in_ >= 0 && loop_out_ > loop_in_) {
-    const int lo = std::clamp(loop_in_, 0, shot_end);
-    const int hi = std::clamp(loop_out_, lo, shot_end);
-    if (hi > lo && playhead_ <= hi) {
-      const double now = time() + seconds * std::max(1, state_.film.fps);
-      if (now >= static_cast<double>(hi)) {
-        const double span = static_cast<double>(hi - lo);
-        ComeTo(static_cast<double>(lo) + std::fmod(now - static_cast<double>(lo), span));
-        return;
-      }
-      ComeTo(now);
+  int lo = 0, hi = 0;
+  if (GoesRound(&lo, &hi)) {
+    const double now = time() + seconds * std::max(1, state_.film.fps);
+    if (now >= static_cast<double>(hi)) {
+      const double span = static_cast<double>(hi - lo);
+      ComeTo(static_cast<double>(lo) + std::fmod(now - static_cast<double>(lo), span));
       return;
     }
+    ComeTo(now);
+    return;
   }
   int last = shot_end;
   // A stretch ends on its own last frame, unless the playhead was moved on past it.
   if (stop_at_ >= 0 && playhead_ <= stop_at_) last = std::min(last, stop_at_);
   const double now = time() + seconds * std::max(1, state_.film.fps);
-  if (now >= static_cast<double>(last)) {
+  if (now >= static_cast<double>(last) - kThere) {
     playhead_ = last;
     fraction_ = 0;
     Stop();
@@ -471,7 +481,6 @@ void Document::AdvanceFilm(double seconds) {
 void Document::ComeTo(double now) {
   // At a freeze's edge, or by the clock's last digits short of it: there. A hair before the freeze its world was told a
   // whole step more, and everyone in it went on past the moment it holds.
-  constexpr double kThere = 1e-3;   // frames
   const auto next = shot().freezes.upper_bound(static_cast<int>(now));
   if (next != shot().freezes.end() && next->first - now < kThere) now = next->first;
   const double ends = shot().ThawsAt(now);
@@ -491,11 +500,22 @@ double Document::ToFreeze() const {
   return next == shot().freezes.end() ? -1 : (next->first - time()) / std::max(1, state_.film.fps);
 }
 
+double Document::ToAStand() const {
+  const double freeze = ToFreeze();
+  const int shot_end = std::max(0, shot().length - 1);
+  const bool stretch = stop_at_ >= 0 && playhead_ <= stop_at_;
+  int lo = 0, hi = 0;
+  if (GoesRound(&lo, &hi)) return freeze;
+  const double end = ((stretch ? std::min(shot_end, stop_at_) : shot_end) - time()) / std::max(1, state_.film.fps);
+  if (!(end > 0)) return freeze;
+  return freeze >= 0 ? std::min(freeze, end) : end;
+}
+
 void Document::RunOn(double seconds) {
   if (playing_ || !paused_ || frozen() || !(seconds > 0.0)) return;
-  int last = std::max(0, shot().length - 1);
+  int last = std::max(0, shot().length - 1), lo = 0, hi = 0;
   if (stop_at_ >= 0 && playhead_ <= stop_at_) last = std::min(last, stop_at_);
-  else if (!cinematic_ && stop_at_ < 0 && loop_in_ >= 0 && loop_out_ > loop_in_ && playhead_ <= loop_out_) last = std::min(last, loop_out_);
+  else if (GoesRound(&lo, &hi)) last = hi;
   const double now = std::min(static_cast<double>(last), time() + seconds * std::max(1, state_.film.fps));
   if (now > time()) ComeTo(now);
 }

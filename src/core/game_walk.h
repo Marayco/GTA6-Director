@@ -189,6 +189,20 @@ inline float TurnOnTheSpot(float facing, float to, float seconds) {
   return std::remainder(facing + std::clamp(off, -most, most), kTau);
 }
 
+// Someone who walks, as the film runs: turned to the way the plan has them there, by at most kTurnsWithThePlan a second
+// of the film (a drawn path's corner is no jerk), none while none runs. The go-to that carries
+// them turns when and by what it likes, a few degrees off either way, and differently each time.
+inline constexpr float kTurnsWithThePlan = 8.0f;   // radians a second
+inline float TurnWithThePlan(float facing, float to, float seconds) {
+  constexpr float kTau = 6.28318531f;
+  if (!std::isfinite(facing) || !std::isfinite(to)) return facing;
+  const float off = std::remainder(to - facing, kTau);
+  const float most = kTurnsWithThePlan * seconds;
+  if (!(seconds > 0)) return facing;
+  if (std::fabs(off) <= most) return std::remainder(to, kTau);
+  return std::remainder(facing + std::copysign(most, off), kTau);
+}
+
 // The way a standing ped is turned to (TurnOnTheSpot); not a number for none. Where its plan stands (a pause in a take,
 // or the take's end, which it stands on within kFacesAtTheEnd) the way the plan faces; sent off, the way it goes,
 // once that is more than kFacesItsWay off. A turn after the person's last step, or in a take that hardly moved, was

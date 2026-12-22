@@ -76,6 +76,8 @@ void FlightStarted();
 // The free camera is left: the film stops, the world runs at its own speed, the player is drawn. For a
 // recording the police stay away (nobody wants the character).
 void FlightEnded(bool for_a_recording = false);
+// Called once the flight has ended and no tick of the director's comes any more: whoever stood still for one is let go.
+void TicksEnded();
 
 // Kept for the overlay's passive capture of the picture, which this director never asks for.
 struct ScrubCaptureRequest {

@@ -406,10 +406,16 @@ bool DirectorUi::DrivePointUnder(const CameraView& view, float aspect, float u, 
 void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, float aspect) {
   const PathOverlayMode mode = settings_.path_overlays;
   const auto shadow_height = [&](const Item& item, const WalkPoint& point) {
-    const std::array<float, 4> key{point[0], point[1], point[2], item.position[1]};
-    const auto [it, inserted] = drive_shadow_heights_.try_emplace(key, 0.0f);
-    if (inserted) it->second = GroundUnderDrivePoint(item, point);
-    return it->second;
+    // The point that follows the pointer is somewhere new each frame, and how far over the ground it is was asked as it
+    // was taken up: the ray's answer would always come for where it was.
+    if (drive_dragging_ && item.id == drive_item_ && drive_index_ >= 0 && drive_index_ < static_cast<int>(item.drives.size())) {
+      const std::vector<WalkPoint>& points = item.drives[static_cast<size_t>(drive_index_)].points;
+      if (drive_point_ >= 0 && drive_point_ < static_cast<int>(points.size()) && points[static_cast<size_t>(drive_point_)] == point)
+        return point[1] - drive_drag_over_;
+    }
+    const float from[3] = {point[0], point[1] + 0.5f, point[2]};
+    const float to[3] = {point[0], point[1] - kGroundLook, point[2]};
+    return GroundDrawn({point[0], point[1], point[2], item.position[1]}, from, to, item.position[1]);
   };
   const auto at = [&](const float world[3], ImVec2* out) {
     float u = 0, v = 0;

@@ -23,9 +23,8 @@ struct DriveTold {
   float spin[3] = {0, 0, 0};   // about the world's axes
 };
 // What a vehicle on its drive is told in a frame: the drive's own speed through it (core/drive_plan.h StepAlong), and
-// more toward where the drive has it as the frame begins. `at` and `turn` (rise, lean, heading): where the game has it
-// then, for its physics move it after the scripts; compared with where the drive has it as the frame ends, a vehicle
-// exactly on its drive would be pulled ahead of it by a frame's way.
+// more toward where the drive has it now. `at` and `turn` (rise, lean, heading): where the game has it now, the last frame's
+// step made. What is told moves it in the next.
 inline DriveTold DriveTell(const float at[3], const float turn[3], const float from[3], const float from_turn[3],
                            const float velocity[3], float spin) {
   constexpr float kTurn = 6.28318531f;
@@ -47,12 +46,83 @@ inline DriveTold DriveTell(const float at[3], const float turn[3], const float f
   return told;
 }
 
-// On along a drive at the speed it was last told, `seconds` of the world's: where a vehicle should be by now when the
-// film could not be asked (the editor had its lock, or no script ran in a frame).
-inline void DriveGoesOn(float place[3], float* heading, const float velocity[3], float spin, float seconds) {
+// On along a drive as it was last told, `seconds` of the world's, round its bend: where a vehicle should be by now, and how
+// fast it goes there, when the film could not be asked (the editor had its lock).
+inline void DriveGoesOn(float place[3], float* heading, float velocity[3], float spin, float seconds) {
+  const auto turn = [velocity](float by) {
+    const float c = std::cos(by), n = std::sin(by), x = velocity[0], z = velocity[2];
+    velocity[0] = x * c + z * n;
+    velocity[2] = z * c - x * n;
+  };
+  turn(spin * seconds / 2);
   for (int i = 0; i < 3; ++i) place[i] += velocity[i] * seconds;
+  turn(spin * seconds / 2);
   *heading = std::remainder(*heading + spin * seconds, 6.28318531f);
 }
+
+// What the game takes of the speeds a vehicle is told. Its tyres hold one back that slides, spins its wheels on the spot or
+// creeps: a recorded drift stayed 7 cm from its drive for seconds and 11 cm in its fast bends (2026-12-22), for the pull alone
+// makes up for no more than the vehicle is off. So what was told and not made is learnt from tick to tick, in the
+// vehicle's own directions (it turns, and what its tyres take turns with it), and told on top.
+class DriveLoss {
+ public:
+  // `told`, with the vehicle at `at`, facing `heading`: for the game's next frames.
+  void Told(const DriveTold& told, const float at[3], float heading) {
+    told_ = told;
+    if (seconds_ > 0) return;   // the ticks before were too short to see anything in: they are looked at together
+    for (int i = 0; i < 3; ++i) from_[i] = at[i];
+    heading_ = heading;
+    waits_ = true;
+  }
+  // Where it is `seconds` of the world's later. Under a slow film a tick is 2 to 3 ms, in which a place 7 km from the world's
+  // middle is right to a sixth of what is looked for: such ticks are taken together until there are kLeastSeconds of them.
+  void Learn(const float at[3], float heading, float seconds) {
+    if (!waits_ || !(seconds > kStandsSeconds)) return;
+    seconds_ += seconds;
+    way_[0] += told_.velocity[0] * seconds;
+    way_[1] += told_.velocity[2] * seconds;
+    turned_ += told_.spin[2] * seconds;
+    if (seconds_ < kLeastSeconds) return;
+    seconds = seconds_;
+    const float x = (way_[0] - (at[0] - from_[0])) / seconds, z = (way_[1] - (at[2] - from_[2])) / seconds;
+    const float turns = (turned_ - std::remainder(heading - heading_, 6.28318531f)) / seconds;
+    Put();
+    const float c = std::cos(heading_), n = std::sin(heading_);
+    const auto learn = [](float* lost, float seen, float most) {
+      *lost += kShare * (seen - *lost);
+      *lost = *lost > most ? most : *lost < -most ? -most : *lost;
+    };
+    learn(&along_, -n * x - c * z, kMostSpeed);
+    learn(&aside_, c * x - n * z, kMostSpeed);
+    learn(&spin_, turns, kMostSpin);
+  }
+  // It is put a little further along its drive: what it did since it was told says nothing, what was learnt before holds.
+  void Put() {
+    waits_ = false;
+    seconds_ = way_[0] = way_[1] = turned_ = 0;
+  }
+  void AddTo(DriveTold* told, float heading) const {
+    const float c = std::cos(heading), n = std::sin(heading);
+    told->velocity[0] += c * aside_ - n * along_;
+    told->velocity[2] += -n * aside_ - c * along_;
+    told->spin[2] += spin_;
+  }
+  // It was put somewhere else, or on another drive.
+  void Forget() { *this = DriveLoss{}; }
+
+  static constexpr float kShare = 0.5f;          // of what a tick shows: a bump alone is not taken for the tyres
+  static constexpr float kMostSpeed = 2.5f;      // metres a second: one against a wall is not pushed ever harder
+  static constexpr float kMostSpin = 1.5f;       // radians a second
+  static constexpr float kStandsSeconds = 1e-4f; // the world all but stood: nothing is seen
+  static constexpr float kLeastSeconds = 0.012f;
+
+ private:
+  DriveTold told_;
+  float from_[3] = {0, 0, 0}, heading_ = 0;
+  float seconds_ = 0, way_[2] = {0, 0}, turned_ = 0;   // since then, and what it was told for them
+  bool waits_ = false;
+  float along_ = 0, aside_ = 0, spin_ = 0;
+};
 
 // Nobody tells a drive any more (the camera was left, a recording began): it goes on by itself no longer than this, the
 // world's seconds, and is held where it is then.
@@ -77,6 +147,13 @@ constexpr float kDriveAsIsUp = 0.3f;
 // as they have it. Nearer it is left: a put is not free for its springs.
 constexpr float kDriveShownWithin = 0.005f;
 constexpr float kDriveShownTurn = 0.002f;
+// While the film is played one further than this is put on it in the same way, in that very picture. Its speed was told for a
+// frame like the last; one that lasts twice as long takes it on at the speed it had, and through a hit it was 16 cm off its drive
+// and back within five frames (2026-12-22). Under this the pull alone brings it back.
+constexpr float kDriveLateBy = 0.03f;
+constexpr float kDriveLateTurn = 0.013f;
+// Put so within kDriveAsIsAcross it is as high and as leaning as it rides; further on the road is another (a film that goes
+// round on a hill), and it is put as the drive has it.
 // One that was not taken along stays where it stands when it is this near (metres, all three ways).
 constexpr float kDriveStands = 0.005f;
 // A vehicle the game leaves standing: it takes a speed and has lost it a tick later, as one did that stood
@@ -87,6 +164,11 @@ constexpr float kDriveStands = 0.005f;
 constexpr float kDriveStandsSpeed = 0.02f;
 constexpr float kDriveLeftSpeed = 0.5f;
 constexpr float kDriveLeftBehind = 0.05f;
+// Under a drive slower than that (it creeps, or its wheels spin on the spot) one left standing fell behind until it was
+// 5 cm off and the drive fast enough: 27 cm and 6 degrees in the seconds of a recorded burnout (2026-12-22). It is moved to
+// where the drive has it over the ground from the first millimetres, as high and as leaning as it stands.
+constexpr float kDriveCreepsOff = 0.002f;    // metres
+constexpr float kDriveCreepsTurn = 0.002f;   // radians
 // The game anchors a boat that has no one aboard and is more than some 40 m from the camera: it takes no
 // speed (a Como given 5 m/s every tick was at 0.2 a tick later, and slowing, with the camera 40 m away; at
 // 13 m it was at 5.0 every tick, 2026-12-16), though it is left the little it had. A boat that has less
@@ -98,9 +180,9 @@ inline bool DriveLeftStanding(float speed, float given, bool afloat) {
   return speed < kDriveStandsSpeed || (afloat && speed < kDriveAnchoredShare * given);
 }
 
-// Whether a vehicle that goes is put on its drive for a picture.
-inline bool DriveShownOff(float across, float turned) {
-  return across > kDriveShownWithin || std::fabs(turned) > kDriveShownTurn;
+// Whether a vehicle that goes is put on its drive for the picture that is made now. `stands`: a video's, whose world stands.
+inline bool DriveShownOff(float across, float turned, bool stands) {
+  return across > (stands ? kDriveShownWithin : kDriveLateBy) || std::fabs(turned) > (stands ? kDriveShownTurn : kDriveLateTurn);
 }
 
 inline bool DriveRolls(const float velocity[3], float spin) {
@@ -114,6 +196,7 @@ struct DriveTick {
   bool read = false;          // where the vehicle is is known
   float across = 0;           // how far it is from where the drive has it, over the ground
   float up = 0;               // and in height, without a sign
+  float turned = 0;           // and how far it faces from the drive's way (radians)
   int arriving = 0;           // ticks it has been let arrive so far
   bool as_is = false;         // it is held as it came to rest out of a drive...
   bool same_pose = false;     // ...for the very place and turn the drive has now
@@ -124,6 +207,7 @@ struct DriveTick {
 enum class DriveHold {
   Start,      // put where the drive has it, with the drive's speed: it sets off, it was left behind, or
               // the game takes no speed from it
+  Nudge,      // moved over the ground to where the drive has it, with its speed: it creeps, and the game leaves it standing
   Along,      // given the drive's speed and more toward where it should be by now
   Arrive,     // the same while the drive stands: it comes to where the drive ended
   HoldAsIs,   // held as it came to rest, over the very place the drive has it
@@ -166,7 +250,10 @@ inline DriveHeld DriveHoldOf(const DriveTick& tick) {
   const bool left_standing = tick.stands && tick.drive_speed > kDriveLeftSpeed && off > kDriveLeftBehind;
   // Held as it came to rest under a paused film that goes on: from there, as high and as leaning as the game has it.
   const bool goes_on = tick.was_taken || (tick.as_is && tick.across < kDriveArrived && tick.up < kDriveAsIsUp);
-  out.what = !tick.read || off > kDrivePutBackBeyond || !goes_on || left_standing ? DriveHold::Start : DriveHold::Along;
+  const bool creeps = tick.stands && (tick.across > kDriveCreepsOff || std::fabs(tick.turned) > kDriveCreepsTurn);
+  out.what = !tick.read || off > kDrivePutBackBeyond || !goes_on || left_standing ? DriveHold::Start
+             : creeps                                                             ? DriveHold::Nudge
+                                                                                  : DriveHold::Along;
   return out;
 }
 

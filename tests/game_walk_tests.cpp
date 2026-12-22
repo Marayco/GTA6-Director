@@ -333,6 +333,12 @@ void AStandingPedTurnsOnTheSpot() {
   }
   CHECK(frames >= 20 && frames <= 22);
   CHECK_NEAR(TurnOnTheSpot(1.0f, std::nanf(""), 0.033f), 1.0, 1e-6);
+  // In a video's picture someone who walks faces what the plan says, to the last bit, whatever the game made of it.
+  CHECK(TurnWithThePlan(1.02f, 1.0f, 1.0f / 60.0f) == 1.0f && TurnWithThePlan(0.93f, 1.0f, 1.0f / 60.0f) == 1.0f);
+  CHECK_NEAR(TurnWithThePlan(0.0f, 1.5f, 1.0f / 60.0f), kTurnsWithThePlan / 60.0f, 1e-6);   // a corner is no jerk
+  CHECK_NEAR(TurnWithThePlan(3.1f, -3.1f, 1.0f / 60.0f), -3.1, 1e-6);                       // the short way round
+  CHECK_NEAR(TurnWithThePlan(1.0f, 2.0f, 0.0f), 1.0, 1e-9);                                 // no film runs, nobody turns
+  CHECK_NEAR(TurnWithThePlan(1.0f, std::nanf(""), 0.033f), 1.0, 1e-9);
   CHECK_NEAR(TurnOnTheSpot(1.0f, 2.0f, 5.0f), 1.0 + kTurnRate * 0.1, 1e-5);   // a long frame is no jump
 }
 

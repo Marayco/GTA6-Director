@@ -66,6 +66,7 @@ bool EnterLocked(std::string* error) {
 void LeaveLocked() {
   director::FlightEnded();
   fly::Stop();
+  director::TicksEnded();
   overlay::DepthLens({});   // the director's lens goes with its camera
   game_input::Block(false);
   g_on.store(false);
@@ -290,6 +291,7 @@ bool StartRecording(bool editor_shown, std::string* error) {
   // flight gives the input back, and the game has its own camera and the player again.
   director::FlightEnded(true);
   fly::Stop();
+  director::TicksEnded();
   overlay::DepthLens({});   // the focus view stayed over the game's own picture with the editor shown
   game_input::Block(false);
   g_on.store(false);

@@ -39,7 +39,7 @@ class StepOrder {
   enum class Now {
     Nothing,   // no step is asked for, or all is done
     Tell,      // tell the world step() for the next frame, and the vehicles their speeds through it
-    Make,      // the film moves on to the asked moment: its step is made after these scripts, or has just been
+    Make,      // the world has made it: the film moves on to the asked moment
     Stand,     // the world stands at that moment: what is a little off its plan is put on it, and the picture can come
   };
 

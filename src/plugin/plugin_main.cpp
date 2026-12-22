@@ -24,6 +24,7 @@
 #include "plugin/commands.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "plugin/frame_order.h"
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -142,6 +143,7 @@ DWORD WINAPI Worker(LPVOID) {
     const size_t bound = natives::Scan();
     log::Line("natives: %zu bound", bound);
     keys::Load();
+    frame_order::Init();   // the first: what it reads is what the game's frame left
     script_tick::AddFrame(&LearnStep, "learning");
     cast_list::Init();
     actors::Init();
