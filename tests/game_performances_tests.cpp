@@ -189,6 +189,14 @@ void TestTheBrowserTakesAPerformance() {
 void TestAMomentIsToldAtOnce() {
   CHECK(kClipAtOnce == 0.0f);
   CHECK(kClipBlendIn > kClipAtOnce && kClipBlendIn <= 0.2f);
+  // A short gesture is not swallowed, a dance not snapped into; never longer than a third of a clip.
+  CHECK(ClipBlendFor(0.4f) == kClipBlendIn && ClipBlendFor(1.4f) == kClipBlendIn);
+  CHECK(ClipBlendFor(14.0f) == kClipBlendInMost);
+  for (float seconds = 0.4f; seconds < 20.0f; seconds += 0.1f) {
+    CHECK(ClipBlendFor(seconds) >= kClipBlendIn && ClipBlendFor(seconds) <= kClipBlendInMost);
+    CHECK(ClipBlendFor(seconds) <= seconds * 0.31f);
+    CHECK(ClipBlendFor(seconds + 0.1f) >= ClipBlendFor(seconds));
+  }
 }
 
 // A clip told with neither the loop nor the hold flag was over at once in the game (2026-12-18): a held moment of a paused

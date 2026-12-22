@@ -29,10 +29,17 @@ namespace gta6d {
 
 inline constexpr const char* kPerformanceRoot = "Performances/";
 
-// How a clip comes in over what the ped did (the clip player's blend in, plugin/clip_player.h): the bigger the slower,
-// and 0 at once. Not GTA V's speed, where 1000 was at once: told with 1000 a clip was never seen (the actor stood
+// How a clip comes in over what the ped did (the clip player's blend in, plugin/clip_player.h): the seconds it takes, and 0
+// at once. Not GTA V's speed, where 1000 was at once: told with 1000 a clip was never seen (the actor stood
 // upright on the hood it was to sit on, 2026-12-18).
 inline constexpr float kClipBlendIn = 0.12f;   // 8 swallowed short gestures on this build
+inline constexpr float kClipBlendInMost = 0.3f;
+// Into a clip of so many seconds: a gesture keeps its first moment, a dance is not snapped into (a hand went 40 cm in a
+// thirtieth of a second at 0.12 s, 2026-12-22).
+inline constexpr float ClipBlendFor(float seconds) {
+  const float blend = seconds * 0.08f;
+  return blend < kClipBlendIn ? kClipBlendIn : blend > kClipBlendInMost ? kClipBlendInMost : blend;
+}
 inline constexpr float kClipAtOnce = 0.0f;      // a moment posed, a correction, a pose held on a vehicle
 // The clip player's first flag set (plugin/clip_player.h): bit 0 loops, bit 1 holds the last moment. A clip told with
 // neither is over at once, whatever its rate (its task gone in under 0.15 s, 2026-12-18): a

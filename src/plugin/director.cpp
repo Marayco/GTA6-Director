@@ -732,12 +732,8 @@ struct Lease {
   std::string perf_hand;
   double perf_hand_ms = -1;
   int preview_frame = -1;
-  bool perf_pinned = false;
-  bool perf_pin_requested = false;
-  props::StandIn perf_anchor;
-  float perf_offset[4] = {};
-  float perf_lift = 0;
-  int perf_settle = 0;
+  bool perf_held = false;      // its mark is off the ground (kOffTheGround)
+  float perf_feet = 0;         // the height its clip has its feet at
   // Who only stands (KeepStanding, core/standing.h): the clip the game was told to stand it with, when, and on which put on
   // its mark. `sex`: 1 a man's body, 0 a woman's, -1 no person's, -2 not asked yet.
   PerformanceTell stand;
@@ -4739,7 +4735,7 @@ void KeepPerches() {
                                                .B(false)
                                                .I(2));
       const bool fresh = !lease.perched || lease.perch_vehicle != keep->vehicle || lease.perch_spot != item->perch_spot;
-      lease.perf_pinned = lease.perf_pin_requested = false;
+      lease.perf_held = false;
       lease.perched = true;
       lease.perch_vehicle = keep->vehicle;
       lease.perch_spot = item->perch_spot;
@@ -5929,10 +5925,9 @@ void KeepAims() {
 // second) and is told again only where it would be off the film's moment (the playhead moved, a clip played backward
 // or past the end of one that does not loop: core/game_performances.h TellAgain); while the film stands it is told
 // that moment held (rate 0), and the world runs long enough for it to be drawn.
-// The clip player's blend in (core/game_performances.h kClipBlendIn, kClipAtOnce): the bigger the slower, 0 at once.
+// The clip player's blend in (core/game_performances.h ClipBlendFor, kClipAtOnce): the seconds it takes, 0 at once.
 // Measured 2026-12-18: after 0.3 s of the world a clip told with 0 was all
 // there, with 8 half, with 100 or 1000 not at all (the actor stood as before).
-constexpr float kPerformanceBlend = kClipBlendIn;  // into a clip as it begins: from the stand
 constexpr float kPerformanceCut = kClipAtOnce;     // a moment posed, a correction: at once
 constexpr float kPerformancePoseSeconds = 0.15f;   // the world's time a moment told while it stands takes to be drawn
 constexpr int kScriptedAnimTask = 151;             // the script id PLAY_ENTITY_SCRIPTED_ANIM gives its task (1.0.2.1)
@@ -5950,6 +5945,7 @@ void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const
   lease->perf = PerformanceTell{};
   lease->perf_tells = 0;
   lease->perf_upper = false;
+  lease->perf_held = false;
   if (!keep_placed) lease->placed = false;   // KeepCast puts it where the film has it
 }
 
@@ -6028,53 +6024,23 @@ const GamePerformance* PerformanceOf(const Item& item, const std::string& path) 
                                  : "Performances/Guns/Carry/Muzzle down at the side");
 }
 
-// A ped under gravity pulls an elevated clip down to the floor. Give it a stationary parent like a perch,
-// changing its local transform while keeping the animation task and phase intact.
-bool PinPerformance(Lease& lease, const actors::Actor& actor, int id, const PerformanceTell& want, bool prepare) {
-  if (lease.perched) return false;
-  if (!lease.perf_pin_requested) {
-    const bool raised = std::fabs(want.place[1] - actor.position[1]) >= 0.06f;
-    const bool lifted = !lease.perf.path.empty() && std::fabs(want.place[1] - lease.perf.place[1]) >= 0.001f;
-    if (!raised && !lifted && !prepare) return false;
-    lease.perf_pin_requested = raised || lifted;
-    lease.perf_lift = 0;
-    lease.perf_anchor.model = ModelKey(lease.kit);
-    std::memcpy(lease.perf_anchor.place, want.place, sizeof(want.place));
-  }
-  const auto anchor = props::Anchor(INT_MIN + id, lease.perf_anchor);
-  if (!lease.perf_pin_requested) return false;
-  float at[3] = {}, heading = 0;
-  if (!anchor.valid() || !game::Where(anchor, at, &heading)) return false;
-  const float x = want.place[0] - at[0], y = at[2] - want.place[2], c = std::cos(heading), sn = std::sin(heading);
-  const float next[4] = {x * c + y * sn, -x * sn + y * c, want.place[1] + actor.feet_below - at[1],
-                         std::remainder(want.heading - heading, 6.2831853f)};
-  bool moved = !lease.perf_pinned;
-  for (int i = 0; i < 4; ++i) moved = moved || std::fabs(next[i] - lease.perf_offset[i]) > 0.001f;
-  const bool attached = natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool();
-  if (!moved && attached) {
-    // Bone zero can sit a few cm off the stand-in's origin. Measure once after a move, as for floor props.
-    // Never chase the motion of an animation or adjust the attachment continuously.
-    if (lease.perf_settle <= 0 || --lease.perf_settle != 0) return true;
-    const float error = want.place[1] - actor.position[1];
-    if (std::fabs(error) < 0.012f || std::fabs(error) > 0.18f) return true;
-    lease.perf_lift = std::clamp(lease.perf_lift + error, -0.18f, 0.18f);
-  } else {
-    lease.perf_settle = 5;
-  }
-  if (attached) natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
-  game::Freeze(actor.ped, false);
-  natives::Vec3 offset{}, rotation{};
-  offset.x = next[0];
-  offset.y = next[1];
-  offset.z = next[2] + lease.perf_lift;
-  rotation.z = next[3];
-  natives::Call(kAttachEntityToEntity, natives::Args().E(actor.ped).E(anchor).I(0).V(offset).V(rotation)
-                                                      .B(false).B(false).B(false).B(false).I(2));
-  std::memcpy(lease.perf_offset, next, sizeof(next));
-  lease.perf_pinned = true;
-  actors::HeightChanged();
+constexpr float kStandsOverGround = 0.35f;    // metres between a mark and the ground its actor stands on, up or down
+// The height of the ground (or whatever one stands on there) under a mark, where it is near enough for someone put on the
+// mark to come to stand on it: held, the ped does not settle on it by itself.
+bool GroundUnder(const float mark[3], const natives::Entity& ped, float* height) {
+  const float from[3] = {mark[0], mark[1] + kStandsOverGround, mark[2]};
+  const float to[3] = {mark[0], mark[1] - kStandsOverGround, mark[2]};
+  float hit[3] = {};
+  if (!game::Probe(from, to, hit, ped, game::kProbeStanding)) return false;
+  *height = hit[1];
   return true;
 }
+
+// A mark this far over or under what one could stand on there (or over nothing) is off the ground: a performance on it is
+// played with the ped held fast, or gravity pulls the clip down. (Fastened to a stand-in instead, the ped swayed by up to
+// 11 cm and turned by up to 40 degrees, another way each time: 2026-12-22.) Held, the way a clip goes over the ground is
+// not gone, so on the ground the ped is let free.
+constexpr float kOffTheGround = 0.06f;
 
 // Since when a clip of the film's is not in memory yet (GetTickCount64; 0 for none): a video waits for it, for a while.
 ULONGLONG g_clips_late = 0;
@@ -6084,7 +6050,6 @@ constexpr ULONGLONG kClipsWaitedFor = 5000;   // ms: one the game does not have 
 std::atomic<bool> g_stands_by_the_film{true};
 constexpr int kStandingStart = -3;            // PerformanceTell::clip_start of a standing
 constexpr float kStandsOnIt = 0.001f;         // metres (and radians) from their place: there
-constexpr float kStandsOverGround = 0.35f;    // metres between a mark and the ground its actor stands on, up or down
 constexpr float kStandsBackFrom = 0.6f;       // metres: from further off they are put there at once
 
 const GamePerformance& StandingPerformance(const StandingClip& clip) {
@@ -6141,7 +6106,7 @@ void KeepPerformances() {
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (!there) {
-      lease.perf_pinned = lease.perf_pin_requested = false;
+      lease.perf_held = false;
       lease.perf = PerformanceTell{};
       lease.perf_upper = false;
       lease.perf_hand.clear();
@@ -6184,9 +6149,6 @@ void KeepPerformances() {
       continue;
     }
     if (!one || hard_busy || scene) {
-      if (lease.perf_pinned && !lease.perched && !lease.climbing && lease.ride == Lease::Ride::None)
-        natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
-      lease.perf_pinned = lease.perf_pin_requested = false;
       // If a full-body clip was superseded by something else (hard_busy, scene, or a walk/seat that started), don't
       // clear primary tasks over it. If an upper-body clip ended while walking/seated, clear only the secondary task.
       const bool stop_ped = !hard_busy && !scene && (lease.perf_upper || !moving_or_seated);
@@ -6216,11 +6178,7 @@ void KeepPerformances() {
         loops = false;
       }
     }
-    if (!performances::Ready(*one)) {
-      // Keep the support under the current pose while the next dictionary streams in.
-      if (lease.perf_pin_requested) props::Anchor(INT_MIN + item_id, lease.perf_anchor);
-      continue;
-    }
+    if (!performances::Ready(*one)) continue;
     // What the game is to play now.
     PerformanceTell want;
     want.path = pose == WeaponMove::Skyward ? path : one->path;
@@ -6247,7 +6205,6 @@ void KeepPerformances() {
       const double played = (world_ms - lease.perf_hand_ms) / 1000.0;
       if (played >= std::max(1.5, static_cast<double>(one->seconds))) {
         lease.perf_hand.clear();
-        if (lease.perf_pinned) props::Anchor(INT_MIN + item_id, lease.perf_anchor);
         continue;   // resume the timeline without clearing the actor between clips
       }
       want.phase = std::min(0.999, played / one->seconds);
@@ -6260,26 +6217,6 @@ void KeepPerformances() {
       want.phase = 0.33;
       want.rate = 0;
     }
-    const bool was_pinned = lease.perf_pinned;
-    // A support may take a second to appear. Prepare it while posing a sitting or lying actor. Until it
-    // arrives, keep playing on the old mark instead of dropping and restarting with every step of a drag.
-    bool pinned = false;
-    if (upper_body) {
-      if (lease.perf_pinned && !lease.perched && !lease.climbing && lease.ride == Lease::Ride::None)
-        natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
-      lease.perf_pinned = lease.perf_pin_requested = false;
-    } else {
-      const bool prepare = !runs && (one->dict.find("@laying") != std::string::npos ||
-                                     one->dict.find("@lying") != std::string::npos ||
-                                     one->dict.find("@sit_chair") != std::string::npos);
-      pinned = PinPerformance(lease, actor, item_id, want, prepare);
-      if (!pinned && lease.perf_pin_requested && !lease.perf.path.empty())
-        std::memcpy(want.place, lease.perf.place, sizeof(want.place));
-      if (pinned && was_pinned) {
-        std::memcpy(lease.perf.place, want.place, sizeof(want.place));
-        lease.perf.heading = want.heading;
-      }
-    }
     // An upper-body task follows the ped. Changes to the path alone must
     // not restart the gesture or its blend at every step.
     if (upper_body && lease.perf_upper) {
@@ -6288,10 +6225,24 @@ void KeepPerformances() {
     }
     const bool mode_changed = !lease.perf.path.empty() && lease.perf_upper != upper_body;
     const bool changed = lease.perf.path != want.path || lease.perf.clip_start != want.clip_start || mode_changed;
-    bool tell = changed || restart || (pinned && !was_pinned);
+    bool held = false;
+    if (!upper_body && !lease.perched) {
+      const bool put = changed || restart || !std::equal(want.place, want.place + 3, lease.perf.place);
+      // Pulled down all the same, where it is still about on its mark: not one whose clip has gone off a kerb.
+      const bool sank = std::fabs(want.place[1] - actor.position[1]) >= kOffTheGround &&
+                        std::hypot(want.place[0] - actor.position[0], want.place[2] - actor.position[2]) < kOffTheGround;
+      held = lease.perf_held || sank;
+      if (put) {
+        float ground = 0;
+        held = !GroundUnder(want.place, actor.ped, &ground) || std::fabs(ground - want.place[1]) >= kOffTheGround;
+        lease.perf_feet = ground;   // where it stood (KeepStanding): from the mark's own height it fell for a picture
+      }
+      if (held) lease.perf_feet = want.place[1];
+    }
+    bool tell = changed || restart || (held && !lease.perf_held);
     if (!by_hand && !perch_pose && !tell)
       tell = TellAgain(lease.perf, want, one->seconds, loops, want.rate == 0 ? 0.001f : g_step.on && g_step.stands ? kPictureTolerance : kPerformanceTolerance);
-    if (by_hand && !pinned && !upper_body && !tell) {
+    if (by_hand && !upper_body && !tell) {
       for (int i = 0; i < 3; ++i) tell = tell || std::fabs(lease.perf.place[i] - want.place[i]) > 0.001f;
       tell = tell || std::fabs(lease.perf.heading - want.heading) > 0.002f;
     }
@@ -6313,12 +6264,14 @@ void KeepPerformances() {
     play.rate = want.rate;
     // Into a clip that begins as the film plays it, or by hand: blended from what the actor did. Anything else (the
     // playhead moved, a moment held, a correction) at once.
-    play.blend_in = fresh && (want.rate != 0) && !perch_pose && (by_hand || want.phase * one->seconds < 0.25) ? kPerformanceBlend
+    play.blend_in = fresh && (want.rate != 0) && !perch_pose && (by_hand || want.phase * one->seconds < 0.25) ? ClipBlendFor(one->seconds)
                                                                                                           : kPerformanceCut;
     std::memcpy(play.feet, want.place, sizeof(play.feet));
+    if (!upper_body && !lease.perched) play.feet[1] = lease.perf_feet;
     play.feet_below = actor.feet_below;
     play.heading = want.heading;
-    play.where_it_is = lease.perched || pinned || upper_body;
+    play.where_it_is = lease.perched || upper_body;
+    play.held = held;
     play.loops = perch_pose || loops;   // else held on its last moment (performances::Start)
     play.upper_body = upper_body;
     std::string why;
@@ -6333,7 +6286,9 @@ void KeepPerformances() {
                 by_hand ? ", by hand" : "");
     }
     ++lease.perf_tells;
+    if (held && std::fabs(want.place[1] - lease.perf.place[1]) > 0.03f) actors::HeightChanged();
     lease.perf = want;
+    lease.perf_held = held;
     lease.perf_upper = upper_body;
     lease.perf_world_ms = world_ms;
     // While the world stands, it runs long enough for the moment to be drawn. Not between two samples of a video's frame,
@@ -6349,7 +6304,7 @@ bool HasSomethingToDo(const Item& item, const Lease& lease) {
   if (lease.ride != Lease::Ride::None || !lease.act.empty() || lease.act_ending) return true;
   if (lease.scene_told || lease.scene_hand || lease.scene_leaving || lease.scene_seated) return true;
   // (A performance of the upper body alone goes on over the standing.)
-  if (!lease.perf_hand.empty() || lease.perf_pinned || (!lease.perf.path.empty() && !lease.perf_upper)) return true;
+  if (!lease.perf_hand.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) return true;
   return g_walk_follower.Walking(item.id);
 }
 
@@ -6359,17 +6314,6 @@ void PutBeside(const natives::Entity& ped, const PerformanceTell& on, float heig
   const float middle[3] = {on.place[0] + off[0] * share, height + off[2] * share, on.place[2] + off[1] * share};
   game::Shift(ped, middle, true);
   game::Face(ped, on.heading + off[3] * share);
-}
-
-// The height of the ground (or whatever one stands on there) under a mark, where it is near enough for someone put on the
-// mark to come to stand on it: held, the ped does not settle on it by itself.
-bool GroundUnder(const float mark[3], const natives::Entity& ped, float* height) {
-  const float from[3] = {mark[0], mark[1] + kStandsOverGround, mark[2]};
-  const float to[3] = {mark[0], mark[1] - kStandsOverGround, mark[2]};
-  float hit[3] = {};
-  if (!game::Probe(from, to, hit, ped, game::kProbeStanding)) return false;
-  *height = hit[1];
-  return true;
 }
 
 // Last of the people's keepers: everyone the others leave standing stands by the film's time (core/standing.h).

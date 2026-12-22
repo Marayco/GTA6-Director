@@ -44,7 +44,7 @@ struct ClipAsk {
   uint32_t dict = 0, clip = 0;
   uint32_t filter = 0;   // +0x14: bone mask hash (0: full body)
   float phase = 0.0f, rate = 1.0f;
-  float blend_in = 8.0f, blend_out = 8.0f;   // the bigger the slower: 0 at once, 8 some tenths of a second, 100 never seen
+  float blend_in = 8.0f, blend_out = 8.0f;   // the seconds it takes (0.12, 0.3 measured), 0 at once
   // The first flag set (+0x30): bit 0 loops, bit 1 holds the last moment. Measured 2026-12-18: a clip told with
   // neither is over at once (its task gone in under 0.15 s, at rate 1, 0.5 or 0; only 0.01 lasted), whatever its
   // length; with either it plays, and with bit 1 it stands on its last moment past its end.
