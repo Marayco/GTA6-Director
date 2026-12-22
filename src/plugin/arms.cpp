@@ -21,7 +21,14 @@ constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;   // (ped, weap
 constexpr uint32_t kUnarmed = 0x5595784Fu;                         // the game's "Unarmed"
 constexpr int kMostGives = 4;
 constexpr uint64_t kGiveAgainMs = 1500;   // the game takes some frames to put a given weapon on the body
-constexpr uint64_t kLookInHandMs = 1000;  // how often a held weapon is looked for in the hand
+constexpr uint64_t kLookInHandMs = 200;   // how often a held weapon is looked for in the hand
+// Told to put a weapon in the hand the game does so once it has read the weapon and its moves in: 0.3 to 1 s, and 3 to 18 s
+// while it is still reading the place in around the camera, however often it is told (12 films opened, 2026-12-22).
+constexpr uint64_t kTellAgainMs = 5000;
+// For so long it is waited for all the time, and then for a moment each time it is told again.
+constexpr uint64_t kComesWithinMs = 25000;
+constexpr uint64_t kStillComesMs = 120000;
+constexpr uint64_t kLooksAgainMs = 600;
 
 struct Part {
   natives::Entity ped;
@@ -32,6 +39,8 @@ struct Part {
   uint64_t given_at = 0;
   uint32_t carried = 0;     // the weapon it was last found to have on it with empty hands (Keep's `carry`)
   uint64_t looked_at = 0;   // when the hand was last looked at
+  uint64_t told_at = 0;     // when the game was first told to put it there; 0 once it was seen there
+  uint64_t again_at = 0;    // ... and when last
   std::string problem;
 };
 
@@ -56,11 +65,16 @@ void Tell() {
   g_seen = std::move(seen);
 }
 
-}  // namespace
-
+// Puts a weapon it carries in its hands (SET_CURRENT_PED_WEAPON).
 void Hold(const natives::Entity& ped, uint32_t weapon) {
   Call(kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
 }
+
+bool Carries(const natives::Entity& ped, uint32_t weapon) {
+  return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
+}
+
+}  // namespace
 
 void Init() {
   HMODULE module = nullptr;
@@ -78,10 +92,6 @@ void Init() {
 }
 
 const std::vector<std::string>& List() { return g_list; }
-
-bool Carries(const natives::Entity& ped, uint32_t weapon) {
-  return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
-}
 
 void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free) {
   Part& part = g_parts[key];
@@ -104,6 +114,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
       changed = true;
     }
   }
+  if (!hands_free) part.told_at = 0;   // looked at once they are
   // What it must have on it: what it holds, or with empty hands what it draws later.
   const uint32_t need = wish != 0 ? wish : carry;
   if (part.wish != need) {
@@ -118,9 +129,16 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     // map was read and stood empty-handed from then on), so with its hands free again it goes back in them.
     if (hands_free && wish != 0 && now - part.looked_at >= kLookInHandMs) {
       part.looked_at = now;
-      if (game::HeldWeapon(ped) != wish && Carries(ped, wish)) {
+      if (game::HeldWeapon(ped) == wish) {
+        if (part.told_at) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - part.told_at) / 1000.0);
+        part.told_at = 0;
+      } else if (Carries(ped, wish) && now - part.again_at >= kTellAgainMs) {
         Hold(ped, wish);
-        log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
+        part.again_at = now;
+        if (!part.told_at) {
+          part.told_at = now;
+          log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
+        }
       }
     }
     if (changed) Tell();
@@ -154,6 +172,8 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     return;
   }
   Hold(ped, wish != 0 ? wish : kUnarmed);
+  part.told_at = wish != 0 && hands_free ? now : 0;
+  part.again_at = now;
   part.held = wish;
   part.carried = need;
   part.problem.clear();
@@ -177,6 +197,15 @@ void Step() {
       g_orphans.erase(g_orphans.begin() + static_cast<std::ptrdiff_t>(i));
     }
   }
+}
+
+bool Comes(int key) {
+  const auto found = g_parts.find(key);
+  if (found == g_parts.end()) return false;
+  const Part& part = found->second;
+  if (part.ticket != 0 || part.told_at == 0) return part.ticket != 0;
+  const uint64_t now = GetTickCount64(), waited = now - part.told_at;
+  return waited < kComesWithinMs || (waited < kStillComesMs && now - part.again_at < kLooksAgainMs);
 }
 
 std::vector<Arm> State() {

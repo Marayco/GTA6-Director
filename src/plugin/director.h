@@ -311,10 +311,14 @@ struct FilmGun {
   uint32_t holds = 0;     // what the gun has in its hand at the playhead (0: nothing)
   int dies_at = -1;
   int killed_by = 0;
-  bool fighting = false;
+  bool fighting = false;  // in an aim that is the game's own fight
+  bool aiming = false;    // in one that is held
   bool dead = false;
 };
 std::vector<FilmGun> FilmGuns();
+// Whether an aim the film is played into is the game's own fight, or held on its target like the others, with the person's
+// shots as bullets at their frames (core/gunplay.h AimToPlay): to compare the two in the game.
+void AimsFight(bool on);
 // An actor's gun and death edited by hand, one undo step (film gun ...): `what` is held (from `frame` it holds
 // `weapon`), aim (from `frame` to `until` at the actor `target`), shot (at `frame`, at `target`), dies (at
 // `frame`, shot by `target`), lives, or off (no gun).

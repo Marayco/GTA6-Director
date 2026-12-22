@@ -469,6 +469,34 @@ void TestTheGunOfARecording() {
   CHECK(AimAt(play, 150) == 0 && AimAt(play, 300) == -1 && AimAt(play, 100) == -1);
   // A fight is begun ahead of its aim: within the lead, not before it, and not once the aim has begun.
   CHECK(AimComing(play, 100, 30) == 0 && AimComing(play, 80, 30) == -1 && AimComing(play, 120, 30) == -1);
+  // How it is played back (the aim is of frames 120 to 240, at 60 a second).
+  const auto at = [&](double frame, bool runs, AimNow was = {}, bool fights = true) { return AimToPlay(play, frame, 60, runs, was, fights); };
+  const AimNow fight{0, AimBy::Fight}, hold{0, AimBy::Hold};
+  // Played into, it is the game's fight, begun 1.2 s ahead; not before, nor after it.
+  CHECK(at(40, true).by == AimBy::None && at(50, true).by == AimBy::Fight && at(120, true).by == AimBy::Fight && at(300, true).by == AimBy::None);
+  CHECK(at(200, true, fight).by == AimBy::Fight);
+  // A film that stands in it holds the weapon up; before it there is nothing yet. Played on from there it stays held.
+  CHECK(at(200, false).by == AimBy::Hold && at(120, false).by == AimBy::Hold && at(100, false).by == AimBy::None);
+  CHECK(at(200, true, hold).by == AimBy::Hold && at(200, false, fight).by == AimBy::Hold);
+  // Begun in the middle of it (a video there) there is no time for a fight to raise the weapon.
+  CHECK(at(200, true).by == AimBy::Hold && at(130, true).by == AimBy::Fight);
+  // Without fights every aim is held, raised half a second ahead.
+  CHECK(at(85, true, {}, false).by == AimBy::None && at(95, true, {}, false).by == AimBy::Hold && at(200, true, {}, false).by == AimBy::Hold);
+  // An aim at no one is held on its place; at nothing known, it is not played.
+  Gunplay place = play;
+  place.aims[0].target = 0;
+  place.aims[0].at[0] = place.aims[0].at[1] = place.aims[0].at[2] = 0;
+  CHECK(AimToPlay(place, 200, 60, true, {}).by == AimBy::None);
+  place.aims[0].at[2] = 60;
+  CHECK(AimToPlay(place, 85, 60, true, {}).by == AimBy::None && AimToPlay(place, 95, 60, true, {}).by == AimBy::Hold &&
+        AimToPlay(place, 200, 60, false, {}).by == AimBy::Hold);
+  // The next aim is one of its own.
+  Gunplay two = play;
+  two.aims.push_back({250, 300, 7, {}});
+  CHECK(AimToPlay(two, 245, 60, true, hold).by == AimBy::Fight && AimToPlay(two, 245, 60, true, hold).aim == 1);
+  // The shot that kills someone is found by whom and when.
+  CHECK(!play.shots.empty() && ShotAt(play, play.shots[0].target, play.shots[0].frame + 2) &&
+        !ShotAt(play, play.shots[0].target, play.shots[0].frame + 3) && !ShotAt(play, play.shots[0].target + 1, play.shots[0].frame));
   // Played through a shot it is fired; jumped over, or played back, it is not.
   CHECK(ShotsPlayed(play, 149, 151, 30) == std::vector<int>{0});
   CHECK(ShotsPlayed(play, 0, 400, 30).empty() && ShotsPlayed(play, 151, 149, 30).empty() && ShotsPlayed(play, -1, 151, 30).empty());

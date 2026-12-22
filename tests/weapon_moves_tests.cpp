@@ -68,6 +68,16 @@ void ATurnIsMeasuredFromTheChest() {
   const float a[3] = {0, kWeaponChestHeight, -10};
   const float b[3] = {10, kWeaponChestHeight, 0};
   CHECK(Near(AimTurnBetween(feet, a, b), 1.5707963f));
+  // The hand with the weapon: held over the hip it is down; stretched out at the eyes, at a rifle's grip by the shoulder,
+  // or down at someone who lies there it is up.
+  {
+    const float face[3] = {0, 1.68f, 0}, chest[3] = {0, 1.35f, 0}, pelvis[3] = {0, 1.0f, 0};
+    const float ahead[3] = {0, 1.4f, -8}, lies[3] = {0, 0.2f, -1.5f};
+    const float hip[3] = {0.1f, 1.08f, -0.25f}, pistol[3] = {0, 1.55f, -0.58f}, rifle[3] = {0.12f, 1.42f, -0.28f}, low[3] = {0, 1.0f, -0.46f};
+    CHECK(!AimReachOf(face, chest, pelvis, hip, ahead).up() && !AimReachOf(face, chest, pelvis, hip, lies).up());
+    CHECK(AimReachOf(face, chest, pelvis, pistol, ahead).up() && AimReachOf(face, chest, pelvis, rifle, ahead).up());
+    CHECK(AimReachOf(face, chest, pelvis, low, lies).up());
+  }
   CHECK(Near(AimTurnBetween(feet, a, a), 0.0f));
   const float c[3] = {0.3f, kWeaponChestHeight, -10};   // 30 cm aside at 10 m: under the threshold
   CHECK(AimTurnBetween(feet, a, c) < kWeaponAimTurn);

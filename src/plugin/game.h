@@ -141,6 +141,8 @@ bool Shooting(const Entity& ped);
 bool FreeAiming();
 Entity AimedAt();
 void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner);
+// The gun in the ped's hand fires at `at`, with its flash, its sound and its recoil.
+void Fire(const natives::Entity& ped, const float at[3], int damage);
 void Kill(const Entity& ped, const Entity& by);
 void Invincible(const Entity& entity, bool safe);
 // A weapon the ped has put in its hands, or the game's Unarmed to put it away (SET_CURRENT_PED_WEAPON).

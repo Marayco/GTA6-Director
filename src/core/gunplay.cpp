@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 
 namespace gta6d {
@@ -128,6 +129,35 @@ int AimComing(const Gunplay& gun, double frame, double lead) {
     if (gun.aims[i].from > frame && gun.aims[i].from <= frame + lead) return static_cast<int>(i);
   }
   return -1;
+}
+
+AimNow AimToPlay(const Gunplay& gun, double frame, int fps, bool runs, const AimNow& was, bool fights) {
+  AimNow now;
+  now.aim = AimAt(gun, frame);
+  if (now.aim < 0 && runs) {
+    now.aim = AimComing(gun, frame, kFightLead * fps);
+    if (now.aim >= 0) {
+      const GunAim& coming = gun.aims[static_cast<size_t>(now.aim)];
+      if (!(fights && coming.target > 0) && coming.from > frame + kHoldLead * fps) now.aim = -1;
+    }
+  }
+  if (now.aim < 0) return AimNow{};
+  const GunAim& aim = gun.aims[static_cast<size_t>(now.aim)];
+  const bool someone = aim.target > 0;
+  if (!someone && aim.at[0] == 0 && aim.at[1] == 0 && aim.at[2] == 0) return AimNow{};   // at nothing it knows of
+  if (!runs) {
+    now.by = AimBy::Hold;
+  } else if (was.aim == now.aim && was.by != AimBy::None) {
+    now.by = was.by;
+  } else {
+    now.by = fights && someone && frame <= aim.from + kFightLate * fps ? AimBy::Fight : AimBy::Hold;
+  }
+  return now;
+}
+
+bool ShotAt(const Gunplay& gun, int target, int frame) {
+  return std::any_of(gun.shots.begin(), gun.shots.end(),
+                     [&](const GunShot& shot) { return shot.target == target && std::abs(shot.frame - frame) <= 2; });
 }
 
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within) {

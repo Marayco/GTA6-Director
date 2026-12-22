@@ -74,6 +74,26 @@ int AimComing(const Gunplay& gun, double frame, double lead);
 // How long before an aim its fight is begun (seconds): the game's fighter, told at the aim's first frame, had its
 // pistol up 1.3 s later (2026-12-17), when the person had theirs up from that frame.
 inline constexpr double kFightLead = 1.2;
+
+// How an aim is played back.
+//   Hold   the weapon kept on whom or what the person aimed at (the game's aim while going to a place, as a weapon
+//          move's: core/weapon_moves.h), up within half a second of the world, and fired at the frames the person fired.
+//   Fight  the game's own fight with whom the person aimed at, only for an aim the film is played into and only when asked
+//          for (`fights`): it takes over a second to raise the weapon, shoots and reloads when it chooses, another time in
+//          each take, and never with a police officer's model.
+enum class AimBy { None, Fight, Hold };
+struct AimNow {
+  int aim = -1;          // an index of Gunplay::aims
+  AimBy by = AimBy::None;
+};
+// How long before its aim a held weapon is raised, and how late into one a fight may still begin (seconds).
+inline constexpr double kHoldLead = 0.5;
+inline constexpr double kFightLate = 0.25;
+// What this gun's actor does at `frame`. `runs`: the film plays, or a video's frames move it on. `was`: what it did until
+// now; an aim ends as it began, but a fight does not outlast its film's running. `fights` false: every aim is held.
+AimNow AimToPlay(const Gunplay& gun, double frame, int fps, bool runs, const AimNow& was, bool fights = true);
+// Whether `gun` fires at the actor `target` at `frame`, or a frame or two from it: the shot that kills them is its own.
+bool ShotAt(const Gunplay& gun, int target, int frame);
 // The film playing from `before` to `now` (frames): the shots it passed, `before` left out and `now` in. None
 // when it went back, on by more than `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);

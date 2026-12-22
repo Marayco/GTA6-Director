@@ -49,6 +49,10 @@ constexpr uint64_t kGetPlayerIndex = 0x26A8372BB81C7A4Full;         // (): game.
 constexpr uint64_t kIsPlayerFreeAiming = 0xB41E31626C906982ull;     // (player): engine_vicehook.cpp
 constexpr uint64_t kGetEntityPlayerIsFreeAimingAt = 0xF47CF152597E83EEull;   // (player, out*): game.cpp
 constexpr uint64_t kShootSingleBulletBetweenCoords = 0x389F90D37989AB34ull;  // (from, to, damage, true, weapon, owner, true, 300, false)
+// Fires the weapon in a ped's hand at a place: (ped, at, true, a thrown one's speed: -1 its own, 0 the right hand, the
+// damage) -> what was thrown. Not called by Kerosene: read from its handler (game+0x4BDBE60, 1.0.2.1), which asks for a
+// gun in that hand and hands the weapon the shot, its flash, smoke, sound and shell with it.
+constexpr uint64_t kShootTriggerAtCoords = 0xEAAB194FB3A80D82ull;
 constexpr uint64_t kSetEntityHealth = 0x742054EA53D89812ull;        // (entity, value, source, false, false): weapons.cpp
 constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;    // (ped, weapon, true, 0, false, false, 0), as plugin/arms.cpp
 // The water's surface over a place, as Kerosene's src/teleport.cpp (waterAt) reads it: (place, out*) -> found.
@@ -494,6 +498,10 @@ Entity AimedAt() {
 void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner) {
   Call(id::kShootSingleBulletBetweenCoords,
        Args().V(ToGame(from)).V(ToGame(to)).I(damage).B(true).U(weapon).E(owner).B(true).F(300.0f).B(false));
+}
+
+void Fire(const Entity& ped, const float at[3], int damage) {
+  Call(id::kShootTriggerAtCoords, Args().E(ped).V(ToGame(at)).B(true).F(-1.0f).I(0).F(static_cast<float>(damage)));
 }
 
 void Kill(const Entity& ped, const Entity& by) {

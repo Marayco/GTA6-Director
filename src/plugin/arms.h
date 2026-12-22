@@ -48,10 +48,8 @@ struct Arm {
 };
 std::vector<Arm> State();
 
-// Puts a weapon it carries in its hands at once (SET_CURRENT_PED_WEAPON). On the script thread.
-void Hold(const natives::Entity& ped, uint32_t weapon);
-
-// Whether the ped carries the weapon on its body now. On the script thread.
-bool Carries(const natives::Entity& ped, uint32_t weapon);
+// The part's weapon is on its way into its hand: being given, or the game was told to put it there and has not yet. Not for
+// longer than a while, for one it never puts there. Script thread.
+bool Comes(int key);
 
 }  // namespace gta6d::arms

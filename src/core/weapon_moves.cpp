@@ -75,4 +75,16 @@ float AimTurnBetween(const float feet[3], const float a[3], const float b[3]) {
   return std::acos(c);
 }
 
+AimReach AimReachOf(const float face[3], const float chest[3], const float pelvis[3], const float hand[3], const float point[3]) {
+  AimReach out;
+  const float tall = face[1] - pelvis[1];
+  if (tall > 0.1f) out.rise = (hand[1] - pelvis[1]) / tall;
+  const float to[3] = {point[0] - chest[0], point[1] - chest[1], point[2] - chest[2]};
+  const float far_off = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+  if (far_off > 0.01f) {
+    out.reach = ((hand[0] - chest[0]) * to[0] + (hand[1] - chest[1]) * to[1] + (hand[2] - chest[2]) * to[2]) / far_off;
+  }
+  return out;
+}
+
 }  // namespace gta6d

@@ -1971,6 +1971,7 @@ std::string FilmReply() {
                 .Raw("dies_at", std::to_string(gun.dies_at))
                 .U64("killed_by", static_cast<uint64_t>(gun.killed_by))
                 .Bool("fighting", gun.fighting)
+                .Bool("aiming", gun.aiming)
                 .Bool("dead", gun.dead)
                 .Done();
   }
@@ -2165,7 +2166,7 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
@@ -2508,6 +2509,9 @@ std::string FilmCommand(const Tokens& t) {
     uint64_t target = 0;
     if (t[3] != "off" && !protocol::ParseU64(t[3], &target)) return protocol::Error("film aim <actor> <target item>|off");
     if (!director::SetAimTarget(static_cast<int>(number), static_cast<int>(target), &error)) return protocol::Error(error);
+  } else if (verb == "aims" && t.size() == 3 && (t[2] == "fight" || t[2] == "hold")) {
+    // film aims fight|hold: how an aim of a recording the film is played into is done
+    director::AimsFight(t[2] == "fight");
   } else if (verb == "gun" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
     // film gun <actor> held <frame> <weapon> | aim <from> <until> <target> | shot <frame> <target> |
     // dies <frame> [<by>] | lives | off

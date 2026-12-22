@@ -55,8 +55,18 @@ inline constexpr float kWeaponAimTurn = 0.05f;
 // The angle at the chest between two aim points, radians.
 float AimTurnBetween(const float feet[3], const float a[3], const float b[3]);
 
-// How much of the world's time the game needs to raise the weapon when an aim is told while the film stands.
-inline constexpr float kWeaponRaiseSeconds = 1.0f;
+// Whether the hand that holds the weapon is up, aiming at `point`: near the height of the face over the pelvis (at rest
+// it is held over the hip), or stretched out toward the point. All in the director's space, metres.
+struct AimReach {
+  float rise = 0;    // the hand's height from the pelvis (0) to the face (1)
+  float reach = 0;   // how far it is from the chest toward the point
+  bool up() const { return rise > 0.5f || reach > 0.45f; }
+};
+AimReach AimReachOf(const float face[3], const float chest[3], const float pelvis[3], const float hand[3], const float point[3]);
+// A film that stands runs the world until the weapon is up and this much longer, for the pose to come to rest; at most so
+// long in all (the game may still be reading the moves in).
+inline constexpr double kWeaponRests = 0.4;
+inline constexpr double kWeaponRaisesWithin = 12.0;
 // How far over the feet the chest is, metres: where a weapon is held from.
 inline constexpr float kWeaponChestHeight = 1.35f;
 
