@@ -36,6 +36,8 @@
 #include "plugin/clip_player.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "plugin/frame_burst.h"
+#include "plugin/game_clock.h"
 #include "plugin/frame_order.h"
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
@@ -619,6 +621,7 @@ std::string TickOrder(const Context& context, const Tokens& t) {
 
 std::string TickCommand(const Context& context, const Tokens& t) {
   if (t.size() >= 2 && (t[1] == "order" || t[1] == "stall")) return TickOrder(context, t);
+  if (t.size() == 2 && t[1] == "callers") return Reply().Bool("ok", true).Str("callers", script_tick::Callers(240)).Done();
   if (t.size() >= 2 && t[1] == "parts") {
     if (t.size() == 3 && t[2] == "clear") {
       script_tick::ClearCosts();
@@ -626,15 +629,20 @@ std::string TickCommand(const Context& context, const Tokens& t) {
     }
     if (t.size() == 2) return TickParts();
   }
-  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick parts [clear] | tick order ... | tick stall ...");
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick callers | tick parts [clear] | tick order ... | tick stall ...");
   const script_tick::State s = script_tick::Get();
+  const game_clock::Missed missed = game_clock::MissedFrames();
   return Reply()
       .Bool("ok", true)
       .Bool("hooked", s.hooked)
       .U64("ticks", s.ticks)
       .Raw("frame", std::to_string(s.frame))
       .Raw("script_thread", std::to_string(s.script_thread))
+      .U64("stood_in", s.stood_in)
       .U64("os_thread", s.os_thread)
+      .U64("timer_frames", missed.frames)
+      .U64("without_tick", missed.without_tick)
+      .U64("without_scripts", missed.without_scripts)
       .Raw("rate", Number(s.rate))
       .Raw("seconds", Number(s.seconds))
       .Raw("age_ms", Number(s.age_ms))
@@ -2157,7 +2165,7 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
@@ -2237,6 +2245,9 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
     director::Freeze(t[2] == "on");
+  } else if (verb == "steps" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    // film steps on|off: a playing film's frames told their length, or left to the game as before 2026-12-22 (TellTheFrames)
+    director::TellTheFrames(t[2] == "on");
   } else if (verb == "stand" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film stand <seconds>: the least the world moves in a frame while it stands (director::SetStillStep)
     if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001");
@@ -2727,11 +2738,14 @@ std::string PropCommand(const Tokens& t) {
   return protocol::Error(usage);
 }
 
+// frame burst <name> <pictures> <x> <y> <width> <height>: that part of so many of the game's pictures one after another, each
+// with its present, clock and tick (frame_burst.h), in the "shots" folder as <name>.burst.
 // frame stats | frame save <name> [editor]: the next frame the game presents, measured, or as a PNG
 // in the "shots" folder next to the plugin: the game's own picture, with "editor" the picture with
 // the editor drawn over it. Only the game's frame is read: never the screen.
 std::string FrameCommand(const Context& context, const Tokens& t) {
-  const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor|depth]";
+  const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor|depth] | "
+                            "frame burst <name> <pictures> <x> <y> <width> <height>";
   overlay::Stats stats;
   std::string error;
   if (t.size() == 2 && t[1] == "stats") {
@@ -2745,6 +2759,15 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
         .Raw("detail", Number(stats.detail))
         .Raw("change", Number(stats.change))
         .Done();
+  }
+  if (t.size() == 8 && t[1] == "burst" && SafeName(t[2])) {
+    const std::wstring folder = PluginFolder(context);
+    if (folder.empty()) return protocol::Error("the plugin's folder is not known");
+    CreateDirectoryW((folder + L"shots").c_str(), nullptr);
+    const std::string path = Narrow(folder + L"shots\\" + Widen(t[2]) + L".burst");
+    const int at[2] = {std::atoi(t[4].c_str()), std::atoi(t[5].c_str())}, size[2] = {std::atoi(t[6].c_str()), std::atoi(t[7].c_str())};
+    if (!frame_burst::Run(std::atoi(t[3].c_str()), at, size, path, &error)) return protocol::Error(error);
+    return Reply().Bool("ok", true).Str("path", path).Done();
   }
   if ((t.size() != 3 && t.size() != 4) || t[1] != "save" || (t.size() == 4 && t[3] != "editor" && t[3] != "depth") || !SafeName(t[2])) {
     return protocol::Error(usage);

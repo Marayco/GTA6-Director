@@ -27,6 +27,7 @@ struct State {
   uint64_t ticks = 0;          // frames the plugin ran on
   int64_t frame = -1;          // the game's frame count at the last tick
   int64_t script_thread = -1;  // the elected game script thread's id; -1 while none is
+  uint64_t stood_in = 0;       // ticks of those in another thread's call, in its name
   uint32_t os_thread = 0;      // the Windows thread the last tick ran on
   float seconds = 0;           // the last tick's share of time
   double rate = 0;             // ticks a second, over about the last second
@@ -41,6 +42,8 @@ bool Install(std::string* error);
 // Takes the route out. False when it could not be taken out cleanly: the plugin must stay mapped.
 bool Remove();
 State Get();
+// The game's scripts that called in each of the next `frames` frames, in their order: a line a frame. Waits for them.
+std::string Callers(int frames);
 // True on the script thread, inside a tick.
 bool OnThread();
 

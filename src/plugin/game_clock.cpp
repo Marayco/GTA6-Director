@@ -15,6 +15,9 @@ int64_t g_frame = -1;
 float g_standing = 0;
 std::atomic<double> g_frame_seconds{0}, g_world_seconds{0};
 std::atomic<uint64_t> g_ticks{0};
+std::atomic<uint32_t> g_frames{0};
+std::atomic<uint64_t> g_counted{0}, g_no_tick{0}, g_no_scripts{0};
+uint32_t g_called = 0;       // the timers' count when a script last called first in a frame (the script thread's)
 std::atomic<int> g_read{-1};   // -1 before the first tick, then 0 or 1
 
 }  // namespace
@@ -28,12 +31,20 @@ void Step(double wall) {
   g_clock.Step(wall, read ? &plain : nullptr, read ? &scaled : nullptr, game::TimeScaleTold(), game::SmallestStepNow());
   g_frame_seconds.store(g_clock.total().frame, std::memory_order_release);
   g_world_seconds.store(g_clock.total().world, std::memory_order_release);
+  const uint32_t before = g_frames.exchange(read ? plain.frames : 0, std::memory_order_acq_rel);
+  if (read && before && plain.frames > before) {
+    g_counted.fetch_add(plain.frames - before, std::memory_order_relaxed);
+    g_no_tick.fetch_add(plain.frames - before - 1, std::memory_order_relaxed);
+  }
   g_ticks.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void NewFrame(int64_t frame) {
   if (g_floor.TakeBack(frame)) game::SmallestStep(g_standing);
   g_frame = frame;
+  const uint32_t now = FramesNow();
+  if (now && g_called && now > g_called + 1) g_no_scripts.fetch_add(now - g_called - 1, std::memory_order_relaxed);
+  g_called = now;
 }
 
 void StepOnce(float seconds, float standing) {
@@ -48,6 +59,12 @@ TickSeconds Total() { return g_clock.total(); }
 double FrameSeconds() { return g_frame_seconds.load(std::memory_order_acquire); }
 double WorldSeconds() { return g_world_seconds.load(std::memory_order_acquire); }
 uint64_t Ticks() { return g_ticks.load(std::memory_order_acquire); }
+uint32_t FramesAtTick() { return g_frames.load(std::memory_order_acquire); }
+uint32_t FramesNow() {
+  GameTimer plain, scaled;
+  return Read() && game::Timers(&plain, &scaled) ? plain.frames : 0;
+}
+Missed MissedFrames() { return {g_counted.load(), g_no_tick.load(), g_no_scripts.load()}; }
 bool Read() { return g_read.load(std::memory_order_acquire) > 0; }
 
 }  // namespace gta6d::game_clock

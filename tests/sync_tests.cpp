@@ -210,6 +210,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   double owed = 0, wall_since = 0;
   HeldMoment held_moment;
   FloorTold floor;
+  StepPlan frame_plan;
   double played_to = -1;
   const auto game_plays = [&] { return doc.playing() && !doc.shot().FrozenAt(doc.time()); };
   doc.Play();
@@ -298,6 +299,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         }
       } else {
         const TickSeconds passed = since.Take(clock.total());
+        const double coming_frame = by == By::Game ? frame_plan.Next(passed.real) : 0;
         const double film_seconds = pace.world() > 0 ? pace.Film(passed) : doc.ToThaw(pace.Film(passed));
         double film_ran = 0;
         if (played_to >= 0 && doc.paused() && doc.time() == played_to) {
@@ -325,18 +327,18 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         const bool goes_on = game_plays();
         if (goes_on) held_moment.Played(now, 1);
         played_to = doc.playing() ? doc.time() : -1;
-        const float rate = doc.PlaybackRate(by == By::Wall ? seconds : static_cast<float>(clock.frame().frame));
+        const float rate = doc.PlaybackRate(by == By::Wall ? seconds : static_cast<float>(coming_frame));
         const float speed = std::clamp(rate, 0.05f, 1.0f);
         const float per_film = speed / rate;
         told = game_plays() ? Told{speed, 1.0f / 3000} : Told{0, 1e-6f};
-        const double to_freeze = by == By::Game && game_plays() ? StepToAStand(doc.ToAStand() / rate * speed, clock.frame().frame, speed) : 0;
-        if (to_freeze > 0) {
-          told = Told{0, static_cast<float>(to_freeze)};
+        const double step_told = by == By::Game && game_plays() ? StepToAStand(doc.ToAStand() / rate * speed, coming_frame * speed) : 0;
+        if (step_told > 0) {
+          told = Told{0, static_cast<float>(step_told)};
           floor.Tell(static_cast<int64_t>(f));
         }
-        pace.Tell(doc.playing() ? rate : 0, game_plays() ? speed : 0);
-        // The vehicle, through the frame that comes: as long as the last, or the very step to a freeze.
-        const double coming = to_freeze > 0 ? to_freeze : LikelyStep(clock.frame().frame) * speed;
+        pace.Tell(doc.playing() ? rate : 0, game_plays() ? speed : 0, by == By::Game ? coming_frame : -1);
+        // The vehicle, through the frame that comes: the step it was told.
+        const double coming = step_told > 0 ? step_told : LikelyStep(clock.frame().frame) * speed;
         const double scene_step = goes_on && by == By::Game ? doc.shot().SceneAt(doc.time() + coming / speed * rate * kFps) - now : 0;
         going = StepAlong(*track, now + scene_step, scene_step, coming, kFps);
         if (by == By::Game) take_along(going, goes_on);
@@ -409,8 +411,8 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
   CHECK(late <= 1 && stood > 0);
   most.puts = puts;
   if (print) {
-    std::printf("  %-24s x%-4.2f%s  film %8.2f ms  vehicle %6.1f cm %6.2f deg  clip %6.1f ms (%d tells)  walker %6.1f cm\n", frames.name.c_str(),
-                film_speed, ramp ? " ramp" : freezes ? " held" : "     ", most.film_ms, most.metres * 100, most.degrees, most.clip * 1000, tells, most.walk * 100);
+    std::printf("  %-24s x%-4.2f%s  film %8.2f ms  vehicle %6.1f cm %6.2f deg  clip %6.1f ms (%d tells)  walker %6.1f cm  put %d times\n", frames.name.c_str(),
+                film_speed, ramp ? " ramp" : freezes ? " held" : "     ", most.film_ms, most.metres * 100, most.degrees, most.clip * 1000, tells, most.walk * 100, puts);
   }
   return most;
 }
@@ -992,21 +994,44 @@ void TestAFreezeEndsWhereItsWorldGoesOn() {
   CHECK(doc.ToThaw(2.0) == 2.0 && doc.ToFreeze() < 0);
 
   // The world's last steps before it: never past, never a hair of one.
-  for (const double frame : {1.0 / 60, 1.0 / 30, 0.05, 0.4}) {
-    for (const double speed : {1.0, 0.25}) {
-      double left = 0.5 * speed;
-      int steps = 0;
-      for (; left > 1e-9 && steps < 100; ++steps) {
-        const double told = StepToAStand(left, frame, speed);
-        // Told nothing, a frame may be the longest there is.
-        CHECK(told > 0 ? told <= left : left >= kLongestGameStep * speed);
-        CHECK(told <= 1.5 * kLongestGameStep * speed && (told == 0 || told >= 0.49 * kLeastGameStep * speed));
-        left -= told > 0 ? told : std::clamp(frame, 1.0 / 30, 1.0 / 15) * speed;
-      }
-      CHECK(std::fabs(left) < 1e-9 && steps < 40);
+  for (const double usual : {1.0 / 60, 1.0 / 30, 0.05, 1.0 / 15, 0.25 / 30}) {
+    double left = 0.5;
+    int steps = 0;
+    for (; left > 1e-9 && steps < 100; ++steps) {
+      const double told = StepToAStand(left, usual);
+      CHECK(told <= left && told <= 1.5 * usual && told >= 0.499 * usual);
+      left -= told;
     }
+    CHECK(std::fabs(left) < 1e-9 && steps < 70);
   }
-  CHECK(StepToAStand(-1, 0.03, 1) == 0 && StepToAStand(0.01, 0.03, 0) == 0);
+  CHECK(StepToAStand(-1, 0.03) == 0.03 && StepToAStand(0, 0.03) == 0.03 && StepToAStand(0.01, 0.03) == 0.01);
+}
+
+// The steps told a playing film: near the frames' own lengths, evened out, and in all as long as they were (but for what
+// the game leaves out of a frame over a fifteenth of a second, as it always did).
+void TestTheStepsKeepUpWithTheFrames(bool print) {
+  for (const Frames& frames : EveryKind()) {
+    StepPlan plan;
+    double told = 0, wall = 0, worst = 0, rough = 0, last = plan.Next(frames.seconds[0]);
+    for (size_t f = 1; f < frames.seconds.size(); ++f) {
+      const double one = std::min(frames.seconds[f], static_cast<double>(kLongestGameStep));
+      told += last;   // the frame makes the step it was told a frame before
+      wall += one;
+      worst = std::max(worst, std::fabs(told - wall));
+      const double next = plan.Next(frames.seconds[f]);
+      CHECK(next > 0 && next <= kLongestGameStep + 1e-9);
+      rough = std::max(rough, std::fabs(next - last));
+      last = next;
+    }
+    if (print) std::printf("  %-24s steps from the frames: %5.1f ms at most, one to the next %5.1f ms\n", frames.name.c_str(), worst * 1000, rough * 1000);
+    CHECK(worst < 0.15);
+    CHECK(rough <= StepPlan::kFollows * (kLongestGameStep - StepPlan::kLeast) + 1e-9);
+  }
+  StepPlan plan;
+  CHECK(plan.step() == kLeastGameStep);
+  CHECK(std::fabs(plan.Next(0.02) - 0.02) < 1e-12 && plan.Next(NAN) > 0);
+  plan.Forget();
+  CHECK(std::fabs(plan.Next(5.0) - kLongestGameStep) < 1e-9);
 }
 
 // The film's end is a stand like a freeze: the world's last step ends on it. A car went 14 to 32 cm past it (2026-12-22).
@@ -1081,6 +1106,7 @@ int main(int argc, char** argv) {
   gta6d::TestAPauseEndsWithTheStepUnderWay();
   gta6d::TestAFreezeEndsWhereItsWorldGoesOn();
   gta6d::TestTheFilmEndsWhereItsWorldDoes();
+  gta6d::TestTheStepsKeepUpWithTheFrames(print);
   gta6d::TestAStepAlongADrive();
   gta6d::TestATakesShift();
   if (print) std::printf("by the game's timers:\n");

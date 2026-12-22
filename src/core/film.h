@@ -274,7 +274,7 @@ struct Item {
   float phone_pace = 1.0f;
   int phone_seed = 0;  // recorded phone take, keeps the source camera's stride
   // A player view: what the game showed while the person played a recording, in the order of their frames
-  // (core/played_view.h). A camera with these has no keys and takes none; it plays them as its path.
+  // (PlayedView). A camera with these has no keys and takes none; it plays them as its path.
   std::vector<PlayedView> played;
 
   // Light: one of the level's lights, found

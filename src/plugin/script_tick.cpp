@@ -2,9 +2,12 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -36,6 +39,7 @@ std::atomic<bool> g_hooked{false};
 std::atomic<bool> g_gone{true};         // the handler starts with its own bytes
 std::atomic<int> g_inside{0};
 std::atomic<bool> g_ticking{false};
+std::atomic<uint64_t> g_stood_in{0};
 
 // Owned by the tick (one at a time, g_ticking).
 int64_t g_last_frame = -1;
@@ -47,6 +51,8 @@ struct Seen {
   int64_t id, frames, last;
 };
 std::vector<Seen> g_seen;
+uintptr_t g_chosen_script = 0;   // the elected thread, as RunningScript has it while it calls
+bool g_can_stand_in = false;     // this build's way of keeping the running script is the one known here
 LARGE_INTEGER g_last_count{};
 double g_counts_per_second = 0;
 int64_t g_rate_since = 0;
@@ -68,6 +74,46 @@ PartCosts g_costs;
 std::mutex g_jobs_mutex;
 std::vector<std::function<void()>> g_jobs;
 
+// Where the game keeps which script it runs: a cell of the Windows thread's own storage has its script machine (one, on
+// whichever thread of the game's runs the scripts that frame), and that the script thread it is running. The natives ask
+// it whose call it is (game+0x4F61F00).
+constexpr uintptr_t kAskWhoseCall = 0x4F61F00;
+constexpr size_t kScriptMachine = 0x1478;
+size_t g_storage = 0;   // the game's part among those of the thread's storage, in bytes
+
+// Reads that place from the game's code. The game is an image Vodka maps itself, so its storage is not the first there is
+// but one of Vodka's choosing, and what the code asked Windows for is a call to a few bytes that know which.
+bool FindTheRunningScript(const game_image::Image& image) {
+  const uintptr_t at = image.base + kAskWhoseCall;
+  if (at + 0x20 >= image.text_end) return false;
+  constexpr uint8_t kAsks[] = {0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00};   // mov rax, gs:[58h]
+  constexpr uint8_t kReads[] = {0x48, 0x8B, 0x00, 0x48, 0x8B, 0x90, 0x78, 0x14, 0x00, 0x00};   // mov rax, [rax]; mov rdx, [rax + 1478h]
+  const auto is = [](uintptr_t where, const auto& bytes) { return std::memcmp(reinterpret_cast<const void*>(where), bytes, sizeof(bytes)) == 0; };
+  if (!is(at + sizeof(kAsks), kReads)) return false;
+  g_storage = 0;
+  if (is(at, kAsks)) return true;
+  if (*reinterpret_cast<const uint8_t*>(at) != 0xE8) return false;
+  int32_t to = 0;
+  std::memcpy(&to, reinterpret_cast<const void*>(at + 1), sizeof(to));
+  const uintptr_t asks = at + 5 + static_cast<intptr_t>(to);
+  constexpr uint8_t kAdds[] = {0x48, 0x8D, 0x80};   // lea rax, [rax + ...]
+  uint32_t part = 0;
+  MEMORY_BASIC_INFORMATION memory{};
+  if (!VirtualQuery(reinterpret_cast<const void*>(asks), &memory, sizeof(memory)) || memory.State != MEM_COMMIT || (memory.Protect & PAGE_NOACCESS) ||
+      !is(asks, kAsks) || !is(asks + sizeof(kAsks), kAdds)) {
+    return false;
+  }
+  std::memcpy(&part, reinterpret_cast<const void*>(asks + sizeof(kAsks) + sizeof(kAdds)), sizeof(part));
+  g_storage = part;
+  return part % 8 == 0 && part < 0x2000;
+}
+// Within a script's call only; null when no script runs.
+uintptr_t* RunningScript() {
+  const auto game = *reinterpret_cast<char* const*>(__readgsqword(0x58) + g_storage);
+  uintptr_t* const machine = *reinterpret_cast<uintptr_t* const*>(game + kScriptMachine);
+  return machine ? machine + 1 : nullptr;
+}
+
 struct Inside {
   Inside() { g_inside.fetch_add(1, std::memory_order_acq_rel); }
   ~Inside() { g_inside.fetch_sub(1, std::memory_order_acq_rel); }
@@ -80,11 +126,32 @@ int64_t CallInt(natives::Handler handler) {
   return static_cast<int64_t>(static_cast<int32_t>(ret[0]));
 }
 
-// True when this call is the elected script thread's: the tick runs.
+// The elected thread does not call in every frame (one in 20 to 60, in runs one in 10: seen 2026-12-22), and a frame without
+// a tick was drawn with the camera of the one before while the world had moved on: a car followed by it jumped a metre away
+// and back. Whichever script calls first then stands in for it: for the time of the tick the machine is told that it runs the
+// elected one, so that all that is made and set stays that thread's. OnPlayerPedId puts it back.
+bool StandsIn() {
+  uintptr_t* const running = g_can_stand_in && g_chosen_script ? RunningScript() : nullptr;
+  if (!running) return false;
+  const uintptr_t own = *running;
+  *running = g_chosen_script;
+  if (CallInt(g_this_thread) == g_chosen) return true;
+  *running = own;
+  g_chosen_script = 0;   // it has ended
+  return false;
+}
+
+// True when the tick runs in this call: as the elected script thread's.
 bool Elected(int64_t frame, int64_t thread) {
   if (g_chosen >= 0) {
     if (thread == g_chosen) {
       g_chosen_seen = frame;
+      const uintptr_t* const running = g_can_stand_in ? RunningScript() : nullptr;
+      g_chosen_script = running ? *running : 0;
+      return true;
+    }
+    if (StandsIn()) {
+      g_stood_in.fetch_add(1, std::memory_order_relaxed);
       return true;
     }
     if (frame - g_chosen_seen < kLostFrames) return false;
@@ -133,8 +200,29 @@ void RunJobs() {
   }
 }
 
+// Which scripts called, in their order, for `frames` frames (`tick callers`).
+std::atomic<int> g_callers_left{0};
+std::mutex g_callers_mutex;
+std::string g_callers;
+void NoteCaller(int64_t frame) {
+  static int64_t last = -1;
+  static std::vector<int64_t> seen;
+  const int64_t thread = CallInt(g_this_thread);
+  std::lock_guard<std::mutex> lock(g_callers_mutex);
+  if (frame != last) {
+    if (last >= 0) g_callers += '\n';
+    last = frame;
+    seen.clear();
+    if (g_callers_left.fetch_sub(1) <= 1) return;
+  }
+  if (std::find(seen.begin(), seen.end(), thread) != seen.end()) return;
+  seen.push_back(thread);
+  g_callers += std::to_string(thread) + ' ';
+}
+
 void Tick() {
   const int64_t frame = CallInt(g_frame_count);
+  if (g_callers_left.load(std::memory_order_relaxed) > 0) NoteCaller(frame);
   if (frame == g_last_frame) return;
   if (frame != g_frame_seen) {
     g_frame_seen = frame;
@@ -143,8 +231,7 @@ void Tick() {
   const int64_t thread = CallInt(g_this_thread);
   if (thread <= 0) return;
   if (!Elected(frame, thread)) {
-    // The flow script misses frames. One-frame lights must still be submitted on those frames.
-    lights::DrawOnce(frame);  // Keep lights alive even during script re-election.
+    lights::DrawOnce(frame);   // while one is elected too: a light is asked for in every frame
     return;
   }
   g_last_frame = frame;
@@ -216,8 +303,12 @@ void OnPlayerPedId(natives::Context* context) {
   }
   bool idle = false;
   if (context->argc >= 0 && g_ticking.compare_exchange_strong(idle, true)) {
+    uintptr_t* const running = g_can_stand_in ? RunningScript() : nullptr;
+    const uintptr_t own = running ? *running : 0;
     const uint32_t fault = TickGuarded();
+    if (running) *running = own;
     if (fault) {
+      g_chosen_script = 0;
       g_tick_thread.store(0);
       std::lock_guard<std::mutex> lock(g_state_mutex);
       if (g_state.faults++ < 16) log::Line("tick: faulted (0x%08X)", fault);
@@ -242,6 +333,8 @@ bool Install(std::string* error) {
   g_frame_count = reinterpret_cast<natives::Handler>(frames);
   g_this_thread = reinterpret_cast<natives::Handler>(thread);
   g_target = ped;
+  g_can_stand_in = FindTheRunningScript(game_image::Get());
+  if (!g_can_stand_in) log::Line("tick: the game keeps its running script another way: frames the elected thread does not call in have no tick");
   g_gone.store(false);
   kinhook::hooks::InlineHookConfig config;
   config.name = "PLAYER_PED_ID";
@@ -315,12 +408,25 @@ bool Remove() {
   return clean;
 }
 
+std::string Callers(int frames) {
+  {
+    std::lock_guard<std::mutex> lock(g_callers_mutex);
+    g_callers.clear();
+  }
+  g_callers_left.store(frames + 1);
+  for (int waited = 0; g_callers_left.load() > 0 && waited < frames * 200; waited += 20) Sleep(20);
+  g_callers_left.store(0);
+  std::lock_guard<std::mutex> lock(g_callers_mutex);
+  return g_callers;
+}
+
 State Get() {
   State state;
   {
     std::lock_guard<std::mutex> lock(g_state_mutex);
     state = g_state;
   }
+  state.stood_in = g_stood_in.load(std::memory_order_relaxed);
   const int64_t last = g_last_tick_count.load();
   if (last && g_counts_per_second > 0) {
     LARGE_INTEGER now;

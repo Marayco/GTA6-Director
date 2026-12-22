@@ -29,6 +29,16 @@ TickSeconds Total();   // everything so far; a part that can miss a tick takes d
 double FrameSeconds();
 double WorldSeconds();
 uint64_t Ticks();
+// How many frames the game's timers had counted at the last tick, and how many they have now (0: not read). A frame the
+// world moved in without its scripts is counted by them alone.
+uint32_t FramesAtTick();
+uint32_t FramesNow();
+// Of the frames the timers counted since the first tick: how many had none of the director's ticks, and how many of those
+// had no script's call at all.
+struct Missed {
+  uint64_t frames = 0, without_tick = 0, without_scripts = 0;
+};
+Missed MissedFrames();
 // The game's timers are read; else their steps are worked out from the clock on the wall.
 bool Read();
 

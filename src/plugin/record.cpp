@@ -20,6 +20,7 @@ std::mutex g_mutex;
 std::atomic<bool> g_on{false};   // read without the lock too: a tick reads the game only during a recording
 Played g_played;
 uint64_t g_ticks = 0;
+double g_tick_before = -1;   // the moment of the recording's last tick; below 0 before its first
 // The script thread's own: the car whose lift was last measured, and that lift (CarSample::lift).
 natives::Entity g_lift_car;
 uint64_t g_lift_model = 0;
@@ -253,7 +254,12 @@ void Step(float) {
       g_played.view = view;
       g_played.has_view = true;
     }
-    if (view_read && (g_played.views.empty() || now > g_played.views.back().seconds)) g_played.views.push_back({now, view});
+    // It is the view of the picture before this tick: noted with this one's moment, the camera trailed a car by a frame, 40 cm
+    // at 40 km/h, and trembled against it by as much as the frames were uneven.
+    if (view_read && g_tick_before >= 0 && (g_played.views.empty() || g_tick_before > g_played.views.back().seconds)) {
+      g_played.views.push_back({g_tick_before, view});
+    }
+    g_tick_before = now;
     if (gun_read) {
       if (gun.shooting && (g_played.gun.empty() || !g_played.gun.back().shooting)) shot_at = now - g_played.began;
       g_played.gun.push_back(gun);
@@ -277,6 +283,7 @@ void Begin() {
   g_played = Played{};
   g_played.began = Seconds();
   g_ticks = 0;
+  g_tick_before = -1;
   g_looks = 0;
   g_on = true;
 }

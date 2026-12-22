@@ -443,7 +443,10 @@ Value ItemValue(const Item& item) {
   if (item.phone_seed > 0) out.Set("phone_seed", Value::Number(item.phone_seed));
   if (item.phone_pace != 1.0f) out.Set("phone_pace", Value::Number(item.phone_pace));
   // Only a player view has it: a film of cameras with keys is written as before.
-  if (!item.played.empty()) out.Set("played", PlayedValue(item.played));
+  if (!item.played.empty()) {
+    out.Set("played", PlayedValue(item.played));
+    out.Set("played_as_drawn", Value::Bool(true));
+  }
   out.Set("time_of_day", Value::Number(item.time_of_day));
   out.Set("fog", Value::Number(item.fog));
   out.Set("time_scale", Value::Number(item.time_scale));
@@ -829,6 +832,26 @@ void ReadGun(const Value& object, Item* item) {
   }
 }
 
+// A recording made before 2026-12-22 has each moment of the player view a tick late: a script is told the view of the picture
+// before it, and the recorder had noted it with the car's and the person's place in its own tick. Played back, the camera
+// trembled against a car at 40 km/h by 3 cm from picture to picture; with these stamps by 0.6 (two of the person's recordings).
+void StampAsDrawn(std::vector<PlayedView>* played) {
+  if (played->size() < 3) return;
+  std::vector<double> gaps;
+  for (size_t i = 1; i < played->size(); ++i) gaps.push_back((*played)[i].frame - (*played)[i - 1].frame);
+  std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+  const double tick = gaps[gaps.size() / 2];
+  double before = played->front().frame;
+  for (size_t i = 1; i < played->size(); ++i) {
+    double& frame = (*played)[i].frame;
+    const double late = frame;
+    frame = late - before <= 1.5 * tick ? before : late - tick;   // the tick before may have been missed
+    before = late;
+  }
+  // The first is of a picture before the recording began; the one after it has its moment, unless that came much later.
+  if ((*played)[1].frame <= played->front().frame) played->erase(played->begin());
+}
+
 // A player view's moments: eight finite numbers each, in the order of their frames (one not after the one before
 // it is left out), a lens between 1 and 179 degrees.
 void ReadPlayed(const Value& object, Item* item) {
@@ -852,6 +875,8 @@ void ReadPlayed(const Value& object, Item* item) {
     seen.fov = static_cast<float>(numbers[7]);
     item->played.push_back(seen);
   }
+  // A phone's view is the director's own, noted as it was told.
+  if (!BoolField(object, "played_as_drawn", false) && !item->phone_walk && !item->phone_overlay) StampAsDrawn(&item->played);
 }
 
 // A C Actor's clothes: a piece that is not two whole numbers from 1 to 2^32-1 goes; of two pieces of one item (the
@@ -1117,16 +1142,17 @@ void GiveIds(Film* film) {
   }
 }
 
-// A camera works with an actor of its own shot: one whose actor is not one is a camera of its own.
+// A camera works with an actor or a vehicle of its own shot (core/camera_rig.h RigSubject): one with neither is a camera
+// of its own.
 // Likewise an actor's aim_target must reference another item of its own shot.
 void Rigs(Film* film) {
   for (Shot& shot : film->shots) {
     for (Item& item : shot.items) {
       if (item.kind == ItemKind::Camera && item.subject != 0) {
-        const bool actor = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
-          return other.id == item.subject && other.kind == ItemKind::Actor;
+        const bool there = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+          return other.id == item.subject && (other.kind == ItemKind::Actor || other.kind == ItemKind::Vehicle);
         });
-        if (!actor) {
+        if (!there) {
           item.subject = 0;
           item.rig = CameraRig::Own;
         }

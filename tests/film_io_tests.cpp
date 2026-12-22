@@ -1,8 +1,10 @@
 // A film as a .gta6film file: written and read back exactly, and the rules the reader holds a file
 // to, or puts it right by.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
@@ -963,8 +965,9 @@ void TestAFilmFromBeforeRigsFliesItsOwnPaths() {
   if (camera.views.size() == 2) CHECK(!camera.views[0].anchored && !camera.views[1].anchored);
 }
 
-// A rig whose actor is not one of its shot's, or of a way no version knows, is a camera of its own; an
-// anchor that is not four numbers is none.
+// A rig whose subject is not an actor or a vehicle of its shot, or of a way no version knows, is a camera of its own; an
+// anchor that is not four numbers is none. One on a vehicle lost it on every opening until 2026-12-22: a camera behind a car
+// stood still in the reopened film.
 void TestARigWithoutItsActorIsItsOwn() {
   const Film film = Opened(
       "{\"format\": \"gta6-director-film\", \"version\": 1, \"fps\": 60, \"shots\": ["
@@ -975,10 +978,12 @@ void TestARigWithoutItsActorIsItsOwn() {
       "{\"id\": 5, \"kind\": \"camera\", \"rig\": \"orbit\", \"subject\": 6}, "
       "{\"id\": 6, \"kind\": \"actor\"}, "
       "{\"id\": 7, \"kind\": \"camera\", \"rig\": \"eyes\", \"subject\": 8, \"keys\": [0, 10, 20], \"views\": ["
-      "{\"anchor\": [1, 2]}, {\"anchor\": [1, 2, \"x\", 4]}, {\"anchor\": [1, 2, 3, 0.5]}]}]}, "
+      "{\"anchor\": [1, 2]}, {\"anchor\": [1, 2, \"x\", 4]}, {\"anchor\": [1, 2, 3, 0.5]}]}, "
+      "{\"id\": 11, \"kind\": \"camera\", \"rig\": \"follow\", \"subject\": 4}]}, "
       "{\"id\": 10, \"length\": 100, \"items\": [{\"id\": 8, \"kind\": \"actor\"}]}]}");
   CHECK(film.shots.size() == 2);
-  CHECK(ItemOf(film, 0, 0).rig == CameraRig::Own && ItemOf(film, 0, 0).subject == 0);   // a vehicle
+  CHECK(ItemOf(film, 0, 0).rig == CameraRig::Watch && ItemOf(film, 0, 0).subject == 3);   // a vehicle
+  CHECK(ItemOf(film, 0, 6).rig == CameraRig::Own && ItemOf(film, 0, 6).subject == 0);   // another camera
   CHECK(ItemOf(film, 0, 2).rig == CameraRig::Own && ItemOf(film, 0, 2).subject == 0);   // no one
   CHECK(ItemOf(film, 0, 3).rig == CameraRig::Own && ItemOf(film, 0, 3).subject == 6);   // no such way
   const Item& eyes = ItemOf(film, 0, 5);
@@ -988,6 +993,48 @@ void TestARigWithoutItsActorIsItsOwn() {
     CHECK(!eyes.views[0].anchored && !eyes.views[1].anchored && eyes.views[2].anchored);
     CHECK(eyes.views[2].anchor[2] == 3.0f && eyes.views[2].anchor_heading == 0.5f);
   }
+}
+
+// A recording made before 2026-12-22 noted the player view of each picture a tick late (StampAsDrawn). A camera carried 5 m
+// behind a car at 12 m/s over uneven frames, one of them without a tick: opened, it is beside the car to the centimetre at
+// each of its moments, where as written it was up to 60 cm off. One written since is read as it is, and so is a phone's.
+void TestAnOlderPlayerViewIsPutWhereItWasDrawn() {
+  constexpr double kGaps[] = {2.0, 2.2, 1.9, 2.0, 3.0, 2.0, 1.8, 4.1, 2.1, 2.0, 2.4, 1.9};   // frames of 60
+  const auto car = [](double frame) { return 12.0 * frame / 60.0; };
+  Film film = Opened(OneShot("{\"id\": 2, \"kind\": \"camera\"}"));
+  Item* const camera = &film.shots[0].items[0];
+  double tick = 0, drawn = -2.0;
+  for (size_t i = 0; i <= std::size(kGaps); ++i) {
+    PlayedView seen;
+    seen.frame = tick;
+    seen.position[0] = static_cast<float>(car(drawn) - 5.0);
+    seen.fov = 50;
+    camera->played.push_back(seen);
+    if (i == std::size(kGaps)) break;
+    drawn = kGaps[i] > 4 ? tick + 2.05 : tick;   // where the tick is missing the picture before is a later one
+    tick += kGaps[i];
+  }
+  const auto worst = [&](const Item& of) {
+    double most = 0;
+    for (const PlayedView& seen : of.played) most = std::max(most, std::fabs(seen.position[0] + 5.0 - car(seen.frame)));
+    return most;
+  };
+  CHECK(worst(*camera) > 0.55);
+  std::string text = FilmToText(film);
+  const Film since = Opened(text);
+  CHECK(ItemOf(since, 0, 0).played.size() == camera->played.size() && std::fabs(worst(ItemOf(since, 0, 0)) - worst(*camera)) < 1e-5);
+  const std::string mark = "\"played_as_drawn\": true";
+  const size_t at = text.find(mark);
+  CHECK(at != std::string::npos);
+  if (at == std::string::npos) return;
+  text.replace(at, mark.size(), "\"played_as_drawn\": false");
+  const Film older = Opened(text);
+  CHECK(ItemOf(older, 0, 0).played.size() == camera->played.size() - 1);
+  CHECK(ItemOf(older, 0, 0).played.front().frame == 0);
+  CHECK(worst(ItemOf(older, 0, 0)) < 0.02);
+  text.insert(text.find("\"played_as_drawn\""), "\"phone_walk\": true, ");
+  const Film phone = Opened(text);
+  CHECK(ItemOf(phone, 0, 0).played.size() == camera->played.size());
 }
 
 void TestLookAndSpeedCurvesRoundTrip() {
@@ -1289,6 +1336,7 @@ int main() {
   TestACamerasRigIsWrittenAndRead();
   TestAFilmFromBeforeRigsFliesItsOwnPaths();
   TestARigWithoutItsActorIsItsOwn();
+  TestAnOlderPlayerViewIsPutWhereItWasDrawn();
   TestLookAndSpeedCurvesRoundTrip();
   TestActorAimTargetRoundTrip();
   TestClipUpperBodyRoundTrip();

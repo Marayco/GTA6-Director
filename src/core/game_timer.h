@@ -50,14 +50,36 @@ inline double LikelyStep(double frame) {
   return std::clamp(frame, static_cast<double>(kLeastGameStep), static_cast<double>(kLongestGameStep));
 }
 
-// The step to tell a world that is to stand in `left` of its seconds (a freeze of the shot is that near), so that its next
-// frame does not carry it past: all of the way when that is about a frame's, else a frame's as they come, told outright
-// (game_clock::StepOnce) since how long the next will take is not known. 0: no frame is long enough to pass it.
-inline double StepToAStand(double left, double frame, double speed) {
-  if (!(left > 0) || !(speed > 0) || left > kLongestGameStep * speed) return 0;
-  const double usual = LikelyStep(frame) * speed;
-  return left <= 1.5 * usual ? left : usual;
-}
+// How far the game's next frame takes the world while a film plays: decided in the tick before it and told outright
+// (game_clock::StepOnce), not left to how long that frame turns out to be. What is told ahead (the speed of a vehicle, the
+// pace of a walk) used to be told for a frame as long as the last: over frames of uneven length a car was off its plan by
+// how much its speed changed in the difference, and was put back on it a dozen times in twenty seconds (sync_tests).
+//
+// The frames' lengths evened out: a long one is made up for over the next few instead of in one leap, and in all the film
+// goes by the wall's clock all the same, for what is held back is never lost.
+class StepPlan {
+ public:
+  // `wall`: the seconds on the wall since the last tick. The next frame's, before the world's speed.
+  double Next(double wall) {
+    const double frame = std::isfinite(wall) ? std::clamp(wall, kLeast, static_cast<double>(kLongestGameStep)) : kLeastGameStep;
+    step_ = step_ > 0 ? step_ + kFollows * (frame - step_) : frame;
+    return step_;
+  }
+  double step() const { return step_ > 0 ? step_ : kLeastGameStep; }
+  void Forget() { step_ = 0; }
+
+  static constexpr double kFollows = 0.2;       // of a change in the frames' length, taken in each
+  static constexpr double kLeast = 1.0 / 240;   // no game draws faster here; two ticks that near are one frame's
+
+ private:
+  double step_ = 0;
+};
+
+// The step to tell a world that is to stand in `left` of its seconds (a freeze of the shot, the film's end; below 0: none),
+// where `usual` is the one its frames make: all of the way when that is about one, so that it neither goes past nor
+// creeps up to it.
+inline double StepToAStand(double left, double usual) { return left > 0 && left <= 1.5 * usual ? left : usual; }
+
 
 // A frame passes, as the game counts it. For the tests, which play the game.
 inline void PassFrame(GameTimer* timer, float step) {
@@ -177,15 +199,17 @@ class FilmTold {
  public:
   // Told at the end of a tick, with the world's speed: the film's seconds in a second of the frames' (0: it stands), and
   // the world's in one (0: it stands, as in a freeze of the shot the camera moves on through).
-  void Tell(float film, float world) {
+  // `ahead`: the frame's seconds the film goes on by where its world stands (StepPlan); below 0: by the frame's own.
+  void Tell(float film, float world, double ahead = -1) {
     film_ = std::isfinite(film) && film > 0 ? film : 0;
     world_ = std::isfinite(world) && world > 0 ? world : 0;
+    ahead_ = ahead;
   }
   // The film's seconds in what passed. By the world's own steps where it runs: the game may cut one short of what it was
   // told (its longest step, its floor), and the film is cut short with it.
   double Film(const TickSeconds& passed) const {
     if (film_ == 0) return 0;
-    const double seconds = world_ > 0 ? passed.world / world_ * film_ : passed.frame * film_;
+    const double seconds = world_ > 0 ? passed.world / world_ * film_ : (ahead_ >= 0 ? ahead_ : passed.frame) * film_;
     return seconds > 0 ? seconds : 0;
   }
   float film() const { return film_; }
@@ -193,6 +217,7 @@ class FilmTold {
 
  private:
   float film_ = 0, world_ = 0;
+  double ahead_ = -1;
 };
 
 }  // namespace gta6d

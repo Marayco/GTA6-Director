@@ -35,6 +35,7 @@
 #include "plugin/depth_blur.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "plugin/frame_burst.h"
 #include "plugin/grade_pipelines.h"
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
@@ -2454,6 +2455,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
   }
 
+  if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
   const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load());
@@ -2713,7 +2715,7 @@ void OnFrame(IDXGISwapChain* swap) {
   g_presents.fetch_add(1, std::memory_order_relaxed);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   // Hidden, a frame costs the two lines above, unless the picture is to be measured.
-  if ((!g_visible.load(std::memory_order_acquire) && !g_measure_wanted.load(std::memory_order_acquire)) ||
+  if ((!g_visible.load(std::memory_order_acquire) && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted()) ||
       g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) {
     return;
   }
