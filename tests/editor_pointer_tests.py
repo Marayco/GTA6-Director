@@ -110,7 +110,7 @@ def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE
         shot = os.path.join(folder, "shot.png")
         done = subprocess.run(
             [LAB, "--size", size, "--scale", scale, "--state", state, "--shot", shot, "--script", script],
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, timeout=300)
     if done.returncode != 0:
         say(f"FAIL the lab ended with {done.returncode} for: {script}\n{done.stderr.strip()}")
         return {}

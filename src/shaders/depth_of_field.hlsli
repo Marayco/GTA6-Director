@@ -1,0 +1,137 @@
+// The editor's depth of field (plugin/depth_blur.h): what its passes and the grade's share. A place's disc, the blur made
+// pixel by pixel, and the one joined from the passes' layers.
+#ifndef DEPTH_OF_FIELD
+#define DEPTH_OF_FIELD
+
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; };
+Texture2D<float> sceneDepth : register(t3);
+Texture2D t0 : register(t0);
+Texture2D t4 : register(t4);
+Texture2D t5 : register(t5);
+Texture2D t6 : register(t6);
+SamplerState s0 : register(s0);
+// Signed disc radius in pixels at 1080p (core/lens.h DiscOf). The nearest of the depths around a place, never their
+// mean: the depth is coarser than the picture (720 lines for 1080), and an edge of someone in focus taken for the
+// blurred street behind them left dark crumbs along their outline.
+float disk(float2 uv) {
+  float4 near4 = zparams.x + sceneDepth.GatherRed(s0, uv) * zparams.y;
+  float power = max(max(near4.x, near4.y), max(near4.z, near4.w));
+  float ahead = max(.1, dot(axis.xyz, float3(1, uv.x*2-1, 1-uv.y*2)));
+  return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
+}
+// How much more a bright place counts, and the same of light already squared.
+float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
+float shineOfLight(float3 c) { return 1 + 5 * iris.x * smoothstep(.5625,1.,max(c.r,max(c.g,c.b))); }
+float2 turned(float2 dir) { return float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y); }
+
+// How alike two places' discs are: 1 the same surface, 0 another one. Light is never taken across an outline.
+float alike(float a, float b) { return saturate(2 - 2*abs(a-b)/(1+.2*abs(b))); }
+
+// Pixel by pixel, up to lens.w looks for each.
+float3 depthBlur(float2 uv, float3 original) {
+  float center = disk(uv);
+  float span = abs(center);
+  float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
+  // Look for foreground discs covering this pixel even when its own surface is sharp.
+  [unroll] for (int j=0; j<16; ++j) {
+    float a = j * 2.39996323 + axis.w;
+    float reach = lens.x * sqrt((j+.5)/16.);
+    float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
+    if (front > reach) span = max(span, front);
+  }
+  if (span < .5) return original;
+  // As many looks as the disc has room for: too few show as dots in a small light's disc.
+  int count = int(clamp(span*span, 24, lens.w));
+  // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
+  float backWeight = shine(original);
+  float3 back = original * original * backWeight;
+  float3 front = 0;
+  float frontWeight = 0, cover = 0;
+  float2 dir;
+  sincos(axis.w, dir.y, dir.x);
+  float sector = 6.2831853/max(3, iris.y);
+  [loop] for (int i=0; i<count; ++i) {
+    float dist = sqrt((i+iris.z)/count) * span;
+    float shape = 1;
+    if (iris.y >= 3) {
+      float theta = (frac((i*2.39996323+axis.w)/sector+.5)-.5)*sector;
+      shape = cos(.5*sector)/cos(theta);
+    }
+    float2 where = uv + dir*dist*shape*pixel;
+    dir = turned(dir);
+    float other = disk(where);
+    bool nearer = other < center-.5;
+    // In front of the focus this surface's own disc says how far the outline is soft, and what is behind shows through
+    // it, however sharp that is: counted by the disc behind, a blurred shoulder ended in a step.
+    float coverage = !nearer && center < 0 ? 1 : saturate(abs(other)-dist+.5);
+    // A sharp foreground can't be painted with a more distant surface.
+    if (!nearer) coverage *= saturate(abs(center)-dist+.5);
+    if (coverage > 0) {
+      float3 light = t0.SampleLevel(s0,where,0).rgb;
+      float w = coverage * shine(light);
+      light *= light;
+      if (nearer) {
+        // Its light is spread over its own disc: that much of it is here.
+        float share = span*span/(count*max(.25,other*other));
+        cover += coverage*share;
+        front += w*share*light;
+        frontWeight += w*share;
+      } else {
+        back += w*light;
+        backWeight += w;
+      }
+    }
+  }
+  back /= backWeight;
+  if (cover > 0) back = lerp(back, front/frontWeight, saturate(cover));
+  return lerp(original,sqrt(back),smoothstep(.5,1.5,span));
+}
+
+// From the layers: t5 the surfaces, t6 what lies over them.
+float3 joinedBlur(float2 uv, float3 original) {
+  float center = disk(uv), span = abs(center);
+  float2 size;
+  t5.GetDimensions(size.x, size.y);
+  float2 at = uv*size - .5, part = frac(at);
+  int2 corner = int2(floor(at));
+  float3 back = 0;
+  float4 front = 0;
+  float all = 0;
+  [unroll] for (int j=0; j<4; ++j) {
+    int2 o = int2(j&1, j>>1);
+    int3 texel = int3(clamp(corner+o, 0, int2(size)-1), 0);
+    float4 b = t5.Load(texel);
+    float w = (o.x ? part.x : 1-part.x) * (o.y ? part.y : 1-part.y) * (1e-3 + alike(b.a, center));
+    back += b.rgb*w;
+    front += t6.Load(texel)*w;
+    all += w;
+  }
+  front /= all;
+  float3 light = original*original;
+  [branch] if (span > .5) {
+    float3 blurred = back/all;
+    [branch] if (span < 4.5) {
+      // A small disc is finer than the half-size layers have it: from the picture itself.
+      float weight = shine(original);
+      float3 sum = light*weight;
+      float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0), dir = float2(1,0);
+      [loop] for (int i=0; i<20; ++i) {
+        float dist = sqrt((i+.5)/20)*span;
+        float2 where = uv + dir*dist*pixel;
+        dir = turned(dir);
+        float other = disk(where);
+        if (other >= center-.5) {
+          float3 c = t0.SampleLevel(s0,where,0).rgb;
+          float w = (center < 0 ? 1 : saturate(abs(other)-dist+.5)) * saturate(span-dist+.5) * shine(c);
+          sum += c*c*w;
+          weight += w;
+        }
+      }
+      blurred = lerp(sum/weight, blurred, smoothstep(3,4.5,span));
+    }
+    light = lerp(light, blurred, smoothstep(.5,1.5,span));
+  }
+  return sqrt(light*(1-front.a) + front.rgb);
+}
+
+#endif

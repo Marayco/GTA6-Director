@@ -64,6 +64,7 @@ struct State {
   Timing render;             // ImGui::Render and the backend's RenderDrawData
   Timing tick_wait;          // the flight's tick taking the director's lock (it never waits)
   Timing scale;              // a new scale: the fonts and the device objects made again
+  Timing card;               // on the graphics card, not on a thread: the grade's pass, the depth of field in it
   uint64_t ticks_skipped = 0;   // ticks that found that lock taken and left their time to the next
 };
 
@@ -105,10 +106,16 @@ struct EditorLens {
   int blades = 0;         // below 3 is a round iris
   bool blurs = true;      // false: the game's own lens blurs, and this one only says where it is sharp
   bool shows_focus = false;   // tint what is out of focus (the editor's focus view)
+  static constexpr int kFinest = 256;   // looks for a pixel of a still or a video
   int looks = 128;        // the most samples of the picture for a pixel
   bool averaged = false;  // several frames make one picture: each looks in other places
+  bool watched = false;   // neither a still nor a video: made in small passes, for a quarter of the card's time
+  bool alone = false;     // the game's own lens has been told to be sharp: until then both blur, and no frame is read
 };
 bool DepthLens(const EditorLens& lens);
+// What is watched too pixel by pixel, as a still is (false), to compare the two and what they cost (Timing card).
+void SmallPasses(bool on);
+bool SmallPassesOn();
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key);
 struct GradeNow {
   Grade grade;
@@ -138,6 +145,7 @@ enum class Cost {
   Render,     // ImGui::Render and the Direct3D 12 backend's RenderDrawData
   TickWait,   // the flight's tick taking the director's lock: 2 ms at most
   Scale,      // a new scale of the interface: the fonts and the renderer's device objects made again
+  Card,       // the graphics card on the grade: the look, the smoke and the depth of field
   Count,
 };
 // A moment to time from: QueryPerformanceCounter's count.

@@ -703,6 +703,9 @@ int main() {
     gta6d::PathPreview sparse;
     sparse.Request({1,2,0,3,588}, 60, false);
     sparse.Request({1,2,0,3,592}, 60, false);
+    sparse.Request({1,2,0,3,600}, 60, false);
+    sparse.Drop();   // its frame was not the picture it was asked of
+    CHECK(sparse.pending == -1 && sparse.Find({1,2,0,3,600}, 0) == -1 && sparse.Find({1,2,0,3,592}, 0) >= 0);
     CHECK(sparse.Find({1,2,0,3,589}, 3, 589, 699) == 1);
     CHECK(sparse.Find({1,2,0,3,589}, 2, 589, 699) < 0);
     CHECK(sparse.Find({1,2,0,3,587}, 4, 557, 588) == 0);

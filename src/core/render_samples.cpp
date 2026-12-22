@@ -214,7 +214,7 @@ void MatchLight(const View& whole_view, const Picture16& whole, const View& part
 
 float Frac(float x) { return x - std::floor(x); }
 
-// The grade pass's speck (plugin/overlay.cpp kGradePixel): the same arithmetic, in floats.
+// The grade pass's speck (src/shaders/grade.ps.hlsl): the same arithmetic, in floats.
 float Speck(float px, float py, float seed) {
   float p3[3] = {Frac(px * 0.1031f + seed * 0.0137f), Frac(py * 0.1031f + seed * 0.0137f), Frac(px * 0.1031f + seed * 0.0137f)};
   const float yzx[3] = {p3[1] + 33.33f, p3[2] + 33.33f, p3[0] + 33.33f};

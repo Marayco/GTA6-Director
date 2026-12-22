@@ -169,6 +169,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 | `src/core` | Portable code: film model and I/O, camera paths, keys, layout, protocol |
 | `src/plugin` | In-game DLL: natives, script thread, free camera, actors, outfits, scenes, vehicles, lights, mission hold, D3D12 overlay, input, command pipe |
 | `src/ui` | Dear ImGui editor interface |
+| `src/shaders` | The editor's own look, depth of field and tire smoke, compiled by the build |
 | `src/tool` | `gta6d`: inject, eject, commands, screenshots, input |
 | `tools/ui-lab` | Standalone editor UI runner without the game |
 | `data` | Ped, scenario, duo, performance, vehicle, vehicle-part, weapon, wardrobe and place lists |

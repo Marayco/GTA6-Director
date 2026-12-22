@@ -6672,7 +6672,9 @@ void KeepLens() {
   own.highlights = shot.bokeh_highlights;
   own.blades = shot.bokeh_blades;
   own.averaged = (g_still_taking.load() || video) && g_averaged.load();
-  own.looks = still || video ? 256 : 160;
+  own.looks = still || video ? overlay::EditorLens::kFinest : 160;
+  own.watched = !still && !video;
+  own.alone = g_lens_told.camera == camera && g_lens_told.lens && g_lens_told.f_number == kSharpFNumber;   // by an earlier tick
   const bool custom = overlay::DepthLens(own);
   if (camera < 0) {
     g_lens_told = LensTold();
@@ -7527,6 +7529,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
       SettleBeforeExport();
       if (!fly::Get().flying) error = "the free camera was left";
     }
+    const bool flew = fly::Get().flying;
     if (ExportStopped()) {
       error = "it was stopped";
     } else if (!error.empty()) {
@@ -7534,6 +7537,9 @@ void TakeStill(const std::string& path, StillSettings settings) {
     } else if (ReadSteadyFrame(&stats, &deep, &why)) {
       picture_width = stats.width;
       picture_height = stats.height;
+      // It may have waited for the picture's look (plugin/grade_pipelines.h).
+      if (ExportStopped()) error = "it was stopped";
+      else if (flew && !fly::Get().flying) error = "the free camera was left";
     } else {
       error = "the frame could not be read (" + why + ")";
     }

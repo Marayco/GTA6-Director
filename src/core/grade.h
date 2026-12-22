@@ -112,7 +112,7 @@ inline void GradeOptics(const Grade& g, float out[4]) {
   out[3] = std::pow(2.0f, std::clamp(g.ae_ev, -1.5f, 1.5f) / 2.2f);
 }
 
-// Radial barrel / fisheye lens warp (matches the D3D12 grade shader in plugin/overlay.cpp): maps an
+// Radial barrel / fisheye lens warp (matches src/shaders/grade.ps.hlsl): maps an
 // output frame coordinate (u, v) in [0, 1]^2 to the source sample coordinate. Corners stay pinned to
 // [0, 1]^2 so black borders never creep in; the center magnifies and edges bow outward.
 inline void FisheyeWarp(float u, float v, float fisheye, float aspect, float* out_u, float* out_v) {

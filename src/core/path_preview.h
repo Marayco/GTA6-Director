@@ -43,6 +43,12 @@ struct PathPreview {
     if (slot < 0) cursor = (cursor + 1) % (columns * rows);
     samples[pending] = key;
   }
+
+  // The tile asked for is not drawn: this frame is not the picture it was asked of.
+  void Drop() {
+    if (pending >= 0) samples[pending] = Sample();
+    pending = -1;
+  }
 };
 
 }  // namespace gta6d

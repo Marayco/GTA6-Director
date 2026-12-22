@@ -4,7 +4,6 @@
 #include <windows.h>
 
 #include <d3d12.h>
-#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 
 #include <algorithm>
@@ -33,8 +32,10 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "plugin/commands.h"
+#include "plugin/depth_blur.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
+#include "plugin/grade_pipelines.h"
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
 #include "core/seen_pose.h"
@@ -61,7 +62,8 @@ namespace {
 constexpr size_t kPresentSlot = 8;     // IDXGISwapChain::Present
 constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
-constexpr UINT kTextures = 14;          // room in the texture heap; the font takes the first
+constexpr UINT kBlurSlot = 14;            // the depth of field's layers (plugin/depth_blur.h)
+constexpr UINT kTextures = kBlurSlot + DepthBlur::kViews;   // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -111,6 +113,7 @@ struct FrameSlot {
   bool scrub_pending = false;
   ScrubCaptureMeta scrub_meta{};
   UINT64 fence_value = 0;
+  bool card_timed = false;   // the card wrote the grade's two moments of this slot (Renderer::stamps)
 };
 
 // Everything the interface draws with. Made on the presenting thread when the first frame
@@ -147,10 +150,7 @@ struct Renderer {
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
   uint32_t depth_bound = 0;   // the generation of the depth copy the heap describes
-  ID3D12PipelineState* grade_pipeline = nullptr;
-  ID3D12PipelineState* smoke_pipeline = nullptr;
-  bool smoke_failed = false;
-  DXGI_FORMAT grade_format = DXGI_FORMAT_UNKNOWN;
+  GradePipelines pipelines;   // the grade's, the smoke's and the small passes'
   // Three raw frames. The descriptor table wraps so t0 is always current.
   ID3D12Resource* grade_source[3] = {};
   UINT source_index = 0;
@@ -159,7 +159,15 @@ struct Renderer {
   UINT grade_width = 0;
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
-  bool grade_failed = false;             // its shaders or its pipeline could not be made: not tried again
+  DepthBlur blur;                        // the depth of field in small passes, for what is watched
+  bool blur_failed = false;              // those could not be made for this size: pixel by pixel, as in a still
+  uint64_t alone_at = 0;                 // the present the game's own lens was first told sharp by, under this one's blur
+  bool blurs_twice = false;              // the frame graded last may have the game's own blur in it too
+  // When the card began and ended each slot's grade, two moments a slot, and where they are read.
+  ID3D12QueryHeap* stamps = nullptr;
+  ID3D12Resource* stamps_read = nullptr;
+  double stamps_per_ms = 0;
+  bool grade_failed = false;             // its pipeline could not be made: not tried again
   PhoneZoomUi zoom_ui;
   unsigned grade_frame = 0;
   UINT picture_width = 0;
@@ -638,9 +646,11 @@ void ReleaseRenderer() {
   Release(r.picture);
   r.picture_ready = false;
   for (auto& texture : r.grade_source) Release(texture);
-  Release(r.grade_pipeline);
-  Release(r.smoke_pipeline);
+  r.pipelines.Release();
   Release(r.grade_root);
+  r.blur.Release();
+  Release(r.stamps);
+  Release(r.stamps_read);
   r.depth_bound = 0;
   Release(r.portraits);
   Release(r.portrait_upload);
@@ -758,6 +768,12 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
     slot_cpu.ptr += 11 * r.texture_size;
     null_srv.Format = DXGI_FORMAT_R32_FLOAT;
     r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    null_srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    for (UINT i = 0; i < DepthBlur::kViews; ++i) {
+      slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+      slot_cpu.ptr += static_cast<SIZE_T>(kBlurSlot + i) * r.texture_size;
+      r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    }
   }
   r.sized_dpi = WindowDpi(desc.OutputWindow);
   r.scale = WantedScale(desc.BufferDesc.Width, desc.BufferDesc.Height, r.sized_dpi);
@@ -918,6 +934,8 @@ bool g_portrait = false;
 std::string g_grade_problem;
 std::atomic<bool> g_grade_active{false};
 std::atomic<uint64_t> g_graded{0};
+std::atomic<uint64_t> g_without_look{0};   // frames that went out before their look was there, or was right
+std::atomic<bool> g_small_passes{true};   // SmallPasses
 
 void GradeProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
@@ -931,444 +949,63 @@ bool GradeFormat(DXGI_FORMAT format) {
          format == DXGI_FORMAT_R10G10B10A2_UNORM;
 }
 
-// One triangle over the whole picture, and the grade of a pixel: core/grade.h GradedPixel, and the
-// grain. k0 to k3 are GradeConstants' sixteen floats.
-constexpr char kGradeVertex[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; };
-Texture2D currentFrame : register(t0);
-Texture2D previousFrame : register(t1);
-Texture2D olderFrame : register(t2);
-SamplerState s0 : register(s0);
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; nointerpolation uint useFrame : TEXCOORD1; };
-// A script light lasts one game tick. A present can land between submissions.
-// Compare a sparse grid once per vertex, then select a whole picture, never
-// a per-pixel maximum (which leaves bright trails on moving vehicles).
-uint chooseFrame() {
-  if (history < 1) return 0;
-  float3 sums = 0;
-  const float3 weights = float3(.21,.72,.07);
-  [loop] for (int i = 0; i < 64; ++i) {
-    float2 p = (float2(i % 8, i / 8) + .5) / 8;
-    if (portrait > 0) p.x = (p.x - .5) / max(1., k3.z * (16./9.)) + .5;
-    sums.x += dot(currentFrame.SampleLevel(s0,p,0).rgb, weights);
-    sums.y += dot(previousFrame.SampleLevel(s0,p,0).rgb, weights);
-    if (history > 1) sums.z += dot(olderFrame.SampleLevel(s0,p,0).rgb, weights);
-  }
-  float peak = max(sums.y, sums.z);
-  if (sums.x >= peak * .70 || peak - sums.x < 1.28) return 0;
-  return sums.y >= .74 * peak ? 1 : 2;
-}
-V main(uint id : SV_VertexID) {
-  V o;
-  o.useFrame = chooseFrame();
-  o.uv = float2((id << 1) & 2, id & 2);
-  o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-  return o;
-}
-)";
-constexpr char kGradePixel[] = R"(
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; };
-Texture2D<float> sceneDepth : register(t3);
-Texture2D t0 : register(t0);
-Texture2D t1 : register(t1);
-Texture2D t2 : register(t2);
-SamplerState s0 : register(s0);
-float3 picture(float2 uv, uint pick) {
-  [branch] if (pick == 1) return t1.SampleLevel(s0,uv,0).rgb;
-  [branch] if (pick == 2) return t2.SampleLevel(s0,uv,0).rgb;
-  return t0.SampleLevel(s0,uv,0).rgb;
-}
-// Signed disc radius in pixels at 1080p (core/lens.h DiscOf). The nearest of the depths around a place, never their
-// mean: the depth is coarser than the picture (720 lines for 1080), and an edge of someone in focus taken for the
-// blurred street behind them left dark crumbs along their outline.
-float disk(float2 uv) {
-  float4 near4 = zparams.x + sceneDepth.GatherRed(s0, uv) * zparams.y;
-  float power = max(max(near4.x, near4.y), max(near4.z, near4.w));
-  float ahead = max(.1, dot(axis.xyz, float3(1, uv.x*2-1, 1-uv.y*2)));
-  return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
-}
-float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
-float3 depthBlur(float2 uv, float3 original) {
-  float center = disk(uv);
-  float span = abs(center);
-  float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
-  // Look for foreground discs covering this pixel even when its own surface is sharp.
-  [unroll] for (int j=0; j<16; ++j) {
-    float a = j * 2.39996323 + axis.w;
-    float reach = lens.x * sqrt((j+.5)/16.);
-    float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
-    if (front > reach) span = max(span, front);
-  }
-  if (span < .5) return original;
-  // As many looks as the disc has room for: too few show as dots in a small light's disc.
-  int count = int(clamp(span*span, 24, lens.w));
-  // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
-  float backWeight = shine(original);
-  float3 back = original * original * backWeight;
-  float3 front = 0;
-  float frontWeight = 0, cover = 0;
-  float2 dir;
-  sincos(axis.w, dir.y, dir.x);
-  float sector = 6.2831853/max(3, iris.y);
-  [loop] for (int i=0; i<count; ++i) {
-    float dist = sqrt((i+iris.z)/count) * span;
-    float shape = 1;
-    if (iris.y >= 3) {
-      float theta = (frac((i*2.39996323+axis.w)/sector+.5)-.5)*sector;
-      shape = cos(.5*sector)/cos(theta);
-    }
-    float2 where = uv + dir*dist*shape*pixel;
-    dir = float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y);
-    float other = disk(where);
-    bool nearer = other < center-.5;
-    // In front of the focus this surface's own disc says how far the outline is soft, and what is behind shows through
-    // it, however sharp that is: counted by the disc behind, a blurred shoulder ended in a step.
-    float coverage = !nearer && center < 0 ? 1 : saturate(abs(other)-dist+.5);
-    // A sharp foreground can't be painted with a more distant surface.
-    if (!nearer) coverage *= saturate(abs(center)-dist+.5);
-    if (coverage > 0) {
-      float3 light = t0.SampleLevel(s0,where,0).rgb;
-      float w = coverage * shine(light);
-      light *= light;
-      if (nearer) {
-        // Its light is spread over its own disc: that much of it is here.
-        float share = span*span/(count*max(.25,other*other));
-        cover += coverage*share;
-        front += w*share*light;
-        frontWeight += w*share;
-      } else {
-        back += w*light;
-        backWeight += w;
-      }
-    }
-  }
-  back /= backWeight;
-  if (cover > 0) back = lerp(back, front/frontWeight, saturate(cover));
-  return lerp(original,sqrt(back),smoothstep(.5,1.5,span));
-}
-float speck(float2 p, float seed) {
-  float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return frac((p3.x + p3.y) * p3.z);
-}
-float smooth(float2 cell, float seed) {
-  float2 i = floor(cell);
-  float2 f = frac(cell);
-  f = f * f * (3.0 - 2.0 * f);
-  return lerp(lerp(speck(i, seed), speck(i + float2(1, 0), seed), f.x),
-              lerp(speck(i + float2(0, 1), seed), speck(i + float2(1, 1), seed), f.x), f.y);
-}
-// Phone viewfinder, in logical pixels at 1080p. Use distance fields for
-// smooth edges at the actual capture resolution, independent of editor DPI.
-float edge(float d) {
-  float unit = portrait > 0 ? max(1080 * k3.x, 1920 * k3.y) : 1080 * k3.y;
-  return saturate(0.5 - d / unit);
-}
-float boxDistance(float2 p, float2 halfSize, float corner) {
-  float2 d = abs(p) - halfSize + corner;
-  return length(max(d, 0)) + min(max(d.x, d.y), 0) - corner;
-}
-float stroke(float2 p, float2 a, float2 b) {
-  float2 delta = b - a;
-  return length(p - a - delta * saturate(dot(p - a, delta) / dot(delta, delta)));
-}
-// Rounded numerals on a 12 by 21 unit face.
-float numeral(float2 p, int digit) {
-  if (digit == 0) return abs(boxDistance(p, float2(6,10.5), 6));
-  if (digit == 1) return min(stroke(p, float2(-4,-7), float2(1,-10.5)), stroke(p, float2(1,-10.5), float2(1,10.5)));
-  if (digit == 2) {
-    float arc = abs(length(p - float2(0,-4.5)) - 6);
-    return min(min(max(arc, min(p.y + 4.5, -p.x + p.y - 4.0 + 4.5)),
-                   stroke(p, float2(4.5,-0.5), float2(-6,10.5))),
-                   stroke(p, float2(-6,10.5), float2(6,10.5)));
-  }
-  if (digit == 3 || digit == 8) {
-    float2 q = float2(p.x, abs(p.y) - 5.25);
-    float ring = abs(length(q) - 5.25);
-    if (digit == 8) return ring;
-    // Leave the left side open after the stroke width is applied.
-    float arc = max(ring, -q.x);
-    float cap = stroke(float2(q.x, abs(q.y)), float2(0,5.25), float2(-4,3.7));
-    return min(arc, cap);
-  }
-  if (digit == 4) {
-    return min(stroke(p, float2(3,-10.5), float2(3,10.5)),
-               min(stroke(p, float2(3,-10.5), float2(-7,4)), stroke(p, float2(-7,4), float2(6,4))));
-  }
-  if (digit == 5) {
-    float loopD = abs(length(p - float2(0,4.3)) - 6.2);
-    return min(max(loopD, min(-p.x, 3.4 - abs(p.y - 4.3))),
-               min(stroke(p, float2(-5,-10.5), float2(5,-10.5)), stroke(p, float2(-5,-10.5), float2(-5.8,1))));
-  }
-  if (digit == 7) return min(stroke(p, float2(-6,-10.5), float2(6,-10.5)), stroke(p, float2(6,-10.5), float2(-3,10.5)));
-  if (digit == 9) p = -p;
-  return min(abs(length(p - float2(0,4.5)) - 6), stroke(p, float2(-5.2,1.5), float2(2,-10.5)));
-}
-float3 phoneUI(float3 c, float2 uv) {
-  bool upright = portrait > 0;
-  float2 p = (uv - 0.5) * (upright ? float2(1080,1920) : float2(1080 * k3.z, 1080));
-  float2 clockPos = p + float2(0, upright ? 864 : 476);
-  if (abs(clockPos.x) < 115 && abs(clockPos.y) < 32) {
-    c = lerp(c, 0, 0.56 * edge(boxDistance(clockPos, float2(106,27), 27)));
-    c = lerp(c, float3(1,0.17,0.2), edge(length(clockPos + float2(79,0)) - 8.5));
-    float2 q = clockPos - float2(13,0);
-    uint sec = (uint)k3.w - 1u;
-    uint pair = q.x < -24 ? (sec / 3600u) % 100u : q.x > 24 ? sec % 60u : (sec / 60u) % 60u;
-    float dots = length(float2(abs(q.x) - 24, abs(q.y) - 5.2));
-    q.x -= q.x < -24 ? -48 : q.x > 24 ? 48 : 0;
-    float glyph = numeral(float2(q.x - (q.x < 0 ? -9 : 9), q.y), q.x < 0 ? pair / 10u : pair % 10u);
-    c = lerp(c, 1, edge(min(dots - 1.95, glyph - 1.65)));
-  }
-  // Stop, pause, and still shutter. They are graphics in the recording,
-  // never hit targets for the editor.
-  float2 buttons = p - (upright ? float2(0,780) : float2(540 * k3.z - 100, 0));
-  float2 offset = upright ? float2(282,0) : float2(0,177);
-  if (all(abs(buttons) < offset + 81)) {
-    float r = length(buttons);
-    c = lerp(c, 0, edge(r - 74) * 0.30);
-    c = lerp(c, 1, edge(abs(r - 69) - 3.6));
-    c = lerp(c, float3(1,0.18,0.20), edge(boxDistance(buttons, float2(31,31), 8)));
-    float2 pausePos = buttons + offset;
-    c = lerp(c, 0, edge(length(pausePos) - 45) * 0.52);
-    c = lerp(c, 1, edge(boxDistance(float2(abs(pausePos.x) - 9,pausePos.y), float2(5.2,17), 2.5)));
-    float photo = length(buttons - offset);
-    c = lerp(c, 0, edge(photo - 45) * 0.34);
-    c = lerp(c, 1, edge(min(photo - 37, abs(photo - 43) - 1.8)));
-  }
-  float2 zoom = p - float2(0, upright ? 584 : 452);
-  if (abs(zoom.x) < 163 && abs(zoom.y) < 46) {
-    c = lerp(c, 0, 0.44 * edge(boxDistance(zoom, float2(156,40), 40)));
-    int lens = (int)clamp(floor(zoom.x / 75) + 2, 0, 3);
-    float2 tick = zoom - float2((lens - 1.5) * 75,0);
-    zoom.x -= (badgePosition - 1.5) * 75;
-    float visibility = smoothstep(0.36, 0.86, abs(lens - badgePosition));
-    float digit = numeral(tick - float2(lens == 0 ? 3 : 0,0), lens == 0 ? 5 : lens) - 1.55;
-    if (lens == 0) digit = min(digit, length(tick - float2(-8,9)) - 1.9);
-    c = lerp(c, 1, visibility * edge(digit));
-    if (abs(zoom.x) < 37) {
-      c = lerp(c, 0.18, 0.93 * edge(length(zoom) - 34));
-      uint tenths = (uint)clamp(round(magnification * 10), 1, 999);
-      bool decimal = tenths < 100;
-      bool wide = !decimal;
-      float2 z = zoom / 0.87;
-      float2 x = z - float2(decimal ? 21 : wide ? 18 : 8,3);
-      float symbol = max(abs(abs(x.x) - abs(x.y)) * 0.707 - 1.5, max(abs(x.x) - 6,abs(x.y) - 7));
-      float digits = numeral(z + float2(decimal ? 19 : wide ? 17 : 8,0), wide ? tenths / 100 : tenths / 10);
-      if (decimal || wide) digits = min(digits, numeral(z - float2(decimal ? 4 : 1,0), decimal ? tenths % 10 : (tenths / 10) % 10));
-      if (decimal) digits = min(digits, length(z - float2(-7,9)) - 0.55);
-      c = lerp(c, float3(1,0.82,0.1), edge(min(symbol, digits - 1.65)));
-    }
-  }
-  return c;
-}
-float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uint pick : TEXCOORD1) : SV_Target {
-  // The editor and the game's camera keep their normal coordinates. Fit
-  // the same centred crop as ShrinkRgb, with a pixel for its filter taps.
-  float2 frameUV = uv;
-  float2 cropScale = float2(1.0, 1.0);
-  if (portrait > 0) {
-    float ratio = k3.z * (16.0 / 9.0);
-    cropScale = max(float2(ratio, 1 / ratio), 1.0);
-    frameUV = (uv - 0.5) * cropScale + 0.5;
-    if (any(abs(frameUV - 0.5) > 0.5 + k3.xy * cropScale)) return float4(0,0,0,1);
-  }
-  float2 sampleUV = uv;
-  if (fisheye > 0.001) {
-    float aspect = portrait > 0 ? (9.0 / 16.0) : max(0.1, k3.z);
-    float2 p = frameUV - 0.5;
-    float2 a = aspect >= 1.0 ? float2(p.x * aspect, p.y) : float2(p.x, p.y / aspect);
-    float maxR2 = aspect >= 1.0 ? (0.25 * aspect * aspect + 0.25) : (0.25 + 0.25 / (aspect * aspect));
-    float r2 = dot(a, a) / maxR2;
-    float k = fisheye * 1.6;
-    float2 warped = p * ((1.0 + k * r2) / (1.0 + k));
-    sampleUV = warped / cropScale + 0.5;
-  }
-  float3 c;
-  if (opt.y > 0.001) {
-    float2 rad = frameUV - 0.5;
-    float r2 = dot(rad, rad);
-    float2 shift = rad * (r2 * opt.y * 0.009);
-    c = float3(picture(sampleUV + shift, pick).r, picture(sampleUV, pick).g, picture(sampleUV - shift, pick).b);
-  } else {
-    c = picture(sampleUV, pick);
-  }
-  [branch] if (lens.w > 0) c = depthBlur(sampleUV,c);
-  if (opt.z > 0.001) {
-    float2 blurRad = k3.xy * (opt.z * 3.8);
-    float3 b = c * 0.20;
-    b += picture(sampleUV + float2( blurRad.x, 0), pick) * 0.10;
-    b += picture(sampleUV + float2(-blurRad.x, 0), pick) * 0.10;
-    b += picture(sampleUV + float2(0,  blurRad.y), pick) * 0.10;
-    b += picture(sampleUV + float2(0, -blurRad.y), pick) * 0.10;
-    b += picture(sampleUV + float2( blurRad.x,  blurRad.y) * 0.7071, pick) * 0.10;
-    b += picture(sampleUV + float2(-blurRad.x,  blurRad.y) * 0.7071, pick) * 0.10;
-    b += picture(sampleUV + float2( blurRad.x, -blurRad.y) * 0.7071, pick) * 0.10;
-    b += picture(sampleUV + float2(-blurRad.x, -blurRad.y) * 0.7071, pick) * 0.10;
-    c = b;
-  }
-  if (k0.z != 0) {
-    float3 around = (picture(sampleUV + float2(k3.x, 0), pick) + picture(sampleUV - float2(k3.x, 0), pick) +
-                     picture(sampleUV + float2(0, k3.y), pick) + picture(sampleUV - float2(0, k3.y), pick)) * 0.25;
-    c += (c - around) * k0.z;
-  }
-  [branch] if (iris.w > 0) {
-    // The focus view: sharp keeps its colour, warm is in front of it and cool behind.
-    float off = disk(sampleUV);
-    float grey = dot(c, float3(.2126,.7152,.0722)) * .8 + .04;
-    float3 tint = off < 0 ? float3(1.25,.92,.62) : float3(.66,.92,1.28);
-    c = lerp(c, grey*tint, smoothstep(.8,2.4,abs(off)) * .85);
-  }
-  if (opt.x > 0.001) {
-    float2 unit = float2(1.0 / (1080.0 * max(0.1, k3.z)), 1.0 / 1080.0);
-    float3 inner = 0, outer = 0;
-    static const float2 dirs[8] = {
-      float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
-      float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071)
-    };
-    [unroll] for (int i = 0; i < 8; ++i) {
-      float3 s1 = picture(sampleUV + dirs[i] * unit * 7.0, pick);
-      float m1 = max(s1.r, max(s1.g, s1.b));
-      float w1 = smoothstep(0.56, 1.0, m1);
-      float warm1 = saturate((s1.r - s1.b) * 1.4);
-      inner += s1 * (w1 * (0.65 + 0.85 * warm1));
-
-      float2 d2 = float2(dirs[i].x * 0.9239 - dirs[i].y * 0.3827, dirs[i].x * 0.3827 + dirs[i].y * 0.9239);
-      float3 s2 = picture(sampleUV + d2 * unit * 20.0, pick);
-      float m2 = max(s2.r, max(s2.g, s2.b));
-      float w2 = smoothstep(0.52, 1.0, m2);
-      float warm2 = saturate((s2.r - s2.b) * 1.6);
-      outer += s2 * (w2 * (0.40 + 1.10 * warm2));
-    }
-    inner *= 0.125;
-    outer *= 0.125;
-    float3 halo = inner * float3(1.0, 0.86, 0.78) * 0.55 + outer * float3(1.0, 0.36, 0.14) * 0.68;
-    c = c + halo * opt.x * (1.0 - c * 0.45);
-  }
-  c = saturate(c * (k0.x * opt.w));
-  c = pow(max(c, 0.000001), k0.y);
-  c *= float3(1.0 + temperature * 0.18, 1.0, 1.0 - temperature * 0.18);
-  float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
-  c = lerp(grey.xxx, c, 1.0 + saturation);
-  c = saturate((c - 0.5) * (1.0 + contrast) + 0.5);
-  float2 d = (frameUV - 0.5) * 2.0;
-  float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
-  c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);
-  if (k1.y > 0) {
-    float2 cell = pos.xy / k1.z;
-    float n;
-    if (k2.w > 0.5) {
-      // Smoothed from speck to speck, with finer specks over them: one size alone reads as blotches.
-      n = (smooth(cell, k1.w) - 0.5) * 1.1 + (smooth(cell * 2.0 + 17.0, k1.w + 3.0) - 0.5) * 0.7;
-    } else {
-      n = speck(floor(cell), k1.w) - 0.5;
-    }
-    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-    // Less of it in the lights, as on film, and in the deep shadows, which it would lift.
-    c += n * 2.0 * k1.y * (1.0 - 0.6 * luma) * lerp(0.35, 1.0, saturate(luma * 5.0)) * k2.rgb;
-  }
-  c *= k0.w;
-  if (k3.w > 0) c = phoneUI(c, frameUV);
-  return float4(saturate(c), 1.0);
-}
-)";
-
 // Draw the projected clouds into the scene before taking the grade's copy.
 // Only pixels inside each small quad evaluate the noise. Seeds and motion
 // follow the film clock, including when paused or rendering subframes.
 constexpr UINT kSmokeFloats = 25;
 static_assert(sizeof(SmokeSprite) == kSmokeFloats * sizeof(float));
-constexpr char kSmokeShader[] = R"(
-cbuffer S : register(b0) {
-  float4 puff, motion, lowA, lowB, highA, highB;
-  float feather, aspect;
-};
-struct V { float4 pos : SV_Position; float2 q : TEXCOORD0; };
-V vs(uint id : SV_VertexID) {
-  V v;
-  v.q = float2(id & 1, id >> 1) * 2 - 1;
-  v.pos = float4((puff.xy + v.q * puff.z) * float2(2 / aspect, -2), 0, 1);
-  return v;
-}
-float hash2(float2 p) {
-  float3 h = frac(p.xyx * 0.1031);
-  h += dot(h, h.yzx + 33.33);
-  return frac((h.x + h.y) * h.z);
-}
-float noise2(float2 p) {
-  float2 i = floor(p), f = frac(p);
-  f = f * f * (3 - 2 * f);
-  return lerp(lerp(hash2(i), hash2(i + float2(1,0)), f.x),
-              lerp(hash2(i + float2(0,1)), hash2(i + 1), f.x), f.y);
-}
-float4 ps(V v) : SV_Target {
-  float2 q = v.q;
-  float fade = saturate(1 - dot(q, q));
-  fade *= smoothstep(-1.05, -0.45, dot(q, motion.zw));
-  // Attenuate the whole cloud based on its centre. Cutting each pixel
-  // against the projected hull stamps the same polygon into every puff.
-  float2 p = puff.xy;
-  float4 x = float4(1,.92388,.707107,.382683);
-  float4 y = float4(0,.382683,.707107,.92388);
-  float4 a = p.x * x + p.y * y;
-  float4 b = p.y * x - p.x * y;
-  float4 outside = max(max(lowA - a, a - highA), max(lowB - b, b - highB));
-  float gap = max(max(outside.x, outside.y), max(outside.z, outside.w));
-  float width = max(2.0 * feather, puff.z);
-  fade *= lerp(0.045, 1.0, smoothstep(-0.25 * width, 0.85 * width, gap));
-  if (fade <= 0) discard;
-  float2 cell = q * 3.1 + motion.y + motion.x * float2(0.26, 0.58);
-  float n = noise2(cell);
-  n = 0.55 * n + 0.28 * noise2(cell * 2.17 + n) + 0.17 * noise2(cell * 5.6 + n);
-  float density = puff.w * fade * fade * smoothstep(0.12, 0.86, n) * 2.1;
-  return float4(float3(0.60, 0.62, 0.65) * (0.84 + 0.30 * n), 1 - exp(-density));
-}
-)";
 
-bool EnsureSmoke(Renderer& r) {
-  if (r.smoke_pipeline) return true;
-  if (r.smoke_failed) return false;
-  ID3DBlob *vs = nullptr, *ps = nullptr;
-  const auto compile = [](const char* entry, const char* target, ID3DBlob** shader) {
-    ID3DBlob* errors = nullptr;
-    const HRESULT hr = D3DCompile(kSmokeShader, sizeof(kSmokeShader) - 1, nullptr, nullptr, nullptr, entry,
-                                  target, 0, 0, shader, &errors);
-    if (errors) {
-      log::Line("tire smoke: %s", static_cast<const char*>(errors->GetBufferPointer()));
-      errors->Release();
-    }
-    return SUCCEEDED(hr);
-  };
-  if (compile("vs", "vs_5_0", &vs) && compile("ps", "ps_5_0", &ps)) {
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-    desc.pRootSignature = r.grade_root;
-    desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-    desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-    auto& blend = desc.BlendState.RenderTarget[0];
-    blend.BlendEnable = TRUE;
-    blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-    blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
-    blend.DestBlendAlpha = D3D12_BLEND_ONE;
-    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    desc.SampleMask = UINT_MAX;
-    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    desc.NumRenderTargets = 1;
-    desc.RTVFormats[0] = r.grade_format;
-    desc.SampleDesc.Count = 1;
-    if (FAILED(r.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&r.smoke_pipeline))))
-      log::Line("tire smoke: pipeline creation failed");
-  }
-  if (vs) vs->Release();
-  if (ps) ps->Release();
-  r.smoke_failed = !r.smoke_pipeline;
-  return !r.smoke_failed;
+// What the pass's shaders are given: constants, the last three frames, the scene's depth, the blur's layers.
+bool EnsureGradeRoot(Renderer& r) {
+  if (r.grade_root) return true;
+  if (r.grade_failed) return false;
+  D3D12_DESCRIPTOR_RANGE range{};
+  range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+  range.NumDescriptors = 3;
+  D3D12_ROOT_PARAMETER parameters[4] = {};
+  parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 28);
+  parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+  parameters[1].DescriptorTable.pDescriptorRanges = &range;
+  parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_DESCRIPTOR_RANGE depth_range = range;
+  depth_range.NumDescriptors = 1;
+  depth_range.BaseShaderRegister = 3;
+  parameters[2] = parameters[1];
+  parameters[2].DescriptorTable.pDescriptorRanges = &depth_range;
+  parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+  D3D12_DESCRIPTOR_RANGE layers_range = range;
+  layers_range.NumDescriptors = DepthBlur::kViews / 2;
+  layers_range.BaseShaderRegister = 4;
+  parameters[3] = parameters[2];
+  parameters[3].DescriptorTable.pDescriptorRanges = &layers_range;
+  D3D12_STATIC_SAMPLER_DESC sampler{};
+  sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+  sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+  sampler.MaxLOD = D3D12_FLOAT32_MAX;
+  sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_ROOT_SIGNATURE_DESC root{};
+  root.NumParameters = 4;
+  root.pParameters = parameters;
+  root.NumStaticSamplers = 1;
+  root.pStaticSamplers = &sampler;
+  ID3DBlob* blob = nullptr;
+  const bool made =
+      SUCCEEDED(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) &&
+      SUCCEEDED(r.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&r.grade_root)));
+  if (blob) blob->Release();
+  if (made) return true;
+  r.grade_failed = true;
+  GradeProblem("Direct3D 12 gives no root signature for the grade");
+  return false;
 }
 
-// The pass's shaders, pipeline and source texture, made when the first graded frame comes and anew
-// when the picture's size or format changes. False when this picture cannot be graded.
+// The pass's pipelines and source textures, made when the first graded frame comes and anew when the picture's size or
+// format changes. False when this picture cannot be graded, or not yet: its pipelines take a while the first time
+// (plugin/grade_pipelines.h).
 bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
   if (r.grade_failed) return false;
   const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
@@ -1376,88 +1013,16 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     GradeProblem("the picture's format (" + std::to_string(static_cast<unsigned>(desc.Format)) + ") is not one the grade is written for");
     return false;
   }
-  if (!r.grade_root) {
-    D3D12_DESCRIPTOR_RANGE range{};
-    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    range.NumDescriptors = 3;
-    D3D12_ROOT_PARAMETER parameters[3] = {};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 28);
-    parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[1].DescriptorTable.NumDescriptorRanges = 1;
-    parameters[1].DescriptorTable.pDescriptorRanges = &range;
-    parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_DESCRIPTOR_RANGE depth_range = range;
-    depth_range.NumDescriptors = 1;
-    depth_range.BaseShaderRegister = 3;
-    parameters[2] = parameters[1];
-    parameters[2].DescriptorTable.pDescriptorRanges = &depth_range;
-    parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    D3D12_STATIC_SAMPLER_DESC sampler{};
-    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC root{};
-    root.NumParameters = 3;
-    root.pParameters = parameters;
-    root.NumStaticSamplers = 1;
-    root.pStaticSamplers = &sampler;
-    ID3DBlob* blob = nullptr;
-    if (FAILED(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
-        FAILED(r.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&r.grade_root)))) {
-      if (blob) blob->Release();
-      r.grade_failed = true;
-      GradeProblem("Direct3D 12 gives no root signature for the grade");
-      return false;
-    }
-    blob->Release();
+  if (!EnsureGradeRoot(r)) return false;
+  if (!r.pipelines.For(desc.Format)) {
+    Drain(r);
+    r.pipelines.Ask(r.device, r.grade_root, desc.Format);
   }
-  if (!r.grade_pipeline || r.grade_format != desc.Format) {
-    if (r.grade_pipeline) {
-      Drain(r);
-      Release(r.grade_pipeline);
-      Release(r.smoke_pipeline);
-      r.smoke_failed = false;
-    }
-    ID3DBlob* vertex = nullptr;
-    ID3DBlob* pixel = nullptr;
-    ID3DBlob* said = nullptr;
-    if (FAILED(D3DCompile(kGradeVertex, sizeof(kGradeVertex) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex, nullptr)) ||
-        FAILED(D3DCompile(kGradePixel, sizeof(kGradePixel) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &pixel, &said))) {
-      std::string why = "its shader does not compile";
-      if (said) why += std::string(": ") + std::string(static_cast<const char*>(said->GetBufferPointer()), said->GetBufferSize());
-      if (said) said->Release();
-      if (vertex) vertex->Release();
-      if (pixel) pixel->Release();
-      r.grade_failed = true;
-      GradeProblem(why);
-      return false;
-    }
-    if (said) said->Release();
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
-    pipeline.pRootSignature = r.grade_root;
-    pipeline.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
-    pipeline.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
-    pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    pipeline.SampleMask = UINT_MAX;
-    pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pipeline.NumRenderTargets = 1;
-    pipeline.RTVFormats[0] = desc.Format;
-    pipeline.SampleDesc.Count = 1;
-    const HRESULT made = r.device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&r.grade_pipeline));
-    vertex->Release();
-    pixel->Release();
-    if (FAILED(made)) {
-      r.grade_failed = true;
-      GradeProblem("Direct3D 12 gives no pipeline for the grade");
-      return false;
-    }
-    r.grade_format = desc.Format;
+  if (!r.pipelines.Made(desc.Format)) return false;
+  if (!r.pipelines.grade) {
+    r.grade_failed = true;
+    GradeProblem("Direct3D 12 gives no pipeline for the grade");
+    return false;
   }
   if (!r.grade_source[0] || r.grade_width != desc.Width || r.grade_height != desc.Height || r.grade_source_format != desc.Format) {
     if (r.grade_source[0]) {
@@ -1494,11 +1059,67 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
       r.device->CreateShaderResourceView(r.grade_source[i % 3], &view, at);
       at.ptr += r.texture_size;
     }
+    r.blur_failed = false;
     r.grade_width = static_cast<UINT>(desc.Width);
     r.grade_height = desc.Height;
     r.grade_source_format = desc.Format;
   }
   return true;
+}
+
+// The depth of field's small passes for this size of picture. False when they cannot be made: the blur is then done
+// pixel by pixel.
+bool EnsureBlur(Renderer& r) {
+  if (r.blur_failed || !r.pipelines.blur.of[0]) return false;
+  if (r.blur.Fits(r.grade_width, r.grade_height)) return true;
+  Drain(r);
+  auto views = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  views.ptr += static_cast<SIZE_T>(kBlurSlot) * r.texture_size;
+  std::string why;
+  if (r.blur.Make(r.device, r.grade_width, r.grade_height, views, r.texture_size, &why)) return true;
+  r.blur_failed = true;
+  log::Line("grade: no small passes for the depth of field (%s): it is done pixel by pixel", why.c_str());
+  return false;
+}
+
+// The two moments of a slot's grade on the card: read when its commands are done, and room for the next ones. False
+// when they cannot be had.
+bool EnsureStamps(Renderer& r) {
+  if (r.stamps && r.stamps_read) return true;
+  if (r.stamps_per_ms < 0) return false;
+  D3D12_QUERY_HEAP_DESC desc{};
+  desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+  desc.Count = kMaxBuffers * 2;
+  D3D12_HEAP_PROPERTIES heap{};
+  heap.Type = D3D12_HEAP_TYPE_READBACK;
+  D3D12_RESOURCE_DESC room{};
+  room.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  room.Width = kMaxBuffers * 2 * sizeof(UINT64);
+  room.Height = room.DepthOrArraySize = room.MipLevels = 1;
+  room.SampleDesc.Count = 1;
+  room.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  UINT64 hertz = 0;
+  if (FAILED(r.queue->GetTimestampFrequency(&hertz)) || hertz == 0 || FAILED(r.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&r.stamps))) ||
+      FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &room, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_PPV_ARGS(&r.stamps_read)))) {
+    Release(r.stamps);
+    Release(r.stamps_read);
+    r.stamps_per_ms = -1;
+    return false;
+  }
+  r.stamps_per_ms = static_cast<double>(hertz) / 1000.0;
+  return true;
+}
+
+void ReadStamps(Renderer& r, FrameSlot& slot, UINT index) {
+  if (!slot.card_timed) return;
+  slot.card_timed = false;
+  const D3D12_RANGE read{index * 2 * sizeof(UINT64), (index * 2 + 2) * sizeof(UINT64)}, wrote{0, 0};
+  void* at = nullptr;
+  if (FAILED(r.stamps_read->Map(0, &read, &at))) return;
+  const UINT64* moments = static_cast<const UINT64*>(at) + index * 2;
+  if (moments[1] >= moments[0]) AddTime(Cost::Card, static_cast<double>(moments[1] - moments[0]) / r.stamps_per_ms);
+  r.stamps_read->Unmap(0, &wrote);
 }
 
 // Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
@@ -1507,11 +1128,24 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
 bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade,
                 const std::vector<SmokeSprite>& smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   if (!EnsureGrade(r, buffer)) return false;
+  ReadStamps(r, slot, index);
+  // A still taken while the film plays is read before the director has said that one is taken.
+  const bool finest = g_measure_wanted.load(std::memory_order_acquire) && g_measure_deep.load(std::memory_order_acquire);
+  bool small_passes = false;
+  if (!finest && scene_depth::requested.load()) {
+    std::unique_lock<std::mutex> lock(scene_depth::mutex);
+    const EditorLens lens = scene_depth::lens;
+    lock.unlock();
+    small_passes = lens.watched && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
+                   EnsureBlur(r);
+  }
   if (!slot.grade_allocator &&
       FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator)))) {
     return false;
   }
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
+  const bool timed = EnsureStamps(r);
+  if (timed) r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
   float k[kGradeFloats + 28] = {};
   // The grain moves with each frame; in a video with its pictures, the same in each making of it.
   const unsigned grain = export_time >= 0 ? static_cast<unsigned>(std::llround(export_time * 1000.0)) : r.grade_frame;
@@ -1538,10 +1172,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->RSSetViewports(1, &viewport);
   r.list->RSSetScissorRects(1, &all);
   r.list->SetGraphicsRootSignature(r.grade_root);
-  if (!smoke.empty() && EnsureSmoke(r)) {
+  if (!smoke.empty() && r.pipelines.smoke) {
     Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-    r.list->SetPipelineState(r.smoke_pipeline);
+    r.list->SetPipelineState(r.pipelines.smoke);
     r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     const float aspect = viewport.Width / viewport.Height;
     r.list->SetGraphicsRoot32BitConstants(0, 1, &aspect, kSmokeFloats);
@@ -1569,11 +1203,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.list->CopyResource(current, buffer);
   Transition(r.list, current, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
   Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-  r.list->SetPipelineState(r.grade_pipeline);
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
   auto depth_srv = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   UINT depth_index = 11;  // typed null, including when the option is disabled
+  bool in_passes = false, blurred = false, alone = false;
   if (scene_depth::requested.load()) {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     const auto& z = scene_depth::snapshot;
@@ -1602,7 +1235,11 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       const double seed = lens.averaged ? static_cast<double>(r.grade_frame % 4096) : 0.0;
       const float turn = static_cast<float>(std::fmod(seed * 0.7548776662, 1.0) * 6.283185307);
       const float inside = lens.averaged ? static_cast<float>(std::fmod(seed * 0.5698402910, 1.0)) : 0.5f;
-      const float told[] = {s.most, s.power, s.scale, static_cast<float>(lens.blurs ? lens.looks : 0), s.axis[0], s.axis[1], s.axis[2], turn,
+      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : finest ? EditorLens::kFinest : lens.looks);
+      blurred = looks > 0;
+      alone = lens.alone;
+      in_passes = small_passes && lens.watched && blurred;
+      const float told[] = {s.most, s.power, s.scale, in_passes ? -looks : looks, s.axis[0], s.axis[1], s.axis[2], turn,
                             lens.highlights, static_cast<float>(lens.blades), inside, lens.shows_focus ? 1.f : 0.f};
       std::copy_n(told, 12, values + 4);
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
@@ -1614,11 +1251,29 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
+  auto layers = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  layers.ptr += static_cast<UINT64>(kBlurSlot) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(3, layers);
+  if (in_passes) r.blur.Draw(r.list, r.pipelines.blur, 3, layers, r.texture_size);
+  r.list->RSSetViewports(1, &viewport);
+  r.list->RSSetScissorRects(1, &all);
+  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+  r.list->SetPipelineState(r.pipelines.grade);
   r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   r.list->DrawInstanced(3, 1, 0, 0);
   Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+  if (timed) {
+    r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2 + 1);
+    r.list->ResolveQueryData(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2, 2, r.stamps_read, index * 2 * sizeof(UINT64));
+  }
   if (FAILED(r.list->Close())) return false;
+  slot.card_timed = timed;
   if (depth_index >= 12) scene_depth::rendered.store(GetTickCount64());
+  // The game is told to leave the blur to this one once this one is seen to be there; its pictures follow some presents
+  // later (fly::SeenLag).
+  if (!blurred || !alone) r.alone_at = 0;
+  else if (r.alone_at == 0) r.alone_at = present;
+  r.blurs_twice = blurred && (!alone || present <= r.alone_at + static_cast<uint64_t>(fly::SeenLag()));
   r.light_present = present;
   r.light_key = light_key;
   r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
@@ -2756,6 +2411,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&buffer)))) return false;
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
+  bool look_comes = false;   // later: this frame is not read, and no picture of it kept
   if (g_grade_active.load(std::memory_order_acquire) ||
       (scene_depth::requested.load() && scene_depth::Available())) {
     Grade grade;
@@ -2791,12 +2447,16 @@ bool DrawFrame(IDXGISwapChain* swap) {
     if (GradeFrame(r, buffer, slot, index, grade, smoke, phone_seconds, portrait, export_time, light_key)) {
       g_graded.fetch_add(1, std::memory_order_relaxed);
       GradeProblem("");
+      look_comes = r.blurs_twice;
+    } else {
+      look_comes = r.pipelines.Coming();
     }
+    if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
   }
 
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
-  const bool measure = g_measure_wanted.load(std::memory_order_acquire);
+  const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load());
   const bool after_editor =
       measure && g_measure_editor.load(std::memory_order_acquire) && g_visible.load(std::memory_order_acquire);
   if (measure && g_measure_depth.load()) {
@@ -2874,6 +2534,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     native_cursor::Want(mode == PointerMode::Flying ? ImGuiMouseCursor_None :
                         mode == PointerMode::Away ? ImGuiMouseCursor_Arrow : ImGui::GetMouseCursor());
   }
+  if (look_comes) r.path_frames.Drop();
   if (r.path_frames.pending >= 0 && args.picture && args.path_sheet) {
     auto* list = ImGui::GetForegroundDrawList();
     list->AddCallback(BeginTile, &r);
@@ -2887,7 +2548,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   bool capture_armed = false;
   ScrubCaptureMeta capture_meta{};
   r.scrub_active_slot = nullptr;
-  if (!taking && scrub_req.want && picture && !retain_picture && args.picture &&
+  if (!taking && scrub_req.want && picture && !look_comes && !retain_picture && args.picture &&
       EnsureScrubCapture(r, scrub_req.width, scrub_req.height, r.picture_format)) {
     r.scrub_active_slot = &slot;
     capture_armed = true;
@@ -3021,6 +2682,8 @@ void FrameBody(IDXGISwapChain* swap) {
       return;
     }
     SetProblem("");
+    // Asked for now, so that they are there by the time a look is put on.
+    if (GradeFormat(desc.BufferDesc.Format) && EnsureGradeRoot(r)) r.pipelines.Ask(r.device, r.grade_root, desc.BufferDesc.Format);
   }
   r.last_present = now;
   r.width = desc.BufferDesc.Width;
@@ -3261,6 +2924,17 @@ void SetRecording(bool on, bool editor_shown) {
 
 namespace {
 
+// Until `done`: 3 s, and for as long as the frames go out without their look, which nobody reads (at most a minute).
+template <class Done>
+bool AwaitMeasure(std::unique_lock<std::mutex>& lock, Done done) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+  for (;;) {
+    const uint64_t without = g_without_look.load();
+    if (g_measure_done.wait_for(lock, std::chrono::milliseconds(3000), done)) return true;
+    if (g_without_look.load() == without || std::chrono::steady_clock::now() > end) return false;
+  }
+}
+
 bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool depth,
                  std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr) {
   {
@@ -3277,7 +2951,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   std::unique_lock<std::mutex> lock(g_measure_mutex);
   // One frame is read at a time: a still, a video's frame, the notices' watch and `frame save` wait for
   // their turn (each reads within one frame) instead of failing on one another.
-  if (!g_measure_done.wait_for(lock, std::chrono::milliseconds(3000), [] { return g_measure_phase == 0; })) {
+  if (!AwaitMeasure(lock, [] { return g_measure_phase == 0; })) {
     *error = "a measurement is under way";
     return false;
   }
@@ -3291,7 +2965,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   if (depth) scene_depth::measure_after.store(PresentCount() + 1);
   g_measure_depth.store(depth, std::memory_order_release);
   g_measure_wanted.store(true, std::memory_order_release);
-  const bool answered = g_measure_done.wait_for(lock, std::chrono::milliseconds(3000), [] { return g_measure_phase != 1; });
+  const bool answered = AwaitMeasure(lock, [] { return g_measure_phase != 1; });
   const int phase = g_measure_phase;
   g_measure_phase = 0;
   g_measure_wanted.store(false);
@@ -3448,6 +3122,9 @@ bool DepthLensReady() {
   return last && scene_depth::requested.load() && GetTickCount64() - last < 250;
 }
 
+void SmallPasses(bool on) { g_small_passes.store(on, std::memory_order_relaxed); }
+bool SmallPassesOn() { return g_small_passes.load(std::memory_order_relaxed); }
+
 bool DepthLens(const EditorLens& lens) {
   using namespace scene_depth;
   if (!(lens.seen.most > 0 && enabled.load() && g_visible.load())) {
@@ -3521,6 +3198,7 @@ State Get() {
     state.render = TimingOf(g_costs[static_cast<size_t>(Cost::Render)], now);
     state.tick_wait = TimingOf(g_costs[static_cast<size_t>(Cost::TickWait)], now);
     state.scale = TimingOf(g_costs[static_cast<size_t>(Cost::Scale)], now);
+    state.card = TimingOf(g_costs[static_cast<size_t>(Cost::Card)], now);
   }
   state.ticks_skipped = g_ticks_skipped.load();
   director::Monitor(&state.monitor[0], &state.monitor[1], &state.monitor[2], &state.monitor[3]);
@@ -3592,6 +3270,7 @@ bool Shutdown() {
       Release(scene_depth::retired);
     }
     if (!g_broken.load()) ReleaseRenderer();
+    else g_renderer.pipelines.Finish();   // nothing else is taken apart, but none of our threads may outlive us
   }
   if (clean && g_tls != TLS_OUT_OF_INDEXES) {
     TlsFree(g_tls);

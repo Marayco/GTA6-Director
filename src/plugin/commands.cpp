@@ -1798,10 +1798,11 @@ std::string TimingJson(const overlay::Timing& timing) {
       .Done();
 }
 
-// ui show | hide | state | page <name> | action <id> | fault: the editor over the game's picture.
+// ui show | hide | state | page <name> | action <id> | fault: the editor over the game's picture. ui blur passes |
+// pixels: how the depth of field that is watched is made (overlay::SmallPasses); its cost is `card` in the state.
 std::string UiCommand(const Tokens& t) {
   const std::string usage = "usage: ui show | ui hide | ui state | ui page <name> | ui action <id> | ui fault | "
-                            "ui do <steps; of; the; hands> | ui hands off";
+                            "ui do <steps; of; the; hands> | ui hands off | ui blur passes | ui blur pixels";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if ((t[1] == "show" || t[1] == "hide") && t.size() == 2) {
@@ -1827,6 +1828,8 @@ std::string UiCommand(const Tokens& t) {
       Sleep(10);
     }
     Sleep(80);   // the frames that show what the last step did
+  } else if (t[1] == "blur" && t.size() == 3 && (t[2] == "passes" || t[2] == "pixels")) {
+    overlay::SmallPasses(t[2] == "passes");
   } else if (t[1] == "hands" && t.size() == 3 && t[2] == "off") {
     overlay::HandsOff();
   } else if (t[1] != "state" || t.size() != 2) {
@@ -1861,6 +1864,8 @@ std::string UiCommand(const Tokens& t) {
       .Bool("typing", director::Typing())
       .Raw("frame", TimingJson(s.frame))
       .Raw("render", TimingJson(s.render))
+      .Raw("card", TimingJson(s.card))
+      .Str("blur", overlay::SmallPassesOn() ? "passes" : "pixels")
       .U64("ticks_skipped", s.ticks_skipped)
       .Str("problem", s.problem)
       .Done();

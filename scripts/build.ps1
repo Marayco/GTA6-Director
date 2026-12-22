@@ -267,11 +267,64 @@ if ($wantPlugin -or $wantUi) {
   Add-Compile 'ui' $uiSrc $dirs.ui "$common $inc $iinc"
 }
 
+# The shaders (src\shaders, one file a program: <name>.vs.hlsl or <name>.ps.hlsl) are compiled here, by the
+# Windows SDK's fxc, into headers the plugin includes ("shaders/blur_fill_ps.h": kBlurFillPs). Compiled in the
+# game, the grade's took four to six seconds of the thread that presents its frames, and a mistake in one was
+# seen only there. Made before the sources that include them are looked at (the plugin's, and
+# tests\depth_blur_tests.cpp): what includes a new one is compiled again.
+$shadersDue = 0   # in a dry run
+if ($wantPlugin -or $wantTests) {
+  $gen = Join-Path $build 'gen'
+  $shaders = Join-Path $root 'src\shaders'
+  $shaderGen = Join-Path $gen 'shaders'
+  New-Item -ItemType Directory -Force -Path $shaderGen | Out-Null
+  $fxc = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin\$sdkVersion\x64\fxc.exe"
+  if (-not (Test-Path $fxc)) { throw "fxc.exe not found ($fxc); install the Windows SDK." }
+  $shared = @(Get-ChildItem -LiteralPath $shaders -Filter *.hlsli -File | Sort-Object Name | ForEach-Object { $_.FullName })
+  $shaderWatch = [Diagnostics.Stopwatch]::StartNew()
+  $shadersMade = 0
+  $shaderHeaders = @{}
+  foreach ($file in Get-ChildItem -LiteralPath $shaders -Filter *.hlsl -File | Where-Object { $_.Extension -eq '.hlsl' } | Sort-Object Name) {
+    $parts = [IO.Path]::GetFileNameWithoutExtension($file.Name).Split('.')   # name, stage
+    $name = "k$((($parts[0].Split('_') + $parts[1]) | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) }) -join '')"
+    $header = Join-Path $shaderGen "$($parts[0])_$($parts[1]).h"
+    $shaderHeaders[(Split-Path -Leaf $header).ToLowerInvariant()] = $true
+    $arguments = @('/nologo', '/WX', '/O3', '/T', "$($parts[1])_5_0", '/E', 'main', '/Vn', $name, '/Fh', $header, $file.FullName)
+    $shaderInputs = @($file.FullName) + $shared
+    $shaderKey = Get-StepKey "fxc $arguments | $toolchain" $shaderInputs
+    $shaderWhy = Get-MadeProblem $header $shaderKey $shaderInputs -All:$Clean
+    if ($null -eq $shaderWhy) { continue }
+    if ($DryRun) {
+      Write-Host "  would compile the shader $($file.Name), and what includes it: $shaderWhy"
+      $shadersDue++
+      continue
+    }
+    $shaderStarted = [DateTime]::UtcNow.Ticks
+    $said = & $fxc $arguments
+    if ($LASTEXITCODE -ne 0) {
+      $said | ForEach-Object { Write-Host $_ }
+      throw "The shader $($file.Name) does not compile."
+    }
+    Write-MadeRecord $header $shaderKey $shaderInputs $shaderStarted
+    $shadersMade++
+  }
+  # The header of a shader that is gone would keep what still includes it building.
+  foreach ($old in Get-ChildItem -LiteralPath $shaderGen -Filter *.h -File | Where-Object { $_.Extension -eq '.h' -and -not $shaderHeaders.ContainsKey($_.Name.ToLowerInvariant()) }) {
+    if ($DryRun) { Write-Host "  would remove $($old.Name): its shader is gone"; $shadersDue++; continue }
+    Remove-Item -LiteralPath $old.FullName, "$($old.FullName).built" -ErrorAction SilentlyContinue
+    $shadersMade++
+  }
+  if ($shadersMade) {
+    Add-Time "fxc ($shadersMade shaders)" $shaderWatch.Elapsed.TotalSeconds
+    Reset-Stamps
+  }
+}
+
 if ($wantPlugin) {
   $src = Sources 'src\plugin'
   $obj = Objects $dirs.plugin $src
   $imguiObj = Objects $dirs.imgui $imguiPluginSrc
-  $xinc = "/I`"$KinHookRoot\include`" /I`"$KinHookRoot\third_party\zydis\amalgamated-dist`" /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD"
+  $xinc = "/I`"$KinHookRoot\include`" /I`"$KinHookRoot\third_party\zydis\amalgamated-dist`" /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD /I`"$gen`""
   Add-Compile 'plugin' $src $dirs.plugin "$common $inc $iinc $xinc"
   $inputs = @($obj) + @($uiObj) + @($imguiObj) + @($coreObj)
   $objList = FileList 'plugin-obj' $inputs
@@ -310,7 +363,7 @@ if ($wantUi) {
 $testExes = @()
 if ($wantTests) {
   $testSrc = Sources 'tests'
-  Add-Compile 'tests' $testSrc $dirs.tests "$common $inc /I`"$root\tests`""
+  Add-Compile 'tests' $testSrc $dirs.tests "$common $inc /I`"$root\tests`" /I`"$gen`""
   $coreLib = Join-Path $objRoot 'core.lib'
   Add-Made 'lib core.lib' $coreLib "lib /nologo $coreObjList /OUT:`"$coreLib`"" $coreObj
   foreach ($s in $testSrc) {
@@ -330,7 +383,7 @@ $setup = @(
 )
 
 if ($DryRun) {
-  if ($steps.Count -eq 0) { Write-Host "Up to date: nothing to compile or link ($Target, $Config)." }
+  if ($steps.Count -eq 0 -and $shadersDue -eq 0) { Write-Host "Up to date: nothing to compile or link ($Target, $Config)." }
   foreach ($s in $steps) { Write-Host "  $($s.what): $($s.why)" }
   return
 }
