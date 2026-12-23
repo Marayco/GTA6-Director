@@ -18,12 +18,14 @@ WaySpot Between(const WaySpot& a, const WaySpot& b, float phase) {
   spot.across = a.across + (b.across - a.across) * t;
   spot.along = a.along + (b.along - a.along) * t;
   spot.turned = a.turned + (b.turned - a.turned) * t;
+  spot.up = a.up + (b.up - a.up) * t;
   return spot;
 }
 
 // How far two spots are apart, 1 being as far as is let through.
 float Apart(const WaySpot& a, const WaySpot& b, float metres, float radians) {
-  return std::max(std::hypot(a.across - b.across, a.along - b.along) / metres, std::fabs(a.turned - b.turned) / radians);
+  return std::max({std::hypot(a.across - b.across, a.along - b.along) / metres, std::fabs(a.up - b.up) / metres,
+                   std::fabs(a.turned - b.turned) / radians});
 }
 
 void Thin(const PerformanceWay& way, size_t from, size_t to, float metres, float radians, std::vector<bool>* keep) {
@@ -66,6 +68,7 @@ WaySpot Then(const WaySpot& first, const WaySpot& by) {
   spot.across = first.across + by.across * c - by.along * s;
   spot.along = first.along + by.across * s + by.along * c;
   spot.turned = first.turned + by.turned;
+  spot.up = first.up + by.up;
   return spot;
 }
 
@@ -77,6 +80,7 @@ WaySpot Back(const WaySpot& spot) {
   off.along = -spot.along;
   WaySpot back = Then(turn, off);
   back.turned = -spot.turned;
+  back.up = -spot.up;
   return back;
 }
 
@@ -110,7 +114,7 @@ std::string FormatWay(const PerformanceWay& way) {
   std::string text;
   for (const WaySpot& spot : way) {
     if (spot.phase <= 0 && std::lround(spot.across * 1000.0f) == 0 && std::lround(spot.along * 1000.0f) == 0 &&
-        std::lround(spot.turned * kDegreesPerRadian * 10.0f) == 0) {
+        std::lround(spot.turned * kDegreesPerRadian * 10.0f) == 0 && std::lround(spot.up * 1000.0f) == 0) {
       continue;
     }
     char one[96];
@@ -118,6 +122,7 @@ std::string FormatWay(const PerformanceWay& way) {
                   std::lround(spot.across * 1000.0f), std::lround(spot.along * 1000.0f),
                   std::lround(spot.turned * kDegreesPerRadian * 10.0f));
     text += one;
+    if (const long up = std::lround(spot.up * 1000.0f)) text += "," + std::to_string(up);
   }
   return text;
 }
@@ -129,12 +134,13 @@ bool ParseWay(std::string_view text, PerformanceWay* way) {
     const size_t end = std::min(text.find(';'), text.size());
     const std::string one(text.substr(0, end));
     text.remove_prefix(std::min(end + 1, text.size()));
-    long n[4] = {};
+    long n[5] = {};
     const char* at = one.c_str();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0, last = 3; i <= last; ++i) {
       char* rest = nullptr;
       n[i] = std::strtol(at, &rest, 10);
-      if (rest == at || *rest != (i == 0 ? ':' : i < 3 ? ',' : '\0')) {
+      if (i == 3 && rest != at && *rest == ',') last = 4;
+      if (rest == at || *rest != (i == 0 ? ':' : i < last ? ',' : '\0')) {
         way->clear();
         return false;
       }
@@ -145,6 +151,7 @@ bool ParseWay(std::string_view text, PerformanceWay* way) {
     spot.across = static_cast<float>(n[1]) / 1000.0f;
     spot.along = static_cast<float>(n[2]) / 1000.0f;
     spot.turned = static_cast<float>(n[3]) / 10.0f / kDegreesPerRadian;
+    spot.up = static_cast<float>(n[4]) / 1000.0f;
     if (way->size() == 1 && n[0] == 0 && way->front().across == 0 && way->front().along == 0) {
       way->front() = spot;   // a clip that does not begin at its own origin
       continue;

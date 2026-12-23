@@ -607,6 +607,26 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
   return true;
 }
 
+bool Document::SetWorld(const FilmWorld& world) {
+  if (state_.film.world == world) return false;
+  state_.film.world = world;
+  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+    for (Step& step : *steps) step.state.film.world = world;
+  }
+  state_.revision = ++next_revision_;
+  return true;
+}
+
+bool Document::SetLook(const FilmLook& look) {
+  if (state_.film.look == look) return false;
+  state_.film.look = look;
+  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+    for (Step& step : *steps) step.state.film.look = look;
+  }
+  state_.revision = ++next_revision_;
+  return true;
+}
+
 bool Document::KeepClipsToTheEnd() {
   bool changed = false;
   for (Shot& shot : state_.film.shots) changed = ::gta6d::KeepClipsToTheEnd(&shot) || changed;

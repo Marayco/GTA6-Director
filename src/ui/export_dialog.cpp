@@ -185,7 +185,7 @@ void DirectorUi::DrawExportDialog() {
   Rect content;
   const bool focus = export_focus_;
   export_focus_ = false;
-  bool start = false;
+  bool start = false, queue = false;
   if (BeginPopOut("##export", "Export video", ImVec2(width, height), ImVec2(width, height), &export_open_, focus, &content,
                   &anchor)) {
     const float page_width = row_width_;
@@ -362,7 +362,15 @@ void DirectorUi::DrawExportDialog() {
     const float button = std::max(px(110), DialogButtonWidth("Export"));
     const ImVec2 at(content.right() - button, y + px(44));
     start = DialogButton("Export", at, button, 1, plan.ok && !export_folder_.valid());
-    if (CaptionButton("##show-videos", "Show the folder", ImVec2(at.x - px(12), at.y + px(6)), destination.c_str())) {
+    float left = at.x - px(10);
+    if (host_->Queue()) {
+      const float wide = DialogButtonWidth("Add to queue");
+      left -= wide;
+      queue = DialogButton("Add to queue", ImVec2(left, at.y), wide, 0, plan.ok && !export_folder_.valid());
+      if (ImGui::IsItemHovered()) Tooltip("Keeps the scene as it is now, to be made with others later: File > Render queue", {});
+      left -= px(10);
+    }
+    if (CaptionButton("##show-videos", "Show the folder", ImVec2(left - px(2), at.y + px(6)), destination.c_str())) {
       const std::string folder = destination;
       std::string error;
       if (folder.empty() || !ShowFolder(folder, &error)) Notify("The videos folder cannot be shown: " + error, 2);
@@ -375,6 +383,10 @@ void DirectorUi::DrawExportDialog() {
     next.video = chosen;
     ChangeSettings(next);
   }
+  if (queue) {
+    AddToQueue();
+    export_open_ = false;
+  }
   if (start) {
     export_open_ = false;
     StartExport();
@@ -386,19 +398,13 @@ void DirectorUi::DrawExportDialog() {
 void DirectorUi::StartExport() {
   const VideoNow video = host_->VideoState();
   if (!video.can || video.busy) return;
-  ExportSettings settings = settings_.video;
-  if (export_phone_range_) settings.range = ExportRange::CameraKeys;
-  if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
-  if (!video.finer) {
-    settings.samples = 1;
-    settings.shutter = 0.0f;
-  }
+  const ExportSettings settings = ExportAsked();
   const ExportPlan plan = PlanExport(settings, ExportSourceNow());
   if (!plan.ok) {
     Notify(plan.problem, 2);
     return;
   }
-  const std::string folder = settings.folder.empty() ? VideosFolder() : settings.folder;
+  const std::string& folder = settings.folder;
   if (folder.empty()) {
     Notify("Windows did not say where Documents is: the video has nowhere to go.", 2);
     return;

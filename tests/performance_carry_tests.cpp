@@ -177,7 +177,7 @@ void TestSpots() {
   CHECK(std::fabs(SpotAt(way, 7).along - 2.6f) < 1e-5f);
   CHECK(FormatWay(way) == "250:0,40,-300;600:-300,900,-1200;1000:-900,2600,-1468");
   PerformanceWay none;
-  for (const char* bad : {"", "250", "250:1,2", "250:1,2,3,4", "600:0,1,2;250:0,1,2", "1200:0,1,2", "250:0,1,2;x"}) {
+  for (const char* bad : {"", "250", "250:1,2", "250:1,2,3,", "250:1,2,3,4,5", "600:0,1,2;250:0,1,2", "1200:0,1,2", "250:0,1,2;x"}) {
     CHECK(!ParseWay(bad, &none));
     CHECK(none.empty());
   }
@@ -223,6 +223,19 @@ void TestThinned() {
   }
   for (WaySpot& spot : way) spot.along *= 0.005f, spot.turned = 0;
   CHECK(ThinnedWay(way, 0.01f, 0.01f).empty());
+}
+
+// A clip out of the story goes up a stage's steps: the way knows how far its floor is up by then, and the other ways read as before.
+void TestTheFloorOfAClip() {
+  PerformanceWay way;
+  CHECK(ParseWay("250:0,1000,0;500:0,2000,0,1200;1000:0,3000,0,1180", &way));
+  CHECK(way.size() == 4 && way[1].up == 0 && std::fabs(way[2].up - 1.2f) < 1e-6f);
+  CHECK(std::fabs(SpotAt(way, 0.375).up - 0.6f) < 1e-5f && std::fabs(SpotAt(way, 1).up - 1.18f) < 1e-5f);
+  CHECK(FormatWay(way) == "250:0,1000,0;500:0,2000,0,1200;1000:0,3000,0,1180");
+  CHECK(std::fabs(Then(SpotAt(way, 0.5), Back(SpotAt(way, 0.5))).up) < 1e-6f);
+  // A floor alone keeps a spot.
+  CHECK(ThinnedWay(way, 0.01f, 0.01f).size() == 4);
+  CHECK(!ParseWay("250:0,1000,0,", &way) && !ParseWay("250:0,1000,0,5,6", &way) && !ParseWay("250:0,1000", &way));
 }
 
 // Ahead is the way a walk goes: the heading of the film's walks, not a sense of its own.
@@ -840,6 +853,7 @@ void TestTheShippedWays() {
 }  // namespace
 
 int main() {
+  TestTheFloorOfAClip();
   TestSpots();
   TestAWayWithAStart();
   TestThinned();

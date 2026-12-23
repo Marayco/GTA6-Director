@@ -95,6 +95,9 @@ const char* LookChannelName(LookChannel channel) {
     case LookChannel::Halation: return "halation";
     case LookChannel::Chromatic: return "chromatic";
     case LookChannel::Fisheye: return "fisheye";
+    case LookChannel::ShadowTint: return "shadow-tint";
+    case LookChannel::HighlightTint: return "highlight-tint";
+    case LookChannel::Matte: return "matte";
     case LookChannel::Grain: return "grain";
   }
   return "dof-focus";
@@ -153,10 +156,13 @@ float ClampLookValue(LookChannel channel, float value) {
     case LookChannel::Vignette: return std::clamp(value, 0.0f, 2.0f);
     case LookChannel::Contrast:
     case LookChannel::Saturation:
-    case LookChannel::Temperature: return std::clamp(value, -100.0f, 100.0f);
+    case LookChannel::Temperature:
+    case LookChannel::ShadowTint:
+    case LookChannel::HighlightTint: return std::clamp(value, -100.0f, 100.0f);
     case LookChannel::Halation:
     case LookChannel::Chromatic:
-    case LookChannel::Fisheye: return std::clamp(value, 0.0f, 100.0f);
+    case LookChannel::Fisheye:
+    case LookChannel::Matte: return std::clamp(value, 0.0f, 100.0f);
     case LookChannel::Grain: return std::clamp(value, 0.0f, 12.0f);
   }
   return value;

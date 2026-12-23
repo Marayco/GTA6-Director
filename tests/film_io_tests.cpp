@@ -308,6 +308,55 @@ void TestTheGameFilmComesBack() {
   CHECK(FilmFromText(FilmToText(film), nullptr, nullptr) && !FilmFromText("{}", nullptr, nullptr));
 }
 
+// The hour, weather... the film was set up in: only what was set of it is kept, and a file's nonsense is left out.
+void TestTheFilmsWorldIsKept() {
+  CHECK(FilmToText(GameFilm()).find("\"world\"") == std::string::npos);
+  Film film = GameFilm(), back;
+  film.world.hour = 21.5f;
+  film.world.clock_runs = 0;
+  film.world.weather = "am_clear";
+  CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.world == film.world);
+  CHECK(back.world.wetness < 0 && back.world.people < 0);
+  film.world = FilmWorld();
+  film.world.weather = "own";
+  film.world.wetness = 0.0f;
+  film.world.people = 1;
+  CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.world == film.world && back.world.hour < 0 && back.world.clock_runs < 0);
+  CHECK(FilmFromText(WithFields("\"world\": {\"hour\": 30, \"weather\": \"frogs\", \"wetness\": -2}, "), &back, nullptr));
+  CHECK(back.world.empty());
+  CHECK(FilmFromText(WithFields("\"world\": 7, "), &back, nullptr) && back.world.empty());
+
+  // Set in an open film it is no undo step, the film counts as changed, and no undo brings another world back.
+  Document doc(GameFilm());
+  doc.EditShot("Rename")->name = "Night";
+  doc.MarkSaved();
+  FilmWorld night;
+  night.hour = 23.0f;
+  CHECK(doc.SetWorld(night) && doc.dirty() && doc.UndoLabel() == "Rename");
+  CHECK(!doc.SetWorld(night));
+  CHECK(doc.Undo() && doc.film().world == night && doc.Redo() && doc.film().world == night);
+}
+
+// The Look page's values without a key were lost with the film: they are in its file, and one saved before they were
+// says so (nothing is kept), so that opening it changes nothing on the page.
+void TestTheFilmsLookIsKept() {
+  CHECK(FilmToText(GameFilm()).find("\"look\"") == std::string::npos);
+  Film film = GameFilm(), back;
+  film.look.kept = true;   // as the page begins
+  CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.look == film.look && back.look.kept);
+  film.look.set = {{"contrast", 38.0f}, {"vignette-on", 1.0f}, {"grain", 2.5f}};
+  CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.look == film.look);
+  CHECK(FilmFromText(WithFields("\"look\": {\"contrast\": \"much\", \"exposure\": -0.5}, "), &back, nullptr));
+  CHECK(back.look.kept && back.look.set.size() == 1 && back.look.set["exposure"] == -0.5f);
+  CHECK(FilmFromText(WithFields("\"look\": 7, "), &back, nullptr) && !back.look.kept);
+
+  Document doc(GameFilm());
+  doc.EditShot("Rename")->name = "Night";
+  doc.MarkSaved();
+  CHECK(doc.SetLook(film.look) && doc.dirty() && doc.UndoLabel() == "Rename" && !doc.SetLook(film.look));
+  CHECK(doc.Undo() && doc.film().look == film.look && doc.Redo() && doc.film().look == film.look);
+}
+
 void TestTheFileAsWritten() {
   // Every field written out, here for the film the editor starts with. A number that is not
   // whole has nine significant digits: the float 2.8 is 2.79999995.
@@ -1058,6 +1107,9 @@ void TestLookAndSpeedCurvesRoundTrip() {
   shot.items.front().camera_bone = 3;
   shot.HoldSpan(46, 66);
   SetLookKey(&shot.temperature_keys, 50, -35);
+  SetLookKey(&shot.shadow_tint_keys, 5, -60);
+  SetLookKey(&shot.highlight_tint_keys, 6, 45);
+  SetLookKey(&shot.matte_keys, 7, 50);
   SetLookKey(&shot.fisheye_keys, 55, 85);
   SetLookKey(&shot.contrast_keys, 50, 40);
   SetSpeedKey(&shot.speed_keys, 0, 1.0f, KeyEase::Ease);
@@ -1098,6 +1150,8 @@ void TestLookAndSpeedCurvesRoundTrip() {
     const LookChannel channel = static_cast<LookChannel>(i);
     CHECK(LookKeysOf(out, channel).size() == LookKeysOf(shot, channel).size());
   }
+  CHECK(out.shadow_tint_keys.size() == 1 && out.shadow_tint_keys[0].value == -60 && out.highlight_tint_keys[0].value == 45 &&
+        out.matte_keys[0].value == 50);
   CHECK(out.speed_keys.size() == 3 && std::fabs(out.speed_keys[1].speed - 0.25f) < 1e-4f);
   CHECK(out.dof_focus_actor == 3);
   CHECK(out.optical_pull);
@@ -1304,6 +1358,8 @@ int main() {
   }
   TestAFilmComesBackAsItWas();
   TestTheGameFilmComesBack();
+  TestTheFilmsWorldIsKept();
+  TestTheFilmsLookIsKept();
   TestTheFileAsWritten();
   TestOnlyAFilmIsRead();
   TestANewerFilmIsRefused();

@@ -85,6 +85,13 @@ std::string StillsFolder() {
   return MakeFolder(Wide(stills)) ? stills : std::string();
 }
 
+std::string QueueFolder() {
+  const std::string home = HomeFolder();
+  if (home.empty()) return {};
+  const std::string queue = home + "\\Render Queue";
+  return MakeFolder(Wide(queue)) ? queue : std::string();
+}
+
 // Called on a dedicated STA so the editor continues to draw during selection.
 std::string PickVideoFolder() {
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return {};
@@ -177,6 +184,11 @@ bool WriteText(const std::string& path, const std::string& text, std::string* er
 bool FileExists(const std::string& path) {
   const DWORD attributes = GetFileAttributesW(Wide(path).c_str());
   return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+int64_t FileWritten(const std::string& path) {
+  WIN32_FILE_ATTRIBUTE_DATA found = {};
+  return GetFileAttributesExW(Wide(path).c_str(), GetFileExInfoStandard, &found) ? UnixSeconds(found.ftLastWriteTime) : 0;
 }
 
 std::vector<SavedFilm> SavedFilms() {

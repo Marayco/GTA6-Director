@@ -382,15 +382,21 @@ std::string State(bool with_places) {
       float at[3] = {};
       float heading = 0;
       const bool seen = with_places && made.object.valid() && game::Where(made.object, at, &heading);
-      char line[768];
+      // One in a hand: how it is turned (the game's degrees) and where the hand's own bone is.
+      float turn[3] = {}, palm[3] = {};
+      if (seen) game::Turn(made.object, turn);
+      const std::string hand = made.want.bone == "ph_l_hand" ? "skel_l_hand" : made.want.bone == "ph_r_hand" ? "skel_r_hand" : "";
+      if (seen && !hand.empty()) bones::Place(made.on, hand, palm);
+      char line[896];
       std::snprintf(line, sizeof line,
                     "%s{\"key\":\"%s\",\"model\":\"0x%016llX\",\"bone\":\"%s\",\"bone_index\":%d,\"made\":%s,\"asking\":%s,"
-                    "\"fastened\":%s,\"why\":\"%s\",\"at\":[%.3f,%.3f,%.3f,%.3f],\"wanted\":[%.3f,%.3f,%.3f,%.3f]}",
+                    "\"fastened\":%s,\"why\":\"%s\",\"at\":[%.3f,%.3f,%.3f,%.3f],\"wanted\":[%.3f,%.3f,%.3f,%.3f],"
+                    "\"turn\":[%.3f,%.3f,%.3f],\"place\":[%.5f,%.5f,%.5f],\"palm\":[%.5f,%.5f,%.5f]}",
                     first ? "" : ",", one.first.c_str(), static_cast<unsigned long long>(made.want.model), made.want.bone.c_str(),
                     made.bone, made.object.valid() ? "true" : "false", made.ticket ? "true" : "false",
                     made.on.valid() ? "true" : "false", made.why.c_str(), seen ? at[0] : 0.0f, seen ? at[1] : 0.0f,
                     seen ? at[2] : 0.0f, seen ? heading : 0.0f, made.want.place[0], made.ground, made.want.place[2],
-                    made.want.heading);
+                    made.want.heading, turn[0], turn[1], turn[2], at[0], at[1], at[2], palm[0], palm[1], palm[2]);
       out += line;
       first = false;
     }

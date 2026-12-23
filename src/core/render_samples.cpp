@@ -509,8 +509,10 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
         const float grey = .2126f*c[0] + .7152f*c[1] + .0722f*c[2];
         for (float& channel : c) {
           channel += (channel - grey) * grade.saturation;
-          channel = std::clamp(channel + (channel - .5f) * grade.contrast, 0.f, 1.f) * shade;
+          channel = std::clamp(channel + (channel - .5f) * grade.contrast, 0.f, 1.f);
         }
+        TintColour(grade, c);
+        for (float& channel : c) channel = Matted(std::clamp(channel, 0.f, 1.f) * shade, grade.matte);
         if (k[5] > 0) {
           const float cx = (x + 0.5f) / k[6], cy = (y + 0.5f) / k[6];
           float n = 0;

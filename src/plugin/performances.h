@@ -51,6 +51,9 @@ struct Play {
 // Plays it on the ped from that moment, its start at the mark facing the heading (or where it is). On the script
 // thread.
 bool Start(const natives::Entity& ped, const GamePerformance& performance, const Play& play, std::string* why);
+// Closes a hand round what it holds (core/hand_props.h GripFor): that moment of the clip (0..1) held, on that hand's fingers and prop
+// bone alone, over whatever else the ped does. It has the layer a clip of the upper body plays on. On the script thread.
+bool CloseHand(const natives::Entity& ped, const GamePerformance& grip, float phase, bool left, std::string* why);
 // Puts someone in a clip that goes somewhere where the film has them now, if the game's step left them elsewhere: `now` their
 // feet over the ground, `risen` how much higher the ground is there than where the clip was told. `last_y` is this function's
 // own from tick to tick. On the script thread.

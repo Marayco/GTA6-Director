@@ -88,12 +88,15 @@ void DirectorUi::CloseFilmDialog() {
 
 bool DirectorUi::WriteFilm(const std::string& path) {
   std::string error;
+  host_->BeforeSaving();
   if (!WriteText(path, FilmToText(doc_->film()), &error)) {
     Notify("The film was not saved: " + error + ".", 2);
     return false;
   }
+  const std::string before = doc_->file_path();
   doc_->MarkSaved();
   doc_->SetFilePath(path);
+  host_->FilmSaved(path, before);
   Notify("Saved " + FilmName() + ".", 1);
   return true;
 }
@@ -121,12 +124,16 @@ bool DirectorUi::ReadFilm(const std::string& path) {
     Notify("That film did not open: " + error + ".", 2);
     return false;
   }
+  ShowFilm(std::move(film), path);
+  Notify("Opened " + FilmName() + ".", 1);
+  return true;
+}
+
+void DirectorUi::ShowFilm(Film film, const std::string& path) {
   StopPlayback();
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);
   JumpToScene(false);
-  Notify("Opened " + FilmName() + ".", 1);
-  return true;
 }
 
 void DirectorUi::ShowFilmsFolder() {
@@ -246,6 +253,7 @@ void DirectorUi::DrawFilmDialog() {
           accept = true;
         }
         RowPlate(rows, row_min, row_max, saved_chosen_ == i, hovered);
+        if (hovered) HoverScene(film.name, film.path, {}, Rect{row_min.x, row_min.y, row_w, row_h}, panel);
         const std::string when = WhenText(film.modified) + (film.path == doc_->file_path() ? ", open now" : "");
         const float when_w = TextWidth(fonts_.caption, when);
         DrawTextFit(rows, fonts_.body, ImVec2(row_min.x + px(12), row_min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),

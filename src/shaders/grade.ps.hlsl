@@ -217,9 +217,16 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
   float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
   c = lerp(grey.xxx, c, 1.0 + saturation);
   c = saturate((c - 0.5) * (1.0 + contrast) + 0.5);
+  if (any(split.xy != 0)) {   // core/grade.h TintColour
+    float light = saturate(dot(c, float3(0.2126, 0.7152, 0.0722)));
+    float3 tint = (1.0 - light) * (1.0 - light) * abs(split.x) * (split.x < 0 ? float3(-0.42, 0.02, 0.10) : float3(0.22, 0.02, -0.34));
+    tint += light * (2.0 - light) * abs(split.y) * (split.y < 0 ? float3(-0.20, -0.05, 0.05) : float3(0.02, -0.01, -0.24));
+    c = saturate(c * (1.0 + tint));
+  }
   float2 d = (frameUV - 0.5) * 2.0;
   float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
   c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);
+  c = split.z * 0.16 + c * (1.0 - split.z * 0.36);   // Matted
   if (k1.y > 0) {
     float2 cell = pos.xy / k1.z;
     float n;

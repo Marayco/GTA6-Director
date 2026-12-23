@@ -79,7 +79,7 @@ void FlightEnded(bool for_a_recording = false);
 // Called once the flight has ended and no tick of the director's comes any more: whoever stood still for one is let go.
 void TicksEnded();
 
-// Kept for the overlay's passive capture of the picture, which this director never asks for.
+// A small copy of the picture, taken in passing: what a scene looks like as it plays, for its preview.
 struct ScrubCaptureRequest {
   bool want = false;
   uint64_t doc_serial = 0;
@@ -422,6 +422,13 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
 // File > Export video and Export still, for commands (the editor asks its host). An empty path is a
 // file named by the clock in Documents\GTA6 Director. False, with the reason, when one is under way.
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error);
+
+// The render queue (core/render_queue.h): the open film or films of the Films folder (by name) added, the list, and what
+// is done with it. The stretch each is made of is its own.
+std::shared_ptr<const ui::QueueNow> Queue();
+bool QueueOpenFilm(const ExportSettings& settings, std::string* said);
+bool QueueFilms(const std::vector<std::string>& names, const ExportSettings& settings, std::string* said);
+bool QueueDo(ui::QueueAct act, int id, std::string* error);
 ui::VideoNow VideoState();
 void CancelVideo();
 // `video steps on|off`: whether the world makes one exact step to each of a video's pictures (core/exact_step.h), or runs

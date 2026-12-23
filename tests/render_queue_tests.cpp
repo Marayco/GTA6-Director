@@ -1,0 +1,240 @@
+#include "core/render_queue.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include "check.h"
+
+using namespace gta6d;
+namespace fs = std::filesystem;
+
+namespace {
+
+RenderJob Scene(const std::string& name, int camera = 0) {
+  RenderJob job;
+  job.name = name;
+  job.source = "C:\\Films\\" + name + ".gta6film";
+  job.camera = camera;
+  job.added = 1000;
+  job.settings.folder = "D:\\Out";
+  return job;
+}
+
+// Scene 1, scene 2, scene 3 added, then the queue rendered from scene 1 on.
+void TheScenesAreMadeInTheirOrder() {
+  RenderQueue queue;
+  CHECK(queue.Next() == 0 && RenderQueueSummary(queue).empty());
+  const int one = queue.Add(Scene("Scene 1")), two = queue.Add(Scene("Scene 2")), three = queue.Add(Scene("Scene 3"));
+  CHECK(one != two && two != three && queue.jobs().size() == 3);
+  CHECK(queue.Next() == one);
+  queue.Start(one);
+  CHECK(queue.Next() == two && queue.Count(RenderState::Rendering) == 1);
+  queue.Finish(one, true, "87 frames", "D:\\Out\\Scene 1.mp4", 40);
+  // One that cannot be made does not hold up the others.
+  queue.Start(two);
+  queue.Finish(two, false, "two keys are needed", "", 0);
+  CHECK(queue.Next() == three);
+  queue.Start(three);
+  CHECK(RenderQueueSummary(queue) == "1 being made, 1 done, 1 failed");
+  // Stopped: it waits again, and is the next one.
+  queue.Wait(three, "Stopped.");
+  CHECK(queue.Next() == three && queue.Find(three)->note == "Stopped.");
+  CHECK(queue.Again(two) && queue.Next() == two && queue.Find(two)->note.empty() && !queue.Again(two));
+  CHECK(queue.ClearDone() == 1 && queue.jobs().size() == 2 && !queue.Find(one));
+}
+
+// Added again after a change, a scene is the same entry with the new version, in its place, and waits; another camera
+// of the film is another scene. The one being made just now is left alone.
+void TheSameSceneAgainTakesItsPlace() {
+  RenderQueue queue;
+  const int one = queue.Add(Scene("Scene 1"));
+  const int two = queue.Add(Scene("Scene 2"));
+  queue.Finish(one, true, "", "x", 1);
+  RenderJob changed = Scene("Scene 1");
+  changed.source = "c:/films/SCENE 1.gta6film";   // the same file to Windows
+  changed.added = 2000;
+  bool again = false;
+  CHECK(queue.Add(changed, &again) == one && again);
+  CHECK(queue.jobs().size() == 2 && queue.Next() == one && queue.Find(one)->added == 2000 && queue.Find(one)->output.empty());
+  RenderJob other = Scene("Scene 1", 7);
+  other.name = "Scene 1 Camera 2";
+  CHECK(queue.Add(other, &again) != one && !again && queue.jobs().size() == 3);
+  queue.Start(two);
+  const int second = queue.Add(Scene("Scene 2"), &again);
+  CHECK(second != two && !again && queue.Find(second)->name == "Scene 2");
+}
+
+// Films that were never saved have no file to be told apart by: the open film is, and their videos' names never meet.
+void TwoFilmsOfOneNameAreTwoVideos() {
+  RenderQueue queue;
+  RenderJob first = Scene("Untitled film"), second = Scene("Untitled film");
+  first.source.clear();
+  second.source.clear();
+  first.document = 11;
+  second.document = 12;
+  bool again = false;
+  const int one = queue.Add(first), two = queue.Add(second, &again);
+  CHECK(one != two && !again);
+  CHECK(queue.Find(two)->name == "Untitled film 2");
+  CHECK(queue.Add(first, &again) == one && again && queue.Find(one)->name == "Untitled film");
+  second.document = 13;
+  second.settings.folder = "D:\\Elsewhere";
+  CHECK(queue.Find(queue.Add(second))->name == "Untitled film");
+  first.document = 0;   // read back after a restart: it is nobody's open film
+  CHECK(queue.Add(first, &again) != one && !again);
+}
+
+void ItsListIsMovedAndCleared() {
+  RenderQueue queue;
+  const int a = queue.Add(Scene("a")), b = queue.Add(Scene("b")), c = queue.Add(Scene("c"));
+  CHECK(queue.Move(c, -1) && queue.jobs()[1].id == c && queue.jobs()[2].id == b);
+  CHECK(queue.Move(c, -9) && queue.jobs()[0].id == c && !queue.Move(c, -1));
+  CHECK(queue.Move(c, 9) && queue.jobs()[2].id == c && queue.jobs()[0].id == a);
+  queue.Start(a);
+  CHECK(!queue.Remove(a) && queue.Remove(b) && !queue.Remove(b) && queue.jobs().size() == 2);
+}
+
+void TheQueueComesBackFromItsFile() {
+  RenderQueue queue;
+  RenderJob job = Scene("Scene 1", 3);
+  job.shot = 1;
+  job.settings.quality = ExportQuality::Best;
+  job.settings.range = ExportRange::Custom;
+  job.settings.in = 24;
+  job.settings.out = 110;
+  job.settings.fps = 24;
+  job.settings.width = 1920;
+  job.settings.height = 1080;
+  const int one = queue.Add(job), two = queue.Add(Scene("Scene 2")), three = queue.Add(Scene("Scene 3"));
+  queue.Finish(one, true, "87 frames", "D:\\Out\\Scene 1.mp4", 41.5);
+  queue.Start(two);
+  RenderQueue back;
+  std::string error;
+  CHECK(back.Read(queue.Text(), &error));
+  CHECK(back.jobs().size() == 3);
+  const RenderJob* read = back.Find(one);
+  CHECK(read && read->settings == queue.Find(one)->settings && read->source == job.source && read->shot == 1 && read->camera == 3 &&
+        read->added == 1000 && read->state == RenderState::Done && read->output == "D:\\Out\\Scene 1.mp4" && read->seconds == 41.5);
+  // The game closed while the second was being made: it waits again, and says why.
+  CHECK(back.Next() == two && back.Find(two)->note.find("closed") != std::string::npos);
+  CHECK(back.Add(Scene("Scene 4")) > three);   // no id is given twice: a film kept for another is never taken for its own
+  CHECK(!back.Read("{\"jobs\": []}", &error) && !back.Read("nonsense", &error) && back.jobs().size() == 4);
+  CHECK(back.Read("{\"render_queue\": 1, \"jobs\": [{\"id\": 4, \"name\": \"a\"}, {\"id\": 4, \"name\": \"b\"}, {\"name\": \"c\"}, 7]}", &error));
+  CHECK(back.jobs().size() == 1 && back.Add(Scene("d")) == 5);
+}
+
+Film TwoCameras() {
+  Film film;
+  film.title = "My film";
+  film.fps = 24;
+  film.shots.emplace_back();
+  Shot& shot = film.shots[0];
+  shot.length = 200;
+  Item camera;
+  camera.kind = ItemKind::Camera;
+  camera.id = 1;
+  camera.name = "Camera";
+  camera.keys = {10, 90};
+  shot.items.push_back(camera);
+  camera.id = 5;
+  camera.name = "Crane";
+  camera.keys = {0, 50, 150};
+  shot.items.push_back(camera);
+  return film;
+}
+
+// The clip has exactly the scene's name, so that a shot made again takes the old one's place in an edit.
+void TheVideoHasTheScenesName() {
+  const Film film = TwoCameras();
+  CHECK(RenderNameOf(film, 0, 1, "C:\\Films\\SC_01_Street.gta6film") == "SC_01_Street");
+  CHECK(RenderNameOf(film, 0, 0, "") == "My film");
+  CHECK(RenderNameOf(film, 0, 5, "C:/Films/Night v1.2.gta6film") == "Night v1.2 Crane");
+  CHECK(RenderNameOf(film, 0, 99, "") == "My film");   // a camera that is gone: the first is used
+  RenderJob job = Scene("Night");
+  CHECK(RenderTarget(job) == "D:\\Out\\Night.mp4");
+  job.settings.format = ExportFormat::PngSequence;
+  job.settings.folder = "D:\\Out\\";
+  CHECK(RenderTarget(job) == "D:\\Out\\Night");
+  CHECK(SamePath("D:/Out/night.MP4", "d:\\out\\Night.mp4") && !SamePath("a", "ab"));
+}
+
+void TheStretchIsTheScenesOwn() {
+  Film film = TwoCameras();
+  ExportSettings settings;
+  settings.range = ExportRange::WholeFilm;
+  TakeCaptureRange(film.shots[0], &settings);
+  CHECK(settings.range == ExportRange::CameraKeys);
+  film.shots[0].capture_in = 38;
+  film.shots[0].capture_out = 124;
+  TakeCaptureRange(film.shots[0], &settings);
+  CHECK(settings.range == ExportRange::Custom && settings.in == 38 && settings.out == 124);
+  film.shots[0].capture_whole = true;
+  TakeCaptureRange(film.shots[0], &settings);
+  CHECK(settings.range == ExportRange::WholeFilm);
+  const ExportSource source = SourceOf(film, 0, 5);
+  CHECK(source.film_fps == 24 && source.film_length == 200 && source.camera_keys == (std::vector<int>{0, 50, 150}));
+  CHECK(SourceOf(film, 3, 0).film_length == 0);
+  settings.range = ExportRange::CameraKeys;
+  CHECK(PlanExport(settings, source).frames == 151);
+}
+
+void TheLaterOfTheFileAndTheQueuedOneCounts() {
+  const RenderJob job = Scene("Scene 1");
+  CHECK(!SavedSince(job, 0) && !SavedSince(job, 1000) && SavedSince(job, 1001));
+}
+
+std::string Read(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+void Write(const fs::path& path, const std::string& text) { std::ofstream(path, std::ios::binary) << text; }
+
+void AVideoMadeAgainKeepsTheOneBefore() {
+  const fs::path folder = fs::temp_directory_path() / "gta6d render queue test";
+  fs::remove_all(folder);
+  fs::create_directories(folder);
+  const std::string target = (folder / "Scene 1.mp4").u8string(), made = (folder / "Scene 1.part.mp4").u8string();
+  std::string placed, error;
+  CHECK(!PutRendered(made, target, "now", &placed, &error) && !error.empty());
+  Write(fs::u8path(made), "first");
+  CHECK(PutRendered(made, target, "now", &placed, &error) && placed == target && Read(fs::u8path(target)) == "first");
+  CHECK(!fs::exists(folder / "Earlier versions"));
+  for (const char* text : {"second", "third"}) {
+    Write(fs::u8path(made), text);
+    CHECK(PutRendered(made, target, "now", &placed, &error) && placed == target && Read(fs::u8path(target)) == text);
+  }
+  CHECK(Read(folder / "Earlier versions" / "Scene 1 now.mp4") == "first");
+  CHECK(Read(folder / "Earlier versions" / "Scene 1 now 2.mp4") == "second");
+  {
+    // An editing program has the clip open: it cannot be moved, and the new one goes beside it.
+    std::ifstream open(folder / "Scene 1.mp4", std::ios::binary);
+    Write(fs::u8path(made), "fourth");
+    CHECK(PutRendered(made, target, "later", &placed, &error) && Read(fs::u8path(placed)) == "fourth");
+    CHECK(Read(folder / "Scene 1.mp4") == "third" ? placed != target : placed == target);
+  }
+  // Frames are a folder of pictures, and one with a dot in its name keeps it.
+  for (const char* text : {"a", "b"}) {
+    fs::create_directories(folder / "making");
+    Write(folder / "making" / "0001.png", text);
+    CHECK(PutRendered((folder / "making").u8string(), (folder / "Night v1.2").u8string(), "now", &placed, &error));
+  }
+  CHECK(Read(folder / "Night v1.2" / "0001.png") == "b" && Read(folder / "Earlier versions" / "Night v1.2 now" / "0001.png") == "a");
+  fs::remove_all(folder);
+}
+
+}  // namespace
+
+int main() {
+  TheScenesAreMadeInTheirOrder();
+  TheSameSceneAgainTakesItsPlace();
+  TwoFilmsOfOneNameAreTwoVideos();
+  ItsListIsMovedAndCleared();
+  TheQueueComesBackFromItsFile();
+  TheVideoHasTheScenesName();
+  TheStretchIsTheScenesOwn();
+  TheLaterOfTheFileAndTheQueuedOneCounts();
+  AVideoMadeAgainKeepsTheOneBefore();
+  return test::Finish("render_queue_tests");
+}

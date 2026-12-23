@@ -113,6 +113,9 @@ const KnobRow kRows[] = {
     {Page::Look, "Picture", Knob::LookContrast, "Contrast", -100.0f, 100.0f, "%+.0f%%", kNone},
     {Page::Look, "Picture", Knob::LookSaturation, "Saturation", -100.0f, 100.0f, "%+.0f%%", kNone},
     {Page::Look, "Picture", Knob::LookTemperature, "Temperature", -100.0f, 100.0f, "%+.0f%%", kNone},
+    {Page::Look, "Picture", Knob::LookShadowTint, "Shadow colour", -100.0f, 100.0f, "%+.0f%%", kNone},
+    {Page::Look, "Picture", Knob::LookHighlightTint, "Highlight colour", -100.0f, 100.0f, "%+.0f%%", kNone},
+    {Page::Look, "Picture", Knob::LookMatte, "Faded film", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Picture", Knob::LookBrightness, "Brightness", -1.0f, 1.0f, "%+.2f", kNone},
     {Page::Look, "Picture", Knob::LookSharpness, "Sharpness", 0.0f, 3.0f, "%.2f", kNone},
     {Page::Look, "Picture", Knob::LookTone, "Tone", 0, 0, nullptr, kNone},   // a choice: kTones
@@ -172,6 +175,9 @@ const KeyedKnob kKeyed[] = {
     {Knob::LookContrast, LookChannel::Contrast, true},
     {Knob::LookSaturation, LookChannel::Saturation, true},
     {Knob::LookTemperature, LookChannel::Temperature, true},
+    {Knob::LookShadowTint, LookChannel::ShadowTint, true},
+    {Knob::LookHighlightTint, LookChannel::HighlightTint, true},
+    {Knob::LookMatte, LookChannel::Matte, true},
     {Knob::LookHalation, LookChannel::Halation, true},
     {Knob::LookChromatic, LookChannel::Chromatic, true},
     {Knob::LookFisheye, LookChannel::Fisheye, true},
@@ -202,6 +208,9 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::CameraRoll: return "Dutch tilt / roll angle in degrees (Z and C roll smoothly while flying)";
     case Knob::FlySpeed: return "Free-camera flight speed (Shift flies faster, Ctrl flies slower)";
     case Knob::LookBrightness: return "Overall picture lift/brightness";
+    case Knob::LookShadowTint: return "The colour of the dark parts: left is teal, right is amber";
+    case Knob::LookHighlightTint: return "The colour of the bright parts: left is blue, right is cream";
+    case Knob::LookMatte: return "Lifts the blacks and softens the whites, like faded film";
     case Knob::LookSharpness: return "Post-process edge sharpening (1.00 is neutral)";
     case Knob::LookFade: return "Fade the picture smoothly to black (keyframeable for fade-ins and outs)";
     case Knob::LookExposureShift: return "Exposure offset in stops (EV)";
@@ -230,6 +239,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
 // is left as it is.
 const Knob kLookKnobs[] = {
     Knob::LookContrast, Knob::LookSaturation, Knob::LookTemperature,
+    Knob::LookShadowTint, Knob::LookHighlightTint, Knob::LookMatte,
     Knob::LookBrightness, Knob::LookSharpness,   Knob::LookTone,           Knob::LookFade,
     Knob::LookExposureShift, Knob::LookExposureFixed, Knob::LookExposure, Knob::LookBloom,
     Knob::LookBloomAmount, Knob::LookVignette,   Knob::LookVignetteAmount, Knob::LookGrain,

@@ -76,6 +76,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -105,6 +106,7 @@
 #include "core/walk_plan.h"
 #include "core/weapon_names.h"
 #include "imgui.h"
+#include "core/scene_previews.h"
 #include "ui/director_ui.h"
 #include "ui/record_badge.h"
 
@@ -492,6 +494,7 @@ class LabHost : public ui::Host {
   LabHost() {
     const float defaults[] = {55.0f, 0.0f, 6.0f,                      // fov, roll, fly speed
                               0.0f, 0.0f, 0.0f,                       // contrast, saturation, temperature
+                              0.0f, 0.0f, 0.0f,                       // shadow colour, highlight colour, faded film
                               0.0f, 0.0f, 1.0f, 4.0f,                 // brightness, fade, sharpness, tone
                               0.0f, 0.0f, 0.0f,                       // exposure shift, fixed, exposure
                               1.0f, -1.0f, 1.0f, 1.0f, 1.0f,          // bloom and its amount, vignette and its, grain
@@ -1685,6 +1688,92 @@ class LabHost : public ui::Host {
   // A video being written, as the "video" state pretends.
   ui::VideoNow video_;
   ui::VideoNow VideoState() const override { return video_; }
+  // A scene's preview, from the films on this machine: the "queue" state's by their names.
+  ScenePreviews previews_;
+  ID3D11ShaderResourceView* preview_view_ = nullptr;
+  uint64_t preview_tag_ = 0;
+  ui::PreviewNow Preview(const std::string& film, double since) override {
+    ui::PreviewNow now;
+    std::shared_ptr<const ScenePreview> preview;
+    uint64_t id = 0;
+    const std::filesystem::path path = std::filesystem::u8path(film);
+    const auto state = previews_.Find(path.is_absolute() ? film : ui::FilmsFolder() + "\\" + path.filename().u8string(), &preview, &id);
+    now.state = state == ScenePreviews::State::Ready ? ui::PreviewNow::State::Ready
+                : state == ScenePreviews::State::Reading ? ui::PreviewNow::State::Reading
+                                                             : ui::PreviewNow::State::None;
+    if (!preview) return now;
+    const int frame = PreviewFrameAt(*preview, since);
+    if (const uint64_t tag = id * 4096 + static_cast<uint64_t>(frame) + 1; tag != preview_tag_) {
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width = preview->width;
+      desc.Height = preview->height;
+      desc.MipLevels = desc.ArraySize = 1;
+      desc.Format = DXGI_FORMAT_BC1_UNORM;
+      desc.SampleDesc.Count = 1;
+      desc.Usage = D3D11_USAGE_IMMUTABLE;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      D3D11_SUBRESOURCE_DATA blocks{};
+      blocks.pSysMem = preview->frames[static_cast<size_t>(frame)]->data();
+      blocks.SysMemPitch = preview->width * 2;
+      ID3D11Texture2D* texture = nullptr;
+      if (SUCCEEDED(g_gpu.device->CreateTexture2D(&desc, &blocks, &texture))) {
+        if (preview_view_) preview_view_->Release();
+        preview_view_ = nullptr;
+        g_gpu.device->CreateShaderResourceView(texture, nullptr, &preview_view_);
+        texture->Release();
+        preview_tag_ = tag;
+      }
+    }
+    now.texture = preview_view_;
+    now.aspect = static_cast<float>(preview->width) / static_cast<float>(preview->height);
+    now.seconds = preview->seconds;
+    return now;
+  }
+  // The render queue, whose scenes are never made here: "queue-running" pretends one is.
+  ui::QueueNow queue_;
+  std::shared_ptr<const ui::QueueNow> Queue() const override { return std::make_shared<ui::QueueNow>(queue_); }
+  bool QueueOpenFilm(const ExportSettings& settings, std::string* said) override {
+    RenderJob job;
+    job.name = "Scene " + std::to_string(queue_.queue.jobs().size() + 1);
+    job.source = job.name;
+    job.settings = settings;
+    queue_.queue.Add(job);
+    *said = job.name + " is in the render queue.";
+    return true;
+  }
+  bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) override {
+    for (const std::string& path : paths) {
+      RenderJob job;
+      job.name = std::filesystem::u8path(path).stem().u8string();
+      job.source = path;
+      job.settings = settings;
+      queue_.queue.Add(job);
+    }
+    *said = std::to_string(paths.size()) + " films added to the render queue.";
+    return true;
+  }
+  bool QueueDo(ui::QueueAct act, int id, std::string*) override {
+    switch (act) {
+      case ui::QueueAct::Remove: return queue_.queue.Remove(id);
+      case ui::QueueAct::Up: return queue_.queue.Move(id, -1);
+      case ui::QueueAct::Down: return queue_.queue.Move(id, 1);
+      case ui::QueueAct::Again: return queue_.queue.Again(id);
+      case ui::QueueAct::ClearDone: return queue_.queue.ClearDone() > 0;
+      case ui::QueueAct::Run:
+        queue_.running = queue_.queue.Next() != 0;
+        queue_.id = queue_.queue.Next();
+        queue_.number = 1;
+        queue_.of = queue_.queue.Count(RenderState::Waiting);
+        queue_.step = "Waiting for 3 people to be dressed";
+        return queue_.running;
+      case ui::QueueAct::Stop:
+        queue_.running = false;
+        queue_.note = "The render queue stopped: 0 videos made, " + std::to_string(queue_.queue.Count(RenderState::Waiting)) + " still waiting.";
+        ++queue_.runs;
+        return true;
+    }
+    return false;
+  }
   ui::StillNow still_;
   ui::StillNow StillState() const override { return still_; }
   void CancelStill() override {
@@ -2650,6 +2739,34 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     }
     editor->RunAction("add-actor");
     if (state == "catalog-second") editor->RunAction("catalog-next");
+  }
+  if (state == "queue" || state == "queue-running") {
+    // Five scenes: one made, one that could not be, three to come.
+    host->video_.can = true;
+    ExportSettings settings;
+    settings.width = 1920;
+    settings.height = 1080;
+    settings.folder = "C:\\Users\\me\\Documents\\GTA6 Director\\Videos\\My film";
+    std::string said;
+    const char* names[] = {"SC_01_Street", "SC_02_Car", "SC_03_Close_up", "SC_05_Rooftop", "SC_18_Wide"};
+    for (const char* name : names) {
+      host->QueueFilms({std::string("Films/") + name + ".gta6film"}, settings, &said);
+    }
+    RenderQueue& queue = host->queue_.queue;
+    queue.Finish(queue.jobs()[0].id, true, "87 frames, 3.6 s of video", "x", 74);
+    queue.Finish(queue.jobs()[1].id, false, "A video needs a camera path: two keys at least, or choose Whole film.", "", 0);
+    if (state == "queue") {
+      editor->RunAction("render-queue");
+    } else {
+      host->QueueDo(ui::QueueAct::Run, 0, &said);
+      host->queue_.number = 3;
+      host->queue_.of = 5;
+      host->queue_.step.clear();
+      host->video_.busy = true;
+      host->video_.frame = 31;
+      host->video_.frames = 87;
+      host->video_.seconds_left = 21;
+    }
   }
   if (state == "video") {
     host->video_.can = true;

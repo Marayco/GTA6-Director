@@ -1,0 +1,309 @@
+// The render queue (core/render_queue.h): the scenes that wait to be made into videos, and the button that makes them
+// all, one after another. File > Render queue, and "Add to queue" in Export video's window.
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "core/render_queue.h"
+#include "imgui_internal.h"
+#include "ui/director_ui.h"
+#include "ui/files.h"
+#include "ui/ui_parts.h"
+
+namespace gta6d::ui {
+
+namespace {
+
+// The end of a folder's path, which is the part that tells one from another: "GTA6 Director\\Videos" of a long one.
+std::string FolderEnd(const std::string& folder) {
+  std::string end = folder;
+  while (!end.empty() && (end.back() == '/' || end.back() == '\\')) end.pop_back();
+  size_t at = end.find_last_of("/\\");
+  if (at != std::string::npos && at > 0) at = end.find_last_of("/\\", at - 1);
+  return at == std::string::npos ? end : end.substr(at + 1);
+}
+
+// The window the list being drawn is in.
+Rect QueuePanel() {
+  const ImGuiWindow* window = ImGui::GetCurrentWindowRead()->RootWindow;
+  return Rect{window->Pos.x, window->Pos.y, window->Size.x, window->Size.y};
+}
+
+}  // namespace
+
+int DirectorUi::QueueWaiting() const {
+  const auto queue = host_->Queue();
+  return queue ? queue->queue.Count(RenderState::Waiting) : 0;
+}
+
+void DirectorUi::OpenRenderQueue() {
+  if (!host_->Queue()) {
+    Notify("There is no render queue here.", 2);
+    return;
+  }
+  if (queue_open_) {   // the menu or the action again closes it, as the other small windows' do
+    queue_open_ = false;
+    return;
+  }
+  queue_open_ = true;
+  queue_focus_ = true;
+  queue_picking_ = false;
+}
+
+// What an export of this window's choices is, with what this host cannot do left out.
+ExportSettings DirectorUi::ExportAsked() const {
+  const VideoNow video = host_->VideoState();
+  ExportSettings settings = settings_.video;
+  if (export_phone_range_) settings.range = ExportRange::CameraKeys;
+  if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
+  if (!video.finer) {
+    settings.samples = 1;
+    settings.shutter = 0.0f;
+  }
+  if (settings.width == 0) {   // never chosen: what Export video's window begins with
+    if (settings.height <= 0) settings.height = 1080;
+    settings.width = settings.height * 16 / 9;
+  }
+  if (settings.folder.empty()) settings.folder = VideosFolder();
+  return settings;
+}
+
+void DirectorUi::AddToQueue() {
+  if (!host_->Queue()) {
+    Notify("There is no render queue here.", 2);
+    return;
+  }
+  StopPlayback();
+  EndPlacing(true);   // one carried stands where he is; one not there yet is not in the scene
+  std::string said;
+  const bool added = host_->QueueOpenFilm(ExportAsked(), &said);
+  Notify(said, added ? 1 : 2);
+}
+
+void DirectorUi::RunQueue() {
+  std::string error;
+  StopPlayback();
+  if (catalog_open_) CloseCatalog();
+  EndPlacing(true);
+  if (!host_->QueueDo(QueueAct::Run, 0, &error)) {
+    if (!error.empty()) error[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(error[0])));
+    Notify(error + ".", 2);
+    return;
+  }
+  export_open_ = still_open_ = false;
+}
+
+// One scene of the list, `width` wide from `min`: its name, what it is or how it went, and under the pointer what can be
+// done with it.
+void DirectorUi::DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float width, float height) {
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const ImVec2 max(min.x + width, min.y + height - Pixel());
+  const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(min, max);
+  RowPlate(list, min, max, false, hovered);
+  if (hovered) {
+    // As it was added; or as its film's file has it, for one that never played.
+    HoverScene(job.name, QueueFolder() + "\\" + std::to_string(job.id) + kFilmExtension, job.source,
+               Rect{min.x, min.y, width, height}, QueuePanel());
+  }
+  ImGui::PushID(job.id);
+  const bool ended = job.state == RenderState::Done || job.state == RenderState::Failed;
+  float right = max.x - px(8);
+  if (hovered) {
+    const float y = min.y + px(4);
+    const auto act = [&](const char* id, const char* label, const char* tip, QueueAct what) {
+      if (CaptionButton(id, label, ImVec2(right, y), tip)) {
+        std::string ignored;
+        host_->QueueDo(what, job.id, &ignored);
+      }
+      right -= TextWidth(fonts_.caption, label) + px(14);
+    };
+    act("##remove", "Remove", "Takes it out of the queue. A video that was made stays where it is", QueueAct::Remove);
+    if (ended) act("##again", "Render again", "It waits in the queue again", QueueAct::Again);
+    act("##down", "Down", "Later in the queue", QueueAct::Down);
+    act("##up", "Up", "Earlier in the queue", QueueAct::Up);
+  } else {
+    const char* state = job.state == RenderState::Done ? "Done" : job.state == RenderState::Failed ? "Not made" : "Waiting";
+    const ImU32 colour = job.state == RenderState::Done ? color::kGo : job.state == RenderState::Failed ? color::kRecord : color::kTextFaint;
+    const float w = TextWidth(fonts_.caption, state);
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(right - w, min.y + px(8)), colour, state);
+    right -= w + px(12);
+  }
+  const float number = px(30);
+  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(10), min.y + px(8)), color::kTextFaint,
+                std::to_string(place).c_str());
+  DrawTextFit(list, fonts_.body, ImVec2(min.x + number, min.y + px(6)), right - min.x - number, color::kText, job.name);
+  std::string line = job.note;
+  if (job.state == RenderState::Waiting) {
+    const ExportSettings& s = job.settings;
+    const std::string what = std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
+                             (s.fps > 0 ? std::to_string(s.fps) + " fps" : std::string("the film's rate")) + ", " +
+                             (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + ", into " + FolderEnd(s.folder);
+    line = line.empty() ? what : line + " " + what;
+  } else if (job.state == RenderState::Done && job.seconds > 0) {
+    line += Format(", made in %.0f s", job.seconds);
+  }
+  DrawTextFit(list, fonts_.caption, ImVec2(min.x + number, min.y + px(27)), max.x - px(10) - min.x - number,
+              job.state == RenderState::Failed ? color::kRecord : color::kTextFaint, line);
+  ImGui::PopID();
+}
+
+void DirectorUi::DrawRenderQueue() {
+  if (!queue_open_) return;
+  const auto now = host_->Queue();
+  if (!now || now->running) {
+    queue_open_ = false;
+    return;
+  }
+  const RenderQueue& queue = now->queue;
+  const float width = std::min(px(600), in_->width - px(40));
+  const float height = std::min(px(470), in_->height - px(40));
+  const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, layout_.picture.y + px(10));
+  Rect content;
+  const bool focus = queue_focus_;
+  queue_focus_ = false;
+  bool run = false;
+  if (BeginPopOut("##render-queue", queue_picking_ ? "Add saved films to the queue" : "Render queue", ImVec2(width, height),
+                  ImVec2(width, height), &queue_open_, focus, &content, &anchor)) {
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const float caption = fonts_.caption->FontSize;
+    const float button_y = ImGui::GetWindowPos().y + height - px(18) - px(32);
+    const int waiting = queue.Count(RenderState::Waiting);
+    // What the list has, or how many films are ticked.
+    std::string summary = queue_picking_ ? std::to_string(queue_picks_.size()) + " of " + std::to_string(saved_films_.size()) + " ticked"
+                                         : RenderQueueSummary(queue);
+    if (summary.empty()) summary = "Empty";
+    list->AddText(fonts_.caption, caption, ImVec2(content.x, content.y + px(2)), color::kTextDim, summary.c_str());
+    if (queue_picking_) {
+      const bool all = !saved_films_.empty() && queue_picks_.size() == saved_films_.size();
+      if (CaptionButton("##all", all ? "Tick none" : "Tick all", ImVec2(content.right(), content.y - px(2)), {})) {
+        queue_picks_.clear();
+        if (!all) for (const SavedFilm& film : saved_films_) queue_picks_.insert(film.path);
+      }
+    } else if (queue.Count(RenderState::Done) > 0 &&
+               CaptionButton("##clear-done", "Clear done", ImVec2(content.right(), content.y - px(2)), "Their videos stay where they are")) {
+      std::string ignored;
+      host_->QueueDo(QueueAct::ClearDone, 0, &ignored);
+    }
+
+    const ImVec2 box_min(content.x, content.y + caption + px(12));
+    const ImVec2 box_max(content.right(), button_y - px(14));
+    Recessed(list, box_min, box_max, px(6), color::kInset);
+    const bool nothing = queue_picking_ ? saved_films_.empty() : queue.jobs().empty();
+    if (nothing) {
+      list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(box_min.x + px(14), box_min.y + px(14)), color::kTextDim,
+                    queue_picking_ ? "No films saved yet."
+                                   : "Add each scene here once you are happy with it, then render them all in one go: they are made "
+                                     "one after another, each into its own video with the scene's name.",
+                    nullptr, box_max.x - box_min.x - px(28));
+    } else {
+      ImGui::SetCursorScreenPos(ImVec2(box_min.x + px(4), box_min.y + px(4)));
+      ImGui::BeginChild(queue_picking_ ? "##picks" : "##jobs", ImVec2(box_max.x - box_min.x - px(8), box_max.y - box_min.y - px(8)), false,
+                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+      SmoothScrolling();
+      ImDrawList* rows = ImGui::GetWindowDrawList();
+      const float row_w = ImGui::GetContentRegionAvail().x;
+      const float row_h = queue_picking_ ? px(32) : px(48);
+      const ImVec2 origin = ImGui::GetCursorScreenPos();
+      const size_t count = queue_picking_ ? saved_films_.size() : queue.jobs().size();
+      for (size_t i = 0; i < count; ++i) {
+        const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i));
+        if (!queue_picking_) {
+          DrawQueueRow(queue.jobs()[i], static_cast<int>(i) + 1, min, row_w, row_h);
+          continue;
+        }
+        const SavedFilm& film = saved_films_[i];
+        const ImVec2 max(min.x + row_w, min.y + row_h - Pixel());
+        ImGui::SetCursorScreenPos(min);
+        ImGui::PushID(static_cast<int>(i));
+        const bool clicked = ImGui::InvisibleButton("##film", ImVec2(row_w, row_h));
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        if (clicked && !queue_picks_.erase(film.path)) queue_picks_.insert(film.path);
+        const bool ticked = queue_picks_.count(film.path) > 0;
+        RowPlate(rows, min, max, ticked, hovered);
+        if (hovered) HoverScene(film.name, film.path, {}, Rect{min.x, min.y, row_w, row_h}, QueuePanel());
+        const ImVec2 mark(min.x + px(12), min.y + std::round((row_h - px(14)) * 0.5f));
+        Recessed(rows, mark, ImVec2(mark.x + px(14), mark.y + px(14)), px(3), color::kInsetHover);
+        if (ticked) {
+          const ImVec2 tick[] = {{mark.x + px(3), mark.y + px(7)}, {mark.x + px(6), mark.y + px(10)}, {mark.x + px(11), mark.y + px(4)}};
+          rows->AddPolyline(tick, 3, color::kText, 0, px(1.8f));
+        }
+        const std::string when = WhenText(film.modified);
+        const float when_w = TextWidth(fonts_.caption, when);
+        DrawTextFit(rows, fonts_.body, ImVec2(min.x + px(36), min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
+                    row_w - when_w - px(60), color::kText, film.name);
+        rows->AddText(fonts_.caption, caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)),
+                      color::kTextFaint, when.c_str());
+      }
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + row_h * static_cast<float>(count)));
+      ImGui::Dummy(ImVec2(row_w, 0));
+      ImGui::EndChild();
+    }
+
+    if (queue_picking_) {
+      const std::string add = queue_picks_.empty() ? std::string("Add") : "Add " + std::to_string(queue_picks_.size()) + "##add-picked";
+      const float add_w = DialogButtonWidth(add.c_str()), back_w = DialogButtonWidth("Back");
+      const ImVec2 at(content.right() - add_w, button_y);
+      if (DialogButton("Back", ImVec2(at.x - px(10) - back_w, button_y), back_w, 0)) queue_picking_ = false;
+      if (DialogButton(add.c_str(), at, add_w, 1, !queue_picks_.empty())) {
+        std::vector<std::string> paths;   // in the order of their names: SC_01 before SC_02
+        for (const std::string& path : queue_picks_) paths.push_back(path);
+        std::string said;
+        const bool added = host_->QueueFilms(paths, ExportAsked(), &said);
+        Notify(said, added ? 1 : 2);
+        queue_picking_ = false;
+      }
+    } else {
+      const float this_w = DialogButtonWidth("Add this film"), saved_w = DialogButtonWidth("Add saved films...");
+      if (DialogButton("Add this film", ImVec2(content.x, button_y), this_w, 0)) AddToQueue();
+      if (DialogButton("Add saved films...", ImVec2(content.x + this_w + px(10), button_y), saved_w, 0)) {
+        saved_films_ = SavedFilms();
+        std::sort(saved_films_.begin(), saved_films_.end(), [](const SavedFilm& a, const SavedFilm& b) { return a.path < b.path; });
+        queue_picks_.clear();
+        queue_picking_ = true;
+      }
+      const std::string label = waiting ? "Render the queue (" + std::to_string(waiting) + ")##run" : std::string("Render the queue##run");
+      const float run_w = DialogButtonWidth(label.c_str());
+      run = DialogButton(label.c_str(), ImVec2(content.right() - run_w, button_y), run_w, 1, waiting > 0);
+    }
+  }
+  EndPopOut();
+  if (run) RunQueue();
+}
+
+// While its scenes are made the editor waits behind one card for all of them. True while it does.
+bool DirectorUi::DrawQueueProgress() {
+  const auto now = host_->Queue();
+  if (!now) return false;
+  if (now->runs != queue_runs_seen_) {
+    queue_runs_seen_ = now->runs;
+    video_serial_ = host_->VideoState().serial;   // its videos have been told of in one sentence
+    if (!now->note.empty()) Notify(now->note, now->failed ? 2 : 1);
+  }
+  if (!now->running) return false;
+  const VideoNow video = host_->VideoState();
+  const RenderJob* job = now->queue.Find(now->id);
+  std::string line = now->step.empty() ? std::string("Getting ready...") : now->step + "...";
+  float share = 0;
+  if (now->step.empty() && video.busy) {
+    if (video.settling) {
+      line = "Waiting for the view to settle...";
+    } else if (video.frames > 0) {
+      share = static_cast<float>(video.frame) / static_cast<float>(video.frames);
+      line = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames);
+      if (video.frame > 0) line += ", about " + Format("%.0f s", std::max(1.0, video.seconds_left)) + " left of this one";
+    }
+  }
+  if (job) line = job->name + ": " + line;
+  const std::string title = "Rendering the queue: " + std::to_string(std::max(1, now->number)) + " of " + std::to_string(std::max(1, now->of));
+  const float whole = (static_cast<float>(std::max(0, now->number - 1)) + share) / static_cast<float>(std::max(1, now->of));
+  if (ProgressCard("##queue-progress", title.c_str(), line, whole, "Stop")) {
+    std::string ignored;
+    host_->QueueDo(QueueAct::Stop, 0, &ignored);
+  }
+  return true;
+}
+
+}  // namespace gta6d::ui

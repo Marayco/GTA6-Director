@@ -7167,3 +7167,313 @@ Work|Store, tattoos shp ts ig1 tattoo sequence: right arm outer idle jason|scrip
 Work|Store, tattoos shp ts ig1 tattoo sequence: right arm outer idle lucia|scripted@businesses@store@generic@tattoos@shp_ts_ig1_tattoo_sequence@lucia@arms|right_arm_outer_idle_lucia|4.000|loop
 Work|Store, tattoos shp ts ig1 tattoo sequence: right arm upper idle jason|scripted@businesses@store@generic@tattoos@shp_ts_ig1_tattoo_sequence@jason@arms|right_arm_upper_idle_jason|4.000|loop
 Work|Store, tattoos shp ts ig1 tattoo sequence: right arm upper idle lucia|scripted@businesses@store@generic@tattoos@shp_ts_ig1_tattoo_sequence@lucia@arms|right_arm_upper_idle_lucia|4.000|loop
+Drinks|Chug from a beer bottle (left hand)|ambient@iteminteraction@drink@bottle@lefthand@male|chug_b|9.133|
+Drinks|Chug from a beer bottle (right hand)|ambient@iteminteraction@drink@bottle@righthand@male|chug_b|9.133|
+Drinks|Chug from a beer bottle (Woman, left hand)|ambient@iteminteraction@drink@bottle@lefthand@female@high|chug_b|8.433|
+Drinks|Chug from a beer bottle (Woman, right hand)|ambient@iteminteraction@drink@bottle@righthand@female@high|chug_c|8.000|
+Drinks|Chug from a can (left hand)|ambient@iteminteraction@drink@can@lefthand@male|chug_b|9.067|
+Drinks|Chug from a can (right hand)|ambient@iteminteraction@drink@can@righthand@male|chug_b|9.067|
+Drinks|Chug from a champagne bottle (left hand)|ambient@iteminteraction@drink@champagnebottle@lefthand@male@low|chug_c|5.900|
+Drinks|Chug from a champagne bottle (right hand)|ambient@iteminteraction@drink@champagnebottle@righthand@male@low|chug_c|5.900|
+Drinks|Chug from a cocktail glass (left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@male|chug_c|4.733|
+Drinks|Chug from a cocktail glass (right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@male|chug_c|4.733|
+Drinks|Chug from a cocktail glass (Woman, left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@female|chug_c|4.733|
+Drinks|Chug from a cocktail glass (Woman, right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@female|chug_c|4.733|
+Drinks|Chug from a fast food cup (left hand)|ambient@iteminteraction@drink@fastfoodcup@lefthand@male|chug|10.100|
+Drinks|Chug from a fast food cup (right hand)|ambient@iteminteraction@drink@fastfoodcup@righthand@male|chug|10.100|
+Drinks|Chug from a large bottle (left hand)|ambient@iteminteraction@drink@bottlelarge@lefthand@male|chug|9.567|
+Drinks|Chug from a large bottle (right hand)|ambient@iteminteraction@drink@bottlelarge@righthand@male|chug|9.567|
+Drinks|Chug from a mug (left hand)|ambient@iteminteraction@drink@mug@lefthand@male|chug_c|6.467|
+Drinks|Chug from a mug (right hand)|ambient@iteminteraction@drink@mug@righthand@male|chug_c|6.467|
+Drinks|Chug from a mug (Woman, left hand)|ambient@iteminteraction@drink@mug@lefthand@female|chug_c|6.467|
+Drinks|Chug from a mug (Woman, right hand)|ambient@iteminteraction@drink@mug@righthand@female|chug_c|6.467|
+Drinks|Chug from a takeaway coffee (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male|chug_c|4.667|
+Drinks|Chug from a takeaway coffee (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male|chug_c|4.667|
+Drinks|Chug from a tequila (left hand)|ambient@iteminteraction@drink@tequila@lefthand@male|chug_a|11.133|
+Drinks|Chug from a tequila (right hand)|ambient@iteminteraction@drink@tequila@righthand@male|chug_a|11.133|
+Drinks|Chug from a tequila (Woman, left hand)|ambient@iteminteraction@drink@tequila@lefthand@female|chug_a|11.133|
+Drinks|Chug from a tequila (Woman, right hand)|ambient@iteminteraction@drink@tequila@righthand@female|chug_a|11.133|
+Drinks|Chug from a travel mug (left hand)|ambient@iteminteraction@drink@travelmug@lefthand@male|chug|10.100|
+Drinks|Chug from a travel mug (right hand)|ambient@iteminteraction@drink@travelmug@righthand@male|chug|10.100|
+Drinks|Chug from a tumbler with a straw (left hand)|ambient@iteminteraction@drink@tumblerstraw@lefthand@male|chug|11.433|
+Drinks|Chug from a tumbler with a straw (right hand)|ambient@iteminteraction@drink@tumblerstraw@righthand@male|chug|11.433|
+Drinks|Chug from a water bottle (left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@male@1h@low|chug_c|8.167|
+Drinks|Chug from a water bottle (right hand)|ambient@iteminteraction@drink@waterbottle@righthand@male@1h@low|chug_c|8.167|
+Drinks|Chug from a wine glass (left hand)|ambient@iteminteraction@drink@wine@lefthand@male|chug_c|5.700|
+Drinks|Chug from a wine glass (right hand)|ambient@iteminteraction@drink@wine@righthand@male|chug_b|6.800|
+Drinks|Drink from a cafecito (left hand)|ambient@iteminteraction@drink@cafecito@lefthand@male|drink_b|6.933|
+Drinks|Drink from a cafecito (right hand)|ambient@iteminteraction@drink@cafecito@righthand@male|drink_b|6.933|
+Drinks|Drink from a can (left hand)|ambient@iteminteraction@drink@can@lefthand@male|drink_sip|3.900|
+Drinks|Drink from a can (right hand)|ambient@iteminteraction@drink@can@righthand@male|drink_b|8.833|
+Drinks|Drink from a champagne bottle (left hand)|ambient@iteminteraction@drink@champagnebottle@lefthand@male@low|drink_sip|4.100|
+Drinks|Drink from a champagne bottle (right hand)|ambient@iteminteraction@drink@champagnebottle@righthand@male@low|drink_sip|4.100|
+Drinks|Drink from a cocktail glass (left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@male|drink_d|8.033|
+Drinks|Drink from a cocktail glass (right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@male|drink_e|11.800|
+Drinks|Drink from a fast food cup (left hand)|ambient@iteminteraction@drink@fastfoodcup@lefthand@male|drink_sip|3.400|
+Drinks|Drink from a fast food cup (right hand)|ambient@iteminteraction@drink@fastfoodcup@righthand@male|drink_med|5.767|
+Drinks|Drink from a glass (right hand)|ambient@iteminteraction@drink@glass@righthand@male|drink_small|5.000|
+Drinks|Drink from a large bottle (left hand)|ambient@iteminteraction@drink@bottlelarge@lefthand@male|drink_sip|4.400|
+Drinks|Drink from a large bottle (right hand)|ambient@iteminteraction@drink@bottlelarge@righthand@male|drink_sip|4.400|
+Drinks|Drink from a mug (left hand)|ambient@iteminteraction@drink@mug@lefthand@male|drink_sip|5.667|
+Drinks|Drink from a mug (right hand)|ambient@iteminteraction@drink@mug@righthand@male|drink_sip|5.667|
+Drinks|Drink from a shot glass (left hand)|ambient@iteminteraction@drink@shotglass@lefthand@male|drink_a|4.633|
+Drinks|Drink from a shot glass (right hand)|ambient@iteminteraction@drink@shotglass@righthand@male|drink_a|4.633|
+Drinks|Drink from a takeaway coffee (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male|drink_sip|6.933|
+Drinks|Drink from a takeaway coffee (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male|drink_sip|6.933|
+Drinks|Drink from a travel mug (left hand)|ambient@iteminteraction@drink@travelmug@lefthand@male|drink_sip|3.400|
+Drinks|Drink from a travel mug (right hand)|ambient@iteminteraction@drink@travelmug@righthand@male|drink_sip|3.400|
+Drinks|Drink from a tumbler with a straw (left hand)|ambient@iteminteraction@drink@tumblerstraw@lefthand@male|drink_sip|4.967|
+Drinks|Drink from a tumbler with a straw (right hand)|ambient@iteminteraction@drink@tumblerstraw@righthand@male|drink_b|10.433|
+Drinks|Drink from a water bottle (left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@male|drink_c|13.467|
+Drinks|Drink from a water bottle (right hand)|ambient@iteminteraction@drink@waterbottle@righthand@male|drink_c|13.467|
+Drinks|Drink from a wine glass (left hand)|ambient@iteminteraction@drink@wine@lefthand@male|drink_e|13.467|
+Drinks|Drink from a wine glass (right hand)|ambient@iteminteraction@drink@wine@righthand@male|drink_a|17.767|
+Drinks|Hold a beer bottle at the side (left hand)|ambient@iteminteraction@drink@bottle@lefthand@male|base_low|4.000|loop
+Drinks|Hold a beer bottle at the side (right hand)|ambient@iteminteraction@drink@bottle@righthand@male|base_low|4.000|loop
+Drinks|Hold a beer bottle at the side (Woman, left hand)|ambient@iteminteraction@drink@bottle@lefthand@female@low|base|4.533|loop
+Drinks|Hold a beer bottle at the side (Woman, right hand)|ambient@iteminteraction@drink@bottle@righthand@female@low|base|4.533|loop
+Drinks|Hold a beer bottle at the waist (left hand)|ambient@iteminteraction@drink@bottle@lefthand@male@mid|base|4.533|loop
+Drinks|Hold a beer bottle at the waist (right hand)|ambient@iteminteraction@drink@bottle@righthand@male@mid|base|4.533|loop
+Drinks|Hold a beer bottle at the waist (Woman, left hand)|ambient@iteminteraction@drink@bottle@lefthand@female@mid|base|4.533|loop
+Drinks|Hold a beer bottle at the waist (Woman, right hand)|ambient@iteminteraction@drink@bottle@righthand@female@mid|base|4.533|loop
+Drinks|Hold a beer bottle high up (left hand)|ambient@iteminteraction@drink@bottle@lefthand@male@xhigh|base|4.533|loop
+Drinks|Hold a beer bottle high up (right hand)|ambient@iteminteraction@drink@bottle@righthand@male@xhigh|base|4.533|loop
+Drinks|Hold a beer bottle high up (Woman, left hand)|ambient@iteminteraction@drink@bottle@lefthand@female@xhigh|base|4.533|loop
+Drinks|Hold a beer bottle high up (Woman, right hand)|ambient@iteminteraction@drink@bottle@righthand@female@xhigh|base|4.533|loop
+Drinks|Hold a beer bottle up (left hand)|ambient@iteminteraction@drink@bottle@lefthand@male@high|base|4.533|loop
+Drinks|Hold a beer bottle up (right hand)|ambient@iteminteraction@drink@bottle@righthand@male@high|base|4.533|loop
+Drinks|Hold a beer bottle up (Woman, left hand)|ambient@iteminteraction@drink@bottle@lefthand@female@high|base|4.533|loop
+Drinks|Hold a beer bottle up (Woman, right hand)|ambient@iteminteraction@drink@bottle@righthand@female@high|base|4.533|loop
+Drinks|Hold a cafecito (left hand)|ambient@iteminteraction@drink@cafecito@lefthand@male|base|4.000|loop
+Drinks|Hold a cafecito (right hand)|ambient@iteminteraction@drink@cafecito@righthand@male|base|4.000|loop
+Drinks|Hold a cafecito at the side (left hand)|ambient@iteminteraction@drink@cafecito@lefthand@male@low|base|4.000|loop
+Drinks|Hold a cafecito at the side (right hand)|ambient@iteminteraction@drink@cafecito@righthand@male@low|base|4.000|loop
+Drinks|Hold a cafecito up (left hand)|ambient@iteminteraction@drink@cafecito@lefthand@male@high|base|4.000|loop
+Drinks|Hold a cafecito up (right hand)|ambient@iteminteraction@drink@cafecito@righthand@male@high|base|4.000|loop
+Drinks|Hold a can (left hand)|ambient@iteminteraction@drink@can@lefthand@male|base|4.000|loop
+Drinks|Hold a can (right hand)|ambient@iteminteraction@drink@can@righthand@male|base|4.000|loop
+Drinks|Hold a can at the side (left hand)|ambient@iteminteraction@drink@can@lefthand@male|base_low|4.000|loop
+Drinks|Hold a can at the side (right hand)|ambient@iteminteraction@drink@can@righthand@male|base_low|4.000|loop
+Drinks|Hold a champagne bottle at the side (left hand)|ambient@iteminteraction@drink@champagnebottle@lefthand@male@low|base|4.000|loop
+Drinks|Hold a champagne bottle at the side (right hand)|ambient@iteminteraction@drink@champagnebottle@righthand@male@low|base|4.000|loop
+Drinks|Hold a cocktail glass (left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@male|base|4.267|loop
+Drinks|Hold a cocktail glass (right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@male|base|4.267|loop
+Drinks|Hold a cocktail glass (Woman, left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@female|base|4.267|loop
+Drinks|Hold a cocktail glass (Woman, right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@female|base|4.267|loop
+Drinks|Hold a cocktail glass at the side (left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@male@low|base|4.267|loop
+Drinks|Hold a cocktail glass at the side (right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@male@low|base|4.267|loop
+Drinks|Hold a cocktail glass at the side (Woman, left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@female@low|base|4.267|loop
+Drinks|Hold a cocktail glass at the side (Woman, right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@female@low|base|4.267|loop
+Drinks|Hold a cocktail glass up (left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@male@high|base|4.267|loop
+Drinks|Hold a cocktail glass up (right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@male@high|base|4.267|loop
+Drinks|Hold a cocktail glass up (Woman, left hand)|ambient@iteminteraction@drink@cocktailglass@lefthand@female@high|base|4.267|loop
+Drinks|Hold a cocktail glass up (Woman, right hand)|ambient@iteminteraction@drink@cocktailglass@righthand@female@high|base|4.267|loop
+Drinks|Hold a fast food cup (left hand)|ambient@iteminteraction@drink@fastfoodcup@lefthand@male|base|5.667|loop
+Drinks|Hold a fast food cup (right hand)|ambient@iteminteraction@drink@fastfoodcup@righthand@male|base|5.667|loop
+Drinks|Hold a fast food cup at the side (left hand)|ambient@iteminteraction@drink@fastfoodcup@lefthand@male@low|base|5.667|loop
+Drinks|Hold a fast food cup at the side (right hand)|ambient@iteminteraction@drink@fastfoodcup@righthand@male@low|base|5.667|loop
+Drinks|Hold a fast food cup up (left hand)|ambient@iteminteraction@drink@fastfoodcup@lefthand@male@high|base|5.667|loop
+Drinks|Hold a fast food cup up (right hand)|ambient@iteminteraction@drink@fastfoodcup@righthand@male@high|base|5.667|loop
+Drinks|Hold a glass (right hand)|ambient@iteminteraction@drink@glass@righthand@male|base|3.333|loop
+Drinks|Hold a large bottle (left hand)|ambient@iteminteraction@drink@bottlelarge@lefthand@male|base|3.867|loop
+Drinks|Hold a large bottle (right hand)|ambient@iteminteraction@drink@bottlelarge@righthand@male|base|3.867|loop
+Drinks|Hold a mug (left hand)|ambient@iteminteraction@drink@mug@lefthand@male|base|4.300|loop
+Drinks|Hold a mug (right hand)|ambient@iteminteraction@drink@mug@righthand@male|base|4.300|loop
+Drinks|Hold a mug (Woman, left hand)|ambient@iteminteraction@drink@mug@lefthand@female|base|4.300|loop
+Drinks|Hold a mug (Woman, right hand)|ambient@iteminteraction@drink@mug@righthand@female|base|4.300|loop
+Drinks|Hold a mug at the side (left hand)|ambient@iteminteraction@drink@mug@lefthand@male@low|base|4.300|loop
+Drinks|Hold a mug at the side (right hand)|ambient@iteminteraction@drink@mug@righthand@male@low|base|4.300|loop
+Drinks|Hold a mug at the side (Woman, left hand)|ambient@iteminteraction@drink@mug@lefthand@female@low|base|4.300|loop
+Drinks|Hold a mug at the side (Woman, right hand)|ambient@iteminteraction@drink@mug@righthand@female@low|base|4.300|loop
+Drinks|Hold a mug up (left hand)|ambient@iteminteraction@drink@mug@lefthand@male@high|base|4.300|loop
+Drinks|Hold a mug up (right hand)|ambient@iteminteraction@drink@mug@righthand@male@high|base|4.300|loop
+Drinks|Hold a mug up (Woman, left hand)|ambient@iteminteraction@drink@mug@lefthand@female@high|base|4.300|loop
+Drinks|Hold a mug up (Woman, right hand)|ambient@iteminteraction@drink@mug@righthand@female@high|base|4.300|loop
+Drinks|Hold a shot glass (left hand)|ambient@iteminteraction@drink@shotglass@lefthand@male|base|4.000|loop
+Drinks|Hold a shot glass (right hand)|ambient@iteminteraction@drink@shotglass@righthand@male|base|4.000|loop
+Drinks|Hold a shot glass at the side (left hand)|ambient@iteminteraction@drink@shotglass@lefthand@male@low|base|3.367|loop
+Drinks|Hold a shot glass at the side (right hand)|ambient@iteminteraction@drink@shotglass@righthand@male@low|base|3.367|loop
+Drinks|Hold a shot glass up (left hand)|ambient@iteminteraction@drink@shotglass@lefthand@male@high|base|4.000|loop
+Drinks|Hold a shot glass up (right hand)|ambient@iteminteraction@drink@shotglass@righthand@male@high|base|4.000|loop
+Drinks|Hold a takeaway coffee (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male|base|3.333|loop
+Drinks|Hold a takeaway coffee (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male|base|3.333|loop
+Drinks|Hold a takeaway coffee at the side (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male@low|base|3.333|loop
+Drinks|Hold a takeaway coffee at the side (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male@low|base|3.333|loop
+Drinks|Hold a takeaway coffee up (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male@high|base|3.333|loop
+Drinks|Hold a takeaway coffee up (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male@high|base|3.333|loop
+Drinks|Hold a tequila (left hand)|ambient@iteminteraction@drink@tequila@lefthand@male|base|4.467|loop
+Drinks|Hold a tequila (right hand)|ambient@iteminteraction@drink@tequila@righthand@male|base|4.467|loop
+Drinks|Hold a tequila (Woman, left hand)|ambient@iteminteraction@drink@tequila@lefthand@female|base|4.467|loop
+Drinks|Hold a tequila (Woman, right hand)|ambient@iteminteraction@drink@tequila@righthand@female|base|4.467|loop
+Drinks|Hold a travel mug (left hand)|ambient@iteminteraction@drink@travelmug@lefthand@male|base|5.667|loop
+Drinks|Hold a travel mug (right hand)|ambient@iteminteraction@drink@travelmug@righthand@male|base|5.667|loop
+Drinks|Hold a travel mug at the side (left hand)|ambient@iteminteraction@drink@travelmug@lefthand@male@low|base|5.667|loop
+Drinks|Hold a travel mug at the side (right hand)|ambient@iteminteraction@drink@travelmug@righthand@male@low|base|5.667|loop
+Drinks|Hold a travel mug up (left hand)|ambient@iteminteraction@drink@travelmug@lefthand@male@high|base|5.667|loop
+Drinks|Hold a travel mug up (right hand)|ambient@iteminteraction@drink@travelmug@righthand@male@high|base|5.667|loop
+Drinks|Hold a tumbler with a straw (left hand)|ambient@iteminteraction@drink@tumblerstraw@lefthand@male|base|3.367|loop
+Drinks|Hold a tumbler with a straw (right hand)|ambient@iteminteraction@drink@tumblerstraw@righthand@male|base|3.367|loop
+Drinks|Hold a tumbler with a straw at the side (left hand)|ambient@iteminteraction@drink@tumblerstraw@lefthand@male@low|base|3.400|loop
+Drinks|Hold a tumbler with a straw at the side (right hand)|ambient@iteminteraction@drink@tumblerstraw@righthand@male@low|base|3.400|loop
+Drinks|Hold a tumbler with a straw up (left hand)|ambient@iteminteraction@drink@tumblerstraw@lefthand@male@high|base|3.400|loop
+Drinks|Hold a tumbler with a straw up (right hand)|ambient@iteminteraction@drink@tumblerstraw@righthand@male@high|base|3.400|loop
+Drinks|Hold a water bottle (Woman, left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@female|base|4.000|loop
+Drinks|Hold a water bottle (Woman, right hand)|ambient@iteminteraction@drink@waterbottle@righthand@female|base|4.000|loop
+Drinks|Hold a water bottle at the side (left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@male@1h@low|base|4.000|loop
+Drinks|Hold a water bottle at the side (right hand)|ambient@iteminteraction@drink@waterbottle@righthand@male@1h@low|base|4.000|loop
+Drinks|Hold a water bottle at the side (Woman, left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@female@low|base|4.000|loop
+Drinks|Hold a water bottle at the side (Woman, right hand)|ambient@iteminteraction@drink@waterbottle@righthand@female@low|base|4.000|loop
+Drinks|Hold a water bottle up (Woman, left hand)|ambient@iteminteraction@drink@waterbottle@lefthand@female@high|base|6.067|loop
+Drinks|Hold a water bottle up (Woman, right hand)|ambient@iteminteraction@drink@waterbottle@righthand@female@high|base|6.067|loop
+Drinks|Hold a wine glass (left hand)|ambient@iteminteraction@drink@wine@lefthand@male|base|4.000|loop
+Drinks|Hold a wine glass (right hand)|ambient@iteminteraction@drink@wine@righthand@male|base|4.000|loop
+Drinks|Hold a wine glass at the side (left hand)|ambient@iteminteraction@drink@wine@lefthand@male@low|base|4.000|loop
+Drinks|Hold a wine glass at the side (right hand)|ambient@iteminteraction@drink@wine@righthand@male@low|base|4.000|loop
+Drinks|Hold a wine glass up (left hand)|ambient@iteminteraction@drink@wine@lefthand@male@high|base|4.000|loop
+Drinks|Hold a wine glass up (right hand)|ambient@iteminteraction@drink@wine@righthand@male@high|base|4.000|loop
+Drinks|Sip from a takeaway coffee (left hand)|ambient@iteminteraction@drink@coffeetogocup@lefthand@male|sip_wipe|7.367|
+Drinks|Sip from a takeaway coffee (right hand)|ambient@iteminteraction@drink@coffeetogocup@righthand@male|sip_wipe|7.367|
+Phone|Film what goes on, upright (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|base|2.433|loop
+Phone|Film what goes on, upright (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|base|2.433|loop
+Phone|Film what goes on, upright, panning (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|sweep|4.000|loop
+Phone|Film what goes on, upright, panning (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|sweep|4.000|loop
+Phone|Film what goes on, upright, panning high (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|sweep_high|4.000|loop
+Phone|Film what goes on, upright, panning high (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|sweep_high|4.000|loop
+Phone|Film what goes on, upright, panning low (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|sweep_low|4.000|loop
+Phone|Film what goes on, upright, panning low (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|sweep_low|4.000|loop
+Phone|Film what goes on, upright, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|putaway|2.967|
+Phone|Film what goes on, upright, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|putaway|2.967|
+Phone|Film what goes on, upright, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@spectate|pullout|7.900|
+Phone|Film what goes on, upright, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@spectate|pullout|7.900|
+Phone|Film with the phone, relaxed, panning (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@relaxed|sweep|4.000|loop
+Phone|Film with the phone, relaxed, panning (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@relaxed|sweep|4.000|loop
+Phone|Film with the phone, sideways (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@regular|base|2.433|loop
+Phone|Film with the phone, sideways (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@regular|base|2.433|loop
+Phone|Film with the phone, sideways, panning (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@regular|sweep|4.000|loop
+Phone|Film with the phone, sideways, panning (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@regular|sweep|4.000|loop
+Phone|Film with the phone, sideways, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@regular|putaway|2.433|
+Phone|Film with the phone, sideways, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@regular|putaway|2.433|
+Phone|Film with the phone, sideways, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@regular|pullout|2.067|
+Phone|Film with the phone, sideways, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@regular|pullout|2.067|
+Phone|Film with the phone, upright (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|base|2.433|loop
+Phone|Film with the phone, upright (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|base|2.433|loop
+Phone|Film with the phone, upright, panning (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|sweep|4.000|loop
+Phone|Film with the phone, upright, panning (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|sweep|4.000|loop
+Phone|Film with the phone, upright, panning high (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|sweep_high|4.000|loop
+Phone|Film with the phone, upright, panning high (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|sweep_high|4.000|loop
+Phone|Film with the phone, upright, panning low (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|sweep_low|4.000|loop
+Phone|Film with the phone, upright, panning low (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|sweep_low|4.000|loop
+Phone|Film with the phone, upright, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|putaway|1.933|
+Phone|Film with the phone, upright, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|putaway|1.933|
+Phone|Film with the phone, upright, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@regular|pullout|2.067|
+Phone|Film with the phone, upright, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@regular|pullout|2.067|
+Phone|Light the way with the phone, panning (left hand)|ambient@iteminteraction@cellphone@lh@flashlight@sweep|sweep|4.000|loop
+Phone|Light the way with the phone, panning (right hand)|ambient@iteminteraction@cellphone@rh@flashlight@sweep|sweep|4.000|loop
+Phone|Look at the phone (left hand)|ambient@iteminteraction@cellphone@lh@portrait@generic|base|3.400|loop
+Phone|Look at the phone (right hand)|ambient@iteminteraction@cellphone@rh@portrait@generic|base|3.400|loop
+Phone|Look at the phone, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@portrait@generic|putaway|3.067|
+Phone|Look at the phone, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@portrait@generic|putaway|3.067|
+Phone|Look at the phone, sideways (left hand)|ambient@iteminteraction@cellphone@lh@landscape@generic|base|1.867|loop
+Phone|Look at the phone, sideways (right hand)|ambient@iteminteraction@cellphone@rh@landscape@generic|base|1.867|loop
+Phone|Look at the phone, sideways, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@landscape@generic|putaway|2.433|
+Phone|Look at the phone, sideways, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@landscape@generic|putaway|2.433|
+Phone|Look at the phone, sideways, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@landscape@generic|pullout|1.600|
+Phone|Look at the phone, sideways, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@landscape@generic|pullout|1.600|
+Phone|Look at the phone, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@portrait@generic|pullout|2.600|
+Phone|Look at the phone, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@portrait@generic|pullout|2.600|
+Phone|On the phone (left hand)|ambient@iteminteraction@cellphone@lh@voicecall|base|5.667|loop
+Phone|On the phone (right hand)|ambient@iteminteraction@cellphone@rh@voicecall|base|5.667|loop
+Phone|On the phone, panning (left hand)|ambient@iteminteraction@cellphone@lh@voicecall|sweep|4.000|loop
+Phone|On the phone, panning (right hand)|ambient@iteminteraction@cellphone@rh@voicecall|sweep|4.000|loop
+Phone|On the phone, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@voicecall|putaway|2.733|
+Phone|On the phone, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@voicecall|putaway|2.733|
+Phone|On the phone, speaker (left hand)|ambient@iteminteraction@cellphone@lh@voicecall@speaker|base|5.667|loop
+Phone|On the phone, speaker (right hand)|ambient@iteminteraction@cellphone@rh@voicecall@speaker|base|5.667|loop
+Phone|On the phone, speaker, panning (left hand)|ambient@iteminteraction@cellphone@lh@voicecall@speaker|sweep|4.000|loop
+Phone|On the phone, speaker, panning (right hand)|ambient@iteminteraction@cellphone@rh@voicecall@speaker|sweep|4.000|loop
+Phone|On the phone, speaker, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@voicecall@speaker|putaway|2.733|
+Phone|On the phone, speaker, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@voicecall@speaker|putaway|2.733|
+Phone|On the phone, speaker, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@voicecall@speaker|pullout|2.500|
+Phone|On the phone, speaker, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@voicecall@speaker|pullout|2.500|
+Phone|On the phone, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@voicecall|pullout|2.500|
+Phone|On the phone, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@voicecall|pullout|2.500|
+Phone|On the phone, urgent (left hand)|ambient@iteminteraction@cellphone@lh@voicecallurgent|base|3.400|loop
+Phone|On the phone, urgent (right hand)|ambient@iteminteraction@cellphone@rh@voicecallurgent|base|3.400|loop
+Phone|On the phone, urgent, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@voicecallurgent|putaway|1.333|
+Phone|On the phone, urgent, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@voicecallurgent|putaway|1.333|
+Phone|On the phone, urgent, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@voicecallurgent|pullout|1.700|
+Phone|On the phone, urgent, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@voicecallurgent|pullout|1.700|
+Phone|Phone held at the side (left hand)|ambient@iteminteraction@cellphone@lh@heldatside|base|3.400|loop
+Phone|Phone held at the side (right hand)|ambient@iteminteraction@cellphone@rh@heldatside|base|3.400|loop
+Phone|Phone held at the side, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@heldatside|putaway|1.867|
+Phone|Phone held at the side, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@heldatside|putaway|1.867|
+Phone|Phone held at the side, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@heldatside|pullout|2.067|
+Phone|Phone held at the side, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@heldatside|pullout|2.067|
+Phone|Selfie, sideways (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@selfie|base|1.700|loop
+Phone|Selfie, sideways (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@selfie|base|1.700|loop
+Phone|Selfie, sideways, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@selfie|putaway|2.967|
+Phone|Selfie, sideways, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@selfie|putaway|2.967|
+Phone|Selfie, sideways, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@landscape@camera@selfie|pullout|2.733|
+Phone|Selfie, sideways, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@landscape@camera@selfie|pullout|2.733|
+Phone|Selfie, upright (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@selfie|base|3.867|loop
+Phone|Selfie, upright (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@selfie|base|3.867|loop
+Phone|Selfie, upright, putting it away (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@selfie|putaway|2.967|
+Phone|Selfie, upright, putting it away (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@selfie|putaway|2.967|
+Phone|Selfie, upright, taking it out (left hand)|ambient@iteminteraction@cellphone@lh@portrait@camera@selfie|pullout|2.867|
+Phone|Selfie, upright, taking it out (right hand)|ambient@iteminteraction@cellphone@rh@portrait@camera@selfie|pullout|2.867|
+Smoking|Drag on a cigar (left hand)|ambient@iteminteraction@smoke@cigar@lefthand@male|drag_b|4.700|
+Smoking|Drag on a cigar (right hand)|ambient@iteminteraction@smoke@cigar@righthand@male|drag_b|4.700|
+Smoking|Drag on a cigarette (left hand)|ambient@iteminteraction@smoke@cigarette@lefthand@male@betweenfingers|drag_3|7.367|
+Smoking|Drag on a cigarette (right hand)|ambient@iteminteraction@smoke@cigarette@righthand@male@betweenfingers|drag_2|5.333|
+Smoking|Drag on a cigarette (Woman, right hand)|ambient@iteminteraction@smoke@cigarette@righthand@female@betweenfingers|drag_c|5.800|
+Smoking|Drag on a joint (left hand)|ambient@iteminteraction@smoke@joint@lefthand@male|drag_b|5.833|
+Smoking|Drag on a joint (right hand)|ambient@iteminteraction@smoke@joint@righthand@male|drag_f|9.400|
+Smoking|Hold a box vape (left hand)|ambient@iteminteraction@smoke@vapemod@lefthand@male@average|base|3.700|loop
+Smoking|Hold a box vape (right hand)|ambient@iteminteraction@smoke@vapemod@righthand@male@average|base|3.700|loop
+Smoking|Hold a cigar (left hand)|ambient@iteminteraction@smoke@cigar@lefthand@male|base|8.200|loop
+Smoking|Hold a cigar (right hand)|ambient@iteminteraction@smoke@cigar@righthand@male|base|8.200|loop
+Smoking|Hold a cigar at the side (left hand)|ambient@iteminteraction@smoke@cigar@lefthand@male@low|base|8.200|loop
+Smoking|Hold a cigar at the side (right hand)|ambient@iteminteraction@smoke@cigar@righthand@male@low|base|8.200|loop
+Smoking|Hold a cigar up (left hand)|ambient@iteminteraction@smoke@cigar@lefthand@male@high|base|8.200|loop
+Smoking|Hold a cigar up (right hand)|ambient@iteminteraction@smoke@cigar@righthand@male@high|base|8.200|loop
+Smoking|Hold a cigarette (left hand)|ambient@iteminteraction@smoke@cigarette@lefthand@male@betweenfingers|base|2.267|loop
+Smoking|Hold a cigarette (right hand)|ambient@iteminteraction@smoke@cigarette@righthand@male@betweenfingers|base|2.267|loop
+Smoking|Hold a cigarette (Woman, right hand)|ambient@iteminteraction@smoke@cigarette@righthand@female@betweenfingers|base|3.233|loop
+Smoking|Hold a cigarette at the side (left hand)|ambient@iteminteraction@smoke@cigarette@lefthand@male@overhandgrip@low|base|5.200|loop
+Smoking|Hold a cigarette at the side (right hand)|ambient@iteminteraction@smoke@cigarette@righthand@male@overhandgrip@low|base|5.200|loop
+Smoking|Hold a cigarette up (left hand)|ambient@iteminteraction@smoke@cigarette@lefthand@male@overhandgrip@high|base|5.200|loop
+Smoking|Hold a cigarette up (right hand)|ambient@iteminteraction@smoke@cigarette@righthand@male@overhandgrip@high|base|5.200|loop
+Smoking|Hold a joint (left hand)|ambient@iteminteraction@smoke@joint@lefthand@male|base|10.233|loop
+Smoking|Hold a joint (right hand)|ambient@iteminteraction@smoke@joint@righthand@male|base|10.233|loop
+Smoking|Hold a joint up (left hand)|ambient@iteminteraction@smoke@joint@lefthand@male@high|base|10.233|loop
+Smoking|Hold a joint up (right hand)|ambient@iteminteraction@smoke@joint@righthand@male@high|base|10.233|loop
+Smoking|Hold a vape (left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@male@overhandgrip|base|12.033|loop
+Smoking|Hold a vape (right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@male@overhandgrip|base|12.033|loop
+Smoking|Hold a vape (Woman, left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@female@overhandgrip|base|12.033|loop
+Smoking|Hold a vape (Woman, right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@female@overhandgrip|base|12.033|loop
+Smoking|Hold a vape at the side (left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@male@overhandgrip@low|base|12.033|loop
+Smoking|Hold a vape at the side (right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@male@overhandgrip@low|base|12.033|loop
+Smoking|Hold a vape at the side (Woman, left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@female@overhandgrip@low|base|12.033|loop
+Smoking|Hold a vape at the side (Woman, right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@female@overhandgrip@low|base|12.033|loop
+Smoking|Hold a vape up (left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@male@overhandgrip@high|base|12.033|loop
+Smoking|Hold a vape up (right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@male@overhandgrip@high|base|12.033|loop
+Smoking|Hold a vape up (Woman, left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@female@overhandgrip@high|base|12.033|loop
+Smoking|Hold a vape up (Woman, right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@female@overhandgrip@high|base|12.033|loop
+Smoking|Smoke a box vape (left hand)|ambient@iteminteraction@smoke@vapemod@lefthand@male@average|smoke_c|17.967|
+Smoking|Smoke a box vape (right hand)|ambient@iteminteraction@smoke@vapemod@righthand@male@average|smoke_a|11.600|
+Smoking|Smoke a vape (left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@male@overhandgrip|smoke_a|13.333|
+Smoking|Smoke a vape (right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@male@overhandgrip|smoke_a|13.333|
+Smoking|Smoke a vape (Woman, left hand)|ambient@iteminteraction@smoke@ecigarette@lefthand@female@overhandgrip|smoke_a|13.333|
+Smoking|Smoke a vape (Woman, right hand)|ambient@iteminteraction@smoke@ecigarette@righthand@female@overhandgrip|smoke_b|3.567|
+Smoking|Take a long pull on a cigar (left hand)|ambient@iteminteraction@smoke@cigar@lefthand@male|chug|10.000|
+Smoking|Take a long pull on a cigar (right hand)|ambient@iteminteraction@smoke@cigar@righthand@male|chug|10.000|
+Smoking|Take a long pull on a cigarette (left hand)|ambient@iteminteraction@smoke@cigarette@lefthand@male@overhandgrip|chug_b|6.267|
+Smoking|Take a long pull on a cigarette (right hand)|ambient@iteminteraction@smoke@cigarette@righthand@male@overhandgrip|chug_b|6.267|
+Smoking|Take a long pull on a joint (left hand)|ambient@iteminteraction@smoke@joint@lefthand@male|chug_c|6.267|
+Smoking|Take a long pull on a joint (right hand)|ambient@iteminteraction@smoke@joint@righthand@male|chug_c|6.267|
+Shows|Rap on stage, out to the edge (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p2_t03|baelux|24.933|
+Shows|Rap on stage, to the side (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p2_t03|roxyrashad|24.933|
+Shows|Rap on stage, on the spot (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_pr1_t08|baelux|26.633|
+Shows|Rap on stage, on the spot, low (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_pr1_t08|roxyrashad|26.633|
+Shows|Rap on stage, hands going (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_t03|baelux|24.900|
+Shows|Rap on stage, across the stage (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_t03|roxyrashad|24.900|

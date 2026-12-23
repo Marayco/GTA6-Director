@@ -318,6 +318,7 @@ struct Shot {
   std::vector<LookKey> vignette_keys;
   std::vector<LookKey> grain_keys;
   std::vector<LookKey> contrast_keys, saturation_keys, temperature_keys, halation_keys, chromatic_keys, fisheye_keys;
+  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys;
   std::vector<SpeedKey> speed_keys;
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
@@ -354,6 +355,9 @@ inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
     case LookChannel::Halation: return shot.halation_keys;
     case LookChannel::Chromatic: return shot.chromatic_keys;
     case LookChannel::Fisheye: return shot.fisheye_keys;
+    case LookChannel::ShadowTint: return shot.shadow_tint_keys;
+    case LookChannel::HighlightTint: return shot.highlight_tint_keys;
+    case LookChannel::Matte: return shot.matte_keys;
     case LookChannel::Grain: return shot.grain_keys;
   }
   return shot.dof_focus_keys;
@@ -362,9 +366,34 @@ inline const std::vector<LookKey>& LookKeysOf(const Shot& shot, LookChannel chan
   return LookKeysOf(const_cast<Shot&>(shot), channel);
 }
 
+// The world a film was set up in, as the World page has it: what the person set of it while the film was open, and
+// nothing they did not. Opened, the film brings it back, so a shot can be made again as it was.
+struct FilmWorld {
+  float hour = -1.0f;      // 0 to 24; below 0: not set
+  int clock_runs = -1;     // 1 it runs, 0 it stands at the hour; below 0: not set
+  std::string weather;     // core/weather_kinds.h's id, "own" for the game's own; empty: not set
+  float wetness = -1.0f;   // 0..1; below 0: not set
+  int people = -1;         // the city's own people and traffic: 1 there, 0 held back; below 0: not set
+  bool empty() const { return hour < 0 && clock_runs < 0 && weather.empty() && wetness < 0 && people < 0; }
+  bool operator==(const FilmWorld& other) const {
+    return hour == other.hour && clock_runs == other.clock_runs && weather == other.weather && wetness == other.wetness &&
+           people == other.people;
+  }
+};
+
+// The Look page's values that are not keyed (a key holds its own, LookKeysOf): what the person set there was the
+// director's alone, so a film opened the next day, or after another in the render queue, had lost its look.
+struct FilmLook {
+  bool kept = false;                  // it was saved with its look: a value not in `set` is as the page begins
+  std::map<std::string, float> set;   // the others, by the page's own names and in its own units
+  bool operator==(const FilmLook& other) const { return kept == other.kept && set == other.set; }
+};
+
 struct Film {
   std::string title;
   int fps = 24;
+  FilmWorld world;
+  FilmLook look;
   std::vector<Shot> shots;
 };
 
@@ -438,6 +467,11 @@ class Document {
   // brings back a film without it, and no undo step is made. The film counts as changed (it is saved with
   // it). False for no such item.
   bool AmendItem(int item_id, const std::function<void(Item*)>& amend);
+  // The world the film is set up in, as it is now: the World page's own controls have no undo, so this is no undo step
+  // either, and no undo brings another back. The film counts as changed. False when it is so already.
+  bool SetWorld(const FilmWorld& world);
+  // The Look page's values as they are now: the same way.
+  bool SetLook(const FilmLook& look);
   // Clips lasting to the end (Clip::to_end) made as long as the film has room for, in the film as it is now: no
   // undo step (each step was kept so when it was the film). True when one changed.
   bool KeepClipsToTheEnd();

@@ -8,6 +8,7 @@
 
 #include "core/performance_ways.h"
 #include "plugin/actors.h"
+#include "plugin/bones.h"
 #include "plugin/game.h"
 #include "plugin/performances.h"
 #include "plugin/script_tick.h"
@@ -16,6 +17,8 @@ namespace gta6d::clip_ways {
 namespace {
 
 constexpr int kFew = 4, kMany = 32;         // moments of a clip looked at: whether it goes anywhere, and its way
+constexpr int kMost = 240;                  // a long clip has more: kMomentsASecond of them
+constexpr float kMomentsASecond = 8.0f;
 constexpr float kMetres = 0.01f;            // a way is kept to this
 constexpr float kRadians = 0.01f;
 constexpr double kEnd = 0.999;              // the last moment a film tells (core/game_performances.cpp PerformancePhase)
@@ -29,7 +32,10 @@ struct Body {
   ULONGLONG since = 0;        // asked for its dictionary
   int moments = kFew, moment = 0, ticks = 0;
   PerformanceWay way;
+  std::string floor;
 };
+
+int MomentsOf(const GamePerformance& one) { return std::clamp(static_cast<int>(one.seconds * kMomentsASecond), kMany, kMost); }
 
 bool Differs(const PerformanceWay& way) { return !ThinnedWay(way, kMetres, kRadians).empty(); }
 
@@ -57,6 +63,7 @@ bool Measure(What what, const std::vector<uint64_t>& actors, size_t first, size_
         body.index = next++;
         body.busy = true;
         body.since = now;
+        if (what == What::Floors) body.moments = MomentsOf(all[body.index]);
       }
       working = true;
       const GamePerformance& one = all[body.index];
@@ -100,6 +107,19 @@ bool Measure(What what, const std::vector<uint64_t>& actors, size_t first, size_
         ++out->looked_at;
         continue;
       }
+      if (what == What::Floors) {
+        float left[3] = {}, right[3] = {};
+        if (!bones::Place(actor.ped, "skel_l_foot", left) || !bones::Place(actor.ped, "skel_r_foot", right)) continue;
+        if (!body.floor.empty()) body.floor += ";";
+        body.floor += std::to_string(std::lround(1000.0f * static_cast<float>(body.moment) / static_cast<float>(body.moments))) + ":" +
+                      std::to_string(std::lround((std::min(left[1], right[1]) - actor.mark[1]) * 1000.0f));
+        body.told = false;
+        if (++body.moment <= body.moments) continue;
+        out->lines.push_back(one.dict + "|" + one.clip + "|floor|" + body.floor);
+        body.busy = false;
+        ++out->looked_at;
+        continue;
+      }
       const float x = at[0] - actor.mark[0], ahead = -(at[2] - actor.mark[2]);
       const float c = std::cos(actor.heading), s = std::sin(actor.heading);
       WaySpot spot;
@@ -113,7 +133,7 @@ bool Measure(What what, const std::vector<uint64_t>& actors, size_t first, size_
       body.told = false;
       if (++body.moment <= body.moments) continue;
       if (body.moments == kFew && Differs(body.way)) {
-        body.moments = kMany;
+        body.moments = MomentsOf(one);
         body.moment = 0;
         body.way.clear();
         continue;

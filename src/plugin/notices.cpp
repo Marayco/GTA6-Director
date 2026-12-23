@@ -60,7 +60,8 @@ void Step() {
   overlay::Stats stats;
   std::vector<uint8_t> pixels;
   std::string error;
-  const bool taken = overlay::Measure(&stats, &error, &pixels, false) &&
+  // As the game drew it: a film's own colours over it (a strong grade) hid the notice's from the watch.
+  const bool taken = overlay::Measure(&stats, &error, &pixels, false, true) &&
                      pixels.size() >= static_cast<size_t>(stats.width) * stats.height * 3;
   g_looks.fetch_add(1, std::memory_order_relaxed);
   const bool notice = taken && LooksLikeANotice(pixels.data(), stats.width, stats.height);

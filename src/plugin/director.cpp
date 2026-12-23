@@ -60,8 +60,11 @@
 #include "core/game_performances.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
+#include "core/ram_preview.h"
 #include "core/way_ground.h"
 #include "core/scene_ease.h"
+#include "core/scene_preview.h"
+#include "core/scene_previews.h"
 #include "core/scene_start.h"
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
@@ -534,9 +537,94 @@ bool g_clock_stopped = false;            // what the game was last told
 int g_weather = -1;
 int g_weather_told = -1;
 uint32_t g_weather_before = 0;           // the game's own weather when the director first set one
+uint32_t g_weather_seen = 0;             // the game's weather as last read, its name's hash
 float g_wetness = 0.0f;                  // 0..1: road puddles/wetness (MISC::SET_RAIN)
 float g_wetness_told = -1.0f;
 PhoneBreathe g_phone_breathe;
+
+// What the person sets on the World page is the open film's own from then on (core/film.h FilmWorld), and is there
+// again when it is opened (BringTheFilmsWorld). With g_mutex held.
+template <typename Change>
+void NoteTheFilmsWorld(Change change) {
+  if (!g_doc) return;
+  FilmWorld world = g_doc->film().world;
+  change(&world);
+  g_doc->SetWorld(world);
+}
+
+// The Look page's values as the page shows them, by the names a film keeps them under (core/film.h FilmLook). The depth
+// of field is the shot's own.
+constexpr std::pair<ui::Knob, const char*> kLookPage[] = {
+    {ui::Knob::LookExposureShift, "exposure"},   {ui::Knob::LookBrightness, "brightness"},
+    {ui::Knob::LookContrast, "contrast"},        {ui::Knob::LookSaturation, "saturation"},
+    {ui::Knob::LookTemperature, "temperature"},  {ui::Knob::LookShadowTint, "shadow-tint"},
+    {ui::Knob::LookHighlightTint, "highlight-tint"}, {ui::Knob::LookMatte, "matte"},
+    {ui::Knob::LookFade, "fade"},                {ui::Knob::LookSharpness, "sharpness"},
+    {ui::Knob::LookVignette, "vignette-on"},     {ui::Knob::LookVignetteAmount, "vignette"},
+    {ui::Knob::LookGrain, "grain-on"},           {ui::Knob::LookGrainAmount, "grain"},
+    {ui::Knob::LookGrainSize, "grain-size"},     {ui::Knob::LookGrainSaturation, "grain-saturation"},
+    {ui::Knob::LookGrainHue, "grain-hue"},       {ui::Knob::LookGrainMoving, "grain-moving"},
+    {ui::Knob::LookGrainSoft, "grain-soft"},     {ui::Knob::LookHalation, "halation"},
+    {ui::Knob::LookChromatic, "chromatic"},      {ui::Knob::LookFisheye, "fisheye"},
+};
+
+float LookOf(const Grade& grade, ui::Knob knob) {
+  using ui::Knob;
+  switch (knob) {
+    case Knob::LookBrightness: return grade.brightness;
+    case Knob::LookSharpness: return grade.sharpness;
+    case Knob::LookFade: return grade.fade;
+    case Knob::LookExposureShift: return grade.exposure;
+    case Knob::LookVignette: return grade.vignette ? 1.0f : 0.0f;
+    case Knob::LookVignetteAmount: return grade.vignette_amount;
+    case Knob::LookGrain: return grade.grain ? 1.0f : 0.0f;
+    case Knob::LookGrainAmount: return grade.grain_amount;
+    case Knob::LookGrainSize: return grade.grain_size;
+    case Knob::LookGrainSaturation: return grade.grain_saturation;
+    case Knob::LookGrainHue: return grade.grain_hue;
+    case Knob::LookGrainMoving: return grade.grain_moving ? 1.0f : 0.0f;
+    case Knob::LookGrainSoft: return grade.grain_soft ? 1.0f : 0.0f;
+    case Knob::LookContrast: return grade.contrast * 100.f;
+    case Knob::LookSaturation: return grade.saturation * 100.f;
+    case Knob::LookTemperature: return grade.temperature * 100.f;
+    case Knob::LookShadowTint: return grade.shadow_tint * 100.f;
+    case Knob::LookHighlightTint: return grade.highlight_tint * 100.f;
+    case Knob::LookMatte: return grade.matte * 100.f;
+    case Knob::LookHalation: return grade.halation * 100.0f;
+    case Knob::LookChromatic: return grade.chromatic * 100.0f;
+    case Knob::LookFisheye: return grade.fisheye * 100.0f;
+    default: return 0.0f;
+  }
+}
+
+void SetLookOf(Grade* grade, ui::Knob knob, float value) {
+  using ui::Knob;
+  switch (knob) {
+    case Knob::LookBrightness: grade->brightness = std::clamp(value, -1.0f, 1.0f); return;
+    case Knob::LookSharpness: grade->sharpness = std::clamp(value, 0.0f, 3.0f); return;
+    case Knob::LookFade: grade->fade = ClampLookValue(LookChannel::Fade, value); return;
+    case Knob::LookExposureShift: grade->exposure = std::clamp(value, -kGradeExposureMost, kGradeExposureMost); return;
+    case Knob::LookVignette: grade->vignette = value > 0.5f; return;
+    case Knob::LookVignetteAmount: grade->vignette_amount = std::clamp(value, 0.0f, 2.0f); return;
+    case Knob::LookGrain: grade->grain = value > 0.5f; return;
+    case Knob::LookGrainAmount: grade->grain_amount = std::clamp(value, 0.0f, 12.0f); return;
+    case Knob::LookGrainSize: grade->grain_size = std::clamp(value, 0.5f, 8.0f); return;
+    case Knob::LookGrainSaturation: grade->grain_saturation = std::clamp(value, 0.0f, 100.0f); return;
+    case Knob::LookGrainHue: grade->grain_hue = std::clamp(value, 0.0f, 360.0f); return;
+    case Knob::LookGrainMoving: grade->grain_moving = value > 0.5f; return;
+    case Knob::LookGrainSoft: grade->grain_soft = value > 0.5f; return;
+    case Knob::LookContrast: grade->contrast = std::clamp(value / 100.f, -1.f, 1.f); return;
+    case Knob::LookSaturation: grade->saturation = std::clamp(value / 100.f, -1.f, 1.f); return;
+    case Knob::LookTemperature: grade->temperature = std::clamp(value / 100.f, -1.f, 1.f); return;
+    case Knob::LookShadowTint: grade->shadow_tint = std::clamp(value / 100.f, -1.f, 1.f); return;
+    case Knob::LookHighlightTint: grade->highlight_tint = std::clamp(value / 100.f, -1.f, 1.f); return;
+    case Knob::LookMatte: grade->matte = std::clamp(value / 100.f, 0.f, 1.f); return;
+    case Knob::LookHalation: grade->halation = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookChromatic: grade->chromatic = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookFisheye: grade->fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    default: return;
+  }
+}
 
 // The Look page's depth of field: the script camera's lens (game::camera::Lens). The film's keys and
 // its auto-focus go over what the page has, and turn the lens on (KeepLens).
@@ -550,6 +638,22 @@ struct Lens {
 Lens g_lens_now;                         // with the film's keys: what the camera has, and the page shows
 Grade g_grade;                           // the picture's grade as the Look page has it (core/grade.h)
 Grade g_grade_now;                       // with the film's keys of exposure and fade: what the picture gets
+
+// The page's values are the open film's own (core/film.h FilmLook), and are there again when it is opened
+// (BringTheFilmsLook). With g_mutex held.
+FilmLook LookPageNow() {
+  FilmLook look;
+  look.kept = true;
+  for (const auto& [knob, name] : kLookPage) {
+    const float value = LookOf(g_grade, knob);
+    if (value != LookOf(Grade(), knob)) look.set[name] = value;
+  }
+  return look;
+}
+void NoteTheFilmsLook() {
+  if (g_doc) g_doc->SetLook(LookPageNow());
+}
+
 // What the game was last told, and for which camera: a new camera has no lens until it is given one.
 struct LensTold {
   float settled_target = -1;
@@ -731,6 +835,11 @@ struct Lease {
   double perf_world_ms = 0;
   int perf_tells = 0;
   bool perf_upper = false;
+  // The hand closed round what it holds (KeepGrips): the clip's dictionary, empty for none; which hand; told when (the
+  // world's clock, ms).
+  std::string grip;
+  bool grip_left = false;
+  double grip_ms = 0;
   std::string perf_hand;
   double perf_hand_ms = -1;
   int preview_frame = -1;
@@ -1950,6 +2059,14 @@ std::thread g_video_thread;
 bool StartStill(const std::string& path, const StillSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 void StopExports();
+bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
+bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
+bool QueueDoNow(ui::QueueAct act, int id, std::string* error);
+std::shared_ptr<const ui::QueueNow> QueueShown();
+void KeepPreview(const std::string& path, const std::string& before);
+ui::PreviewNow PreviewShown(const std::string& film, double since);
+std::atomic<bool> g_queue_stop{false};     // the person ended the render queue's run
+std::atomic<bool> g_queue_runs{false};     // it makes its scenes: the film open is its own
 ui::FilmLightNow FilmLightOf(int item_id);
 // The Keep or Discard of the take that came back last, with g_mutex held (after AddTake).
 ui::TakeNow TakeQuestionLocked();
@@ -3114,6 +3231,9 @@ class GtaHost : public ui::Host {
       case Knob::LookContrast:
       case Knob::LookSaturation:
       case Knob::LookTemperature:
+      case Knob::LookShadowTint:
+      case Knob::LookHighlightTint:
+      case Knob::LookMatte:
       case Knob::LookHalation:
       case Knob::LookChromatic:
       case Knob::LookFisheye:
@@ -3142,26 +3262,7 @@ class GtaHost : public ui::Host {
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
       case Knob::LookDofBlur: return g_lens_now.blur;
-      case Knob::LookBrightness: return g_grade_now.brightness;
-      case Knob::LookSharpness: return g_grade_now.sharpness;
-      case Knob::LookFade: return g_grade_now.fade;
-      case Knob::LookExposureShift: return g_grade_now.exposure;
-      case Knob::LookVignette: return g_grade_now.vignette ? 1.0f : 0.0f;
-      case Knob::LookVignetteAmount: return g_grade_now.vignette_amount;
-      case Knob::LookGrain: return g_grade_now.grain ? 1.0f : 0.0f;
-      case Knob::LookGrainAmount: return g_grade_now.grain_amount;
-      case Knob::LookGrainSize: return g_grade_now.grain_size;
-      case Knob::LookGrainSaturation: return g_grade_now.grain_saturation;
-      case Knob::LookGrainHue: return g_grade_now.grain_hue;
-      case Knob::LookGrainMoving: return g_grade_now.grain_moving ? 1.0f : 0.0f;
-      case Knob::LookGrainSoft: return g_grade_now.grain_soft ? 1.0f : 0.0f;
-      case Knob::LookContrast: return g_grade_now.contrast * 100.f;
-      case Knob::LookSaturation: return g_grade_now.saturation * 100.f;
-      case Knob::LookTemperature: return g_grade_now.temperature * 100.f;
-      case Knob::LookHalation: return g_grade_now.halation * 100.0f;
-      case Knob::LookChromatic: return g_grade_now.chromatic * 100.0f;
-      case Knob::LookFisheye: return g_grade_now.fisheye * 100.0f;
-      default: return 0.0f;
+      default: return LookOf(g_grade_now, knob);
     }
   }
 
@@ -3192,20 +3293,30 @@ class GtaHost : public ui::Host {
         return;
       case Knob::WorldHour:
         g_hour_wish = std::max(0.0f, std::min(23.999f, value));
+        NoteTheFilmsWorld([](FilmWorld* world) { world->hour = g_hour_wish; });
         return;
       case Knob::WorldClock:
         g_clock_runs = value > 0.5f;
+        NoteTheFilmsWorld([this](FilmWorld* world) {
+          world->clock_runs = g_clock_runs ? 1 : 0;
+          if (!g_clock_runs) world->hour = Get(Knob::WorldHour);   // the hour it stands at
+        });
         return;
       case Knob::WorldWeather: {
         const int kind = static_cast<int>(std::lround(value));
         g_weather = kind >= 0 && kind < kWeatherKindCount ? kind : -1;
+        NoteTheFilmsWorld([](FilmWorld* world) {
+          world->weather = g_weather >= 0 ? std::string(kWeatherKinds[g_weather].id) : std::string(kOwnWeather);
+        });
         return;
       }
       case Knob::WorldWetness:
         g_wetness = std::clamp(value / 100.0f, 0.0f, 1.0f);
+        NoteTheFilmsWorld([](FilmWorld* world) { world->wetness = g_wetness; });
         return;
       case Knob::WorldSoldiers:
         population::Choose(value < 0.5f);
+        NoteTheFilmsWorld([value](FilmWorld* world) { world->people = value < 0.5f ? 0 : 1; });
         return;
       case Knob::LookDof:
         g_lens_now.on = value > 0.5f;
@@ -3216,30 +3327,10 @@ class GtaHost : public ui::Host {
       case Knob::LookDofBlur:
         g_lens_now.blur = ClampLookValue(LookChannel::DofBlur, value);
         return;
-      case Knob::LookBrightness: g_grade.brightness = g_grade_now.brightness = std::clamp(value, -1.0f, 1.0f); return;
-      case Knob::LookSharpness: g_grade.sharpness = g_grade_now.sharpness = std::clamp(value, 0.0f, 3.0f); return;
-      case Knob::LookFade: g_grade.fade = g_grade_now.fade = ClampLookValue(LookChannel::Fade, value); return;
-      case Knob::LookExposureShift:
-        g_grade.exposure = g_grade_now.exposure = std::clamp(value, -kGradeExposureMost, kGradeExposureMost);
-        return;
-      case Knob::LookVignette: g_grade.vignette = g_grade_now.vignette = value > 0.5f; return;
-      case Knob::LookVignetteAmount: g_grade.vignette_amount = g_grade_now.vignette_amount = std::clamp(value, 0.0f, 2.0f); return;
-      case Knob::LookGrain: g_grade.grain = g_grade_now.grain = value > 0.5f; return;
-      case Knob::LookGrainAmount: g_grade.grain_amount = g_grade_now.grain_amount = std::clamp(value, 0.0f, 12.0f); return;
-      case Knob::LookGrainSize: g_grade.grain_size = g_grade_now.grain_size = std::clamp(value, 0.5f, 8.0f); return;
-      case Knob::LookGrainSaturation:
-        g_grade.grain_saturation = g_grade_now.grain_saturation = std::clamp(value, 0.0f, 100.0f);
-        return;
-      case Knob::LookGrainHue: g_grade.grain_hue = g_grade_now.grain_hue = std::clamp(value, 0.0f, 360.0f); return;
-      case Knob::LookGrainMoving: g_grade.grain_moving = g_grade_now.grain_moving = value > 0.5f; return;
-      case Knob::LookGrainSoft: g_grade.grain_soft = g_grade_now.grain_soft = value > 0.5f; return;
-      case Knob::LookContrast: g_grade.contrast = g_grade_now.contrast = std::clamp(value / 100.f, -1.f, 1.f); return;
-      case Knob::LookSaturation: g_grade.saturation = g_grade_now.saturation = std::clamp(value / 100.f, -1.f, 1.f); return;
-      case Knob::LookTemperature: g_grade.temperature = g_grade_now.temperature = std::clamp(value / 100.f, -1.f, 1.f); return;
-      case Knob::LookHalation: g_grade.halation = g_grade_now.halation = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
-      case Knob::LookChromatic: g_grade.chromatic = g_grade_now.chromatic = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
-      case Knob::LookFisheye: g_grade.fisheye = g_grade_now.fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
       default:
+        SetLookOf(&g_grade, knob, value);
+        SetLookOf(&g_grade_now, knob, value);
+        if (std::any_of(std::begin(kLookPage), std::end(kLookPage), [knob](const auto& one) { return one.first == knob; })) NoteTheFilmsLook();
         return;
     }
   }
@@ -3253,33 +3344,17 @@ class GtaHost : public ui::Host {
       case Knob::WorldFrozen: g_world_frozen = false; return;
       case Knob::WorldOwnSoldier: g_hide_player = true; return;
       case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
-      case Knob::WorldClock: g_clock_runs = true; return;
-      case Knob::WorldWeather: g_weather = -1; return;
-      case Knob::WorldWetness: g_wetness = 0.0f; return;
-      case Knob::WorldSoldiers: population::Choose(false); return;
+      case Knob::WorldClock: Set(knob, 1.0f); return;
+      case Knob::WorldWeather: Set(knob, -1.0f); return;
+      case Knob::WorldWetness: Set(knob, 0.0f); return;
+      case Knob::WorldSoldiers: Set(knob, 1.0f); return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
-      case Knob::LookBrightness: Set(knob, Grade().brightness); return;
-      case Knob::LookSharpness: Set(knob, Grade().sharpness); return;
-      case Knob::LookFade: Set(knob, Grade().fade); return;
-      case Knob::LookExposureShift: Set(knob, Grade().exposure); return;
-      case Knob::LookVignette: Set(knob, Grade().vignette ? 1.0f : 0.0f); return;
-      case Knob::LookVignetteAmount: Set(knob, Grade().vignette_amount); return;
-      case Knob::LookGrain: Set(knob, Grade().grain ? 1.0f : 0.0f); return;
-      case Knob::LookGrainAmount: Set(knob, Grade().grain_amount); return;
-      case Knob::LookGrainSize: Set(knob, Grade().grain_size); return;
-      case Knob::LookGrainSaturation: Set(knob, Grade().grain_saturation); return;
-      case Knob::LookGrainHue: Set(knob, Grade().grain_hue); return;
-      case Knob::LookGrainMoving: Set(knob, Grade().grain_moving ? 1.0f : 0.0f); return;
-      case Knob::LookGrainSoft: Set(knob, Grade().grain_soft ? 1.0f : 0.0f); return;
-      case Knob::LookContrast: Set(knob, 0.0f); return;
-      case Knob::LookSaturation: Set(knob, 0.0f); return;
-      case Knob::LookTemperature: Set(knob, 0.0f); return;
-      case Knob::LookHalation: Set(knob, 0.0f); return;
-      case Knob::LookChromatic: Set(knob, 0.0f); return;
-      case Knob::LookFisheye: Set(knob, 0.0f); return;
-      default: return;
+      default:
+        if (std::any_of(std::begin(kLookPage), std::end(kLookPage), [knob](const auto& one) { return one.first == knob; }))
+          Set(knob, LookOf(Grade(), knob));
+        return;
     }
   }
 
@@ -3345,7 +3420,19 @@ class GtaHost : public ui::Host {
     return out;
   }
   void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
-  void CancelVideo() override { g_video_cancel.store(true); }
+  void CancelVideo() override {
+    if (g_queue_runs.load()) g_queue_stop.store(true);
+    g_video_cancel.store(true);
+  }
+  std::shared_ptr<const ui::QueueNow> Queue() const override { return QueueShown(); }
+  bool QueueOpenFilm(const ExportSettings& settings, std::string* said) override { return QueueOpenFilmLocked(settings, said); }
+  bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) override {
+    return QueueFilmFiles(paths, settings, said);
+  }
+  bool QueueDo(ui::QueueAct act, int id, std::string* error) override { return QueueDoNow(act, id, error); }
+  void BeforeSaving() override { NoteTheFilmsLook(); }
+  void FilmSaved(const std::string& path, const std::string& before) override { KeepPreview(path, before); }
+  ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
     for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
@@ -4044,6 +4131,11 @@ bool KeepSky() {
     game::SetWetness(g_wetness);
     g_wetness_told = g_wetness;
     changed = true;
+  }
+  static int look_again = 0;
+  if (--look_again < 0) {
+    look_again = 60;
+    g_weather_seen = game::WeatherNow();
   }
   if (g_weather == g_weather_told) return changed;
   if (g_weather >= 0) {
@@ -5996,6 +6088,79 @@ struct TriedFit {
 };
 std::map<std::string, TriedFit> g_tried_fits;   // TryFit's, by "<prop>/<right|left>"; with g_mutex held
 
+// Since when a clip of the film's is not in memory yet (GetTickCount64; 0 for none): a video waits for it, for a while.
+ULONGLONG g_clips_late = 0;
+bool g_clip_missing = false;                  // one of them in this tick
+constexpr ULONGLONG kClipsWaitedFor = 5000;   // ms: one the game does not have at all never comes
+
+constexpr double kGripGoneMs = 100;   // the world's time after which a grip whose task is gone was dropped
+
+const GamePerformance& GripPerformance(const GripClip& clip) {
+  static std::map<std::string, GamePerformance> known;
+  GamePerformance& one = known[clip.dict];
+  if (one.dict.empty()) {
+    one.path = one.dict = clip.dict;
+    one.clip = clip.clip;
+    one.seconds = 1.0f;
+    one.loops = true;
+  }
+  return one;
+}
+
+// Whoever holds something has the hand closed round it, whatever the rest of the body does (core/hand_props.h GripFor). There
+// is one layer for it: a clip of the upper body has it before a grip, the right hand before the left; what is not gripped then
+// is put where the grip would have it (KeepProps).
+void KeepGrips() {
+  const double world_ms = g_world_clock.ms();
+  const bool runs = FilmRuns() && !WorldStands();
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there || lease.perf_upper) {
+      lease.grip.clear();
+      continue;
+    }
+    if (lease.grip.empty() && item->hold_right.empty() && item->hold_left.empty()) continue;
+    if (lease.sex == -2) lease.sex = game::Human(actor.ped) ? game::Male(actor.ped) : -1;
+    GripClip want;
+    bool left = false;
+    for (const bool side : {false, true}) {
+      if (lease.dead || lease.sex < 0) break;
+      const HandProp* prop = FindHandProp(side ? item->hold_left : item->hold_right);
+      if (!prop || !WeaponInHand(*item, side).empty() || HoldsItself(*prop, side, lease.perf.path)) continue;
+      want = GripFor(*prop, side, lease.sex == 0);
+      left = side;
+      if (!want.dict.empty()) break;
+    }
+    if (want.dict.empty()) {
+      if (!lease.grip.empty()) performances::StopUpperBody(actor.ped);
+      lease.grip.clear();
+      continue;
+    }
+    const GamePerformance& grip = GripPerformance(want);
+    if (!performances::Ready(grip)) {
+      g_clip_missing = true;
+      continue;
+    }
+    // Told again when something cleared the ped's tasks.
+    if (lease.grip == want.dict &&
+        (world_ms - lease.grip_ms < kGripGoneMs ||
+         natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(clip_player::kScriptedAnimSecondaryTask).B(false)).Int() != kTaskGone)) {
+      continue;
+    }
+    std::string why;
+    if (!performances::CloseHand(actor.ped, grip, want.phase, left, &why)) {
+      log::Line("grip: actor %d: \"%s\" was not played: %s", item_id, want.dict.c_str(), why.c_str());
+      continue;
+    }
+    if (lease.grip != want.dict) log::Pass("grip: actor %d closes the %s hand (%s)", item_id, left ? "left" : "right", want.dict.c_str());
+    lease.grip = want.dict;
+    lease.grip_left = left;
+    lease.grip_ms = world_ms;
+    if (!runs) RunTheWorldFor(kPerformancePoseSeconds, "a hand is closed round what it holds");
+  }
+}
+
 void KeepProps() {
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
@@ -6005,7 +6170,9 @@ void KeepProps() {
     const auto hand = [&](const std::string& key, bool left) {
       const HandProp* prop = FindHandProp(key);
       if (!prop) return;
-      const HandFit fit = FitFor(*prop, left);
+      // Closed round it, or held by the clip the body plays, the hand's prop bone is where the thing goes.
+      const bool closed = !lease.grip.empty() && lease.grip_left == left;
+      const HandFit fit = closed || HoldsItself(*prop, left, lease.perf.path) ? FitFor(*prop, left) : FitWithoutGrip(*prop, left);
       props::Want want;
       want.key = left ? "left" : "right";
       want.model = ModelKey(prop->model);
@@ -6082,10 +6249,6 @@ bool GroundUnder(const float mark[3], const natives::Entity& ped, float* height,
 // has changed since (performances::KeepOnTheWay). Told again for it, the body was back where the clip began for a picture.
 constexpr int kWayCastsATick = 24;   // looks for the ground under their ways in one tick of the scripts
 
-// Since when a clip of the film's is not in memory yet (GetTickCount64; 0 for none): a video waits for it, for a while.
-ULONGLONG g_clips_late = 0;
-bool g_clip_missing = false;                  // one of them in this tick
-constexpr ULONGLONG kClipsWaitedFor = 5000;   // ms: one the game does not have at all never comes
 
 std::atomic<bool> g_stands_by_the_film{true};
 constexpr int kStandingStart = -3;            // PerformanceTell::clip_start of a standing
@@ -6297,8 +6460,10 @@ void KeepPerformances() {
     bool tell = changed || restart || (carry && round != lease.perf_round);
     const float feet_told = lease.perf_feet;
     Stand on_way;   // where the clip has them now
+    float clip_feet = 0;   // and the height it is told at for that: without what its own floor rises by (WaySpot::up)
     if (carry) {
       on_way = BodyAt(*item, *plan, frame, fps, MeasuredGaits());
+      clip_feet = on_way.position[1] - SpotAt(one->way, want.phase).up;
     } else if (!upper_body && !lease.perched && (tell || !std::equal(want.place, want.place + 3, lease.perf.place))) {
       float ground = 0;
       const bool grounded = GroundUnder(want.place, actor.ped, &ground) && std::fabs(ground - want.place[1]) < kOffTheGround;
@@ -6318,10 +6483,10 @@ void KeepPerformances() {
       tell = true;
     }
     if (carry && !tell && lease.perf_goes) {
-      performances::KeepOnTheWay(actor.ped, on_way.position.data(), on_way.heading, on_way.position[1] - lease.perf_feet, &lease.perf_y);
+      performances::KeepOnTheWay(actor.ped, on_way.position.data(), on_way.heading, clip_feet - lease.perf_feet, &lease.perf_y);
     }
     if (!tell) continue;
-    if (carry) lease.perf_feet = on_way.position[1];
+    if (carry) lease.perf_feet = clip_feet;
     if (mode_changed) {
       if (lease.perf_upper) performances::StopUpperBody(actor.ped);
       else if (!moving_or_seated) performances::Stop(actor.ped);
@@ -6513,11 +6678,6 @@ void KeepStanding() {
     }
     if (!runs) RunTheWorldFor(kPerformancePoseSeconds, "who stands is posed");
   }
-  // After every Ready of KeepPerformances and of the standings: a dictionary someone still plays is never let go here,
-  // however long the director's tick stood (the camera off, a recording).
-  performances::Tidy();
-  g_clips_late = !g_clip_missing ? 0 : g_clips_late ? g_clips_late : GetTickCount64();
-  g_clip_missing = false;
 }
 
 // How far apart two places are along the ground, metres.
@@ -7239,6 +7399,9 @@ Grade GradeAt(double frame) {
   if (SampleLookCurve(shot.contrast_keys, frame, &keyed)) grade.contrast = ClampLookValue(LookChannel::Contrast, keyed) / 100.f;
   if (SampleLookCurve(shot.saturation_keys, frame, &keyed)) grade.saturation = ClampLookValue(LookChannel::Saturation, keyed) / 100.f;
   if (SampleLookCurve(shot.temperature_keys, frame, &keyed)) grade.temperature = ClampLookValue(LookChannel::Temperature, keyed) / 100.f;
+  if (SampleLookCurve(shot.shadow_tint_keys, frame, &keyed)) grade.shadow_tint = ClampLookValue(LookChannel::ShadowTint, keyed) / 100.f;
+  if (SampleLookCurve(shot.highlight_tint_keys, frame, &keyed)) grade.highlight_tint = ClampLookValue(LookChannel::HighlightTint, keyed) / 100.f;
+  if (SampleLookCurve(shot.matte_keys, frame, &keyed)) grade.matte = ClampLookValue(LookChannel::Matte, keyed) / 100.f;
   if (SampleLookCurve(shot.halation_keys, frame, &keyed)) grade.halation = ClampLookValue(LookChannel::Halation, keyed) / 100.f;
   if (SampleLookCurve(shot.chromatic_keys, frame, &keyed)) grade.chromatic = ClampLookValue(LookChannel::Chromatic, keyed) / 100.f;
   if (SampleLookCurve(shot.fisheye_keys, frame, &keyed)) grade.fisheye = ClampLookValue(LookChannel::Fisheye, keyed) / 100.f;
@@ -7290,9 +7453,44 @@ void KeepGrade(std::vector<DriftTrail> trails) {
 // back after a crash) they are held back once, as right after its recording, and the person may let them in
 // again (World > Game people). With g_mutex held.
 uint64_t g_scene_serial = 0;
+
+// The film that became the film was set up at a time of day, in a weather...: they are there again (core/film.h
+// FilmWorld). What it does not say stays as it is.
+void BringTheFilmsWorld() {
+  const FilmWorld& world = g_doc->film().world;
+  if (world.empty()) return;
+  if (world.hour >= 0) g_hour_wish = world.hour;
+  if (world.clock_runs >= 0) g_clock_runs = world.clock_runs != 0;
+  if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
+  if (world.wetness >= 0) g_wetness = world.wetness;
+  if (world.people >= 0) population::Hold(world.people == 0);   // for this film: the person's settings stay as they are
+  log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d", world.hour, world.clock_runs,
+            world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people);
+}
+
+// A film that was saved with its look has the Look page as it was then. Of one saved before films kept it the page stays
+// as it is, but for this: the vignette's and the grain's keys say how much, their switches whether, and a film that has
+// such keys was made with them on.
+void BringTheFilmsLook() {
+  if (const FilmLook& look = g_doc->film().look; look.kept) {
+    g_grade = Grade();
+    for (const auto& [knob, name] : kLookPage) {
+      if (const auto set = look.set.find(name); set != look.set.end()) SetLookOf(&g_grade, knob, set->second);
+    }
+    g_grade_now = g_grade;
+    return;
+  }
+  const Shot& shot = g_doc->shot();
+  if (!shot.vignette_keys.empty()) g_grade.vignette = g_grade_now.vignette = true;
+  if (!shot.grain_keys.empty()) g_grade.grain = g_grade_now.grain = true;
+}
+
 void HoldForTheFilmsScene() {
   if (g_doc->serial() == g_scene_serial) return;
   g_scene_serial = g_doc->serial();
+  BringTheFilmsWorld();
+  BringTheFilmsLook();
+  if (g_doc->film().world.people >= 0) return;   // the person said whether the city's own are in it
   const std::vector<Item>& items = g_doc->shot().items;
   if (std::none_of(items.begin(), items.end(), [](const Item& item) { return item.passing; })) return;
   if (population::Get().held) return;
@@ -7698,7 +7896,6 @@ void Tick(float seconds) {
   timed("director: view at rest", [&] { KeepViewRest(passed.real); });
   timed("director: aims", [] { KeepAims(); });
   timed("director: performances", [] { KeepPerformances(); });
-  timed("director: props", [] { KeepProps(); });
   timed("director: store", [] { KeepStore(); });
   timed("director: cast", [] { KeepCast(); });
   timed("director: outfits", [] { KeepOutfits(); });
@@ -7707,6 +7904,13 @@ void Tick(float seconds) {
   timed("director: scenes", [] { KeepScenes(); });
   timed("director: arms", [] { KeepArms(); });
   timed("director: standing", [] { KeepStanding(); });
+  timed("director: grips", [] { KeepGrips(); });
+  // After every Ready of the performances, the standings and the grips: a dictionary someone still plays is never let go
+  // here, however long the director's tick stood (the camera off, a recording).
+  performances::Tidy();
+  g_clips_late = !g_clip_missing ? 0 : g_clips_late ? g_clips_late : GetTickCount64();
+  g_clip_missing = false;
+  timed("director: props", [] { KeepProps(); });
   timed("director: vehicles", [] { KeepVehicles(); });
   timed("director: shops", [] { KeepShops(); });
   timed("director: wrecks", [] { KeepWrecks(); });
@@ -7802,18 +8006,39 @@ std::string FileNameOf(const std::string& path) {
   return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+// How long the game may draw nothing before a still or a video is given up: with little memory free Windows reads
+// the game back from disk for ten seconds and more (seen live), and what was made before that is still good.
+constexpr double kStallSeconds = 45.0;
+
+// A frame of the game's, read through such a stall: a read gives up after 3 s, and one stall ended a video at its 13th
+// frame (2026-12-22, a scene opened with 1 GB free). Nothing moves meanwhile, so the frame that comes is the one asked for.
+template <typename Read>
+bool ReadThroughAStall(Read&& read, std::string* why) {
+  while (!read()) {
+    if (*why != overlay::kNoFrameCame || !WaitForPresents(overlay::Get().presents, 1, kStallSeconds)) return false;
+    log::Line("export: the game drew nothing for a while; its frame is read again");
+  }
+  return true;
+}
+bool ReadFrame(overlay::Stats* stats, std::string* why, std::vector<uint8_t>* pixels) {
+  return ReadThroughAStall([&] { return overlay::Measure(stats, why, pixels, false); }, why);
+}
+bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t>* deep) {
+  return ReadThroughAStall([&] { return overlay::MeasureDeep(stats, why, deep); }, why);
+}
+
 // The camera held at `pose` for a view of an export made of several frames (core/render_samples.h).
 // The game's next frame at 16 bits a channel, passed over while the frame after it is brighter: a frame the game drew
 // without its bounced light, and the frames that take it back, are not taken (core/render_samples.h SteadyLight).
 // g_frames_passed counts the frames passed over, for the log.
 std::atomic<uint32_t> g_frames_passed{0};
 bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::string* why) {
-  if (!overlay::MeasureDeep(stats, why, deep)) return false;
+  if (!ReadFrameDeep(stats, why, deep)) return false;
   double level = FrameLevel(deep->data(), deep->size());
   overlay::Stats next_stats;
   std::vector<uint16_t> next;
   for (int tries = 0; tries < kSteadyTries; ++tries) {
-    if (!overlay::MeasureDeep(&next_stats, why, &next)) return false;
+    if (!ReadFrameDeep(&next_stats, why, &next)) return false;
     const double next_level = FrameLevel(next.data(), next.size());
     if (SteadyLight(level, next_level) || next_stats.width != stats->width || next_stats.height != stats->height) return true;
     deep->swap(next);
@@ -7828,10 +8053,6 @@ void ForcePose(const FlyPose& pose, float fov) {
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
   Force(pose.position, angles, fov);
 }
-
-// How long the game may draw nothing before a still or a video is given up: with little memory free Windows reads
-// the game back from disk for ten seconds and more (seen live), and what was made before that is still good.
-constexpr double kStallSeconds = 45.0;
 
 // Until the director has kept the film for `count` whole ticks from here (without a flight, until the game's script
 // thread has run as many), through a stall of kStallSeconds. A single wait that timed out in one took the still of the
@@ -8244,6 +8465,7 @@ struct VideoOut {
   bool opened = false;
   uint32_t width = 0, height = 0;   // as written
   std::string stem;                 // png: the frames' name before their number
+  std::unique_ptr<PreviewTaker> preview;   // what the scene's preview is made of
 };
 
 bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPlan& plan, const ExportSettings& settings,
@@ -8275,6 +8497,7 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
 }
 
 bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int index, std::string* error) {
+  if (out->preview && out->preview->Wants(index)) out->preview->Take(rgb, nullptr, out->width, out->height, stride);
   if (!out->png) {
     if (!out->mp4.Write(rgb, stride, error)) return false;
     if (out->audio.empty()) return true;
@@ -8308,6 +8531,7 @@ bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int ind
 }
 
 bool WriteVideoFrame16(VideoOut* out, const uint16_t* rgb, uint32_t stride, int index, std::string* error) {
+  if (out->preview && out->preview->Wants(index)) out->preview->Take(nullptr, rgb, out->width, out->height, stride);
   char number[16];
   std::snprintf(number, sizeof(number), "%06d", index + 1);
   return WritePng16File(std::filesystem::u8path(out->stem + number + ".png").wstring(), rgb, out->width, out->height, stride,
@@ -8330,6 +8554,141 @@ bool CloseVideoOut(VideoOut* out, const ExportPlan& plan, int written, double fi
   timing.Set("film_speed", json::Value::Number(speed));
   timing.Set("names", json::Value::String(std::filesystem::u8path(out->stem).filename().u8string() + "000001.png"));
   return ui::WriteText(out->path + "\\timing.json", json::Write(timing), error);
+}
+
+// --- the scenes' previews (core/scene_preview.h) ---
+
+ScenePreviews g_previews;            // those on disk
+std::mutex g_reel_mutex;
+PreviewReel g_reel;                      // the open film's, as it was last seen playing
+ImTextureID g_preview_texture = nullptr; // where the overlay shows the one the pointer is at
+ScenePreview g_video_preview;            // of the video made last; guarded by g_video_mutex
+std::string g_saved_unseen;              // a film saved before it ever played: one picture of it is wanted; by g_reel_mutex
+uint64_t g_saved_unseen_serial = 0;      // the open film it is of
+constexpr int kOnePicture = -1;          // that picture's slot
+
+// The stretch of the open film its video would be made of, all of it when none can be made, and its preview's gap.
+struct PreviewStretch {
+  int first = 0, last = 0, gap = 1;
+};
+PreviewStretch StretchOfTheFilm() {
+  static uint64_t serial = 0, revision = 0;
+  static int shot = -1;
+  static PreviewStretch known;
+  if (serial == g_doc->serial() && revision == g_doc->revision() && shot == g_doc->shot_index()) return known;
+  serial = g_doc->serial();
+  revision = g_doc->revision();
+  shot = g_doc->shot_index();
+  const Item* camera = CameraInUse();
+  ExportSettings settings;
+  TakeCaptureRange(g_doc->shot(), &settings);
+  const ExportPlan plan = PlanExport(settings, SourceOf(g_doc->film(), shot, camera ? camera->id : 0));
+  known.first = plan.ok ? plan.first : 0;
+  known.last = plan.ok ? plan.last : std::max(0, g_doc->shot().length - 1);
+  known.gap = PreviewGap(known.last - known.first + 1, std::max(1, g_doc->film().fps));
+  return known;
+}
+
+// On the presenting thread, some frames after PictureForPreview asked for it.
+void TakePictureForPreview(const overlay::ScrubCaptureMeta& meta, std::vector<uint8_t>&& raw, size_t row_pitch) {
+  const uint32_t width = meta.width / 2, height = meta.height / 2;
+  if (!width || !height || raw.size() < row_pitch * meta.height) return;
+  const bool ten = meta.dxgi_format == kDxgiFormatR10G10B10A2Unorm;
+  const bool blue_first = meta.dxgi_format == kDxgiFormatB8G8R8A8Unorm || meta.dxgi_format == kDxgiFormatB8G8R8A8UnormSrgb;
+  std::vector<uint8_t> small(static_cast<size_t>(width) * height * 4, 255);
+  const auto add = [&](const uint8_t* at, uint32_t* sum) {
+    uint32_t pixel;
+    std::memcpy(&pixel, at, 4);
+    for (int c = 0; c < 3; ++c) sum[c] += ten ? (pixel >> (10 * c) & 1023u) >> 2 : pixel >> (8 * (blue_first ? 2 - c : c)) & 255u;
+  };
+  for (uint32_t y = 0; y < height; ++y) {
+    const uint8_t* above = raw.data() + row_pitch * (2 * y);
+    uint8_t* to = small.data() + static_cast<size_t>(y) * width * 4;
+    for (uint32_t x = 0; x < width; ++x, above += 8, to += 4) {
+      uint32_t sum[3] = {2, 2, 2};
+      add(above, sum);
+      add(above + 4, sum);
+      add(above + row_pitch, sum);
+      add(above + row_pitch + 4, sum);
+      for (int c = 0; c < 3; ++c) to[c] = static_cast<uint8_t>(sum[c] / 4);
+    }
+  }
+  auto bc1 = std::make_shared<std::vector<uint8_t>>();
+  if (!EncodeBc1FromSurface(small.data(), static_cast<size_t>(width) * 4, width, height, kDxgiFormatR8G8B8A8Unorm, bc1.get())) return;
+  std::lock_guard<std::mutex> lock(g_reel_mutex);
+  if (meta.frame == kOnePicture) {
+    ScenePreview one;
+    one.width = width;
+    one.height = height;
+    one.frames.push_back(std::move(bc1));
+    // It may have come to a better one meanwhile: from its video, with the editor hidden all along.
+    if (!g_saved_unseen.empty() && meta.doc_serial == g_saved_unseen_serial && !ui::FileExists(PreviewPathOf(g_saved_unseen)))
+      g_previews.Put(g_saved_unseen, std::move(one));
+    g_saved_unseen.clear();
+    return;
+  }
+  g_reel.Take(meta.doc_serial, meta.camera_id, static_cast<int>(meta.pass_id), meta.frame, width, height, std::move(bc1));
+}
+
+// The open film was saved to `path`: with what was last seen of it, or with what its file had. g_mutex is held.
+void KeepPreview(const std::string& path, const std::string& before) {
+  const PreviewStretch stretch = StretchOfTheFilm();
+  ScenePreview seen;
+  {
+    std::lock_guard<std::mutex> lock(g_reel_mutex);
+    seen = g_reel.Of(g_doc->serial(), g_doc->shot_index(), stretch.first, stretch.last, std::max(1, g_doc->film().fps));
+  }
+  // A moment of it seen is less than all of it seen before.
+  const int whole = (stretch.last - stretch.first) / stretch.gap + 1;
+  const bool has = ui::FileExists(PreviewPathOf(path)), had = !before.empty() && ui::FileExists(PreviewPathOf(before));
+  if (!seen.frames.empty() && (static_cast<int>(seen.frames.size()) * 2 >= whole || !(has || had))) {
+    g_previews.Put(path, std::move(seen));
+  } else if (had) {
+    g_previews.Copy(before, path);
+  } else if (!has) {
+    std::lock_guard<std::mutex> lock(g_reel_mutex);
+    g_saved_unseen = path;
+    g_saved_unseen_serial = g_doc->serial();
+  }
+}
+
+// A video of the open film is whole: what it shows is the film's preview, there and then if the film is as its file
+// has it, else when it is saved. A queue's scene is seen to by MakeQueued.
+void KeepVideosPreview(const ExportPlan& plan, const PreviewTaker& taker) {
+  ScenePreview made = taker.Made();
+  if (made.frames.empty()) return;
+  if (g_queue_runs.load()) {
+    std::lock_guard<std::mutex> lock(g_video_mutex);
+    g_video_preview = std::move(made);
+    return;
+  }
+  FilmLock lock(g_mutex);
+  if (!g_doc) return;
+  {
+    std::lock_guard<std::mutex> reel(g_reel_mutex);
+    const PreviewStretch stretch = StretchOfTheFilm();
+    if (stretch.first == plan.first && stretch.last == plan.last) {
+      g_reel.Fill(g_doc->serial(), g_doc->shot_index(), plan.first, std::max(1, static_cast<int>(std::lround(taker.gap() * plan.step))), made);
+    }
+  }
+  if (!g_doc->dirty()) g_previews.Put(g_doc->file_path(), std::move(made));
+}
+
+ui::PreviewNow PreviewShown(const std::string& film, double since) {
+  ui::PreviewNow now;
+  std::shared_ptr<const ScenePreview> preview;
+  uint64_t id = 0;
+  const ScenePreviews::State state = g_previews.Find(film, &preview, &id);
+  now.state = state == ScenePreviews::State::Ready ? ui::PreviewNow::State::Ready
+              : state == ScenePreviews::State::Reading ? ui::PreviewNow::State::Reading
+                                                           : ui::PreviewNow::State::None;
+  if (!preview) return now;
+  const int frame = PreviewFrameAt(*preview, since);
+  overlay::SetRamPreviewFrame(preview->frames[static_cast<size_t>(frame)], preview->width, preview->height, id * 4096 + static_cast<uint64_t>(frame) + 1);
+  now.texture = g_preview_texture;
+  now.aspect = static_cast<float>(preview->width) / static_cast<float>(preview->height);
+  now.seconds = preview->seconds;
+  return now;
 }
 
 // File > Export video (core/export_settings.h): the film from its first frame to its last, a frame
@@ -8451,6 +8810,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   // A frame's time on the clock: longer where a ramp takes the film further on than the world can run in it.
   const auto share = [&](int i) { return std::max(frame_seconds, world_step(i) / kFastestWorld); };
   VideoOut out;
+  out.preview = std::make_unique<PreviewTaker>(plan.frames, plan.fps);
   out.png = settings.format != ExportFormat::Mp4;
   out.deep = settings.format == ExportFormat::Png16Sequence;
   out.path = path;
@@ -8705,7 +9065,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   if (!cancelled && error.empty()) {
     overlay::Stats stats;
     std::string why;
-    if (!overlay::Measure(&stats, &why, nullptr, false)) {
+    if (!ReadFrame(&stats, &why, nullptr)) {
       error = "the game's frame could not be read (" + why + ")";
     } else {
       picture_width = stats.width;
@@ -8973,7 +9333,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     std::vector<uint8_t> pixels;
     std::vector<uint16_t> deep;
     std::string why;
-    if (!(out.deep ? overlay::MeasureDeep(&stats, &why, &deep) : overlay::Measure(&stats, &why, &pixels, false))) {
+    if (!(out.deep ? ReadFrameDeep(&stats, &why, &deep) : ReadFrame(&stats, &why, &pixels))) {
       error = "the game's frame could not be read (" + why + ")";
       break;
     }
@@ -9093,13 +9453,14 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   const double took = std::chrono::duration<double>(Clock::now() - began).count();
   if (!error.empty()) {
     VideoDone(false, written > 0 ? "The " + what + " stopped at frame " + std::to_string(written) + " of " +
-                                       std::to_string(plan.frames) + ": " + error + ". What was written is in " + file + "."
+                                       std::to_string(plan.frames) + ": " + error + (g_queue_runs.load() ? "." : ". What was written is in " + file + ".")
                                  : "No video: " + error + ".");
   } else if (cancelled) {
     VideoDone(true, written > 0 ? "Stopped. The first " + std::to_string(written) + " of " + std::to_string(plan.frames) +
                                       " frames are in " + file + " " + where + "."
                                 : "Stopped before the first frame: no video.");
   } else {
+    KeepVideosPreview(plan, *out.preview);
     char text[240];
     std::snprintf(text, sizeof(text), " (%d frames, %ux%u, %d fps, %.1f s%s; it took %.0f s)", written, out.width, out.height,
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
@@ -9116,6 +9477,7 @@ bool StartVideo(const std::string& path, const ExportSettings& settings) {
   g_video.frame = 0;
   g_video.frames = 0;
   g_video.failed = false;   // the last video's outcome is not this one's (`video state` showed it while busy)
+  g_video.queued = g_queue_runs.load();
   g_video.note.clear();
   g_video_cancel.store(false);
   g_video_thread = std::thread([path, settings]() { WriteVideo(path, settings); });
@@ -9378,6 +9740,50 @@ void WatchThePass(const FrameArgs& args) {
   }
 }
 
+// The open film plays through its camera: now and then a small copy of the picture is kept, for its preview.
+ScrubCaptureRequest PictureForPreview(const FrameArgs& args) {
+  ScrubCaptureRequest want;
+  const auto ask = [&](int slot, int gap) {
+    // The game's own picture's shape; the window may stretch it (Vodka).
+    PreviewSize(static_cast<uint32_t>(std::lround(args.picture_aspect * 1000)), 1000, &want.width, &want.height);
+    want.width *= 2;   // made half as large by TakePictureForPreview: smoother than the card's own shrinking
+    want.height *= 2;
+    want.want = true;
+    want.doc_serial = g_doc->serial();
+    want.camera_id = g_doc->shot_index();
+    want.pass_id = static_cast<uint64_t>(gap);
+    want.frame = slot;
+  };
+  {
+    std::lock_guard<std::mutex> lock(g_reel_mutex);
+    if (g_saved_unseen_serial != g_doc->serial()) g_saved_unseen.clear();
+    if (!g_saved_unseen.empty()) {
+      ask(kOnePicture, 0);
+      return want;
+    }
+  }
+  // One that has none yet gets it from having been played, without being saved again.
+  static bool played = false;
+  if (g_doc->playing()) {
+    played = true;
+  } else if (played) {
+    played = false;
+    const std::string& file = g_doc->file_path();
+    if (!file.empty() && !g_queue_runs.load() && !ui::FileExists(PreviewPathOf(file))) KeepPreview(file, {});
+  }
+  if (!g_doc->playing() || !g_doc->looking_through() || args.recording || g_exporting.load() || g_still_running.load() || g_queue_runs.load()) return want;
+  const int frame = g_doc->playhead();
+  const PreviewStretch stretch = StretchOfTheFilm();
+  if (frame < stretch.first || frame > stretch.last || !CameraInUse()) return want;
+  int slot = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_reel_mutex);
+    if (!g_reel.Wants(g_doc->serial(), g_doc->shot_index(), frame, stretch.gap, &slot)) return want;
+  }
+  ask(slot, stretch.gap);
+  return want;
+}
+
 void EditorFrame(void* context) {
   const ui::Fonts& fonts = *static_cast<EditorFrameArgs*>(context)->fonts;
   const FrameArgs& args = *static_cast<EditorFrameArgs*>(context)->args;
@@ -9415,6 +9821,7 @@ void EditorFrame(void* context) {
   input.picture_aspect = args.picture_aspect;
   input.portraits = args.portraits;
   input.vehicle_previews = args.vehicle_previews;
+  g_preview_texture = args.ram_preview;
   if (std::isfinite(args.picture_aspect) && args.picture_aspect > 0.1f) g_picture_aspect = args.picture_aspect;
   input.connected = true;
   input.recording = args.recording;
@@ -9443,7 +9850,7 @@ void EditorFrame(void* context) {
     *nowhere = 1;
   }
   g_ui->Frame(input);
-  if (args.scrub_capture) *args.scrub_capture = ScrubCaptureRequest{};
+  if (args.scrub_capture) *args.scrub_capture = PictureForPreview(args);
   g_typing.store(g_ui->typing() || ImGui::GetIO().WantTextInput);
   if (g_ui->scrubbing()) g_scrubbed_at.store(GetTickCount64(), std::memory_order_relaxed);
   const Rect& monitor = g_ui->monitor();
@@ -9734,9 +10141,505 @@ void KeepFilm() {
 // the writing of the kept one. Passed over in a frame the film is busy.
 void FilmFilesStep(float) {
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
-  if (!lock.owns_lock() || !g_doc || g_files_off) return;
+  if (!lock.owns_lock() || !g_doc || g_files_off || g_queue_runs.load()) return;   // the queue's scenes are not the person's film
   CarryFilmLater();
   KeepFilm();
+}
+
+// --- the render queue (core/render_queue.h) ---------------------------------------------------------
+//
+// Documents\GTA6 Director\Render Queue: queue.json, and each scene's film as it was added, "<id>.gta6film". The run has
+// a thread of its own: it opens a scene, waits until everyone in it is there and dressed, has WriteVideo make the
+// video, and goes on with the next. The person's film is put aside for that long, unsaved changes and all.
+
+std::mutex g_queue_mutex;   // taken last: no other lock is asked for while it is held
+RenderQueue g_queue;
+bool g_queue_read = false;
+ui::QueueNow g_queue_now;   // but for the queue itself
+std::shared_ptr<const ui::QueueNow> g_queue_shown;
+std::thread g_queue_thread;
+
+std::string QueueListPath() {
+  const std::string folder = ui::QueueFolder();
+  return folder.empty() ? folder : folder + "\\queue.json";
+}
+std::string QueuedFilmPath(int id) { return ui::QueueFolder() + "\\" + std::to_string(id) + ui::kFilmExtension; }
+
+// With g_queue_mutex held: the list as the disk has it, once.
+void ReadQueueLocked() {
+  if (g_queue_read) return;
+  g_queue_read = true;
+  const std::string path = QueueListPath();
+  std::string text, error;
+  if (path.empty() || !ui::FileExists(path)) return;
+  if (!ui::ReadText(path, &text, &error) || !g_queue.Read(text, &error)) log::Line("queue: its list could not be read: %s", error.c_str());
+}
+
+// With g_queue_mutex held, after a change: on disk, and shown.
+void QueueChangedLocked(bool written = true) {
+  auto now = std::make_shared<ui::QueueNow>(g_queue_now);
+  now->queue = g_queue;
+  g_queue_shown = std::move(now);
+  std::string error;
+  const std::string path = written ? QueueListPath() : std::string();
+  if (written && (path.empty() || !ui::WriteText(path, g_queue.Text(), &error))) log::Line("queue: its list was not written: %s", error.c_str());
+}
+
+std::shared_ptr<const ui::QueueNow> QueueShown() {
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  if (!g_queue_read || !g_queue_shown) {
+    ReadQueueLocked();
+    QueueChangedLocked(false);
+  }
+  return g_queue_shown;
+}
+
+// Puts a film into the queue, through one camera of one of its shots. Its id there, 0 with the reason for none.
+int AddToQueue(const Film& film, const std::string& source, uint64_t document, int shot, int camera, ExportSettings settings,
+                std::string* name, bool* again, std::string* error) {
+  if (settings.folder.empty()) settings.folder = ui::VideosFolder();
+  if (settings.folder.empty() || ui::QueueFolder().empty()) {
+    *error = "Windows did not say where Documents is";
+    return 0;
+  }
+  const ExportPlan plan = PlanExport(settings, SourceOf(film, shot, camera));
+  if (!plan.ok) {
+    *error = plan.problem;
+    if (!error->empty() && error->back() == '.') error->pop_back();
+    return 0;
+  }
+  RenderJob job;
+  job.name = RenderNameOf(film, shot, camera, source);
+  job.source = source;
+  job.document = document;
+  job.shot = shot;
+  job.camera = camera;
+  job.added = NowSeconds();
+  job.settings = std::move(settings);
+  const std::string text = FilmToText(film);
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  ReadQueueLocked();
+  const RenderQueue before = g_queue;
+  const int id = g_queue.Add(std::move(job), again);
+  if (!ui::WriteText(QueuedFilmPath(id), text, error)) {
+    g_queue = before;
+    return 0;
+  }
+  *name = g_queue.Find(id)->name;
+  QueueChangedLocked();
+  log::Line("queue: %s %s (%s)", name->c_str(), *again ? "is there already and has this version now" : "added", RenderQueueSummary(g_queue).c_str());
+  return id;
+}
+
+// The world as it is now, where the film does not say: the queue makes it later, after others that change it.
+void FillTheFilmsWorld(FilmWorld* world) {
+  if (world->hour < 0) world->hour = g_hour_wish >= 0 ? g_hour_wish : g_hour;
+  if (world->clock_runs < 0) world->clock_runs = g_clock_runs ? 1 : 0;
+  if (world->wetness < 0) world->wetness = g_wetness;
+  if (world->people < 0) world->people = population::Get().held ? 0 : 1;
+  if (!world->weather.empty() && world->weather != kOwnWeather) return;
+  for (const WeatherKind& kind : kWeatherKinds) {
+    if (g_weather >= 0 ? &kind == &kWeatherKinds[g_weather] : Joaat(kind.id) == g_weather_seen) world->weather = kind.id;
+  }
+}
+
+// The open film, from the editor's frame or a command: g_mutex is held.
+bool QueueOpenFilmLocked(ExportSettings settings, std::string* said) {
+  if (!g_doc) return false;
+  const Item* camera = CameraInUse();
+  Film film = g_doc->film();
+  film.look = LookPageNow();
+  FillTheFilmsWorld(&film.world);
+  std::string name, error;
+  bool again = false;
+  const int id = AddToQueue(film, g_doc->file_path(), g_doc->serial(), g_doc->shot_index(), camera ? camera->id : 0, settings, &name, &again, &error);
+  if (!id) {
+    *said = "Not added to the render queue: " + error + ".";
+    return false;
+  }
+  KeepPreview(QueuedFilmPath(id), g_doc->file_path());
+  const int waiting = QueueShown()->queue.Count(RenderState::Waiting);
+  *said = again ? name + " is in the render queue: it has this version now."
+                : name + " is in the render queue, " + (waiting == 1 ? "the only one waiting." : std::to_string(waiting) + " waiting.");
+  return true;
+}
+
+bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) {
+  int added = 0, updated = 0;
+  std::string problem;
+  for (const std::string& path : paths) {
+    std::string text, error, name;
+    Film film;
+    bool again = false, ok = ui::ReadText(path, &text, &error) && FilmFromText(text, &film, &error);
+    if (ok) {
+      ExportSettings own = settings;
+      TakeCaptureRange(film.shots.front(), &own);
+      const Item* camera = ViewCamera(film.shots.front(), 0);
+      ok = AddToQueue(film, path, 0, 0, camera ? camera->id : 0, own, &name, &again, &error) != 0;
+    }
+    if (ok) ++(again ? updated : added);
+    else if (problem.empty()) problem = std::filesystem::u8path(path).stem().u8string() + ": " + error;
+  }
+  const int not_added = static_cast<int>(paths.size()) - added - updated;
+  *said = added || !updated ? std::to_string(added) + (added == 1 ? " film" : " films") + " added to the render queue" : std::string();
+  if (updated) *said += (said->empty() ? "" : ", ") + std::to_string(updated) + " brought up to date";
+  if (not_added) *said += ", " + std::to_string(not_added) + " not (" + problem + ")";
+  *said += ".";
+  return added + updated > 0;
+}
+
+// What the director has of its own, beside the film: a scene without a word about it is made with what was there when
+// the queue began, and the person has it back afterwards.
+struct OwnSession {
+  float hour = 0, wetness = 0;
+  bool clock_runs = true, people_held = false;
+  int weather = -1;
+  Grade grade;
+};
+OwnSession SessionNow() {
+  return {g_hour_wish >= 0 ? g_hour_wish : g_hour, g_wetness, g_clock_runs, population::Get().held, g_weather, g_grade};
+}
+void SessionBack(const OwnSession& own) {
+  g_hour_wish = own.hour;
+  g_wetness = own.wetness;
+  g_clock_runs = own.clock_runs;
+  g_weather = own.weather;
+  g_grade = g_grade_now = own.grade;
+  if (population::Get().held != own.people_held) population::Hold(own.people_held);
+}
+
+// The person's film while the queue has the director: whole, with its undo steps. Guarded by g_mutex.
+struct PutAside {
+  std::unique_ptr<Document> doc;
+  OwnSession own;
+  FreePose camera;
+};
+PutAside g_aside;
+
+// Something of the open scene is still on its way, in words; empty when everything is there. With g_mutex held.
+std::string SceneWaitsFor() {
+  if (g_scene_serial != g_doc->serial()) return "the scene";
+  int missing = 0, dressing = 0;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty() || g_failed.count(item.id)) continue;
+    const auto lease = g_leases.find(item.id);
+    actors::Actor actor;
+    if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
+      ++missing;
+      continue;
+    }
+    const DressKeep& keep = lease->second.dressed;
+    const bool look = item.outfit > 0 && lease->second.outfits != 0 &&
+                      (lease->second.outfit_told != std::min(item.outfit, lease->second.outfits) || looks::Of(actor.ped).busy);
+    if (look || (g_wardrobe && Dresses(item, keep) && !keep.done && !keep.gave_up)) ++dressing;
+  }
+  if (missing) return missing == 1 ? "1 person" : std::to_string(missing) + " people";
+  if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
+  return SomeoneToCome() ? "its vehicles and clips" : "";
+}
+
+void QueueStep(const std::string& step) {
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  if (g_queue_now.step == step) return;
+  g_queue_now.step = step;
+  QueueChangedLocked(false);
+}
+
+bool VideoBusy() {
+  std::lock_guard<std::mutex> lock(g_video_mutex);
+  return g_video.busy;
+}
+
+constexpr double kSceneWaitsMost = 240.0;   // seconds for its people and vehicles: then it is made with those there are
+constexpr double kSceneCalm = 2.0;          // seconds everything has been there
+
+// Whether the film in that file is this one, but for the world and the look the queue wrote into it.
+bool SameSceneAsFile(const Film& film, const std::string& path) {
+  std::string text, error;
+  Film saved;
+  if (path.empty() || !ui::ReadText(path, &text, &error) || !FilmFromText(text, &saved, &error)) return false;
+  saved.world = film.world;
+  saved.look = film.look;
+  return FilmToText(saved) == FilmToText(film);
+}
+
+// Makes one scene of the queue: false with a reason, or `stopped` when the person ended it or the camera went off.
+// `begun`: it came as far as its video.
+bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bool* stopped, bool* begun) {
+  const std::string kept = QueuedFilmPath(job.id);
+  const bool saved_since = !job.source.empty() && SavedSince(job, ui::FileWritten(job.source));
+  std::string text, error;
+  Film film;
+  ExportSettings settings = job.settings;
+  // The film's own file, if it was saved again since; else, or if that cannot be read any more, the film as added.
+  if (saved_since && ui::ReadText(job.source, &text, &error) && FilmFromText(text, &film, &error) &&
+      job.shot < static_cast<int>(film.shots.size())) {
+    if (job.settings.range != ExportRange::CameraKeys || film.shots[static_cast<size_t>(job.shot)].capture_in >= 0)
+      TakeCaptureRange(film.shots[static_cast<size_t>(job.shot)], &settings);
+    log::Line("queue: %s was saved after it was added: made as saved", job.name.c_str());
+  } else if (!ui::ReadText(kept, &text, &error) || !FilmFromText(text, &film, &error)) {
+    *note = "its film could not be read: " + error;
+    return false;
+  }
+  // What is made shows what the film's own file has too, if that is this scene.
+  const bool as_saved = SameSceneAsFile(film, job.source);
+  const ExportPlan plan = PlanExport(settings, SourceOf(film, job.shot, job.camera));
+  if (!plan.ok) {
+    *note = plan.problem;
+    return false;
+  }
+  {
+    FilmLock lock(g_mutex);
+    if (!g_ui || !fly::Get().flying) {
+      *stopped = true;
+      *note = "the director's camera is off";
+      return false;
+    }
+    SessionBack(g_aside.own);
+    g_ui->ShowFilm(std::move(film), job.source);
+    g_doc->SelectShot(job.shot);
+    if (const Item* camera = ViewCamera(g_doc->shot(), job.camera)) g_doc->Select(camera->id);
+    g_doc->SetPlayhead(plan.first);
+    g_doc->SetLookingThrough(true);
+    Apply(false);
+  }
+  using Clock = std::chrono::steady_clock;
+  const auto began = Clock::now();
+  auto calm = began;
+  std::string waits;
+  while (!g_queue_stop.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (!fly::Get().flying) {
+      *stopped = true;
+      *note = "the director's camera is off";
+      return false;
+    }
+    {
+      FilmLock lock(g_mutex);
+      waits = SceneWaitsFor();
+    }
+    const auto now = Clock::now();
+    if (!waits.empty()) calm = now;
+    QueueStep("Waiting for " + (waits.empty() ? std::string("the scene to settle") : waits));
+    if (waits.empty() && std::chrono::duration<double>(now - calm).count() >= kSceneCalm) break;
+    if (std::chrono::duration<double>(now - began).count() >= kSceneWaitsMost) break;
+  }
+  if (g_queue_stop.load()) {
+    *stopped = true;
+    return false;
+  }
+  log::Line("queue: %s is there after %.1f s%s%s", job.name.c_str(), std::chrono::duration<double>(Clock::now() - began).count(),
+            waits.empty() ? "" : " but for ", waits.c_str());
+  // Written beside its place, so that an earlier one is there until this one is whole.
+  const std::string target = RenderTarget(job);
+  const bool mp4 = settings.format == ExportFormat::Mp4;
+  const std::string making = settings.folder + "\\" + job.name + " (being made)" + (mp4 ? ".mp4" : "");
+  std::error_code code;
+  std::filesystem::create_directories(std::filesystem::u8path(settings.folder), code);
+  std::filesystem::remove_all(std::filesystem::u8path(making), code);
+  QueueStep(std::string());
+  if (!StartVideo(making, settings)) {
+    *note = "another video is being made";
+    return false;
+  }
+  *begun = true;
+  while (VideoBusy()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  ui::VideoNow made;
+  ScenePreview seen;
+  {
+    std::lock_guard<std::mutex> lock(g_video_mutex);
+    made = g_video;
+    seen = std::move(g_video_preview);
+    g_video_preview = {};
+  }
+  if (g_video_cancel.load() || !fly::Get().flying) *stopped = true;
+  if (*stopped || made.failed) {
+    std::filesystem::remove_all(std::filesystem::u8path(making), code);
+    *note = *stopped ? std::string() : made.note;
+    return false;
+  }
+  const std::time_t seconds = std::time(nullptr);
+  std::tm now = {};
+  localtime_s(&now, &seconds);
+  char stamp[32];
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
+  if (!PutRendered(making, target, stamp, output, note)) return false;
+  if (as_saved) g_previews.Put(job.source, seen);
+  g_previews.Put(kept, std::move(seen));
+  char what[160];
+  std::snprintf(what, sizeof(what), "%d frames, %.1f s of video", made.frames, static_cast<double>(made.frames) / std::max(1, plan.fps));
+  *note = what;
+  if (!SamePath(*output, target)) *note += "; the earlier one is open in another program, so this is " + FileNameOf(*output);
+  if (!waits.empty()) *note += "; made without " + waits;
+  return true;
+}
+
+void RunQueue() {
+  using Clock = std::chrono::steady_clock;
+  int made = 0, failed = 0, number = 0;
+  bool stopped = false;
+  std::string why;
+  while (!stopped && !g_queue_stop.load()) {
+    RenderJob job;
+    {
+      std::lock_guard<std::mutex> lock(g_queue_mutex);
+      const int id = g_queue.Next();
+      if (!id) break;
+      g_queue.Start(id);
+      job = *g_queue.Find(id);
+      g_queue_now.id = id;
+      g_queue_now.number = ++number;
+      g_queue_now.of = number + g_queue.Count(RenderState::Waiting);
+      g_queue_now.step = "Opening the scene";
+      QueueChangedLocked();
+    }
+    const auto began = Clock::now();
+    std::string note, output;
+    bool begun = false;
+    bool ok = MakeQueued(job, &note, &output, &stopped, &begun);
+    if (!ok && begun && !stopped) {   // what went wrong while it was made may not again, and nobody is there to try
+      log::Line("queue: %s is tried again: %s", job.name.c_str(), note.c_str());
+      ok = MakeQueued(job, &note, &output, &stopped, &begun);
+    }
+    const double took = std::chrono::duration<double>(Clock::now() - began).count();
+    {
+      std::lock_guard<std::mutex> lock(g_queue_mutex);
+      if (stopped) {
+        g_queue.Wait(job.id, "Stopped before it was done.");
+        why = note;
+      } else {
+        g_queue.Finish(job.id, ok, note, output, took);
+        ++(ok ? made : failed);
+      }
+      QueueChangedLocked();
+    }
+    log::Line("queue: %s: %s (%s; %.0f s)", job.name.c_str(), stopped ? "stopped" : ok ? "made" : "not made", note.c_str(), took);
+  }
+  {
+    FilmLock lock(g_mutex);
+    if (g_doc) g_doc->Stop();
+    if (g_aside.doc) {
+      *g_doc = std::move(*g_aside.doc);
+      g_aside.doc.reset();
+      SessionBack(g_aside.own);
+      g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
+      g_placed_time = -1;
+      Apply(false);
+      if (g_aside.camera.kept && fly::Get().flying) {
+        fly::Place(g_aside.camera.position, g_aside.camera.angles, g_aside.camera.fov);
+        StreamAroundLocked(g_aside.camera.position);
+      }
+    }
+  }
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  const int waiting = g_queue.Count(RenderState::Waiting);
+  std::string note = made == 1 ? "1 video made" : std::to_string(made) + " videos made";
+  if (failed) note += ", " + std::to_string(failed) + " not: the render queue says why";
+  if (stopped || g_queue_stop.load()) note = "The render queue stopped" + (why.empty() ? std::string() : " (" + why + ")") + ": " + note + ", " + std::to_string(waiting) + " still waiting";
+  g_queue_now.running = false;
+  g_queue_now.id = g_queue_now.number = g_queue_now.of = 0;
+  g_queue_now.step.clear();
+  g_queue_now.failed = failed > 0;
+  g_queue_now.note = note + ".";
+  ++g_queue_now.runs;
+  g_queue_runs.store(false);
+  QueueChangedLocked();
+  log::Line("queue: %s", g_queue_now.note.c_str());
+}
+
+// With g_mutex held (the editor's frame, or a command): the person's film is put aside, and the run begins.
+bool StartQueueLocked(std::string* error) {
+  if (g_queue_runs.load()) {
+    *error = "the render queue runs already";
+    return false;
+  }
+  if (!QueueShown()->queue.Next()) {
+    *error = "nothing waits in the render queue";
+    return false;
+  }
+  if (!g_doc || !g_ui || !fly::Get().flying) {
+    *error = "the director's camera is off";
+    return false;
+  }
+  if (g_taking || g_exporting.load() || g_still_running.load() || VideoBusy()) {
+    *error = g_taking ? "a take is being recorded" : "a still or a video is being made";
+    return false;
+  }
+  if (g_queue_thread.joinable()) g_queue_thread.join();   // the last run, which is over
+  // The film goes to disk first, as after each change (KeepFilm, which rests meanwhile): should the game crash in the
+  // middle of the queue, it is this one that comes back.
+  g_doc->Stop();
+  if (g_kept_thread.joinable()) g_kept_thread.join();
+  std::string why;
+  if (const std::string path = KeptPath(); !path.empty() && FilmWorthCarrying(g_doc->film()) &&
+      !ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc)), &why)) {
+    log::Line("film: not kept on disk before the queue: %s", why.c_str());
+  }
+  g_aside.own = SessionNow();
+  const fly::State view = fly::Get();
+  g_aside.camera.kept = true;
+  std::copy_n(view.position, 3, g_aside.camera.position);
+  g_aside.camera.angles[0] = view.yaw;
+  g_aside.camera.angles[1] = view.pitch;
+  g_aside.camera.angles[2] = view.roll;
+  g_aside.camera.fov = view.fov;
+  g_aside.doc = std::make_unique<Document>(std::move(*g_doc));
+  *g_doc = Document(GameFilm());
+  g_queue_stop.store(false);
+  g_queue_runs.store(true);
+  {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    g_queue_now.running = true;
+    g_queue_now.note.clear();
+    g_queue_now.failed = false;
+    g_queue_now.step = "Opening the scene";
+    QueueChangedLocked(false);
+  }
+  g_queue_thread = std::thread(&RunQueue);
+  return true;
+}
+
+bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
+  using ui::QueueAct;
+  if (act == QueueAct::Run) return StartQueueLocked(error);
+  if (act == QueueAct::Stop) {
+    if (!g_queue_runs.load()) return false;
+    g_queue_stop.store(true);
+    g_video_cancel.store(true);
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  ReadQueueLocked();
+  std::vector<int> before;
+  for (const RenderJob& job : g_queue.jobs()) before.push_back(job.id);
+  bool done = false;
+  switch (act) {
+    case QueueAct::Remove: done = g_queue.Remove(id); break;
+    case QueueAct::Up: done = g_queue.Move(id, -1); break;
+    case QueueAct::Down: done = g_queue.Move(id, 1); break;
+    case QueueAct::Again: done = g_queue.Again(id); break;
+    case QueueAct::ClearDone: done = g_queue.ClearDone() > 0; break;
+    default: break;
+  }
+  if (!done) {
+    if (error) *error = "nothing of the render queue changed";
+    return false;
+  }
+  std::error_code code;
+  for (const int one : before) {
+    if (g_queue.Find(one)) continue;
+    std::filesystem::remove(std::filesystem::u8path(QueuedFilmPath(one)), code);
+    g_previews.Remove(QueuedFilmPath(one));
+  }
+  QueueChangedLocked();
+  return true;
+}
+
+// The plugin leaves: the scene being made stops and waits again, and the person's film is the film.
+void StopQueue() {
+  g_queue_stop.store(true);
+  if (g_queue_runs.load()) g_video_cancel.store(true);
+  if (g_queue_thread.joinable()) g_queue_thread.join();
 }
 
 // The question stands while the take is the film's last step: an edit after it, an undo of it, another
@@ -9821,6 +10724,7 @@ void Init() {
     log::Line("folder picker: %s, keyboard messages %s", opening ? "opened" : "closed", fly::KeyMessages() ? "on" : "off");
   };
   fly::SetTick(&Tick);
+  overlay::SetScrubCaptureCallback(&TakePictureForPreview);
   script_tick::AddFrame(&AnswerRays, "rays");
   script_tick::AddFrame(&FilmFilesStep, "film files");
   script_tick::AddFrame(&TakeOutLeftBehind, "left behind");
@@ -9846,7 +10750,10 @@ void LeaveBehind(const std::vector<LeftEntity>& left) {
 }
 
 void Shutdown() {
+  StopQueue();
   StopExports();
+  overlay::SetScrubCaptureCallback(nullptr);
+  g_previews.Stop();
   // The game gets its clock, its weather and the world's speed back: the plugin leaves nothing held. Waited for
   // as long as the people and vehicles are: a notice standing the scripts is answered in some 4 s.
   std::string ignored;
@@ -9900,7 +10807,31 @@ bool ExportVideo(const std::string& path, const ExportSettings& settings, std::s
 }
 
 ui::VideoNow VideoState() { return g_host.VideoState(); }
-void CancelVideo() { g_video_cancel.store(true); }
+void CancelVideo() { g_host.CancelVideo(); }
+
+std::shared_ptr<const ui::QueueNow> Queue() { return QueueShown(); }
+bool QueueOpenFilm(const ExportSettings& settings, std::string* said) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  if (g_queue_runs.load()) {
+    *said = "The render queue is at work: the film open is its own.";
+    return false;
+  }
+  ExportSettings own = settings;
+  TakeCaptureRange(g_doc->shot(), &own);
+  return QueueOpenFilmLocked(own, said);
+}
+bool QueueFilms(const std::vector<std::string>& names, const ExportSettings& settings, std::string* said) {
+  std::vector<std::string> paths;
+  for (const std::string& name : names) paths.push_back(ui::FilmsFolder() + "\\" + name + ui::kFilmExtension);
+  return QueueFilmFiles(paths, settings, said);
+}
+bool QueueDo(ui::QueueAct act, int id, std::string* error) {
+  if (act != ui::QueueAct::Run) return QueueDoNow(act, id, error);
+  FilmLock lock(g_mutex);
+  Ensure();
+  return StartQueueLocked(error);
+}
 void VideoBySteps(bool on) { g_video_steps.store(on); }
 bool VideoBySteps() { return g_video_steps.load(); }
 
@@ -10936,6 +11867,7 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"contrast", Knob::LookContrast},
     {"saturation", Knob::LookSaturation},
     {"temperature", Knob::LookTemperature},
+    {"shadow-tint", Knob::LookShadowTint}, {"highlight-tint", Knob::LookHighlightTint}, {"matte", Knob::LookMatte},
     {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
     {"fisheye", Knob::LookFisheye},
 };
@@ -11155,6 +12087,7 @@ bool SaveSceneCopy(const std::string& name, std::string* path, std::string* erro
   Film film = g_doc->film();
   film.title = name;
   if (!ui::WriteText(*path, FilmToText(film), error)) return false;
+  KeepPreview(*path, g_doc->file_path());
   g_copied_serial = g_doc->serial();
   g_copied_revision = g_doc->revision();
   return true;
@@ -11200,6 +12133,7 @@ bool OpenScene(const std::string& name, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
   if (!g_ui) { *error = "the editor has not been drawn yet"; return false; }
+  if (g_queue_runs.load()) { *error = "the render queue is at work"; return false; }
   if (g_exporting.load() || g_still_running.load()) { *error = "a still or a video is being made"; return false; }
   if (g_taking) { *error = "a take is being recorded"; return false; }   // it goes into the film that is open when it ends
   const std::string path = ui::FilmsFolder() + "\\" + name + ".gta6film";

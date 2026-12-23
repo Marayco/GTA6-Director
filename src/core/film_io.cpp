@@ -16,6 +16,7 @@
 #include "core/own_light.h"
 #include "core/ride.h"
 #include "core/walk_plan.h"
+#include "core/weather_kinds.h"
 
 namespace gta6d {
 namespace {
@@ -1112,6 +1113,47 @@ void ReadItem(const Value& object, Item* item) {
   item->hud = BoolField(object, "hud", defaults.hud);
 }
 
+// The world the film is set up in: only what was set of it is in the file, and anything it does not say, or that no
+// world has, is not set.
+FilmWorld ReadWorld(const Value& object) {
+  FilmWorld world;
+  const float hour = FloatField(object, "hour", -1.0f);
+  if (hour >= 0.0f && hour <= 24.0f) world.hour = std::min(hour, 23.999f);
+  if (object.Find("clock_runs")) world.clock_runs = BoolField(object, "clock_runs", true) ? 1 : 0;
+  const std::string weather = TextField(object, "weather");
+  if (weather == kOwnWeather || WeatherKindOf(weather) >= 0) world.weather = weather;
+  const float wetness = FloatField(object, "wetness", -1.0f);
+  if (wetness >= 0.0f) world.wetness = std::min(wetness, 1.0f);
+  if (object.Find("people")) world.people = BoolField(object, "people", true) ? 1 : 0;
+  return world;
+}
+
+Value WorldValue(const FilmWorld& world) {
+  Value out = Value::Object();
+  if (world.hour >= 0) out.Set("hour", Value::Number(world.hour));
+  if (world.clock_runs >= 0) out.Set("clock_runs", Value::Bool(world.clock_runs != 0));
+  if (!world.weather.empty()) out.Set("weather", Value::String(world.weather));
+  if (world.wetness >= 0) out.Set("wetness", Value::Number(world.wetness));
+  if (world.people >= 0) out.Set("people", Value::Bool(world.people != 0));
+  return out;
+}
+
+// The Look page's values, by name. A name no page has is kept: a later director's own.
+FilmLook ReadLook(const Value& object) {
+  FilmLook look;
+  look.kept = true;
+  for (const auto& [name, value] : object.members()) {
+    if (value.is_number() && !name.empty() && look.set.size() < 64) look.set[name] = static_cast<float>(value.as_number());
+  }
+  return look;
+}
+
+Value LookPageValue(const FilmLook& look) {
+  Value out = Value::Object();
+  for (const auto& [name, value] : look.set) out.Set(name, Value::Number(value));
+  return out;
+}
+
 // Ids are how the editor tells shots and items apart, so each must be positive and the film's
 // only one. The first to have an id keeps it; the others, in the order they come, get new ones
 // above the largest in the file, or, once those would run past the largest int, the lowest free.
@@ -1239,6 +1281,8 @@ std::string FilmToText(const Film& film, const std::string* recovery_file) {
   root.Set("title", Value::String(film.title));
   if (recovery_file) root.Set("recovery_file", Value::String(*recovery_file));
   root.Set("fps", Value::Number(film.fps));
+  if (!film.world.empty()) root.Set("world", WorldValue(film.world));
+  if (film.look.kept) root.Set("look", LookPageValue(film.look));
   Value shots = Value::Array();
   for (const Shot& shot : film.shots) shots.Push(ShotValue(shot));
   root.Set("shots", std::move(shots));
@@ -1265,6 +1309,8 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     *recovery_file = root.Find("recovery_file") ? TextField(root, "recovery_file") : result.title + ".gta6film";
   }
   result.fps = std::clamp(IntField(root, "fps", kDefaultFps), 1, kMostFps);
+  if (const Value* world = root.Find("world"); world && world->is_object()) result.world = ReadWorld(*world);
+  if (const Value* look = root.Find("look"); look && look->is_object()) result.look = ReadLook(*look);
   for (size_t s = 0; s < shot_values.size(); ++s) {
     const Value& shot_value = shot_values[s];
     const std::string where = "shot " + std::to_string(s + 1);

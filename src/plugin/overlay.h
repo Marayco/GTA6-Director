@@ -156,11 +156,15 @@ void Took(Cost cost, int64_t since);
 // The flight's tick found the director's lock taken and left its time to the next tick.
 void TickSkipped();
 
+// What Measure and MeasureDeep say when the game drew nothing in the time they wait: a stall, which may pass.
+inline constexpr char kNoFrameCame[] = "no frame was presented within 3 s";
+
 // Measures the next frame the host presents. Puts the detour in if it is not yet; waits up
 // to 3 s for a frame. Not to be called on the presenting thread. With `pixels`, the frame's
 // pixels come back too (8 bits a channel: red, green, blue, rows top to bottom); with
 // `with_editor`, the frame is taken after the editor has been drawn into it (when it is up).
-bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr, bool with_editor = false);
+// `plain`: the frame as the game drew it, that one without the film's look.
+bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr, bool with_editor = false, bool plain = false);
 // The same with the game's frame at 16 bits a channel (red, green, blue, rows top to bottom): its
 // own 10 bits each, widened (core/export_settings.h Widen10), none rounded away. For a still or a
 // video's frames at their best.

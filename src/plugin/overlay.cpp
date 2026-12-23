@@ -244,6 +244,7 @@ int g_measure_phase = 0;
 Stats g_measure;
 std::string g_measure_error;
 std::atomic<bool> g_measure_wanted{false};
+std::atomic<bool> g_measure_plain{false};   // the game's own frame, without the look: the notices' watch
 // With a measurement, asked for by `frame save`: the frame's pixels too (8 bits a channel,
 // red, green, blue, rows top to bottom), and whether the frame is taken after the editor has
 // been drawn over the game's picture rather than before.
@@ -965,7 +966,7 @@ bool EnsureGradeRoot(Renderer& r) {
   range.NumDescriptors = 3;
   D3D12_ROOT_PARAMETER parameters[4] = {};
   parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 28);
+  parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 32);
   parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   parameters[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -1147,7 +1148,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
   const bool timed = EnsureStamps(r);
   if (timed) r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
-  float k[kGradeFloats + 28] = {};
+  float k[kGradeFloats + 32] = {};
   // The grain moves with each frame; in a video with its pictures, the same in each making of it.
   const unsigned grain = export_time >= 0 ? static_cast<unsigned>(std::llround(export_time * 1000.0)) : r.grade_frame;
   ++r.grade_frame;
@@ -1157,6 +1158,9 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   k[kGradeFloats + 9] = grade.contrast;
   k[kGradeFloats + 10] = grade.saturation;
   k[kGradeFloats + 11] = grade.temperature;
+  k[kGradeFloats + 28] = std::clamp(grade.shadow_tint, -1.0f, 1.0f);
+  k[kGradeFloats + 29] = std::clamp(grade.highlight_tint, -1.0f, 1.0f);
+  k[kGradeFloats + 30] = std::clamp(grade.matte, 0.0f, 1.0f);
   k[15] = static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
   k[kGradeFloats] = portrait ? 1.0f : 0.0f;
   const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
@@ -1248,7 +1252,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   }
   depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 28, k, 0);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 32, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
@@ -2413,8 +2417,9 @@ bool DrawFrame(IDXGISwapChain* swap) {
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
-  if (g_grade_active.load(std::memory_order_acquire) ||
-      (scene_depth::requested.load() && scene_depth::Available())) {
+  const bool plain = g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire);
+  if (!plain && (g_grade_active.load(std::memory_order_acquire) ||
+                 (scene_depth::requested.load() && scene_depth::Available()))) {
     Grade grade;
     std::vector<SmokeSprite> smoke;
     Trails trails;
@@ -2458,7 +2463,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
-  const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load());
+  const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load()) &&
+                       plain == g_measure_plain.load(std::memory_order_acquire);
   const bool after_editor =
       measure && g_measure_editor.load(std::memory_order_acquire) && g_visible.load(std::memory_order_acquire);
   if (measure && g_measure_depth.load()) {
@@ -2938,7 +2944,7 @@ bool AwaitMeasure(std::unique_lock<std::mutex>& lock, Done done) {
 }
 
 bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool depth,
-                 std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr) {
+                 std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr, bool plain = false) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_hooked.load()) {
@@ -2963,6 +2969,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   g_measure_keep.store(pixels != nullptr, std::memory_order_release);
   g_measure_deep.store(deep != nullptr, std::memory_order_release);
   g_measure_editor.store(with_editor, std::memory_order_release);
+  g_measure_plain.store(plain, std::memory_order_release);
   // During a seek an older command list can still be queued for presentation.
   if (depth) scene_depth::measure_after.store(PresentCount() + 1);
   g_measure_depth.store(depth, std::memory_order_release);
@@ -2973,7 +2980,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   g_measure_wanted.store(false);
   bool ok = false;
   if (!answered) {
-    *error = "no frame was presented within 3 s";
+    *error = kNoFrameCame;
   } else if (phase != 2) {
     *error = g_measure_error;
   } else {
@@ -2992,8 +2999,8 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
 
 }  // namespace
 
-bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor) {
-  return MeasureNext(out, error, pixels, with_editor, false);
+bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool plain) {
+  return MeasureNext(out, error, pixels, with_editor, false, nullptr, nullptr, plain);
 }
 
 bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16) {
@@ -3003,7 +3010,7 @@ bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16) {
 bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels) {
   Stats ignored;
   if (MeasureNext(&ignored, error, pixels, false, true, nullptr, out)) return true;
-  if (*error == "no frame was presented within 3 s") {
+  if (*error == kNoFrameCame) {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     *error = scene_depth::reason;
   }

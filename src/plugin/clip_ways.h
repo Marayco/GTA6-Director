@@ -13,6 +13,7 @@ namespace gta6d::clip_ways {
 enum class What {
   Ways,      // where a clip carries the body: "<dictionary>|<clip>|<way>", those that go somewhere
   Heights,   // how far it is over or under its mark in the middle of a clip: "<dictionary>|<clip>|<millimetres>", from 3 cm
+  Floors,    // how high the lower foot is over the mark, for the clips whose floor rises: "<dictionary>|<clip>|floor|<phase>:<millimetres>;..."
 };
 struct Measured {
   size_t next = 0;                    // the first performance of the list not looked at

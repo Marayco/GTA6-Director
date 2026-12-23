@@ -2959,6 +2959,61 @@ std::string VideoCommand(const Tokens& t) {
       .Done();
 }
 
+// queue | queue add [key=value ...] [<film> ...] | queue remove|up|down|again <id> | queue clear | queue render | queue stop:
+// the render queue (core/render_queue.h). `add` without a film adds the open one; the key=value are `video export`'s, and
+// folder=<path>.
+std::string QueueCommand(const Tokens& t) {
+  const std::string usage = "usage: queue | queue add [<video export's key>=<value> ...] [folder=<path>] [<film> ...] | "
+                            "queue remove|up|down|again <id> | queue clear | queue render | queue stop";
+  std::string error, said;
+  if (t.size() >= 2 && t[1] == "add") {
+    ExportSettings settings;
+    size_t at = 2;
+    for (; at < t.size(); ++at) {
+      const size_t equals = t[at].find('=');
+      if (equals == std::string::npos) break;
+      const std::string key = t[at].substr(0, equals), value = t[at].substr(equals + 1);
+      if (key == "folder") settings.folder = value;
+      else if (!ApplyExportOption(key, value, &settings, &error)) return protocol::Error(error);
+    }
+    const std::vector<std::string> films(t.begin() + static_cast<std::ptrdiff_t>(at), t.end());
+    if (!(films.empty() ? director::QueueOpenFilm(settings, &said) : director::QueueFilms(films, settings, &said))) return protocol::Error(said);
+  } else if (t.size() == 3 && (t[1] == "remove" || t[1] == "up" || t[1] == "down" || t[1] == "again")) {
+    uint64_t id = 0;
+    if (!protocol::ParseU64(t[2], &id) || id > 1000000000) return protocol::Error(usage);
+    const ui::QueueAct act = t[1] == "remove" ? ui::QueueAct::Remove : t[1] == "up" ? ui::QueueAct::Up : t[1] == "down" ? ui::QueueAct::Down : ui::QueueAct::Again;
+    if (!director::QueueDo(act, static_cast<int>(id), &error)) return protocol::Error(error);
+  } else if (t.size() == 2 && (t[1] == "clear" || t[1] == "render" || t[1] == "stop")) {
+    const ui::QueueAct act = t[1] == "clear" ? ui::QueueAct::ClearDone : t[1] == "render" ? ui::QueueAct::Run : ui::QueueAct::Stop;
+    error = "the render queue does not run";
+    if (!director::QueueDo(act, 0, &error)) return protocol::Error(error);
+  } else if (t.size() != 1) {
+    return protocol::Error(usage);
+  }
+  const std::shared_ptr<const ui::QueueNow> now = director::Queue();
+  std::string jobs = "[";
+  for (const RenderJob& job : now->queue.jobs()) {
+    if (jobs.size() > 1) jobs.push_back(',');
+    jobs += Reply().U64("id", static_cast<uint64_t>(job.id)).Str("name", job.name).Str("state", RenderStateName(job.state)).Str("note", job.note)
+                .Str("video", job.state == RenderState::Done ? job.output : RenderTarget(job)).Raw("seconds", Number(static_cast<float>(job.seconds))).Done();
+  }
+  jobs.push_back(']');
+  return Reply()
+      .Bool("ok", true)
+      .Str("said", said)
+      .Bool("running", now->running)
+      .U64("making", static_cast<uint64_t>(now->id))
+      .U64("number", static_cast<uint64_t>(now->number))
+      .U64("of", static_cast<uint64_t>(now->of))
+      .Str("step", now->step)
+      .U64("runs", now->runs)
+      .Bool("failed", now->failed)
+      .Str("note", now->note)
+      .Str("summary", RenderQueueSummary(now->queue))
+      .Raw("jobs", jobs)
+      .Done();
+}
+
 // still export [key=value ...] [path] | still state: a still of the game's picture (director.h
 // ExportStill; core/still_settings.h ApplyStillOption), and how the last one went.
 std::string StillCommand(const Tokens& t) {
@@ -3063,12 +3118,13 @@ std::string LightCommand(const Tokens& t) {
 // <dictionary> <clip> [loop] [rate <r>] [flags <hex>]`, `anim stop <actor>`. A dictionary is its name, or #<hex hash>.
 std::string AnimCommand(const Tokens& t) {
   const std::string usage = "usage: anim exists|load|clips <dictionary> | play <actor> <dictionary> <clip> [loop] [rate <r>] "
-                            "[flags <hex>] | stop <actor> | ways|heights <actor>[,<actor>...] <first> <count> [<ticks>]";
+                            "[flags <hex>] | stop <actor> | ways|heights|floors <actor>[,<actor>...] <first> <count> [<ticks>]";
   if (t.size() < 3) return protocol::Error(usage);
   // anim ways: where performances <first> and on carry a body over the ground, measured on these actors where they stand
-  // (plugin/clip_ways.h). anim heights: how far over or under their marks they are in the middle of each. 20 seconds of it
+  // (plugin/clip_ways.h). anim heights: how far over or under their marks they are in the middle of each; anim floors:
+  // how high the lower foot is through each. 20 seconds of it
   // at the most: `next` says where to go on.
-  if (t[1] == "ways" || t[1] == "heights") {
+  if (t[1] == "ways" || t[1] == "heights" || t[1] == "floors") {
     uint64_t first = 0, count = 0, ticks = 7;
     std::vector<uint64_t> bodies;
     for (size_t at = 0; at < t[2].size();) {
@@ -3082,7 +3138,7 @@ std::string AnimCommand(const Tokens& t) {
         (t.size() == 6 && !protocol::ParseU64(t[5], &ticks))) {
       return protocol::Error(usage);
     }
-    const clip_ways::What what = t[1] == "ways" ? clip_ways::What::Ways : clip_ways::What::Heights;
+    const clip_ways::What what = t[1] == "ways" ? clip_ways::What::Ways : t[1] == "heights" ? clip_ways::What::Heights : clip_ways::What::Floors;
     clip_ways::Measured measured;
     std::string trouble;
     if (!clip_ways::Measure(what, bodies, first, count, static_cast<int>(ticks), 20000, &measured, &trouble)) return protocol::Error(trouble);
@@ -4029,6 +4085,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   }
   if (name == "light") return LightCommand(t);
   if (name == "video") return VideoCommand(t);
+  if (name == "queue") return QueueCommand(t);
   if (name == "sync") return SyncCommand(context, t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);

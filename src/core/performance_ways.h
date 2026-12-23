@@ -17,6 +17,9 @@ namespace gta6d {
 struct WaySpot {
   float phase = 0;
   float across = 0, along = 0, turned = 0;
+  // How far the floor the clip was made on is over where it began: a clip out of the story may go up a stage's steps. The film
+  // takes it off, for the feet to stay on the ground they are on.
+  float up = 0;
 };
 // From phase 0 to 1, the phases rising. Empty: it goes nowhere. Most begin where they are told, all 0; one made for a place
 // (a chair, a car's door) may begin beside it (0.9 m, "sit lean, hard exit").
@@ -35,7 +38,8 @@ WaySpot Back(const WaySpot& spot);
 // Empty when no spot is that far from the place it was told at.
 PerformanceWay ThinnedWay(const PerformanceWay& way, float metres, float radians);
 
-// "250:0,-310,-45;1000:...": the phase in thousandths, millimetres and tenths of a degree. A start of all 0 is left out.
+// "250:0,-310,-45;1000:...": the phase in thousandths, millimetres and tenths of a degree; and the millimetres
+// up where the clip's floor rises. A start of all 0 is left out.
 std::string FormatWay(const PerformanceWay& way);
 bool ParseWay(std::string_view text, PerformanceWay* way);
 

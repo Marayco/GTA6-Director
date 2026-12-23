@@ -41,7 +41,7 @@ void DirectorUi::DrawReactionQuestion() {
   if (!reaction_scan_ && !reaction_.actor) return;
   if (!opening && (doc_->playing() || panels_.clean || walk_actor_ || drive_vehicle_ ||
                    close_question_ || unsaved_question_ || film_dialog_ != FilmDialog::None ||
-                   export_open_ || still_open_ || palette_open_ || vehicle_picker_open_ ||
+                   export_open_ || queue_open_ || still_open_ || palette_open_ || vehicle_picker_open_ ||
                    catalog_open_ || settings_window_open_ || record_question_.open || in_->recording ||
                    host_->VideoState().busy)) return;
   if (reaction_scan_ && !reaction_.actor) {

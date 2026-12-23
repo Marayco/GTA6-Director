@@ -32,10 +32,45 @@ void TestTheList() {
     CHECK(FindHandProp(prop.key) == &prop);
     const HandFit right = FitFor(prop, false), left = FitFor(prop, true);
     // The prop handles of the hands, where the game fastens what a hand holds: seen in the game, a stack held right.
-    CHECK(std::string(right.bone) == "ph_r_hand" && std::string(left.bone) == "ph_l_hand");
+    CHECK(std::string(right.bone) == "ph_r_hand");
+    CHECK(std::string(left.bone) == (prop.grip == Grip::Microphone ? "skel_l_hand" : "ph_l_hand"));
   }
   CHECK(keys.count("cash-stack") && keys.count("cash-roll") && keys.count("used-bills") && keys.count("cigar"));
   CHECK(FindHandProp("") == nullptr && FindHandProp("briefcase") == nullptr);
+}
+
+// The hand closes round what it holds: the game's own
+// hold for each prop and hand, a woman's where the game has one, and where the thing goes with none.
+void TestTheGrips() {
+  for (const HandProp& prop : HandProps()) {
+    const GripClip right = GripFor(prop, false, false), left = GripFor(prop, true, false);
+    CHECK(right.dict.empty() == left.dict.empty());
+    if (prop.grip == Grip::None) {   // a stand is not held in a fist
+      CHECK(std::string(prop.group) == "Stage");
+      CHECK(right.dict.empty());
+      continue;
+    }
+    // The game has no item clips with a microphone: its hold is a moment of a show in its story.
+    const bool microphone = prop.grip == Grip::Microphone;
+    CHECK(right.dict != left.dict && (right.phase > 0 && left.phase > 0) == microphone);
+    CHECK(right.dict.rfind(microphone ? "cin@clb_party_mcs9_" : "ambient@iteminteraction@", 0) == 0);
+    CHECK(microphone || std::string(right.clip) == "base");
+    // Without a grip: from the hand's own bone, within the hand's reach, the two hands each other's mirror.
+    const HandFit r = FitWithoutGrip(prop, false), l = FitWithoutGrip(prop, true);
+    CHECK(std::string(r.bone) == "skel_r_hand" && std::string(l.bone) == "skel_l_hand");
+    CHECK(r.offset[0] == l.offset[0] && r.offset[1] == l.offset[1] && r.offset[2] == -l.offset[2]);
+    CHECK(std::hypot(l.offset[0], l.offset[1], l.offset[2]) > 0.05f && std::hypot(l.offset[0], l.offset[1], l.offset[2]) < 0.27f);
+  }
+  const HandProp& bottle = *FindHandProp("water-bottle");
+  CHECK(GripFor(bottle, true, false).dict == "ambient@iteminteraction@drink@waterbottle@lefthand@male@1h@low");
+  CHECK(GripFor(bottle, true, true).dict == "ambient@iteminteraction@drink@waterbottle@lefthand@female@low");
+  CHECK(GripFor(*FindHandProp("phone-2"), false, true).dict == "ambient@iteminteraction@cellphone@rh@heldatside");
+  // A clip made with such a thing in the hand holds it with its own fingers.
+  CHECK(HoldsItself(bottle, true, "Performances/Hanging out/Hangout, drinking cheers can low-key"));
+  CHECK(!HoldsItself(*FindHandProp("flashlight"), true, "Performances/Hanging out/Hangout, drinking cheers can low-key"));
+  CHECK(HoldsItself(bottle, true, "Performances/Drinks/Hold a beer bottle up (left hand)"));
+  CHECK(!HoldsItself(bottle, false, "Performances/Drinks/Hold a beer bottle up (left hand)"));
+  CHECK(HoldsItself(*FindHandProp("phone"), false, "Performances/Flexing/Selfie poses/Selfie 1") && !HoldsItself(bottle, true, ""));
 }
 
 // Cash on the floor: as many as asked (no more than the most), around the feet but never on them, and the same each time.
@@ -152,6 +187,7 @@ void TestASavedFilmKeepsThem() {
 
 int main() {
   TestTheList();
+  TestTheGrips();
   TestTheSpread();
   TestTheFilmKeepsThem();
   TestAHandOnTheWeaponHoldsNothingElse();

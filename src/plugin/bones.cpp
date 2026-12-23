@@ -122,6 +122,22 @@ bool FacePosition(const natives::Entity& ped, float out[3]) {
   return CameraPoint(ped, 1, out);
 }
 
+// Its first bytes are looked at before it is ever called.
+static bool WorldPointOf(uintptr_t skeleton, int index, float out[3]) {
+  const uintptr_t fn = game_image::Get().base + 0x04FB4F10;
+  constexpr uint8_t sig[] = {0x56,0x57,0x48,0x83,0xEC,0x68,0xC5,0xF8,0x29,0x74,0x24,0x50,0x41,0x83,0xF8,0xFF};
+  uint8_t bytes[sizeof sig] = {};
+  return InImage(fn) && kinhook::memory::ReadSafe(fn, bytes, sizeof bytes) && !std::memcmp(bytes, sig, sizeof sig) &&
+         WorldPoint(fn, skeleton, index, out);
+}
+
+bool Place(const natives::Entity& ped, const std::string& name, float out[3]) {
+  uintptr_t skeleton = 0;
+  std::string why;
+  const int index = Locate(ped, name, &why, &skeleton);
+  return index >= 0 && WorldPointOf(skeleton, index, out);
+}
+
 bool CameraPoint(const natives::Entity& ped, int point, float out[3]) {
   constexpr const char* names[] = {"", "fb_l_eyeball", "skel_spine3", "skel_l_hand", "skel_r_hand", "skel_pelvis"};
   if (point < 1 || point > 5) return false;
@@ -129,12 +145,7 @@ bool CameraPoint(const natives::Entity& ped, int point, float out[3]) {
   std::string why;
   int index = Locate(ped, names[point], &why, &skel);
   if (point == 1 && index < 0) index = Locate(ped, "skel_head", &why, &skel);
-  if (index < 0) return false;
-  const uintptr_t fn = game_image::Get().base + 0x04FB4F10;
-  constexpr uint8_t sig[] = {0x56,0x57,0x48,0x83,0xEC,0x68,0xC5,0xF8,0x29,0x74,0x24,0x50,0x41,0x83,0xF8,0xFF};
-  uint8_t bytes[sizeof sig] = {};
-  return InImage(fn) && kinhook::memory::ReadSafe(fn, bytes, sizeof bytes) &&
-         !std::memcmp(bytes, sig, sizeof sig) && WorldPoint(fn, skel, index, out);
+  return index >= 0 && WorldPointOf(skel, index, out);
 }
 
 }  // namespace gta6d::bones

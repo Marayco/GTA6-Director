@@ -16,6 +16,8 @@ std::string HomeFolder();
 std::string FilmsFolder();
 // Its Stills folder, where File > Export still writes, made when missing; empty as above.
 std::string StillsFolder();
+// The Render Queue folder, with the queue's list and the films it keeps, made when missing; empty as above.
+std::string QueueFolder();
 // Where videos go: Documents\GTA6 Director\Videos, made when it is not there. Empty when it cannot be.
 std::string VideosFolder();
 std::string PickVideoFolder();
@@ -28,6 +30,8 @@ bool ReadText(const std::string& path, std::string* text, std::string* error);
 // halfway never leaves half a film. False with a reason.
 bool WriteText(const std::string& path, const std::string& text, std::string* error);
 bool FileExists(const std::string& path);
+// When it was last written, in seconds since 1970 (UTC); 0 when it is not there.
+int64_t FileWritten(const std::string& path);
 
 struct SavedFilm {
   std::string name;        // the file's name without its extension

@@ -171,6 +171,20 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
   return clip_player::Play(ped, ask, why);
 }
 
+bool CloseHand(const natives::Entity& ped, const GamePerformance& grip, float phase, bool left, std::string* why) {
+  clip_player::ClipAsk ask;
+  ask.dict = clip_player::Joaat(grip.dict);
+  ask.clip = clip_player::Joaat(grip.clip);
+  ask.phase = phase;
+  ask.rate = 0;
+  ask.blend_in = 0;
+  ask.blend_out = clip_player::kUpperBodyBlendOut;
+  ask.flags = ClipFlagsFor(true);
+  ask.flags2 = clip_player::kSecondaryUpperFlags2;
+  ask.filter = left ? clip_player::kLeftGripFilter : clip_player::kRightGripFilter;
+  return clip_player::Play(ped, ask, why);
+}
+
 void KeepOnTheWay(const natives::Entity& ped, const float now[3], float heading, float risen, float* last_y) {
   constexpr float kOnIt = 0.0005f;            // metres
   constexpr float kFacesIt = 0.05f / 57.2957795f;

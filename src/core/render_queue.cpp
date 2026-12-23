@@ -1,0 +1,316 @@
+#include "core/render_queue.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <system_error>
+
+#include "core/file_names.h"
+#include "core/json.h"
+
+namespace gta6d {
+namespace {
+
+using json::Value;
+
+constexpr int kQueueVersion = 1;
+
+std::string Folded(std::string_view path) {
+  std::string out;
+  out.reserve(path.size());
+  for (const char c : path) out.push_back(c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  return out;
+}
+
+bool SameScene(const RenderJob& a, const RenderJob& b) {
+  if (a.shot != b.shot || a.camera != b.camera) return false;
+  if (a.source.empty() && b.source.empty()) return a.document != 0 && a.document == b.document;
+  return SamePath(a.source, b.source);
+}
+
+std::string TextOf(const Value& object, const char* key) {
+  const Value* value = object.Find(key);
+  return value ? value->as_string() : std::string();
+}
+double NumberOf(const Value& object, const char* key) {
+  const Value* value = object.Find(key);
+  return value ? value->as_number() : 0.0;
+}
+
+}  // namespace
+
+const char* RenderStateName(RenderState state) {
+  switch (state) {
+    case RenderState::Rendering: return "rendering";
+    case RenderState::Done: return "done";
+    case RenderState::Failed: return "failed";
+    case RenderState::Waiting: break;
+  }
+  return "waiting";
+}
+
+bool SamePath(std::string_view a, std::string_view b) { return Folded(a) == Folded(b); }
+
+std::string RenderTarget(const RenderJob& job) {
+  std::string folder = job.settings.folder;
+  while (!folder.empty() && (folder.back() == '\\' || folder.back() == '/')) folder.pop_back();
+  return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
+}
+
+std::string RenderNameOf(const Film& film, int shot, int camera, std::string_view file_path) {
+  std::string name(file_path);
+  if (const size_t slash = name.find_last_of("\\/"); slash != std::string::npos) name.erase(0, slash + 1);
+  if (const size_t dot = name.rfind('.'); dot != std::string::npos && dot > 0) name.erase(dot);
+  if (name.empty()) name = film.title;
+  if (shot >= 0 && shot < static_cast<int>(film.shots.size())) {
+    const Shot& one = film.shots[static_cast<size_t>(shot)];
+    const Item* first = ViewCamera(one, 0);
+    const Item* used = ViewCamera(one, camera);
+    if (used && first && used->id != first->id && !used->name.empty()) name += " " + used->name;
+  }
+  return SafeFileName(name);
+}
+
+void TakeCaptureRange(const Shot& shot, ExportSettings* settings) {
+  settings->range = shot.capture_whole     ? ExportRange::WholeFilm
+                    : shot.capture_in >= 0 ? ExportRange::Custom
+                                           : ExportRange::CameraKeys;
+  settings->in = std::max(0, shot.capture_in);
+  settings->out = shot.capture_out >= 0 ? shot.capture_out : shot.length - 1;
+}
+
+ExportSource SourceOf(const Film& film, int shot, int camera) {
+  ExportSource source;
+  source.film_fps = std::max(1, film.fps);
+  if (shot < 0 || shot >= static_cast<int>(film.shots.size())) return source;
+  const Shot& one = film.shots[static_cast<size_t>(shot)];
+  source.film_length = one.length;
+  if (const Item* used = ViewCamera(one, camera)) {
+    source.portrait = used->phone_portrait;
+    source.camera_keys = used->keys;
+    if (int first = 0, last = 0; IsPlayerView(*used) && CameraSpan(*used, &first, &last)) source.camera_keys = {first, last};
+    std::sort(source.camera_keys.begin(), source.camera_keys.end());
+  }
+  return source;
+}
+
+const RenderJob* RenderQueue::Find(int id) const {
+  for (const RenderJob& job : jobs_) {
+    if (job.id == id) return &job;
+  }
+  return nullptr;
+}
+
+RenderJob* RenderQueue::Get(int id) { return const_cast<RenderJob*>(Find(id)); }
+
+int RenderQueue::Add(RenderJob job, bool* again) {
+  if (again) *again = false;
+  RenderJob* before = nullptr;
+  for (RenderJob& one : jobs_) {
+    if (one.state != RenderState::Rendering && SameScene(one, job)) before = &one;
+  }
+  // Another scene's video keeps its name; the one being made now of this very scene gives way to the new one's.
+  const std::string wanted = job.name;
+  const auto taken = [&] {
+    const std::string target = RenderTarget(job);
+    return std::any_of(jobs_.begin(), jobs_.end(), [&](const RenderJob& one) {
+      return &one != before && !SameScene(one, job) && SamePath(RenderTarget(one), target);
+    });
+  };
+  for (int n = 2; taken(); ++n) job.name = wanted + " " + std::to_string(n);
+  job.state = RenderState::Waiting;
+  job.note.clear();
+  job.output.clear();
+  job.seconds = 0;
+  if (before) {
+    if (again) *again = true;
+    job.id = before->id;
+    *before = std::move(job);
+    return before->id;
+  }
+  job.id = next_++;
+  jobs_.push_back(std::move(job));
+  return jobs_.back().id;
+}
+
+bool RenderQueue::Remove(int id) {
+  const auto at = std::find_if(jobs_.begin(), jobs_.end(), [id](const RenderJob& job) { return job.id == id; });
+  if (at == jobs_.end() || at->state == RenderState::Rendering) return false;
+  jobs_.erase(at);
+  return true;
+}
+
+bool RenderQueue::Move(int id, int by) {
+  const auto at = std::find_if(jobs_.begin(), jobs_.end(), [id](const RenderJob& job) { return job.id == id; });
+  if (at == jobs_.end()) return false;
+  const int from = static_cast<int>(at - jobs_.begin());
+  const int to = std::clamp(from + by, 0, static_cast<int>(jobs_.size()) - 1);
+  if (to == from) return false;
+  if (to > from) std::rotate(jobs_.begin() + from, jobs_.begin() + from + 1, jobs_.begin() + to + 1);
+  else std::rotate(jobs_.begin() + to, jobs_.begin() + from, jobs_.begin() + from + 1);
+  return true;
+}
+
+bool RenderQueue::Again(int id) {
+  RenderJob* job = Get(id);
+  if (!job || (job->state != RenderState::Done && job->state != RenderState::Failed)) return false;
+  Wait(id, std::string());
+  return true;
+}
+
+int RenderQueue::ClearDone() {
+  const size_t before = jobs_.size();
+  jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](const RenderJob& job) { return job.state == RenderState::Done; }),
+              jobs_.end());
+  return static_cast<int>(before - jobs_.size());
+}
+
+int RenderQueue::Count(RenderState state) const {
+  return static_cast<int>(std::count_if(jobs_.begin(), jobs_.end(), [state](const RenderJob& job) { return job.state == state; }));
+}
+
+int RenderQueue::Next() const {
+  for (const RenderJob& job : jobs_) {
+    if (job.state == RenderState::Waiting) return job.id;
+  }
+  return 0;
+}
+
+void RenderQueue::Start(int id) {
+  if (RenderJob* job = Get(id)) {
+    job->state = RenderState::Rendering;
+    job->note.clear();
+  }
+}
+
+void RenderQueue::Finish(int id, bool ok, std::string note, std::string output, double seconds) {
+  if (RenderJob* job = Get(id)) {
+    job->state = ok ? RenderState::Done : RenderState::Failed;
+    job->note = std::move(note);
+    job->output = std::move(output);
+    job->seconds = seconds;
+  }
+}
+
+void RenderQueue::Wait(int id, std::string note) {
+  if (RenderJob* job = Get(id)) {
+    job->state = RenderState::Waiting;
+    job->note = std::move(note);
+    job->output.clear();
+    job->seconds = 0;
+  }
+}
+
+std::string RenderQueue::Text() const {
+  Value root = Value::Object();
+  root.Set("render_queue", Value::Number(kQueueVersion));
+  root.Set("next", Value::Number(next_));
+  Value jobs = Value::Array();
+  for (const RenderJob& job : jobs_) {
+    Value one = Value::Object();
+    one.Set("id", Value::Number(job.id));
+    one.Set("name", Value::String(job.name));
+    if (!job.source.empty()) one.Set("film", Value::String(job.source));
+    if (job.shot) one.Set("shot", Value::Number(job.shot));
+    one.Set("camera", Value::Number(job.camera));
+    one.Set("added", Value::Number(static_cast<double>(job.added)));
+    one.Set("state", Value::String(RenderStateName(job.state)));
+    if (!job.note.empty()) one.Set("note", Value::String(job.note));
+    if (!job.output.empty()) one.Set("output", Value::String(job.output));
+    if (job.seconds > 0) one.Set("seconds", Value::Number(job.seconds));
+    one.Set("export", ExportSettingsValue(job.settings));
+    jobs.Push(std::move(one));
+  }
+  root.Set("jobs", std::move(jobs));
+  return json::Write(root);
+}
+
+bool RenderQueue::Read(std::string_view text, std::string* error) {
+  Value root;
+  std::string why;
+  if (!json::Parse(text, &root, &why)) {
+    if (error) *error = why;
+    return false;
+  }
+  const Value* jobs = root.Find("jobs");
+  if (!root.Find("render_queue") || !jobs || !jobs->is_array()) {
+    if (error) *error = "it is no render queue";
+    return false;
+  }
+  std::vector<RenderJob> read;
+  int next = std::max(1, static_cast<int>(std::clamp(NumberOf(root, "next"), 1.0, 1e9)));
+  for (const Value& one : jobs->items()) {
+    RenderJob job;
+    job.id = one.Find("id") ? one.Find("id")->as_int() : 0;
+    job.name = SafeFileName(TextOf(one, "name"));
+    const bool twice = std::any_of(read.begin(), read.end(), [&job](const RenderJob& other) { return other.id == job.id; });
+    if (job.id <= 0 || twice || !one.Find("name")) continue;   // its film could not be told from another's
+    job.source = TextOf(one, "film");
+    job.shot = std::max(0, static_cast<int>(NumberOf(one, "shot")));
+    job.camera = std::max(0, static_cast<int>(NumberOf(one, "camera")));
+    job.added = static_cast<int64_t>(NumberOf(one, "added"));
+    job.note = TextOf(one, "note");
+    job.output = TextOf(one, "output");
+    job.seconds = NumberOf(one, "seconds");
+    if (const Value* settings = one.Find("export")) ReadExportSettings(*settings, &job.settings);
+    const std::string state = TextOf(one, "state");
+    if (state == "done") job.state = RenderState::Done;
+    else if (state == "failed") job.state = RenderState::Failed;
+    else if (state == "rendering") job.note = "The game closed while it was being made.";
+    next = std::max(next, job.id + 1);
+    read.push_back(std::move(job));
+  }
+  jobs_ = std::move(read);
+  next_ = next;
+  return true;
+}
+
+std::string RenderQueueSummary(const RenderQueue& queue) {
+  std::string out;
+  const auto add = [&](RenderState state, const char* word) {
+    const int count = queue.Count(state);
+    if (!count) return;
+    if (!out.empty()) out += ", ";
+    out += std::to_string(count) + " " + word;
+  };
+  add(RenderState::Rendering, "being made");
+  add(RenderState::Waiting, "waiting");
+  add(RenderState::Done, "done");
+  add(RenderState::Failed, "failed");
+  return out;
+}
+
+bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
+                 std::string* error) {
+  namespace fs = std::filesystem;
+  std::error_code code;
+  const fs::path from = fs::u8path(made);
+  fs::path to = fs::u8path(target);
+  if (!fs::exists(from, code)) {
+    *error = "the finished video is not where it was written";
+    return false;
+  }
+  const std::string stem = to.stem().u8string(), extension = to.extension().u8string();
+  // Frames are in a folder, whose name has no extension to tell from the rest of it.
+  const bool folder = fs::is_directory(from, code);
+  const std::string name = folder ? to.filename().u8string() : stem, tail = folder ? std::string() : extension;
+  if (fs::exists(to, code)) {
+    const fs::path earlier = to.parent_path() / "Earlier versions";
+    fs::create_directories(earlier, code);
+    fs::path kept = earlier / fs::u8path(name + " " + stamp + tail);
+    for (int n = 2; fs::exists(kept, code) && n < 100; ++n) kept = earlier / fs::u8path(name + " " + stamp + " " + std::to_string(n) + tail);
+    code.clear();
+    fs::rename(to, kept, code);
+    for (int n = 2; code && fs::exists(to) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
+  }
+  code.clear();
+  fs::rename(from, to, code);
+  if (code) {
+    *error = "the finished video could not be moved to its place (" + code.message() + ")";
+    return false;
+  }
+  *placed = to.u8string();
+  return true;
+}
+
+}  // namespace gta6d

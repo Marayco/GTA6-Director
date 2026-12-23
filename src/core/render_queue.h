@@ -1,0 +1,99 @@
+#pragma once
+
+// The render queue: the scenes that wait to be made into videos, one after another. Each entry has the film as it
+// was added, so
+// one that was never saved, or is changed or deleted afterwards, still renders; the entries are kept on disk
+// (Documents\GTA6 Director\Render Queue), so a game that closes meanwhile loses none of them.
+// Nothing here knows the game: plugin/director.cpp opens the films and makes the videos, ui/render_queue_ui.cpp
+// shows the list. PutRendered at the end is the only thing that touches a file.
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/export_settings.h"
+#include "core/film.h"
+
+namespace gta6d {
+
+enum class RenderState { Waiting, Rendering, Done, Failed };
+const char* RenderStateName(RenderState state);   // "waiting", "rendering", "done", "failed"
+
+struct RenderJob {
+  int id = 0;               // its own for as long as the queue lives; its film is kept as "<id>.gta6film"
+  std::string name;         // what the video is called, without an extension: the film's, and its camera's if it has several
+  std::string source;       // the film's own file; empty for one that was never saved
+  uint64_t document = 0;    // the open film it was added from (Document::serial), for one without a file; not on disk
+  int shot = 0;             // which shot of the film
+  int camera = 0;           // the item whose path it is; 0: the first
+  int64_t added = 0;        // when its film was kept here, seconds since 1970
+  ExportSettings settings;  // with the folder it goes to
+  RenderState state = RenderState::Waiting;
+  std::string note;         // done: what was made; failed: why; waiting: what became of the last try
+  std::string output;       // done: the file, or the folder of frames
+  double seconds = 0;       // done: how long it took
+};
+
+// Where a job's video goes: "<folder>\<name>.mp4", or a folder of that name for frames. No time in it: a scene made
+// again takes the place of the one before in whatever uses it (PutRendered keeps the older one beside it).
+std::string RenderTarget(const RenderJob& job);
+// Two paths that are one file to Windows.
+bool SamePath(std::string_view a, std::string_view b);
+
+// What a scene's video is called: the film's file's name, or its title when it has none, and its camera's name after
+// it when the film has more than one camera and this is not the first. `shot` is the one of `film` it is made of.
+std::string RenderNameOf(const Film& film, int shot, int camera, std::string_view file_path);
+// The stretch of the shot that is made, as its marks on the timeline say, into `settings` (Shot::capture_in...).
+void TakeCaptureRange(const Shot& shot, ExportSettings* settings);
+// What an export of the shot through this camera is, for a plan before the film is open (without the picture's size).
+ExportSource SourceOf(const Film& film, int shot, int camera);
+
+class RenderQueue {
+ public:
+  const std::vector<RenderJob>& jobs() const { return jobs_; }
+  const RenderJob* Find(int id) const;
+
+  // Adds a scene to the end and returns its id. The same scene again (the same film, shot and camera) takes the place
+  // of its entry, waiting again, unless that one is being made just now. A name another scene's video already has in
+  // that folder gets a number. `again` (when wanted) says whether it was there.
+  int Add(RenderJob job, bool* again = nullptr);
+  bool Remove(int id);              // not the one being made
+  bool Move(int id, int by);        // up (below 0) or down the list, as far as it goes; false when it does not move
+  bool Again(int id);               // a done or failed one waits again
+  int ClearDone();                  // takes the done ones out; how many
+  int Count(RenderState state) const;
+
+  // The next one to make: the first that waits. 0 for none.
+  int Next() const;
+  void Start(int id);
+  // It was made (`note` says what, `output` where), or it was not (`note` says why).
+  void Finish(int id, bool ok, std::string note, std::string output, double seconds);
+  void Wait(int id, std::string note);   // stopped before it was done: it waits again
+
+  // The queue as a file, and back. One that was being made when the file was written waits again. False, and nothing
+  // changes, when the text is no queue.
+  std::string Text() const;
+  bool Read(std::string_view text, std::string* error);
+
+ private:
+  RenderJob* Get(int id);
+
+  std::vector<RenderJob> jobs_;
+  int next_ = 1;
+};
+
+// Whether a job is made of the film's own file, saved again since the scene was added, instead of the film as added:
+// what the person did last counts. `modified`: when the file was last written, 0 when it is not there.
+inline bool SavedSince(const RenderJob& job, int64_t modified) { return modified > job.added; }
+
+// "3 waiting, 2 done, 1 failed"; "" for an empty queue.
+std::string RenderQueueSummary(const RenderQueue& queue);
+
+// A finished video from where it was written to where it belongs. One that is there already is not lost: it goes to
+// "Earlier versions" beside it, with `stamp` ("2026-12-22 21-55-10") after its name. When it cannot be moved (another
+// program has it open) the new one gets a number instead. `placed` is where it is now.
+bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
+                 std::string* error);
+
+}  // namespace gta6d

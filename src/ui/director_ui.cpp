@@ -663,6 +663,10 @@ void DirectorUi::BuildActions() {
   add("export-ae", "After Effects camera (.jsx)", "File", ImGuiKey_None, 0, false, [this] { ExportMotion(false); });
   add("export-blender", "Blender camera (.py)", "File", ImGuiKey_None, 0, false, [this] { ExportMotion(true); });
   add("export-video", "Export video", "File", ImGuiKey_None, 0, false, [this] { OpenExportDialog(); });
+  // (render_queue_ui.cpp).
+  add("queue-add", "Add to the render queue", "File", ImGuiKey_None, 0, false, [this] { AddToQueue(); });
+  add("render-queue", "Render queue", "File", ImGuiKey_None, 0, false, [this] { OpenRenderQueue(); });
+  add("queue-run", "Render the queue", "File", ImGuiKey_None, 0, false, [this] { RunQueue(); });
   add("phone-take", "Record or stop a phone take", "Camera", ImGuiKey_None, 0, false, [this] { TogglePhoneTake(); });
   add("show-videos", "Show the videos folder", "File", ImGuiKey_None, 0, false, [this] {
     const std::string folder = VideosFolder();
@@ -742,7 +746,8 @@ bool DirectorUi::RunAction(const std::string& id) {
 
 bool DirectorUi::ExportInTheWay() {
   // A playing film can always be paused: a still of one is of the moment it was asked for.
-  const bool video = host_->VideoState().busy;
+  const auto queue = host_->Queue();
+  const bool video = host_->VideoState().busy || (queue && queue->running);
   if (doc_->playing() || (!video && !host_->StillState().busy)) return false;
   Notify(video ? "A video is being made. The film plays once it is done." : "A still is being taken. The film plays once it is done.");
   return true;
@@ -2080,10 +2085,11 @@ constexpr char kSettlingText[] = "Waiting for the view to settle...";
 // While a video is written the editor waits behind a panel that says how far it is: the camera is
 // the exporter's, frame after frame.
 void DirectorUi::DrawVideoProgress() {
+  if (DrawQueueProgress()) return;   // render_queue_ui.cpp
   const VideoNow video = host_->VideoState();
   if (video.serial != video_serial_) {
     video_serial_ = video.serial;
-    if (!video.note.empty()) Notify(video.note, video.failed ? 2 : 1);
+    if (!video.note.empty() && !video.queued) Notify(video.note, video.failed ? 2 : 1);
   }
   if (!video.busy) return;
   const int fps = std::max(1, video.fps > 0 ? video.fps : doc_->film().fps);
@@ -2116,13 +2122,13 @@ void DirectorUi::DrawStillProgress() {
   if (ProgressCard("##still-progress", "Taking the still", count, share)) host_->CancelStill();
 }
 
-bool DirectorUi::ProgressCard(const char* id, const char* title, const std::string& line, float share) {
+bool DirectorUi::ProgressCard(const char* id, const char* title, const std::string& line, float share, const char* end) {
   const Rect panel = BeginDialog(id, px(420), px(170));
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float x = panel.x + px(22);
   const float width = panel.w - px(44);
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(x, panel.y + px(18)), color::kText, title);
-  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, panel.y + px(50)), color::kTextDim, line.c_str());
+  DrawTextFit(list, fonts_.caption, ImVec2(x, panel.y + px(50)), width, color::kTextDim, line);
   // How far it is: a well that fills in the accent.
   const ImVec2 bar_min(x, panel.y + px(76));
   const ImVec2 bar_max(x + width, panel.y + px(88));
@@ -2134,10 +2140,10 @@ bool DirectorUi::ProgressCard(const char* id, const char* title, const std::stri
   }
   if (host_->HasWindow() && DialogButton("Minimize", ImVec2(x, panel.bottom() - px(50)), DialogButtonWidth("Minimize"), 0))
     host_->Window(WindowAct::Minimise);
-  const float button = DialogButtonWidth("Cancel");
+  const float button = DialogButtonWidth(end);
   const ImVec2 cancel_at(panel.right() - px(22) - button, panel.bottom() - px(50));
   boxes_["progress-cancel"] = Rect{cancel_at.x, cancel_at.y, button, px(32)};
-  const bool cancel = DialogButton("Cancel", cancel_at, button, 0);
+  const bool cancel = DialogButton(end, cancel_at, button, 0);
   ImGui::End();
   return cancel;
 }
@@ -2152,7 +2158,8 @@ void DirectorUi::Advance(float dt) {
 void DirectorUi::HandleShortcuts() {
   ImGuiIO& io = ImGui::GetIO();
   // A video being written has the editor to itself: Esc ends it, and nothing else is run.
-  if (host_->VideoState().busy) {
+  const auto queue = host_->Queue();
+  if (host_->VideoState().busy || (queue && queue->running)) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) host_->CancelVideo();
     return;
   }
@@ -2654,6 +2661,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
   DrawExportDialog();
+  DrawRenderQueue();   // render_queue_ui.cpp
   DrawStillDialog();
   if (!panels_.clean) {
     DrawActorTime();   // actor_menu.cpp
@@ -2666,6 +2674,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawShortcutSheet();
   DrawFilmDialog();
   DrawReactionQuestion();
+  DrawScenePreview();     // scene_hover.cpp: over the lists above
   DrawUnsavedQuestion();
   DrawCloseQuestion();
   DrawRecordQuestion();   // record_question.cpp

@@ -45,6 +45,7 @@
 #include "core/motion.h"
 #include "core/places.h"
 #include "core/ram_preview.h"
+#include "core/render_queue.h"
 #include "core/settings_io.h"
 #include "core/surroundings.h"
 #include "core/ui_layout.h"
@@ -69,6 +70,9 @@ enum class Knob {
   CameraRoll,         // degrees, positive tips the camera to the right
   FlySpeed,           // metres a second
   LookContrast, LookSaturation, LookTemperature,
+  LookShadowTint,     // percent: -100 teal darks to 100 amber ones
+  LookHighlightTint,  // percent: -100 blue lights to 100 cream ones
+  LookMatte,          // percent: 0 none to 100 faded film's lifted blacks and soft whites
   LookBrightness,     // 0 is the game's own; -1 darker to 1 brighter
   LookFade,           // 0 none to 1 black
   LookSharpness,      // 1 is the game's own; 0 soft to 3 crisp
@@ -295,6 +299,15 @@ struct RamPreviewNow {
   RamPreviewSnapshot snap;
 };
 
+// The preview of a saved scene (Host::Preview).
+struct PreviewNow {
+  enum class State { Reading, None, Ready };
+  State state = State::None;
+  ImTextureID texture = nullptr;   // the picture of this moment, all of it
+  float aspect = 16.0f / 9.0f;
+  double seconds = 0;              // how long the scene is
+};
+
 // How the last video went (Host::VideoState).
 struct VideoNow {
   bool can = false;           // the host can make one at all
@@ -317,7 +330,21 @@ struct VideoNow {
   double ms_wait = 0, ms_read = 0, ms_resize = 0, ms_write = 0;
   bool level_blasted = false;       // true once a vehicle exploded in this level session
   uint64_t blast_count = 0;
+  bool queued = false;              // it is one of the render queue's, which says how it went itself
 };
+
+// The render queue (core/render_queue.h) as the editor shows it.
+struct QueueNow {
+  RenderQueue queue;
+  bool running = false;       // its scenes are being made: the editor waits behind a card
+  int id = 0;                 // while it runs: the scene being made
+  int number = 0, of = 0;     // ... the second of five
+  std::string step;           // ... and what it waits for; empty once its video is being written
+  uint64_t runs = 0;          // counts finished runs, so the editor sees a new outcome
+  bool failed = false;        // a scene of the last run could not be made
+  std::string note;           // how it went, as a sentence
+};
+enum class QueueAct { Remove, Up, Down, Again, ClearDone, Run, Stop };
 
 // How the last new soldier went (Host::NewSoldierState).
 struct NewSoldierNow {
@@ -778,6 +805,20 @@ class Host {
   virtual VideoNow VideoState() const { return {}; }
   virtual void ExportVideo(const std::string& path, const ExportSettings& settings) {}
   virtual void CancelVideo() {}
+  // The render queue: scenes that wait to be made into videos one after another. Null for a host that keeps none.
+  // QueueOpenFilm adds the open film as it is now, through its camera in use; QueueFilms adds saved ones by their
+  // files. Both say in `said` what was added, or why not. While the queue runs the film open is the scene being made;
+  // the person's own is back, unsaved changes and all, when it ends.
+  virtual std::shared_ptr<const QueueNow> Queue() const { return nullptr; }
+  virtual bool QueueOpenFilm(const ExportSettings& settings, std::string* said) { return false; }
+  virtual bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) { return false; }
+  virtual bool QueueDo(QueueAct act, int id, std::string* error) { return false; }
+  // The open film is about to be written to its file: what of it only the host knows goes into it (FilmLook).
+  virtual void BeforeSaving() {}
+  // It was written to `path`; `before` is the file it was before (another when it was saved as, empty for none).
+  virtual void FilmSaved(const std::string& path, const std::string& before) {}
+  // The moving preview of the film in that file (core/scene_preview.h), `since` seconds after the pointer came to it.
+  virtual PreviewNow Preview(const std::string& film, double since) { return {}; }
   // Silent passive BC1 scrub cache: captures clean rendered frames while playing for instant scrubbing.
   virtual RamPreviewNow RamPreviewState() const { return {}; }
   virtual void ClearRamPreview() {}
@@ -909,6 +950,8 @@ class DirectorUi {
   bool RunAction(const std::string& id);
   // Opens a film without the dialog, as `film open` does. It replaces the one that is open: the caller asks first.
   bool OpenFilmFile(const std::string& path) { return ReadFilm(path); }
+  // `film` is the open film, `path` its file, the camera at its scene.
+  void ShowFilm(Film film, const std::string& path);
   // "add-actor-here:<n>" is one too: a new actor of the n-th kind in the middle of the picture. And
   // "remove-actor:<item>": that actor of the film goes, as Remove this actor (for a command).
   bool HasAction(const std::string& id) const {
@@ -928,6 +971,7 @@ class DirectorUi {
   const std::vector<Knob>& popouts() const { return popouts_; }
   // File > Export video's and File > Export still's windows.
   bool export_open() const { return export_open_; }
+  bool queue_open() const { return queue_open_; }
   bool still_open() const { return still_open_; }
   // How far, in pixels, what each window of its own drew the last time it was drawn reached past
   // its content's left, right or bottom edge (0: nothing did), by the window's id without "##"
@@ -1234,7 +1278,7 @@ class DirectorUi {
   void StartStill();                   // as the window's choices (settings_.still) say
   void DrawVideoProgress();            // over the workspace while a video is written
   void DrawStillProgress();            // and while a still is taken, once that takes a moment
-  bool ProgressCard(const char* id, const char* title, const std::string& line, float share);   // true: Cancel
+  bool ProgressCard(const char* id, const char* title, const std::string& line, float share, const char* end = "Cancel");   // true: Cancel
   // export_dialog.cpp: File > Export video, a small window of its own (core/export_settings.h).
   void OpenExportDialog();
   void TogglePhoneTake();
@@ -1242,6 +1286,18 @@ class DirectorUi {
   bool export_phone_range_ = false;
   void DrawExportDialog();
   void StartExport();                  // as the window's choices (settings_.video) say
+  // The render queue (render_queue_ui.cpp).
+  ExportSettings ExportAsked() const;
+  int QueueWaiting() const;
+  void OpenRenderQueue();
+  void AddToQueue();
+  void RunQueue();
+  void DrawRenderQueue();
+  // scene_hover.cpp: the pointer is over a scene of a list, in that row of that window.
+  void HoverScene(const std::string& name, const std::string& film, const std::string& film_else, const Rect& row, const Rect& panel);
+  void DrawScenePreview();
+  void DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float width, float height);
+  bool DrawQueueProgress();
   ExportSource ExportSourceNow() const;
   uint64_t video_serial_ = 0;          // the last video whose outcome has been shown
   void SyncWorkspaceLoop();
@@ -1995,6 +2051,23 @@ class DirectorUi {
   bool transpose_custom_size_ = false;  // fixed while editing either field
   std::future<std::string> export_folder_;
   bool export_open_ = false;           // File > Export video's window
+  // The saved scene the pointer is at, in whichever list it is, for the preview beside it (scene_hover.cpp).
+  struct SceneHover {
+    std::string name;
+    std::string film, film_else;       // its file, and another to look for when that one has no preview
+    Rect row, panel;                   // the row, and the window it is in
+    bool here = false;                 // the pointer is there in this frame
+    float since = 0;                   // seconds it has been there
+    float away = 0;                    // or since it left
+    float shown = 0;                   // how far the preview has come in, 0 to 1
+  };
+  SceneHover scene_hover_;
+
+  bool queue_open_ = false;            // File > Render queue's window
+  bool queue_focus_ = false;
+  bool queue_picking_ = false;         // it shows the saved films, to be ticked
+  std::set<std::string> queue_picks_;  // the ticked ones' files
+  uint64_t queue_runs_seen_ = 0;       // the last run whose outcome has been told
   bool export_focus_ = false;          // brought to the front on its next frame
   bool still_open_ = false;            // File > Export still's window
   bool still_focus_ = false;

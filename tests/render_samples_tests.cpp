@@ -264,6 +264,27 @@ void TheGradeAsThePassDoesIt() {
     }
   }
   CHECK(worst <= 2);
+  // Teal darks, cream lights and faded film: a dark grey turns teal, a light one cream, and black and white are lifted
+  // and softened without a colour of their own in the black.
+  Picture16 greys;
+  greys.width = 4;
+  greys.height = 1;
+  for (const int grey : {0, 16000, 32768, 65535}) greys.rgb.insert(greys.rgb.end(), size_t{3}, static_cast<uint16_t>(grey));
+  Grade film;
+  film.shadow_tint = -1.0f;
+  film.highlight_tint = 1.0f;
+  CHECK(GradeActive(film));
+  Picture16 tinted = greys;
+  GradePicture(film, 0, &tinted);
+  CHECK(tinted.rgb[0] == 0 && tinted.rgb[1] == 0 && tinted.rgb[2] == 0);
+  CHECK(tinted.rgb[3] + 2000 < tinted.rgb[4] && tinted.rgb[3] + 1000 < tinted.rgb[5]);
+  CHECK(tinted.rgb[11] + 10000 < tinted.rgb[9] && tinted.rgb[9] > 60000);
+  film.shadow_tint = film.highlight_tint = 0;
+  film.matte = 0.5f;
+  Picture16 faded = greys;
+  GradePicture(film, 0, &faded);
+  CHECK(std::abs(faded.rgb[0] - static_cast<int>(0.08f * 65535)) <= 2 && faded.rgb[0] == faded.rgb[2]);
+  CHECK(std::abs(faded.rgb[9] - static_cast<int>(0.90f * 65535)) <= 2);
   // Grain: the picture moves by at most the grain's strength, and another frame's grain is another.
   Grade grainy;
   grainy.grain = true;

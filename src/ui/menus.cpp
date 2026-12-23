@@ -127,6 +127,11 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("show-stills");
       const VideoNow video = host_->VideoState();
       MenuAction("export-video", video.busy ? "Exporting a video..." : "Export video...", false, video.can && !video.busy);
+      if (host_->Queue()) {
+        const int waiting = QueueWaiting();
+        MenuAction("queue-add", nullptr, false, video.can && !video.busy);
+        MenuAction("render-queue", waiting ? ("Render queue (" + std::to_string(waiting) + ")...").c_str() : "Render queue...", queue_open_, !video.busy);
+      }
       if (BeginMenuRow("Export camera motion", !video.busy && Camera() != nullptr)) {
         MenuAction("export-ae");
         MenuAction("export-blender");

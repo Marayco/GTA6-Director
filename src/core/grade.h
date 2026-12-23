@@ -17,6 +17,9 @@ namespace gta6d {
 
 struct Grade {
   float contrast = 0, saturation = 0, temperature = 0;   // signed changes from neutral (-1..1)
+  float shadow_tint = 0;        // the darks' colour: -1 teal to 1 amber
+  float highlight_tint = 0;     // the lights' colour: -1 blue to 1 cream
+  float matte = 0;              // 0 none to 1: blacks lifted and whites softened, as on faded film
   float exposure = 0.0f;        // EV: +1 is twice the light, -1 half
   float brightness = 0.0f;      // -1 darker to 1 brighter in the middle tones; black and white stay
   float fade = 0.0f;            // 0 none to 1 black
@@ -49,7 +52,8 @@ inline bool GradeActive(const Grade& g) {
          std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
          (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
-         g.fisheye > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f;
+         g.fisheye > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
+         std::fabs(g.shadow_tint) > 0.001f || std::fabs(g.highlight_tint) > 0.001f || g.matte > 0.001f;
 }
 
 // The pass's numbers:
@@ -110,6 +114,25 @@ inline void GradeOptics(const Grade& g, float out[4]) {
   out[1] = std::clamp(g.chromatic, 0.0f, 1.0f);
   out[2] = std::clamp(g.af_blur, 0.0f, 1.0f);
   out[3] = std::pow(2.0f, std::clamp(g.ae_ev, -1.5f, 1.5f) / 2.2f);
+}
+
+// The colours of the darks and the lights, and the faded film's black and white (float4 split): the same sums as the
+// shader's. A black stays black and only its lift is grey, so a tint colours what is seen in the dark, never the void.
+inline constexpr float kMatteBlack = 0.16f, kMatteWhite = 0.20f;   // at 1: black is this bright, white this much less
+inline void TintColour(const Grade& g, float c[3]) {
+  if (std::fabs(g.shadow_tint) <= 0.001f && std::fabs(g.highlight_tint) <= 0.001f) return;
+  static constexpr float kTeal[3] = {-0.42f, 0.02f, 0.10f}, kAmber[3] = {0.22f, 0.02f, -0.34f};
+  static constexpr float kBlue[3] = {-0.20f, -0.05f, 0.05f}, kCream[3] = {0.02f, -0.01f, -0.24f};
+  const float luma = std::clamp(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 0.0f, 1.0f);
+  const float dark = (1.0f - luma) * (1.0f - luma) * std::clamp(std::fabs(g.shadow_tint), 0.0f, 1.0f);
+  const float light = luma * (2.0f - luma) * std::clamp(std::fabs(g.highlight_tint), 0.0f, 1.0f);
+  for (int i = 0; i < 3; ++i) {
+    c[i] *= 1.0f + dark * (g.shadow_tint < 0 ? kTeal[i] : kAmber[i]) + light * (g.highlight_tint < 0 ? kBlue[i] : kCream[i]);
+  }
+}
+inline float Matted(float value, float matte) {
+  const float m = std::clamp(matte, 0.0f, 1.0f);
+  return m * kMatteBlack + value * (1.0f - m * (kMatteBlack + kMatteWhite));
 }
 
 // Radial barrel / fisheye lens warp (matches src/shaders/grade.ps.hlsl): maps an

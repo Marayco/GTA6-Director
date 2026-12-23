@@ -22,8 +22,11 @@ enum class LookChannel : uint8_t {
   Vignette,    // how dark the corners are (0..2)
   Grain,       // how strong the grain is (0..12)
   Contrast, Saturation, Temperature, Halation, Chromatic, Fisheye,
+  ShadowTint,     // the darks' colour (-100 teal..100 amber)
+  HighlightTint,  // the lights' colour (-100 blue..100 cream)
+  Matte,          // blacks lifted and whites softened, as on faded film (0..100)
 };
-inline constexpr int kLookChannelCount = 14;
+inline constexpr int kLookChannelCount = 17;
 
 struct LookKey {
   int frame = 0;

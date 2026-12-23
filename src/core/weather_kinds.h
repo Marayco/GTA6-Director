@@ -6,6 +6,8 @@
 // (Joaat, core/model_key.h); the list and what each is were worked out by Kerosene
 // (github.com/ACDevkit/Kerosene, MIT: research/weather).
 
+#include <string_view>
+
 namespace gta6d {
 
 struct WeatherKind {
@@ -49,5 +51,15 @@ inline constexpr WeatherKind kWeatherKinds[] = {
     {"sandstorm", "Sandstorm"},
 };
 inline constexpr int kWeatherKindCount = static_cast<int>(sizeof(kWeatherKinds) / sizeof(kWeatherKinds[0]));
+
+// A weather as a film keeps it (core/film.h FilmWorld): its id, or this for the game's own, as it changes.
+inline constexpr std::string_view kOwnWeather = "own";
+// Its place in the list; -1 for one that is not in it.
+constexpr int WeatherKindOf(std::string_view id) {
+  for (int i = 0; i < kWeatherKindCount; ++i) {
+    if (id == kWeatherKinds[i].id) return i;
+  }
+  return -1;
+}
 
 }  // namespace gta6d

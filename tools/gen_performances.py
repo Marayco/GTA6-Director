@@ -679,6 +679,60 @@ def selfie_pose(out, d, parts, clip, seconds):
             'loop' if clip.endswith('base') else '')
 
 
+ITEM_THINGS = {
+    'bottle': 'beer bottle', 'bottlelarge': 'large bottle', 'cafecito': 'cafecito', 'can': 'can', 'champagnebottle': 'champagne bottle',
+    'cocktailglass': 'cocktail glass', 'coffeetogocup': 'takeaway coffee', 'fastfoodcup': 'fast food cup', 'glass': 'glass',
+    'hurricane': 'hurricane glass', 'mug': 'mug', 'shotglass': 'shot glass', 'tequila': 'tequila', 'travelmug': 'travel mug',
+    'tumblerstraw': 'tumbler with a straw', 'waterbottle': 'water bottle', 'wine': 'wine glass',
+    'cigar': 'cigar', 'cigarette': 'cigarette', 'ecigarette': 'vape', 'joint': 'joint', 'vapemod': 'box vape'}
+PHONE_WAYS = [('portrait@camera@selfie', 'Selfie, upright'), ('landscape@camera@selfie', 'Selfie, sideways'),
+              ('portrait@camera@spectate', 'Film what goes on, upright'), ('portrait@camera@regular', 'Film with the phone, upright'),
+              ('portrait@camera@relaxed', 'Film with the phone, relaxed'), ('landscape@camera@regular', 'Film with the phone, sideways'),
+              ('landscape@generic', 'Look at the phone, sideways'), ('portrait@generic', 'Look at the phone'), ('voicecallurgent', 'On the phone, urgent'),
+              ('voicecall@speaker', 'On the phone, speaker'), ('voicecall', 'On the phone'), ('flashlight@sweep', 'Light the way with the phone'),
+              ('heldatside', 'Phone held at the side')]
+ITEM_MOVES = {'base': '', 'sweep': 'panning', 'sweep_low': 'panning low', 'sweep_high': 'panning high', 'pullout': 'taking it out',
+              'putaway': 'putting it away', 'loop': ''}
+
+
+def with_item(out, d, parts, clip, seconds):
+    # ambient@iteminteraction@cellphone|drink|smoke@...: someone with a phone, a drink or a smoke in one hand.
+    if seconds < 0.8 or 'transitions' in parts or 'sitting' in parts or 'interrupt' in parts or 'hud' in parts or 'bike' in parts:
+        return
+    left = 'lh' in parts or 'lefthand' in parts
+    hand = 'left hand' if left else 'right hand'
+    loop = 'loop' if clip in ('base', 'sweep', 'loop') or clip.startswith(('base', 'sweep')) else ''
+    if parts[2] == 'cellphone':
+        if not ('lh' in parts or 'rh' in parts) or clip not in ITEM_MOVES or 'breakout' in parts or 'notification' in parts or 'zoom' in parts:
+            return
+        rest = '@'.join(parts[4:])
+        way = next((title for key, title in PHONE_WAYS if rest == key), None)
+        if way:
+            move = ITEM_MOVES[clip]
+            out.add('Phone', '%s%s (%s)' % (way, ', ' + move if move else '', hand), d, clip, seconds, loop)
+        return
+    thing = ITEM_THINGS.get(parts[3])
+    if not thing or 'storyped' in parts or '2h' in parts:
+        return
+    folder = 'Drinks' if parts[2] == 'drink' else 'Smoking'
+    height = next((h for h in ('low', 'mid', 'high', 'xhigh') if h in parts), None)
+    who = gender_of(parts)
+    end = '(%s%s)' % (who + ', ' if who == 'Woman' else '', hand)
+    more = ' ' + {'low': 'at the side', 'mid': 'at the waist', 'high': 'up', 'xhigh': 'high up'}[height] if height else ''
+    m = re.fullmatch(r'(drink|chug|sip|smoke|drag)(?:_([a-z]+|\d))?', clip)
+    if clip in ('base', 'base_low'):
+        title = 'Hold a %s%s %s' % (thing, more or (' at the side' if clip == 'base_low' else ''), end)
+        if (folder, title) not in out.rows:
+            out.add(folder, title, d, clip, seconds, loop)
+    elif m and m.group(2) not in ('discard', 'putaway', 'ash'):
+        what = {'drink': 'Drink from', 'chug': 'Chug from', 'sip': 'Sip from', 'smoke': 'Smoke', 'drag': 'Drag on'}[m.group(1)]
+        if folder == 'Smoking' and what == 'Chug from':
+            what = 'Take a long pull on'
+        title = '%s a %s %s' % (what, thing, end)
+        if (folder, title) not in out.rows:   # one of each: the others differ by where the hand comes from
+            out.add(folder, title, d, clip, seconds)
+
+
 RULES = [
     (re.compile(r'^ambient@iteminteraction@inspection@weapons@'), inspect_weapon),
     (re.compile(r'^ambient@iteminteraction@policeradio@(pistol|rifle)@'), police_radio),
@@ -689,6 +743,7 @@ RULES = [
     (re.compile(r'^ambient@scenarios@(vehicle@exterior|shared@vehicle)@'), on_vehicle),
     (re.compile(r'^gameplay@interaction_ped@intimidation@'), intimidation),
     (re.compile(r'^ambient@iteminteraction@cellphone@(lh|rh)@portrait@camera@selfie@poses@'), selfie_pose),
+    (re.compile(r'^ambient@iteminteraction@(cellphone|drink|smoke)@'), with_item),
     (re.compile(r'^scripted@(non_interactive_events|performances|hang_outs|businesses|activities)@'), scripted),
     (re.compile(r'^standard_poses@(human|male|mannequin)'), poses),
     (re.compile(r'^gameplay@inventory@weapons@'), inventory),
@@ -734,6 +789,13 @@ def main(paths):
         'gameplay@gestures@amb@male@neutral@standing', 'mnu_pos_cheer_fronthigh_r_003', 3.8, 'gun')
     out.rows[('Guns/Carry', 'On back, pistol raised')] = (
         'scripted@non_interactive_events@selfie@regular@ground@laying_back@m', 'action_ped_00', 9.167, 'pistol revolver')
+    # Two rappers' show out of the game's own story: the only clips where someone performs with a microphone.
+    show = 'cin@clb_party_mcs9_security_remove_rapper_'
+    for title, scene, who, seconds in (
+            ('out to the edge', 'p2_t03', 'baelux', 24.933), ('to the side', 'p2_t03', 'roxyrashad', 24.933),
+            ('on the spot', 'p3_pr1_t08', 'baelux', 26.633), ('on the spot, low', 'p3_pr1_t08', 'roxyrashad', 26.633),
+            ('hands going', 'p3_t03', 'baelux', 24.9), ('across the stage', 'p3_t03', 'roxyrashad', 24.9)):
+        out.rows[('Shows', 'Rap on stage, %s (microphone, right hand)' % title)] = (show + scene, who, seconds, '')
     out.cap(MOST_ALIKE)
     out.write(sys.stdout)
     folders = defaultdict(int)

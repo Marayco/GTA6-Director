@@ -15,11 +15,16 @@ namespace gta6d {
 
 class Document;
 
+// How a hand closes round a prop. The game has a clip of each of these holds (GripFor): it bends the fingers round the
+// thing and moves the hand's prop bone to where the thing goes.
+enum class Grip { None, Bills, Cigarette, Joint, Cigar, Vape, Phone, Camera, Top, Rod, Microphone, WaterBottle, Bottle, Neck, Cup };
+
 struct HandProp {
   const char* key;     // what the film keeps: "cash-stack"
   const char* name;    // what the editor shows: "Cash stack"
   const char* group;   // "Money", "Smoking"
   const char* model;   // the game's model name
+  Grip grip = Grip::None;
 };
 
 // Every prop a hand can hold, in the order the editor lists them.
@@ -34,6 +39,22 @@ struct HandFit {
   float rotation[3];
 };
 HandFit FitFor(const HandProp& prop, bool left);
+// The same for a hand no grip has (the other hand has the one layer there is for it, or a gesture has it): fastened to the
+// hand's own bone, where the grip would have the prop. The prop bone is no place for it then: the game's clips leave it
+// anywhere, 0.6 m from the hand in some that people stand by.
+HandFit FitWithoutGrip(const HandProp& prop, bool left);
+
+// The game's clip that holds a prop, its first moment held still and only the hand's fingers and prop bone taken from it, so
+// that the arm goes on with what it does. An empty dictionary for a prop that has none.
+struct GripClip {
+  std::string dict;
+  const char* clip = "";
+  float phase = 0;     // the moment of it, 0..1
+};
+GripClip GripFor(const HandProp& prop, bool left, bool woman);
+// Whether a performance is one with such a thing in the hand (a drink's, a phone's), and not in the
+// other hand by its name: its own fingers hold it then.
+bool HoldsItself(const HandProp& prop, bool left, std::string_view performance);
 
 // A bill or a stack on the floor: across and along the actor's mark (metres, the mark's heading), turned on its own
 // (radians), and its model. The same count always gives the same spread.

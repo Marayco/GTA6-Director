@@ -39,6 +39,10 @@ constexpr int kScriptedAnimSecondaryTask = 152;
 constexpr uint64_t kSecondaryUpperFlags2 = 0x21ull;
 constexpr uint32_t kUpperBodyFilter = 0x35B1D869u;   // joaat("UpperBody_filter")
 constexpr float kUpperBodyBlendOut = 0.25f;
+// One hand alone on the same layer: its fingers and its prop bone (ph_l_hand, ph_r_hand), nothing of the arm. Found
+// 2026-12-22 among names tried in the game: one it does not know gives the clip's whole body.
+constexpr uint32_t kLeftGripFilter = 0xDBA69D18u;    // joaat("Grip_L_Only_filter")
+constexpr uint32_t kRightGripFilter = 0xB455BA3Au;   // joaat("Grip_R_Only_filter")
 
 struct ClipAsk {
   uint32_t dict = 0, clip = 0;
