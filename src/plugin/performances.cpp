@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <map>
 #include <string_view>
 #include <unordered_map>
@@ -40,13 +41,13 @@ struct Held {
 };
 std::map<uint32_t, Held> g_dicts;
 
-std::string_view PackedList() {
+std::string_view Packed(const wchar_t* name) {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&g_list), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"PERFORMANCES", MAKEINTRESOURCEW(10));   // RT_RCDATA
+  const HRSRC found = FindResourceW(own, name, MAKEINTRESOURCEW(10));   // RT_RCDATA
   const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
   const void* bytes = loaded ? LockResource(loaded) : nullptr;
   if (!bytes) return {};
@@ -56,7 +57,14 @@ std::string_view PackedList() {
 }  // namespace
 
 void Init() {
-  g_list = ParsePerformances(PackedList());
+  g_list = ParsePerformances(Packed(L"PERFORMANCES"));
+  PerformanceWays ways;
+  ways.Parse(Packed(L"PERFORMANCE_WAYS"));
+  size_t going = 0;
+  for (GamePerformance& one : g_list) {
+    one.way = ways.Of(one.dict, one.clip);
+    going += one.way.empty() ? 0 : 1;
+  }
   g_by_path.clear();
   g_turns.clear();
   for (size_t i = 0; i < g_list.size(); ++i) {
@@ -65,7 +73,7 @@ void Init() {
     if (one.clip == "flip_to_front") g_turns[one.dict].front = &one;
     if (one.clip == "flip_to_back") g_turns[one.dict].back = &one;
   }
-  log::Line("performances: %zu listed", g_list.size());
+  log::Line("performances: %zu listed, %zu of them go somewhere", g_list.size(), going);
 }
 
 const std::vector<GamePerformance>& All() { return g_list; }
@@ -136,6 +144,12 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
     ask.place[2] = at.z;
     ask.rotation[2] = play.heading * 57.2957795f;
   }
+  const bool goes = ask.anchored && play.goes && !play.held;
+  if (goes) {
+    const float middle[3] = {play.feet[0], play.feet[1] + kClipMiddle, play.feet[2]};
+    ask.place[2] = game::ToGame(middle).z;
+    ask.flags |= kClipPlaces;
+  }
   // Looped, or held on its last moment: told with neither, the game ends the clip at once (plugin/clip_player.h).
   ask.flags |= ClipFlagsFor(play.loops);
   if (play.upper_body) {
@@ -144,8 +158,32 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
     ask.blend_out = clip_player::kUpperBodyBlendOut;
   } else {
     game::Freeze(ped, play.held);
+    if (goes && play.on_the_way) {
+      const float now[3] = {play.now[0], play.now[1] + play.feet_below, play.now[2]};
+      game::Shift(ped, now, true);
+      game::Face(ped, play.now_heading);
+    } else if (goes) {
+      // The game reckons from where the body is at its next step, and brings that over to the place by the clip's end.
+      game::Shift(ped, origin, true);
+      game::Face(ped, play.heading);
+    }
   }
   return clip_player::Play(ped, ask, why);
+}
+
+void KeepOnTheWay(const natives::Entity& ped, const float now[3], float heading, float risen, float* last_y) {
+  constexpr float kOnIt = 0.0005f;            // metres
+  constexpr float kFacesIt = 0.05f / 57.2957795f;
+  float at[3], faces = 0;
+  if (!game::Where(ped, at, &faces)) return;
+  // The step puts the body at the height it was told, so the rise is added each time; one that made no step has it still.
+  const float y = std::fabs(at[1] - *last_y) < 0.0002f ? at[1] : at[1] + risen;
+  *last_y = y;
+  if (std::hypot(at[0] - now[0], at[2] - now[2]) > kOnIt || std::fabs(y - at[1]) > kOnIt) {
+    const float to[3] = {now[0], y, now[2]};
+    game::Shift(ped, to, true);
+  }
+  if (std::fabs(std::remainder(faces - heading, 6.28318531f)) > kFacesIt) game::Face(ped, heading);
 }
 
 void Stop(const natives::Entity& ped) { natives::Call(kClearPedTasksImmediately, natives::Args().E(ped).B(false).B(false)); }

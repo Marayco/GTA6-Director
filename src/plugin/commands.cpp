@@ -34,6 +34,7 @@
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
+#include "plugin/clip_ways.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
@@ -3062,8 +3063,37 @@ std::string LightCommand(const Tokens& t) {
 // <dictionary> <clip> [loop] [rate <r>] [flags <hex>]`, `anim stop <actor>`. A dictionary is its name, or #<hex hash>.
 std::string AnimCommand(const Tokens& t) {
   const std::string usage = "usage: anim exists|load|clips <dictionary> | play <actor> <dictionary> <clip> [loop] [rate <r>] "
-                            "[flags <hex>] | stop <actor>";
+                            "[flags <hex>] | stop <actor> | ways|heights <actor>[,<actor>...] <first> <count> [<ticks>]";
   if (t.size() < 3) return protocol::Error(usage);
+  // anim ways: where performances <first> and on carry a body over the ground, measured on these actors where they stand
+  // (plugin/clip_ways.h). anim heights: how far over or under their marks they are in the middle of each. 20 seconds of it
+  // at the most: `next` says where to go on.
+  if (t[1] == "ways" || t[1] == "heights") {
+    uint64_t first = 0, count = 0, ticks = 7;
+    std::vector<uint64_t> bodies;
+    for (size_t at = 0; at < t[2].size();) {
+      const size_t end = std::min(t[2].find(',', at), t[2].size());
+      uint64_t id = 0;
+      if (!protocol::ParseU64(t[2].substr(at, end - at), &id)) return protocol::Error(usage);
+      bodies.push_back(id);
+      at = end + 1;
+    }
+    if (t.size() < 5 || t.size() > 6 || bodies.empty() || !protocol::ParseU64(t[3], &first) || !protocol::ParseU64(t[4], &count) ||
+        (t.size() == 6 && !protocol::ParseU64(t[5], &ticks))) {
+      return protocol::Error(usage);
+    }
+    const clip_ways::What what = t[1] == "ways" ? clip_ways::What::Ways : clip_ways::What::Heights;
+    clip_ways::Measured measured;
+    std::string trouble;
+    if (!clip_ways::Measure(what, bodies, first, count, static_cast<int>(ticks), 20000, &measured, &trouble)) return protocol::Error(trouble);
+    const auto list = [](const std::vector<std::string>& lines) {
+      std::string text;
+      for (const std::string& line : lines) text += line + "\n";
+      return text;
+    };
+    return Reply().Bool("ok", true).U64("next", measured.next).U64("looked_at", measured.looked_at)
+        .Str("ways", list(measured.lines)).Str("missing", list(measured.missing)).Done();
+  }
   const auto hash_of = [](const std::string& word) -> uint32_t {
     if (!word.empty() && word[0] == '#') return static_cast<uint32_t>(std::strtoul(word.c_str() + 1, nullptr, 16));
     return clip_player::Joaat(word);

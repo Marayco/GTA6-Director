@@ -9,7 +9,7 @@
 namespace gta6d {
 
 std::vector<int> SnapEdges(const Shot& shot, int playhead, int fps, int skip_item, int skip_clip, int skip_walk,
-                          int skip_drive) {
+                          int skip_drive, const PlanFor& plan_for) {
   std::vector<int> edges = {0, std::max(0, shot.length), std::max(0, playhead)};
   for (const auto& mark : shot.markers) edges.push_back(mark.first);
   for (const auto& hold : shot.freezes) {
@@ -24,7 +24,8 @@ std::vector<int> SnapEdges(const Shot& shot, int playhead, int fps, int skip_ite
       edges.push_back(item.clips[i].start + item.clips[i].length);
     }
     if (item.kind == ItemKind::Actor && !item.walks.empty()) {
-      const std::vector<WalkBlock> blocks = WalkBlocksOf(item, std::max(1, fps), gaits);
+      const std::shared_ptr<const ActorPlan> plan = plan_for ? plan_for(item) : nullptr;
+      const std::vector<WalkBlock> blocks = WalkBlocksOf(item, std::max(1, fps), gaits, plan ? &plan->restart : nullptr);
       for (size_t w = 0; w < blocks.size(); ++w) {
         if (item.id == skip_item && static_cast<int>(w) == skip_walk) continue;
         edges.push_back(blocks[w].start);

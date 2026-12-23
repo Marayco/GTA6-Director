@@ -1511,6 +1511,12 @@ void DirectorUi::PickActor(int item_id, bool toggle) {
   panels_.right = true;
 }
 
+bool DirectorUi::OnItsMark(const Item& item) const {
+  const std::shared_ptr<const ActorPlan> plan = host_->ActorPlanNow(*doc_, item);
+  const double frame = doc_->playhead();
+  return item.walks.empty() && !CarriedAt(*plan, frame) && !(plan->restart.frame >= 0 && plan->restart.frame <= frame);
+}
+
 bool DirectorUi::ActorFeet(const Item& item, float out[3]) const {
   if (item.marked) {
     for (int i = 0; i < 3; ++i) out[i] = item.position[i];
@@ -2900,8 +2906,13 @@ void DirectorUi::TrimFilm(int first, int last) {
   StopPlayback();
   if (doc_->frozen()) doc_->Freeze(false);
   const int playhead = doc_->playhead();
+  // As the film has everyone before the cut: once it is being changed, nobody can say.
+  std::map<int, std::shared_ptr<const ActorPlan>> plans;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind == ItemKind::Actor) plans[item.id] = host_->ActorPlanNow(*doc_, item);
+  }
   Shot* shot = doc_->EditShot("Trim film");
-  if (!shot || !TrimShot(shot, first, last, fps, MeasuredGaits())) return;
+  if (!shot || !TrimShot(shot, first, last, fps, MeasuredGaits(), [&](const Item& actor) { return plans[actor.id]; })) return;
   doc_->SetPlayhead(std::clamp(playhead - first, 0, last - first));
   // The work area was in the old clock: what is left is the whole film now.
   if (settings_.video.range == ExportRange::Custom) {

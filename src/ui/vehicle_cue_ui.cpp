@@ -304,7 +304,7 @@ bool DirectorUi::CueMarkInput(const Item& item, float lane_x, float lane_w, floa
     const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
     int wanted = frame_of(mouse.x) - cue_drag_grab_;
     if (snap) {
-      const std::vector<int> edges = SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, -1);
+      const std::vector<int> edges = SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, -1, ActorPlansNow());
       wanted = SnapFrame(wanted, edges, reach, &snap_line_);
     }
     wanted = std::clamp(wanted, 0, std::max(0, doc_->shot().length));

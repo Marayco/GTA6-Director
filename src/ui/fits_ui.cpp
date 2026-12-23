@@ -183,7 +183,7 @@ void DirectorUi::DrawFitsList() {
       ImGui::PushFont(fonts_.caption);
       ImGui::PushStyleColor(ImGuiCol_Text, color::kTextDim);
       ImGui::TextUnformatted((std::string(SurroundHeading(fits_thing_.kind)) + ": " + actor->name +
-                              (actor->walks.empty() ? " is moved there" : " plays it where " + actor->name + " stands"))
+                              (OnItsMark(*actor) ? " is moved there" : " plays it where " + actor->name + " stands"))
                                  .c_str());
       ImGui::PopStyleColor();
       ImGui::PopFont();
@@ -223,8 +223,9 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   const Item* actor = ActorById(doc_->shot(), item_id);
   if (!actor) return;
   const SceneUse use = SceneUseOf(path);
-  // An actor who walks stands where his walks put him: he is not moved, only given the scene there.
-  const bool moves = actor->walks.empty();
+  // An actor who walks, or whom a performance has taken off his mark, stands where that put him: he is not moved, only given
+  // the scene there.
+  const bool moves = OnItsMark(*actor);
   float place[3] = {};
   float heading = 0;
   PlaceAgainst(thing, use.side, use.standoff, feet, place, &heading);

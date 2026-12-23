@@ -176,6 +176,7 @@ bool Water(const float position[3], float ground, float* height);
 // the series has had: 1 the map, 2 vehicles, 4 and 8 peds, 16 props.
 constexpr int kProbeAll = -1;
 constexpr int kProbeStanding = 1 | 2 | 16;   // what a person can stand on: the map, vehicles, props
+constexpr int kProbeFixed = 1 | 16;          // and what of that does not drive off
 bool Probe(const float from[3], const float to[3], float hit[3], const Entity& ignore = Entity{}, int what = kProbeAll,
            uint64_t struck_entity[2] = nullptr, float normal[3] = nullptr);
 // Whether an entity is a vehicle (IS_ENTITY_A_VEHICLE, as Kerosene's src/spooner.cpp asks it).

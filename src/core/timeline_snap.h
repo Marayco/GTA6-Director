@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/performance_carry.h"
 
 namespace gta6d {
 
@@ -13,9 +14,10 @@ namespace gta6d {
 // (`fps` and the measured gaits give a walk's length) and of every vehicle's drives (core/drive_plan.h
 // DriveBlocks), every camera key, the playhead, and the film's first frame and its end. The block being
 // dragged is left out: clip `skip_clip` of item `skip_item`, or its walk `skip_walk` or its drive
-// `skip_drive` (-1: none). Sorted, no frame twice.
+// `skip_drive` (-1: none). `plan_for`: the actors' plans, by which a walk after a ride or a performance is as long as it is.
+// Sorted, no frame twice.
 std::vector<int> SnapEdges(const Shot& shot, int playhead, int fps, int skip_item, int skip_clip, int skip_walk,
-                          int skip_drive = -1);
+                          int skip_drive = -1, const PlanFor& plan_for = {});
 
 // Where a block `length` frames long, put at `start` by the pointer, goes: moved so that its start
 // or its end lies on the nearest edge within `reach` frames (the nearer of the two wins), else as

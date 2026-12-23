@@ -20,6 +20,7 @@
 
 #include "core/drive.h"
 #include "core/film.h"
+#include "core/game_performances.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk.h"
 
@@ -189,6 +190,7 @@ struct DriveWorld {
   float own[3] = {0, 0, 0};
   bool tilt = true;
   uint64_t serial = 0;
+  PerformanceFor performance_for;   // the actors' performances: where one leaves its actor, a drive may meet them
 };
 // The person's soldier as a drive sees it: kept to whole metres, so that a soldier who shuffles does not
 // bake the film's drives anew.

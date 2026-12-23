@@ -99,6 +99,11 @@ void DirectorUi::PlayDuo(const Duo& duo, int first, int second) {
     return;
   }
   const std::string a_name = a->name, b_name = b->name;
+  if (const bool a_off = !OnItsMark(*a); a_off || !OnItsMark(*b)) {
+    // Their marks would move, and with them all they did before.
+    Notify((a_off ? a_name : b_name) + " has left their mark by now. Put the playhead before that, or use Fight, Chase or Threaten.", 2);
+    return;
+  }
   const uint64_t a_ped = a_here->id, b_ped = b_here->id;
   if (!host_->DuoActOf(first).empty()) host_->StageDuoStop(first);
   if (!host_->DuoActOf(second).empty()) host_->StageDuoStop(second);

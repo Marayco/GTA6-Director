@@ -27,9 +27,11 @@
 // (CameraView::anchor).
 
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "core/film.h"
+#include "core/performance_carry.h"
 #include "core/root_motion.h"
 #include "core/walk_plan.h"
 
@@ -81,6 +83,10 @@ struct PlanSource {
   // Where a vehicle is at `time` (frames at `fps`), from its baked DriveTrack (core/drive_plan.h).
   // Returns true when a drive track places the vehicle at `time`; false falls back to its mark.
   std::function<bool(int item, double time, Placement* out)> vehicle_at;
+  // The actor's plan (core/performance_carry.h): where getting out of a vehicle and what carried them leaves them. Asked for
+  // once by PlanOf, which then has it as `plan`. Without, an actor is on their mark and their walks alone.
+  PlanFor plan_for;
+  std::shared_ptr<const ActorPlan> plan;
 };
 
 // Where the film has `actor` (or a vehicle) at `time` (frames at source.fps): for an actor, his mark
@@ -91,7 +97,8 @@ SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& sourc
 
 // Where the subject is at a time (frames).
 using SubjectPlan = std::function<SubjectAt(double time)>;
-// The plan of the actor or vehicle `subject` of `shot` (none when it is neither).
+// The plan of the actor or vehicle `subject` of `shot` (none when it is neither). An actor in a vehicle's seat is where the
+// vehicle is.
 SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source);
 
 // A camera's actor or vehicle in its shot: the subject its rig uses, or null when it has no rig, no

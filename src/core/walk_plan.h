@@ -114,10 +114,13 @@ struct WalkBlock {
 // where the vehicle is then: core/ride.h RideRestart), else from its own first point; a take from its own
 // first key (it was recorded where he got out: plays where it was). Until that walk, from `frame` on, he
 // stands where it sets off; with none, at `place`. Out again after a later ride (Item::later_rides): the
-// same from each frame in `later`, in their order.
+// same from each frame in `later`, in their order. A performance that left the actor somewhere
+// (core/performance_carry.h) is one more of them: they stand there until the next walk begins, and that one,
+// a take too, sets off from there (`stays`).
 struct WalkExit {
   int frame = -1;
   bool placed = false;
+  bool stays = false;
   WalkPoint place{};
   float heading = 0;
 };

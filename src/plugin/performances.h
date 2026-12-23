@@ -40,10 +40,21 @@ struct Play {
   // actor keeps moving / stays seated while performing the clip.
   bool upper_body = false;
   bool held = false;      // its body held fast where it is, as everyone who stands on a mark is: nothing pushes it off
+  // Put where the clip has it at each moment, from the mark on (kClipPlaces). Not with `held`, which keeps it on the mark.
+  bool goes = false;
+  // Where its way has the body at this moment (its feet): there it is put, for the picture of this very tick. The game takes
+  // how far that is from the mark for a step beside its way and lets it go by the clip's end: KeepOnTheWay takes it back.
+  bool on_the_way = false;
+  float now[3] = {};
+  float now_heading = 0;
 };
 // Plays it on the ped from that moment, its start at the mark facing the heading (or where it is). On the script
 // thread.
 bool Start(const natives::Entity& ped, const GamePerformance& performance, const Play& play, std::string* why);
+// Puts someone in a clip that goes somewhere where the film has them now, if the game's step left them elsewhere: `now` their
+// feet over the ground, `risen` how much higher the ground is there than where the clip was told. `last_y` is this function's
+// own from tick to tick. On the script thread.
+void KeepOnTheWay(const natives::Entity& ped, const float now[3], float heading, float risen, float* last_y);
 // Ends whatever the ped plays at once, with whatever a clip put in its hands. On the script thread.
 void Stop(const natives::Entity& ped);
 // Ends only the ped's secondary (upper-body) task without disturbing walking or vehicle seating. On the script thread.

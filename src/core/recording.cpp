@@ -50,11 +50,14 @@ std::string NextRecordingName(const Shot& shot) {
   return kPrefix + std::to_string(highest + 1);
 }
 
-int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const GaitTable& gaits) {
+int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const GaitTable& gaits, const PlanFor& plan_for) {
   int length = std::max(2, frames);
   for (const Item& other : shot.items) {
     if (other.id == item) continue;
-    if (!other.walks.empty()) length = std::max(length, WalksEnd(WalkBlocksOf(other, fps, gaits)));
+    if (!other.walks.empty()) {
+      const std::shared_ptr<const ActorPlan> plan = plan_for ? plan_for(other) : nullptr;
+      length = std::max(length, WalksEnd(WalkBlocksOf(other, fps, gaits, plan ? &plan->restart : nullptr)));
+    }
     if (!other.drives.empty()) length = std::max(length, DrivesEnd(DriveBlocks(other, fps)));
   }
   return length;
@@ -303,7 +306,7 @@ static int AddPlayerView(Document* doc, const Recording& recording, const std::s
 }
 
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver) {
+                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver, const PlanFor& plan_for) {
   Recorded out;
   const std::vector<BodyKey> keys = KeysOfBody(recording.car);
   if (keys.size() < 2) return out;
@@ -412,7 +415,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddOthers(doc, recording, out.name, fps, &out.others, &by_key);
   if (out.driver) AddGun(doc, recording, out.driver, fps, by_key);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
-  doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
+  doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
   doc->SetPlayhead(0);
   out.item = item;
@@ -420,7 +423,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
 }
 
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,
-                         const Recording& recording, const GaitTable& gaits) {
+                         const Recording& recording, const GaitTable& gaits, const PlanFor& plan_for) {
   Recorded out;
   const std::vector<BodyKey> keys = KeysOfBody(recording.body);
   if (keys.size() < 2) return out;
@@ -460,7 +463,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddOthers(doc, recording, out.name, fps, &out.others, &by_key);
   AddGun(doc, recording, item, fps, by_key);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
-  doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits);
+  doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
   doc->SetPlayhead(0);
   out.item = item;

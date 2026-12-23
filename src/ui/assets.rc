@@ -11,6 +11,9 @@ SCENES RCDATA "scenarios.txt"
 // The game's own clips, played as performances (data/performances.txt, made by tools/gen_performances.py;
 // src/core/game_performances.h reads it).
 PERFORMANCES RCDATA "performances.txt"
+// Where those that go anywhere carry the body (data/performance_ways.txt, measured in the game by `anim ways`;
+// src/core/performance_ways.h reads it).
+PERFORMANCE_WAYS RCDATA "performance_ways.txt"
 // The game's scenes for two (data/duos.txt; src/core/duo_list.h reads it).
 DUOS RCDATA "duos.txt"
 // The game's vehicle models and their versions (data/vehicles.txt; src/core/vehicle_kinds.h reads it).

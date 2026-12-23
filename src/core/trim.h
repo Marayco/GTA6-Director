@@ -9,6 +9,7 @@
 // they made there, so the stretch kept looks as it did.
 
 #include "core/film.h"
+#include "core/performance_carry.h"
 #include "core/walk_plan.h"
 
 namespace gta6d {
@@ -16,7 +17,8 @@ namespace gta6d {
 // Whether the shot can be trimmed to frames `first` to `last`: 0 <= first < last < length, and not the whole shot.
 bool CanTrimShot(const Shot& shot, int first, int last);
 // Trims the shot to frames `first` to `last` (both kept) at `fps`. False, and nothing changes, when CanTrimShot is
-// false.
-bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits);
+// false. `plan_for`: the actors' plans in the shot as it is before (asked for each before anything changes), where the host
+// has them: someone whom a performance or a vehicle has taken somewhere by `first` stands there.
+bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, const PlanFor& plan_for = {});
 
 }  // namespace gta6d

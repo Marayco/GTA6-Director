@@ -3907,7 +3907,7 @@ void DirectorUi::DrawTimeline() {
           const double reach = static_cast<double>(px(8)) * length / std::max(1.0f, lane_w);
           const Clip& dragged = clips[static_cast<size_t>(clip_index_)];
           const std::vector<int> edges =
-              snap ? SnapEdges(shot, doc_->playhead(), fps, item.id, clip_index_, -1) : std::vector<int>();
+              snap ? SnapEdges(shot, doc_->playhead(), fps, item.id, clip_index_, -1, -1, ActorPlansNow()) : std::vector<int>();
           if (clip_drag_ == 1) {
             const int start = SnapBlock(target - clip_grab_, dragged.length, edges, reach, &snap_line_);
             index = MoveClip(&clips, clip_index_, start, shot.length);

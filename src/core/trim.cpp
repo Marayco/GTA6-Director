@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include "core/camera_path.h"
@@ -9,6 +10,7 @@
 #include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/own_light.h"
+#include "core/ride.h"
 
 namespace gta6d {
 namespace {
@@ -246,11 +248,11 @@ void TrimLight(Item* light, int first, int end) {
 }
 
 // An actor's walks; his mark becomes where the film has him at `first`.
-void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits) {
+void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   if (item->walks.empty()) return;
   const double rate = static_cast<double>(std::max(1, fps));
-  const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits);
-  const Stand stand = StandOf(*item, first, fps, gaits);
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, restart);
+  const Stand stand = StandOf(*item, first, fps, gaits, restart);
   std::vector<Walk> kept;
   for (size_t i = 0; i < item->walks.size() && i < blocks.size(); ++i) {
     const Walk& walk = item->walks[i];
@@ -427,8 +429,9 @@ void TrimClips(std::vector<Clip>* clips, int first, int end, int fps) {
     const int from = std::max(clip.start, first);
     const int to = std::min(clip.start + clip.length, end);
     if (to <= from) continue;
-    const int gone = from - clip.start;
-    if (gone > 0 && !clip.hold && !clip.reverse) {
+    // What is cut off where its cue begins: a reversed clip's is at its end.
+    const int gone = clip.reverse ? clip.start + clip.length - to : from - clip.start;
+    if (gone > 0 && !clip.hold) {
       clip.in += static_cast<int>(std::lround(gone * ClipSpeed(clip.speed) * 60.0 / std::max(1, fps)));
     }
     clip.start = from - first;
@@ -452,7 +455,7 @@ bool CanTrimShot(const Shot& shot, int first, int last) {
   return first >= 0 && last > first && last < shot.length && !(first == 0 && last == shot.length - 1);
 }
 
-static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits) {
+static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   switch (item.kind) {
     case ItemKind::Camera:
       TrimCamera(&item, first, end, fps);
@@ -461,7 +464,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       TrimLight(&item, first, end);
       break;
     case ItemKind::Actor:
-      TrimWalks(&item, first, end, fps, gaits);
+      TrimWalks(&item, first, end, fps, gaits, restart);
       TrimRides(&item, first, end);
       TrimGun(&item.gun, first, end);
       if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
@@ -488,14 +491,35 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
   TrimClips(&item.clips, first, end, fps);
 }
 
-bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits) {
+bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, const PlanFor& plan_for) {
   if (!shot || !CanTrimShot(*shot, first, last)) return false;
   const int end = last + 1;
   const int action_first = static_cast<int>(shot->SceneAt(first));
   const int action_end = static_cast<int>(shot->SceneAt(last)) + 1;
+  std::map<int, std::shared_ptr<const ActorPlan>> plans;
+  for (const Item& item : shot->items) {
+    if (plan_for && item.kind == ItemKind::Actor) plans[item.id] = plan_for(item);
+  }
   for (Item& item : shot->items) {
-    TrimItemForRange(item, item.kind == ItemKind::Camera ? first : action_first,
-                     item.kind == ItemKind::Camera ? end : action_end, fps, gaits);
+    const auto planned = plans.find(item.id);
+    const ActorPlan* plan = planned == plans.end() ? nullptr : planned->second.get();
+    if (item.kind == ItemKind::Camera || !plan) {
+      TrimItemForRange(item, item.kind == ItemKind::Camera ? first : action_first, item.kind == ItemKind::Camera ? end : action_end, fps,
+                       gaits, nullptr);
+      continue;
+    }
+    // Taken somewhere by a performance or a vehicle before the cut: from there on, not from the mark they once had.
+    const bool rides = RidesAt(*shot, item, action_first);
+    const auto left = [&](const WalkExit& exit) { return exit.frame >= 0 && exit.frame <= action_first && exit.placed; };
+    const bool taken = action_first > 0 && !rides &&
+                       (CarriedAt(*plan, action_first) || left(plan->restart) ||
+                        std::any_of(plan->restart.later.begin(), plan->restart.later.end(), left));
+    const Stand body = taken ? BodyAt(item, *plan, action_first, fps, gaits) : Stand{};
+    TrimItemForRange(item, action_first, action_end, fps, gaits, &plan->restart);
+    if (taken) {
+      for (int i = 0; i < 3; ++i) item.position[i] = body.position[static_cast<size_t>(i)];
+      item.heading = static_cast<float>(body.heading * 180.0 / kPi);
+    }
   }
   auto markers = std::move(shot->markers);
   shot->markers.clear();

@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "core/camera_path.h"
 #include "core/camera_track.h"
+#include "core/ride.h"
 
 namespace gta6d {
 namespace {
@@ -99,6 +101,19 @@ const Item* ItemIn(const Shot& shot, int id) {
   return nullptr;
 }
 
+// Someone in a seat of a vehicle that is at `at`: half a metre to their side of its middle, each row 0.9 m further back, and
+// sitting, so that their chest and eyes are lower than of one who stands there.
+SubjectAt InSeat(SubjectAt at, int seat) {
+  constexpr float kAside = 0.4f, kRow = 0.9f, kSits = 0.3f;
+  const float side = seat % 2 == 0 ? -kAside : kAside;
+  const float back = kRow * static_cast<float>(std::max(0, seat) / 2);
+  const float c = std::cos(at.place.heading), s = std::sin(at.place.heading);
+  at.place.position[0] += side * c + back * s;
+  at.place.position[1] -= kSits;
+  at.place.position[2] += -side * s + back * c;
+  return at;
+}
+
 }  // namespace
 
 const char* CameraRigName(CameraRig rig) {
@@ -178,7 +193,12 @@ SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& sourc
     out.planned = false;
   }
   const Clip* death = DeathAt(actor, time);
-  if (!actor.walks.empty()) {
+  const std::shared_ptr<const ActorPlan> plan = source.plan ? source.plan : source.plan_for ? source.plan_for(actor) : nullptr;
+  if (plan && actor.faced && (plan->restart.frame >= 0 || !plan->carries.empty())) {
+    const Stand stand = SteadyAt(actor, *plan, death ? death->start : time, fps, source.gaits);
+    for (size_t i = 0; i < 3; ++i) place.position[i] = stand.position[i];
+    place.heading = stand.heading;
+  } else if (!actor.walks.empty()) {
     const Stand stand = StandAt(actor.walks, MarkOf(actor), place.heading, death ? death->start : time, fps, source.gaits);
     for (int i = 0; i < 3; ++i) place.position[i] = stand.position[i];
     place.heading = stand.heading;
@@ -199,8 +219,21 @@ SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source) {
   if (!item || (item->kind != ItemKind::Actor && item->kind != ItemKind::Vehicle)) return {};
   Shot timing;
   timing.freezes = shot.freezes;
-  return [item = *item, source, timing = std::move(timing)](double time) {
-    return PlannedSubject(item, timing.SceneAt(time), source);
+  PlanSource own = source;
+  if (item->kind == ItemKind::Actor && !own.plan && own.plan_for) own.plan = own.plan_for(*item);
+  std::vector<std::pair<Ride, Item>> seats;
+  for (const Ride& ride : RidesOf(*item)) {
+    const Item* vehicle = ItemIn(shot, ride.vehicle);
+    if (vehicle && vehicle->kind == ItemKind::Vehicle) seats.emplace_back(ride, *vehicle);
+  }
+  return [item = *item, source = std::move(own), timing = std::move(timing), seats = std::move(seats)](double time) {
+    const double at = timing.SceneAt(time);
+    for (const auto& [ride, vehicle] : seats) {
+      if (at < ride.from || (ride.until >= 0 && at >= ride.until)) continue;
+      SubjectAt seated = PlannedSubject(vehicle, at, source);
+      if (seated.known) return InSeat(seated, ride.seat);
+    }
+    return PlannedSubject(item, at, source);
   };
 }
 

@@ -45,10 +45,10 @@ int IndexOfWalk(const std::vector<Walk>& walks, const Walk& walk, int was) {
 
 }  // namespace
 
-WalkRestart DirectorUi::RestartOfActor(const Item& item) const {
-  if (RestartOf(item).frame < 0) return WalkRestart{};
-  const std::shared_ptr<const DriveTracks> tracks = host_->DriveTracksNow(*doc_);
-  return RideRestart(doc_->shot(), item, tracks.get());
+WalkRestart DirectorUi::RestartOfActor(const Item& item) const { return host_->ActorPlanNow(*doc_, item)->restart; }
+
+PlanFor DirectorUi::ActorPlansNow() const {
+  return [this](const Item& actor) { return host_->ActorPlanNow(*doc_, actor); };
 }
 
 void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture) {
@@ -58,9 +58,11 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   }
   if (!actor) return;
   const int fps = std::max(1, doc_->film().fps);
-  const WalkRestart restart = RestartOfActor(*actor);
-  SettleWalks(&walks, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
+  // Where a performance leaves the actor goes by the walks as they are now.
   Item copy = *actor;
+  copy.walks = walks;
+  const WalkRestart restart = RestartOfActor(copy);
+  SettleWalks(&walks, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
   copy.walks = walks;
   const int end = WalksEnd(WalkBlocksOf(copy, fps, MeasuredGaits(), &restart));
   // The walks and the shot's length in one undo step: a gesture of its own when none was given.
@@ -333,18 +335,12 @@ bool DirectorUi::WalkInput(ImDrawList* list, const CameraView& view, float aspec
         if (walk_drawn_ >= 0) {
           from = drawing->walks[static_cast<size_t>(walk_drawn_)].points.back();
         } else {
-          const WalkRestart restart = RestartOfActor(*drawing);
-          const std::vector<WalkBlock> blocks = WalkBlocksOf(*drawing, fps, MeasuredGaits(), &restart);
-          bool after_ride = restart.frame >= 0 && doc_->playhead() >= restart.frame;
-          for (size_t i = 0; i < blocks.size(); ++i) {
-            // Where that walk (or take) leaves him.
-            if (drawing->walks[i].start <= doc_->playhead()) {
-              from = StandOf(*drawing, static_cast<double>(blocks[i].start) + blocks[i].frames, fps, MeasuredGaits(), &restart).position;
-              if (drawing->walks[i].start >= restart.frame) after_ride = false;
-            }
-          }
-          // Out of a vehicle with no walk since: from its door.
-          if (after_ride) from = restart.place;
+          // Where the film has them then, or where the walk (or take) they are on leaves them.
+          const std::shared_ptr<const ActorPlan> plan = host_->ActorPlanNow(*doc_, *drawing);
+          const std::vector<WalkBlock> blocks = WalkBlocksOf(*drawing, fps, MeasuredGaits(), &plan->restart);
+          const int on = WalkAt(blocks, doc_->playhead());
+          const double then = on < 0 ? doc_->playhead() : static_cast<double>(blocks[static_cast<size_t>(on)].start) + blocks[static_cast<size_t>(on)].frames;
+          from = BodyAt(*drawing, *plan, then, fps, MeasuredGaits()).position;
         }
         float fu = 0, fv = 0, tu = 0, tv = 0;
         if (PictureOf(view, aspect, from.data(), &fu, &fv) && PictureOf(view, aspect, place, &tu, &tv)) {
@@ -685,7 +681,7 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     int wanted = frame_of(mouse.x) - walk_bar_grab_;
     if (!ImGui::GetIO().KeyAlt) {
       const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
-      wanted = SnapBlock(wanted, frames, SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, walk_index_), reach,
+      wanted = SnapBlock(wanted, frames, SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, walk_index_, -1, ActorPlansNow()), reach,
                          &snap_line_);
     }
     const int start = std::clamp(wanted, 0, std::max(0, doc_->shot().length - frames));

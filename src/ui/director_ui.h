@@ -50,6 +50,8 @@
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
+#include "core/performance_carry.h"
+#include "core/ride.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"
 #include "core/dress.h"
@@ -731,6 +733,14 @@ class Host {
     static const DriveWorld world;
     return bakery.Get(doc, world);
   }
+  // Where the film has an actor all along (core/performance_carry.h): on foot again after its rides, and after what carried
+  // it. Only the game's host knows the performances and the ground; this one has the rides. `actor`: one of the document's
+  // own, or a copy with changes.
+  virtual std::shared_ptr<const ActorPlan> ActorPlanNow(const Document& doc, const Item& actor) const {
+    ActorPlan plan;
+    if (RestartOf(actor).frame >= 0) plan.restart = RideRestart(doc.shot(), actor, DriveTracksNow(doc).get());
+    return std::make_shared<const ActorPlan>(std::move(plan));
+  }
   // The stage (plugin/stage.h): an actor's soldier moved and cued through the game's own code.
   // All of it are requests: the host does them away from the drawing, and StageNow says how the
   // last one went. The cues are the level's ready-made performances (MotionMachine states).
@@ -1209,6 +1219,8 @@ class DirectorUi {
   void PickActor(int item_id, bool toggle);
   // Where the actor stands for the editor: its mark when it has one, else where its soldier is.
   bool ActorFeet(const Item& item, float out[3]) const;
+  // Whether the film has the actor on its mark at the playhead: no walk, ride or performance has taken it off.
+  bool OnItsMark(const Item& item) const;
   // Gives the actor a mark there (one undo step, or part of the gesture's).
   void MarkActor(int item_id, const float position[3], const char* label, const char* gesture = "");
   // Sets an actor's facing (degrees, Item::heading), which the host then keeps.
@@ -1341,9 +1353,9 @@ class DirectorUi {
   // Puts an actor's walks in order (SettleWalks), makes the shot long enough for them, and stores
   // them in the edit `label`, part of `gesture`'s step when it has one.
   void StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture);
-  // Where an actor's walks go on after it got out of a vehicle (core/ride.h RideRestart), where the
-  // vehicle's track has it then.
+  // Where an actor's walks go on after it got out of a vehicle, or after a performance took it somewhere.
   WalkRestart RestartOfActor(const Item& item) const;
+  PlanFor ActorPlansNow() const;
   // The walk being drawn, found again among his walks when the film changed under the tool (an undo,
   // a redo, a command): -1 when it is gone, and the next click starts a new one. Called before
   // anything reads walk_drawn_ (2026-12-08: Ctrl+Z while drawing read past the end of his walks).

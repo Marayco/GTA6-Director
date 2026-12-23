@@ -27,8 +27,15 @@ MOST_ALIKE = 4   # variants of one title kept in a folder
 LONG = 'rifle smg shotgun sniper'
 
 # A clip of these is not a performance: a first-person copy, a camera's, a face's, a prop's or an object's part.
-SKIP_CLIP = re.compile(r'(_fp$|^fp_|(^|_)cam(_|$|era)|facial|(^|_)face($|_)|_prop|prop_|object|(^|_)obj(_|$)|_veh$|^veh_|door|'
-                       r'_add$|_add_|_ref$|(^|_)lod$|^dummy|_mover|^mover|_ik$|^ik_|(^|_)vehicle(_\d+)?$|contact)')
+SKIP_CLIP = re.compile(r'(_fp$|^fp_|(^|_)cam(\d*(_|$)|era)|_rag$|facial|(^|_)face($|_)|_prop|prop_|object|(^|_)obj(_|$)|_veh$|^veh_|door|'
+                       r'_chalk$|cash_pile|attachhelper|_add$|_add_|_ref$|(^|_)lod$|^dummy|_mover|^mover|_ik$|^ik_|(^|_)vehicle(_\d+)?$|contact)')
+
+# One drives off 110 m in a taxi. The others kill whoever plays them (health 0, invincible or not): the actor would take
+# nothing the film gives it from then on.
+SKIP_ONE = {('scripted@non_interactive_events@vehicle@taxi_load_luggage@load_2g', 'action_ped_01'),
+            ('scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal_shooting@skittish@skittish_dealer_botched_2g',
+             'skittish_dealer_botched_2g_action_male01'),
+            ('scripted@non_interactive_events@vehicle@paramedic_load@stretcher@g', 'action_ped_02')}
 
 
 def lower_words(text):
@@ -710,8 +717,12 @@ def main(paths):
         if not rule:
             unused['@'.join(parts[:3])] += 1
             continue
+        names = {clip for clip, _ in row['clips']}
         for clip, seconds in row['clips']:
-            if SKIP_CLIP.search(clip) or seconds <= 0:
+            if SKIP_CLIP.search(clip) or seconds <= 0 or (d, clip) in SKIP_ONE:
+                continue
+            # "action" beside "action_ped_00" is the clip of the thing they handle, or of the whole scene.
+            if any(name.startswith(clip + '_ped') and re.fullmatch(r'(_\d+)?', name[len(clip) + 4:]) for name in names):
                 continue
             if rule is gesture:
                 gesture(out, d, parts, clip, seconds, kinds_seen)

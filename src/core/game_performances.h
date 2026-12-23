@@ -19,11 +19,13 @@
 // "Performances/<folder>/<title>".
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/film.h"
+#include "core/performance_ways.h"
 
 namespace gta6d {
 
@@ -46,6 +48,14 @@ inline constexpr float kClipAtOnce = 0.0f;      // a moment posed, a correction,
 // performance is told with one of them, never none.
 inline constexpr uint64_t kClipLoops = 1, kClipHoldsLast = 2;
 inline constexpr uint64_t ClipFlagsFor(bool loops) { return loops ? kClipLoops : kClipHoldsLast; }
+// Bit 8: the body stands where the clip has it at its moment, reckoned from the place it was told at, not moved on by what
+// each frame of the game brings. Without it a turn of 147 degrees on the way ended 21 cm off at frames three times as long
+// and 47 cm and 18 degrees at eight times, a clip told from its middle began at the mark again (up to 1.3 m off), and
+// gravity had it; with it the end was the same to 0.1 cm at any rate (2026-12-22).
+inline constexpr uint64_t kClipPlaces = 0x100;
+// What the game takes a body's middle to be over its feet for such a clip (metres), whatever this body's own is: told
+// with a body's own 1.055 the feet were 5.5 cm up at the end.
+inline constexpr float kClipMiddle = 1.0f;
 
 struct GamePerformance {
   std::string path;                   // "Performances/Guns/Pistol/Inspect it, turning it over"
@@ -56,7 +66,10 @@ struct GamePerformance {
   float seconds = 0;                  // how long it plays once at its own speed
   bool loops = false;                 // made to start over
   std::vector<std::string> weapons;   // the kinds of weapon it is made for; empty: any hands
+  PerformanceWay way;                 // where it carries the body over the ground (data/performance_ways.txt); mostly nowhere
 };
+// The performance a clip of an actor's plays, by its label; null for none (a scene, a clip that is not in the list).
+using PerformanceFor = std::function<const GamePerformance*(const Item& actor, const Clip& clip)>;
 
 // Reads the list. Lines that are empty, begin with '#', lack a part, or have no length are left out, and so is a
 // clip whose path the list already has.

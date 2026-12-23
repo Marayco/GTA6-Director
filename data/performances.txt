@@ -74,9 +74,7 @@ Activities|Pool, acpo: idle hitting cue opponent|scripted@activities@pool@acpo@i
 Activities|Pool, acpo: idle look at table b opponent|scripted@activities@pool@acpo@ig2_idles|idle_look_at_table_b_opponent|14.967|loop
 Activities|Pool, acpo: idle look at table opponent|scripted@activities@pool@acpo@ig2_idles|idle_look_at_table_opponent|11.900|loop
 Activities|Pool, acpo: idle opponent|scripted@activities@pool@acpo@ig2_idles|idle_opponent|5.667|loop
-Activities|Pool, acpo: lean b idle chalking cue b chalk|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_chalking_cue_b_chalk|10.233|loop
 Activities|Pool, acpo: lean b idle chalking cue b opponent|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_chalking_cue_b_opponent|10.233|loop
-Activities|Pool, acpo: lean b idle chalking cue chalk|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_chalking_cue_chalk|11.133|loop
 Activities|Pool, acpo: lean b idle chalking cue opponent|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_chalking_cue_opponent|11.133|loop
 Activities|Pool, acpo: lean b idle checking cue table opponent|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_checking_cue_table_opponent|13.767|loop
 Activities|Pool, acpo: lean b idle enter opponent|scripted@activities@pool@acpo@ig2_idles|lean_b_idle_enter_opponent|2.400|loop
@@ -3023,7 +3021,6 @@ Guns/Pistol/Inspect|Inspect its other side, tilting it|ambient@iteminteraction@i
 Guns/Pistol/Inspect|Inspect its other side, tilting it, two hands|ambient@iteminteraction@inspection@weapons@shortarms@revolver@righthand@male@2h|back_sweep_extents|2.733|pistol revolver
 Guns/Pistol/Inspect|Inspect its other side, two hands|ambient@iteminteraction@inspection@weapons@shortarms@revolver@righthand@male@2h|back_base|2.867|pistol revolver loop
 Guns/Pistol/Inspect|Look the gun over (sitting, one hand, Man)|scripted@non_interactive_events@gang@gun_examine@sit_chair@1h@m|action_sit_chair_1h_m_ped_00|19.533|pistol revolver
-Guns/Pistol/Inspect|Look the gun over (sitting, one hand, Man) (2)|scripted@non_interactive_events@gang@gun_examine@sit_chair@1h@m|action_sit_chair_1h_m_attachhelper|19.533|pistol revolver
 Guns/Pistol/Inspect|Look the gun over (sitting, one hand, Woman)|scripted@non_interactive_events@gang@gun_examine@sit_chair@1h@f|action_sit_chair_1h_f_ped_00|18.433|pistol revolver
 Guns/Pistol/Inspect|Look the gun over (standing, one hand, Man)|scripted@non_interactive_events@gang@gun_examine@general@stand@1h@m|action_stand_1h_m_ped_00|20.900|pistol revolver
 Guns/Pistol/Inspect|Look the gun over (standing, one hand, Man) (2)|scripted@non_interactive_events@gang@prototype@gun_examine@stand@1h@generic@m|action|8.100|pistol revolver
@@ -3520,18 +3517,12 @@ Money|ATM: idle (person 1)|scripted@non_interactive_events@sugar_daddy_atm|idle_
 Money|ATM: idle (person 2)|scripted@non_interactive_events@sugar_daddy_atm|idle_ped_01|15.433|loop
 Money|Count cash, floor: floor action (person 1)|scripted@non_interactive_events@count_cash@floor@f|floor_action_01_ped_00|9.733|
 Money|Count cash, floor: floor action (person 1) (2)|scripted@non_interactive_events@count_cash@floor@f|floor_action_02_ped_00|6.633|
-Money|Count cash, floor: floor action cash pile used 04a|scripted@non_interactive_events@count_cash@floor@f|floor_action_01_cash_pile_used_04a|9.733|
-Money|Count cash, floor: floor action cash pile used 04a (2)|scripted@non_interactive_events@count_cash@floor@f|floor_action_02_cash_pile_used_04a|6.633|
 Money|Count cash, floor: floor bored (person 1)|scripted@non_interactive_events@count_cash@floor@f|floor_bored_ped_00|10.700|
 Money|Count cash, table: left action (person 1)|scripted@non_interactive_events@count_cash@table@f|left_action_02_ped_00|12.733|
 Money|Count cash, table: left action (person 1) (2)|scripted@non_interactive_events@count_cash@table@f|left_action_01_ped_00|6.567|
-Money|Count cash, table: left action cash pile used 01a|scripted@non_interactive_events@count_cash@table@f|left_action_01_cash_pile_used_01a|6.567|
-Money|Count cash, table: left action cash pile used 01a (2)|scripted@non_interactive_events@count_cash@table@f|left_action_02_cash_pile_used_01a|12.733|
 Money|Count cash, table: left bored (person 1)|scripted@non_interactive_events@count_cash@table@f|left_bored_ped_00|9.500|
 Money|Count cash, table: right action (person 1)|scripted@non_interactive_events@count_cash@table@f|right_action_02_ped_00|10.000|
 Money|Count cash, table: right action (person 1) (2)|scripted@non_interactive_events@count_cash@table@f|right_action_01_ped_00|9.233|
-Money|Count cash, table: right action cash pile used 01a|scripted@non_interactive_events@count_cash@table@f|right_action_02_cash_pile_used_01a|10.000|
-Money|Count cash, table: right action cash pile used 01a (2)|scripted@non_interactive_events@count_cash@table@f|right_action_01_cash_pile_used_01a|9.233|
 Money|Count cash, table: right bored (person 1)|scripted@non_interactive_events@count_cash@table@f|right_bored_ped_00|10.267|
 Money|Done with the stack (both hands, from the left hand)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h|finish|3.000|
 Money|Done with the stack (both hands, from the left hand, held low)|ambient@iteminteraction@misc@moneystack@lefthand@male@2h@low|finish|3.000|
@@ -4034,15 +4025,9 @@ On a car|Admire it, idle 5 (Woman)|ambient@scenarios@vehicle@exterior@car@admire
 On a car|Admire it, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@admire@male_a@average@idles@idle_med|idle_f|7.233|
 On a car|Admire it, idle 6 (Woman)|ambient@scenarios@vehicle@exterior@car@admire@female_a@average@idles@idle_med|idle_f|5.667|
 On a car|Clean a rim (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@base|base|4.000|loop
-On a car|Clean a rim, getting off (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_exit|exit_front_rag|3.267|
 On a car|Clean a rim, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_exit|exit_front|3.267|
-On a car|Clean a rim, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_enter|enter_back_lf_rag|3.467|
-On a car|Clean a rim, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_enter|enter_back_rf_rag|4.067|
 On a car|Clean a rim, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_enter|enter_back_lf|3.467|
 On a car|Clean a rim, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@stand_enter|enter_back_rf|4.067|
-On a car|Clean a rim, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_c_rag|6.467|
-On a car|Clean a rim, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_b_rag|5.500|
-On a car|Clean a rim, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_a_rag|6.633|
 On a car|Clean a rim, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_a|6.633|
 On a car|Clean a rim, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_b|5.500|
 On a car|Clean a rim, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_lo|idle_c|6.467|
@@ -4050,15 +4035,9 @@ On a car|Clean a rim, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@clean@
 On a car|Clean a rim, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_med|idle_e|5.467|
 On a car|Clean a rim, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@male_a@average@idles@idle_med|idle_f|6.100|
 On a car|Clean a rim, left rear (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@base|base|4.000|loop
-On a car|Clean a rim, left rear, getting off (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_exit|exit_front_rag|3.267|
 On a car|Clean a rim, left rear, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_exit|exit_front|3.267|
-On a car|Clean a rim, left rear, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_enter|enter_back_lf_rag|3.467|
-On a car|Clean a rim, left rear, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_enter|enter_back_rf_rag|4.067|
 On a car|Clean a rim, left rear, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_enter|enter_back_lf|3.467|
 On a car|Clean a rim, left rear, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@stand_enter|enter_back_rf|4.067|
-On a car|Clean a rim, left rear, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_c_rag|6.467|
-On a car|Clean a rim, left rear, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_b_rag|5.500|
-On a car|Clean a rim, left rear, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_a_rag|6.633|
 On a car|Clean a rim, left rear, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_a|6.633|
 On a car|Clean a rim, left rear, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_b|5.500|
 On a car|Clean a rim, left rear, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_lo|idle_c|6.467|
@@ -4067,40 +4046,25 @@ On a car|Clean a rim, left rear, idle 5 (Man)|ambient@scenarios@vehicle@exterior
 On a car|Clean a rim, left rear, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@left_rear@male_a@average@idles@idle_med|idle_f|6.100|
 On a car|Clean a rim, right (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@base|base|4.000|loop
 On a car|Clean a rim, right rear (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@base|base|4.000|loop
-On a car|Clean a rim, right rear, getting off (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_exit|exit_front_rag|3.267|
 On a car|Clean a rim, right rear, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_exit|exit_front|3.267|
-On a car|Clean a rim, right rear, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_enter|enter_back_lf_rag|3.467|
-On a car|Clean a rim, right rear, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_enter|enter_back_rf_rag|4.067|
 On a car|Clean a rim, right rear, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_enter|enter_back_lf|3.467|
 On a car|Clean a rim, right rear, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@stand_enter|enter_back_rf|4.067|
-On a car|Clean a rim, right rear, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_c_rag|6.467|
-On a car|Clean a rim, right rear, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_b_rag|5.500|
-On a car|Clean a rim, right rear, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_a_rag|6.633|
 On a car|Clean a rim, right rear, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_a|6.633|
 On a car|Clean a rim, right rear, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_b|5.500|
 On a car|Clean a rim, right rear, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_lo|idle_c|6.467|
 On a car|Clean a rim, right rear, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_med|idle_d|5.133|
 On a car|Clean a rim, right rear, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_med|idle_e|5.467|
 On a car|Clean a rim, right rear, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right_rear@male_a@average@idles@idle_med|idle_f|6.100|
-On a car|Clean a rim, right, getting off (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_exit|exit_front_rag|3.267|
 On a car|Clean a rim, right, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_exit|exit_front|3.267|
-On a car|Clean a rim, right, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_enter|enter_back_lf_rag|3.467|
-On a car|Clean a rim, right, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_enter|enter_back_rf_rag|4.067|
 On a car|Clean a rim, right, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_enter|enter_back_lf|3.467|
 On a car|Clean a rim, right, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@stand_enter|enter_back_rf|4.067|
 On a car|Clean a rim, right, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_a|6.633|
-On a car|Clean a rim, right, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_c_rag|6.467|
-On a car|Clean a rim, right, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_b_rag|5.500|
-On a car|Clean a rim, right, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_a_rag|6.633|
 On a car|Clean a rim, right, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_b|5.500|
 On a car|Clean a rim, right, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_lo|idle_c|6.467|
 On a car|Clean a rim, right, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_med|idle_d|5.133|
 On a car|Clean a rim, right, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_med|idle_e|5.467|
 On a car|Clean a rim, right, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@clean@rims@right@male_a@average@idles@idle_med|idle_f|6.100|
 On a car|Clean the windshield, left (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@base|base|4.000|loop
-On a car|Clean the windshield, left, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_c_rag|9.233|
-On a car|Clean the windshield, left, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_b_rag|4.733|
-On a car|Clean the windshield, left, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_a_rag|3.700|
 On a car|Clean the windshield, left, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_a|3.700|
 On a car|Clean the windshield, left, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_b|4.733|
 On a car|Clean the windshield, left, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_lo|idle_c|9.233|
@@ -4109,15 +4073,9 @@ On a car|Clean the windshield, left, idle 5 (Man)|ambient@scenarios@vehicle@exte
 On a car|Clean the windshield, left, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@left@male_a@average@idles@idle_med|idle_f|9.200|
 On a car|Clean the windshield, right (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@base|base|3.900|loop
 On a car|Clean the windshield, right, getting off (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_exit|exit_front_sedan|4.133|
-On a car|Clean the windshield, right, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_exit|exit_front_rag|4.133|
 On a car|Clean the windshield, right, getting off (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_exit|exit_front|4.133|
-On a car|Clean the windshield, right, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_enter|enter_back_lf_rag|4.900|
-On a car|Clean the windshield, right, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_enter|enter_back_rf_rag|4.700|
 On a car|Clean the windshield, right, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_enter|enter_back_lf|4.900|
 On a car|Clean the windshield, right, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@stand_enter|enter_back_rf|4.700|
-On a car|Clean the windshield, right, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_c_rag|9.833|
-On a car|Clean the windshield, right, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_b_rag|4.633|
-On a car|Clean the windshield, right, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_a_rag|4.900|
 On a car|Clean the windshield, right, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_a|4.900|
 On a car|Clean the windshield, right, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_b|4.633|
 On a car|Clean the windshield, right, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@clean@windshield@right@male_a@average@idles@idle_lo|idle_c|9.833|
@@ -4249,25 +4207,16 @@ On a car|Lie back on the hood, idle 4 (Woman)|ambient@scenarios@vehicle@exterior
 On a car|Lie back on the hood, idle 5 (Woman)|ambient@scenarios@vehicle@exterior@car@lying@onhood@female_a@average@idles@idle_med|idle_e|5.767|
 On a car|Lie back on the hood, idle 6 (Woman)|ambient@scenarios@vehicle@exterior@car@lying@onhood@female_a@average@idles@idle_med|idle_f|5.133|
 On a car|Polish the hood (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@base|base|3.100|loop
-On a car|Polish the hood, getting off (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_exit|exit_front_rag|3.933|
 On a car|Polish the hood, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_exit|exit_front|3.933|
-On a car|Polish the hood, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_enter|enter_back_lf_rag|5.367|
-On a car|Polish the hood, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_enter|enter_back_rf_rag|6.500|
 On a car|Polish the hood, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_enter|enter_back_lf|5.367|
 On a car|Polish the hood, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@stand_enter|enter_back_rf|6.500|
-On a car|Polish the hood, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_a_rag|3.400|
 On a car|Polish the hood, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_a|3.400|
-On a car|Polish the hood, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_c_rag|6.100|
-On a car|Polish the hood, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_b_rag|8.033|
 On a car|Polish the hood, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_b|8.033|
 On a car|Polish the hood, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_lo|idle_c|6.100|
 On a car|Polish the hood, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_med|idle_d|6.900|
 On a car|Polish the hood, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_med|idle_e|5.300|
 On a car|Polish the hood, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@buff@hood@withrag@male_a@average@idles@idle_med|idle_f|4.533|
 On a car|Polish the roof (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@base|base|4.433|loop
-On a car|Polish the roof, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_c_rag|3.367|
-On a car|Polish the roof, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_b_rag|5.733|
-On a car|Polish the roof, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_a_rag|3.933|
 On a car|Polish the roof, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_a|3.933|
 On a car|Polish the roof, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_b|5.733|
 On a car|Polish the roof, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_lo|idle_c|3.367|
@@ -4275,41 +4224,26 @@ On a car|Polish the roof, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@bu
 On a car|Polish the roof, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_med|idle_e|4.000|
 On a car|Polish the roof, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@male_a@average@idles@idle_med|idle_f|5.967|
 On a car|Polish the roof, right (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@base|base|4.433|loop
-On a car|Polish the roof, right, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_b_rag|5.733|
-On a car|Polish the roof, right, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_a_rag|3.933|
 On a car|Polish the roof, right, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_a|3.933|
-On a car|Polish the roof, right, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_c_rag|3.367|
 On a car|Polish the roof, right, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_b|5.733|
 On a car|Polish the roof, right, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_lo|idle_c|3.367|
 On a car|Polish the roof, right, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_med|idle_d|4.900|
 On a car|Polish the roof, right, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_med|idle_e|4.000|
 On a car|Polish the roof, right, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@buff@roof@withrag@right@male_a@average@idles@idle_med|idle_f|5.967|
 On a car|Polish the side (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@base|base|4.000|loop
-On a car|Polish the side, getting off (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_exit|exit_front_rag|5.733|
 On a car|Polish the side, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_exit|exit_front|5.733|
-On a car|Polish the side, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_enter|enter_back_lf_rag|4.667|
-On a car|Polish the side, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_enter|enter_back_rf_rag|3.967|
 On a car|Polish the side, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_enter|enter_back_lf|4.667|
 On a car|Polish the side, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@stand_enter|enter_back_rf|3.967|
 On a car|Polish the side, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_a|4.000|
-On a car|Polish the side, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_c_rag|3.300|
-On a car|Polish the side, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_b_rag|4.267|
-On a car|Polish the side, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_a_rag|4.000|
 On a car|Polish the side, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_b|4.267|
 On a car|Polish the side, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_lo|idle_c|3.300|
 On a car|Polish the side, idle 4 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_med|idle_d|6.867|
 On a car|Polish the side, idle 5 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_med|idle_e|6.333|
 On a car|Polish the side, idle 6 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@male_a@average@idles@idle_med|idle_f|9.300|
 On a car|Polish the side, left (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@base|base|4.000|loop
-On a car|Polish the side, left, getting off (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_exit|exit_front_rag|5.733|
 On a car|Polish the side, left, getting off (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_exit|exit_front|5.733|
-On a car|Polish the side, left, getting there, from behind (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_enter|enter_back_lf_rag|4.667|
-On a car|Polish the side, left, getting there, from behind (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_enter|enter_back_rf_rag|3.967|
 On a car|Polish the side, left, getting there, from behind, left foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_enter|enter_back_lf|4.667|
 On a car|Polish the side, left, getting there, from behind, right foot first (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@stand_enter|enter_back_rf|3.967|
-On a car|Polish the side, left, idle 1 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_c_rag|3.300|
-On a car|Polish the side, left, idle 1 (Man) (2)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_b_rag|4.267|
-On a car|Polish the side, left, idle 1 (Man) (3)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_a_rag|4.000|
 On a car|Polish the side, left, idle 1 (Man) (4)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_a|4.000|
 On a car|Polish the side, left, idle 2 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_b|4.267|
 On a car|Polish the side, left, idle 3 (Man)|ambient@scenarios@vehicle@exterior@car@buff@sidepanels@withrag@left@male_a@average@idles@idle_lo|idle_c|3.300|
@@ -5579,7 +5513,6 @@ Party|Strip club, n1n player private dance: dancer escorts lucia (person 1)|scri
 Party|Strip club, n1n player private dance: dancer escorts lucia lucia|scripted@businesses@strip_club@n1n@player_private_dance|dancer_escorts_lucia_lucia|9.033|
 Party|Strip club, n1n player private dance: jason lucia enter (person 1)|scripted@businesses@strip_club@n1n@player_private_dance|jason_lucia_enter_ped_00|11.800|
 Party|Strip club, n1n player private dance: jason lucia enter (person 2)|scripted@businesses@strip_club@n1n@player_private_dance|jason_lucia_enter_ped_01|11.800|
-Party|Strip club, n1n player private dance: jason lucia enter cam2|scripted@businesses@strip_club@n1n@player_private_dance|jason_lucia_enter_cam2|11.800|
 Party|Strip club, n1n player private dance: jason lucia enter jason|scripted@businesses@strip_club@n1n@player_private_dance|jason_lucia_enter_jason|11.800|
 Party|Strip club, n1n player private dance: jason lucia enter lucia|scripted@businesses@strip_club@n1n@player_private_dance|jason_lucia_enter_lucia|11.800|
 Party|Strip club, n1n player private dance: jason solo exit jason|scripted@businesses@strip_club@n1n@player_private_dance|jason_solo_exit_jason|7.400|
@@ -6359,10 +6292,8 @@ Street moments|Homeless, fastfood eat trash: action (person 1)|scripted@non_inte
 Street moments|Homeless, fastfood eat trash: action (person 1) (2)|scripted@non_interactive_events@homeless@prototype@fastfood_eat_trash@stand@f|action_ped_00|13.667|
 Street moments|Homeless, fastfood eat trash: action (person 1) (3)|scripted@non_interactive_events@homeless@prototype@fastfood_eat_trash@stand@m|action_ped_00|16.733|
 Street moments|Homeless, fastfood eat trash: base (person 1)|scripted@non_interactive_events@homeless@fastfood_eat_trash@stand@m|base_ped_00|6.900|loop
-Street moments|Homeless, find bottle drink: action angry|scripted@non_interactive_events@homeless@find_bottle_drink|action_angry|17.733|
 Street moments|Homeless, find bottle drink: action angry (person 1)|scripted@non_interactive_events@homeless@find_bottle_drink|action_angry_ped_00|17.733|
 Street moments|Homeless, find bottle drink: action angry (person 1) (2)|scripted@non_interactive_events@homeless@find_bottle_drink|ped_00_action_angry|17.733|
-Street moments|Homeless, find bottle drink: action nonchalant|scripted@non_interactive_events@homeless@find_bottle_drink|action_nonchalant|17.133|
 Street moments|Homeless, find bottle drink: action nonchalant (person 1)|scripted@non_interactive_events@homeless@find_bottle_drink|ped_00_action_nonchalant|17.133|
 Street moments|Homeless, find bottle drink: action nonchalant (person 1) (2)|scripted@non_interactive_events@homeless@find_bottle_drink|action_nonchalant_ped_00|17.133|
 Street moments|Homeless, give to homeless cash: action (person 1)|scripted@non_interactive_events@homeless@give_to_homeless@cash@1m1f|action_ped_00|18.167|
@@ -6504,7 +6435,6 @@ Street moments|Interaction, couples tame: sit action (person 1)|scripted@non_int
 Street moments|Interaction, couples tame: sit action (person 2)|scripted@non_interactive_events@interaction@couples@tame@lounger|sit_action_ped_01|8.000|
 Street moments|Interaction, couples tame: sit exit (person 1)|scripted@non_interactive_events@interaction@couples@tame@lounger|sit_exit_ped_00|7.667|
 Street moments|Interaction, couples tame: sit exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@lounger|sit_exit_ped_01|7.667|
-Street moments|Interaction, couples tame: sit lean var exit|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_exit|10.033|
 Street moments|Interaction, couples tame: sit lean var exit (person 1)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_exit_ped_00|10.033|
 Street moments|Interaction, couples tame: sit lean var exit (person 1) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_exit_ped_00|8.767|
 Street moments|Interaction, couples tame: sit lean var exit (person 1) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_exit_ped_00|10.333|
@@ -6514,14 +6444,12 @@ Street moments|Interaction, couples tame: sit lean var exit (person 2) (2)|scrip
 Street moments|Interaction, couples tame: sit lean var exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_exit_ped_01|10.333|
 Street moments|Interaction, couples tame: sit lean var exit (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_exit_ped_01|11.100|
 Street moments|Interaction, couples tame: sit lean var exit (person 3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_exit_ped_02|11.100|
-Street moments|Interaction, couples tame: sit lean var hard exit|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_hard_exit|2.867|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 1)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_hard_exit_ped_00|2.433|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 1) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_hard_exit_ped_00|2.767|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 1) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_hard_exit_ped_00|2.867|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_hard_exit_ped_01|2.867|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_hard_exit_ped_01|2.433|
 Street moments|Interaction, couples tame: sit lean var hard exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_hard_exit_ped_01|2.767|
-Street moments|Interaction, couples tame: sit lean var idle|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_idle|15.500|loop
 Street moments|Interaction, couples tame: sit lean var idle (person 1)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_idle_ped_00|15.500|loop
 Street moments|Interaction, couples tame: sit lean var idle (person 1) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_idle_ped_00|10.100|loop
 Street moments|Interaction, couples tame: sit lean var idle (person 1) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_idle_ped_00|25.067|loop
@@ -6531,7 +6459,6 @@ Street moments|Interaction, couples tame: sit lean var idle (person 2) (2)|scrip
 Street moments|Interaction, couples tame: sit lean var idle (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_idle_ped_01|15.500|loop
 Street moments|Interaction, couples tame: sit lean var idle (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_idle_ped_01|8.833|loop
 Street moments|Interaction, couples tame: sit lean var idle (person 3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_idle_ped_02|8.833|loop
-Street moments|Interaction, couples tame: sit lean var loop|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_loop|3.467|loop
 Street moments|Interaction, couples tame: sit lean var loop (person 1)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_loop_ped_00|2.333|loop
 Street moments|Interaction, couples tame: sit lean var loop (person 1) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_loop_ped_00|3.467|loop
 Street moments|Interaction, couples tame: sit lean var loop (person 1) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_loop_ped_00|3.933|loop
@@ -6541,7 +6468,6 @@ Street moments|Interaction, couples tame: sit lean var loop (person 2) (2)|scrip
 Street moments|Interaction, couples tame: sit lean var loop (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_loop_ped_01|3.467|loop
 Street moments|Interaction, couples tame: sit lean var loop (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_loop_ped_01|2.333|loop
 Street moments|Interaction, couples tame: sit lean var loop (person 3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean_2f_1m|sit_lean_var_2f_1m_loop_ped_02|2.333|loop
-Street moments|Interaction, couples tame: sit lean var soft exit|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_soft_exit|4.467|
 Street moments|Interaction, couples tame: sit lean var soft exit (person 1)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_01_soft_exit_ped_00|4.167|
 Street moments|Interaction, couples tame: sit lean var soft exit (person 1) (2)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_03_soft_exit_ped_00|4.300|
 Street moments|Interaction, couples tame: sit lean var soft exit (person 1) (3)|scripted@non_interactive_events@interaction@couples@tame@sit_lean|sit_lean_var_02_soft_exit_ped_00|4.467|
@@ -6582,42 +6508,22 @@ Street moments|Interaction, couples tame: sit var soft exit (person 1) (3)|scrip
 Street moments|Interaction, couples tame: sit var soft exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@sit|sit_var_03_soft_exit_ped_01|4.100|
 Street moments|Interaction, couples tame: sit var soft exit (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@sit|sit_var_01_soft_exit_ped_01|3.833|
 Street moments|Interaction, couples tame: sit var soft exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@sit|sit_var_02_soft_exit_ped_01|4.133|
-Street moments|Interaction, couples tame: stand lean var exit|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_exit|7.133|
-Street moments|Interaction, couples tame: stand lean var exit (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_exit|7.567|
-Street moments|Interaction, couples tame: stand lean var exit (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_01_exit|9.600|
-Street moments|Interaction, couples tame: stand lean var exit (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_exit|7.400|
 Street moments|Interaction, couples tame: stand lean var exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_exit_ped_01|7.400|
 Street moments|Interaction, couples tame: stand lean var exit (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_exit_ped_01|7.567|
 Street moments|Interaction, couples tame: stand lean var exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_exit_ped_01|8.367|
 Street moments|Interaction, couples tame: stand lean var exit (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_01_exit_ped_01|9.600|
-Street moments|Interaction, couples tame: stand lean var hard exit|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_hard_exit|1.967|
-Street moments|Interaction, couples tame: stand lean var hard exit (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_hard_exit|1.433|
-Street moments|Interaction, couples tame: stand lean var hard exit (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_hard_exit|1.933|
-Street moments|Interaction, couples tame: stand lean var hard exit (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_hard_exit|1.433|
 Street moments|Interaction, couples tame: stand lean var hard exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_hard_exit_ped_01|1.433|
 Street moments|Interaction, couples tame: stand lean var hard exit (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_hard_exit_ped_01|1.933|
 Street moments|Interaction, couples tame: stand lean var hard exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_hard_exit_ped_01|1.433|
 Street moments|Interaction, couples tame: stand lean var hard exit (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_hard_exit_ped_01|1.967|
-Street moments|Interaction, couples tame: stand lean var idle|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_idle|13.067|loop
-Street moments|Interaction, couples tame: stand lean var idle (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_idle|10.833|loop
-Street moments|Interaction, couples tame: stand lean var idle (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_idle|18.267|loop
-Street moments|Interaction, couples tame: stand lean var idle (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_idle|18.233|loop
 Street moments|Interaction, couples tame: stand lean var idle (person 2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_idle_ped_01|13.067|loop
 Street moments|Interaction, couples tame: stand lean var idle (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_idle_ped_01|18.267|loop
 Street moments|Interaction, couples tame: stand lean var idle (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_01_idle_ped_01|13.200|loop
 Street moments|Interaction, couples tame: stand lean var idle (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_idle_ped_01|18.233|loop
-Street moments|Interaction, couples tame: stand lean var loop|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_loop|3.300|loop
-Street moments|Interaction, couples tame: stand lean var loop (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_01_loop|4.833|loop
-Street moments|Interaction, couples tame: stand lean var loop (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_loop|3.333|loop
-Street moments|Interaction, couples tame: stand lean var loop (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_loop|4.133|loop
 Street moments|Interaction, couples tame: stand lean var loop (person 2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_loop_ped_01|3.300|loop
 Street moments|Interaction, couples tame: stand lean var loop (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_loop_ped_01|4.133|loop
 Street moments|Interaction, couples tame: stand lean var loop (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_01_loop_ped_01|4.833|loop
 Street moments|Interaction, couples tame: stand lean var loop (person 2) (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_loop_ped_01|3.333|loop
-Street moments|Interaction, couples tame: stand lean var soft exit|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_soft_exit|2.933|
-Street moments|Interaction, couples tame: stand lean var soft exit (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_02_soft_exit|2.933|
-Street moments|Interaction, couples tame: stand lean var soft exit (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_soft_exit|3.633|
-Street moments|Interaction, couples tame: stand lean var soft exit (4)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_soft_exit|2.867|
 Street moments|Interaction, couples tame: stand lean var soft exit (person 2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_03_soft_exit_ped_01|2.867|
 Street moments|Interaction, couples tame: stand lean var soft exit (person 2) (2)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_05_soft_exit_ped_01|3.633|
 Street moments|Interaction, couples tame: stand lean var soft exit (person 2) (3)|scripted@non_interactive_events@interaction@couples@tame@stand_lean|stand_lean_var_04_soft_exit_ped_01|2.933|
@@ -6909,7 +6815,6 @@ Street moments|Vehicle, gang lean in window: loop (person 1)|scripted@non_intera
 Street moments|Vehicle, gang lean in window: loop (person 1) (2)|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal@2_male|loop_ped_00|2.800|loop
 Street moments|Vehicle, gang lean in window: loop (person 2)|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal@2_female|loop_ped_01|4.000|loop
 Street moments|Vehicle, gang lean in window: loop (person 2) (2)|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal@2_male|loop_ped_01|2.800|loop
-Street moments|Vehicle, gang lean in window: skittish dealer botched action male01|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal_shooting@skittish@skittish_dealer_botched_2g|skittish_dealer_botched_2g_action_male01|15.567|
 Street moments|Vehicle, gang lean in window: skittish dealer botched action male02|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal_shooting@skittish@skittish_dealer_botched_2g|skittish_dealer_botched_2g_action_male02|15.567|
 Street moments|Vehicle, gang lean in window: skittish dealer botched action pistol|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal_shooting@skittish@skittish_dealer_botched_2g|skittish_dealer_botched_2g_action_pistol|15.567|
 Street moments|Vehicle, gang lean in window: skittish dealer botched base male01|scripted@non_interactive_events@vehicle@gang@lean_in_window@drug_deal_shooting@skittish@skittish_dealer_botched_2g|skittish_dealer_botched_2g_base_male01|6.433|loop
@@ -6923,7 +6828,6 @@ Street moments|Vehicle, marketing mkt tr1 shot 17: exit car driver|scripted@non_
 Street moments|Vehicle, marketing mkt tr1 shot 17: exit car passenger|scripted@non_interactive_events@vehicle@marketing@mkt_tr1_shot_17|exit_car_passenger|10.000|
 Street moments|Vehicle, paramedic load stretcher: action (person 1)|scripted@non_interactive_events@vehicle@paramedic_load@stretcher@g|action_ped_00|19.900|
 Street moments|Vehicle, paramedic load stretcher: action (person 2)|scripted@non_interactive_events@vehicle@paramedic_load@stretcher@g|action_ped_01|19.900|
-Street moments|Vehicle, paramedic load stretcher: action (person 3)|scripted@non_interactive_events@vehicle@paramedic_load@stretcher@g|action_ped_02|19.900|
 Street moments|Vehicle, paramedic load stretcher: scenariostretcher (person 3)|scripted@non_interactive_events@vehicle@paramedic_load@stretcher@g|scenariostretcher_ped_02|3.000|
 Street moments|Vehicle, pickup friendly 2g: action female (person 2)|scripted@non_interactive_events@vehicle@pickup@friendly_2g|action_ped_01_female|17.333|
 Street moments|Vehicle, pickup friendly 2g: action male (person 1)|scripted@non_interactive_events@vehicle@pickup@friendly_2g|action_ped_00_male|17.333|
@@ -6951,14 +6855,10 @@ Street moments|Vehicle, police pulled over sobriety test: action (person 2)|scri
 Street moments|Vehicle, police pulled over sobriety test: action (person 2) (2)|scripted@non_interactive_events@vehicle@police_pulled_over@sobriety_test@free_to_go@1f_1m|action_ped_01|7.333|
 Street moments|Vehicle, police pulled over sobriety test: action (person 2) (3)|scripted@non_interactive_events@vehicle@police_pulled_over@sobriety_test@one_leg_stand|action_ped_01|23.333|
 Street moments|Vehicle, police pulled over sobriety test: action (person 2) (4)|scripted@non_interactive_events@vehicle@police_pulled_over@sobriety_test@walk_and_turn|action_ped_01|28.333|
-Street moments|Vehicle, police pulled over ticket sedan: action|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|action|12.333|
-Street moments|Vehicle, police pulled over ticket sedan: action (2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1m_1f|action|15.500|
 Street moments|Vehicle, police pulled over ticket sedan: action (person 1)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|action_ped_00|12.333|
 Street moments|Vehicle, police pulled over ticket sedan: action (person 1) (2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1m_1f|action_ped_00|15.500|
 Street moments|Vehicle, police pulled over ticket sedan: action (person 2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|action_ped_01|12.333|
 Street moments|Vehicle, police pulled over ticket sedan: action (person 2) (2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1m_1f|action_ped_01|15.500|
-Street moments|Vehicle, police pulled over ticket sedan: loop|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|loop|5.000|loop
-Street moments|Vehicle, police pulled over ticket sedan: loop (2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1m_1f|loop|4.000|loop
 Street moments|Vehicle, police pulled over ticket sedan: loop (person 1)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|loop_ped_00|5.000|loop
 Street moments|Vehicle, police pulled over ticket sedan: loop (person 1) (2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1m_1f|loop_ped_00|4.000|loop
 Street moments|Vehicle, police pulled over ticket sedan: loop (person 2)|scripted@non_interactive_events@vehicle@police_pulled_over@ticket_sedan@1f_1m|loop_ped_01|5.000|loop
@@ -7014,7 +6914,6 @@ Street moments|Vehicle, showoff twerk window: exit (person 2)|scripted@non_inter
 Street moments|Vehicle, showoff twerk window: idle (person 1)|scripted@non_interactive_events@vehicle@showoff_twerk_window|idle_ped_00|25.567|loop
 Street moments|Vehicle, showoff twerk window: idle (person 2)|scripted@non_interactive_events@vehicle@showoff_twerk_window|idle_ped_01|25.567|loop
 Street moments|Vehicle, taxi load luggage load 2g: action (person 1)|scripted@non_interactive_events@vehicle@taxi_load_luggage@load_2g|action_ped_00|48.867|
-Street moments|Vehicle, taxi load luggage load 2g: action (person 2)|scripted@non_interactive_events@vehicle@taxi_load_luggage@load_2g|action_ped_01|48.867|
 Street moments|Vehicle, taxi load luggage load 2g: action quick (person 1)|scripted@non_interactive_events@vehicle@taxi_load_luggage@load_2g|action_quick_ped_00|40.367|
 Street moments|Vehicle, taxi load luggage load 2g: action quick (person 2)|scripted@non_interactive_events@vehicle@taxi_load_luggage@load_2g|action_quick_ped_01|40.367|
 Street moments|Vehicle, truck hood surf: male loop (person 1)|scripted@non_interactive_events@vehicle@truck_hood_surf|male_loop_ped_00|4.400|loop
@@ -7075,9 +6974,7 @@ Street moments|Vehicle, yacht party trashy drunk thrusting: loop (person 6)|scri
 Street moments|Vehicle, yacht party trashy drunk thrusting: loop (person 7)|scripted@non_interactive_events@vehicle@yacht_party@trashy_drunk_thrusting|loop_ped_06|6.533|loop
 Street moments|Vehicle, yacht party trashy drunk thrusting: loop (person 8)|scripted@non_interactive_events@vehicle@yacht_party@trashy_drunk_thrusting|loop_ped_07|6.533|loop
 Street moments|Walk, walk into obstacle: action obstacle (person 1)|scripted@non_interactive_events@walk@walk_into_obstacle|action_obstacle_ped_00|11.100|
-Street moments|Work crews, sign spinner incompetent: action incompetent g|scripted@non_interactive_events@work_crews@sign_spinner@incompetent@g|action_incompetent_g|49.500|
 Street moments|Work crews, sign spinner incompetent: action incompetent g (person 1)|scripted@non_interactive_events@work_crews@sign_spinner@incompetent@g|action_incompetent_g_ped_00|49.500|
-Street moments|Work crews, sign spinner proficient: action proficient g|scripted@non_interactive_events@work_crews@sign_spinner@proficient@g|action_proficient_g|36.700|
 Street moments|Work crews, sign spinner proficient: action proficient g (person 1)|scripted@non_interactive_events@work_crews@sign_spinner@proficient@g|action_proficient_g_ped_00|36.700|
 Work|Bar, bartender keep busy: back counter base (person 2)|scripted@businesses@bar@bartender@keep_busy@jack_of_hearts@layout_a|back_counter_base_ped_01|6.167|loop
 Work|Bar, bartender keep busy: counter sit base (person 1)|scripted@businesses@bar@bartender@keep_busy@delights@layout_b|counter_sit_base_ped_00|10.067|loop

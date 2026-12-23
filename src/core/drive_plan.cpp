@@ -8,6 +8,7 @@
 
 #include "core/cast.h"
 #include "core/performance.h"
+#include "core/performance_carry.h"
 #include "core/walk_plan.h"
 
 namespace gta6d {
@@ -1261,18 +1262,20 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
   }
 
   // Actors of the film in a mover's way, told of once each.
-  std::vector<const Item*> actors;
-  for (const Item& item : items) {
-    if (item.kind == ItemKind::Actor && item.marked) actors.push_back(&item);
-  }
   const GaitTable gaits = MeasuredGaits();
+  std::vector<std::pair<const Item*, ActorPlan>> actors;
+  for (const Item& item : items) {
+    if (count == 0 || item.kind != ItemKind::Actor || !item.marked) continue;
+    actors.emplace_back(&item, PlanActor(items, item, RestartOf(item), rate, gaits, world.performance_for));
+  }
   for (size_t i = 0; i < count; ++i) {
     const Vehicle& v = *movers[i];
     const int from = v.plans.empty() ? 0 : v.plans.front().block.start;
-    for (const Item* actor : actors) {
+    for (const auto& [actor, plan] : actors) {
       for (int f = from; f < static_cast<int>(poses[i].size()); ++f) {
         const VehiclePose& pose = poses[i][static_cast<size_t>(f)];
-        const WalkPoint place = actor->walks.empty() ? MarkOf(*actor) : StandOf(*actor, f, rate, gaits).position;
+        const bool stays = actor->walks.empty() && plan.carries.empty();
+        const WalkPoint place = stays ? MarkOf(*actor) : BodyAt(*actor, plan, f, rate, gaits).position;
         const float at[3] = {place[0], place[1], place[2]};
         if (std::fabs(pose.position[1] - kVehicleRest - at[1]) > kVehicleApartInHeight) continue;
         if (!OnVehicleFootprint(at, pose.position, pose.heading, v.size, kOwnSoldierRadius)) continue;
@@ -1321,7 +1324,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
 namespace {
 
 // What the tracks of a shot depend on, besides the world: its vehicles and its actors (for the warnings).
-uint64_t FingerprintOf(const Document& doc) {
+uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
   uint64_t h = MixInt(kHashStart, doc.shot_index());
   h = MixInt(h, doc.film().fps);
   for (const Item& item : doc.shot().items) {
@@ -1376,6 +1379,21 @@ uint64_t FingerprintOf(const Document& doc) {
         h = MixFloat(h, key.heading);
       }
     }
+    if (item.kind == ItemKind::Actor) {
+      for (const int one : {item.dies_at, item.perch, item.rides, item.rides_from, item.rides_until}) h = MixInt(h, one);
+      for (const Ride& ride : item.later_rides) h = MixInt(MixInt(MixInt(h, ride.vehicle), ride.from), ride.until);
+    }
+    // What takes its actor somewhere (the drives' warnings): not every clip there is, moved about all the time.
+    for (const Clip& clip : item.clips) {
+      const GamePerformance* one = item.kind == ItemKind::Actor && world.performance_for ? world.performance_for(item, clip) : nullptr;
+      if (!one || one->way.empty()) continue;
+      h = MixText(h, clip.label);
+      h = MixInt(h, clip.start);
+      h = MixInt(h, clip.length);
+      h = MixInt(h, clip.in);
+      h = MixFloat(h, clip.speed);
+      h = MixInt(h, (clip.reverse ? 1 : 0) | (clip.hold ? 2 : 0) | (clip.upper_body ? 4 : 0));
+    }
   }
   return h;
 }
@@ -1386,7 +1404,7 @@ std::shared_ptr<const DriveTracks> DriveBakery::Get(const Document& doc, const D
   std::lock_guard<std::mutex> lock(mutex_);
   const bool same_world = baked_ && world.serial == world_serial_ && world.tilt == tilt_;
   if (same_world && doc.serial() == serial_ && doc.revision() == revision_ && doc.shot_index() == shot_) return tracks_;
-  const uint64_t fingerprint = FingerprintOf(doc);
+  const uint64_t fingerprint = FingerprintOf(doc, world);
   serial_ = doc.serial();
   revision_ = doc.revision();
   shot_ = doc.shot_index();

@@ -755,12 +755,15 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
   float facing = heading;
   const std::vector<WalkExit> exits = ExitsOf(restart);
   size_t next = 0;   // the first exit no walk has set off after yet
+  int free_from = 0;
+  bool after_take = false;
   for (const Walk& walk : walks) {
     const WalkExit* exit = nullptr;
     while (next < exits.size() && walk.start >= exits[next].frame) exit = &exits[next++];
     if (exit) {
-      // The first after a ride: from the door, or a take from where it was recorded.
-      if (IsTake(walk) && !walk.take.empty()) {
+      // The first after a ride: from the door, or a take from where it was recorded. After a performance: from where it
+      // left them, a take too (it plays from wherever its actor stands).
+      if (IsTake(walk) && !walk.take.empty() && !exit->stays) {
         at = walk.take.front().place;
         facing = walk.take.front().heading;
       } else if (exit->placed) {
@@ -772,6 +775,9 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
     }
     WalkBlock block;
     block.start = walk.start;
+    // A walk that got longer since it was drawn (its mark moved, or a performance before it takes them further off) is
+    // walked to its end first. Two pieces of a recording keep their own times.
+    if (!exit && !blocks.empty() && !(after_take && IsTake(walk))) block.start = std::max(block.start, free_from);
     block.from = at;
     block.from_heading = facing;
     if (IsTake(walk)) {
@@ -783,6 +789,8 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
     }
     block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
     blocks.push_back(block);
+    free_from = block.start + block.frames;
+    after_take = IsTake(walk);
     const OnPath end = EndOfWalk(walk, block);
     at = end.position;
     facing = end.heading;
@@ -849,7 +857,7 @@ Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float headi
   if (const WalkExit* exit = LastExit(exits, time); exit && left <= exit->frame) {
     // A walk after the next exit is after another ride: not this one's.
     const WalkExit* after = exit + 1 < exits.data() + exits.size() ? exit + 1 : nullptr;
-    for (size_t i = 0; i < blocks.size(); ++i) {
+    for (size_t i = 0; i < blocks.size() && !exit->stays; ++i) {
       if (walks[i].start < exit->frame) continue;
       if (after && walks[i].start >= after->frame) break;
       stand.position = blocks[i].from;

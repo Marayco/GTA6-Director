@@ -1267,7 +1267,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
     // lands on it (core/timeline_snap.h); Alt held: where the pointer says.
     const bool snap = !ImGui::GetIO().KeyAlt;
     const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
-    const std::vector<int> edges = snap ? SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, drive_index_)
+    const std::vector<int> edges = snap ? SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, drive_index_, ActorPlansNow())
                                         : std::vector<int>();
     std::vector<Drive> drives = item.drives;
     const Drive before = drives[index];

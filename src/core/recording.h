@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/performance_carry.h"
 #include "core/recorded_scene.h"
 #include "core/walk_plan.h"
 
@@ -61,7 +62,7 @@ std::string NextRecordingName(const Shot& shot);
 // How long the shot is once `item` has a recording of `frames`: that long, or as long as the walks and
 // drives of its other items take, when those end later. Camera keys and clips do not hold it: the
 // recording is what the timeline's length is based on.
-int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const GaitTable& gaits);
+int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const GaitTable& gaits, const PlanFor& plan_for = {});
 
 struct Recorded {
   int item = 0;        // 0, and nothing changed: the recording had nothing to keep
@@ -111,10 +112,10 @@ struct RecordedRide {
 };
 std::vector<RecordedRide> RecordedRides(const Recording& recording);
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr);
+                          const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr, const PlanFor& plan_for = {});
 // The same for a recording on foot: the actor `item` stands where the person began and has this walk and
 // no other; 0 makes a new actor of `kit` named `name` (`detail` its line).
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,
-                         const Recording& recording, const GaitTable& gaits);
+                         const Recording& recording, const GaitTable& gaits, const PlanFor& plan_for = {});
 
 }  // namespace gta6d
