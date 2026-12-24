@@ -39,6 +39,7 @@
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
+#include "plugin/game_clock.h"
 #include "plugin/grade_pipelines.h"
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
@@ -319,6 +320,8 @@ constexpr uint32_t kEditorFaultsAllowed = 3;
 std::atomic<uint32_t> g_editor_faults{0};
 std::atomic<uint32_t> g_editor_fault{0};   // the last one's code
 std::atomic<uint64_t> g_presents{0};
+PictureFrame g_picture;                      // the presenting thread's
+std::atomic<uint64_t> g_picture_frame{0};
 std::atomic<uint64_t> g_frames{0};
 std::atomic<uint64_t> g_skipped{0};
 std::atomic<uint32_t> g_thread{0};
@@ -1337,10 +1340,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   slot.card_timed = timed;
   if (depth_index >= 12) scene_depth::rendered.store(GetTickCount64());
   // The game is told to leave the blur to this one once this one is seen to be there; its pictures follow some presents
-  // later (fly::SeenLag).
+  // later (kMostPictureLag).
   if (!blurred || !alone) r.alone_at = 0;
   else if (r.alone_at == 0) r.alone_at = present;
-  r.blurs_twice = blurred && (!alone || present <= r.alone_at + static_cast<uint64_t>(fly::SeenLag()));
+  r.blurs_twice = blurred && (!alone || present <= r.alone_at + static_cast<uint64_t>(kMostPictureLag));
   r.light_present = present;
   r.light_key = light_key;
   r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
@@ -2509,7 +2512,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     {
       std::lock_guard<std::mutex> lock(g_grade_mutex);
       grade = g_grade;
-      g_smoke.Seen(PresentCount(), fly::SeenLag(), &trails);
+      g_smoke.Seen(FrameInPicture(), &trails);
       phone_seconds = g_phone_seconds;
       export_time = g_export_time;
       light_key = g_light_key;
@@ -2819,9 +2822,11 @@ void LetGoOfBackBuffer() {
 }
 
 void OnFrame(IDXGISwapChain* swap) {
-  g_presents.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t present = g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+  const uint64_t at_tick = game_clock::FrameOfTick();
+  g_picture_frame.store(g_picture.Present(present, at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow())), std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-  // Hidden, a frame costs the two lines above, unless the picture is to be measured.
+  // Hidden, a frame costs the few lines above, unless the picture is to be measured.
   if ((!g_visible.load(std::memory_order_acquire) && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted()) ||
       g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) {
     return;
@@ -3231,6 +3236,7 @@ void Portraits(size_t* kept, size_t* uploaded) {
   }
 }
 
+uint64_t FrameInPicture() { return g_picture_frame.load(std::memory_order_acquire); }
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
 
 uintptr_t OutputWindow() { return g_output_window.load(std::memory_order_acquire); }
@@ -3267,12 +3273,12 @@ void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_secon
     trails = std::make_shared<const std::vector<DriftTrail>>(std::move(smoke));
     g_last_smoke = present;
   }
-  g_smoke.Push(present, trails);
+  g_smoke.Push(game_clock::FrameOfTick(), trails);
   g_phone_seconds = phone_seconds;
   g_export_time = export_time;
   g_light_key = light_key;
   g_portrait = portrait;
-  const bool visible = trails || (g_last_smoke && present <= g_last_smoke + fly::SeenLag());
+  const bool visible = trails || (g_last_smoke && present <= g_last_smoke + kMostPictureLag);
   g_grade_active.store(light_key || GradeActive(grade) || visible || phone_seconds >= 0 || portrait, std::memory_order_release);
 }
 

@@ -73,8 +73,8 @@ bool Start(std::string* error);
 // Stops and gives the input back. Safe to call when not flying.
 void Stop();
 State Get();
-// The pose of the picture being presented: given to the game SeenLag() presented frames ago (the game draws a
-// frame while its scripts make the next). The editor draws its marks over the picture with it.
+// The pose of the picture being presented: the one given in the game's frame that is in it (the game draws a
+// frame while its scripts make the next; overlay::FrameInPicture). The editor draws its marks over the picture with it.
 State Seen(bool without_phone = false);
 // Called by the film tick on the flight thread before the camera step.
 // Negative stride selects live movement, including while recording a phone take.
@@ -85,8 +85,15 @@ void ReportBurnout(const float position[3], float slip_strength);
 // Current distance-attenuated exhaust flash pulse (0..1) and nearby burnout intensity (0..1)
 // at the camera, for phone auto-focus and auto-exposure breathing.
 void OpticsStimulus(float* flash_pulse, float* smoke_near);
-void SetSeenLag(int frames);   // 0..8; 0 is the newest pose
+void SetSeenLag(int frames);   // for tests: 0..8 frames behind the newest pose; -1 is the one in the picture
 int SeenLag();
+// The poses given last, the newest first, for a measurement of what is seen (frame_burst.h).
+struct GivenPose {
+  float yaw = 0;
+  double ms = 0;            // the performance counter's time
+  uint64_t frame = 0;       // the game's frame
+};
+int GivenLately(GivenPose* out, int most);
 // The camera turns at a steady rate for a while (a test of the lag above; `fly sweep`).
 void Sweep(float degrees_a_second, float seconds);
 void SetSpeed(float metres_per_second);

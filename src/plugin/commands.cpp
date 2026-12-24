@@ -2661,9 +2661,10 @@ std::string FlyCommand(const Tokens& t) {
   float value = 0;
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) {
   } else if (t[1] == "lag" && t.size() == 3 && ParseNumber(t[2], &value)) {
-    // fly lag <frames>: the editor's marks are drawn with the pose given that many presented frames ago
+    // fly lag <frames>: the editor's marks are drawn with the pose given that many frames before the newest; -1 is the
+    // one in the picture
     fly::SetSeenLag(static_cast<int>(value));
-    return Reply().Bool("ok", true).U64("lag", static_cast<uint64_t>(fly::SeenLag())).Done();
+    return Reply().Bool("ok", true).Raw("lag", std::to_string(fly::SeenLag())).Done();
   } else if (t[1] == "sweep" && t.size() == 4 && ParseNumber(t[2], &value)) {
     // fly sweep <degrees a second> <seconds>: the camera turns steadily (a test of the lag above)
     float seconds = 0;

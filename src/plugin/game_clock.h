@@ -33,6 +33,8 @@ uint64_t Ticks();
 // world moved in without its scripts is counted by them alone.
 uint32_t FramesAtTick();
 uint32_t FramesNow();
+// The frame of the last tick: the timers' count, or the ticks' own where the timers are not read.
+uint64_t FrameOfTick();
 // Of the frames the timers counted since the first tick: how many had none of the director's ticks, and how many of those
 // had no script's call at all.
 struct Missed {

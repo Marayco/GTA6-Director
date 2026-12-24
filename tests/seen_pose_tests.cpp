@@ -9,27 +9,77 @@ namespace {
 void TestThePictureIsDrawnWithAnOlderPose() {
   PoseHistory<int, 8> history;
   int pose = -1;
-  CHECK(!history.Seen(10, 3, &pose));   // nothing given yet
-  // One pose a presented frame: pose n given when n frames had been presented.
+  CHECK(!history.Seen(10, &pose));   // nothing given yet
   for (int n = 0; n < 20; ++n) history.Push(static_cast<uint64_t>(n), n);
-  CHECK(history.Seen(19, 0, &pose) && pose == 19);
-  CHECK(history.Seen(19, 3, &pose) && pose == 16);
-  CHECK(history.Seen(20, 3, &pose) && pose == 17);
+  CHECK(history.Seen(19, &pose) && pose == 19);
+  CHECK(history.Seen(16, &pose) && pose == 16);
+  CHECK(history.Seen(25, &pose) && pose == 19);
   // Further back than is kept: none.
-  CHECK(!history.Seen(19, 12, &pose));
+  CHECK(!history.Seen(7, &pose));
 }
 
 void TestTwoPosesInOneFrameAndNoneInAnother() {
-  // The scripts may run twice between two presents (or not at all): the newest old enough is taken.
+  // The newest old enough is taken.
   PoseHistory<int, 8> history;
   history.Push(5, 50);
   history.Push(5, 51);
   history.Push(7, 70);
   int pose = -1;
-  CHECK(history.Seen(8, 3, &pose) && pose == 51);
-  CHECK(history.Seen(10, 3, &pose) && pose == 70);
-  CHECK(history.Seen(9, 3, &pose) && pose == 51);
+  CHECK(history.Seen(5, &pose) && pose == 51);
+  CHECK(history.Seen(6, &pose) && pose == 51);
+  CHECK(history.Seen(7, &pose) && pose == 70);
   CHECK(history.count() == 3);
+  uint64_t frame = 0;
+  CHECK(history.Back(0, &pose, &frame) && pose == 70 && frame == 7);
+  CHECK(history.Back(2, &pose, &frame) && pose == 50 && frame == 5);
+  CHECK(!history.Back(3, &pose, &frame));
+}
+
+// A game whose picture of the frame f is the present f + 3338, with some finished frames waiting.
+struct Game {
+  PictureFrame picture;
+  uint64_t frame = 1000, presents = 1000 + 3338;
+  // One present with so many waiting before it; true when the frame in the picture is the right one.
+  bool Present(uint64_t waiting) {
+    ++presents;
+    frame = presents - 3338 + waiting;
+    return picture.Present(presents, frame, frame) == presents - 3338;
+  }
+};
+
+void TestTheFrameInThePictureAtTheLimitAndBelowIt() {
+  Game game;
+  // At the frame rate's limit two wait, from the first present on.
+  for (int i = 0; i < 100; ++i) CHECK(game.Present(2));
+  // Below it none does, and it comes and goes.
+  for (int i = 0; i < 100; ++i) CHECK(game.Present(0));
+  for (int i = 0; i < 100; ++i) CHECK(game.Present(static_cast<uint64_t>(i * 7 % 3)));
+}
+
+void TestTheFrameInThePictureIsLearned() {
+  // Started below the limit it is not known at first, and is from the limit on.
+  Game game;
+  CHECK(!game.Present(0));
+  CHECK(game.Present(2));
+  for (int i = 0; i < 100; ++i) CHECK(game.Present(0));
+  // The game counts on without its scripts (its pause menu): nothing is learned from the last tick, which stays.
+  const uint64_t tick = game.frame;
+  for (uint64_t i = 1; i <= 50; ++i) game.picture.Present(game.presents + i, tick, tick + i);
+  game.presents += 50;
+  CHECK(game.Present(0));
+  CHECK(game.Present(2));
+  // Presents without a frame of the game: right again once the limit and what is below it were seen.
+  game.presents += 5;
+  const auto moved = [&](uint64_t waiting) {
+    ++game.presents;
+    const uint64_t shown = game.presents - 3343;
+    return game.picture.Present(game.presents, shown + waiting, shown + waiting) == shown;
+  };
+  moved(2);
+  moved(0);
+  CHECK(moved(0));
+  CHECK(moved(2));
+  CHECK(moved(1));
 }
 
 }  // namespace
@@ -38,5 +88,7 @@ void TestTwoPosesInOneFrameAndNoneInAnother() {
 int main() {
   gta6d::TestThePictureIsDrawnWithAnOlderPose();
   gta6d::TestTwoPosesInOneFrameAndNoneInAnother();
+  gta6d::TestTheFrameInThePictureAtTheLimitAndBelowIt();
+  gta6d::TestTheFrameInThePictureIsLearned();
   return test::Finish("seen_pose_tests");
 }

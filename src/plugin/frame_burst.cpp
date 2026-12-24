@@ -10,7 +10,9 @@
 #include <mutex>
 #include <vector>
 
+#include "plugin/fly.h"
 #include "plugin/game_clock.h"
+#include "plugin/overlay.h"
 
 namespace gta6d::frame_burst {
 namespace {
@@ -19,6 +21,9 @@ struct Shot {
   uint64_t present = 0, tick = 0;
   double ms = 0;
   uint32_t frame = 0, frame_at_tick = 0;   // the game's timers' count, now and at that tick
+  uint64_t in_picture = 0;                 // the frame taken for the one in the picture
+  int poses = 0;
+  fly::GivenPose given[8];   // the camera's, the newest first
 };
 
 struct Burst {
@@ -139,7 +144,9 @@ void Take(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Resource* buffe
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&hz);
   b.shots.push_back({present, game_clock::Ticks(), static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart),
-                     game_clock::FramesNow(), game_clock::FramesAtTick()});
+                     game_clock::FramesNow(), game_clock::FramesAtTick(),
+                     overlay::FrameInPicture()});
+  b.shots.back().poses = fly::GivenLately(b.shots.back().given, 8);
   if (static_cast<int>(b.shots.size()) < b.count) return;
   queue->Signal(b.fence, 1);
   g_wanted.store(false, std::memory_order_release);
@@ -182,8 +189,13 @@ bool Run(int count, const int at[2], const int size[2], const std::string& path,
   if (SUCCEEDED(b.read->Map(0, nullptr, &mapped)) && fopen_s(&file, path.c_str(), "wb") == 0 && file) {
     std::fprintf(file, "pictures %d format %d size %d %d\n", count, static_cast<int>(b.format), b.size[0], b.size[1]);
     for (const Shot& shot : b.shots) {
-      std::fprintf(file, "%llu %.3f %llu %u %u\n", static_cast<unsigned long long>(shot.present), shot.ms,
-                   static_cast<unsigned long long>(shot.tick), shot.frame, shot.frame_at_tick);
+      std::fprintf(file, "%llu %.3f %llu %u %u %llu", static_cast<unsigned long long>(shot.present), shot.ms,
+                   static_cast<unsigned long long>(shot.tick), shot.frame, shot.frame_at_tick,
+                   static_cast<unsigned long long>(shot.in_picture));
+      for (int i = 0; i < shot.poses; ++i) {
+        std::fprintf(file, " %.5f,%.3f,%llu", shot.given[i].yaw, shot.given[i].ms, static_cast<unsigned long long>(shot.given[i].frame));
+      }
+      std::fputc('\n', file);
     }
     ok = true;
     for (int i = 0; i < count && ok; ++i) {

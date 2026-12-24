@@ -92,6 +92,8 @@ bool Show(bool visible, std::string* error);
 // takes no input.
 void SetRecording(bool on, bool editor_shown = false);
 uint64_t PresentCount();
+// The game's frame (game_clock::FrameOfTick) that is in the picture being presented (core/seen_pose.h).
+uint64_t FrameInPicture();
 // The DXGI swap chain's output HWND (the actual visible game window), or 0 before binding.
 uintptr_t OutputWindow();
 // The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before

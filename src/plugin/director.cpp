@@ -871,6 +871,8 @@ struct Lease {
   std::string grip;
   bool grip_left = false;
   double grip_ms = 0;
+  int grip_frame = -1;     // the playhead it was told at
+  int grip_again = 0;      // told again there while the film stands
   std::string perf_hand;
   double perf_hand_ms = -1;
   int preview_frame = -1;
@@ -885,8 +887,6 @@ struct Lease {
   int perf_round = 0;          // and which time round it was told
   bool perf_went = false;      // the last clip told did: the game has the ped by that one's place until it is put on another
   uint64_t halted = 0;         // the tick the game stopped walking it in, its tasks cleared (g_ticks_done)
-  int grip_frame = -1;     // the playhead it was told at
-  int grip_again = 0;      // told again there while the film stands
   // Who only stands (KeepStanding, core/standing.h): the clip the game was told to stand it with, when, and on which put on
   // its mark. `sex`: 1 a man's body, 0 a woman's, -1 no person's, -2 not asked yet.
   PerformanceTell stand;
@@ -1269,6 +1269,7 @@ std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
 
 // While a take is recorded the people are the recorder's: nothing of the film is made, moved or taken out until
 // it ends (AddTake, TakeDropped). The editor drawn through a take (Show director) asks for the actors every frame.
+bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* height, bool planned);
 void KeepCast() {
   if (!g_doc || g_taking) return;
   PumpMaking();
@@ -1283,7 +1284,6 @@ void KeepCast() {
     if (in_film && in_game && !it->second.kit.empty() && item->kit != it->second.kit) {
       it = LetGo(it);
       continue;
-bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* height, bool planned);
     }
     if (in_film && in_game) {
       ++it;
@@ -1361,6 +1361,8 @@ bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* hei
     if (!lease.perf.path.empty() && !lease.perf_upper) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
     if (g_walk_follower.Walking(item.id)) continue;
+    // The ground under a way is asked for on the script thread alone (this runs for the editor's frame too).
+    if (!item.walks.empty() && lease.placed && !script_tick::OnThread()) continue;
     const Standing stands = StandingOf(item);
     const bool moved = !lease.placed || lease.heading != stands.heading || lease.mark[0] != stands.place[0] ||
                        lease.mark[1] != stands.place[1] || lease.mark[2] != stands.place[2];
@@ -1375,8 +1377,6 @@ bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* hei
       // are not on it. Taken for not moved, they stood where the walk had them (11 m off in a video's first second).
       left = !stays;
       lease.landing = false;
-    // The ground under a way is asked for on the script thread alone (this runs for the editor's frame too).
-    if (!item.walks.empty() && lease.placed && !script_tick::OnThread()) continue;
     }
     if (!moved && !stays && !left) continue;
     if (stays) {
@@ -3702,6 +3702,7 @@ class GtaHost : public ui::Host {
         lease.perf_hand = path;
         lease.preview_frame = g_doc->playhead();
         lease.perf_hand_ms = -1;   // asked for again starts it again
+        lease.grip_again = 0;      // what is asked for here may open the hand (GripMayBeToldAgain)
       }
       return;
     }
@@ -3712,6 +3713,7 @@ class GtaHost : public ui::Host {
         lease.perf_hand.clear();
         lease.weapon_hand = move;
         lease.weapon_move = WeaponMove::None;   // asked for again starts it again
+        lease.grip_again = 0;
       }
       return;
     }
@@ -3721,13 +3723,13 @@ class GtaHost : public ui::Host {
       lease.perf_hand.clear();
       lease.scene_hand = scene;
       lease.scene_told = 0;   // asked for again starts it again
+      lease.grip_again = 0;
     }
   }
   bool Performing(uint64_t id) const override {
     for (const auto& [item, lease] : g_leases) {
       if (lease.actor == id) return lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None || !lease.perf_hand.empty();
     }
-        lease.grip_again = 0;      // what is asked for here may open the hand (GripMayBeToldAgain)
     return false;
   }
   void StageStop(uint64_t id) override {
@@ -3736,9 +3738,9 @@ class GtaHost : public ui::Host {
         lease.scene_hand = 0;
         lease.weapon_hand = WeaponMove::None;
         lease.perf_hand.clear();
+        lease.grip_again = 0;
       }
     }
-        lease.grip_again = 0;
   }
 
   // Two actors together: the scenes for two (data/duos.txt) and the game's own behaviour between
@@ -3748,7 +3750,6 @@ class GtaHost : public ui::Host {
   void StageDuoAct(int first, int second, const std::string& id) override {
     std::string error;
     if (!StartActLocked(first, second, id, &error)) log::Line("acts: %s", error.c_str());
-      lease.grip_again = 0;
   }
   std::string DuoActOf(int item, int* partner, bool* leads) const override {
     const auto lease = g_leases.find(item);
@@ -3763,7 +3764,6 @@ class GtaHost : public ui::Host {
   // none of its own, so there is no "kit's own" here.
   bool CanArm() const override { return !arms::List().empty(); }
   bool HasKitWeapons() const override { return false; }
-        lease.grip_again = 0;
   std::vector<std::string> Weapons() const override { return arms::List(); }
   // An actor walks: the game's own walk and run along the path drawn for it, or along a take recorded
   // for it (KeepWalks). It has no crouched walk the director can ask for.
@@ -5450,6 +5450,7 @@ bool SeenByTheCamera(const float feet[3]) {
   return false;
 }
 
+void PutTheLastOfTheWay();
 void PrepareStride(const TickSeconds& passed) {
   auto& pose = g_stride;
   const double frame = g_doc->scene_time();
@@ -5465,7 +5466,6 @@ void PrepareStride(const TickSeconds& passed) {
   if ((g_doc->playing() && !opening) || (exports && !waits) || g_taking || g_held.holding() ||
       (opens ? StoodByHand() : WorldStands()) || (!opening && (Scrubbing() || PreviewRuns() || g_idle_world_runs.load())) ||
       std::fabs(g_world_speed - 1.0f) >= .01f) {
-void PutTheLastOfTheWay();
     pose = {};
     return;
   }
@@ -5526,6 +5526,7 @@ void PutTheLastOfTheWay();
   if (pose.warming) {
     pose.elapsed += static_cast<float>(passed.world);
     if (walker::Posed() || pose.elapsed >= 2.5f) {
+      PutTheLastOfTheWay();   // the last step of their legs took them past the place they are held on
       pose.ready = true;
       pose.warming = false;
     }
@@ -5541,28 +5542,12 @@ void PutTheLastOfTheWay();
 // Someone on their feet turned the way the film has them, `seconds` of it after they last were (core/game_walk.h
 // TurnWithThePlan), from the way they were last given: what the game turned them by since, up to half a turn in a step, is none
 // of the film's and is taken back whole. By their own steps they walked on 15 degrees off their way for as long as it was
-      PutTheLastOfTheWay();   // the last step of their legs took them past the place they are held on
 // straight, and came to a stand 108 degrees off it (2026-12-22).
 void TurnThem(Lease& lease, const natives::Entity& ped, float facing, float to, float seconds) {
   lease.faces = TurnWithThePlan(std::isfinite(lease.faces) ? lease.faces : facing, to, seconds);
   if (std::fabs(std::remainder(lease.faces - facing, 2 * kPi)) > 1e-4f) game::Face(ped, lease.faces);
 }
 
-// Someone who walks, `moving` along `walk`, put where the plan (`stand`) has them, past its end too while they come to a
-// stand, their feet on the ground there, and recorded jumps are left alone (climbs are KeepClimbs'). One who finds
-// their stride does so on the spot.
-void PutOnItsPlan(Lease& lease, const actors::Actor& moving, const Walk& walk, const Stand& stand) {
-  const bool drawn = !IsTake(walk);
-  if (!walker::Keeps() || !(drawn || g_stride.warming || game::OnItsFeet(moving.ped))) {
-    lease.faces = NAN;
-    return;
-  }
-  float origin[3] = {};
-  float facing = 0;
-  if (!game::Where(moving.ped, origin, &facing)) return;
-  // All of it at once where no picture shows it, or where the picture is made of it.
-  const bool picture = g_step.on && g_step.stands;
-  const float ran = static_cast<float>(g_film_ran / std::max(1, g_doc->film().fps));
 // The height of what one stands on under someone whose feet are at `feet` or near it: False for nothing there, and for water
 // too deep to stand in, which bears who swims in it. `planned`: the place is the plan's, whose straight line from one point
 // of a walk to the next may be farther under a rise or over a dip than feet ever are.
@@ -5581,6 +5566,21 @@ bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* hei
   return true;
 }
 
+// Someone who walks, `moving` along `walk`, put where the plan (`stand`) has them, past its end too while they come to a
+// stand, their feet on the ground there, and recorded jumps are left alone (climbs are KeepClimbs'). One who finds
+// their stride does so on the spot.
+void PutOnItsPlan(Lease& lease, const actors::Actor& moving, const Walk& walk, const Stand& stand) {
+  const bool drawn = !IsTake(walk);
+  if (!walker::Keeps() || !(drawn || g_stride.warming || game::OnItsFeet(moving.ped))) {
+    lease.faces = NAN;
+    return;
+  }
+  float origin[3] = {};
+  float facing = 0;
+  if (!game::Where(moving.ped, origin, &facing)) return;
+  // All of it at once where no picture shows it, or where the picture is made of it.
+  const bool picture = g_step.on && g_step.stands;
+  const float ran = static_cast<float>(g_film_ran / std::max(1, g_doc->film().fps));
   if (picture && ran <= 0 && !std::isfinite(lease.faces)) lease.faces = stand.heading;   // its first picture
   if (picture || ran > 0 || g_stride.warming) TurnThem(lease, moving.ped, facing, stand.heading, g_stride.warming ? 1.0f : ran);
   else if (!g_film_follows) lease.faces = NAN;   // kept in a tick that only tells a video's step
@@ -5594,6 +5594,11 @@ bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* hei
   const float by_x = x / off * move, by_z = z / off * move;
   origin[0] += by_x;
   origin[2] += by_z;
+  const float feet[3] = {origin[0], origin[1] - moving.feet_below, origin[2]};
+  float ground = 0;
+  // A video that is not made by exact steps moves the film itself: how long that took says the world.
+  const float went = g_exporting.load() && !g_step.on ? static_cast<float>(game_clock::Last().world) : ran;
+  if (GroundAtTheFeet(feet, moving.ped, &ground, false)) origin[1] += FeetShift(ground - feet[1], g_stride.warming, went);
   game::Shift(moving.ped, origin, true);
   walker::Shifted(lease.actor, by_x, by_z);
 }
@@ -5609,11 +5614,6 @@ void LandThem() {
     const Item* ends = lease.landing && lease.from_walk && g_film_follows ? ActorItem(item_id) : nullptr;
     if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || g_walk_follower.Walking(item_id)) continue;
     if (lease.ride != Lease::Ride::None || lease.put_away || lease.perched || lease.climbing || lease.aiming() || lease.dead ||
-  const float feet[3] = {origin[0], origin[1] - moving.feet_below, origin[2]};
-  float ground = 0;
-  // A video that is not made by exact steps moves the film itself: how long that took says the world.
-  const float went = g_exporting.load() && !g_step.on ? static_cast<float>(game_clock::Last().world) : ran;
-  if (GroundAtTheFeet(feet, moving.ped, &ground, false)) origin[1] += FeetShift(ground - feet[1], g_stride.warming, went);
         lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
     // A scene has them now: moved after it was told, the game lets it go.
     if (lease.scene_leaving || lease.scene_seated || (lease.scene_told && lease.scene_start.tells > 0)) {
@@ -5718,6 +5718,10 @@ void KeepWalks() {
     mine.faces = g_film_follows ? NAN : stand.heading;   // put there by the playhead they face its way at once
     const Walk& walk = item->walks[static_cast<size_t>(order.walk)];
     // A take's way is thinned first: the sway of the person's steps is no corner to walk up to.
+    // The plan goes straight from one of a drawn walk's points to the next, the ground does not: one put there is put on it.
+    WalkPoint from = order.from;
+    actors::Actor sets_off;
+    if (!IsTake(walk) && actors::Find(order.soldier, &sets_off) && sets_off.there) GroundAtTheFeet(order.from.data(), sets_off.ped, &from[1], true);
     walker::Go(order.soldier, IsTake(walk) ? ThinnedPath(order.from, order.points) : order.points, speed_of(walk, stand.seconds),
                from, order.heading);
   }
@@ -5733,10 +5737,6 @@ void KeepWalks() {
     }
     const Item* item = ActorItem(item_id);
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
-    // The plan goes straight from one of a drawn walk's points to the next, the ground does not: one put there is put on it.
-    WalkPoint from = order.from;
-    actors::Actor sets_off;
-    if (!IsTake(walk) && actors::Find(order.soldier, &sets_off) && sets_off.there) GroundAtTheFeet(order.from.data(), sets_off.ped, &from[1], true);
     const WalkRestart restart = RestartNow(*item);
     const Stand stand = StandOf(*item, time, fps, gaits, &restart);
     // Past the walk's end (it may still be arriving) the plan has it at the end.
@@ -6299,6 +6299,7 @@ void KeepGrips() {
                  natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(clip_player::kScriptedAnimSecondaryTask).B(false)).Int() != kTaskGone)) {
       continue;
     }
+    if (same) ++lease.grip_again;
     std::string why;
     if (!performances::CloseHand(actor.ped, grip, want.phase, left, &why)) {
       log::Line("grip: actor %d: \"%s\" was not played: %s", item_id, want.dict.c_str(), why.c_str());
@@ -6353,7 +6354,6 @@ void KeepProps() {
         want.model = ModelKey(one.model);
         want.place[0] = item->position[0] + one.across * c + one.along * s;
         want.place[1] = item->position[1];
-    if (same) ++lease.grip_again;
         want.place[2] = item->position[2] - one.across * s + one.along * c;
         want.heading = turn + one.turn;
         wants.push_back(want);

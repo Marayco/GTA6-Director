@@ -60,6 +60,10 @@ double FrameSeconds() { return g_frame_seconds.load(std::memory_order_acquire); 
 double WorldSeconds() { return g_world_seconds.load(std::memory_order_acquire); }
 uint64_t Ticks() { return g_ticks.load(std::memory_order_acquire); }
 uint32_t FramesAtTick() { return g_frames.load(std::memory_order_acquire); }
+uint64_t FrameOfTick() {
+  const uint32_t frames = FramesAtTick();
+  return frames ? frames : Ticks();
+}
 uint32_t FramesNow() {
   GameTimer plain, scaled;
   return Read() && game::Timers(&plain, &scaled) ? plain.frames : 0;

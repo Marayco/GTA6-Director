@@ -390,12 +390,13 @@ void ReturnInput(Session* session) {
   }
 }
 
-// The poses the flight gave the game, each with the count of frames presented when it was given: the editor's
+// The poses the flight gave the game, each with the game's frame it was given in: the editor's
 // marks in the picture are drawn with the one the picture was drawn from (Seen; core/seen_pose.h). Under
 // g_state_mutex.
 struct Presented {
   State base;
   FlyPose shown;
+  double ms = 0;   // the performance counter's time
 };
 PoseHistory<Presented> g_given;
 FlyPose g_shown;
@@ -427,7 +428,7 @@ uint64_t g_burnout_tick = 0;
 uint64_t g_fly_tick = 0;
 float g_last_flash_stimulus = 0.0f;
 float g_last_smoke_stimulus = 0.0f;
-std::atomic<int> g_seen_lag{kPictureLagFrames};
+std::atomic<int> g_seen_lag{-1};         // `fly lag`: so many frames behind the newest pose; -1 the frame in the picture
 // A sweep asked for by command (`fly sweep`): the camera turns at a steady rate, to measure the lag above.
 std::atomic<float> g_sweep_rate{0};      // radians a second
 std::atomic<ULONGLONG> g_sweep_until{0};
@@ -447,7 +448,11 @@ void Publish(const Session& session, bool flying, bool stepped = false) {
   g_state.key_events = session.key_events;
   g_state.restored = g_host_count.load();
   g_shown = stepped ? session.shown : session.pose;
-  g_given.Push(overlay::PresentCount(), {g_state, g_shown});
+  LARGE_INTEGER now, hz;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&hz);
+  g_given.Push(game_clock::FrameOfTick(),
+               {g_state, g_shown, static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)});
 }
 
 // The flight under way, for the step on the game's script thread: set by the input thread once it
@@ -955,9 +960,11 @@ void OpticsStimulus(float* flash_pulse, float* smoke_near) {
 State Seen(bool without_phone) {
   State state = Get();
   std::lock_guard<std::mutex> lock(g_state_mutex);
-  const uint64_t lag = static_cast<uint64_t>(std::max(0, g_seen_lag.load(std::memory_order_relaxed)));
   Presented given{g_state, g_shown};
-  if (lag > 0) g_given.Seen(overlay::PresentCount(), lag, &given);
+  const int lag = g_seen_lag.load(std::memory_order_relaxed);
+  const uint64_t newest = game_clock::FrameOfTick();
+  const uint64_t back = static_cast<uint64_t>(std::max(0, lag));
+  g_given.Seen(lag < 0 ? overlay::FrameInPicture() : newest - std::min(newest, back), &given);
   for (int i = 0; i < 3; ++i) state.position[i] = without_phone ? given.base.position[i] : given.shown.position[i];
   state.yaw = without_phone ? given.base.yaw : given.shown.yaw;
   state.pitch = without_phone ? given.base.pitch : given.shown.pitch;
@@ -966,7 +973,16 @@ State Seen(bool without_phone) {
   return state;
 }
 
-void SetSeenLag(int frames) { g_seen_lag.store(std::clamp(frames, 0, 8), std::memory_order_relaxed); }
+void SetSeenLag(int frames) { g_seen_lag.store(std::clamp(frames, -1, 8), std::memory_order_relaxed); }
+int GivenLately(GivenPose* out, int most) {
+  std::lock_guard<std::mutex> lock(g_state_mutex);
+  int n = 0;
+  for (Presented given; n < most && g_given.Back(static_cast<size_t>(n), &given, &out[n].frame); ++n) {
+    out[n].yaw = given.shown.yaw;
+    out[n].ms = given.ms;
+  }
+  return n;
+}
 int SeenLag() { return g_seen_lag.load(std::memory_order_relaxed); }
 
 void Sweep(float degrees_a_second, float seconds) {

@@ -16,7 +16,8 @@ namespace gta6d::frame_burst {
 inline constexpr int kMost = 240;
 
 // Takes the next `count` pictures' part of `size` pixels at `at` and writes them to `path` as they are in the game's own
-// format, a line of text before them and one for each (its present, the clock in milliseconds, the director's tick).
+// format, a line of text before them and one for each (its present, the clock in milliseconds, the director's
+// tick, the game's frame counts and the one in the picture, and the camera's last poses as yaw,milliseconds,frame, the newest first).
 // Waits for them: not for the presenting thread or the script thread.
 bool Run(int count, const int at[2], const int size[2], const std::string& path, std::string* error);
 

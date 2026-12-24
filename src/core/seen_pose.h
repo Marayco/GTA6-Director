@@ -3,12 +3,14 @@
 // The camera's pose the presented picture was drawn from.
 //
 // The game draws a frame while its scripts make the next ones, so the picture presented now shows the camera as it
-// was given to the game a few presented frames ago. The editor's marks over the picture (an actor's ring and name,
-// walks, drives, lights) drawn with the newest pose ran ahead of the picture while the camera moved and came back
-// when it stopped. Measured that day with the camera turning steadily at 45 degrees a second past a car whose
-// footprint the editor draws: the footprint sat where it sits in a still picture with the pose given when three
-// fewer frames had been presented.
+// was given to the game one to three presented frames ago. The editor's marks over the picture (an actor's ring and
+// name, walks, drives, lights) drawn with the newest pose run ahead of the picture while the camera moves.
+//
+// How many frames is not one number: while the game waits for its frame rate's limit, two finished frames stand
+// before the one presented; where it does not reach the limit, none does. But each of the game's frames is
+// presented once, so the frame in the picture is the count of presents less a number that stays (PictureFrame).
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -18,37 +20,75 @@ namespace gta6d {
 template <typename Pose, size_t kKept = 16>
 class PoseHistory {
  public:
-  // A pose given to the game when `presents` frames had been presented.
-  void Push(uint64_t presents, const Pose& pose) {
+  // A pose given to the game in its frame `frame`.
+  void Push(uint64_t frame, const Pose& pose) {
     Given& given = given_[count_ % kKept];
-    given.presents = presents;
+    given.frame = frame;
     given.pose = pose;
     ++count_;
   }
-  // The newest pose given at least `lag` presented frames before `now`; false when none is kept (then the caller
-  // has the newest, or nothing).
-  bool Seen(uint64_t now, uint64_t lag, Pose* out) const {
+  // The newest pose given in the frame `seen` or before it; false when none is kept (then the caller has the newest, or
+  // nothing).
+  bool Seen(uint64_t seen, Pose* out) const {
     const size_t kept = count_ < kKept ? static_cast<size_t>(count_) : kKept;
     for (size_t back = 0; back < kept; ++back) {
       const Given& given = given_[(count_ - 1 - back) % kKept];
-      if (given.presents + lag > now) continue;
+      if (given.frame > seen) continue;
       *out = given.pose;
       return true;
     }
     return false;
   }
+  // The pose given `back` poses before the newest one, and its frame.
+  bool Back(size_t back, Pose* out, uint64_t* frame) const {
+    if (back >= kKept || back >= count_) return false;
+    const Given& given = given_[(count_ - 1 - back) % kKept];
+    *out = given.pose;
+    *frame = given.frame;
+    return true;
+  }
   uint64_t count() const { return count_; }
 
  private:
   struct Given {
-    uint64_t presents = 0;
+    uint64_t frame = 0;
     Pose pose{};
   };
   std::array<Given, kKept> given_{};
   uint64_t count_ = 0;
 };
 
-// Presented frames the picture is behind the pose given last (measured 2026-12-17; `fly lag` tries another).
-inline constexpr int kPictureLagFrames = 3;
+// Finished frames that stand before the one presented, at most, and the presents a picture then is behind its pose.
+inline constexpr int kMostWaiting = 2;
+inline constexpr int kMostPictureLag = kMostWaiting + 1;
+
+// Which of the game's frames is in the picture being presented. Told of every present, on the presenting thread.
+class PictureFrame {
+ public:
+  // The `present`th present; the scripts ran last in the game's frame `at_tick`, and its timers have counted to `now`.
+  // Returns the frame in the picture.
+  uint64_t Present(uint64_t present, uint64_t at_tick, uint64_t now) {
+    // Without the scripts (its pause menu, loading) the last tick's frame says nothing of the one drawn last.
+    if (now <= at_tick + 1) {
+      const int64_t newest = static_cast<int64_t>(present) - static_cast<int64_t>(at_tick);
+      // A picture is of no later frame than the newest, and of none before the ones that can wait: seen once at the
+      // limit and once below it, the number is exact.
+      // (The first frame without the scripts looks like one more present: twice in a row it is one.)
+      const int64_t least = learning_ ? std::min(newest, last_) : newest - 1;
+      if (!known_ || less_ > newest + kMostWaiting) less_ = newest + kMostWaiting;
+      else if (less_ < least) less_ = least;
+      known_ = learning_ = true;
+      last_ = newest;
+    } else {
+      learning_ = false;
+    }
+    const int64_t frame = static_cast<int64_t>(present) - less_;
+    return frame > 0 ? static_cast<uint64_t>(frame) : 0;
+  }
+
+ private:
+  int64_t less_ = 0, last_ = 0;
+  bool known_ = false, learning_ = false;
+};
 
 }  // namespace gta6d
