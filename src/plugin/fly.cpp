@@ -373,6 +373,7 @@ void ReturnInput(Session* session) {
     // One at a time, so that a wish the system refuses does not keep the other from it.
     for (int i = 0; i < 2; ++i) {
       if (!g_host[i].registered) continue;
+      if (g_host[i].device.hwndTarget && !IsWindow(g_host[i].device.hwndTarget)) continue;   // its start window, gone since
       if (!RegisterRawInputDevices(&g_host[i].device, 1, sizeof(RAWINPUTDEVICE))) {
         failed[i] = true;
         errors[i] = GetLastError();
