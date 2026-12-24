@@ -1,0 +1,74 @@
+// VISE's plugin interface (third_party/vise/vise.h): Director's name in VISE's own list of plugins, and a row under VISE
+// Plugins in the game's pause menu that opens the editor.
+//
+// VISE calls this while it loads the plugin, long before there is a game. Nothing else depends on it: the worker
+// (plugin_main.cpp) starts by itself, and under a loader that does not know this interface it is never called.
+
+#include <cstddef>
+#include <string_view>
+
+#pragma warning(push, 3)
+#include "../../third_party/vise/vise.h"
+#pragma warning(pop)
+#pragma warning(disable : 4505)   // the header's own small functions, not all used here
+
+#include "plugin/commands.h"
+#include "plugin/free_camera.h"
+
+namespace {
+
+constexpr std::string_view kName = "GTA6 Director";
+constexpr std::string_view kAuthor = "Marayco";
+constexpr std::string_view kPauseMenu = "pause_menu";
+constexpr double kAskAgainSeconds = 2.0;
+
+const vise_host_api_v1* g_host = nullptr;
+vise_handle_t g_row{};
+bool g_settled = false;    // the row is there, or this VISE will not have it
+double g_since_asked = kAskAgainSeconds;
+
+vise_str_view_t View(std::string_view text) { return {text.data(), text.size()}; }
+
+// Whether this VISE is new enough to have a function that stands at `offset` in its table.
+bool Has(const vise_host_api_v1* host, size_t offset) { return host->size >= offset + sizeof(void*); }
+
+int32_t VISE_CALL RowChosen(void*, vise_handle_t) {
+  gta6d::free_camera::OpenOnceRunning();
+  return 1;   // handled: the game's own action behind the row stays out
+}
+
+// The pause menu is only to be had once VISE has found it in the running game: asked for until it is.
+void VISE_CALL AskForTheRow(void*, double seconds) {
+  if (g_settled) return;
+  g_since_asked += seconds;
+  if (g_since_asked < kAskAgainSeconds) return;
+  g_since_asked = 0;
+  int32_t there = 0;
+  if (g_host->query_capability(g_host->ctx, View(kPauseMenu), &there) != VISE_OK || !there) return;
+  vise_pause_entry_desc_v1 row{};
+  row.size = VISE_PAUSE_ENTRY_DESC_V15_SIZE;
+  row.label = View(kName);
+  row.on_select = &RowChosen;
+  const vise_status_t made = g_host->register_pause_entry(g_host->ctx, &row, &g_row);
+  if (made == VISE_ERR_UNAVAILABLE) return;
+  g_settled = true;
+  if (made != VISE_OK) g_host->log(g_host->ctx, VISE_LOG_WARN, View("no row in the pause menu; F2 opens Director"));
+}
+
+}  // namespace
+
+// Always taken, whatever the version: refused, VISE would unload the plugin under its worker.
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
+  if (!host || !info) return VISE_ERR_INVALID_ARG;
+  *info = {};
+  info->size = sizeof(*info);
+  info->abi_major = host->abi_major;
+  info->name = View(kName);
+  info->version = View(gta6d::kPluginVersion);
+  info->author = View(kAuthor);
+  if (host->abi_major != VISE_ABI_MAJOR || !Has(host, offsetof(vise_host_api_v1, register_pause_entry))) return VISE_OK;
+  g_host = host;
+  vise_handle_t tick{};
+  host->register_tick(host->ctx, &AskForTheRow, nullptr, &tick);
+  return VISE_OK;
+}

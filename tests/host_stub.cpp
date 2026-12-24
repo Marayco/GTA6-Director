@@ -15,7 +15,9 @@
 //   host_stub <status file> --busy         idle, and a thread of its own writes g_busy_total
 //                                          in bursts (a hot address for `watch`)
 //   host_stub <status file> --mod <file>   idle, with that library loaded first and kept, as a
-//                                          mod loader does with its plugins
+//                                          mod loader does with its plugins; asked for its name
+//                                          and its row in the pause menu the way VISE asks, and
+//                                          what it said goes into <status file>.vise
 //   host_stub --relaunch <args...>         start `host_stub <args...>` and exit with 0x1337
 //   host_stub --quit-after <ms>            exit with code 7 after that long
 
@@ -26,6 +28,11 @@
 #include <string>
 
 #include "stub_d3d12.h"
+
+#pragma warning(push, 3)
+#include "../third_party/vise/vise.h"
+#pragma warning(pop)
+#pragma warning(disable : 4505)
 
 extern "C" {
 __declspec(dllexport) volatile float g_value = 1.0f;
@@ -146,6 +153,53 @@ HWND ShowStandInWindow() {
   return hwnd;
 }
 
+// As much of VISE as a plugin needs to show itself. The pause menu is there from the third tick on.
+struct ViseHost {
+  vise_host_api_v1 api{};
+  vise_tick_fn tick = nullptr;
+  void* tick_user = nullptr;
+  int ticks = 0, asked_early = 0;
+  std::wstring file;
+  std::string said;
+} g_vise;
+
+vise_status_t VISE_CALL ViseRegisterTick(void*, vise_tick_fn fn, void* user, vise_handle_t* handle) {
+  g_vise.tick = fn, g_vise.tick_user = user;
+  *handle = {1, 1};
+  return VISE_OK;
+}
+vise_status_t VISE_CALL ViseQuery(void*, vise_str_view_t name, int32_t* present) {
+  *present = std::string(name.data, name.len) == "pause_menu" && g_vise.ticks >= 3 ? 1 : 0;
+  return VISE_OK;
+}
+vise_status_t VISE_CALL ViseRow(void*, const vise_pause_entry_desc_v1* row, vise_handle_t* handle) {
+  if (g_vise.ticks < 3) ++g_vise.asked_early;
+  *handle = {2, 1};
+  g_vise.said += "row=" + std::string(row->label.data, row->label.len) + "\nchosen=" + std::to_string(row->on_select(row->user, *handle)) +
+                 "\nearly=" + std::to_string(g_vise.asked_early) + "\n";
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, g_vise.file.c_str(), L"a") == 0 && f) std::fputs(g_vise.said.c_str(), f), std::fclose(f);
+  g_vise.said.clear();
+  return VISE_OK;
+}
+void VISE_CALL ViseLog(void*, vise_log_level_t, vise_str_view_t) {}
+
+bool StartAsVise(HMODULE mod, const std::wstring& file) {
+  const auto entry = reinterpret_cast<vise_plugin_entry_fn>(GetProcAddress(mod, "vise_plugin_init"));
+  if (!entry) return false;
+  g_vise.file = file;
+  g_vise.api.size = sizeof(g_vise.api), g_vise.api.abi_major = VISE_ABI_MAJOR, g_vise.api.abi_minor = VISE_ABI_MINOR;
+  g_vise.api.log = &ViseLog, g_vise.api.register_tick = &ViseRegisterTick;
+  g_vise.api.query_capability = &ViseQuery, g_vise.api.register_pause_entry = &ViseRow;
+  vise_plugin_info_v1 info{};
+  if (entry(&g_vise.api, &info) != VISE_OK || info.size < sizeof(info) || info.abi_major != VISE_ABI_MAJOR ||
+      info.abi_minor > VISE_ABI_MINOR) {
+    return false;
+  }
+  g_vise.said = "name=" + std::string(info.name.data, info.name.len) + "\nversion=" + std::string(info.version.data, info.version.len) + "\n";
+  return true;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -162,7 +216,10 @@ int wmain(int argc, wchar_t** argv) {
     if (!busy) return 2;
     CloseHandle(busy);
   }
-  if (argc >= 4 && std::wcscmp(argv[2], L"--mod") == 0 && !LoadLibraryW(argv[3])) return 2;
+  if (argc >= 4 && std::wcscmp(argv[2], L"--mod") == 0) {
+    const HMODULE mod = LoadLibraryW(argv[3]);
+    if (!mod || !StartAsVise(mod, std::wstring(argv[1]) + L".vise")) return 2;
+  }
   // The picture comes first, so that the status file can say whether there is one.
   HWND window = nullptr;
   stub_gpu::Gpu gpu;
@@ -221,6 +278,7 @@ int wmain(int argc, wchar_t** argv) {
   while (GetTickCount64() < deadline) {
     if (g_value == 0.5f) return 42;
     StubTick(1);
+    if (g_vise.tick) ++g_vise.ticks, g_vise.tick(g_vise.tick_user, 1.0);
     g_object_total = g_ticker->Step(1, 0.5);
     if (presenting) stub_gpu::Frame(&gpu, counters);
     MSG message;

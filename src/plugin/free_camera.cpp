@@ -29,6 +29,8 @@ bool g_supported = false;
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_recording{false};   // record mode: the person plays while a take is recorded (changed under g_mutex)
 std::atomic<uint64_t> g_presses{0};
+std::atomic<uint64_t> g_open_at{0};     // the tick from which OpenOnceRunning opens it; 0: not asked
+constexpr uint64_t kTicksToOpen = 10;   // a few, so that the menu is gone
 std::mutex g_text;
 std::string g_last;
 HANDLE g_stop = nullptr;
@@ -212,6 +214,10 @@ void Watch() {
     if (director::TakeRecordRequest(&shown) && (g_on.load() || g_recording.load())) {
       Act(DirectorAction::Record, shown ? 1 : 0);
     }
+    if (const uint64_t at = g_open_at.load(); at != 0 && script_tick::Get().ticks >= at) {
+      g_open_at.store(0);
+      if (!g_on.load() && !g_recording.load()) Act(DirectorAction::ToggleFreeCamera);
+    }
     if (const uint64_t latest = keys::Revision(); latest != revision) {
       keymap = keys::Get().keys;
       watched = keymap.PressedKeys();
@@ -235,6 +241,10 @@ void Watch() {
 }
 
 }  // namespace
+
+void OpenOnceRunning() {
+  if (g_supported) g_open_at.store(script_tick::Get().ticks + kTicksToOpen);
+}
 
 void Init(bool supported_build) {
   g_supported = supported_build;

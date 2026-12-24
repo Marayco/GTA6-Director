@@ -14,6 +14,7 @@ Unpack the zip into the folder that has vise_core.dll in it. It adds these to it
 
 USE
 Start the game and wait until you can move, then press F2. F2 shows and hides the editor.
+It is also in the pause menu, under VISE Plugins: choose GTA6 Director there and close the menu.
 Hold the right mouse button to fly. K sets a camera key, F3 plays it, Ctrl+K finds everything else.
 The separate launcher is not needed.
 

@@ -51,6 +51,7 @@ $files = [ordered]@{
   'licences\THIRD_PARTY_NOTICES.md'   = Join-Path $root 'THIRD_PARTY_NOTICES.md'
   'licences\Dear ImGui.txt'           = Join-Path $root 'third_party\imgui\LICENSE.txt'
   'licences\KinHook.txt'              = Join-Path $KinHookRoot 'LICENSE'
+  'licences\VISE.txt'                 = Join-Path $root 'third_party\vise\LICENSE'
 }
 if ($licence) { $files['LICENSE.txt'] = Join-Path $root $licence }
 else { Write-Warning 'The repository has no LICENSE file yet: the zip is made without one.' }

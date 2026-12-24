@@ -15,6 +15,7 @@ The names, ids and pictures that come from the game itself belong to Take-Two In
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.88, by Omar Cornut and contributors | `third_party/imgui`. `imconfig.h`, `backends/imgui_impl_win32.h` and `backends/imgui_impl_dx11.cpp` are changed. The gamepad settings in `imgui_impl_win32.h` come from [IHHook](https://github.com/TinManTex/IHHook) by TinManTex (MIT) | MIT, see `third_party/imgui/LICENSE.txt` |
 | [KinHook](https://github.com/Marayco/KinHook) | Not in this repository. The build links it into the plugin | MIT |
 | [Zydis and Zycore](https://github.com/zyantific/zydis), by Florian Bernd and Joel Höner | Not in this repository. They are part of KinHook, so they are in the built plugin | MIT |
+| [VISE](https://github.com/letilav0/VISE), by letilav0 | `third_party/vise/vise.h`, its interface for plugins. VISE itself is not included | MIT |
 | [BF6 Director](https://github.com/Marayco/BF6-Director) | My earlier project. The editor, timeline, camera paths and film files started there | MIT |
 | MurmurHash3, by Austin Appleby | The method in `src/core/model_key.cpp` | Public domain |
 
@@ -66,7 +67,7 @@ Code adapted from Kerosene, or written after its research for game build 1.0.2.1
 
 ## Licence texts
 
-Kerosene, ViceHook, Hash without Sine, IHHook, KinHook and Zydis use the MIT licence with these copyright lines:
+Kerosene, ViceHook, Hash without Sine, IHHook, KinHook, Zydis and VISE use the MIT licence with these copyright lines:
 
 ```
 Copyright (c) 2026 ACDevkit and the Kerosene contributors (https://github.com/ACDevkit/Kerosene, https://kerosene.gg)
@@ -76,6 +77,7 @@ Copyright (c) 2019 TinManTex
 Copyright (c) 2026 Marayco
 Copyright (c) 2014-2024 Florian Bernd
 Copyright (c) 2014-2024 Joel Höner
+Copyright (c) 2026 letilav0
 ```
 
 ```

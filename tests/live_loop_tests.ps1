@@ -94,7 +94,7 @@ function Start-Stub([bool]$allowForeign, [string]$mod = '') {
   $null = $proc.Handle  # keep the handle so ExitCode stays readable
   $info = Read-StubStatus $status
   if (-not $info.marker) { throw "stub did not publish its status file" }
-  [pscustomobject]@{ proc = $proc; id = $proc.Id; marker = $info.marker; value = $info.value }
+  [pscustomobject]@{ proc = $proc; id = $proc.Id; marker = $info.marker; value = $info.value; vise = "$status.vise" }
 }
 
 # What the plugin reads at an address, as upper-case hex.
@@ -264,6 +264,9 @@ try {
   Start-Sleep -Milliseconds 1500
   $s = Tool status --pid $a.id
   Check 'mod: before the game is there it stays loaded and says nothing' ($s.json.loaded -eq $true -and $s.json.pipe -eq $false -and -not $a.proc.HasExited)
+  $vise = Read-StubStatus $a.vise
+  Check 'mod: VISE has its name and version' ($vise.name -eq 'GTA6 Director' -and $vise.version -match '^\d+\.\d+\.\d+$')
+  Check 'mod: and its row in the pause menu, asked for only once there is one' ($vise.row -eq 'GTA6 Director' -and $vise.chosen -eq '1' -and $vise.early -eq '0')
   Check 'mod: its log, next to it, says that it waits' ((Test-Path -LiteralPath $asiLog) -and @(Get-Content -LiteralPath $asiLog | Where-Object { $_ -match 'waiting for the game' }).Count -eq 1)
   $r = Tool inject --pid $a.id --dll $dll
   Check 'mod: the launcher loads no second copy next to it' ($r.code -ne 0 -and "$($r.json.error)" -match 'already')

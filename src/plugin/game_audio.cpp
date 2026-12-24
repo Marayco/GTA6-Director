@@ -16,7 +16,8 @@ namespace {
 std::filesystem::path CompanionTool() {
   wchar_t path[32768]{};
   GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, 32768);
-  const auto folder = std::filesystem::path(path).parent_path();
+  auto folder = std::filesystem::path(path).parent_path();
+  if (folder.filename() == L".vise-hot") folder = folder.parent_path();   // where VISE keeps the copies it can swap
   const auto beside = folder / L"gta6director" / L"gta6d.exe";
   std::error_code none;
   return std::filesystem::exists(beside, none) ? beside : folder.parent_path() / L"tool" / L"gta6d.exe";

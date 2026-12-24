@@ -40,7 +40,7 @@ try {
     $folder = $zip[0].BaseName
     Check 'everything is under one folder, with forward slashes' (@($names | Where-Object { -not $_.StartsWith("$folder/") -or $_.Contains('\') }).Count -eq 0)
     $wanted = 'GTA6 Director.cmd', 'READ ME FIRST.txt', 'program/tool/gta6d.exe', 'program/plugin/gta6director.dll', 'program/version.txt',
-      'scripts/gta6.ps1', 'scripts/common.ps1', 'licences/THIRD_PARTY_NOTICES.md', 'licences/Dear ImGui.txt', 'licences/KinHook.txt', 'licences/Zydis.txt'
+      'scripts/gta6.ps1', 'scripts/common.ps1', 'licences/THIRD_PARTY_NOTICES.md', 'licences/Dear ImGui.txt', 'licences/KinHook.txt', 'licences/Zydis.txt', 'licences/VISE.txt'
     Check 'it has what it needs' (@($wanted | Where-Object { "$folder/$_" -notin $names }).Count -eq 0)
     Check 'it has nothing of a session' (@($names | Where-Object { $_ -match '\.(log|map|pdb|gta6film|json|png|mp4|lib|obj)$|/live/' }).Count -eq 0)
 
@@ -51,7 +51,7 @@ try {
     $modNames = @(Get-ChildItem -LiteralPath (Join-Path $scratch 'loader') -Recurse -File | ForEach-Object { $_.FullName.Substring((Join-Path $scratch 'loader').Length + 1) })
     Check 'it writes only into plugins' (@($modNames | Where-Object { $_ -notmatch '^plugins\\gta6director(\.asi$|\\)' }).Count -eq 0)
     $modWanted = 'plugins\gta6director.asi', 'plugins\gta6director\gta6d.exe', 'plugins\gta6director\READ ME FIRST.txt',
-      'plugins\gta6director\licences\KinHook.txt', 'plugins\gta6director\licences\Zydis.txt', 'plugins\gta6director\licences\Dear ImGui.txt'
+      'plugins\gta6director\licences\KinHook.txt', 'plugins\gta6director\licences\Zydis.txt', 'plugins\gta6director\licences\Dear ImGui.txt', 'plugins\gta6director\licences\VISE.txt'
     Check 'it has what it needs' (@($modWanted | Where-Object { $_ -notin $modNames }).Count -eq 0)
 
     [IO.Compression.ZipFile]::ExtractToDirectory($zip[0].FullName, (Join-Path $scratch 'my games'))
