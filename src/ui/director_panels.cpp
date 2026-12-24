@@ -2720,6 +2720,7 @@ void DirectorUi::DrawActorPage() {
     DrawHands(id, name);  // hand_props_ui.cpp: cash in a hand, cash on the floor
   }
   DrawFace(id, name);  // face_ui.cpp
+  DrawPose(id, name);  // pose_ui.cpp
 
   // Vehicle seat & hood/roof perch (only shown when the film has at least one vehicle).
   bool any_vehicle = false;
@@ -3816,7 +3817,7 @@ void DirectorUi::DrawTimeline() {
       const bool current = picks_.count(item.id) > 0;
       ImGui::PushID(item.id);
       ImGui::PushID(death_row ? "death" : "body");
-      const bool expandable = !death_row && (gait || has_death || !item.faces.empty());
+      const bool expandable = !death_row && (gait || has_death || !item.faces.empty() || !item.pose.empty());
       // A folded actor owns all clips. Expansion moves deaths to their
       // own lane, using the same rule for drawing and pointer input.
       const auto on_row = [&](const Clip& clip) { return (open && DeathClip(clip)) == death_row; };
@@ -4075,6 +4076,7 @@ void DirectorUi::DrawTimeline() {
     UnderneathRow(rows, item.id, area.x, header, area.w, row, lane_x, lane_w, length);
     if (has_death && open) actor_row(true);
     if (open && !item.faces.empty()) FaceKeyRow(rows, item.id, area.x, header, area.w, row, lane_x, lane_w, length);
+    if (open && !item.pose.empty()) PoseKeyRow(rows, item.id, area.x, header, area.w, row, lane_x, lane_w, length);
   }
   // The vehicles' lanes, after the actors' (drive_tool.cpp): a bar for each drive, dragged to move it, its
   // end dragged for how fast it goes. A click on the name shows the vehicle on its page.

@@ -32,6 +32,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/actor_copy.h"
 #include "core/anim_names.h"
 #include "core/path_preview.h"
 #include "core/camera_rig.h"
@@ -41,6 +42,7 @@
 #include "core/film.h"
 #include "core/game_performances.h"
 #include "core/phone_take.h"
+#include "core/pose_track.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
 #include "core/motion.h"
@@ -541,6 +543,13 @@ class Host {
   // The faces an actor can be given over the film (core/face_track.h, Item::faces), a folder's together; null for a game
   // that shows none.
   virtual const std::vector<GamePerformance>* Faces() const { return nullptr; }
+  // Whether an actor's joints can be turned by hand (core/pose_track.h, Item::pose), and where they are now in the world.
+  virtual bool Poses() const { return false; }
+  virtual bool Joints(int item, PosedBody* body) const {
+    (void)item;
+    (void)body;
+    return false;
+  }
   virtual std::vector<PerchSpotNow> PerchSpots(int item) const {
     (void)item;
     return {};
@@ -946,6 +955,7 @@ class DirectorUi {
 
   PanelState& panels() { return panels_; }
   void ShowPage(Page page) { page_ = page; }
+  void ShowPoseDots(bool on) { pose_dots_ = on; }   // the shown actor's joints in the picture
   Page page() const { return page_; }
   // The keys picked in the outliner or on the timeline: one camera's, by frame.
   const KeyPicks& key_picks() const { return key_picks_; }
@@ -1645,6 +1655,19 @@ class DirectorUi {
   // Markers over the level's lights while picking, and over the film's light shown on its page. True
   // when the click was taken (picking).
   bool LightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
+  // pose_ui.cpp: the shown actor's joints as dots, to take hold of. True when the pointer is theirs.
+  bool PoseInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
+  bool pose_dots_ = false;               // the Pose section's switch: the joints show in the picture
+  int pose_joint_ = 0;                   // the joint its values turn (core/pose_track.h PoseJoints)
+  std::vector<JointTurn> copied_pose_;
+  int pose_drag_ = -1;                   // the joint the pointer holds, and the body and pose as they were then
+  int pose_drag_actor_ = 0;
+  PosedBody pose_drag_body_;
+  std::vector<PoseTrack> pose_drag_pose_;
+  ImVec2 pose_drag_from_;
+  float pose_drag_du_ = 0;
+  float pose_drag_dv_ = 0;
+  bool pose_drag_moved_ = false;         // a click alone only chooses the joint
   void KeyShownLight(bool on);           // at the playhead
   void RemoveLight(int item_id);
   int ShownLight() const;                // the light the Light page shows: the chosen one, else the first; 0 none
@@ -2169,6 +2192,7 @@ class DirectorUi {
   void DrawSeat(int item_id, const std::string& name);
   void DrawHands(int item_id, const std::string& name);   // hand_props_ui.cpp: what the hands hold, cash around
   void DrawFace(int item_id, const std::string& name);    // face_ui.cpp: what the face does from the playhead on
+  void DrawPose(int item_id, const std::string& name);    // pose_ui.cpp: its joints turned by hand
   void DrawPerch(int item_id, const std::string& name);   // seat_ui.cpp: on a vehicle's hood or roof     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.

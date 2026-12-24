@@ -43,6 +43,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
+#include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
@@ -249,6 +250,8 @@ DWORD WINAPI Worker(LPVOID) {
   out(overlay::Shutdown(), "the editor's drawing");
   Leaving("the game's input");
   out(game_input::Shutdown(), "the game's input");
+  Leaving("the skeletons");
+  out(poser::Remove(), "the game's skeleton routine");
   Leaving("the upscaler's call");
   out(upscale_tap::Remove(), "the upscaler's call");
   if (game) {

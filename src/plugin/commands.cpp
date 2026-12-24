@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "core/dress.h"
@@ -18,6 +20,7 @@
 #include "core/video_writer.h"
 #include "core/model_key.h"
 #include "core/png_writer.h"
+#include "core/pose_track.h"
 #include "core/protocol.h"
 #include "core/hand_props.h"
 #include "core/hands.h"
@@ -28,6 +31,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/around.h"
+#include "plugin/bones.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
@@ -54,6 +58,7 @@
 #include "plugin/natives.h"
 #include "plugin/notices.h"
 #include "plugin/population.h"
+#include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
@@ -2205,6 +2210,7 @@ std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
+      "pose <actor> joints|key|unkey|mirror|off [<joint>] | pose <actor> [drag] <joint> <x> <y> <z> [<x> <y> <z>] | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
@@ -2570,6 +2576,31 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "hide" && t.size() == 4 && protocol::ParseU64(t[2], &number) && (t[3] == "on" || t[3] == "off")) {
     // film hide <item> on|off
     if (!director::SetHidden(static_cast<int>(number), t[3] == "on", &error)) return protocol::Error(error);
+  } else if (verb == "pose" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
+    // film pose <actor> joints | key | unkey | mirror | off [joint] | drag <joint> x y z | <joint> x y z [and the hips' move]
+    const std::string& what = t[3];
+    const bool dragged = what == "drag";
+    const size_t first = dragged ? 5 : 4;
+    float v[6] = {};
+    if (what == "joints" && t.size() == 4) {
+      PosedBody body;
+      if (!director::JointsBy(static_cast<int>(number), &body, &error)) return protocol::Error(error);
+      std::string list = "[";
+      for (size_t i = 0; i < body.joints.size(); ++i) {
+        const JointPlace& one = body.joints[i];
+        const float turn[4] = {one.turn.x, one.turn.y, one.turn.z, one.turn.w};
+        if (i) list += ",";
+        list += Reply().Str("joint", PoseJoints()[i].key).Bool("there", one.there).Raw("at", Floats(one.at, 3)).Raw("turn", Floats(turn, 4)).Done();
+      }
+      return Reply().Bool("ok", true).Raw("joints", list + "]").Done();
+    }
+    if ((what == "key" || what == "unkey" || what == "mirror" || what == "off") && t.size() <= (what == "off" ? 5u : 4u)) {
+      if (!director::PoseBy(static_cast<int>(number), what, t.size() == 5 ? t[4] : std::string(), nullptr, 0, &error)) return protocol::Error(error);
+    } else {
+      const size_t count = t.size() > first ? t.size() - first : 0;
+      if ((count != 3 && (dragged || count != 6)) || !ParseFloats(t, first, v, static_cast<int>(count))) return protocol::Error(usage);
+      if (!director::PoseBy(static_cast<int>(number), dragged ? "drag" : "turn", t[first - 1], v, static_cast<int>(count), &error)) return protocol::Error(error);
+    }
   } else if (verb == "aim" && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
     // film aim <actor> <target item>|off: what its weapon moves aim at (and whom it faces)
     uint64_t target = 0;
@@ -3152,6 +3183,57 @@ std::string LightCommand(const Tokens& t) {
   size_t last = 0;
   const uint64_t drawn = lights::Drawn(&last);
   return Reply().Bool("ok", true).Raw("lights", list).U64("drawn_ticks", drawn).U64("drawn_last", last).Done();
+}
+
+// pose bones <actor> <file>: every bone of the actor's skeleton, a line each (plugin/poser.h Describe).
+// pose names <actor> <name>[,<name>...]: which of them its skeleton has, and their numbers.
+// pose record <actor> <file> <name>[,<name>...]: from now on where those bones are within the body, a line a tick after the
+// film's frame (a bone's name, or # and its number); pose record off.
+std::string PoseCommand(const Tokens& t) {
+  const std::string usage = "usage: pose bones <actor> <file> | names <actor> <name>[,<name>...] | "
+                            "record <actor> <file> <name>[,<name>...] | record off";
+  std::string error;
+  bool good = false;
+  if (t.size() == 3 && t[1] == "record" && t[2] == "off") {
+    if (!script_tick::Run([&] { good = poser::Record(natives::Entity{}, {}, {}, &error); }, 1500, &error) || !good) return protocol::Error(error);
+    return Reply().Bool("ok", true).Done();
+  }
+  uint64_t item = 0;
+  if (t.size() < 4 || !protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
+  actors::Actor found;
+  if (!actors::Find(static_cast<int>(item), &found) || !found.there) return protocol::Error("no such actor in the game");
+  std::vector<std::string> names;
+  const std::string& list = t[1] == "record" ? t.back() : t[3];
+  for (size_t at = 0; at <= list.size();) {
+    const size_t end = std::min(list.find(',', at), list.size());
+    if (end > at) names.push_back(list.substr(at, end - at));
+    at = end + 1;
+  }
+  if (t[1] == "bones" && t.size() == 4) {
+    std::string text;
+    if (!script_tick::Run([&] { good = poser::Describe(found.ped, &text, &error); }, 1500, &error) || !good) return protocol::Error(error);
+    std::ofstream file(std::filesystem::u8path(t[3]), std::ios::binary | std::ios::trunc);
+    if (!(file << text)) return protocol::Error("the file could not be written");
+    return Reply().Bool("ok", true).Done();
+  }
+  if (t[1] == "names" && t.size() == 4) {
+    std::string has;
+    if (!script_tick::Run([&] {
+          for (const std::string& name : names) {
+            std::string none;
+            const int number = bones::IndexOf(found.ped, name, &none);
+            if (number >= 0) has += (has.empty() ? "" : " ") + name + "=" + std::to_string(number);
+          }
+        }, 1500, &error)) {
+      return protocol::Error(error);
+    }
+    return Reply().Bool("ok", true).Str("has", has).Done();
+  }
+  if (t[1] == "record" && t.size() == 5 && !names.empty()) {
+    if (!script_tick::Run([&] { good = poser::Record(found.ped, t[3], names, &error); }, 1500, &error) || !good) return protocol::Error(error);
+    return Reply().Bool("ok", true).Done();
+  }
+  return protocol::Error(usage);
 }
 
 // the walker (plugin/walker.h) on one of the cast's peds (`actor list`), by hand: a path it walks, and
@@ -4140,6 +4222,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
   if (name == "anim") return AnimCommand(t);
+  if (name == "pose") return PoseCommand(t);
   // climb now: whether the character climbs or vaults now (core/climbs.h).
   if (name == "climb") {
     if (t.size() != 2 || t[1] != "now") return protocol::Error("usage: climb now");

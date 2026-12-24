@@ -23,6 +23,7 @@
 #include "core/left_behind.h"
 #include "core/path_preview.h"
 #include "core/places.h"
+#include "core/pose_track.h"
 #include "core/sync_watch.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"

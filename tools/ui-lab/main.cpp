@@ -58,6 +58,7 @@
 // of the film's own, which the city's game draws where the film has them, the Light page on the first)
 // and lights-city-empty (that page with no light yet), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
+// actor-pose (Actor 1 on his mark with his joints in the picture, to be posed by hand),
 // browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses), actor-wardrobe (a C Actor in
 // the store, on Hoodies), actor-wardrobe-wearing (on what it wears), actor-wardrobe-person (on its person) and
 // actor-wardrobe-unmade (on Hoodies before its person is made). look-dof-opening,
@@ -1627,9 +1628,9 @@ class LabHost : public ui::Host {
       for (size_t c = 0; c < item.clips.size(); ++c) {
         const Clip& clip = item.clips[c];
         char timing[128];
-        std::snprintf(timing, sizeof(timing), ",\"speed\":%g,\"reverse\":%s,\"in\":%d,\"hold\":%s,\"to_end\":%s",
+        std::snprintf(timing, sizeof(timing), ",\"speed\":%g,\"reverse\":%s,\"in\":%d,\"hold\":%s,\"to_end\":%s,\"over\":%s",
                       static_cast<double>(clip.speed), clip.reverse ? "true" : "false", clip.in, clip.hold ? "true" : "false",
-                      clip.to_end ? "true" : "false");
+                      clip.to_end ? "true" : "false", clip.upper_body ? "true" : "false");
         out += std::string(c ? "," : "") + "{\"label\":\"" + protocol::Escape(clip.label) + "\",\"start\":" +
                std::to_string(clip.start) + ",\"length\":" + std::to_string(clip.length) + timing + "}";
       }
@@ -1893,6 +1894,44 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool CanFly() const override { return true; }
+  // "actor-pose": people can be posed by hand (core/pose_track.h). The stand-in's joints: a man standing on his mark
+  // with his arms a little out, each joint turned from there as the film has it.
+  bool poses_ = false;
+  bool Poses() const override { return poses_; }
+  bool Joints(int item_id, PosedBody* body) const override {
+    const Item* item = nullptr;
+    for (const Item& one : film_->shot().items) {
+      if (one.id == item_id) item = &one;
+    }
+    if (!poses_ || !item) return false;
+    static const float stands[][3] = {
+        {0, .95f, 0}, {0, 1.05f, 0}, {0, 1.25f, 0}, {0, 1.5f, 0}, {0, 1.62f, 0},                              // hips to head
+        {-.05f, 1.45f, 0}, {-.2f, 1.43f, 0}, {-.3f, 1.17f, 0}, {-.38f, .93f, -.05f},                          // left arm
+        {.05f, 1.45f, 0}, {.2f, 1.43f, 0}, {.3f, 1.17f, 0}, {.38f, .93f, -.05f},                              // right arm
+        {-.1f, .9f, 0}, {-.12f, .5f, -.03f}, {-.13f, .09f, .02f}, {-.13f, .03f, -.12f},                       // left leg
+        {.1f, .9f, 0}, {.12f, .5f, -.03f}, {.13f, .09f, .02f}, {.13f, .03f, -.12f},                           // right leg
+        {-.37f, .89f, -.1f}, {-.4f, .84f, -.1f}, {-.41f, .84f, -.07f}, {-.42f, .84f, -.04f}, {-.42f, .85f, -.01f},   // fingers
+        {.37f, .89f, -.1f}, {.4f, .84f, -.1f}, {.41f, .84f, -.07f}, {.42f, .84f, -.04f}, {.42f, .85f, -.01f},
+        {0, 1.6f, -.06f}};
+    const std::vector<PoseJointKind>& kinds = PoseJoints();
+    if (std::size(stands) != kinds.size()) return false;
+    const float facing[3] = {0, item->heading, 0};
+    body->root = QuatOfTurn(facing);
+    body->joints.assign(kinds.size(), JointPlace{});
+    for (size_t j = 0; j < kinds.size(); ++j) {
+      const int above = kinds[j].parent;
+      const Quat within = above < 0 ? body->root : body->joints[static_cast<size_t>(above)].turn;
+      float turn[3] = {}, move[3] = {}, from[3], out[3];
+      if (const PoseTrack* track = TrackOf(*item, kinds[j].key)) PoseAt(*track, film_->scene_time(), turn, move);
+      for (int i = 0; i < 3; ++i) from[i] = stands[j][i] - (above < 0 ? 0.0f : stands[above][i]) + move[i];
+      Turned(within, from, out);
+      JointPlace& place = body->joints[j];
+      for (int i = 0; i < 3; ++i) place.at[i] = out[i] + (above < 0 ? item->position[i] : body->joints[static_cast<size_t>(above)].at[i]);
+      place.turn = Times(within, QuatOfTurn(turn));
+      place.there = true;
+    }
+    return true;
+  }
   // "actor-mark-city", "actor-walk-city": the game is the city (GTA VI): its people walk and run, and a
   // take can be recorded for them, but none walks crouched.
   bool city_walks_ = false;
@@ -2109,6 +2148,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "actor-mark-city" || state == "actor-walk-city") {
     host->city_walks_ = true;
     ApplyState(state == "actor-mark-city" ? "actor-mark" : "actor-walk", doc, host, editor);
+    return;
+  }
+  // "actor-pose": "actor-mark" where people can be posed, Actor 1's joints shown in the picture.
+  if (state == "actor-pose") {
+    host->city_walks_ = true;
+    host->poses_ = true;
+    ApplyState("actor-mark", doc, host, editor);
+    editor->ShowPoseDots(true);
     return;
   }
   // "actor-fits": "actor-mark" in the city, where the lines find a wall a metre behind Actor 1 (away from the

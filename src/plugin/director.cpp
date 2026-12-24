@@ -66,6 +66,7 @@
 #include "core/game_performances.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
+#include "core/pose_track.h"
 #include "core/ram_preview.h"
 #include "core/way_ground.h"
 #include "core/scene_ease.h"
@@ -117,6 +118,7 @@
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
 #include "plugin/performances.h"
+#include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
@@ -396,6 +398,7 @@ int g_take_asked = 0;                                     // the actor the next 
 std::chrono::steady_clock::time_point g_take_asked_at{};
 int g_take_actor = 0;       // the take under way is this actor's; 0 the camera's
 int g_take_frame = 0;       // where on the timeline it began
+bool g_take_looked = false; // the view was the film's camera's as it began
 bool g_taking = false;
 // The take that came back last, until the person keeps or discards it (AnswerTake): the one undo step it
 // made, and what the film and the city were before it.
@@ -800,7 +803,7 @@ struct Lease {
   std::string seat_problem;
   bool put_away = false;
   // On one of the film's vehicles (KeepPerches, core/car_perch.h): fastened to the fleet's vehicle at a spot, in the
-  // spot's pose (KeepPerformances plays it while no performance clip has the actor); the spot, where the attach put it
+  // spot's pose (KeepStanding plays it while no performance has the whole body); the spot, where the attach put it
   // (across, along, up, turn), whether a woman's pose, and where it is in the level now.
   bool perched = false;
   uint64_t perch_vehicle = 0;
@@ -861,6 +864,7 @@ struct Lease {
   PerformanceTell face;
   faces::Show face_shown;
   std::string face_refused;    // the last one the game would not show, said once
+  std::string pose_refused;    // why it could not be posed (KeepPoses), said once
   float perf_feet = 0;         // the height its clip has its feet at
   bool perf_goes = false;      // its clip takes the body over the ground (core/performance_carry.h Carried)
   float perf_y = -1e9f;        // the height it was put at on that way (performances::KeepOnTheWay)
@@ -905,6 +909,14 @@ struct PerchShape {
   float heading = 0;          // radians, the film's
 };
 std::map<int, PerchShape> g_perch_shapes;   // by the film's vehicle item
+// An actor's joints for the editor's picture (Host::Joints): read on the script thread while it asks for them.
+struct SeenJoints {
+  DWORD asked = 0;
+  bool there = false;
+  PosedBody body;
+};
+std::map<int, SeenJoints> g_seen_joints;   // by the film's actor item
+constexpr DWORD kJointsAsked = 500;        // ms after the last time they were asked for
 // Who plays a C Actor, as the editor says it (Played by, the new actor's notice): not its person's model, which is
 // only the face and body under the store's clothes. Its kind in the catalog has this name too.
 constexpr char kCustomActorShown[] = "C Actor";
@@ -3800,6 +3812,13 @@ class GtaHost : public ui::Host {
   bool CanPerch() const override { return true; }
   bool MakesProps() const override { return true; }
   const std::vector<GamePerformance>* Faces() const override { return &faces::All(); }
+  bool Poses() const override { return true; }
+  bool Joints(int item, PosedBody* body) const override {
+    SeenJoints& seen = g_seen_joints[item];
+    seen.asked = GetTickCount();
+    if (seen.there) *body = seen.body;
+    return seen.there;
+  }
   std::vector<ui::PerchSpotNow> PerchSpots(int item) const override {
     // Asked for, its shape is read and its pose kept up on the script thread for a while (KeepPerches).
     PerchShape& keep = g_perch_shapes[item];
@@ -4923,7 +4942,7 @@ void KeepPerches() {
       lease.placed = true;
       lease.loose = false;
       lease.landing = false;
-      // Its pose is told anew where it is now (KeepPerformances).
+      // Its pose is told anew where it is now (KeepStanding).
       if (fresh) {
         lease.stand = PerformanceTell{};
         lease.perf = PerformanceTell{};
@@ -6652,7 +6671,7 @@ void KeepFaces() {
     want.path = one->path;
     want.clip_start = key->frame;
     want.phase = FacePhase(*key, frame, fps, one->seconds, one->loops);
-    want.rate = runs ? 1.0f / per_film : 0.0f;
+    want.rate = runs ? key->pace / per_film : 0.0f;
     want.world_ms = world_ms;
     const bool fresh = lease.face.path != want.path || lease.face.clip_start != want.clip_start;
     // The game plays a face once: at a loop's end it is told anew, and goes over into its start.
@@ -6666,6 +6685,7 @@ void KeepFaces() {
     show.clip = clip_player::Joaat(one->clip);
     show.phase = static_cast<float>(want.phase);
     show.rate = want.rate;
+    show.strength = key->amount;
     show.blend_in = want.rate != 0 && (fresh || round) ? kFaceBlend : 0.0f;
     show.blend_out = kFaceBlend;
     show.seconds = want.rate == 0 || !one->loops ? kFaceHolds : 0.0f;
@@ -6744,7 +6764,7 @@ bool HasSomethingToDo(const Item& item, const Lease& lease) {
   }
   if (lease.scene_told || lease.scene_hand || lease.scene_leaving || lease.scene_seated) return true;
   // (A performance of the upper body alone goes on over the standing.)
-  if (!lease.perf_hand.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) return true;
+  if ((!lease.perf_hand.empty() || !lease.perf.path.empty()) && !lease.perf_upper) return true;
   return g_walk_follower.Walking(item.id);
 }
 
@@ -6828,6 +6848,7 @@ void KeepStanding() {
         natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(kScriptedAnimTask).B(false)).Int() == kTaskGone) {
       log::Line("standing: actor %d's clip was gone: told again", item_id);
       tell = true;
+      lease.perf.path.clear();   // what went over it is gone with it
     }
     if (!tell) {
       if (lease.stand_from >= 0) {   // brought onto their mark as their pose goes over into the standing
@@ -8128,6 +8149,7 @@ void Tick(float seconds) {
   timed("director: arms", [] { KeepArms(); });
   timed("director: standing", [] { KeepStanding(); });
   timed("director: faces", [] { KeepFaces(); });
+  timed("director: poses", [] { KeepPoses(); });
   timed("director: grips", [] { KeepGrips(); });
   // After every Ready of the performances, the standings and the grips: a dictionary someone still plays is never let go
   // here, however long the director's tick stood (the camera off, a recording).
@@ -11405,6 +11427,7 @@ void Init() {
   overlay::SetScrubCaptureCallback(&TakePictureForPreview);
   script_tick::AddFrame(&AnswerRays, "rays");
   script_tick::AddFrame(&FilmFilesStep, "film files");
+  script_tick::AddFrame(&poser::Step, "poser");
   ReadLeftBehind();
   FilmLock lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -11709,6 +11732,7 @@ void RecordingStarted() {
   g_take_actor = asked && ActorItem(g_take_asked) ? g_take_asked : 0;
   g_take_asked = 0;
   g_take_frame = g_doc->playhead();
+  g_take_looked = g_doc->looking_through();
   g_doc->Freeze(false);   // the person plays in a world whose time runs
   g_held.Forget();
   g_taking = true;
@@ -12400,6 +12424,14 @@ int AddTake(const record::Played& recorded, std::string* error) {
     g_take_question = question;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
+    // The person's character went back to where it stood, maybe far from the film, and the free camera starts there. The
+    // view is the one the take was begun with: through the film's camera, or from where the game's saw the actor's place.
+    if (g_take_looked) {
+      g_doc->SetLookingThrough(true);
+    } else if (played.has_view && fly::Get().flying) {
+      const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
+      fly::Place(played.view.position, angles, played.view.fov);
+    }
     KeepCast();
     Apply();
     say_left_out();
@@ -13511,6 +13543,64 @@ bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::str
     *error = vehicle == 0 ? "it is on foot already" : "it has that seat from that frame already";
     return false;
   }
+  return true;
+}
+
+bool PoseBy(int actor, const std::string& what, const std::string& joint, const float* numbers, int count, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  const Item* item = ActorItem(actor);
+  if (!item) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  const int frame = g_doc->playhead();
+  bool changed = false;
+  if (what == "turn") {
+    // A joint's own turn in degrees, and for the hips the way they are moved; the move it has stays without one.
+    JointTurn turn;
+    turn.joint = joint;
+    if (const PoseTrack* track = TrackOf(*item, joint)) PoseAt(*track, frame, turn.turn, turn.move);
+    std::copy(numbers, numbers + 3, turn.turn);
+    if (count == 6) std::copy(numbers + 3, numbers + 6, turn.move);
+    changed = TurnJoints(g_doc.get(), actor, frame, {turn});
+  } else if (what == "drag") {
+    const auto seen = g_seen_joints.find(actor);
+    if (seen == g_seen_joints.end() || !seen->second.there) {
+      g_seen_joints[actor].asked = GetTickCount();
+      *error = "its joints are being read: ask again in a moment";
+      return false;
+    }
+    seen->second.asked = GetTickCount();
+    const std::vector<JointTurn> turns = DragJoint(seen->second.body, item->pose, frame, PoseJointOf(joint), numbers);
+    if (turns.empty()) {
+      *error = "that joint cannot be taken there";
+      return false;
+    }
+    changed = TurnJoints(g_doc.get(), actor, frame, turns);
+  } else if (what == "key") {
+    changed = KeyPose(g_doc.get(), actor, frame);
+  } else if (what == "unkey") {
+    changed = RemovePoseKeysAt(g_doc.get(), actor, frame);
+  } else if (what == "mirror") {
+    changed = MirrorPose(g_doc.get(), actor, frame);
+  } else if (what == "off") {
+    changed = ClearPose(g_doc.get(), actor, joint);
+  }
+  if (!changed) *error = "nothing to change";
+  return changed;
+}
+
+bool JointsBy(int actor, PosedBody* body, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  SeenJoints& seen = g_seen_joints[actor];
+  seen.asked = GetTickCount();
+  if (!seen.there) {
+    *error = "its joints are being read: ask again in a moment";
+    return false;
+  }
+  *body = seen.body;
   return true;
 }
 

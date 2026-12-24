@@ -864,7 +864,7 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   }
   if (!playable) Fade(list, first, 0.45f);
 
-  const float text_width = add_at.x - min.x - px(14);
+  const float text_width = buttons_from - min.x - px(14);
   DrawTextFit(list, fonts_.body, ImVec2(min.x + px(2), min.y + px(4)), text_width, color::kText, TitleOf(browser_chosen_.name));
   std::string length = ClipLengthText(browser_chosen_.sixtieths);
   if (length.empty()) length = ClipLength(browser_chosen_.frames, browser_chosen_.fps);
@@ -879,7 +879,7 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   add(ClipFolder(browser_chosen_.name));
   DrawTextFit(list, fonts_.caption, ImVec2(min.x + px(2), min.y + px(8) + fonts_.body->FontSize), text_width, color::kTextFaint,
               facts);
-  if (ImGui::IsMouseHoveringRect(min, ImVec2(add_at.x, max.y))) Tooltip(browser_chosen_.name, {});
+  if (ImGui::IsMouseHoveringRect(min, ImVec2(buttons_from, max.y))) Tooltip(browser_chosen_.name, {});
 }
 
 }  // namespace gta6d::ui

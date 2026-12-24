@@ -2013,7 +2013,7 @@ void DirectorUi::DrawActorsInPicture() {
     perch_spot_.clear();
     if (drag_moved_) doc_->EndGesture();
   }
-  if (hovered && !dragging_ && !flying && !placing_) {
+  if (hovered && !dragging_ && !flying && !placing_ && !lights_took) {
     const uint64_t over = SoldierAt(view, aspect, u, v, candidates, kReach);
     if (over) {
       ImGui::SetMouseCursor(turning_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);

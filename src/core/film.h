@@ -150,7 +150,31 @@ struct FaceKey {
   int frame = 0;
   std::string face;   // "Faces/<folder>/<title>"; empty: the face the game gives it
   int in = 0;         // where in its clip it begins, in 60ths of a second
-  bool operator==(const FaceKey& other) const { return frame == other.frame && face == other.face && in == other.in; }
+  float pace = 1;     // how fast it goes on from there; 0 holds that moment
+  float amount = 1;   // how much of it shows, 0 to 1
+  bool operator==(const FaceKey& other) const {
+    return frame == other.frame && face == other.face && in == other.in && pace == other.pace && amount == other.amount;
+  }
+};
+
+// One joint of an actor turned by hand at a frame (core/pose_track.h): an axis times an angle, in degrees, in the joint's
+// own directions, and for the hips how far they are moved, in metres.
+struct PoseKey {
+  int frame = 0;
+  float turn[3] = {0, 0, 0};
+  float move[3] = {0, 0, 0};
+  KeyEase ease = KeyEase::Smooth;
+  bool operator==(const PoseKey& other) const {
+    for (int i = 0; i < 3; ++i) {
+      if (turn[i] != other.turn[i] || move[i] != other.move[i]) return false;
+    }
+    return frame == other.frame && ease == other.ease;
+  }
+};
+struct PoseTrack {
+  std::string joint;   // "l-forearm" (core/pose_track.h PoseJoints)
+  std::vector<PoseKey> keys;
+  bool operator==(const PoseTrack& other) const { return joint == other.joint && keys == other.keys; }
 };
 
 struct Item {

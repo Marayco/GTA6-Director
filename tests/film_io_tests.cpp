@@ -365,7 +365,7 @@ void TestTheFileAsWritten() {
       "{\n"
       "  \"format\": \"gta6-director-film\",\n"
       "  \"version\": 1,\n"
-      "  \"features\": 2,\n"
+      "  \"features\": 3,\n"
       "  \"title\": \"\",\n"
       "  \"fps\": 60,\n"
       "  \"shots\": [\n"

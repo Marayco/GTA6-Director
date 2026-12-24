@@ -3061,7 +3061,10 @@ def test_a_city_actor_in_a_seat() -> None:
     check("with vehicles in the film the Actor page has the Seat row, under the Weapon row, and he is on foot",
           row[2] > row[0] and row[1] >= named(start, "weapon")[3] and one.get("rides") == 0)
     check("and no row for when he is in it yet", named(start, "seat-from")[2] <= named(start, "seat-from")[0])
-    open_list = f"move {middle_of(row)}; down; up; wait; wait"
+    # The Vehicle section is below what the page shows at first.
+    reach = f"move {middle_of(named(start, 'weapon'))}; wheel -12; wait; wait"
+    open_row = f"move {middle_of(named(lab(reach, state='actor-city-seat'), 'seat'))}; down; up; wait; wait"
+    open_list = f"{reach}; {open_row}"
     listed = lab(open_list, state="actor-city-seat")
     rows = [named(listed, f"seat:{i}") for i in range(8)]
     check("its list is On foot, the Banshee's two seats and the Asterope's four",
@@ -3089,7 +3092,7 @@ def test_a_city_actor_in_a_seat() -> None:
     rear = lab(f"{open_list}; move {middle_of(rows[6])}; down; up; wait; wait", state="actor-city-seat")
     him = actors(rear)[0] if actors(rear) else {}
     check("the Asterope's last seat is its right back seat", him.get("seat") == 3 and rear.get("undo") == "Seat Actor 1 in the Asterope GZ")
-    out = lab(f"{drive}; {open_list}; move {middle_of(rows[0])}; down; up; wait; wait", state="actor-city-seat")
+    out = lab(f"{drive}; {open_row}; move {middle_of(rows[0])}; down; up; wait; wait", state="actor-city-seat")
     him = actors(out)[0] if actors(out) else {}
     check("On foot takes him out, one more step", him.get("rides") == 0 and out.get("undo") == "Take Actor 1 out of the vehicle")
     refused = lab("wait", state="actor-city-seat-refused")

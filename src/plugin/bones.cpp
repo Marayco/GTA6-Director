@@ -99,6 +99,10 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
   return index;
 }
 
+bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* why) {
+  return Locate(ped, "skel_root", why, skeleton) >= 0;
+}
+
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why) {
   return Locate(ped, name, why, nullptr);
 }
@@ -130,6 +134,8 @@ static bool WorldPointOf(uintptr_t skeleton, int index, float out[3]) {
   return InImage(fn) && kinhook::memory::ReadSafe(fn, bytes, sizeof bytes) && !std::memcmp(bytes, sig, sizeof sig) &&
          WorldPoint(fn, skeleton, index, out);
 }
+
+bool PlaceIn(uintptr_t skeleton, int bone, float out[3]) { return bone >= 0 && WorldPointOf(skeleton, bone, out); }
 
 bool Place(const natives::Entity& ped, const std::string& name, float out[3]) {
   uintptr_t skeleton = 0;

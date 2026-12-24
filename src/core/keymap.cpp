@@ -416,8 +416,8 @@ std::vector<KeyBinding> MakeDefaults() {
       // playhead: the keys every editor has for them. While a field takes
       // text, Ctrl+C and Ctrl+V are the field's (ui/director_ui.cpp HandleShortcuts).
       EditorKey("duplicate-actor", "Duplicate the picked actor beside him", WithCtrl('D')),
-      EditorKey("copy-performances", "Copy the picked performances", WithCtrl('C')),
-      EditorKey("paste-performances", "Paste performances on the actor at the playhead", WithCtrl('V')),
+      EditorKey("copy-performances", "Copy the picked performances, or the picked actor", WithCtrl('C')),
+      EditorKey("paste-performances", "Paste the performances on the picked actor, or the copied actor", WithCtrl('V')),
       EditorKey("new-film", "New film", WithCtrl('N')),
       EditorKey("open-film", "Open a film", WithCtrl('O')),
       EditorKey("save-film", "Save the film", WithCtrl('S')),

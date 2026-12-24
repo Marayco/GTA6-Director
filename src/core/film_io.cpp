@@ -11,6 +11,7 @@
 
 #include "core/camera_rig.h"
 #include "core/face_track.h"
+#include "core/pose_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
 #include "core/light_track.h"
@@ -28,7 +29,7 @@ constexpr const char* kFormat = "gta6-director-film";
 constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
-constexpr int kFeatures = 2;
+constexpr int kFeatures = 3;
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
 
@@ -195,6 +196,34 @@ Value FacesValue(const std::vector<FaceKey>& faces) {
     entry.Set("frame", Value::Number(key.frame));
     entry.Set("face", Value::String(key.face));
     if (key.in) entry.Set("in", Value::Number(key.in));
+    if (key.pace != 1) entry.Set("pace", Value::Number(key.pace));
+    if (key.amount != 1) entry.Set("amount", Value::Number(key.amount));
+    list.Push(std::move(entry));
+  }
+  return list;
+}
+
+// An actor's joints as they were turned by hand: [{"joint": "l-forearm", "keys": [{"frame": n, "turn": [x, y, z], ...}]}, ...].
+Value PoseValue(const std::vector<PoseTrack>& pose) {
+  const auto three = [](const float v[3]) {
+    Value list = Value::Array();
+    for (int i = 0; i < 3; ++i) list.Push(Value::Number(v[i]));
+    return list;
+  };
+  Value list = Value::Array();
+  for (const PoseTrack& track : pose) {
+    Value keys = Value::Array();
+    for (const PoseKey& key : track.keys) {
+      Value one = Value::Object();
+      one.Set("frame", Value::Number(key.frame));
+      one.Set("turn", three(key.turn));
+      if (key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0) one.Set("move", three(key.move));
+      if (key.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(key.ease)));
+      keys.Push(std::move(one));
+    }
+    Value entry = Value::Object();
+    entry.Set("joint", Value::String(track.joint));
+    entry.Set("keys", std::move(keys));
     list.Push(std::move(entry));
   }
   return list;
@@ -400,6 +429,7 @@ Value ItemValue(const Item& item) {
     if (!item.under.empty()) out.Set("under", Value::String(item.under));
     // Only an actor with something in a hand, or cash around it, writes it.
     if (!item.faces.empty()) out.Set("faces", FacesValue(item.faces));
+    if (!item.pose.empty()) out.Set("pose", PoseValue(item.pose));
     if (!item.hold_right.empty()) out.Set("hold_right", Value::String(item.hold_right));
     if (!item.hold_left.empty()) out.Set("hold_left", Value::String(item.hold_left));
     if (item.floor_cash > 0) out.Set("floor_cash", Value::Number(item.floor_cash));
@@ -809,9 +839,38 @@ void ReadFaces(const Value& object, Item* item) {
     key.frame = std::max(0, FrameField(entry, "frame", 0));
     key.face = TextField(entry, "face");
     key.in = std::max(0, IntField(entry, "in", 0));
+    key.pace = FloatField(entry, "pace", 1.0f);
+    key.amount = FloatField(entry, "amount", 1.0f);
     item->faces.push_back(std::move(key));
   }
   SettleFaces(&item->faces);
+}
+
+// An actor's joints as they were turned by hand. One this build does not know is kept: it is a newer film's.
+void ReadPose(const Value& object, Item* item) {
+  const auto three = [](const Value& entry, const char* name, float out[3]) {
+    const Value* list = entry.Find(name);
+    if (!list || !list->is_array() || list->items().size() != 3) return;
+    for (int i = 0; i < 3; ++i) {
+      if (list->items()[static_cast<size_t>(i)].is_number()) out[i] = static_cast<float>(list->items()[static_cast<size_t>(i)].as_number());
+    }
+  };
+  for (const Value& entry : ListField(object, "pose")) {
+    if (!entry.is_object()) continue;
+    PoseTrack track;
+    track.joint = TextField(entry, "joint");
+    for (const Value& one : ListField(entry, "keys")) {
+      if (!one.is_object()) continue;
+      PoseKey key;
+      key.frame = std::max(0, FrameField(one, "frame", 0));
+      three(one, "turn", key.turn);
+      three(one, "move", key.move);
+      if (const Value* ease = one.Find("ease"); ease && ease->is_string()) KeyEaseFromName(ease->as_string(), &key.ease);
+      track.keys.push_back(key);
+    }
+    item->pose.push_back(std::move(track));
+  }
+  SettlePose(&item->pose);
 }
 
 // A vehicle's look: a pair that is not two whole numbers from 1 to 2^32-1 goes; of two parts in one slot, the
@@ -1086,6 +1145,7 @@ void ReadItem(const Value& object, Item* item) {
     if (item->perch_spot.empty()) item->perch = 0;
     item->under = TextField(object, "under");
     ReadFaces(object, item);
+    ReadPose(object, item);
     // A prop the editor does not know (a newer film's) is left out.
     item->hold_right = TextField(object, "hold_right");
     item->hold_left = TextField(object, "hold_left");

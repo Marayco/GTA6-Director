@@ -20,6 +20,8 @@ void SettleFaces(std::vector<FaceKey>* faces) {
   for (FaceKey& key : *faces) {
     key.frame = std::max(0, key.frame);
     key.in = std::max(0, key.in);
+    key.pace = std::isfinite(key.pace) ? std::clamp(key.pace, 0.0f, 4.0f) : 1.0f;
+    key.amount = std::isfinite(key.amount) ? std::clamp(key.amount, 0.0f, 1.0f) : 1.0f;
   }
   std::stable_sort(faces->begin(), faces->end(), [](const FaceKey& a, const FaceKey& b) { return a.frame < b.frame; });
   std::vector<FaceKey> kept;
@@ -43,7 +45,7 @@ const FaceKey* FaceAt(const std::vector<FaceKey>& faces, double frame) {
 
 double FacePhase(const FaceKey& key, double frame, int fps, float seconds, bool loops) {
   if (!(seconds > 0) || fps <= 0) return 0;
-  const double into = key.in / 60.0 + std::max(0.0, frame - key.frame) / fps;
+  const double into = key.in / 60.0 + std::max(0.0, frame - key.frame) / fps * key.pace;
   const double rounds = into / seconds;
   return loops ? rounds - std::floor(rounds) : std::min(rounds, 1.0);
 }
@@ -52,7 +54,7 @@ void TrimFaces(std::vector<FaceKey>* faces, int first, int end, int fps) {
   std::vector<FaceKey> kept;
   if (const FaceKey* now = FaceAt(*faces, first)) {
     FaceKey begins = *now;
-    if (fps > 0) begins.in += static_cast<int>(std::lround((first - now->frame) * 60.0 / fps));
+    if (fps > 0) begins.in += static_cast<int>(std::lround((first - now->frame) * 60.0 / fps * now->pace));
     begins.frame = 0;
     kept.push_back(begins);
   }
@@ -69,7 +71,15 @@ bool SetFace(Document* doc, int actor, int frame, const std::string& face, int i
   const Item* who = ActorOf(*doc, actor);
   if (!who) return false;
   std::vector<FaceKey> faces = who->faces;
-  faces.push_back(FaceKey{frame, face, in});
+  FaceKey key{frame, face, in};
+  // One set again keeps its pace and how much of it shows.
+  for (const FaceKey& was : faces) {
+    if (was.frame == frame && was.face == face) {
+      key.pace = was.pace;
+      key.amount = was.amount;
+    }
+  }
+  faces.push_back(key);
   SettleFaces(&faces);
   if (faces == who->faces) return false;
   const size_t cut = face.rfind('/');
