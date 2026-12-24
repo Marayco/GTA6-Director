@@ -1269,6 +1269,7 @@ void KeepCast() {
     if (in_film && in_game && !it->second.kit.empty() && item->kit != it->second.kit) {
       it = LetGo(it);
       continue;
+bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* height, bool planned);
     }
     if (in_film && in_game) {
       ++it;
@@ -1360,13 +1361,22 @@ void KeepCast() {
       // are not on it. Taken for not moved, they stood where the walk had them (11 m off in a video's first second).
       left = !stays;
       lease.landing = false;
+    // The ground under a way is asked for on the script thread alone (this runs for the editor's frame too).
+    if (!item.walks.empty() && lease.placed && !script_tick::OnThread()) continue;
     }
     if (!moved && !stays && !left) continue;
     if (stays) {
       lease.loose = true;
       lease.landed_for = lease.from_walk ? 0 : kLandsWithin;
     } else {
-      actors::Move(lease.actor, stands.place, stands.heading);
+      float place[3] = {stands.place[0], stands.place[1], stands.place[2]};
+      // On a drawn walk (KeepWalks): on the ground under it.
+      const int on = item.walks.empty() ? -1 : BodyAt(item, *PlanNow(item), g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits()).walk;
+      if (on >= 0 && on < static_cast<int>(item.walks.size()) && !IsTake(item.walks[static_cast<size_t>(on)])) {
+        actors::Actor walked;
+        if (actors::Find(lease.actor, &walked) && walked.there && script_tick::OnThread()) GroundAtTheFeet(stands.place, walked.ped, &place[1], true);
+      }
+      actors::Move(lease.actor, place, stands.heading);
       lease.loose = false;
       lease.act_told = false;   // put on its mark it stands still: an act begins again from there
     }
@@ -5440,6 +5450,7 @@ void PrepareStride(const TickSeconds& passed) {
   if ((g_doc->playing() && !opening) || (exports && !waits) || g_taking || g_held.holding() ||
       (opens ? StoodByHand() : WorldStands()) || (!opening && (Scrubbing() || PreviewRuns() || g_idle_world_runs.load())) ||
       std::fabs(g_world_speed - 1.0f) >= .01f) {
+void PutTheLastOfTheWay();
     pose = {};
     return;
   }
@@ -5515,6 +5526,7 @@ void PrepareStride(const TickSeconds& passed) {
 // Someone on their feet turned the way the film has them, `seconds` of it after they last were (core/game_walk.h
 // TurnWithThePlan), from the way they were last given: what the game turned them by since, up to half a turn in a step, is none
 // of the film's and is taken back whole. By their own steps they walked on 15 degrees off their way for as long as it was
+      PutTheLastOfTheWay();   // the last step of their legs took them past the place they are held on
 // straight, and came to a stand 108 degrees off it (2026-12-22).
 void TurnThem(Lease& lease, const natives::Entity& ped, float facing, float to, float seconds) {
   lease.faces = TurnWithThePlan(std::isfinite(lease.faces) ? lease.faces : facing, to, seconds);
@@ -5522,7 +5534,7 @@ void TurnThem(Lease& lease, const natives::Entity& ped, float facing, float to, 
 }
 
 // Someone who walks, `moving` along `walk`, put where the plan (`stand`) has them, past its end too while they come to a
-// stand: the engine's feet stay on the ground, and recorded jumps are left alone (climbs are KeepClimbs'). One who finds
+// stand, their feet on the ground there, and recorded jumps are left alone (climbs are KeepClimbs'). One who finds
 // their stride does so on the spot.
 void PutOnItsPlan(Lease& lease, const actors::Actor& moving, const Walk& walk, const Stand& stand) {
   const bool drawn = !IsTake(walk);
@@ -5536,6 +5548,24 @@ void PutOnItsPlan(Lease& lease, const actors::Actor& moving, const Walk& walk, c
   // All of it at once where no picture shows it, or where the picture is made of it.
   const bool picture = g_step.on && g_step.stands;
   const float ran = static_cast<float>(g_film_ran / std::max(1, g_doc->film().fps));
+// The height of what one stands on under someone whose feet are at `feet` or near it: False for nothing there, and for water
+// too deep to stand in, which bears who swims in it. `planned`: the place is the plan's, whose straight line from one point
+// of a walk to the next may be farther under a rise or over a dip than feet ever are.
+bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* height, bool planned) {
+  constexpr float kStandsIn = 1.2f;   // metres of water
+  const auto look = [&](float over, float under, float hit[3]) {
+    const float from[3] = {feet[0], feet[1] + over, feet[2]};
+    const float to[3] = {feet[0], feet[1] - under, feet[2]};
+    return game::Probe(from, to, hit, ped, game::kProbeStanding);
+  };
+  float hit[3] = {};
+  if (!look(kGroundOverFeet, kGroundUnderFeet, hit) && !(planned && look(kGroundOverPlan, kGroundUnderPlan, hit))) return false;
+  float surface = 0;
+  if (game::Water(hit, hit[1], &surface) && surface - hit[1] > kStandsIn) return false;
+  *height = hit[1];
+  return true;
+}
+
   if (picture && ran <= 0 && !std::isfinite(lease.faces)) lease.faces = stand.heading;   // its first picture
   if (picture || ran > 0 || g_stride.warming) TurnThem(lease, moving.ped, facing, stand.heading, g_stride.warming ? 1.0f : ran);
   else if (!g_film_follows) lease.faces = NAN;   // kept in a tick that only tells a video's step
@@ -5564,6 +5594,11 @@ void LandThem() {
     const Item* ends = lease.landing && lease.from_walk && g_film_follows ? ActorItem(item_id) : nullptr;
     if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || g_walk_follower.Walking(item_id)) continue;
     if (lease.ride != Lease::Ride::None || lease.put_away || lease.perched || lease.climbing || lease.aiming() || lease.dead ||
+  const float feet[3] = {origin[0], origin[1] - moving.feet_below, origin[2]};
+  float ground = 0;
+  // A video that is not made by exact steps moves the film itself: how long that took says the world.
+  const float went = g_exporting.load() && !g_step.on ? static_cast<float>(game_clock::Last().world) : ran;
+  if (GroundAtTheFeet(feet, moving.ped, &ground, false)) origin[1] += FeetShift(ground - feet[1], g_stride.warming, went);
         lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
     // A scene has them now: moved after it was told, the game lets it go.
     if (lease.scene_leaving || lease.scene_seated || (lease.scene_told && lease.scene_start.tells > 0)) {
@@ -5669,7 +5704,7 @@ void KeepWalks() {
     const Walk& walk = item->walks[static_cast<size_t>(order.walk)];
     // A take's way is thinned first: the sway of the person's steps is no corner to walk up to.
     walker::Go(order.soldier, IsTake(walk) ? ThinnedPath(order.from, order.points) : order.points, speed_of(walk, stand.seconds),
-               order.from, order.heading);
+               from, order.heading);
   }
   for (auto& [item_id, lease] : g_leases) {
     if (!g_walk_follower.Walking(item_id)) continue;
@@ -5683,6 +5718,10 @@ void KeepWalks() {
     }
     const Item* item = ActorItem(item_id);
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
+    // The plan goes straight from one of a drawn walk's points to the next, the ground does not: one put there is put on it.
+    WalkPoint from = order.from;
+    actors::Actor sets_off;
+    if (!IsTake(walk) && actors::Find(order.soldier, &sets_off) && sets_off.there) GroundAtTheFeet(order.from.data(), sets_off.ped, &from[1], true);
     const WalkRestart restart = RestartNow(*item);
     const Stand stand = StandOf(*item, time, fps, gaits, &restart);
     // Past the walk's end (it may still be arriving) the plan has it at the end.
@@ -6906,8 +6945,11 @@ void KeepStanding() {
     // (2026-12-22).
     play.where_it_is = true;
     if (!lease.perched && (fresh || put || !lease.stand_on_ground)) {
-      float ground = want.place[1];
-      lease.stand_on_ground = GroundUnder(want.place, actor.ped, &ground);
+      // Around the height they were put at: on the way of a drawn walk that is the ground's already (KeepCast).
+      float mark[3] = {want.place[0], want.place[1], want.place[2]};
+      if (actor.mark[0] == mark[0] && actor.mark[2] == mark[2]) mark[1] = actor.mark[1];
+      float ground = mark[1];
+      lease.stand_on_ground = GroundUnder(mark, actor.ped, &ground);
       lease.stand_height = ground + actor.feet_below;
     }
     // Read first: told another clip, the game puts it back where the last one was anchored.

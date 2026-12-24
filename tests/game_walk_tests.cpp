@@ -405,7 +405,26 @@ void SeekAndCineAgreeOnADrawnRun() {
   }
 }
 
+// Run down a beach at 3 m/s, 1 m of height in 10: moved along each frame they stay on it, and a kerb is taken in stride.
+void AWalkersFeetGoWithTheGround() {
+  for (const float fps : {24.0f, 60.0f, 144.0f}) {
+    float feet = 0, ground = 0, worst = 0;
+    for (int i = 0; i < static_cast<int>(5 * fps); ++i) {
+      ground -= 0.3f / fps;
+      feet += FeetShift(ground - feet, false, 1 / fps);
+      worst = std::max(worst, std::fabs(ground - feet));
+    }
+    CHECK(worst < 0.002f);
+    const float kerb = FeetShift(0.15f, false, 1 / fps);
+    CHECK(kerb > 0 && kerb <= kFeetRise / fps + 1e-6f);
+  }
+  CHECK(FeetShift(-0.3f, true, 0) == -0.3f);     // finding their stride: at once
+  CHECK(FeetShift(-0.3f, false, 0) == 0);        // the film stands: left alone
+  CHECK(FeetShift(NAN, true, 1) == 0);
+}
+
 int main() {
+  AWalkersFeetGoWithTheGround();
   SeekAndCineAgreeOnADrawnRun();
   AWalkerIsKeptOnItsPlan();
   AStandingPedTurnsOnTheSpot();

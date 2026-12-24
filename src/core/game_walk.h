@@ -158,6 +158,23 @@ inline float WalkShift(float off, bool at_once, float speed, float seconds, floa
   return std::min(off, (std::max(0.0f, speed) + kTakeCatchUp) * std::max(0.0f, seconds));
 }
 
+// Moved along each frame, a walker keeps the height it was moved at: the game brings nobody down onto the ground who is put
+// somewhere anew every frame, and one who ran down a beach ended 30 cm over it. How far up (or down, below 0) to move with it
+// someone whose feet are `off` metres under the ground there (over it, below 0), in `seconds` of the film: a step or a kerb is
+// taken in stride, not in a jump. `at_once`: all of it.
+inline constexpr float kFeetRise = 3.0f;       // metres a second
+inline constexpr float kFeetSink = 6.0f;
+inline constexpr float kGroundOverFeet = 0.6f;   // metres: how far over and under their feet the ground is looked for
+inline constexpr float kGroundUnderFeet = 1.5f;
+inline constexpr float kGroundOverPlan = 1.5f;   // and of a place of the plan that has none so near
+inline constexpr float kGroundUnderPlan = 3.0f;
+inline float FeetShift(float off, bool at_once, float seconds) {
+  if (!std::isfinite(off)) return 0.0f;
+  if (at_once) return off;
+  const float ran = std::max(0.0f, seconds);
+  return std::clamp(off, -kFeetSink * ran, kFeetRise * ran);
+}
+
 inline void KeepOnPlan(float off_x, float off_z, float seconds, bool moving, bool seen, float* x, float* z) {
   *x = 0.0f;
   *z = 0.0f;
