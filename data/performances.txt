@@ -7477,3 +7477,15 @@ Shows|Rap on stage, on the spot (microphone, right hand)|cin@clb_party_mcs9_secu
 Shows|Rap on stage, on the spot, low (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_pr1_t08|roxyrashad|26.633|
 Shows|Rap on stage, hands going (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_t03|baelux|24.900|
 Shows|Rap on stage, across the stage (microphone, right hand)|cin@clb_party_mcs9_security_remove_rapper_p3_t03|roxyrashad|24.900|
+Shows|Rap a whole song (microphone)|scripted@story@clb_scuff@ig29_rapper_performance|action_dwnply|178.733|
+Shows|Hype man, a whole song|scripted@story@clb_scuff@ig29_rapper_performance|action_lavaughn|178.733|
+Shows|On stage beside the rapper, a whole song|scripted@story@clb_scuff@ig29_rapper_performance|action_pooch|178.733|
+Shows|On stage beside the rapper, a whole song 2|scripted@story@clb_scuff@ig29_rapper_performance|action_tip_dollaz|178.733|
+Shows|Dance on stage, a whole song|scripted@story@clb_scuff@ig29_rapper_performance|action_monalisa|178.733|
+Shows|Watch the show, a whole song 1|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_01|178.733|
+Shows|Watch the show, a whole song 2|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_02|178.733|
+Shows|Watch the show, a whole song 3|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_03|178.733|
+Shows|Watch the show, a whole song 4|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_04|178.733|
+Shows|Watch the show, a whole song 5|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_05|178.733|
+Shows|Watch the show, a whole song 6|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_06|178.733|
+Shows|Watch the show, a whole song 7|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_07|178.733|
