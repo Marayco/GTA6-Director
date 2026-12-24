@@ -154,6 +154,7 @@ bool Start(const natives::Entity& ped, const GamePerformance& performance, const
   ask.flags |= ClipFlagsFor(play.loops);
   if (play.upper_body) {
     ask.flags2 |= clip_player::kSecondaryUpperFlags2;
+    ask.flags3 |= clip_player::kSecondaryUpperFlags3;
     ask.filter = clip_player::kUpperBodyFilter;
     ask.blend_out = clip_player::kUpperBodyBlendOut;
   } else {

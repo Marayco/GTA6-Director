@@ -6466,6 +6466,11 @@ void KeepPerformances() {
         lease.placed = true;
       }
       if (!lease.perf.path.empty()) lease.stand_waits = !stands_on;
+      // Out of one of the upper body the game goes over in its own time: a film that stands shows what is under it, not a
+      // moment halfway there.
+      if (!runs && stop_ped && lease.perf_upper && !lease.perf.path.empty()) {
+        RunTheWorldFor(clip_player::kUpperBodyBlendOut + 0.05f, "a gesture is over");
+      }
       // One of the upper body alone left the ped where it stood.
       EndPerformance(&lease, stop_ped && !stands_on ? &actor.ped : nullptr, item_id,
                      !one ? "its clip is over" : "something else has the actor", moving_or_seated || stands_on || lease.perf_upper);
@@ -6581,8 +6586,10 @@ void KeepPerformances() {
     if (!tell) continue;
     if (carry) lease.perf_feet = clip_feet;
     if (mode_changed) {
-      if (lease.perf_upper) performances::StopUpperBody(actor.ped);
-      else if (!moving_or_seated && !under) performances::Stop(actor.ped);   // else KeepStanding puts that in its place
+      if (lease.perf_upper) {
+        performances::StopUpperBody(actor.ped);
+        if (!runs) RunTheWorldFor(clip_player::kUpperBodyBlendOut + 0.05f, "a gesture is over");
+      } else if (!moving_or_seated && !under) performances::Stop(actor.ped);   // else KeepStanding puts that in its place
     }
     const bool fresh = changed || restart;
     performances::Play play;
@@ -6711,19 +6718,27 @@ void KeepPoses() {
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
-    if (!item || item->pose.empty() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    std::vector<JointTurn> turns = PoseNow(item->pose, frame);
+    // Room between the arms of what goes on underneath, and the person's own turns over it.
+    if (const std::vector<JointTurn>& room = RoomForTheArms(lease.stand.path); !room.empty()) {
+      const bool goes_over = FilmRuns() || g_held.holding();
+      turns = WithRoom(turns, room, lease.perf_hand.empty() ? UnderneathShows(*item, frame, std::max(1, g_doc->film().fps), goes_over) : 0.0f);
+    }
+    if (turns.empty()) continue;
     std::vector<poser::Bone> bones;
-    for (const PoseTrack& track : item->pose) {
+    for (const JointTurn& now : turns) {
       float turn[3], move[3];
-      if (!PoseAt(track, frame, turn, move)) continue;
-      const int joint = PoseJointOf(track.joint);
+      std::copy(now.turn, now.turn + 3, turn);
+      std::copy(now.move, now.move + 3, move);
+      const int joint = PoseJointOf(now.joint);
       const char* const* names = joint >= 0 ? PoseJoints()[static_cast<size_t>(joint)].bones : nullptr;
       int count = names ? 0 : 1;
       while (names && count < 4 && names[count]) ++count;
       for (float& v : turn) v /= static_cast<float>(count);
       for (int i = 0; i < count; ++i) {
         poser::Bone bone;
-        bone.name = names ? names[i] : track.joint;
+        bone.name = names ? names[i] : now.joint;
         bone.turn = QuatOfTurn(turn);
         if (i == 0) std::copy(move, move + 3, bone.move);
         bones.push_back(std::move(bone));

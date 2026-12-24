@@ -3379,6 +3379,7 @@ std::string AnimCommand(const Tokens& t) {
         ask.filter = static_cast<uint32_t>(std::strtoul(t[++i].c_str(), nullptr, 16));
       } else if (t[i] == "upper") {
         ask.flags2 |= clip_player::kSecondaryUpperFlags2;
+        ask.flags3 |= clip_player::kSecondaryUpperFlags3;
         ask.filter = clip_player::kUpperBodyFilter;
         ask.blend_in = 0.18f;
         ask.blend_out = clip_player::kUpperBodyBlendOut;

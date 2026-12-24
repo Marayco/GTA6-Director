@@ -5,6 +5,9 @@
 // over it, so someone leans on a car and makes their point at the same time.
 
 #include <string>
+#include <vector>
+
+#include "core/pose_track.h"
 
 namespace gta6d {
 
@@ -25,5 +28,14 @@ int LayGesturesOver(Item* actor);
 std::string UnderneathOf(const Shot& shot, const Item& actor);
 // Where in it the actor is at the film's `seconds`, 0 to 1. On a vehicle, two actors in one pose are at other moments of it.
 double UnderneathPhase(const Item& actor, double seconds, float clip_seconds);
+
+// Some of the game's own poses put one arm into the other: leaning back on a hood a man's hand is inside his elbow. The
+// joints turned a little for it, over the pose; none for a pose that needs nothing.
+const std::vector<JointTurn>& RoomForTheArms(const std::string& path);
+// How much of that shows at a frame, 0 to 1: nothing in a gesture, which has the arms to itself. With `goes_over` (the film
+// plays) it follows the game's own blend at a gesture's beginning and after its end; one that stands is posed whole.
+float UnderneathShows(const Item& actor, double frame, int fps, bool goes_over);
+// A pose with that under it: the person's own turns come after it, so a joint dragged by hand stays where it was put.
+std::vector<JointTurn> WithRoom(const std::vector<JointTurn>& pose, const std::vector<JointTurn>& room, float shows);
 
 }  // namespace gta6d

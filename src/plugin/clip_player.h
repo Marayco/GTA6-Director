@@ -39,6 +39,11 @@ constexpr int kScriptedAnimSecondaryTask = 152;
 constexpr uint64_t kSecondaryUpperFlags2 = 0x21ull;
 constexpr uint32_t kUpperBodyFilter = 0x35B1D869u;   // joaat("UpperBody_filter")
 constexpr float kUpperBodyBlendOut = 0.25f;
+//   flags3 bit 38 keeps the game's arm IK off such a clip. On a ped in the picture (never on one out of it) the IK takes
+//   the hands to where the primary clip has its targets, which the filter leaves out: over a lean on a car, hands that
+//   belong 36 and 43 cm in front of the body were at 4 and 1 cm, the forearms through the belly; with the bit they are
+//   where they belong. The ik flags (+0x2C) 2 and 0xF changed nothing.
+constexpr uint64_t kSecondaryUpperFlags3 = 1ull << 38;
 // One hand alone on the same layer: its fingers and its prop bone (ph_l_hand, ph_r_hand), nothing of the arm. Found
 // 2026-12-22 among names tried in the game: one it does not know gives the clip's whole body.
 constexpr uint32_t kLeftGripFilter = 0xDBA69D18u;    // joaat("Grip_L_Only_filter")

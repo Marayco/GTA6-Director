@@ -8,6 +8,7 @@
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/pose_track.h"
+#include "core/underneath.h"
 
 using namespace gta6d;
 
@@ -325,9 +326,47 @@ void TestAPoseStandsThenMoves() {
   CHECK(Near(jaw[0], 10) && Near(jaw[1], -20) && Near(jaw[2], -30));
 }
 
+// A lean whose arms go into each other: turned for it where it is seen, given back to a gesture's own arms.
+void TestRoomForTheArms() {
+  const std::vector<JointTurn>& room = RoomForTheArms("Performances/On a car/Lean back on the hood (Man)");
+  CHECK(room.size() == 2 && RoomForTheArms("").empty() && RoomForTheArms("Performances/On a car/Sit on the hood (Man)").empty());
+  for (const JointTurn& one : room) CHECK(PoseJointOf(one.joint) >= 0);
+  Item actor;
+  CHECK(Near(UnderneathShows(actor, 100, 24, true), 1));
+  Clip clip;
+  clip.label = "Performances/Gestures/Talking/Make a point";
+  clip.start = 48;
+  clip.length = 48;
+  actor.clips.push_back(clip);
+  const auto shows = [&](double frame) { return UnderneathShows(actor, frame, 24, true); };
+  CHECK(Near(shows(47), 1) && Near(shows(48), 1) && shows(51) > 0.4f && shows(51) < 0.8f);
+  CHECK(Near(shows(60), 0) && Near(shows(96), 0) && Near(shows(120), 1));
+  // A film that stands has either whole.
+  CHECK(Near(UnderneathShows(actor, 48, 24, false), 0) && Near(UnderneathShows(actor, 95, 24, false), 0));
+  CHECK(Near(UnderneathShows(actor, 47, 24, false), 1) && Near(UnderneathShows(actor, 96, 24, false), 1));
+  // One held is there at once.
+  actor.clips[0].hold = true;
+  CHECK(Near(shows(48), 0));
+  actor.clips[0].hold = false;
+  // Another gesture right after it: not a glimpse of the lean between them.
+  clip.start = 96;
+  actor.clips.push_back(clip);
+  for (int frame = 60; frame <= 144; ++frame) CHECK(Near(shows(frame), 0));
+  // What is not played on a vehicle leaves the lean as it is.
+  for (Clip& other : actor.clips) other.label = "Scenes/Somewhere/Smoking";
+  CHECK(Near(shows(70), 1));
+  // The person's own turn is kept, after the lean's.
+  const std::vector<JointTurn> both = WithRoom(Only("r-arm", 0, 0, 30), room, 1);
+  CHECK(both.size() == 2 && WithRoom({}, room, 1).size() == 2);
+  const Quat want = Times(QuatOfTurn(room[0].turn), QuatOfTurn(Only("r-arm", 0, 0, 30)[0].turn)), got = QuatOfTurn(both[0].turn);
+  CHECK(Near(std::fabs(want.x * got.x + want.y * got.y + want.z * got.z + want.w * got.w), 1));
+  CHECK(Near(WithRoom(Only("r-arm", 0, 0, 30), room, 0)[0].turn[2], 30));
+}
+
 }  // namespace
 
 int main() {
+  TestRoomForTheArms();
   TestTheJoints();
   TestTheTurns();
   TestTheNearestTurn();
