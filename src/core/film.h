@@ -3,6 +3,7 @@
 // The editor's document: a film is a list of shots, a shot holds what is in front of the
 // camera and the cameras themselves. Nothing here knows about the game or about drawing.
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -397,6 +398,16 @@ struct Film {
   FilmLook look;
   std::vector<Shot> shots;
 };
+
+// About how much memory a film takes: its recordings are nearly all of it.
+size_t FilmBytes(const Film& film);
+// Undo keeps the film whole at each step: so many steps at most, and no more of the oldest than fit in this much
+// memory, but for the last few, which are always there. (An evening's edits of ten minutes of driving were 1 GB.)
+inline constexpr size_t kUndoSteps = 200;
+inline constexpr size_t kUndoStepsLeast = 10;
+inline constexpr size_t kUndoBytes = size_t{256} << 20;
+// How many of the oldest steps go: `sizes`, the bytes of each, the oldest first.
+size_t UndoStepsToDrop(const std::vector<size_t>& sizes);
 
 // A small film to open the editor with.
 Film SampleFilm();

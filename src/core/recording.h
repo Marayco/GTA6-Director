@@ -6,6 +6,10 @@
 // foot all along, of an actor that stands in for their character (a walk, core/walk.h Walk::take); the
 // film is as long as the recording; and no camera with a key for every movement is made of it.
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -117,5 +121,60 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
 // no other; 0 makes a new actor of `kit` named `name` (`detail` its line).
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,
                          const Recording& recording, const GaitTable& gaits, const PlanFor& plan_for = {});
+
+// The samples of the vehicles that can be in the film, out of all a recording has (`Sample`: plugin/record.h
+// CarSample, with its `car` and its `model`): a vehicle of a model the director does not have (`known`) or with a
+// single sample is left out, and the rest of the recording is kept without it. `left_out`: those models, each once.
+template <typename Sample, typename Known>
+std::vector<Sample> CarsForTheFilm(const std::vector<Sample>& samples, const Known& known, std::vector<uint64_t>* left_out) {
+  struct Seen {
+    const Sample* first;
+    size_t count;
+    bool ours;
+  };
+  std::vector<Seen> cars;
+  const auto find = [&cars](const Sample& sample) {
+    return std::find_if(cars.begin(), cars.end(), [&sample](const Seen& seen) { return seen.first->car == sample.car; });
+  };
+  for (const Sample& sample : samples) {
+    const auto at = find(sample);
+    if (at != cars.end()) {
+      ++at->count;
+      continue;
+    }
+    cars.push_back({&sample, 1, static_cast<bool>(known(sample.model))});
+    if (!cars.back().ours && std::find(left_out->begin(), left_out->end(), sample.model) == left_out->end()) {
+      left_out->push_back(sample.model);
+    }
+  }
+  std::vector<Sample> kept;
+  for (const Sample& sample : samples) {
+    const auto at = find(sample);
+    if (at->ours && at->count >= 2) kept.push_back(sample);
+  }
+  return kept;
+}
+
+// Whoever was in a vehicle that is left out waits where they got in, until they are seen on foot or in another: the
+// recorder follows them in a vehicle too, and they would run its whole way at its speed. No sample goes, so the clock of
+// the recording stays. `samples` are all the vehicles', `kept` those of CarsForTheFilm; one tick has one time for all.
+template <typename Sample>
+void StandWhileLeftOut(const std::vector<Sample>& samples, const std::vector<Sample>& kept, std::vector<BodySample>* body) {
+  std::set<double> rode;
+  for (const Sample& sample : samples) rode.insert(sample.seconds);
+  for (const Sample& sample : kept) rode.erase(sample.seconds);
+  if (rode.empty() || body->empty()) return;
+  BodySample stands = body->front();
+  for (BodySample& sample : *body) {
+    if (rode.count(sample.seconds) == 0) {
+      stands = sample;
+      continue;
+    }
+    const double at = sample.seconds;
+    sample = stands;
+    sample.seconds = at;
+    sample.jumping = sample.climbing = false;
+  }
+}
 
 }  // namespace gta6d

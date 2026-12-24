@@ -120,12 +120,19 @@ bool DirectorUi::ReadFilm(const std::string& path) {
   std::string text;
   std::string error;
   Film film;
-  if (!ReadText(path, &text, &error) || !FilmFromText(text, &film, &error)) {
+  bool newer = false;
+  if (!ReadText(path, &text, &error) || !FilmFromText(text, &film, &error, nullptr, &newer)) {
     Notify("That film did not open: " + error + ".", 2);
     return false;
   }
-  ShowFilm(std::move(film), path);
-  Notify("Opened " + FilmName() + ".", 1);
+  // Saved over, a newer director's film would lose what this one does not know: it has no file to be saved to,
+  // and Save asks for a name.
+  ShowFilm(std::move(film), newer ? std::string() : path);
+  if (newer) {
+    Notify("Opened " + FilmName() + ". A newer GTA6 Director made it, and some of it may be missing here: save it under a new name.", 2);
+  } else {
+    Notify("Opened " + FilmName() + ".", 1);
+  }
   return true;
 }
 
@@ -140,7 +147,7 @@ void DirectorUi::ShowFilmsFolder() {
   const std::string folder = FilmsFolder();
   std::string error;
   if (folder.empty()) {
-    Notify("Windows did not say where your Documents folder is.", 2);
+    Notify("Windows does not let the game write to your Documents folder.", 2);
   } else if (!ShowFolder(folder, &error)) {
     Notify("The folder did not open: " + error + ".", 2);
   }
@@ -214,8 +221,11 @@ void DirectorUi::DrawFilmDialog() {
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel.x + pad, y), color::kText,
                 open ? "Open a film" : "Save the film as");
   y += fonts_.title->FontSize + px(6);
-  const std::string where = "In Documents\\GTA6 Director\\Films";
-  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(panel.x + pad, y), color::kTextFaint, where.c_str());
+  const std::string films_folder = FilmsFolder();
+  const std::string where = films_folder.empty() ? "Windows does not let the game write to your Documents folder"
+                            : HomeIsDocuments()  ? "In Documents\\GTA6 Director\\Films"
+                                                 : "In " + films_folder;
+  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), panel.w - pad * 2, color::kTextFaint, where);
   y += fonts_.caption->FontSize + px(14);
   const float button_y = panel.bottom() - pad - px(32);
   const float inner_w = panel.w - pad * 2;
@@ -298,10 +308,11 @@ void DirectorUi::DrawFilmDialog() {
     if (typing_name) FocusRim(list, field_min, field_max, px(6));
     y = field_max.y + px(10);
     const std::string file = SafeFileName(save_name_) + kFilmExtension;
-    const std::string folder = FilmsFolder();
-    const std::string path = folder.empty() ? std::string() : folder + "\\" + file;
+    const std::string path = films_folder.empty() ? std::string() : films_folder + "\\" + file;
     const bool exists = !path.empty() && path != doc_->file_path() && FileExists(path);
-    const std::string note = exists ? "A film named " + SafeFileName(save_name_) + " is there already." : "Saved as " + file;
+    const std::string note = path.empty() ? "It cannot be saved until Windows lets the game write there."
+                             : exists     ? "A film named " + SafeFileName(save_name_) + " is there already."
+                                          : "Saved as " + file;
     DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), inner_w, exists ? color::Accent() : color::kTextFaint, note);
     const char* save_label = exists && replace_armed_ ? "Replace it" : "Save";
     const float save_w = DialogButtonWidth(save_label);

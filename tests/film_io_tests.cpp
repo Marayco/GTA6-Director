@@ -365,6 +365,7 @@ void TestTheFileAsWritten() {
       "{\n"
       "  \"format\": \"gta6-director-film\",\n"
       "  \"version\": 1,\n"
+      "  \"features\": 1,\n"
       "  \"title\": \"\",\n"
       "  \"fps\": 60,\n"
       "  \"shots\": [\n"
@@ -432,6 +433,63 @@ void TestANewerFilmIsRefused() {
   CHECK(error == "made by a newer GTA6 Director (format version 2)" && film.shots.empty());
   CHECK(FilmFromText("{\"format\": \"gta6-director-film\", \"version\": 1, \"shots\": [{}]}", &film, &error));
   CHECK(FilmFromText(WithFields(""), &film, &error));   // no version: the first
+}
+
+// Regression: a film of a later director opened as any other, and saved it lost what this one does not know.
+void TestAFilmWithMoreInItSaysSo() {
+  Film film;
+  std::string error;
+  bool newer = true;
+  CHECK(FilmFromText(FilmToText(GameFilm()), &film, &error, nullptr, &newer) && !newer);   // this director's own
+  newer = true;
+  CHECK(FilmFromText(WithFields(""), &film, &error, nullptr, &newer) && !newer);           // from before films said so
+  CHECK(FilmFromText(WithFields("\"version\": 1, \"features\": 1000, "), &film, &error, nullptr, &newer) && newer);
+  CHECK(film.shots.size() == 1);   // it opens all the same
+  newer = false;
+  CHECK(!FilmFromText(WithFields("\"version\": 2, "), &film, &error, nullptr, &newer) && newer);
+  CHECK(!FilmFromText("{", &film, &error, nullptr, &newer) && !newer);
+}
+
+// Regression: a length past the largest int, by hand or by a damaged file, and the timeline was never done
+// drawing its first ruler. No time in a film is past the longest one can be.
+void TestNoFilmIsLongerThanFilmsAre() {
+  const auto length = [](const std::string& items, const std::string& fields) { return ShotOf(Opened(OneShot(items, fields)), 0).length; };
+  CHECK(length("", "\"id\": 1, \"length\": 1e10") == kMostFilmFrames);
+  CHECK(length("", "\"id\": 1, \"length\": 216000") == 216000);   // an hour is as it was
+  const std::string plain = "\"id\": 1, \"length\": 100";
+  CHECK(length("{\"id\": 2, \"keys\": [5, 2147483646]}", plain) == 100);
+  CHECK(length("", plain + ", \"look_keys\": {\"exposure\": [{\"frame\": 1e300, \"value\": 1}]}") == 100);
+  CHECK(length("", plain + ", \"speed_keys\": [{\"frame\": 2147483647, \"speed\": 0.5}]") == 100);
+  CHECK(length("{\"id\": 2, \"kind\": \"light\", \"light\": \"own\", \"bright_keys\": [{\"frame\": 2147483647, \"value\": 1}]}", plain) == 100);
+  CHECK(length("{\"id\": 2, \"keys\": [" + std::to_string(kMostFilmFrames - 1) + "]}", plain) == kMostFilmFrames);
+  const Film film = Opened(OneShot("{\"id\": 2, \"clips\": [{\"start\": 1e12, \"length\": 1e12, \"label\": \"far\"}], "
+                                   "\"walks\": [{\"start\": 1e12, \"take\": [[0, 0, 0, 0, 0], [1, 1, 0, 0, 0], [1e30, 2, 0, 0, 0]]}]}"));
+  const Item& actor = ItemOf(film, 0, 0);
+  CHECK(actor.clips.size() == 1 && actor.clips[0].start == kMostFilmFrames && actor.clips[0].length == kMostFilmFrames);
+  CHECK(actor.walks.size() == 1 && actor.walks[0].start == kMostFilmFrames && actor.walks[0].take.size() == 2);
+}
+
+// Regression: some 45 minutes of recorded traffic was saved, and was then too large to be opened.
+void TestAnHourOfRecordingFitsInAFilm() {
+  Film film = GameFilm();
+  Item& camera = film.shots[0].items[0];
+  // A minute of the player's view, sixty times a second, with places as they are in the game.
+  for (int i = 0; i < 3600; ++i) {
+    PlayedView seen;
+    seen.frame = i * 1.0000371;
+    for (int k = 0; k < 3; ++k) seen.position[k] = -1234.56789f + 0.0371f * static_cast<float>(i * (k + 1));
+    seen.yaw = 1.2345678f;
+    seen.pitch = -0.1234567f;
+    seen.roll = 0.0123456f;
+    seen.fov = 49.123456f;
+    camera.played.push_back(seen);
+  }
+  const std::string text = FilmToText(film);
+  // An hour of it, and three times as much again for the vehicles and the people around.
+  CHECK(text.size() * 60 * 4 < kMostFilmBytes);
+  Film back;
+  std::string error;
+  CHECK(FilmFromText(text, &back, &error) && back.shots[0].items[0].played.size() == 3600);
 }
 
 void TestAFilmNeedsShots() {
@@ -1364,6 +1422,9 @@ int main() {
   TestTheFileAsWritten();
   TestOnlyAFilmIsRead();
   TestANewerFilmIsRefused();
+  TestAFilmWithMoreInItSaysSo();
+  TestNoFilmIsLongerThanFilmsAre();
+  TestAnHourOfRecordingFitsInAFilm();
   TestAFilmNeedsShots();
   TestAnUnknownKindIsNamed();
   TestKeysAreSortedWithTheirViews();

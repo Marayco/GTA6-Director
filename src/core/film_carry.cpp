@@ -6,12 +6,18 @@
 namespace gta6d {
 
 bool FilmWorthCarrying(const Film& film) {
+  if (film.shots.size() > 1) return true;
   for (const Shot& shot : film.shots) {
+    // A place lit and graded before anyone stands in it is work too.
+    if (!shot.speed_keys.empty() || !shot.markers.empty() || !shot.freezes.empty()) return true;
+    for (int i = 0; i < kLookChannelCount; ++i) {
+      if (!LookKeysOf(shot, static_cast<LookChannel>(i)).empty()) return true;
+    }
     for (const Item& item : shot.items) {
       // A film vehicle is kept as an actor is (regression, 2026-12-09: a film of vehicles alone was lost
       // with a swap).
-      if (!item.keys.empty() || !item.clips.empty() || !item.walks.empty() || !item.drives.empty() ||
-          item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle) {
+      if (!item.keys.empty() || !item.clips.empty() || !item.walks.empty() || !item.drives.empty() || !item.played.empty() ||
+          item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle || item.kind == ItemKind::Light) {
         return true;
       }
     }
@@ -29,7 +35,24 @@ std::string KeptFilmName(std::string_view map) {
   return std::string(whole.substr(0, dot)) + std::string(map) + std::string(whole.substr(dot));
 }
 
-bool CarryIsFresh(int64_t written, int64_t now) { return written > 0 && now >= written && now - written <= kCarryFreshSeconds; }
+uint32_t CarriedFilmGame(std::string_view name) {
+  constexpr std::string_view kBegins = "carried-film-";
+  if (name.substr(0, kBegins.size()) != kBegins) return 0;
+  uint32_t game = 0;
+  const std::string_view rest = name.substr(kBegins.size());
+  const auto [end, error] = std::from_chars(rest.data(), rest.data() + rest.size(), game);
+  return error == std::errc() && end != rest.data() ? game : 0;
+}
+
+bool CarryIsFresh(int64_t written, int64_t now, int64_t game_started) {
+  if (written <= 0) return false;
+  if (game_started > 0 && written >= game_started) return true;
+  return now >= written && now - written <= kCarryFreshSeconds;
+}
+
+bool CarryGoes(uint32_t game, uint32_t self, bool game_running, int64_t written, int64_t now) {
+  return game != self && !game_running && now - written > kCarryFreshSeconds;
+}
 
 bool TakeCarry(bool film_empty, int64_t taken, bool untouched, int64_t written) {
   if (film_empty) return true;
@@ -182,12 +205,34 @@ bool ReadKeptText(std::string_view text, int64_t* written, uint32_t* game, std::
   return true;
 }
 
-bool OpenKeptFilm(const KeptFilmFound& found) {
-  if (!found.film_empty || !found.worth) return false;
-  if (found.writer != kKeptByNobody && (found.writer == found.self || found.writer_running)) return false;
-  return found.written > 0 && found.now >= found.written && found.now - found.written <= kKeptFreshSeconds;
+bool WriterStillRuns(int64_t started, int64_t written) { return started > 0 && started <= written; }
+
+KeptFate FateOfKeptFilm(const KeptFilmFound& found) {
+  if (found.readable && !found.worth) return KeptFate::Leave;
+  const bool own = found.writer != kKeptByNobody && found.writer == found.self;
+  if (found.writer != kKeptByNobody && !own && found.writer_running) return KeptFate::Leave;
+  // This game's own: the film a swap carried is the same one, as late or later. Without one (the director was away
+  // too long, or it could not be written) this is the last there is of it, however old.
+  if (own && !found.film_empty) return KeptFate::Leave;
+  if (!found.readable || !found.film_empty) return KeptFate::SetAside;
+  if (own) return KeptFate::Open;
+  if (found.tried) return KeptFate::SetAside;
+  const bool fresh = found.written > 0 && found.now >= found.written && found.now - found.written <= kKeptFreshSeconds;
+  return fresh ? KeptFate::Open : KeptFate::SetAside;
 }
 
-bool KeepFilmNow(bool changed, double seconds_since_write) { return changed && seconds_since_write >= kKeepEverySeconds; }
+namespace {
+std::string Numbered(std::string name, int nth) { return nth > 1 ? name + " (" + std::to_string(nth) + ")" : name; }
+}  // namespace
+
+std::string RecoveredFilmName(std::string_view date, int nth) { return Numbered("Recovered " + std::string(date), nth); }
+
+std::string UnreadFilmName(std::string_view date, int nth) {
+  return Numbered("kept-film-unread-" + std::string(date), nth) + ".json";
+}
+
+bool KeepFilmNow(bool changed, double seconds_since_write, bool failed) {
+  return (changed && seconds_since_write >= kKeepEverySeconds) || (failed && seconds_since_write >= kKeepAgainSeconds);
+}
 
 }  // namespace gta6d

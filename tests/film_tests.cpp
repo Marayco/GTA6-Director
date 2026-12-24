@@ -135,6 +135,33 @@ void TestGesturesCoalesce() {
   CHECK(doc.Undo() && doc.selected()->focal_mm != 54.0f && !doc.CanUndo());
 }
 
+// Regression: each undo step holds the film whole, and with minutes of recorded driving in it an evening's
+// edits took gigabytes of the game's memory.
+void TestUndoStaysInItsRoom() {
+  const size_t mb = size_t{1} << 20;
+  CHECK(UndoStepsToDrop({}) == 0);
+  CHECK(UndoStepsToDrop(std::vector<size_t>(kUndoSteps, 1000)) == 0);
+  CHECK(UndoStepsToDrop(std::vector<size_t>(kUndoSteps + 1, 1000)) == 1);
+  // Steps of 5 MB: as many as fit, the oldest gone.
+  const size_t dropped = UndoStepsToDrop(std::vector<size_t>(200, 5 * mb));
+  CHECK((200 - dropped) * 5 * mb <= kUndoBytes && (200 - dropped + 1) * 5 * mb > kUndoBytes);
+  // Films larger than the room: the last few stay all the same.
+  CHECK(UndoStepsToDrop(std::vector<size_t>(12, 2 * kUndoBytes)) == 12 - kUndoStepsLeast);
+
+  Film film = TwoShots();
+  const size_t bare = FilmBytes(film);
+  film.shots[0].items[0].played.resize(1000);
+  CHECK(FilmBytes(film) >= bare + 1000 * sizeof(PlayedView));
+
+  Document doc(film);
+  doc.Select(3);
+  for (int i = 0; i < 250; ++i) doc.EditSelected("Change focal length")->focal_mm = static_cast<float>(20 + i);
+  size_t steps = 0;
+  while (doc.Undo()) ++steps;
+  CHECK(steps == kUndoSteps);
+  CHECK(doc.selected()->focal_mm == 20.0f + 49.0f && doc.shot().items[0].played.size() == 1000);
+}
+
 void TestSavedState() {
   Document doc(TwoShots());
   doc.Select(2);
@@ -1035,6 +1062,7 @@ int main() {
   TestSelectionAndPlayhead();
   TestEditUndoRedo();
   TestGesturesCoalesce();
+  TestUndoStaysInItsRoom();
   TestSavedState();
   TestShots();
   TestItems();

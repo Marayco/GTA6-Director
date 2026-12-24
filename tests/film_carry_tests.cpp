@@ -55,6 +55,39 @@ void AFilmOfVehiclesAloneIsCarried() {
   CHECK(!FilmWorthCarrying(film));   // the world alone, without keys: nothing to keep
 }
 
+// Regression: a place lit and graded with nobody in it yet, or a film with a player view only, was
+// neither carried across a swap nor brought back after a crash.
+void AFilmOfLightsAndLooksAloneIsCarried() {
+  CHECK(!FilmWorthCarrying(GameFilm()));   // as the editor starts
+  Film lit = GameFilm();
+  Item light;
+  light.id = 3;
+  light.kind = ItemKind::Light;
+  light.light = LightKind::Own;
+  lit.shots[0].items.push_back(light);
+  CHECK(FilmWorthCarrying(lit));
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    Film graded = GameFilm();
+    LookKeysOf(graded.shots[0], static_cast<LookChannel>(i)).push_back(LookKey{});
+    CHECK(FilmWorthCarrying(graded));
+  }
+  Film ramped = GameFilm();
+  SetSpeedKey(&ramped.shots[0].speed_keys, 30, 0.5f);
+  CHECK(FilmWorthCarrying(ramped));
+  Film marked = GameFilm();
+  marked.shots[0].markers[12] = "the drop";
+  CHECK(FilmWorthCarrying(marked));
+  Film held = GameFilm();
+  held.shots[0].HoldSpan(10, 20);
+  CHECK(FilmWorthCarrying(held));
+  Film seen = GameFilm();
+  seen.shots[0].items[0].played = {PlayedView{}, PlayedView{}};
+  CHECK(FilmWorthCarrying(seen));
+  Film two = GameFilm();
+  two.shots.push_back(two.shots[0]);
+  CHECK(FilmWorthCarrying(two));
+}
+
 void ItIsTheGamesOwnAndOnlyWhileFresh() {
   CHECK(CarriedFilmName(1234) == "carried-film-1234.json");
   CHECK(CarriedFilmName(1234) != CarriedFilmName(4321));
@@ -64,6 +97,23 @@ void ItIsTheGamesOwnAndOnlyWhileFresh() {
   CHECK(!CarryIsFresh(1000, 1001 + kCarryFreshSeconds));
   CHECK(!CarryIsFresh(1000, 999));   // written after now: a clock that went back
   CHECK(!CarryIsFresh(0, 10));
+  CHECK(CarriedFilmGame(CarriedFilmName(1234)) == 1234 && CarriedFilmGame(CarriedFilmName(1234, "-tankassault")) == 1234);
+  CHECK(CarriedFilmGame("kept-film.json") == 0 && CarriedFilmGame("carried-film-.json") == 0 && CarriedFilmGame("") == 0);
+}
+
+// Regression: ejected, played on for twenty minutes and attached again, all in one game: the carried
+// film was deleted as stale before it was looked at.
+void TheGamesOwnFilmWaitsForItHoweverLong() {
+  const int64_t started = 500, written = 1000, back = written + 20 * 60;
+  CHECK(!CarryIsFresh(written, back));             // of a game nobody knows the start of
+  CHECK(CarryIsFresh(written, back, started));
+  CHECK(!CarryIsFresh(400, back, started));        // before this game was started: another's with the same number
+  CHECK(CarryIsFresh(written, written - 5, started));   // a clock put back meanwhile
+  CHECK(!CarryIsFresh(0, back, started));
+  CHECK(!CarryGoes(7, 7, false, written, back));   // the clean-up never takes this game's
+  CHECK(!CarryGoes(8, 7, true, written, back));    // nor that of another game that still runs
+  CHECK(CarryGoes(8, 7, false, written, back));
+  CHECK(!CarryGoes(8, 7, false, written, written + kCarryFreshSeconds));
 }
 
 // Regression (2026-12-08): after a swap the film came back but an actor played by one of the level's
@@ -178,27 +228,82 @@ void AFilmKeptOnDiskComesBackAfterACrash() {
   found.written = 1000;
   found.now = 1000 + 60;
   found.worth = true;
-  CHECK(OpenKeptFilm(found));   // the game that wrote it crashed a minute ago: it comes back
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);   // the game that wrote it crashed a minute ago: it comes back
   KeptFilmFound other = found;
-  other.film_empty = false;     // the person has a film in hand already (or a swap carried one)
-  CHECK(!OpenKeptFilm(other));
-  other = found;
-  other.writer = other.self;    // this game wrote it: a swap, which the carry answers
-  CHECK(!OpenKeptFilm(other));
-  other = found;
-  other.writer_running = true;  // its game still runs
-  CHECK(!OpenKeptFilm(other));
+  other.writer_running = true;  // its game still runs: it goes on with it
+  CHECK(FateOfKeptFilm(other) == KeptFate::Leave);
   other = found;
   other.worth = false;          // an empty film kept (File > New, then the game closed)
-  CHECK(!OpenKeptFilm(other));
+  CHECK(FateOfKeptFilm(other) == KeptFate::Leave);
   other = found;
   other.now = found.written + kKeptFreshSeconds;
-  CHECK(OpenKeptFilm(other));   // the next day still
-  other.now = found.written + kKeptFreshSeconds + 1;
-  CHECK(!OpenKeptFilm(other));
+  CHECK(FateOfKeptFilm(other) == KeptFate::Open);   // the next day still
+}
+
+// Regression: a kept film that was not opened was written over by the first change of the empty one, and
+// nobody was told: over a day old, of a number Windows had given to another program, or not readable at that moment.
+void AKeptFilmNotOpenedIsSetAside() {
+  KeptFilmFound found;
+  found.film_empty = true;
+  found.writer = 48268;
+  found.self = 72048;
+  found.written = 100000;
+  found.now = found.written + 60;
+  found.worth = true;
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);
+  KeptFilmFound other = found;
+  other.now = found.written + kKeptFreshSeconds + 1;   // from Friday, found on Sunday
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
+  other.now = found.written - 1;                       // written after now: a clock that went back
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
   other = found;
-  other.now = found.written - 1;   // written after now: a clock that went back
-  CHECK(!OpenKeptFilm(other));
+  other.film_empty = false;                            // the person has a film in hand already (or a swap carried one)
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
+  other = found;
+  other.readable = false;                              // held by another program, damaged, or a newer director's
+  other.worth = false;
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
+  other.writer_running = true;
+  CHECK(FateOfKeptFilm(other) == KeptFate::Leave);
+  // The number is another program's now: it was started after the film was written.
+  CHECK(!WriterStillRuns(0, 1000) && WriterStillRuns(900, 1000) && WriterStillRuns(1000, 1000) && !WriterStillRuns(1001, 1000));
+  CHECK(RecoveredFilmName("2026-12-24", 1) == "Recovered 2026-12-24" && RecoveredFilmName("2026-12-24", 3) == "Recovered 2026-12-24 (3)");
+  CHECK(UnreadFilmName("2026-12-24", 1) == "kept-film-unread-2026-12-24.json");
+}
+
+// Regression: back in the same game with nothing carried, the one copy left was refused, as this game's
+// own, and written over.
+void AGamesOwnKeptFilmComesBackWhenNothingWasCarried() {
+  KeptFilmFound found;
+  found.film_empty = true;
+  found.writer = found.self = 72048;
+  found.written = 100000;
+  found.now = found.written + 3 * kKeptFreshSeconds;   // however long it was
+  found.worth = true;
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);
+  found.tried = true;                                  // the game did not close: nothing is held against it
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);
+  found.film_empty = false;                            // a swap carried it: that is this one, as late or later
+  CHECK(FateOfKeptFilm(found) == KeptFate::Leave);
+  found.film_empty = true;
+  found.worth = false;                                 // the person had emptied it
+  CHECK(FateOfKeptFilm(found) == KeptFate::Leave);
+}
+
+// Regression: a film that closes the game as its people are made came back at every start and closed it
+// again. It comes back once.
+void AFilmThatClosesTheGameComesBackOnce() {
+  KeptFilmFound found;
+  found.film_empty = true;
+  found.writer = 48268;
+  found.self = 72048;
+  found.written = 1000;
+  found.now = 1060;
+  found.worth = true;
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);
+  found.tried = true;
+  CHECK(FateOfKeptFilm(found) == KeptFate::SetAside);
+  CHECK(kFilmTriedSeconds >= 30.0 && kFilmTriedSeconds <= 120.0);
 }
 
 // Each map has its own film (2026-12-14: the Prologue's film came up in Tank Assault after a map load,
@@ -223,16 +328,16 @@ void AFilmKeptOnLeavingAMapIsNobodys() {
   found.written = 1000;
   found.now = 1000 + 60;
   found.worth = true;
-  CHECK(OpenKeptFilm(found));
+  CHECK(FateOfKeptFilm(found) == KeptFate::Open);
   KeptFilmFound other = found;
   other.film_empty = false;      // a film in hand stays
-  CHECK(!OpenKeptFilm(other));
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
   other = found;
   other.worth = false;
-  CHECK(!OpenKeptFilm(other));
+  CHECK(FateOfKeptFilm(other) == KeptFate::Leave);
   other = found;
   other.now = found.written + kKeptFreshSeconds + 1;
-  CHECK(!OpenKeptFilm(other));
+  CHECK(FateOfKeptFilm(other) == KeptFate::SetAside);
 }
 
 // It is written a moment after a change, not on every frame of a drag, and only once the film changed
@@ -242,6 +347,9 @@ void AFilmIsKeptAMomentAfterAChange() {
   CHECK(!KeepFilmNow(true, kKeepEverySeconds - 0.01));
   CHECK(KeepFilmNow(true, kKeepEverySeconds));
   CHECK(kKeepEverySeconds <= 3.0);   // a crash loses at most a few seconds of work
+  // Regression: one that failed was not tried again before the next change.
+  CHECK(!KeepFilmNow(false, kKeepAgainSeconds - 0.01, true) && KeepFilmNow(false, kKeepAgainSeconds, true));
+  CHECK(KeepFilmNow(true, kKeepEverySeconds, true));   // a change is written as soon as ever
 }
 
 // Regression (2026-12-09, the audit of open item (a): a swap from rm24 to rm25 left no actors and no
@@ -283,11 +391,16 @@ void CarriedActorsWaitForTheirSoldiersFromTheTake() {
 
 int main() {
   AFilmKeptOnDiskComesBackAfterACrash();
+  AKeptFilmNotOpenedIsSetAside();
+  AGamesOwnKeptFilmComesBackWhenNothingWasCarried();
+  AFilmThatClosesTheGameComesBackOnce();
   EachMapKeepsItsOwnFilm();
   AFilmKeptOnLeavingAMapIsNobodys();
   AFilmIsKeptAMomentAfterAChange();
   AFilmWithAnythingInItIsCarried();
   AFilmOfVehiclesAloneIsCarried();
+  AFilmOfLightsAndLooksAloneIsCarried();
+  TheGamesOwnFilmWaitsForItHoweverLong();
   ItIsTheGamesOwnAndOnlyWhileFresh();
   WhoPlayedWhomGoesAlong();
   TheLatestKeptFilmWins();

@@ -76,4 +76,11 @@ std::string SafeFileName(std::string_view title) {
   return name;
 }
 
+std::string FirstWritable(const std::vector<std::string>& folders, const std::function<bool(const std::string&)>& can_write) {
+  for (const std::string& folder : folders) {
+    if (!folder.empty() && can_write(folder)) return folder;
+  }
+  return {};
+}
+
 }  // namespace gta6d

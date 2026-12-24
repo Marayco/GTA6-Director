@@ -13,7 +13,6 @@ namespace gta6d {
 namespace {
 
 constexpr int kTapeColours = 8;
-constexpr size_t kUndoLimit = 200;
 const std::string kNoLabel;
 
 Item MakeItem(int id, ItemKind kind, std::string name, std::string detail, int tape) {
@@ -36,7 +35,41 @@ int FreeTape(const Shot& shot) {
   return tape;
 }
 
+template <typename T>
+size_t BytesOf(const std::vector<T>& list) {
+  return list.size() * sizeof(T);
+}
+
 }  // namespace
+
+size_t FilmBytes(const Film& film) {
+  size_t bytes = sizeof(Film);
+  for (const Shot& shot : film.shots) {
+    bytes += sizeof(Shot);
+    for (const Item& item : shot.items) {
+      bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
+               BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots);
+      for (const Walk& walk : item.walks) {
+        bytes += sizeof(Walk) + BytesOf(walk.points) + BytesOf(walk.take) + BytesOf(walk.jumps) + BytesOf(walk.climbs);
+      }
+      for (const Drive& drive : item.drives) {
+        bytes += sizeof(Drive) + BytesOf(drive.points) + BytesOf(drive.take) + BytesOf(drive.wheels) + BytesOf(drive.burnouts);
+      }
+    }
+  }
+  return bytes;
+}
+
+size_t UndoStepsToDrop(const std::vector<size_t>& sizes) {
+  size_t kept = 0, bytes = 0;
+  // From the newest back, as many as fit.
+  for (size_t i = sizes.size(); i-- > 0;) {
+    bytes += sizes[i];
+    if (kept >= kUndoSteps || (kept >= kUndoStepsLeast && bytes > kUndoBytes)) break;
+    ++kept;
+  }
+  return sizes.size() - kept;
+}
 
 Film SampleFilm() {
   Film film;
@@ -556,7 +589,10 @@ void Document::BeginEdit(std::string_view label, std::string_view gesture) {
   const bool same_gesture = !gesture.empty() && gesture == gesture_ && !undo_.empty();
   if (!same_gesture) {
     undo_.push_back({state_, std::string(label), ++next_step_});
-    if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
+    std::vector<size_t> sizes;
+    sizes.reserve(undo_.size());
+    for (const Step& step : undo_) sizes.push_back(FilmBytes(step.state.film));
+    undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(UndoStepsToDrop(sizes)));
     // A gesture's step keeps what it ends, for AbandonGesture; any other edit ends it for good, and so
     // does the step of a gesture going on after an undo or a redo cut it (what it ends holds the
     // gesture's own step).

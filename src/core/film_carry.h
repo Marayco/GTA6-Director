@@ -16,8 +16,8 @@
 
 namespace gta6d {
 
-// A film with anything in it: a key, a clip, a walk, a drive, an actor or a vehicle. An empty one is not
-// carried.
+// A film with anything in it: a key, a clip, a walk, a drive, a player view, an actor, a vehicle or a light;
+// keys of its look or its speed, a marker, a freeze, or a second shot. An empty one is not carried.
 bool FilmWorthCarrying(const Film& film);
 
 // The file's name for the game's process `pid` ("carried-film-1234.json"): another game, or the stand-in
@@ -25,10 +25,18 @@ bool FilmWorthCarrying(const Film& film);
 // MapFileSuffix, "-tankassault"; empty for the Prologue): a film is carried within one map only.
 std::string CarriedFilmName(uint32_t pid, std::string_view map = {});
 
+// The game a carried film's file is of ("carried-film-1234.json": 1234); 0 for any other name.
+uint32_t CarriedFilmGame(std::string_view name);
+
 // Seconds a carried film stays fresh: a swap takes a few; a film written when the game was left and
-// found the next time it is started is not opened.
+// found the next time it is started is not opened. One written since the game with this number was started
+// (`game_started`; 0 when that is not known) is this very game's, and is fresh however long the person
+// played on without the director.
 inline constexpr int64_t kCarryFreshSeconds = 15 * 60;
-bool CarryIsFresh(int64_t written, int64_t now);
+bool CarryIsFresh(int64_t written, int64_t now, int64_t game_started = 0);
+// Whether a carried film that lies there goes, unopened: another game's, which has ended, and stale. This
+// game's own is for CarryIsFresh to say, and one of a game that still runs waits for the director to come back.
+bool CarryGoes(uint32_t game, uint32_t self, bool game_running, int64_t written, int64_t now);
 
 // Which soldier of the game each actor had: the film names none for one of the level's own soldiers
 // (Item::kit empty), and the game keeps its soldiers across a swap, so the next plugin gives them back.
@@ -107,18 +115,30 @@ inline constexpr std::string_view kKeptFilmName = "kept-film.json";
 std::string KeptFilmName(std::string_view map);
 // The game a film is kept as when its director leaves for another map (`unload map`): nobody's, so
 // the director that comes into that map again opens it, in the very game that wrote it too. (A swap
-// within a map is the carry's; there the kept film stays this game's and is not opened.)
+// within a map is the carry's; there the kept film is opened only when nothing was carried.)
 inline constexpr uint32_t kKeptByNobody = 0;
-// A day: a game that crashed in the evening and is started the next morning brings the film back.
+// A day: a game that crashed in the evening and is started the next morning brings the film back. An older one is
+// put among the person's films (KeptFate::SetAside).
 inline constexpr int64_t kKeptFreshSeconds = 24 * 60 * 60;
 // Seconds between a change and its writing: a drag that changes the film every frame is written
 // every few seconds, and a crash loses at most that.
 inline constexpr double kKeepEverySeconds = 2.0;
+// Seconds until a film that could not be written is tried again, changed since or not, and how many tries in a
+// row have to fail before the person is told: a virus scanner holds a file for a moment.
+inline constexpr double kKeepAgainSeconds = 6.0;
+inline constexpr int kKeepFailuresTold = 2;
+// A film that came back is on trial for this long from the moment the director's camera is on, when its people are
+// made. Should the game close before that, the film may be what closed it, and it is not opened a third time.
+inline constexpr double kFilmTriedSeconds = 60.0;
 
 // "written <seconds>", "game <pid>", then the film's own text.
 std::string KeptText(int64_t written, uint32_t game, std::string_view film_text);
 // False when `text` is no such file.
 bool ReadKeptText(std::string_view text, int64_t* written, uint32_t* game, std::string_view* film_text);
+
+// Whether the game that wrote a film still runs: Windows gives a number again to any other program, which then
+// was started (`started`, seconds since 1970; 0: nothing runs with that number) after the film was written.
+bool WriterStillRuns(int64_t started, int64_t written);
 
 struct KeptFilmFound {
   bool film_empty = false;       // the film in hand has nothing in it (and no swap carried one)
@@ -127,13 +147,24 @@ struct KeptFilmFound {
   bool writer_running = false;   // that game still runs
   int64_t written = 0, now = 0;
   bool worth = false;            // the kept film has anything in it
+  bool readable = true;          // this director can read it whole
+  bool tried = false;            // it came back once already, and the game closed while it was on trial
 };
-// Whether the kept film becomes the film.
-bool OpenKeptFilm(const KeptFilmFound& found);
+// What becomes of a kept film. Open: it is the film. SetAside: it is not, and it goes out of the way of the next
+// one, among the person's films, for the file is written over with the first change. Leave: there is nothing in it
+// to lose, or it is another's (a game that still runs) or what a swap carried already.
+enum class KeptFate { Open, SetAside, Leave };
+KeptFate FateOfKeptFilm(const KeptFilmFound& found);
+
+// The name of a film that was set aside, among the person's films: "Recovered 2026-12-24", the second of that
+// day "Recovered 2026-12-24 (2)".
+std::string RecoveredFilmName(std::string_view date, int nth);
+// And of a kept file that cannot be read at all, beside it: "kept-film-unread-2026-12-24.json".
+std::string UnreadFilmName(std::string_view date, int nth);
 
 // Whether the film is written now: it changed since it was last written (or since this plugin came,
 // so a plugin just come in does not write its empty film over the kept one), and the last write was
-// at least kKeepEverySeconds ago.
-bool KeepFilmNow(bool changed, double seconds_since_write);
+// at least kKeepEverySeconds ago; or the last write failed (`failed`), kKeepAgainSeconds ago.
+bool KeepFilmNow(bool changed, double seconds_since_write, bool failed = false);
 
 }  // namespace gta6d

@@ -1,4 +1,5 @@
 #include <string>
+#include <vector>
 
 #include "check.h"
 #include "core/file_names.h"
@@ -52,6 +53,22 @@ void TestLongNamesAreCutOnACharacter() {
   CHECK(cut.substr(cut.size() - 2) == "\xC3\xA9");
 }
 
+// Regression: with Documents kept from the game by Windows nothing was saved, kept or said.
+void TestAnotherFolderWhenDocumentsCannotBeWritten() {
+  std::vector<std::string> asked;
+  const auto can = [&asked](const std::string& good) {
+    return [&asked, good](const std::string& folder) {
+      asked.push_back(folder);
+      return folder == good;
+    };
+  };
+  CHECK(FirstWritable({"documents", "local"}, can("documents")) == "documents" && asked.size() == 1);
+  CHECK(FirstWritable({"documents", "local"}, can("local")) == "local");
+  CHECK(FirstWritable({"documents", "local"}, can("neither")).empty());
+  asked.clear();
+  CHECK(FirstWritable({"", "local"}, can("local")) == "local" && asked.size() == 1);   // Windows did not say where Documents is
+}
+
 }  // namespace
 
 int main() {
@@ -61,5 +78,6 @@ int main() {
   TestNothingLeftIsUntitled();
   TestNamesWindowsKeepsForDevicesGetAMark();
   TestLongNamesAreCutOnACharacter();
+  TestAnotherFolderWhenDocumentsCannotBeWritten();
   return test::Finish("file_names_tests");
 }

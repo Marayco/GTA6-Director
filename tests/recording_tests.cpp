@@ -359,6 +359,65 @@ void TestADrivesWalksKeepTheirJumps() {
   }
 }
 
+// Regression: minutes of recording were thrown away whole, because the vehicle the person sat in longest was one
+// the director has no entry for. It is left out, and the others stay.
+void TestAVehicleTheDirectorHasNotIsLeftOut() {
+  struct Sample {
+    int car = 0;
+    uint64_t model = 0;
+    double seconds = 0;
+  };
+  std::vector<Sample> samples;
+  for (int i = 0; i < 100; ++i) samples.push_back({1, 0xBAD, i * 0.1});
+  for (int i = 0; i < 20; ++i) samples.push_back({2, 0xCA5, 20 + i * 0.1});
+  samples.push_back({3, 0xCA5, 30});   // a single tick of a third
+  for (int i = 0; i < 5; ++i) samples.push_back({1, 0xBAD, 40 + i * 0.1});
+  int asked = 0;
+  const auto known = [&asked](uint64_t model) {
+    ++asked;
+    return model == 0xCA5;
+  };
+  std::vector<uint64_t> left_out;
+  const std::vector<Sample> kept = CarsForTheFilm(samples, known, &left_out);
+  CHECK(kept.size() == 20 && kept.front().car == 2 && kept.back().car == 2);
+  CHECK(left_out == std::vector<uint64_t>({0xBAD}));
+  CHECK(asked == 3);   // once a vehicle, not once a tick
+  left_out.clear();
+  CHECK(CarsForTheFilm(std::vector<Sample>{{1, 0xBAD, 0}, {1, 0xBAD, 1}}, known, &left_out).empty() && left_out.size() == 1);
+  // The recorder follows the body in the vehicle too: it waits where it got in, and goes on where it got out.
+  std::vector<Sample> rides;
+  std::vector<BodySample> body;
+  for (int i = 0; i < 100; ++i) {
+    const double at = i * 0.1;
+    const bool lost = i >= 10 && i < 50, ours = i >= 60 && i < 80;
+    if (lost) rides.push_back({1, 0xBAD, at});
+    if (ours) rides.push_back({2, 0xCA5, at});
+    body.push_back(At(at, i < 10 ? 0.1f * i : 3.0f * i, 0, 0));
+    body.back().jumping = i == 20 || i == 90;
+  }
+  const std::vector<BodySample> went = body;
+  StandWhileLeftOut(rides, CarsForTheFilm(rides, known, &left_out), &body);
+  CHECK(body.size() == went.size());
+  for (size_t i = 0; i < body.size(); ++i) {
+    const bool lost = i >= 10 && i < 50;
+    CHECK(body[i].seconds == went[i].seconds);
+    CHECK(body[i].place[0] == went[lost ? 9 : i].place[0]);
+    CHECK(body[i].jumping == (i == 90));
+  }
+  body = went;
+  StandWhileLeftOut(rides, rides, &body);
+  CHECK(body[30].place[0] == went[30].place[0]);
+  // With no vehicle left and nobody seen on foot the character stands: that is a recording, with its player view.
+  Document doc(GameFilm());
+  Recording stood;
+  stood.seconds = 5;
+  stood.body = {At(100, 1, 2, 3), At(105, 1, 2, 3)};
+  stood.views = {PlayedView{}, PlayedView{}};
+  stood.views[1].frame = 5;
+  const Recorded made = AddRecordedWalk(&doc, 0, "PLAYER", "You", "", stood, MeasuredGaits());
+  CHECK(made.item != 0 && made.player_view != 0 && doc.shot().length >= 300);
+}
+
 }  // namespace
 
 // What the game showed while the person played is a camera of the film, the player view.
@@ -626,5 +685,6 @@ int main() {
   TestARecordingHasItsPlayerView();
   TestTheGunOfARecording();
   TestARecordingKillsWhomItShot();
+  TestAVehicleTheDirectorHasNotIsLeftOut();
   return test::Finish("recording_tests");
 }

@@ -4,12 +4,21 @@
 // and which version of the format it is, then holds the film as core/film.h has it, every field
 // written out, so that a person can read it and an editor of another version can tell what it is.
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 #include "core/film.h"
 
 namespace gta6d {
+
+// The most a film's file may take: none larger is opened, so none larger is written either (ui/files.cpp). An hour
+// of driving in traffic is some 90 MB.
+inline constexpr size_t kMostFilmBytes = size_t{256} << 20;
+// The longest a film may be, and any time in one: four hours at the highest rate a film can have. A file that
+// says more is a slip or damaged, and the timeline would never be done drawing it.
+inline constexpr int kMostFilmSeconds = 4 * 60 * 60;
+inline constexpr int kMostFilmFrames = kMostFilmSeconds * 240;
 
 // The film as the text of a .gta6film file: JSON.
 std::string FilmToText(const Film& film, const std::string* recovery_file = nullptr);
@@ -21,8 +30,9 @@ std::string FilmToText(const Film& film, const std::string* recovery_file = null
 //
 // Anything else is read, and put into the form the editor works with rather than refused: a
 // field that is missing, null or of another type is its default (60 frames a second for the
-// film's rate); the rate is held to 1..240; a shot is a frame long at least, and longer than its
-// last key; an item's keys are in order, one a frame, none before frame 0, and of two on one frame
+// film's rate); the rate is held to 1..240; a shot is a frame long at least, longer than its
+// last key, and kMostFilmFrames at most (a key past that goes, any other time is held to it);
+// an item's keys are in order, one a frame, none before frame 0, and of two on one frame
 // the later in the file wins; a camera has one view for each key, the n-th view of the file going
 // with the n-th key (a key without one gets a default view, a view without a key goes), and
 // nothing else has views; an id that is not positive, or that the film has used already, is given
@@ -31,7 +41,12 @@ std::string FilmToText(const Film& film, const std::string* recovery_file = null
 // subject (a film from before rigs has neither, and so flies as it did). A view's anchor is read
 // only when it is four numbers (place, heading); anything else leaves the key unanchored.
 // Strings are kept as they are. A film already in that
-// form reads back exactly as it was written. Either pointer may be null.
-bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file = nullptr);
+// form reads back exactly as it was written. Any pointer may be null.
+//
+// `newer`: the film is of a later director, which knows things this one does not. Either its format is newer, and it
+// is not read; or it only has more in it ("features" in the file), and is read without what this one does not know:
+// saved over its own file, that would be gone, so the caller gives it no file to be saved to.
+bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file = nullptr,
+                  bool* newer = nullptr);
 
 }  // namespace gta6d

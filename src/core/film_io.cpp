@@ -24,7 +24,10 @@ namespace {
 using json::Value;
 
 constexpr const char* kFormat = "gta6-director-film";
-constexpr int kVersion = 1;
+constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
+// Raised with each field added to the file, so that a director from before it knows there is more in a film than it
+// shows, and never saves over it.
+constexpr int kFeatures = 1;
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
 
@@ -566,6 +569,11 @@ int IntField(const Value& object, std::string_view key, int fallback) {
   return value ? value->as_int(fallback) : fallback;
 }
 
+// A frame, or a stretch of frames: none is past the longest a film may be.
+int FrameField(const Value& object, std::string_view key, int fallback) {
+  return std::clamp(IntField(object, key, fallback), -kMostFilmFrames, kMostFilmFrames);
+}
+
 bool BoolField(const Value& object, std::string_view key, bool fallback) {
   const Value* value = object.Find(key);
   return value ? value->as_bool(fallback) : fallback;
@@ -613,12 +621,12 @@ CameraView ReadView(const Value& object) {
 Clip ReadClip(const Value& object) {
   const Clip defaults{};
   Clip clip;
-  clip.start = IntField(object, "start", defaults.start);
-  clip.length = IntField(object, "length", defaults.length);
+  clip.start = FrameField(object, "start", defaults.start);
+  clip.length = FrameField(object, "length", defaults.length);
   clip.label = TextField(object, "label");
   clip.speed = ClipSpeed(FloatField(object, "speed", defaults.speed));
   clip.reverse = BoolField(object, "reverse", defaults.reverse);
-  clip.in = std::max(0, IntField(object, "in", defaults.in));
+  clip.in = std::max(0, FrameField(object, "in", defaults.in));
   clip.hold = BoolField(object, "hold", defaults.hold);
   clip.to_end = BoolField(object, "to_end", defaults.to_end);
   clip.ease_in = BoolField(object, "ease_in", defaults.ease_in);
@@ -656,6 +664,7 @@ bool ReadTake(const Value& entry, std::vector<BodyKey>* take, std::string* name)
       body.pitch = ToFloat(&parts[5], 0.0f);
       body.roll = ToFloat(&parts[6], 0.0f);
     }
+    if (body.seconds > static_cast<float>(kMostFilmSeconds)) continue;
     if (!take->empty() && !(body.seconds > take->back().seconds)) continue;
     take->push_back(body);
   }
@@ -671,12 +680,12 @@ void ReadWalks(const Value& object, Item* item) {
   for (const Value& entry : ListField(object, "walks")) {
     if (!entry.is_object()) continue;
     Walk walk;
-    walk.start = std::max(0, IntField(entry, "start", 0));
+    walk.start = std::max(0, FrameField(entry, "start", 0));
     if (const Value* gait = entry.Find("gait"); gait && gait->is_string()) GaitFromName(gait->as_string(), &walk.gait);
     for (const Value& key : ListField(entry, "gait_keys")) {
       if (!key.is_object()) continue;
       GaitKey one;
-      one.at = std::max(1, IntField(key, "at", 1));
+      one.at = std::max(1, FrameField(key, "at", 1));
       const Value* name = key.Find("gait");
       if (!name || !name->is_string() || !GaitFromName(name->as_string(), &one.gait)) continue;
       walk.gait_keys.push_back(one);
@@ -728,7 +737,7 @@ void ReadDrives(const Value& object, Item* item) {
   for (const Value& entry : ListField(object, "drives")) {
     if (!entry.is_object()) continue;
     Drive drive;
-    drive.start = std::max(0, IntField(entry, "start", 0));
+    drive.start = std::max(0, FrameField(entry, "start", 0));
     drive.points = ReadPoints(entry);
     drive.curve = std::clamp(ToFloat(entry.Find("curve"), kDriveCurve), 0.0f, 1.0f);
     drive.speed = std::clamp(ToFloat(entry.Find("speed"), 0.0f), 0.0f, kMostDriveSpeed);
@@ -769,7 +778,7 @@ void ReadCues(const Value& object, Item* item) {
   for (const Value& entry : ListField(object, "cues")) {
     if (!entry.is_object()) continue;
     VehicleCue cue;
-    cue.frame = std::max(0, IntField(entry, "frame", 0));
+    cue.frame = std::max(0, FrameField(entry, "frame", 0));
     if (!VehicleCueFromName(TextField(entry, "kind").c_str(), &cue.kind)) continue;
     item->cues.push_back(cue);
   }
@@ -804,15 +813,16 @@ void ReadGun(const Value& object, Item* item) {
   const Value* gun = object.Find("gun");
   if (!gun || !gun->is_object()) return;
   const auto whole = [](double n, double least) { return n >= least && n <= 2147483647.0 && n == std::floor(n); };
+  const auto frame = [&whole](double n, double least) { return whole(n, least) && n <= kMostFilmFrames; };
   for (const Value& entry : ListField(*gun, "held")) {
     double n[2] = {};
-    if (!NumbersOf(entry, 2, n) || !whole(n[0], 0) || !(n[1] >= 0 && n[1] <= 4294967295.0 && n[1] == std::floor(n[1]))) continue;
+    if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !(n[1] >= 0 && n[1] <= 4294967295.0 && n[1] == std::floor(n[1]))) continue;
     if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
     item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
   }
   for (const Value& entry : ListField(*gun, "aims")) {
     double n[6] = {};
-    if (!NumbersOf(entry, 6, n) || !whole(n[0], 0) || !whole(n[1], n[0]) || !whole(n[2], 0)) continue;
+    if (!NumbersOf(entry, 6, n) || !frame(n[0], 0) || !frame(n[1], n[0]) || !whole(n[2], 0)) continue;
     if (!item->gun.aims.empty() && n[0] <= item->gun.aims.back().until) continue;
     GunAim aim;
     aim.from = static_cast<int>(n[0]);
@@ -823,7 +833,7 @@ void ReadGun(const Value& object, Item* item) {
   }
   for (const Value& entry : ListField(*gun, "shots")) {
     double n[5] = {};
-    if (!NumbersOf(entry, 5, n) || !whole(n[0], 0) || !whole(n[1], 0)) continue;
+    if (!NumbersOf(entry, 5, n) || !frame(n[0], 0) || !whole(n[1], 0)) continue;
     if (!item->gun.shots.empty() && n[0] < item->gun.shots.back().frame) continue;
     GunShot shot;
     shot.frame = static_cast<int>(n[0]);
@@ -865,7 +875,7 @@ void ReadPlayed(const Value& object, Item* item) {
       good = number.is_number() && std::isfinite(number.as_number());
       if (good) numbers[i] = number.as_number();
     }
-    if (!good || numbers[0] < 0 || !(numbers[7] >= 1 && numbers[7] <= 179)) continue;
+    if (!good || numbers[0] < 0 || numbers[0] > kMostFilmFrames || !(numbers[7] >= 1 && numbers[7] <= 179)) continue;
     if (!item->played.empty() && numbers[0] <= item->played.back().frame) continue;
     PlayedView seen;
     seen.frame = numbers[0];
@@ -932,10 +942,10 @@ void ReadKeys(const Value& object, Item* item) {
   const std::vector<Value>& switches = ListField(object, "switches");
   std::vector<Key> found;
   for (size_t i = 0; i < frames.size(); ++i) {
-    // A key that is not a frame a shot can have goes, and its view with it. The largest int is
-    // left out too: the shot it would need is a frame longer than an int can count.
+    // A key that is not a frame a shot can have goes, and its view with it: before the first, or past the
+    // longest a shot may be.
     const int frame = frames[i].as_int(-1);
-    if (frame < 0 || frame == std::numeric_limits<int>::max()) continue;
+    if (frame < 0 || frame >= kMostFilmFrames) continue;
     Key key{frame, CameraView{}, 1};
     if (camera && i < views.size()) key.view = ReadView(views[i]);
     if (light && i < switches.size()) {
@@ -996,7 +1006,9 @@ void ReadItem(const Value& object, Item* item) {
           }
           KeyEase ease = KeyEase::Smooth;
           if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
-          SetLookKey(&LightKeysOf(*item, value), std::max(0, IntField(entry, "frame", 0)), ClampLightValue(value, number), ease);
+          const int frame = std::max(0, IntField(entry, "frame", 0));
+          if (frame >= kMostFilmFrames) continue;
+          SetLookKey(&LightKeysOf(*item, value), frame, ClampLightValue(value, number), ease);
         }
       }
     }
@@ -1024,17 +1036,17 @@ void ReadItem(const Value& object, Item* item) {
     ReadDress(object, item);
     item->rides = std::max(0, IntField(object, "rides", 0));
     item->seat = item->rides ? std::min(kMostSeats - 1, std::max(0, IntField(object, "seat", 0))) : 0;
-    item->rides_from = item->rides ? std::max(0, IntField(object, "rides_from", 0)) : 0;
+    item->rides_from = item->rides ? std::max(0, FrameField(object, "rides_from", 0)) : 0;
     // Out again only after he got in: an end at or before it is none.
-    item->rides_until = item->rides ? IntField(object, "rides_until", -1) : -1;
+    item->rides_until = item->rides ? FrameField(object, "rides_until", -1) : -1;
     if (item->rides_until <= item->rides_from) item->rides_until = -1;
     for (const Value& ride : ListField(object, "later_rides")) {
       if (!ride.is_object()) continue;
       Ride one;
       one.vehicle = std::max(0, IntField(ride, "rides", 0));
       one.seat = std::max(0, IntField(ride, "seat", 0));
-      one.from = std::max(0, IntField(ride, "from", 0));
-      one.until = IntField(ride, "until", -1);
+      one.from = std::max(0, FrameField(ride, "from", 0));
+      one.until = FrameField(ride, "until", -1);
       if (one.until <= one.from) one.until = -1;
       item->later_rides.push_back(one);
     }
@@ -1056,7 +1068,7 @@ void ReadItem(const Value& object, Item* item) {
     }
     item->weapon = TextField(object, "weapon");
     ReadGun(object, item);
-    item->dies_at = std::max(-1, IntField(object, "dies_at", -1));
+    item->dies_at = std::max(-1, FrameField(object, "dies_at", -1));
     item->killed_by = item->dies_at >= 0 ? std::max(0, IntField(object, "killed_by", 0)) : 0;
   }
   item->kit = TextField(object, "kit");
@@ -1064,7 +1076,7 @@ void ReadItem(const Value& object, Item* item) {
   // Only a vehicle drives: drives on any other item are left out.
   if (item->kind == ItemKind::Vehicle) {
     ReadDrives(object, item);
-    item->burnout_start = std::max(-1, IntField(object, "burnout_start", -1));
+    item->burnout_start = std::max(-1, FrameField(object, "burnout_start", -1));
     item->burnout_seconds = std::clamp(FloatField(object, "burnout_seconds", 4.5f), 0.1f, 60.0f);
     item->tune.grip = std::clamp(IntField(object, "grip", 100), 45, 150);
     item->tune.flames = std::clamp(IntField(object, "flames", 0), 0, 2);
@@ -1078,7 +1090,7 @@ void ReadItem(const Value& object, Item* item) {
     item->smoke_linger = std::clamp(FloatField(object, "smoke_linger", 1.8f), 0.5f, 4.0f);
     ReadCues(object, item);
     ReadParts(object, item);
-    item->spin_out = std::max(-1, IntField(object, "spin_out", -1));
+    item->spin_out = std::max(-1, FrameField(object, "spin_out", -1));
     item->engine = BoolField(object, "engine", true);
     if (const Value* switches = object.Find("vehicle_switches"); switches && switches->is_object()) {
       item->vehicle_switches.doors_open = static_cast<uint8_t>(std::clamp(IntField(*switches, "doors_open", 0), 0, (1 << kVehicleDoors) - 1));
@@ -1280,6 +1292,7 @@ std::string FilmToText(const Film& film, const std::string* recovery_file) {
   Value root = Value::Object();
   root.Set("format", Value::String(kFormat));
   root.Set("version", Value::Number(kVersion));
+  root.Set("features", Value::Number(kFeatures));
   root.Set("title", Value::String(film.title));
   if (recovery_file) root.Set("recovery_file", Value::String(*recovery_file));
   root.Set("fps", Value::Number(film.fps));
@@ -1291,15 +1304,19 @@ std::string FilmToText(const Film& film, const std::string* recovery_file) {
   return json::Write(root);
 }
 
-bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file) {
+bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file, bool* newer) {
+  if (newer) *newer = false;
   Value root;
   std::string reason;
   if (!json::Parse(text, &root, &reason)) return Refuse(error, "not a GTA6 Director film (" + reason + ")");
   const Value* format = root.Find("format");
   if (!format || format->as_string() != kFormat) return Refuse(error, "not a GTA6 Director film");
   if (const Value* version = root.Find("version"); version && version->as_number(kVersion) > kVersion) {
+    if (newer) *newer = true;
     return Refuse(error, "made by a newer GTA6 Director (format version " + NumberText(version->as_number()) + ")");
   }
+  // One from before the file said so, as this one does.
+  if (const Value* features = root.Find("features"); newer && features) *newer = features->as_number(kFeatures) > kFeatures;
   const std::vector<Value>& shot_values = ListField(root, "shots");
   if (shot_values.empty()) return Refuse(error, "the film has no shots");
 
@@ -1320,7 +1337,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     Shot shot;
     shot.id = IntField(shot_value, "id", 0);
     shot.name = TextField(shot_value, "name");
-    shot.length = std::max(1, IntField(shot_value, "length", Shot().length));
+    shot.length = std::max(1, FrameField(shot_value, "length", Shot().length));
     shot.note = TextField(shot_value, "note");
     const std::vector<Value>& item_values = ListField(shot_value, "items");
     for (size_t i = 0; i < item_values.size(); ++i) {
@@ -1357,6 +1374,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       for (const Value& entry : ListField(obj, key)) {
         if (!entry.is_object()) continue;
         const int f = std::max(0, IntField(entry, "frame", 0));
+        if (f >= kMostFilmFrames) continue;
         const float val = ClampLookValue(ch, FloatField(entry, "value", 0.0f));
         KeyEase ease = KeyEase::Smooth;
         if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
@@ -1373,6 +1391,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     for (const Value& entry : ListField(shot_value, "speed_keys")) {
       if (!entry.is_object()) continue;
       const int f = std::max(0, IntField(entry, "frame", 0));
+      if (f >= kMostFilmFrames) continue;
       const float spd = ClampRampSpeed(FloatField(entry, "speed", 1.0f));
       KeyEase ease = KeyEase::Smooth;
       if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
