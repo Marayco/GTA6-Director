@@ -33,17 +33,21 @@ void TestTwoPosesInOneFrameAndNoneInAnother() {
   CHECK(history.Back(0, &pose, &frame) && pose == 70 && frame == 7);
   CHECK(history.Back(2, &pose, &frame) && pose == 50 && frame == 5);
   CHECK(!history.Back(3, &pose, &frame));
+  history.Clear();
+  CHECK(!history.Seen(7, &pose));
 }
 
 // A game whose picture of the frame f is the present f + 3338, with some finished frames waiting.
 struct Game {
   PictureFrame picture;
   uint64_t frame = 1000, presents = 1000 + 3338;
+  double ms = 0;
   // One present with so many waiting before it; true when the frame in the picture is the right one.
-  bool Present(uint64_t waiting) {
+  bool Present(uint64_t waiting, double took = 40) {
     ++presents;
+    ms += took;
     frame = presents - 3338 + waiting;
-    return picture.Present(presents, frame, frame) == presents - 3338;
+    return picture.Present(presents, frame, frame, ms) == presents - 3338;
   }
 };
 
@@ -60,11 +64,12 @@ void TestTheFrameInThePictureIsLearned() {
   // Started below the limit it is not known at first, and is from the limit on.
   Game game;
   CHECK(!game.Present(0));
+  for (int i = 0; i < 10; ++i) game.Present(2);
   CHECK(game.Present(2));
   for (int i = 0; i < 100; ++i) CHECK(game.Present(0));
   // The game counts on without its scripts (its pause menu): nothing is learned from the last tick, which stays.
   const uint64_t tick = game.frame;
-  for (uint64_t i = 1; i <= 50; ++i) game.picture.Present(game.presents + i, tick, tick + i);
+  for (uint64_t i = 1; i <= 50; ++i) game.picture.Present(game.presents + i, tick, tick + i, game.ms);
   game.presents += 50;
   CHECK(game.Present(0));
   CHECK(game.Present(2));
@@ -73,13 +78,32 @@ void TestTheFrameInThePictureIsLearned() {
   const auto moved = [&](uint64_t waiting) {
     ++game.presents;
     const uint64_t shown = game.presents - 3343;
-    return game.picture.Present(game.presents, shown + waiting, shown + waiting) == shown;
+    return game.picture.Present(game.presents, shown + waiting, shown + waiting, game.ms += 40) == shown;
   };
   moved(2);
   moved(0);
   CHECK(moved(0));
   CHECK(moved(2));
   CHECK(moved(1));
+}
+
+void TestOneMoreThatWaitedForAMoment() {
+  Game game;
+  CHECK(game.Present(2));
+  for (int i = 0; i < 5; ++i) CHECK(game.Present(3));
+  CHECK(game.Present(2));
+  // For longer: one short from there on.
+  for (int i = 0; i < 20; ++i) game.Present(3);
+  CHECK(!game.Present(2));
+  // Uneven frames say nothing of how many wait; even ones for a while do.
+  for (int i = 0; i < 200; ++i) game.Present(1, i % 2 ? 34 : 39);
+  CHECK(!game.Present(1));
+  for (int i = 0; i < 200; ++i) game.Present(2, i % 40 == 9 ? 45 : i % 3 ? 33.1 : 33.7);   // a hitch now and then
+  CHECK(game.Present(2, 33.3));
+  CHECK(game.Present(0, 40));
+  // Even with none waiting, or for a moment with one: not taken for the limit.
+  for (int i = 0; i < 300; ++i) CHECK(game.Present(0, 40));
+  for (int i = 0; i < 40; ++i) CHECK(game.Present(1, 33.3));
 }
 
 }  // namespace
@@ -90,5 +114,6 @@ int main() {
   gta6d::TestTwoPosesInOneFrameAndNoneInAnother();
   gta6d::TestTheFrameInThePictureAtTheLimitAndBelowIt();
   gta6d::TestTheFrameInThePictureIsLearned();
+  gta6d::TestOneMoreThatWaitedForAMoment();
   return test::Finish("seen_pose_tests");
 }

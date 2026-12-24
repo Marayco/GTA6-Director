@@ -63,6 +63,7 @@
 #include "core/model_key.h"
 #include "core/own_character.h"
 #include "core/first_look.h"
+#include "core/seen_pose.h"
 #include "core/game_performances.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
@@ -519,7 +520,7 @@ constexpr float kSpeedNotTold = -1.0f;
 float g_told_speed = kSpeedNotTold;
 // What the hands added to the camera the last time the film put it (core/handheld.h, Apply); zero without a
 // shake. Guarded by g_mutex.
-HandheldShift g_shook;
+PoseHistory<HandheldShift> g_shook;
 // The player's own ped is not drawn while the director's camera is on (World page, "Your character";
 // Their character stood in every picture), and what the game was last told,
 // and of which ped: a load or a switch of character gives the player another.
@@ -3470,7 +3471,11 @@ class GtaHost : public ui::Host {
     pose.yaw = state.yaw;
     pose.pitch = state.pitch;
     pose.roll = state.roll;
-    if (steady) pose = WithoutShift(pose, g_shook);
+    if (steady) {
+      HandheldShift shook;
+      if (uint64_t frame = 0; !g_shook.Seen(overlay::FrameInPicture(), &shook)) g_shook.Back(0, &shook, &frame);
+      pose = WithoutShift(pose, shook);
+    }
     *view = ViewOf(pose, state.fov >= 1.0f ? state.fov : kLensWithoutOne);
     if (!steady) BendAsShown(view);
     return true;
@@ -4204,7 +4209,7 @@ void Apply(bool place = true, bool scene_tick = false) {
   // added is kept, so a key made from this view is made without it (KeyView).
   const FlyPose steady = pose;
   if (camera) pose = WithHandheld(pose, HandheldAt(camera->shake, camera->shake_pace, time / fps, static_cast<uint32_t>(camera->id)));
-  g_shook = ShiftOf(steady, pose);
+  g_shook.Push(game_clock::FrameOfTick(), ShiftOf(steady, pose));
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
   fly::Place(pose.position, angles, fov);
   g_placed.fetch_add(1, std::memory_order_relaxed);

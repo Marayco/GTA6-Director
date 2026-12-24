@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -48,6 +49,7 @@ class PoseHistory {
     return true;
   }
   uint64_t count() const { return count_; }
+  void Clear() { count_ = 0; }
 
  private:
   struct Given {
@@ -66,8 +68,10 @@ inline constexpr int kMostPictureLag = kMostWaiting + 1;
 class PictureFrame {
  public:
   // The `present`th present; the scripts ran last in the game's frame `at_tick`, and its timers have counted to `now`.
-  // Returns the frame in the picture.
-  uint64_t Present(uint64_t present, uint64_t at_tick, uint64_t now) {
+  // `ms` is the time. Returns the frame in the picture.
+  uint64_t Present(uint64_t present, uint64_t at_tick, uint64_t now, double ms) {
+    const double took = ms - ms_;
+    ms_ = ms;
     // Without the scripts (its pause menu, loading) the last tick's frame says nothing of the one drawn last.
     if (now <= at_tick + 1) {
       const int64_t newest = static_cast<int64_t>(present) - static_cast<int64_t>(at_tick);
@@ -75,19 +79,34 @@ class PictureFrame {
       // limit and once below it, the number is exact.
       // (The first frame without the scripts looks like one more present: twice in a row it is one.)
       const int64_t least = learning_ ? std::min(newest, last_) : newest - 1;
-      if (!known_ || less_ > newest + kMostWaiting) less_ = newest + kMostWaiting;
+      // For a moment one more can wait (after loading): only what lasts takes the number down.
+      above_ = less_ > newest + kMostWaiting ? above_ + 1 : 0;
+      if (!known_ || above_ >= kLasts) less_ = newest + kMostWaiting;
       else if (less_ < least) less_ = least;
+      // Where it lasted longer the number is one short. Frames that come evenly for so long come at the limit, where as
+      // many wait as can.
+      if (!learning_ || newest != last_) even_ = 0;
+      if (even_ == 0) even_ms_ = took;
+      even_ = std::fabs(took - even_ms_) < kEven * even_ms_ ? std::min(even_ + 1, kEvenPresents) : std::max(even_ - kUnevenCosts, 0);
+      if (even_ == kEvenPresents && less_ == newest + kMostWaiting - 1) less_ = newest + kMostWaiting;
       known_ = learning_ = true;
       last_ = newest;
     } else {
       learning_ = false;
+      even_ = 0;
     }
     const int64_t frame = static_cast<int64_t>(present) - less_;
     return frame > 0 ? static_cast<uint64_t>(frame) : 0;
   }
 
  private:
+  static constexpr int kEvenPresents = 90;
+  static constexpr int kUnevenCosts = 15;   // presents: a hitch now and then is no other rate
+  static constexpr double kEven = 0.04;     // of the time a present takes
+  static constexpr int kLasts = 10;         // presents
   int64_t less_ = 0, last_ = 0;
+  double ms_ = 0, even_ms_ = 0;
+  int even_ = 0, above_ = 0;
   bool known_ = false, learning_ = false;
 };
 

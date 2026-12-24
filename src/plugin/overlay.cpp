@@ -2824,7 +2824,12 @@ void LetGoOfBackBuffer() {
 void OnFrame(IDXGISwapChain* swap) {
   const uint64_t present = g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
   const uint64_t at_tick = game_clock::FrameOfTick();
-  g_picture_frame.store(g_picture.Present(present, at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow())), std::memory_order_release);
+  LARGE_INTEGER now, hz;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&hz);
+  g_picture_frame.store(g_picture.Present(present, at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow()),
+                                          static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
+                        std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   // Hidden, a frame costs the few lines above, unless the picture is to be measured.
   if ((!g_visible.load(std::memory_order_acquire) && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted()) ||

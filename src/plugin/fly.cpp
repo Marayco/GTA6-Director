@@ -893,6 +893,10 @@ bool Start(std::string* error) {
         g_session->pose.pitch = view.pitch;
         g_session->pose.roll = 0;
         g_session->fov = view.fov;
+        {
+          std::lock_guard<std::mutex> state_lock(g_state_mutex);
+          g_given.Clear();   // the last flight's: this one's marks are not drawn from where that one ended
+        }
         Publish(*g_session, true);
         log::Line("fly: flying the director's camera from (%.2f, %.2f, %.2f), field of view %.1f", view.position[0],
                   view.position[1], view.position[2], view.fov);
