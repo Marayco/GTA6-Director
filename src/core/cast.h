@@ -92,9 +92,13 @@ uint64_t SoldierInTheMiddle(const CameraView& view, float aspect, const std::vec
 // The picture seen through `view` (`view.fov` up and down, `aspect` times as wide, its roll
 // included) as the editor's monitor shows it: (u, v) from its top left corner, 0 to 1 across and
 // down. Where a point of the world shows in it; false when the point is not in front of the camera.
+// With a fisheye in the view (CameraView::fisheye) that is where the bent picture shows it, here and in all below.
 // Clip a whole segment before perspective division. Both endpoints may be outside the picture.
 bool PictureSegment(const CameraView& view, float aspect, const float a[3], const float b[3], float uv[4]);
 bool PictureOf(const CameraView& view, float aspect, const float world[3], float* u, float* v);
+// A straight line of the world is a curve in a bent picture: PictureSegment of such a view gives its two ends as the
+// straight lens has them, and this where the bent one shows a place on the line between them.
+void BendInPicture(const CameraView& view, float aspect, float* u, float* v);
 // Distance along the lens axis. Zero means outside the frame or lens range.
 float FocusDepth(const CameraView& view, float aspect, const float world[3]);
 

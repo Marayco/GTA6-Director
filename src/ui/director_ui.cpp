@@ -1190,8 +1190,8 @@ bool DirectorUi::FloorUnder(const float point[3], float* height) const {
   return true;
 }
 
-float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise) {
-  constexpr double kGroundAnew = 2.0, kUnused = 10.0;   // seconds
+float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise, double anew) {
+  constexpr double kUnused = 10.0, kFresh = 1000.0;   // seconds, milliseconds
   const double now = ImGui::GetTime();
   if (now < drawn_ground_swept_ || now - drawn_ground_swept_ > kUnused) {
     drawn_ground_swept_ = now;
@@ -1201,10 +1201,10 @@ float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[
   }
   DrawnGround& one = drawn_ground_[key];
   one.used = now;
-  if (!one.known || (!doc_->playing() && (now < one.told || now - one.told >= kGroundAnew))) {
+  if (!one.known || (!doc_->playing() && (now < one.told || now - one.told >= anew))) {
     float hit[3];
     bool known = false;
-    const bool met = host_->GroundSoon(from, to, one.known ? kGroundAnew * 500.0 : 1e9, hit, &known);
+    const bool met = host_->GroundSoon(from, to, one.known ? kFresh : 1e9, hit, &known);
     if (known) {
       one.height = met ? hit[1] : otherwise;
       one.known = true;
@@ -1694,16 +1694,14 @@ void DirectorUi::DrawActorsInPicture() {
     float stands_facing = 0;
     const bool taken = host_->StandsAt(item.id, stands, &stands_facing);
     if (taken) {
-      feet[0] = stands[0];
-      feet[2] = stands[2];
+      // His height too: his mark's, until the ground under him is known, had the ring jump between the two.
+      for (int i = 0; i < 3; ++i) feet[i] = stands[i];
     }
     const bool picked = picks_.count(item.id) > 0 || item.id == carrying_;   // the one carried is lit as a picked one is
     // On the floor he stands on, whatever height his mark was given. While playing, use the
     // already-grounded pose height: he goes on, and every place would be asked for. On a vehicle's
     // hood or roof (core/car_perch.h), on it.
-    if (doc_->playing() || (taken && item.perch != 0)) {
-      if (taken) feet[1] = stands[1];
-    } else {
+    if (!doc_->playing() && !(taken && item.perch != 0)) {
       const float from[3] = {feet[0], feet[1] + kFloorReach, feet[2]};
       const float to[3] = {feet[0], feet[1] - kFloorDepth, feet[2]};
       feet[1] = GroundDrawn({feet[0], feet[1], feet[2], 1e9f}, from, to, feet[1]);

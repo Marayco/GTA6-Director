@@ -1396,6 +1396,7 @@ class DirectorUi {
   void ExtendWalk(int item_id, int walk_index);
   void EndWalkTool();
   // Draws every actor's walks on the ground, the picked ones' lit.
+  std::vector<WalkPoint> OnTheGround(const std::vector<WalkPoint>& path);
   void DrawWalksInPicture(ImDrawList* list, const CameraView& view, float aspect);
   // fits_ui.cpp: around the one
   // picked actor, standing, an arrow on the ground to each wall, car, railing, table, ledge or curb within reach,
@@ -1570,7 +1571,7 @@ class DirectorUi {
   uint64_t drive_revision_ = 0;        // the film's revision when the tool last wrote it
   float drive_height_ = 30.0f;         // a flight's new points are this far over the ground
   // The ground under what is drawn in the picture (an actor's ring, a flight's shadow), by its place and what it is: as last
-  // told, asked again every kGroundAnew seconds while the film stands. The drawing never waits for it (Host::GroundSoon);
+  // told, asked again every `anew` seconds while the film stands. The drawing never waits for it (Host::GroundSoon);
   // picking, dragging and baking still ask the ground themselves.
   struct DrawnGround {
     float height = 0;
@@ -1579,7 +1580,7 @@ class DirectorUi {
   };
   std::map<std::array<float, 4>, DrawnGround> drawn_ground_;
   double drawn_ground_swept_ = 0;
-  float GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise);
+  float GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise, double anew = 2.0);
   // Cached drive spline polylines per (item_id, drive_index), rebuilt only when the film changes.
   struct CachedDriveCurve {
     int item = 0;

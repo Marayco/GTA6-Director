@@ -171,6 +171,7 @@ struct Ray {
 struct AskedRay {
   Ray ray{};
   bool done = false;
+  bool soon = false;   // nobody waits for it (RaySoon)
 };
 constexpr size_t kRaysKept = 96;
 constexpr size_t kRaysAsked = 8;           // lines waiting for the script thread at once
@@ -181,6 +182,7 @@ constexpr ULONGLONG kFloorFreshMs = 5000;  // how long the last ground found say
 std::mutex g_ray_mutex;
 std::condition_variable g_ray_answered;
 std::vector<Ray> g_rays;                   // the last answers, the newest last
+std::vector<Ray> g_rays_soon;              // the same of what is only drawn: a long way's many looks put out no answer that is waited for
 std::vector<std::shared_ptr<AskedRay>> g_rays_asked;
 float g_floor_height = 0;                  // the height of the last ground found
 ULONGLONG g_floor_at = 0;                  // ... and when (GetTickCount64); 0 before the first
@@ -194,27 +196,28 @@ bool SameRay(const Ray& ray, const float from[3], const float to[3]) {
 }
 
 // With g_ray_mutex held.
-bool KeptRay(const float from[3], const float to[3], float hit[3], bool* found, ULONGLONG freshest = 0) {
-  for (size_t i = g_rays.size(); i-- > 0;) {
-    if (!SameRay(g_rays[i], from, to)) continue;
-    if (g_rays[i].at < freshest) return false;
-    if (g_rays[i].found) std::memcpy(hit, g_rays[i].hit, sizeof(float) * 3);
-    *found = g_rays[i].found;
+bool KeptRay(const std::vector<Ray>& rays, const float from[3], const float to[3], float hit[3], bool* found, ULONGLONG freshest = 0) {
+  for (size_t i = rays.size(); i-- > 0;) {
+    if (!SameRay(rays[i], from, to)) continue;
+    if (rays[i].at < freshest) return false;
+    if (rays[i].found) std::memcpy(hit, rays[i].hit, sizeof(float) * 3);
+    *found = rays[i].found;
     return true;
   }
   return false;
 }
 
 // With g_ray_mutex held.
-void KeepRay(const Ray& ray) {
-  const auto same = std::find_if(g_rays.begin(), g_rays.end(), [&](const Ray& kept) { return SameRay(kept, ray.from, ray.to); });
-  if (same != g_rays.end()) g_rays.erase(same);
-  else if (g_rays.size() >= kRaysKept) g_rays.erase(g_rays.begin());
-  g_rays.push_back(ray);
-  g_rays.back().at = GetTickCount64();
-  if (ray.found) {
+void KeepRay(const Ray& ray, bool soon = false) {
+  std::vector<Ray>& rays = soon ? g_rays_soon : g_rays;
+  const auto same = std::find_if(rays.begin(), rays.end(), [&](const Ray& kept) { return SameRay(kept, ray.from, ray.to); });
+  if (same != rays.end()) rays.erase(same);
+  else if (rays.size() >= kRaysKept) rays.erase(rays.begin());
+  rays.push_back(ray);
+  rays.back().at = GetTickCount64();
+  if (ray.found && !soon) {
     g_floor_height = ray.hit[1];
-    g_floor_at = g_rays.back().at;
+    g_floor_at = rays.back().at;
   }
 }
 
@@ -264,7 +267,7 @@ void AnswerRays(float) {
   {
     std::lock_guard<std::mutex> lock(g_ray_mutex);
     for (const std::shared_ptr<AskedRay>& one : asked) {
-      KeepRay(one->ray);
+      KeepRay(one->ray, one->soon);
       one->done = true;
     }
   }
@@ -292,7 +295,8 @@ bool RaySoon(const float from[3], const float to[3], double fresh_ms, float hit[
   const ULONGLONG now = GetTickCount64();
   std::lock_guard<std::mutex> lock(g_ray_mutex);
   bool found = false;
-  if (KeptRay(from, to, hit, &found, now > fresh_ms ? now - static_cast<ULONGLONG>(fresh_ms) : 0)) {
+  const ULONGLONG freshest = now > fresh_ms ? now - static_cast<ULONGLONG>(fresh_ms) : 0;
+  if (KeptRay(g_rays_soon, from, to, hit, &found, freshest) || KeptRay(g_rays, from, to, hit, &found, freshest)) {
     g_rays_kept.fetch_add(1, std::memory_order_relaxed);
     *known = true;
     return found;
@@ -304,6 +308,7 @@ bool RaySoon(const float from[3], const float to[3], double fresh_ms, float hit[
   auto asked = std::make_shared<AskedRay>();
   std::memcpy(asked->ray.from, from, sizeof(asked->ray.from));
   std::memcpy(asked->ray.to, to, sizeof(asked->ray.to));
+  asked->soon = true;
   g_rays_asked.push_back(std::move(asked));
   return false;
 }
@@ -326,7 +331,7 @@ bool CastRay(const float from[3], const float to[3], float hit[3]) {
   const bool awake = tick.hooked && tick.age_ms >= 0 && tick.age_ms < kScriptsAsleepMs;
   std::unique_lock<std::mutex> lock(g_ray_mutex);
   bool found = false;
-  if (KeptRay(from, to, hit, &found)) {
+  if (KeptRay(g_rays, from, to, hit, &found)) {
     g_rays_kept.fetch_add(1, std::memory_order_relaxed);
     return found;
   }
@@ -335,6 +340,7 @@ bool CastRay(const float from[3], const float to[3], float hit[3]) {
   for (const std::shared_ptr<AskedRay>& one : g_rays_asked) {
     if (SameRay(one->ray, from, to)) mine = one;
   }
+  if (mine) mine->soon = false;
   if (!mine && tick.hooked && g_rays_asked.size() < kRaysAsked) {
     mine = std::make_shared<AskedRay>();
     std::memcpy(mine->ray.from, from, sizeof(mine->ray.from));
@@ -430,6 +436,14 @@ StandIn g_stand_in;
 float g_monitor[4] = {};
 float g_picture_aspect = 16.0f / 9.0f;
 std::string g_notice;                    // the editor's last, for commands
+
+// How the picture on the screen is bent, as the last tick gave it to the look (KeepGrade).
+std::atomic<float> g_shown_fisheye{0};
+std::atomic<bool> g_shown_upright{false};
+void BendAsShown(CameraView* view) {
+  view->fisheye = g_shown_fisheye.load(std::memory_order_relaxed);
+  view->upright = g_shown_upright.load(std::memory_order_relaxed);
+}
 
 // The camera in use as a path, made again when its keys change.
 CameraPath g_path;
@@ -3458,6 +3472,7 @@ class GtaHost : public ui::Host {
     pose.roll = state.roll;
     if (steady) pose = WithoutShift(pose, g_shook);
     *view = ViewOf(pose, state.fov >= 1.0f ? state.fov : kLensWithoutOne);
+    if (!steady) BendAsShown(view);
     return true;
   }
 
@@ -7536,7 +7551,9 @@ float ReadingAtLens(const Shot& shot, const CameraView& view) {
   const int id = shot.dof_focus_actor;
   if (id == -1) {
     float origin[3], ray[3], end[3];
-    RayThrough(view, g_picture_aspect, shot.focus_u, shot.focus_v, origin, ray);
+    CameraView bent = view;
+    BendAsShown(&bent);
+    RayThrough(bent, g_picture_aspect, shot.focus_u, shot.focus_v, origin, ray);
     for (int i = 0; i < 3; ++i) end[i] = origin[i] + 500 * ray[i];
     if (!game::Probe(origin, end, point, game::Player(), game::kProbeStanding | 8)) return 0;
   } else {
@@ -7739,6 +7756,8 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     g_phone_breathe.Reset();
   }
   g_grade_now = grade;
+  g_shown_fisheye.store(flying ? grade.fisheye : 0.0f, std::memory_order_relaxed);
+  g_shown_upright.store(flying && camera && camera->phone_portrait, std::memory_order_relaxed);
   // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
   const double export_time = g_phone_export_seconds.load();
   int elapsed = export_time < 0 ? -1 : static_cast<int>(export_time);

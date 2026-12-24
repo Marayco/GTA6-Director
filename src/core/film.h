@@ -50,6 +50,10 @@ struct CameraView {
   bool anchored = false;
   float anchor[3] = {0, 0, 0};
   float anchor_heading = 0;
+  // The lens the picture seen through it is bent by (core/grade.h FisheyeWarp), 0 to 1, and whether that is a phone's
+  // upright picture: for what is drawn over that picture and pointed at in it (core/cast.h). No part of a key.
+  float fisheye = 0;
+  bool upright = false;
 };
 
 // A moment of the player's view (Item::played): where the game's own camera was while the person played a

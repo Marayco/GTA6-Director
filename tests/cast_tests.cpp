@@ -7,6 +7,7 @@
 #include "check.h"
 #include "core/cast.h"
 #include "core/film.h"
+#include "core/grade.h"
 
 using namespace gta6d;
 
@@ -1496,7 +1497,42 @@ void TestAPersonNotMadeIsAskedForAgain() {
   CHECK(NotMadeAgain(failed, "ig_lucia", 7, 50000).times == 1);        // another begins anew
 }
 
+// What is drawn over a fisheye's picture lies where that picture shows it, and a click on it finds the same place: bent by
+// the same formula the look bends the picture by.
+void TestAFisheyeBendsWhatIsDrawnOverIt() {
+  for (const bool upright : {false, true}) {
+    for (const float fisheye : {0.1f, 0.5f, 1.0f}) {
+      CameraView view = Ahead();
+      view.fov = 114.0f;
+      CameraView straight = view;
+      view.fisheye = fisheye;
+      view.upright = upright;
+      const float ratio = kAspect * 16.0f / 9.0f;
+      const float wide = upright ? std::max(ratio, 1.0f) : 1.0f, tall = upright ? std::max(1.0f / ratio, 1.0f) : 1.0f;
+      for (const float x : {-9.0f, -2.0f, 0.0f, 0.4f, 6.0f}) {
+        for (const float y : {-2.0f, 1.7f, 4.0f}) {
+          const float world[3] = {x, y, -5.0f};
+          float u = 0, v = 0, su = 0, sv = 0, fu = 0, fv = 0;
+          CHECK(PictureOf(view, kAspect, world, &u, &v) && PictureOf(straight, kAspect, world, &su, &sv));
+          FisheyeWarp((u - 0.5f) * wide + 0.5f, (v - 0.5f) * tall + 0.5f, fisheye, upright ? 9.0f / 16.0f : kAspect, &fu, &fv);
+          CHECK_NEAR((fu - 0.5f) / wide + 0.5f, su, 2e-4f);
+          CHECK_NEAR((fv - 0.5f) / tall + 0.5f, sv, 2e-4f);
+          float origin[3], direction[3];
+          RayThrough(view, kAspect, u, v, origin, direction);
+          const float t = (world[2] - origin[2]) / direction[2];
+          CHECK_NEAR(origin[0] + direction[0] * t, x, 0.02f);
+          CHECK_NEAR(origin[1] + direction[1] * t, y, 0.02f);
+          const float feet[3] = {x, y - 0.9f, -5.0f}, middle[3] = {x, y, -5.0f};
+          CHECK(PictureOf(view, kAspect, middle, &u, &v));
+          CHECK(SoldierAt(view, kAspect, u, v, {Soldier(7, feet[0], feet[1], feet[2])}, 0.0f) == 7);   // the click on his body
+        }
+      }
+    }
+  }
+}
+
 int main() {
+  TestAFisheyeBendsWhatIsDrawnOverIt();
   TestAPersonNotMadeIsAskedForAgain();
   TestReclaimSpawnerPicksUnusedAmbientSlotWhenPoolFull();
   TestSpawnersSpreadBelowCapAndHonorSkipList();

@@ -193,6 +193,38 @@ void DirectorUi::RemovePickedWalk() {
   walk_point_ = -1;
 }
 
+// A drawn walk goes straight from point to point, over a dip and through a rise: its line drawn on the ground he walks on.
+std::vector<WalkPoint> DirectorUi::OnTheGround(const std::vector<WalkPoint>& path) {
+  constexpr float kPiece = 0.5f, kOver = 1.0f, kUnder = 3.0f, kLift = 0.02f;   // metres
+  constexpr float kPieces = 120;                                              // of one walk, at the most
+  constexpr double kAnew = 20;   // seconds: so many places asked for as often as a ring's would leave the last ones never known
+  float length = 0;
+  for (size_t i = 1; i < path.size(); ++i) length += std::hypot(path[i][0] - path[i - 1][0], path[i][2] - path[i - 1][2]);
+  const float piece = std::max(kPiece, length / kPieces);
+  std::vector<WalkPoint> out;
+  const auto put = [&](WalkPoint point) {
+    const float from[3] = {point[0], point[1] + kOver, point[2]};
+    const float to[3] = {point[0], point[1] - kUnder, point[2]};
+    point[1] = GroundDrawn({point[0], point[1], point[2], 2e9f}, from, to, point[1], kAnew) + kLift;
+    out.push_back(point);
+  };
+  if (path.empty()) return out;
+  put(path.front());
+  float since = 0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const WalkPoint &a = path[i - 1], &b = path[i];
+    const float leg = std::hypot(b[0] - a[0], b[2] - a[2]);
+    float at = piece - since;
+    for (; at < leg; at += piece) {
+      const float f = at / leg;
+      put({a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f});
+    }
+    since = leg - (at - piece);
+  }
+  put(path.back());
+  return out;
+}
+
 void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, float aspect) {
   const PathOverlayMode mode = settings_.path_overlays;
   const auto at = [&](const WalkPoint& world, ImVec2* out) {
@@ -202,9 +234,15 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
     return true;
   };
   const int fps = std::max(1, doc_->film().fps);
+  constexpr int kFewWalkers = 3;   // of more, only the picked ones' ways are looked up on the ground
+  int walkers = 0;
+  for (const Item& item : doc_->shot().items) walkers += item.kind == ItemKind::Actor && !item.hidden && !item.walks.empty() && item.marked;
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Actor || item.hidden || item.walks.empty() || !item.marked) continue;
     const bool selected = picks_.count(item.id) > 0 || item.id == walk_actor_;
+    // Not while it is dragged, by a point or with him: it lies somewhere else each frame, and nobody waits for the answers.
+    const bool dragged = (walk_dragging_ && walk_item_ == item.id) || (dragging_ && drag_moved_ && !turning_ && picks_.count(item.id) > 0);
+    const bool lies = (selected || walkers <= kFewWalkers) && !dragged;
     if (mode == PathOverlayMode::Selected && !selected) continue;
     const int first_vertex = list->VtxBuffer.Size;
     // After a ride his walks set off from the door (core/ride.h RideRestart), where the vehicle is then.
@@ -220,6 +258,7 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
       // The path he walks (its corners rounded as the walk's curve says), in runs of what is in view.
       auto path = PathOfWalk(walk, blocks[w]);
       path.insert(path.begin(), blocks[w].from);
+      if (lies && !IsTake(walk)) path = OnTheGround(path);
       GlowPath(list, ProjectPath(view, aspect, monitor_, path), line, width, selected, s_);
       // The dots: where he goes through, the last one larger (where the walk ends).
       for (size_t p = 0; p < walk.points.size(); ++p) {

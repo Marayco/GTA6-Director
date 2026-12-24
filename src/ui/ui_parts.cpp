@@ -1,6 +1,7 @@
 #include "ui/ui_parts.h"
 #include "core/cast.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -68,11 +69,24 @@ std::vector<std::vector<ImVec2>> ProjectPath(const CameraView& view, float aspec
   for (size_t i = 1; i < path.size(); ++i) {
     float uv[4];
     if (!PictureSegment(view, aspect, path[i - 1].data(), path[i].data(), uv)) continue;
-    const ImVec2 a(area.x + area.w * uv[0], area.y + area.h * uv[1]);
-    const ImVec2 b(area.x + area.w * uv[2], area.y + area.h * uv[3]);
-    if (a.x == b.x && a.y == b.y) continue;
-    if (runs.empty() || runs.back().back().x != a.x || runs.back().back().y != a.y) runs.push_back({a});
-    runs.back().push_back(b);
+    // Bent by a fisheye the line is a curve: drawn in short pieces.
+    constexpr float kPiece = 0.03f;   // of the picture
+    const float length = std::max(std::fabs(uv[2] - uv[0]), std::fabs(uv[3] - uv[1]));
+    const int pieces = view.fisheye > 0.001f ? std::clamp(static_cast<int>(std::ceil(length / kPiece)), 1, 40) : 1;
+    const auto at = [&](int piece) {
+      const float f = static_cast<float>(piece) / static_cast<float>(pieces);
+      float u = uv[0] + (uv[2] - uv[0]) * f, v = uv[1] + (uv[3] - uv[1]) * f;
+      BendInPicture(view, aspect, &u, &v);
+      return ImVec2(area.x + area.w * u, area.y + area.h * v);
+    };
+    ImVec2 last = at(0);
+    for (int piece = 1; piece <= pieces; ++piece) {
+      const ImVec2 next = at(piece);
+      if (last.x == next.x && last.y == next.y) continue;
+      if (runs.empty() || std::fabs(runs.back().back().x - last.x) > 0.01f || std::fabs(runs.back().back().y - last.y) > 0.01f) runs.push_back({last});
+      runs.back().push_back(next);
+      last = next;
+    }
   }
   return runs;
 }

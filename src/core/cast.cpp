@@ -6,6 +6,7 @@
 #include <string>
 
 #include "core/fly_camera.h"
+#include "core/grade.h"
 
 namespace gta6d {
 namespace {
@@ -172,7 +173,47 @@ bool Project(const CameraView& view, const Axes& axes, float aspect, const float
   return true;
 }
 
+// How the fisheye's picture lies in the whole one (src/shaders/grade.ps.hlsl): upright, it is the 9:16 in its middle.
+struct BentPicture {
+  float aspect = 1, wide = 1, tall = 1;
+};
+BentPicture BentPictureOf(const CameraView& view, float aspect) {
+  if (!view.upright) return {std::max(0.1f, aspect), 1, 1};
+  const float ratio = std::max(0.1f, aspect) * 16.0f / 9.0f;
+  return {9.0f / 16.0f, std::max(ratio, 1.0f), std::max(1.0f / ratio, 1.0f)};
+}
+
+// The place of the straight picture that the bent one shows at (u, v).
+void Straighten(const CameraView& view, float aspect, float* u, float* v) {
+  if (view.fisheye <= 0.001f) return;
+  const BentPicture bent = BentPictureOf(view, aspect);
+  float to_u = 0, to_v = 0;
+  FisheyeWarp((*u - 0.5f) * bent.wide + 0.5f, (*v - 0.5f) * bent.tall + 0.5f, view.fisheye, bent.aspect, &to_u, &to_v);
+  *u = (to_u - 0.5f) / bent.wide + 0.5f;
+  *v = (to_v - 0.5f) / bent.tall + 0.5f;
+}
+
 }  // namespace
+
+void BendInPicture(const CameraView& view, float aspect, float* u, float* v) {
+  if (view.fisheye <= 0.001f) return;
+  const BentPicture bent = BentPictureOf(view, aspect);
+  const float a = bent.aspect;
+  const float x = (*u - 0.5f) * bent.wide, y = (*v - 0.5f) * bent.tall;
+  const float across = a >= 1 ? x * a : x, down = a >= 1 ? y : y / a;
+  const double most = a >= 1 ? 0.25 * a * a + 0.25 : 0.25 + 0.25 / (a * a);
+  // FisheyeWarp takes a place r from the middle to r (1 + k r^2) / (1 + k), r of the corner's 1: the r it takes to where this
+  // place is, from above, where each step of Newton's comes nearer without passing it.
+  const double k = std::clamp(view.fisheye, 0.0f, 1.0f) * 1.6;
+  const double out = std::sqrt((static_cast<double>(across) * across + static_cast<double>(down) * down) / most);
+  if (!(out > 1e-9) || !std::isfinite(out)) return;
+  const double wanted = out * (1 + k);
+  double r = std::min(wanted, std::cbrt(wanted / k));
+  for (int i = 0; i < 12; ++i) r -= (r + k * r * r * r - wanted) / (1 + 3 * k * r * r);
+  const float by = static_cast<float>(r / out);
+  *u = x * by / bent.wide + 0.5f;
+  *v = y * by / bent.tall + 0.5f;
+}
 
 bool PictureSegment(const CameraView& view, float aspect, const float a[3], const float b[3], float uv[4]) {
   const Axes axes = AxesOf(view);
@@ -223,10 +264,12 @@ bool PictureOf(const CameraView& view, float aspect, const float world[3], float
   if (!Project(view, axes, aspect, world, &x, &y, &depth)) return false;
   *u = x / Wide(aspect);
   *v = y;
+  BendInPicture(view, aspect, u, v);
   return true;
 }
 
 bool GroundAt(const CameraView& view, float aspect, float u, float v, float height, float farthest, float out[3]) {
+  Straighten(view, aspect, &u, &v);
   const Axes axes = AxesOf(view);
   const float across = (u * 2.0f - 1.0f) * axes.tall * Wide(aspect);
   const float above = (1.0f - v * 2.0f) * axes.tall;
@@ -242,6 +285,7 @@ bool GroundAt(const CameraView& view, float aspect, float u, float v, float heig
 }
 
 void RayThrough(const CameraView& view, float aspect, float u, float v, float origin[3], float direction[3]) {
+  Straighten(view, aspect, &u, &v);
   const Axes axes = AxesOf(view);
   const float across = (u * 2.0f - 1.0f) * axes.tall * Wide(aspect);
   const float above = (1.0f - v * 2.0f) * axes.tall;
@@ -262,6 +306,7 @@ bool RingInPicture(const CameraView& view, float aspect, const float centre[3], 
     if (!Project(view, axes, aspect, world, &x, &y, &depth)) return false;
     uv[2 * i] = x / Wide(aspect);
     uv[2 * i + 1] = y;
+    BendInPicture(view, aspect, &uv[2 * i], &uv[2 * i + 1]);
   }
   return true;
 }
@@ -290,6 +335,7 @@ bool FigureInPicture(const CameraView& view, float aspect, const float feet[3], 
     if (!Project(view, axes, aspect, world, &px, &py, &depth)) return false;
     *u = px / Wide(aspect);
     *v = py;
+    BendInPicture(view, aspect, u, v);
     return true;
   };
   out->body.clear();
@@ -308,6 +354,7 @@ bool FigureInPicture(const CameraView& view, float aspect, const float feet[3], 
 
 uint64_t SoldierAt(const CameraView& view, float aspect, float u, float v, const std::vector<Candidate>& soldiers,
                    float reach) {
+  Straighten(view, aspect, &u, &v);
   const Axes axes = AxesOf(view);
   const float px = u * Wide(aspect);
   const float py = v;
