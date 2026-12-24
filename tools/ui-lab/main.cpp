@@ -500,6 +500,7 @@ class LabHost : public ui::Host {
                               1.0f, -1.0f, 1.0f, 1.0f, 1.0f,          // bloom and its amount, vignette and its, grain
                               -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft: the level's own
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
+                              0.0f, 0.0f,                             // lens flare, light streaks
                               1.0f,                                   // lens
                               1.0f, 1.0f,                             // occlusion, reflections
                               0.0f, 12.0f, 0.5f,                      // depth of field

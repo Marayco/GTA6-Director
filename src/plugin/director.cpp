@@ -574,6 +574,7 @@ constexpr std::pair<ui::Knob, const char*> kLookPage[] = {
     {ui::Knob::LookGrainHue, "grain-hue"},       {ui::Knob::LookGrainMoving, "grain-moving"},
     {ui::Knob::LookGrainSoft, "grain-soft"},     {ui::Knob::LookHalation, "halation"},
     {ui::Knob::LookChromatic, "chromatic"},      {ui::Knob::LookFisheye, "fisheye"},
+    {ui::Knob::LookFlare, "flare"},              {ui::Knob::LookStreak, "streak"},
 };
 
 float LookOf(const Grade& grade, ui::Knob knob) {
@@ -601,6 +602,8 @@ float LookOf(const Grade& grade, ui::Knob knob) {
     case Knob::LookHalation: return grade.halation * 100.0f;
     case Knob::LookChromatic: return grade.chromatic * 100.0f;
     case Knob::LookFisheye: return grade.fisheye * 100.0f;
+    case Knob::LookFlare: return grade.flare * 100.0f;
+    case Knob::LookStreak: return grade.streak * 100.0f;
     default: return 0.0f;
   }
 }
@@ -630,6 +633,8 @@ void SetLookOf(Grade* grade, ui::Knob knob, float value) {
     case Knob::LookHalation: grade->halation = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookChromatic: grade->chromatic = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookFisheye: grade->fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookFlare: grade->flare = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookStreak: grade->streak = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     default: return;
   }
 }
@@ -2075,6 +2080,8 @@ std::atomic<float> g_export_scale{-1.0f};
 // An export made of several of the game's frames (core/render_samples.h) grades the finished picture itself: the
 // editor's pass leaves the game's frames as they are meanwhile.
 std::atomic<bool> g_grade_raw{false};
+// Such a still is put together of parts, each a view of its own: a flare in each would not be the whole picture's.
+std::atomic<bool> g_still_in_parts{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
 std::atomic<bool> g_still_taking{false};
 // A still of one frame waits for its view to settle, the camera held at it; the world is as it was.
@@ -3272,6 +3279,8 @@ class GtaHost : public ui::Host {
       case Knob::LookHalation:
       case Knob::LookChromatic:
       case Knob::LookFisheye:
+      case Knob::LookFlare:
+      case Knob::LookStreak:
         // The grade is the editor's own pass over the game's frames (core/grade.h, KeepGrade): the
         // director's picture has it, the game played without its camera has not.
         return fly::Get().flying;
@@ -7519,6 +7528,8 @@ Grade GradeAt(double frame) {
   if (SampleLookCurve(shot.halation_keys, frame, &keyed)) grade.halation = ClampLookValue(LookChannel::Halation, keyed) / 100.f;
   if (SampleLookCurve(shot.chromatic_keys, frame, &keyed)) grade.chromatic = ClampLookValue(LookChannel::Chromatic, keyed) / 100.f;
   if (SampleLookCurve(shot.fisheye_keys, frame, &keyed)) grade.fisheye = ClampLookValue(LookChannel::Fisheye, keyed) / 100.f;
+  if (SampleLookCurve(shot.flare_keys, frame, &keyed)) grade.flare = ClampLookValue(LookChannel::Flare, keyed) / 100.f;
+  if (SampleLookCurve(shot.streak_keys, frame, &keyed)) grade.streak = ClampLookValue(LookChannel::Streak, keyed) / 100.f;
   if (SampleLookCurve(shot.grain_keys, frame, &keyed)) grade.grain_amount = ClampLookValue(LookChannel::Grain, keyed);
   return grade;
 }
@@ -7552,7 +7563,15 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     const double start = camera && IsPlayerView(*camera) ? camera->played.front().frame : 0;
     elapsed = static_cast<int>(std::max(0.0, seconds - start / std::max(1, g_doc->film().fps)));
   }
-  overlay::SetGrade(flying && !g_grade_raw.load(std::memory_order_acquire) ? grade : Grade(), std::move(trails),
+  Grade given = flying ? grade : Grade();
+  if (g_grade_raw.load(std::memory_order_acquire)) {
+    given = Grade();
+    if (flying && !g_still_in_parts.load(std::memory_order_acquire)) {   // the flare is each frame's own: GradePicture has none
+      given.flare = grade.flare;
+      given.streak = grade.streak;
+    }
+  }
+  overlay::SetGrade(given, std::move(trails),
                     flying && camera && camera->phone_overlay ? elapsed : -1,
                     flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()), export_time,
                     flying && camera && g_lens_light && !g_exporting.load() && !g_still_taking.load()
@@ -8370,6 +8389,7 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
   }
   const int samples = std::clamp(settings.samples, 1, kMostStillSamples);
   const int parts = std::clamp(settings.parts, 1, kMostStillParts);
+  g_still_in_parts.store(parts > 1, std::memory_order_release);
   g_still_steps.store(samples * (parts > 1 ? parts * parts + 1 : 1));
   g_grade_raw.store(true, std::memory_order_release);
   g_averaged.store(samples > 1);
@@ -8422,6 +8442,7 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
   }
   g_still_taking.store(false, std::memory_order_release);
   g_grade_raw.store(false, std::memory_order_release);
+  g_still_in_parts.store(false, std::memory_order_release);
   return ok;
 }
 
@@ -8548,6 +8569,7 @@ void StillBrokeLocked(const char* why) {
     g_still_taking.store(false, std::memory_order_release);
     g_still_held.store(false, std::memory_order_release);
     g_grade_raw.store(false, std::memory_order_release);
+    g_still_in_parts.store(false, std::memory_order_release);
     g_export_settles.store(false);
     g_settle_asked.store(false, std::memory_order_release);
   }
@@ -8869,6 +8891,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     if (!g_exporting.load()) return;
     g_export_scale.store(-1.0f);
     g_grade_raw.store(false, std::memory_order_release);
+    g_still_in_parts.store(false, std::memory_order_release);
     g_export_settles.store(false);
     g_settle_asked.store(false, std::memory_order_release);
     FilmLock lock(g_mutex);
@@ -12516,7 +12539,7 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"temperature", Knob::LookTemperature},
     {"shadow-tint", Knob::LookShadowTint}, {"highlight-tint", Knob::LookHighlightTint}, {"matte", Knob::LookMatte},
     {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
-    {"fisheye", Knob::LookFisheye},
+    {"fisheye", Knob::LookFisheye},     {"flare", Knob::LookFlare},         {"streak", Knob::LookStreak},
 };
 
 }  // namespace

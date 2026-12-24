@@ -23,6 +23,7 @@ class GradePipelines {
   // Null where the driver gave none, and until Made.
   ID3D12PipelineState* grade = nullptr;
   ID3D12PipelineState* smoke = nullptr;
+  ID3D12PipelineState* flare = nullptr;   // plugin/flare_lights.h
   DepthBlur::Passes blur;
 
   // Begins to make them for pictures of this format. Does nothing when they are made, or being made, for it.

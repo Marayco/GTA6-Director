@@ -1,7 +1,8 @@
-// The grade's shaders and the two ways its depth of field is made (plugin/depth_blur.h), drawn by Windows' own software
-// renderer: what is watched, in small passes, has to look as what is exported, pixel by pixel.
+// The grade's shaders, the two ways its depth of field is made (plugin/depth_blur.h) and its lens flare (plugin/flare_lights.h),
+// drawn by Windows' own software renderer: what is watched, in small passes, has to look as what is exported, pixel by pixel.
 
 #include "plugin/depth_blur.cpp"
+#include "plugin/flare_lights.cpp"
 #include "plugin/grade_pipelines.cpp"
 
 #include <d3d12sdklayers.h>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/grade.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -85,13 +87,14 @@ class Card {
   ID3D12RootSignature* root() { return root_.Get(); }
 
   // The picture graded, its depth of field with `looks` for a pixel (0: none) or, `passes`, from the small passes.
-  Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks) {
+  // `flares` as FlarePacked has it, from the lights `flare` finds.
+  Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks, FlareLights* flare = nullptr, float flares = 0) {
     const float mm = 12 / std::tan(40 * 0.00872664626f);
     const float focus = 2.5f, scale = mm * mm * 2.5f * (1080.0f / (2 * 24 * 1400.0f)) / (1 - mm / (1000 * focus));
     // GradeConstants and the rest as GradeFrame fills them in for a film without a look (plugin/overlay.cpp).
     const float k[kConstants] = {1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1.0f / kWide, 1.0f / kHigh, kAspect, 0, 0, 1, 0, 0, 0, 0, 0, 1,
                                  0, 0, 0, 0, 0, 1, kDepthWide, kDepthHigh, 24, 1 / focus, scale, passes ? -looks : looks, 1, 0, 0, 0,
-                                 .5f, 0, .5f, 0};
+                                 .5f, 0, .5f, 0, 0, 0, 0, flares};
     const auto target = targets_->GetCPUDescriptorHandleForHeapStart();
     const D3D12_VIEWPORT viewport{0, 0, kWide, kHigh, 0, 1};
     const D3D12_RECT all{0, 0, kWide, kHigh};
@@ -102,6 +105,8 @@ class Card {
     list_->SetGraphicsRootDescriptorTable(1, View(0));
     list_->SetGraphicsRootDescriptorTable(2, View(3));
     list_->SetGraphicsRootDescriptorTable(3, View(4));
+    list_->SetGraphicsRootDescriptorTable(4, View(4 + DepthBlur::kViews));
+    if (flare) flare->Draw(list_.Get(), pipelines.flare);
     if (passes) passes->Draw(list_.Get(), pipelines.blur, 3, View(4), step_);
     list_->RSSetViewports(1, &viewport);
     list_->RSSetScissorRects(1, &all);
@@ -111,10 +116,20 @@ class Card {
     list_->DrawInstanced(3, 1, 0, 0);
     return Read();
   }
-  D3D12_CPU_DESCRIPTOR_HANDLE LayerViews() {
+  D3D12_CPU_DESCRIPTOR_HANDLE LayerViews(UINT after = 0) {
     auto at = views_->GetCPUDescriptorHandleForHeapStart();
-    at.ptr += 4ull * step_;
+    at.ptr += (4ull + after) * step_;
     return at;
+  }
+  // Another picture in the place of the street's.
+  template <class ColourOf>
+  bool Show(ColourOf&& colour_of) {
+    Turn(source_.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> buffer;
+    const std::vector<uint32_t> colours = Coded(colour_of);
+    if (!Upload(source_.Get(), colours.data(), kWide, kHigh, &buffer)) return false;
+    Run();
+    return true;
   }
   UINT step() const { return step_; }
 
@@ -138,40 +153,46 @@ class Card {
  private:
   bool MakeRoot() {
     const D3D12_DESCRIPTOR_RANGE pictures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0}, depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0},
-        layers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 4, 0, 0};
-    D3D12_ROOT_PARAMETER p[4]{};
+        layers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 4, 0, 0}, lights{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0};
+    D3D12_ROOT_PARAMETER p[5]{};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.Num32BitValues = kConstants;
-    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     p[1].DescriptorTable = {1, &pictures};
     p[2].DescriptorTable = {1, &depth};
     p[3].DescriptorTable = {1, &layers};
+    p[4].DescriptorTable = {1, &lights};
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    const D3D12_ROOT_SIGNATURE_DESC desc{4, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    const D3D12_ROOT_SIGNATURE_DESC desc{5, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob;
     return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) &&
            SUCCEEDED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)));
   }
-  bool MakePictures() {
+  template <class ColourOf>
+  static std::vector<uint32_t> Coded(ColourOf&& colour_of) {
     std::vector<uint32_t> colours(kWide * kHigh);
-    std::vector<float> powers(kDepthWide * kDepthHigh);
     for (UINT y = 0; y < kHigh; ++y) {
       for (UINT x = 0; x < kWide; ++x) {
-        const Colour c = ColourAt((x + .5f) / kWide, (y + .5f) / kHigh);
+        const Colour c = colour_of((x + .5f) / kWide, (y + .5f) / kHigh);
         const auto ten = [](float v) { return static_cast<uint32_t>(std::lround(v * 1023)); };
         colours[y * kWide + x] = ten(c.r) | ten(c.g) << 10 | ten(c.b) << 20 | 3u << 30;
       }
     }
+    return colours;
+  }
+  bool MakePictures() {
+    const std::vector<uint32_t> colours = Coded(ColourAt);
+    std::vector<float> powers(kDepthWide * kDepthHigh);
     for (UINT y = 0; y < kDepthHigh; ++y) {
       for (UINT x = 0; x < kDepthWide; ++x) {
         powers[y * kDepthWide + x] = 1 / MetresOf(ThingAt((x + .5f) / kDepthWide, (y + .5f) / kDepthHigh));
       }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 5 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&views_)))) return false;
     heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) return false;
@@ -193,7 +214,7 @@ class Card {
     none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     none.Texture2D.MipLevels = 1;
-    for (UINT i = 0; i < DepthBlur::kViews; ++i) {
+    for (UINT i = 0; i < DepthBlur::kViews + 1; ++i) {
       device_->CreateShaderResourceView(nullptr, &none, at);
       at.ptr += step_;
     }
@@ -354,6 +375,70 @@ void MiddleOfLight(const Picture& picture, int column, int row, double out[2]) {
   for (int i = 0; i < 2; ++i) out[i] = sum > 0 ? out[i] / sum : 1e9;
 }
 
+// The mean light of a square of the picture, `half` pixels to each side of a place.
+double LightAt(const Picture& picture, float u, float v, int half) {
+  double sum = 0;
+  int count = 0;
+  for (int y = static_cast<int>(v * kHigh) - half; y <= static_cast<int>(v * kHigh) + half; ++y) {
+    for (int x = static_cast<int>(u * kWide) - half; x <= static_cast<int>(u * kWide) + half; ++x) {
+      if (x < 0 || y < 0 || x >= static_cast<int>(kWide) || y >= static_cast<int>(kHigh)) continue;
+      const Colour& c = picture[static_cast<size_t>(y) * kWide + static_cast<size_t>(x)];
+      sum += (double{c.r} + c.g + c.b) / 3;
+      ++count;
+    }
+  }
+  return count ? sum / count : 0;
+}
+
+void TheLensFlaresFromLights(Card& card, const GradePipelines& pipelines) {
+  FlareLights flare;
+  CHECK(pipelines.flare && flare.Make(card.device(), card.LayerViews(DepthBlur::kViews)));
+  if (!pipelines.flare) return;
+  const auto packed = [](float ghosts, float streak) {
+    Grade grade;
+    grade.flare = ghosts;
+    grade.streak = streak;
+    return FlarePacked(grade);
+  };
+  // A dark picture with one white light, `radius` of the picture's height.
+  const auto lamp = [](float at_u, float at_v, float radius) {
+    return [=](float u, float v) {
+      const float x = (u - at_u) * kAspect, y = v - at_v;
+      return x * x + y * y < radius * radius ? Colour{1, 1, 1} : Colour{.05f, .05f, .05f};
+    };
+  };
+  CHECK(card.Show(lamp(.25f, .3f, .03f)));
+  const Picture plain = card.Draw(pipelines, nullptr, 0, &flare, 0);
+  const Picture ghosts = card.Draw(pipelines, nullptr, 0, &flare, packed(1, 0)), streaks = card.Draw(pipelines, nullptr, 0, &flare, packed(0, 1));
+  double most = 0;
+  Alike(card.Draw(pipelines, nullptr, 0), plain, &most);
+  CHECK(most == 0 && std::fabs(LightAt(plain, .73f, .684f, 4) - .05) < .002);
+  // A ghost stands across the middle from the light, .92 as far from it; the streak runs level through the light alone.
+  std::printf("a ghost %.3f, beside the light %.3f, the streak %.3f by the light and %.3f far from it\n", LightAt(ghosts, .73f, .684f, 4),
+              LightAt(ghosts, .32f, .3f, 4), LightAt(streaks, .35f, .3f, 0), LightAt(streaks, .8f, .3f, 0));
+  CHECK(LightAt(ghosts, .73f, .684f, 4) > .10 && LightAt(ghosts, .32f, .3f, 4) > .08);
+  CHECK(LightAt(streaks, .35f, .3f, 0) > .25 && LightAt(streaks, .8f, .3f, 0) > .07);
+  CHECK(std::fabs(LightAt(streaks, .5f, .6f, 4) - .05) < .004);
+  // The light moved by a few pixels at a time, over the borders of the blocks it is looked for in: the flare follows, and never
+  // jumps in brightness.
+  double last = 0, jump = 0, least = 1;
+  for (int i = 0; i < 16; ++i) {
+    const float u = .30f + i * .004f;
+    CHECK(card.Show(lamp(u, .322f, .03f)));
+    const double now = LightAt(card.Draw(pipelines, nullptr, 0, &flare, packed(1, 0)), .5f - (u - .5f) * .92f, .5f - (.322f - .5f) * .92f, 4);
+    if (i) jump = std::max(jump, std::fabs(now - last));
+    least = std::min(least, now);
+    last = now;
+  }
+  std::printf("a ghost followed: %.3f at the least, %.4f from one place to the next\n", least, jump);
+  CHECK(least > .10 && jump < .03);
+  // A white sky is no light.
+  CHECK(card.Show([](float, float v) { return v < .45f ? Colour{1, 1, 1} : Colour{.05f, .05f, .05f}; }));
+  Alike(card.Draw(pipelines, nullptr, 0, &flare, 0), card.Draw(pipelines, nullptr, 0, &flare, packed(1, 1)), &most);
+  CHECK(most < .01);
+  flare.Release();
+}
+
 }  // namespace
 
 int main() {
@@ -413,6 +498,7 @@ int main() {
     CHECK(red < .02);
     CHECK(light / was > .9 && light / was < 1.35);
   }
+  TheLensFlaresFromLights(card, pipelines);
   CHECK(card.Complaints() == 0);
   // Made anew, and let go of while it is still at work.
   pipelines.Ask(card.device(), card.root(), DXGI_FORMAT_R8G8B8A8_UNORM);

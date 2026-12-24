@@ -137,6 +137,8 @@ const KnobRow kRows[] = {
     {Page::Look, "Lens effects", Knob::LookGrainHue, "Grain colour", 0.0f, 360.0f, "%.0f\xC2\xB0", Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainMoving, "Moving grain", 0, 0, nullptr, Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainSoft, "Soft grain", 0, 0, nullptr, Knob::LookGrain},
+    {Page::Look, "Lens effects", Knob::LookFlare, "Lens flare", 0.0f, 100.0f, "%.0f%%", kNone},
+    {Page::Look, "Lens effects", Knob::LookStreak, "Light streaks", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookHalation, "Halation", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookChromatic, "Chromatic aberration", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookFisheye, "Fisheye", 0.0f, 100.0f, "%.0f%%", kNone},
@@ -182,6 +184,7 @@ const KeyedKnob kKeyed[] = {
     {Knob::LookHalation, LookChannel::Halation, true},
     {Knob::LookChromatic, LookChannel::Chromatic, true},
     {Knob::LookFisheye, LookChannel::Fisheye, true},
+    {Knob::LookFlare, LookChannel::Flare, true},           {Knob::LookStreak, LookChannel::Streak, true},
     {Knob::LookBrightness, LookChannel::Brightness, true},  {Knob::LookSharpness, LookChannel::Sharpness, true},
     {Knob::LookVignetteAmount, LookChannel::Vignette, true}, {Knob::LookGrainAmount, LookChannel::Grain, true},
 };
@@ -225,6 +228,8 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::LookHalation: return "Warm red/amber glow around bright taillights, headlights, and exhaust flames";
     case Knob::LookChromatic: return "Subtle color fringing near the edges of the frame";
     case Knob::LookFisheye: return "Wide-angle barrel / fisheye lens warp (keeps corners filled, leaves phone HUD crisp)";
+    case Knob::LookFlare: return "Ghosts, a ring and rays from the brightest lights in the picture: the sun, headlights, stage lights";
+    case Knob::LookStreak: return "A thin line of light across the picture through each bright light, like an anamorphic lens";
     case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
     case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
     case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59)";
@@ -247,7 +252,7 @@ const Knob kLookKnobs[] = {
     Knob::LookBloomAmount, Knob::LookVignette,   Knob::LookVignetteAmount, Knob::LookGrain,
     Knob::LookGrainAmount, Knob::LookGrainSize,  Knob::LookGrainSaturation, Knob::LookGrainHue,
     Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookHalation,       Knob::LookChromatic,
-    Knob::LookFisheye,     Knob::LookLens,       Knob::LookOcclusion,      Knob::LookReflections,
+    Knob::LookFisheye,     Knob::LookFlare,      Knob::LookStreak,         Knob::LookLens,       Knob::LookOcclusion,      Knob::LookReflections,
 };
 
 struct PresetValue {

@@ -95,6 +95,8 @@ enum class Knob {
   LookHalation,       // percent: 0 none to 100 warm red/amber glow around taillights & flames
   LookChromatic,      // percent: 0 none to 100 subtle radial edge chromatic aberration
   LookFisheye,        // percent: 0 none to 100 wide-angle barrel / fisheye lens warp
+  LookFlare,          // percent: 0 none to 100 a lens's ghosts, ring and rays from the brightest lights
+  LookStreak,         // percent: 0 none to 100 an anamorphic lens's line of light through them
   LookLens,           // switch: the game's lens bends the picture and fringes its edges with colour
   LookOcclusion,      // switch: ambient occlusion, the shade in corners and under things
   LookReflections,    // switch: screen-space reflections

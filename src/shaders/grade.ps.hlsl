@@ -1,6 +1,7 @@
 // The grade of a pixel: core/grade.h GradedPixel, the depth of field, the lens's faults, the grain and the phone's
 // viewfinder. k0 to k3 are GradeConstants' sixteen floats.
 #include "depth_of_field.hlsli"
+#include "flare.hlsli"
 
 Texture2D t1 : register(t1);
 Texture2D t2 : register(t2);
@@ -127,7 +128,8 @@ float3 phoneUI(float3 c, float2 uv) {
   }
   return c;
 }
-float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uint pick : TEXCOORD1) : SV_Target {
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uint pick : TEXCOORD1,
+            nointerpolation float3 lightAt[FLARE_LIGHTS] : LIGHT, nointerpolation float3 lightTint[FLARE_LIGHTS] : TINT) : SV_Target {
   // The editor and the game's camera keep their normal coordinates. Fit
   // the same centred crop as ShrinkRgb, with a pixel for its filter taps.
   float2 frameUV = uv;
@@ -211,6 +213,17 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
     outer *= 0.125;
     float3 halo = inner * float3(1.0, 0.86, 0.78) * 0.55 + outer * float3(1.0, 0.36, 0.14) * 0.68;
     c = c + halo * opt.x * (1.0 - c * 0.45);
+  }
+  [branch] if (split.w > 0) {
+    FlareLight lights[FLARE_LIGHTS];
+    [unroll] for (int l = 0; l < FLARE_LIGHTS; ++l) {
+      lights[l].at = lightAt[l];
+      lights[l].tint = lightTint[l];
+    }
+    // core/grade.h FlarePacked. Light on light: what is white already stays white. The speck keeps the soft slopes from banding.
+    float3 flare = lensFlare(sampleUV, k3.z, floor(split.w) / 255, frac(split.w) / .99, lights);
+    if (any(flare > 0)) flare += (speck(pos.xy, 7) - .5) / 255;
+    c = 1 - (1 - saturate(c)) * (1 - saturate(flare));
   }
   c = saturate(c * (k0.x * opt.w));
   c = pow(max(c, 0.000001), k0.y);

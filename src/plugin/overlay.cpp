@@ -35,6 +35,7 @@
 #include "imgui_internal.h"
 #include "plugin/commands.h"
 #include "plugin/depth_blur.h"
+#include "plugin/flare_lights.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
@@ -66,7 +67,8 @@ constexpr size_t kPresentSlot = 8;     // IDXGISwapChain::Present
 constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
 constexpr UINT kBlurSlot = 14;            // the depth of field's layers (plugin/depth_blur.h)
-constexpr UINT kTextures = kBlurSlot + DepthBlur::kViews;   // room in the texture heap; the font takes the first
+constexpr UINT kFlareSlot = kBlurSlot + DepthBlur::kViews;   // the lights the lens flares from (plugin/flare_lights.h)
+constexpr UINT kTextures = kFlareSlot + 1;   // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -175,6 +177,7 @@ struct Renderer {
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
   DepthBlur blur;                        // the depth of field in small passes, for what is watched
+  FlareLights flare;                     // the lights the lens flares from
   bool blur_failed = false;              // those could not be made for this size: pixel by pixel, as in a still
   uint64_t alone_at = 0;                 // the present the game's own lens was first told sharp by, under this one's blur
   bool blurs_twice = false;              // the frame graded last may have the game's own blur in it too
@@ -700,6 +703,7 @@ void ReleaseRenderer() {
   r.pipelines.Release();
   Release(r.grade_root);
   r.blur.Release();
+  r.flare.Release();
   Release(r.stamps);
   Release(r.stamps_read);
   r.depth_bound = 0;
@@ -820,7 +824,7 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
     null_srv.Format = DXGI_FORMAT_R32_FLOAT;
     r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
     null_srv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    for (UINT i = 0; i < DepthBlur::kViews; ++i) {
+    for (UINT i = 0; i < DepthBlur::kViews + 1; ++i) {   // and the flare's after them
       slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
       slot_cpu.ptr += static_cast<SIZE_T>(kBlurSlot + i) * r.texture_size;
       r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
@@ -1009,7 +1013,7 @@ bool EnsureGradeRoot(Renderer& r) {
   D3D12_DESCRIPTOR_RANGE range{};
   range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
   range.NumDescriptors = 3;
-  D3D12_ROOT_PARAMETER parameters[4] = {};
+  D3D12_ROOT_PARAMETER parameters[5] = {};
   parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 32);
   parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -1028,6 +1032,10 @@ bool EnsureGradeRoot(Renderer& r) {
   layers_range.BaseShaderRegister = 4;
   parameters[3] = parameters[2];
   parameters[3].DescriptorTable.pDescriptorRanges = &layers_range;
+  D3D12_DESCRIPTOR_RANGE flare_range = depth_range;
+  flare_range.BaseShaderRegister = 4 + DepthBlur::kViews / 2;
+  parameters[4] = parameters[1];   // for the vertices, which gather the lights
+  parameters[4].DescriptorTable.pDescriptorRanges = &flare_range;
   D3D12_STATIC_SAMPLER_DESC sampler{};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
   sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1035,7 +1043,7 @@ bool EnsureGradeRoot(Renderer& r) {
   sampler.MaxLOD = D3D12_FLOAT32_MAX;
   sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   D3D12_ROOT_SIGNATURE_DESC root{};
-  root.NumParameters = 4;
+  root.NumParameters = 5;
   root.pParameters = parameters;
   root.NumStaticSamplers = 1;
   root.pStaticSamplers = &sampler;
@@ -1206,6 +1214,11 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   k[kGradeFloats + 28] = std::clamp(grade.shadow_tint, -1.0f, 1.0f);
   k[kGradeFloats + 29] = std::clamp(grade.highlight_tint, -1.0f, 1.0f);
   k[kGradeFloats + 30] = std::clamp(grade.matte, 0.0f, 1.0f);
+  auto lights = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  lights.ptr += static_cast<SIZE_T>(kFlareSlot) * r.texture_size;
+  const float flares = FlarePacked(grade);
+  const bool flare = flares > 0 && r.pipelines.flare && r.flare.Make(r.device, lights);
+  k[kGradeFloats + 31] = flare ? flares : 0.0f;
   k[15] = static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
   k[kGradeFloats] = portrait ? 1.0f : 0.0f;
   const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
@@ -1304,7 +1317,11 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   auto layers = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   layers.ptr += static_cast<UINT64>(kBlurSlot) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(3, layers);
+  auto flare_cells = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  flare_cells.ptr += static_cast<UINT64>(kFlareSlot) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(4, flare_cells);
   if (in_passes) r.blur.Draw(r.list, r.pipelines.blur, 3, layers, r.texture_size);
+  if (flare) r.flare.Draw(r.list, r.pipelines.flare);
   r.list->RSSetViewports(1, &viewport);
   r.list->RSSetScissorRects(1, &all);
   r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);

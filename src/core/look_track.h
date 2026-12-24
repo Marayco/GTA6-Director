@@ -25,8 +25,10 @@ enum class LookChannel : uint8_t {
   ShadowTint,     // the darks' colour (-100 teal..100 amber)
   HighlightTint,  // the lights' colour (-100 blue..100 cream)
   Matte,          // blacks lifted and whites softened, as on faded film (0..100)
+  Flare,          // the lens's ghosts and rays from bright lights (0..100)
+  Streak,         // the line an anamorphic lens draws through them (0..100)
 };
-inline constexpr int kLookChannelCount = 17;
+inline constexpr int kLookChannelCount = 19;
 
 struct LookKey {
   int frame = 0;

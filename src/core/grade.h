@@ -36,6 +36,8 @@ struct Grade {
   float halation = 0.0f;        // 0..1: red/amber halo & glow on bright taillights/flames
   float chromatic = 0.0f;       // 0..1: subtle radial edge chromatic aberration
   float fisheye = 0.0f;         // 0..1: wide-angle barrel / fisheye lens distortion
+  float flare = 0.0f;           // 0..1: a lens's ghosts, ring and rays from the brightest lights (src/shaders/flare.hlsli)
+  float streak = 0.0f;          // 0..1: the line of light an anamorphic lens draws through them
   float af_blur = 0.0f;         // 0..1: transient phone auto-focus hunt blur
   float ae_ev = 0.0f;           // transient phone auto-exposure shift in EV
 };
@@ -52,7 +54,7 @@ inline bool GradeActive(const Grade& g) {
          std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
          (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
-         g.fisheye > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
+         g.fisheye > 0.001f || g.flare > 0.001f || g.streak > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
          std::fabs(g.shadow_tint) > 0.001f || std::fabs(g.highlight_tint) > 0.001f || g.matte > 0.001f;
 }
 
@@ -114,6 +116,11 @@ inline void GradeOptics(const Grade& g, float out[4]) {
   out[1] = std::clamp(g.chromatic, 0.0f, 1.0f);
   out[2] = std::clamp(g.af_blur, 0.0f, 1.0f);
   out[3] = std::pow(2.0f, std::clamp(g.ae_ev, -1.5f, 1.5f) / 2.2f);
+}
+
+// Both of the flare's amounts in one number: whole steps of 255 for the ghosts, what is behind the point for the streaks. 0: none.
+inline float FlarePacked(const Grade& g) {
+  return std::round(std::clamp(g.flare, 0.0f, 1.0f) * 255.0f) + std::clamp(g.streak, 0.0f, 1.0f) * 0.99f;
 }
 
 // The colours of the darks and the lights, and the faded film's black and white (float4 split): the same sums as the

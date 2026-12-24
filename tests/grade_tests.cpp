@@ -251,6 +251,18 @@ void OpticalExtrasActivateAndPackCleanly() {
   CHECK(Near(opt[2], 0.3f) && opt[3] < 0.95f && opt[3] > 0.8f);
 }
 
+void TheFlaresAmountsShareANumber() {
+  Grade g;
+  CHECK(FlarePacked(g) == 0.0f);
+  g.streak = 1.0f;
+  CHECK(GradeActive(g) && std::floor(FlarePacked(g)) == 0.0f && Near(FlarePacked(g), 0.99f));
+  g.flare = 0.5f;
+  CHECK(GradeActive(g) && std::floor(FlarePacked(g)) == 128.0f);
+  g.flare = 1.0f;
+  g.streak = 0.0f;
+  CHECK(FlarePacked(g) == 255.0f);
+}
+
 void FisheyeBarrelDistortion() {
   Grade g;
   g.fisheye = 0.7f;
@@ -288,6 +300,7 @@ int main() {
   TheGrainsNumbers();
   ThePicturesSizeIsTold();
   OpticalExtrasActivateAndPackCleanly();
+  TheFlaresAmountsShareANumber();
   FisheyeBarrelDistortion();
   return test::Finish("grade_tests");
 }

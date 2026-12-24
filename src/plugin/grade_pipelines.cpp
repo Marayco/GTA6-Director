@@ -5,7 +5,10 @@
 #include <exception>
 #include <thread>
 
+#include "plugin/flare_lights.h"
 #include "plugin/log.h"
+#include "shaders/flare_find_ps.h"
+#include "shaders/flare_find_vs.h"
 #include "shaders/grade_ps.h"
 #include "shaders/grade_vs.h"
 #include "shaders/smoke_ps.h"
@@ -49,6 +52,7 @@ struct GradePipelines::Work {
   std::atomic<bool> done{false};
   ID3D12PipelineState* grade = nullptr;
   ID3D12PipelineState* smoke = nullptr;
+  ID3D12PipelineState* flare = nullptr;
   DepthBlur::Passes blur;
 };
 
@@ -63,11 +67,13 @@ void GradePipelines::Ask(ID3D12Device* device, ID3D12RootSignature* root, DXGI_F
     const auto began = std::chrono::steady_clock::now();
     work->grade = PipelineOf(device, root, format, {kGradeVs, sizeof(kGradeVs)}, {kGradePs, sizeof(kGradePs)}, false);
     work->smoke = PipelineOf(device, root, format, {kSmokeVs, sizeof(kSmokeVs)}, {kSmokePs, sizeof(kSmokePs)}, true);
+    work->flare = PipelineOf(device, root, FlareLights::kFormat, {kFlareFindVs, sizeof(kFlareFindVs)}, {kFlareFindPs, sizeof(kFlareFindPs)}, false);
     const bool blurs = DepthBlur::MakePasses(device, root, &work->blur);
     root->Release();
     device->Release();
-    log::Line("grade: its pipelines took %.2f s%s%s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(),
+    log::Line("grade: its pipelines took %.2f s%s%s%s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(),
               work->grade ? "" : ", none for the grade", work->smoke ? "" : ", none for tire smoke",
+              work->flare ? "" : ", none for the lens flare",
               blurs ? "" : ", none for the small passes of the depth of field");
     work->done.store(true, std::memory_order_release);
   };
@@ -82,6 +88,7 @@ void GradePipelines::Take() {
   if (work_->thread.joinable()) work_->thread.join();
   grade = work_->grade;
   smoke = work_->smoke;
+  flare = work_->flare;
   blur = work_->blur;
   delete work_;
   work_ = nullptr;
@@ -97,7 +104,7 @@ bool GradePipelines::Made(DXGI_FORMAT format) {
 
 void GradePipelines::Release() {
   if (work_) Take();
-  for (ID3D12PipelineState** one : {&grade, &smoke, &blur.of[0], &blur.of[1], &blur.of[2]}) {
+  for (ID3D12PipelineState** one : {&grade, &smoke, &flare, &blur.of[0], &blur.of[1], &blur.of[2]}) {
     if (*one) (*one)->Release();
     *one = nullptr;
   }

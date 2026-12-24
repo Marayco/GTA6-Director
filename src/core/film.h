@@ -330,7 +330,7 @@ struct Shot {
   std::vector<LookKey> vignette_keys;
   std::vector<LookKey> grain_keys;
   std::vector<LookKey> contrast_keys, saturation_keys, temperature_keys, halation_keys, chromatic_keys, fisheye_keys;
-  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys;
+  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys;
   std::vector<SpeedKey> speed_keys;
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
@@ -370,6 +370,8 @@ inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
     case LookChannel::ShadowTint: return shot.shadow_tint_keys;
     case LookChannel::HighlightTint: return shot.highlight_tint_keys;
     case LookChannel::Matte: return shot.matte_keys;
+    case LookChannel::Flare: return shot.flare_keys;
+    case LookChannel::Streak: return shot.streak_keys;
     case LookChannel::Grain: return shot.grain_keys;
   }
   return shot.dof_focus_keys;
