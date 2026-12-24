@@ -55,4 +55,12 @@ struct LookWait {
   bool Over(double now) const { return began >= 0 && now - began >= kGiveUpAfter; }
 };
 
+// Whether a look that did not go on is asked for again. While the game loads (just started, or the camera sent far away)
+// ten seconds are not enough, and one given up then leaves a film's person someone else. `told_for`: the seconds since it
+// was first asked for; `dressed_over`: pieces of clothing went on since, which a whole look would take off again.
+constexpr double kLookAskedForUpTo = 120.0;
+inline bool LookAskedAgain(bool failed, bool dressed_over, double told_for) {
+  return failed && !dressed_over && told_for < kLookAskedForUpTo;
+}
+
 }  // namespace gta6d

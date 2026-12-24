@@ -55,5 +55,12 @@ int main() {
   CHECK(!refused.Refused());
   CHECK(refused.asks == 0 && refused.tries == 0);
   CHECK(refused.AskNow(50.0, false));
+
+  // One the game did not take is asked for again for two minutes, but never under clothes that are on by then.
+  CHECK(!LookAskedAgain(false, false, 11.0));
+  CHECK(LookAskedAgain(true, false, 11.0));
+  CHECK(LookAskedAgain(true, false, 119.0));
+  CHECK(!LookAskedAgain(true, false, 120.0));
+  CHECK(!LookAskedAgain(true, true, 11.0));
   return test::Finish("look_wait_tests");
 }

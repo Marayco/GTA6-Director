@@ -63,6 +63,7 @@
 #include "core/model_key.h"
 #include "core/own_character.h"
 #include "core/first_look.h"
+#include "core/look_wait.h"
 #include "core/seen_pose.h"
 #include "core/game_performances.h"
 #include "core/performance.h"
@@ -757,6 +758,10 @@ struct Lease {
   bool ghosted = false;       // out of the scene on foot (a passer-by outside its take, actors::SetGhost)
   int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
   int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
+  bool outfit_taken = false;  // the game took that ask (it may still not put the look on: looks::Of)
+  ULONGLONG outfit_told_at = 0; // GetTickCount64 when it was first told that one
+  ULONGLONG outfit_next = 0;  // ... and from which it may be told again
+  uint64_t outfit_film = 0;   // the open film's serial then
   ULONGLONG outfits_asked = 0; // GetTickCount64 from which `outfits` is asked again
   ULONGLONG look_from = 0;    // GetTickCount64 from which its look is read to be kept (core/first_look.h); 0 not yet set
   bool outfit_kept = false;   // its first look was written into the film
@@ -2210,7 +2215,7 @@ bool IsLead(const std::string& kit) {
 // C Actor made an ordinary actor is put back in its look).
 bool Dresses(const Item& item, const DressKeep& keep) {
   return item.custom || !item.dress.empty() || !item.undress.empty() || !keep.state.applied.empty() ||
-         !keep.state.removed.empty();
+         !keep.state.removed.empty() || keep.redressing;
 }
 
 // "C Actor 1", "C Actor 2"...: the first number no actor of the shot has (as FreeActorName does for "Actor N").
@@ -2559,6 +2564,23 @@ void ShowDress(const Item& item, Lease* lease) {
   keep.fresh = false;
 }
 
+// The look a ped was told did not go on.
+bool LookMissing(const Lease& lease, const looks::Worn& look) {
+  if (lease.outfit_told <= 0 || lease.dressed.redressing) return false;
+  return !lease.outfit_taken || (look.failed && !look.donor && look.index == lease.outfit_told - 1);
+}
+// Clothes went on over it, which a whole look takes off again.
+bool DressedOver(const Lease& lease) {
+  const DressKeep& keep = lease.dressed;
+  return keep.look == lease.outfit_told && (!keep.state.applied.empty() || !keep.state.removed.empty());
+}
+// ... and is told again (KeepOutfits). Not while a video's pictures are taken: nobody changes in the middle of one.
+bool LookComesAgain(const Lease& lease, const looks::Worn& look) {
+  if (g_exporting.load() && !g_video_waits.load()) return false;
+  return LookAskedAgain(LookMissing(lease, look), DressedOver(lease),
+                        static_cast<double>(GetTickCount64() - lease.outfit_told_at) / 1000.0);
+}
+
 // On the script thread: one step of putting the film's lists on an actor's ped. One job of the wardrobe's at a time,
 // each piece asked for a few times at most; a ped whose look will not go on whole is made anew (into `remade`).
 void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade) {
@@ -2635,7 +2657,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     }
     const looks::Worn look = looks::Of(actor.ped);
     wish = std::min(item->outfit, lease->outfits);
-    if (wish != lease->outfit_told || look.busy) {
+    if (wish != lease->outfit_told || look.busy || LookComesAgain(*lease, look)) {
       doing(Sentence("Putting " + name + "'s look on"), true);
       return;
     }
@@ -4531,7 +4553,10 @@ void KeepOutfits() {
           if (one->kit == kit && one->outfit == 0) one->outfit = pick + 1;
         });
         // Already in it, most likely: told so, the ped is not dressed again.
-        if (resident.size() == 1) lease.outfit_told = pick + 1;
+        if (resident.size() == 1) {
+          lease.outfit_told = pick + 1;
+          lease.outfit_taken = true;
+        }
         log::Line("cast: actor %d keeps look %d of %d (%zu of them in memory%s%s)", item_id, pick, lease.outfits, resident.size(),
                   why.empty() ? "" : ": ", why.c_str());
         item = ActorItem(item_id);
@@ -4539,14 +4564,35 @@ void KeepOutfits() {
       }
     }
     const int wish = std::min(item->outfit, lease.outfits);
-    if (wish == lease.outfit_told) continue;
+    if (wish == lease.outfit_told) {
+      const looks::Worn look = looks::Of(actor.ped);
+      // Given up in one scene, it is tried anew in the next: the game has loaded more by then.
+      if (lease.outfit_film != g_doc->serial() && LookMissing(lease, look)) {
+        lease.outfit_told_at = ticks;
+        if (DressedOver(lease)) {   // clothes went on without it: the whole look, then they again (DressOne)
+          lease.dressed.restore_look = true;
+          lease.dressed.done = false;
+        }
+      }
+      lease.outfit_film = g_doc->serial();
+      if (ticks >= lease.outfit_next && LookComesAgain(lease, look)) {
+        lease.outfit_taken = looks::Wear(actor.ped, wish - 1, 0, nullptr);
+        lease.outfit_next = ticks + 1000;
+      }
+      continue;
+    }
     if (wish == 0) {
       remade.push_back(item_id);
       continue;
     }
     std::string error;
-    if (!looks::Wear(actor.ped, wish - 1, 0, &error)) log::Line("cast: actor %d's outfit %d: %s", item_id, wish, error.c_str());
+    lease.outfit_taken = looks::Wear(actor.ped, wish - 1, 0, &error);
+    if (!lease.outfit_taken) log::Line("cast: actor %d's outfit %d: %s", item_id, wish, error.c_str());
     lease.outfit_told = wish;
+    lease.outfit_told_at = ticks;
+    lease.outfit_next = ticks + 1000;
+    lease.outfit_film = g_doc->serial();
+    lease.dressed.redressing = false;   // that was the look before
   }
   for (int item_id : remade) {
     const auto lease = g_leases.find(item_id);
@@ -7877,6 +7923,26 @@ bool GamePlays() {
   return world && FilmRuns();
 }
 
+// An actor's saved look is still to go on: until it has, the game's own random one is seen, often another person.
+bool LookToCome(const Item& item, const Lease& lease, const actors::Actor& actor) {
+  if (item.outfit <= 0 || lease.outfits == 0 || !looks::Ready(nullptr)) return false;
+  const looks::Worn look = looks::Of(actor.ped);
+  return lease.outfit_told != std::min(item.outfit, lease.outfits) || look.busy || LookComesAgain(lease, look);
+}
+
+// Some of the film's people are still to be put in their look or their clothes. With g_mutex held.
+bool SomeoneToDress() {
+  const auto& items = g_doc->shot().items;
+  return std::any_of(items.begin(), items.end(), [](const Item& item) {
+    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
+    const auto lease = g_leases.find(item.id);
+    actors::Actor actor;
+    if (lease == g_leases.end() || lease->second.dead || !actors::Find(lease->second.actor, &actor) || !actor.there) return false;
+    const DressKeep& keep = lease->second.dressed;
+    return LookToCome(item, lease->second, actor) || (g_wardrobe && Dresses(item, keep) && !keep.done && !keep.gave_up);
+  });
+}
+
 // Someone or something the film has here is still being made, or goes to be made anew (one who died or blew up in an
 // earlier pass over the film): an export waits for them.
 bool SomeoneToCome() {
@@ -7885,8 +7951,8 @@ bool SomeoneToCome() {
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
   const auto& items = g_doc->shot().items;
   return std::any_of(items.begin(), items.end(), [](const Item& item) {
-    return item.kind == ItemKind::Actor && item.marked && !item.kit.empty() && g_leases.count(item.id) == 0 &&
-           PersonNow(item) == NotMade::kAsk;
+    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
+    return g_leases.count(item.id) == 0 && PersonNow(item) == NotMade::kAsk;
   });
 }
 
@@ -9175,6 +9241,24 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     if (error.back() == '.') error.pop_back();
     VideoDone(false, "No video: " + error + ".");
     return;
+  }
+  // Its people as the film has them, before its sound and its first picture: right after the game started their looks and
+  // clothes can take a minute or two. (The queue has waited for more: SceneWaitsFor.)
+  if (!g_queue_runs.load()) {
+    const auto began = std::chrono::steady_clock::now();
+    const auto waited = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
+    bool dressing = true;
+    g_export_settles.store(true);
+    while (!ExportStopped() && fly::Get().flying && waited() < kLookAskedForUpTo + 10.0) {
+      {
+        FilmLock lock(g_mutex);
+        dressing = SomeoneToDress();
+      }
+      if (!dressing) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    g_export_settles.store(false);
+    if (waited() > 0.5) log::Line("export: waited %.1f s for its people's looks and clothes%s", waited(), dressing ? ": not all are on" : "");
   }
   // The game draws about thirty frames a second here: a frame of the video is given the time for
   // kExportFramesEach of them after its settle, whatever the rate is now.
@@ -11063,9 +11147,7 @@ std::string SceneWaitsFor() {
       continue;
     }
     const DressKeep& keep = lease->second.dressed;
-    const bool look = item.outfit > 0 && lease->second.outfits != 0 &&
-                      (lease->second.outfit_told != std::min(item.outfit, lease->second.outfits) || looks::Of(actor.ped).busy);
-    if (look || (g_wardrobe && Dresses(item, keep) && !keep.done && !keep.gave_up)) ++dressing;
+    if (LookToCome(item, lease->second, actor) || (g_wardrobe && Dresses(item, keep) && !keep.done && !keep.gave_up)) ++dressing;
   }
   if (missing) return missing == 1 ? "1 person" : std::to_string(missing) + " people";
   if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
