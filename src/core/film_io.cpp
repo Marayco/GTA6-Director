@@ -1125,6 +1125,7 @@ FilmWorld ReadWorld(const Value& object) {
   const float wetness = FloatField(object, "wetness", -1.0f);
   if (wetness >= 0.0f) world.wetness = std::min(wetness, 1.0f);
   if (object.Find("people")) world.people = BoolField(object, "people", true) ? 1 : 0;
+  if (object.Find("parked")) world.parked = BoolField(object, "parked", true) ? 1 : 0;
   return world;
 }
 
@@ -1135,6 +1136,7 @@ Value WorldValue(const FilmWorld& world) {
   if (!world.weather.empty()) out.Set("weather", Value::String(world.weather));
   if (world.wetness >= 0) out.Set("wetness", Value::Number(world.wetness));
   if (world.people >= 0) out.Set("people", Value::Bool(world.people != 0));
+  if (world.parked >= 0) out.Set("parked", Value::Bool(world.parked != 0));
   return out;
 }
 

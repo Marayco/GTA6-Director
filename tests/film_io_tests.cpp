@@ -316,11 +316,12 @@ void TestTheFilmsWorldIsKept() {
   film.world.clock_runs = 0;
   film.world.weather = "am_clear";
   CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.world == film.world);
-  CHECK(back.world.wetness < 0 && back.world.people < 0);
+  CHECK(back.world.wetness < 0 && back.world.people < 0 && back.world.parked < 0);
   film.world = FilmWorld();
   film.world.weather = "own";
   film.world.wetness = 0.0f;
   film.world.people = 1;
+  film.world.parked = 0;
   CHECK(FilmFromText(FilmToText(film), &back, nullptr) && back.world == film.world && back.world.hour < 0 && back.world.clock_runs < 0);
   CHECK(FilmFromText(WithFields("\"world\": {\"hour\": 30, \"weather\": \"frogs\", \"wetness\": -2}, "), &back, nullptr));
   CHECK(back.world.empty());

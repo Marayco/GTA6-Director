@@ -6,9 +6,12 @@
 // Kerosene's sweep does (src/world.cpp). So a recorded scene plays alone, with no traffic of the
 // game's own running into the film's.
 //
+// The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
+// for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked).
+//
 // What stays: the person's character and the vehicles it is in or was in last, everything the film
-// made (its actors and vehicles), anything the game counts as a mission's (population 7), parked and
-// empty vehicles, trains and trailers, and animals. A vehicle goes only with a driver of the street's at
+// made (its actors and vehicles), anything the game counts as a mission's (population 7), empty
+// vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals. A vehicle of the traffic goes only with a driver of the street's at
 // its wheel, and its people go with it, so nobody is left standing in the road.
 
 #include <cstdint>
@@ -17,6 +20,7 @@ namespace gta6d::population {
 
 struct State {
   bool held = false;            // the person wants the city's people and traffic held back
+  bool parked_cleared = false;  // the parked cars around are cleared away
   bool working = false;         // ... and the director's camera is on, so it is done (a step within 0.5 s)
   uint64_t sweeps = 0;          // sweeps since the plugin came
   uint64_t people_gone = 0;     // people taken out by them
@@ -28,6 +32,7 @@ struct State {
 
 // The person's wish (any thread).
 void Hold(bool held);
+void ClearParked(bool cleared);
 // The person's choice (World > Game people, `game people on|off`): held or not, and kept in their settings
 // (Settings::hold_people), so the next plugin and the next start of the game hold them back too.
 void Choose(bool held);

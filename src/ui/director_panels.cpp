@@ -158,6 +158,7 @@ const KnobRow kRows[] = {
     {Page::World, "Scene", Knob::WorldParticles, "Particles", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldOwnSoldier, "Your character", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldSoldiers, "Game people", 0, 0, nullptr, kNone},
+    {Page::World, "Scene", Knob::WorldParked, "Parked cars", 0, 0, nullptr, kNone},
 };
 constexpr size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 
@@ -231,6 +232,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::WorldWetness: return "Wet tarmac & puddle reflections (great for night shots and taillights)";
     case Knob::WorldOwnSoldier: return "Show or hide your own player character in the shot";
     case Knob::WorldSoldiers: return "Show or clear ambient street traffic and pedestrians";
+    case Knob::WorldParked: return "Show or clear the city's own parked cars and bikes around your set. Yours stay";
     default: return nullptr;
   }
 }

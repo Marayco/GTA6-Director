@@ -2321,6 +2321,22 @@ std::string FilmCommand(const Tokens& t) {
     slots += "]";
     return Reply().Bool("ok", true).Bool("ready", shop->ready).Str("note", shop->note).U64("parts", look.size())
         .Raw("slots", slots).Done();
+  } else if (verb == "shop" && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
+    // film shop <vehicle item> <slot hex>: every part the game's mod shop offers it in that slot, for film part.
+    std::vector<VehiclePart> look;
+    const VehicleShopPtr shop = director::ShopFor(static_cast<int>(number), &look);
+    if (!shop) return protocol::Error("no such vehicle in the film");
+    const uint32_t asked = static_cast<uint32_t>(std::strtoul(t[3].c_str(), nullptr, 16));
+    const ShopSlot* slot = shop->Find(asked);
+    if (!slot) return protocol::Error(shop->ready ? "the game offers it nothing in that slot" : "still reading what the game offers it");
+    std::string parts = "[";
+    for (size_t i = 0; i < slot->parts.size(); ++i) {
+      char text[16];
+      std::snprintf(text, sizeof(text), "%08X", slot->parts[i].item);
+      parts += (i ? "," : "") + std::string("{\"part\":\"") + text + "\",\"name\":\"" +
+               protocol::Escape(PartLabel(slot->parts[i], asked, i)) + "\"}";
+    }
+    return Reply().Bool("ok", true).Raw("parts", parts + "]").Done();
   } else if (verb == "part" && (t.size() == 5 || t.size() == 8) && protocol::ParseU64(t[2], &number)) {
     // film part <vehicle item> <slot hex> <part hex>|none|colour <r> <g> <b>: one part of its look (Customise); a colour
     // is the game's paint nearest it.

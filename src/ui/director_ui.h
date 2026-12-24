@@ -111,6 +111,7 @@ enum class Knob {
   WorldSun,           // switch: the sun's light; without it the whole level is in shade
   WorldNight,         // switch: night: the sun off and the exposure shift 1.5 EV lower (core/night.h)
   WorldSoldiers,      // switch: the level's soldiers that are not the film's actors are drawn
+  WorldParked,        // switch: the city's own parked cars are there; off, those around the set are cleared away
   WorldOwnSoldier,    // switch: the person's own soldier is drawn; the director starts with it hidden, Reset hides it
   WorldHour,          // the game's time of day, in hours: 0 midnight, 13.5 half past one
   WorldClock,         // switch: the game's clock runs; off, the time of day stands

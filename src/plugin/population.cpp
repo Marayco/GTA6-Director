@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <initializer_list>
 #include <mutex>
 #include <vector>
 
@@ -33,6 +34,7 @@ constexpr uint32_t kMission = 7;
 constexpr double kEverySeconds = 1.0;
 
 std::atomic<bool> g_held{false};
+std::atomic<bool> g_parked{false};   // the parked cars go too
 // When the last step was, GetTickCount64: it works while the director's camera is on.
 std::atomic<uint64_t> g_stepped{0};
 std::mutex g_mutex;
@@ -58,21 +60,31 @@ bool Within(const Entity& entity, const float a[3], const float b[3]) {
   return close_to(a) || close_to(b);
 }
 
+// The models of the kinds whose path begins with one of these.
+std::vector<uint64_t> ModelsUnder(std::initializer_list<const char*> beginnings) {
+  std::vector<uint64_t> models;
+  for (const VehicleKind& kind : vehicles::Kinds()) {
+    if (std::none_of(beginnings.begin(), beginnings.end(), [&](const char* one) { return kind.path.rfind(one, 0) == 0; })) continue;
+    std::string name;
+    uint32_t preset = 0;
+    if (CityVehicle(kind.path, &name, &preset)) models.push_back(ModelKey(name));
+  }
+  std::sort(models.begin(), models.end());
+  return models;
+}
+
 // Trains, their carriages and trailers stay: the game runs them on their own.
 bool Train(uint64_t model) {
   static std::vector<uint64_t> trains;
-  static bool read = false;
-  if (!read) {
-    for (const VehicleKind& kind : vehicles::Kinds()) {
-      if (kind.path.rfind("Vehicles/Trailers", 0) != 0) continue;
-      std::string name;
-      uint32_t preset = 0;
-      if (CityVehicle(kind.path, &name, &preset)) trains.push_back(ModelKey(name));
-    }
-    std::sort(trains.begin(), trains.end());
-    read = !trains.empty();
-  }
+  if (trains.empty()) trains = ModelsUnder({"Vehicles/Trailers"});
   return std::binary_search(trains.begin(), trains.end(), model);
+}
+
+// What lies at a jetty or stands on an airfield is no parked car: it belongs to the place.
+bool BoatOrAircraft(uint64_t model) {
+  static std::vector<uint64_t> models;
+  if (models.empty()) models = ModelsUnder({"Vehicles/Boats", "Vehicles/Planes", "Vehicles/Helicopters"});
+  return std::binary_search(models.begin(), models.end(), model);
 }
 
 void Sweep(double now) {
@@ -127,11 +139,21 @@ void Sweep(double now) {
   }
 
   int people_gone = 0, cars_gone = 0;
+  const bool held = g_held.load(), parked = g_parked.load();
   // A vehicle with one of the street's at its wheel goes, with its people.
   for (Entity car : cars) {
     if (!game::Exists(car) || game::PopulationOf(car) == kMission || Train(game::ModelOf(car))) continue;
     const Entity driver = game::InSeat(car, -1);
-    if (!driver.valid() || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
+    if (!driver.valid()) {
+      if (!parked || BoatOrAircraft(game::ModelOf(car))) continue;
+      bool someone = false;
+      for (int seat = 0; seat < 3; ++seat) someone = someone || game::InSeat(car, seat).valid();
+      if (someone) continue;
+      game::DeleteVehicle(&car);
+      ++cars_gone;
+      continue;
+    }
+    if (!held || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
     bool carries_ours = false;
     std::vector<Entity> riders;
     for (int seat = -1; seat < 3; ++seat) {
@@ -150,6 +172,7 @@ void Sweep(double now) {
   }
   // People on foot go; those in a vehicle that stays (parked with someone in it, a mission's) stay.
   for (Entity ped : people) {
+    if (!held) break;
     if (!game::Exists(ped) || game::IsPlayer(ped) || game::PopulationOf(ped) == kMission) continue;
     if (game::VehicleOf(ped).valid() || !game::Human(ped)) continue;   // animals stay: no traffic
     game::DeletePed(&ped);
@@ -175,6 +198,10 @@ void Hold(bool held) {
   if (g_held.exchange(held) != held) log::Line("population: the city's people and traffic %s", held ? "held back" : "left to the game");
 }
 
+void ClearParked(bool cleared) {
+  if (g_parked.exchange(cleared) != cleared) log::Line("population: the parked cars around are %s", cleared ? "cleared away" : "left there");
+}
+
 std::atomic<bool> g_wish_read{false};
 
 void Choose(bool held) {
@@ -190,8 +217,9 @@ State Get() {
   std::lock_guard<std::mutex> lock(g_mutex);
   State state = g_state;
   state.held = g_held.load();
+  state.parked_cleared = g_parked.load();
   const uint64_t stepped = g_stepped.load();
-  state.working = state.held && stepped != 0 && GetTickCount64() - stepped < 500;
+  state.working = (state.held || state.parked_cleared) && stepped != 0 && GetTickCount64() - stepped < 500;
   return state;
 }
 
@@ -201,9 +229,9 @@ void Step(double now_seconds) {
     Hold(true);
     log::Line("population: held back, as the person left World > Game people");
   }
-  if (!g_held.load()) return;
+  if (!g_held.load() && !g_parked.load()) return;
   g_stepped.store(GetTickCount64());
-  game::PopulationThisFrame(0.0f, 0.0f);
+  if (g_held.load()) game::PopulationThisFrame(0.0f, 0.0f);
   if (now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
   g_next = now_seconds + kEverySeconds;
   Sweep(now_seconds);

@@ -374,10 +374,11 @@ struct FilmWorld {
   std::string weather;     // core/weather_kinds.h's id, "own" for the game's own; empty: not set
   float wetness = -1.0f;   // 0..1; below 0: not set
   int people = -1;         // the city's own people and traffic: 1 there, 0 held back; below 0: not set
-  bool empty() const { return hour < 0 && clock_runs < 0 && weather.empty() && wetness < 0 && people < 0; }
+  int parked = -1;         // the city's own parked cars: 1 there, 0 cleared away; below 0: not set
+  bool empty() const { return hour < 0 && clock_runs < 0 && weather.empty() && wetness < 0 && people < 0 && parked < 0; }
   bool operator==(const FilmWorld& other) const {
     return hour == other.hour && clock_runs == other.clock_runs && weather == other.weather && wetness == other.wetness &&
-           people == other.people;
+           people == other.people && parked == other.parked;
   }
 };
 

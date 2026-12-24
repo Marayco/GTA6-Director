@@ -3209,6 +3209,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldWeather:
       case Knob::WorldWetness:
       case Knob::WorldSoldiers:
+      case Knob::WorldParked:
         return script_tick::Get().hooked;
       case Knob::LookDof:
       case Knob::LookDofFocus:
@@ -3259,6 +3260,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldWeather: return static_cast<float>(g_weather);
       case Knob::WorldWetness: return g_wetness * 100.0f;
       case Knob::WorldSoldiers: return population::Get().held ? 0.0f : 1.0f;
+      case Knob::WorldParked: return population::Get().parked_cleared ? 0.0f : 1.0f;
       case Knob::LookDof: return g_lens_now.on ? 1.0f : 0.0f;
       case Knob::LookDofFocus: return g_lens_now.focus;
       case Knob::LookDofBlur: return g_lens_now.blur;
@@ -3318,6 +3320,10 @@ class GtaHost : public ui::Host {
         population::Choose(value < 0.5f);
         NoteTheFilmsWorld([value](FilmWorld* world) { world->people = value < 0.5f ? 0 : 1; });
         return;
+      case Knob::WorldParked:
+        population::ClearParked(value < 0.5f);
+        NoteTheFilmsWorld([value](FilmWorld* world) { world->parked = value < 0.5f ? 0 : 1; });
+        return;
       case Knob::LookDof:
         g_lens_now.on = value > 0.5f;
         return;
@@ -3348,6 +3354,7 @@ class GtaHost : public ui::Host {
       case Knob::WorldWeather: Set(knob, -1.0f); return;
       case Knob::WorldWetness: Set(knob, 0.0f); return;
       case Knob::WorldSoldiers: Set(knob, 1.0f); return;
+      case Knob::WorldParked: Set(knob, 1.0f); return;
       case Knob::LookDof: Set(knob, 0.0f); return;
       case Knob::LookDofFocus: Set(knob, kDofFocus); return;
       case Knob::LookDofBlur: Set(knob, kDofBlur); return;
@@ -7464,6 +7471,7 @@ void BringTheFilmsWorld() {
   if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
   if (world.wetness >= 0) g_wetness = world.wetness;
   if (world.people >= 0) population::Hold(world.people == 0);   // for this film: the person's settings stay as they are
+  population::ClearParked(world.parked == 0);                   // a film that says nothing of them has them
   log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d", world.hour, world.clock_runs,
             world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people);
 }
@@ -10237,6 +10245,7 @@ void FillTheFilmsWorld(FilmWorld* world) {
   if (world->clock_runs < 0) world->clock_runs = g_clock_runs ? 1 : 0;
   if (world->wetness < 0) world->wetness = g_wetness;
   if (world->people < 0) world->people = population::Get().held ? 0 : 1;
+  if (world->parked < 0) world->parked = population::Get().parked_cleared ? 0 : 1;
   if (!world->weather.empty() && world->weather != kOwnWeather) return;
   for (const WeatherKind& kind : kWeatherKinds) {
     if (g_weather >= 0 ? &kind == &kWeatherKinds[g_weather] : Joaat(kind.id) == g_weather_seen) world->weather = kind.id;
@@ -10292,12 +10301,12 @@ bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings&
 // the queue began, and the person has it back afterwards.
 struct OwnSession {
   float hour = 0, wetness = 0;
-  bool clock_runs = true, people_held = false;
+  bool clock_runs = true, people_held = false, parked_cleared = false;
   int weather = -1;
   Grade grade;
 };
 OwnSession SessionNow() {
-  return {g_hour_wish >= 0 ? g_hour_wish : g_hour, g_wetness, g_clock_runs, population::Get().held, g_weather, g_grade};
+  return {g_hour_wish >= 0 ? g_hour_wish : g_hour, g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
 }
 void SessionBack(const OwnSession& own) {
   g_hour_wish = own.hour;
@@ -10306,6 +10315,7 @@ void SessionBack(const OwnSession& own) {
   g_weather = own.weather;
   g_grade = g_grade_now = own.grade;
   if (population::Get().held != own.people_held) population::Hold(own.people_held);
+  population::ClearParked(own.parked_cleared);
 }
 
 // The person's film while the queue has the director: whole, with its undo steps. Guarded by g_mutex.
@@ -11855,7 +11865,7 @@ struct NamedKnob {
 constexpr NamedKnob kNamedKnobs[] = {
     {"fov", Knob::CameraFov},           {"roll", Knob::CameraRoll},        {"fly-speed", Knob::FlySpeed},
     {"world-speed", Knob::WorldSpeed},  {"frozen", Knob::WorldFrozen},     {"own-character", Knob::WorldOwnSoldier},
-    {"people", Knob::WorldSoldiers},
+    {"people", Knob::WorldSoldiers},    {"parked", Knob::WorldParked},
     {"dof", Knob::LookDof},             {"dof-focus", Knob::LookDofFocus}, {"dof-blur", Knob::LookDofBlur},
     {"hour", Knob::WorldHour},          {"clock", Knob::WorldClock},       {"weather", Knob::WorldWeather},
     {"wetness", Knob::WorldWetness},
