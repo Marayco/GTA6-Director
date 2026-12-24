@@ -69,6 +69,14 @@ std::string OursIn(REFKNOWNFOLDERID id) {
   return folder.empty() ? std::string() : Narrow(folder);
 }
 
+// The folder a process names for itself in its environment; empty when it names none. The offline loop test gives its
+// stand-in process one, so that the film kept in Documents stays as it is.
+std::string OwnFolder() {
+  wchar_t value[MAX_PATH]{};
+  const DWORD n = GetEnvironmentVariableW(L"GTA6D_HOME", value, MAX_PATH);
+  return n > 0 && n < MAX_PATH ? Narrow(value) : std::string();
+}
+
 bool FolderThere(const std::string& folder) {
   const DWORD attributes = folder.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(Wide(folder).c_str());
   return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -103,7 +111,9 @@ void FindHome() {
   if (!home_folder.empty()) return;
   const ULONGLONG now = GetTickCount64();
   if (home_failed_at != 0 && now - home_failed_at < kAskHomeAgainMs) return;
-  const std::string documents = OursIn(FOLDERID_Documents), local = OursIn(FOLDERID_LocalAppData);
+  const std::string own = OwnFolder();
+  const std::string documents = own.empty() ? OursIn(FOLDERID_Documents) : own;
+  const std::string local = own.empty() ? OursIn(FOLDERID_LocalAppData) : std::string();
   home_folder = FirstWritable({documents, local}, &CanWriteIn);
   if (home_folder.empty()) {
     home_failed_at = now;

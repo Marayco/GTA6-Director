@@ -81,10 +81,12 @@ function Tool {
 function Start-Stub([bool]$allowForeign) {
   $status = Join-Path $scratch ("stub-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
   $old = $env:GTA6D_ALLOW_FOREIGN
+  $env:GTA6D_HOME = Join-Path $scratch 'home'  # its films and its kept film, not the ones in Documents
   if ($allowForeign) { $env:GTA6D_ALLOW_FOREIGN = '1' } else { Remove-Item Env:GTA6D_ALLOW_FOREIGN -ErrorAction SilentlyContinue }
   try {
     $proc = Start-Process -FilePath $stub -ArgumentList "`"$status`"" -PassThru -WindowStyle Hidden
   } finally {
+    Remove-Item Env:GTA6D_HOME
     if ($null -ne $old) { $env:GTA6D_ALLOW_FOREIGN = $old } else { Remove-Item Env:GTA6D_ALLOW_FOREIGN -ErrorAction SilentlyContinue }
   }
   $null = $proc.Handle  # keep the handle so ExitCode stays readable
