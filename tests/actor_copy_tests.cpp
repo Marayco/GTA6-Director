@@ -196,6 +196,11 @@ void TestHisPerformancesMoveTogether() {
   Item walker = Lead();
   walker.clips.clear();
   CHECK(ShiftPerformances(&walker, -100) == -60 && walker.walks[0].start == 0 && walker.walks[1].start == 60);
+  // The face keeps its place in what the body does, and stops the move at the film's start as the body does.
+  Item singer = Lead();
+  singer.faces = {FaceKey{5, "Faces/A/B", 60}, FaceKey{45, "", 0}};
+  CHECK(FirstStart(singer) == 5 && ShiftPerformances(&singer, -20) == -5);
+  CHECK(singer.faces[0].frame == 0 && singer.faces[1].frame == 40 && singer.clips[0].start == 5);
 }
 
 void TestARunOfPerformancesIsCopied() {

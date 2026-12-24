@@ -73,7 +73,8 @@ using PerformanceFor = std::function<const GamePerformance*(const Item& actor, c
 
 // Reads the list. Lines that are empty, begin with '#', lack a part, or have no length are left out, and so is a
 // clip whose path the list already has.
-std::vector<GamePerformance> ParsePerformances(std::string_view text);
+// `root` begins their paths: the game's faces are such a list too (core/face_track.h).
+std::vector<GamePerformance> ParsePerformances(std::string_view text, const char* root = kPerformanceRoot);
 // The performance of that path; null for one the list does not have.
 const GamePerformance* FindPerformance(const std::vector<GamePerformance>& list, const std::string& path);
 

@@ -24,6 +24,7 @@
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
 #include "plugin/director.h"
+#include "plugin/faces.h"
 #include "plugin/fly.h"
 #include "plugin/frame_order.h"
 #include "plugin/free_camera.h"
@@ -184,6 +185,7 @@ DWORD WINAPI Worker(LPVOID) {
     wardrobe::Init();
     scenes::Init();
     performances::Init();
+    faces::Init();
     fly::Init();
     vehicles::InitDrives();   // after the flight's step, in which the film moves on
     director::Init();

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/camera_rig.h"
+#include "core/face_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
 #include "core/light_track.h"
@@ -27,7 +28,7 @@ constexpr const char* kFormat = "gta6-director-film";
 constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
-constexpr int kFeatures = 1;
+constexpr int kFeatures = 2;
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
 
@@ -181,6 +182,19 @@ Value CuesValue(const std::vector<VehicleCue>& cues) {
     Value entry = Value::Object();
     entry.Set("frame", Value::Number(cue.frame));
     entry.Set("kind", Value::String(VehicleCueName(cue.kind)));
+    list.Push(std::move(entry));
+  }
+  return list;
+}
+
+// An actor's face over the film: [{"frame": n, "face": "Faces/...", "in": 60ths}, ...].
+Value FacesValue(const std::vector<FaceKey>& faces) {
+  Value list = Value::Array();
+  for (const FaceKey& key : faces) {
+    Value entry = Value::Object();
+    entry.Set("frame", Value::Number(key.frame));
+    entry.Set("face", Value::String(key.face));
+    if (key.in) entry.Set("in", Value::Number(key.in));
     list.Push(std::move(entry));
   }
   return list;
@@ -384,6 +398,7 @@ Value ItemValue(const Item& item) {
       out.Set("perch_spot", Value::String(item.perch_spot));
     }
     // Only an actor with something in a hand, or cash around it, writes it.
+    if (!item.faces.empty()) out.Set("faces", FacesValue(item.faces));
     if (!item.hold_right.empty()) out.Set("hold_right", Value::String(item.hold_right));
     if (!item.hold_left.empty()) out.Set("hold_left", Value::String(item.hold_left));
     if (item.floor_cash > 0) out.Set("floor_cash", Value::Number(item.floor_cash));
@@ -785,6 +800,19 @@ void ReadCues(const Value& object, Item* item) {
   SettleVehicleCues(&item->cues);
 }
 
+// An actor's faces. One this build does not have is kept as it is written: it is a newer film's.
+void ReadFaces(const Value& object, Item* item) {
+  for (const Value& entry : ListField(object, "faces")) {
+    if (!entry.is_object()) continue;
+    FaceKey key;
+    key.frame = std::max(0, FrameField(entry, "frame", 0));
+    key.face = TextField(entry, "face");
+    key.in = std::max(0, IntField(entry, "in", 0));
+    item->faces.push_back(std::move(key));
+  }
+  SettleFaces(&item->faces);
+}
+
 // A vehicle's look: a pair that is not two whole numbers from 1 to 2^32-1 goes; of two parts in one slot, the
 // later in the file wins, in the place of the first.
 bool HashOf(const Value& value, uint32_t* hash) {
@@ -1055,6 +1083,7 @@ void ReadItem(const Value& object, Item* item) {
     item->perch = item->rides ? 0 : std::max(0, IntField(object, "perch", 0));
     item->perch_spot = item->perch ? TextField(object, "perch_spot") : std::string();
     if (item->perch_spot.empty()) item->perch = 0;
+    ReadFaces(object, item);
     // A prop the editor does not know (a newer film's) is left out.
     item->hold_right = TextField(object, "hold_right");
     item->hold_left = TextField(object, "hold_left");

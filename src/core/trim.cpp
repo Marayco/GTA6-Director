@@ -9,6 +9,7 @@
 #include "core/camera_track.h"
 #include "core/climbs.h"
 #include "core/drive_plan.h"
+#include "core/face_track.h"
 #include "core/own_light.h"
 #include "core/ride.h"
 
@@ -467,6 +468,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       TrimWalks(&item, first, end, fps, gaits, restart);
       TrimRides(&item, first, end);
       TrimGun(&item.gun, first, end);
+      TrimFaces(&item.faces, first, end, fps);
       if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
       TrimFrames(&item.keys, first, end);
       break;

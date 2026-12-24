@@ -1,0 +1,130 @@
+# The face clips of the game an actor can be given: folder|title|dictionary|clip|seconds|tags.
+# Made by tools/gen_faces.py; read by src/core/face_track.h as performances are.
+Rapping|Rap a whole song|scripted@story@clb_scuff@ig29_rapper_performance|action_dwnply_face|178.733|loop
+Rapping|Hype man|scripted@story@clb_scuff@ig29_rapper_performance|action_lavaughn_face|179.067|loop
+In the crowd|Feel the music|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_01_face|178.900|loop
+In the crowd|Feel the music 2|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_02_face|179.083|loop
+In the crowd|Watch the show|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_05_face|178.733|loop
+In the crowd|Watch the show 2|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_06_face|178.733|loop
+In the crowd|Watch the show 3|scripted@story@clb_scuff@ig29_rapper_performance|action_ped_07_face|178.733|loop
+In the crowd|On stage, dancing|scripted@story@clb_scuff@ig29_rapper_performance|action_monalisa_face|178.733|loop
+Talking|Talk|face@face_human@gen_male@moods@layering|gm_talking_01_m|3.750|loop
+Talking|Talk 2|face@face_human@gen_male@moods@layering|gm_talking_02_m|3.000|loop
+Talking|Mouth opening and closing|face@face_human@gen_male@moods@layering|gm_mouthopen_and_close_02_m|15.783|loop
+Talking|Mouth opening and closing 2|face@face_human@gen_male@moods@layering|gm_mouthopen_and_close_03|7.267|loop
+Talking|Chewing|face@face_human@gen_male@moods@layering|gm_chewing_mouthclose_01|10.283|loop
+Moods|Calm|face@face_human@gen_male@moods@base|gm_normal_base_01|20.333|loop
+Moods|Happy|face@face_human@gen_male@moods@base|gm_happy_base_01|5.000|loop
+Moods|Excited|face@face_human@gen_male@moods@base|gm_excited_base_01|5.183|loop
+Moods|Contented|face@face_human@gen_male@moods@base|gm_contented_base_01|7.550|loop
+Moods|Brave|face@face_human@gen_male@moods@base|gm_brave_base_01|6.667|loop
+Moods|Dancing, cool|face@face_human@gen_male@moods@base|gm_dancinglowcool_base_01|8.333|loop
+Moods|Dancing|face@face_human@gen_male@moods@base|gm_dancingmed_base_01|16.250|loop
+Moods|Dancing, all in|face@face_human@gen_male@moods@base|gm_dancinghigh_base_01|6.333|loop
+Moods|Head banging|face@face_human@gen_male@moods@base|gm_dancingheadbanging_base_01|6.667|loop
+Moods|Flirty|face@face_human@gen_male@moods@base|gm_flirtymedium_base_01|16.900|loop
+Moods|Very flirty|face@face_human@gen_male@moods@base|gm_flirtyhigh_base_01|16.900|loop
+Moods|Curious|face@face_human@gen_male@moods@base|gm_curious_base_01|16.933|loop
+Moods|Concentrated|face@face_human@gen_male@moods@base|gm_concentration_base_01|27.700|loop
+Moods|Judging|face@face_human@gen_male@moods@base|gm_judgy_base_01|12.333|loop
+Moods|Disapproving|face@face_human@gen_male@moods@base|gm_disapproving_base_01|7.417|loop
+Moods|Agitated|face@face_human@gen_male@moods@base|gm_agitated_base_01|7.417|loop
+Moods|Angry|face@face_human@gen_male@moods@base|gm_angry_base_01|11.000|loop
+Moods|Furious|face@face_human@gen_male@moods@base|gm_furious_base_01|5.500|loop
+Moods|Frustrated|face@face_human@gen_male@moods@base|gm_frustrated_base_01|5.500|loop
+Moods|Disgusted|face@face_human@gen_male@moods@base|gm_disgust_base_01|3.333|loop
+Moods|Bored|face@face_human@gen_male@moods@base|gm_bored_base_01|12.333|loop
+Moods|Tired|face@face_human@gen_male@moods@base|gm_tired_base_01|16.667|loop
+Moods|Exhausted|face@face_human@gen_male@moods@base|gm_exhausted_base_01|16.667|loop
+Moods|Sad|face@face_human@gen_male@moods@base|gm_sad_base_01|12.000|loop
+Moods|Concerned|face@face_human@gen_male@moods@base|gm_concerned_base_01|21.950|loop
+Moods|Nervous|face@face_human@gen_male@moods@base|gm_nervous_base_01|10.467|loop
+Moods|Scared|face@face_human@gen_male@moods@base|gm_scared_base_01|20.617|loop
+Moods|Panicked|face@face_human@gen_male@moods@base|gm_panic_base_01|12.250|loop
+Moods|Shocked|face@face_human@gen_male@moods@base|gm_shocked_base_01|8.333|loop
+Moods|Dazed|face@face_human@gen_male@moods@base|gm_dazed_base_01|13.250|loop
+Moods|Drunk|face@face_human@gen_male@moods@base|gm_drunkmedium_base_01|13.267|loop
+Moods|Meditating|face@face_human@gen_male@moods@base|gm_meditation_base_01|25.000|loop
+Moods|Working out|face@face_human@gen_male@moods@base|gm_exerciselift_base_01|9.400|loop
+Moods|In pain|face@face_human@gen_male@moods@base|gm_injuredmedium_base_01|5.500|loop
+Moods|Asleep|face@face_human@gen_male@moods@base|gm_sleeping_base_01|12.500|loop
+Moods|Eyes closed|face@face_human@gen_male@moods@base|gm_eyesclosednoreactions_base_01|23.333|loop
+Moods, woman|Calm|face@face_human@lucia@moods@base|lu_normal_base_01|20.067|loop
+Moods, woman|Happy|face@face_human@lucia@moods@base|lu_happy_base_01|5.000|loop
+Moods, woman|Contented|face@face_human@lucia@moods@base|lu_contented_base_01|8.783|loop
+Moods, woman|Brave|face@face_human@lucia@moods@base|lucia_brave_base_01|6.667|loop
+Moods, woman|Dancing|face@face_human@lucia@moods@base|lu_dancinglow_base_01|8.333|loop
+Moods, woman|Dancing, cool|face@face_human@lucia@moods@base|lu_dancinglowcool_base_01|8.333|loop
+Moods, woman|Flirty|face@face_human@gen_female@moods@base|gf_flirtymedium_base_01|16.900|loop
+Moods, woman|Very flirty|face@face_human@gen_female@moods@base|gf_flirtyhigh_base_01|16.900|loop
+Moods, woman|Concentrated|face@face_human@gen_female@moods@base|gf_concentration_base_01|19.917|loop
+Moods, woman|Agitated|face@face_human@gen_female@moods@base|gf_agitated_base_01|10.283|loop
+Moods, woman|Nervous|face@face_human@gen_female@moods@base|gf_nervous_base_01|10.467|loop
+Moods, woman|Scared|face@face_human@gen_female@moods@base|gf_scared_base_01|20.617|loop
+Moods, woman|Sad|face@face_human@gen_female@moods@base|gf_sad_base|21.450|loop
+Expressions|Smile|face@face_human@gen_male@moods@layering|gm_closed_smile_01|4.283|
+Expressions|Smile, open|face@face_human@gen_male@moods@layering|gm_opensmile_03|3.500|
+Expressions|Big smile|face@face_human@gen_male@moods@layering|gm_opensmile_big_01|8.850|
+Expressions|Big smile 2|face@face_human@gen_male@moods@layering|gm_opensmile_big_02|5.183|
+Expressions|Awkward smile|face@face_human@gen_male@moods@layering|gm_awkwardsmile_mouthopen_01|13.200|
+Expressions|Smirk|face@face_human@gen_male@moods@layering|gm_smirk_01|2.083|
+Expressions|Smirk, to one side|face@face_human@gen_male@moods@layering|gm_smirk_r_01|4.500|
+Expressions|Sneer|face@face_human@gen_male@moods@layering|gm_sneer_01|7.600|
+Expressions|Snarl|face@face_human@gen_male@moods@layering|gm_snarl_01|2.750|
+Expressions|Bare the teeth|face@face_human@gen_male@moods@layering|gm_st_bareteeth_01|8.267|
+Expressions|Grit the teeth|face@face_human@gen_male@moods@layering|gm_gritteeth_03_long|4.883|
+Expressions|Clench the jaw|face@face_human@gen_male@moods@layering|gm_jawclench_01|8.100|
+Expressions|Bite the lip|face@face_human@gen_male@moods@layering|gm_lipbite_01|3.000|
+Expressions|Bite the lip, smiling|face@face_human@gen_male@moods@layering|gm_smilebitelip_01|4.750|
+Expressions|Lick the lips|face@face_human@gen_male@moods@layering|gm_liplick_03|2.083|
+Expressions|Suck the teeth|face@face_human@gen_male@moods@layering|gm_teethlick_01|1.717|
+Expressions|Purse the lips to the beat|face@face_human@gen_male@moods@layering|gm_pursedlips_grooving_01|8.950|
+Expressions|Chin up|face@face_human@gen_male@moods@layering|gm_chinup_01|6.933|
+Expressions|Frown|face@face_human@gen_male@moods@layering|gm_browsfurrow_01|8.267|
+Expressions|Raise the brows|face@face_human@gen_male@moods@layering|gm_browsup_eyeswide_01_u|4.633|
+Expressions|Raise one brow|face@face_human@gen_male@moods@layering|gm_browup_l_02|3.950|
+Expressions|Squint, focused|face@face_human@gen_male@moods@layering|gm_focused_squint_01|4.533|
+Expressions|Scrunch the face|face@face_human@gen_male@moods@layering|gm_scrunch_02|2.367|
+Expressions|Grimace|face@face_human@gen_male@moods@layering|gm_grimmace_01_long|5.000|
+Expressions|Cheer|face@face_human@gen_male@moods@layering|gm_cheer_03|2.567|
+Expressions|Cheer, eyes closed|face@face_human@gen_male@moods@layering|gm_closedeyescheer_01|1.433|
+Expressions|Puff the cheeks|face@face_human@gen_male@moods@layering|gm_cheekspuff_medium_01_long_m|13.650|
+Expressions|Blow out|face@face_human@gen_male@moods@layering|gm_lipblow_01|5.500|
+Expressions|Yawn|face@face_human@gen_male@oneshots|gm_os_yawnlong_01|3.333|
+Reactions|Approve|face@face_human@gen_male@oneshots|gm_os_approving_01|3.383|
+Reactions|Disapprove|face@face_human@gen_male@oneshots|gm_os_disapproving_01|6.833|
+Reactions|Happy|face@face_human@gen_male@oneshots|gm_os_happy_long_01|3.133|
+Reactions|Happily surprised|face@face_human@gen_male@oneshots|gm_os_surprised_happy_02|4.317|
+Reactions|Angry|face@face_human@gen_male@oneshots|gm_os_angry_03|3.050|
+Reactions|Annoyed|face@face_human@gen_male@oneshots|gm_os_annoyed_03|2.583|
+Reactions|Appalled|face@face_human@gen_male@oneshots|gm_os_appalled_02|6.933|
+Reactions|Judge|face@face_human@gen_male@oneshots|gm_os_judgy_01|2.000|
+Reactions|Leer|face@face_human@gen_male@oneshots|gm_os_leer_long_01|3.600|
+Reactions|Curious|face@face_human@gen_male@oneshots|gm_os_curious_long_01|3.017|
+Reactions|Relief|face@face_human@gen_male@oneshots|gm_os_relief_01|2.667|
+Reactions|Disgust|face@face_human@gen_male@oneshots|gm_os_disgust_long_01|3.050|
+Reactions|Shocked|face@face_human@gen_male@oneshots|gm_os_recoilshocked_02|3.167|
+Reactions|Scared|face@face_human@gen_male@oneshots|gm_os_surprised_scared_01|1.667|
+Reactions|Sad|face@face_human@gen_male@oneshots|gm_os_sad_01|6.667|
+For the camera|Stare|face@face_human@jason@selfies@loop|ja_stoic_01_loop|5.000|loop
+For the camera|Smirk|face@face_human@jason@selfies@loop|ja_smirk_02_loop|5.000|loop
+For the camera|Smirk, open|face@face_human@jason@selfies@loop|ja_smirk_open_01_loop|5.833|loop
+For the camera|Smile|face@face_human@jason@selfies@loop|ja_smile_02_loop|5.000|loop
+For the camera|Smile, open|face@face_human@jason@selfies@loop|ja_smile_open_01_loop|5.000|loop
+For the camera|Bite the tongue|face@face_human@jason@selfies@loop|ja_smile_bitetongue_01_loop|5.000|loop
+For the camera|Tongue out|face@face_human@jason@selfies@loop|ja_tongue_out_01_loop|5.000|loop
+For the camera|Mean mug|face@face_human@jason@selfies@loop|ja_fake_angry_01_loop|5.000|loop
+For the camera|Mean mug 2|face@face_human@jason@selfies@loop|ja_fake_angry_02_loop|5.000|loop
+For the camera|Wink|face@face_human@jason@selfies@loop|ja_wink_01_loop|5.000|loop
+For the camera|Kiss|face@face_human@jason@selfies@loop|ja_pucker_kiss_01_loop|5.000|loop
+For the camera, woman|Smirk|face@face_human@lucia@selfies@loop|lu_smirk_02_loop|5.000|loop
+For the camera, woman|Smile|face@face_human@lucia@selfies@loop|lu_smile_01_loop|5.000|loop
+For the camera, woman|Smile, open|face@face_human@lucia@selfies@loop|lu_smile_open_01_loop|5.000|loop
+For the camera, woman|Excited|face@face_human@lucia@selfies@loop|lu_excited_01_loop|5.000|loop
+For the camera, woman|Tongue out|face@face_human@lucia@selfies@loop|lu_tongue_out_01_loop|5.000|loop
+For the camera, woman|Bite the tongue|face@face_human@lucia@selfies@loop|lu_smile_bitetongue_01_loop|5.000|loop
+For the camera, woman|Mean mug|face@face_human@lucia@selfies@loop|lu_fake_angry_01_loop|5.000|loop
+For the camera, woman|Wink|face@face_human@lucia@selfies@loop|lu_wink_01_loop|5.000|loop
+For the camera, woman|Kiss|face@face_human@lucia@selfies@loop|lu_pucker_kiss_01_loop|5.000|loop
+For the camera, woman|Pout|face@face_human@lucia@faceposes|lu_duck_face_loop_01|2.417|loop
+For the camera, woman|Show the grill|face@face_human@lucia@faceposes|lu_show_grill_loop_1|5.333|loop

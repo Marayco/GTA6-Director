@@ -39,6 +39,7 @@
 #include "core/drive_plan.h"
 #include "core/duo_list.h"
 #include "core/film.h"
+#include "core/game_performances.h"
 #include "core/phone_take.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
@@ -535,6 +536,9 @@ class Host {
   virtual bool CanPerch() const { return false; }
   // Props of the game's own an actor holds, and cash on the floor around it (core/hand_props.h, Item::hold_right).
   virtual bool MakesProps() const { return false; }
+  // The faces an actor can be given over the film (core/face_track.h, Item::faces), a folder's together; null for a game
+  // that shows none.
+  virtual const std::vector<GamePerformance>* Faces() const { return nullptr; }
   virtual std::vector<PerchSpotNow> PerchSpots(int item) const {
     (void)item;
     return {};
@@ -1954,6 +1958,9 @@ class DirectorUi {
   // The keys of a light's brightness, reach and colour, under the light's track.
   void LightKeyRows(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
                     float lane_w, float span);
+  // face_ui.cpp: the keys of an actor's face, under its track.
+  void FaceKeyRow(ImDrawList* rows, int item_id, float left, float header, float width, float row, float lane_x, float lane_w,
+                  float span);
   // Opens or closes an effect's settings, beside the point `anchor` (its top right corner);
   // (0, 0): beside the properties panel.
   void ToggleSettings(Knob knob, ImVec2 anchor);
@@ -2150,6 +2157,7 @@ class DirectorUi {
   void DrawWeapon(int item_id, const std::string& name);   // weapon_ui.cpp
   void DrawSeat(int item_id, const std::string& name);
   void DrawHands(int item_id, const std::string& name);   // hand_props_ui.cpp: what the hands hold, cash around
+  void DrawFace(int item_id, const std::string& name);    // face_ui.cpp: what the face does from the playhead on
   void DrawPerch(int item_id, const std::string& name);   // seat_ui.cpp: on a vehicle's hood or roof     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.

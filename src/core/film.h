@@ -145,6 +145,14 @@ struct Ride {
   int until = -1;
 };
 
+// An actor's face from a frame on (core/face_track.h).
+struct FaceKey {
+  int frame = 0;
+  std::string face;   // "Faces/<folder>/<title>"; empty: the face the game gives it
+  int in = 0;         // where in its clip it begins, in 60ths of a second
+  bool operator==(const FaceKey& other) const { return frame == other.frame && face == other.face && in == other.in; }
+};
+
 struct Item {
   int id = 0;
   ItemKind kind = ItemKind::Actor;
@@ -209,6 +217,9 @@ struct Item {
   // film. Only a game that makes props uses them (Host::MakesProps; GTA VI).
   std::string hold_right, hold_left;
   int floor_cash = 0;
+  // Its face over the film, in the order of the keys' frames (core/face_track.h). Only a game whose people can be given a
+  // face uses it (Host::Faces; GTA VI).
+  std::vector<FaceKey> faces;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

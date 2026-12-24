@@ -45,6 +45,7 @@
 #include "core/tire_smoke.h"
 #include "core/duo_list.h"
 #include "core/export_settings.h"
+#include "core/face_track.h"
 #include "core/film.h"
 #include "core/film_carry.h"
 #include "core/film_io.h"
@@ -97,6 +98,7 @@
 #include "plugin/around.h"
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
+#include "plugin/faces.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -849,6 +851,10 @@ struct Lease {
   std::string perf_hand;
   double perf_hand_ms = -1;
   int preview_frame = -1;
+  // Its face (KeepFaces, core/face_track.h): what the game was told and when (the world's clock, ms).
+  PerformanceTell face;
+  faces::Show face_shown;
+  std::string face_refused;    // the last one the game would not show, said once
   float perf_feet = 0;         // the height its clip has its feet at
   bool perf_goes = false;      // its clip takes the body over the ground (core/performance_carry.h Carried)
   float perf_y = -1e9f;        // the height it was put at on that way (performances::KeepOnTheWay)
@@ -3783,6 +3789,7 @@ class GtaHost : public ui::Host {
   bool CanSeat() const override { return true; }
   bool CanPerch() const override { return true; }
   bool MakesProps() const override { return true; }
+  const std::vector<GamePerformance>* Faces() const override { return &faces::All(); }
   std::vector<ui::PerchSpotNow> PerchSpots(int item) const override {
     // Asked for, its shape is read and its pose kept up on the script thread for a while (KeepPerches).
     PerchShape& keep = g_perch_shapes[item];
@@ -6094,6 +6101,8 @@ void KeepAims() {
 // Measured 2026-12-18: after 0.3 s of the world a clip told with 0 was all
 // there, with 8 half, with 100 or 1000 not at all (the actor stood as before).
 constexpr float kPerformanceCut = kClipAtOnce;     // a moment posed, a correction: at once
+constexpr float kFaceBlend = 0.15f;               // seconds from one face to the next
+constexpr float kFaceHolds = 3600.0f;             // a moment of a face held: until it is told another
 constexpr float kPerformancePoseSeconds = 0.15f;   // the world's time a moment told while it stands takes to be drawn
 constexpr int kScriptedAnimTask = 151;             // the script id PLAY_ENTITY_SCRIPTED_ANIM gives its task (1.0.2.1)
 constexpr double kPerformanceGoneMs = 600;         // a tell this old (the world's time) whose task is gone was dropped
@@ -6572,6 +6581,76 @@ void KeepPerformances() {
     // While the world stands, it runs long enough for the moment to be drawn. Not between two samples of a video's frame,
     // where it stands for a moment of a film that runs: everyone else would be left that much ahead.
     if ((want.rate == 0 || by_hand || perch_pose) && !runs) RunTheWorldFor(kPerformancePoseSeconds, "a performance's moment is posed");
+  }
+}
+
+// The faces the film gives its actors: each at the moment of its clip the film's time says, on the face alone, whatever the
+// body plays.
+void KeepFaces() {
+  const int fps = std::max(1, g_doc->film().fps);
+  const double frame = g_doc->scene_time();
+  const bool runs = FilmRuns() && !WorldStands();
+  const float per_film = std::max(0.001f, WorldPerFilm());
+  const double world_ms = g_world_clock.ms();
+  for (const Item& item : g_doc->shot().items) {
+    for (const FaceKey& key : item.faces) {
+      const GamePerformance* one = faces::Find(key.face);
+      if (one && !performances::Ready(*one)) g_clip_missing = true;
+    }
+  }
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (!item || !actors::Find(lease.actor, &actor) || !actor.there) {
+      lease.face = PerformanceTell{};
+      continue;
+    }
+    const FaceKey* key = lease.dead ? nullptr : FaceAt(item->faces, frame);
+    const GamePerformance* one = key ? faces::Find(key->face) : nullptr;
+    if (!one) {
+      if (lease.face.path.empty()) continue;
+      if (const GamePerformance* was = faces::Find(lease.face.path)) {
+        lease.face_shown.phase = static_cast<float>(TellPhaseAt(lease.face, world_ms, was->seconds, false));
+      }
+      faces::Stop(actor.ped, lease.face_shown);
+      lease.face = PerformanceTell{};
+      if (!runs) RunTheWorldFor(kPerformancePoseSeconds, "a face is given back");
+      continue;
+    }
+    if (!performances::Ready(*one)) continue;
+    PerformanceTell want;
+    want.path = one->path;
+    want.clip_start = key->frame;
+    want.phase = FacePhase(*key, frame, fps, one->seconds, one->loops);
+    want.rate = runs ? 1.0f / per_film : 0.0f;
+    want.world_ms = world_ms;
+    const bool fresh = lease.face.path != want.path || lease.face.clip_start != want.clip_start;
+    // The game plays a face once: at a loop's end it is told anew, and goes over into its start.
+    if (!fresh && !TellAgain(lease.face, want, one->seconds, false,
+                             want.rate == 0 ? 0.001f : g_step.on && g_step.stands ? kPictureTolerance : kPerformanceTolerance)) {
+      continue;
+    }
+    const bool round = !fresh && want.rate != 0 && lease.face.rate != 0 && want.phase * one->seconds < 0.1;
+    faces::Show show;
+    show.dict = clip_player::Joaat(one->dict);
+    show.clip = clip_player::Joaat(one->clip);
+    show.phase = static_cast<float>(want.phase);
+    show.rate = want.rate;
+    show.blend_in = want.rate != 0 && (fresh || round) ? kFaceBlend : 0.0f;
+    show.blend_out = kFaceBlend;
+    show.seconds = want.rate == 0 || !one->loops ? kFaceHolds : 0.0f;
+    std::string why;
+    if (!faces::Put(actor.ped, show, &why)) {
+      // Asked again at the next tick: a body just made has no face yet, and one of the game's own may be on it.
+      if (lease.face_refused != want.path) log::Line("face: actor %d: \"%s\" was not shown: %s", item_id, want.path.c_str(), why.c_str());
+      lease.face_refused = want.path;
+      continue;
+    }
+    if (fresh) log::Pass("face: actor %d has \"%s\" from %.3f at rate %.2f", item_id, want.path.c_str(), want.phase, static_cast<double>(want.rate));
+    lease.face_refused.clear();
+    lease.face = want;
+    lease.face_shown = show;
+    if (want.rate == 0 && !runs) RunTheWorldFor(kPerformancePoseSeconds, "a face's moment is posed");
   }
 }
 
@@ -7941,6 +8020,7 @@ void Tick(float seconds) {
   timed("director: scenes", [] { KeepScenes(); });
   timed("director: arms", [] { KeepArms(); });
   timed("director: standing", [] { KeepStanding(); });
+  timed("director: faces", [] { KeepFaces(); });
   timed("director: grips", [] { KeepGrips(); });
   // After every Ready of the performances, the standings and the grips: a dictionary someone still plays is never let go
   // here, however long the director's tick stood (the camera off, a recording).

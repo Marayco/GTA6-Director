@@ -54,6 +54,7 @@ int FirstStart(const Item& actor) {
   const auto take = [&first](int start) { first = first < 0 ? start : std::min(first, start); };
   for (const Clip& clip : actor.clips) take(clip.start);
   for (const Walk& walk : actor.walks) take(walk.start);
+  for (const FaceKey& key : actor.faces) take(key.frame);
   return first;
 }
 
@@ -66,6 +67,7 @@ int ShiftPerformances(Item* actor, int delta) {
   if (moved == 0) return 0;
   for (Clip& clip : actor->clips) clip.start += moved;
   for (Walk& walk : actor->walks) walk.start += moved;
+  for (FaceKey& key : actor->faces) key.frame += moved;
   return moved;
 }
 

@@ -59,7 +59,7 @@ double Wrapped(double phase, bool loops) {
 
 }  // namespace
 
-std::vector<GamePerformance> ParsePerformances(std::string_view text) {
+std::vector<GamePerformance> ParsePerformances(std::string_view text, const char* root) {
   std::vector<GamePerformance> list;
   std::set<std::string> seen;
   size_t at = 0;
@@ -98,7 +98,7 @@ std::vector<GamePerformance> ParsePerformances(std::string_view text) {
         }
       }
     }
-    one.path = std::string(kPerformanceRoot) + one.folder + "/" + one.title;
+    one.path = std::string(root) + one.folder + "/" + one.title;
     if (!seen.insert(one.path).second) continue;
     list.push_back(std::move(one));
   }

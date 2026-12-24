@@ -414,6 +414,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     edit->clips = std::move(moved.clips);
     edit->walks = std::move(moved.walks);
+    edit->faces = std::move(moved.faces);
   }
   // The shot grows with them, as it does with a walk drawn longer.
   if (end > doc_->shot().length) {

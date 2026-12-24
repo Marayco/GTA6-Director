@@ -11,6 +11,8 @@ SCENES RCDATA "scenarios.txt"
 // The game's own clips, played as performances (data/performances.txt, made by tools/gen_performances.py;
 // src/core/game_performances.h reads it).
 PERFORMANCES RCDATA "performances.txt"
+// The game's face clips (data/faces.txt; src/core/face_track.h).
+FACES RCDATA "faces.txt"
 // Where those that go anywhere carry the body (data/performance_ways.txt, measured in the game by `anim ways`;
 // src/core/performance_ways.h reads it).
 PERFORMANCE_WAYS RCDATA "performance_ways.txt"

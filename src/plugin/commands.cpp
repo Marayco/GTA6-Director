@@ -36,6 +36,7 @@
 #include "plugin/clip_player.h"
 #include "plugin/clip_ways.h"
 #include "plugin/director.h"
+#include "plugin/faces.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
 #include "plugin/game_clock.h"
@@ -3217,6 +3218,29 @@ std::string AnimCommand(const Tokens& t) {
     return Reply().Bool("ok", true).U64("count", clips.size()).Raw("clips", list).Done();
   }
   uint64_t item = 0;
+  // anim face <actor> <dictionary> <clip> [phase|rate|in|out|for|strength|channel|priority <number>]...: a face clip by hand.
+  if (t.size() >= 5 && t[1] == "face" && protocol::ParseU64(t[2], &item)) {
+    actors::Actor found;
+    if (!actors::Find(static_cast<int>(item), &found) || !found.there) return protocol::Error("no such actor in the game");
+    faces::Show show;
+    show.dict = hash_of(t[3]);
+    show.clip = hash_of(t[4]);
+    for (size_t i = 5; i + 1 < t.size(); i += 2) {
+      const float value = static_cast<float>(std::atof(t[i + 1].c_str()));
+      if (t[i] == "phase") show.phase = value;
+      else if (t[i] == "rate") show.rate = value;
+      else if (t[i] == "in") show.blend_in = value;
+      else if (t[i] == "out") show.blend_out = value;
+      else if (t[i] == "for") show.seconds = value;
+      else if (t[i] == "strength") show.strength = value;
+      else if (t[i] == "channel") show.channel = static_cast<int>(value);
+      else if (t[i] == "priority") show.priority = static_cast<int>(value);
+      else return protocol::Error(usage);
+    }
+    bool shown = false;
+    if (!script_tick::Run([&] { shown = faces::Put(found.ped, show, &error); }, 1500, &error) || !shown) return protocol::Error(error);
+    return Reply().Bool("ok", true).Done();
+  }
   if (t.size() == 5 && t[1] == "state" && protocol::ParseU64(t[2], &item)) {
     actors::Actor found;
     if (!actors::Find(item, &found) || !found.there) return protocol::Error("no such actor in the game");
