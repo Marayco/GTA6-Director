@@ -234,6 +234,12 @@ bool Rendering();
 // rendered again when the game has gone back to its own (a far trip has the game load the place, and after the
 // load it renders its own camera: seen 2026-12-16, the script camera there but not rendered).
 void KeepUp(const View& view);
+// Where Set last had it, in the director's space.
+const float* At();
+// A camera of a plugin that has gone, last told to be at `at`: taken out if the game still draws from it there, and it
+// draws from its own again. False for one that is not that camera any more.
+bool TakeOut(int handle, const float at[3]);
+
 }  // namespace camera
 
 }  // namespace gta6d::game

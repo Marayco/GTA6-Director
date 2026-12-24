@@ -20,11 +20,33 @@ struct LeftEntity {
   uint64_t model = 0;     // its model's key: one that is no longer of this model is not the plugin's any more
 };
 
+// A script camera, and where it was last told to be: another one with its number by now is not the plugin's.
+struct LeftCamera {
+  int handle = -1;
+  float at[3] = {};   // the director's space
+};
+
+// What of the game itself was not given back: the camera it draws from, and what the film had told it.
+struct LeftGame {
+  std::vector<LeftCamera> cameras;
+  bool speed = false;            // the world's own
+  bool clock = false;            // stopped
+  bool weather = false;          // set; the game's own before it:
+  uint32_t weather_before = 0;
+  bool wet = false;              // the streets' wetness set
+  bool hidden = false;           // the person's character
+  int wanted_cap = -1;           // the game's own, where it was lowered; else -1
+};
+
 // "left-behind-1234.txt" for the game's process 1234.
 std::string LeftBehindName(uint32_t pid);
 // A line each: "vehicle 0x<a> 0x<b> 0x<model>", "person ..." or "object ...".
 std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);
+// The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "weather <before>", "wet",
+// "hidden" and "police <cap>". Of two plugins in one file the first knew what the game had of its own.
+std::string LeftGameText(const LeftGame& left);
+LeftGame ReadLeftGame(std::string_view text);
 
 }  // namespace gta6d

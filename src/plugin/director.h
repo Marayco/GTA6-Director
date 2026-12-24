@@ -37,7 +37,10 @@ void Init();
 void Shutdown();
 // What this plugin could not take out of the game as it goes, written for the next one, which takes it out
 // once its scripts run (core/left_behind.h). Nothing written when it is empty.
-void LeaveBehind(const std::vector<LeftEntity>& left);
+void LeaveBehind(const std::vector<LeftEntity>& left, const LeftGame& game = {});
+// What the game still has of this plugin: nothing once Shutdown's and the flight's last jobs have run. Asked when no
+// script is in the plugin any more (script_tick::Remove).
+LeftGame StillHeld();
 // --- record mode (plugin/free_camera.h StartRecording, StopRecording) ---
 // The editor asked for a take (its Record button, an actor's Record a take); true once for each ask, with
 // whether the editor stays on screen through it (Show director) in `shown`.

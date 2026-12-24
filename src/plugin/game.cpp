@@ -137,6 +137,7 @@ std::atomic<int> g_units{static_cast<int>(Units::kRadians)};
 int g_degree_votes = 0;
 int g_radian_votes = 0;
 int g_camera = -1;
+float g_camera_at[3] = {};   // where it was last told to be, in the director's space
 
 float ToRadians(float value) { return CameraUnits() == Units::kRadians ? value : value / kDegrees; }
 float FromRadians(float radians) { return CameraUnits() == Units::kRadians ? radians : radians * kDegrees; }
@@ -856,6 +857,7 @@ bool On(const View& view, std::string* error) {
 
 void Set(const View& view) {
   if (g_camera < 0) return;
+  for (int i = 0; i < 3; ++i) g_camera_at[i] = view.position[i];
   Call(id::kSetCamCoord, Args().I(g_camera).V(ToGame(view.position)).B(false));
   Call(id::kSetCamRot, Args().I(g_camera).V(RotationOf(view)).I(kRotationOrder).B(false));
   if (view.fov > 0) Call(id::kSetCamFov, Args().I(g_camera).F(view.fov));
@@ -869,6 +871,17 @@ void Off() {
   }
   g_camera = -1;
   Call(id::kRenderScriptCams, Args().B(false).B(false).I(0).B(true).B(false).I(0));
+}
+
+bool TakeOut(int handle, const float at[3]) {
+  if (handle == g_camera || !Call(id::kDoesCamExist, Args().I(handle)).Bool() || !Call(id::kIsCamRendering, Args().I(handle)).Bool()) return false;
+  float seen[3] = {};
+  FromGame(Call(id::kGetFinalRenderedCamCoord).Vector(), seen);
+  if (std::hypot(seen[0] - at[0], seen[1] - at[1], seen[2] - at[2]) > 0.5f) return false;
+  Call(id::kSetCamActive, Args().I(handle).B(false));
+  Call(id::kDestroyCam, Args().I(handle).B(false));
+  if (g_camera < 0) Call(id::kRenderScriptCams, Args().B(false).B(false).I(0).B(true).B(false).I(0));
+  return true;
 }
 
 void Lens(float f_number, float focus) {
@@ -902,6 +915,7 @@ void Lens(float f_number, float focus) {
 
 bool IsOn() { return g_camera >= 0; }
 int Handle() { return g_camera; }
+const float* At() { return g_camera_at; }
 
 bool Rendering() { return g_camera >= 0 && Call(id::kIsCamRendering, Args().I(g_camera)).Bool(); }
 

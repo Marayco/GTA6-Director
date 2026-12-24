@@ -236,6 +236,10 @@ switch ($Verb) {
     $reply = Read-Tool eject
     if (!$reply.ok) { throw $reply.error }
     Write-Host 'Director is out of the game.'
+    $homes = [Environment]::GetFolderPath('MyDocuments'), $env:LOCALAPPDATA | Where-Object { $_ } | ForEach-Object { [IO.Path]::Combine($_, "GTA6 Director\left-behind-$($reply.pid).txt") }
+    if ($reply.pid -and @($homes | Where-Object { Test-Path -LiteralPath $_ }).Count) {
+      Write-Host 'The game stood still (a menu, a notice or a load), so the camera or some of the film may still be there. Load Director again and they go.'
+    }
   }
   'reload' {
     if (-not $NoBuild -and -not $packaged) { Invoke-Build 'plugin' }

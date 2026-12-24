@@ -265,6 +265,8 @@ DWORD WINAPI Worker(LPVOID) {
     Leaving("the script tick");
     out(wheel_feed::Stop(), "the wheels' feed");
     out(script_tick::Remove(), "the game's script function");
+    // What had to wait for the scripts to run again has run by now, or never will.
+    director::LeaveBehind({}, director::StillHeld());
   }
   StopWatchingTheWayOut();
   if (!stays.empty()) {

@@ -2,6 +2,8 @@
 
 #include "core/left_behind.h"
 
+#include <cmath>
+
 #include "check.h"
 
 #define CHECK_EQ(a, b) CHECK((a) == (b))
@@ -51,5 +53,24 @@ int main() {
   CHECK(back[0].object && !back[0].vehicle && back[0].b == prop[0].b && back[0].model == prop[0].model);
   CHECK(ReadLeftText("").empty());
   CHECK(LeftText({}).empty());
+  // The game's own things in one file with the rest: each comes back as it went, and only what is named.
+  LeftGame game;
+  game.cameras = {{517, {-233.5306f, 3.857f, 230.4508f}}, {0, {1, 2, 3}}};
+  game.speed = game.clock = game.wet = game.hidden = game.weather = true;
+  game.weather_before = 0x97AA0A79u;
+  game.wanted_cap = 3;
+  const std::string both = LeftText(prop) + LeftGameText(game);
+  const LeftGame again = ReadLeftGame(both);
+  CHECK_EQ(again.cameras.size(), 2u);
+  CHECK(again.cameras[0].handle == 517 && std::fabs(again.cameras[0].at[0] + 233.5306f) < 0.001f && again.cameras[1].at[2] == 3);
+  CHECK(again.speed && again.clock && again.wet && again.hidden && again.weather && again.weather_before == 0x97AA0A79u && again.wanted_cap == 3);
+  CHECK_EQ(ReadLeftText(both).size(), 1u);
+  CHECK(LeftGameText({}).empty());
+  CHECK(LeftGameText(ReadLeftGame(LeftText(prop))).empty());
+  CHECK(LeftGameText(ReadLeftGame("clock\r\n")) == "clock\n");
+  // A second plugin that leaves before the first one's things were given back: what the game had of its own is the first's.
+  const LeftGame two = ReadLeftGame(both + "weather 7\npolice 0\ncamera 518 4 5 6\n");
+  CHECK(two.weather_before == 0x97AA0A79u && two.wanted_cap == 3 && two.cameras.size() == 3);
+  CHECK(LeftGameText(ReadLeftGame("camera\ncamera 5\ncamera x 1 2 3\ncamera 5 1 2 z\ncamera 5 1 2 nan\nclock 1\nweather\npolice 9\npolice -1\n")).empty());
   return test::Finish("left_behind_tests");
 }

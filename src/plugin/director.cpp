@@ -10020,35 +10020,10 @@ std::string LeftBehindPath() {
   return home + "\\" + LeftBehindName(static_cast<uint32_t>(_getpid()));
 }
 
-// What a plugin before this one left in the game, read as this one comes, taken out in its first tick.
-std::mutex g_left_mutex;
-std::vector<LeftEntity> g_left;   // guarded by g_left_mutex
-
-void ReadLeftBehind() {
-  const std::string path = LeftBehindPath();
-  if (path.empty() || !ui::FileExists(path)) return;
-  std::string text, error;
-  if (!ui::ReadText(path, &text, &error)) {
-    log::Line("left behind: what the plugin before left cannot be read: %s", error.c_str());
-    return;
-  }
-  std::error_code ignored;
-  std::filesystem::remove(std::filesystem::u8path(path), ignored);
-  std::lock_guard<std::mutex> lock(g_left_mutex);
-  g_left = ReadLeftText(text);
-  log::Line("left behind: the plugin before left %zu in the game, to be taken out", g_left.size());
-}
-
 // On the script thread: each is taken out if the game still has it as it was (its model the same), never the
 // person's character, nor a vehicle the character is in or was in last (the game keeps such a car: see
 // vehicles::Sink).
-void TakeOutLeftBehind(float) {
-  std::vector<LeftEntity> left;
-  {
-    std::lock_guard<std::mutex> lock(g_left_mutex);
-    if (g_left.empty()) return;
-    left.swap(g_left);
-  }
+void TakeOutLeftBehind(const std::vector<LeftEntity>& left) {
   const natives::Entity player = game::Player();
   const natives::Entity in = game::VehicleOf(player), last = game::LastVehicle();
   const auto same = [](const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; };
@@ -10071,6 +10046,59 @@ void TakeOutLeftBehind(float) {
     ++out;
   }
   log::Line("left behind: %d taken out, %d gone already or another now, %d kept (the character's)", out, gone, kept);
+}
+
+// On the script thread: what that plugin had told the game, and only that.
+void GiveBackLeftBehind(const LeftGame& left) {
+  int cameras = 0;
+  for (const LeftCamera& one : left.cameras) {
+    if (!game::camera::TakeOut(one.handle, one.at)) continue;
+    ++cameras;
+    game::ClearFocus();
+    game::Freeze(game::Player(), false);
+  }
+  if (left.speed) {
+    game::TimeScale(1.0f);
+    GiveTheStepBack();
+  }
+  if (left.clock) game::StopClock(false);
+  if (left.weather) game::FreeWeather(left.weather_before);
+  if (left.wet) game::SetWetness(-1.0f);
+  if (left.hidden) game::Ghost(game::Player(), false);
+  if (left.wanted_cap >= 0) {
+    g_wanted_cap = left.wanted_cap;
+    LetThePoliceBack();
+  }
+  std::string said = LeftGameText(left);
+  std::replace(said.begin(), said.end(), '\n', ';');
+  log::Line("left behind: given back: %s (%d of %zu cameras taken out)", said.c_str(), cameras, left.cameras.size());
+}
+
+// What a plugin before this one left in the game is taken out in this one's first tick, and its file with it: a plugin that
+// goes before a tick came leaves the file to the next.
+void ReadLeftBehind() {
+  const std::string path = LeftBehindPath();
+  if (path.empty() || !ui::FileExists(path)) return;
+  const auto take_away = [path] {
+    std::error_code ignored;
+    std::filesystem::remove(std::filesystem::u8path(path), ignored);
+  };
+  // An older game had this one's number.
+  if (ui::FileWritten(path) < ui::ProcessStarted(static_cast<uint32_t>(_getpid()))) return take_away();
+  std::string text, error;
+  if (!ui::ReadText(path, &text, &error)) {
+    log::Line("left behind: what the plugin before left cannot be read: %s", error.c_str());
+    return;
+  }
+  const std::vector<LeftEntity> left = ReadLeftText(text);
+  const LeftGame game = ReadLeftGame(text);
+  log::Line("left behind: the plugin before left %zu in the game, to be taken out", left.size());
+  // The first job there is: a flight's own camera comes after it.
+  script_tick::Post([left, game, take_away] {
+    take_away();
+    if (!LeftGameText(game).empty()) GiveBackLeftBehind(game);
+    if (!left.empty()) TakeOutLeftBehind(left);
+  });
 }
 
 // Documents\GTA6 Director\kept-film.json; empty as above.
@@ -11186,7 +11214,6 @@ void Init() {
   overlay::SetScrubCaptureCallback(&TakePictureForPreview);
   script_tick::AddFrame(&AnswerRays, "rays");
   script_tick::AddFrame(&FilmFilesStep, "film files");
-  script_tick::AddFrame(&TakeOutLeftBehind, "left behind");
   ReadLeftBehind();
   FilmLock lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -11206,16 +11233,34 @@ void Init() {
   }
 }
 
-void LeaveBehind(const std::vector<LeftEntity>& left) {
-  if (left.empty()) return;
+void LeaveBehind(const std::vector<LeftEntity>& left, const LeftGame& game) {
+  const std::string lines = LeftText(left) + LeftGameText(game);
+  if (lines.empty()) return;
   const std::string path = LeftBehindPath();
   std::string text, error = "Windows did not say where Documents is";
   if (!path.empty() && ui::FileExists(path)) ui::ReadText(path, &text, &error);   // one a swap before left, not read yet
-  if (path.empty() || !ui::WriteText(path, text + LeftText(left), &error)) {
+  if (path.empty() || !ui::WriteText(path, text + lines, &error)) {
     log::Line("left behind: %zu not written down for the next plugin: %s", left.size(), error.c_str());
     return;
   }
-  log::Line("left behind: %zu written down for the next plugin to take out", left.size());
+  if (!left.empty()) log::Line("left behind: %zu written down for the next plugin to take out", left.size());
+  if (!LeftGameText(game).empty()) log::Line("left behind: the camera and what the game was told are for the next plugin to give back");
+}
+
+LeftGame StillHeld() {
+  LeftGame left;
+  if (game::camera::IsOn()) {
+    const float* at = game::camera::At();
+    left.cameras.push_back({game::camera::Handle(), {at[0], at[1], at[2]}});
+  }
+  left.speed = game::camera::IsOn();
+  left.clock = g_clock_stopped;
+  left.weather = g_weather_told >= 0;
+  left.weather_before = g_weather_before;
+  left.wet = g_wetness_told > 0.0f;
+  left.hidden = g_player_hidden;
+  left.wanted_cap = g_wanted_cap;
+  return left;
 }
 
 void Shutdown() {
@@ -11226,24 +11271,24 @@ void Shutdown() {
   // The game gets its clock, its weather and the world's speed back: the plugin leaves nothing held. Waited for
   // as long as the people and vehicles are: a notice standing the scripts is answered in some 4 s.
   std::string ignored;
-  script_tick::Run(
-      [] {
-        game::TimeScale(1.0f);
-        g_told_speed = kSpeedNotTold;
-        GiveTheStepBack();
-        if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
-        g_player_hidden = false;
-        g_hidden_ped = natives::Entity{};
-        LetThePoliceBack();
-        if (g_clock_stopped) game::StopClock(false);
-        g_clock_stopped = false;
-        if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
-        g_weather_told = g_weather = -1;
-        if (g_wetness_told > 0.0f) game::SetWetness(-1.0f);
-        g_wetness = 0.0f;
-        g_wetness_told = -1.0f;
-      },
-      script_tick::kLeavingWaitMs, &ignored);
+  const auto give_back = [] {
+    game::TimeScale(1.0f);
+    g_told_speed = kSpeedNotTold;
+    GiveTheStepBack();
+    if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
+    g_player_hidden = false;
+    g_hidden_ped = natives::Entity{};
+    LetThePoliceBack();
+    if (g_clock_stopped) game::StopClock(false);
+    g_clock_stopped = false;
+    if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
+    g_weather_told = g_weather = -1;
+    if (g_wetness_told > 0.0f) game::SetWetness(-1.0f);
+    g_wetness = 0.0f;
+    g_wetness_told = -1.0f;
+  };
+  // Later, should the scripts run again before the plugin is out (plugin_main.cpp looks once more at the end).
+  if (!script_tick::Run(give_back, script_tick::kLeavingWaitMs, &ignored)) script_tick::Post(give_back);
   fly::SetTick(nullptr);
   FilmLock lock(g_mutex);
   if (g_doc) g_doc->Stop();

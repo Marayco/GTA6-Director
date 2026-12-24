@@ -1,6 +1,8 @@
 #include "core/left_behind.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "core/protocol.h"
 
@@ -20,16 +22,27 @@ std::string LeftText(const std::vector<LeftEntity>& left) {
   return out;
 }
 
+namespace {
+
+// The next line of `text` in words, taken off it; none for one that cannot be read.
+std::vector<std::string> NextLine(std::string_view* text) {
+  const size_t end = text->find('\n');
+  std::string_view line = text->substr(0, end);
+  *text = end == std::string_view::npos ? std::string_view() : text->substr(end + 1);
+  if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+  std::vector<std::string> words;
+  std::string error;
+  if (!protocol::Tokenize(line, &words, &error)) words.clear();
+  return words;
+}
+
+}  // namespace
+
 std::vector<LeftEntity> ReadLeftText(std::string_view text) {
   std::vector<LeftEntity> out;
   while (!text.empty()) {
-    const size_t end = text.find('\n');
-    std::string_view line = text.substr(0, end);
-    text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    std::vector<std::string> words;
-    std::string error;
-    if (!protocol::Tokenize(line, &words, &error) || words.size() != 4) continue;
+    const std::vector<std::string> words = NextLine(&text);
+    if (words.size() != 4) continue;
     LeftEntity one;
     if (words[0] == "vehicle") one.vehicle = true;
     else if (words[0] == "object") one.object = true;
@@ -37,6 +50,54 @@ std::vector<LeftEntity> ReadLeftText(std::string_view text) {
     if (!protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) || !protocol::ParseU64(words[3], &one.model)) continue;
     if ((one.a == 0 && one.b == 0) || one.model == 0) continue;
     out.push_back(one);
+  }
+  return out;
+}
+
+std::string LeftGameText(const LeftGame& left) {
+  std::string out;
+  char line[120];
+  for (const LeftCamera& camera : left.cameras) {
+    std::snprintf(line, sizeof(line), "camera %d %.3f %.3f %.3f\n", camera.handle, camera.at[0], camera.at[1], camera.at[2]);
+    out += line;
+  }
+  if (left.speed) out += "speed\n";
+  if (left.clock) out += "clock\n";
+  if (left.weather) out += "weather " + std::to_string(left.weather_before) + "\n";
+  if (left.wet) out += "wet\n";
+  if (left.hidden) out += "hidden\n";
+  if (left.wanted_cap >= 0) out += "police " + std::to_string(left.wanted_cap) + "\n";
+  return out;
+}
+
+LeftGame ReadLeftGame(std::string_view text) {
+  LeftGame out;
+  while (!text.empty()) {
+    const std::vector<std::string> words = NextLine(&text);
+    uint64_t number = 0;
+    if (words.size() == 1) {
+      if (words[0] == "speed") out.speed = true;
+      if (words[0] == "clock") out.clock = true;
+      if (words[0] == "wet") out.wet = true;
+      if (words[0] == "hidden") out.hidden = true;
+      continue;
+    }
+    if (words.size() < 2 || !protocol::ParseU64(words[1], &number)) continue;
+    if (words[0] == "weather" && words.size() == 2 && number <= 0xFFFFFFFF && !out.weather) {
+      out.weather = true;
+      out.weather_before = static_cast<uint32_t>(number);
+    }
+    if (words[0] == "police" && words.size() == 2 && number <= 5 && out.wanted_cap < 0) out.wanted_cap = static_cast<int>(number);
+    if (words[0] != "camera" || words.size() != 5 || number > 0x7FFFFFFF) continue;
+    LeftCamera camera;
+    camera.handle = static_cast<int>(number);
+    bool read = true;
+    for (int i = 0; i < 3; ++i) {
+      char* end = nullptr;
+      camera.at[i] = std::strtof(words[2 + i].c_str(), &end);
+      read = read && end != words[2 + i].c_str() && *end == '\0' && std::isfinite(camera.at[i]);
+    }
+    if (read) out.cameras.push_back(camera);
   }
   return out;
 }
