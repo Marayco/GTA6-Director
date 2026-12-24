@@ -1,5 +1,6 @@
 #include "smoke.hlsli"
 
+// From "Hash without Sine" by Dave Hoskins (MIT, see THIRD_PARTY_NOTICES.md).
 float hash2(float2 p) {
   float3 h = frac(p.xyx * 0.1031);
   h += dot(h, h.yzx + 33.33);

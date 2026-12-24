@@ -11,6 +11,7 @@ float3 picture(float2 uv, uint pick) {
   else c = t0.SampleLevel(s0,uv,0).rgb;
   return c;
 }
+// From "Hash without Sine" by Dave Hoskins (MIT, see THIRD_PARTY_NOTICES.md).
 float speck(float2 p, float seed) {
   float3 p3 = frac(float3(p.xyx) * 0.1031 + seed * 0.0137);
   p3 += dot(p3, p3.yzx + 33.33);

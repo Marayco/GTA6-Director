@@ -215,7 +215,8 @@ void MatchLight(const View& whole_view, const Picture16& whole, const View& part
 
 float Frac(float x) { return x - std::floor(x); }
 
-// The grade pass's speck (src/shaders/grade.ps.hlsl): the same arithmetic, in floats.
+// The grade pass's speck (src/shaders/grade.ps.hlsl): the same arithmetic, in floats. From "Hash
+// without Sine" by Dave Hoskins (MIT, see THIRD_PARTY_NOTICES.md).
 float Speck(float px, float py, float seed) {
   float p3[3] = {Frac(px * 0.1031f + seed * 0.0137f), Frac(py * 0.1031f + seed * 0.0137f), Frac(px * 0.1031f + seed * 0.0137f)};
   const float yzx[3] = {p3[1] + 33.33f, p3[2] + 33.33f, p3[0] + 33.33f};

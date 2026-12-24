@@ -1,28 +1,85 @@
 # Third-party notices
 
-GTA6 Director includes, builds against or was written with the help of the following. Each keeps its own licence.
+GTA6 Director's own code is under the [MIT licence](LICENSE). The parts below come from other projects, or follow their work, and keep their own licences. The full licence texts are at the end.
 
-| Software | Where | Licence |
+The names, ids and pictures that come from the game itself belong to Take-Two Interactive and are not covered by the MIT licence. This repository contains no game files. Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive.
+
+| Project | What is used | Licence |
 |---|---|---|
-| Dear ImGui 1.88, by Omar Cornut and contributors | `third_party/imgui` | MIT, see `third_party/imgui/LICENSE.txt` |
-| KinHook | not in this repository; built from its own checkout (`local.json`, `kinhookRoot`) | its own |
-| Kerosene, by ACDevkit and the Kerosene contributors (https://github.com/ACDevkit/Kerosene, commit ba9169a) | `data/peds.txt` is its list of ped models, with a header of ours. Its research is also where the model key (`src/core/model_key.h`), the search for the script thread's slot (`src/plugin/spawn.cpp`) and the reading of the game's camera come from; that code is written anew here. The routines that put a ped in one of its model's looks, their places in build 1.0.2.1, their first bytes and the timing of the wait (`src/plugin/looks.cpp`, `src/core/look_wait.h`) are from its `src/looks.cpp`, which names the Protagonist Swap Mod and a pull request by dschmidt10 as its sources; the kinds of weather (`src/core/weather_kinds.h`) are from its `src/weather_types.inc`. `data/scenarios.txt` is its list of scenario animations (`src/animations_data.inc`), with a header of ours, and playing them by the scenario natives (`src/plugin/scenes.cpp`) is the way its `src/animations.cpp` found; `data/duos.txt` pairs scenes of that list by their hashes (the pairing, the distances and the names are ours). `data/vehicles.txt` is made from its `data/vehicles.txt` (the game's 327 vehicle models in its own categories, and the presets of the versions), with the models' sizes added from the game and a header of ours; that a version is a preset put on a new vehicle, and the three presets left out, are from its `research/vehicles/NOTES.md`, which names letilav0/VISE for the preset natives; the vehicle's creation block (`src/plugin/spawn.cpp`) is ViceHook's `spawnVehicle` as its `src/vehicles.cpp` uses it. `data/weapons.txt` is made from its `src/weapons_default.inc` (the game's weapon names by hash), with the kinds asked of the game and a header of ours; the cells of the native that gives an item (`spawn::AskItem`) follow its `src/spawn.cpp`. That the game draws a light where a script asks for one in every frame, and what its intensity means (`src/plugin/lights.cpp`), is from its `research/sandbox/NOTES.md`. Holding back the city's people and traffic (`src/plugin/population.cpp`: the density natives each frame, and a sweep each second that deletes the ambient people and vehicles near, sparing population type 7 and the player's last vehicle) is the way its `src/world.cpp` "Density None" does it, and asking `IS_PED_HUMAN` and `IS_PED_DEAD_OR_DYING` of a ped follows its `src/peds.cpp`. The slots of a vehicle's look (`src/core/vehicle_parts.cpp`) are the slot lines of its `data/vehicle_parts.txt`, less its Performance and most of its Advanced group; reading a slot, fitting and taking off an item (`src/plugin/vehicles.cpp`), the list of items on a vehicle and the slot of an item (`src/plugin/game.cpp`) are called as its `src/vehcustom.cpp`, `src/vehshop.cpp` and `src/vehpresets.cpp` call them. `data/vehicle_parts.txt` is the P lines of its `data/vehicle_parts.txt` (the game's English names of vehicle parts), with a header of ours; what the game's mod shop offers a vehicle (`src/plugin/mod_shop.cpp`: the vehicle's record from its reference, its ECS handle, the game's lists of its slots and of a slot's parts and the free for them, their places in build 1.0.2.1) is read the way its `src/vehmods.cpp` and `src/vehshop.cpp` read it, which name Gamen0ut's pull request #133 and issue #128 by fraustiz as their source, and a paint's colour is asked of the game as its `src/vehmods.cpp` asks it; a colour said in words (`src/core/vehicle_shop.cpp` ColourWords) follows its `colourWords`. Asking `IS_PED_JUMPING` of a ped and giving one `TASK_JUMP` (`src/plugin/game.cpp`) follow its `src/player.cpp`, `src/npc.cpp` and `src/animals.cpp`; asking the water's height under a place (`game::Water`: the two heights it is asked at and the heights taken) is its `src/teleport.cpp` `waterAt`, and asking `IS_ENTITY_IN_WATER` of a vehicle follows its `src/vehicles.cpp`; `data/places.txt` holds its `data/locations.txt` (the named places, by region, district and category), with a header and the director's presets of ours; a trip to a place (`src/plugin/travel.cpp`) lands the way its `src/teleport.cpp` does (the ground asked from above until it stands still, the water over it), and the police kept off the character while the camera is on are its Never Wanted (`src/player.cpp`: the cap of stars at 0, stars cleared, the cap back after). `data/wardrobe.txt`, what a C Actor can wear, is made by `tools/gen_wardrobe_data.py` from its wardrobe data (commit b18f3ea): the game's clothing and cosmetic catalog as its `src/wardrobe_catalog.inc` holds it (with its audit's names, genders and themes), and the NPC kits' pieces, the items that hold their looks and the ped models whose kits make them known to the game, from its `tools/re/wardrobe_audit`, regrouped there by garment. The categories' places on the body and the MetaPed categories each takes the place of are its `src/wardrobe.cpp` `kPlaces` and `kParts`, copied into the generator (`PLACES`, `PARTS`) and carried in the C lines of `data/wardrobe.txt`. The lists of the game's MetaPed categories that are the person's body, covering clothes or hair, and the test of a body under a ped's clothes (`src/core/wardrobe_data.cpp`), are its `src/metaped.cpp` category tables and `hasBody`, and that a hairstyle takes the place of the hair and facial hair of the beard is its `src/wardrobe.cpp` `coveredBy`; that code is written anew here. Dressing a ped piece by piece (`src/plugin/wardrobe.cpp`: building a piece's key, bringing in the kit that makes NPC gear known, asking for its files, the native that puts it on and the routine that takes it off, taking off the categories it covers, reading what a ped wears, building its look again as a whole; their places in build 1.0.2.1 and their first bytes) is the way its `src/metaped.cpp`, `src/wardrobe.cpp`, `src/wearlook.cpp` and `research/wardrobe/NOTES.md` found, which name arcalone's issue #13, nvianin's issue #1 and pull request #159 as their sources; that code is written anew here | MIT, Copyright (c) 2026 ACDevkit and the Kerosene contributors; its licence is below |
-| ViceHook (https://github.com/0x000NULL/vicehook) | no file of it is here. The way natives are bound by their own ids (`src/plugin/natives.cpp`), the place on the script thread (`src/plugin/script_tick.cpp`) and the sequence that makes a ped (`src/plugin/spawn.cpp`) follow its documentation; that code is written anew here | MIT |
-| GTA VI Landmarks Data, by gtadb.org and contributors (https://map.gtadb.org) | the positions of the named places in `data/places.txt`, as Kerosene reformatted them | CC BY 4.0 |
-| The native ids | the 64-bit ids and names of the game's script natives, as Kerosene and ViceHook publish them | with those projects |
+| [Kerosene](https://github.com/ACDevkit/Kerosene), by ACDevkit and the Kerosene contributors | Data lists and adapted code, [listed below](#from-kerosene) | MIT |
+| [ViceHook](https://github.com/0x000NULL/vicehook), by Ethan Aldrich | Adapted code, [listed below](#from-vicehook) | MIT |
+| GTA VI NativeDB, by ScriptHook VI (`github.com/modpapi/scripthook-vi`, no longer online) | The ids and names of the game's script natives, taken from ViceHook and Kerosene. Only the ones used here, written as C++ constants | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [GTA VI Landmarks Data](https://map.gtadb.org), by gtadb.org and contributors | The positions of the named places in `data/places.txt`, as Kerosene reformatted them, with five presets added here | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [gta-vi-data-dumps](https://github.com/DurtyFree/gta-vi-data-dumps), by DurtyFree | The names of the game's animation dictionaries, used to make `data/performances.txt`. Clip names, lengths and travel were read from the running game | None declared. Its README says it is free to build on |
+| [Hash without Sine](https://www.shadertoy.com/view/4djSRW), by Dave Hoskins | The noise function in `src/shaders/grade.ps.hlsl`, `src/shaders/smoke.ps.hlsl` and `src/core/render_samples.cpp` | MIT |
+| [Dear ImGui](https://github.com/ocornut/imgui) 1.88, by Omar Cornut and contributors | `third_party/imgui`. `imconfig.h`, `backends/imgui_impl_win32.h` and `backends/imgui_impl_dx11.cpp` are changed. The gamepad settings in `imgui_impl_win32.h` come from [IHHook](https://github.com/TinManTex/IHHook) by TinManTex (MIT) | MIT, see `third_party/imgui/LICENSE.txt` |
+| [KinHook](https://github.com/Marayco/KinHook) | Not in this repository. The build links it into the plugin | MIT |
+| [Zydis and Zycore](https://github.com/zyantific/zydis), by Florian Bernd and Joel Höner | Not in this repository. They are part of KinHook, so they are in the built plugin | MIT |
+| [BF6 Director](https://github.com/Marayco/BF6-Director) | My earlier project. The editor, timeline, camera paths and film files started there | MIT |
+| MurmurHash3, by Austin Appleby | The method in `src/core/model_key.cpp` | Public domain |
 
-BF6 Director, the sibling project, is where the editor, the timeline, camera paths and film files come from.
+## From Kerosene
 
-Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive. This repository contains no game files.
+Data in this repository made from Kerosene's lists, with a header added:
 
-## Kerosene's licence
+| File here | From Kerosene |
+|---|---|
+| `data/peds.txt` | Its list of ped models. Kerosene credits the ViceViewerVI / OpenVI-CE name list (MIT) for model names |
+| `data/scenarios.txt`, `data/duos.txt` | `src/animations_data.inc`. The pairing, distances and names in `duos.txt` were made here |
+| `data/vehicles.txt` | `data/vehicles.txt`, with the models' sizes read from the game. Its notes on vehicle versions credit letilav0/VISE |
+| `data/vehicle_parts.txt`, `src/core/vehicle_parts.cpp` | `data/vehicle_parts.txt` |
+| `data/weapons.txt` | `src/weapons_default.inc` |
+| `data/places.txt` | `data/locations.txt` |
+| `data/wardrobe.txt`, `tools/gen_wardrobe_data.py` | `src/wardrobe_catalog.inc`, `src/wardrobe.cpp` and `tools/re/wardrobe_audit` (commit b18f3ea) |
+| `src/core/hand_props.cpp` | Object names from `data/objects.txt` |
+| `src/core/weather_kinds.h` | `src/weather_types.inc` |
 
-The files above that are made from Kerosene (`data/peds.txt`, `data/scenarios.txt`, `data/vehicles.txt`, `data/weapons.txt`, `data/vehicle_parts.txt`, `data/places.txt`, `data/wardrobe.txt`) and the plugin that carries them come with its licence, as its `LICENSE` file has it:
+Code adapted from Kerosene, or written after its research for game build 1.0.2.1:
+
+| File here | From Kerosene |
+|---|---|
+| `src/plugin/spawn.cpp` | `src/spawn.cpp`, `src/vehicles.cpp` |
+| `src/plugin/looks.cpp`, `src/core/look_wait.h` | `src/looks.cpp`, which credits the Protagonist Swap Mod and dschmidt10 |
+| `src/plugin/wardrobe.cpp`, `src/core/wardrobe_data.cpp`, `src/core/dress.*` | `src/metaped.cpp`, `src/wardrobe.cpp`, `src/wearlook.cpp`, which credit arcalone and nvianin |
+| `src/plugin/heat.cpp` | `src/heat_scan.h`, by Gamen0ut |
+| `src/plugin/wheel_feed.cpp`, `src/plugin/steering.cpp` | `drivetrain_wheelread.h`, `drivetrain_car.cpp` |
+| `src/plugin/vehicles.cpp` | `src/vehcustom.cpp`, `src/vehshop.cpp`, `src/vehpresets.cpp`, `src/sandbox.cpp`, and the exhaust look-up in `drivetrain_tuning.h` by Daniel210191 |
+| `src/plugin/mod_shop.cpp`, `src/core/vehicle_shop.cpp` | `src/vehmods.cpp`, `src/vehshop.cpp`, which credit Gamen0ut and fraustiz |
+| `src/plugin/bones.cpp` | `src/bodyshape.cpp`. The bone look-up is by KLVS and Z-ROX, by way of the Modmee Character Editor by Modmee |
+| `src/plugin/arms.*` | `src/weapons.cpp` |
+| `src/plugin/walker.cpp`, `src/core/game_walk.h` | `src/player.cpp` |
+| `src/plugin/game.cpp` | `src/game.cpp`, `src/engine_vicehook.cpp`, `src/player.cpp`, `src/npc.cpp`, `src/animals.cpp`, `src/peds.cpp`, `src/teleport.cpp`, `src/world.cpp`, `src/vehicles.cpp` |
+| `src/plugin/director.cpp` | The combat style in `src/engine_vicehook.cpp`, attaching in `src/spooner.cpp`, and Never Wanted in `src/player.cpp` |
+| `src/plugin/population.cpp` | "Density None" in `src/world.cpp` |
+| `src/plugin/scenes.cpp` | `src/animations.cpp` |
+| `src/plugin/travel.cpp` | `src/teleport.cpp` |
+| `src/plugin/lights.cpp` | `research/sandbox/NOTES.md` |
+| `src/core/model_key.*` | `src/util.cpp` |
+
+## From ViceHook
+
+| File here | From ViceHook |
+|---|---|
+| `src/plugin/natives.cpp` | The search for a native's handler in `src/core.cpp` |
+| `src/plugin/script_tick.cpp` | The place on the script thread in `src/core.cpp` |
+| `src/plugin/spawn.cpp` | The steps that make a ped or a vehicle, from its documentation |
+
+## Licence texts
+
+Kerosene, ViceHook, Hash without Sine, IHHook, KinHook and Zydis use the MIT licence with these copyright lines:
+
+```
+Copyright (c) 2026 ACDevkit and the Kerosene contributors (https://github.com/ACDevkit/Kerosene, https://kerosene.gg)
+Copyright (c) 2026 Ethan Aldrich
+Copyright (c) 2014 David Hoskins
+Copyright (c) 2019 TinManTex
+Copyright (c) 2026 Marayco
+Copyright (c) 2014-2024 Florian Bernd
+Copyright (c) 2014-2024 Joel Höner
+```
 
 ```
 MIT License
-
-Copyright (c) 2026 ACDevkit and the Kerosene contributors (https://github.com/ACDevkit/Kerosene, https://kerosene.gg)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
