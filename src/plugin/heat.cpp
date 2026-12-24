@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/guarded_work.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 
@@ -162,10 +163,13 @@ void ClearAsync() {
   if (g_stop.load(std::memory_order_acquire) || g_running.load(std::memory_order_acquire)) return;
   if (g_worker.joinable()) g_worker.join();
   g_running.store(true, std::memory_order_release);
-  g_worker = std::thread([] {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    RunClear();
+  const bool runs = RunWork([] {
+    g_worker = std::thread([] {
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      RunClear();
+    });
   });
+  if (!runs) g_running.store(false, std::memory_order_release);
 }
 
 uint64_t ClearedSerial() { return g_cleared_serial.load(std::memory_order_acquire); }

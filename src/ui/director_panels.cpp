@@ -3433,8 +3433,12 @@ void DirectorUi::DrawTimeline() {
         break;
       }
     }
+    // A film of hours: the last of them until its labels have room too.
+    while (step < shot.length / 2 && static_cast<float>(step) * per_frame < px(64)) step *= 2;
     const int minor = step % 4 == 0 && static_cast<float>(step / 4) * per_frame >= px(7) ? step / 4 : step % 2 == 0 ? step / 2 : step;
-    for (int frame = 0; frame < shot.length; frame += std::max(1, minor)) {
+    // Counted past an int's end: the last mark of the longest film there is has another after it.
+    for (int64_t mark = 0; mark < shot.length; mark += std::max(1, minor)) {
+      const int frame = static_cast<int>(mark);
       const bool major = frame % step == 0;
       const float tx = frame_x(frame);
       VLine(list, tx, body_top + ruler - (major ? px(9) : px(4)), body_top + ruler, major ? color::kLineStrong : color::kLine);

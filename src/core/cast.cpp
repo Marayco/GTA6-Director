@@ -37,6 +37,21 @@ CastWrite CastFor(bool want, bool drawn, bool hid) {
   return hid ? CastWrite::Draw : CastWrite::None;
 }
 
+NotMade AfterNotMade(const PersonNotMade& failed, const std::string& kit, uint64_t film, uint64_t now_ms) {
+  if (failed.times <= 0 || failed.film != film || failed.kit != kit) return NotMade::kAsk;
+  if (failed.times >= kPersonAsks) return NotMade::kGivenUp;
+  return now_ms - failed.at_ms < kPersonAskAgainMs ? NotMade::kLater : NotMade::kAsk;
+}
+
+PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, uint64_t film, uint64_t now_ms) {
+  PersonNotMade now;
+  now.kit = kit;
+  now.film = film;
+  now.at_ms = now_ms;
+  now.times = before.film == film && before.kit == kit ? before.times + 1 : 1;
+  return now;
+}
+
 ShowingAgain ShowAgain(const std::vector<uint64_t>& hidden, const std::vector<uint64_t>& listed, bool whole,
                        const std::vector<uint64_t>& stay) {
   const auto holds = [](const std::vector<uint64_t>& list, uint64_t one) {

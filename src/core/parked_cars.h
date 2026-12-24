@@ -1,0 +1,84 @@
+#pragma once
+
+// Which of the parked cars around are cleared away (World > Parked cars, plugin/population.cpp).
+//
+// Only what the street put there, and each only once. A car the person's character has sat in is the character's to the
+// game, which makes it again some seconds after it is deleted, with another handle: three such deletes in a row were the
+// last thing before the game hung. So those are remembered and left alone, and any other car
+// that comes back where it was taken from is taken for one of them and stays.
+//
+// Nothing here asks the game: plugin/population.cpp reads the cars, plugin/vehicles.cpp what the character sat in.
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace gta6d {
+
+// The vehicles the person's character has sat in. The game may make one again with a new handle at its place, so its
+// model and where it was last seen are kept too.
+class CarsSatIn {
+ public:
+  // `a` and `b`: the game's two cells for it, both 0 for a car that is known by its model and place alone. One noted
+  // before is the same car, seen somewhere else now.
+  void Note(uint64_t a, uint64_t b, uint64_t model, const float place[3]);
+  bool Has(uint64_t a, uint64_t b, uint64_t model, const float place[3]) const;
+  size_t size() const { return cars_.size(); }
+
+ private:
+  struct Car {
+    uint64_t a = 0, b = 0, model = 0;
+    float place[3] = {};
+  };
+  std::vector<Car> cars_;   // the oldest first
+};
+
+// An empty-looking car near the person or the camera, as the sweep reads it.
+struct ParkedCar {
+  uint64_t model = 0;       // 0: the game did not say
+  float place[3] = {};      // metres
+  uint32_t population = 0;  // how the game counts it: 4 to 6 the street's own, 7 a mission's, 8 the character's and a script's
+  bool someone = false;     // somebody sits in it
+  bool belongs = false;     // a boat, an aircraft, a train or a trailer: it belongs to the place
+  bool sat_in = false;      // the person's character has sat in it (CarsSatIn)
+  float under = 0;          // how far it is under the lower of the character and the camera, metres
+};
+
+enum class ParkedStays {
+  kGoes,           // it is taken out now
+  kNotTheStreets,
+  kOccupied,
+  kBelongs,
+  kSatIn,
+  kFarUnder,       // where the director hides a car the game keeps
+  kCameBack,       // one like it was taken from this very place before
+  kEnough,         // as many went in this sweep as go in one: its turn comes
+};
+
+// The sweeps' memory of what they took.
+class ParkedCars {
+ public:
+  void BeginSweep();
+  // What becomes of this car. One that goes is remembered as taken from its place.
+  ParkedStays Ask(const ParkedCar& car);
+  // How many of those taken came back and were left there since.
+  int came_back() const { return came_back_; }
+
+ private:
+  struct Gone {
+    uint64_t model = 0;
+    float place[3] = {};
+    uint64_t sweep = 0;
+    bool back = false;
+  };
+  std::vector<Gone> gone_;
+  uint64_t sweep_ = 0;
+  int taken_ = 0;       // in this sweep
+  int came_back_ = 0;
+};
+
+// As many go in one sweep: a full car park is empty some seconds later, and the game is never asked to take out all of it
+// in one frame.
+inline constexpr int kParkedASweep = 12;
+
+}  // namespace gta6d

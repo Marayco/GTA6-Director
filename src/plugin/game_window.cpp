@@ -11,6 +11,7 @@
 #include <mutex>
 #include <thread>
 
+#include "core/guarded_work.h"
 #include "plugin/log.h"
 #include "plugin/native_cursor.h"
 #include "plugin/overlay.h"
@@ -162,6 +163,9 @@ void Run() {
   SizeSettle settle;
   DWORD sized_at = 0;
   PixelRect before{};   // where the window was before it filled its screen
+  char why[kWhyRoom] = "";
+  // Ended by a lack of memory it goes on where it was: the window has its bar back only when this thread ends.
+  while (!RunWork([&] {
   for (;;) {
     Wish wish;
     {
@@ -321,6 +325,10 @@ void Run() {
     state.age_ms = 0;
     g_state = state;
   }
+  }, why)) {
+    log::Line("window: %s; it goes on", why);
+    Sleep(250);
+  }
   restore_caption();
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -336,9 +344,9 @@ bool Start(std::unique_lock<std::mutex>& lock) {
   if (g_stopped) return false;
   if (!g_thread.joinable()) {
     g_done.store(false, std::memory_order_release);
-    g_thread = std::thread(Run);
+    RunWork([] { g_thread = std::thread(Run); });   // not made: tried again when the next thing is asked
   }
-  return true;
+  return g_thread.joinable();
 }
 
 void Ask(const std::function<void(Wish&)>& change) {
@@ -452,7 +460,10 @@ bool Shutdown() {
   }
   g_wake.notify_all();
   if (!g_thread.joinable()) return true;
-  for (int i = 0; i < 300 && !g_done.load(std::memory_order_acquire); ++i) Sleep(10);
+  // The thread waits on the game's window while it places it, and that one stands for seconds when the game does. Not
+  // waited for, the plugin would stay in the game for good.
+  const ULONGLONG deadline = GetTickCount64() + 15000;
+  while (!g_done.load(std::memory_order_acquire) && GetTickCount64() < deadline) Sleep(10);
   if (!g_done.load(std::memory_order_acquire)) {
     log::Line("window: the thread did not end in time");
     g_thread.detach();

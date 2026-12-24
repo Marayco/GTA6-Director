@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/game_build.h"
+#include "core/protocol.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/vehicles.h"
@@ -48,6 +49,8 @@
 #include "plugin/record.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
+#include "ui/files.h"
+#include "plugin/spawn.h"
 
 namespace {
 
@@ -85,6 +88,27 @@ DWORD WINAPI WatchLeaving(LPVOID) {
 
 void Leaving(const char* step) { g_leaving.store(step, std::memory_order_release); }
 
+// This copy stays for the rest of the game, without a pipe: what it could not take out, beside its own file, for gta6d.
+void SayItStays(const std::string& what) {
+  wchar_t path[MAX_PATH * 2]{};
+  const DWORD n = GetModuleFileNameW(g_self, path, static_cast<DWORD>(std::size(path)));
+  if (n == 0 || n >= std::size(path)) return;
+  const HANDLE file = CreateFileW((std::wstring(path, n) + gta6d::protocol::kStaysSuffix).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                  nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  WriteFile(file, what.data(), static_cast<DWORD>(what.size()), &written, nullptr);
+  CloseHandle(file);
+}
+
+// The offline loop test makes a start as slow as one with little memory free (up to 22 s, seen), in its stand-in only.
+DWORD ForeignStartDelay() {
+  wchar_t value[8]{};
+  const DWORD n = GetEnvironmentVariableW(L"GTA6D_START_DELAY_MS", value, 8);
+  const unsigned long ms = n > 0 && n < 8 ? wcstoul(value, nullptr, 10) : 0;
+  return ms < 30000 ? ms : 30000;
+}
+
 void StartWatchingTheWayOut() {
   g_left = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (g_left) g_leaving_watch = CreateThread(nullptr, 0, &WatchLeaving, nullptr, 0, nullptr);
@@ -102,6 +126,9 @@ void StopWatchingTheWayOut() {
     g_left = nullptr;
   }
 }
+
+// How long the way out waits, at most, for the people and vehicles the game is still making (spawn::LeaveNow).
+constexpr uint32_t kLastOnesWaitMs = 4000;
 
 // The game's own camera, every frame: its unit of rotation is learned from it.
 void LearnStep(float) { gta6d::game::LearnCameraUnits(); }
@@ -133,6 +160,7 @@ DWORD WINAPI Worker(LPVOID) {
       FreeLibraryAndExitThread(g_self, 0);
     }
     log::Line("loaded %s in foreign host %s: probe commands only", kPluginVersion, context.exe.name.c_str());
+    Sleep(ForeignStartDelay());
   } else {
     log::Line("loaded %s in %s: game %s, build %s, base 0x%llX", kPluginVersion, context.exe.name.c_str(),
               context.game.name.c_str(), context.build->version, static_cast<unsigned long long>(context.game.base));
@@ -175,7 +203,16 @@ DWORD WINAPI Worker(LPVOID) {
   // Everything comes out before the code it calls into is unmapped. If something will not come out
   // cleanly, this copy stays mapped (and idle) for the rest of the process's life.
   StartWatchingTheWayOut();
-  bool clean = true;
+  script_tick::BeginLeaving();
+  std::string stays;   // what would not come out
+  const auto out = [&stays](bool clean, const char* what) {
+    if (!clean) stays += (stays.empty() ? "" : ", ") + std::string(what);
+  };
+  // The folder picker before all else: its thread runs in this code, and unmapped from under it, or waited for by the
+  // editor's own end while Windows unmaps this, it stopped the game for good. Closed while the flight is still on, which
+  // it gives the keys and the mouse back to.
+  Leaving("the folder picker");
+  out(ui::CloseFolderPicker(5000), "the folder window");
   // The free camera first: the flight ends, the game has its camera, its input and its cursor back,
   // and the editor is down.
   Leaving("the free camera");
@@ -194,21 +231,24 @@ DWORD WINAPI Worker(LPVOID) {
     wardrobe::Shutdown();
     Leaving("the cast");
     std::vector<LeftEntity> left;
+    // What the game is still making has nobody to go to from here on: it came after the cast had gone, and stood there.
+    spawn::TakeNoMore();
     actors::RemoveAllNow(&left);
     vehicles::RemoveAllNow(&left);
     props::RemoveAllNow(&left);
+    spawn::LeaveNow(&left, kLastOnesWaitMs);
     director::LeaveBehind(left);
   }
   Leaving("the notices' watch");
   notices::Shutdown();
   Leaving("the window's thread");
-  clean = game_window::Shutdown() && clean;
+  out(game_window::Shutdown(), "the game's window");
   Leaving("the editor's drawing");
-  clean = overlay::Shutdown() && clean;
+  out(overlay::Shutdown(), "the editor's drawing");
   Leaving("the game's input");
-  clean = game_input::Shutdown() && clean;
+  out(game_input::Shutdown(), "the game's input");
   Leaving("the upscaler's call");
-  clean = upscale_tap::Remove() && clean;
+  out(upscale_tap::Remove(), "the upscaler's call");
   if (game) {
     Leaving("the script camera");
     std::string error;
@@ -221,15 +261,16 @@ DWORD WINAPI Worker(LPVOID) {
         },
         3000, &error);
     Leaving("the script gate");
-    clean = script_gate::Remove() && clean;
+    out(script_gate::Remove(), "the script gate");
     Leaving("the script tick");
-    clean = wheel_feed::Stop() && clean;
-    clean = script_tick::Remove() && clean;
+    out(wheel_feed::Stop(), "the wheels' feed");
+    out(script_tick::Remove(), "the game's script function");
   }
   StopWatchingTheWayOut();
-  if (!clean) {
-    log::Line("a probe could not be removed: staying mapped, no longer serving");
+  if (!stays.empty()) {
+    log::Line("not taken out cleanly: %s: staying mapped, no longer serving", stays.c_str());
     log::Close();
+    SayItStays(stays);
     ExitThread(0);
   }
   log::Line(served ? "unloading on request" : "unloading: command pipe unavailable");

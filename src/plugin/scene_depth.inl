@@ -23,7 +23,7 @@ std::atomic<uint64_t> measure_after{0};
 std::string reason = "No compatible scene depth. Wait for gameplay.";
 
 bool Wanted() {
-  return enabled.load() && ((requested.load() && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
+  return enabled.load() && !g_broken.load() && ((requested.load() && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
 }
 
 using BarriersFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList7*, UINT, const D3D12_BARRIER_GROUP*);

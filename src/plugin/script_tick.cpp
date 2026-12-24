@@ -7,11 +7,14 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "core/guarded_call.h"
+#include "core/leaving_wait.h"
 #include "core/thread_choice.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_image.h"
@@ -40,6 +43,9 @@ std::atomic<bool> g_gone{true};         // the handler starts with its own bytes
 std::atomic<int> g_inside{0};
 std::atomic<bool> g_ticking{false};
 std::atomic<uint64_t> g_stood_in{0};
+std::atomic<uint32_t> g_faults{0};
+std::atomic<bool> g_leaving{false};      // the plugin is on its way out (BeginLeaving)
+std::atomic<uint32_t> g_stood_ms{0};     // waited since then for scripts that did not run (core/leaving_wait.h)
 
 // Owned by the tick (one at a time, g_ticking).
 int64_t g_last_frame = -1;
@@ -66,6 +72,7 @@ std::atomic<int64_t> g_last_tick_count{0};
 struct Step {
   void (*step)(float);
   const char* name;
+  PartFaults faults;
 };
 std::vector<Step> g_steps;
 std::mutex g_costs_mutex;
@@ -183,6 +190,14 @@ bool Elected(int64_t frame, int64_t thread) {
   return g_chosen == thread;
 }
 
+// A bug of the plugin's own, caught: the game goes on, and so does the rest of the frame.
+void NoteFault(const char* what, uint32_t fault) {
+  g_faults.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lock(g_state_mutex);
+  g_state.last_fault = fault;
+  if (g_state.faults++ < 16) log::Line("tick: %s faulted (0x%08X)", what, fault);
+}
+
 void RunJobs() {
   std::vector<std::function<void()>> jobs;
   {
@@ -192,7 +207,9 @@ void RunJobs() {
   if (jobs.empty()) return;
   {
     Timed timed("jobs posted by other threads");
-    for (auto& job : jobs) job();
+    for (auto& job : jobs) {
+      if (const uint32_t fault = Guarded(job)) NoteFault("a job", fault);
+    }
   }
   {
     std::lock_guard<std::mutex> lock(g_state_mutex);
@@ -253,11 +270,17 @@ void Tick() {
   g_tick_thread.store(GetCurrentThreadId());
   {
     Timed whole("the whole tick");
-    for (const Step& step : g_steps) {
+    // Each on its own: one that faults takes neither the others nor the jobs with it, or nothing could be saved or
+    // taken out of the game any more.
+    for (Step& step : g_steps) {
+      if (step.faults.out()) continue;
       Timed timed(step.name);
-      step.step(seconds);
+      const uint32_t fault = Guarded([&] { step.step(seconds); });
+      if (!fault) continue;
+      NoteFault(step.name, fault);
+      if (step.faults.Fault()) log::Line("tick: %s has faulted %d times: left out from now on", step.name, PartFaults::kMost);
     }
-    lights::DrawOnce(frame);
+    if (const uint32_t fault = Guarded([&] { lights::DrawOnce(frame); })) NoteFault("the lights", fault);
     RunJobs();
   }
   g_tick_thread.store(0);
@@ -310,18 +333,14 @@ void OnPlayerPedId(natives::Context* context) {
     if (fault) {
       g_chosen_script = 0;
       g_tick_thread.store(0);
-      std::lock_guard<std::mutex> lock(g_state_mutex);
-      if (g_state.faults++ < 16) log::Line("tick: faulted (0x%08X)", fault);
-      g_state.last_fault = fault;
+      NoteFault("the tick itself", fault);
     }
     g_ticking.store(false);
   }
   g_hook.Original<natives::Handler>()(context);
 }
 
-}  // namespace
-
-bool Install(std::string* error) {
+bool PutIn(std::string* error) {
   if (g_hooked.load()) return true;
   const uintptr_t ped = natives::HandlerOf(kPlayerPedId);
   const uintptr_t frames = natives::HandlerOf(kGetFrameCount);
@@ -354,8 +373,13 @@ bool Install(std::string* error) {
   }
   if (!status) {
     g_gone.store(true);
-    *error = std::string("cannot route PLAYER_PED_ID through the plugin: ") + kinhook::StatusCodeName(status.code) +
-             (status.detail.empty() ? "" : ": " + status.detail);
+    log::Line("tick: cannot route PLAYER_PED_ID through the plugin: %s %s", kinhook::StatusCodeName(status.code), status.detail.c_str());
+    // Its first bytes are not the game's own: somebody else is there.
+    *error = status.code == kinhook::StatusCode::PreimageMismatch || status.code == kinhook::StatusCode::ForeignHookDetected
+                 ? "Another script mod (ViceHook, for one) holds the game's script function, or an earlier copy of Director does. "
+                   "Take the other mod out and restart the game."
+                 : std::string("The game's script function cannot be reached (") + kinhook::StatusCodeName(status.code) +
+                       "). Restart the game, then load Director again.";
     return false;
   }
   // The plugin's own calls skip the detour.
@@ -368,6 +392,17 @@ bool Install(std::string* error) {
   log::Line("tick: on PLAYER_PED_ID at game+0x%llX", static_cast<unsigned long long>(ped - game_image::Get().base));
   return true;
 }
+
+}  // namespace
+
+bool Install(std::string* error) {
+  const bool in = PutIn(error);
+  std::lock_guard<std::mutex> lock(g_state_mutex);
+  g_state.problem = in ? std::string() : *error;
+  return in;
+}
+
+void BeginLeaving() { g_leaving.store(true); }
 
 bool Remove() {
   if (!g_hooked.load()) return true;
@@ -436,12 +471,14 @@ State Get() {
   return state;
 }
 
+uint32_t Faults() { return g_faults.load(std::memory_order_relaxed); }
+
 bool OnThread() {
   const uint32_t thread = g_tick_thread.load();
   return thread != 0 && thread == GetCurrentThreadId();
 }
 
-void AddFrame(void (*step)(float seconds), const char* name) { g_steps.push_back({step, name}); }
+void AddFrame(void (*step)(float seconds), const char* name) { g_steps.push_back({step, name, {}}); }
 
 void Count(const char* name, double ms) {
   std::lock_guard<std::mutex> lock(g_costs_mutex);
@@ -469,30 +506,47 @@ bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* err
     return true;
   }
   if (!g_hooked.load()) {
-    if (error) *error = "the plugin is not on the game's script thread";
+    if (error) {
+      *error = Get().problem;
+      if (error->empty()) *error = "the plugin is not on the game's script thread";
+    }
     return false;
   }
+  const bool leaving = g_leaving.load();
+  if (leaving) timeout_ms = LeavingWait(timeout_ms, g_stood_ms.load());
   struct Wait {
     std::mutex mutex;
     std::condition_variable done_cv;
     bool done = false;
     bool given_up = false;
+    uint32_t fault = 0;
   };
   auto wait = std::make_shared<Wait>();
   // The job runs under the wait's lock: an asker whose time is up while the job runs waits for it to
-  // end (its wait takes the lock again), so what the job writes to is still there.
+  // end (its wait takes the lock again), so what the job writes to is still there. One that faults is over too: its
+  // asker is told, and is not left waiting.
   Post([wait, job] {
+    uint32_t fault = 0;
     {
       std::lock_guard<std::mutex> lock(wait->mutex);
       if (wait->given_up) return;   // its asker has gone: what it would write to may be gone too
-      job();
+      fault = Guarded(job);
+      wait->fault = fault;
       wait->done = true;
     }
     wait->done_cv.notify_all();
+    if (fault) NoteFault("a job", fault);
   });
   std::unique_lock<std::mutex> lock(wait->mutex);
-  if (wait->done_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return wait->done; })) return true;
+  if (wait->done_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return wait->done; })) {
+    if (!wait->fault) return true;
+    char text[96];
+    std::snprintf(text, sizeof(text), "Director ran into an error of its own while doing this (0x%08X)", wait->fault);
+    if (error) *error = text;
+    return false;
+  }
   wait->given_up = true;
+  if (leaving) g_stood_ms.fetch_add(timeout_ms);
   if (error) *error = "the game's scripts did not run in time (loading, paused, or in a menu)";
   return false;
 }

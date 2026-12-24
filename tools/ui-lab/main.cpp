@@ -507,6 +507,7 @@ class LabHost : public ui::Host {
                               0.0f, 0.0f, 1.0f, 1.0f, 1.0f,           // interface, canvas, ground, particles, sky
                               1.0f, 0.0f,                             // sun, night
                               0.0f,                                   // level soldiers: as the director starts
+                              1.0f,                                   // the city's parked cars: there
                               0.0f,                                   // the person's own soldier: hidden, as the director starts
                               14.0f, 1.0f, -1.0f, 0.0f};              // time of day, clock running, game's weather, wet tarmac
     static_assert(sizeof(defaults) / sizeof(defaults[0]) == static_cast<size_t>(ui::Knob::Count), "one default a knob");
@@ -2746,9 +2747,9 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     ExportSettings settings;
     settings.width = 1920;
     settings.height = 1080;
-    settings.folder = "C:\\Users\\me\\Documents\\GTA6 Director\\Videos\\My film";
+    settings.folder = "C:\\Users\\me\\Documents\\GTA6 Director\\Videos";
     std::string said;
-    const char* names[] = {"SC_01_Street", "SC_02_Car", "SC_03_Close_up", "SC_05_Rooftop", "SC_18_Wide"};
+    const char* names[] = {"SC_01_Street", "SC_02_Door", "SC_03_Close_up", "SC_04_Car_park", "SC_05_Rooftop_wide"};
     for (const char* name : names) {
       host->QueueFilms({std::string("Films/") + name + ".gta6film"}, settings, &said);
     }

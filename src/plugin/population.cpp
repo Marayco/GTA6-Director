@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include "core/model_key.h"
+#include "core/parked_cars.h"
 #include "plugin/actors.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -40,6 +41,8 @@ std::atomic<uint64_t> g_stepped{0};
 std::mutex g_mutex;
 State g_state;
 double g_next = 0;
+// What was cleared away from where, so that nothing is taken out twice (core/parked_cars.h). On the script thread only.
+ParkedCars g_parked_cars;
 
 bool Same(const Entity& a, const Entity& b) { return a.a == b.a && a.b == b.b; }
 
@@ -140,19 +143,35 @@ void Sweep(double now) {
 
   int people_gone = 0, cars_gone = 0;
   const bool held = g_held.load(), parked = g_parked.load();
+  const int came_back = g_parked_cars.came_back();
+  g_parked_cars.BeginSweep();
   // A vehicle with one of the street's at its wheel goes, with its people.
   for (Entity car : cars) {
-    if (!game::Exists(car) || game::PopulationOf(car) == kMission || Train(game::ModelOf(car))) continue;
+    if (!game::Exists(car)) continue;
+    const uint64_t model = game::ModelOf(car);
+    const uint32_t kind = game::PopulationOf(car);
+    if (kind == kMission || Train(model)) continue;
+    // Never one the person's character has sat in: the game makes it again and again (core/parked_cars.h).
+    float at[3] = {};
+    if (!game::Where(car, at, nullptr)) continue;
+    const bool sat_in = vehicles::SatIn(car, model, at);
     const Entity driver = game::InSeat(car, -1);
     if (!driver.valid()) {
-      if (!parked || BoatOrAircraft(game::ModelOf(car))) continue;
-      bool someone = false;
-      for (int seat = 0; seat < 3; ++seat) someone = someone || game::InSeat(car, seat).valid();
-      if (someone) continue;
+      if (!parked) continue;
+      ParkedCar one;
+      one.model = model;
+      for (int i = 0; i < 3; ++i) one.place[i] = at[i];
+      one.population = kind;
+      for (int seat = 0; seat < 3; ++seat) one.someone = one.someone || game::InSeat(car, seat).valid();
+      one.belongs = BoatOrAircraft(model);
+      one.sat_in = sat_in;
+      one.under = std::min(me[1], eye[1]) - at[1];
+      if (g_parked_cars.Ask(one) != ParkedStays::kGoes) continue;
       game::DeleteVehicle(&car);
       ++cars_gone;
       continue;
     }
+    if (sat_in) continue;
     if (!held || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
     bool carries_ours = false;
     std::vector<Entity> riders;
@@ -177,6 +196,10 @@ void Sweep(double now) {
     if (game::VehicleOf(ped).valid() || !game::Human(ped)) continue;   // animals stay: no traffic
     game::DeletePed(&ped);
     ++people_gone;
+  }
+
+  if (g_parked_cars.came_back() != came_back) {
+    log::Line("population: %d parked cars taken out were there again: they are left there", g_parked_cars.came_back());
   }
 
   std::lock_guard<std::mutex> lock(g_mutex);

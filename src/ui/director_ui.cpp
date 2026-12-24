@@ -761,6 +761,9 @@ void DirectorUi::OpenPalette(const std::string& query) {
   strncpy_s(palette_query_, query.c_str(), _TRUNCATE);
 }
 
+// How long a note stays: four seconds, and a long one as long as it takes to read.
+static float ToastSeconds(const std::string& text) { return std::max(4.0f, 0.075f * static_cast<float>(text.size())); }
+
 void DirectorUi::Notify(const std::string& text, int level) {
   // The same message twice in a row replaces itself and does not stack.
   if (!toasts_.empty() && toasts_.back().text == text) {
@@ -2151,7 +2154,7 @@ bool DirectorUi::ProgressCard(const char* id, const char* title, const std::stri
 void DirectorUi::Advance(float dt) {
   if (in_->own_clock) doc_->Advance(dt);
   for (Toast& toast : toasts_) toast.age += dt;
-  toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.age > 4.0f; }),
+  toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.age > ToastSeconds(t.text); }),
                 toasts_.end());
 }
 
@@ -3722,7 +3725,7 @@ void DirectorUi::DrawToasts() {
   float y = area.bottom() - px(18);
   for (size_t i = toasts_.size(); i-- > 0;) {
     const Toast& toast = toasts_[i];
-    const float fade = std::min(1.0f, std::min(toast.age / 0.12f, (4.0f - toast.age) / 0.5f));
+    const float fade = std::min(1.0f, std::min(toast.age / 0.12f, (ToastSeconds(toast.text) - toast.age) / 0.5f));
     if (fade <= 0) continue;
     const float width = std::min(TextWidth(fonts_.body, toast.text) + px(36), area.w - px(36));
     const float height = fonts_.body->FontSize + px(18);

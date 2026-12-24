@@ -4,6 +4,7 @@
 
 #include <sddl.h>
 
+#include "core/guarded_work.h"
 #include "core/protocol.h"
 #include "plugin/log.h"
 
@@ -39,7 +40,12 @@ bool ServeClient(HANDLE pipe, const LineHandler& handler) {
       pending.erase(0, newline + 1);
       if (!line.empty() && line.back() == '\r') line.pop_back();
       bool stop = false;
-      std::string reply = handler(line, &stop);
+      std::string reply;
+      char why[kWhyRoom] = "";
+      if (!RunWork([&] { reply = handler(line, &stop); }, why)) {
+        log::Line("pipe: a command ended in the middle: %s", why);
+        reply = protocol::Error(why);
+      }
       reply.push_back('\n');
       const bool sent = WriteAll(pipe, reply);
       if (stop) {
@@ -110,7 +116,9 @@ bool RunPipeServer(unsigned long pid, const LineHandler& handler) {
     }
     failures = 0;
     const bool connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
-    const bool stop = connected && ServeClient(pipe, handler);
+    bool stop = false;
+    char why[kWhyRoom] = "";
+    if (connected && !RunWork([&] { stop = ServeClient(pipe, handler); }, why)) log::Line("pipe: a client was let go: %s", why);
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
     if (stop) {

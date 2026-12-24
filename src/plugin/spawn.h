@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "core/left_behind.h"
 #include "plugin/natives.h"
 
 namespace gta6d::spawn {
@@ -51,8 +52,15 @@ size_t InFlight();
 
 // What was made and not yet taken by whoever asked: the city's sweep leaves these alone.
 std::vector<natives::Entity> Unclaimed();
-// Every frame: looks whether the task is done.
+// Every frame: looks whether the task is done. What was made and nobody took, or came after its ask was given up, is
+// taken out of the game again (core/made_ask.h).
 void Step();
+// The plugin is leaving (any thread): no ask is taken from now on, those under way have no askers any more, and what the
+// game still makes of them goes out again.
+void TakeNoMore();
+// ... and that much of `most_ms` is waited for as it takes, no longer than the game's scripts run. What was made and could
+// not be taken out is added to `left`. Not on the script thread.
+void LeaveNow(std::vector<LeftEntity>* left, uint32_t most_ms);
 // How the ask stands. A ticket that is done or failed is forgotten once read with `take`.
 Ticket Look(uint32_t ticket, bool take);
 

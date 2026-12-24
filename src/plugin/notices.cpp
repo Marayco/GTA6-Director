@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/game_notice.h"
+#include "core/guarded_work.h"
 #include "plugin/game_input.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -95,7 +96,8 @@ void Step() {
 }
 
 void Watch() {
-  while (WaitForSingleObject(g_stop, kWatchEveryMs) == WAIT_TIMEOUT) Step();
+  // A look that found no memory for the picture is one look less.
+  while (WaitForSingleObject(g_stop, kWatchEveryMs) == WAIT_TIMEOUT) RunWork([] { Step(); });
 }
 
 }  // namespace
@@ -104,9 +106,8 @@ void Init(bool supported_build) {
   if (!supported_build || g_thread.joinable()) return;
   g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!g_stop) return;
-  g_watching.store(true);
   g_began = GetTickCount64();
-  g_thread = std::thread(Watch);
+  g_watching.store(RunWork([] { g_thread = std::thread(Watch); }));
 }
 
 void Shutdown() {

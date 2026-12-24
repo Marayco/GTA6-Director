@@ -2,7 +2,7 @@
 
 #include <atomic>
 #include <chrono>
-#include <system_error>
+#include <exception>
 #include <thread>
 
 #include "plugin/log.h"
@@ -73,7 +73,7 @@ void GradePipelines::Ask(ID3D12Device* device, ID3D12RootSignature* root, DXGI_F
   };
   try {
     work_->thread = std::thread(make);
-  } catch (const std::system_error&) {
+  } catch (const std::exception&) {
     make();   // no thread to be had: here
   }
 }

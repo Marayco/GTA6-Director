@@ -24,6 +24,7 @@ namespace gta6d::script_tick {
 
 struct State {
   bool hooked = false;
+  std::string problem;         // why it is not, in words for a person; empty when it is, or was never tried
   uint64_t ticks = 0;          // frames the plugin ran on
   int64_t frame = -1;          // the game's frame count at the last tick
   int64_t script_thread = -1;  // the elected game script thread's id; -1 while none is
@@ -32,16 +33,18 @@ struct State {
   float seconds = 0;           // the last tick's share of time
   double rate = 0;             // ticks a second, over about the last second
   uint64_t jobs = 0;           // jobs run
-  uint32_t faults = 0;         // ticks that faulted
+  uint32_t faults = 0;         // parts of ticks, and jobs, that faulted
   uint32_t last_fault = 0;
   double age_ms = -1;          // how long ago the last tick was; below 0 before the first
 };
 
-// Routes PLAYER_PED_ID through the plugin. natives::Scan must have run.
+// Routes PLAYER_PED_ID through the plugin. natives::Scan must have run. May be called again after it failed.
 bool Install(std::string* error);
 // Takes the route out. False when it could not be taken out cleanly: the plugin must stay mapped.
 bool Remove();
 State Get();
+// How many parts of ticks and jobs have faulted so far (State::faults), cheap enough for every frame.
+uint32_t Faults();
 // The game's scripts that called in each of the next `frames` frames, in their order: a line a frame. Waits for them.
 std::string Callers(int frames);
 // True on the script thread, inside a tick.
@@ -70,8 +73,8 @@ class Timed {
 };
 
 // Runs `job` inside the next tick and waits for it. False, with the reason, when no tick came in
-// time (the game is loading or paused) or the tick is not installed. Called on the script thread
-// itself it runs at once.
+// time (the game is loading or paused), the tick is not installed or the job faulted. Called on the
+// script thread itself it runs at once.
 bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* error);
 // Runs `job` inside the next tick, without waiting.
 void Post(std::function<void()> job);
@@ -80,5 +83,7 @@ void Post(std::function<void()> job);
 // that stands the game's scripts then is answered by the plugin's watch in some 4 s (plugin/notices.h); a swap
 // that waited 3 s during one left them all in the game (2026-12-16).
 inline constexpr uint32_t kLeavingWaitMs = 10000;
+// The plugin begins its way out: from here every Run shares what is waited in vain (core/leaving_wait.h).
+void BeginLeaving();
 
 }  // namespace gta6d::script_tick

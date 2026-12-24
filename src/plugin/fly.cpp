@@ -14,6 +14,7 @@
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/flight_keys.h"
+#include "core/guarded_work.h"
 #include "core/keymap.h"
 #include "core/seen_pose.h"
 #include "plugin/director.h"
@@ -734,6 +735,8 @@ void Run(HANDLE ready, bool* started, std::string* error) {
   cls.lpfnWndProc = WindowProc;
   cls.hInstance = GetModuleHandleW(nullptr);
   cls.lpszClassName = class_name;
+  char why[kWhyRoom] = "";
+  const bool tried = RunWork([&] {
   if (!RegisterClassW(&cls)) {
     ok = false;
     *error = "cannot register a window class (" + std::to_string(GetLastError()) + ")";
@@ -755,6 +758,13 @@ void Run(HANDLE ready, bool* started, std::string* error) {
       UnregisterClassW(class_name, cls.hInstance);
     }
   }
+  }, why);
+  if (!tried) {
+    if (session.window) DestroyWindow(session.window);
+    UnregisterClassW(class_name, cls.hInstance);
+    ok = false;
+    *error = why;
+  }
   *started = ok;
   if (ok) {
     g_fov_request.store(kNoRequest);
@@ -767,7 +777,7 @@ void Run(HANDLE ready, bool* started, std::string* error) {
 
   log::Line("fly: the mouse and the keys are the flight's; %u raw input registrations of the host set aside",
             static_cast<unsigned>(g_host_count.load()));
-  LogHostWish();
+  RunWork([] { LogHostWish(); });
   uint64_t retakes = g_retake_asked.load();
   ULONGLONG next_check = GetTickCount64() + 500;
   for (;;) {
@@ -778,7 +788,7 @@ void Run(HANDLE ready, bool* started, std::string* error) {
     const uint64_t asked = g_retake_asked.load();
     if (GetTickCount64() >= next_check || asked != retakes) {
       next_check = GetTickCount64() + 500;
-      TakeInput(&session);
+      RunWork([&] { TakeInput(&session); });   // no memory to look: the next look is in half a second
       retakes = asked;
       g_retake_done.store(asked);
     }
@@ -838,7 +848,12 @@ bool Start(std::string* error) {
   }
   ResetEvent(g_stop);
   bool started = false;
-  g_thread = std::thread(Run, ready, &started, error);
+  char why[kWhyRoom] = "";
+  if (!RunWork([&] { g_thread = std::thread(Run, ready, &started, error); }, why)) {
+    CloseHandle(ready);
+    *error = why;
+    return false;
+  }
   WaitForSingleObject(ready, INFINITE);
   CloseHandle(ready);
   if (!started) {
@@ -892,17 +907,20 @@ void Stop() {
   if (!g_thread.joinable()) return;
   // The game draws from its own camera again and the player may move; then the hands are let go.
   g_camera_on.store(false, std::memory_order_release);
+  const auto give_back = [] {
+    game::camera::Off();
+    game::ClearFocus();
+    game::Freeze(game::Player(), false);
+    // The world's floor as the game has it: the director's ticks have ended, none lowers it again.
+    game::SmallestStep(-1.0f);
+  };
   std::string waited;
-  const bool ran = script_tick::Run(
-      [] {
-        game::camera::Off();
-        game::ClearFocus();
-        game::Freeze(game::Player(), false);
-        // The world's floor as the game has it: the director's ticks have ended, none lowers it again.
-        game::SmallestStep(-1.0f);
-      },
-      3000, &waited);
-  if (!ran) log::Line("fly: the director's camera stays in the game: %s", waited.c_str());
+  const bool ran = script_tick::Run(give_back, 3000, &waited);
+  if (!ran) {
+    // As soon as the scripts run again. A flight begun by then has its camera made by a job after this one.
+    log::Line("fly: the director's camera goes later: %s", waited.c_str());
+    script_tick::Post(give_back);
+  }
   StopInput();
 }
 

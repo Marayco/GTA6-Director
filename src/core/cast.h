@@ -35,6 +35,26 @@ bool WantDrawn(const Cast& cast, Role role, bool actor_hidden);
 enum class CastWrite { None, Draw, Hide };
 CastWrite CastFor(bool want, bool drawn, bool hid);
 
+// An actor whose person the game did not make. The game may only have been slow (a jump across the map, a load), so they are
+// asked for again, some seconds later and a few times; the same actor number in another film, or played by another person,
+// has not been asked for at all.
+struct PersonNotMade {
+  std::string kit;        // who was asked for
+  uint64_t film = 0;      // Document::serial
+  uint64_t at_ms = 0;     // when the last ask failed
+  int times = 0;          // how many have, one after another
+};
+enum class NotMade {
+  kAsk,       // ask now
+  kLater,     // the last ask failed a moment ago
+  kGivenUp,   // as often as it is tried
+};
+inline constexpr int kPersonAsks = 3;
+inline constexpr uint64_t kPersonAskAgainMs = 10000;
+NotMade AfterNotMade(const PersonNotMade& failed, const std::string& kit, uint64_t film, uint64_t now_ms);
+// The book after an ask failed now; `before`: the actor's as it was (a new one for none).
+PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, uint64_t film, uint64_t now_ms);
+
 // The soldiers the director hid (`hidden`), after it draws all of them again but `stay`
 // (actors::ShowAllBut). `listed`: those a look at the game's lists found; `whole`: the look went
 // through every list to its end. A look cut short (the game changed a list under it) says nothing of

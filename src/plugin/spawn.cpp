@@ -5,13 +5,17 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "core/made_ask.h"
+#include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/script_tick.h"
 
 namespace gta6d::spawn {
 namespace {
@@ -42,6 +46,9 @@ struct Pending {
   uint32_t handle = 0;
   const char* what = "ped";
   bool makes = true;   // the task ends with an entity (a give ends with nothing but its state)
+  uint64_t type = 0;   // the task's type: what kind of thing it makes
+  uint64_t model = 0;
+  bool late = false;   // its asker has been told that it was given up
   Ticket ticket;
   int unread = 0;      // frames since it ended without its ticket taken
 };
@@ -49,8 +56,12 @@ struct Pending {
 // camera took 1,005 frames, 33 s, and every person of the film waited behind it).
 // Changed on the script thread under g_mutex; Look reads it from others.
 constexpr size_t kAtOnce = 4;
-constexpr int kUnreadFrames = 900;   // an ended ask nobody takes is let go after this
 std::vector<Pending> g_running;
+// Given up after kMaxFrames, their tasks still held: what the game makes of them later is nobody's, and goes again. They
+// hold no place among the few at once.
+constexpr size_t kMostLate = 32;
+std::vector<Pending> g_late;
+std::atomic<bool> g_leaving{false};
 uint32_t g_numbers = 0;
 
 bool Readable(uint64_t address, size_t size) {
@@ -151,6 +162,7 @@ uint32_t Guarded2(uintptr_t function, void* a, void* b) {
 void Finish(Pending& pending, Stage stage, const std::string& error) {
   pending.ticket.stage = stage;
   pending.ticket.error = error;
+  if (pending.late) return;   // counted when it was given up
   if (stage == Stage::kDone) {
     ++g_facts.made;
     if (pending.makes) ++g_facts.entities;
@@ -169,6 +181,10 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) {
     *error = std::string("a ") + what + " can only be asked for on Xbox Series 1.0.2.1";
+    return 0;
+  }
+  if (g_leaving.load()) {
+    *error = "the director is leaving the game";
     return 0;
   }
   {
@@ -224,6 +240,8 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   pending.number = ++g_numbers;
   pending.what = what;
   pending.makes = makes;
+  pending.type = type;
+  pending.model = makes ? cells[0] : 0;
   pending.ticket.stage = Stage::kRunning;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -288,6 +306,16 @@ bool Busy() {
 
 namespace {
 
+// What nobody wants, out of the game. On the script thread, without the lock.
+void TakeOut(const Pending& pending) {
+  natives::Entity entity = pending.ticket.entity;
+  if (!game::Exists(entity)) return;
+  if (pending.type == kPedTask) game::DeletePed(&entity);
+  else if (pending.type == kObjectTask) game::DeleteObject(&entity);
+  // One the person has got into meanwhile is theirs: the game would make it again.
+  else if (!(game::VehicleOf(game::Player()) == entity)) game::DeleteVehicle(&entity);
+}
+
 // One ask's frame, on the script thread with g_mutex held.
 void StepOne(Pending& pending) {
   if (pending.ticket.stage != Stage::kRunning) {
@@ -326,9 +354,13 @@ void StepOne(Pending& pending) {
       return;
     }
   }
-  if (pending.ticket.frames >= kMaxFrames) {
+  if (!pending.late && pending.ticket.frames >= kMaxFrames) {
     log::Line("spawn: the task still runs after %d frames: left held", kMaxFrames);
     ++g_facts.left_pinned;
+    if (g_late.size() < kMostLate) {
+      g_late.push_back(pending);
+      g_late.back().late = true;
+    }
     Finish(pending, Stage::kFailed, "the game did not finish making it");
   }
 }
@@ -336,16 +368,62 @@ void StepOne(Pending& pending) {
 }  // namespace
 
 void Step() {
+  std::vector<Pending> out;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // The late ones first: one given up in this frame joins them for the next.
+    for (Pending& pending : g_late) StepOne(pending);
+    for (Pending& pending : g_running) StepOne(pending);
+    // An ended ask whose asker went away (its ticket never taken) holds no place for long, and what it made goes.
+    const auto look = [&out](std::vector<Pending>& asks, bool nobody) {
+      for (size_t i = 0; i < asks.size();) {
+        const Pending& one = asks[i];
+        const AskEnd end = EndOfAsk(one.ticket.stage == Stage::kRunning, one.ticket.entity.valid(), one.unread, nobody);
+        if (end == AskEnd::kRuns || end == AskEnd::kWaits) {
+          ++i;
+          continue;
+        }
+        log::Line("spawn: ask %u for a %s ended %d frames ago and nobody took it: %s", one.number, one.what, one.unread,
+                  end == AskEnd::kTakenOut ? "taken out of the game" : "let go");
+        if (end == AskEnd::kTakenOut) out.push_back(one);
+        asks.erase(asks.begin() + static_cast<ptrdiff_t>(i));
+      }
+    };
+    look(g_running, g_leaving.load());
+    look(g_late, true);
+  }
+  for (const Pending& one : out) TakeOut(one);
+}
+
+void TakeNoMore() { g_leaving.store(true); }
+
+void LeaveNow(std::vector<LeftEntity>* left, uint32_t most_ms) {
+  TakeNoMore();
+  constexpr double kScriptsStandMs = 1000;   // no tick for this long: nothing ends or goes while that lasts
+  const ULONGLONG until = GetTickCount64() + most_ms;
+  while (InFlight() > 0 && GetTickCount64() < until) {
+    const script_tick::State tick = script_tick::Get();
+    if (!tick.hooked || tick.age_ms < 0 || tick.age_ms > kScriptsStandMs) break;
+    Sleep(20);
+  }
   std::lock_guard<std::mutex> lock(g_mutex);
-  for (Pending& pending : g_running) StepOne(pending);
-  // An ended ask whose asker went away (its ticket never taken) holds no place for long.
-  for (size_t i = 0; i < g_running.size();) {
-    if (g_running[i].ticket.stage != Stage::kRunning && g_running[i].unread > kUnreadFrames) {
-      log::Line("spawn: ask %u ended %d frames ago and nobody took it: let go", g_running[i].number, g_running[i].unread);
-      g_running.erase(g_running.begin() + static_cast<ptrdiff_t>(i));
-    } else {
-      ++i;
+  size_t made = 0, unmade = 0;
+  for (const std::vector<Pending>* asks : {&g_running, &g_late}) {
+    for (const Pending& one : *asks) {
+      if (one.ticket.stage == Stage::kRunning) ++unmade;
+      if (!one.ticket.entity.valid()) continue;
+      LeftEntity entity;
+      entity.vehicle = one.type == kVehicleTask;
+      entity.object = one.type == kObjectTask;
+      entity.a = one.ticket.entity.a;
+      entity.b = one.ticket.entity.b;
+      entity.model = one.model;
+      left->push_back(entity);
+      ++made;
     }
+  }
+  if (made + unmade > 0) {
+    log::Line("spawn: %zu made and not taken out (for the next plugin), %zu the game is still making", made, unmade);
   }
 }
 
@@ -365,7 +443,8 @@ std::vector<natives::Entity> Unclaimed() {
 
 Ticket Look(uint32_t ticket, bool take) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!ticket) return Ticket{};
+  // On the way out there is nobody to take anything: what comes is Step's to take out.
+  if (!ticket || g_leaving.load()) return Ticket{};
   for (size_t i = 0; i < g_running.size(); ++i) {
     if (g_running[i].number != ticket) continue;
     Ticket out = g_running[i].ticket;

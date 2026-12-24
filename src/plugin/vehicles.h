@@ -68,9 +68,9 @@ const std::vector<VehicleKind>& Kinds();
 // asks are made in turn, one at a time. `tag` comes back with it (List, State). A `ghost` is made out of the
 // scene (SetGhost): stood on its mark and held, hidden and hitting nothing, with no drop.
 // `look`: the parts it is to have (core/vehicle_parts.h), fitted once it is made; none: the game's own pick,
-// which LookOf has once it is read.
+// which LookOf has once it is read. `asked`: the ask's own number, for Failed.
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error,
-          bool ghost = false, const std::vector<VehiclePart>& look = {});
+          bool ghost = false, const std::vector<VehiclePart>& look = {}, uint64_t* asked = nullptr);
 Making State();
 // Whether one near the camera was let go to fall onto its mark and is not down yet: with the world standing, a film has to
 // run it until then.
@@ -81,8 +81,11 @@ std::vector<Vehicle> List();
 bool Find(uint64_t id, Vehicle* out);
 // Whether this entity of the game's is one of the director's vehicles.
 bool Owns(const natives::Entity& entity);
-// Why the last ask with this tag made no vehicle; false when it did, or is still to be made.
-bool Failed(uint64_t tag, std::string* note);
+// Whether the person's character has sat in this vehicle of the game's since the plugin came, or it is one of those made
+// again (its `model` near where one was last seen; `place` as game::Where has it). Never to be deleted: see Sink.
+bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);
+// Why this ask (Make's `asked`) made no vehicle; false when it did, or is still to be made.
+bool Failed(uint64_t ask, std::string* note);
 // The box of a model as the game has it, in metres (its length, its width, how far its origin is
 // over its floor), without making one. On the script thread, waiting for it; false with the reason.
 bool Size(const std::string& model, float* length, float* width, float* floor, std::string* error);

@@ -16,6 +16,10 @@ namespace gta6d::protocol {
 
 inline constexpr int kProtocolVersion = 1;
 
+// A copy of the plugin that could not be taken out of the game cleanly stays in it, idle and without a pipe. It says so
+// in a file beside its own, of its own name and this: what it could not take out. gta6d loads the next copy beside it.
+inline constexpr wchar_t kStaysSuffix[] = L".stays";
+
 // Splits a command line into tokens. Whitespace separates tokens; double quotes keep text
 // with spaces together, and inside quotes \" and \\ are escapes. Returns false and sets
 // `error` when a quote is left open.

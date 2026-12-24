@@ -1479,7 +1479,25 @@ void TestReclaimSpawnerPicksUnusedAmbientSlotWhenPoolFull() {
   CHECK(ChooseReclaimSpawner(slots, {0x50, 0x40, 0x30}) == 0);  // never touches `film` (ours=1) or `empty`
 }
 
+// The game was slow once, and the actor was never asked for again, nor another film's actor with the same number. Fails if
+// one failure is for good, or is the next film's too.
+void TestAPersonNotMadeIsAskedForAgain() {
+  CHECK(AfterNotMade(PersonNotMade{}, "cs_abel", 7, 1000) == NotMade::kAsk);
+  PersonNotMade failed = NotMadeAgain(PersonNotMade{}, "cs_abel", 7, 1000);
+  CHECK(failed.times == 1);
+  CHECK(AfterNotMade(failed, "cs_abel", 7, 1000) == NotMade::kLater);
+  CHECK(AfterNotMade(failed, "cs_abel", 7, 1000 + kPersonAskAgainMs - 1) == NotMade::kLater);
+  CHECK(AfterNotMade(failed, "cs_abel", 7, 1000 + kPersonAskAgainMs) == NotMade::kAsk);
+  CHECK(AfterNotMade(failed, "cs_abel", 8, 1000) == NotMade::kAsk);    // another film's actor of that number
+  CHECK(AfterNotMade(failed, "ig_lucia", 7, 1000) == NotMade::kAsk);   // played by another
+  for (int i = 1; i < kPersonAsks; ++i) failed = NotMadeAgain(failed, "cs_abel", 7, 50000);
+  CHECK(AfterNotMade(failed, "cs_abel", 7, 5000000) == NotMade::kGivenUp);
+  CHECK(AfterNotMade(failed, "cs_abel", 8, 5000000) == NotMade::kAsk);
+  CHECK(NotMadeAgain(failed, "ig_lucia", 7, 50000).times == 1);        // another begins anew
+}
+
 int main() {
+  TestAPersonNotMadeIsAskedForAgain();
   TestReclaimSpawnerPicksUnusedAmbientSlotWhenPoolFull();
   TestSpawnersSpreadBelowCapAndHonorSkipList();
   TestAnActorRecastLetsGoOfASoldierOfAnotherKind();

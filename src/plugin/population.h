@@ -7,9 +7,10 @@
 // game's own running into the film's.
 //
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
-// for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked).
+// for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked). Only the street's own
+// go, some at a time, and none twice: a car that comes back where it was taken from stays (core/parked_cars.h).
 //
-// What stays: the person's character and the vehicles it is in or was in last, everything the film
+// What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), everything the film
 // made (its actors and vehicles), anything the game counts as a mission's (population 7), empty
 // vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals. A vehicle of the traffic goes only with a driver of the street's at
 // its wheel, and its people go with it, so nobody is left standing in the road.

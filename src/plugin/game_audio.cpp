@@ -1,5 +1,7 @@
 #include "plugin/game_audio.h"
 
+#include "core/guarded_work.h"
+
 #include <filesystem>
 #include <cmath>
 #include <objbase.h>
@@ -58,8 +60,8 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoe
     if (!stopped) {
       if (data->count && data->count <= samples) {
         const auto* pcm = reinterpret_cast<const int16_t*>(data + 1);
-        stereo->assign(pcm, pcm + data->count);
-        ok = true;
+        ok = RunWork([&] { stereo->assign(pcm, pcm + data->count); });   // hundreds of megabytes for a long film
+        if (!ok) *error = "there was not enough memory for the game's sound";
       } else {
         *error = data->error[0] ? data->error : "Game audio unavailable. Update gta6d.exe or disable Game audio";
       }

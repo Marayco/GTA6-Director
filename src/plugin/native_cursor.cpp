@@ -21,6 +21,7 @@ using SetFn = HCURSOR(WINAPI*)(HCURSOR cursor);
 
 constexpr UINT kAnswerMs = 500;          // the window's thread is waited for this long at most
 constexpr ULONGLONG kAskAgainMs = 500;   // and asked again no sooner than this when it did not answer
+constexpr ULONGLONG kEndMs = 10000;      // on the way out it is asked for this long: else the plugin stays in the game
 constexpr DWORD kDrainMs = 3000;
 constexpr DWORD kGraceMs = 50;
 // The display count moves by one a ShowCursor call: no more calls than this in one go.
@@ -548,9 +549,17 @@ bool Shutdown() {
   if (g_subclassed && !IsWindow(g_window.load())) ForgetLocked();
   // End first, on the window's thread. Until it has run, the hooks and the subclass stay for it:
   // it puts the game's count and shape back from what they kept.
-  if (g_active.load(std::memory_order_acquire) && (!AskLocked(true) || g_active.load(std::memory_order_acquire))) {
-    log::Line("cursor: the game's window did not take its cursor back: the plugin stays in");
-    return false;
+  const ULONGLONG give_up = GetTickCount64() + kEndMs;
+  while (g_active.load(std::memory_order_acquire) && (!AskLocked(true) || g_active.load(std::memory_order_acquire))) {
+    if (!IsWindow(g_window.load())) {
+      ForgetLocked();
+      break;
+    }
+    if (GetTickCount64() >= give_up) {
+      log::Line("cursor: the game's window did not take its cursor back: the plugin stays in");
+      return false;
+    }
+    Sleep(100);
   }
   bool clean = true;
   for (int i = 0; i < kHookCount; ++i) clean = RemoveHookLocked(i) && clean;

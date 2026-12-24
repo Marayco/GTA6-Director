@@ -82,14 +82,31 @@ void Trace(const char* format, ...) {
   if (n > 0 && n < 640) used += n;
 }
 
+namespace {
+
+// A log is started afresh once it is over this: the one before stays beside it as <name>.old.
+constexpr ULONGLONG kMostLogBytes = 5ull << 20;
+
+void PutAsideWhenLong(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA info{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return;
+  if (((static_cast<ULONGLONG>(info.nFileSizeHigh) << 32) | info.nFileSizeLow) < kMostLogBytes) return;
+  // It fails while another plugin still writes to it: then the log just goes on.
+  MoveFileExW(path.c_str(), (path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+}  // namespace
+
 void Open(const std::wstring& path) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_file != INVALID_HANDLE_VALUE) return;
+  PutAsideWhenLong(path);
   g_file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   const size_t slash = path.find_last_of(L"\\/");
   const std::wstring pass = (slash == std::wstring::npos ? std::wstring(L".") : path.substr(0, slash)) + L"\\pass.log";
+  PutAsideWhenLong(pass);
   g_pass = CreateFileW(pass.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (g_pass != INVALID_HANDLE_VALUE) {

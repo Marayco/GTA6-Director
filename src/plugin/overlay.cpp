@@ -23,6 +23,8 @@
 #include "backends/imgui_impl_dx12.h"
 #include "core/director_keys.h"
 #include "core/export_settings.h"
+#include "core/fence_wait.h"
+#include "core/guarded_work.h"
 #include "core/hands.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
@@ -72,7 +74,9 @@ constexpr UINT kPictureSlot = 1;          // the copy of the game's frame
 constexpr UINT kPortraitSlot = 2;         // the sheet of the soldiers' portraits (core/portrait.h)
 constexpr UINT kVehiclePreviewSlot = 3;   // the sheet of the vehicles' studio previews (core/portrait.h)
 constexpr size_t kQueueSearchWords = 0x100;   // how far into a swap chain its queue is looked for
-constexpr DWORD kDrainMs = 3000;
+// A present call on its way out is waited for this long. With little memory free one stood in the driver for 11 s and
+// more; a plugin that does not wait for it stays in the game for good.
+constexpr DWORD kDrainMs = 15000;
 constexpr DWORD kGraceMs = 50;
 // How long the picture's size has to hold still before the interface's scale follows it
 // (FollowScale): a drag of a side passes through many sizes on its way.
@@ -114,6 +118,7 @@ struct FrameSlot {
   bool scrub_pending = false;
   ScrubCaptureMeta scrub_meta{};
   UINT64 fence_value = 0;
+  UINT64 busy_until = 0;     // a measurement that was not waited out still runs in `allocator` until then
   bool card_timed = false;   // the card wrote the grade's two moments of this slot (Renderer::stamps)
 };
 
@@ -130,6 +135,15 @@ struct Renderer {
   HANDLE event = nullptr;
   UINT64 fence_value = 0;
   FrameSlot slots[kMaxBuffers];
+  // The swap chain's buffer while it is drawn on. Held here, so that a fault in the middle does not keep it: a swap
+  // chain with a buffer held cannot change its size.
+  ID3D12Resource* back_buffer = nullptr;
+  // What the card had not finished reading when nobody waited any longer: let go once it is past the value.
+  struct Late {
+    ID3D12Resource* what = nullptr;
+    UINT64 until = 0;
+  };
+  Late late[8];
   UINT target_size = 0;
   UINT buffers = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -609,23 +623,58 @@ PendingRamPreview g_ram_preview_pending;
 std::atomic<ScrubCaptureCallback> g_scrub_capture_cb{nullptr};
 
 bool WaitForFence(Renderer& r, UINT64 value, DWORD timeout_ms) {
-  if (r.fence->GetCompletedValue() >= value) return true;
-  if (FAILED(r.fence->SetEventOnCompletion(value, r.event))) return false;
-  return WaitForSingleObject(r.event, timeout_ms) == WAIT_OBJECT_0;
+  return WaitForFenceValue(r.fence, value, r.event, timeout_ms);
+}
+
+// Waits until the graphics card has done everything given to it on the queue so far. False when it has not in two
+// seconds: what it may still use is then neither released nor written over.
+bool Drain(Renderer& r) {
+  ++r.fence_value;
+  if (FAILED(r.queue->Signal(r.fence, r.fence_value))) return false;
+  return WaitForFence(r, r.fence_value, 2000);
+}
+
+// Lets go of `what` once the card is past everything given to it so far. With no room to remember it, it stays.
+void ReleaseLater(Renderer& r, ID3D12Resource* what) {
+  for (Renderer::Late& late : r.late) {
+    if (late.what) continue;
+    late.what = what;
+    late.until = r.fence_value;
+    return;
+  }
+}
+void ReleaseLate(Renderer& r) {
+  for (Renderer::Late& late : r.late) {
+    if (late.what && r.fence->GetCompletedValue() >= late.until) Release(late.what);
+  }
 }
 
 // Lets go of everything the interface draws with. The graphics card finishes what it was
 // given first.
 void ReleaseRenderer() {
   Renderer& r = g_renderer;
-  if (r.queue && r.fence && r.event) {
-    ++r.fence_value;
-    if (SUCCEEDED(r.queue->Signal(r.fence, r.fence_value))) WaitForFence(r, r.fence_value, 2000);
+  if (r.queue && r.fence && r.event && !Drain(r) && SUCCEEDED(r.device->GetDeviceRemovedReason())) {
+    // The card stands, and may still read all of it. It is left where it is: that costs memory, where releasing it
+    // could cost the game.
+    log::Line("interface: the graphics card is not done with the last frames; what they are drawn with stays in memory");
+    if (r.imgui) {
+      ImGui::GetIO().BackendRendererUserData = nullptr;
+      ImGui::DestroyContext();
+    }
+    r.pipelines.Finish();   // its thread ends all the same
+    ForgetPortraitUploads();
+    ForgetVehiclePreviewUploads();
+    r = Renderer{};
+    g_bound.store(0);
+    g_queue.store(0);
+    g_output_window.store(0);
+    return;
   }
   if (r.imgui) {
     ImGui_ImplDX12_Shutdown();
     ImGui::DestroyContext();
   }
+  for (Renderer::Late& late : r.late) Release(late.what);
   for (FrameSlot& slot : r.slots) {
     Release(slot.allocator);
     Release(slot.grade_allocator);
@@ -809,13 +858,6 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
   return true;
 }
 
-// Waits until the graphics card has done everything given to it on the queue so far.
-bool Drain(Renderer& r) {
-  ++r.fence_value;
-  if (FAILED(r.queue->Signal(r.fence, r.fence_value))) return false;
-  return WaitForFence(r, r.fence_value, 2000);
-}
-
 // The interface's scale follows the window's DPI (a window taken to a screen of another scale),
 // the person's editor size, and the picture's size where the window is too small to hold the
 // editor at its own. A new scale makes the fonts and the renderer's device objects again (its
@@ -863,7 +905,10 @@ bool FollowScale(Renderer& r) {
     }
   }
   if (wanted == r.scale || now - r.sized_at < kScaleRestMs) return false;
-  Drain(r);
+  if (!Drain(r)) {
+    r.sized_at = now;   // the card stands: tried again after another rest
+    return false;
+  }
   ImGui_ImplDX12_InvalidateDeviceObjects();   // the font texture among them
   ImGuiIO& io = ImGui::GetIO();
   io.Fonts->Clear();
@@ -886,7 +931,7 @@ bool EnsurePicture(Renderer& r, ID3D12Resource* buffer) {
     return true;
   }
   if (r.picture) {
-    Drain(r);
+    if (!Drain(r)) return false;
     Release(r.picture);
     r.picture_ready = false;
   }
@@ -1017,7 +1062,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
   }
   if (!EnsureGradeRoot(r)) return false;
   if (!r.pipelines.For(desc.Format)) {
-    Drain(r);
+    if (!Drain(r)) return false;
     r.pipelines.Ask(r.device, r.grade_root, desc.Format);
   }
   if (!r.pipelines.Made(desc.Format)) return false;
@@ -1028,7 +1073,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
   }
   if (!r.grade_source[0] || r.grade_width != desc.Width || r.grade_height != desc.Height || r.grade_source_format != desc.Format) {
     if (r.grade_source[0]) {
-      Drain(r);
+      if (!Drain(r)) return false;
       for (auto& texture : r.grade_source) Release(texture);
     }
     D3D12_HEAP_PROPERTIES heap{};
@@ -1074,7 +1119,7 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
 bool EnsureBlur(Renderer& r) {
   if (r.blur_failed || !r.pipelines.blur.of[0]) return false;
   if (r.blur.Fits(r.grade_width, r.grade_height)) return true;
-  Drain(r);
+  if (!Drain(r)) return false;
   auto views = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
   views.ptr += static_cast<SIZE_T>(kBlurSlot) * r.texture_size;
   std::string why;
@@ -1352,7 +1397,7 @@ bool EnsureScrubCapture(Renderer& r, UINT width, UINT height, DXGI_FORMAT fmt) {
   if (fmt != r.format || !IsSupportedScrubFormat(fmt)) return false;
   if (r.scrub_rt && r.scrub_w == width && r.scrub_h == height && r.scrub_format == fmt) return true;
   if (r.scrub_rt) {
-    Drain(r);
+    if (!Drain(r)) return false;
     Release(r.scrub_rt);
     for (FrameSlot& slot : r.slots) {
       Release(slot.scrub_readback);
@@ -1640,11 +1685,20 @@ ImTextureID RamPreviewId(const Renderer& r) {
 bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
   if (width == 0 || height == 0 || (width & 3u) != 0 || (height & 3u) != 0) return false;
   if (r.ram_preview && r.ram_preview_width == width && r.ram_preview_height == height) return true;
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+  srv.Format = DXGI_FORMAT_BC1_UNORM;
+  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+      D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1,
+      D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+  srv.Texture2D.MipLevels = 1;
+  D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  slot_cpu.ptr += static_cast<SIZE_T>(kRamPreviewSlot) * r.texture_size;
   if (r.ram_preview) {
-    if (r.queue && r.fence && r.event) {
-      ++r.fence_value;
-      if (SUCCEEDED(r.queue->Signal(r.fence, r.fence_value))) WaitForFence(r, r.fence_value, 2000);
-    }
+    if (!Drain(r)) return false;
+    // The view shows nothing until there is another texture: the editor may draw it in this very frame, and with little
+    // memory left there may never be one.
+    r.device->CreateShaderResourceView(nullptr, &srv, slot_cpu);
     Release(r.ram_preview);
     for (FrameSlot& slot : r.slots) Release(slot.ram_preview_upload);
     r.ram_preview_rows = 0;
@@ -1692,15 +1746,6 @@ bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
       return false;
     }
   }
-  D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-  srv.Format = DXGI_FORMAT_BC1_UNORM;
-  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-  srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
-      D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1,
-      D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
-  srv.Texture2D.MipLevels = 1;
-  D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-  slot_cpu.ptr += static_cast<SIZE_T>(kRamPreviewSlot) * r.texture_size;
   r.device->CreateShaderResourceView(r.ram_preview, &srv, slot_cpu);
   r.ram_preview_rows = num_rows;
   r.ram_preview_row_bytes = row_bytes;
@@ -2269,6 +2314,10 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
                    std::vector<uint16_t>* deep, std::string* error, DepthStats* depth = nullptr) {
   const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
   const auto rest = depth ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_PRESENT;
+  if (depth && pixels && !RunWork([&] { pixels->resize(static_cast<size_t>(depth->width) * depth->height * 3); })) {
+    *error = kNoMemory;
+    return false;
+  }
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
   UINT64 total = 0;
   r.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
@@ -2288,7 +2337,7 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
     *error = "Direct3D 12 gives no memory to read the picture back into";
     return false;
   }
-  bool ok = false;
+  bool ok = false, given = false;
   if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(r.list->Reset(slot.allocator, nullptr))) {
     Transition(r.list, buffer, rest, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION to{};
@@ -2304,9 +2353,17 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
     if (SUCCEEDED(r.list->Close())) {
       ID3D12CommandList* lists[] = {r.list};
       r.queue->ExecuteCommandLists(1, lists);
+      given = true;
       ok = Drain(r);
       slot.fence_value = r.fence_value;
     }
+  }
+  if (given && !ok) {
+    // The card still copies into it, with the commands of this slot.
+    slot.busy_until = r.fence_value;
+    ReleaseLater(r, readback);
+    *error = kCardStood;
+    return false;
   }
   if (!ok) {
     *error = "the picture could not be copied";
@@ -2320,7 +2377,6 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
       if (depth) {
         const DepthRange range_z{depth->near_plane, depth->far_plane, depth->inverted};
         const size_t count = static_cast<size_t>(depth->width) * depth->height;
-        if (pixels) pixels->resize(count * 3);
         depth->min = 1;
         depth->max = 0;
         size_t zeros = 0, ones = 0, valid = 0;
@@ -2345,7 +2401,12 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
         depth->one_share = static_cast<float>(ones) / static_cast<float>(count);
         ok = valid == count && depth->max > depth->min;
         if (!ok) *error = "Empty or invalid depth frame.";
-      } else ok = Average(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
+      } else if (!RunWork([&] {
+                   ok = Average(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
+                 })) {
+        ok = false;
+        *error = kNoMemory;
+      }
       const D3D12_RANGE none{0, 0};
       readback->Unmap(0, &none);
     }
@@ -2411,9 +2472,10 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (index >= r.buffers) return false;
   FrameSlot& slot = r.slots[index];
   if (!WaitForFence(r, slot.fence_value, 500)) return false;
+  ReleaseLate(r);
   HarvestScrubCapture(r, slot);
-  ID3D12Resource* buffer = nullptr;
-  if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&buffer)))) return false;
+  if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&r.back_buffer)))) return false;
+  ID3D12Resource* const buffer = r.back_buffer;
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
@@ -2468,22 +2530,36 @@ bool DrawFrame(IDXGISwapChain* swap) {
   const bool after_editor =
       measure && g_measure_editor.load(std::memory_order_acquire) && g_visible.load(std::memory_order_acquire);
   if (measure && g_measure_depth.load()) {
-    std::lock_guard<std::mutex> depth_lock(scene_depth::mutex);
-    if (scene_depth::recorded != scene_depth::consumed &&
-        scene_depth::last_copy.load() >= scene_depth::measure_after.load()) {
-      scene_depth::consumed = scene_depth::recorded;
+    // The copy is held on to for the reading, not its lock: the game's thread that records it would wait for the card.
+    ID3D12Resource* copy = nullptr;
+    {
+      std::lock_guard<std::mutex> depth_lock(scene_depth::mutex);
+      if (scene_depth::texture && scene_depth::recorded != scene_depth::consumed &&
+          scene_depth::last_copy.load() >= scene_depth::measure_after.load()) {
+        scene_depth::consumed = scene_depth::recorded;
+        g_depth_stats = scene_depth::snapshot;
+        copy = scene_depth::texture;
+        copy->AddRef();
+      }
+    }
+    if (copy) {
       Stats stats;
       std::vector<uint8_t> pixels;
       std::string error;
-      g_depth_stats = scene_depth::snapshot;
-      const bool ok = MeasureBuffer(r, scene_depth::texture, slot, &stats, g_measure_keep.load() ? &pixels : nullptr,
+      const bool ok = MeasureBuffer(r, copy, slot, &stats, g_measure_keep.load() ? &pixels : nullptr,
                                     nullptr, &error, &g_depth_stats);
+      if (r.fence->GetCompletedValue() >= slot.busy_until) copy->Release();
+      else ReleaseLater(r, copy);
       FinishMeasure(ok, stats, std::move(pixels), error);
     }
   } else if (measure && !after_editor) TakeMeasure(r, buffer, slot);
   if (!g_visible.load(std::memory_order_acquire)) {
-    buffer->Release();
+    Release(r.back_buffer);
     return true;
+  }
+  if (r.fence->GetCompletedValue() < slot.busy_until) {   // the editor's commands would be written over running ones
+    Release(r.back_buffer);
+    return false;
   }
 
   LARGE_INTEGER now{};
@@ -2534,7 +2610,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
     EditorFaulted(fault);
     if (after_editor) FinishMeasure(false, Stats{}, {}, "the editor faulted in that frame");
-    buffer->Release();
+    Release(r.back_buffer);
     return false;
   }
   if (!taking) {
@@ -2662,7 +2738,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
       FinishMeasure(false, Stats{}, {}, "the editor was not drawn into that frame");
     }
   }
-  buffer->Release();
+  Release(r.back_buffer);
   return drawn;
 }
 
@@ -2717,6 +2793,14 @@ bool GuardedFrame(IDXGISwapChain* swap, DWORD* fault) {
   }
 }
 
+// After a fault. On its own for the same reason.
+void LetGoOfBackBuffer() {
+  __try {
+    Release(g_renderer.back_buffer);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
 void OnFrame(IDXGISwapChain* swap) {
   g_presents.fetch_add(1, std::memory_order_relaxed);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
@@ -2730,8 +2814,9 @@ void OnFrame(IDXGISwapChain* swap) {
   DWORD fault = 0;
   if (!GuardedFrame(swap, &fault)) {
     // Whatever state that left behind is not touched again: no more frames, and nothing of
-    // it is taken apart on the way out.
+    // it is taken apart on the way out. But for the game's own buffer, which it needs back.
     g_broken.store(true, std::memory_order_release);
+    LetGoOfBackBuffer();
     char text[96];
     sprintf_s(text, "drawing faulted (0x%08lX) and has been switched off", fault);
     SetProblem(text);
@@ -2963,6 +3048,13 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
     *error = "a measurement is under way";
     return false;
   }
+  // A reason of its own, for another try will not do: with the drawing off no frame is ever read again.
+  constexpr char kSwitchedOff[] = "the editor's drawing was switched off after a fault: start the game again";
+  if (g_broken.load(std::memory_order_acquire)) {
+    *error = kSwitchedOff;
+    g_measure_done.notify_all();
+    return false;
+  }
   g_measure_phase = 1;
   g_measure_pixels.clear();
   g_measure_deep_pixels.clear();
@@ -2980,7 +3072,7 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   g_measure_wanted.store(false);
   bool ok = false;
   if (!answered) {
-    *error = kNoFrameCame;
+    *error = g_broken.load(std::memory_order_acquire) ? kSwitchedOff : kNoFrameCame;
   } else if (phase != 2) {
     *error = g_measure_error;
   } else {

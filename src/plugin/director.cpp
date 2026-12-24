@@ -12,10 +12,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -27,6 +30,7 @@
 #include "core/camera_rig.h"
 #include "core/camera_track.h"
 #include "core/car_perch.h"
+#include "core/cast.h"
 #include "core/climbs.h"
 #include "core/hand_props.h"
 #include "core/act_clips.h"
@@ -74,8 +78,10 @@
 #include "plugin/game_audio.h"
 #include "plugin/game_clock.h"
 #include "core/grade.h"
+#include "core/guarded_work.h"
 #include "core/held_moment.h"
 #include "core/own_light.h"
+#include "core/read_again.h"
 #include "core/recording.h"
 #include "core/render_samples.h"
 #include "core/ride.h"
@@ -1067,7 +1073,24 @@ struct OwnOutfit {
   int told = 0;
 };
 OwnOutfit g_own_outfit;
-std::set<int> g_failed;                   // actors whose ped could not be made: not asked for again
+// Actors whose ped could not be made (core/cast.h): asked for again after a while, a few times, and at once when the film
+// or the person who plays them is another.
+std::map<int, PersonNotMade> g_failed;
+bool VideoTakesPictures();   // below, with the exports
+// What is done about an actor that has no ped and none on its way. With g_mutex held.
+NotMade PersonNow(const Item& item) {
+  const auto failed = g_failed.find(item.id);
+  if (failed == g_failed.end()) return NotMade::kAsk;
+  const NotMade now = AfterNotMade(failed->second, item.kit, g_doc->serial(), GetTickCount64());
+  // A video goes on without them: its frames would wait for an ask that takes as long as the last one did.
+  return now == NotMade::kAsk && failed->second.film == g_doc->serial() && VideoTakesPictures() ? NotMade::kLater : now;
+}
+void NoteNotMade(int item, const std::string& kit, const std::string& why) {
+  PersonNotMade& failed = g_failed[item];
+  failed = NotMadeAgain(failed, kit, g_doc->serial(), GetTickCount64());
+  log::Line("cast: actor %d has no ped: %s (%s)", item, why.c_str(),
+            failed.times < kPersonAsks ? "asked for again later" : "not asked for again");
+}
 
 // The ped being made: for the editor (it makes the actor of it when it is there), or for an actor
 // the film already has (a film opened, an undo, an actor added by command).
@@ -1078,6 +1101,7 @@ struct Make {
   int item = 0;
   std::string kit;
   uint64_t ask = 0;           // actors::Make's number for it
+  uint64_t film = 0;          // the film it is for (Document::serial): another's actors have the same numbers
   float mark[3] = {};
   float heading = 0;
 };
@@ -1137,8 +1161,7 @@ void PumpMaking() {
       continue;
     }
     if (made.failed) {
-      g_failed.insert(done.item);
-      log::Line("cast: actor %d has no ped: %s", done.item, made.note.c_str());
+      if (done.film == g_doc->serial()) NoteNotMade(done.item, done.kit, made.note);
       continue;
     }
     // The actor left the film, or has a ped already, while this one was made: it goes.
@@ -1236,18 +1259,18 @@ void KeepCast() {
     const bool stored = g_store.item == item.id && g_store.floor_known;
     const float heading = stored ? g_store.heading : Radians(item.heading);
     if (found == g_leases.end()) {
-      if (item.kit.empty() || !item.marked || MakingFor(item.id) || g_failed.count(item.id) != 0) continue;
+      if (item.kit.empty() || !item.marked || MakingFor(item.id) || PersonNow(item) != NotMade::kAsk) continue;
       const actors::Making now = actors::State();
       if (!now.can || now.busy) continue;
       const float* place = stored ? g_store.feet : item.position;
       std::string error;
       Make make;
       if (!actors::Make(item.kit, place, heading, true, &error, &make.ask)) {
-        g_failed.insert(item.id);
-        log::Line("cast: actor %d has no ped: %s", item.id, error.c_str());
+        NoteNotMade(item.id, item.kit, error);
         continue;
       }
       make.item = item.id;
+      make.film = g_doc->serial();
       make.kit = item.kit;
       std::memcpy(make.mark, place, sizeof(make.mark));
       make.heading = heading;
@@ -1343,6 +1366,7 @@ void DropSpares() {
 // A vehicle of the film and the game's vehicle that is it (plugin/vehicles.h).
 struct Parked {
   uint64_t vehicle = 0;       // 0 while the game is making it
+  uint64_t ask = 0;           // vehicles::Make's number for it
   std::string kit;            // the kind it was asked as: another kind is another vehicle
   uint64_t take = 0;          // g_vehicle_takes when it was asked for: Refresh makes another
   float mark[3] = {};
@@ -1453,6 +1477,7 @@ constexpr uint64_t kShopAgainTicks = 120;
 // with the map's heights along its path (ReadDriveGround).
 std::atomic<double> g_phone_export_seconds{-1};
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
+bool VideoTakesPictures() { return g_exporting.load(std::memory_order_acquire); }
 // And it is not at its frames yet: its file is started, its first view settles (SettleBeforeExport runs the world for
 // up to two seconds). The film stands meanwhile as a paused one does: taken as playing, a runner was metres ahead of
 // the first frame, and a clip or a scene two seconds on.
@@ -1612,12 +1637,14 @@ void KeepVehicles() {
       if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
       const bool out = !InSceneNow(item);
       std::string error;
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts)) {
+      uint64_t ask = 0;
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask)) {
         g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
       }
       Parked parked;
+      parked.ask = ask;
       parked.kit = item.kit;
       parked.take = VehicleTake(item.id);
       std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
@@ -1635,7 +1662,7 @@ void KeepVehicles() {
       }
       if (parked.vehicle == 0) {
         std::string note;
-        if (vehicles::Failed(static_cast<uint64_t>(item.id), &note)) {
+        if (vehicles::Failed(parked.ask, &note)) {
           g_vehicle_failed[item.id] = VehicleFailure{item.kit, parked.take, note};
           g_parked.erase(found);
         }
@@ -2058,6 +2085,7 @@ ui::VideoNow g_video;
 std::thread g_video_thread;
 bool StartStill(const std::string& path, const StillSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
+std::string PeopleNotMade();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
 bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
@@ -5373,7 +5401,7 @@ void PrepareStride(const TickSeconds& passed) {
     for (const auto& item : g_doc->shot().items) {
       if (!item.marked || item.walks.empty() || item.kind != ItemKind::Actor) continue;
       const auto lease = g_leases.find(item.id);
-      const bool due = lease == g_leases.end() && !item.kit.empty() && g_failed.count(item.id) == 0;
+      const bool due = lease == g_leases.end() && !item.kit.empty() && PersonNow(item) == NotMade::kAsk;
       if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
       const WalkRestart restart = RestartNow(item);
       const Stand at = StandOf(item, frame, fps, MeasuredGaits(), &restart);
@@ -7465,15 +7493,15 @@ uint64_t g_scene_serial = 0;
 // FilmWorld). What it does not say stays as it is.
 void BringTheFilmsWorld() {
   const FilmWorld& world = g_doc->film().world;
+  population::ClearParked(world.parked == 0);   // a film that says nothing of them has them, one without a world too
   if (world.empty()) return;
   if (world.hour >= 0) g_hour_wish = world.hour;
   if (world.clock_runs >= 0) g_clock_runs = world.clock_runs != 0;
   if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
   if (world.wetness >= 0) g_wetness = world.wetness;
   if (world.people >= 0) population::Hold(world.people == 0);   // for this film: the person's settings stay as they are
-  population::ClearParked(world.parked == 0);                   // a film that says nothing of them has them
-  log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d", world.hour, world.clock_runs,
-            world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people);
+  log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d, parked cars %d", world.hour,
+            world.clock_runs, world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people, world.parked);
 }
 
 // A film that was saved with its look has the Look page as it was then. Of one saved before films kept it the page stays
@@ -7552,7 +7580,8 @@ bool SomeoneToCome() {
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
   const auto& items = g_doc->shot().items;
   return std::any_of(items.begin(), items.end(), [](const Item& item) {
-    return item.kind == ItemKind::Actor && item.marked && !item.kit.empty() && g_leases.count(item.id) == 0 && g_failed.count(item.id) == 0;
+    return item.kind == ItemKind::Actor && item.marked && !item.kit.empty() && g_leases.count(item.id) == 0 &&
+           PersonNow(item) == NotMade::kAsk;
   });
 }
 
@@ -8020,13 +8049,15 @@ constexpr double kStallSeconds = 45.0;
 
 // A frame of the game's, read through such a stall: a read gives up after 3 s, and one stall ended a video at its 13th
 // frame (2026-12-22, a scene opened with 1 GB free). Nothing moves meanwhile, so the frame that comes is the one asked for.
+// All the tries together have that long: a game that goes on drawing while none of its frames is ever read ends it too.
 template <typename Read>
 bool ReadThroughAStall(Read&& read, std::string* why) {
-  while (!read()) {
-    if (*why != overlay::kNoFrameCame || !WaitForPresents(overlay::Get().presents, 1, kStallSeconds)) return false;
-    log::Line("export: the game drew nothing for a while; its frame is read again");
-  }
-  return true;
+  const auto again = [&](double left) {
+    if ((*why != overlay::kNoFrameCame && *why != overlay::kCardStood) || !WaitForPresents(overlay::Get().presents, 1, left)) return false;
+    log::Line("export: %s; it is read again", why->c_str());
+    return true;
+  };
+  return ReadAgainWithin(kStallSeconds, read, again, SteadySeconds);
 }
 bool ReadFrame(overlay::Stats* stats, std::string* why, std::vector<uint8_t>* pixels) {
   return ReadThroughAStall([&] { return overlay::Measure(stats, why, pixels, false); }, why);
@@ -8429,6 +8460,28 @@ void TakeStill(const std::string& path, StillSettings settings) {
             g_frames_passed.load(std::memory_order_relaxed) - passed_before);
 }
 
+// A still that ended in the middle (no memory): the camera, the grade and the lens let go of as it would have done, and
+// why is said. With g_still_mutex held.
+void StillBrokeLocked(const char* why) {
+  if (!g_exporting.load()) {   // else they are the video's
+    Unforce();
+    g_still_taking.store(false, std::memory_order_release);
+    g_still_held.store(false, std::memory_order_release);
+    g_grade_raw.store(false, std::memory_order_release);
+    g_export_settles.store(false);
+    g_settle_asked.store(false, std::memory_order_release);
+  }
+  g_still_running.store(false);
+  g_still.busy = false;
+  g_still.failed = true;
+  g_still.path.clear();
+  ++g_still.serial;
+  RunWork([&] {
+    g_still.note = std::string("The still could not be saved: ") + why + ".";
+    log::Line("still: %s", g_still.note.c_str());
+  });
+}
+
 // Starts a still on its thread; false when one is being taken.
 bool StartStill(const std::string& path, const StillSettings& settings) {
   std::lock_guard<std::mutex> lock(g_still_mutex);
@@ -8440,7 +8493,16 @@ bool StartStill(const std::string& path, const StillSettings& settings) {
   g_still_steps.store(0);
   g_still_running.store(true);
   // Not on the caller's: the frame is read on the presenting thread, which may be drawing the call.
-  g_still_thread = std::thread([path, settings]() { TakeStill(path, settings); });
+  char none[kWhyRoom] = "";
+  const bool runs = RunWork([&] {
+    g_still_thread = std::thread([path, settings]() {
+      char why[kWhyRoom] = "";
+      if (RunWork([&] { TakeStill(path, settings); }, why)) return;
+      std::lock_guard<std::mutex> done(g_still_mutex);
+      StillBrokeLocked(why);
+    });
+  }, none);
+  if (!runs) StillBrokeLocked(none);
   return true;
 }
 
@@ -8722,6 +8784,28 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     std::lock_guard<std::mutex> lock(g_still_mutex);
     still_busy = g_still.busy;
   }
+  // Everything back as it was, however this ends: the world's speed, the grade, the camera, the playhead.
+  AtEnd at_end([&] {
+    if (!g_exporting.load()) return;
+    g_export_scale.store(-1.0f);
+    g_grade_raw.store(false, std::memory_order_release);
+    g_export_settles.store(false);
+    g_settle_asked.store(false, std::memory_order_release);
+    FilmLock lock(g_mutex);
+    g_step = VideoStep{};
+    g_sound_pass = SoundPass{};
+    g_phone_export_seconds.store(-1);
+    g_exporting.store(false);
+    g_video_waits.store(false);
+    g_video_opens.store(false);
+    Unforce();
+    if (g_doc) {
+      g_doc->SetTime(time_before);
+      g_placed_time = -1;
+      Apply();
+      if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov);
+    }
+  });
   {
     FilmLock lock(g_mutex);
     Ensure();
@@ -8751,15 +8835,19 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       g_video_waits.store(true);
       g_video_played.store(false);
       g_export_scale.store(0.0f);
-      g_exporting.store(true);   // from here, until everything is put back below
+      time_before = g_doc->time();
+      g_exporting.store(true);   // from here, until everything is put back (at_end)
       film_fps = source.film_fps;
       speed = source.film_speed;
       on_path = !source.camera_keys.empty() ||
                 (camera && !IsPlayerView(*camera) && RigsSubject(*camera) && camera->rig == CameraRig::Eyes);
       speed_keys = g_doc->shot().speed_keys;
       freezes.freezes = g_doc->shot().freezes;
-      time_before = g_doc->time();
       g_doc->Stop();
+      const std::string without = PeopleNotMade();
+      if (g_ui && !without.empty() && !g_queue_runs.load()) {   // the queue says it by its scene
+        g_ui->Notify("The game did not make " + without + " of this film: the video is made without them.", 2);
+      }
       Apply(false);   // the path, as the keys are now
       if (!g_doc->looking_through()) {
         const fly::State view = fly::Get();
@@ -8889,6 +8977,11 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       return true;
     };
     if (at_first()) {
+      // The pass looks at what this function has: it is taken back however this ends.
+      AtEnd no_pass([] {
+        FilmLock lock(g_mutex);
+        g_sound_pass = SoundPass{};
+      });
       {
         FilmLock lock(g_mutex);
         g_sound_pass = SoundPass{};
@@ -9104,6 +9197,9 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     frames_began = due = Clock::now();
   }
   float last_light = 0;
+  // Each picture asks for tens of megabytes. With none to be had the video ends there, and what is written is finished.
+  char broke[kWhyRoom] = "";
+  const bool unbroken = RunWork([&] {
   for (int i = 0; i < plan.frames && error.empty(); ++i) {
     g_phone_export_seconds.store(static_cast<double>(i) / plan.fps);
     if (g_video_cancel.load()) {
@@ -9262,6 +9358,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         g_video.ms_read = sum_read / written;
         g_video.ms_resize = sum_resize / written;
         g_video.ms_write = sum_write / written;
+        g_video.hardware = !out.png && out.mp4.hardware();   // the card's encoder may have given up at the first
         const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
         g_video.seconds_left = each * (plan.frames - written);
       }
@@ -9408,6 +9505,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       g_video.ms_read = sum_read / written;
       g_video.ms_resize = sum_resize / written;
       g_video.ms_write = sum_write / written;
+      g_video.hardware = !out.png && out.mp4.hardware();
       const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
       g_video.seconds_left = each * (plan.frames - written);
     }
@@ -9415,6 +9513,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     due += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame_share));
     std::this_thread::sleep_until(due);
   }
+  }, broke);
+  if (!unbroken) error = broke;
   // How far the world moved while the frames were made, against how long they play: the two agree
   // when the world's speed was held.
   if (clock_began >= 0 && clock_last > clock_began && written > 1) {
@@ -9428,52 +9528,48 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   }
   if (sampled) log::Line("video: %u of the game's frames passed over, their light unsteady", g_frames_passed.load(std::memory_order_relaxed) - passed_before);
   std::string closing;
+  bool finished = false;   // the file plays
   if (out.opened && written == 0) {
     // Stopped (or failed) before the first frame: a file with nothing in it cannot be finished, and opens nowhere.
     if (!out.png) out.mp4.Close(&closing);
     std::error_code ignored;
     std::filesystem::remove(std::filesystem::u8path(path), ignored);   // the file, or the folder while it is empty
-  } else if (!CloseVideoOut(&out, plan, written, film_fps, speed, &closing) && error.empty()) {
-    error = "the file could not be finished (" + closing + ")";
-  }
-  // Everything back as it was: the world's speed, the grade, the camera, the playhead.
-  g_export_scale.store(-1.0f);
-  g_grade_raw.store(false, std::memory_order_release);
-  {
-    FilmLock lock(g_mutex);
-    g_step = VideoStep{};
-    g_sound_pass = SoundPass{};
-    g_phone_export_seconds.store(-1);
-    g_exporting.store(false);
-    g_video_waits.store(false);
-    g_video_opens.store(false);
-    Unforce();
-    if (g_doc) {
-      g_doc->SetTime(time_before);
-      g_placed_time = -1;
-      Apply();
-      if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov);
+  } else {
+    finished = CloseVideoOut(&out, plan, written, film_fps, speed, &closing);
+    if (!finished && error.empty()) error = "the file could not be finished (" + closing + ")";
+    if (!finished && out.opened && !out.png) {   // an MP4 without its index, which is written last, opens nowhere
+      std::error_code ignored;
+      std::filesystem::remove(std::filesystem::u8path(path), ignored);
     }
   }
+  at_end.Now();
   const std::string file = FileNameOf(path);
-  const std::string what = out.png ? "frames" : "video";
   const std::string where = SavedWhere(path, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos");
   const double took = std::chrono::duration<double>(Clock::now() - began).count();
   if (!error.empty()) {
-    VideoDone(false, written > 0 ? "The " + what + " stopped at frame " + std::to_string(written) + " of " +
-                                       std::to_string(plan.frames) + ": " + error + (g_queue_runs.load() ? "." : ". What was written is in " + file + ".")
-                                 : "No video: " + error + ".");
+    VideoDone(false, FailedVideoNote(out.png, written, plan.frames, error, g_queue_runs.load() ? std::string() : file, finished));
   } else if (cancelled) {
     VideoDone(true, written > 0 ? "Stopped. The first " + std::to_string(written) + " of " + std::to_string(plan.frames) +
                                       " frames are in " + file + " " + where + "."
                                 : "Stopped before the first frame: no video.");
   } else {
-    KeepVideosPreview(plan, *out.preview);
+    RunWork([&] { KeepVideosPreview(plan, *out.preview); });   // without the memory for it there is none; the video is whole
     char text[240];
     std::snprintf(text, sizeof(text), " (%d frames, %ux%u, %d fps, %.1f s%s; it took %.0f s)", written, out.width, out.height,
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
     VideoDone(true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + ".");
   }
+}
+
+// A video that ended in the middle (no memory), everything put back already (WriteVideo's at_end). With g_video_mutex held.
+void VideoBrokeLocked(const char* why) {
+  g_video.busy = false;
+  g_video.failed = true;
+  ++g_video.serial;
+  RunWork([&] {
+    g_video.note = std::string("The video was given up: ") + why + ".";
+    log::Line("video: %s", g_video.note.c_str());
+  });
 }
 
 // Starts a video on its thread; false when one is being written.
@@ -9488,7 +9584,16 @@ bool StartVideo(const std::string& path, const ExportSettings& settings) {
   g_video.queued = g_queue_runs.load();
   g_video.note.clear();
   g_video_cancel.store(false);
-  g_video_thread = std::thread([path, settings]() { WriteVideo(path, settings); });
+  char none[kWhyRoom] = "";
+  const bool runs = RunWork([&] {
+    g_video_thread = std::thread([path, settings]() {
+      char why[kWhyRoom] = "";
+      if (RunWork([&] { WriteVideo(path, settings); }, why)) return;
+      std::lock_guard<std::mutex> done(g_video_mutex);
+      VideoBrokeLocked(why);
+    });
+  }, none);
+  if (!runs) VideoBrokeLocked(none);
   return true;
 }
 
@@ -9505,8 +9610,10 @@ void StopExports() {
 std::atomic<bool> g_fault_next{false};
 std::vector<ui::DirectorUi*> g_faulted;  // editors that faulted: never used nor taken apart again
 std::string g_fault_notice;
-// Said by the editor once it is up: a film came back from a swap or after a crash (KeptFilmIn).
-std::string g_kept_notice;
+// Said by the editor once it is up, with how it is said (DirectorUi::Notify): a film came back after a crash, was put
+// among the person's films, or is not being kept (KeptFilmIn, KeepFilm). Under g_mutex.
+std::vector<std::pair<std::string, int>> g_to_say;
+void Say(std::string text, int level) { g_to_say.emplace_back(std::move(text), level); }
 
 struct EditorFrameArgs {
   const ui::Fonts* fonts = nullptr;
@@ -9800,10 +9907,14 @@ void EditorFrame(void* context) {
     g_ui->Notify(g_fault_notice, 2);
     g_fault_notice.clear();
   }
-  if (!g_kept_notice.empty()) {
-    g_ui->Notify(g_kept_notice, 1);
-    g_kept_notice.clear();
+  // Once: the tick caught a fault of its own and goes on, but what it was in the middle of may be half done.
+  static bool tick_fault_told = false;
+  if (!tick_fault_told && script_tick::Faults() > 0) {
+    tick_fault_told = true;
+    g_ui->Notify("Director ran into an error. Save the film under a new name, then restart the game.", 2);
   }
+  for (const auto& [text, level] : g_to_say) g_ui->Notify(text, level);
+  g_to_say.clear();
   if (!g_scene_notice.empty()) {
     g_ui->Notify(g_scene_notice, 2);
     g_scene_notice.clear();
@@ -9874,9 +9985,9 @@ void EditorFrame(void* context) {
   Apply();
 }
 
-// On its own, so the structured exception handling has no C++ objects to unwind around it. Under
-// /EHsc a structured exception runs no destructor in the frames it leaves, so the lock is held by
-// the caller, above the handler, and EditorFrame holds nothing that must be let go.
+// On its own, so the structured exception handling has no C++ objects to unwind around it. The film's
+// lock is held by the caller, above the handler: it stays held while the editor that faulted is put
+// aside. What EditorFrame itself held is let go on the way (/EHa, core/guarded_call.h).
 uint32_t RunGuarded(void (*body)(void*), void* context) {
   __try {
     body(context);
@@ -9969,10 +10080,58 @@ std::string KeptPath() {
   return home + "\\" + KeptFilmName({});
 }
 
+// Where Documents could not be written the film was kept in the other home folder (ui/files.h): that file; empty for
+// no such folder.
+std::string OtherKeptPath() {
+  const std::string home = ui::OtherHomeFolder();
+  return home.empty() ? home : home + "\\" + KeptFilmName({});
+}
+
 // The film as text, with the name of its file among the films. With g_mutex held.
 std::string RecoveryText(const Document& doc) {
   const std::string name = std::filesystem::u8path(doc.file_path()).filename().u8string();
   return FilmToText(doc.film(), &name);
+}
+
+// The day of a moment, as a file's name has it: "2026-12-24". Today for none.
+std::string DayOf(int64_t seconds) {
+  const std::time_t at = static_cast<std::time_t>(seconds > 0 ? seconds : NowSeconds());
+  std::tm day{};
+  char text[32] = "film";
+  if (localtime_s(&day, &at) == 0) std::snprintf(text, sizeof(text), "%04d-%02d-%02d", day.tm_year + 1900, day.tm_mon + 1, day.tm_mday);
+  return text;
+}
+
+// A film that is not opened, put among the person's films by its text as it is, so that what a newer director wrote
+// in it stays. Its name there; empty, with the reason, when it could not be written.
+std::string PutAmongFilms(std::string_view film_text, int64_t written, std::string* error) {
+  const std::string folder = ui::FilmsFolder();
+  if (folder.empty()) {
+    *error = "Windows does not let the game write to Documents";
+    return {};
+  }
+  const std::string day = DayOf(written), text(film_text);
+  for (int nth = 1; nth < 1000; ++nth) {
+    const std::string name = RecoveredFilmName(day, nth);
+    const std::string path = folder + "\\" + name + ui::kFilmExtension;
+    if (!ui::FileExists(path)) return ui::WriteText(path, text, error) ? name : std::string();
+    std::string there, ignored;
+    if (ui::ReadText(path, &there, &ignored) && there == text) return name;   // put there before: the file it is from could not go
+  }
+  *error = "there are too many recovered films of that day";
+  return {};
+}
+
+// The film's own file when it says the same: its name there. Empty for none.
+std::string SavedAs(const Film& film, const std::string& file) {
+  if (file.empty()) return {};
+  for (const auto& saved : ui::SavedFilms()) {
+    if (saved.name + ui::kFilmExtension != file) continue;
+    std::string text, error;
+    Film other;
+    if (ui::ReadText(saved.path, &text, &error) && FilmFromText(text, &other, &error) && FilmToText(other) == FilmToText(film)) return saved.name;
+  }
+  return {};
 }
 
 // The film back as it was. Its file among the films is found again by its name only (never a path read
@@ -9991,6 +10150,18 @@ void RestoreDocument(Film film, const std::string& name) {
     if (FilmToText(previous) == FilmToText(g_doc->film())) g_doc->MarkSaved();
     return;
   }
+}
+
+// A film that does not become the one in hand, among the person's films, and they are told. With g_mutex held.
+void SetFilmAside(std::string_view film_text, int64_t written) {
+  std::string error;
+  const std::string name = PutAmongFilms(film_text, written, &error);
+  if (name.empty()) {
+    log::Line("film: not put among the films: %s", error.c_str());
+    return;
+  }
+  log::Line("film: put among the films as %s", name.c_str());
+  Say("The film that was open before is in Films as \"" + name + "\".", 1);
 }
 
 // This copy wrote its own film for the next one: it never reads that back.
@@ -10016,19 +10187,20 @@ void CarryFilmOut() {
 }
 
 // The film the plugin before kept, if it is fresh, is the film (core/film_carry TakeCarry says when it
-// replaces the one in hand). The file goes once it was read; one that cannot be read yet stays for the
-// next look. With g_mutex held, g_doc made.
+// replaces the one in hand; else it is put among the person's films). The file goes once it was read; one that
+// cannot be read yet stays for the next look. With g_mutex held, g_doc made.
 void CarryFilmIn() {
+  const uint32_t self = static_cast<uint32_t>(_getpid());
   // Films other games kept and nobody took (the game closed with the plugin in) go once stale.
   if (const std::string home = ui::HomeFolder(); !home.empty()) {
     std::error_code error;
-    const auto now = std::filesystem::file_time_type::clock::now();
     for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::u8path(home), error)) {
-      const std::string name = entry.path().filename().u8string();
-      if (name.rfind("carried-film-", 0) != 0 || entry.path().extension() != ".json") continue;
+      const uint32_t game = CarriedFilmGame(entry.path().filename().u8string());
+      if (game == 0 || entry.path().extension() != ".json") continue;
+      const int64_t written = ui::FileWritten(entry.path().u8string());
+      const bool running = game != self && WriterStillRuns(ui::ProcessStarted(game), written);
       std::error_code ignored;
-      const auto written = std::filesystem::last_write_time(entry.path(), ignored);
-      if (!ignored && now - written > std::chrono::seconds(kCarryFreshSeconds)) std::filesystem::remove(entry.path(), ignored);
+      if (written > 0 && CarryGoes(game, self, running, written, NowSeconds())) std::filesystem::remove(entry.path(), ignored);
     }
   }
   const std::string path = CarryPath();
@@ -10041,39 +10213,59 @@ void CarryFilmIn() {
     return;
   }
   g_carry_unread.clear();
-  std::error_code ignored;
-  std::filesystem::remove(std::filesystem::u8path(path), ignored);
+  // Taken away on every way out but one: a film there was no memory for is still there.
+  const auto taken = [&path] {
+    std::error_code ignored;
+    std::filesystem::remove(std::filesystem::u8path(path), ignored);
+  };
   int64_t written = 0;
   std::vector<CarriedLease> leases;
   std::string_view film_text;
-  if (!ReadCarryText(text, &written, &leases, &film_text) || !CarryIsFresh(written, NowSeconds())) {
+  if (!ReadCarryText(text, &written, &leases, &film_text) || !CarryIsFresh(written, NowSeconds(), ui::ProcessStarted(self))) {
     log::Line("film: the one kept by the plugin before is stale and was not opened");
+    taken();
     return;
   }
   const bool empty = !FilmWorthCarrying(g_doc->film());
   if (!TakeCarry(empty, g_carry_taken, !empty && FilmToText(g_doc->film()) == g_carry_taken_text, written)) {
     log::Line("film: a kept film was found but the film in hand stays (%lld s old)", static_cast<long long>(NowSeconds() - written));
+    SetFilmAside(film_text, written);
+    taken();
     return;
   }
   Film film;
   std::string origin;
-  if (!FilmFromText(film_text, &film, &error, &origin)) {
+  bool newer = false;
+  if (!FilmFromText(film_text, &film, &error, &origin, &newer)) {
     log::Line("film: the one kept by the plugin before did not open: %s", error.c_str());
+    SetFilmAside(film_text, written);
+    taken();
     return;
   }
+  if (newer) origin.clear();   // never saved over its own file, for this director leaves out what it does not know
   RestoreDocument(std::move(film), origin);
   g_carry_watch.Taken(SteadySeconds(), g_doc->serial());
   g_carry_taken = written;
+  taken();
   g_carry_taken_text = FilmToText(g_doc->film());
   log::Line("film: opened the one the plugin before kept (%lld s old)", static_cast<long long>(NowSeconds() - written));
+}
+
+// One there was no memory for is not read again: the kept film (KeptFilmIn) has the same changes. With g_mutex held.
+bool g_carry_broke = false;
+void ReadCarried() {
+  char broke[kWhyRoom] = "";
+  if (RunWork([] { CarryFilmIn(); }, broke)) return;
+  g_carry_broke = true;
+  RunWork([&] { log::Line("film: the one the plugin before kept was not read: %s", broke); });
 }
 
 // The swap ejects the old copy before the new one comes, but a look twice a second for as long as this
 // copy lives costs one check that a file is there, and finds a film written late. With g_mutex held.
 void CarryFilmLater() {
-  if (g_carried_out || !g_carry_watch.Look(SteadySeconds())) return;
+  if (g_carried_out || g_carry_broke || !g_carry_watch.Look(SteadySeconds())) return;
   const std::string path = CarryPath();
-  if (!path.empty() && ui::FileExists(path)) CarryFilmIn();
+  if (!path.empty() && ui::FileExists(path)) ReadCarried();
 }
 
 // The document and its revision as last written (or as found when this plugin came), when that was,
@@ -10083,66 +10275,248 @@ std::string g_kept_file;
 std::chrono::steady_clock::time_point g_kept_at{};
 std::thread g_kept_thread;
 std::atomic<bool> g_kept_busy{false};
+std::atomic<int> g_kept_failures{0};         // writes that failed one after another; 0 once one is done
+std::atomic<bool> g_kept_in_the_way{false};  // a film kept before, which could be neither opened nor moved, is still in its place
+std::string g_kept_error;                    // why the last failed; the thread's while g_kept_busy
+double g_kept_took = 0;                      // seconds the last took, as above
+bool g_kept_told = false;                    // the person was told that it fails
+// The film that came back is on trial (core/film_carry.h kFilmTriedSeconds): its document, 0 for none, and when the
+// director's camera came on in it (SteadySeconds), 0 while it has not.
+uint64_t g_trial_serial = 0;
+double g_trial_from = 0;
 bool g_files_off = false;   // the plugin is leaving: no write is begun any more (Shutdown)
 
-// The plugin comes into the game: a film kept by a game that has gone since (it crashed, or was closed
-// with the plugin in) is the film, when this one has nothing and no swap carried one. With g_mutex held,
-// g_doc made.
-void KeptFilmIn() {
-  const uint32_t self = static_cast<uint32_t>(_getpid());
-  const std::string path = KeptPath();
-  if (!path.empty() && ui::FileExists(path)) {
-    std::string text, error, origin;
-    int64_t written = 0;
-    uint32_t writer = 0;
-    std::string_view film_text;
-    Film film;
-    if (ui::ReadText(path, &text, &error) && ReadKeptText(text, &written, &writer, &film_text) &&
-        FilmFromText(film_text, &film, &error, &origin)) {
-      KeptFilmFound found;
-      found.film_empty = !FilmWorthCarrying(g_doc->film()) && g_carry_taken == 0;
-      found.writer = writer;
-      found.self = self;
-      found.writer_running = writer != kKeptByNobody && writer != self && ui::ProcessRunning(writer);
-      found.written = written;
-      found.now = NowSeconds();
-      found.worth = FilmWorthCarrying(film);
-      if (OpenKeptFilm(found)) {
-        RestoreDocument(std::move(film), origin);
-        log::Line("film: opened the one kept on disk by game %u, which has gone (%lld s old)", writer,
-                  static_cast<long long>(found.now - written));
-        g_kept_notice = "The film is back as it was when the game closed.";
-        g_kept_serial = 0;   // written again as this game's
-        return;
-      }
-    }
-  }
-  g_kept_serial = g_doc->serial();
-  g_kept_revision = g_doc->revision();
+// Documents\GTA6 Director\kept-film-tried.txt: there while a film that came back is on trial, so the next game knows
+// when this one closed in the middle of it. Empty as above.
+std::string TriedPath() {
+  const std::string home = ui::HomeFolder();
+  return home.empty() ? home : home + "\\kept-film-tried.txt";
 }
 
-// A moment after each change the film is written for after a crash, on a thread of its own (a write
-// waits for the disk). With g_mutex held.
+// The trial is over: the film's people have been there for a while, another film is open, or the plugin leaves.
+void EndTrial() {
+  if (g_trial_serial == 0) return;
+  g_trial_serial = 0;
+  std::error_code ignored;
+  if (const std::string path = TriedPath(); !path.empty()) std::filesystem::remove(std::filesystem::u8path(path), ignored);
+}
+
+// With g_mutex held, every frame of the game.
+void TrialStep() {
+  if (g_trial_serial == 0) return;
+  if (g_doc->serial() != g_trial_serial) {
+    EndTrial();
+  } else if (g_trial_from == 0) {
+    if (!fly::Get().flying) return;
+    g_trial_from = SteadySeconds();
+    // Before the first of its people is there. Not waited for on the disk: the game may close, not the machine.
+    if (const std::string path = TriedPath(); !path.empty()) std::ofstream(std::filesystem::u8path(path)) << "on trial\n";
+  } else if (SteadySeconds() - g_trial_from >= kFilmTriedSeconds) {
+    EndTrial();
+  }
+}
+
+// A kept file that cannot be read goes out of the way of the next one, beside it. Its name there; empty with the reason.
+std::string MoveUnreadFilm(const std::string& path, std::string* error) {
+  const std::filesystem::path folder = std::filesystem::u8path(path).parent_path();
+  const std::string day = DayOf(0);
+  for (int nth = 1; nth < 1000; ++nth) {
+    const std::string name = UnreadFilmName(day, nth);
+    const std::string to = (folder / std::filesystem::u8path(name)).u8string();
+    if (!ui::FileExists(to)) return ui::RenameFile(path, to, error) ? name : std::string();
+  }
+  *error = "there are too many of them";
+  return {};
+}
+
+constexpr char kStaysBeside[] = ". It stays in the GTA6 Director folder, and is renamed to kept-film-unread there once this film changes.";
+
+// One kept film, as the plugin comes (core/film_carry.h KeptFate): true when it is the film now. `tried`: the one
+// opened last was on trial when its game closed. With g_mutex held.
+bool KeptFilmFrom(const std::string& path, bool tried) {
+  std::string text, error, origin;
+  // Another program may have it for a moment.
+  bool read = ui::ReadText(path, &text, &error);
+  for (int again = 0; !read && again < 4; ++again) {
+    Sleep(50);
+    read = ui::ReadText(path, &text, &error);
+  }
+  int64_t written = 0;
+  uint32_t writer = kKeptByNobody;
+  std::string_view film_text;
+  Film film;
+  bool newer = false;
+  const bool kept = read && ReadKeptText(text, &written, &writer, &film_text);
+  const bool whole = kept && FilmFromText(film_text, &film, &error, &origin, &newer);
+  const uint32_t self = static_cast<uint32_t>(_getpid());
+  KeptFilmFound found;
+  found.film_empty = !FilmWorthCarrying(g_doc->film()) && g_carry_taken == 0;
+  found.writer = kept ? writer : kKeptByNobody;
+  found.self = self;
+  found.writer_running = kept && writer != kKeptByNobody && writer != self && WriterStillRuns(ui::ProcessStarted(writer), written);
+  found.written = written;
+  found.now = NowSeconds();
+  found.readable = whole && !newer;
+  found.worth = whole && FilmWorthCarrying(film);
+  found.tried = tried;
+  const long long age = static_cast<long long>(found.now - written);
+  switch (FateOfKeptFilm(found)) {
+    case KeptFate::Leave:
+      if (found.worth) log::Line("film: the one kept on disk by game %u is left alone (%lld s old)", writer, age);
+      return false;
+    case KeptFate::Open:
+      RestoreDocument(std::move(film), origin);
+      if (writer == self) {
+        // The director was away and comes back into the same game. A film the plugin before may still write as it
+        // leaves is later than this, and takes its place while nobody has changed it.
+        g_carry_taken = written;
+        g_carry_taken_text = FilmToText(g_doc->film());
+      } else {
+        g_trial_serial = g_doc->serial();
+        g_trial_from = 0;
+      }
+      log::Line("film: opened the one kept on disk by game %u (%lld s old)", writer, age);
+      Say(writer == self ? "The film is back as you left it." : "The film is back as it was when the game closed.", 1);
+      return true;
+    case KeptFate::SetAside:
+      break;
+  }
+  // Not opened, and never lost for that: the next change of the film in hand is written over this file.
+  std::error_code ignored;
+  std::string name = found.readable ? SavedAs(film, origin) : std::string();
+  const bool saved = !name.empty();
+  if (!saved && (whole || newer)) name = PutAmongFilms(film_text, written, &error);
+  if (!name.empty()) {
+    std::filesystem::remove(std::filesystem::u8path(path), ignored);
+    log::Line("film: the one kept on disk by game %u was not opened (%lld s old%s); it is among the films as %s", writer, age,
+              tried ? ", the game closed on it before" : newer ? ", of a newer director" : "", name.c_str());
+    if (tried && found.readable) {
+      Say("The game closed soon after \"" + name + "\" came back, so it was not opened again. It is in Films.", 2);
+    } else if (!saved) {
+      Say("The film you had not saved is in Films as \"" + name + "\".", 1);
+    }
+    return false;
+  }
+  log::Line("film: the one kept on disk could not be opened: %s", error.c_str());
+  name = MoveUnreadFilm(path, &error);
+  if (!name.empty()) {
+    log::Line("film: it is beside where it was, as %s", name.c_str());
+    Say("The film kept from last time could not be opened. It is in the GTA6 Director folder as " + name + ".", 2);
+  } else {
+    log::Line("film: nor could it be moved: %s", error.c_str());
+    if (path == KeptPath()) g_kept_in_the_way.store(true);   // nothing is written over it (KeepFilm)
+    Say("The film kept from last time could not be opened: " + error + kStaysBeside, 2);
+  }
+  return false;
+}
+
+// The plugin comes into the game: a film kept by a game that has gone since (it crashed, or was closed
+// with the plugin in) is the film, when this one has nothing and no swap carried one. Any other is put among
+// the person's films before the first change is written over it. With g_mutex held, g_doc made.
+void KeptFilmIn() {
+  std::error_code ignored;
+  const std::string tried_path = TriedPath();
+  const bool tried = !tried_path.empty() && ui::FileExists(tried_path);
+  if (tried) std::filesystem::remove(std::filesystem::u8path(tried_path), ignored);
+  // The later one first: a game that could not write to Documents kept its film elsewhere.
+  std::vector<std::string> paths;
+  for (const std::string& path : {KeptPath(), OtherKeptPath()}) {
+    if (!path.empty() && ui::FileExists(path)) paths.push_back(path);
+  }
+  if (paths.size() == 2 && ui::FileWritten(paths[1]) > ui::FileWritten(paths[0])) {
+    std::swap(paths[0], paths[1]);
+  } else if (paths.size() == 2 && !ui::HomeIsDocuments()) {
+    paths.pop_back();   // it was looked at when this one was written, and cannot be taken away: it came back at every start
+  }
+  std::string opened;
+  for (const std::string& path : paths) {
+    if (KeptFilmFrom(path, tried)) opened = path;
+  }
+  if (!ui::HomeIsDocuments()) {
+    Say("Windows does not let the game write to Documents. Your films go to " + ui::HomeFolder() + " for now.", 2);
+  }
+  if (opened.empty()) {
+    g_kept_serial = g_doc->serial();
+    g_kept_revision = g_doc->revision();
+    return;
+  }
+  g_kept_serial = 0;   // written again as this game's
+  if (opened == KeptPath() || g_kept_in_the_way.load()) return;
+  // The other folder's file goes once the film is where this game keeps it: else it came back again next time.
+  std::string error;
+  if (ui::WriteText(KeptPath(), KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc)), &error)) {
+    std::filesystem::remove(std::filesystem::u8path(opened), ignored);
+  }
+}
+
+// A moment after each change the film is written for after a crash, on a thread of its own (the text of a long
+// recording takes a while to make, and a write waits for the disk). One that fails is tried again, and the person
+// told. With g_mutex held.
 void KeepFilm() {
   if (!g_doc || g_kept_busy.load()) return;
+  const int failures = g_kept_failures.load();
+  if (failures == 0) {
+    g_kept_told = false;
+  } else if (failures >= kKeepFailuresTold && !g_kept_told) {
+    g_kept_told = true;
+    Say("This film is not being kept for after a crash: " + g_kept_error + ". Save it yourself.", 2);
+  }
   const auto now = std::chrono::steady_clock::now();
   const bool changed = g_doc->serial() != g_kept_serial || g_doc->revision() != g_kept_revision ||
                        g_doc->file_path() != g_kept_file;
-  if (!KeepFilmNow(changed, std::chrono::duration<double>(now - g_kept_at).count())) return;
-  const std::string path = KeptPath();
-  if (path.empty()) return;
+  // A long one rests three times as long as it took: it is not written without end while a slider is dragged.
+  const double since = std::chrono::duration<double>(now - g_kept_at).count() - 4.0 * g_kept_took;
+  if (!KeepFilmNow(changed, since, failures > 0)) return;
   g_kept_serial = g_doc->serial();
   g_kept_revision = g_doc->revision();
   g_kept_file = g_doc->file_path();
   g_kept_at = now;
-  std::string text = KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc));
+  const std::string path = KeptPath();
+  if (path.empty()) {
+    g_kept_error = "Windows does not let the game write to Documents";
+    g_kept_failures.fetch_add(1);
+    return;
+  }
   if (g_kept_thread.joinable()) g_kept_thread.join();   // done: it was not busy
   g_kept_busy.store(true);
-  g_kept_thread = std::thread([path, text = std::move(text)]() {
+  char none[kWhyRoom] = "";
+  const bool runs = RunWork([&] {
+  g_kept_thread = std::thread([path, film = g_doc->film(), name = std::filesystem::u8path(g_doc->file_path()).filename().u8string()]() {
+    const double from = SteadySeconds();
     std::string error;
-    if (!ui::WriteText(path, text, &error)) log::Line("film: not kept on disk: %s", error.c_str());
+    bool ok = false;
+    try {
+      std::string moved;
+      if (g_kept_in_the_way.load() && ui::FileExists(path)) {
+        moved = MoveUnreadFilm(path, &error);
+        if (!moved.empty()) log::Line("film: the one that could not be opened is beside where it was, as %s", moved.c_str());
+        ok = !moved.empty();
+      } else {
+        ok = true;
+      }
+      if (ok) {
+        g_kept_in_the_way.store(false);
+        ok = ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), FilmToText(film, &name)), &error);
+      }
+    } catch (const std::bad_alloc&) {
+      ok = false;
+      error = "there is too little memory";
+    } catch (const std::exception& broke) {
+      ok = false;
+      error = broke.what();
+    }
+    if (!ok) log::Line("film: not kept on disk: %s", error.c_str());
+    g_kept_error = error;
+    g_kept_took = SteadySeconds() - from;
+    g_kept_failures.store(ok ? 0 : g_kept_failures.load() + 1);
     g_kept_busy.store(false);
   });
+  }, none);
+  if (runs) return;
+  log::Line("film: not kept on disk: %s", none);
+  g_kept_error = none;
+  g_kept_failures.fetch_add(1);
+  g_kept_busy.store(false);
 }
 
 // Every frame of the game, on its script thread, the camera on or not: the looks for a carried film and
@@ -10151,6 +10525,7 @@ void FilmFilesStep(float) {
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
   if (!lock.owns_lock() || !g_doc || g_files_off || g_queue_runs.load()) return;   // the queue's scenes are not the person's film
   CarryFilmLater();
+  TrialStep();
   KeepFilm();
 }
 
@@ -10326,12 +10701,22 @@ struct PutAside {
 };
 PutAside g_aside;
 
+// The film's actors the game made no person for: a video is made without them. In words; empty for none. With g_mutex held.
+std::string PeopleNotMade() {
+  int missing = 0;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind == ItemKind::Actor && item.marked && !item.hidden && !item.kit.empty() && g_leases.count(item.id) == 0 &&
+        !MakingFor(item.id) && PersonNow(item) != NotMade::kAsk) ++missing;
+  }
+  return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
+}
+
 // Something of the open scene is still on its way, in words; empty when everything is there. With g_mutex held.
 std::string SceneWaitsFor() {
   if (g_scene_serial != g_doc->serial()) return "the scene";
   int missing = 0, dressing = 0;
   for (const Item& item : g_doc->shot().items) {
-    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty() || g_failed.count(item.id)) continue;
+    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty() || PersonNow(item) == NotMade::kGivenUp) continue;
     const auto lease = g_leases.find(item.id);
     actors::Actor actor;
     if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
@@ -10374,7 +10759,7 @@ bool SameSceneAsFile(const Film& film, const std::string& path) {
 }
 
 // Makes one scene of the queue: false with a reason, or `stopped` when the person ended it or the camera went off.
-// `begun`: it came as far as its video.
+// `begun`: its video was begun and is not whole, so it may be tried again.
 bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bool* stopped, bool* begun) {
   const std::string kept = QueuedFilmPath(job.id);
   const bool saved_since = !job.source.empty() && SavedSince(job, ui::FileWritten(job.source));
@@ -10438,6 +10823,10 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
     *stopped = true;
     return false;
   }
+  if (waits.empty()) {
+    FilmLock lock(g_mutex);
+    waits = PeopleNotMade();
+  }
   log::Line("queue: %s is there after %.1f s%s%s", job.name.c_str(), std::chrono::duration<double>(Clock::now() - began).count(),
             waits.empty() ? "" : " but for ", waits.c_str());
   // Written beside its place, so that an earlier one is there until this one is whole.
@@ -10453,7 +10842,10 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
     return false;
   }
   *begun = true;
-  while (VideoBusy()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  while (VideoBusy()) {
+    if (g_queue_stop.load()) g_video_cancel.store(true);   // a stop just before StartVideo, which had forgotten it
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
   ui::VideoNow made;
   ScenePreview seen;
   {
@@ -10473,22 +10865,35 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   localtime_s(&now, &seconds);
   char stamp[32];
   std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
-  if (!PutRendered(making, target, stamp, output, note)) return false;
+  *begun = false;   // whole: whatever becomes of its name, it is not made again over this one
+  std::string unnamed;
+  if (!PutRendered(making, target, stamp, output, &unnamed)) {
+    *note = unnamed;
+    return false;
+  }
   if (as_saved) g_previews.Put(job.source, seen);
   g_previews.Put(kept, std::move(seen));
   char what[160];
   std::snprintf(what, sizeof(what), "%d frames, %.1f s of video", made.frames, static_cast<double>(made.frames) / std::max(1, plan.fps));
   *note = what;
-  if (!SamePath(*output, target)) *note += "; the earlier one is open in another program, so this is " + FileNameOf(*output);
+  if (!unnamed.empty()) *note += "; it is in " + FileNameOf(*output) + ": " + unnamed;
+  else if (!SamePath(*output, target)) *note += "; the earlier one is open in another program, so this is " + FileNameOf(*output);
   if (!waits.empty()) *note += "; made without " + waits;
   return true;
 }
 
-void RunQueue() {
-  using Clock = std::chrono::steady_clock;
-  int made = 0, failed = 0, number = 0;
+// What a run of the queue came to.
+struct QueueRun {
+  int made = 0, failed = 0;
   bool stopped = false;
   std::string why;
+};
+
+void MakeTheScenes(QueueRun* run) {
+  using Clock = std::chrono::steady_clock;
+  int &made = run->made, &failed = run->failed, number = 0;
+  bool& stopped = run->stopped;
+  std::string& why = run->why;
   while (!stopped && !g_queue_stop.load()) {
     RenderJob job;
     {
@@ -10505,11 +10910,17 @@ void RunQueue() {
     }
     const auto began = Clock::now();
     std::string note, output;
-    bool begun = false;
-    bool ok = MakeQueued(job, &note, &output, &stopped, &begun);
+    bool begun = false, ok = false;
+    const auto make = [&] {
+      char broke[kWhyRoom] = "";
+      if (RunWork([&] { ok = MakeQueued(job, &note, &output, &stopped, &begun); }, broke)) return;
+      ok = false;
+      note = broke;
+    };
+    make();
     if (!ok && begun && !stopped) {   // what went wrong while it was made may not again, and nobody is there to try
       log::Line("queue: %s is tried again: %s", job.name.c_str(), note.c_str());
-      ok = MakeQueued(job, &note, &output, &stopped, &begun);
+      make();
     }
     const double took = std::chrono::duration<double>(Clock::now() - began).count();
     {
@@ -10525,36 +10936,60 @@ void RunQueue() {
     }
     log::Line("queue: %s: %s (%s; %.0f s)", job.name.c_str(), stopped ? "stopped" : ok ? "made" : "not made", note.c_str(), took);
   }
-  {
-    FilmLock lock(g_mutex);
-    if (g_doc) g_doc->Stop();
-    if (g_aside.doc) {
-      *g_doc = std::move(*g_aside.doc);
-      g_aside.doc.reset();
-      SessionBack(g_aside.own);
-      g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
-      g_placed_time = -1;
-      Apply(false);
-      if (g_aside.camera.kept && fly::Get().flying) {
-        fly::Place(g_aside.camera.position, g_aside.camera.angles, g_aside.camera.fov);
-        StreamAroundLocked(g_aside.camera.position);
-      }
-    }
+}
+
+// The person's film is the film again, with the world it had. With g_mutex held.
+void FilmBackLocked() {
+  if (g_doc) g_doc->Stop();
+  if (!g_aside.doc) return;
+  *g_doc = std::move(*g_aside.doc);
+  g_aside.doc.reset();
+  SessionBack(g_aside.own);
+  g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
+  g_placed_time = -1;
+  Apply(false);
+  if (g_aside.camera.kept && fly::Get().flying) {
+    fly::Place(g_aside.camera.position, g_aside.camera.angles, g_aside.camera.fov);
+    StreamAroundLocked(g_aside.camera.position);
   }
+}
+
+void RunQueue() {
+  QueueRun run;
+  char broke[kWhyRoom] = "";
+  if (!RunWork([&] { MakeTheScenes(&run); }, broke)) {
+    run.stopped = true;
+    RunWork([&] { run.why = broke; });
+  }
+  const auto film_back = [] {
+    FilmLock lock(g_mutex);
+    FilmBackLocked();
+  };
+  if (!RunWork(film_back, broke)) RunWork([&] { log::Line("queue: the film before it came back only in part: %s", broke); });
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  const int waiting = g_queue.Count(RenderState::Waiting);
-  std::string note = made == 1 ? "1 video made" : std::to_string(made) + " videos made";
-  if (failed) note += ", " + std::to_string(failed) + " not: the render queue says why";
-  if (stopped || g_queue_stop.load()) note = "The render queue stopped" + (why.empty() ? std::string() : " (" + why + ")") + ": " + note + ", " + std::to_string(waiting) + " still waiting";
+  const int id = g_queue_now.id;
   g_queue_now.running = false;
   g_queue_now.id = g_queue_now.number = g_queue_now.of = 0;
   g_queue_now.step.clear();
-  g_queue_now.failed = failed > 0;
-  g_queue_now.note = note + ".";
+  g_queue_now.failed = run.failed > 0;
+  g_queue_now.note.clear();
   ++g_queue_now.runs;
   g_queue_runs.store(false);
-  QueueChangedLocked();
-  log::Line("queue: %s", g_queue_now.note.c_str());
+  const bool said = RunWork([&] {
+    // The one it broke off at is still marked as being made.
+    if (const RenderJob* job = g_queue.Find(id); job && job->state == RenderState::Rendering) g_queue.Wait(id, "Stopped before it was done.");
+    const int waiting = g_queue.Count(RenderState::Waiting);
+    std::string note = run.made == 1 ? "1 video made" : std::to_string(run.made) + " videos made";
+    if (run.failed) note += ", " + std::to_string(run.failed) + " not: the render queue says why";
+    if (run.stopped || g_queue_stop.load()) {
+      note = "The render queue stopped" + (run.why.empty() ? std::string() : " (" + run.why + ")") + ": " + note + ", " +
+             std::to_string(waiting) + " still waiting";
+    }
+    g_queue_now.note = note + ".";
+    QueueChangedLocked();
+    log::Line("queue: %s", g_queue_now.note.c_str());
+  });
+  if (!said) g_queue_shown.reset();   // made anew when it is next looked at (QueueShown)
 }
 
 // With g_mutex held (the editor's frame, or a command): the person's film is put aside, and the run begins.
@@ -10581,7 +11016,7 @@ bool StartQueueLocked(std::string* error) {
   g_doc->Stop();
   if (g_kept_thread.joinable()) g_kept_thread.join();
   std::string why;
-  if (const std::string path = KeptPath(); !path.empty() && FilmWorthCarrying(g_doc->film()) &&
+  if (const std::string path = KeptPath(); !path.empty() && !g_kept_in_the_way.load() && FilmWorthCarrying(g_doc->film()) &&
       !ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc)), &why)) {
     log::Line("film: not kept on disk before the queue: %s", why.c_str());
   }
@@ -10593,20 +11028,34 @@ bool StartQueueLocked(std::string* error) {
   g_aside.camera.angles[1] = view.pitch;
   g_aside.camera.angles[2] = view.roll;
   g_aside.camera.fov = view.fov;
+  Document empty(GameFilm());   // made first: should there be no memory for it, the film is still in its place
   g_aside.doc = std::make_unique<Document>(std::move(*g_doc));
-  *g_doc = Document(GameFilm());
+  *g_doc = std::move(empty);
   g_queue_stop.store(false);
   g_queue_runs.store(true);
+  char none[kWhyRoom] = "";
+  const bool runs = RunWork([] {
+    {
+      std::lock_guard<std::mutex> lock(g_queue_mutex);
+      g_queue_now.running = true;
+      g_queue_now.note.clear();
+      g_queue_now.failed = false;
+      g_queue_now.step = "Opening the scene";
+      QueueChangedLocked(false);
+    }
+    g_queue_thread = std::thread(&RunQueue);
+  }, none);
+  if (runs) return true;
+  FilmBackLocked();
+  g_queue_runs.store(false);
   {
     std::lock_guard<std::mutex> lock(g_queue_mutex);
-    g_queue_now.running = true;
-    g_queue_now.note.clear();
-    g_queue_now.failed = false;
-    g_queue_now.step = "Opening the scene";
-    QueueChangedLocked(false);
+    g_queue_now.running = false;
+    g_queue_now.step.clear();
+    RunWork([] { QueueChangedLocked(false); });
   }
-  g_queue_thread = std::thread(&RunQueue);
-  return true;
+  *error = none;
+  return false;
 }
 
 bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
@@ -10743,8 +11192,18 @@ void Init() {
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
   Ensure();
   g_carry_watch.Came(SteadySeconds());
-  CarryFilmIn();
-  KeptFilmIn();
+  // A long film takes many times its text in memory: with none to be had it stays on disk, and the game goes on.
+  char broke[kWhyRoom] = "";
+  ReadCarried();
+  if (!RunWork([] { KeptFilmIn(); }, broke)) {
+    g_kept_serial = g_doc->serial();
+    g_kept_revision = g_doc->revision();
+    g_kept_in_the_way.store(true);   // moved aside before anything is written there (KeepFilm)
+    RunWork([&] {
+      log::Line("film: the one kept on disk was not read: %s", broke);
+      Say(std::string("The film kept from last time could not be opened: ") + broke + kStaysBeside, 2);
+    });
+  }
 }
 
 void LeaveBehind(const std::vector<LeftEntity>& left) {
@@ -10788,9 +11247,20 @@ void Shutdown() {
   fly::SetTick(nullptr);
   FilmLock lock(g_mutex);
   if (g_doc) g_doc->Stop();
-  CarryFilmOut();
+  RunWork([] { CarryFilmOut(); });
+  EndTrial();
   g_files_off = true;
   if (g_kept_thread.joinable()) g_kept_thread.join();
+  // The game may close without a next plugin, and the carried film is this game's only: the kept one has the last changes too.
+  RunWork([] {
+    if (!g_doc || g_kept_in_the_way.load()) return;
+    if (g_doc->serial() == g_kept_serial && g_doc->revision() == g_kept_revision && g_kept_failures.load() == 0) return;
+    const std::string path = KeptPath();
+    std::string error = "Windows does not let the game write to Documents";
+    if (path.empty() || !ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc)), &error)) {
+      log::Line("film: its last changes were not kept on disk: %s", error.c_str());
+    }
+  });
   g_leases.clear();
   g_makes.clear();
   g_store = StoreTrip{};
@@ -10901,7 +11371,28 @@ void FlightStarted() {
   Apply(false);
 }
 
+// On the script thread, as the director's camera goes: the world at its own speed, the character drawn, solid and to be
+// hurt again, its police and its clock back. Nothing for what has been given back already.
+void GiveTheGameBack(bool for_a_recording) {
+  if (g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(1.0f);
+  g_told_speed = 1.0f;
+  GiveTheStepBack();
+  // The one that was hidden: the game may have the person in another by now.
+  if (g_player_hidden) game::Ghost(game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player(), false);
+  g_player_hidden = false;
+  g_hidden_ped = natives::Entity{};
+  // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
+  if (!for_a_recording) LetThePoliceBack();
+  g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
+  // The game's clock runs again; the time of day and the weather stay as they were set.
+  if (g_clock_stopped) game::StopClock(false);
+  g_clock_stopped = false;
+  g_clock_runs = true;
+}
+std::atomic<bool> g_left_to_record{false};   // the last flight ended for a recording
+
 void FlightEnded(bool for_a_recording) {
+  g_left_to_record.store(for_a_recording);
   {
     FilmLock lock(g_mutex);
     if (g_doc) g_doc->Stop();
@@ -10909,38 +11400,25 @@ void FlightEnded(bool for_a_recording) {
     StoreBackLocked(for_a_recording ? "a take is recorded" : "the director's camera is off", false);
   }
   // The world at its own speed and the player drawn again, on the game's script thread.
+  const auto give_back = [for_a_recording] { GiveTheGameBack(for_a_recording); };
   std::string ignored;
-  const bool ran = script_tick::Run(
-      [for_a_recording] {
-        if (g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(1.0f);
-        g_told_speed = 1.0f;
-        GiveTheStepBack();
-        if (g_player_hidden) game::Ghost(game::Player(), false);
-        g_player_hidden = false;
-        // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
-        if (!for_a_recording) LetThePoliceBack();
-        g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
-        // The game's clock runs again; the time of day and the weather stay as they were set.
-        if (g_clock_stopped) game::StopClock(false);
-        g_clock_stopped = false;
-        g_clock_runs = true;
-      },
-      1500, &ignored);
-  if (ran) return;
-  // No tick came (a notice of the game's stands its scripts): the world's speed is given back when they run again,
-  // unless the camera is on by then (its ticks tell their own). Left at 0 it crawled at 1% of its pace.
-  log::Line("director: the world's speed is given back later: %s", ignored.c_str());
-  script_tick::Post([] {
-    if (fly::Get().flying) return;
-    game::TimeScale(1.0f);
-    g_told_speed = 1.0f;
-  });
+  if (script_tick::Run(give_back, 1500, &ignored)) return;
+  // No tick came (a notice of the game's stands its scripts): all of it is given back when they run again, or the character
+  // stayed unseen and met by nothing, and the world crawled at 1% of its pace. Before fly::Stop's own, which lets the
+  // character fall. The camera on again by then is no matter: it comes on by a job after this one.
+  log::Line("director: the world and the character are given back later: %s", ignored.c_str());
+  script_tick::Post(give_back);
 }
 
 void TicksEnded() {
   walker::Hold(false);
   std::string ignored;
-  script_tick::Run([] { walker::BetweenSteps(false); }, 1500, &ignored);
+  // A tick between FlightEnded and the camera's going had the character hidden again, and the world told: given back again.
+  const auto let_go = [] {
+    walker::BetweenSteps(false);
+    GiveTheGameBack(g_left_to_record.load());
+  };
+  if (!script_tick::Run(let_go, 1500, &ignored)) script_tick::Post(let_go);
 }
 
 void FaultNextFrame() { g_fault_next.store(true); }
@@ -11594,7 +12072,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::
 
 }  // namespace
 
-int AddTake(const record::Played& played, std::string* error) {
+int AddTake(const record::Played& recorded, std::string* error) {
   const auto asked = std::chrono::steady_clock::now();
   const auto ms_since = [](std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
@@ -11603,6 +12081,37 @@ int AddTake(const record::Played& played, std::string* error) {
   const double waited = ms_since(asked);
   Ensure();
   g_taking = false;
+  // A vehicle the director does not have is left out, and the rest of the recording kept (core/recording.h).
+  std::vector<uint64_t> left_out;
+  std::vector<record::CarSample> cars =
+      CarsForTheFilm(recorded.car, [](uint64_t model) { return RecordedKind(model, nullptr) != nullptr; }, &left_out);
+  record::Played without;
+  const bool all = cars.size() == recorded.car.size();
+  if (!all) {
+    without = recorded;
+    without.car = std::move(cars);
+    StandWhileLeftOut(recorded.car, without.car, &without.body);
+    // They sat in it all along: with nobody on foot there is nothing to hang what they saw and who was around on. Their
+    // character stands where the vehicle was at first.
+    if (without.car.size() < 2 && without.body.size() < 2) {
+      const record::CarSample& from = recorded.car.front();
+      BodySample stood{from.seconds};
+      stood.place = {from.place[0], from.place[1] - (from.lift > 0 ? from.lift : 0.6f), from.place[2]};
+      stood.heading = from.turn[2];
+      without.body = {stood, stood};
+      without.body.back().seconds = std::max(recorded.car.back().seconds, from.seconds + 0.1);
+    }
+  }
+  const record::Played& played = all ? recorded : without;
+  // Said once the take is in the film.
+  const auto say_left_out = [&left_out] {
+    if (left_out.empty()) return;
+    char text[160];
+    std::snprintf(text, sizeof(text), "The recording is without a vehicle you were in: the director does not have it (model 0x%llX).",
+                  static_cast<unsigned long long>(left_out.front()));
+    log::Line("recording: %s", text);
+    Say(text, 2);
+  };
   // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
   // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving.
   for (auto& [item_id, parked] : g_parked) {
@@ -11644,6 +12153,7 @@ int AddTake(const record::Played& played, std::string* error) {
       KeepCast();
       Apply();
       log::Line("take: actor %d drove: the take is vehicle %d's drive", actor, vehicle);
+      say_left_out();
       return actor;
     }
     if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), &question.name, error)) {
@@ -11656,6 +12166,7 @@ int AddTake(const record::Played& played, std::string* error) {
     g_doc->SetPlayhead(g_take_frame);
     KeepCast();
     Apply();
+    say_left_out();
     return actor;
   }
   // The person played: what they drove, or where they went on foot, is the recording, and the film is as
@@ -11679,6 +12190,7 @@ int AddTake(const record::Played& played, std::string* error) {
   const auto cast_from = std::chrono::steady_clock::now();
   KeepCast();
   Apply();
+  say_left_out();
   log::Line("take: in the film after %.0f ms (the film's lock %.0f, the take %.0f, the cast %.0f)", ms_since(asked), waited, add_ms,
             ms_since(cast_from));
   return item;
@@ -12123,6 +12635,10 @@ bool SetBokeh(float radius, float highlights, float blades, std::string* error) 
 }
 
 bool SetLength(int frames, std::string* error) {
+  if (frames > kMostFilmFrames) {
+    *error = "a film has " + std::to_string(kMostFilmFrames) + " frames at most";   // core/film_io.h: read back shorter
+    return false;
+  }
   FilmLock lock(g_mutex);
   Ensure();
   int last = -1;

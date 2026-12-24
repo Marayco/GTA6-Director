@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/director_keys.h"
+#include "core/guarded_work.h"
 #include "core/keymap.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
@@ -18,6 +19,7 @@
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/record.h"
+#include "plugin/script_tick.h"
 
 namespace gta6d::free_camera {
 namespace {
@@ -47,6 +49,8 @@ bool EnterLocked(std::string* error) {
     *error = "the free camera needs the supported game build";
     return false;
   }
+  // The game's script function was not to be had when the plugin came: it may be by now.
+  if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
   fly::Stop();
   if (!fly::Start(error)) return false;
   // The flight has the raw input; the game's other ways to the mouse and the keys close now, and
@@ -186,10 +190,13 @@ void Press(const Keymap& keymap, int key) {
 
 void Watch() {
   // The keys the person chose (Settings > Keys), taken again whenever they change.
-  Keymap keymap = keys::Get().keys;
-  uint64_t revision = keys::Revision();
-  std::vector<int> watched = keymap.PressedKeys();
+  Keymap keymap;
+  uint64_t revision = ~keys::Revision();   // none yet
+  std::vector<int> watched;
   bool was_down[256] = {};
+  char why[kWhyRoom] = "";
+  // What a key asked for may find no memory: that press is lost, the keys are not.
+  while (!RunWork([&] {
   while (WaitForSingleObject(g_stop, 10) == WAIT_TIMEOUT) {
     // A flight that ended by itself ends the mode.
     if (g_on.load() && !fly::Get().flying) {
@@ -206,10 +213,10 @@ void Watch() {
     if (director::TakeRecordRequest(&shown) && (g_on.load() || g_recording.load())) {
       Act(DirectorAction::Record, shown ? 1 : 0);
     }
-    if (keys::Revision() != revision) {
-      revision = keys::Revision();
+    if (const uint64_t latest = keys::Revision(); latest != revision) {
       keymap = keys::Get().keys;
       watched = keymap.PressedKeys();
+      revision = latest;
     }
     const bool front = InFront();
     // While Settings > Keys waits for a new key, the press is that wait's.
@@ -217,9 +224,14 @@ void Watch() {
     for (const int key : watched) {
       if (key <= 0 || key > 255) continue;
       const bool down = front && Down(key);
-      if (down && !was_down[key] && !resting) Press(keymap, key);
+      const bool pressed = down && !was_down[key] && !resting;
       was_down[key] = down;
+      if (pressed) Press(keymap, key);
     }
+  }
+  }, why)) {
+    log::Line("free camera: a key did nothing: %s", why);
+    Sleep(100);
   }
 }
 
@@ -229,7 +241,8 @@ void Init(bool supported_build) {
   g_supported = supported_build;
   if (!supported_build) return;
   g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (g_stop) g_watcher = std::thread(Watch);
+  char why[kWhyRoom] = "";
+  if (g_stop && !RunWork([] { g_watcher = std::thread(Watch); }, why)) log::Line("free camera: its keys do nothing: %s", why);
 }
 
 void Shutdown() {

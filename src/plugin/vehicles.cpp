@@ -10,6 +10,7 @@
 
 #include "core/drive_hold.h"
 #include "core/model_key.h"
+#include "core/parked_cars.h"
 #include "core/vehicle_fall.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -103,6 +104,7 @@ struct Ask {
   float mark[3] = {};
   float heading = 0;
   uint64_t tag = 0;
+  uint64_t number = 0;  // its own: a film's item may ask for another vehicle while this one is made
   bool ghost = false;   // made out of the scene (Make)
   std::vector<VehiclePart> look;
 };
@@ -183,7 +185,9 @@ std::vector<Kept> g_fleet;
 std::vector<Ask> g_asks;      // the first one is the game's to make next
 uint32_t g_ticket = 0;        // the game is making the first ask
 Making g_making;
-std::map<uint64_t, std::string> g_failures;   // by tag: why its last ask made nothing
+uint64_t g_asked = 0;         // the asks so far: the last one's number
+std::map<uint64_t, std::string> g_failures;   // by the ask's number: why it made nothing
+CarsSatIn g_sat_in;           // what the person's character has sat in (NoteTheCharactersCars)
 std::vector<VehicleKind> g_kinds;             // set once, in Init
 uint64_t g_ids = 0;
 int g_frame = 0;
@@ -309,13 +313,13 @@ bool Dimensions(uint64_t model, float* length, float* width, float* floor) {
   return true;
 }
 
-void Done(bool failed, const std::string& note, uint64_t tag) {
+void Done(bool failed, const std::string& note, const Ask& ask) {
   g_making.failed = failed;
   g_making.note = note;
-  g_making.tag = tag;
+  g_making.tag = ask.tag;
   ++g_making.serial;
   if (!failed) return;
-  if (tag) g_failures[tag] = note.empty() ? std::string("the game made none") : note;
+  if (ask.tag) g_failures[ask.number] = note.empty() ? std::string("the game made none") : note;
   log::Line("vehicles: no vehicle: %s", note.c_str());
 }
 
@@ -967,10 +971,22 @@ void KeepSwitches(Kept* kept) {
   kept->switches_at = -1;
 }
 
+// The vehicle the person's character is in, and the one it was in last: remembered, with the director's camera on or off,
+// for whoever clears the street (SatIn).
+constexpr int kNoteCarsEvery = 15;   // frames
+void NoteTheCharactersCars() {
+  for (const natives::Entity& car : {game::VehicleOf(game::Player()), game::LastVehicle()}) {
+    float at[3] = {};
+    if (!car.valid() || !game::Exists(car) || !game::Where(car, at, nullptr)) continue;
+    g_sat_in.Note(car.a, car.b, game::ModelOf(car), at);
+  }
+}
+
 void Step(float) {
   const float seconds = static_cast<float>(game_clock::Frame().world);
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
+  if (g_frame % kNoteCarsEvery == 0) NoteTheCharactersCars();
 
   if (g_ticket) {
     // The ground there loaded: the game waits for it before it makes the vehicle.
@@ -981,7 +997,7 @@ void Step(float) {
       const Ask ask = g_asks.empty() ? Ask{} : g_asks.front();
       if (!g_asks.empty()) g_asks.erase(g_asks.begin());
       if (ticket.stage != spawn::Stage::kDone) {
-        Done(true, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error, ask.tag);
+        Done(true, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error, ask);
       } else {
         const natives::Entity entity = ticket.entity;
         Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
@@ -1024,7 +1040,7 @@ void Step(float) {
           Drop(&kept);
         }
         g_fleet.push_back(kept);
-        Done(false, "", ask.tag);
+        Done(false, "", ask);
         log::Line("vehicles: %s is vehicle %llu (made in %d frames; %.2f m long, %.2f m wide, its origin %.2f m over its floor)",
                   ask.model.c_str(), static_cast<unsigned long long>(kept.vehicle.id), ticket.frames, kept.vehicle.length,
                   kept.vehicle.width, kept.vehicle.floor);
@@ -1037,9 +1053,9 @@ void Step(float) {
     std::string error;
     g_ticket = spawn::AskVehicle(ModelKey(ask.model), game::ToGame(place), ask.heading, &error);
     if (!g_ticket) {
-      const uint64_t tag = ask.tag;
+      const Ask refused = ask;
       g_asks.erase(g_asks.begin());
-      Done(true, error, tag);
+      Done(true, error, refused);
     }
   }
 
@@ -1066,6 +1082,12 @@ void Step(float) {
       if (!kept.adopted && !kept.sat && g_frame - kept.sunk_at < kSunkFrames) {
         ++i;
         continue;
+      }
+      if (kept.adopted || kept.sat) {
+        // The fleet forgets it here; what the game keeps, or makes again at its place, is still the character's.
+        const uint64_t model = ModelKey(vehicle.model);
+        g_sat_in.Note(entity.a, entity.b, model, vehicle.position);
+        g_sat_in.Note(0, 0, model, vehicle.position);
       }
       if (kept.adopted) {
         // The game's own, perhaps with the person in it: only let go.
@@ -1153,7 +1175,7 @@ void Init() {
 const std::vector<VehicleKind>& Kinds() { return g_kinds; }
 
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error, bool ghost,
-          const std::vector<VehiclePart>& look) {
+          const std::vector<VehiclePart>& look, uint64_t* asked) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -1169,10 +1191,11 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   for (int i = 0; i < 3; ++i) ask.mark[i] = mark[i];
   ask.heading = heading;
   ask.tag = tag;
+  ask.number = ++g_asked;
   ask.ghost = ghost;
   ask.look = look;
-  g_failures.erase(tag);
   g_asks.push_back(ask);
+  if (asked) *asked = ask.number;
   g_making.waiting = g_asks.size();
   return true;
 }
@@ -1229,6 +1252,11 @@ bool Owns(const natives::Entity& entity) {
     if (kept.vehicle.entity.a == entity.a && kept.vehicle.entity.b == entity.b) return true;
   }
   return false;
+}
+
+bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_sat_in.Has(entity.a, entity.b, model, place);
 }
 
 bool Move(uint64_t id, const float mark[3], float heading) {
@@ -1512,12 +1540,26 @@ bool Wreck(uint64_t id, bool seen) {
     if (kept.vehicle.wrecked) return true;
     kept.vehicle.wrecked = true;
     const natives::Entity entity = kept.vehicle.entity;
-    script_tick::Post([entity, seen] {
+    const auto explode = [entity, seen] {
       if (!game::Exists(entity)) return;
       // The director's vehicles are made invincible, which nothing blows up.
       Call(kSetEntityInvincible, Args().E(entity).B(false));
       game::Freeze(entity, false);
       Call(kExplodeVehicle, Args().E(entity).B(seen).B(!seen).E(natives::Entity{}));
+    };
+    script_tick::Post([id, entity, explode] {
+      bool sat = false;
+      {
+        std::lock_guard<std::mutex> inner(g_mutex);
+        for (Kept& one : g_fleet) {
+          if (one.vehicle.id != id || !StandThePersonBeside(entity, one.vehicle.width)) continue;
+          one.sat = sat = true;
+        }
+      }
+      // The person's character was still in it, and died with it: it goes up a tick later, once the director has the
+      // character hidden and safe like anywhere else (core/own_character.h).
+      if (sat) script_tick::Post(explode);
+      else explode();
     });
     log::Line("vehicles: vehicle %llu blows up%s", static_cast<unsigned long long>(id), seen ? "" : " (silently: the playhead was put past it)");
     return true;
@@ -1551,9 +1593,9 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
   return known;
 }
 
-bool Failed(uint64_t tag, std::string* note) {
+bool Failed(uint64_t ask, std::string* note) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  const auto found = g_failures.find(tag);
+  const auto found = g_failures.find(ask);
   if (found == g_failures.end()) return false;
   if (note) *note = found->second;
   return true;

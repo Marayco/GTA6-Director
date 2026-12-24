@@ -1,0 +1,145 @@
+#include "core/parked_cars.h"
+
+#include "check.h"
+
+using namespace gta6d;
+
+namespace {
+
+constexpr uint64_t kBanshee = 0xB1ull;
+constexpr uint64_t kComo = 0xC0ull;
+
+ParkedCar StreetCar(uint64_t model, float x, float z = 0) {
+  ParkedCar car;
+  car.model = model;
+  car.place[0] = x;
+  car.place[1] = 4.0f;
+  car.place[2] = z;
+  car.population = 6;
+  return car;
+}
+
+// The game counts a mission's cars as 7 and the character's own and a script's as 8: only the street's go.
+void OnlyTheStreetsOwnGo() {
+  ParkedCars cars;
+  cars.BeginSweep();
+  float x = 0;
+  for (const uint32_t kind : {0u, 1u, 3u, 7u, 8u, 9u}) {
+    ParkedCar car = StreetCar(kBanshee, x += 10);
+    car.population = kind;
+    CHECK(cars.Ask(car) == ParkedStays::kNotTheStreets);
+  }
+  for (const uint32_t kind : {4u, 5u, 6u}) {
+    ParkedCar car = StreetCar(kBanshee, x += 10);
+    car.population = kind;
+    CHECK(cars.Ask(car) == ParkedStays::kGoes);
+  }
+  CHECK(cars.Ask(StreetCar(0, x + 10)) == ParkedStays::kNotTheStreets);   // the game did not say which model
+}
+
+void WhatIsSomebodysStays() {
+  ParkedCars cars;
+  cars.BeginSweep();
+  ParkedCar car = StreetCar(kBanshee, 0);
+  car.someone = true;
+  CHECK(cars.Ask(car) == ParkedStays::kOccupied);
+  car = StreetCar(kBanshee, 0);
+  car.belongs = true;
+  CHECK(cars.Ask(car) == ParkedStays::kBelongs);
+  car = StreetCar(kBanshee, 0);
+  car.sat_in = true;
+  CHECK(cars.Ask(car) == ParkedStays::kSatIn);
+  car = StreetCar(kBanshee, 0);
+  car.under = 80;   // where a film's vehicle the game keeps is hidden
+  CHECK(cars.Ask(car) == ParkedStays::kFarUnder);
+  car.under = 20;   // down a hill
+  CHECK(cars.Ask(car) == ParkedStays::kGoes);
+}
+
+// The game makes the character's car again some seconds after each delete. Fails if a car that came back is taken out
+// again: three such deletes in a row were the last thing before the game hung.
+void OneThatComesBackIsLeftAlone() {
+  ParkedCars cars;
+  int taken = 0;
+  for (int sweep = 0; sweep < 100; ++sweep) {
+    cars.BeginSweep();
+    ParkedCar car = StreetCar(kBanshee, 0.3f * static_cast<float>(sweep % 3));
+    if (cars.Ask(car) == ParkedStays::kGoes) ++taken;
+    else CHECK(cars.Ask(car) == ParkedStays::kCameBack);
+  }
+  CHECK(taken == 1);
+  CHECK(cars.came_back() == 1);
+}
+
+void AnotherCarThereGoes() {
+  ParkedCars cars;
+  cars.BeginSweep();
+  CHECK(cars.Ask(StreetCar(kBanshee, 0)) == ParkedStays::kGoes);
+  CHECK(cars.Ask(StreetCar(kBanshee, 1.0f)) == ParkedStays::kGoes);   // two alike side by side, both seen in one sweep
+  cars.BeginSweep();
+  CHECK(cars.Ask(StreetCar(kComo, 0)) == ParkedStays::kGoes);         // another model in that place
+  CHECK(cars.Ask(StreetCar(kBanshee, 5.0f)) == ParkedStays::kGoes);   // the same in another space
+  ParkedCar above = StreetCar(kBanshee, 0);
+  above.place[1] += 4;                                                // on the next floor of a car park
+  CHECK(cars.Ask(above) == ParkedStays::kGoes);
+  CHECK(cars.came_back() == 0);
+}
+
+void OnlySoManyGoInOneSweep() {
+  ParkedCars cars;
+  int left = 30;
+  for (int sweep = 0; left > 0 && sweep < 10; ++sweep) {
+    cars.BeginSweep();
+    int taken = 0;
+    for (int i = 0; i < left; ++i) {
+      const ParkedStays now = cars.Ask(StreetCar(kBanshee, 10.0f * static_cast<float>(left - i)));
+      CHECK(now == ParkedStays::kGoes || now == ParkedStays::kEnough);
+      if (now == ParkedStays::kGoes) ++taken;
+    }
+    CHECK(taken > 0 && taken <= kParkedASweep);
+    left -= taken;
+    // Those that went were the farthest: the rest are the ones nearer than them.
+  }
+  CHECK(left == 0);
+}
+
+// Known by its handle wherever it is, and by its model and place when the game has made it again.
+void CarsSatInAreKnownAgain() {
+  CarsSatIn sat;
+  const float here[3] = {100, 4, 50}, there[3] = {300, 4, 50}, close[3] = {103, 4, 50};
+  sat.Note(1, 2, kBanshee, here);
+  CHECK(sat.Has(1, 2, kBanshee, there));
+  CHECK(sat.Has(7, 7, kBanshee, close));
+  CHECK(!sat.Has(7, 7, kBanshee, there));
+  CHECK(!sat.Has(7, 7, kComo, here));
+  sat.Note(1, 2, kBanshee, there);   // driven on
+  CHECK(sat.size() == 1);
+  CHECK(!sat.Has(7, 7, kBanshee, here));
+  CHECK(sat.Has(7, 7, kBanshee, there));
+  sat.Note(0, 0, kBanshee, here);    // left the film here: known by its place alone
+  sat.Note(0, 0, kBanshee, close);
+  CHECK(sat.size() == 2);
+  CHECK(sat.Has(7, 7, kBanshee, here));
+  CHECK(!sat.Has(0, 0, kComo, there));   // no handle is no car's handle
+}
+
+void TheListOfThoseSatInStaysShort() {
+  CarsSatIn sat;
+  const float here[3] = {};
+  for (uint64_t i = 1; i <= 2000; ++i) sat.Note(i, i, i, here);
+  CHECK(sat.size() <= 256);
+  CHECK(sat.Has(2000, 2000, 2000, here));
+}
+
+}  // namespace
+
+int main() {
+  OnlyTheStreetsOwnGo();
+  WhatIsSomebodysStays();
+  OneThatComesBackIsLeftAlone();
+  AnotherCarThereGoes();
+  OnlySoManyGoInOneSweep();
+  CarsSatInAreKnownAgain();
+  TheListOfThoseSatInStaysShort();
+  return test::Finish("parked_cars_tests");
+}

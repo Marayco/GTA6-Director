@@ -158,6 +158,8 @@ void TickSkipped();
 
 // What Measure and MeasureDeep say when the game drew nothing in the time they wait: a stall, which may pass.
 inline constexpr char kNoFrameCame[] = "no frame was presented within 3 s";
+// The other reason a later try may help: with little memory free the card stands as well.
+inline constexpr char kCardStood[] = "the graphics card did not copy the picture in time";
 
 // Measures the next frame the host presents. Puts the detour in if it is not yet; waits up
 // to 3 s for a frame. Not to be called on the presenting thread. With `pixels`, the frame's

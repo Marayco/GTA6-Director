@@ -136,13 +136,17 @@ bool ParseCount(const Tokens& t, size_t index, uint64_t fallback, uint64_t* out)
   return protocol::ParseU64(t[index], out);
 }
 
+// `hooked` and `problem`: gta6d and the launcher say with them whether the plugin that answers can do anything.
 std::string Ping(const Context& context) {
-  return Reply()
-      .Bool("ok", true)
+  const script_tick::State tick = script_tick::Get();
+  Reply reply;
+  reply.Bool("ok", true)
       .U64("pid", context.pid)
       .Str("plugin", kPluginVersion)
       .U64("protocol", protocol::kProtocolVersion)
-      .Done();
+      .Bool("hooked", tick.hooked);
+  if (!tick.problem.empty()) reply.Str("problem", tick.problem);
+  return reply.Done();
 }
 
 std::string Modules() {
@@ -630,7 +634,18 @@ std::string TickCommand(const Context& context, const Tokens& t) {
     }
     if (t.size() == 2) return TickParts();
   }
-  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick callers | tick parts [clear] | tick order ... | tick stall ...");
+  if (t.size() == 2 && t[1] == "fault") {
+    // A bug in a job, made on purpose: the answer is an error, the game goes on, and the editor says so once.
+    std::string error;
+    const bool ran = script_tick::Run(
+        [] {
+          volatile int* volatile nowhere = nullptr;
+          *nowhere = 1;
+        },
+        kTickWaitMs, &error);
+    return protocol::Error(ran ? "nothing faulted" : error);
+  }
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick callers | tick parts [clear] | tick order ... | tick stall ... | tick fault");
   const script_tick::State s = script_tick::Get();
   const game_clock::Missed missed = game_clock::MissedFrames();
   return Reply()
