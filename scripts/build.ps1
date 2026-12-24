@@ -51,10 +51,18 @@ if ($wantPlugin) {
     throw "KinHook not found. Pass -KinHookRoot, set KINHOOK_ROOT, or set kinhookRoot in local.json."
   }
   $kinhookLib = Join-Path $KinHookRoot "build\x64-$Config\kinhook.lib"
-  if (-not (Test-Path $kinhookLib)) {
-    if ($DryRun) { throw "KinHook is not built yet ($kinhookLib); a build would build it first." }
+  # Built when it is missing, and again when its sources are newer than the library. Its own tests
+  # are its own matter: they do not hold up a build of the director.
+  $libInfo = Get-Item -LiteralPath $kinhookLib -ErrorAction SilentlyContinue
+  $newer = if ($libInfo) {
+    Get-ChildItem -LiteralPath (Join-Path $KinHookRoot 'include'), (Join-Path $KinHookRoot 'src') -Recurse -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTimeUtc -gt $libInfo.LastWriteTimeUtc } | Select-Object -First 1
+  }
+  if ($DryRun -and -not $libInfo) { throw "KinHook is not built yet ($kinhookLib); a build would build it first." }
+  if (-not $DryRun -and (-not $libInfo -or $newer)) {
     Write-Host "Building KinHook (x64, $Config) first..." -ForegroundColor Cyan
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $KinHookRoot 'scripts\build.ps1') -Arch x64 -Config $Config
+    $kinhookBuild = (Join-Path $KinHookRoot 'scripts\build.ps1').Replace("'", "''")
+    & powershell -NoProfile -ExecutionPolicy Bypass -Command "& '$kinhookBuild' -Arch x64 -Config $Config -RunTests:`$false; exit `$LASTEXITCODE"
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $kinhookLib)) { throw "KinHook build failed." }
   }
 }
@@ -97,7 +105,9 @@ $dirs = @{
 foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
 $opt = if ($Config -eq 'Release') { '/O2 /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
-$common = "/nologo /c /MP /std:c++17 /EHsc /W4 /WX /wd4100 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE $opt"
+# /EHa: a fault that is caught (core/guarded_call.h) lets go of the locks it leaves; under /EHsc they stay taken and the
+# game stands. Of all of our own code: the parts are linked together, and tests\guarded_call_tests.cpp tries it.
+$common = "/nologo /c /MP /std:c++17 /EHa /W4 /WX /wd4100 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE $opt"
 $inc = "/I`"$root\src`""
 
 function Sources([string]$dir) {
@@ -113,7 +123,7 @@ function Objects([string]$objDir, $sources) {
 # (tests\build_plan_tests.py).
 function FileList([string]$name, $files) {
   $path = [IO.Path]::Combine($objRoot, "$name.rsp")
-  if (-not $DryRun) { [IO.File]::WriteAllLines($path, [string[]]@($files | ForEach-Object { '"' + $_ + '"' }), [Text.Encoding]::ASCII) }
+  if (-not $DryRun) { Write-FileList $path $files }
   '@"' + $path + '"'
 }
 
@@ -330,8 +340,12 @@ if ($wantPlugin) {
   $inputs = @($obj) + @($uiObj) + @($imguiObj) + @($coreObj)
   $objList = FileList 'plugin-obj' $inputs
   $dll = Join-Path $dirs.outPlugin 'gta6director.dll'
+  # The two libraries of Media Foundation are loaded when a video is first written or read (src\core\video_writer.cpp
+  # asks whether they are there): Windows N and KN come without them, and the plugin would not load there at all. The
+  # tool and the lab use nothing of them, and the linker leaves them out (tests\imports_tests.py looks at all three).
+  $lateMedia = '/DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll delayimp.lib'
   # /MAP: a crash dump's plugin offsets can be named from gta6director.map.
-  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL /MAP $objList `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($assetsRes, $kinhookLib))
+  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL /MAP $objList `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib $lateMedia /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($assetsRes, $kinhookLib))
 }
 
 if ($wantTool) {
@@ -390,7 +404,7 @@ if ($DryRun) {
 }
 
 $planFile = Join-Path $objRoot "plan-$Target.cmd"
-Set-Content -Path $planFile -Value (@($setup) + @($plan | ForEach-Object { "$_ || exit /b 1" })) -Encoding ASCII
+Write-CommandFile $planFile (@($setup) + @($plan | ForEach-Object { "$_ || exit /b 1" }))
 
 Write-Host "=== Building GTA6 Director ($Target, $Config) ===" -ForegroundColor Cyan
 if ($steps.Count -eq 0) {
@@ -406,13 +420,16 @@ if ($steps.Count -eq 0) {
   }
   $cmds.Add("echo @@step $($steps.Count)")
   $bat = Join-Path $objRoot 'build.cmd'
-  Set-Content -Path $bat -Value $cmds -Encoding ASCII
+  Write-CommandFile $bat $cmds
   $marks = @{}
+  # A command file with letters past ASCII changes the console's code page (Write-CommandFile): it is put back.
+  $page = "$(& cmd.exe /d /c 'chcp 2>nul')" -replace '\D', ''
   $started = [DateTime]::UtcNow.Ticks
   & cmd.exe /c "`"$bat`"" | ForEach-Object {
     if ("$_" -match '^@@step (\d+)\s*$') { $marks[[int]$Matches[1]] = [DateTime]::UtcNow.Ticks } else { $_ }
   }
   $code = $LASTEXITCODE
+  if ($page) { & cmd.exe /d /c "chcp $page >nul 2>nul" }
   if ($marks.ContainsKey(0)) { Add-Time 'vcvarsall' (($marks[0] - $started) / 1e7) }
   $groups = [ordered]@{}
   for ($i = 0; $i -lt $steps.Count; $i++) {
@@ -453,6 +470,9 @@ if ($NoTests) { Write-Times; Write-Host 'Build finished (tests not run).' -Foreg
 # the longest of the last run first); each one's output is kept and printed whole, in the usual
 # order (the C++ tests, the Python tests, the loop test), as soon as it and those before it are done.
 $jobs = New-Object Collections.Generic.List[object]
+$notRun = @()
+# A test that takes longer than this hangs: it is stopped and named, so that the build ends.
+$testLimitMinutes = 15
 if ($wantTests) {
   $exeCopy = Get-ChildItem -Path (Join-Path $root 're') -Filter 'game_scarlett_*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   foreach ($exe in $testExes) {
@@ -460,15 +480,25 @@ if ($wantTests) {
     if ((Split-Path -Leaf $exe) -eq 'game_build_tests.exe' -and $exeCopy) { $line += " `"$($exeCopy.FullName)`"" }
     $jobs.Add([pscustomobject]@{ name = (Split-Path -Leaf $exe); line = $line })
   }
+  # Written for Python 3.12; any later 3 does as well.
+  $python = $null
   if (Get-Command py -ErrorAction SilentlyContinue) {
+    foreach ($v in '-3.12', '-3') {
+      $said = & cmd.exe /d /c "py $v -c `"import sys; print(sys.version_info >= (3, 9))`" 2>nul"
+      if ("$said".Trim() -eq 'True') { $python = "py $v"; break }
+    }
+  }
+  if ($python) {
     foreach ($t in Get-ChildItem -Path (Join-Path $root 'tests') -Filter '*_tests.py' | Sort-Object Name) {
-      $jobs.Add([pscustomobject]@{ name = $t.Name; line = "py -3.12 `"$($t.FullName)`"" })
+      $jobs.Add([pscustomobject]@{ name = $t.Name; line = "$python `"$($t.FullName)`"" })
     }
   } else {
-    Write-Host 'SKIP Python tests: py launcher not found'
+    $notRun += 'the Python tests (no Python 3.9 or later: the py launcher finds none)'
   }
 }
 if ($Target -eq 'all') {
+  $jobs.Add([pscustomobject]@{ name = 'launcher_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\launcher_tests.ps1')`"" })
+  $jobs.Add([pscustomobject]@{ name = 'package_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\package_tests.ps1')`"" })
   $jobs.Add([pscustomobject]@{ name = 'live_loop_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\live_loop_tests.ps1')`"" })
 }
 
@@ -498,7 +528,10 @@ if ($jobs.Count) {
       $psi.Arguments = "/d /s /c `"$($jobs[$i].line) > `"$out`" 2>&1`""
       $psi.UseShellExecute = $false
       $psi.WorkingDirectory = $root
-      $running[$i] = [pscustomobject]@{ proc = [Diagnostics.Process]::Start($psi); watch = [Diagnostics.Stopwatch]::StartNew(); out = $out }
+      $psi.RedirectStandardInput = $true   # and closed at once: nothing can wait for a key
+      $proc = [Diagnostics.Process]::Start($psi)
+      $proc.StandardInput.Close()
+      $running[$i] = [pscustomobject]@{ proc = $proc; watch = [Diagnostics.Stopwatch]::StartNew(); out = $out }
     }
     $moved = $false
     foreach ($i in @($running.Keys)) {
@@ -509,11 +542,23 @@ if ($jobs.Count) {
         $r.proc.Dispose()
         $running.Remove($i)
         $moved = $true
+      } elseif ($r.watch.Elapsed.TotalMinutes -gt $testLimitMinutes) {
+        & (Join-Path $env:WINDIR 'System32\taskkill.exe') /t /f /pid $r.proc.Id | Out-Null
+        if (-not $r.proc.WaitForExit(10000)) { throw "$($jobs[$i].name) hangs and cannot be stopped." }
+        $results[$i] = [pscustomobject]@{ code = 1; seconds = $r.watch.Elapsed.TotalSeconds; out = $r.out }
+        $jobs[$i].name += " (stopped after $testLimitMinutes minutes)"
+        $running.Remove($i)
+        $moved = $true
       }
     }
     while ($printed -lt $jobs.Count -and $results.ContainsKey($printed)) {
       $r = $results[$printed]
-      if (Test-Path -LiteralPath $r.out) { Get-Content -LiteralPath $r.out }
+      if (Test-Path -LiteralPath $r.out) {
+        $said = @(Get-Content -LiteralPath $r.out)
+        $said
+        $skips = @($said | Where-Object { $_ -cmatch '^SKIP' })
+        if ($skips.Count) { $notRun += "$($jobs[$printed].name): $($skips -join '; ')" }
+      }
       if ($r.code -ne 0) { $failed += $jobs[$printed].name }
       $printed++
       $moved = $true
@@ -527,4 +572,10 @@ if ($jobs.Count) {
 }
 Write-Times
 if ($failed.Count) { throw "Tests failed: $($failed -join ', ')" }
-Write-Host '=== GTA6 Director build and offline tests passed ===' -ForegroundColor Green
+if ($notRun.Count) {
+  Write-Host 'Not run:' -ForegroundColor Yellow
+  $notRun | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+  Write-Host '=== GTA6 Director build passed, and so did every offline test that ran ===' -ForegroundColor Green
+} else {
+  Write-Host '=== GTA6 Director build and offline tests passed ===' -ForegroundColor Green
+}

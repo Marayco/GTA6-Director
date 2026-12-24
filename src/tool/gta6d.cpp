@@ -13,7 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "core/attach_look.h"
 #include "core/game_build.h"
+#include "core/json.h"
 #include "core/protocol.h"
 #include "tool/capture.h"
 #include "tool/input.h"
@@ -164,6 +166,50 @@ const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
   return gta6d::MatchBuild(identity);
 }
 
+// The copies of the plugin in a process: those that work (or are on their way in or out), and those that said they stay,
+// idle, until the process ends (core/protocol.h kStaysSuffix).
+struct Copies {
+  std::vector<ModuleEntry> live;
+  std::vector<ModuleEntry> stayed;
+  std::string why;   // what the last of those could not take out
+};
+
+Copies CopiesIn(DWORD pid) {
+  Copies copies;
+  for (const ModuleEntry& module : FindPlugins(pid)) {
+    const std::wstring says = module.path + gta6d::protocol::kStaysSuffix;
+    if (GetFileAttributesW(says.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      copies.live.push_back(module);
+      continue;
+    }
+    copies.stayed.push_back(module);
+    copies.why = "something of the game's";
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, says.c_str(), L"rb") != 0 || !file) continue;
+    char text[256];
+    const size_t got = std::fread(text, 1, sizeof(text), file);
+    std::fclose(file);
+    if (got) copies.why.assign(text, got);
+  }
+  return copies;
+}
+
+// What the plugin's answer to `ping` says of itself: whether it is on the game's script thread, and why not.
+struct PluginState {
+  bool hooked = false;
+  std::string problem;
+};
+
+PluginState ReadPing(const std::string& ping) {
+  PluginState state;
+  gta6d::json::Value value;
+  std::string error;
+  if (!gta6d::json::Parse(ping, &value, &error)) return state;
+  if (const auto* hooked = value.Find("hooked")) state.hooked = hooked->as_bool();
+  if (const auto* problem = value.Find("problem")) state.problem = problem->as_string();
+  return state;
+}
+
 // Removes earlier live copies of the plugin. Copies still loaded somewhere are locked and
 // simply stay, and so does `keep`: the plugin about to be copied may have been handed in from
 // this very folder.
@@ -173,7 +219,9 @@ void PruneLiveCopies(const std::wstring& live_dir, const std::wstring& keep) {
   if (search == INVALID_HANDLE_VALUE) return;
   do {
     const std::wstring path = live_dir + L"\\" + found.cFileName;
-    if (_wcsicmp(path.c_str(), keep.c_str()) != 0) DeleteFileW(path.c_str());
+    if (_wcsicmp(path.c_str(), keep.c_str()) != 0 && DeleteFileW(path.c_str())) {
+      DeleteFileW((path + gta6d::protocol::kStaysSuffix).c_str());
+    }
   } while (FindNextFileW(search, &found));
   FindClose(search);
 }
@@ -182,6 +230,7 @@ struct LoadedCopy {
   std::wstring copy;       // the file the game loaded
   std::wstring live_dir;
   const gta6d::KnownBuild* build = nullptr;
+  PluginState state;
 };
 
 // Copies the plugin at `dll` into the live folder under a name of its own, loads that copy into the
@@ -215,8 +264,11 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
     return false;
   }
 
-  // Loaded. Now the plugin either starts answering on its pipe or decides to leave.
-  const ULONGLONG deadline = GetTickCount64() + 10000;
+  // Loaded. Now the plugin either starts answering on its pipe or decides to leave. With little memory free it took up
+  // to 22 s to start; nothing is lost by waiting, as a game that ends or a plugin that leaves is noticed below.
+  const ULONGLONG started = GetTickCount64();
+  const ULONGLONG deadline = started + 60000;
+  bool told = false;
   int missing = 0;
   while (GetTickCount64() < deadline) {
     std::string reply;
@@ -224,13 +276,16 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
       out->copy = copy;
       out->live_dir = live_dir;
       out->build = build;
+      out->state = ReadPing(reply);
       return true;
     }
     if (!ProcessRunning(pid)) {
       *error = "the process exited during injection";
       return false;
     }
-    missing = FindPlugin(pid, nullptr) ? 0 : missing + 1;
+    bool there = false;
+    for (const ModuleEntry& module : FindPlugins(pid)) there = there || _wcsicmp(module.name.c_str(), name) == 0;
+    missing = there ? 0 : missing + 1;
     if (missing >= 3) {
       DeleteFileW(copy.c_str());
       const std::string log = Narrow(live_dir + L"\\gta6director.log");
@@ -239,23 +294,29 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
                        "unloaded itself; see " + log;
       return false;
     }
+    if (!told && GetTickCount64() - started > 8000) {
+      told = true;
+      std::fputs("Director is loaded; the game is slow and it is still starting...\n", stderr);
+    }
     Sleep(50);
   }
-  *error = "the plugin loaded but its command pipe never answered";
+  *error = "Director was loaded but did not answer within a minute. Wait until the game runs smoothly, then try again; the log is " +
+           Narrow(live_dir + L"\\gta6director.log");
   return false;
 }
 
 int Inject(const Args& args, DWORD pid) {
   // A copy that could not take its picture hook out stays in the process for good, without a
-  // pipe (the hook's code lives in it). --beside loads the next copy next to such a one.
-  ModuleEntry loaded;
+  // pipe (the hook's code lives in it), and says so: the next copy goes in next to it. --beside
+  // does the same with one that says nothing.
   std::string ping, ping_error;
   const bool answers = PipeRequest(pid, "ping", 1000, &ping, &ping_error);
+  const Copies copies = CopiesIn(pid);
   if (args.Has(L"--beside")) {
     if (answers) return Fail("a plugin answers in this process; use reload, or load and unload");
-  } else if (FindPlugin(pid, &loaded)) {
-    return Fail("plugin is already loaded (" + Narrow(loaded.path) + "); use " +
-                (answers ? "reload" : "inject --beside: that copy does not answer"));
+  } else if (!copies.live.empty()) {
+    return Fail("plugin is already loaded (" + Narrow(copies.live.back().path) + "); " +
+                (answers ? "use reload" : "it does not answer yet: give it a minute, or restart the game (inject --beside loads another)"));
   }
   const std::wstring dll = FullPath(args.Get(L"--dll"));
   if (args.Get(L"--dll").empty() || GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -264,21 +325,31 @@ int Inject(const Args& args, DWORD pid) {
   LoadedCopy loaded_now;
   std::string error;
   if (!LoadCopy(pid, dll, args.Get(L"--live-dir"), args.Get(L"--tag"), &loaded_now, &error)) return Fail(error);
-  return Print(Reply()
-                   .Bool("ok", true)
-                   .U64("pid", pid)
-                   .Str("module", Narrow(loaded_now.copy))
-                   .Bool("supported", loaded_now.build != nullptr)
-                   .Str("build", loaded_now.build ? loaded_now.build->version : "unknown")
-                   .Str("log", Narrow(loaded_now.live_dir + L"\\gta6director.log"))
-                   .Done());
+  Reply reply;
+  reply.Bool("ok", true)
+      .U64("pid", pid)
+      .Str("module", Narrow(loaded_now.copy))
+      .Bool("supported", loaded_now.build != nullptr)
+      .Str("build", loaded_now.build ? loaded_now.build->version : "unknown")
+      .Bool("hooked", loaded_now.state.hooked)
+      .Str("log", Narrow(loaded_now.live_dir + L"\\gta6director.log"));
+  if (!loaded_now.state.problem.empty()) reply.Str("problem", loaded_now.state.problem);
+  return Print(reply.Done());
 }
 
+std::string StaysText(const std::string& why) {
+  // Its hook on the game's script function is still there: a new copy could not set its own.
+  const bool hooked = why.find("script function") != std::string::npos;
+  return "Director could not be taken out of the game cleanly (" + why + "). It stays there, idle, until the game is closed. " +
+         (hooked ? "Restart the game before you load it again." : "You can load it again now.");
+}
+
+// 0: it is out. 1: it is not, and why. 2: it does nothing any more, but its code stays in the process.
 int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
-  ModuleEntry loaded;
-  if (!FindPlugin(pid, &loaded)) {
+  const Copies before = CopiesIn(pid);
+  if (before.live.empty()) {
     if (quiet_if_absent) return 0;
-    *error = "plugin is not loaded";
+    *error = before.stayed.empty() ? std::string("plugin is not loaded") : StaysText(before.why);
     return 1;
   }
   std::string reply;
@@ -287,29 +358,53 @@ int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
   // that took 5.5 s (measured 2026-12-08), and a wait of 5 s here left the game without a plugin. With little memory
   // free the game's scripts stand for ten seconds and more, and each part of the unload waits for them: 31 s in all
   // (2026-12-21). A quick unload is not waited for any longer than it takes.
-  const ULONGLONG deadline = GetTickCount64() + 90000;
-  while (FindPlugin(pid, nullptr)) {
-    if (GetTickCount64() > deadline) {
-      *error = "the plugin acknowledged the unload but is still loaded";
+  const ULONGLONG started = GetTickCount64();
+  bool told = false;
+  for (;;) {
+    const Copies now = CopiesIn(pid);
+    if (now.live.empty()) {
+      if (now.stayed.size() <= before.stayed.size()) break;
+      *error = StaysText(now.why);
+      return 2;
+    }
+    if (GetTickCount64() - started > 150000) {
+      *error = "Director is still on its way out of the game. Wait until the game runs smoothly again; if it stays like this, "
+               "restart the game.";
       return 1;
+    }
+    if (!told && GetTickCount64() - started > 5000) {
+      told = true;
+      std::fputs("Director is on its way out; waiting for the game...\n", stderr);
     }
     Sleep(25);
   }
-  DeleteFileW(loaded.path.c_str());
+  for (const ModuleEntry& module : before.live) DeleteFileW(module.path.c_str());
   return 0;
 }
 
 int Status(const Args& args) {
   DWORD pid = 0;
   std::string error;
+  gta6d::AttachLook look;
   if (!ResolvePid(args, false, &pid, &error) || !ProcessRunning(pid)) {
-    return Print(Reply().Bool("ok", true).Bool("running", false).Done());
+    if (!args.options.count(L"--pid")) {
+      const auto pids = FindProcesses(args.Get(L"--name", kDefaultProcess));
+      look.several = pids.size() > 1;
+      for (const DWORD candidate : pids) look.readable = look.readable && ModulesReadable(candidate);
+    }
+    return Print(Reply().Bool("ok", true).Bool("running", false).Str("why", gta6d::WhyNotAttach(look)).Done());
   }
-  ModuleEntry loaded;
-  const bool has_plugin = FindPlugin(pid, &loaded);
+  const Copies copies = CopiesIn(pid);
+  const bool has_plugin = !copies.live.empty();
   std::string reply;
   const bool pipe = has_plugin && PipeRequest(pid, "ping", 1000, &reply, &error);
+  const PluginState state = pipe ? ReadPing(reply) : PluginState();
   const gta6d::KnownBuild* build = BuildOfProcess(pid);
+  look.running = true;
+  look.readable = ModulesReadable(pid);
+  look.image = FindGameImage(pid, nullptr);
+  look.supported = build != nullptr;
+  const std::string why = gta6d::WhyNotAttach(look);
   WindowInfo window;
   const bool has_window = FindMainWindow(pid, &window);
   Reply out;
@@ -319,10 +414,16 @@ int Status(const Args& args) {
       .Str("exe", Narrow(ProcessImagePath(pid)))
       .Bool("supported", build != nullptr)
       .Str("build", build ? build->version : "unknown")
+      .Bool("access", look.readable)
+      .Bool("game", look.image)
       .Bool("loaded", has_plugin)
       .Bool("pipe", pipe)
+      .Bool("hooked", state.hooked)
       .Bool("window", has_window);
-  if (has_plugin) out.Str("module", Narrow(loaded.path));
+  if (!why.empty()) out.Str("why", why);
+  if (!state.problem.empty()) out.Str("problem", state.problem);
+  if (!copies.stayed.empty()) out.Str("stayed", copies.why);
+  if (has_plugin) out.Str("module", Narrow(copies.live.back().path));
   if (has_window) out.Str("title", Narrow(window.title));
   return Print(out.Done());
 }
@@ -635,8 +736,8 @@ int Help() {
       "                                      --wait-window also waits for its main window and\n"
       "                                      reports the exit code if it quits first\n"
       "  wait-window [--timeout s]           wait for the main window\n"
-      "  inject --dll <path> [--tag t]       load a private copy of the plugin (--beside: next to\n"
-      "                                      a copy that stayed loaded and does not answer)\n"
+      "  inject --dll <path> [--tag t]       load a private copy of the plugin (--beside: also next\n"
+      "                                      to a copy that is loaded and does not answer)\n"
       "  eject                               unload the plugin, leave the game running\n"
       "  reload --dll <path>                 eject if loaded, then inject\n"
       "  cmd <command...> [--timeout ms]     send one command to the plugin, print the reply\n"
@@ -678,7 +779,8 @@ int wmain(int argc, wchar_t** argv) {
     return Print(Reply().Bool("ok", true).U64("pid", pid).Bool("loaded", false).Done());
   }
   if (verb == L"reload") {
-    if (Eject(pid, true, &error) != 0) return Fail(error);
+    // One that stays, idle, does not keep the next out.
+    if (Eject(pid, true, &error) == 1) return Fail(error);
     return Inject(args, pid);
   }
   if (verb == L"cmd") {

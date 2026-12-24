@@ -64,9 +64,15 @@ def last_build_folder() -> str | None:
     return os.path.dirname(max(plans, key=os.path.getmtime)) if plans else None
 
 
+def said_in(path: str) -> str:
+    """A list or a command file of the build: UTF-16 with its mark, or UTF-8 (which plain text is too)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    return (raw.decode("utf-16") if raw.startswith(b"\xff\xfe") else raw.decode("utf-8")).replace("\r\n", "\n")
+
+
 def test_every_line_fits_wherever_the_tree_sits(plan: str) -> None:
-    with open(plan, "r", encoding="ascii", errors="replace") as f:
-        lines = [line.rstrip("\r\n") for line in f]
+    lines = said_in(plan).splitlines()
     name = os.path.basename(plan)
     check(f"{name} has commands", len(lines) > 3)
     for number, line in enumerate(lines, 1):
@@ -76,8 +82,7 @@ def test_every_line_fits_wherever_the_tree_sits(plan: str) -> None:
 
 
 def test_the_lists_the_lines_name_are_there(plan: str) -> None:
-    with open(plan, "r", encoding="ascii", errors="replace") as f:
-        text = f.read()
+    text = said_in(plan)
     name = os.path.basename(plan)
     lists = re.findall(r'@"([^"]+\.rsp)"', text)
     check(f"{name} hands the files of the tree over in lists", len(lists) > 0)
@@ -86,8 +91,8 @@ def test_the_lists_the_lines_name_are_there(plan: str) -> None:
         check(f"{name}: the list {os.path.basename(path)} is there", there)
         if not there:
             continue
-        with open(path, "r", encoding="ascii", errors="replace") as f:
-            entries = [entry.strip() for entry in f if entry.strip()]
+        entries = [entry.strip() for entry in said_in(path).splitlines() if entry.strip()]
+        check(f"{name}: the list {os.path.basename(path)} holds no '?' in a letter's place", "?" not in "".join(entries))
         check(f"{name}: the list {os.path.basename(path)} names files, one a line, each in quotes",
               len(entries) > 0 and all(re.fullmatch(r'"[^"]+"', entry) for entry in entries))
 
@@ -311,6 +316,57 @@ def test_the_rules() -> None:
         check(f"link: {name} (said {said.get(name)!r})", name in said and (said[name] is None) == up_to_date)
 
 
+# A tree under a folder with letters past ASCII: what the build writes for the tools names it as it is, and cmd.exe finds
+# it. The console's code page is put back as build.ps1 does it.
+LETTERS = r"""
+param([string]$Steps, [string]$Common, [string]$Dir)
+$ErrorActionPreference = 'Stop'
+. $Steps
+$source = Join-Path $Dir 'a b.cpp'
+[IO.File]::WriteAllText($source, '// x')
+Write-FileList (Join-Path $Dir 'letters.rsp') @($source, "$Dir\b.cpp")
+Write-FileList (Join-Path $Dir 'plain.rsp') @('C:\tree\a.cpp')
+$bat = Join-Path $Dir 'letters.cmd'
+Write-CommandFile $bat @('@echo off', "if exist `"$source`" echo found", 'echo done')
+Write-CommandFile (Join-Path $Dir 'plain.cmd') @('@echo off', 'echo done')
+$page = "$(& cmd.exe /d /c 'chcp 2>nul')" -replace '\D', ''
+$said = @(& cmd.exe /d /c "`"$bat`"") -join ' '
+if ($page) { & cmd.exe /d /c "chcp $page >nul 2>nul" }
+[Console]::Out.WriteLine("said: $said")
+# local.json as an editor saves it: UTF-8 without a mark.
+$scripts = Join-Path $Dir 'scripts'
+[IO.Directory]::CreateDirectory($scripts) | Out-Null
+[IO.File]::Copy($Common, (Join-Path $scripts 'common.ps1'))
+[IO.File]::WriteAllText((Join-Path $Dir 'local.json'), (ConvertTo-Json @{ kinhookRoot = "$Dir\KinHook" }), (New-Object Text.UTF8Encoding $false))
+. (Join-Path $scripts 'common.ps1')
+[Console]::Out.WriteLine("kinhook: $((Get-Gta6Setting 'kinhookRoot' '') -ceq "$Dir\KinHook")")
+"""
+
+
+def test_a_folder_with_any_letters() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        tree = os.path.join(folder, "Jos\u00e9 \u0416 [1]")
+        os.mkdir(tree)
+        script = os.path.join(folder, "letters.ps1")
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(LETTERS)
+        done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Steps", STEPS,
+                               "-Common", os.path.join(ROOT, "scripts", "common.ps1"), "-Dir", tree],
+                              capture_output=True, timeout=120)
+        said = done.stdout.decode("ascii", errors="replace")
+        check(f"letters: the script ran ({done.stderr[:400]!r})", done.returncode == 0)
+        if done.returncode != 0:
+            return
+        check("letters: the list names the files as they are",
+              said_in(os.path.join(tree, "letters.rsp")) == f'"{tree}\\a b.cpp"\n"{tree}\\b.cpp"\n')
+        check(f"letters: cmd.exe finds a file of the tree (said {said!r})", "said: found done" in said)
+        check("letters: local.json is read as it was saved", "kinhook: True" in said)
+        with open(os.path.join(tree, "plain.rsp"), "rb") as f:
+            check("letters: a plain list is plain text", f.read() == b'"C:\\tree\\a.cpp"\r\n')
+        with open(os.path.join(tree, "plain.cmd"), "rb") as f:
+            check("letters: a plain command file is as it was", f.read() == b"@echo off\r\necho done\r\n")
+
+
 def tree_changed_since(moment: float) -> str | None:
     """A source of the tree written after `moment`, if any: a dry run would rightly find work then."""
     for top in ("src", "tests", "tools/ui-lab", "third_party/imgui", "scripts", "assets/portraits", "assets/vehicle_previews"):
@@ -366,6 +422,7 @@ def test_a_step_is_recorded_by_the_build_itself() -> None:
 
 if __name__ == "__main__":
     test_the_rules()
+    test_a_folder_with_any_letters()
     test_a_step_is_recorded_by_the_build_itself()
     folder = last_build_folder()
     if not folder:

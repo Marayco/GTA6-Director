@@ -62,6 +62,8 @@ function Get-PipeAccess([int]$id) {
 # Runs gta6d and parses the one JSON object it prints. Write the argument separator as '--':
 # a bare -- is PowerShell's own end-of-parameters marker and never reaches gta6d.
 function Tool {
+  # What gta6d says on its error output while it waits is text here, not an end of the script.
+  $ErrorActionPreference = 'Continue'
   $out = & $gta6d @args 2>&1
   $code = $LASTEXITCODE
   $json = $null
@@ -125,6 +127,8 @@ try {
   Check 'refused: error names the unsupported build' ($r.json -and "$($r.json.error)" -match 'unsupported')
   $s = Tool status --pid $a.id
   Check 'refused: plugin is not left loaded' ($s.json -and $s.json.running -eq $true -and $s.json.loaded -eq $false)
+  Check 'refused: status says that no game is loaded there, not that its build is unknown' (
+    $s.json.access -eq $true -and $s.json.game -eq $false -and "$($s.json.why)" -match 'not loaded in it yet')
   Check 'refused: stand-in keeps running' (-not $a.proc.HasExited)
   Check 'refused: log records the refusal' (
     (Test-Path $log) -and @(Get-Content $log -Tail 40 | Where-Object { $_ -match "\[pid $($a.id)\] refusing: " }).Count -eq 1)
@@ -145,6 +149,7 @@ try {
   $b = Start-Stub $true
   $r = Tool inject --pid $b.id --dll $dll
   Check 'inject succeeds' ($r.code -eq 0 -and $r.json.ok -eq $true)
+  Check 'inject says that the plugin is on no script thread there' ($r.json.hooked -eq $false)
   Check 'inject loads a copy, not the build output' ($r.json.module -and ($r.json.module -ne $dll) -and (Test-Path $r.json.module))
   $r = Tool inject --pid $b.id --dll $dll
   Check 'second inject is rejected while loaded' ($r.code -ne 0 -and "$($r.json.error)" -match 'already')
@@ -220,8 +225,25 @@ try {
   Check 'inject again after an eject' ($r.code -eq 0 -and $r.json.ok -eq $true)
   $r = Tool cmd --pid $b.id ping
   Check 'and it answers' ($r.code -eq 0 -and $r.json.ok -eq $true)
+  # A copy that says it stays (its file is beside it) is neither waited for nor in the next one's way.
+  $stays = "$((Tool status --pid $b.id).json.module).stays"
+  [IO.File]::WriteAllText($stays, "the game's window")
+  $s = Tool status --pid $b.id
+  Check 'a copy that stays: status names what it could not take out' ($s.json.loaded -eq $false -and $s.json.stayed -eq "the game's window")
+  $r = Tool eject --pid $b.id
+  Check 'a copy that stays: eject says so' ($r.code -ne 0 -and "$($r.json.error)" -match 'stays there, idle')
+  Remove-Item -LiteralPath $stays
   $r = Tool eject --pid $b.id
   Check 'and leaves again' ($r.code -eq 0 -and -not $b.proc.HasExited)
+  Stop-Stub $b
+
+  # A slow start is waited out: with little memory free the plugin took 22 s before it answered.
+  $env:GTA6D_START_DELAY_MS = '12000'
+  try { $b = Start-Stub $true } finally { Remove-Item Env:GTA6D_START_DELAY_MS }
+  $r = Tool inject --pid $b.id --dll $dll
+  Check 'a plugin that takes 12 s to start is waited for' ($r.code -eq 0 -and $r.json.ok -eq $true)
+  $r = Tool eject --pid $b.id
+  Check 'and leaves as any other' ($r.code -eq 0)
 } finally {
   Stop-Stub $a
   Stop-Stub $b

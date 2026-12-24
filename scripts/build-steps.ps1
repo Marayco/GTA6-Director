@@ -18,6 +18,21 @@
 
 $script:Stamps = @{}
 
+# The files a step hands to the tools. A checkout may sit in any folder, also one named with accents or in
+# another script: written as ASCII, every such letter became a '?' and the compiler found nothing. The compiler, the linker and the librarian read a
+# list in UTF-16 with its mark; cmd.exe reads a command file in the console's code page, which its first line then sets
+# to UTF-8. A tree with plain letters only gets both as plain text.
+function Test-PlainText([string[]]$Lines) { -not (($Lines -join '') -match '[^\x00-\x7F]') }
+function Write-FileList([string]$Path, [string[]]$Files) {
+  $lines = [string[]]@($Files | ForEach-Object { '"' + $_ + '"' })
+  $encoding = if (Test-PlainText $lines) { [Text.Encoding]::ASCII } else { [Text.Encoding]::Unicode }
+  [IO.File]::WriteAllLines($Path, $lines, $encoding)
+}
+function Write-CommandFile([string]$Path, [string[]]$Lines) {
+  if (Test-PlainText $Lines) { [IO.File]::WriteAllLines($Path, $Lines, [Text.Encoding]::ASCII); return }
+  [IO.File]::WriteAllLines($Path, [string[]](@('@chcp 65001 >nul') + $Lines), (New-Object Text.UTF8Encoding $false))
+}
+
 # Write time (UTC ticks) and size of a file, or $null when it is not there. Kept for the rest of
 # the build's planning: Reset-Stamps forgets them once files have been written. A source reads a
 # hundred headers and more, and a call of a PowerShell function costs some 100 us where a look in

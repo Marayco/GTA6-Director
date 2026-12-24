@@ -88,7 +88,7 @@ std::vector<ProcessEntry> ChildProcesses(DWORD parent) {
 
 bool ProcessRunning(DWORD pid) {
   const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
-  if (!process) return false;
+  if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
   const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
   CloseHandle(process);
   return running;
@@ -125,17 +125,21 @@ bool ListModules(DWORD pid, std::vector<ModuleEntry>* out) {
   return true;
 }
 
-bool FindPlugin(DWORD pid, ModuleEntry* out) {
+bool ModulesReadable(DWORD pid) {
   std::vector<ModuleEntry> modules;
-  if (!ListModules(pid, &modules)) return false;
+  if (ListModules(pid, &modules)) return true;
+  return GetLastError() != ERROR_ACCESS_DENIED;
+}
+
+std::vector<ModuleEntry> FindPlugins(DWORD pid) {
+  std::vector<ModuleEntry> modules;
+  std::vector<ModuleEntry> found;
+  if (!ListModules(pid, &modules)) return found;
   const std::wstring prefix = L"gta6director";
   for (const auto& m : modules) {
-    if (m.name.size() >= prefix.size() && EqualNoCase(m.name.substr(0, prefix.size()), prefix)) {
-      if (out) *out = m;
-      return true;
-    }
+    if (m.name.size() >= prefix.size() && EqualNoCase(m.name.substr(0, prefix.size()), prefix)) found.push_back(m);
   }
-  return false;
+  return found;
 }
 
 bool InjectLibrary(DWORD pid, const std::wstring& dll_path, std::string* error) {
@@ -143,7 +147,11 @@ bool InjectLibrary(DWORD pid, const std::wstring& dll_path, std::string* error) 
                                          PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
                                      FALSE, pid);
   if (!process) {
-    *error = "cannot open process (error " + std::to_string(GetLastError()) + ")";
+    const DWORD code = GetLastError();
+    *error = code == ERROR_ACCESS_DENIED
+                 ? std::string("Windows does not let Director into the game: the game runs as administrator, or an antivirus "
+                               "keeps Director out. Start Director as administrator too, or start Vodka without it.")
+                 : "cannot open process (error " + std::to_string(code) + ")";
     return false;
   }
   bool ok = false;
@@ -177,7 +185,7 @@ bool InjectLibrary(DWORD pid, const std::wstring& dll_path, std::string* error) 
     }
     DWORD exit_code = 0;
     if (!GetExitCodeThread(thread, &exit_code) || exit_code == 0) {
-      *error = "LoadLibrary failed inside the process";
+      *error = "the game could not load the plugin's file (an antivirus may have taken or locked it)";
       break;
     }
     ok = true;

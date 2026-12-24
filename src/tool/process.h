@@ -35,13 +35,17 @@ std::vector<DWORD> FindProcesses(const std::wstring& exe_name);
 
 // Processes whose parent is `parent`, as of now.
 std::vector<ProcessEntry> ChildProcesses(DWORD parent);
+// One Windows does not let us open is running too.
 bool ProcessRunning(DWORD pid);
 std::wstring ProcessImagePath(DWORD pid);
 
 bool ListModules(DWORD pid, std::vector<ModuleEntry>* out);
+// False when Windows refuses to list them: the process runs as administrator and this one does not.
+bool ModulesReadable(DWORD pid);
 
-// The loaded plugin module, recognised by its file name prefix "gta6director".
-bool FindPlugin(DWORD pid, ModuleEntry* out);
+// The plugin's modules, recognised by their file name prefix "gta6director": a copy that could not be taken out cleanly
+// stays for the life of the process, and the next one is loaded beside it.
+std::vector<ModuleEntry> FindPlugins(DWORD pid);
 
 // Loads `dll_path` into the process with a remote LoadLibraryW call.
 bool InjectLibrary(DWORD pid, const std::wstring& dll_path, std::string* error);

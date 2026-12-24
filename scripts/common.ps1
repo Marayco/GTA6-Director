@@ -7,7 +7,7 @@ $script:Gta6Root = Split-Path -Parent $PSScriptRoot
 
 function Get-Gta6Local {
   $path = Join-Path $script:Gta6Root 'local.json'
-  if (Test-Path $path) { return Get-Content -Raw -Path $path | ConvertFrom-Json }
+  if (Test-Path -LiteralPath $path) { return Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json }
   return $null
 }
 
@@ -22,8 +22,37 @@ function Get-Gta6Setting([string]$Key, [string]$EnvName, $Default = $null) {
   return $Default
 }
 
+# Is this the ready-made download? Its version file says so, also when an antivirus took a program out of it.
+function Test-Gta6Packaged { Test-Path -LiteralPath (Join-Path $script:Gta6Root 'program\version.txt') }
+
+# Where the ready-made download (scripts\package.ps1) runs from: its own program folder, or, when nothing can be
+# written there (unpacked under Program Files, say), a copy of it in the person's local app data. The plugin
+# writes its log and loads from there, and finds gta6d.exe beside it.
+function Get-Gta6Program {
+  $own = Join-Path $script:Gta6Root 'program'
+  $live = Join-Path $own 'live'
+  try {
+    [IO.Directory]::CreateDirectory($live) | Out-Null
+    $try = Join-Path $live "write-$PID.tmp"
+    [IO.File]::WriteAllText($try, '')
+    [IO.File]::Delete($try)
+    return $own
+  } catch {
+    $copy = Join-Path $env:LOCALAPPDATA 'GTA6 Director\program'
+    foreach ($name in 'tool\gta6d.exe', 'plugin\gta6director.dll', 'version.txt') {
+      $from = Join-Path $own $name
+      $to = Join-Path $copy $name
+      if (-not (Test-Path -LiteralPath $from)) { continue }
+      if ((Test-Path -LiteralPath $to) -and (Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $from).Hash) { continue }
+      [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
+      [IO.File]::Copy($from, $to, $true)
+    }
+    return $copy
+  }
+}
+
 function Get-Gta6Tool {
-  $exe = Join-Path $script:Gta6Root 'build\tool\gta6d.exe'
-  if (-not (Test-Path $exe)) { throw "gta6d.exe is not built. Run scripts/build.ps1 first." }
+  $exe = Join-Path $(if (Test-Gta6Packaged) { Get-Gta6Program } else { Join-Path $script:Gta6Root 'build' }) 'tool\gta6d.exe'
+  if (-not (Test-Path -LiteralPath $exe)) { throw "gta6d.exe is not built. Run scripts/build.ps1 first." }
   return $exe
 }

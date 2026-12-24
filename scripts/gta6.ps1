@@ -4,6 +4,7 @@
 #                                 was never built
 #   editor | scenes          open Director or its saved film picker (launcher for the menu)
 #   build | test             build; build and run the offline tests
+#   package                  build and pack the download that needs no build tools (scripts/package.ps1)
 #   attach | eject           load the plugin into the running game; take it out again
 #   reload                   rebuild the plugin and swap it into the running game
 #   cmd <command...>         one plugin command (ping, tick, game, freecam, film, fly, ui, ...)
@@ -13,7 +14,8 @@
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #
 # The game is started by the person, through Vodka; nothing here starts or closes it. Nothing is
-# ever written into the game's or Vodka's folder: the plugin is loaded from build\live.
+# ever written into the game's or Vodka's folder: the plugin is loaded from build\live, or from
+# program\live in the ready-made download (scripts\package.ps1), which has nothing to build.
 
 param(
   [Parameter(Position = 0)][string]$Verb = 'help',
@@ -25,12 +27,15 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $root = $script:Gta6Root
-$gta6d = Join-Path $root 'build\tool\gta6d.exe'
-$dll = Join-Path $root 'build\plugin\gta6director.dll'
-$log = Join-Path $root 'build\live\gta6director.log'
+$packaged = Test-Gta6Packaged
+$program = if ($packaged) { Get-Gta6Program } else { Join-Path $root 'build' }
+$gta6d = Join-Path $program 'tool\gta6d.exe'
+$dll = Join-Path $program 'plugin\gta6director.dll'
+$log = Join-Path $program 'live\gta6director.log'
 $build = Join-Path $PSScriptRoot 'build.ps1'
 
 function Invoke-Build([string]$target, [switch]$tests) {
+  if ($packaged) { throw 'This is the ready-made download: there is nothing to build. The source is at https://github.com/Marayco/GTA6-Director' }
   # The game is running next to the compiler: three compiles at a time leave it its frames.
   if (-not $env:_CL_) { $env:_CL_ = '/MP3' }
   if ($tests) { & $build -Target $target } else { & $build -Target $target -NoTests }
@@ -38,27 +43,62 @@ function Invoke-Build([string]$target, [switch]$tests) {
 }
 
 function Need-Tool {
-  if (-not (Test-Path $gta6d) -or -not (Test-Path $dll)) {
+  if (-not (Test-Path -LiteralPath $gta6d) -or -not (Test-Path -LiteralPath $dll)) {
+    if ($packaged) { throw "A file of this download is missing: $gta6d or $dll. An antivirus may have taken it; unpack the zip again." }
     Write-Host 'Building GTA6 Director (first time)...'
     Invoke-Build 'plugin'
     Invoke-Build 'tool'
   }
 }
 
+# A source checkout whose files are newer than what was built from them (an update whose build failed, a git pull):
+# it is built before it is loaded, so that an old Director never goes in unnoticed.
+function Update-Build {
+  if ($packaged -or $NoBuild) { return }
+  $built = (Get-Item -LiteralPath $dll).LastWriteTimeUtc
+  $record = Join-Path $root 'build\obj\Release\last-build.txt'   # a build that found nothing to link counts too
+  if (Test-Path -LiteralPath $record) {
+    # From when it began: a file saved while it ran may not be in it.
+    if ((Get-Content -LiteralPath $record -TotalCount 1) -match '^(plugin|all) Release (\d+)') { $built = [DateTime]::new([long]$Matches[2], [DateTimeKind]::Utc) }
+  }
+  $newer = 'src', 'data', 'assets', 'third_party' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ } |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1
+  if (-not $newer) { return }
+  Write-Host 'The source is newer than the built Director. Building it...'
+  try { Invoke-Build 'plugin' }
+  catch { throw "The source is newer than the built Director, and building it failed: $($_.Exception.Message) To load the older build all the same, use: play -NoBuild" }
+}
+
 function Tool { & $gta6d @args; if ($LASTEXITCODE -ne 0) { throw "gta6d $($args[0]) failed" } }
 
+# What gta6d answers: one line of JSON, in UTF-8 whatever the console is set to (a path may hold any letter).
+function Read-Tool {
+  $page = $null
+  try { $page = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+  try { $text = (& $gta6d @args) -join "`n" }
+  finally { if ($page) { try { [Console]::OutputEncoding = $page } catch { } } }
+  try { $reply = $text | ConvertFrom-Json } catch { $reply = $null }
+  if (-not $reply) { throw "gta6d $($args[0]) gave no answer that can be read. An antivirus may be holding it. It said: $text" }
+  return $reply
+}
+
 function Get-Status {
-  $text = & $gta6d status
-  try { $state = $text | ConvertFrom-Json } catch { throw "gta6d status said: $text" }
-  if (!$state.ok) { throw "Could not check the game. $text" }
+  $state = Read-Tool status
+  if (!$state.ok) { throw "Could not check the game. $($state.error)" }
   return $state
 }
 
 function Invoke-DirectorCommand {
-  $text = & $gta6d cmd @args
-  $reply = $text | ConvertFrom-Json
-  if (!$reply.ok) { throw "Director could not run '$args'. $text" }
+  $reply = Read-Tool cmd @args
+  if (!$reply.ok) { throw "Director could not run '$args'. $($reply.error)" }
   return $reply
+}
+
+# Loads the plugin (inject, or reload: the one that is in goes out first), and says why it cannot when it cannot.
+function Add-Director([string]$how = 'inject') {
+  $reply = Read-Tool $how --dll $dll
+  if (!$reply.ok) { throw "Director could not be loaded: $($reply.error)" }
+  if ($reply.problem) { throw "Director was loaded, but it cannot work. $($reply.problem)" }
 }
 
 # Source installs only. Never prompt for credentials, block an offline launch,
@@ -116,6 +156,7 @@ function Update-DirectorSource {
 if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
   Show-DirectorVersion
+  if ($packaged) { Write-Host "Version $(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1)" -ForegroundColor DarkGray }
   Write-Host 'Start GTA VI through Vodka and wait until you can move in game.'
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {
@@ -125,8 +166,8 @@ if ($Verb -eq 'launcher') {
       ForEach-Object { Write-Host "  $($_.BaseName)  $($_.LastWriteTime.ToString('MMM d, HH:mm'))" }
   }
   do {
-    $choice = Read-Host '[Enter] Open Director    [S] Saved scenes    [U] Update    [Q] Quit'
-  } until ($choice -in '', 's', 'u', 'q')
+    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if (-not $packaged) { '[U] Update    ' }) + '[Q] Quit')
+  } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and -not $packaged))
   if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; exit 0 }
   if ($choice -eq 'q') { exit 0 }
   $Verb = if ($choice -eq 's') { 'scenes' } else { 'editor' }
@@ -134,28 +175,37 @@ if ($Verb -eq 'launcher') {
 
 switch ($Verb) {
   'help' {
-    Get-Content -Path $PSCommandPath -TotalCount 16 | ForEach-Object { $_ -replace '^# ?', '' }
+    Get-Content -LiteralPath $PSCommandPath -TotalCount 18 | ForEach-Object { $_ -replace '^# ?', '' }
   }
   'check-update' { Show-DirectorVersion }
   'update' { Update-DirectorSource }
   'build' { Invoke-Build 'all' }
   'test' { Invoke-Build 'all' -tests }
+  'package' {
+    if ($packaged) { throw 'This is the ready-made download: there is nothing to pack.' }
+    & (Join-Path $PSScriptRoot 'package.ps1')
+  }
   { $_ -in 'play', 'attach', 'editor', 'scenes' } {
     Need-Tool
     $status = Get-Status
-    if (-not $status.running) {
-      Write-Host 'The game is not running. Start Grand Theft Auto VI through Vodka, get into the game, then run this again.'
+    if (-not $status.running -or -not $status.supported) {
+      Write-Host $(if ($status.why) { $status.why } else { "Director cannot go into this game ($($status.build)). Build it again, then try again." })
       exit 1
     }
-    if (-not $status.supported) {
-      Write-Host "This build of the game is not one the director knows ($($status.build)). Nothing was loaded."
-      exit 1
+    # Loaded a moment ago and still starting: with little memory free that takes a while.
+    for ($i = 0; $i -lt 60 -and $status.loaded -and -not $status.pipe; $i++) {
+      if ($i -eq 4) { Write-Host 'Director is loaded and still starting...' }
+      Start-Sleep -Milliseconds 500
+      $status = Get-Status
     }
     if ($status.loaded) {
-      if (!$status.pipe) { throw 'Director is loaded but is not responding. Let the game finish loading and try again.' }
+      if (!$status.pipe) { throw 'Director is loaded but does not answer. Let the game finish loading and try again. If it stays like this, restart the game.' }
+      if ($status.problem) { throw "Director is loaded, but it cannot work. $($status.problem)" }
       Write-Host 'The director is already in the game.'
     } else {
-      Tool inject --dll $dll | Out-Null
+      Update-Build
+      # One that could not be taken out cleanly stays, idle: a new one goes in beside it.
+      Add-Director
       Write-Host "The director is in the game ($($status.build))."
     }
     if ($Verb -in 'editor', 'scenes') {
@@ -181,23 +231,29 @@ switch ($Verb) {
     Write-Host '  F3            play the camera from its first key to its last'
     Write-Host '  + (Actors)    choose an actor, then click the ground in the picture'
   }
-  'eject' { Need-Tool; Tool eject }
-  'reload' {
-    if (-not $NoBuild) { Invoke-Build 'plugin' }
+  'eject' {
     Need-Tool
-    Tool reload --dll $dll
+    $reply = Read-Tool eject
+    if (!$reply.ok) { throw $reply.error }
+    Write-Host 'Director is out of the game.'
+  }
+  'reload' {
+    if (-not $NoBuild -and -not $packaged) { Invoke-Build 'plugin' }
+    Need-Tool
+    Add-Director reload
+    Write-Host 'The new Director is in the game.'
   }
   'cmd' { Need-Tool; & $gta6d cmd @Rest }
   'shot' {
     Need-Tool
-    $out = if ($Rest) { [string]$Rest[0] } else { Join-Path $root ('build\live\shot-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.png') }
+    $out = if ($Rest) { [string]$Rest[0] } else { Join-Path $program ('live\shot-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.png') }
     Tool shot --out $out
   }
   'drive' { & (Join-Path $PSScriptRoot 'drive.ps1') (($Rest | ForEach-Object { [string]$_ }) -join ' ') }
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
   'log' {
-    if (Test-Path $log) { Get-Content -Path $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }
   default { throw "unknown verb '$Verb' (try the help command)" }
 }

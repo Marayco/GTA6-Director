@@ -36,8 +36,14 @@ def has_nul(path: str) -> bool:
 
 
 def tracked_text_files() -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
-    names = [n for n in out.decode("utf-8").split("\0") if n]
+    if not os.path.exists(os.path.join(ROOT, ".git")):   # the source as a zip of GitHub's: there is no git to ask
+        names = []
+        for folder, inside, files in os.walk(ROOT):
+            inside[:] = [d for d in inside if d not in ("build", "re", "ref", "docs", "__pycache__")]
+            names += [os.path.relpath(os.path.join(folder, f), ROOT).replace("\\", "/") for f in files]
+    else:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+        names = [n for n in out.decode("utf-8").split("\0") if n]
     keep = []
     for name in names:
         ext = os.path.splitext(name)[1].lower() or os.path.basename(name).lower()
