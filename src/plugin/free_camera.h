@@ -34,6 +34,7 @@ void Shutdown();
 bool Enter(std::string* error);
 bool Leave(std::string* error);
 // Turns it on as soon as the game's scripts run again: asked for in the pause menu, where they stand (plugin/vise_entry.cpp).
+// Forgotten when they do not within half a minute, or when the free camera's own key comes first.
 void OpenOnceRunning();
 // Record mode: from the free camera the person gets the game back and plays, while the view the game
 // shows and their character are recorded (plugin/record.h); ending it goes back into the free camera

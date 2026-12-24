@@ -16,14 +16,17 @@ START
 
 TAKE IT OUT AGAIN
 Open PowerShell in this folder and run:  & ".\GTA6 Director.cmd" eject
-Closing the game does the same. Nothing is installed: delete the folder to remove it.
+Closing the game does the same. Nothing is installed: delete the folder to remove it, and
+%LOCALAPPDATA%\GTA6 Director if it is there.
 
 WHERE THINGS ARE
-- Films, stills and videos: Documents\GTA6 Director
+- Films, stills, videos and settings: Documents\GTA6 Director
 - The log: program\live\gta6director.log
   (%LOCALAPPDATA%\GTA6 Director\program\live when this folder cannot be written to)
 
 IF IT DOES NOT START
+- Windows may say that it protected your PC, because the files are not signed. Choose
+  "More info", then "Run anyway".
 - "The game is not running": start the game and wait until you can move. If you run
   Vodka as administrator, run the .cmd as administrator too.
 - An antivirus may stop gta6d.exe, because it loads a library into another program.
@@ -32,7 +35,8 @@ IF IT DOES NOT START
 
 SOURCE, HELP AND BUGS
 https://github.com/Marayco/GTA6-Director
-Please add the end of the log to a bug report.
+Please add the end of the log to a bug report. It has your Windows user name in it, so look
+through it first.
 
 Not affiliated with Take-Two Interactive or Rockstar Games. Licences are in the
 licences folder.

@@ -26,6 +26,7 @@
 #include "core/fence_wait.h"
 #include "core/frame_pixels.h"
 #include "core/guarded_work.h"
+#include "core/image_cell.h"
 #include "core/hands.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
@@ -558,10 +559,13 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
     }
     GiveBack(&real_swap);
     GiveBack(&real_queue);
+    // An overlay that puts its own calls into DXGI's table (VISE's does) goes on to DXGI's own: the one to be behind.
     std::string owner;
-    if (!InDxgi(calls->present, &owner) || !InDxgi(calls->present1, &owner)) {
-      // Something else stands in front of DXGI (another wrapper, an overlay that swaps
-      // tables). Its code is not ours to patch.
+    const auto find_own = [&owner](uintptr_t* call, void** cell) {
+      return InDxgi(*call, &owner) || (CellAsInFile(cell, call) && InDxgi(*call, &owner));
+    };
+    if (!find_own(&calls->present, &table[kPresentSlot]) || !find_own(&calls->present1, &table[kPresent1Slot])) {
+      // Something else stands in front of DXGI (another wrapper). Its code is not ours to patch.
       *error = "the present call is not in dxgi.dll but in " + owner;
       break;
     }

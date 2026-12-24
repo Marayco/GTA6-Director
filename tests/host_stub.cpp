@@ -17,7 +17,8 @@
 //   host_stub <status file> --mod <file>   idle, with that library loaded first and kept, as a
 //                                          mod loader does with its plugins; asked for its name
 //                                          and its row in the pause menu the way VISE asks, and
-//                                          what it said goes into <status file>.vise
+//                                          what it said goes into <status file>.vise;
+//                                          <status file>.vise.out when it takes the row out
 //   host_stub --relaunch <args...>         start `host_stub <args...>` and exit with 0x1337
 //   host_stub --quit-after <ms>            exit with code 7 after that long
 
@@ -176,10 +177,15 @@ vise_status_t VISE_CALL ViseRow(void*, const vise_pause_entry_desc_v1* row, vise
   if (g_vise.ticks < 3) ++g_vise.asked_early;
   *handle = {2, 1};
   g_vise.said += "row=" + std::string(row->label.data, row->label.len) + "\nchosen=" + std::to_string(row->on_select(row->user, *handle)) +
-                 "\nearly=" + std::to_string(g_vise.asked_early) + "\n";
+                 "\ntop=" + std::to_string(row->flags) + "\nearly=" + std::to_string(g_vise.asked_early) + "\n";
   FILE* f = nullptr;
   if (_wfopen_s(&f, g_vise.file.c_str(), L"a") == 0 && f) std::fputs(g_vise.said.c_str(), f), std::fclose(f);
   g_vise.said.clear();
+  return VISE_OK;
+}
+vise_status_t VISE_CALL ViseUnrow(void*, vise_handle_t row) {
+  FILE* f = nullptr;
+  if (row.id == 2 && _wfopen_s(&f, (g_vise.file + L".out").c_str(), L"w") == 0 && f) std::fclose(f);
   return VISE_OK;
 }
 void VISE_CALL ViseLog(void*, vise_log_level_t, vise_str_view_t) {}
@@ -191,6 +197,7 @@ bool StartAsVise(HMODULE mod, const std::wstring& file) {
   g_vise.api.size = sizeof(g_vise.api), g_vise.api.abi_major = VISE_ABI_MAJOR, g_vise.api.abi_minor = VISE_ABI_MINOR;
   g_vise.api.log = &ViseLog, g_vise.api.register_tick = &ViseRegisterTick;
   g_vise.api.query_capability = &ViseQuery, g_vise.api.register_pause_entry = &ViseRow;
+  g_vise.api.unregister_pause_entry = &ViseUnrow;
   vise_plugin_info_v1 info{};
   if (entry(&g_vise.api, &info) != VISE_OK || info.size < sizeof(info) || info.abi_major != VISE_ABI_MAJOR ||
       info.abi_minor > VISE_ABI_MINOR) {

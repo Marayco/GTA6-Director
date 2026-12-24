@@ -121,7 +121,7 @@ foreach ($f in $gta6d, $stub, $dll) {
   if (-not (Test-Path $f)) { Write-Host "FAIL live_loop_tests: missing $f (run scripts/build.ps1)"; exit 1 }
 }
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
-Get-ChildItem $scratch -Filter 'stub-*.txt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem $scratch -Filter 'stub-*.txt*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 $markerHex = -join ([Text.Encoding]::ASCII.GetBytes('GTA6D-STUB-MARKER') | ForEach-Object { $_.ToString('x2') })
 $a = $null
@@ -255,9 +255,9 @@ try {
 
   # 4. As the plugin of a mod loader: the same file named .asi, loaded with the process and held by its loader.
   $plugins = Join-Path $scratch 'mod loader\plugins'
-  New-Item -ItemType Directory -Force -Path $plugins | Out-Null
+  New-Item -ItemType Directory -Force -Path (Join-Path $plugins 'gta6director') | Out-Null
   $asi = Join-Path $plugins 'gta6director.asi'
-  $asiLog = Join-Path $plugins 'gta6director.log'
+  $asiLog = Join-Path $plugins 'gta6director\gta6director.log'
   Copy-Item -LiteralPath $dll -Destination $asi -Force
   Remove-Item -LiteralPath $asiLog -ErrorAction SilentlyContinue
   $a = Start-Stub $false $asi
@@ -266,8 +266,8 @@ try {
   Check 'mod: before the game is there it stays loaded and says nothing' ($s.json.loaded -eq $true -and $s.json.pipe -eq $false -and -not $a.proc.HasExited)
   $vise = Read-StubStatus $a.vise
   Check 'mod: VISE has its name and version' ($vise.name -eq 'GTA6 Director' -and $vise.version -match '^\d+\.\d+\.\d+$')
-  Check 'mod: and its row in the pause menu, asked for only once there is one' ($vise.row -eq 'GTA6 Director' -and $vise.chosen -eq '1' -and $vise.early -eq '0')
-  Check 'mod: its log, next to it, says that it waits' ((Test-Path -LiteralPath $asiLog) -and @(Get-Content -LiteralPath $asiLog | Where-Object { $_ -match 'waiting for the game' }).Count -eq 1)
+  Check 'mod: and its row in the pause menu, asked for only once there is one' ($vise.row -eq 'GTA6 Director' -and $vise.chosen -eq '1' -and $vise.top -eq '1' -and $vise.early -eq '0')
+  Check 'mod: its log, in its folder there, says that it waits' ((Test-Path -LiteralPath $asiLog) -and @(Get-Content -LiteralPath $asiLog | Where-Object { $_ -match 'waiting for the game' }).Count -eq 1)
   $r = Tool inject --pid $a.id --dll $dll
   Check 'mod: the launcher loads no second copy next to it' ($r.code -ne 0 -and "$($r.json.error)" -match 'already')
   Stop-Stub $a
@@ -280,6 +280,7 @@ try {
   Check 'mod: what the last game left beside it is gone' (-not (Test-Path -LiteralPath "$asi.stays"))
   $r = Tool eject --pid $b.id
   Check 'mod: eject says that it stays, idle, with its loader' ($r.code -ne 0 -and "$($r.json.error)" -match 'mod loader' -and -not $b.proc.HasExited)
+  Check 'mod: its row in the pause menu is gone' ((Read-StubStatus "$($b.vise).out") -and (Test-Path -LiteralPath "$($b.vise).out"))
   Check 'mod: the file in the plugins folder is not deleted' (Test-Path -LiteralPath $asi)
   $s = Tool status --pid $b.id
   Check 'mod: the loader still holds it' ($s.json.loaded -eq $false -and "$($s.json.stayed)" -match 'mod loader')

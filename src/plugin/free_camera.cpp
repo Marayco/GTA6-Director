@@ -30,7 +30,9 @@ std::atomic<bool> g_on{false};
 std::atomic<bool> g_recording{false};   // record mode: the person plays while a take is recorded (changed under g_mutex)
 std::atomic<uint64_t> g_presses{0};
 std::atomic<uint64_t> g_open_at{0};     // the tick from which OpenOnceRunning opens it; 0: not asked
+std::atomic<uint64_t> g_open_by{0};     // when that is forgotten (GetTickCount64)
 constexpr uint64_t kTicksToOpen = 10;   // a few, so that the menu is gone
+constexpr uint64_t kOpenWithinMs = 30000;
 std::mutex g_text;
 std::string g_last;
 HANDLE g_stop = nullptr;
@@ -119,6 +121,7 @@ void Act(DirectorAction action, int shown = -1) {
     return;
   }
   if (action == DirectorAction::ToggleFreeCamera) {
+    g_open_at.store(0);
     const bool on = g_on.load();
     const bool done = on ? Leave(&error) : Enter(&error);
     Say(std::string("free camera ") + (on ? "off" : "on") + (done ? "" : " failed: " + error));
@@ -214,9 +217,13 @@ void Watch() {
     if (director::TakeRecordRequest(&shown) && (g_on.load() || g_recording.load())) {
       Act(DirectorAction::Record, shown ? 1 : 0);
     }
-    if (const uint64_t at = g_open_at.load(); at != 0 && script_tick::Get().ticks >= at) {
-      g_open_at.store(0);
-      if (!g_on.load() && !g_recording.load()) Act(DirectorAction::ToggleFreeCamera);
+    if (const uint64_t at = g_open_at.load(); at != 0) {
+      // With the script function not to be had, at once: that tries again and says why.
+      const script_tick::State tick = script_tick::Get();
+      const bool late = GetTickCount64() > g_open_by.load();
+      const bool now = !late && (tick.ticks >= at || !tick.hooked);
+      if (late || now) g_open_at.store(0);
+      if (now && !g_on.load() && !g_recording.load()) Act(DirectorAction::ToggleFreeCamera);
     }
     if (const uint64_t latest = keys::Revision(); latest != revision) {
       keymap = keys::Get().keys;
@@ -243,7 +250,9 @@ void Watch() {
 }  // namespace
 
 void OpenOnceRunning() {
-  if (g_supported) g_open_at.store(script_tick::Get().ticks + kTicksToOpen);
+  if (!g_supported) return;
+  g_open_by.store(GetTickCount64() + kOpenWithinMs);
+  g_open_at.store(script_tick::Get().ticks + kTicksToOpen);
 }
 
 void Init(bool supported_build) {

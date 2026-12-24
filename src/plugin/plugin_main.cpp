@@ -57,6 +57,7 @@
 #include "plugin/script_tick.h"
 #include "ui/files.h"
 #include "plugin/spawn.h"
+#include "plugin/vise_entry.h"
 
 namespace {
 
@@ -160,6 +161,39 @@ void WaitForTheGame() {
   Sleep(kGameSettleMs);
 }
 
+// As a mod loader's plugin this is in the game from its start. A Direct3D 12 device made while the game still builds its
+// shaders can stop it for good, so nothing that draws comes in before the game's scripts run (VISE waits for the same).
+constexpr DWORD kDrawSettleMs = 2000;
+constexpr uint64_t kNoScriptsMs = 300000;   // another mod keeps the script function: F2 then says so in the log
+
+void WaitForItsScripts() {
+  using namespace gta6d;
+  const uint64_t began = GetTickCount64();
+  while (script_tick::Get().ticks == 0) {
+    std::string error;
+    if (!script_tick::Get().hooked && !script_tick::Install(&error) && GetTickCount64() - began > kNoScriptsMs) {
+      log::Line("tick: %s", error.c_str());
+      break;
+    }
+    Sleep(kGameLookMs);
+  }
+  Sleep(kDrawSettleMs);
+}
+
+// Where the logs go: beside the plugin. As a mod loader's plugin, into the folder of that name in the loader's, where the
+// rest of Director is; VISE may load a copy out of a folder of its own.
+std::wstring LogFolder(bool as_mod) {
+  std::wstring folder = ModuleDirectory(g_self);
+  if (!as_mod) return folder;
+  const std::wstring copies = L"\\.vise-hot";
+  if (folder.size() > copies.size() && _wcsicmp(folder.c_str() + folder.size() - copies.size(), copies.c_str()) == 0) {
+    folder.resize(folder.size() - copies.size());
+  }
+  const std::wstring own = folder + L"\\gta6director";
+  const DWORD there = GetFileAttributesW(own.c_str());
+  return there != INVALID_FILE_ATTRIBUTES && (there & FILE_ATTRIBUTE_DIRECTORY) ? own : folder;
+}
+
 // How long the way out waits, at most, for the people and vehicles the game is still making (spawn::LeaveNow).
 constexpr uint32_t kLastOnesWaitMs = 4000;
 
@@ -175,11 +209,12 @@ DWORD WINAPI Worker(LPVOID) {
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Worker), &own);
     ForgetItStayed();   // the file's name is the same in every game, unlike that of a copy gta6d loads
   }
-  log::Open(ModuleDirectory(g_self) + L"\\gta6director.log");
+  log::Open(LogFolder(as_mod) + L"\\gta6director.log");
   if (as_mod) {
     if (!ForeignHostAllowed()) WaitForTheGame();
     if (PipeServed(GetCurrentProcessId())) {
       log::Line("another copy of Director is in this game already: this one stays idle");
+      vise_entry::TakeRowOut();
       log::Close();
       SayItStays("another copy was loaded first");
       FreeLibraryAndExitThread(g_self, 0);
@@ -206,6 +241,7 @@ DWORD WINAPI Worker(LPVOID) {
       }
       last_words::Uninstall();
       log::Close();
+      vise_entry::TakeRowOut();
       if (as_mod) SayItStays("this game build is not supported");
       FreeLibraryAndExitThread(g_self, 0);
     }
@@ -242,6 +278,7 @@ DWORD WINAPI Worker(LPVOID) {
     mission::Init();
     std::string error;
     if (!script_tick::Install(&error)) log::Line("tick: %s", error.c_str());
+    if (as_mod) WaitForItsScripts();
   }
   game_input::Init(game);
   free_camera::Init(game);
@@ -254,6 +291,7 @@ DWORD WINAPI Worker(LPVOID) {
   // Everything comes out before the code it calls into is unmapped. If something will not come out
   // cleanly, this copy stays mapped (and idle) for the rest of the process's life.
   StartWatchingTheWayOut();
+  vise_entry::TakeRowOut();
   script_tick::BeginLeaving();
   std::string stays;   // what would not come out
   const auto out = [&stays](bool clean, const char* what) {

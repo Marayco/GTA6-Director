@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Marayco/KinHook
+          ref: 2002b337dd5a0fd02465d8e6531f37c7f96bb548
           path: build/KinHook
       - uses: actions/setup-python@v5
         with:

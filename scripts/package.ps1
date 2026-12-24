@@ -64,8 +64,9 @@ function Read-Text([string]$file) {
 $written = [ordered]@{ 'READ ME FIRST.txt' = Read-Text 'package-readme.txt'; 'program\version.txt' = "$version`r`n" }
 # Zydis (in KinHook) keeps its licence at the head of its own header.
 $zydis = [IO.File]::ReadAllText((Join-Path $KinHookRoot 'third_party\zydis\amalgamated-dist\Zydis.h'))
-if ($zydis -notmatch '(?s)/\*{10,}(.{200,3000}?)\*{10,}/' -or $Matches[1] -notmatch 'Permission is hereby granted') { throw 'no licence at the head of Zydis.h' }
-$written['licences\Zydis.txt'] = (($Matches[1] -split "`r?`n" | ForEach-Object { $_ -replace '^\s*\*? ?', '' }) -join "`r`n").Trim() + "`r`n"
+$head = if ($zydis -match '(?s)/\*{10,}(.{200,3000}?)\*{10,}/') { $Matches[1] }
+if ("$head" -notmatch 'Permission is hereby granted') { throw 'no licence at the head of Zydis.h' }
+$written['licences\Zydis.txt'] = (($head -split "`r?`n" | ForEach-Object { $_ -replace '^\s*\*? ?', '' }) -join "`r`n").Trim() + "`r`n"
 
 # This machine's names, as plain and as wide text. None of them may be in what is packed. Those of the account and the
 # computer only as a part of a path: an account may be called "User", which is in "USER32.dll".
