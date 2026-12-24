@@ -372,10 +372,11 @@ void DirectorUi::BuildActions() {
       });
   // actor_menu.cpp: copies of actors and of what they do.
   add("duplicate-actor", "Duplicate the picked actor: the copy stands beside the original", "Actor", ImGuiKey_D, 1, false, [this] { DuplicateActors(); });
-  add("copy-performances", "Copy the picked performances", "Actor", ImGuiKey_C, 1, false,
-      [this] { CopyPerformances(0, false); });
-  add("paste-performances", "Paste performances on the actor at the playhead", "Actor", ImGuiKey_V, 1, false,
-      [this] { PastePerformances(0); });
+  add("copy-performances", "Copy the picked performances, or the picked actor", "Actor", ImGuiKey_C, 1, false, [this] { CopyPicked(); });
+  add("paste-performances", "Paste the performances on the picked actor, or the copied actor", "Actor", ImGuiKey_V, 1, false,
+      [this] { PasteCopied(); });
+  add("copy-actor", "Copy the picked actor", "Actor", ImGuiKey_None, 0, false, [this] { CopyActors(); });
+  add("paste-actor", "Paste the copied actor in the middle of the picture", "Actor", ImGuiKey_None, 0, false, [this] { PasteActors(); });
   add("shift-actor-time", "Move the actor's performances and walks in time", "Actor", ImGuiKey_None, 0, false, [this] {
     const int shown = picks_.size() == 1 ? *picks_.begin() : ShownActor();
     if (shown == 0) {

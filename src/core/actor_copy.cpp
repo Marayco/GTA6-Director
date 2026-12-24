@@ -2,11 +2,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
+#include "core/act_clips.h"
 #include "core/performance.h"
+#include "core/pose_track.h"
+#include "core/vehicle_kinds.h"
 
 namespace gta6d {
+
+namespace {
+constexpr float kBesideAVehicle = 0.35f;   // metres from its sides to the middle of one who stands there
+}  // namespace
 
 WalkPoint BesideOffset(const Item& actor) {
   // He looks along (-sin h, 0, -cos h); his right, with y up, is (cos h, 0, -sin h). One who was
@@ -25,6 +33,10 @@ Item CopyOfActor(const Item& actor, const WalkPoint& offset) {
   // One actor a spot of a vehicle (core/car_perch.h): the copy stands beside its source's mark instead.
   copy.perch = 0;
   copy.perch_spot.clear();
+  // Nor two on a seat (core/ride.h).
+  copy.rides = copy.seat = copy.rides_from = 0;
+  copy.rides_until = -1;
+  copy.later_rides.clear();
   for (int i = 0; i < 3; ++i) copy.position[i] = actor.position[i] + offset[static_cast<size_t>(i)];
   for (Walk& walk : copy.walks) {
     for (WalkPoint& point : walk.points) {
@@ -202,6 +214,12 @@ int FirstStart(const Item& actor) {
   for (const Clip& clip : actor.clips) take(clip.start);
   for (const Walk& walk : actor.walks) take(walk.start);
   for (const FaceKey& key : actor.faces) take(key.frame);
+  // A pose at one frame is one over the whole film: only one that moves has a time.
+  if (PoseFrames(actor.pose).size() > 1) {
+    for (const PoseTrack& track : actor.pose) {
+      for (const PoseKey& key : track.keys) take(key.frame);
+    }
+  }
   return first;
 }
 
@@ -215,6 +233,7 @@ int ShiftPerformances(Item* actor, int delta) {
   for (Clip& clip : actor->clips) clip.start += moved;
   for (Walk& walk : actor->walks) walk.start += moved;
   for (FaceKey& key : actor->faces) key.frame += moved;
+  if (PoseFrames(actor->pose).size() > 1) ShiftPose(&actor->pose, moved);
   return moved;
 }
 

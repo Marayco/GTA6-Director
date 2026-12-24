@@ -168,6 +168,93 @@ void TestACopyIsAddedInOneStep() {
   CHECK(again != id && again != 0);
 }
 
+std::string NameOf(const Shot& shot, const Item&) { return FreeActorName(shot); }
+
+void TestActorsArePastedWithWhatTheyDoTogether() {
+  Document doc(OneShot());
+  Item second = CopyOfActor(doc.shot().items[0], {2.0f, 0.0f, 0.0f});
+  second.name = "Second";
+  const int two = doc.AddCopy(second, "Add actor");
+  if (Item* lead = doc.EditItem(2, "Aim")) lead->aim_target = two;
+  if (Item* other = doc.EditItem(two, "Aim")) {
+    other->aim_target = 3;   // the camera
+    other->rides = 9;        // a seat is one actor's
+  }
+  std::vector<Item> both;
+  for (const Item& item : doc.shot().items) {
+    if (item.kind == ItemKind::Actor) both.push_back(item);
+  }
+  CHECK(both.size() == 2);
+  const CopiedActors copied = CopyActorsOut(doc.shot(), both, doc.film().fps);
+  const int length = doc.shot().length;
+  const std::vector<int> made = PasteActors(&doc, copied, {5.0f, 0.0f, 0.0f}, NameOf, "Paste actors", "paste");
+  doc.EndGesture();
+  CHECK(made.size() == 2 && doc.shot().length == length && doc.UndoLabel() == "Paste actors");
+  for (const Item& item : doc.shot().items) {
+    if (made.size() == 2 && item.id == made[0]) CHECK(item.aim_target == made[1] && Near(item.position[0], 15.0f));   // the copy, not the original
+    if (made.size() == 2 && item.id == made[1]) CHECK(item.aim_target == 3 && item.rides == 0);
+  }
+  CHECK(doc.Undo() && doc.shot().items.size() == 4);   // one step for both
+
+  // In another film the same number is another item: whom it aimed at is not there. That film is slower and shorter.
+  Film other = OneShot();
+  other.fps = 30;
+  other.shots[0].length = 60;
+  for (Item& item : other.shots[0].items) {
+    if (item.id == 3) item.name = "Another camera";
+  }
+  Document elsewhere(other);
+  CopiedActors one = copied;
+  one.actors = {both[1]};
+  const std::vector<int> there = PasteActors(&elsewhere, one, {0, 0, 0}, NameOf, "Paste actor", "paste");
+  CHECK(there.size() == 1 && elsewhere.shot().length == 300);   // as long as the one it comes from, in this film's frames
+  for (const Item& item : elsewhere.shot().items) {
+    if (there.empty() || item.id != there[0]) continue;
+    CHECK(item.aim_target == 0 && item.name == "Actor 1" && item.kit == both[1].kit);
+    CHECK(item.clips.size() == 2 && item.clips[0].start == 5 && item.clips[0].length == 10 && item.clips[1].start == 20);
+    CHECK(item.walks.size() == 2 && item.walks[0].start == 30 && item.walks[1].start == 60);
+  }
+}
+
+void TestFramesGoToAnotherRate() {
+  Item lead = Lead();
+  lead.faces = {FaceKey{10, "Faces/A/B", 60}, FaceKey{11, "", 0}};
+  lead.dies_at = 100;
+  ToFrameRate(&lead, 60, 24);
+  CHECK(lead.clips[0].start == 4 && lead.clips[0].length == 8 && lead.clips[1].start == 16);
+  CHECK(lead.clips[0].in == 30);   // 60ths of the cue's own time, whatever the film's rate
+  CHECK(lead.dies_at == 40);
+  CHECK(lead.faces.size() == 1 && lead.faces[0].frame == 4 && lead.faces[0].face.empty());
+  Item alive = Lead();
+  ToFrameRate(&alive, 24, 60);
+  CHECK(alive.dies_at == -1 && alive.clips[0].start == 25 && alive.clips[0].length == 50);
+}
+
+void TestAPastedActorStandsInNobody() {
+  Document doc(OneShot());
+  const std::vector<Item> lead = {doc.shot().items[0]};   // facing along -z: its right is +x
+  WalkPoint off = FreeOffset(doc.shot(), lead, {0, 0, 0});
+  CHECK(Near(off[0], kCopyApart) && Near(off[2], 0.0f));
+  doc.AddCopy(CopyOfActor(lead[0], off), "Paste actor");
+  off = FreeOffset(doc.shot(), lead, {0, 0, 0});
+  CHECK(Near(off[0], 2 * kCopyApart));
+  off = FreeOffset(doc.shot(), lead, {0, 0, 7.0f});   // nobody there
+  CHECK(Near(off[0], 0.0f) && Near(off[2], 7.0f));
+  // A car there, across the way: past its end.
+  Item car;
+  car.kind = ItemKind::Vehicle;
+  car.marked = true;
+  car.position[0] = lead[0].position[0];
+  car.position[1] = lead[0].position[1];
+  car.position[2] = lead[0].position[2] + 7.0f;
+  car.heading = 90.0f;
+  doc.AddCopy(car, "Add a car");
+  off = FreeOffset(doc.shot(), lead, {0, 0, 7.0f});
+  CHECK(off[0] > 1.8f && off[0] < 6.0f && Near(off[2], 7.0f));
+  off = FreeOffset(doc.shot(), lead, {0, 0, 7.0f + 3.0f});   // beside it
+  CHECK(Near(off[0], 0.0f));
+}
+
 void TestTheEndOfHisPerformances() {
   CHECK(ClipsEnd({}) == 0);
   CHECK(ClipsEnd({MakeClip(10, 20, "A"), MakeClip(40, 5, "B")}) == 45);
@@ -277,6 +364,9 @@ int main() {
   TestACopyIsNamedAsANewActorIs();
   TestACopyDoesWhatHeDoes();
   TestACopyIsAddedInOneStep();
+  TestActorsArePastedWithWhatTheyDoTogether();
+  TestFramesGoToAnotherRate();
+  TestAPastedActorStandsInNobody();
   TestTheEndOfHisPerformances();
   TestHisPerformancesMoveTogether();
   TestARunOfPerformancesIsCopied();

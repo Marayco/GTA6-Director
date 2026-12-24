@@ -2736,7 +2736,7 @@ def test_an_actors_menu() -> None:
     check("a Ctrl+right click on an actor in the picture opens his menu", opened.get("actor_menu") == one.get("id"))
     check("small, beside the pointer and all on the screen",
           0 < menu[2] - menu[0] < 320 and menu[0] >= 0 and menu[1] >= 0 and menu[2] <= 1551 and menu[3] <= 845)
-    rows = ("rename", "visible", "perform", "walk", "take", "duplicate", "copy", "paste", "time", "recast", "pose", "remove")
+    rows = ("rename", "visible", "perform", "walk", "take", "duplicate", "copy-actor", "paste-actor", "copy", "paste", "time", "recast", "pose", "remove")
     # (A menu row's box reaches a little past the menu's edges, into its padding.)
     check("with his actions in it", all(within(named(opened, f"menu:{row}"), menu, slack=4) for row in rows))
 
@@ -2850,6 +2850,36 @@ def test_copying_performances() -> None:
     check("while a field has the keyboard, Ctrl+C copies no performance", typing.get("typing") is True
           and typing.get("copied") == 0)
     check("and Ctrl+Z undoes nothing of the film", typing.get("undo") == lab("wait", state="keep-pose").get("undo"))
+
+
+def test_copying_an_actor() -> None:
+    start = lab("wait", state="actor-cast")
+    one = actors(start)[0] if actors(start) else {}
+    picked = f"move {on_him(start)}; down; up; wait; "
+    copy, paste = "ctrl on; key c; key c up; ctrl off; wait; ", "ctrl on; key v; key v up; ctrl off; wait; "
+    copied = lab(picked + copy + "wait", state="actor-cast")
+    check("Ctrl+C with an actor picked copies all of it, and changes nothing",
+          copied.get("copied_actors") == 1 and copied.get("copied") == 0 and copied.get("undo") == start.get("undo"))
+    made = lab(f"{picked}{copy}{paste}{ARRIVE}; wait", state="actor-cast")
+    cast = actors(made)
+    new = cast[2] if len(cast) == 3 else {}
+    what = lambda actor: [(c.get("label"), c.get("start"), c.get("length")) for c in actor.get("clips", [])]
+    check("Ctrl+V adds a copy with its performances", new.get("name") == "Actor 3" and new.get("kit") == one.get("kit")
+          and what(new) == what(one) and len(what(one)) == 2)
+    check("on a mark, in nobody, played by a person of its own", new.get("marked") is True and new.get("soldier", "") != ""
+          and all(apart(feet(new), feet(actor)) > 0.5 for actor in cast[:2]))
+    check("one undo step", made.get("undo") == "Paste actor")
+    twice = lab(f"{picked}{copy}{paste}{paste}{ARRIVE}; wait", state="actor-cast")
+    four = actors(twice)
+    check("pasted again, the next one stands beside it", len(four) == 4 and apart(feet(four[2]), feet(four[3])) > 0.5)
+    undone = lab(f"{picked}{copy}{paste}run undo; wait", state="actor-cast")
+    check("which one undo takes away", [a.get("name") for a in actors(undone)] == ["Actor 1", "Actor 2"])
+
+    open_menu = f"move {on_him(start)}; wait; ctrl on; rdown; rup; ctrl off; wait; wait; "
+    opened = lab(open_menu, state="actor-cast")
+    by_menu = lab(f"{open_menu}move {middle_of(named(opened, 'menu:copy-actor'))}; down; up; wait; wait; "
+                  f"{open_menu}move {middle_of(named(opened, 'menu:paste-actor'))}; down; up; wait", state="actor-cast")
+    check("and its menu does both", len(actors(by_menu)) == 3 and by_menu.get("undo") == "Paste actor")
 
 
 def test_moving_an_actor_in_time() -> None:
@@ -3555,7 +3585,7 @@ def main() -> int:
              test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
-             test_copying_performances, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_two_actors_together, test_poses,
+             test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,

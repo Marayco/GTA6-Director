@@ -164,14 +164,11 @@ void DirectorUi::DrawActorMenu() {
   ImGui::Separator();
   MenuAction("duplicate-actor", picks_.size() > 1 ? "Duplicate the picked actors" : "Duplicate");
   NoteBox("menu:duplicate");
+  ActorCopyRows();
   {
-    const Action* copy = FindAction("copy-performances");
-    const std::string keys = copy ? ShortcutText(*copy) : std::string();
-    if (MenuRow("Copy the performances", keys.empty() ? nullptr : keys.c_str(), false, !actor.clips.empty())) {
-      CopyPerformances(id, true);
-    }
+    if (MenuRow("Copy the performances", nullptr, false, !actor.clips.empty())) CopyPerformances(id, true);
     NoteBox("menu:copy");
-    const Action* paste = FindAction("paste-performances");
+    const Action* paste = actors_copied_last_ ? nullptr : FindAction("paste-performances");
     const std::string paste_keys = paste ? ShortcutText(*paste) : std::string();
     const std::string label = copied_clips_.empty() ? std::string("Paste performances")
                                                     : "Paste " + Count(copied_clips_.size(), "performance", "performances") + " here";
@@ -233,33 +230,29 @@ void DirectorUi::DrawActorMenu() {
 
 // --- a copy of him ------------------------------------------------------------------------------
 
-void DirectorUi::DuplicateActors() {
+std::vector<Item> DirectorUi::ActorsToCopy(std::string* refused) const {
   std::vector<int> ids;
   for (const Item& item : doc_->shot().items) {
     if (item.kind == ItemKind::Actor && picks_.count(item.id)) ids.push_back(item.id);
   }
   if (ids.empty() && ShownActor() != 0) ids.push_back(ShownActor());
-  if (ids.empty()) {
-    Notify("Add an actor first: the copy is set down beside the actor.", 2);
-    return;
-  }
+  if (ids.empty()) *refused = "Pick an actor to copy first.";
   // The ones that can be copied: of a kind (one of the level's own soldiers is never made again),
   // and standing somewhere.
   std::vector<Item> sources;
-  std::string refused;
   for (const int id : ids) {
     const Item* found = ActorIn(doc_->shot(), id);
     if (!found) continue;
     Item source = *found;
     if (source.kit.empty()) {
-      refused = source.name + " is one of the game's own people: a copy needs a kind of person. Recast " + source.name +
+      *refused = source.name + " is one of the game's own people: a copy needs a kind of person. Recast " + source.name +
                 " first (right-click " + source.name + "), or add an actor with +.";
       continue;
     }
     if (!source.marked) {
       float feet[3];
       if (!ActorFeet(source, feet)) {
-        refused = source.name + " stands nowhere yet: drag " + source.name + " in the picture first.";
+        *refused = source.name + " stands nowhere yet: drag " + source.name + " in the picture first.";
         continue;
       }
       for (int i = 0; i < 3; ++i) source.position[i] = feet[i];
@@ -267,6 +260,12 @@ void DirectorUi::DuplicateActors() {
     }
     sources.push_back(std::move(source));
   }
+  return sources;
+}
+
+void DirectorUi::DuplicateActors() {
+  std::string refused;
+  const std::vector<Item> sources = ActorsToCopy(&refused);
   if (sources.empty()) {
     Notify(refused, 2);
     return;
@@ -283,6 +282,18 @@ void DirectorUi::DuplicateActors() {
     made.push_back(doc_->AddCopy(copy, label, "duplicate-actors"));
   }
   doc_->EndGesture();
+  ShowMadeActors(made);
+  const Item* first = ActorIn(doc_->shot(), made.front());
+  Notify(made.size() == 1 && first
+             ? first->name + " is a copy of " + sources.front().name + ", beside " + sources.front().name + ": " + first->name +
+                   "'s person is made on that mark."
+             : std::to_string(made.size()) + " copies, each beside the one it copies. Ctrl+Z takes them away.",
+         1);
+  if (!refused.empty()) Notify(refused, 2);
+}
+
+void DirectorUi::ShowMadeActors(const std::vector<int>& made) {
+  if (made.empty()) return;
   host_->MarksChanged();   // the copies' soldiers are made on their marks (the cast keeper)
   host_->Recast();
   actors_ = host_->Actors();
@@ -290,13 +301,27 @@ void DirectorUi::DuplicateActors() {
   for (const int id : made) picks_.insert(id);
   actor_ = made.front();
   actor_focus_ = true;
+  clip_focus_ = false;
   page_ = Page::Actor;
   panels_.right = true;
-  const Item* first = ActorIn(doc_->shot(), made.front());
-  Notify(made.size() == 1 && first
-             ? first->name + " is a copy of " + sources.front().name + ", beside " + sources.front().name + ": " + first->name +
-                   "'s person is made on that mark."
-             : std::to_string(made.size()) + " copies, each beside the one it copies. Ctrl+Z takes them away.",
+}
+
+// --- whole actors copied, and pasted anywhere ------------------------------------------------------
+
+void DirectorUi::CopyActors() {
+  std::string refused;
+  std::vector<Item> sources = ActorsToCopy(&refused);
+  if (sources.empty()) {
+    Notify(refused, 2);
+    return;
+  }
+  const std::string who = sources.size() == 1 ? sources.front().name : std::to_string(sources.size()) + " actors";
+  copied_actors_ = CopyActorsOut(doc_->shot(), std::move(sources), std::max(1, doc_->film().fps));
+  actors_copied_last_ = true;
+  const Action* paste = FindAction("paste-performances");
+  const std::string keys = paste ? ShortcutText(*paste) : std::string();
+  Notify("Copied " + who + ". " + (keys.empty() ? std::string("Paste") : keys) + " puts " +
+             (copied_actors_.actors.size() == 1 ? "a copy" : "copies") + " where you look, in this film or another.",
          1);
   if (!refused.empty()) Notify(refused, 2);
 }
@@ -414,6 +439,7 @@ void DirectorUi::CopyPerformances(int item_id, bool all) {
   if (copied.empty()) return;
   copied_clips_ = std::move(copied);
   copied_from_ = actor->name;
+  actors_copied_last_ = false;
   Notify("Copied " + Count(copied_clips_.size(), "performance", "performances") + " of " + actor->name +
              ": Ctrl+V puts them on the picked actor at the playhead.",
          1);
@@ -490,6 +516,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
     edit->clips = std::move(moved.clips);
     edit->walks = std::move(moved.walks);
     edit->faces = std::move(moved.faces);
+    edit->pose = std::move(moved.pose);
   }
   // The shot grows with them, as it does with a walk drawn longer.
   if (end > doc_->shot().length) {

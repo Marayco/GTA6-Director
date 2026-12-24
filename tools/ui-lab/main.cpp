@@ -3586,11 +3586,11 @@ int wmain(int argc, wchar_t** argv) {
           }
           std::printf("\"drive_tool\":%d,\"drive_picked\":[%d,%d],%s,", editor.DriveToolItem(), picked_drive_item, picked_drive,
                       host.DriveNotesJson().c_str());
-          std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"
+          std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"
                       "\"keep_pose_open\":%s,\"keep_pose_at\":%s,\"shelf\":{\"poses\":[%s],\"favourites\":%s,\"recent\":%s},"
                       "\"shelf_at\":%s,\"first_pose_at\":%s,\"typing\":%s,\"browser_open\":%s,\"boxes\":{%s}}\n",
                       editor.actor_menu_item(), place(editor.actor_menu_rect()).c_str(),
-                      static_cast<int>(editor.copied_performances()), editor.picked_clip_item(), editor.picked_clip_first(),
+                      static_cast<int>(editor.copied_performances()), static_cast<int>(editor.copied_actors()), editor.picked_clip_item(), editor.picked_clip_first(),
                       editor.picked_clip_last(), flag(editor.actor_time_open()), flag(editor.keep_pose_open()),
                       place(editor.clip_timing().keep_pose).c_str(), poses.c_str(), strings(kept.shelf.favourites).c_str(),
                       strings(kept.shelf.recent).c_str(), place(editor.shelf_rows()).c_str(),

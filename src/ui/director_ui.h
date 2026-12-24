@@ -1109,6 +1109,7 @@ class DirectorUi {
   const Rect& actor_menu_rect() const { return actor_menu_rect_; }
   // The performances copied (Ctrl+C) and not yet put anywhere else, and whose they were.
   size_t copied_performances() const { return copied_clips_.size(); }
+  size_t copied_actors() const { return copied_actors_.actors.size(); }
   // The picked run of performances on the timeline: the actor, and its first and last block (the
   // same block for one; -1 for none).
   int picked_clip_item() const { return clip_item_; }
@@ -2226,6 +2227,17 @@ class DirectorUi {
   // A copy of each picked actor (else of the one the Actor page shows) beside him: his kind, his
   // performances and walks (core/actor_copy.h). The copies are picked afterwards.
   void DuplicateActors();
+  // The picked actors (else the one the Actor page shows) as they can be copied, each with a mark; `refused` says why
+  // one cannot be.
+  std::vector<Item> ActorsToCopy(std::string* refused) const;
+  // They are kept whole, and put where the picture looks: in this shot, another one or another film opened since.
+  void CopyActors();
+  void PasteActors();
+  void ShowMadeActors(const std::vector<int>& made);   // the cast is asked for them, and they are picked
+  // Ctrl+C: the picked performances, else the picked actors. Ctrl+V: whichever was copied last.
+  void CopyPicked();
+  void PasteCopied();
+  void ActorCopyRows();   // "Copy actor" and "Paste actor" in a menu
   // The picked run of performances (`all`: every one of the actor's) of `item_id` (0: the picked
   // run, else the shown actor's), kept to be put on an actor with Ctrl+V.
   void CopyPerformances(int item_id, bool all);
@@ -2260,6 +2272,8 @@ class DirectorUi {
   double right_press_at_ = 0;          // and when
   std::vector<Clip> copied_clips_;     // Ctrl+C: starts counted from the first one's (CopyClips)
   std::string copied_from_;
+  CopiedActors copied_actors_;
+  bool actors_copied_last_ = false;    // Ctrl+V puts them down, not the performances
   int clip_last_ = -1;                 // the other end of a run of picked clips (Shift+click); -1: clip_index_ alone
   int time_item_ = 0;                  // the actor the Move in time window is for
   bool time_open_ = false;

@@ -173,6 +173,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("remove-camera");
       ImGui::Separator();
       MenuAction("add-actor", "Add an actor...");
+      ActorCopyRows();
       if (host_->CanLight()) {
         MenuAction("add-light", host_->MakesLights() ? "Add a light" : picking_light_ ? "Stop picking a light" : "Add a light...",
                    picking_light_);

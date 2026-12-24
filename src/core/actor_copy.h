@@ -5,7 +5,9 @@
 // three actors, the whole of a part played a second later. Nothing here knows the game or the
 // editor: the editor makes each of these one undo step (core/film.h Document).
 
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/film.h"
@@ -29,6 +31,31 @@ WalkPoint BesideOffset(const Item& actor);
 Item CopyOfActor(const Item& actor, const WalkPoint& offset);
 // "Actor N": the first such name no actor of the shot has, as + names a new one and a copy is named.
 std::string FreeActorName(const Shot& shot);
+
+// Actors copied to be pasted later, in the same shot, another one or another film. Each is whole: its clothes, its
+// performances, walks, faces and poses.
+struct CopiedActors {
+  std::vector<Item> actors;
+  std::vector<Item> around;   // the shot's other items they name (aimed at, in an act with...): id, kind, name and kit only
+  int fps = 24;               // the film's they come from
+  int length = 0;             // and their shot's, in its frames
+  bool empty() const { return actors.empty(); }
+};
+CopiedActors CopyActorsOut(const Shot& shot, std::vector<Item> actors, int fps);
+// An actor's frames on another film's rate: what it does begins at the same seconds.
+void ToFrameRate(Item* actor, int from_fps, int to_fps);
+// Every item the actor names (whom it aims at or shoots, who shot it, its partner in an act) is `now(id)` instead; 0:
+// it is not there, and what needs it goes.
+void Relink(Item* actor, const std::function<int(int)>& now);
+// `offset`, or as many steps of kCopyApart to the first one's right past it as it takes for none of them to stand in an
+// actor or a vehicle of the shot.
+WalkPoint FreeOffset(const Shot& shot, const std::vector<Item>& actors, WalkPoint offset);
+// Puts them in the open shot, moved by `offset`, each named by `name`; those pasted together keep what they do with each
+// other. The shot grows to hold what they do, up to the length of the one they come from. Returns the new items; the
+// caller ends the gesture.
+std::vector<int> PasteActors(Document* doc, const CopiedActors& copied, const WalkPoint& offset,
+                             const std::function<std::string(const Shot&, const Item&)>& name, std::string_view label,
+                             std::string_view gesture);
 
 // The frame after an actor's last performance ends; 0 when he has none.
 int ClipsEnd(const std::vector<Clip>& clips);
