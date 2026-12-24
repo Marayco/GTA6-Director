@@ -10,6 +10,7 @@
 #include "core/car_perch.h"
 #include "core/ride.h"
 #include "core/timecode.h"
+#include "core/underneath.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
 
@@ -177,20 +178,35 @@ void DirectorUi::DrawPerch(int item_id, const std::string& name) {
     const int vehicle = chosen ? (chosen - 1) / (count + 1) : 0;
     const int index = chosen ? (chosen - 1) % (count + 1) : 0;
     const std::string key = chosen ? kinds[static_cast<size_t>(index)].key : std::string();
-    std::string taken;
-    std::string car;
-    for (const Item& one : shot.items) {
-      if (chosen && one.id == PercherOn(shot, vehicle, key, item_id)) taken = one.name;
-      if (one.id == vehicle) car = one.name;
-    }
-    if (PerchActor(doc_, item_id, vehicle, key)) {
-      std::string what = chosen ? kinds[static_cast<size_t>(index)].name : "";
-      if (!what.empty()) what[0] = static_cast<char>(what[0] - 'A' + 'a');
-      Notify(vehicle == 0 ? name + " is off the vehicle, on its mark."
-             : taken.empty() ? name + ": " + what + " of the " + car + "."
-                             : name + ": " + what + " of the " + car + ". " + taken + " is on its mark again.");
+    PutOnSpot(item_id, vehicle, key);
+  }
+}
+
+bool DirectorUi::PutOnSpot(int item_id, int vehicle, const std::string& key) {
+  const Shot& shot = doc_->shot();
+  std::string name, taken, car;
+  for (const Item& one : shot.items) {
+    if (one.id == item_id) name = one.name;
+    if (vehicle != 0 && one.id == PercherOn(shot, vehicle, key, item_id)) taken = one.name;
+    if (one.id == vehicle) car = one.name;
+  }
+  if (!PerchActor(doc_, item_id, vehicle, key)) return false;
+  if (vehicle == 0) {
+    Notify(name + " is off the vehicle, on its mark.");
+    return true;
+  }
+  const PerchKind* kind = FindPerch(key);
+  std::string what = kind ? kind->name : "";
+  if (!what.empty()) what[0] = static_cast<char>(what[0] - 'A' + 'a');
+  std::string text = name + ": " + what + " of the " + car + ".";
+  if (!taken.empty()) text += " " + taken + " is on its mark again.";
+  for (const Item& one : doc_->shot().items) {
+    if (one.id == item_id && GesturesGoOver(one) && std::any_of(one.clips.begin(), one.clips.end(), [](const Clip& c) { return c.upper_body; })) {
+      text += " What is on the track plays over it.";
     }
   }
+  Notify(text);
+  return true;
 }
 
 }  // namespace gta6d::ui

@@ -11,10 +11,12 @@
 #include <vector>
 
 #include "core/anim_names.h"
+#include "core/car_perch.h"
 #include "core/cast.h"
 #include "core/performance.h"
 #include "core/surroundings.h"
 #include "core/timecode.h"
+#include "core/underneath.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
 
@@ -27,6 +29,9 @@ constexpr char kFitsPopup[] = "##fits-list";
 constexpr float kFitSceneSeconds = 6.0f;
 // The whole list of scenes is asked again this often (the host reads it once; this only notices that it has).
 constexpr double kScenesAskEvery = 5.0;
+// A vehicle's spot belongs to the face a line met when it is within this of it along the ground: from the middle of a long
+// car's side to its hood.
+constexpr float kSpotAtFace = 3.0f;
 
 const Item* ActorById(const Shot& shot, int item_id) {
   for (const Item& item : shot.items) {
@@ -73,6 +78,27 @@ const std::vector<std::string>& DirectorUi::ScenesFitting(const Surround& thing)
   const auto known = scenes_fitting_.find(key);
   if (known != scenes_fitting_.end()) return known->second;
   return scenes_fitting_.emplace(key, ScenesForKinds(kinds, scene_paths_, rests)).first->second;
+}
+
+std::vector<DirectorUi::LeanSpot> DirectorUi::LeanSpotsAt(const Surround& thing) const {
+  std::vector<LeanSpot> spots;
+  if (thing.kind != SurroundKind::Vehicle || !host_->CanPerch()) return spots;
+  for (const Item& vehicle : doc_->shot().items) {
+    if (vehicle.kind != ItemKind::Vehicle) continue;
+    for (const PerchSpotNow& spot : host_->PerchSpots(vehicle.id)) {
+      const PerchKind* kind = FindPerch(spot.key);
+      if (!kind || kind->on_top) continue;   // sat or stood on, not leaned on
+      const float away = std::hypot(spot.position[0] - thing.point[0], spot.position[2] - thing.point[2]);
+      if (away <= kSpotAtFace) spots.push_back({vehicle.id, spot.key, away});
+    }
+  }
+  std::stable_sort(spots.begin(), spots.end(), [](const LeanSpot& a, const LeanSpot& b) { return a.distance < b.distance; });
+  // Of two cars side by side, the one that stands there.
+  if (!spots.empty()) {
+    const int nearest = spots.front().vehicle;
+    spots.erase(std::remove_if(spots.begin(), spots.end(), [&](const LeanSpot& one) { return one.vehicle != nearest; }), spots.end());
+  }
+  return spots;
 }
 
 void DirectorUi::DrawFitsInPicture(ImDrawList* list, const CameraView& view, float aspect, const Item& actor,
@@ -191,6 +217,19 @@ void DirectorUi::DrawFitsList() {
       ImGui::PushFont(fonts_.body);
       const std::vector<std::string> fitting = ScenesFitting(fits_thing_);   // a copy: a choice edits the film
       int row = 0;
+      // A car's own spots first: the lean stays under whatever is on the track, for the whole film.
+      for (const LeanSpot& spot : LeanSpotsAt(fits_thing_)) {
+        ImGui::PushID(spot.key.c_str());
+        const bool chosen = MenuRow(FindPerch(spot.key)->name, "Under the track");
+        NoteBox("fit-spot:" + spot.key);
+        if (ImGui::IsItemHovered()) Tooltip("For the whole film. Gestures on the track play on the upper body over it.", {});
+        ImGui::PopID();
+        if (chosen) {
+          PutOnSpot(fits_item_, spot.vehicle, spot.key);
+          ImGui::CloseCurrentPopup();
+          break;
+        }
+      }
       for (const std::string& path : fitting) {
         std::string group;
         const std::string name = SceneName(path, &group);
@@ -223,6 +262,22 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   const Item* actor = ActorById(doc_->shot(), item_id);
   if (!actor) return;
   const SceneUse use = SceneUseOf(path);
+  // Leaning on one of the film's cars with gestures on the track: a scene has the whole body, so the two would take turns. The
+  // car's own spot leans them under the gestures instead.
+  if (std::any_of(actor->clips.begin(), actor->clips.end(), [](const Clip& clip) { return PlaysOver(clip.label); })) {
+    const std::vector<LeanSpot> spots = LeanSpotsAt(thing);
+    const LeanSpot* best = nullptr;
+    for (const LeanSpot& spot : spots) {
+      const bool faces_it = spot.key.compare(0, 9, "roof-lean") == 0;
+      if (faces_it != (use.side == SceneSide::Front) || PercherOn(doc_->shot(), spot.vehicle, spot.key, item_id) != 0) continue;
+      best = &spot;
+      break;
+    }
+    if (best) {
+      if (!PutOnSpot(item_id, best->vehicle, best->key)) Notify(actor->name + " leans there already.");
+      return;
+    }
+  }
   // An actor who walks, or whom a performance has taken off his mark, stands where that put him: he is not moved, only given
   // the scene there.
   const bool moves = OnItsMark(*actor);

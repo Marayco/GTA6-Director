@@ -3338,6 +3338,29 @@ def test_scenes_that_fit_around_an_actor() -> None:
           abs(actors(undone)[0].get("z", 0) - him.get("z", 0)) < 0.01)
 
 
+def test_leaning_on_a_car_under_gestures() -> None:
+    # "actor-fits-car": a sedan of the film's behind Actor 1, whose track is full of a gesture. The sedan's own spots are in
+    # the list, and a scene that leans on it takes the nearest: the gesture plays over it.
+    state = "actor-fits-car"
+    start = lab("wait", state=state)
+    row = named(start, f"outliner:{actors(start)[0]['id']}")
+    pick = f"move {middle_of(row)}; down; up; wait; wait"
+    chip = named(lab(pick, state=state), "fit-chip:0")
+    check("the car behind him has a chip", chip[2] > chip[0])
+    listing = f"{pick}; move {middle_of(chip)}; down; up; wait; wait"
+    opened = lab(listing, state=state)
+    lean, side, scene = (named(opened, name) for name in ("fit-spot:hood-lean", "fit-spot:side-left", "fit-scene:0"))
+    check("the car's spots to lean on come first, the nearest on top", lean[2] > lean[0] and lean[3] <= side[1] + 1 and side[3] <= scene[1] + 1)
+    check("not one to sit on", named(opened, "fit-spot:hood")[2] == 0)
+    for name, rect in (("spot", lean), ("scene", scene)):
+        steps = f"{listing}; move {middle_of(rect)}; down; up; wait; wait"
+        him = actors(lab(steps, state=state))[0]
+        check(f"a {name} chosen there leans him on the car", him.get("perch", 0) != 0)
+        check("with the gesture over it, none lost", [clip.get("over") for clip in him.get("clips", [])] == [True])
+        back = actors(lab(f"{steps}; run undo; wait", state=state))[0]
+        check("in one step of undo", back.get("perch", 0) == 0 and [clip.get("over") for clip in back.get("clips", [])] == [False])
+
+
 def test_customising_a_vehicle() -> None:
     # "vehicle-shop": the tank's Vehicle page with a stand-in for the game's mod shop (vehicle_shop_ui.cpp): two paint
     # slots, rims, a spoiler and a window tint; its look is primary 0x1000, secondary 0x2024, rims 0x3001.
@@ -3590,6 +3613,7 @@ def main() -> int:
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
+             test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).

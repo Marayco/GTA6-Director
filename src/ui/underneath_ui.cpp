@@ -9,6 +9,7 @@
 #include "core/anim_names.h"
 #include "core/car_perch.h"
 #include "core/performance.h"
+#include "core/surroundings.h"
 #include "core/underneath.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -67,8 +68,12 @@ std::string DirectorUi::NoRoomFor(const Item& actor, const std::string& label, i
   const int at = ClipAt(actor.clips, static_cast<double>(frame));
   std::string text = at >= 0 ? TitleOf(actor.clips[static_cast<size_t>(at)].label) + " is on " + actor.name + "'s track there. "
                              : "There is no room on " + actor.name + "'s track there. ";
-  if (!IsPerformancePath(label)) return text + "Go to a gap, or make the film longer.";   // no scene or cue goes underneath
-  text += "Go to a gap, or drag it onto Underneath to play both at once.";
+  // No scene or cue goes underneath; but a car's own spot does what a lean on one would.
+  const bool goes_under = IsPerformancePath(label);
+  if (!goes_under && !(IsScenePath(label) && (SceneUseOf(label).kinds & SurroundBit(SurroundKind::Vehicle)))) {
+    return text + "Go to a gap, or make the film longer.";
+  }
+  text += goes_under ? "Go to a gap, or drag it onto Underneath to play both at once." : "Go to a gap.";
   if (host_->CanPerch() && actor.perch == 0) {
     const std::vector<Item>& items = doc_->shot().items;
     if (std::any_of(items.begin(), items.end(), [](const Item& item) { return item.kind == ItemKind::Vehicle; })) {

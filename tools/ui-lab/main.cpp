@@ -82,12 +82,14 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 #include "core/weather_kinds.h"
 #include "core/anim_names.h"
+#include "core/car_perch.h"
 #include "core/cast.h"
 #include "core/chord_reader.h"
 #include "core/dress.h"
@@ -1881,6 +1883,22 @@ class LabHost : public ui::Host {
     *out = around_;
     return true;
   }
+  // "actor-fits-car": the spots of every vehicle of the film, their hood's here.
+  bool perches_ = false;
+  float hood_[3] = {};
+  bool CanPerch() const override { return perches_; }
+  std::vector<ui::PerchSpotNow> PerchSpots(int) const override {
+    std::vector<ui::PerchSpotNow> spots;
+    if (!perches_) return spots;
+    for (const char* key : {"hood", "hood-lean", "side-left"}) {
+      const PerchKind* kind = FindPerch(key);
+      ui::PerchSpotNow spot{kind->key, kind->name, kind->chip};
+      std::copy(hood_, hood_ + 3, spot.position);
+      if (std::string_view(key) == "side-left") spot.position[0] += 1.8f;
+      spots.push_back(spot);
+    }
+    return spots;
+  }
   // The game's scenes among the clips, as GTA VI lists them (Scenes/<group>/<name>).
   void AddScenes(const std::vector<std::string>& paths) {
     for (const std::string& path : paths) {
@@ -2186,6 +2204,29 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     car.point[2] = 172.0f;
     car.facing = 270.0f;
     host->around_ = {wall, car};
+    return;
+  }
+  // "actor-fits-car": a sedan of the film's behind him instead, and a gesture on his track from the start.
+  if (state == "actor-fits-car") {
+    ApplyState("actor-fits", doc, host, editor);
+    const char* point = "Performances/Gestures/Make a point, angry, in front (Man) 1";
+    host->AddScenes({"Scenes/Smoke & Drink/Lean Bar On Back Drink (Female, Male)", point});
+    Surround car = host->around_[0];
+    car.kind = SurroundKind::Vehicle;
+    car.top = 0.9f;
+    host->around_ = {car};
+    host->perches_ = true;
+    std::copy(car.point, car.point + 3, host->hood_);
+    int actor = 0;
+    for (const Item& item : doc->shot().items) {
+      if (item.kind == ItemKind::Actor && actor == 0) actor = item.id;
+    }
+    const int sedan = doc->AddItem(ItemKind::Vehicle, "Sedan", "lab-vehicles", false);
+    Item* placed = doc->EditItem(sedan, "lab-vehicles");
+    std::copy(car.point, car.point + 3, placed->position);
+    placed->marked = true;
+    doc->EditItem(actor, "lab-vehicles")->clips = {{0, doc->shot().length, point}};
+    doc->EndGesture();
     return;
   }
   if (state != "empty") KeySample(doc, host);

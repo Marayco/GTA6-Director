@@ -1404,6 +1404,13 @@ class DirectorUi {
   void DrawFitsInPicture(ImDrawList* list, const CameraView& view, float aspect, const Item& actor, const float feet[3]);
   void DrawFitsList();
   void FitScene(int item_id, const Surround& thing, const float feet[3], const std::string& path);
+  // The spots of the film's vehicle at `thing` that an actor leans on (core/car_perch.h), the nearest first.
+  struct LeanSpot {
+    int vehicle = 0;
+    std::string key;
+    float distance = 0;
+  };
+  std::vector<LeanSpot> LeanSpotsAt(const Surround& thing) const;
   // The scenes that fit a thing of `kinds` (core/surroundings.h KindsOf), best first, from every scene the host has.
   const std::vector<std::string>& ScenesFitting(const Surround& thing);
   // The picture's input for walks: a point added, picked or dragged. True when it took the click.
@@ -2194,6 +2201,8 @@ class DirectorUi {
   void DrawHands(int item_id, const std::string& name);   // hand_props_ui.cpp: what the hands hold, cash around
   void DrawFace(int item_id, const std::string& name);    // face_ui.cpp: what the face does from the playhead on
   void DrawPose(int item_id, const std::string& name);    // pose_ui.cpp: its joints turned by hand
+  // Puts an actor on a spot of the film's vehicle (0: off it) and says so. False: as it was.
+  bool PutOnSpot(int item_id, int vehicle, const std::string& key);
   void DrawPerch(int item_id, const std::string& name);   // seat_ui.cpp: on a vehicle's hood or roof     // seat_ui.cpp
   // duo_ui.cpp: two picked actors together. The Actor page's row, and the rows of its list, which
   // are the actor menu's "Together with" rows too.
