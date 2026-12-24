@@ -1,10 +1,12 @@
 # GTA6 Director
 
-![License: not declared](https://img.shields.io/badge/license-not_declared-lightgrey.svg) ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows_x64-blue.svg) ![Game: Xbox Series 1.0.2.1 under Vodka](https://img.shields.io/badge/game-Xbox_Series_1.0.2.1_under_Vodka-4b6b3c.svg)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows_x64-blue.svg) ![Status: work in progress](https://img.shields.io/badge/status-work_in_progress-orange.svg)
 
 A filmmaking editor drawn inside the running game: fly a free camera, key camera paths on a timeline, stage actors and vehicles, record live takes, and export stills or video.
 
-**Windows x64 · Build 1.0.2.1 under Vodka · [Build from source](#quick-start)**
+This is a work in progress. It already makes finished shots, but expect bugs, and expect some of it to change. I maintain it and I'm fixing bugs as they come up. If something breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues) and say what you did, what happened and what is in `build\live\gta6director.log`.
+
+It is for story mode only and does nothing online. No game files are included, and you need your own copy of the game.
 
 <p align="center">
   <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
@@ -18,22 +20,16 @@ A filmmaking editor drawn inside the running game: fly a free camera, key camera
   <td width="50%"><img src="assets/screenshots/actor-rifle-pose.jpg" width="100%" alt="Three actors staged outside a pawn shop with two parked cars, the center actor holding a rifle overhead"><br><sub>Actors staged together with weapon poses and vehicle props.</sub></td>
   <td width="50%"><img src="assets/screenshots/drift-smoke.jpg" width="100%" alt="A blue coupe drifting across concrete in a parking garage surrounded by thick rear tire smoke"><br><sub>Recorded drift playback with rear tire smoke.</sub></td>
 </tr><tr>
-  <td width="50%"><img src="assets/screenshots/vehicle-explosion.jpg" width="100%" alt="A film vehicle erupting in a fireball on a palm-lined street"><br><sub>A vehicle explodes on its Explode cue in the timeline.</sub></td>
   <td width="50%"><img src="assets/screenshots/phone-overlay.jpg" width="100%" alt="A drifting blue coupe framed with the handheld phone overlay showing a timer, record button and zoom pills"><br><sub>Handheld phone overlay with live playhead timer and zoom controls.</sub></td>
+  <td width="50%"><img src="assets/screenshots/plane-flight.jpg" width="100%" alt="A biplane banking high over palm trees against dramatic clouds"><br><sub>A biplane following a drawn flight path.</sub></td>
 </tr></table>
 
 <details>
 <summary>More screenshots</summary>
 
 <table><tr>
-  <td width="50%"><img src="assets/screenshots/actor-trunk.jpg" width="100%" alt="An actor perched on a car's trunk inside the editor with city buildings in the background"><br><sub>An actor dragged onto a vehicle trunk spot in the editor.</sub></td>
-  <td width="50%"><img src="assets/screenshots/actors-duo.jpg" width="100%" alt="Two actors performing a seated sofa scene together in the street with the Actor page open in the editor"><br><sub>Two actors playing a duo scene side by side.</sub></td>
-</tr><tr>
   <td width="50%"><img src="assets/screenshots/boat-drive.jpg" width="100%" alt="A boat driving under a steel bridge across sunlit water with its wake behind it"><br><sub>A boat following a drawn drive on the water.</sub></td>
-  <td width="50%"><img src="assets/screenshots/plane-flight.jpg" width="100%" alt="A biplane banking high over palm trees against dramatic clouds"><br><sub>A biplane following a drawn flight path.</sub></td>
-</tr><tr>
   <td width="50%"><img src="assets/screenshots/helicopter-flight.jpg" width="100%" alt="A helicopter flying over suburban rooftops and power lines"><br><sub>A helicopter flying along a drawn elevated path.</sub></td>
-  <td width="50%"><img src="assets/screenshots/custom-vehicle.jpg" width="100%" alt="A green sports car with a fitted rear wing parked on a sunny street next to an actor"><br><sub>A vehicle customised with paint and mod-shop parts.</sub></td>
 </tr><tr>
   <td width="50%" align="center"><img src="assets/screenshots/vertical-drift.jpg" width="60%" alt="Vertical 9:16 phone view of a silver supercar shooting flames from its exhaust through dense tire smoke"><br><sub>Vertical 9:16 phone mode with dense tire smoke.</sub></td>
   <td width="50%" align="center"><img src="assets/screenshots/vertical-smoke-light.jpg" width="60%" alt="Vertical 9:16 phone view of a supercar surrounded by violet-lit tire smoke"><br><sub>Vertical 9:16 phone mode with coloured smoke light.</sub></td>
@@ -41,49 +37,59 @@ A filmmaking editor drawn inside the running game: fly a free camera, key camera
 
 </details>
 
-## Quick start
-
-**Requires:** Windows x64, Visual Studio C++ Build Tools (x64) with the Windows SDK, Python 3.12, a [KinHook](https://github.com/Marayco/KinHook) checkout, and your own running copy of Grand Theft Auto VI (Xbox Series build `1.0.2.1` under Vodka).
-
-1. Copy `local.example.json` to `local.json` and set `kinhookRoot` to your KinHook checkout.
-2. Start the game through Vodka and wait until you can move.
-3. Double-click **GTA6 Director.cmd** (or run `.\GTA6 Director.cmd editor`). It builds missing binaries on first use and attaches without writing into the game's or Vodka's folders. Press **Enter** to open Director or **S** then **Enter** to pick a saved scene (**Ctrl+O** opens saved films later).
-
-No packaged release yet.
-
-## Shot controls
-
-- **Focus.** Search for **DOF** on the Look page. Choose a face, vehicle or **Follow pin**. Drag the ring in the picture. Try 0.32 s smoothing and f/2.8, then lower the f-number for stronger blur. The pin follows collision geometry, which can differ from visible edges and particles. For a precise rack, key **Focus distance** twice. **Optical** changes lens power evenly on a linear segment. **Metres** preserves the distance curve used by older films.
-- **Camera moves.** Use **Edit > Create camera move** to make a dolly or an orbit on a new editable track. Set In and Out first to control its length. For a live actor rig, choose **Watch** or **Eyes** and select a bone. The planned rig takes over when the bone is unavailable.
-- **Timing.** Right-click the ruler to name a marker. **Timeline > Time effects** can freeze the scene between In and Out while the camera continues. Save a film to keep each shot's capture range, markers, freeze intervals and lens settings.
-- **Transfer.** Set the range, size, frame rate and destination in Export video. **File > Export camera motion** writes a camera script for Blender or After Effects. Choose a planned rig or a keyed path. Scripts omit live bone motion and scene geometry. The JSX exporter accepts up to 99 fps.
-- **Updates.** The launcher checks GitHub on startup for source installs. Press **U** to update a clean main checkout and rebuild. Local edits or a diverged branch stop the update.
-
-### Depth bokeh
-
-In **Look → Depth of field**, set focus in metres or pick a subject. Enable **Depth bokeh** for a depth-aware lens. Blur controls the aperture. Max radius caps the size of out-of-focus lights in pixels at 1080p. Shape changes their outline and Highlights gives brighter lights more weight. The shot saves all three settings and uses the existing focus and blur keys. Videos and stills of any Detail use the same lens.
-
-Turn on **Show focus** to see what is sharp while you set a rack: things in front of the focus are tinted warm, things behind it cool. It works with the game's lens too and never appears in a still or a video.
-
-Look for **Scene depth active** during gameplay. Director samples the game's depth plane on supported Direct3D 12 builds. The focus scale is calibrated for the Series S camera. When the feed is unavailable, Director uses the game's lens. Older films keep their original look until you enable the option.
-
 ## Features
 
-- **Free camera and camera paths.** Fly with the script camera behind Vodka's frame generation, key views onto the timeline, choose per-key easing, undo and redo, save and reopen films, and run Play Cine (F3). Supports multiple cameras (Standard, Handheld, Phone vertical, Phone horizontal, Vertical clean), Handheld shake and pace, Phone walk with footsteps and wrist movement, Phone overlay with timer and zoom (0.5x to 8x), Vertical 9:16 framing, Player view recording, and frame-lag compensation so overlays stay locked to moving marks.
-- **Actors and wardrobe.** Cast from a searchable, filterable, star-sortable list of 2,234 ped models. Drag actors across the ground, turn them, hide or remove them, put them in whole model outfits (272 for Lucia in this build), or build custom **C Actors** dressed piece by piece from 6,139 garments in 43 categories (with a live dressing camera, store trip, and Dress like Lucia/Jason). Fingers close around what a hand holds, with the game's own grips. Give actors hand props (a microphone, cash stacks, rolls, envelopes, cigarettes, joints, cigars, vapes) or spread 6 to 40 bills and stacks as floor cash; props clear automatically from a hand holding a weapon.
-- **Scenes, performances, weapons and walks.** Browse 1,065 scenarios (including seat scenes) and 7,475 performances (phones, drinks, smoking and rapping on stage among them) with timeline clip trimming and Shift-drag stretching. Contextual ground arrows highlight scenes that fit nearby walls, cars, railings, tables, ledges, curbs and posts and snap the actor cleanly against them. Equip 113 weapons by category, set Aim at targets and weapon stances, trigger two-actor acts (Fight, Attack, Chase, Threaten, Attack on the ground, Knocked out) and 11 duo scenes (sofa, bench, table, bar), and draw walks or runs with pace, curve and keyed gait.
-- **Vehicles, drives and customisation.** Place 327 vehicle models across 8 tabs (plus 60 versions like police cars and taxis) without overlapping other film vehicles. Drag actors onto detected hood, trunk, roof and side spots to perch them, seat actors inside (with enter/exit timing and re-entry), and customise paint (249 colours or nearest-colour match), wheels, body parts, spoilers, tints, lights, doors, bonnet, boot, sirens and convertible roofs. Draw drives for cars and bikes, water drives for boats, elevated flights for helicopters and high-speed flights for planes. Trigger Explode cues that scrub back to intact vehicles, and dial per-car tire smoke **Density**, **Linger** and **Smoke light** for drifts and burnouts.
-- **Record mode.** Play directly in the game (with the editor hidden or visible) to capture driving with wheel speeds and burnout state, on-foot movement with jumps, climbs, weapons, aims and shots, and nearby street traffic (tracks up to 40 within 60 m; keeps nearest 8 vehicles and 10 people). Record per-actor takes (including driving takes with the actor at the wheel), keep or discard after preview, capture a Player view camera, and trim the whole film cleanly to the playhead or work area (`Alt+[`, `Alt+]`).
-- **Look, lights and world.** Post-process pass over the finished frame with Game, Natural and Film presets plus After Effects-style keyframe diamonds for Brightness, Sharpness, Fade to black, Exposure shift, Vignette, Film grain, Contrast, Saturation, Temperature, Halation, Chromatic aberration, Fisheye, Shadow colour, Highlight colour, Faded film and Depth of field (focus and blur). Place film lights with keyable On/Off, colour, brightness and reach. Control time of day, clock pause, 33 weather types, world speed (freeze and slow motion), **Freeze at Frame (FAF)** for camera moves around one frozen moment, 1,414 named places plus 5 presets, Game people density toggle, Hold the mission, police suppression, and automatic handling of blocking game notices.
-- **Render queue.** Add a scene to the queue when you are happy with it, go on with the next one, then render them all in one go: Director opens each scene, exports it to the folder you chose and moves on. **Add saved films** queues scenes you made earlier.
-- **Scene previews.** Hover a scene in **Open a film** or the render queue to see it play in a small pop-out. A film keeps its weather, hour, people and look, so it opens the way you left it.
-- **Export.** Export 8- or 16-bit PNG stills with optional 2x2 or 3x3 Detail tiling (up to 3840x2160 from a 1080p window) and up to 32-frame jitter Smoothing. Export MP4 video (hardware-encoded) or PNG frame sequences with `timing.json`, custom resolutions and frame rates (1 to 240 fps), 4 to 16-frame Smoothing, a 0 to 360 degree shutter with exposure time, Vertical 9:16 portrait sizes, optional game audio capture (follows speed ramps), and background Minimize. Frames missing bounced light are skipped automatically. After the camera jumps, an export waits for the view's light and detail to come in (10 s, up to 30 s for a video when memory is short), and a card shows the progress with a Cancel button. A frozen moment, or a film paused where it was played to, stands still for this and keeps the light it has.
-- **Editor.** Action search (`Ctrl+K`), rebindable keys, saved film picker (`Ctrl+O`), smooth wheel scrolling, autosave and crash recovery, live plugin reload preserving the open film, work-area maximize (`F11`), and interface scaling (90% of Windows scaling by default).
+- Free camera and camera paths, keyed on a timeline
+- Handheld and vertical phone cameras
+- Actors with their own clothes, props, weapons, walks and animations
+- Cars, boats, planes and helicopters that follow a path you draw
+- Record yourself playing and use it as a take
+- Lights, weather, time of day, slow motion and freeze frame
+- Colour, film grain and depth of field
+- Stills, video and a render queue
+
+## Quick start
+
+You need:
+
+- Windows x64
+- Visual Studio 2022 or newer (Community or Build Tools) with "Desktop development with C++" and a Windows SDK
+- Git
+- Your own copy of Grand Theft Auto VI, already running on the PC. Only the Xbox Series build `1.0.2.1` works, and I have only tested it under Vodka. Getting the game to run is not something this project does or helps with.
+- Python 3.9 or newer, only if you want to run the tests
+
+There is no download yet, so it has to be built from source:
+
+```powershell
+git clone https://github.com/Marayco/KinHook
+git clone https://github.com/Marayco/GTA6-Director
+cd GTA6-Director
+copy local.example.json local.json
+```
+
+1. Open `local.json` and set `kinhookRoot` to your KinHook folder. Write the path with forward slashes, like `C:/Tools/KinHook`.
+2. Run `& ".\GTA6 Director.cmd" build`. The first build also builds KinHook and takes a few minutes.
+3. Start the game and wait until you can move.
+4. Double-click **GTA6 Director.cmd**. Press **Enter** to open Director, or **S** then **Enter** to pick a saved scene. Inside the game, `F2` opens and closes the editor.
+
+Press **U** in the launcher to update from GitHub and rebuild. It stops if you have changed files yourself. KinHook is not updated with it.
+
+## Before you run it
+
+Director loads its own DLL into the running game and hooks functions in memory. It does not change any of the game's files. The DLL is unsigned and cheats load the same way, so an antivirus program may warn about it or block it. If you are not sure, read the source and build it yourself.
+
+Use it in story mode only. It has no online features, and nothing in the code stops you from loading it in an online session, so don't.
+
+While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. The game may autosave during that, so use a spare save.
+
+It writes to `build` in its own folder and to `Documents\GTA6 Director` (films, stills, videos and settings). To remove it, close the game and delete both folders. It leaves nothing in the registry.
+
+## Controls
 
 <details>
-<summary>Controls</summary>
+<summary>Keys</summary>
 
-Hold the right mouse button to fly. Vodka reserves `F5` to `F10`, so Director uses none of them. Every key can be changed in Settings > Keys.
+Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most keys can be changed in Settings > Keys.
 
 | Key | Does |
 |---|---|
@@ -115,6 +121,17 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 </details>
 
 <details>
+<summary>Tips for focus, camera moves and export</summary>
+
+- Focus: search for **DOF** on the Look page and pick a face, a vehicle or **Follow pin**. Lower the f-number for more blur. Key **Focus distance** twice for a focus pull.
+- **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export.
+- **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
+- **Timeline > Time effects** freezes the scene between In and Out while the camera keeps moving.
+- **File > Export camera motion** writes a camera script for Blender or After Effects. I have not opened either one there yet.
+
+</details>
+
+<details>
 <summary>Filming drifts and phone takes</summary>
 
 - **Tire smoke.** Four-wheel driving takes store individual wheel speeds and burnout state (including stationary burnouts) so the game's drivetrain drives wheel rotation and smoke during playback. Start playback slightly before the slide so particles build up; seeking straight into a cloud cannot restore earlier particles. Under **Vehicle > Performance > Tire smoke**, **Density** boosts smoke at both rear wheels, **Linger** controls how long extra emitters remain along the path (0 to 12 s, default 2.5 s), and **Smoke light** tints the cloud and nearby surfaces.
@@ -131,6 +148,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 ```powershell
 & ".\GTA6 Director.cmd" build                  # compile everything
 & ".\GTA6 Director.cmd" test                   # compile and run offline tests (no game needed)
+& ".\GTA6 Director.cmd" package                # build and pack a zip that runs without build tools
 & ".\GTA6 Director.cmd" play                   # attach to the running game
 & ".\GTA6 Director.cmd" editor                 # attach and open the editor
 & ".\GTA6 Director.cmd" scenes                 # attach and open the saved film picker
@@ -141,7 +159,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 & ".\GTA6 Director.cmd" shot picture.png       # capture the game window
 ```
 
-`gta6d` also drives the editor over a named pipe with the game window in the background, without moving the desktop pointer or stealing focus:
+`build\tool\gta6d.exe` also drives the editor over a named pipe with the game window in the background, without moving the desktop pointer or stealing focus. `& ".\GTA6 Director.cmd" cmd ...` does the same as `gta6d cmd ...`:
 
 | Command | Does |
 |---|---|
@@ -157,7 +175,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 | `gta6d cmd game notice [answer\|on\|off]` | Check, answer, or toggle the notice watcher |
 | `gta6d cmd car ...`, `film ...`, `fly to ...`, `knob ...` | Control vehicles, the film, camera and knobs directly |
 
-To keep a study before starting the next film, pause on a camera with at least two keys. Run `./scripts/save-study.ps1 -Name FocusPull01 -Depth` in PowerShell. This saves a named film in Films and a copy with the still and silent 1080p/24 camera-range MP4 in Videos/Studies. The optional depth preview uses the current frame. Choose a new name each time.
+To keep a study before starting the next film, pause on a camera with at least two keys. Run `powershell -ExecutionPolicy Bypass -File scripts\save-study.ps1 -Name FocusPull01 -Depth`. This saves a named film in Films and a copy with the still and silent 1080p/24 camera-range MP4 in Videos/Studies. The optional depth preview uses the current frame. Choose a new name each time.
 
 Session activity and per-second entity drift diagnostics are written to `build\live\pass.log` beside the plugin log.
 
@@ -182,17 +200,37 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 
 </details>
 
-## Limits
+## Known problems
 
-- Runs only on Xbox Series build `1.0.2.1` under Vodka; the plugin refuses any other executable. It does not start the game or ship any game files (`re/` is ignored by git).
-- In-game messages (mission subtitles, full-screen autosave notices) render into the director's picture and exports. Full-screen notices block game scripts until answered; Director detects and answers them automatically unless **World > Answer the game's notices** is turned off. Reloading the plugin while a notice is up can strand film entities in the game.
-- The free camera passes through walls, and world speed cannot exceed 1x (the game clamps it).
-- **Recordings and takes:** recorded vehicles restore from their model and saved mod look, not their version preset (such as a police lightbar). Driven vehicles removed from a film are hidden underground because the game refuses to delete them. On-foot takes replay paths, jumps (standing jumps start slightly late with a short step), climbs and shots, but not reloads, and NPC acceleration/top speed is slower than the player character. Street passers-by preserve paths and jumps only (not ambient actions, fights or vehicle lights/horns) with default clothing.
-- **Animations and vehicles:** two-body coupled moves (hugs, kisses, handshakes) are not supported yet. Duo scenes played from the Together row are not saved on the timeline (acts are). Scenarios cannot be scrubbed, reversed or speed-adjusted. No recording while piloting a boat or aircraft, no exiting a moving vehicle smoothly, no runway takeoffs/landings or spiralling aircraft crashes, and no standing-gun aim without a target.
-- **Walks, lights and look:** scrubbing, pausing or changing speed slides an actor along a walk in its standing pose (no crouched walk yet; blocked walks also slide). Lights are omnidirectional, cast no shadows, cannot move over time, and cannot toggle world lamps. The Look pass operates on the finished image, so exposure shift cannot recover clipped highlights, easing on look keys is fixed to smooth, and BF6-only controls (tone curve, bloom, ambient occlusion, reflections, fixed exposure) are unavailable or hidden. Animals as actors are not supported yet.
+- Only game build `1.0.2.1` works. After a game update, Director will not load until I port it.
+- It has been tested on one PC so far.
+- The game's own messages, like the autosave notice, can end up in a still or a video. Director answers them, but check your exports.
+- After a few hours the game can refuse to start scenes for actors. Restart it and the film comes back.
+- Exports are slow. 30 seconds at 60 fps takes about 8 to 10 minutes at 720p.
+- Walking actors slide while you scrub or pause.
+- Aircraft can't take off or land, and helicopters fly into poles and wires.
+- The log has your Windows user name in it. Look through it before you attach it to an issue.
+
+<details>
+<summary>More limits</summary>
+
+- Another mod that hooks the game's script function can't run at the same time. The launcher says so.
+- A crash can cost the last two seconds of work, and a recording still being made is lost.
+- An MP4 is finished only at its end. If the game closes during an export, that file does not play. PNG frames are kept.
+- With less than about 1 GB of memory free, an export is slow or stops with a message. Free disk space is not checked.
+- Windows N and KN need the Media Feature Pack for MP4. Game audio needs Windows 10 version 2004 or later.
+- A film is at most four hours long and 256 MB.
+- Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
+- Film lights cast no shadows and can't move over time.
+- Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
+- The free camera passes through walls, and the world can't run faster than normal speed.
+
+</details>
 
 ## Notices
 
-GTA6 Director started from BF6 Director's editor, timeline, camera paths and film format, and builds in-memory hooks with [KinHook](https://github.com/Marayco/KinHook). Research and data references draw on [ViceHook](https://github.com/0x000NULL/vicehook), [Kerosene](https://github.com/ACDevkit/Kerosene) and [GTA VI Landmarks Data](https://map.gtadb.org). Dear ImGui and third-party sources keep their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+GTA6 Director started from BF6 Director's editor, timeline, camera paths and film format, and builds in-memory hooks with [KinHook](https://github.com/Marayco/KinHook). Much of how it talks to the game, and most of its lists, come from [Kerosene](https://github.com/ACDevkit/Kerosene) and [ViceHook](https://github.com/0x000NULL/vicehook). The named places come from [GTA VI Landmarks Data](https://map.gtadb.org). Thank you to everyone behind them. Dear ImGui and third-party sources keep their own licences; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive. This project is not affiliated with or endorsed by Take-Two Interactive or Rockstar Games. The screenshots in `assets/screenshots/` are captured from the game, and the artwork shown belongs to Take-Two Interactive / Rockstar Games. This repository ships no game files and does not currently declare a repository-wide licence.
+Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive. This project is not affiliated with or endorsed by Take-Two Interactive or Rockstar Games. The screenshots in `assets/screenshots/` are captured from the game, and the artwork shown belongs to Take-Two Interactive / Rockstar Games. This repository ships no game files.
+
+GTA6 Director is under the [MIT licence](LICENSE). That covers the code, not the screenshots or the names that come from the game.
