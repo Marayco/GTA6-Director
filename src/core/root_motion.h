@@ -40,53 +40,6 @@ struct Trajectory {
   std::vector<TrajectoryKey> keys;   // in the order of their frames
 };
 
-// A clip's data as the game keeps it, compressed by blocks of eight keys with a discrete cosine
-// transform (the engine's decoder: 0x140832E70 and the functions it calls, ported and checked live
-// against every cue of the Prologue). From its start:
-//   u16 keys, rotation channels, vector channels, other channels; u16 at 8 a divisor; byte 10 a
-//   scale (tenths); byte 11 the width that a width of 15 stands for; then a byte for each channel
-//   (the high nibble: how many terms it keeps); then, from the next even offset, a descriptor for
-//   each channel (four int16 bases, then a u16 of four 4-bit widths for each term, the first in the
-//   top nibble); then the bits, read from the lowest up.
-struct DctClip {
-  const uint8_t* data = nullptr;
-  size_t size = 0;
-  // The clip's frame of each key, as many as the data says keys; none (null) when the clip lists
-  // none (its record's count at +0 is 0): then a key on every frame, key i at frame i.
-  const uint16_t* frames = nullptr;
-  size_t frame_count = 0;
-  const float* basis = nullptr;       // the engine's table: 8 keys of a block x 8 terms x 4 floats
-};
-// The trajectory of such a clip at `rate` frames a second: the first rotation channel and the
-// first vector channel at every key. False, with why, when the data does not read as one.
-bool DecodeDctTrajectory(const DctClip& clip, float rate, Trajectory* out, std::string* error);
-
-// A clip's data kept raw ("RAW ": RawAnimationAsset, the animation's table 0x148550888): every key
-// whole, as floats. Read from the engine's builder of the form (0x1408189E0) and checked against
-// walks, runs and sprints of the game. Its channels
-// are counted rotations first, then vectors, then floats; each is either moving (stored at every key)
-// or still (stored once). `places` gives each channel's place among the stored ones: the moving
-// channels first (their rotations, vectors, floats), then the still ones in the same order. A key
-// holds the moving channels at their places, four floats for a rotation (x y z w) or a vector, one
-// for a float, padded to a whole four; the still channels are stored likewise, once, unpadded.
-struct RawClip {
-  // As the animation counts them (at +0x64, in this order).
-  uint16_t moving_floats = 0, moving_vectors = 0, moving_rotations = 0;
-  uint16_t still_floats = 0, still_vectors = 0, still_rotations = 0;
-  const uint16_t* places = nullptr;   // each channel's place (the record's ChannelIndices)
-  size_t place_count = 0;
-  const float* keys = nullptr;        // every key, one after the other
-  size_t key_floats = 0;
-  const float* still = nullptr;       // the still channels
-  size_t still_floats_stored = 0;
-  // The clip's frame of each key; none (null) when the clip lists none: key i at frame i.
-  const uint16_t* frames = nullptr;
-  size_t frame_count = 0;
-};
-// The trajectory of such a clip at `rate` frames a second: channel 0 (a rotation) and the first
-// vector channel at every key. False, with why, when the data does not read as one.
-bool DecodeRawTrajectory(const RawClip& clip, float rate, Trajectory* out, std::string* error);
-
 // Whether a trajectory moves him along the ground only, turning about the up axis: one that climbs
 // or tilts by more than a little (a vignette's, which puts its root on a seat or a crate) is not
 // carried to the actor.
