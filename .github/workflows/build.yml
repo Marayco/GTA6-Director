@@ -1,0 +1,39 @@
+name: Build
+
+on:
+  push:
+    branches: [main, mod-loader-plugin]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Marayco/KinHook
+          path: build/KinHook
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        shell: powershell
+        run: .\scripts\build.ps1 -NoTests -KinHookRoot "$env:GITHUB_WORKSPACE\build\KinHook"
+      - name: Test
+        shell: powershell
+        env:
+          KINHOOK_ROOT: ${{ github.workspace }}\build\KinHook
+        run: .\scripts\build.ps1
+      - name: Pack
+        shell: powershell
+        run: .\scripts\package.ps1 -NoBuild -KinHookRoot "$env:GITHUB_WORKSPACE\build\KinHook"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: build/release/*.zip*
