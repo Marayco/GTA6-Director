@@ -1609,7 +1609,20 @@ class LabHost : public ui::Host {
         std::snprintf(taken, sizeof(taken), "%s\"%08X\"", u ? "," : "", static_cast<unsigned>(item.undress[u]));
         out += taken;
       }
-      out += "],\"clips\":[";
+      // How he is posed: each joint with its keys, a frame and the three numbers of its turn.
+      out += "],\"pose\":{";
+      for (size_t p = 0; p < item.pose.size(); ++p) {
+        out += std::string(p ? "," : "") + "\"" + item.pose[p].joint + "\":[";
+        for (size_t k = 0; k < item.pose[p].keys.size(); ++k) {
+          const PoseKey& key = item.pose[p].keys[k];
+          char told[128];
+          std::snprintf(told, sizeof(told), "%s[%d,%.2f,%.2f,%.2f]", k ? "," : "", key.frame, static_cast<double>(key.turn[0]),
+                        static_cast<double>(key.turn[1]), static_cast<double>(key.turn[2]));
+          out += told;
+        }
+        out += "]";
+      }
+      out += "},\"perch\":" + std::to_string(item.perch) + ",\"under\":\"" + protocol::Escape(item.under) + "\",\"clips\":[";
       // His performances on the timeline: what each plays, from which frame, for how many.
       for (size_t c = 0; c < item.clips.size(); ++c) {
         const Clip& clip = item.clips[c];
@@ -2591,7 +2604,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // vehicle has not.
   const bool seats = state == "actor-city-seat" || state == "actor-city-seat-refused";
   const bool cast = state == "actor-cast" || state == "actor-city" || state == "actor-duo" || state == "actor-menu" || seats ||
-                    state == "actor-time" ||
+                    state == "actor-time" || state == "actor-under" ||
                     state == "keep-pose" || state == "browser-shelf" || state == "browser-poses";
   if (cast) {
     host->makes_ = true;
@@ -2647,6 +2660,15 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->view_.pitch = -0.12f;
     host->view_.roll = 0.0f;
     editor->ShowPage(ui::DirectorUi::Page::Actor);
+    if (state == "actor-under") {
+      // Gestures on Actor 1's track from the film's start to its end, and the performances in the animation browser.
+      const char* point = "Performances/Gestures/Make a point, angry, in front (Man) 1";
+      const int half = doc->shot().length / 2;
+      doc->EditItem(first, "Add performance")->clips = {{0, half, point}, {half, doc->shot().length - half, point}};
+      doc->EndGesture();
+      host->AddScenes({point, "Performances/Sitting and leaning/Lean back on a wall (Man)"});
+      doc->Select(first);
+    }
     if (state == "actor-time") editor->OpenActorTime(first);
     if (state == "keep-pose") {
       doc->SetPlayhead(120);

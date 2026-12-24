@@ -200,6 +200,7 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
   Clip changed = clip;
   const char* label = nullptr;
   bool slid = false;
+  bool put_under = false;
   // Speed, along a slider that is even in doublings: a tenth to four times, 1x a little past the middle.
   {
     const float low = std::log2(kSlowestClipSpeed), high = std::log2(kFastestClipSpeed);
@@ -269,6 +270,15 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
       label = upper ? "Layer performance on upper body" : "Play performance full body";
     }
     clip_boxes_.upper_body = field_box_;
+    if (IsPerformancePath(clip.label)) {
+      const ImVec2 after = ImGui::GetCursorScreenPos();
+      if (CaptionButton("##clip-under", "Put underneath", ImVec2(after.x + row_width_, after.y - px(4)),
+                        "Takes it off the track and plays it under the track for the whole film: the other clips go over it, on the upper body")) {
+        put_under = true;
+      }
+      NoteBox("clip-put-under");
+      ImGui::SetCursorScreenPos(ImVec2(after.x, ImGui::GetItemRectMax().y + px(6)));
+    }
   }
   {
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -292,6 +302,7 @@ void DirectorUi::DrawClipTiming(int item_id, const std::string& name) {
     if (slid) clip_shaping_ = true;
     StoreClip(item_id, index, changed, label, slid ? kShapeGesture : "");
   }
+  if (put_under) MoveClipUnder(item_id, index);
   if (clip_shaping_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     clip_shaping_ = false;
     doc_->EndGesture();

@@ -301,6 +301,81 @@ void DirectorUi::DuplicateActors() {
   if (!refused.empty()) Notify(refused, 2);
 }
 
+void DirectorUi::PasteActors() {
+  if (copied_actors_.empty()) {
+    Notify("Copy an actor first: right-click one and choose Copy actor.", 2);
+    return;
+  }
+  // The first goes to the middle of the picture and the others stand to it as they did. With no picture they go back
+  // where they were copied, a step aside of whoever stands there.
+  const Item& first = copied_actors_.actors.front();
+  WalkPoint offset = {0, 0, 0};
+  CameraView view;
+  if (monitor_.w > 0 && monitor_.h > 0 && host_->View(&view)) {
+    float place[3];
+    bool grounded = false;
+    DefaultPlace(view, place, &grounded);
+    for (size_t i = 0; i < 3; ++i) offset[i] = place[i] - first.position[i];
+  }
+  offset = FreeOffset(doc_->shot(), copied_actors_.actors, offset);
+  CopiedActors down = copied_actors_;
+  for (Item& actor : down.actors) {
+    // Each on the floor where it comes to stand.
+    const float to[3] = {actor.position[0] + offset[0], actor.position[1] + offset[1], actor.position[2] + offset[2]};
+    float floor = 0;
+    if (FloorUnder(to, &floor)) actor.position[1] = floor - offset[1];
+  }
+  const char* label = down.actors.size() > 1 ? "Paste actors" : "Paste actor";
+  const std::vector<int> made = gta6d::PasteActors(
+      doc_, down, offset, [](const Shot& shot, const Item& actor) { return actor.custom ? FreeCustomActorName(shot) : FreeActorName(shot); },
+      label, "paste-actors");
+  doc_->EndGesture();
+  if (made.empty()) return;
+  ShowMadeActors(made);
+  const Item* put = ActorIn(doc_->shot(), made.front());
+  Notify(made.size() == 1 && put ? "Pasted " + put->name + ", a copy of " + first.name + ". Drag it in the picture to place it."
+                                 : "Pasted " + std::to_string(made.size()) + " actors. Drag them in the picture to place them.",
+         1);
+}
+
+void DirectorUi::CopyPicked() {
+  if (clip_focus_ && clip_item_ != 0) {
+    CopyPerformances(0, false);
+  } else {
+    CopyActors();
+  }
+}
+
+void DirectorUi::PasteCopied() {
+  if (actors_copied_last_) {
+    PasteActors();
+  } else if (!copied_clips_.empty()) {
+    PastePerformances(0);
+  } else {
+    Notify("Copy an actor or its performances first: pick one and press Ctrl+C.", 2);
+  }
+}
+
+void DirectorUi::ActorCopyRows() {
+  // The keys are the two shared with performances: shown at what they would do now.
+  const auto keys = [this](const char* id) {
+    const Action* action = FindAction(id);
+    return action ? ShortcutText(*action) : std::string();
+  };
+  const std::string copy_keys = clip_focus_ && clip_item_ != 0 ? std::string() : keys("copy-performances");
+  const std::string paste_keys = actors_copied_last_ ? keys("paste-performances") : std::string();
+  const bool any = !picks_.empty() || ShownActor() != 0;
+  if (MenuRow(picks_.size() > 1 ? "Copy the picked actors" : "Copy actor", copy_keys.empty() ? nullptr : copy_keys.c_str(), false, any)) {
+    CopyActors();
+  }
+  NoteBox("menu:copy-actor");
+  if (MenuRow(copied_actors_.actors.size() > 1 ? "Paste the copied actors" : "Paste actor",
+              paste_keys.empty() ? nullptr : paste_keys.c_str(), false, !copied_actors_.empty())) {
+    PasteActors();
+  }
+  NoteBox("menu:paste-actor");
+}
+
 // --- his performances copied and put on another ---------------------------------------------------
 
 int DirectorUi::picked_clip_first() const {

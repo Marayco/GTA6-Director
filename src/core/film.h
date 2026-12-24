@@ -212,6 +212,9 @@ struct Item {
   // `rides`. Only a game whose people can be put on a vehicle uses it (Host::CanPerch; GTA VI).
   int perch = 0;
   std::string perch_spot;
+  // What it does under its clips for the whole film, over and over: a performance's path (core/underneath.h); empty: it
+  // stands, or has the pose of its spot on a vehicle.
+  std::string under;
   // What an actor holds in its right and left hands (core/hand_props.h keys: "cash-stack", "cigar"...; empty:
   // nothing), and how many bills and stacks lie on the floor around its mark (0..kMostFloorCash), for the whole
   // film. Only a game that makes props uses them (Host::MakesProps; GTA VI).
@@ -220,6 +223,9 @@ struct Item {
   // Its face over the film, in the order of the keys' frames (core/face_track.h). Only a game whose people can be given a
   // face uses it (Host::Faces; GTA VI).
   std::vector<FaceKey> faces;
+  // Its joints as the person turned them, over whatever clip it plays (core/pose_track.h). Only a game whose people can be
+  // posed uses it (Host::Poses; GTA VI).
+  std::vector<PoseTrack> pose;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
   // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.

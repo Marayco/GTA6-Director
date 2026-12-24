@@ -397,6 +397,7 @@ Value ItemValue(const Item& item) {
       out.Set("perch", Value::Number(item.perch));
       out.Set("perch_spot", Value::String(item.perch_spot));
     }
+    if (!item.under.empty()) out.Set("under", Value::String(item.under));
     // Only an actor with something in a hand, or cash around it, writes it.
     if (!item.faces.empty()) out.Set("faces", FacesValue(item.faces));
     if (!item.hold_right.empty()) out.Set("hold_right", Value::String(item.hold_right));
@@ -1083,6 +1084,7 @@ void ReadItem(const Value& object, Item* item) {
     item->perch = item->rides ? 0 : std::max(0, IntField(object, "perch", 0));
     item->perch_spot = item->perch ? TextField(object, "perch_spot") : std::string();
     if (item->perch_spot.empty()) item->perch = 0;
+    item->under = TextField(object, "under");
     ReadFaces(object, item);
     // A prop the editor does not know (a newer film's) is left out.
     item->hold_right = TextField(object, "hold_right");

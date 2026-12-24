@@ -2209,7 +2209,7 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
@@ -2435,6 +2435,16 @@ std::string FilmCommand(const Tokens& t) {
     uint64_t vehicle = 0;
     if (!protocol::ParseU64(t[3], &vehicle)) return protocol::Error(usage);
     if (!director::PerchActorBy(static_cast<int>(number), static_cast<int>(vehicle), t[4], &error)) return protocol::Error(error);
+  } else if (verb == "under" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
+    // film under <actor> <performance's path>|off: done for the whole film, under its clips (core/underneath.h)
+    std::string path;
+    for (size_t i = 3; i < t.size(); ++i) path += (i > 3 ? " " : "") + t[i];
+    if (!director::UnderBy(static_cast<int>(number), path == "off" ? std::string() : path, &error)) return protocol::Error(error);
+  } else if (verb == "over" && t.size() == 5 && (t[4] == "on" || t[4] == "off") && protocol::ParseU64(t[2], &number)) {
+    // film over <actor> <clip start> on|off: that clip on the upper body alone, or on the whole body
+    uint64_t start = 0;
+    if (!protocol::ParseU64(t[3], &start)) return protocol::Error(usage);
+    if (!director::ClipOverBy(static_cast<int>(number), static_cast<int>(start), t[4] == "on", &error)) return protocol::Error(error);
   } else if (verb == "seat" && t.size() == 4 && t[3] == "off" && protocol::ParseU64(t[2], &number)) {
     if (!director::SeatActorBy(static_cast<int>(number), 0, 0, 0, -1, &error)) return protocol::Error(error);
   } else if (verb == "seat" && (t.size() == 8 || t.size() == 10) && t[3] == "again" && t[6] == "from" && protocol::ParseU64(t[2], &number)) {

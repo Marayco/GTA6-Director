@@ -245,7 +245,7 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
     index = PlaceClip(&clips, clip, doc_->shot().length);
   }
   if (index < 0) {
-    Notify("There is no room on " + actor->name + "'s track at the playhead. Move the playhead, or make the film longer.", 2);
+    Notify(NoRoomFor(*actor, path, doc_->playhead()), 2);
     return;
   }
   const std::string name = actor->name;

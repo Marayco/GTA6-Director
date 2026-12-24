@@ -292,6 +292,15 @@ bool RideAgainBy(int actor, int vehicle, int seat, int from, int until, std::str
 // By command: the film's actor `actor` on a spot of the film's vehicle `vehicle` (core/car_perch.h: "hood", "roof"...);
 // a vehicle of 0 takes it off. And the spots a vehicle has now, as JSON, for `perch spots`.
 bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* error);
+// What an actor does under their clips for the whole film (core/underneath.h), empty for nothing; and whether the clip that begins
+// at `start` plays on the upper body alone.
+bool UnderBy(int actor, const std::string& path, std::string* error);
+bool ClipOverBy(int actor, int start, bool upper_body, std::string* error);
+// An actor posed by hand (core/pose_track.h) at the playhead: "turn" a joint (3 numbers, 6 with the hips' move), "drag" one
+// to a place, "key", "unkey", "mirror" the whole pose, "off" for a joint or all of it.
+bool PoseBy(int actor, const std::string& what, const std::string& joint, const float* numbers, int count, std::string* error);
+// Where its joints are now; asked for the first time, they are read in the next tick.
+bool JointsBy(int actor, PosedBody* body, std::string* error);
 // A prop in an actor's hand (core/hand_props.h; an empty key: nothing), and cash on the floor around it.
 bool HoldBy(int actor, bool left, const std::string& key, std::string* error);
 bool CashBy(int actor, int count, std::string* error);

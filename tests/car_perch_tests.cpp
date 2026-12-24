@@ -12,6 +12,7 @@
 #include "core/film_io.h"
 #include "core/game_performances.h"
 #include "core/ride.h"
+#include "core/underneath.h"
 
 using namespace gta6d;
 
@@ -203,6 +204,51 @@ const Item* Find(const Document& doc, int id) {
   return nullptr;
 }
 
+// What goes on under the clips: the vehicle's pose or a performance of its own, and the gestures laid over it.
+void TestGesturesGoOverWhatIsUnderneath() {
+  const char* point = "Performances/Gestures/Make a point, angry, in front (Man) 1";
+  const char* sit = "Performances/On a car/Sit on the hood (Man)";
+  const char* lean = "Performances/Sitting and leaning/Lean back on a wall (Man)";
+  Document doc(GameFilm());
+  const int car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  doc.EditItem(ann, "clips")->clips = {{0, 10, point}, {10, 10, sit}, {20, 10, "Scenes/Lean/Wall Back"}, {30, 10, point}};
+  doc.EndGesture();
+  const auto over = [&] {
+    std::string out;
+    for (const Clip& clip : Find(doc, ann)->clips) out += clip.upper_body ? 'o' : '-';
+    return out;
+  };
+  CHECK(UnderneathOf(doc.shot(), *Find(doc, ann)).empty() && !GesturesGoOver(*Find(doc, ann)));
+  // Standing on the roof they have their whole body; leaning on the hood their gestures go over it, in the same step.
+  CHECK(PerchActor(&doc, ann, car, "roof"));
+  CHECK(over() == "----" && UnderneathOf(doc.shot(), *Find(doc, ann)) == "Stand on the roof");
+  CHECK(PerchActor(&doc, ann, car, "hood-lean"));
+  CHECK(over() == "o--o" && UnderneathOf(doc.shot(), *Find(doc, ann)) == "Lean back on the hood");
+  CHECK(doc.Undo());
+  CHECK(over() == "----" && Find(doc, ann)->perch_spot == "roof");
+  // A performance of its own comes before the spot's pose; only a performance can be one.
+  CHECK(PutUnderneath(&doc, ann, lean));
+  CHECK(over() == "o--o" && UnderneathOf(doc.shot(), *Find(doc, ann)) == lean);
+  CHECK(!PutUnderneath(&doc, ann, lean) && !PutUnderneath(&doc, ann, "Scenes/Lean/Wall Back") && !PutUnderneath(&doc, car, lean));
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  for (const Item& item : read.shots[0].items) CHECK(item.under == (item.id == ann ? lean : ""));
+  CHECK(PutUnderneath(&doc, ann, ""));
+  CHECK(Find(doc, ann)->under.empty() && over() == "o--o");
+  CHECK(FilmToText(doc.film()).find("\"under\"") == std::string::npos);
+  // Over and over by the film's time: its own from the film's start, two on a vehicle at other moments.
+  Item one, two;
+  one.id = 1;
+  two.id = 2;
+  one.under = lean;
+  CHECK(std::fabs(UnderneathPhase(one, 0, 4)) < 1e-6 && std::fabs(UnderneathPhase(one, 9, 4) - 0.25) < 1e-6);
+  one.under.clear();
+  CHECK(std::fabs(UnderneathPhase(one, 9, 4) - UnderneathPhase(two, 9, 4)) > 0.05);
+  CHECK(UnderneathPhase(one, 9, 0) == 0);
+}
+
 // The film keeps who is on which vehicle where: one undo step each, one actor a spot, never riding it too.
 void TestTheFilmKeepsWhoIsOnAVehicle() {
   Document doc(GameFilm());
@@ -298,6 +344,7 @@ void TestCopiesKeepOneActorASpot() {
 
 int main() {
   TestTheFilmKeepsWhoIsOnAVehicle();
+  TestGesturesGoOverWhatIsUnderneath();
   TestCopiesKeepOneActorASpot();
   TestASavedFilmKeepsThem();
   TestTheShapeOfAnSuv();

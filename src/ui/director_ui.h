@@ -1960,6 +1960,15 @@ class DirectorUi {
   // The keys of a light's brightness, reach and colour, under the light's track.
   void LightKeyRows(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
                     float lane_w, float span);
+  // pose_ui.cpp: the keys of an actor's pose, under its track.
+  void PoseKeyRow(ImDrawList* rows, int item_id, float left, float header, float width, float row, float lane_x, float lane_w,
+                  float span);
+  // underneath_ui.cpp: what an actor does under their clips (core/underneath.h), and its lane.
+  void UnderneathRow(ImDrawList* rows, int item_id, float left, float header, float width, float row, float lane_x, float lane_w,
+                     float span);
+  void PutUnder(int item_id, const std::string& path);
+  void MoveClipUnder(int item_id, int index);
+  std::string NoRoomFor(const Item& actor, const std::string& label, int frame);
   // face_ui.cpp: the keys of an actor's face, under its track.
   void FaceKeyRow(ImDrawList* rows, int item_id, float left, float header, float width, float row, float lane_x, float lane_w,
                   float span);

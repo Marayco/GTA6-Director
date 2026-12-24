@@ -43,6 +43,7 @@
 #include "core/standing.h"
 #include "core/sync_watch.h"
 #include "core/tire_smoke.h"
+#include "core/underneath.h"
 #include "core/duo_list.h"
 #include "core/export_settings.h"
 #include "core/face_track.h"
@@ -4608,7 +4609,7 @@ void KeepActs() {
       lease.act_ending = false;
       lease.act_told = false;
       lease.scene_still = -1;   // a scene waits until it stands on its mark again (KeepScenes)
-      if (there) {
+      if (there && !lease.perched) {
         scenes::Stop(actor.ped);
         actors::Move(lease.actor, lease.mark, lease.heading);
       }
@@ -4834,6 +4835,8 @@ void Unperch(Lease* lease, const natives::Entity* ped, int item_id, const char* 
   lease->perf = PerformanceTell{};
   lease->perf_tells = 0;
   lease->perf_upper = false;
+  lease->stand = PerformanceTell{};
+  lease->stand_waits = true;
   lease->placed = false;
 }
 
@@ -4884,8 +4887,11 @@ void KeepPerches() {
       }
     }
     if (tell) {
-      if (lease.scene_told) scenes::Stop(actor.ped);
-      lease.scene_told = 0;
+      if (lease.scene_told) {
+        scenes::Stop(actor.ped);
+        lease.stand_waits = true;
+      }
+      lease.scene_told = lease.scene_leaving = 0;
       game::Freeze(actor.ped, false);
       if (natives::Call(kIsEntityAttached, natives::Args().E(actor.ped)).Bool()) {
         natives::Call(kDetachEntity, natives::Args().E(actor.ped).B(false).B(false));
@@ -4919,6 +4925,7 @@ void KeepPerches() {
       lease.landing = false;
       // Its pose is told anew where it is now (KeepPerformances).
       if (fresh) {
+        lease.stand = PerformanceTell{};
         lease.perf = PerformanceTell{};
         lease.perf_tells = 0;
         lease.perf_upper = false;
@@ -6115,7 +6122,6 @@ constexpr float kFaceHolds = 3600.0f;             // a moment of a face held: un
 constexpr float kPerformancePoseSeconds = 0.15f;   // the world's time a moment told while it stands takes to be drawn
 constexpr int kScriptedAnimTask = 151;             // the script id PLAY_ENTITY_SCRIPTED_ANIM gives its task (1.0.2.1)
 constexpr double kPerformanceGoneMs = 600;         // a tell this old (the world's time) whose task is gone was dropped
-constexpr int kPerchPoseStart = -2;                // PerformanceTell::clip_start of a vehicle spot's own pose (KeepPerches)
 float WorldPerFilm();
 
 void EndPerformance(Lease* lease, const natives::Entity* ped, int item_id, const char* why, bool keep_placed = false) {
@@ -6160,6 +6166,9 @@ const GamePerformance& GripPerformance(const GripClip& clip) {
   return one;
 }
 
+// What the rest of its body plays: a performance, or what goes on underneath.
+const std::string& BodyPlays(const Lease& lease) { return lease.perf.path.empty() ? lease.stand.path : lease.perf.path; }
+
 // Whoever holds something has the hand closed round it, whatever the rest of the body does (core/hand_props.h GripFor). There
 // is one layer for it: a clip of the upper body has it before a grip, the right hand before the left; what is not gripped then
 // is put where the grip would have it (KeepProps).
@@ -6180,7 +6189,7 @@ void KeepGrips() {
     for (const bool side : {false, true}) {
       if (lease.dead || lease.sex < 0) break;
       const HandProp* prop = FindHandProp(side ? item->hold_left : item->hold_right);
-      if (!prop || !WeaponInHand(*item, side).empty() || HoldsItself(*prop, side, lease.perf.path)) continue;
+      if (!prop || !WeaponInHand(*item, side).empty() || HoldsItself(*prop, side, BodyPlays(lease))) continue;
       want = GripFor(*prop, side, lease.sex == 0);
       left = side;
       if (!want.dict.empty()) break;
@@ -6225,7 +6234,7 @@ void KeepProps() {
       if (!prop) return;
       // Closed round it, or held by the clip the body plays, the hand's prop bone is where the thing goes.
       const bool closed = !lease.grip.empty() && lease.grip_left == left;
-      const HandFit fit = closed || HoldsItself(*prop, left, lease.perf.path) ? FitFor(*prop, left) : FitWithoutGrip(*prop, left);
+      const HandFit fit = closed || HoldsItself(*prop, left, BodyPlays(lease)) ? FitFor(*prop, left) : FitWithoutGrip(*prop, left);
       props::Want want;
       want.key = left ? "left" : "right";
       want.model = ModelKey(prop->model);
@@ -6334,6 +6343,21 @@ const StandingWay* StandingWayOf(const Item& item, Lease& lease, const natives::
   if (held != weapon) return nullptr;
   return StandingWayFor(lease.sex == 1, weapon ? WeaponKindOf(item.weapon) : std::string(), item.id);
 }
+// What an actor does under its clips (core/underneath.h): the film's performance for it, or its spot's pose on a vehicle; null
+// for one that only stands.
+const GamePerformance* UnderneathNow(const Item& item, const Lease& lease) {
+  if (!item.under.empty()) {
+    if (const GamePerformance* one = performances::Find(item.under)) return one;
+  }
+  const PerchKind* perch = lease.perched ? FindPerch(lease.perch_spot) : nullptr;
+  return perch ? performances::Find(PerchPose(*perch, lease.perch_woman)) : nullptr;
+}
+bool UnderneathReady(const GamePerformance& one) {
+  const bool ready = performances::Ready(one);
+  g_clip_missing = g_clip_missing || !ready;
+  return ready;
+}
+
 // Whether all of a way's clips are in memory; asked for at once, so that none waits when its turn comes.
 bool StandingReady(const StandingWay& way) {
   bool ready = true;
@@ -6358,6 +6382,9 @@ void KeepPerformances() {
       const GamePerformance* one = PerformanceOf(item, clip.label);
       if (one && !performances::Ready(*one)) g_clip_missing = true;
     }
+    if (!item.under.empty()) {
+      if (const GamePerformance* one = performances::Find(item.under)) UnderneathReady(*one);
+    }
   }
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
@@ -6380,15 +6407,9 @@ void KeepPerformances() {
       clip = nullptr;
       lease.perf_hand.clear();
     }
-    // On a vehicle's hood or roof (KeepPerches) with nothing else to play: the spot's own pose, over and over, where it
-    // is fastened.
-    const PerchKind* perch = lease.perched ? FindPerch(lease.perch_spot) : nullptr;
-    bool perch_pose = false;
-    if (!one && perch) {
-      one = performances::Find(PerchPose(*perch, lease.perch_woman));
-      perch_pose = one != nullptr;
-    }
-    const bool by_hand = one && !clip && !perch_pose;
+    const bool by_hand = one && !clip;
+    // What KeepStanding keeps under it.
+    const GamePerformance* under = UnderneathNow(*item, lease);
     // Hard-busy states (dead, fighting, put away, act, store, climbing, scene) own the ped exclusively.
     // Walking and riding in a vehicle allow performance clips to layer onto the upper body via the secondary task tree.
     const bool scene = lease.scene_told != 0 || lease.scene_leaving != 0;
@@ -6414,9 +6435,9 @@ void KeepPerformances() {
       // clear primary tasks over it. If an upper-body clip ended while walking/seated, clear only the secondary task.
       const bool stop_ped = !hard_busy && !scene && (lease.perf_upper || !moving_or_seated);
       // From the performance into its stand (KeepStanding), without a frame of the game's own between them.
-      const StandingWay* way = stop_ped && !lease.perf_upper && !lease.perf.path.empty() && item->marked
-                                   ? StandingWayOf(*item, lease, actor.ped) : nullptr;
-      const bool stands_on = way && StandingReady(*way);
+      const bool stands_next = stop_ped && !lease.perf_upper && !lease.perf.path.empty() && (item->marked || lease.perched);
+      const StandingWay* way = stands_next && !under && !lease.perched ? StandingWayOf(*item, lease, actor.ped) : nullptr;
+      const bool stands_on = stands_next && (under ? UnderneathReady(*under) : way && StandingReady(*way));
       if (stands_on) lease.loose = lease.landing = false;
       if (stands_on && lease.perf_goes) {
         // Where the clip has left them, not a move from the mark they had: KeepStanding brings them over from where they are.
@@ -6432,7 +6453,8 @@ void KeepPerformances() {
       if (hard_busy) lease.perf_hand.clear();
       continue;
     }
-    const bool upper_body = !perch_pose && ((clip && clip->upper_body) || moving_or_seated);
+    // One tried by hand is seen as it will be once it is on the track.
+    const bool upper_body = (clip && clip->upper_body) || moving_or_seated || (by_hand && under && GesturesGoOver(*item) && PlaysOver(path));
     const bool plays_on = runs && clip && !clip->hold && !clip->reverse;
     // A turn to the front ends in exactly the pose where the turn to the back begins.
     bool loops = clip ? RepeatPerformance(*one, *clip, fps) : one->loops;
@@ -6453,7 +6475,7 @@ void KeepPerformances() {
     // What the game is to play now.
     PerformanceTell want;
     want.path = pose == WeaponMove::Skyward ? path : one->path;
-    want.clip_start = clip ? clip->start : perch_pose ? kPerchPoseStart : -1;
+    want.clip_start = clip ? clip->start : -1;
     want.world_ms = world_ms;
     const Standing stands = StandingOf(*item);
     std::memcpy(want.place, stands.place, sizeof(want.place));
@@ -6479,9 +6501,6 @@ void KeepPerformances() {
       const bool moves = plays_on && (turn_phase >= 0 || !PerformanceOver(*clip, frame, fps, one->seconds, loops));
       want.phase = turn_phase >= 0 ? turn_phase : PerformancePhase(*clip, frame, fps, one->seconds, loops);
       want.rate = moves ? speed / per_film : 0.0f;
-    } else if (perch_pose) {
-      want.phase = 0;
-      want.rate = 1.0f;
     } else {
       // By hand: once from its start at the world's pace (a loop for its length), then it is over. Asked for again
       // (StagePlayClip leaves perf_hand_ms below 0), it starts again.
@@ -6495,7 +6514,7 @@ void KeepPerformances() {
       want.phase = std::min(0.999, played / one->seconds);
       want.rate = 1.0f;
     }
-    if (pose == WeaponMove::Skyward && !perch_pose) {
+    if (pose == WeaponMove::Skyward) {
       // Hold the peak of the one-handed raise. Face the lens horizontally, independent of its elevation.
       const auto camera = fly::Get();
       if (camera.flying) FacingStep(want.place, camera.position, &want.heading);
@@ -6522,7 +6541,7 @@ void KeepPerformances() {
       const bool grounded = GroundUnder(want.place, actor.ped, &ground) && std::fabs(ground - want.place[1]) < kOffTheGround;
       lease.perf_feet = grounded ? ground : want.place[1];
     }
-    if (!by_hand && !perch_pose && !tell)
+    if (!by_hand && !tell)
       tell = TellAgain(lease.perf, want, one->seconds, loops, want.rate == 0 ? 0.001f : g_step.on && g_step.stands ? kPictureTolerance : kPerformanceTolerance);
     if (by_hand && !upper_body && !tell) {
       for (int i = 0; i < 3; ++i) tell = tell || std::fabs(lease.perf.place[i] - want.place[i]) > 0.001f;
@@ -6530,7 +6549,9 @@ void KeepPerformances() {
     }
     // The game dropped it (something cleared the ped's tasks): told again, once the world has run a while since the tell.
     const int expected_task = upper_body ? clip_player::kScriptedAnimSecondaryTask : kScriptedAnimTask;
-    if (!tell && world_ms - lease.perf_world_ms >= kPerformanceGoneMs &&
+    // (It keeps one record a ped: with something told underneath since, that one's. KeepStanding watches it then.)
+    const bool on_record = !upper_body || lease.stand.path.empty() || lease.stand_world_ms < lease.perf_world_ms;
+    if (!tell && on_record && world_ms - lease.perf_world_ms >= kPerformanceGoneMs &&
         natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(expected_task).B(false)).Int() == kTaskGone) {
       log::Line("performance: actor %d's \"%s\" was gone: told again", item_id, want.path.c_str());
       tell = true;
@@ -6542,7 +6563,7 @@ void KeepPerformances() {
     if (carry) lease.perf_feet = clip_feet;
     if (mode_changed) {
       if (lease.perf_upper) performances::StopUpperBody(actor.ped);
-      else if (!moving_or_seated) performances::Stop(actor.ped);
+      else if (!moving_or_seated && !under) performances::Stop(actor.ped);   // else KeepStanding puts that in its place
     }
     const bool fresh = changed || restart;
     performances::Play play;
@@ -6550,8 +6571,8 @@ void KeepPerformances() {
     play.rate = want.rate;
     // Into a clip that begins as the film plays it, or by hand: blended from what the actor did. Anything else (the
     // playhead moved, a moment held, a correction) at once.
-    play.blend_in = fresh && (want.rate != 0) && !perch_pose && (by_hand || want.phase * one->seconds < 0.25) ? ClipBlendFor(one->seconds)
-                                                                                                          : kPerformanceCut;
+    play.blend_in = fresh && (want.rate != 0) && (by_hand || want.phase * one->seconds < 0.25) ? ClipBlendFor(one->seconds)
+                                                                                               : kPerformanceCut;
     std::memcpy(play.feet, want.place, sizeof(play.feet));
     if (!upper_body && !lease.perched) play.feet[1] = lease.perf_feet;
     play.feet_below = actor.feet_below;
@@ -6565,7 +6586,7 @@ void KeepPerformances() {
     }
     // Else held on its last moment (performances::Start). So is one that goes somewhere: the game would begin its next round
     // back where this one began, and a moment before or after the film does. It is told each round anew.
-    play.loops = perch_pose || (loops && !carry);
+    play.loops = loops && !carry;
     play.upper_body = upper_body;
     std::string why;
     if (!performances::Start(actor.ped, *one, play, &why)) {
@@ -6589,7 +6610,7 @@ void KeepPerformances() {
     lease.perf_world_ms = world_ms;
     // While the world stands, it runs long enough for the moment to be drawn. Not between two samples of a video's frame,
     // where it stands for a moment of a film that runs: everyone else would be left that much ahead.
-    if ((want.rate == 0 || by_hand || perch_pose) && !runs) RunTheWorldFor(kPerformancePoseSeconds, "a performance's moment is posed");
+    if ((want.rate == 0 || by_hand) && !runs) RunTheWorldFor(kPerformancePoseSeconds, "a performance's moment is posed");
   }
 }
 
@@ -6663,11 +6684,64 @@ void KeepFaces() {
   }
 }
 
+// The actors posed by hand: each joint turned as the film has it at its time (core/pose_track.h), over whatever the game
+// plays on the body. A joint no list knows is a bone of the skeleton by its own name.
+void KeepPoses() {
+  const double frame = g_doc->scene_time();
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (!item || item->pose.empty() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    std::vector<poser::Bone> bones;
+    for (const PoseTrack& track : item->pose) {
+      float turn[3], move[3];
+      if (!PoseAt(track, frame, turn, move)) continue;
+      const int joint = PoseJointOf(track.joint);
+      const char* const* names = joint >= 0 ? PoseJoints()[static_cast<size_t>(joint)].bones : nullptr;
+      int count = names ? 0 : 1;
+      while (names && count < 4 && names[count]) ++count;
+      for (float& v : turn) v /= static_cast<float>(count);
+      for (int i = 0; i < count; ++i) {
+        poser::Bone bone;
+        bone.name = names ? names[i] : track.joint;
+        bone.turn = QuatOfTurn(turn);
+        if (i == 0) std::copy(move, move + 3, bone.move);
+        bones.push_back(std::move(bone));
+      }
+    }
+    bool changed = false;
+    std::string why;
+    if (!poser::Put(actor.ped, bones, &changed, &why)) {
+      if (lease.pose_refused != why) log::Line("pose: actor %d: %s", item_id, why.c_str());
+      lease.pose_refused = why;
+      continue;
+    }
+    lease.pose_refused.clear();
+    if (changed) RunTheWorldFor(kPerformancePoseSeconds, "an actor is posed");
+  }
+  if (poser::Tick(frame)) RunTheWorldFor(kPerformancePoseSeconds, "a pose is given back");
+  for (auto it = g_seen_joints.begin(); it != g_seen_joints.end();) {
+    if (GetTickCount() - it->second.asked >= kJointsAsked) {
+      it = g_seen_joints.erase(it);
+      continue;
+    }
+    const auto lease = g_leases.find(it->first);
+    actors::Actor actor;
+    it->second.there = lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there &&
+                       poser::Stand(actor.ped, &it->second.body);
+    ++it;
+  }
+}
+
 // Whether something of the film has an actor's body now, so that it does not only stand.
 bool HasSomethingToDo(const Item& item, const Lease& lease) {
-  if (lease.at_store || lease.put_away || lease.dead || lease.aiming() || lease.weapon_told || lease.climbing || lease.perched) return true;
-  if (lease.weapon_hand != WeaponMove::None || lease.weapon_move != WeaponMove::None) return true;
-  if (lease.ride != Lease::Ride::None || !lease.act.empty() || lease.act_ending) return true;
+  if (lease.at_store || lease.put_away || lease.dead || lease.aiming() || lease.weapon_told || lease.climbing) return true;
+  if (lease.ride != Lease::Ride::None) return true;
+  // On a vehicle nobody aims or acts (KeepAims, KeepActs): what they do underneath goes on.
+  if (!lease.perched && (lease.weapon_hand != WeaponMove::None || lease.weapon_move != WeaponMove::None || !lease.act.empty() ||
+                         lease.act_ending)) {
+    return true;
+  }
   if (lease.scene_told || lease.scene_hand || lease.scene_leaving || lease.scene_seated) return true;
   // (A performance of the upper body alone goes on over the standing.)
   if (!lease.perf_hand.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) return true;
@@ -6682,7 +6756,8 @@ void PutBeside(const natives::Entity& ped, const PerformanceTell& on, float heig
   game::Face(ped, on.heading + off[3] * share);
 }
 
-// Last of the people's keepers: everyone the others leave standing stands by the film's time (core/standing.h).
+// Last of the people's keepers: everyone the others leave standing stands by the film's time (core/standing.h), or does what the
+// film has them do underneath their clips (core/underneath.h). It goes on under a performance of the upper body.
 void KeepStanding() {
   const int fps = std::max(1, g_doc->film().fps);
   const double frame = g_doc->scene_time();
@@ -6697,8 +6772,15 @@ void KeepStanding() {
       lease.sex = -2;
       continue;
     }
-    const StandingWay* way = StandingWayOf(*item, lease, actor.ped);
-    const bool ready = way && StandingReady(*way);
+    // In the middle of a walk, played or looked at, nobody leans or sits.
+    bool in_walk = false;
+    if (!lease.perched && !item->walks.empty()) {
+      const WalkRestart restart = RestartNow(*item);
+      in_walk = WalkAt(WalkBlocksOf(*item, fps, MeasuredGaits(), &restart), frame) >= 0;
+    }
+    const GamePerformance* under = in_walk ? nullptr : UnderneathNow(*item, lease);
+    const StandingWay* way = under || lease.perched ? nullptr : StandingWayOf(*item, lease, actor.ped);
+    const bool ready = under ? UnderneathReady(*under) : way && StandingReady(*way);
     if (HasSomethingToDo(*item, lease)) {   // whoever has it told the game so: there is nothing to end
       lease.stand = PerformanceTell{};
       lease.stand_waits = lease.perf.path.empty() || lease.perf_upper;   // a whole body's performance hands over by itself
@@ -6707,12 +6789,8 @@ void KeepStanding() {
     // Cleared and told in the same frame, the game drops the tell: it stands from the next one.
     if (std::exchange(lease.stand_waits, false)) continue;
     // On a walk the game does not walk it (KeepWalks): it is moved along the walk's plan, step by step.
-    bool on_its_way = false;
-    if (runs && !item->walks.empty()) {
-      const WalkRestart restart = RestartNow(*item);
-      on_its_way = WalkAt(WalkBlocksOf(*item, fps, MeasuredGaits(), &restart), frame) >= 0;
-    }
-    if (!way || !item->marked || on_its_way) {
+    const bool on_its_way = runs && in_walk;
+    if ((!way && !under) || (!item->marked && !lease.perched) || on_its_way) {
       if (lease.stand.path.empty()) continue;
       natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
       lease.stand = PerformanceTell{};
@@ -6720,27 +6798,33 @@ void KeepStanding() {
       continue;
     }
     // Put somewhere in the next step, or come to the end of a walk and still brought to its place (LandThem).
-    if (!ready || !lease.placed || actor.going || lease.landing || (lease.loose && lease.landed_for < kLandsWithin)) continue;
+    if (!ready) continue;
+    if (!lease.perched && (!lease.placed || actor.going || lease.landing || (lease.loose && lease.landed_for < kLandsWithin))) continue;
     const bool fresh = lease.stand.path.empty();
     // What stands with the moment the film was stopped at stands as it is.
     if (!fresh && g_held.holding() && g_world_stood) continue;
-    const StandingMoment moment = StandingAt(*way, item_id, frame / fps);
-    if (!moment.clip) continue;
-    const GamePerformance& one = StandingPerformance(*moment.clip);
+    const StandingMoment moment = way ? StandingAt(*way, item_id, frame / fps) : StandingMoment{};
+    if (!under && !moment.clip) continue;
+    const GamePerformance& one = under ? *under : StandingPerformance(*moment.clip);
     PerformanceTell want;
     want.path = one.path;
     want.clip_start = kStandingStart;
-    want.phase = moment.phase;
+    want.phase = under ? UnderneathPhase(*item, frame / fps, one.seconds) : moment.phase;
     want.rate = runs ? 1.0f / per_film : 0.0f;
     want.world_ms = world_ms;
     const Standing stands = StandingOf(*item);
     std::memcpy(want.place, stands.place, sizeof(want.place));
     want.heading = stands.heading;
-    const bool put = !fresh && lease.stand_puts != actor.puts;
+    if (lease.perched && !fresh) {   // played where they are on the vehicle: their mark or a walk moving changes nothing
+      std::memcpy(want.place, lease.stand.place, sizeof(want.place));
+      want.heading = lease.stand.heading;
+    }
+    const bool put = !fresh && !lease.perched && lease.stand_puts != actor.puts;
     bool tell = fresh || put || TellAgain(lease.stand, want, one.seconds, true,
                                           want.rate == 0 ? 0.001f : g_step.on && g_step.stands ? kPictureTolerance : kPerformanceTolerance);
-    // (Under a performance of the upper body the game says of its one script task what became of that one.)
-    if (!tell && lease.perf.path.empty() && world_ms - lease.stand_world_ms >= kPerformanceGoneMs &&
+    // (Under a performance of the upper body the game says of its one script task what became of the one told last.)
+    const bool on_record = lease.perf.path.empty() || lease.stand_world_ms >= lease.perf_world_ms;
+    if (!tell && on_record && world_ms - lease.stand_world_ms >= kPerformanceGoneMs &&
         natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(kScriptedAnimTask).B(false)).Int() == kTaskGone) {
       log::Line("standing: actor %d's clip was gone: told again", item_id);
       tell = true;
@@ -6764,22 +6848,26 @@ void KeepStanding() {
     play.feet_below = actor.feet_below;
     play.heading = want.heading;
     play.loops = true;
-    play.held = true;
+    play.held = !lease.perched;   // who is fastened to a vehicle goes where that goes
     // On the ground: anchored on its mark at each going over, the whole body jumped by the 1 to 3 cm between the two
     // (2026-12-22).
     play.where_it_is = true;
-    if (fresh || put || !lease.stand_on_ground) {
+    if (!lease.perched && (fresh || put || !lease.stand_on_ground)) {
       float ground = want.place[1];
       lease.stand_on_ground = GroundUnder(want.place, actor.ped, &ground);
       lease.stand_height = ground + actor.feet_below;
     }
     // Read first: told another clip, the game puts it back where the last one was anchored.
     float at[3] = {}, facing = 0;
-    const bool seen = game::Where(actor.ped, at, &facing);
+    const bool seen = !lease.perched && game::Where(actor.ped, at, &facing);
     std::string why;
     if (!performances::Start(actor.ped, one, play, &why)) {
       log::Line("standing: actor %d: \"%s\" was not played: %s", item_id, one.dict.c_str(), why.c_str());
       continue;
+    }
+    if (under && fresh) {
+      log::Pass("underneath: actor %d plays \"%s\" (%s/%s) from %.3f at rate %.2f", item_id, want.path.c_str(), one.dict.c_str(),
+                one.clip.c_str(), want.phase, static_cast<double>(want.rate));
     }
     lease.stand = want;
     lease.stand_world_ms = world_ms;
@@ -12935,6 +13023,7 @@ bool AddSceneClip(int item, int start, int frames, const std::string& words, std
     clip.start = start;
     clip.length = frames;
     clip.label = performance ? performance->path : scene ? scene->path : WeaponMovePath(move);
+    clip.upper_body = GesturesGoOver(*edit) && PlaysOver(clip.label);
     edit->clips.push_back(clip);
     std::sort(edit->clips.begin(), edit->clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
   }
@@ -13500,6 +13589,39 @@ bool PerchActorBy(int actor, int vehicle, const std::string& spot, std::string* 
   if (!PerchActor(g_doc.get(), actor, vehicle, spot)) {
     *error = vehicle == 0 ? "it is on no vehicle" : "it is on that spot already";
     return false;
+  }
+  return true;
+}
+
+bool UnderBy(int actor, const std::string& path, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  if (!ActorItem(actor)) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  if (!path.empty() && !performances::Find(path)) {
+    *error = "no performance \"" + path + "\"";
+    return false;
+  }
+  if (!PutUnderneath(g_doc.get(), actor, path)) {
+    *error = path.empty() ? "nothing is under its track" : "it is under its track already";
+    return false;
+  }
+  return true;
+}
+
+bool ClipOverBy(int actor, int start, bool upper_body, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  const Item* item = ActorItem(actor);
+  const auto starts = [&](const Clip& clip) { return clip.start == start; };
+  if (!item || std::none_of(item->clips.begin(), item->clips.end(), starts)) {
+    *error = "no clip of that actor begins at frame " + std::to_string(start);
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(actor, upper_body ? "Layer performance on upper body" : "Play performance full body")) {
+    std::find_if(edit->clips.begin(), edit->clips.end(), starts)->upper_body = upper_body;
   }
   return true;
 }

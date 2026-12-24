@@ -19,6 +19,7 @@
 #include "core/timecode.h"
 #include "core/vehicle_cue.h"
 #include "core/trim.h"
+#include "core/underneath.h"
 #include "core/walk_plan.h"
 #include "core/window_frame.h"
 #include "imgui_internal.h"
@@ -1007,13 +1008,12 @@ void DirectorUi::AddClip(int item_id, const StageCue& cue, int start) {
   clip.length = std::max(1, static_cast<int>(std::lround((cue.seconds > 0 ? cue.seconds : 2.0f) * static_cast<float>(fps))));
   clip.label = cue.name;
   clip.to_end = cue.to_end;
+  clip.upper_body = GesturesGoOver(*actor) && PlaysOver(clip.label);   // over what they do underneath
   // Tried on a copy first: an undo step is made only when it finds room.
   std::vector<Clip> clips = actor->clips;
   const int index = PlaceClip(&clips, clip, doc_->shot().length);
   if (index < 0) {
-    Notify(start >= 0 ? "There is no room on " + actor->name + "'s track there. Let it go in a gap, or make the film longer."
-                      : "There is no room on " + actor->name + "'s track at the playhead. Move the playhead, or make the film longer.",
-           2);
+    Notify(NoRoomFor(*actor, clip.label, clip.start), 2);
     return;
   }
   const std::string name = actor->name;
@@ -1804,7 +1804,9 @@ void DirectorUi::DrawActorsInPicture() {
   if (placing_ && picking_light_) EndPickingLight();
   if (placing_ && placing_vehicle_) EndPlacingVehicle(true);
   // lights_ui.cpp: the level's lights while one is picked, and the one the Light page shows.
-  const bool lights_took = !placing_ && !following_ && LightsInPicture(list, view, aspect, hovered, flying);
+  // pose_ui.cpp: the joints of the shown actor before anything under them.
+  const bool lights_took = !placing_ && !following_ && (PoseInPicture(list, view, aspect, hovered, flying) ||
+                                                        LightsInPicture(list, view, aspect, hovered, flying));
   if (lights_took) click_taken = true;
   // vehicles_ui.cpp: the film's vehicles, a new one carried by the pointer, and their drags. An actor
   // under the pointer keeps the click, and so does a point of a walk (WalkInput, below).

@@ -2987,6 +2987,68 @@ def test_a_city_actors_weapon() -> None:
           named(long_list, "weapon-item:8:0")[2] > 0 and (last[2] <= last[0] or last[3] <= float(SIZE.split("x")[1]) + 1))
 
 
+def test_posing_an_actor_by_hand() -> None:
+    # Joints dragged in the picture and turned on the Actor page (core/pose_track.h, src/ui/pose_ui.cpp).
+    state = "actor-pose"
+    start = lab("wait; wait", state=state)
+    dot = lambda result, joint: named(result, "pose-dot:" + joint)
+    pose = lambda result: (actors(result)[0] if actors(result) else {}).get("pose", {})
+    check("the actor's joints show in the picture", all(dot(start, j)[2] > dot(start, j)[0] for j in ("head", "l-hand", "r-hand", "l-foot", "hips")))
+    x, y = centre(dot(start, "l-hand"))
+    click = lab(f"move {x:.0f},{y:.0f}; down; up; wait; wait", state=state)
+    check("a click on a joint only chooses it", pose(click) == {} and (dot(click, "l-hand")[2] - dot(click, "l-hand")[0]) > (dot(start, "l-hand")[2] - dot(start, "l-hand")[0]))
+    drag = f"move {x:.0f},{y:.0f}; down; move {x + 10:.0f},{y - 20:.0f}; wait; move {x + 14:.0f},{y - 40:.0f}; wait; wait; up; wait"
+    moved = lab(drag, state=state)
+    check("a hand dragged takes its arm along", set(pose(moved)) == {"l-arm", "l-forearm"})
+    check("and is where the pointer let it go", screen_apart(centre(dot(moved, "l-hand")), (x + 14, y - 40)) < 3)
+    check("the shoulder stays", screen_apart(centre(dot(moved, "l-arm")), centre(dot(start, "l-arm"))) < 1)
+    check("all of it is one step of undo", pose(lab(f"{drag}; run undo; wait", state=state)) == {})
+    # The first key is a pose for the whole film: changed at another frame it stays one key, until the pose is keyed there.
+    later = lab(f"{drag}; seek 60; wait; {drag.replace(f'{x:.0f},{y:.0f}', f'{x + 14:.0f},{y - 40:.0f}', 1)}", state=state)
+    check("one key stands for the whole film", all(len(keys) == 1 for keys in pose(later).values()) and pose(later))
+    # The rest of the Pose section is further down the page.
+    reach = f"move {middle_of(named(start, 'weapon'))}; wheel -12; wait; wait"
+    lower = lab(f"{drag}; {reach}", state=state)
+    keyed = lab(f"{drag}; seek 60; wait; {reach}; move {middle_of(named(lower, 'pose:key'))}; down; up; wait; wait", state=state)
+    check("the diamond before Whole pose keys every turned joint at the playhead", all([key[0] for key in keys] == [60, 240] for keys in pose(keyed).values()) and pose(keyed))
+    reset = lab(f"{drag}; {reach}; move {middle_of(named(lower, 'pose:reset'))}; down; up; wait", state=state)
+    check("Reset takes the pose off", pose(reset) == {})
+    plain = lab("wait; wait", state="actor-mark")
+    check("a game that poses nobody has none of it", dot(plain, "l-hand")[2] <= dot(plain, "l-hand")[0] and named(plain, "pose-joint")[2] <= named(plain, "pose-joint")[0])
+
+
+def test_what_goes_underneath() -> None:
+    # What an actor does under a track full of gestures (core/underneath.h, src/ui/underneath_ui.cpp).
+    state = "actor-under"
+    lean = "Performances/Sitting and leaning/Lean back on a wall (Man)"
+    first = lambda result: actors(result)[0] if actors(result) else {}
+    start = lab("wait; wait", state=state)
+    row = named(start, "under-row:" + str(first(start).get("id")))
+    check("nobody has the lane before there is something on it", row[2] <= row[0])
+    # The first gesture picked: its Put underneath on the Actor page.
+    who = str(first(start).get("id"))
+    x, y = centre(named(start, "track:" + who))
+    track = named(start, "track:" + who)
+    pick = f"move {track[2] + 200:.0f},{y:.0f}; down; up; wait; wait; wait"
+    picked = lab(pick, state=state)
+    button = named(picked, "clip-put-under")
+    check("a performance on the track has Put underneath", button[2] > button[0])
+    put = f"{pick}; move {middle_of(button)}; down; up; wait; wait"
+    under = lab(put, state=state)
+    him = first(under)
+    check("it goes underneath, off the track, and what is left goes over it",
+          him.get("under", "").endswith("Make a point, angry, in front (Man) 1") and [c["over"] for c in him.get("clips", [])] == [True])
+    lane = named(under, "under-row:" + who)
+    bar = named(under, "under:" + who)
+    check("its lane is right under the track, with a bar", bar[2] > bar[0] and lane[1] >= track[3] - 1)
+    check("in one step of undo", (lambda one: one.get("under") == "" and len(one.get("clips", [])) == 2)(first(lab(f"{put}; run undo; wait", state=state))))
+    menu = f"{put}; move {middle_of(bar)}; rdown; rup; wait; wait"
+    asked = lab(menu, state=state)
+    off = named(asked, "under-menu:off")
+    check("a right click on it offers to take it away", off[2] > off[0])
+    check("and does", first(lab(f"{menu}; move {middle_of(off)}; down; up; wait; wait", state=state)).get("under") == "")
+
+
 def test_a_city_actor_in_a_seat() -> None:
     # An actor sits on a seat of one of the film's
     # vehicles (core/ride.h): the Actor page's Seat row, in a game that seats people. "actor-city-seat": two
@@ -3495,7 +3557,7 @@ def main() -> int:
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
-             test_customising_a_vehicle, test_dressing_a_c_actor, test_the_card_of_a_still]
+             test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

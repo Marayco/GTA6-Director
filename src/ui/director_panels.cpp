@@ -4072,6 +4072,7 @@ void DirectorUi::DrawTimeline() {
       if (!death_row && gait && open) GaitKeyRow(rows, item, area.x, header, area.w, row, lane_x, lane_w, length);
     };
     actor_row(false);
+    UnderneathRow(rows, item.id, area.x, header, area.w, row, lane_x, lane_w, length);
     if (has_death && open) actor_row(true);
     if (open && !item.faces.empty()) FaceKeyRow(rows, item.id, area.x, header, area.w, row, lane_x, lane_w, length);
   }

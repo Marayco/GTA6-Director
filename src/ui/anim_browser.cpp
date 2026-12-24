@@ -833,13 +833,24 @@ void DirectorUi::DrawChosenClip(ImVec2 min, ImVec2 max) {
   const Item* actor = BrowserActor(&soldier);
   const bool playable = browser_chosen_.loaded && soldier != 0;
   const std::string who = actor ? actor->name : std::string("the actor");
-  // Two buttons at the right: on his track at the playhead, and played on him now.
+  // At the right: under his track for the whole film (a performance), on it at the playhead, and played on him now.
   const float button = px(32);
   const ImVec2 play_at(max.x - button, min.y + px(6));
   const ImVec2 add_at(play_at.x - button - px(6), play_at.y);
   if (IconButton("##clip-to-timeline", Icon::Plus, add_at, button,
                  actor ? "Put it on " + who + "'s track at the playhead: it plays when the film does" : "Add an actor first", {})) {
     PutClipOnTimeline(browser_chosen_);
+  }
+  float buttons_from = add_at.x;
+  if (IsPerformancePath(browser_chosen_.name)) {
+    buttons_from -= button + px(6);
+    if (IconButton("##clip-under", Icon::PanelBottom, ImVec2(buttons_from, add_at.y), button,
+                   actor ? "Play it under " + who + "'s track for the whole film: the clips on the track go over it, on the upper body"
+                         : "Add an actor first",
+                   {})) {
+      PutUnder(actor ? actor->id : 0, browser_chosen_.name);
+    }
+    NoteBox("clip-under");
   }
   const int first = list->VtxBuffer.Size;
   if (IconButton("##clip-play", Icon::Play, play_at, button,
