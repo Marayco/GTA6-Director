@@ -26,6 +26,7 @@ struct VideoOptions {
   bool hardware = true;
   uint32_t keyframe_every = 0;    // frames from one whole picture to the next (an editor scrubs by them); 0: the encoder's own
   bool audio = false;
+  int card_fails_at = -1;         // for the tests: the card's encoder is tried whatever became of it before, and gives up at this frame
 };
 
 class VideoWriter {
@@ -37,6 +38,9 @@ class VideoWriter {
 
   // Starts a file. The encoder takes even sizes only: an odd width or height loses its last
   // column or row. Open, Write and Close are called on one thread.
+  // The card's encoder may take the picture's form and then give up at a frame (no video memory left, a recorder has
+  // it). At the first frame the file is started again with the processor's; later than that the video ends there, and
+  // the next one is made with the processor's.
   bool Open(const std::wstring& path, uint32_t width, uint32_t height, uint32_t fps, uint32_t bits_per_second,
             std::string* error);   // on the processor
   bool Open(const std::wstring& path, uint32_t width, uint32_t height, uint32_t fps, const VideoOptions& options,

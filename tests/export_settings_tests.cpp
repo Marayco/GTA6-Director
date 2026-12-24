@@ -428,6 +428,20 @@ void TheNoteNamesTheFolderItWentTo() {
   CHECK_EQ(SavedWhere("D:\\Renders\\shot.png", "", shown), "in D:\\Renders");
 }
 
+// A full disk: the MP4's index is written last, so what there was of it opens nowhere, and its note said where to find it.
+void AFailedVideoSaysWhatIsLeft() {
+  const std::string why = "a frame could not be written (the disk is full)";
+  CHECK_EQ(FailedVideoNote(false, 0, 600, why, "Night.mp4", false), "No video: " + why + ".");
+  CHECK_EQ(FailedVideoNote(false, 40, 600, why, "Night.mp4", true),
+           "The video stopped at frame 40 of 600: " + why + ". What was written is in Night.mp4.");
+  CHECK_EQ(FailedVideoNote(false, 40, 600, why, "Night.mp4", false),
+           "The video stopped at frame 40 of 600: " + why + ". The file would not play, so it was not kept.");
+  // Pictures are whole each by itself, whatever became of the list beside them.
+  CHECK_EQ(FailedVideoNote(true, 40, 600, why, "Night", false),
+           "The frames stopped at frame 40 of 600: " + why + ". What was written is in Night.");
+  CHECK_EQ(FailedVideoNote(false, 40, 600, why, "", true), "The video stopped at frame 40 of 600: " + why + ".");   // a queue's
+}
+
 void MultiPassOptionsAndPaths() {
   ExportSettings settings;
   std::string error;
@@ -568,6 +582,7 @@ int main() {
   DeliveryDimensionsAndRate();
   FramesOfSeveralAndMotionBlur();
   TheNoteNamesTheFolderItWentTo();
+  AFailedVideoSaysWhatIsLeft();
   TheBandOnTheTimeline();
   TheDefaultIsTheCamerasPath();
   TheStretchIsChosen();

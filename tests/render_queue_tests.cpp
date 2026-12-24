@@ -1,9 +1,11 @@
 #include "core/render_queue.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 #include "check.h"
 
@@ -224,6 +226,36 @@ void AVideoMadeAgainKeepsTheOneBefore() {
   fs::remove_all(folder);
 }
 
+// A virus scan, the search index or a sync client holds a new file for a moment: the whole video was then taken for a
+// failure, deleted and made again.
+void AVideoHeldForAMomentIsWaitedFor() {
+  const fs::path folder = fs::temp_directory_path() / "gta6d render queue held test";
+  fs::remove_all(folder);
+  fs::create_directories(folder);
+  const fs::path made = folder / "Scene 1 (being made).mp4", target = folder / "Scene 1.mp4";
+  std::string placed, error;
+  Write(target, "before");
+  Write(made, "whole");
+  {
+    std::ifstream held(made, std::ios::binary);
+    std::thread scan([&held] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      held.close();
+    });
+    CHECK(PutRendered(made.u8string(), target.u8string(), "now", &placed, &error, 20.0));
+    scan.join();
+  }
+  CHECK(placed == target.u8string() && error.empty() && Read(target) == "whole" && !fs::exists(made));
+  // Held for longer than that: it stays where it was written, whole, and it is said where. The one before keeps its place.
+  Write(made, "again");
+  {
+    std::ifstream held(made, std::ios::binary);
+    CHECK(PutRendered(made.u8string(), target.u8string(), "later", &placed, &error, 0.3));
+  }
+  CHECK(placed == made.u8string() && !error.empty() && Read(made) == "again" && Read(target) == "whole");
+  fs::remove_all(folder);
+}
+
 }  // namespace
 
 int main() {
@@ -236,5 +268,6 @@ int main() {
   TheStretchIsTheScenesOwn();
   TheLaterOfTheFileAndTheQueuedOneCounts();
   AVideoMadeAgainKeepsTheOneBefore();
+  AVideoHeldForAMomentIsWaitedFor();
   return test::Finish("render_queue_tests");
 }

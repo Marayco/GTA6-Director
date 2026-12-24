@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <thread>
 
 #include "core/file_names.h"
 #include "core/json.h"
@@ -281,7 +283,7 @@ std::string RenderQueueSummary(const RenderQueue& queue) {
 }
 
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error) {
+                 std::string* error, double patience) {
   namespace fs = std::filesystem;
   std::error_code code;
   const fs::path from = fs::u8path(made);
@@ -294,6 +296,7 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
   // Frames are in a folder, whose name has no extension to tell from the rest of it.
   const bool folder = fs::is_directory(from, code);
   const std::string name = folder ? to.filename().u8string() : stem, tail = folder ? std::string() : extension;
+  fs::path aside;
   if (fs::exists(to, code)) {
     const fs::path earlier = to.parent_path() / "Earlier versions";
     fs::create_directories(earlier, code);
@@ -301,13 +304,22 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
     for (int n = 2; fs::exists(kept, code) && n < 100; ++n) kept = earlier / fs::u8path(name + " " + stamp + " " + std::to_string(n) + tail);
     code.clear();
     fs::rename(to, kept, code);
+    if (!code) aside = kept;
     for (int n = 2; code && fs::exists(to) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
   }
-  code.clear();
-  fs::rename(from, to, code);
+  using Clock = std::chrono::steady_clock;
+  const auto until = Clock::now() + std::chrono::duration<double>(patience);
+  for (;;) {
+    code.clear();
+    fs::rename(from, to, code);
+    if (!code || Clock::now() >= until) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
   if (code) {
-    *error = "the finished video could not be moved to its place (" + code.message() + ")";
-    return false;
+    *error = "it could not be renamed (" + code.message() + ")";
+    if (!aside.empty()) fs::rename(aside, to, code);   // the one before stays where whatever uses it looks for it
+    *placed = made;
+    return true;
   }
   *placed = to.u8string();
   return true;

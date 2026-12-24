@@ -671,4 +671,13 @@ std::string SavedWhere(const std::string& path, const std::string& folder, const
   return "in " + parent;
 }
 
+std::string FailedVideoNote(bool png, int written, int frames, const std::string& why, const std::string& file, bool finished) {
+  if (written <= 0) return "No video: " + why + ".";
+  std::string note = std::string(png ? "The frames" : "The video") + " stopped at frame " + std::to_string(written) + " of " +
+                     std::to_string(frames) + ": " + why + ".";
+  if (file.empty()) return note;
+  if (!png && !finished) return note + " The file would not play, so it was not kept.";
+  return note + " What was written is in " + file + ".";
+}
+
 }  // namespace gta6d

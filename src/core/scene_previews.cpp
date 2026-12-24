@@ -5,6 +5,8 @@
 #include <fstream>
 #include <iterator>
 
+#include "core/guarded_work.h"
+
 namespace gta6d {
 namespace {
 
@@ -88,7 +90,8 @@ void ScenePreviews::Remove(const std::string& film) {
 void ScenePreviews::Do(std::function<void()> work) {
   if (stopping_) return;
   work_.push_back(std::move(work));
-  if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+  // No thread to be had: the work waits, and the next one asked for tries again.
+  if (!thread_.joinable()) RunWork([this] { thread_ = std::thread([this] { Run(); }); });
   wake_.notify_one();
 }
 
@@ -100,7 +103,7 @@ void ScenePreviews::Run() {
     const std::function<void()> work = std::move(work_.front());
     work_.pop_front();
     lock.unlock();
-    work();
+    RunWork(work);   // without the memory for it there is no preview, and no more than that
     lock.lock();
   }
 }

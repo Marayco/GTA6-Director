@@ -12,6 +12,7 @@
 #include <mfreadwrite.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -31,7 +32,13 @@ void Release(T*& object) {
   }
 }
 
+bool DiskFull(HRESULT code) {
+  return code == HRESULT_FROM_WIN32(ERROR_DISK_FULL) || code == HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL);
+}
+
 std::string Failure(const char* what, HRESULT code) {
+  if (DiskFull(code)) return "the disk is full";
+  if (code == E_OUTOFMEMORY) return "there was not enough memory";
   char text[160];
   std::snprintf(text, sizeof(text), "%s (0x%08lX)", what, static_cast<unsigned long>(code));
   return text;
@@ -39,10 +46,23 @@ std::string Failure(const char* what, HRESULT code) {
 
 uint8_t Byte(float value) { return static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, value + 0.5f))); }
 
+// Windows N and KN come without Media Foundation. Its two libraries are asked for only when something of them is first
+// called (/DELAYLOAD, scripts/build.ps1), or the plugin and the tool would not start there; and nothing of them is
+// called before they were found here. They stay loaded.
+bool MediaFoundationThere() {
+  static const bool there = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) != nullptr &&
+                            LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) != nullptr;
+  return there;
+}
+
+// The card's encoder gave up at a frame: the processor's is used from then on.
+std::atomic<bool> g_card_gave_up{false};
+
 // Media Foundation on this thread, for as long as the object lives.
 class Session {
  public:
   Session() {
+    if (!MediaFoundationThere()) return;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     com_ = SUCCEEDED(com);   // a thread that already has COM its own way keeps it
     started_ = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
@@ -52,6 +72,10 @@ class Session {
     if (com_) CoUninitialize();
   }
   bool ok() const { return started_; }
+  static const char* Problem() {
+    return MediaFoundationThere() ? "Windows' Media Foundation did not start"
+                                  : "Windows' Media Feature Pack is not installed: install it, or export PNG frames";
+  }
 
  private:
   bool com_ = false;
@@ -125,6 +149,8 @@ struct VideoWriter::Impl {
   uint32_t fps = 0;
   uint64_t frames = 0;
   bool hardware = false;
+  std::wstring path;             // the open file and how it was asked for, to start it again
+  VideoOptions options;
   std::vector<uint8_t> packed;   // a frame without the odd column, when its picture has one
   std::vector<uint8_t> nv12;
 };
@@ -165,7 +191,7 @@ bool VideoWriter::Open(const std::wstring& path, uint32_t width, uint32_t height
   }
   if (!impl_->session) impl_->session = new Session;
   if (!impl_->session->ok()) {
-    *error = "Windows' Media Foundation did not start";
+    *error = Session::Problem();
     return false;
   }
   const uint32_t bits = options.bits_per_second ? options.bits_per_second : VideoBitrate(w, h, fps, 1);
@@ -174,7 +200,7 @@ bool VideoWriter::Open(const std::wstring& path, uint32_t width, uint32_t height
   IMFSinkWriter* writer = nullptr;
   bool hardware = false;
   for (const bool try_hardware : {true, false}) {
-    if (try_hardware && !options.hardware) continue;
+    if (try_hardware && (!options.hardware || (g_card_gave_up.load() && options.card_fails_at < 0))) continue;
     IMFAttributes* attributes = nullptr;
     IMFAttributes* encoding = nullptr;
     IMFMediaType* out = nullptr;
@@ -240,6 +266,8 @@ bool VideoWriter::Open(const std::wstring& path, uint32_t width, uint32_t height
   impl_->height = h;
   impl_->fps = fps;
   impl_->frames = 0;
+  impl_->path = path;
+  impl_->options = options;
   return true;
 }
 
@@ -261,6 +289,7 @@ bool VideoWriter::Write(const uint8_t* rgb, uint32_t stride_width, std::string* 
   RgbToNv12(picture, s.width, s.height, &s.nv12);
   IMFMediaBuffer* buffer = nullptr;
   IMFSample* sample = nullptr;
+  bool at_the_encoder = false;
   const DWORD size = static_cast<DWORD>(s.nv12.size());
   HRESULT hr = MFCreateMemoryBuffer(size, &buffer);
   if (SUCCEEDED(hr)) {
@@ -280,10 +309,26 @@ bool VideoWriter::Write(const uint8_t* rgb, uint32_t stride_width, std::string* 
     const LONGLONG next = static_cast<LONGLONG>((s.frames + 1) * 10000000ull / s.fps);
     sample->SetSampleTime(start);
     sample->SetSampleDuration(next - start);
-    hr = s.writer->WriteSample(s.stream, sample);
+    at_the_encoder = true;
+    const bool gives_up = s.hardware && s.options.card_fails_at >= 0 && s.frames == static_cast<uint64_t>(s.options.card_fails_at);
+    hr = gives_up ? E_FAIL : s.writer->WriteSample(s.stream, sample);
   }
   Release(sample);
   Release(buffer);
+  if (FAILED(hr) && at_the_encoder && s.hardware && !DiskFull(hr)) {
+    g_card_gave_up.store(true);
+    if (s.frames > 0) {
+      *error = Failure("the graphics card's encoder gave up", hr) + "; exported again, the processor does it";
+      return false;
+    }
+    // Nothing is in the file yet: it is started again with the processor's encoder, and this frame is its first.
+    Release(s.writer);
+    DeleteFileW(s.path.c_str());
+    const std::wstring path = s.path;
+    VideoOptions options = s.options;
+    options.hardware = false;
+    return Open(path, s.width, s.height, s.fps, options, error) && Write(rgb, stride_width, error);
+  }
   if (FAILED(hr)) {
     *error = Failure("a frame could not be encoded", hr);
     return false;
@@ -423,7 +468,7 @@ ptrdiff_t RowStride(IMFSourceReader* reader, size_t width, size_t height, size_t
 bool ReadVideoInfo(const std::wstring& path, VideoInfo* out, std::string* error) {
   Session session;
   if (!session.ok()) {
-    *error = "Windows' Media Foundation did not start";
+    *error = Session::Problem();
     return false;
   }
   IMFSourceReader* reader = nullptr;
@@ -456,7 +501,7 @@ bool ReadVideoFrame(const std::wstring& path, uint64_t index, uint32_t* width, u
                     std::string* error) {
   Session session;
   if (!session.ok()) {
-    *error = "Windows' Media Foundation did not start";
+    *error = Session::Problem();
     return false;
   }
   IMFSourceReader* reader = nullptr;

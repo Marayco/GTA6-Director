@@ -93,7 +93,10 @@ std::string RenderQueueSummary(const RenderQueue& queue);
 // A finished video from where it was written to where it belongs. One that is there already is not lost: it goes to
 // "Earlier versions" beside it, with `stamp` ("2026-12-22 21-55-10") after its name. When it cannot be moved (another
 // program has it open) the new one gets a number instead. `placed` is where it is now.
+// The new one may be held for a moment by whatever looks at new files (a virus scan, the search index, a sync client):
+// it is tried for `patience` seconds. Still held then, it stays where it was written, `placed` says so and `error` why.
+// False only when there is no finished video.
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error);
+                 std::string* error, double patience = 10.0);
 
 }  // namespace gta6d

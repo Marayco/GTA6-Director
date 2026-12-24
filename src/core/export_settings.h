@@ -198,4 +198,9 @@ void NarrowRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t 
 // bare name, otherwise "in " + the folder that holds it.
 std::string SavedWhere(const std::string& path, const std::string& folder, const std::string& shown);
 
+// What is said of a video that failed (`why`) after `written` of its `frames`. `finished`: what was written plays, or is
+// a folder of pictures; an MP4 that could not be finished plays nowhere and is not kept. `file`: its name, empty when it
+// is not the person's to look for (a queue's, which is made again).
+std::string FailedVideoNote(bool png, int written, int frames, const std::string& why, const std::string& file, bool finished);
+
 }  // namespace gta6d

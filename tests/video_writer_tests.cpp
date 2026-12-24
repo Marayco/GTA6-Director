@@ -242,6 +242,50 @@ void AFileWithoutFramesIsLetGoOf() {
   CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
 }
 
+// The card's encoder opens and then takes no frame (its memory is the game's, or a recorder has it). At the first frame
+// the processor's begins the file again; later that video ends, and the next one is the processor's from the start.
+void TheCardsEncoderGivesUp() {
+  const std::wstring path = TempFile(L"gta6d-video-card-gives-up.mp4");
+  const uint32_t w = 640, h = 360;
+  VideoOptions options;
+  options.bits_per_second = VideoBitrate(w, h, 30, 1);
+  std::string error;
+  {
+    DeleteFileW(path.c_str());
+    VideoWriter writer;
+    options.card_fails_at = 0;
+    CHECK(writer.Open(path, w, h, 30, options, &error));
+    bool wrote = true;
+    for (int i = 0; i < 10 && wrote; ++i) wrote = writer.Write(Picture(w, h, i).data(), w, &error);
+    CHECK(wrote);
+    if (!wrote) std::printf("  %s\n", error.c_str());
+    CHECK(!writer.hardware());
+    CHECK_EQ(writer.frames(), uint64_t{10});
+    CHECK(writer.Close(&error));
+    VideoInfo info;
+    CHECK(ReadVideoInfo(path, &info, &error));
+    CHECK_EQ(info.frames, uint64_t{10});
+  }
+  {
+    DeleteFileW(path.c_str());
+    VideoWriter writer;
+    options.card_fails_at = 2;
+    error.clear();
+    CHECK(writer.Open(path, w, h, 30, options, &error));
+    if (writer.hardware()) {   // else this computer has no such encoder
+      CHECK(writer.Write(Picture(w, h, 0).data(), w, &error) && writer.Write(Picture(w, h, 1).data(), w, &error));
+      CHECK(!writer.Write(Picture(w, h, 2).data(), w, &error) && !error.empty());
+      std::string closing;
+      writer.Close(&closing);
+      options.card_fails_at = -1;
+      DeleteFileW(path.c_str());
+      CHECK(writer.Open(path, w, h, 30, options, &error) && !writer.hardware());
+      CHECK(writer.Write(Picture(w, h, 0).data(), w, &error) && writer.Close(&error));
+    }
+  }
+  DeleteFileW(path.c_str());
+}
+
 void BadRequestsAreRefused() {
   VideoWriter writer;
   std::string error;
@@ -265,5 +309,6 @@ int main() {
   StereoAudioIsMuxed();
   AFileWithoutFramesIsLetGoOf();
   BadRequestsAreRefused();
+  TheCardsEncoderGivesUp();   // last: the card's is not tried again after it
   return test::Finish("video_writer_tests");
 }
