@@ -44,6 +44,16 @@ try {
     Check 'it has what it needs' (@($wanted | Where-Object { "$folder/$_" -notin $names }).Count -eq 0)
     Check 'it has nothing of a session' (@($names | Where-Object { $_ -match '\.(log|map|pdb|gta6film|json|png|mp4|lib|obj)$|/live/' }).Count -eq 0)
 
+    # The other one, for a mod loader's folder: no folder of its own, and the plugin is the same file.
+    $mod = $zip[0].FullName -replace '-win-x64\.zip$', '-plugin.zip'
+    Check 'the plugin for a mod loader is made too' ((Test-Path -LiteralPath $mod) -and (Test-Path -LiteralPath "$mod.sha256"))
+    [IO.Compression.ZipFile]::ExtractToDirectory($mod, (Join-Path $scratch 'loader'))
+    $modNames = @(Get-ChildItem -LiteralPath (Join-Path $scratch 'loader') -Recurse -File | ForEach-Object { $_.FullName.Substring((Join-Path $scratch 'loader').Length + 1) })
+    Check 'it writes only into plugins' (@($modNames | Where-Object { $_ -notmatch '^plugins\\gta6director(\.asi$|\\)' }).Count -eq 0)
+    $modWanted = 'plugins\gta6director.asi', 'plugins\gta6director\gta6d.exe', 'plugins\gta6director\READ ME FIRST.txt',
+      'plugins\gta6director\licences\KinHook.txt', 'plugins\gta6director\licences\Zydis.txt', 'plugins\gta6director\licences\Dear ImGui.txt'
+    Check 'it has what it needs' (@($modWanted | Where-Object { $_ -notin $modNames }).Count -eq 0)
+
     [IO.Compression.ZipFile]::ExtractToDirectory($zip[0].FullName, (Join-Path $scratch 'my games'))
     $home6 = Join-Path $scratch "my games\$folder"
     $start = Join-Path $home6 'GTA6 Director.cmd'

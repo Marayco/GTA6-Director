@@ -61,6 +61,8 @@ bool ServeClient(HANDLE pipe, const LineHandler& handler) {
   }
 }
 
+std::wstring PipeName(unsigned long pid) { return L"\\\\.\\pipe\\gta6director-" + std::to_wstring(pid); }
+
 // Who may open the pipe: the system, the administrators group, and the account this process
 // runs as; nobody else. Naming the account matters when the game was started as
 // administrator: the tools that talk to the plugin are not elevated, and the protection a
@@ -86,9 +88,13 @@ std::wstring PipeProtection() {
 
 }  // namespace
 
+bool PipeServed(unsigned long pid) {
+  // Waits a millisecond for a free instance: only a pipe that does not exist fails with "not found".
+  return WaitNamedPipeW(PipeName(pid).c_str(), 1) || GetLastError() != ERROR_FILE_NOT_FOUND;
+}
+
 bool RunPipeServer(unsigned long pid, const LineHandler& handler) {
-  wchar_t name[64];
-  swprintf_s(name, L"\\\\.\\pipe\\gta6director-%lu", pid);
+  const std::wstring name = PipeName(pid);
 
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   SECURITY_ATTRIBUTES attributes{};
@@ -105,7 +111,7 @@ bool RunPipeServer(unsigned long pid, const LineHandler& handler) {
   for (;;) {
     // FIRST_PIPE_INSTANCE: if anything else already owns this name, fail instead of joining it.
     HANDLE pipe = CreateNamedPipeW(
-        name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1u << 16,
         1u << 16, 0, descriptor ? &attributes : nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {

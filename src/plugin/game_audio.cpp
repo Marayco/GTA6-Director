@@ -9,6 +9,21 @@
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace gta6d {
+namespace {
+
+// gta6d.exe: in the tool folder next to the plugin's own (a build, the download), or, for the plugin of a mod loader,
+// in the gta6director folder beside it.
+std::filesystem::path CompanionTool() {
+  wchar_t path[32768]{};
+  GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, 32768);
+  const auto folder = std::filesystem::path(path).parent_path();
+  const auto beside = folder / L"gta6director" / L"gta6d.exe";
+  std::error_code none;
+  return std::filesystem::exists(beside, none) ? beside : folder.parent_path() / L"tool" / L"gta6d.exe";
+}
+
+}  // namespace
+
 // Windows suppresses this game's own output when loopback runs inside the game.
 // Have the companion tool record just this process tree, with no audio on disk.
 bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoes(double)>& goes,
@@ -17,9 +32,7 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoe
     *error = "Choose a shorter range for game audio";
     return false;
   }
-  wchar_t path[32768]{};
-  GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, 32768);
-  const auto exe = std::filesystem::path(path).parent_path().parent_path() / L"tool" / L"gta6d.exe";
+  const auto exe = CompanionTool();
   GUID guid{};
   wchar_t name[48]{};
   if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 48)) {

@@ -6,6 +6,10 @@
 // Unloading always happens from the worker with FreeLibraryAndExitThread, never from DllMain and
 // never from another process calling FreeLibrary, so no plugin thread is ever left running in
 // freed code.
+//
+// The same file named gta6director.asi is a plugin of a mod loader (VISE and others load every .asi in
+// their plugins folder). It is in the process before the game is, so it waits for the game first, and
+// it leaves the reference the loader holds alone.
 
 #include <windows.h>
 
@@ -103,6 +107,12 @@ void SayItStays(const std::string& what) {
   CloseHandle(file);
 }
 
+void ForgetItStayed() {
+  wchar_t path[MAX_PATH * 2]{};
+  const DWORD n = GetModuleFileNameW(g_self, path, static_cast<DWORD>(std::size(path)));
+  if (n > 0 && n < std::size(path)) DeleteFileW((std::wstring(path, n) + gta6d::protocol::kStaysSuffix).c_str());
+}
+
 // The offline loop test makes a start as slow as one with little memory free (up to 22 s, seen), in its stand-in only.
 DWORD ForeignStartDelay() {
   wchar_t value[8]{};
@@ -129,6 +139,27 @@ void StopWatchingTheWayOut() {
   }
 }
 
+// Loaded by a mod loader, which goes by the ending of the file's name.
+bool LoadedAsMod() {
+  wchar_t path[MAX_PATH * 2]{};
+  const DWORD n = GetModuleFileNameW(g_self, path, static_cast<DWORD>(std::size(path)));
+  return n >= 4 && n < std::size(path) && _wcsicmp(path + n - 4, L".asi") == 0;
+}
+
+// A mod loader starts its plugins with the program that runs the game: the game's image is mapped later, and its window
+// comes after that. A process that never gets a game (a launcher of the same name) is left waiting, at no cost.
+constexpr DWORD kGameLookMs = 500;
+constexpr DWORD kGameSettleMs = 3000;   // from the window to the first hook
+
+void WaitForTheGame() {
+  gta6d::game_image::Image image;
+  if (gta6d::game_image::Find(&image) && gta6d::game_window::Found()) return;
+  gta6d::log::Line("loaded by a mod loader: waiting for the game");
+  while (!gta6d::game_image::Find(&image)) Sleep(kGameLookMs);
+  while (!gta6d::game_window::Found()) Sleep(kGameLookMs);
+  Sleep(kGameSettleMs);
+}
+
 // How long the way out waits, at most, for the people and vehicles the game is still making (spawn::LeaveNow).
 constexpr uint32_t kLastOnesWaitMs = 4000;
 
@@ -137,7 +168,23 @@ void LearnStep(float) { gta6d::game::LearnCameraUnits(); }
 
 DWORD WINAPI Worker(LPVOID) {
   using namespace gta6d;
+  const bool as_mod = LoadedAsMod();
+  if (as_mod) {
+    // A reference of this thread's own, which it gives back at its end: the loader's stays the loader's.
+    HMODULE own = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Worker), &own);
+    ForgetItStayed();   // the file's name is the same in every game, unlike that of a copy gta6d loads
+  }
   log::Open(ModuleDirectory(g_self) + L"\\gta6director.log");
+  if (as_mod) {
+    if (!ForeignHostAllowed()) WaitForTheGame();
+    if (PipeServed(GetCurrentProcessId())) {
+      log::Line("another copy of Director is in this game already: this one stays idle");
+      log::Close();
+      SayItStays("another copy was loaded first");
+      FreeLibraryAndExitThread(g_self, 0);
+    }
+  }
   // From here an abort in the plugin's code leaves its stack in the log.
   last_words::Install();
 
@@ -159,6 +206,7 @@ DWORD WINAPI Worker(LPVOID) {
       }
       last_words::Uninstall();
       log::Close();
+      if (as_mod) SayItStays("this game build is not supported");
       FreeLibraryAndExitThread(g_self, 0);
     }
     log::Line("loaded %s in foreign host %s: probe commands only", kPluginVersion, context.exe.name.c_str());
@@ -283,6 +331,7 @@ DWORD WINAPI Worker(LPVOID) {
   log::Line(served ? "unloading on request" : "unloading: command pipe unavailable");
   last_words::Uninstall();
   log::Close();
+  if (as_mod) SayItStays("a mod loader holds it");
   FreeLibraryAndExitThread(g_self, 0);
 }
 

@@ -1,4 +1,5 @@
-# Makes the download people run without Visual Studio or Python: GTA6-Director-<version>-win-x64.zip.
+# Makes the downloads people run without Visual Studio or Python: GTA6-Director-<version>-win-x64.zip, and
+# GTA6-Director-<version>-plugin.zip for a mod loader (VISE).
 #
 #   scripts/package.ps1                     build the plugin and gta6d, then pack them
 #   scripts/package.ps1 -NoBuild            pack what is built already
@@ -9,6 +10,9 @@
 # which carries the lists of data\ in it), the scripts the start file needs, and the licences. Nothing is
 # taken from the machine it is made on: the files are named one by one here, and each is searched
 # for this machine's names before it is packed.
+#
+# The plugin's zip is unpacked into the folder the loader is in: plugins\gta6director.asi is the same plugin under the
+# ending a loader goes by, and plugins\gta6director\ has gta6d.exe, which records the game's sound, and the licences.
 
 param(
   [string]$Out,
@@ -53,9 +57,10 @@ else { Write-Warning 'The repository has no LICENSE file yet: the zip is made wi
 foreach ($entry in $files.GetEnumerator()) {
   if (-not (Test-Path -LiteralPath $entry.Value)) { throw "missing: $($entry.Value)" }
 }
-$text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'package-readme.txt')).Replace('{version}', $version)
-$text = ($text -replace "`r?`n", "`r`n")
-$written = [ordered]@{ 'READ ME FIRST.txt' = $text; 'program\version.txt' = "$version`r`n" }
+function Read-Text([string]$file) {
+  [IO.File]::ReadAllText((Join-Path $PSScriptRoot $file)).Replace('{version}', $version) -replace "`r?`n", "`r`n"
+}
+$written = [ordered]@{ 'READ ME FIRST.txt' = Read-Text 'package-readme.txt'; 'program\version.txt' = "$version`r`n" }
 # Zydis (in KinHook) keeps its licence at the head of its own header.
 $zydis = [IO.File]::ReadAllText((Join-Path $KinHookRoot 'third_party\zydis\amalgamated-dist\Zydis.h'))
 if ($zydis -notmatch '(?s)/\*{10,}(.{200,3000}?)\*{10,}/' -or $Matches[1] -notmatch 'Permission is hereby granted') { throw 'no licence at the head of Zydis.h' }
@@ -66,6 +71,7 @@ $written['licences\Zydis.txt'] = (($Matches[1] -split "`r?`n" | ForEach-Object {
 $private = @("\Users\$env:USERNAME", "\$env:USERNAME\", "\\$env:COMPUTERNAME\", $env:USERPROFILE, $root, $KinHookRoot) |
   Where-Object { $_ -and $_.Length -ge 4 } | Select-Object -Unique
 $mail = if (Get-Command git.exe -ErrorAction SilentlyContinue) { & git.exe -C $root config user.email } else { $null }
+$global:LASTEXITCODE = 0   # git answers 1 when no address is set, which is fine here
 if ($mail -and $mail -notmatch 'noreply') { $private += $mail }
 $latin = [Text.Encoding]::GetEncoding(28591)
 function Test-Private([string]$what, [byte[]]$bytes) {
@@ -80,32 +86,45 @@ function Test-Private([string]$what, [byte[]]$bytes) {
   }
 }
 
+# Packs files (a name in the zip and where each is taken from) and texts (a name and what it says) into $Out.
 [IO.Directory]::CreateDirectory($Out) | Out-Null
-$zip = Join-Path $Out "$name.zip"
-$fresh = "$zip.new"
-if (Test-Path -LiteralPath $fresh) { Remove-Item -LiteralPath $fresh }
 Add-Type -AssemblyName System.IO.Compression
-$stream = [IO.File]::Open($fresh, [IO.FileMode]::CreateNew)
-try {
-  $archive = New-Object IO.Compression.ZipArchive $stream, ([IO.Compression.ZipArchiveMode]::Create)
+function Write-Zip([string]$name, $files, $written, [string]$folder) {
+  $zip = Join-Path $Out "$name.zip"
+  $fresh = "$zip.new"
+  if (Test-Path -LiteralPath $fresh) { Remove-Item -LiteralPath $fresh }
+  $stream = [IO.File]::Open($fresh, [IO.FileMode]::CreateNew)
   try {
-    $all = New-Object Collections.Generic.List[object]
-    foreach ($entry in $files.GetEnumerator()) { $all.Add(@($entry.Key, [IO.File]::ReadAllBytes($entry.Value))) }
-    foreach ($entry in $written.GetEnumerator()) { $all.Add(@($entry.Key, [Text.Encoding]::ASCII.GetBytes($entry.Value))) }
-    foreach ($one in $all) {
-      Test-Private $one[0] $one[1]
-      $made = $archive.CreateEntry("$name/$($one[0] -replace '\\', '/')", [IO.Compression.CompressionLevel]::Optimal)
-      $to = $made.Open()
-      try { $to.Write($one[1], 0, $one[1].Length) } finally { $to.Dispose() }
-    }
-  } finally { $archive.Dispose() }
-} catch {
-  $stream.Dispose()
-  Remove-Item -LiteralPath $fresh -ErrorAction SilentlyContinue
-  throw
-} finally { $stream.Dispose() }
-Move-Item -LiteralPath $fresh -Destination $zip -Force
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
-Write-Host "Packed $zip ($([Math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green
-Write-Host "SHA-256 $hash"
+    $archive = New-Object IO.Compression.ZipArchive $stream, ([IO.Compression.ZipArchiveMode]::Create)
+    try {
+      $all = New-Object Collections.Generic.List[object]
+      foreach ($entry in $files.GetEnumerator()) { $all.Add(@($entry.Key, [IO.File]::ReadAllBytes($entry.Value))) }
+      foreach ($entry in $written.GetEnumerator()) { $all.Add(@($entry.Key, [Text.Encoding]::ASCII.GetBytes($entry.Value))) }
+      foreach ($one in $all) {
+        Test-Private $one[0] $one[1]
+        $made = $archive.CreateEntry("$folder$($one[0] -replace '\\', '/')", [IO.Compression.CompressionLevel]::Optimal)
+        $to = $made.Open()
+        try { $to.Write($one[1], 0, $one[1].Length) } finally { $to.Dispose() }
+      }
+    } finally { $archive.Dispose() }
+  } catch {
+    $stream.Dispose()
+    Remove-Item -LiteralPath $fresh -ErrorAction SilentlyContinue
+    throw
+  } finally { $stream.Dispose() }
+  Move-Item -LiteralPath $fresh -Destination $zip -Force
+  $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+  [IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
+  Write-Host "Packed $zip ($([Math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green
+  Write-Host "SHA-256 $hash"
+}
+Write-Zip $name $files $written "$name/"
+
+$beside = 'plugins\gta6director'
+$pluginFiles = [ordered]@{
+  'plugins\gta6director.asi' = $files['program\plugin\gta6director.dll']
+  "$beside\gta6d.exe"        = $files['program\tool\gta6d.exe']
+}
+foreach ($entry in $files.GetEnumerator()) { if ($entry.Key -match '^(licences\\|LICENSE)') { $pluginFiles["$beside\$($entry.Key)"] = $entry.Value } }
+$pluginTexts = [ordered]@{ "$beside\READ ME FIRST.txt" = Read-Text 'package-plugin-readme.txt'; "$beside\licences\Zydis.txt" = $written['licences\Zydis.txt'] }
+Write-Zip "GTA6-Director-$version-plugin" $pluginFiles $pluginTexts ''

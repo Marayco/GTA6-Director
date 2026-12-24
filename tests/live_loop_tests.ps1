@@ -78,13 +78,15 @@ function Tool {
   [pscustomobject]@{ code = $code; json = $json; raw = $raw }
 }
 
-function Start-Stub([bool]$allowForeign) {
+function Start-Stub([bool]$allowForeign, [string]$mod = '') {
   $status = Join-Path $scratch ("stub-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
   $old = $env:GTA6D_ALLOW_FOREIGN
   $env:GTA6D_HOME = Join-Path $scratch 'home'  # its films and its kept film, not the ones in Documents
   if ($allowForeign) { $env:GTA6D_ALLOW_FOREIGN = '1' } else { Remove-Item Env:GTA6D_ALLOW_FOREIGN -ErrorAction SilentlyContinue }
   try {
-    $proc = Start-Process -FilePath $stub -ArgumentList "`"$status`"" -PassThru -WindowStyle Hidden
+    $arguments = "`"$status`""
+    if ($mod) { $arguments += " --mod `"$mod`"" }
+    $proc = Start-Process -FilePath $stub -ArgumentList $arguments -PassThru -WindowStyle Hidden
   } finally {
     Remove-Item Env:GTA6D_HOME
     if ($null -ne $old) { $env:GTA6D_ALLOW_FOREIGN = $old } else { Remove-Item Env:GTA6D_ALLOW_FOREIGN -ErrorAction SilentlyContinue }
@@ -249,6 +251,41 @@ try {
   Check 'a plugin that takes 12 s to start is waited for' ($r.code -eq 0 -and $r.json.ok -eq $true)
   $r = Tool eject --pid $b.id
   Check 'and leaves as any other' ($r.code -eq 0)
+  Stop-Stub $b
+
+  # 4. As the plugin of a mod loader: the same file named .asi, loaded with the process and held by its loader.
+  $plugins = Join-Path $scratch 'mod loader\plugins'
+  New-Item -ItemType Directory -Force -Path $plugins | Out-Null
+  $asi = Join-Path $plugins 'gta6director.asi'
+  $asiLog = Join-Path $plugins 'gta6director.log'
+  Copy-Item -LiteralPath $dll -Destination $asi -Force
+  Remove-Item -LiteralPath $asiLog -ErrorAction SilentlyContinue
+  $a = Start-Stub $false $asi
+  Start-Sleep -Milliseconds 1500
+  $s = Tool status --pid $a.id
+  Check 'mod: before the game is there it stays loaded and says nothing' ($s.json.loaded -eq $true -and $s.json.pipe -eq $false -and -not $a.proc.HasExited)
+  Check 'mod: its log, next to it, says that it waits' ((Test-Path -LiteralPath $asiLog) -and @(Get-Content -LiteralPath $asiLog | Where-Object { $_ -match 'waiting for the game' }).Count -eq 1)
+  $r = Tool inject --pid $a.id --dll $dll
+  Check 'mod: the launcher loads no second copy next to it' ($r.code -ne 0 -and "$($r.json.error)" -match 'already')
+  Stop-Stub $a
+
+  [IO.File]::WriteAllText("$asi.stays", 'left by the last game')
+  $b = Start-Stub $true $asi
+  $ping = $null
+  for ($i = 0; $i -lt 60 -and -not ($ping -and $ping.code -eq 0); $i++) { Start-Sleep -Milliseconds 100; $ping = Tool cmd --pid $b.id ping --timeout 500 }
+  Check 'mod: it answers without the launcher' ($ping.code -eq 0 -and $ping.json.ok -eq $true)
+  Check 'mod: what the last game left beside it is gone' (-not (Test-Path -LiteralPath "$asi.stays"))
+  $r = Tool eject --pid $b.id
+  Check 'mod: eject says that it stays, idle, with its loader' ($r.code -ne 0 -and "$($r.json.error)" -match 'mod loader' -and -not $b.proc.HasExited)
+  Check 'mod: the file in the plugins folder is not deleted' (Test-Path -LiteralPath $asi)
+  $s = Tool status --pid $b.id
+  Check 'mod: the loader still holds it' ($s.json.loaded -eq $false -and "$($s.json.stayed)" -match 'mod loader')
+  $r = Tool inject --pid $b.id --dll $dll
+  Check 'mod: the launcher can load a copy after that' ($r.code -eq 0 -and $r.json.ok -eq $true)
+  $r = Tool eject --pid $b.id
+  Check 'mod: and take it out' ($r.code -eq 0 -and -not $b.proc.HasExited)
+  Stop-Stub $b
+  Remove-Item -LiteralPath (Join-Path $scratch 'mod loader') -Recurse -Force -ErrorAction SilentlyContinue
 } finally {
   Stop-Stub $a
   Stop-Stub $b

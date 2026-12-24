@@ -608,6 +608,7 @@ void DirectorUi::DrawClipRow(const AnimInfo& clip, size_t index, int r, float wi
   const bool clicked = ImGui::InvisibleButton("##clip", ImVec2(width, height), kOverlapped);
   ImGui::SetItemAllowOverlap();   // its star, at its right end, is a button of its own
   const bool hovered = ImGui::IsItemHovered();
+  NoteBox("clip:" + clip.name.substr(clip.name.rfind('/') + 1));
   // Dragged onto an actor's row of the timeline, it goes there (DrawTimeline).
   if (ImGui::BeginDragDropSource()) {
     ImGui::SetDragDropPayload(kClipPayload, &index, sizeof(index));

@@ -15,4 +15,7 @@ using LineHandler = std::function<std::string(const std::string& line, bool* sto
 // Serves clients until a handler sets *stop. Returns false if the pipe could not be created.
 bool RunPipeServer(unsigned long pid, const LineHandler& handler);
 
+// Whether a copy of the plugin serves that process already.
+bool PipeServed(unsigned long pid);
+
 }  // namespace gta6d

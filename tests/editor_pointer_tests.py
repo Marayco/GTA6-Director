@@ -864,10 +864,8 @@ def test_the_outfit_choice() -> None:
     check("and no actor's outfit is touched by it", worn.get("outfits") == [])
 
 
-# The animation browser of "browser-actor": open on 3P/Traversal with A_3P_Vault_High_01 chosen, and
-# Actor 1's row of the timeline under the cameras'. The rows of the clips, its two buttons, his row.
-VAULT_HIGH = "520,253"
-VAULT_LOW = "520,285"
+# The animation browser of "browser-actor": open on 3P/Traversal with A_3P_Vault_High_01 chosen.
+# Its two buttons, and Actor 1's row of the timeline under the cameras'.
 CLIP_ADD = "609,447"
 CLIP_PLAY = "640,447"
 ACTOR_LANE_Y = 719
@@ -877,14 +875,21 @@ def his_clips(result: dict) -> list:
     return [clip for actor in actors(result) for clip in actor.get("clips", [])]
 
 
+def clip_rows() -> tuple:
+    """The rows of the two vaults in "browser-actor". The chips above them take as many lines as the PC's fonts need."""
+    opened = lab("wait; wait", state="browser-actor")
+    return tuple(middle_of(named(opened, f"clip:A_3P_Vault_{which}_01")) for which in ("High", "Low"))
+
+
 def test_the_animation_browser() -> None:
+    vault_high, vault_low = clip_rows()
     opened = lab("wait", state="browser-actor")
     check("the browser opens with no clip on his row", opened and his_clips(opened) == [])
 
     # Dragged out of the list and let go on his row at frame 120: it is his from there, as long as the
     # clip plays (2.07 s, 124 frames at the film's 60).
     to = f"{LANE_X + LANE_FRAME * 120:.1f},{ACTOR_LANE_Y}"
-    dropped = lab(f"move {VAULT_HIGH}; down; move 530,258; move 560,320; move 500,600; move {to}; wait; up; wait; wait",
+    dropped = lab(f"move {vault_high}; down; move 530,258; move 560,320; move 500,600; move {to}; wait; up; wait; wait",
                   state="browser-actor")
     clips = his_clips(dropped)
     check("a clip dragged onto his row is his", len(clips) == 1 and clips[0]["label"].endswith("/A_3P_Vault_High_01"))
@@ -892,7 +897,7 @@ def test_the_animation_browser() -> None:
           len(clips) == 1 and near(clips[0]["start"], 120) and near(clips[0]["length"], 124))
 
     # Another chosen, then + : at the playhead (240).
-    added = lab(f"move {VAULT_LOW}; down; up; wait; move {CLIP_ADD}; down; up; wait; wait", state="browser-actor")
+    added = lab(f"move {vault_low}; down; up; wait; move {CLIP_ADD}; down; up; wait; wait", state="browser-actor")
     clips = his_clips(added)
     check("+ puts the chosen clip on his row at the playhead",
           len(clips) == 1 and clips[0]["label"].endswith("/A_3P_Vault_Low_01") and clips[0]["start"] == 240)
@@ -3282,17 +3287,18 @@ VAULT_HIGH_PATH = "Animations/Glacier/Assets/3P/Traversal/Vault/A_3P_Vault_High_
 
 
 def test_favourite_and_recent_clips() -> None:
-    hovered = lab(f"move {VAULT_HIGH}; wait; wait", state="browser-actor")
+    vault_high, vault_low = clip_rows()
+    hovered = lab(f"move {vault_high}; wait; wait", state="browser-actor")
     star = named(hovered, "star")
     check("a clip's row has its star under the pointer", star[2] > star[0])
     # Regression (2026-12-09): the row under the star took its click (chose the clip), and the star
     # never lit. The row is drawn as one a button may overlap (anim_browser.cpp kOverlapped).
-    starred = lab(f"move {VAULT_HIGH}; wait; move {middle_of(star)}; down; up; wait", state="browser-actor")
+    starred = lab(f"move {vault_high}; wait; move {middle_of(star)}; down; up; wait", state="browser-actor")
     check("a click on the star keeps the clip under Favourites", (starred.get("shelf") or {}).get("favourites") == [VAULT_HIGH_PATH])
     check("without choosing it or putting it anywhere", his_clips(starred) == [])
-    twice = lab(f"move {VAULT_HIGH}; wait; move {middle_of(star)}; down; up; wait; down; up; wait", state="browser-actor")
+    twice = lab(f"move {vault_high}; wait; move {middle_of(star)}; down; up; wait; down; up; wait", state="browser-actor")
     check("a second click takes its star away", (twice.get("shelf") or {}).get("favourites") == [])
-    added = lab(f"move {VAULT_LOW}; down; up; wait; move {CLIP_ADD}; down; up; wait; wait", state="browser-actor")
+    added = lab(f"move {vault_low}; down; up; wait; move {CLIP_ADD}; down; up; wait; wait", state="browser-actor")
     check("a clip put on a track is the first of Recent",
           (added.get("shelf") or {}).get("recent") == ["Animations/Glacier/Assets/3P/Traversal/Vault/A_3P_Vault_Low_01"])
 

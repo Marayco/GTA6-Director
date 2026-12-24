@@ -14,6 +14,8 @@
 //                                          Direct3D 12 every tick (stub_d3d12.h)
 //   host_stub <status file> --busy         idle, and a thread of its own writes g_busy_total
 //                                          in bursts (a hot address for `watch`)
+//   host_stub <status file> --mod <file>   idle, with that library loaded first and kept, as a
+//                                          mod loader does with its plugins
 //   host_stub --relaunch <args...>         start `host_stub <args...>` and exit with 0x1337
 //   host_stub --quit-after <ms>            exit with code 7 after that long
 
@@ -160,6 +162,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!busy) return 2;
     CloseHandle(busy);
   }
+  if (argc >= 4 && std::wcscmp(argv[2], L"--mod") == 0 && !LoadLibraryW(argv[3])) return 2;
   // The picture comes first, so that the status file can say whether there is one.
   HWND window = nullptr;
   stub_gpu::Gpu gpu;

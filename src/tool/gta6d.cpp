@@ -378,7 +378,10 @@ int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
     }
     Sleep(25);
   }
-  for (const ModuleEntry& module : before.live) DeleteFileW(module.path.c_str());
+  // The private copies gta6d made, never the file in a mod loader's folder.
+  for (const ModuleEntry& module : before.live) {
+    if (module.path.size() > 4 && _wcsicmp(module.path.c_str() + module.path.size() - 4, L".dll") == 0) DeleteFileW(module.path.c_str());
+  }
   return 0;
 }
 
