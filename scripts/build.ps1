@@ -63,11 +63,7 @@ if ($wantPlugin) {
     Write-Host "Building KinHook (x64, $Config) first..." -ForegroundColor Cyan
     $kinhookBuild = (Join-Path $KinHookRoot 'scripts\build.ps1').Replace("'", "''")
     & powershell -NoProfile -ExecutionPolicy Bypass -Command "& '$kinhookBuild' -Arch x64 -Config $Config -RunTests:`$false; exit `$LASTEXITCODE"
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $kinhookLib)) {
-      # Its script writes its command files in ASCII.
-      if ($KinHookRoot -match '[^\x00-\x7F]') { throw "KinHook build failed: it cannot be built in a folder with accented letters. Move the KinHook checkout, not this one." }
-      throw "KinHook build failed."
-    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $kinhookLib)) { throw "KinHook build failed." }
   }
 }
 

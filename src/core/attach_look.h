@@ -26,12 +26,12 @@ inline std::string WhyNotAttach(const AttachLook& look) {
            "game is loaded, then try again.";
   }
   if (!look.running) {
-    return "The game is not running. Start Grand Theft Auto VI through Vodka, get into the game, then run this again.";
+    return "The game is not running. Start the game and wait until you can move, then run this again.";
   }
   if (look.supported) return std::string();
   if (!look.image) {
-    return "Vodka is open, but the game is not loaded in it yet. Get into the game, then try again. If you are in the game "
-           "already, this version of Vodka is not one Director knows.";
+    return "The game is not loaded yet. Wait until you can move, then try again. If you can move already, this way of running "
+           "the game is not one Director knows.";
   }
   return "This version of the game is not one Director knows. Nothing was loaded.";
 }

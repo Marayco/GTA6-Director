@@ -3,13 +3,13 @@ A filmmaking editor drawn inside the running game. Work in progress: expect bugs
 
 WHAT YOU NEED
 - Windows 10 or 11, 64-bit.
-- Your own copy of Grand Theft Auto VI, Xbox Series build 1.0.2.1, running under Vodka.
+- Your own copy of Grand Theft Auto VI, Xbox Series build 1.0.2.1.
   Any other build is refused and left alone. No game files are included.
 - 16 GB of memory or more. Close what you do not need.
 
 START
 1. Unpack the whole zip into any folder.
-2. Start the game through Vodka and wait until you can move.
+2. Start the game and wait until you can move.
 3. Double-click "GTA6 Director.cmd" and press Enter.
    F2 shows and hides the editor. Hold the right mouse button to fly.
    K sets a camera key, F3 plays it, Ctrl+K finds everything else.
@@ -24,8 +24,8 @@ WHERE THINGS ARE
   (%LOCALAPPDATA%\GTA6 Director\program\live when this folder cannot be written to)
 
 IF IT DOES NOT START
-- "The game is not running": start it through Vodka first. If you run Vodka as
-  administrator, run the .cmd as administrator too.
+- "The game is not running": start the game and wait until you can move. If you run
+  Vodka as administrator, run the .cmd as administrator too.
 - An antivirus may stop gta6d.exe, because it loads a library into another program.
   That is how the editor gets into the game. The source is public if you want to check
   or build it yourself.

@@ -13,8 +13,8 @@
 #   key|click|type|focus ... synthetic input to the game window (gta6d)
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #
-# The game is started by the person, through Vodka; nothing here starts or closes it. Nothing is
-# ever written into the game's or Vodka's folder: the plugin is loaded from build\live, or from
+# You start the game yourself; nothing here starts or closes it. Nothing is
+# ever written into the game's folder: the plugin is loaded from build\live, or from
 # program\live in the ready-made download (scripts\package.ps1), which has nothing to build.
 
 param(
@@ -157,7 +157,7 @@ if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
   Show-DirectorVersion
   if ($packaged) { Write-Host "Version $(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1)" -ForegroundColor DarkGray }
-  Write-Host 'Start GTA VI through Vodka and wait until you can move in game.'
+  Write-Host 'Start the game and wait until you can move.'
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {
     Write-Host 'Recent films' -ForegroundColor Cyan

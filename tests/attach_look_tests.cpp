@@ -22,7 +22,7 @@ void AGameThatIsReadyIsNotTalkedAbout() {
 void OnlyAGameThatWasSeenIsCalledUnknown() {
   AttachLook look;
   look.running = true;
-  CHECK(Says(look, "not loaded in it yet"));
+  CHECK(Says(look, "not loaded yet"));
   look.readable = false;
   CHECK(Says(look, "as administrator"));
   look.readable = true;

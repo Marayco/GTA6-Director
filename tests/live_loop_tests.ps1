@@ -64,8 +64,11 @@ function Get-PipeAccess([int]$id) {
 function Tool {
   # What gta6d says on its error output while it waits is text here, not an end of the script.
   $ErrorActionPreference = 'Continue'
-  $out = & $gta6d @args 2>&1
-  $code = $LASTEXITCODE
+  # It answers in UTF-8, and this checkout may be in a folder with any letter in its name.
+  $page = [Console]::OutputEncoding
+  [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+  try { $out = & $gta6d @args 2>&1; $code = $LASTEXITCODE }
+  finally { [Console]::OutputEncoding = $page }
   $json = $null
   $last = ($out | Select-Object -Last 1)
   if ($last) { try { $json = "$last" | ConvertFrom-Json } catch { $json = $null } }
@@ -128,7 +131,7 @@ try {
   $s = Tool status --pid $a.id
   Check 'refused: plugin is not left loaded' ($s.json -and $s.json.running -eq $true -and $s.json.loaded -eq $false)
   Check 'refused: status says that no game is loaded there, not that its build is unknown' (
-    $s.json.access -eq $true -and $s.json.game -eq $false -and "$($s.json.why)" -match 'not loaded in it yet')
+    $s.json.access -eq $true -and $s.json.game -eq $false -and "$($s.json.why)" -match 'not loaded yet')
   Check 'refused: stand-in keeps running' (-not $a.proc.HasExited)
   Check 'refused: log records the refusal' (
     (Test-Path $log) -and @(Get-Content $log -Tail 40 | Where-Object { $_ -match "\[pid $($a.id)\] refusing: " }).Count -eq 1)
