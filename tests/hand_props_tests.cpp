@@ -183,9 +183,30 @@ void TestASavedFilmKeepsThem() {
   CHECK(plain_text.find("hold_") == std::string::npos && plain_text.find("floor_cash") == std::string::npos);
 }
 
+// The game says for good that the grip is gone: a film that stands lets the world run 0.15 s for each tell, and still comes
+// to a stand.
+void TestAGripIsNotToldWithoutEnd() {
+  CHECK(!GripMayBeToldAgain(true, 99, 0) && GripMayBeToldAgain(true, 100, 50));
+  double world = 0, told = 0, left = 0.15;
+  int again = 0;
+  for (int tick = 0; tick < 300; ++tick) {
+    if (left > 0) {
+      left -= 1.0 / 30;
+      world += 1000.0 / 30;
+    }
+    if (GripMayBeToldAgain(false, world - told, again)) {
+      ++again;
+      told = world;
+      left = 0.15;
+    }
+  }
+  CHECK(again == 2 && left <= 0 && world < 700);
+}
+
 }  // namespace
 
 int main() {
+  TestAGripIsNotToldWithoutEnd();
   TestTheList();
   TestTheGrips();
   TestTheSpread();

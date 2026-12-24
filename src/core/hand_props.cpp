@@ -129,6 +129,8 @@ GripClip GripFor(const HandProp& prop, bool left, bool woman) {
   return {};
 }
 
+bool GripMayBeToldAgain(bool runs, double since_ms, int told_again) { return since_ms >= 100 && (runs || told_again < 2); }
+
 bool HoldsItself(const HandProp& prop, bool left, std::string_view performance) {
   struct Words {
     std::string_view group;

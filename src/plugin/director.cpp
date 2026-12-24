@@ -871,6 +871,8 @@ struct Lease {
   int perf_round = 0;          // and which time round it was told
   bool perf_went = false;      // the last clip told did: the game has the ped by that one's place until it is put on another
   uint64_t halted = 0;         // the tick the game stopped walking it in, its tasks cleared (g_ticks_done)
+  int grip_frame = -1;     // the playhead it was told at
+  int grip_again = 0;      // told again there while the film stands
   // Who only stands (KeepStanding, core/standing.h): the clip the game was told to stand it with, when, and on which put on
   // its mark. `sex`: 1 a man's body, 0 a woman's, -1 no person's, -2 not asked yet.
   PerformanceTell stand;
@@ -3700,6 +3702,7 @@ class GtaHost : public ui::Host {
     for (const auto& [item, lease] : g_leases) {
       if (lease.actor == id) return lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None || !lease.perf_hand.empty();
     }
+        lease.grip_again = 0;      // what is asked for here may open the hand (GripMayBeToldAgain)
     return false;
   }
   void StageStop(uint64_t id) override {
@@ -3710,6 +3713,7 @@ class GtaHost : public ui::Host {
         lease.perf_hand.clear();
       }
     }
+        lease.grip_again = 0;
   }
 
   // Two actors together: the scenes for two (data/duos.txt) and the game's own behaviour between
@@ -3719,6 +3723,7 @@ class GtaHost : public ui::Host {
   void StageDuoAct(int first, int second, const std::string& id) override {
     std::string error;
     if (!StartActLocked(first, second, id, &error)) log::Line("acts: %s", error.c_str());
+      lease.grip_again = 0;
   }
   std::string DuoActOf(int item, int* partner, bool* leads) const override {
     const auto lease = g_leases.find(item);
@@ -3733,6 +3738,7 @@ class GtaHost : public ui::Host {
   // none of its own, so there is no "kit's own" here.
   bool CanArm() const override { return !arms::List().empty(); }
   bool HasKitWeapons() const override { return false; }
+        lease.grip_again = 0;
   std::vector<std::string> Weapons() const override { return arms::List(); }
   // An actor walks: the game's own walk and run along the path drawn for it, or along a take recorded
   // for it (KeepWalks). It has no crouched walk the director can ask for.
@@ -4254,7 +4260,16 @@ WorldClock g_world_clock;      // the world's own time the director has let run 
 // film just made or told (a ped or vehicle fades in, a scene takes its pose, one put past its death falls).
 void RunTheWorldFor(float seconds, const char* why) {
   if (!g_world_stood || seconds <= 0) return;
-  if (g_reveal_left <= 0) log::Pass("world runs %.2f s of its time: %s", seconds, why);
+  static double since = 0;   // the world's time at which this run began
+  static bool said = false;
+  if (g_reveal_left <= 0) {
+    log::Pass("world runs %.2f s of its time: %s", seconds, why);
+    since = g_world_clock.ms();
+    said = false;
+  } else if (!said && g_world_clock.ms() - since > 6000) {
+    said = true;
+    log::Line("world: it stands, and yet has run for 6 s: %s, asked again and again", why);
+  }
   g_reveal_left = std::max(g_reveal_left, seconds);
 }
 
@@ -6171,7 +6186,6 @@ ULONGLONG g_clips_late = 0;
 bool g_clip_missing = false;                  // one of them in this tick
 constexpr ULONGLONG kClipsWaitedFor = 5000;   // ms: one the game does not have at all never comes
 
-constexpr double kGripGoneMs = 100;   // the world's time after which a grip whose task is gone was dropped
 
 const GamePerformance& GripPerformance(const GripClip& clip) {
   static std::map<std::string, GamePerformance> known;
@@ -6224,9 +6238,11 @@ void KeepGrips() {
       continue;
     }
     // Told again when something cleared the ped's tasks.
-    if (lease.grip == want.dict &&
-        (world_ms - lease.grip_ms < kGripGoneMs ||
-         natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(clip_player::kScriptedAnimSecondaryTask).B(false)).Int() != kTaskGone)) {
+    const bool same = lease.grip == want.dict;
+    if (runs || !same || lease.grip_frame != g_doc->playhead()) lease.grip_again = 0;
+    lease.grip_frame = g_doc->playhead();
+    if (same && (!GripMayBeToldAgain(runs, world_ms - lease.grip_ms, lease.grip_again) ||
+                 natives::Call(kGetScriptTaskStatus, natives::Args().E(actor.ped).I(clip_player::kScriptedAnimSecondaryTask).B(false)).Int() != kTaskGone)) {
       continue;
     }
     std::string why;
@@ -6283,6 +6299,7 @@ void KeepProps() {
         want.model = ModelKey(one.model);
         want.place[0] = item->position[0] + one.across * c + one.along * s;
         want.place[1] = item->position[1];
+    if (same) ++lease.grip_again;
         want.place[2] = item->position[2] - one.across * s + one.along * c;
         want.heading = turn + one.turn;
         wants.push_back(want);

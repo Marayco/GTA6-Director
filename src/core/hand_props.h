@@ -52,6 +52,10 @@ struct GripClip {
   float phase = 0;     // the moment of it, 0..1
 };
 GripClip GripFor(const HandProp& prop, bool left, bool woman);
+// Whether a grip the game says is gone may be told to it once more, `since_ms` of the world's time after the last tell. Its
+// word is not to be trusted on someone who walks. A tell in a film that stands lets the world run a moment, longer than
+// this waits: asked without end, the world never stood again (the water ran, the actor ran on the spot). So twice there.
+bool GripMayBeToldAgain(bool runs, double since_ms, int told_again);
 // Whether a performance is one with such a thing in the hand (a drink's, a phone's), and not in the
 // other hand by its name: its own fingers hold it then.
 bool HoldsItself(const HandProp& prop, bool left, std::string_view performance);
