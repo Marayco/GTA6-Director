@@ -9329,6 +9329,8 @@ struct StillViews {
   std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
   std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
   double moved = 0;                   // seconds of the world between the views with the people and those without
+  uint64_t film = 0;                  // the film (its serial) and the scene of it that the picture is of
+  int scene = 0;
 
   // What the layers are made of is let go, for the still's sake or because it is no use by itself.
   void DropDepths(const char* why) {
@@ -9394,9 +9396,15 @@ void ShowThemAgain() {
 bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples, std::vector<std::vector<DepthFrame>>* with,
                       std::string* error) {
   constexpr char kLeft[] = "the free camera was left";
+  constexpr char kAnother[] = "another scene was opened";
+  const auto another = [&] { return g_doc->serial() != views->film || g_doc->shot_index() != views->scene; };   // under g_mutex
   std::set<int> hidden;
   {
     FilmLock lock(g_mutex);
+    if (another()) {
+      *error = kAnother;
+      return false;
+    }
     // Left since the last view: nobody would show them again (TicksEnded has been).
     if (!fly::Get().flying) {
       *error = kLeft;
@@ -9435,6 +9443,13 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     if (!g_layer_hides.load(std::memory_order_acquire)) {   // left, and on again since: they are in this view
       *error = kLeft;
       return false;
+    }
+    {
+      FilmLock lock(g_mutex);
+      if (another()) {
+        *error = kAnother;
+        return false;
+      }
     }
     if (!no_depth.empty()) {
       *error = no_depth;
@@ -9515,6 +9530,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     fov = view.fov;
     *grade = GradeAt(g_doc->time());
     *frame = static_cast<unsigned>(std::max(0, g_doc->playhead()));
+    out->film = g_doc->serial();
+    out->scene = g_doc->shot_index();
   }
   // The view asked for, held from here: the person may fly on meanwhile. The lens stays this view's for each part of it
   // and each nudge of less than a pixel: taken for a new view, a nudge ended a focus pull the pause had stopped halfway.
