@@ -2617,7 +2617,9 @@ void TakeMeasure(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
   }
   const bool keep = g_measure_keep.load(std::memory_order_acquire);
   const bool want_deep = g_measure_deep.load(std::memory_order_acquire);
+  const uint64_t ticks = script_tick::Get().ticks;
   const bool ok = MeasureBuffer(r, buffer, slot, &stats, keep ? &pixels : nullptr, want_deep ? &deep : nullptr, &error);
+  stats.ticks = ticks;
   FinishMeasure(ok, stats, std::move(pixels), error, std::move(deep));
 }
 

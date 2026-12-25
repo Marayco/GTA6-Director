@@ -9698,11 +9698,40 @@ bool ReadThroughAStall(Read&& read, std::string* why) {
   };
   return ReadAgainWithin(kStallSeconds, read, again, SteadySeconds);
 }
+// The game's notices ("Couldn't autosave") cover the picture, and its scripts stand from the frame one comes up in until it
+// is answered; so they do in its pause menu. A frame counts once they have run after it was taken (`ticks`: how often they had).
+// False when they stood: they run again by now, and the frame is to be read anew. One nobody answers is not waited for on and on.
+constexpr uint64_t kScriptsLateMs = 500;
+constexpr uint64_t kScriptsLateFrames = 10;   // drawn meanwhile: without them it is a stall, and no notice
+constexpr uint64_t kNoticeMostMs = 30000;
+constexpr uint64_t kFramesAfterNotice = 10;
+bool ScriptsRanAfter(uint64_t ticks) {
+  const auto ran = [ticks] { return script_tick::Get().ticks > ticks; };
+  const uint64_t began = GetTickCount64(), drawn = overlay::PresentCount();
+  bool stand = false;
+  while (!ran()) {
+    if (ExportStopped() || GetTickCount64() - began > kNoticeMostMs) return true;
+    if (!stand && GetTickCount64() - began > kScriptsLateMs && overlay::PresentCount() > drawn + kScriptsLateFrames) {
+      stand = true;
+      log::Line("export: the game's scripts stand, as at a notice of its own: the frame is taken again when they run");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(stand ? 20 : 2));
+  }
+  if (stand) WaitForPresents(overlay::PresentCount(), kFramesAfterNotice, kStallSeconds);
+  return !stand;
+}
+template <typename Read>
+bool ReadWithoutANotice(const overlay::Stats& stats, Read&& read, std::string* why) {
+  do {
+    if (!ReadThroughAStall(read, why)) return false;
+  } while (!ScriptsRanAfter(stats.ticks));
+  return true;
+}
 bool ReadFrame(overlay::Stats* stats, std::string* why, std::vector<uint8_t>* pixels) {
-  return ReadThroughAStall([&] { return overlay::Measure(stats, why, pixels, false); }, why);
+  return ReadWithoutANotice(*stats, [&] { return overlay::Measure(stats, why, pixels, false); }, why);
 }
 bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t>* deep) {
-  return ReadThroughAStall([&] { return overlay::MeasureDeep(stats, why, deep); }, why);
+  return ReadWithoutANotice(*stats, [&] { return overlay::MeasureDeep(stats, why, deep); }, why);
 }
 
 // The depth of the game's next frame, packed. False with why: the game has none where its picture is not 16:9.

@@ -77,6 +77,7 @@ struct Stats {
   uint32_t format = 0;       // DXGI_FORMAT
   float mean[3] = {};        // red, green, blue, 0 to 1, over every other pixel of every other row
   uint64_t samples = 0;
+  uint64_t ticks = 0;        // how often the game's scripts had run as it was taken (script_tick::State::ticks)
   // Only where Measure is asked to compare. How much the picture differs from one pixel to the next to its right (brightness, 0 to
   // 1, averaged): film grain raises it, a blur lowers it.
   float detail = 0;
