@@ -106,6 +106,12 @@ void StudioRig::TieAgain(StudioGame* game) {
   calm_ = 0;
 }
 
+std::vector<int> StudioRig::Lights() const {
+  std::vector<int> out;
+  for (const auto& [key, held] : held_) out.push_back(held.light);
+  return out;
+}
+
 void StudioRig::Forget() {
   held_.clear();
   for_player_ = switched_ = begun_ = false;

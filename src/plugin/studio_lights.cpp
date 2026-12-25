@@ -178,6 +178,15 @@ class Game final : public StudioGame {
     told_.erase(light);
   }
 
+  void TakeAway(const std::vector<int>& lights) {
+    if (Missing() != 0) return;
+    if (On()) {
+      for (const int light : lights) Remove(light);
+    }
+    ped_ = game::Player();
+    ForThePlayer(false);
+    SwitchOff();
+  }
   // The player is another character than the one the lights are tied to.
   bool AnotherPlayer() const {
     if (!ped_.valid()) return false;
@@ -238,6 +247,13 @@ void Release() {
   g_rig.Release(&g_game);
   Tell();
 }
+
+bool Left(std::vector<int>* lights) {
+  *lights = g_rig.Lights();
+  return g_rig.switched();
+}
+
+void TakeAway(const std::vector<int>& lights) { g_game.TakeAway(lights); }
 
 State Get() {
   State now;

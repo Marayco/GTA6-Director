@@ -1,5 +1,6 @@
 #include "core/left_behind.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +64,12 @@ std::string LeftGameText(const LeftGame& left) {
   }
   if (left.speed) out += "speed\n";
   if (left.clock) out += "clock\n";
+  if (left.hour >= 0) out += "hour " + std::to_string(left.hour) + "\n";
+  if (left.studio) {
+    out += "studio";
+    for (const int light : left.studio_lights) out += " " + std::to_string(light);
+    out += "\n";
+  }
   if (left.weather) out += "weather " + std::to_string(left.weather_before) + "\n";
   if (left.wet) out += "wet\n";
   if (left.hidden) out += "hidden\n";
@@ -75,6 +82,15 @@ LeftGame ReadLeftGame(std::string_view text) {
   while (!text.empty()) {
     const std::vector<std::string> words = NextLine(&text);
     uint64_t number = 0;
+    if (!words.empty() && words[0] == "studio") {
+      out.studio = true;
+      for (size_t i = 1; i < words.size(); ++i) {
+        if (!protocol::ParseU64(words[i], &number) || number > 0xFFFF) continue;
+        const int light = static_cast<int>(number);
+        if (std::find(out.studio_lights.begin(), out.studio_lights.end(), light) == out.studio_lights.end()) out.studio_lights.push_back(light);
+      }
+      continue;
+    }
     if (words.size() == 1) {
       if (words[0] == "speed") out.speed = true;
       if (words[0] == "clock") out.clock = true;
@@ -87,6 +103,7 @@ LeftGame ReadLeftGame(std::string_view text) {
       out.weather = true;
       out.weather_before = static_cast<uint32_t>(number);
     }
+    if (words[0] == "hour" && words.size() == 2 && number < 24 * 3600 && out.hour < 0) out.hour = static_cast<int>(number);
     if (words[0] == "police" && words.size() == 2 && number <= 5 && out.wanted_cap < 0) out.wanted_cap = static_cast<int>(number);
     if (words[0] != "camera" || words.size() != 5 || number > 0x7FFFFFFF) continue;
     LeftCamera camera;

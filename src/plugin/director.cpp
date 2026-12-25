@@ -10810,6 +10810,8 @@ void GiveBackLeftBehind(const LeftGame& left) {
     GiveTheStepBack();
   }
   if (left.clock) game::StopClock(false);
+  if (left.hour >= 0) game::SetClockHours(static_cast<float>(left.hour) / 3600.0f);
+  if (left.studio) studio_lights::TakeAway(left.studio_lights);
   if (left.weather) game::FreeWeather(left.weather_before);
   if (left.wet) game::SetWetness(-1.0f);
   if (left.hidden) game::Ghost(game::Player(), false);
@@ -12016,6 +12018,8 @@ LeftGame StillHeld() {
   }
   left.speed = game::camera::IsOn();
   left.clock = g_clock_stopped;
+  if (g_hour_before >= 0) left.hour = ClockSecond(g_hour_before);
+  left.studio = studio_lights::Left(&left.studio_lights);
   left.weather = g_weather_told >= 0;
   left.weather_before = g_weather_before;
   left.wet = g_wetness_told > 0.0f;

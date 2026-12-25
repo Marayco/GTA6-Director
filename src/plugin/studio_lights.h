@@ -25,6 +25,10 @@ struct State {
 std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds);
 // On the script thread: all of it away. Nothing when there is nothing.
 void Release();
+// What a plugin that leaves while the game's scripts stand could not take away (core/left_behind.h): whether it had
+// switched them on, and its lights. The next one takes them away on the script thread.
+bool Left(std::vector<int>* lights);
+void TakeAway(const std::vector<int>& lights);
 // From any thread.
 State Get();
 

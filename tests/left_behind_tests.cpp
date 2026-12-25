@@ -72,5 +72,15 @@ int main() {
   const LeftGame two = ReadLeftGame(both + "weather 7\npolice 0\ncamera 518 4 5 6\n");
   CHECK(two.weather_before == 0x97AA0A79u && two.wanted_cap == 3 && two.cameras.size() == 3);
   CHECK(LeftGameText(ReadLeftGame("camera\ncamera 5\ncamera x 1 2 3\ncamera 5 1 2 z\ncamera 5 1 2 nan\nclock 1\nweather\npolice 9\npolice -1\n")).empty());
+  // The game's studio lights and the hour it had: only where the film had them.
+  LeftGame lit;
+  lit.studio = true;
+  lit.studio_lights = {0, 3};
+  lit.hour = 66600;
+  CHECK(LeftGameText(lit) == "hour 66600\nstudio 0 3\n");
+  const LeftGame dark = ReadLeftGame(LeftGameText(lit) + "hour 5\nstudio 3 1 x -2\n");
+  CHECK(dark.studio && dark.studio_lights == (std::vector<int>{0, 3, 1}) && dark.hour == 66600 && !dark.clock);
+  CHECK(ReadLeftGame("studio\n").studio && ReadLeftGame("studio\n").studio_lights.empty());
+  CHECK(ReadLeftGame("hour 86400\nhour\nhour x\n").hour == -1 && again.hour == -1 && !again.studio);
   return test::Finish("left_behind_tests");
 }

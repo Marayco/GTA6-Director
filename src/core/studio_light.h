@@ -100,6 +100,9 @@ class StudioRig {
   State state() const { return state_; }
   const std::string& why() const { return why_; }
   size_t held() const { return held_.size(); }
+  // Whether they are on because of this rig, and the numbers of its lights.
+  bool switched() const { return switched_; }
+  std::vector<int> Lights() const;
 
  private:
   struct Held {

@@ -31,6 +31,9 @@ struct LeftGame {
   std::vector<LeftCamera> cameras;
   bool speed = false;            // the world's own
   bool clock = false;            // stopped
+  int hour = -1;                 // the second of the day it had before the film's keys of the time of day; else -1
+  bool studio = false;           // its studio lights switched on, and the numbers of the film's among them:
+  std::vector<int> studio_lights;
   bool weather = false;          // set; the game's own before it:
   uint32_t weather_before = 0;
   bool wet = false;              // the streets' wetness set
@@ -44,8 +47,8 @@ std::string LeftBehindName(uint32_t pid);
 std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);
-// The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "weather <before>", "wet",
-// "hidden" and "police <cap>". Of two plugins in one file the first knew what the game had of its own.
+// The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "hour <second>", "studio <light>...",
+// "weather <before>", "wet", "hidden" and "police <cap>". Of two plugins in one file the first knew what the game had of its own.
 std::string LeftGameText(const LeftGame& left);
 LeftGame ReadLeftGame(std::string_view text);
 
