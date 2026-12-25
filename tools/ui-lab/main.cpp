@@ -2,7 +2,7 @@
 //
 //   gta6-ui-lab                                   open the editor on the sample film
 //   gta6-ui-lab --shot out.png [--size 1920x1080] [--scale 1.0] [--dpi 96] [--state name]
-//                             [--backdrop picture.png] [--hover x,y] [--click x,y]
+//                             [--backdrop picture.png] [--own-folder folder] [--hover x,y] [--click x,y]
 //                             [--accent RRGGBB or a name]
 //                                                render one frame off screen to a PNG
 //
@@ -73,6 +73,10 @@
 // browser-opening and settings-opening catch
 // that window as it pops out, 30 ms after it opened.
 //
+// overlays-none, overlays-one, overlays and overlays-many (the Look page of a film with 0, 1, 3 and 12 overlays), overlays-picked
+// (one of them taken) and overlays-refused (none can be drawn): they are drawn over the stand-in by the plugin's own shader
+// (overlay_preview.h). The person's own looks are kept in --own-folder, or until the lab ends.
+//
 // The picture is a stand-in (a drawn dawn street, or --backdrop). Nothing here talks to the
 // game; the lab exists so the interface can be built, looked at and judged on its own.
 
@@ -126,6 +130,7 @@
 #include "ui/director_ui.h"
 #include "ui/luts.h"
 #include "ui/record_badge.h"
+#include "overlay_preview.h"
 #include "sample_scenes.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -143,6 +148,7 @@ void Release(T*& pointer) {
 struct Options {
   std::wstring shot;
   std::wstring backdrop;
+  std::string own_folder;   // --own-folder: where the person's own overlays are kept
   std::string state = "camera";
   int width = 1920;
   int height = 1080;
@@ -634,6 +640,9 @@ class LabHost : public ui::Host {
   // "look-lut" and "look-lut-missing": the film's LUT as the game's side would have it.
   ui::LutNow lut_;
   ui::LutNow Lut() const override { return lut_; }
+  std::string OverlayProblem() const override { return overlay_problem_; }
+  std::string OwnFolder() const override { return own_folder_; }
+  std::string overlay_problem_, own_folder_;
   void Set(ui::Knob knob, float value) override { values_[Index(knob)] = value; }
   void Reset(ui::Knob knob) override { values_[Index(knob)] = defaults_[Index(knob)]; }
   // The clip whose name ends in `end`, for staging a picture; 0 if none does.
@@ -2983,6 +2992,33 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->still_.can = true;
     editor->RunAction("add-prop");
   }
+  // "overlays-none", "overlays-one", "overlays" and "overlays-many": the Look page of a film with 0, 1, 3 and 12 overlays.
+  // "overlays-picked": the light leak of the three taken. "overlays-refused": the same where the graphics card makes nothing of them.
+  if (state.rfind("overlays", 0) == 0) {
+    struct Laid { OverlayKind kind; int look, first, frames; };
+    const Laid three[] = {{OverlayKind::LightLeak, 1, 150, 210}, {OverlayKind::Dust, 0, 0, 0}, {OverlayKind::FilmBurn, 0, 380, 120}};
+    const Laid twelve[] = {{OverlayKind::Paper, 0, 0, 0},       {OverlayKind::Dust, 1, 0, 300},      {OverlayKind::LightLeak, 0, 20, 160},
+                           {OverlayKind::LightLeak, 2, 200, 180}, {OverlayKind::FilmBurn, 1, 90, 70}, {OverlayKind::Tape, 0, 300, 160},
+                           {OverlayKind::Glitch, 0, 330, 24},    {OverlayKind::Glitch, 1, 420, 30},   {OverlayKind::Waves, 0, 230, 150},
+                           {OverlayKind::Ink, 0, 470, 90},       {OverlayKind::Scope, 0, 520, 60},    {OverlayKind::FilmBurn, 2, 548, 50}};
+    const auto lay = [&](const Laid* first, size_t count) {
+      Shot* shot = doc->EditShot("Add overlay", "lab-overlays");
+      for (const Laid* one = first; one < first + count; ++one) {
+        const ReadyOverlayList looks = ReadyOverlays(one->kind);
+        const ReadyOverlay& ready = looks.first[std::min(one->look, looks.count - 1)];
+        Overlay overlay = NewOverlay(*shot, doc->film().fps, ready.look, ready.seconds, one->first);
+        overlay.ready = ready.id;
+        if (one->frames > 0) SetOverlaySpan(&overlay, one->first, one->first + one->frames);
+        AddOverlay(shot, overlay);
+      }
+      doc->EndGesture();
+    };
+    if (state == "overlays-many") lay(twelve, std::size(twelve));
+    else if (state != "overlays-none") lay(three, state == "overlays-one" ? 1 : std::size(three));
+    if (state == "overlays-refused") host->overlay_problem_ = "Direct3D 12 gives no pipeline for them";
+    editor->RunAction("page-look");
+    if (state == "overlays-picked" || state == "overlays-refused") editor->ShowOverlay(1);
+  }
   if (state == "vehicles-drag-turn") {
     Settings settings = host->GetSettings();
     settings.turn_follows_mouse = false;
@@ -3647,6 +3683,8 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
       options->shot = argv[++i];
     } else if (arg == L"--backdrop" && has_value) {
       options->backdrop = argv[++i];
+    } else if (arg == L"--own-folder" && has_value) {
+      options->own_folder = std::filesystem::path(argv[++i]).u8string();
     } else if (arg == L"--state" && has_value) {
       options->state.clear();
       for (const wchar_t c : std::wstring(argv[++i])) options->state.push_back(c < 128 ? static_cast<char>(c) : '?');
@@ -3711,7 +3749,7 @@ int wmain(int argc, wchar_t** argv) {
   if (!ParseOptions(argc, argv, &options)) {
     std::fprintf(stderr,
                  "usage: gta6-ui-lab [--shot out.png] [--size WxH] [--scale S] [--dpi 96|120|144|...] [--state name]\n"
-                 "                  [--backdrop picture.png] [--hover x,y] [--click x,y]\n"
+                 "                  [--backdrop picture.png] [--own-folder folder] [--hover x,y] [--click x,y]\n"
                  "                  [--script \"move x,y; down; up; wheel n; ctrl on|off; shift on|off; type <text>;\n"
                  "                             rdown; rup; run <action>; wait; scale n; key <letter, digit, f1 or delete>;\n"
                  "                             rename <file in Films> > <its new name>;\n"
@@ -3730,6 +3768,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        browser-shelf browser-poses\n"
                  "        props props-missing prop-picker\n"
+                 "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
                  "        camera-move camera-move-orbit camera-move-dolly-zoom camera-move-roll camera-move-follow\n"
@@ -3786,6 +3825,7 @@ int wmain(int argc, wchar_t** argv) {
   Document document(GameFilm());
   LabHost host;
   host.film_ = &document;
+  host.own_folder_ = options.own_folder;
   if (options.accent_given) {
     // As if chosen in Settings > Editor before the lab started.
     Settings settings = host.GetSettings();
@@ -3831,7 +3871,13 @@ int wmain(int argc, wchar_t** argv) {
     input.height = height;
     input.scale = scale;
     input.dt = dt;
-    input.picture = static_cast<ImTextureID>(g_gpu.picture);
+    static OverlayPreview overlays;
+    if (host.overlay_problem_.empty()) {
+      const OverlayLayers shown = OverlayLayersAt(document.shot(), document.time(), std::max(1, document.film().fps), 0);
+      input.picture = static_cast<ImTextureID>(overlays.Draw(g_gpu.device, g_gpu.context, g_gpu.picture, shown));
+    } else {
+      input.picture = static_cast<ImTextureID>(g_gpu.picture);
+    }
     // The game's frame has the shape of the game's window, so the stand-in takes the lab
     // window's: its middle, cut to that shape, never stretched.
     const float window_aspect = height > 0 ? width / height : 16.0f / 9.0f;
@@ -4246,6 +4292,22 @@ int wmain(int argc, wchar_t** argv) {
             lights += now_text;
           }
           std::printf("\"lights\":[%s],", lights.c_str());
+          // The overlays as a film's file has them, with their keys; the one taken; and those drawn at the playhead.
+          json::Value overlays = json::Value::Array();
+          for (const Overlay& one : document.shot().overlays) {
+            json::Value value = OverlayToJson(one);
+            json::Value amounts = json::Value::Array();
+            for (const LookKey& key : one.amount_keys) {
+              json::Value pair = json::Value::Array();
+              pair.Push(json::Value::Number(key.frame));
+              pair.Push(json::Value::Number(key.value));
+              amounts.Push(std::move(pair));
+            }
+            value.Set("keys", std::move(amounts));
+            overlays.Push(std::move(value));
+          }
+          std::printf("\"overlays\":%s,\"overlay_taken\":%d,\"overlays_drawn\":%d,", json::WriteLine(overlays).c_str(), editor.shown_overlay(),
+                      OverlayLayersAt(document.shot(), document.time(), std::max(1, document.film().fps), 0).count);
           // The game's notices: whether one is up, how often the editor asked for its answer, how many went.
           std::printf("\"notice_up\":%s,\"notice_asks\":%d,\"notices_answered\":%d,\"answer_notices\":%s,",
                       flag(host.notice_up_), host.notice_asks_, static_cast<int>(host.notices_answered_),

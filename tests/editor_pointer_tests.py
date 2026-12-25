@@ -104,12 +104,12 @@ def frame_at(x: float) -> int:
     return round((x - LANE_X) / LANE_FRAME)
 
 
-def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE, home: str | None = None) -> dict:
+def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE, home: str | None = None, more: tuple = ()) -> dict:
     """Runs the lab through a script and returns what it printed. `home`: the editor's home folder, for what is kept in files."""
     with tempfile.TemporaryDirectory() as folder:
         shot = os.path.join(folder, "shot.png")
         done = subprocess.run(
-            [LAB, "--size", size, "--scale", scale, "--state", state, "--shot", shot, "--script", script],
+            [LAB, "--size", size, "--scale", scale, "--state", state, "--shot", shot, "--script", script, *more],
             capture_output=True, text=True, timeout=300, encoding="utf-8", env={**os.environ, "GTA6D_HOME": home} if home else None)
     if done.returncode != 0:
         say(f"FAIL the lab ended with {done.returncode} for: {script}\n{done.stderr.strip()}")
@@ -815,7 +815,7 @@ def test_removing_the_levels_soldiers() -> None:
 
 
 def test_the_outfit_choice() -> None:
-    def press(result: dict, name: str) -> str:
+    def press_on(result: dict, name: str) -> str:
         rect = box(result, name)
         return f"{(rect[0] + rect[2]) / 2:.0f},{(rect[1] + rect[3]) / 2:.0f}"
 
@@ -831,7 +831,7 @@ def test_the_outfit_choice() -> None:
     check("the Actor page has the outfits' list", seen(shown, "outfit_at"))
     check("and no Previous or Next under it", "outfit_previous_at" not in shown and "outfit_next_at" not in shown)
     check("no actor has an outfit until one is chosen", shown.get("outfits") == [0, 0])
-    open_list = f"move {press(shown, 'outfit_at')}; down; up; wait; wait"
+    open_list = f"move {press_on(shown, 'outfit_at')}; down; up; wait; wait"
     listed = lab(open_list, state="actor-outfits")
     own_row, first_row, last_row = (named(listed, f"actor-outfit:{i}") for i in (0, 1, 5))
     check("the list has the game's own and the model's five", own_row[2] > own_row[0] and last_row[1] > first_row[3] > own_row[3]
@@ -856,7 +856,7 @@ def test_the_outfit_choice() -> None:
     check("no outfit choice on the World page where the game has none", box(without, "outfit_at")[2] == 0)
     own = lab(reach, state="world-outfits")
     check("the World page has the choice for the person's own character", seen(own, "outfit_at") and own.get("own_outfit") == 0)
-    open_own = f"{reach}; move {press(own, 'outfit_at')}; down; up; wait; wait"
+    open_own = f"{reach}; move {press_on(own, 'outfit_at')}; down; up; wait; wait"
     own_first = named(lab(open_own, state="world-outfits"), "own-outfit:1")
     worn = lab(f"{open_own}; move {middle_of(own_first)}; down; up; wait; wait", state="world-outfits")
     check("an outfit chosen there puts the person's own character in it, and says so",
@@ -1841,6 +1841,128 @@ def test_props() -> None:
     off = lab(f"wait; move {middle_of(named(start, 'prop:collision'))}; down; up; wait; "
               f"move {middle_of(named(start, 'prop:visible'))}; down; up; wait; wait", state="props")
     check("its page hides it and takes its collision away", props(off)[0]["solid"] is False and props(off)[0]["hidden"] is True)
+
+
+def overlays(result: dict) -> list:
+    return result.get("overlays") or []
+
+
+def looks_offered(result: dict) -> list:
+    return sorted(name for name in result.get("boxes") or {} if name.startswith("overlay-look:"))
+
+
+def press_on(result: dict, name: str) -> str:
+    return f"move {middle_of(named(result, name))}; wait; down; up; wait; "
+
+
+def test_overlays() -> None:
+    # Where a person finds them at two sizes of screen: the + on the Look page, a kind, one of its looks.
+    for size in ("1280x720", "1920x1080"):
+        def at(script: str, state: str = "overlays", more: tuple = ()) -> dict:
+            return lab(f"wait; wait; {script}wait; wait", state=state, size=size, scale="0", more=more)
+
+        def drag(result: dict, name: str, across: float, down: float = 0) -> str:
+            left, top, right, bottom = named(result, name)
+            x, y = (left + right) / 2, (top + bottom) / 2
+            return f"move {x:.0f},{y:.0f}; wait; down; wait; move {x + across / 2:.0f},{y + down:.0f}; wait; move {x + across:.0f},{y + down:.0f}; wait; up; wait; "
+
+        none = at("", "overlays-none")
+        check(f"{size}: the Look page has the +", named(none, "overlay:add") != (0, 0, 0, 0))
+        check(f"{size}: a film without overlays has no row of them", "overlay-track:0" not in none.get("boxes", {}) and none.get("overlays_drawn") == 0)
+        to_plus = press_on(none, "overlay:add")
+        opened = at(to_plus, "overlays-none")
+        kinds = [name for name in opened.get("boxes", {}) if name.startswith("overlay-kind:")]
+        check(f"{size}: it lists the nine kinds", len(kinds) == 9)
+        to_kind = to_plus + press_on(opened, "overlay-kind:light-leak")
+        listed = at(to_kind, "overlays-none")
+        offered = looks_offered(listed)
+        check(f"{size}: and a kind its ready-made looks", 3 <= len(offered) <= 6)
+        if not offered:
+            continue
+        added = at(to_kind + press_on(listed, offered[0]), "overlays-none")
+        check(f"{size}: a click lays it over the picture at the playhead",
+              [one["kind"] for one in overlays(added)] == ["light-leak"] and overlays(added)[0]["first"] <= added.get("playhead", -1)
+              and added.get("undo") == "Add overlay" and added.get("overlay_taken") == overlays(added)[0]["id"])
+        check(f"{size}: which is one step to undo",
+              overlays(at(to_kind + press_on(listed, offered[0]) + "run undo; wait; ", "overlays-none")) == [])
+
+        # The bars on the timeline.
+        one = at("", "overlays-one")
+        check(f"{size}: one overlay is one row and one bar", overlays(one) == overlays(at(""))[:1] and one.get("overlays_drawn") == 1
+              and "overlay-track:0" in one.get("boxes", {}) and "overlay-track:1" not in one.get("boxes", {}))
+        start = at("")
+        leak = overlays(start)[0]
+        width = named(start, "overlay-bar:1")[2] - named(start, "overlay-bar:1")[0]
+        frames = lambda by: round(by * leak["length"] / width)
+        check(f"{size}: three overlays, of which the leak and the dust show", len(overlays(start)) == 3 and start.get("overlays_drawn") == 2)
+        moved = overlays(at(drag(start, "overlay-bar:1", 90)))[0]
+        check(f"{size}: a drag moves a bar", abs(moved["first"] - leak["first"] - frames(90)) <= 8 and moved["length"] == leak["length"])
+        left, top, right, bottom = named(start, "overlay-bar:1")
+        low = bottom - 3
+        pull = lambda x, by: f"move {x:.0f},{low:.0f}; wait; down; wait; move {x + by / 2:.0f},{low:.0f}; wait; move {x + by:.0f},{low:.0f}; wait; up; wait; "
+        longer = overlays(at(pull(right - 2, 40)))[0]
+        check(f"{size}: its end makes it longer", longer["first"] == leak["first"] and longer["length"] > leak["length"])
+        shorter = overlays(at(pull(left + 2, 40)))[0]
+        check(f"{size}: and its start shorter", shorter["first"] > leak["first"] and shorter["first"] + shorter["length"] == leak["first"] + leak["length"])
+        picked = at(press_on(start, "overlay-bar:1"))
+        check(f"{size}: a click takes it", picked.get("overlay_taken") == 1 and picked.get("undo") == start.get("undo"))
+        faded = at(press_on(start, "overlay-bar:1") + drag(picked, "overlay-fade-in", 30))
+        check(f"{size}: its corner fades it", overlays(faded)[0].get("fade_in", 0) > leak.get("fade_in", 0) and overlays(faded)[0]["length"] == leak["length"]
+              and faded.get("undo") == "Fade overlay")
+        gone = at(press_on(start, "overlay-bar:1") + "key delete; key delete up; wait; ")
+        check(f"{size}: Delete takes it out", [one["id"] for one in overlays(gone)] == [2, 3])
+        twice = at(press_on(start, "overlay-bar:1") + "ctrl on; key d; key d up; ctrl off; wait; ")
+        check(f"{size}: Ctrl+D puts a copy after it",
+              len(overlays(twice)) == 4 and overlays(twice)[-1]["first"] == leak["first"] + leak["length"] and overlays(twice)[-1]["kind"] == "light-leak")
+        pasted = at(press_on(start, "overlay-bar:3") + "ctrl on; key c; key c up; wait; key v; key v up; ctrl off; wait; ")
+        check(f"{size}: Ctrl+C and Ctrl+V put one at the playhead",
+              len(overlays(pasted)) == 4 and overlays(pasted)[-1]["kind"] == "film-burn" and overlays(pasted)[-1]["first"] == start.get("playhead"))
+        halves = [one for one in overlays(at(press_on(start, "overlay-bar:1") + "run split-overlay; wait; ")) if one["kind"] == "light-leak"]
+        check(f"{size}: it is split at the playhead",
+              len(halves) == 2 and halves[0]["first"] + halves[0]["length"] == halves[1]["first"] == start.get("playhead")
+              and halves[0]["length"] + halves[1]["length"] == leak["length"])
+
+        # The one taken, on the Look page.
+        page = at("", "overlays-picked")
+        shown = overlays(page)[0]
+        keyed = at(press_on(page, "overlay:key"), "overlays-picked")
+        check(f"{size}: the diamond keys its amount", overlays(keyed)[0]["keys"] == [[page.get("playhead"), 100]] and "overlay-keys:1" in keyed.get("boxes", {}))
+        well = named(page, "overlay:amount")
+        less = at(f"move {along(well, 0.5)}; wait; down; wait; move {along(well, 0.3)}; wait; up; wait; ", "overlays-picked")
+        check(f"{size}: its amount slides", 20 <= overlays(less)[0]["amount"] <= 40)
+        check(f"{size}: which is one step to undo",
+              overlays(at(f"move {along(well, 0.5)}; wait; down; wait; move {along(well, 0.3)}; wait; up; wait; run undo; wait; ", "overlays-picked")) == overlays(page))
+        anew = at("run shuffle-overlay; wait; ", "overlays-picked")
+        check(f"{size}: Shuffle takes another variation",
+              overlays(anew)[0]["variation"] != shown["variation"] and overlays(anew)[0]["values"] == shown["values"])
+        refused = at("", "overlays-refused")
+        check(f"{size}: it says why none is drawn", "overlay:note" in refused.get("boxes", {}) and "overlay:note" not in page.get("boxes", {}))
+
+        many = at("", "overlays-many")
+        bars = [named(many, f"overlay-bar:{i}") for i in range(1, 13)]
+        check(f"{size}: twelve bars, none over another", all(b[2] > b[0] for b in bars) and not any(
+            a is not b and a[0] < b[2] - 1 and b[0] < a[2] - 1 and a[1] < b[3] and b[1] < a[3] for a in bars for b in bars))
+        check(f"{size}: of which four show at once at the most", 0 < many.get("overlays_drawn", 0) <= 4)
+
+    # A look kept under a name is there in the next film; a file nobody can read is put aside, not lost.
+    with tempfile.TemporaryDirectory() as folder:
+        own = ("--own-folder", folder)
+        page = lab("wait; wait", state="overlays-picked", size="1920x1080", scale="0")
+        to_foot = f"wait; wait; move {middle_of(named(page, 'overlay:amount'))}; wait; wheel -30; wait; wait; wait; "
+        foot = lab(to_foot + "wait", state="overlays-picked", size="1920x1080", scale="0")
+        naming = f"{to_foot}{press_on(foot, 'overlay:save')}wait; type Night drive; wait; enter; enter up; wait; wait"
+        kept = lab(naming, state="overlays-picked", size="1920x1080", scale="0", more=own)
+        file = os.path.join(folder, "overlays.json")
+        check("a look can be kept under a name", os.path.exists(file) and overlays(kept)[0].get("own") == "Night drive")
+        plus = f"wait; wait; {press_on(lab('wait; wait', state='overlays-none', size='1920x1080', scale='0'), 'overlay:add')}wait"
+        check("and is offered in another film", "overlay-kind:own" in lab(plus, state="overlays-none", size="1920x1080", scale="0", more=own).get("boxes", {}))
+        with open(file, "w", encoding="utf-8") as out:
+            out.write("not a list of looks")
+        broken = lab(plus, state="overlays-none", size="1920x1080", scale="0", more=own)
+        check("a broken file offers none, and all the rest", len([n for n in broken.get("boxes", {}) if n.startswith("overlay-kind:")]) == 9)
+        lab(naming, state="overlays-picked", size="1920x1080", scale="0", more=own)
+        aside = os.path.join(folder, "overlays-unread-1.json")
+        check("and is put aside when a look is kept", os.path.exists(aside) and open(aside, encoding="utf-8").read() == "not a list of looks" and os.path.exists(file))
 
 
 def row_of(one: dict) -> str:
@@ -4569,7 +4691,7 @@ def main() -> int:
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,
-             test_favourite_and_recent_clips, test_props, test_vehicles_and_walks, test_turning_a_vehicle,
+             test_favourite_and_recent_clips, test_props, test_overlays, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,

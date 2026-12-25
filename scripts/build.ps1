@@ -283,10 +283,10 @@ if ($wantPlugin -or $wantUi) {
 # The shaders (src\shaders, one file a program: <name>.vs.hlsl or <name>.ps.hlsl) are compiled here, by the
 # Windows SDK's fxc, into headers the plugin includes ("shaders/blur_fill_ps.h": kBlurFillPs). Compiled in the
 # game, the grade's took four to six seconds of the thread that presents its frames, and a mistake in one was
-# seen only there. Made before the sources that include them are looked at (the plugin's, and
-# tests\depth_blur_tests.cpp): what includes a new one is compiled again.
+# seen only there. Made before the sources that include them are looked at (the plugin's, the lab's, and
+# tests\depth_blur_tests.cpp and overlay_pass_tests.cpp): what includes a new one is compiled again.
 $shadersDue = 0   # in a dry run
-if ($wantPlugin -or $wantTests) {
+if ($wantPlugin -or $wantTests -or $wantUi) {
   $gen = Join-Path $build 'gen'
   $shaders = Join-Path $root 'src\shaders'
   $shaderGen = Join-Path $gen 'shaders'
@@ -364,7 +364,7 @@ if ($wantUi) {
   $imguiObj = Objects $dirs.imgui $imguiLabSrc
   $labSrc = Sources 'tools\ui-lab'
   $labObj = Objects $dirs.lab $labSrc
-  Add-Compile 'lab' $labSrc $dirs.lab "$common $inc $iinc"
+  Add-Compile 'lab' $labSrc $dirs.lab "$common $inc $iinc /I`"$gen`""
   $inputs = @($labObj) + @($uiObj) + @($imguiObj) + @($coreObj)
   $objList = FileList 'lab-obj' $inputs
   $exe = Join-Path $dirs.outUi 'gta6-ui-lab.exe'
