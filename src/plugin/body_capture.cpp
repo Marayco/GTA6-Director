@@ -423,7 +423,11 @@ void Tick(double now, const std::vector<Seen>& people) {
     person->ticks.push_back(at);
     if (person->ticks.size() > 4) person->ticks.pop_front();
   };
-  // Those who lose their places first, for others get them.
+  // Those who lose their places first, for others get them: also one who is gone, whose place is free already.
+  for (const auto& person : g_people) {
+    const auto has_it = person->place > 0 ? std::find(places.begin(), places.end(), person->place - 1) : places.end();
+    if (has_it != places.end() && !(others[static_cast<size_t>(has_it - places.begin())]->ped == person->ped)) Leave(person.get());
+  }
   for (size_t i = 0; i < others.size(); ++i) {
     if (Person* person = find(*others[i]); person && person->place != places[i] + 1) Leave(person);
   }
