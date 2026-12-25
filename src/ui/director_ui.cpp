@@ -1188,6 +1188,17 @@ bool DirectorUi::RequestSoldier(const float place[3], bool grounded, const Camer
   return true;
 }
 
+// What the pointer has in hand stays where it is, and what it turns as it faces now: the pictures an export is made of are
+// all of one scene.
+void DirectorUi::PutDownForAnExport() {
+  if (carrying_) EndPlacing(true);
+  if (following_) EndFollowing(true);
+  if (placing_vehicle_) EndPlacingVehicle(true);
+  if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
+}
+
 void DirectorUi::EndPlacing(bool keep) {
   if (!placing_) return;
   placing_ = false;

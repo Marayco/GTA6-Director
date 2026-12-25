@@ -317,6 +317,7 @@ void DirectorUi::StartStill() {
     return;
   }
   if (still.busy) return;
+  PutDownForAnExport();
   const std::string folder = StillsFolder();
   if (folder.empty()) {
     Notify("Windows did not say where Documents is: the still has nowhere to go.", 2);

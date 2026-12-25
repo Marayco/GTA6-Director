@@ -1408,6 +1408,7 @@ class DirectorUi {
   void WhoField(std::vector<int>* who);
   void ForgetWhoOfAnotherFilm();
   void StartStill();                   // as the window's choices (settings_.still) say
+  void PutDownForAnExport();
   void DrawVideoProgress();            // over the workspace while a video is written
   void DrawStillProgress();            // and while a still is taken, once that takes a moment
   bool ProgressCard(const char* id, const char* title, const std::string& line, float share, const char* end = "Cancel");   // true: Cancel

@@ -152,6 +152,10 @@ def test_with_something_in_hand() -> None:
     out = lab(f"{carry}; run move-push; wait; wait; esc; esc up; wait; wait", state="prop-picker")
     check("Esc takes the move out and leaves the prop", out.get("move_open") is False and out.get("undo") == "Add prop" and
           out.get("props") == carried.get("props") and names(out) == names(carried))
+    # And when a still is taken: its pictures are all of one scene.
+    still = lab(f"{carry}; run take-still; wait; wait; move {editor.GROUND_B}; wait; wait", state="prop-picker")
+    check("a still puts down what is in the hand", still.get("still_asked") is not None and still.get("placing_prop") == 0 and
+          still.get("props") == carried.get("props"))
     # A prop dragged while the window is open is a change of the film as any other: a step of its own, over the move.
     start = lab("wait; wait", state="props")
     table = middle_of(named(start, f"prop:{start['props'][0]['id']}"))

@@ -2782,7 +2782,10 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->Select(selected);
     editor->RunAction("page-prop");
   }
-  if (state == "prop-picker") editor->RunAction("add-prop");
+  if (state == "prop-picker") {
+    host->still_.can = true;
+    editor->RunAction("add-prop");
+  }
   if (state == "vehicles-drag-turn") {
     Settings settings = host->GetSettings();
     settings.turn_follows_mouse = false;
