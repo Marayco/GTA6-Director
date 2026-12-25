@@ -91,9 +91,10 @@ class Card {
   ID3D12RootSignature* root() { return root_.Get(); }
 
   // The picture graded, its depth of field with `looks` for a pixel (0: none) or, `passes`, from the small passes.
-  // `flares` as FlarePacked has it, from the lights `flare` finds. `grown`: a part of a still, so many times larger.
+  // `flares` as FlarePacked has it, from the lights `flare` finds. `grown`: a part of a still, so many times larger. `only`:
+  // the grade of these pixels alone, which is most of the work; what is outside them is of a picture before.
   Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks, FlareLights* flare = nullptr, float flares = 0,
-               const LookPattern& pattern = {}, float grown = 1, const Grade& look = {}) {
+               const LookPattern& pattern = {}, float grown = 1, const D3D12_RECT* only = nullptr, const Grade& look = {}) {
     const float mm = 12 / std::tan(40 * 0.00872664626f);
     const float focus = 2.5f, scale = mm * mm * 2.5f * (1080.0f / (2 * 24 * 1400.0f)) / (1 - mm / (1000 * focus));
     // GradeConstants and the rest as GradeFrame fills them in for a film without a look (plugin/overlay.cpp).
@@ -117,7 +118,7 @@ class Card {
     if (flare) flare->Draw(list_.Get(), pipelines.flare);
     if (passes) passes->Draw(list_.Get(), pipelines.blur, 3, View(4), step_);
     list_->RSSetViewports(1, &viewport);
-    list_->RSSetScissorRects(1, &all);
+    list_->RSSetScissorRects(1, only ? only : &all);
     list_->OMSetRenderTargets(1, &target, FALSE, nullptr);
     list_->SetPipelineState(pipelines.grade);
     list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -477,7 +478,7 @@ void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
     grade.lut_strength = size == 17 ? 0.6f : 1.0f;
     grade.temperature = 0.3f;
     CHECK(!texture.Settled(lut) && texture.Make(card.device(), card.list(), card.LayerViews(DepthBlur::kViews + 1), lut) && texture.Shows(lut));
-    const Picture drawn = card.Draw(pipelines, nullptr, 0, nullptr, 0, {}, 1, grade);
+    const Picture drawn = card.Draw(pipelines, nullptr, 0, nullptr, 0, {}, 1, nullptr, grade);
     Picture16 made;
     made.width = kWide;
     made.height = kHigh;
@@ -512,16 +513,18 @@ struct DiscSeen {
 };
 DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* passes, int samples, float grown) {
   constexpr float kU = .4f, kV = .15f;
+  constexpr int kX = static_cast<int>(kU * kWide), kY = static_cast<int>(kV * kHigh), kHalf = 60;   // no disc reaches out of this square
+  const D3D12_RECT square{kX - kHalf, kY - kHalf, kX + kHalf, kY + kHalf};
   std::vector<double> light(kWide * kHigh);
   for (int sample = 0; sample < samples; ++sample) {
-    const Picture one = card.Draw(pipelines, passes, passes ? 128.0f : 256.0f, nullptr, 0, LookPatternOf(sample, samples), grown);
+    const Picture one = card.Draw(pipelines, passes, passes ? 128.0f : 256.0f, nullptr, 0, LookPatternOf(sample, samples), grown, &square);
     for (size_t i = 0; i < one.size(); ++i) light[i] += double{one[i].g} * one[i].g / samples;
   }
   const double radius = 15.5 * grown;
   double sum = 0, squares = 0, middle = 0;
   int count = 0, inner = 0;
-  for (int y = 0; y < static_cast<int>(kHigh); ++y) {
-    for (int x = 0; x < static_cast<int>(kWide); ++x) {
+  for (int y = square.top; y < square.bottom; ++y) {
+    for (int x = square.left; x < square.right; ++x) {
       const double far_off = std::hypot(x + .5 - double{kU} * kWide, y + .5 - double{kV} * kHigh);
       const double here = light[static_cast<size_t>(y) * kWide + static_cast<size_t>(x)] - .0025;   // without the wall's own
       if (far_off < 2) {
