@@ -26,7 +26,7 @@ struct VideoOptions {
   bool hardware = true;
   uint32_t keyframe_every = 0;    // frames from one whole picture to the next (an editor scrubs by them); 0: the encoder's own
   bool audio = false;
-  int card_fails_at = -1;         // for the tests: the card's encoder is tried whatever became of it before, and gives up at this frame
+  int card_fails_at = -1;         // for the tests: the card's encoder is tried whatever became of it before, and gives up at this frame, or at the end when that is after it
 };
 
 class VideoWriter {

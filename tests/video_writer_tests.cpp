@@ -283,6 +283,22 @@ void TheCardsEncoderGivesUp() {
       CHECK(writer.Write(Picture(w, h, 0).data(), w, &error) && writer.Close(&error));
     }
   }
+  {
+    // One that says so only when the file is finished: the next video is not given to it again either.
+    DeleteFileW(path.c_str());
+    VideoWriter writer;
+    options.card_fails_at = 1;
+    error.clear();
+    CHECK(writer.Open(path, w, h, 30, options, &error));
+    if (writer.hardware()) {
+      CHECK(writer.Write(Picture(w, h, 0).data(), w, &error));
+      CHECK(!writer.Close(&error) && error.find("exported again") != std::string::npos);
+      options.card_fails_at = -1;
+      DeleteFileW(path.c_str());
+      CHECK(writer.Open(path, w, h, 30, options, &error) && !writer.hardware());
+      CHECK(writer.Write(Picture(w, h, 0).data(), w, &error) && writer.Close(&error));
+    }
+  }
   DeleteFileW(path.c_str());
 }
 

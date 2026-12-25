@@ -384,10 +384,16 @@ bool VideoWriter::Close(std::string* error) {
     *error = "no video is being written";
     return false;
   }
-  const HRESULT hr = impl_->writer->Finalize();
+  HRESULT hr = impl_->writer->Finalize();
   Release(impl_->writer);
+  if (impl_->hardware && impl_->options.card_fails_at >= 0 && impl_->frames == static_cast<uint64_t>(impl_->options.card_fails_at)) hr = E_FAIL;
   if (FAILED(hr)) {
     *error = Failure("the file could not be finished", hr);
+    // An encoder that takes pictures late may only say here that it cannot: the next video is not given to it again.
+    if (impl_->hardware && !DiskFull(hr)) {
+      g_card_gave_up.store(true);
+      *error += "; exported again, the processor does it";
+    }
     return false;
   }
   return true;
