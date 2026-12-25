@@ -9554,6 +9554,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
   ForceAsPartsOf(pose, fov);
   ForcePose(pose, fov);
   g_still_held.store(true, std::memory_order_release);
+  const interface_layer::LeftOut no_hud(settings.hide_interface);   // of the film where it was paused; back before the still is put together
   WaitForStride();
   // A camera on someone's head or hand, or turned to it, goes with them (KeepCameraBone) through all that this still runs
   // of the world: it is settled before its view is noted. Not in a world that runs on: nothing there would end that wait.
@@ -9808,7 +9809,6 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
-  const interface_layer::LeftOut no_hud(error.empty() && settings.hide_interface);
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep, spare;
@@ -9858,6 +9858,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
       picture_height = picture.height;
     }
   } else if (error.empty()) {
+    const interface_layer::LeftOut no_hud(settings.hide_interface);
     // A playing film's still is of this moment, and so is one of a world that runs (a scene tried from the browser). Any
     // other is of the view as it is now, held while it settles: the person may fly on meanwhile.
     bool holds = false;
