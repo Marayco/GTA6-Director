@@ -143,6 +143,16 @@ void DirectorUi::WhoField(std::vector<int>* who) {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
+// Those ticked are items of the film they were ticked in: the same numbers in another film are other people.
+void DirectorUi::ForgetWhoOfAnotherFilm() {
+  if (still_film_ == doc_->serial()) return;
+  still_film_ = doc_->serial();
+  if (settings_.still.layers.who.empty()) return;
+  Settings next = settings_;
+  next.still.layers.who.clear();
+  ChangeSettings(next);
+}
+
 void DirectorUi::OpenStillDialog() {
   const StillNow still = host_->StillState();
   if (!still.can) {
@@ -159,6 +169,7 @@ void DirectorUi::OpenStillDialog() {
 
 void DirectorUi::DrawStillDialog() {
   if (!still_open_) return;
+  ForgetWhoOfAnotherFilm();
   const StillNow still = host_->StillState();
   StillSettings chosen = settings_.still;
   const Item* camera = Camera();
@@ -316,6 +327,7 @@ void DirectorUi::StartStill() {
   char stamp[32];
   std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
   const std::string name = SafeFileName(FilmName());
+  ForgetWhoOfAnotherFilm();
   StillSettings settings = settings_.still;
   const Item* camera = Camera();
   const bool portrait = camera && camera->phone_portrait;

@@ -1406,6 +1406,7 @@ class DirectorUi {
   void OpenStillDialog();
   void DrawStillDialog();
   void WhoField(std::vector<int>* who);
+  void ForgetWhoOfAnotherFilm();
   void StartStill();                   // as the window's choices (settings_.still) say
   void DrawVideoProgress();            // over the workspace while a video is written
   void DrawStillProgress();            // and while a still is taken, once that takes a moment
@@ -2617,6 +2618,7 @@ class DirectorUi {
   float drag_x_ = 0;                   // where the pointer was when a turning drag started
   float still_busy_ = 0;               // seconds the still being taken has taken so far
   uint64_t still_serial_ = 0;          // the last still whose outcome has been shown
+  uint64_t still_film_ = 0;            // the film whose people a still's layers were told to cut out (its serial)
 
   AnimListing anims_;                  // as the host last gave it: every clip while the browser is open
   bool anims_all_ = false;             // `anims_` holds every clip, not only how many there are

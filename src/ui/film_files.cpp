@@ -391,6 +391,7 @@ void DirectorUi::DrawUnsavedQuestion() {
   const ImVec2 drop_min(save_min.x - px(10) - drop_w, button_y);
   const bool save = DialogButton("Save", save_min, save_w, 1) || ImGui::IsKeyPressed(ImGuiKey_Enter, false);
   const bool drop = DialogButton("Don't save", drop_min, drop_w, 2);
+  boxes_["unsaved:drop"] = Rect{drop_min.x, drop_min.y, drop_w, px(32)};
   const bool cancel = DialogButton("Cancel##unsaved", ImVec2(drop_min.x - px(10) - cancel_w, button_y), cancel_w, 0);
   const bool outside =
       ImGui::IsMouseClicked(0) && !ImGui::IsMouseHoveringRect(Min(panel), ImVec2(panel.right(), panel.bottom()), false);

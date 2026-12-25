@@ -3938,6 +3938,12 @@ def test_the_layers_of_a_still() -> None:
         two = f"wait; wait; {click(boxes['still:who'])}; {click(rows[-1])}; {click(rows[-2])}; {away}; {click(boxes['still:start'])}"
         taken = lab(two, state="export-still-layers").get("still_asked") or {}
         check("two of them ticked are the two cut out", len(taken.get("who") or []) == 2)
+        # Another film's people have the same numbers.
+        other = lab(f"{two}; wait; run new-film; wait; wait", state="export-still-layers")
+        drop = (other.get("boxes") or {}).get("unsaved:drop")
+        elsewhere = f"{two}; wait; run new-film; wait; wait; " + (f"{click(drop)}; " if drop else "") + "run take-still; wait; wait"
+        taken = lab(elsewhere, state="export-still-layers").get("still_asked") or {}
+        check("ticked in one film, they are not chosen in the next", taken.get("layers") == "depth,matte" and taken.get("who") == [])
     # Without layers there is no row for them, and nothing of the depth where the game has none.
     none = lab(f"wait; wait; {click(boxes['cell:Layers:Depth'])}; {click(boxes['cell:Layers:Matte'])}", state="export-still-layers")
     check("no layers, no list of whom to cut out", "still:who" not in (none.get("boxes") or {}))
