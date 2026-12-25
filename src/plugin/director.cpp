@@ -121,6 +121,7 @@
 #include "plugin/game.h"
 #include "plugin/game_window.h"
 #include "plugin/gamepad.h"
+#include "plugin/glass.h"
 #include "plugin/heat.h"
 #include "plugin/interface_layer.h"
 #include "plugin/keys.h"
@@ -8025,6 +8026,9 @@ float ReadingAtLens(const Shot& shot, const CameraView& view) {
   return depth > 0 ? std::clamp(depth + shot.focus_offset, 0.1f, 500.0f) : 0;
 }
 
+// A film whose blur is the game's own (no largest disc given) has the glass its aperture says.
+constexpr float kNoLargestDisc = 1e6f;
+
 struct TrackingLens {
   FocusPull pull;
   uint64_t serial = 0, revision = 0;
@@ -8103,7 +8107,18 @@ void KeepLens() {
   own.looks = still || video ? overlay::EditorLens::kFinest : 160;
   own.passes = (!still && !video) || TooFewLooks(own.samples * overlay::EditorLens::kFinest, own.seen.most);
   own.alone = g_lens_told.camera == camera && g_lens_told.lens && g_lens_told.f_number == kSharpFNumber;   // by an earlier tick
-  const bool custom = overlay::DepthLens(own);
+  // Through a real lens the blur is made by the export: the editor's own only fills what is left between its points.
+  const bool through_glass = glass::Frames() > 0 && (still || video);
+  if (through_glass) {
+    Glass now;
+    if (camera >= 0 && lens.on && lens.blur > 0.02f && lens.focus > 0)
+      now = GlassOf(BokehOf(own.blurs ? shot.bokeh_radius : kNoLargestDisc, lens.blur, lens.focus, whole, whole, g_picture_aspect), whole.fov, lens.focus);
+    glass::Set(now);
+    const float gap = GlassGap(glass::Frames());
+    own.seen.most *= gap;
+    own.seen.scale *= gap;
+  }
+  const bool custom = overlay::DepthLens(own) || through_glass;
   if (camera < 0) {
     g_lens_told = LensTold();
     g_lens_now = lens;
@@ -9772,6 +9787,23 @@ void SettleBeforeExport() {
               std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
 }
 
+// The film's own weight of bright places in the blur, and its iris.
+void BokehNow(float* highlights, int* blades) {
+  FilmLock lock(g_mutex);
+  *highlights = g_doc->shot().bokeh_highlights;
+  *blades = g_doc->shot().bokeh_blades;
+}
+
+// One of the game's frames added to a picture made of several; taken through the glass it is put straight first (`spare`
+// is written over). False when the picture changed its size.
+bool AddFrame(LinearMean* mean, const GlassLook& look, float view_fov, float highlights, const std::vector<uint16_t>& frame,
+              uint32_t width, uint32_t height, std::vector<uint16_t>* spare) {
+  if (glass::Frames() <= 0) return mean->Add(frame.data(), width, height);
+  if (!look.askew) return mean->AddShining(frame.data(), width, height, highlights);
+  PutStraight(look, view_fov, frame.data(), width, height, spare);
+  return mean->AddShining(spare->data(), width, height, highlights);
+}
+
 // One view of a still, or a frame of a video, as the mean of `samples` of the game's frames: the camera put at
 // `pose` and given `settle` of the game's frames, then a frame read; before each of the others the camera is
 // nudged by less than a pixel (a run of offsets that covers the pixel evenly) and given `each` frames. False with a
@@ -9786,13 +9818,21 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
     return false;
   }
   const uint32_t height = overlay::Get().height;
+  const bool through = glass::Frames() > 0 && mean;
+  float highlights = 0;
+  int blades = 0;
+  if (through) BokehNow(&highlights, &blades);
   std::vector<uint16_t> deep, spare;
   for (int j = 0; j < samples; ++j) {
-    if (j > 0) {
+    GlassLook look;
+    if (j > 0 || through) {
       float across = 0, down = 0;
       SampleOffset(j, &across, &down);
       g_sample.store(j);
-      ForcePose(NudgedByPixels(pose, fov, height, across, down), fov);
+      look.pose = pose;
+      look.fov = fov;
+      if (through) look = glass::Look(StillWhole({pose, fov}), {pose, fov}, j, blades, g_picture_aspect, height);
+      ForcePose(NudgedByPixels(look.pose, look.fov, height, across, down), look.fov);
       if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, each)), kStallSeconds)) {
         *error = "the game drew no new frames";
         return false;
@@ -9809,7 +9849,7 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
         *error = "the frame could not be read (" + why + ")";
         return false;
       }
-      if (!mean->Add(deep.data(), stats.width, stats.height)) {
+      if (!AddFrame(mean, look, fov, highlights, deep, stats.width, stats.height, &spare)) {
         *error = "the picture changed its size";
         return false;
       }
@@ -10192,6 +10232,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
   g_still_steps.store(samples * views + (layers.Plate() ? samples * views : layers.Hides() ? kLeastLayerSamples * tiles : 0));
   g_grade_raw.store(true, std::memory_order_release);
   g_samples.store(samples);
+  const glass::InUse through(settings.lens > 0 ? samples : 0);
   g_still_taking.store(true, std::memory_order_release);
   g_still_held.store(false, std::memory_order_release);
   log::Line("still: %d frames a view, %d x %d views, from (%.2f, %.2f, %.2f) at %.1f degrees", samples, parts, parts,
@@ -11265,6 +11306,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // here. The world's clock is asked once a frame, and what it owes is made up before the next frame opens.
   const bool sampled = Sampled(settings);
   const int samples = VideoSamples(settings);
+  const glass::InUse through(settings.lens > 0 ? samples : 0);
+  float highlights = 0;
+  int blades = 0;
+  if (settings.lens > 0) BokehNow(&highlights, &blades);
+  GlassLook asked_look;       // how the frame on its way is taken
+  float asked_fov = 0;        // and the camera's own view there
   const float shutter = std::clamp(settings.shutter, 0.0f, 1.0f);
   const double game_rate = rate > 0 ? rate : 30.0;
   const double opening_seconds = kOpeningFrames / game_rate * 1.15;
@@ -11300,6 +11347,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     if (!view_at(leg.at, &pose, &fov)) {
       error = "the camera's path could not be read";
       return false;
+    }
+    if (legs.empty() && settings.lens > 0) {
+      asked_look = glass::Look({pose, fov}, {pose, fov}, g_sample.load(), blades, g_picture_aspect, picture_height);
+      asked_fov = fov;
+      pose = asked_look.pose;
+      fov = asked_look.fov;
     }
     if (legs.empty() && seen_before) {
       pose = seen_before->pose;
@@ -11493,11 +11546,15 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
             if (!again) layers->Sample(j);
             else if (!layers->SampleWithout(j, &why)) error = why;
           }
+          const GlassLook seen = asked_look;   // the next is asked for before this one is added
+          const float seen_fov = asked_fov;
           if (error.empty() && (n + 1 < taken.size() || i + 1 < plan.frames)) {
             if (n + 1 < taken.size()) to_sample(i, taken[n + 1]);
             else to_sample(i + 1, taken.front());
           }
-          if (error.empty() && pictures && (stats.width != picture_width || stats.height != picture_height || !mean.Add(deep.data(), stats.width, stats.height)))
+          if (error.empty() && pictures &&
+              (stats.width != picture_width || stats.height != picture_height ||
+               !AddFrame(&mean, seen, seen_fov, highlights, deep, stats.width, stats.height, &spare)))
             error = "the picture changed its size";
           continue;
         }
@@ -11519,6 +11576,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
         g_sample.store(j);
+        if (settings.lens > 0) {
+          asked_look = glass::Look({pose, fov}, {pose, fov}, j, blades, g_picture_aspect, picture_height);
+          asked_fov = fov;
+          pose = asked_look.pose;
+          fov = asked_look.fov;
+        }
         ForcePose(NudgedByPixels(pose, fov, picture_height, across, down), fov);
         // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
         // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over
@@ -11552,7 +11615,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           error = "the game's frame could not be read (" + why + ")";
           break;
         }
-        if (stats.width != picture_width || stats.height != picture_height || !mean.Add(deep.data(), stats.width, stats.height)) {
+        if (stats.width != picture_width || stats.height != picture_height ||
+            !AddFrame(&mean, asked_look, asked_fov, highlights, deep, stats.width, stats.height, &spare)) {
           error = "the picture changed its size";
           break;
         }
@@ -14021,6 +14085,10 @@ bool ExportStill(const std::string& path, const StillSettings& settings, std::st
   }
   if (settings.layers.Any()) to = WithPng(to);
   // One of its layers that cannot be made: said before anything is taken.
+  if (settings.lens > 0 && settings.layers.Any()) {
+    *error = "a still through the real lens has no layers: leave out lens= or layers=";
+    return false;
+  }
   if (settings.layers.depth || settings.layers.Cuts()) {
     *error = NoDepthHere();
     if (!error->empty()) {

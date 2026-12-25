@@ -3168,7 +3168,7 @@ std::string MovementCommand(const Tokens& t) {
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
-  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|blur=<value> ...] "
+  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur=<value> ...] "
                             "[layers=all|<of depth,green,matte,clean> [depth-far=<metres>] [who=all|<items, 3,7>] (in a folder with it)] [path] | "
                             "video state | video cancel | video steps on|off | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);
@@ -3338,7 +3338,7 @@ std::string LayerFiles(const std::vector<std::string>& files) {
 
 std::string StillCommand(const Tokens& t) {
   const std::string usage =
-      "usage: still export [preset|format|height|samples|parts=<value> ...] [layers=all|<of depth,green,matte,clean> "
+      "usage: still export [preset|format|height|samples|parts|lens=<value> ...] [layers=all|<of depth,green,matte,clean> "
       "[depth-far=<metres>] [who=all|<items, 3,7>]] [path] | still cancel | still state";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
