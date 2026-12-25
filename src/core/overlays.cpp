@@ -309,18 +309,20 @@ OverlayLayers OverlayLayersAt(const Shot& shot, double frame, int fps, float dar
     if (strength <= 0) continue;
     if (out.count == kOverlaysAtOnce) break;
     const double into = Into(overlay, frame);
+    OverlayLook look = overlay.look;
+    ClampOverlayLook(look);   // how often the shader goes round depends on some of them
     float* f = out.layer[out.count++];
-    f[0] = static_cast<float>(static_cast<int>(overlay.look.kind));
+    f[0] = static_cast<float>(static_cast<int>(look.kind));
     f[1] = strength;
-    f[2] = static_cast<float>(into / std::max(1, fps) * overlay.look.speed);
+    f[2] = static_cast<float>(into / std::max(1, fps) * look.speed);
     f[3] = static_cast<float>(std::clamp(into / std::max(1, OverlayRun(overlay) - 1), 0.0, 1.0));   // 1 on its last frame
     f[4] = static_cast<float>(overlay.variation & 0xFFFF);
-    f[5] = static_cast<float>(static_cast<int>(overlay.look.blend));
+    f[5] = static_cast<float>(static_cast<int>(look.blend));
     f[6] = static_cast<float>((overlay.mirror_x ? 1 : 0) | (overlay.mirror_y ? 2 : 0));
     f[7] = std::clamp(dark, 0.0f, 1.0f);
-    std::copy(std::begin(overlay.look.value), std::end(overlay.look.value), f + 8);
-    std::copy(std::begin(overlay.look.colour[0]), std::end(overlay.look.colour[0]), f + 16);
-    std::copy(std::begin(overlay.look.colour[1]), std::end(overlay.look.colour[1]), f + 20);
+    std::copy(std::begin(look.value), std::end(look.value), f + 8);
+    std::copy(std::begin(look.colour[0]), std::end(look.colour[0]), f + 16);
+    std::copy(std::begin(look.colour[1]), std::end(look.colour[1]), f + 20);
   }
   return out;
 }
