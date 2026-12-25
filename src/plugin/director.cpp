@@ -10491,6 +10491,11 @@ void TakeStill(const std::string& path, StillSettings settings) {
       portrait = camera->phone_portrait;
       // A viewfinder drawn into every tile would be repeated in the join.
       if (portrait && camera->phone_overlay) settings.parts = 1;
+      // And it is part of every frame: those of a glass would smear it.
+      if (camera->phone_overlay && settings.lens > 0) {
+        settings.lens = 0;
+        log::Line("still: with the phone's viewfinder it is not taken through the real lens");
+      }
     }
   }
   const Clock::time_point began = Clock::now();
@@ -11075,6 +11080,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     if (camera) source.camera_keys.assign(camera->keys.begin(), camera->keys.end());
     if (camera) {
       source.portrait = portrait = camera->phone_portrait;
+      source.viewfinder = camera->phone_overlay;
+      if (source.viewfinder && settings.lens > 0) {
+        settings.lens = 0;
+        settings.separate = false;   // its place was chosen without a folder for them
+        log::Line("video: with the phone's viewfinder it is not taken through the real lens");
+      }
       shake = camera->shake;
       shake_pace = camera->shake_pace;
       shake_seed = static_cast<uint32_t>(camera->id);

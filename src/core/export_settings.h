@@ -144,6 +144,7 @@ struct ExportSource {
   uint32_t picture_width = 0;        // the game's picture, 0 when it is not known
   uint32_t picture_height = 0;
   bool portrait = false;            // the selected camera uses a 9:16 viewfinder
+  bool viewfinder = false;          // and a phone's viewfinder is drawn over it: not taken through a real lens
   double rate = 0;                  // frames a second the game draws at this moment, 0 when it is not known: for the time it takes
 };
 

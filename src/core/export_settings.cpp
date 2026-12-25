@@ -276,6 +276,7 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   // Keep shared export preferences unchanged when switching cameras.
   // A height-only preset names the short edge, as in the resolution list.
   ExportSettings settings = requested;
+  if (source.viewfinder) settings.lens = 0;
   if (source.portrait) {
     if (settings.width == 0) {
       settings.width = settings.height > 0 ? settings.height : 1080;

@@ -52,6 +52,7 @@ constexpr Choice kLensFrames[] = {
     {64, "64", "Of 64 of the game's frames: smoother, twice as slow"},
     {128, "128", "Of 128 of the game's frames: for a very wide blur"},
 };
+constexpr Choice kNoLens[] = {{0, "Off", "Not with the phone's viewfinder: it is drawn into every frame, and the lens would blur it"}};
 constexpr Choice kRanges[] = {
     {0, "Camera keys", "The camera's path, from its first key to its last"},
     {1, "Whole film", "From the film's first frame to its last"},
@@ -87,7 +88,8 @@ float ValueOf(ExportRange range) {
 
 // The layers `settings` asks for that can be made here now: the others stay chosen, and the video's own answer says what is
 // missing.
-LayerChoice LayersOf(const VideoNow& video, const ExportSettings& settings) {
+LayerChoice LayersOf(const VideoNow& video, const ExportSource& source, ExportSettings settings) {
+  if (source.viewfinder) settings.lens = 0;
   if (!Separate(settings) || !video.can_layer || !video.finer) return {};
   LayerChoice layers = settings.layers;
   if (!video.no_depth.empty()) layers.depth = layers.green = layers.matte = false;
@@ -129,6 +131,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_length = doc_->shot().length;
   if (const Item* camera = Camera()) {
     source.portrait = camera->phone_portrait;
+    source.viewfinder = camera->phone_overlay;
     source.camera_keys = camera->keys;
     // A player view goes from its first moment to its last.
     if (int first = 0, last = 0; IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
@@ -215,7 +218,7 @@ void DirectorUi::DrawExportDialog() {
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
   static bool advanced = chosen.lens > 0;   // kept from the last time: what makes an export many times as long is in sight
-  const bool through_glass = video.finer && chosen.lens > 0;   // it has no layers, and its frames are the smoothing too
+  const bool through_glass = video.finer && chosen.lens > 0 && !source.viewfinder;   // it has no layers, and its frames are the smoothing too
   const bool can_separate = video.can_layer && video.finer;
   const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? (through_glass ? 3 : 4) : 1) : 0);
   LayerChoice& layers = chosen.layers;
@@ -339,12 +342,13 @@ void DirectorUi::DrawExportDialog() {
     if (video.finer && advanced) {
       // The frames through the glass smooth the picture too: they stand in for the samples.
       row();
-      const int lens = ChoiceField("Real lens", kLensFrames, 4, static_cast<float>(chosen.lens));
-      if (lens >= 0) chosen.lens = static_cast<int>(kLensFrames[lens].value);
+      const int lens = ChoiceField("Real lens", source.viewfinder ? kNoLens : kLensFrames, source.viewfinder ? 1 : 4,
+                                   source.viewfinder ? 0.0f : static_cast<float>(chosen.lens));
+      if (lens >= 0 && !source.viewfinder) chosen.lens = static_cast<int>(kLensFrames[lens].value);
       int samples = -1;
       if (!through_glass) {
         row();
-        const int fewest = LayersOf(video, chosen).Any() ? kFewSamples : 0;
+        const int fewest = LayersOf(video, source, chosen).Any() ? kFewSamples : 0;
         samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
         if (samples >= 0) samples += fewest;
         if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
@@ -386,7 +390,7 @@ void DirectorUi::DrawExportDialog() {
     if (can_separate) {
       row();
       bool none = false;   // the tick stays as it was chosen, for when the lens is off again
-      if (ToggleField("Separate layers", through_glass ? &none : &chosen.separate, through_glass) && chosen.separate && !LayersOf(video, chosen).Any()) layers.clean = true;
+      if (ToggleField("Separate layers", through_glass ? &none : &chosen.separate, through_glass) && chosen.separate && !LayersOf(video, source, chosen).Any()) layers.clean = true;
       boxes_["video:separate"] = field_box_;
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.y + field_box_.h))) {
         Tooltip(through_glass ? "A video through the real lens has no layers: they are cut out along one frame's edges. Put the lens off first, under Advanced"
@@ -444,7 +448,7 @@ void DirectorUi::DrawExportDialog() {
     ImGui::Dummy(ImVec2(content.w, 0));
     ImGui::EndChild();
     ExportSettings shown = chosen;
-    shown.layers = LayersOf(video, chosen);
+    shown.layers = LayersOf(video, source, chosen);
     const ExportPlan plan = PlanExport(shown, source);
     row_width_ = page_width;
     label_share_ = page_share;

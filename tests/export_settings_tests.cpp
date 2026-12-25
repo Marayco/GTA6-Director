@@ -596,6 +596,15 @@ void DeliveryDimensionsAndRate() {
   for (auto v : out) CHECK(v == 255);
 }
 
+void NoLensBehindAViewfinder() {
+  ExportSource source = Source();
+  ExportSettings settings;
+  settings.lens = 64;
+  CHECK(PlanExport(settings, source).lens);
+  source.viewfinder = true;
+  CHECK(!PlanExport(settings, source).lens);
+}
+
 void VerticalPhoneVideo() {
   ExportSource source = Source();
   source.portrait = true;
@@ -655,6 +664,7 @@ void ThroughARealLens() {
 
 int main() {
   ThroughARealLens();
+  NoLensBehindAViewfinder();
   VerticalPhoneVideo();
   DeliveryDimensionsAndRate();
   FramesOfSeveralAndMotionBlur();

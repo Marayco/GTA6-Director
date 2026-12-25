@@ -52,6 +52,7 @@ constexpr Choice kLensFrames[] = {
     {128, "128", "128 frames: smoother where the blur is wide, twice as slow"},
     {256, "256", "256 frames: for something very near in front of the lens"},
 };
+constexpr Choice kNoLens[] = {{0, "Off", "Not with the phone's viewfinder: it is drawn into every frame, and the lens would blur it"}};
 // In core/layers.h kLayers' order.
 constexpr Choice kStillLayers[] = {
     {0, "Depth", "How far everything is: a 16-bit PNG, black at the camera and white at the distance chosen below, which a text "
@@ -73,8 +74,8 @@ constexpr Choice kDepthEnds[] = {
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
 // What this still cannot have, left out of what the window says it will be: it stays chosen, and the still's own answer
 // says what is missing.
-void LeaveOut(const StillNow& still, StillSettings* settings) {
-  if (!still.finer) settings->lens = 0;
+void LeaveOut(const StillNow& still, bool viewfinder, StillSettings* settings) {
+  if (!still.finer || viewfinder) settings->lens = 0;
   if (!still.can_layer || settings->lens > 0) settings->layers = {};
   if (!still.no_depth.empty()) settings->layers.depth = settings->layers.green = settings->layers.matte = false;
 }
@@ -201,7 +202,8 @@ void DirectorUi::DrawStillDialog() {
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   LayerChoice& layers = chosen.layers;
   const bool no_depth = !still.no_depth.empty();   // those that need it stay chosen, for when there is one again
-  const bool through_glass = still.finer && chosen.lens > 0;   // it has no layers, and its frames are the smoothing too
+  const bool viewfinder = camera && camera->phone_overlay;     // a part of every frame, which the lens's frames would smear
+  const bool through_glass = still.finer && chosen.lens > 0 && !viewfinder;   // it has no layers, and its frames are the smoothing too
   const bool depth_row = still.can_layer && !through_glass && layers.depth && !no_depth;
   const bool who_row = still.can_layer && !through_glass && (layers.clean || (layers.Cuts() && !no_depth));
   const int rows = (still.finer ? (through_glass ? 5 : 6) : 4) + (still.hides_interface ? 1 : 0) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
@@ -245,8 +247,8 @@ void DirectorUi::DrawStillDialog() {
         if (samples >= 0) chosen.samples = static_cast<int>(kStillSamples[samples].value);
       }
       row();
-      const int lens = ChoiceField("Real lens", kLensFrames, 4, static_cast<float>(chosen.lens));
-      if (lens >= 0) chosen.lens = static_cast<int>(kLensFrames[lens].value);
+      const int lens = ChoiceField("Real lens", viewfinder ? kNoLens : kLensFrames, viewfinder ? 1 : 4, viewfinder ? 0.0f : static_cast<float>(chosen.lens));
+      if (lens >= 0 && !viewfinder) chosen.lens = static_cast<int>(kLensFrames[lens].value);
     } else {
       const int detail_count = still.supersample ? 3 : 1;
       const int detail = ChoiceField("Detail", kStillDetail, detail_count, NearestSupersample(chosen.supersample));
@@ -306,7 +308,7 @@ void DirectorUi::DrawStillDialog() {
     if (!still.supersample) shown.supersample = 1.0f;
     if (!still.finer) shown.samples = shown.parts = 1;
     if (single) shown.parts = 1;
-    LeaveOut(still, &shown);
+    LeaveOut(still, viewfinder, &shown);
     const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait, ImGui::GetIO().Framerate));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
@@ -360,7 +362,8 @@ void DirectorUi::StartStill() {
   const bool portrait = camera && camera->phone_portrait;
   if (portrait && camera->phone_overlay) settings.parts = 1;
   if (!still.supersample) settings.supersample = 1.0f;
-  if (!still.finer) settings.lens = 0;
+  const bool viewfinder = camera && camera->phone_overlay;
+  if (!still.finer || viewfinder) settings.lens = 0;
   if (!still.can_layer || settings.lens > 0) settings.layers = {};
   if (settings.layers.Hides()) {
     // Those of another scene are no one in this one.
@@ -372,7 +375,7 @@ void DirectorUi::StartStill() {
   }
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
-  LeaveOut(still, &settings);
+  LeaveOut(still, viewfinder, &settings);
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
                                    static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait, ImGui::GetIO().Framerate);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +
