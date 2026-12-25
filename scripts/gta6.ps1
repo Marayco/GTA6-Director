@@ -205,9 +205,14 @@ if ($Verb -eq 'launcher') {
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {
     Write-Host 'Recent films' -ForegroundColor Cyan
-    Get-ChildItem -LiteralPath $films -File -Filter '*.gta6film' |
+    # A folder in Films is a project; the previews and the LUTs have folders of their own there.
+    $folders = @($films) + @(Get-ChildItem -LiteralPath $films -Directory | Where-Object Name -notin 'Previews', 'LUTs' | ForEach-Object FullName)
+    $folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter '*.gta6film' } |
       Sort-Object LastWriteTime -Descending | Select-Object -First 5 |
-      ForEach-Object { Write-Host "  $($_.BaseName)  $($_.LastWriteTime.ToString('MMM d, HH:mm'))" }
+      ForEach-Object {
+        $project = if ($_.DirectoryName -ne $films) { "$($_.Directory.Name)/" }
+        Write-Host "  $project$($_.BaseName)  $($_.LastWriteTime.ToString('MMM d, HH:mm'))"
+      }
   }
   do {
     $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if (-not $packaged) { '[U] Update    ' }) + '[Q] Quit')

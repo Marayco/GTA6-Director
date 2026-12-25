@@ -54,6 +54,7 @@ It is for story mode only and does nothing online. No game files are included, a
 - Record yourself playing and use it as a take
 - Lights, weather, time of day, speed ramps, colour and depth of field
 - Stills, video with sound and a render queue
+- Saved scenes sorted into projects, with a picture of each
 
 ## Install
 
@@ -95,7 +96,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 3. Press `K`. That is your first camera key.
 4. Click the ruler above the timeline a few seconds further on, fly somewhere else and press `K` again.
 5. Press `F3` to watch it.
-6. `Ctrl+S` saves the film. The first time it asks for a name.
+6. `Ctrl+S` saves the film. The first time it asks for a name and a project.
 7. **File > Export video** makes an MP4 in `Documents\GTA6 Director\Videos`. 720p at 24 fps is quick for a first test, and `Esc` stops it.
 
 `F1` lists the keys and `Ctrl+K` searches everything the editor can do.
@@ -121,7 +122,7 @@ Use it in story mode only. It has no online features, and nothing in the code st
 
 While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before do not come back. The game may autosave during that, so use a spare save.
 
-It writes films, stills, videos and settings to `Documents\GTA6 Director`, and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
+It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
 
 ## Controls
 
@@ -151,7 +152,7 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `I` / `O` | Mark In and Out |
 | `[` / `]` | Step between keys on the selected track |
 | `Alt+[` / `Alt+]` | Trim film start / end to the playhead |
-| `Ctrl+K` / `Ctrl+O` / `Ctrl+S` | Search actions / open saved films / save |
+| `Ctrl+K` / `Ctrl+O` / `Ctrl+S` | Search actions / open the saved scenes / save |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
 | `Ctrl+D` | Duplicate the picked actor |
 | `G` | Framing guides |
@@ -171,6 +172,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 - **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export.
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
 - **Timeline > Time effects** freezes the scene between In and Out while the camera keeps moving.
+- **File > Open a film** lists the saved scenes by project. Drag scenes onto a project to move them, or right-click one to rename, duplicate or delete it (`F2`, `Ctrl+D`, `Delete`). Deleted scenes go to the recycle bin. Folders you make in `Films` yourself are projects too.
 - **File > Export camera motion** writes a camera script for Blender or After Effects. I have not opened either one there yet.
 
 </details>
@@ -197,7 +199,7 @@ In the zip download, read `program` where it says `build`. `build`, `test`, `pac
 & ".\GTA6 Director.cmd" package                # build and pack the download
 & ".\GTA6 Director.cmd" play                   # attach to the running game
 & ".\GTA6 Director.cmd" editor                 # attach and open the editor
-& ".\GTA6 Director.cmd" scenes                 # attach and open the saved film picker
+& ".\GTA6 Director.cmd" scenes                 # attach and open the saved scenes
 & ".\GTA6 Director.cmd" reload                 # swap a new plugin build into the running game
 & ".\GTA6 Director.cmd" eject                  # unload the plugin
 & ".\GTA6 Director.cmd" cmd film state         # run one plugin command
@@ -213,8 +215,10 @@ In the zip download, read `program` where it says `build`. `build`, `test`, `pac
 | `gta6d cmd ui do "move 580,243; click; type techno; key Enter"` | Drive pointer and keys one frame per step (`ui hands off` releases input) |
 | `gta6d cmd frame save <name> editor` | Save a PNG of the presented frame into `build\live\shots` |
 | `gta6d cmd frame save <name> depth` | Save a grayscale depth preview and report the centre distance in metres |
-| `gta6d cmd film copy <name>` | Save a separate film without changing the current filename or overwriting an existing film |
-| `gta6d cmd film open <name>` | Open a film from the Films folder (refused while the open one has changes that are not saved or copied) |
+| `gta6d cmd film copy <name>` | Save a separate film without changing the current filename or overwriting an existing film. `"Military/Night watch"` puts it in a project |
+| `gta6d cmd film open <name>` | Open a saved film (refused while the open one has changes that are not saved or copied). `"Military/Night watch"` is the one in that project; a name alone is the one without a project, else the only one of that name |
+| `gta6d cmd film list [<project>]` | List the projects and the saved scenes |
+| `gta6d cmd film project <name> <project>\|none` | Move a saved scene to a project (made when there is none of that name), or out of its project |
 | `gta6d cmd still export [samples=8] [parts=2] [path]`, `still state`, `still cancel` | Take a still, see how far it is, or stop it |
 | `gta6d cmd still export layers=depth,green,matte,clean [depth-far=50] [who=3,7] [path]` | Take a still with files of its own for the depth (white at `depth-far` metres), a green screen, a matte and a clean plate. `layers=all` is all four, and `who` names the actors and vehicles cut out (everyone without it) |
 | `gta6d cmd film bokeh [radius highlights blades]` | Check the live depth status or set radius (0–24, 0 disables), highlights (0–1) and blades (0 for round or 3–9) |
