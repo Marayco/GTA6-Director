@@ -184,12 +184,18 @@ Copies CopiesIn(DWORD pid) {
     }
     copies.stayed.push_back(module);
     copies.why = "something of the game's";
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, says.c_str(), L"rb") != 0 || !file) continue;
-    char text[256];
-    const size_t got = std::fread(text, 1, sizeof(text), file);
-    std::fclose(file);
-    if (got) copies.why.assign(text, got);
+    // The file is there a moment before what it says.
+    for (int look = 0; look < 10; ++look) {
+      if (look > 0) Sleep(30);
+      FILE* file = nullptr;
+      if (_wfopen_s(&file, says.c_str(), L"rb") != 0 || !file) continue;
+      char text[256];
+      const size_t got = std::fread(text, 1, sizeof(text), file);
+      std::fclose(file);
+      if (!got) continue;
+      copies.why.assign(text, got);
+      break;
+    }
   }
   return copies;
 }
