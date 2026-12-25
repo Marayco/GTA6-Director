@@ -32,11 +32,11 @@ float shineIn(float3 light) {
 }
 float2 turned(float2 dir) { return float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y); }
 
-// How much a pixel counts of its own light among `count` looks over its disc: as many of them as would fall on it. A whole
-// look for itself, whatever the disc, left a light's own shape bright in the middle of its disc. `area`: a pixel's, in
-// pixels at 1080p.
-float ownShare(float center, int count, float area) {
-  float radius = max(.5, abs(center));
+// How much a pixel counts of its own light among `count` looks spread `span` wide around it: as many of them as would fall
+// on it. A whole look for itself, whatever the disc, left a light's own shape bright in the middle of its disc. `area`: a
+// pixel's, in pixels at 1080p.
+float ownShare(float span, int count, float area) {
+  float radius = max(.5, span);
   return min(1, count*area/(3.14159265*radius*radius));
 }
 
@@ -59,7 +59,7 @@ float3 depthBlur(float2 uv, float3 original) {
   // As many looks as the disc has room for: too few show as dots in a small light's disc.
   int count = int(clamp(span*span, 24, lens.w));
   // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
-  float backWeight = shine(original) * ownShare(center, count, 1166400*k3.y*k3.y);
+  float backWeight = shine(original) * ownShare(span, count, 1166400*k3.y*k3.y);
   float3 back = original * original * backWeight;
   float3 front = 0;
   float frontWeight = 0, cover = 0;
@@ -98,9 +98,9 @@ float3 depthBlur(float2 uv, float3 original) {
       }
     }
   }
-  back /= backWeight;
-  if (cover > 0) back = lerp(back, front/frontWeight, saturate(cover));
-  return lerp(original,sqrt(back),smoothstep(.5,1.5,span));
+  // What is in focus stays as it is, also where something blurred lies over it.
+  back = lerp(original, sqrt(back/backWeight), smoothstep(.5,1.5,abs(center)));
+  return sqrt(lerp(back*back, front/max(1e-6, frontWeight), saturate(cover) * smoothstep(.5,1.5,span)));
 }
 
 // From the layers: t5 the surfaces, t6 what lies over them.
@@ -128,7 +128,7 @@ float3 joinedBlur(float2 uv, float3 original) {
     float3 blurred = back/all;
     [branch] if (span < 4.5) {
       // A small disc is finer than the half-size layers have it: from the picture itself.
-      float weight = shine(original) * ownShare(center, 20, 1166400*k3.y*k3.y);
+      float weight = shine(original) * ownShare(span, 20, 1166400*k3.y*k3.y);
       float3 sum = light*weight;
       float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0), dir = float2(1,0);
       [loop] for (int i=0; i<20; ++i) {

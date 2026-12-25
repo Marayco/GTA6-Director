@@ -590,6 +590,29 @@ void ASmallLightsDiscIsEven(Card& card, const GradePipelines& pipelines, DepthBl
   CHECK(most < least * 1.02 && std::fabs(watched.light / last.light - 1) < .05);
 }
 
+// A small light on the wall right beside the blurred post: its disc has no bright middle there either.
+void ADiscBesideAPostHasNoBrightMiddle(Card& card, const GradePipelines& pipelines) {
+  constexpr float kU = .24f + 16.0f / kWide, kV = .75f;
+  CHECK(card.Show(SmallLight(.0015f, kU, kV)));
+  const D3D12_RECT square = Around(kU, kV, 16);
+  const std::vector<double> light = LightOf(card, pipelines, nullptr, 8, square, 1);
+  double sums[2] = {};
+  int counts[2] = {};
+  size_t i = 0;
+  for (LONG y = square.top; y < square.bottom; ++y) {
+    for (LONG x = square.left; x < square.right; ++x, ++i) {
+      const double across = x + .5 - double{kU} * kWide, far_off = std::hypot(across, y + .5 - double{kV} * kHigh);
+      if (far_off > 12 || (far_off > 1.5 && (far_off < 3 || across < 0))) continue;
+      const int ring = far_off > 1.5;
+      sums[ring] += light[i] - .0025;
+      ++counts[ring];
+    }
+  }
+  const double middle = sums[0] / counts[0] / (sums[1] / counts[1]);
+  std::printf("beside a blurred post the middle of a light's disc is %.2f of the rest\n", middle);
+  CHECK(middle < 1.3);
+}
+
 }  // namespace
 
 int main() {
@@ -650,6 +673,7 @@ int main() {
     CHECK(light / was > .9 && light / was < 1.35);
   }
   ASmallLightsDiscIsEven(card, pipelines, blur);
+  ADiscBesideAPostHasNoBrightMiddle(card, pipelines);
   TheLensFlaresFromLights(card, pipelines);
   TheLutIsTheSameOnTheCard(card, pipelines);
   CHECK(card.Complaints() == 0);

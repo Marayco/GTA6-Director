@@ -25,7 +25,7 @@ Layers main(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
   if (span < .5) return o;
   uint mine = order[(me.x&3) + 4*(me.y&3)];
   int count = int(clamp(span*span, 16, most));
-  float looks = ownShare(center, count, 1/(unit.x*unit.y)), backWeight = looks*shineIn(here.rgb), frontWeight = 0, cover = 0;
+  float looks = ownShare(span, count, 1/(unit.x*unit.y)), backWeight = looks*shineIn(here.rgb), frontWeight = 0, cover = 0;
   float3 back = looks*here.rgb, front = 0;
   float start = axis.w + mine*(6.2831853*.61803399), inner = (mine+.5)/16;
   float2 dir;
