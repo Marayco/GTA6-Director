@@ -195,7 +195,8 @@ void DirectorUi::LightPresetRow(const Item& item) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   ImGui::PushID("light-preset");
   Recessed(list, min, max, px(5), color::kInset);
-  const auto step = [&](const char* id, float left, int by, const char* tip) {
+  // No words at the arrows: they would lie over the name that changes.
+  const auto step = [&](const char* id, float left, int by) {
     ImGui::SetCursorScreenPos(ImVec2(left, min.y));
     const bool hit = ImGui::InvisibleButton(id, ImVec2(side, px(28)));
     const bool hovered = ImGui::IsItemHovered();
@@ -204,11 +205,10 @@ void DirectorUi::LightPresetRow(const Item& item) {
     const float x = left + side * 0.5f, y = min.y + px(14), r = px(3.6f) * static_cast<float>(by);
     const ImVec2 arrow[3] = {ImVec2(x - r * 0.5f, y - px(3.6f)), ImVec2(x + r * 0.5f, y), ImVec2(x - r * 0.5f, y + px(3.6f))};
     list->AddPolyline(arrow, 3, hovered ? color::kText : color::kTextDim, 0, std::max(1.0f, px(1.5f)));
-    if (hovered) Tooltip(tip, {});
     if (hit) ChooseLightPreset(item, NextLightPreset(item.light_preset, by));
   };
-  step("##previous", min.x, -1, "The preset before");
-  step("##next", max.x - side, 1, "The next preset");
+  step("##previous", min.x, -1);
+  step("##next", max.x - side, 1);
   // The name between them opens the list.
   const float left = min.x + side, right = max.x - side;
   ImGui::SetCursorScreenPos(ImVec2(left, min.y));
