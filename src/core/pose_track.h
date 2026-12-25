@@ -94,6 +94,12 @@ std::vector<JointTurn> PoseNow(const std::vector<PoseTrack>& pose, double frame)
 // its own errors. What the joints it turns are then; empty when it cannot be.
 std::vector<JointTurn> DragJoint(const PosedBody& body, const std::vector<PoseTrack>& pose, double frame, int joint,
                                  const float target[3]);
+// A body with one joint turned by `by` (in the world), what hangs on it taken along; and the whole of it turned by `degrees`
+// about the up axis through `about`, then moved.
+void TurnAt(PosedBody* body, int joint, const Quat& by);
+void MoveWhole(PosedBody* body, const float about[3], float degrees, const float move[3]);
+// What the joints that stand otherwise in `to` than in `from` are turned to, for a body that has `pose` in `from`.
+std::vector<JointTurn> TurnsTo(const PosedBody& from, const PosedBody& to, const std::vector<PoseTrack>& pose, double frame);
 // The frames at which any joint has a key.
 std::vector<int> PoseFrames(const std::vector<PoseTrack>& pose);
 
@@ -104,6 +110,7 @@ bool SetPose(Document* doc, int actor, std::string_view joint, int frame, const 
 // changed where that key is; once it has keys at two, it moves, and a change is a key at the playhead. A joint turned for
 // the first time in a pose that moves is as the clip has it at the pose's other keys.
 bool TurnJoints(Document* doc, int actor, int frame, const std::vector<JointTurn>& turns, std::string_view gesture = {});
+std::vector<PoseTrack> PoseWith(std::vector<PoseTrack> pose, int frame, const std::vector<JointTurn>& turns);   // the same, without the film
 // A key at `frame` for every joint the pose turns, each as it is there.
 bool KeyPose(Document* doc, int actor, int frame);
 bool MovePoseKeys(Document* doc, int actor, int from, int to, std::string_view gesture = {});

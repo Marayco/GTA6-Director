@@ -856,6 +856,13 @@ bool Document::Retract(uint64_t step) {
   return true;
 }
 
+Item* Document::EditInStep(uint64_t step, int item_id) {
+  if (step == 0 || undo_.empty() || undo_.back().id != step || !redo_.empty()) return nullptr;
+  Item* item = FindItem(item_id);
+  if (item) state_.revision = ++next_revision_;
+  return item;
+}
+
 const Item* ViewCamera(const Shot& shot, int preferred_id) {
   const Item* first = nullptr;
   for (const Item& item : shot.items) {

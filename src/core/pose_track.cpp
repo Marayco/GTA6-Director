@@ -444,15 +444,70 @@ std::vector<JointTurn> DragJoint(const PosedBody& body, const std::vector<PoseTr
   return {turned(above, QuatOfTurn(way))};
 }
 
-bool TurnJoints(Document* doc, int actor, int frame, const std::vector<JointTurn>& turns, std::string_view gesture) {
-  const Item* who = ActorOf(*doc, actor);
-  if (!who || turns.empty()) return false;
-  std::vector<PoseTrack> pose = who->pose;
+void TurnAt(PosedBody* body, int joint, const Quat& by) {
+  const std::vector<PoseJointKind>& kinds = PoseJoints();
+  if (joint < 0 || joint >= static_cast<int>(kinds.size()) || body->joints.size() != kinds.size()) return;
+  std::vector<bool> along(kinds.size(), false);
+  along[static_cast<size_t>(joint)] = true;
+  const float at[3] = {body->joints[static_cast<size_t>(joint)].at[0], body->joints[static_cast<size_t>(joint)].at[1],
+                       body->joints[static_cast<size_t>(joint)].at[2]};
+  for (size_t j = static_cast<size_t>(joint); j < kinds.size(); ++j) {
+    if (kinds[j].parent >= 0 && along[static_cast<size_t>(kinds[j].parent)]) along[j] = true;
+    if (!along[j]) continue;
+    JointPlace& place = body->joints[j];
+    float from[3], to[3];
+    Minus(place.at, at, from);
+    Turned(by, from, to);
+    for (int i = 0; i < 3; ++i) place.at[i] = at[i] + to[i];
+    place.turn = Times(by, place.turn);
+  }
+}
+
+void MoveWhole(PosedBody* body, const float about[3], float degrees, const float move[3]) {
+  const float turn[3] = {0, degrees, 0};
+  const Quat by = QuatOfTurn(turn);
+  body->root = Times(by, body->root);
+  for (JointPlace& place : body->joints) {
+    float from[3], to[3];
+    Minus(place.at, about, from);
+    Turned(by, from, to);
+    for (int i = 0; i < 3; ++i) place.at[i] = about[i] + to[i] + move[i];
+    place.turn = Times(by, place.turn);
+  }
+}
+
+std::vector<JointTurn> TurnsTo(const PosedBody& from, const PosedBody& to, const std::vector<PoseTrack>& pose, double frame) {
+  std::vector<JointTurn> turns;
+  const std::vector<PoseJointKind>& kinds = PoseJoints();
+  if (from.joints.size() != kinds.size() || to.joints.size() != kinds.size()) return turns;
+  for (size_t j = 0; j < kinds.size(); ++j) {
+    if (!from.joints[j].there || !to.joints[j].there) continue;
+    // What it hangs on has turned it by p, so its own turn t is t * w^-1 * p^-1 * w' now (see DragJoint).
+    const int above = kinds[j].parent;
+    const Quat p = above < 0 ? Times(to.root, Back(from.root))
+                             : Times(to.joints[static_cast<size_t>(above)].turn, Back(from.joints[static_cast<size_t>(above)].turn));
+    const Quat more = Times(Back(from.joints[j].turn), Times(Back(p), to.joints[j].turn));
+    float by[3];
+    TurnOfQuat(more, by);
+    if (Length(by) < 0.05f) continue;
+    JointTurn now;
+    now.joint = kinds[j].key;
+    for (const PoseTrack& track : pose) {
+      if (track.joint == now.joint) PoseAt(track, frame, now.turn, now.move);
+    }
+    const float near[3] = {now.turn[0], now.turn[1], now.turn[2]};
+    TurnOfQuat(Times(QuatOfTurn(near), more), now.turn);
+    NearestTurn(near, now.turn);
+    turns.push_back(std::move(now));
+  }
+  return turns;
+}
+
+std::vector<PoseTrack> PoseWith(std::vector<PoseTrack> pose, int frame, const std::vector<JointTurn>& turns) {
   const std::vector<int> frames = PoseFrames(pose);
   const bool moves = frames.size() > 1;
   const int at = frames.size() == 1 ? frames.front() : std::max(0, frame);
   for (const JointTurn& turn : turns) {
-    if (turn.joint.empty()) return false;
     auto track = std::find_if(pose.begin(), pose.end(), [&](const PoseTrack& one) { return one.joint == turn.joint; });
     if (track == pose.end()) {
       PoseTrack fresh;
@@ -476,7 +531,15 @@ bool TurnJoints(Document* doc, int actor, int frame, const std::vector<JointTurn
     std::copy(turn.move, turn.move + 3, key.move);
     track->keys.push_back(key);   // the later of two at a frame stays
   }
-  return Commit(doc, *who, std::move(pose), turns.size() == 1 ? LabelOf(turns.front().joint) + " turned" : "posed", gesture);
+  SettlePose(&pose);
+  return pose;
+}
+
+bool TurnJoints(Document* doc, int actor, int frame, const std::vector<JointTurn>& turns, std::string_view gesture) {
+  const Item* who = ActorOf(*doc, actor);
+  if (!who || turns.empty()) return false;
+  if (std::any_of(turns.begin(), turns.end(), [](const JointTurn& turn) { return turn.joint.empty(); })) return false;
+  return Commit(doc, *who, PoseWith(who->pose, frame, turns), turns.size() == 1 ? LabelOf(turns.front().joint) + " turned" : "posed", gesture);
 }
 
 bool KeyPose(Document* doc, int actor, int frame) {

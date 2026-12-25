@@ -697,6 +697,9 @@ class Document {
   // Takes back the step `step` for good, as if it had never been made: only while it is the newest, and
   // with nothing left to redo (a take thrown away must not come back by Redo). False, and nothing changes, otherwise.
   bool Retract(uint64_t step);
+  // An item changed once more as part of the step `step`, so that one Undo takes back both. Null while that is not the
+  // newest step, or with anything left to redo.
+  Item* EditInStep(uint64_t step, int item_id);
 
   bool dirty() const { return state_.revision != saved_revision_; }
   // Changes with every edit, undo and redo of the film (not with the playhead).

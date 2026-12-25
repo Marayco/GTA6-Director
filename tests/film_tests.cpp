@@ -897,6 +897,32 @@ void TestWorkspaceAutoLoop() {
 // A take thrown away is taken back for good: the film as
 // before it, nothing to redo, and only while it is the newest step. Fails if Discard leaves the take to come back by
 // Redo, or takes back another edit made since.
+void TestAnEditWithinAStep() {
+  Document doc(GameFilm());
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  doc.EditItem(ann, "moved")->position[0] = 1;
+  const uint64_t moved = doc.last_step();
+  const uint64_t revision = doc.revision();
+  Item* item = doc.EditInStep(moved, ann);
+  CHECK(item != nullptr);
+  if (item) item->position[1] = 2;
+  CHECK(doc.last_step() == moved && doc.revision() != revision);
+  const auto at = [&](int axis) {
+    for (const Item& one : doc.shot().items) {
+      if (one.id == ann) return one.position[axis];
+    }
+    return -1.0f;
+  };
+  CHECK(doc.Undo() && at(0) == 0 && at(1) == 0);
+  CHECK(!doc.EditInStep(moved, ann));
+  CHECK(doc.Redo() && at(0) == 1 && at(1) == 2);
+  // Not under a newer step, nor with one left to redo that knows nothing of it.
+  doc.EditItem(ann, "moved again")->position[0] = 3;
+  CHECK(!doc.EditInStep(moved, ann));
+  CHECK(doc.Undo());
+  CHECK(!doc.EditInStep(moved, ann));
+}
+
 void TestAStepRetractedLeavesNothingToRedo() {
   Document doc(TwoShots());
   CHECK(doc.last_step() == 0);
@@ -984,6 +1010,7 @@ void TestFafLetGoIsPausedAtTheFrozenFrame() {
 int main() {
   TestFreezeAtFrameGoesToTheStartPaused();
   TestFafLetGoIsPausedAtTheFrozenFrame();
+  TestAnEditWithinAStep();
   TestAStepRetractedLeavesNothingToRedo();
   TestAnItemAddedBesideTheSelection();
   TestSettingTheTime();
