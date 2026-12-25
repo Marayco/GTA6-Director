@@ -150,6 +150,20 @@ bool WritePng16File(const std::wstring& path, const uint16_t* rgb, uint32_t widt
       error);
 }
 
+bool WriteCutPng16File(const std::wstring& path, const uint16_t* rgba, uint32_t width, uint32_t height, uint32_t stride,
+                       std::string* error) {
+  if (!rgba || !width || !height || stride < width) {
+    *error = "no picture to write";
+    return false;
+  }
+  return WritePng(
+      path, width, height, GUID_WICPixelFormat64bppRGBA, width * 8,
+      [&](uint32_t y, uint8_t* row) {
+        std::memcpy(row, rgba + static_cast<size_t>(y) * stride * 4, static_cast<size_t>(width) * 8);
+      },
+      error);
+}
+
 bool WriteGrey16PngFile(const std::wstring& path, const uint16_t* grey, uint32_t width, uint32_t height, uint32_t stride,
                         std::string* error) {
   if (!grey || !width || !height || stride < width) {

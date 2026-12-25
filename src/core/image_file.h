@@ -20,6 +20,10 @@ bool WritePngFile(const std::wstring& path, const uint8_t* rgb, uint32_t width, 
 bool WritePng16File(const std::wstring& path, const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride,
                     std::string* error);
 
+// The same with a fourth value a pixel, how much of what is under it is covered: 0 none of it, 65535 all.
+bool WriteCutPng16File(const std::wstring& path, const uint16_t* rgba, uint32_t width, uint32_t height, uint32_t stride,
+                       std::string* error);
+
 // One grey channel of 16 bits, `stride` values to a row: a layer's depth or matte (core/layers.h). The file says that its
 // values are plain numbers, without a picture's curve.
 bool WriteGrey16PngFile(const std::wstring& path, const uint16_t* grey, uint32_t width, uint32_t height, uint32_t stride,

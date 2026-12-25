@@ -248,6 +248,28 @@ void AGreyPictureReadsBackExactly() {
   CHECK(!WriteGrey16PngFile(path, grey.data(), 5, 1, 4, &error));
 }
 
+// With how much each pixel covers: every value as it was, not one times the other.
+void ACutPictureReadsBackExactly() {
+  const uint32_t width = 9, height = 5, stride = 12;
+  std::vector<uint16_t> rgba(static_cast<size_t>(stride) * height * 4);
+  for (size_t i = 0; i < rgba.size(); ++i) rgba[i] = static_cast<uint16_t>(i * 269 + 3);
+  const std::wstring path = TempFile(L"gta6d-image-file-cut.png");
+  std::string error;
+  CHECK(WriteCutPng16File(path, rgba.data(), width, height, stride, &error));
+  CHECK(BitDepthOf(path) == 16);
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> bytes;
+  // A pixel has eight bytes: as four channels of two they need more than ReadImage's three.
+  CHECK(ReadImage(path, GUID_WICPixelFormat64bppRGBA, 3, &w, &h, &bytes) && w == width && h == height);
+  bool same = bytes.size() >= static_cast<size_t>(width) * height * 9;
+  for (uint32_t y = 0; same && y < height; ++y) {
+    same = std::memcmp(bytes.data() + static_cast<size_t>(y) * width * 9, rgba.data() + static_cast<size_t>(y) * stride * 4, width * 8) == 0;
+  }
+  CHECK(same);
+  DeleteFileW(path.c_str());
+  CHECK(!WriteCutPng16File(path, nullptr, 1, 1, 1, &error) && !WriteCutPng16File(path, rgba.data(), 5, 1, 4, &error));
+}
+
 void BadRequestsAreRefused() {
   std::string error;
   const uint8_t pixel[3] = {1, 2, 3};
@@ -265,6 +287,7 @@ int main() {
   AFrameReadsBackExactly();
   ADeepPictureReadsBackExactly();
   AGreyPictureReadsBackExactly();
+  ACutPictureReadsBackExactly();
   BadRequestsAreRefused();
   return test::Finish("image_file_tests");
 }
