@@ -141,6 +141,40 @@ def test_the_other_moves() -> None:
           "no room" in late.get("said", "") and names(late) == names(run("wait", "camera")))
 
 
+def test_with_something_in_hand() -> None:
+    # A prop on the pointer is put down when the window opens, or its next step would close the window again.
+    carry = f"wait; type streetlight 02b; wait; wait; enter; enter up; wait; move {editor.GROUND_A}; wait; wait"
+    carried = lab(carry, state="prop-picker")
+    opened = lab(f"{carry}; run move-push; wait; wait; move {editor.GROUND_B}; wait; wait", state="prop-picker")
+    check("the window opens over a prop in the hand", carried.get("placing_prop", 0) > 0 and opened.get("move_open") is True and
+          opened.get("placing_prop") == 0 and opened.get("undo") == ADDED)
+    check("which stands where it was held", opened.get("props") == carried.get("props") and len(opened.get("props")) == 1)
+    out = lab(f"{carry}; run move-push; wait; wait; esc; esc up; wait; wait", state="prop-picker")
+    check("Esc takes the move out and leaves the prop", out.get("move_open") is False and out.get("undo") == "Add prop" and
+          out.get("props") == carried.get("props") and names(out) == names(carried))
+    # A prop dragged while the window is open is a change of the film as any other: a step of its own, over the move.
+    start = lab("wait; wait", state="props")
+    table = middle_of(named(start, f"prop:{start['props'][0]['id']}"))
+    x, y = (float(part) for part in table.split(","))
+    drag = f"wait; run move-push; wait; wait; run to-start; wait; wait; move {table}; wait; down; wait; move {x + 120:.0f},{y + 10:.0f}; wait; up; wait; wait"
+    dragged = lab(drag, state="props")
+    check("a prop dragged under it leaves the move in the film", dragged.get("move_open") is False and
+          dragged.get("undo") == "Move prop" and "Push in" in names(dragged) and dragged.get("props") != start.get("props"))
+    undone = lab(f"{drag}; run undo; wait; wait", state="props")
+    check("and is one step to undo", undone.get("props") == start.get("props") and undone.get("undo") == ADDED)
+    # A light in the middle of its drag when the window opens: what is dragged after it is a step of its own too.
+    start = lab("wait; wait", state="lights-spot")
+    x, y = (float(part) for part in middle_of(named(start, "light-marker:5")).split(","))
+    drag = (f"wait; move {x:.0f},{y:.0f}; wait; down; wait; move {x + 60:.0f},{y + 5:.0f}; wait; run move-push; wait; wait; "
+            f"move {x + 120:.0f},{y + 5:.0f}; wait; up; wait; wait")
+    dragged = lab(drag, state="lights-spot")
+    check("a light dragged on under it leaves the move in the film", dragged.get("move_open") is False and
+          dragged.get("undo") == "Move light" and "Push in" in names(dragged))
+    undone = lab(f"{drag}; run undo; wait; run undo; wait; run undo; wait", state="lights-spot")
+    check("and three undos take all of it back", undone.get("lights") == start.get("lights") and names(undone) == names(start) and
+          undone.get("undo") == start.get("undo"))
+
+
 def test_the_flight_page() -> None:
     page = run("wait; wait", "settings-flight-pad")
     check("the page shows the controller's rows", named(page, "settings:pad-rows")[2] > 0)
@@ -179,7 +213,7 @@ def main() -> int:
     if editor.stale():
         print("SKIP camera_editor_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
-    tests = [test_a_move, test_its_settings, test_the_other_moves, test_the_flight_page]
+    tests = [test_a_move, test_its_settings, test_the_other_moves, test_with_something_in_hand, test_the_flight_page]
 
     def one(test) -> list[str]:
         editor._test.lines = []
