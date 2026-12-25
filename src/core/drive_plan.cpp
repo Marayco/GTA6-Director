@@ -1263,19 +1263,38 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
 
   // Actors of the film in a mover's way, told of once each.
   const GaitTable gaits = MeasuredGaits();
-  std::vector<std::pair<const Item*, ActorPlan>> actors;
+  struct Bystander {
+    const Item* item = nullptr;
+    ActorPlan plan;
+    std::vector<WalkPoint> places;   // where they are at each frame from the first asked, once for all the movers
+    int first = 0;
+  };
+  std::vector<Bystander> actors;
   for (const Item& item : items) {
     if (count == 0 || item.kind != ItemKind::Actor || !item.marked) continue;
-    actors.emplace_back(&item, PlanActor(items, item, RestartOf(item), rate, gaits, world.performance_for));
+    Bystander one;
+    one.item = &item;
+    one.plan = PlanActor(items, item, RestartOf(item), rate, gaits, world.performance_for);
+    actors.push_back(std::move(one));
   }
   for (size_t i = 0; i < count; ++i) {
     const Vehicle& v = *movers[i];
     const int from = v.plans.empty() ? 0 : v.plans.front().block.start;
-    for (const auto& [actor, plan] : actors) {
+    for (Bystander& one : actors) {
+      const Item* const actor = one.item;
+      const bool stays = actor->walks.empty() && one.plan.carries.empty();
+      const WalkPoint mark = MarkOf(*actor);
+      if (!stays && (one.places.empty() || from < one.first)) {
+        one.places.clear();
+        one.first = from;
+      }
       for (int f = from; f < static_cast<int>(poses[i].size()); ++f) {
         const VehiclePose& pose = poses[i][static_cast<size_t>(f)];
-        const bool stays = actor->walks.empty() && plan.carries.empty();
-        const WalkPoint place = stays ? MarkOf(*actor) : BodyAt(*actor, plan, f, rate, gaits).position;
+        while (!stays && static_cast<int>(one.places.size()) <= f - one.first) {
+          const int next = one.first + static_cast<int>(one.places.size());
+          one.places.push_back(BodyAt(*actor, one.plan, next, rate, gaits).position);
+        }
+        const WalkPoint& place = stays ? mark : one.places[static_cast<size_t>(f - one.first)];
         const float at[3] = {place[0], place[1], place[2]};
         if (std::fabs(pose.position[1] - kVehicleRest - at[1]) > kVehicleApartInHeight) continue;
         if (!OnVehicleFootprint(at, pose.position, pose.heading, v.size, kOwnSoldierRadius)) continue;

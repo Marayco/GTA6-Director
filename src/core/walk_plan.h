@@ -148,6 +148,9 @@ struct Stand {
 };
 Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, double time, int fps,
               const GaitTable& gaits, const WalkRestart* restart = nullptr);
+// The same with the walks' blocks (WalkBlocks of the same walks, mark, heading and restart) already worked out.
+Stand StandAmong(const std::vector<WalkBlock>& blocks, const std::vector<Walk>& walks, const WalkPoint& mark, float heading,
+                 double time, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
 
 // --- takes (core/walk.h Walk::take) ---
 

@@ -301,7 +301,7 @@ struct DriveStep {
 // speed it goes with there.
 DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, double world_seconds, int fps);
 // Rotates a world-space vector into a vehicle's local frame (+Z forward, +X left, +Y up, matching
-// VehiclePlace / VehicleAttitude) using the conjugate of `rotation` (x y z w). Frostbite's MotionMachine
+// VehicleAttitude) using the conjugate of `rotation` (x y z w). Frostbite's MotionMachine
 // LinearVelocity and AngularVelocity are vehicle-local (verified live 2026-12-10 on Marauders facing -X/+Z
 // and an M1 Abrams: local (0, 0, +5) rolls all four wheels at +7.08 rad/s and both tracks at +15.66 rad/s).
 void WorldToVehicleLocal(const float rotation[4], const float world[3], float local[3]);

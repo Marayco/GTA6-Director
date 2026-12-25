@@ -779,6 +779,49 @@ void TestTheTimelineKnows() {
   CHECK(std::count(edges.begin(), edges.end(), drawn.start + drawn.frames) == 0);
 }
 
+// A plan's own walk blocks are the ones worked out anew, and an actor changed since the plan was made gets new ones.
+void TestThePlansBlocks() {
+  const GamePerformance storm = Storming();
+  Film film = FilmOf(ActorAt(1, 2, 0, 30), storm);
+  film.actor().clips = {ClipOf(storm, 0, 120)};
+  film.actor().walks = {WalkTo(150, {WalkPoint{0, 0, 8}, WalkPoint{3, 0, 11}}), WalkTo(900, {WalkPoint{-4, 0, 2}})};
+  const GaitTable gaits = MeasuredGaits();
+  const ActorPlan plan = film.Plan();
+  const auto same = [&](const Item& actor) {
+    const std::vector<WalkBlock> anew = WalkBlocksOf(actor, kFps, gaits, &plan.restart), kept = BlocksByPlan(actor, plan, kFps, gaits);
+    bool all = anew.size() == kept.size();
+    for (size_t i = 0; all && i < anew.size(); ++i) {
+      all = anew[i].start == kept[i].start && anew[i].frames == kept[i].frames && anew[i].metres == kept[i].metres &&
+            anew[i].from == kept[i].from && anew[i].from_heading == kept[i].from_heading;
+    }
+    for (int frame = 0; all && frame < 1400; frame += 7) {
+      const Stand a = StandOf(actor, frame, kFps, gaits, &plan.restart), b = StandByPlan(actor, plan, frame, kFps, gaits);
+      all = a.position == b.position && a.heading == b.heading && a.walk == b.walk && a.metres == b.metres;
+    }
+    return all;
+  };
+  CHECK(plan.blocks.size() == 2 && plan.made_of != 0);
+  CHECK(same(film.actor()));
+  Item changed = film.actor();
+  changed.walks[0].points[1] = WalkPoint{9, 0, 20};
+  CHECK(same(changed));
+  changed = film.actor();
+  changed.walks[1].start = 1000;
+  CHECK(same(changed));
+  changed = film.actor();
+  changed.walks[0].pace = 0.7f;
+  CHECK(same(changed));
+  changed = film.actor();
+  changed.walks[0].gait_keys = {GaitKey{40, Gait::Run}};
+  CHECK(same(changed));
+  changed = film.actor();
+  changed.walks.pop_back();
+  CHECK(same(changed));
+  changed = film.actor();
+  changed.walks[0].take = {BodyKey{0, WalkPoint{0, 0, 0}, 0}, BodyKey{2, WalkPoint{0, 0, 3}, 0}};
+  CHECK(same(changed));
+}
+
 // A drive is told of someone a performance left in its way, and not of one it took out of it.
 void TestDrivesMeetThemThere() {
   const GamePerformance storm = Storming();
@@ -879,6 +922,7 @@ int main() {
   TestCamerasFollow();
   TestCamerasRide();
   TestTheTimelineKnows();
+  TestThePlansBlocks();
   TestDrivesMeetThemThere();
   TestTheShippedWays();
   return test::Finish("performance_carry_tests");

@@ -478,7 +478,8 @@ struct KeyedRun {
 };
 
 std::shared_ptr<const KeyedRun> RunOf(const Walk& walk, double metres, const GaitTable& gaits, int fps) {
-  // A few of the last asked kept: a frame of the editor asks the same walk several times.
+  // The last asked are kept, enough for a crowd of walkers: a tick asks for each of theirs several times.
+  constexpr size_t kRunsKept = 128;
   struct Entry {
     std::string key;
     std::shared_ptr<const KeyedRun> run;
@@ -562,7 +563,7 @@ std::shared_ptr<const KeyedRun> RunOf(const Walk& walk, double metres, const Gai
     run->metres.push_back(static_cast<float>(d));
   }
   run->seconds = static_cast<double>(run->metres.size() - 1) * kRunStep;
-  if (cache.size() >= 8) cache.erase(cache.begin());
+  if (cache.size() >= kRunsKept) cache.erase(cache.begin());
   cache.push_back(Entry{key, run});
   return run;
 }
@@ -809,10 +810,14 @@ int WalkAt(const std::vector<WalkBlock>& blocks, double time) {
 
 Stand StandAt(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, double time, int fps,
               const GaitTable& gaits, const WalkRestart* restart) {
+  return StandAmong(WalkBlocks(walks, mark, heading, fps, gaits, restart), walks, mark, heading, time, fps, gaits, restart);
+}
+
+Stand StandAmong(const std::vector<WalkBlock>& blocks, const std::vector<Walk>& walks, const WalkPoint& mark, float heading,
+                 double time, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   Stand stand;
   stand.position = mark;
   stand.heading = heading;
-  const std::vector<WalkBlock> blocks = WalkBlocks(walks, mark, heading, fps, gaits, restart);
   const int rate = std::max(1, fps);
   double left = -1;   // the frame the last walk begun by `time` ended at
   for (size_t i = 0; i < blocks.size(); ++i) {
@@ -983,7 +988,7 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
     }
     if (w < 0) continue;
     const Walk& walk = item.walks[static_cast<size_t>(w)];
-    const Stand stand = StandAt(item.walks, mark, heading, time, rate, gaits, &restart);
+    const Stand stand = StandAmong(blocks, item.walks, mark, heading, time, rate, gaits, &restart);
     const WalkPoint& from = blocks[static_cast<size_t>(w)].from;
     // A take's places too: the game walks the way the person went (PathOfWalk).
     std::vector<WalkPoint> ahead = PointsAhead(from, PathOfWalk(walk, blocks[static_cast<size_t>(w)]), stand.metres);

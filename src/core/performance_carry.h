@@ -50,10 +50,18 @@ struct ActorPlan {
   WalkRestart restart;          // for WalkBlocksOf and StandOf (core/walk_plan.h)
   std::vector<Carried> carries;   // in the film's order
   GroundAfter ground;
+  // The actor's walks with that restart, worked out once: every tick asks for them several times. `made_of`: what they
+  // were worked out from, 0 for none (BlocksByPlan).
+  std::vector<WalkBlock> blocks;
+  uint64_t made_of = 0;
 };
 // `rides`: where the actor's rides leave them (core/ride.h RideRestart, or RestartOf where the places are not known).
 ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
                     const PerformanceFor& performance_for, const GroundAfter& ground = {});
+// The actor's walks going on as the plan's restart has it (WalkBlocksOf), and where they stand by them (StandOf): the plan's
+// own blocks while the actor's walks, mark and heading are still those it was made of, else worked out.
+std::vector<WalkBlock> BlocksByPlan(const Item& actor, const ActorPlan& plan, int fps, const GaitTable& gaits);
+Stand StandByPlan(const Item& actor, const ActorPlan& plan, double frame, int fps, const GaitTable& gaits);
 // The carry the actor is in at `frame`; null for none.
 const Carried* CarriedAt(const ActorPlan& plan, double frame);
 // Where the actor's body is at `frame`, in the middle of a clip too.

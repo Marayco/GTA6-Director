@@ -5336,8 +5336,8 @@ void KeepClimbs() {
       LetGoOfTheClimb(&lease, item_id);
       continue;
     }
-    const WalkRestart restart = RestartNow(*item);
-    const Stand stand = StandOf(*item, time, fps, gaits, &restart);
+    const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+    const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
     // The climb the playhead is in, else the next one of the walk it is in or the next walk with any: its anchor and
     // clip are made ready.
     int walk_index = -1, climb_index = -1, ready_walk = -1, ready_climb = -1;
@@ -5354,7 +5354,7 @@ void KeepClimbs() {
         }
       }
     }
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, &restart);
+    const std::vector<WalkBlock> blocks = BlocksByPlan(*item, *plan, fps, gaits);
     if (ready_climb < 0) {
       // A walk not begun yet whose first climb is near.
       for (size_t w = 0; w < item->walks.size() && w < blocks.size() && ready_climb < 0; ++w) {
@@ -5538,8 +5538,8 @@ void PrepareStride(const TickSeconds& passed) {
       const auto lease = g_leases.find(item.id);
       const bool due = lease == g_leases.end() && !item.kit.empty() && PersonNow(item) == NotMade::kAsk;
       if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
-      const WalkRestart restart = RestartNow(item);
-      const Stand at = StandOf(item, frame, fps, MeasuredGaits(), &restart);
+      const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
+      const Stand at = StandByPlan(item, *plan, frame, fps, MeasuredGaits());
       if (at.walk < 0 || at.metres < .1) continue;
       const Walk& walk = item.walks[at.walk];
       // A video's first frame has everyone who is on their way moving, a recording's people too; a paused one the
@@ -5702,8 +5702,8 @@ void PutTheLastOfTheWay() {
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = g_walk_follower.Walking(item_id) ? ActorItem(item_id) : nullptr;
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
-    const WalkRestart restart = RestartNow(*item);
-    const Stand stand = StandOf(*item, g_doc->scene_time(), fps, gaits, &restart);
+    const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+    const Stand stand = StandByPlan(*item, *plan, g_doc->scene_time(), fps, gaits);
     actors::Actor walked;
     if ((stand.walk != lease.walk && stand.walk >= 0) || !actors::Find(lease.actor, &walked) || !walked.there) continue;
     PutOnItsPlan(lease, walked, item->walks[static_cast<size_t>(lease.walk)], stand);
@@ -5757,9 +5757,9 @@ void KeepWalks() {
     }
     const Item* item = ActorItem(order.item);
     if (!item || lease == g_leases.end() || order.walk < 0 || order.walk >= static_cast<int>(item->walks.size())) continue;
-    const WalkRestart restart = RestartNow(*item);
-    const Stand stand = StandOf(*item, time, fps, gaits, &restart);
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, &restart);
+    const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+    const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
+    const std::vector<WalkBlock> blocks = BlocksByPlan(*item, *plan, fps, gaits);
     Lease& mine = lease->second;
     mine.walk = order.walk;
     mine.walk_from = static_cast<float>(stand.metres);
@@ -5789,8 +5789,8 @@ void KeepWalks() {
     }
     const Item* item = ActorItem(item_id);
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
-    const WalkRestart restart = RestartNow(*item);
-    const Stand stand = StandOf(*item, time, fps, gaits, &restart);
+    const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+    const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
     // Past the walk's end (it may still be arriving) the plan has it at the end.
     const bool inside = stand.walk == lease.walk;
     if (walker::Arrived(lease.actor)) g_walk_follower.Arrived(item_id);
@@ -6032,9 +6032,9 @@ void KeepGuns() {
     const bool runs = acting || g_exporting.load();   // a video about to begin runs too: who walks in its aim gets going
     if (now.by != AimBy::None && runs && (!same || !lease.aim_runs)) {
       // Only an aim the person stood for (and, begun ahead, stood still for until it).
-      const WalkRestart restart = RestartNow(*item);
-      const Stand from = StandOf(*item, std::min(frame, static_cast<double>(aim->from)), fps, gaits, &restart);
-      const Stand until = StandOf(*item, aim->until, fps, gaits, &restart);
+      const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+      const Stand from = StandByPlan(*item, *plan, std::min(frame, static_cast<double>(aim->from)), fps, gaits);
+      const Stand until = StandByPlan(*item, *plan, aim->until, fps, gaits);
       if (std::hypot(until.position[0] - from.position[0], until.position[2] - from.position[2]) > kAimStill) now = AimNow{};
     }
     // Another moment of the same aim, with the film standing: put there anew.
@@ -6560,7 +6560,7 @@ void KeepPerformances() {
     bool moving_or_seated = lease.ride != Lease::Ride::None || g_walk_follower.Walking(item_id);
     const std::shared_ptr<const ActorPlan> plan = one && item->marked && !lease.perched ? PlanNow(*item) : nullptr;
     if (!moving_or_seated && plan && !item->walks.empty()) {
-      moving_or_seated = WalkAt(WalkBlocksOf(*item, fps, MeasuredGaits(), &plan->restart), frame) >= 0;
+      moving_or_seated = WalkAt(BlocksByPlan(*item, *plan, fps, MeasuredGaits()), frame) >= 0;
     }
     // The stretch of the film in which this clip takes the body over the ground.
     const Carried* carry = clip && plan && !moving_or_seated ? CarriedAt(*plan, frame) : nullptr;
@@ -6933,8 +6933,8 @@ void KeepStanding() {
     // In the middle of a walk, played or looked at, nobody leans or sits.
     bool in_walk = false;
     if (!lease.perched && !item->walks.empty()) {
-      const WalkRestart restart = RestartNow(*item);
-      in_walk = WalkAt(WalkBlocksOf(*item, fps, MeasuredGaits(), &restart), frame) >= 0;
+      const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+      in_walk = WalkAt(BlocksByPlan(*item, *plan, fps, MeasuredGaits()), frame) >= 0;
     }
     const GamePerformance* under = in_walk ? nullptr : UnderneathNow(*item, lease);
     const StandingWay* way = under || lease.perched ? nullptr : StandingWayOf(*item, lease, actor.ped);

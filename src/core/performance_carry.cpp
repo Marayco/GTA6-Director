@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 
 #include "core/act_clips.h"
 #include "core/performance.h"
@@ -65,6 +67,58 @@ bool OnAVehicle(const std::vector<Item>& items, const Item& actor) {
          });
 }
 
+// What an actor's walk blocks are worked out from, as one number (never 0). A take's keys are not gone through one by one:
+// they are only ever replaced as a whole or cut.
+uint64_t MadeOf(const Item& actor, int fps) {
+  uint64_t sum = 14695981039346656037ull;
+  const auto add = [&](const auto& value) {
+    static_assert(std::is_arithmetic_v<std::remove_cv_t<std::remove_reference_t<decltype(value)>>>);
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(value));
+    sum = (sum ^ bits) * 1099511628211ull;
+    sum ^= sum >> 32;
+  };
+  const auto add_point = [&](const WalkPoint& point) {
+    for (const float along : point) add(along);
+  };
+  add(fps);
+  add_point(MarkOf(actor));
+  add(actor.heading);
+  for (const Walk& walk : actor.walks) {
+    add(walk.start);
+    add(static_cast<int>(walk.gait));
+    add(walk.curve);
+    add(walk.pace);
+    add(walk.gait_keys.size());
+    for (const GaitKey& key : walk.gait_keys) {
+      add(key.at);
+      add(static_cast<int>(key.gait));
+    }
+    add(walk.points.size());
+    for (const WalkPoint& point : walk.points) add_point(point);
+    add(walk.take.size());
+    if (walk.take.empty()) continue;
+    add(reinterpret_cast<uintptr_t>(walk.take.data()));
+    for (const BodyKey* key : {&walk.take.front(), &walk.take.back()}) {
+      add(key->seconds);
+      add_point(key->place);
+      add(key->heading);
+    }
+  }
+  return sum | 1;
+}
+
+void KeepBlocks(ActorPlan* plan, const Item& actor, int fps, const GaitTable& gaits) {
+  if (actor.kind != ItemKind::Actor || actor.walks.empty()) return;
+  plan->blocks = WalkBlocksOf(actor, fps, gaits, &plan->restart);
+  plan->made_of = MadeOf(actor, fps);
+}
+
+bool StillOf(const Item& actor, const ActorPlan& plan, int fps) { return plan.made_of != 0 && plan.made_of == MadeOf(actor, fps); }
+
+ActorPlan WithoutBlocks(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
+                        const PerformanceFor& performance_for, const GroundAfter& ground);
+
 }  // namespace
 
 double PerformanceInto(const Clip& clip, double frame, int fps, float seconds, bool loops) {
@@ -89,6 +143,24 @@ void StartOfRound(const Carried& carry, int round, float place[3], float* headin
 
 ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
                     const PerformanceFor& performance_for, const GroundAfter& ground) {
+  ActorPlan plan = WithoutBlocks(items, actor, rides, fps, gaits, performance_for, ground);
+  KeepBlocks(&plan, actor, fps, gaits);
+  return plan;
+}
+
+std::vector<WalkBlock> BlocksByPlan(const Item& actor, const ActorPlan& plan, int fps, const GaitTable& gaits) {
+  return StillOf(actor, plan, fps) ? plan.blocks : WalkBlocksOf(actor, fps, gaits, &plan.restart);
+}
+
+Stand StandByPlan(const Item& actor, const ActorPlan& plan, double frame, int fps, const GaitTable& gaits) {
+  if (!StillOf(actor, plan, fps)) return StandOf(actor, frame, fps, gaits, &plan.restart);
+  return StandAmong(plan.blocks, actor.walks, MarkOf(actor), MarkHeading(actor), frame, fps, gaits, &plan.restart);
+}
+
+namespace {
+
+ActorPlan WithoutBlocks(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
+                        const PerformanceFor& performance_for, const GroundAfter& ground) {
   ActorPlan plan;
   plan.restart = rides;
   plan.ground = ground;
@@ -167,6 +239,8 @@ ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const Wal
   return plan;
 }
 
+}  // namespace
+
 const Carried* CarriedAt(const ActorPlan& plan, double frame) {
   for (const Carried& carry : plan.carries) {
     if (frame >= carry.from && frame < carry.until) return &carry;
@@ -176,7 +250,7 @@ const Carried* CarriedAt(const ActorPlan& plan, double frame) {
 
 Stand BodyAt(const Item& actor, const ActorPlan& plan, double frame, int fps, const GaitTable& gaits) {
   const Carried* carry = CarriedAt(plan, frame);
-  if (!carry || carry->clip >= static_cast<int>(actor.clips.size())) return StandOf(actor, frame, fps, gaits, &plan.restart);
+  if (!carry || carry->clip >= static_cast<int>(actor.clips.size())) return StandByPlan(actor, plan, frame, fps, gaits);
   const double into = PerformanceInto(actor.clips[static_cast<size_t>(carry->clip)], frame, fps, carry->one->seconds, carry->loops);
   Stand body;
   body.position = carry->place;
