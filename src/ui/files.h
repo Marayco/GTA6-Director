@@ -28,6 +28,8 @@ std::string QueueFolder();
 // Where videos go: Documents\GTA6 Director\Videos, made when it is not there. Empty when it cannot be.
 std::string VideosFolder();
 std::string PickVideoFolder();
+// A .cube file the person chooses, or empty: in the same window, on a thread of its own as well.
+std::string PickCubeFile();
 // The plugin goes: the picker is closed as its cross would, and none opens after it. False when it is still open after
 // `wait_ms`: its thread runs in this code, which has to stay then.
 bool CloseFolderPicker(uint32_t wait_ms);

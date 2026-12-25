@@ -166,7 +166,7 @@ std::string QueueFolder() {
 }
 
 // Called on a dedicated STA so the editor continues to draw during selection.
-std::string PickVideoFolder() {
+static std::string PickPath(const wchar_t* title, bool cube) {
   // Open from the first moment of this thread to the last: CloseFolderPicker waits for all of it.
   struct Held {
     Held() {
@@ -187,8 +187,10 @@ std::string PickVideoFolder() {
   if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
     FILEOPENDIALOGOPTIONS options = 0;
     picker->GetOptions(&options);
-    picker->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
-    picker->SetTitle(L"Choose video output folder");
+    picker->SetOptions(options | (cube ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    picker->SetTitle(title);
+    const COMDLG_FILTERSPEC cubes{L"LUT files (*.cube)", L"*.cube"};
+    if (cube) picker->SetFileTypes(1, &cubes);
     IShellItem* selected = nullptr;
     if (SUCCEEDED(picker->Show(owner)) && SUCCEEDED(picker->GetResult(&selected))) {
       PWSTR path = nullptr;
@@ -204,6 +206,9 @@ std::string PickVideoFolder() {
   CoUninitialize();
   return result;
 }
+
+std::string PickVideoFolder() { return PickPath(L"Choose video output folder", false); }
+std::string PickCubeFile() { return PickPath(L"Choose a LUT", true); }
 
 bool CloseFolderPicker(uint32_t wait_ms) {
   folder_leaving.store(true);
