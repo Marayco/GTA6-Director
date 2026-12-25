@@ -73,6 +73,7 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("perform_open", json::Value::Bool(settings.perform_open));
   root.Set("export", ExportSettingsValue(settings.video));
   root.Set("still", StillSettingsValue(settings.still));
+  root.Set("flight", FlightSettingsValue(settings.flight));
   json::Value panels = json::Value::Object();
   for (const PanelField& field : kPanelFields) {
     const float size = settings.panels.*field.size;
@@ -146,6 +147,7 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
   }
   if (const json::Value* video = root.Find("export")) ReadExportSettings(*video, &read.video);
   if (const json::Value* still = root.Find("still")) ReadStillSettings(*still, &read.still);
+  if (const json::Value* flight = root.Find("flight")) ReadFlightSettings(*flight, &read.flight);
   if (const json::Value* panels = root.Find("panels"); panels && panels->is_object()) {
     // 0 or less gives the size back to the layout; a size is kept to the unit, between the least
     // the panel's content needs and kPanelMost.

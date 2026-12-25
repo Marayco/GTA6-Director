@@ -433,6 +433,41 @@ void TestHumanizedWalkInertiaEasesInAndPlantsSmoothly() {
   CHECK(walk.vz == 0.0f && walk.vx == 0.0f);
 }
 
+// Gentle flight: from rest it takes a moment to reach the speed, comes to rest softly, and goes the same way however
+// long the frames are.
+void TestTheGlideStartsAndStopsSoftly() {
+  const FlyTuning tuning;
+  FlyInput ahead;
+  ahead.forward = 1;
+  const auto fly = [&](float dt) {
+    GlideMotion glide;
+    FlyPose pose;
+    pose.yaw = 0.7f;
+    float speed_early = 0;
+    for (int i = 0; i < static_cast<int>(std::lround(2.0f / dt)); ++i) {
+      const FlyPose before = pose;
+      pose = StepFly(before, ahead, dt, tuning);
+      glide.Step(before, &pose, dt);
+      if (i == static_cast<int>(std::lround(0.1f / dt))) speed_early = std::hypot(glide.velocity[0], glide.velocity[2]);
+    }
+    CHECK(speed_early > 0.1f && speed_early < tuning.speed * 0.5f);
+    CHECK(Near(std::hypot(glide.velocity[0], glide.velocity[2]), tuning.speed, 0.05f));
+    const float let_go = std::hypot(pose.position[0], pose.position[2]);
+    for (int i = 0; i < static_cast<int>(std::lround(4.0f / dt)); ++i) {
+      const FlyPose before = pose;
+      pose = StepFly(before, FlyInput{}, dt, tuning);
+      glide.Step(before, &pose, dt);
+    }
+    CHECK(glide.velocity[0] == 0 && glide.velocity[2] == 0);
+    const float ran_on = std::hypot(pose.position[0], pose.position[2]) - let_go;
+    CHECK(ran_on > 0.3f && ran_on < tuning.speed * 0.3f);
+    CHECK(Near(pose.yaw, 0.7f));
+    return pose;
+  };
+  const FlyPose fast = fly(1.0f / 120), slow = fly(1.0f / 20);
+  CHECK(Near(fast.position[0], slow.position[0], 0.01f) && Near(fast.position[2], slow.position[2], 0.01f));
+}
+
 }  // namespace
 
 int main() {
@@ -464,5 +499,6 @@ int main() {
   TestAMoveAskedAfterAPlacementWins();
   TestAPlacementAskedAfterAMoveWins();
   TestAMoveAloneKeepsTheAnglesUnlessItGivesThem();
+  TestTheGlideStartsAndStopsSoftly();
   return test::Finish("fly_camera_tests");
 }

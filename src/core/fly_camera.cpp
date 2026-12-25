@@ -103,14 +103,15 @@ FlyPose StepFly(const FlyPose& pose, const FlyInput& input, float seconds, const
     next.roll = std::remainder(next.roll + input.roll * tuning.roll_rate * seconds, kTurn);
   }
 
-  float forward = input.forward, right = input.right, up = input.up;
-  const float length = std::sqrt(forward * forward + right * right + up * up);
+  float forward = input.forward, right = input.right, up = input.up, ahead = input.ahead;
+  const float length = std::sqrt(forward * forward + right * right + up * up + ahead * ahead);
   if (length > 1.0f) {
     forward /= length;
     right /= length;
     up /= length;
+    ahead /= length;
   }
-  if (forward != 0 || right != 0 || up != 0) {
+  if (forward != 0 || right != 0 || up != 0 || ahead != 0) {
     // Move along the axes of the view as it is after this step's turn. Rolling the camera
     // does not change where the keys take it: sideways stays level, up stays up.
     const Axes a = LevelAxesOf(next);
@@ -118,9 +119,32 @@ FlyPose StepFly(const FlyPose& pose, const FlyInput& input, float seconds, const
     for (int i = 0; i < 3; ++i) {
       next.position[i] += (right * a.right[i] - forward * a.back[i]) * distance;
     }
+    next.position[0] -= ahead * std::sin(next.yaw) * distance;
     next.position[1] += up * distance;
+    next.position[2] -= ahead * std::cos(next.yaw) * distance;
   }
   return next;
+}
+
+void GlideMotion::Step(const FlyPose& before, FlyPose* pose, float seconds) {
+  if (!(seconds > 0)) return;
+  const float dt = std::min(seconds, 0.1f);
+  float wanted[3], asked = 0;
+  for (int i = 0; i < 3; ++i) {
+    wanted[i] = (pose->position[i] - before.position[i]) / seconds;
+    asked += wanted[i] * wanted[i];
+  }
+  // A little slower to start than to stop, so that it does not run far past where the key was let go.
+  const float rate = asked > 0 ? 3.2f : 4.2f;
+  const float blend = 1.0f - std::exp(-rate * dt);
+  float left = 0;
+  for (int i = 0; i < 3; ++i) {
+    const float was = velocity[i];
+    velocity[i] = was + (wanted[i] - was) * blend;
+    pose->position[i] = before.position[i] + wanted[i] * dt + (was - wanted[i]) * (blend / rate);
+    left += velocity[i] * velocity[i];
+  }
+  if (!(asked > 0) && left < 1e-6f) Reset();
 }
 
 float RollMotion::Step(float roll, float input_roll, bool level, float seconds, float rate) {
@@ -202,7 +226,7 @@ void LookMotion::Step(float* yaw, float* pitch, float turn_counts, float look_up
 float WalkMotion::Step(FlyPose* pose, const FlyInput& input, float seconds, float speed) {
   const float dt = std::clamp(seconds, 0.0f, 0.1f);
   if (dt <= 0.0f) return std::clamp(std::hypot(vx, vz) / std::max(0.1f, speed), 0.0f, 1.0f);
-  float forward = input.forward, right = input.right, up = input.up;
+  float forward = input.forward + input.ahead, right = input.right, up = input.up;
   const float length = std::sqrt(forward * forward + right * right + up * up);
   if (length > 1.0f) {
     forward /= length;

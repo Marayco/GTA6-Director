@@ -11,6 +11,7 @@
 
 #include "core/accent.h"
 #include "core/export_settings.h"
+#include "core/flight_settings.h"
 #include "core/keymap.h"
 #include "core/pose_shelf.h"
 #include "core/still_settings.h"
@@ -67,6 +68,8 @@ struct Settings {
   ExportSettings video;
   // And of File > Export still (core/still_settings.h), "still" in the file.
   StillSettings still;
+  // How the free camera flies (core/flight_settings.h), "flight" in the file.
+  FlightSettings flight;
   // The widths and the height the person dragged the panels' edges to, in units; 0 leaves one to
   // the layout. "panels" in the file, naming only the sizes given.
   PanelSizes panels;

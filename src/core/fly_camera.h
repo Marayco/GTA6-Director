@@ -28,6 +28,7 @@ struct FlyInput {
   float speed_scale = 1;   // held modifier: faster or slower
   float roll = 0;          // -1..1: rolling to the left or to the right
   bool level = false;      // put the roll back to none
+  float ahead = 0;         // -1..1, as forward but along the ground, whatever the camera looks at
 };
 
 struct FlyTuning {
@@ -74,6 +75,17 @@ struct WalkMotion {
 
   float Step(FlyPose* pose, const FlyInput& input, float seconds, float speed);
   void Reset() { vx = vy = vz = 0; }
+};
+
+// Gentle flight: the camera's own way eases up to speed and comes to rest softly, instead of starting and stopping with
+// the key. It takes the place of the step StepFly made.
+struct GlideMotion {
+  float velocity[3] = {0, 0, 0};   // metres a second
+
+  // `before`: where the camera was; `pose`: where StepFly put it, `seconds` later. The pose is moved to where the glide
+  // has it; how it looks is left alone.
+  void Step(const FlyPose& before, FlyPose* pose, float seconds);
+  void Reset() { velocity[0] = velocity[1] = velocity[2] = 0; }
 };
 
 FlyPose ReadFlyMatrix(const float matrix[16]);

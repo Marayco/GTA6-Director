@@ -53,6 +53,33 @@ void TestPathOverlayModesComeBack() {
         PathOverlayMode::Selected);
 }
 
+// How the camera flies comes back; a file without it, or with values that cannot be read, flies as before.
+void TestTheFlightComesBack() {
+  const FlightSettings usual;
+  CHECK(Read(R"({"format":"gta6-director-settings","version":2})").flight == usual);
+  CHECK(usual.speed == 6 && usual.mouse == 1 && !usual.invert_mouse && !usual.gentle);
+  Settings chosen;
+  chosen.flight.speed = 2.5f;
+  chosen.flight.mouse = 0.5f;
+  chosen.flight.invert_mouse = true;
+  chosen.flight.gentle = true;
+  chosen.flight.pad.on = false;
+  chosen.flight.pad.layout = PadLayout::Drone;
+  chosen.flight.pad.dead_zone = 0.25f;
+  chosen.flight.pad.response = 2.5f;
+  chosen.flight.pad.look_speed = 60;
+  chosen.flight.pad.invert_look = true;
+  bool ok = false;
+  CHECK(Read(SettingsToText(chosen), &ok).flight == chosen.flight);
+  CHECK(ok);
+  const FlightSettings wild = Read(R"({"format":"gta6-director-settings","flight":{"speed":-5,"mouse":"fast","gentle":1,
+      "controller":{"layout":"tank","dead_zone":9,"response":0,"look_speed":1e40}}})").flight;
+  CHECK(wild.speed == kFlySpeedLeast && wild.mouse == 1 && !wild.gentle);
+  CHECK(wild.pad.layout == PadLayout::Standard && wild.pad.dead_zone == kPadDeadZoneMost && wild.pad.response == 1);
+  CHECK(wild.pad.look_speed == kPadLookMost);
+  CHECK(Read(R"({"format":"gta6-director-settings","flight":[1,2]})").flight == usual);
+}
+
 // Record's choice: asked until it is remembered, and each
 // answer comes back; what the file does not say right leaves it as it was.
 void TestTheRecordChoiceComesBack() {
@@ -568,6 +595,7 @@ void TestWhatIsNotSettingsIsRefused() {
 int main() {
   TestTheDefaultsComeBack();
   TestPathOverlayModesComeBack();
+  TestTheFlightComesBack();
   TestTheRecordChoiceComesBack();
   TestTheCitysPeopleStayHeldBack();
   TestChangedKeysComeBack();
