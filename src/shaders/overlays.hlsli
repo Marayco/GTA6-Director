@@ -618,33 +618,37 @@ float3 ovInk(float3 below, OvLayer l, OvPlace at) {
     float inside = age > 0 ? full * grown - length(p - centre) : -10;
     if (inside > best) { best = inside; to = p - centre; reachOf = full * grown; }
   }
-  // Fingers: needles that point away from the drop's middle, of five sizes; each grows and ends for itself.
+  // Fingers: tongues of several sizes that run away from the drop's middle; each grows and ends for itself.
   float away = length(to) + 0.0001, turnOf = atan2(to.y, to.x);
   float2 dir = to / away;
   float2 polar = float2(turnOf * (1 / 6.2831853), log(away * 6 + 0.25));
-  polar += float2(0.010, 0.10) * ovNoise(at.p * 9, l.seed + 3u) + float2(0.0022, 0.03) * ovNoise(at.p * 31, l.seed + 4u);
-  static const uint around[5] = {7, 19, 47, 113, 283};
-  static const float tall[5] = {0.42, 0.40, 0.42, 0.34, 0.22}, often[5] = {1.3, 1.7, 2.6, 4.2, 7.0};
+  polar += float2(0.016, 0.12) * ovNoise(at.p * 6, l.seed + 3u) + float2(0.0045, 0.05) * ovNoise(at.p * 19, l.seed + 4u);
+  static const uint around[4] = {7, 17, 41, 101};
+  static const float tall[4] = {0.50, 0.44, 0.34, 0.20}, often[4] = {1.2, 1.6, 2.4, 3.8};
   float shape = 0;
-  [loop] for (int k = 0; k < 5; ++k) {
+  [loop] for (int k = 0; k < 4; ++k) {
     float2 q = float2(polar.x * around[k], polar.y * often[k]);
     float2 cell = floor(q), f = q - cell;
     int x = (int)((uint)(cell.x + 2 * around[k]) % around[k]);
     float a = ovChance(x, (int)cell.y, l.seed + 21u + k).x, b = ovChance(x, (int)cell.y + 1, l.seed + 21u + k).x;
-    float v = lerp(a, b, f.y * f.y * (3 - 2 * f.y)), point1 = 1 - abs(2 * f.x - 1);
-    shape += tall[k] * v * v * 1.6 * (k == 0 ? point1 * point1 * (3 - 2 * point1) : point1);
+    float v = lerp(a, b, f.y * f.y * (3 - 2 * f.y)), round1 = 1 - abs(2 * f.x - 1);
+    shape += tall[k] * v * v * 1.6 * round1 * round1 * (3 - 2 * round1);
   }
-  float detail = ovCloud(at.p * 34, l.seed + 31u, 3);
+  // It soaks in: its outline creeps along the grain of what it lies on, in every size.
+  float creep = ovCloud(at.p * 9 + 3.7, l.seed + 31u, 6);
   float wide = min(0.03 + reachOf * 0.35, 0.22);
-  float edge = best + wide * fingers * (1.35 * shape - 1.0) + (0.004 + 0.012 * fingers) * detail - 0.02;
+  float edge = best + wide * fingers * (1.15 * shape - 0.95) + (0.006 + wide * (0.10 + 0.30 * fingers)) * creep - 0.02;
   // Islands ahead of the ink and gaps within it, drawn out the way it runs.
-  float spots = ovNoise(polar * float2(61, 7.5) + 0.5 * ovNoise(at.p * 23, l.seed + 42u), l.seed + 41u) + 0.8 * ovNoise(at.p * 37, l.seed + 43u);
+  float spots = ovNoise(polar * float2(43, 6.5) + 0.7 * ovNoise(at.p * 23, l.seed + 42u), l.seed + 41u) + 0.8 * ovNoise(at.p * 37, l.seed + 43u);
   float near = exp(-abs(edge) / (0.015 + 0.10 * islands)) * smoothstep(0, 0.08, reachOf);
   edge += islands * near * (edge < 0 ? 0.20 * max(spots - 0.34, 0) : -0.36 * max(-spots - 0.30, 0));
   float blur = max(at.pixel * 0.8, 0.0009 + 0.09 * soft * soft);
-  float ink = best < -5 ? 0 : smoothstep(-blur, blur, edge) * lerp(1, smoothstep(-0.02, 0.012, edge), 0.45 * fingers);   // thin where it ends
-  float rim = exp(-max(edge, 0) / 0.012);
-  float3 colour = lerp(l.first, l.second, rim);
+  float ink = best < -5 ? 0 : smoothstep(-blur, blur, edge);
+  // Ahead of it what it lies on is wet, unevenly far, and the ink pales out there.
+  float wet = (0.010 + 0.13 * soft) * (0.35 + 0.65 * smoothstep(-0.5, 0.5, ovNoise(at.p * 7, l.seed + 32u) + 0.6 * creep)) * smoothstep(0, 0.10, reachOf);
+  float ahead = best < -5 ? 0 : saturate(1 + edge / wet), thin1 = ahead * ahead * (0.45 + 0.25 * ahead) + 0.12 * smoothstep(0, 0.4, ahead);
+  ink += (1 - ink) * thin1;
+  float3 colour = lerp(l.first, l.second, exp(-max(edge, 0) / 0.012));
   float cover = l.a.x > 0.5 ? 1 - ink : ink;
   if (l.a.x > 0.5) colour = lerp(l.first, l.second, exp(-max(-edge, 0) / 0.012));
   return ovLaid(below, colour * l.light, cover * l.amount, l.blend);

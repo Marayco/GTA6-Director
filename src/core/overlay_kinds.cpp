@@ -82,7 +82,7 @@ const OverlayKindInfo kInfo[kOverlayKinds] = {
       {"drops", "Drops", "How many drops fall", 1, 9, 1, 0, ""},
       {"fingers", "Fingers", "How far the ink creeps out in fingers", 0, 100, 60, 0, "%"},
       {"islands", "Islands", "Small spots ahead of the ink and gaps within it", 0, 100, 45, 0, "%"},
-      {"soft", "Softness", "How soft its edge is", 0, 100, 15, 0, "%"}}},
+      {"soft", "Softness", "How soft its edge is", 0, 100, 30, 0, "%"}}},
     {K::Paper, "paper", "Paper", "Folded, torn or photocopied paper", B::Multiply, 0.0f,
      {"Paper", "Print"}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 8,
      {{"folds", "Folds", "How many times the sheet has been folded", 0, 6, 3, 0, ""},
@@ -146,10 +146,10 @@ const ReadyOverlay kWaves[] = {
     {"white-lines", "White lines", {K::Waves, B::Screen, {70, 45, 65, 25, 0, 0, 0, 25}, {{0.95f, 0.95f, 0.92f}, {0.62f, 0.66f, 0.70f}}, 0.7f}, 5.0f},
 };
 const ReadyOverlay kInk[] = {
-    {"one-drop", "One drop", {K::Ink, B::Cover, {0, 60, 50, 50, 1, 60, 40, 12}, {{0.02f, 0.02f, 0.03f}, {0.02f, 0.02f, 0.03f}}, 1}, 3.0f},
-    {"to-black", "To black", {K::Ink, B::Cover, {0, 100, 78, 80, 1, 75, 60, 12}, {{0.01f, 0.01f, 0.01f}, {0.01f, 0.01f, 0.01f}}, 1}, 2.5f},
-    {"out-of-white", "Out of white", {K::Ink, B::Cover, {1, 100, 50, 50, 1, 65, 45, 15}, {{0.95f, 0.94f, 0.91f}, {0.95f, 0.94f, 0.91f}}, 1}, 3.0f},
-    {"splatter", "Splatter", {K::Ink, B::Cover, {0, 55, 50, 50, 8, 55, 70, 10}, {{0.02f, 0.02f, 0.03f}, {0.02f, 0.02f, 0.03f}}, 1}, 2.0f},
+    {"one-drop", "One drop", {K::Ink, B::Cover, {0, 60, 50, 50, 1, 60, 40, 30}, {{0.02f, 0.02f, 0.03f}, {0.02f, 0.02f, 0.03f}}, 1}, 3.0f},
+    {"to-black", "To black", {K::Ink, B::Cover, {0, 100, 78, 80, 1, 75, 60, 30}, {{0.01f, 0.01f, 0.01f}, {0.01f, 0.01f, 0.01f}}, 1}, 2.5f},
+    {"out-of-white", "Out of white", {K::Ink, B::Cover, {1, 100, 50, 50, 1, 65, 45, 30}, {{0.95f, 0.94f, 0.91f}, {0.95f, 0.94f, 0.91f}}, 1}, 3.0f},
+    {"splatter", "Splatter", {K::Ink, B::Cover, {0, 55, 50, 50, 8, 55, 70, 16}, {{0.02f, 0.02f, 0.03f}, {0.02f, 0.02f, 0.03f}}, 1}, 2.0f},
 };
 const ReadyOverlay kPaper[] = {
     {"folded-print", "Folded print", {K::Paper, B::Multiply, {3, 15, 55, 55, 0, 0, 40, 0}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
