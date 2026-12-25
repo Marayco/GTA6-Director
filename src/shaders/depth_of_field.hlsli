@@ -24,6 +24,14 @@ float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.
 float shineOfLight(float3 c) { return 1 + 5 * iris.x * smoothstep(.5625,1.,max(c.r,max(c.g,c.b))); }
 float2 turned(float2 dir) { return float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y); }
 
+// How much a pixel counts of its own light among `count` looks over its disc: as many of them as would fall on it. A whole
+// look for itself, whatever the disc, left a light's own shape bright in the middle of its disc. `area`: a pixel's, in
+// pixels at 1080p.
+float ownShare(float center, int count, float area) {
+  float radius = max(.5, abs(center));
+  return min(1, count*area/(3.14159265*radius*radius));
+}
+
 // How alike two places' discs are: 1 the same surface, 0 another one. Light is never taken across an outline.
 float alike(float a, float b) { return saturate(2 - 2*abs(a-b)/(1+.2*abs(b))); }
 
@@ -43,7 +51,7 @@ float3 depthBlur(float2 uv, float3 original) {
   // As many looks as the disc has room for: too few show as dots in a small light's disc.
   int count = int(clamp(span*span, 24, lens.w));
   // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
-  float backWeight = shine(original);
+  float backWeight = shine(original) * ownShare(center, count, 1166400*k3.y*k3.y);
   float3 back = original * original * backWeight;
   float3 front = 0;
   float frontWeight = 0, cover = 0;
@@ -112,7 +120,7 @@ float3 joinedBlur(float2 uv, float3 original) {
     float3 blurred = back/all;
     [branch] if (span < 4.5) {
       // A small disc is finer than the half-size layers have it: from the picture itself.
-      float weight = shine(original);
+      float weight = shine(original) * ownShare(center, 20, 1166400*k3.y*k3.y);
       float3 sum = light*weight;
       float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0), dir = float2(1,0);
       [loop] for (int i=0; i<20; ++i) {

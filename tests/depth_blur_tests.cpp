@@ -22,6 +22,7 @@
 
 #include "check.h"
 #include "core/grade.h"
+#include "core/lens.h"
 #include "core/render_samples.h"
 
 #pragma comment(lib, "d3d12.lib")
@@ -90,15 +91,15 @@ class Card {
   ID3D12RootSignature* root() { return root_.Get(); }
 
   // The picture graded, its depth of field with `looks` for a pixel (0: none) or, `passes`, from the small passes.
-  // `flares` as FlarePacked has it, from the lights `flare` finds.
+  // `flares` as FlarePacked has it, from the lights `flare` finds. `grown`: a part of a still, so many times larger.
   Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks, FlareLights* flare = nullptr, float flares = 0,
-               const Grade& look = {}) {
+               const LookPattern& pattern = {}, float grown = 1, const Grade& look = {}) {
     const float mm = 12 / std::tan(40 * 0.00872664626f);
     const float focus = 2.5f, scale = mm * mm * 2.5f * (1080.0f / (2 * 24 * 1400.0f)) / (1 - mm / (1000 * focus));
     // GradeConstants and the rest as GradeFrame fills them in for a film without a look (plugin/overlay.cpp).
     float k[kConstants] = {1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1.0f / kWide, 1.0f / kHigh, kAspect, 0, 0, 1, 0, 0, 0, 0, 0, 1,
-                                 0, 0, 0, 0, 0, 1, kDepthWide, kDepthHigh, 24, 1 / focus, scale, passes ? -looks : looks, 1, 0, 0, 0,
-                                 .5f, 0, .5f, 0, 0, 0, 0, flares};
+                                 0, 0, 0, 0, 0, 1, kDepthWide, kDepthHigh, 24 * grown, 1 / focus, scale * grown, passes ? -looks : looks, 1, 0, 0, pattern.turn,
+                                 .5f, 0, pattern.inside, 0, 0, 0, 0, flares};
     k[27] = look.temperature;
     GradeLut(look, k + 48);
     const auto target = targets_->GetCPUDescriptorHandleForHeapStart();
@@ -476,7 +477,7 @@ void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
     grade.lut_strength = size == 17 ? 0.6f : 1.0f;
     grade.temperature = 0.3f;
     CHECK(!texture.Settled(lut) && texture.Make(card.device(), card.list(), card.LayerViews(DepthBlur::kViews + 1), lut) && texture.Shows(lut));
-    const Picture drawn = card.Draw(pipelines, nullptr, 0, nullptr, 0, grade);
+    const Picture drawn = card.Draw(pipelines, nullptr, 0, nullptr, 0, {}, 1, grade);
     Picture16 made;
     made.width = kWide;
     made.height = kHigh;
@@ -502,6 +503,52 @@ void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
   }
   texture.Release();
   LutTexture::NoView(card.device(), card.LayerViews(DepthBlur::kViews + 1));
+}
+
+// The disc a small light on the wall far out of focus becomes, of so many frames averaged as a still does: how uneven it is
+// (the spread of its light over its mean), and its middle against the rest.
+struct DiscSeen {
+  double uneven = 0, middle = 0;
+};
+DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* passes, int samples, float grown) {
+  constexpr float kU = .4f, kV = .15f;
+  std::vector<double> light(kWide * kHigh);
+  for (int sample = 0; sample < samples; ++sample) {
+    const Picture one = card.Draw(pipelines, passes, passes ? 128.0f : 256.0f, nullptr, 0, LookPatternOf(sample, samples), grown);
+    for (size_t i = 0; i < one.size(); ++i) light[i] += double{one[i].g} * one[i].g / samples;
+  }
+  const double radius = 15.5 * grown;
+  double sum = 0, squares = 0, middle = 0;
+  int count = 0, inner = 0;
+  for (int y = 0; y < static_cast<int>(kHigh); ++y) {
+    for (int x = 0; x < static_cast<int>(kWide); ++x) {
+      const double far_off = std::hypot(x + .5 - double{kU} * kWide, y + .5 - double{kV} * kHigh);
+      const double here = light[static_cast<size_t>(y) * kWide + static_cast<size_t>(x)] - .0025;   // without the wall's own
+      if (far_off < 2) {
+        middle += here;
+        ++inner;
+      } else if (far_off > 5 && far_off < radius * .85) {
+        sum += here;
+        squares += here * here;
+        ++count;
+      }
+    }
+  }
+  const double mean = sum / count;
+  return {std::sqrt(std::max(0.0, squares / count - mean * mean)) / mean, middle / inner / mean};
+}
+
+void ASmallLightsDiscIsEven(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
+  CHECK(card.Show([](float u, float v) {
+    const float x = (u - .4f) * kAspect, y = v - .15f;
+    return x * x + y * y < .002f * .002f ? Colour{1, 1, 1} : Colour{.05f, .05f, .05f};
+  }));
+  const DiscSeen one = DiscOfLight(card, pipelines, nullptr, 1, 3), eight = DiscOfLight(card, pipelines, nullptr, 8, 3),
+                 many = DiscOfLight(card, pipelines, nullptr, 32, 3), watched = DiscOfLight(card, pipelines, &blur, 1, 1);
+  std::printf("a small light's disc is uneven by %.2f in one frame, %.2f in 8, %.2f in 32, %.2f as it is watched; its middle %.2f, %.2f, %.2f, %.2f of the rest\n",
+              one.uneven, eight.uneven, many.uneven, watched.uneven, one.middle, eight.middle, many.middle, watched.middle);
+  CHECK(many.uneven < .2 && many.uneven < eight.uneven && eight.uneven < one.uneven);
+  CHECK(many.middle < 1.35 && watched.middle < 1.35);
 }
 
 }  // namespace
@@ -563,6 +610,7 @@ int main() {
     CHECK(red < .02);
     CHECK(light / was > .9 && light / was < 1.35);
   }
+  ASmallLightsDiscIsEven(card, pipelines, blur);
   TheLensFlaresFromLights(card, pipelines);
   TheLutIsTheSameOnTheCard(card, pipelines);
   CHECK(card.Complaints() == 0);

@@ -2238,8 +2238,8 @@ std::atomic<bool> g_still_taking{false};
 std::atomic<bool> g_still_held{false};
 bool StillHolds() { return g_still_taking.load(std::memory_order_acquire) || g_still_held.load(std::memory_order_acquire); }
 std::atomic<bool> g_focus_shown{false};   // the editor's focus view (overlay::EditorLens::shows_focus)
-// Several of the game's frames make each picture of the still or the video being written.
-std::atomic<bool> g_averaged{false};
+// How many of the game's frames make each picture of the still or the video being written, and which is taken now.
+std::atomic<int> g_samples{1}, g_sample{0};
 std::mutex g_still_mutex;
 ui::StillNow g_still;
 std::thread g_still_thread;
@@ -8005,9 +8005,10 @@ void KeepLens() {
     own.seen = BokehOf(own.blurs ? shot.bokeh_radius : 24.0f, lens.blur, lens.focus, whole, seen, g_picture_aspect);
   own.highlights = shot.bokeh_highlights;
   own.blades = shot.bokeh_blades;
-  own.averaged = (g_still_taking.load() || video) && g_averaged.load();
+  own.samples = g_still_taking.load() || video ? g_samples.load() : 1;
+  own.sample = g_sample.load();
   own.looks = still || video ? overlay::EditorLens::kFinest : 160;
-  own.watched = !still && !video;
+  own.passes = (!still && !video) || own.samples < overlay::EditorLens::kPassesBelow;
   own.alone = g_lens_told.camera == camera && g_lens_told.lens && g_lens_told.f_number == kSharpFNumber;   // by an earlier tick
   const bool custom = overlay::DepthLens(own);
   if (camera < 0) {
@@ -9179,6 +9180,7 @@ void SettleBeforeExport() {
 // layers, not the picture: `no_depth` says why, and `depths` is empty. Without `mean` the depths are all that is read.
 bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error,
                  std::vector<DepthFrame>* depths = nullptr, std::string* no_depth = nullptr) {
+  g_sample.store(0);
   ForcePose(pose, fov);
   if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, settle)), kStallSeconds)) {
     *error = "the game drew no new frames";
@@ -9190,6 +9192,7 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
     if (j > 0) {
       float across = 0, down = 0;
       SampleOffset(j, &across, &down);
+      g_sample.store(j);
       ForcePose(NudgedByPixels(pose, fov, height, across, down), fov);
       if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, each)), kStallSeconds)) {
         *error = "the game drew no new frames";
@@ -9438,7 +9441,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
   const int tiles = parts * parts, views = parts > 1 ? tiles + 1 : 1;
   g_still_steps.store(samples * views + (layers.Plate() ? samples * views : layers.Hides() ? kLeastLayerSamples * tiles : 0));
   g_grade_raw.store(true, std::memory_order_release);
-  g_averaged.store(samples > 1);
+  g_samples.store(samples);
   g_still_taking.store(true, std::memory_order_release);
   g_still_held.store(false, std::memory_order_release);
   log::Line("still: %d frames a view, %d x %d views, from (%.2f, %.2f, %.2f) at %.1f degrees", samples, parts, parts,
@@ -10411,7 +10414,7 @@ void WriteVideo(const VideoGoes& into, ExportSettings settings) {
   const double opening_seconds = kOpeningFrames / game_rate * 1.15;
   const double sample_seconds = kSampleFrames / game_rate * 1.15 + 0.05;
   double centre = 0;            // where the world should be at the middle of this frame's shutter, from the first opening
-  g_averaged.store(sampled && samples > 1);
+  g_samples.store(sampled ? samples : 1);
   if (sampled) {
     g_grade_raw.store(true, std::memory_order_release);
     log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
@@ -10593,6 +10596,7 @@ void WriteVideo(const VideoGoes& into, ExportSettings settings) {
         const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
+        g_sample.store(j);
         return set_out(std::max(opens + ShutterOffset(j, samples, shutter) * lasts, film_at(0)), across, down);
       };
       if (by_steps && i == 0 && !to_sample(0, 0)) break;
@@ -10635,6 +10639,7 @@ void WriteVideo(const VideoGoes& into, ExportSettings settings) {
         }
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
+        g_sample.store(j);
         ForcePose(NudgedByPixels(pose, fov, picture_height, across, down), fov);
         // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
         // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over

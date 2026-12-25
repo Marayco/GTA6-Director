@@ -72,6 +72,19 @@ inline BokehLens BokehOf(float most, float blur, float focus, const LensView& sh
   return lens;
 }
 
+// Where a pixel looks around itself for the light spread over it: a spiral, turned by `turn` and moved out by `inside` of
+// one look's share of the disc. One frame alone has the spiral as it is. The frames averaged into one picture have to
+// share the disc evenly between them: turned by any other angle they fell on the same places again and again, and a small
+// light's disc showed rings of dots however many frames were taken.
+struct LookPattern {
+  float turn = 0, inside = 0.5f;
+};
+inline LookPattern LookPatternOf(int sample, int samples) {
+  if (samples < 2) return LookPattern();
+  const float share = static_cast<float>(((sample % samples) + samples) % samples) / static_cast<float>(samples);
+  return {share * 6.283185307f, share + 0.5f / static_cast<float>(samples)};
+}
+
 // The signed radius of the disc of a surface `power` (1 / its metres along the view's axis), seen at `x`, `y`
 // (-1 to 1, up); in front of the focus it is below 0. The pass's own sum (disk() in its shader): a change here is
 // a change there. Turning a view stretches its picture by the shot's metres to the power 1.5.

@@ -187,7 +187,7 @@ struct Renderer {
   UINT grade_width = 0;
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
-  DepthBlur blur;                        // the depth of field in small passes, for what is watched
+  DepthBlur blur;                        // the depth of field in small passes
   FlareLights flare;                     // the lights the lens flares from
   LutTexture lut;                        // the film's LUT
   bool blur_failed = false;              // those could not be made for this size: pixel by pixel, as in a still
@@ -1224,14 +1224,12 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
                 const std::vector<SmokeSprite>& smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   if (!EnsureGrade(r, buffer)) return false;
   ReadStamps(r, slot, index);
-  // A still taken while the film plays is read before the director has said that one is taken.
-  const bool finest = g_measure_wanted.load(std::memory_order_acquire) && g_measure_deep.load(std::memory_order_acquire);
   bool small_passes = false;
-  if (!finest && scene_depth::requested.load()) {
+  if (scene_depth::requested.load()) {
     std::unique_lock<std::mutex> lock(scene_depth::mutex);
     const EditorLens lens = scene_depth::lens;
     lock.unlock();
-    small_passes = lens.watched && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
+    small_passes = lens.passes && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
                    EnsureBlur(r);
   }
   // Another LUT: the card is done with the one before it first.
@@ -1344,17 +1342,15 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       values[3] = static_cast<float>(z.height);
       const auto& lens = scene_depth::lens;
       const auto& s = lens.seen;
-      // The pattern of the looks turns from frame to frame only where frames are averaged: a still pattern
+      // The pattern of the looks changes from frame to frame only where frames are averaged: a still pattern
       // does not crawl in a picture that is watched.
-      const double seed = lens.averaged ? static_cast<double>(r.grade_frame % 4096) : 0.0;
-      const float turn = static_cast<float>(std::fmod(seed * 0.7548776662, 1.0) * 6.283185307);
-      const float inside = lens.averaged ? static_cast<float>(std::fmod(seed * 0.5698402910, 1.0)) : 0.5f;
-      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : finest ? EditorLens::kFinest : lens.looks);
+      const LookPattern pattern = LookPatternOf(lens.sample, lens.samples);
+      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : lens.looks);
       blurred = looks > 0;
       alone = lens.alone;
-      in_passes = small_passes && lens.watched && blurred;
-      const float told[] = {s.most, s.power, s.scale, in_passes ? -looks : looks, s.axis[0], s.axis[1], s.axis[2], turn,
-                            lens.highlights, static_cast<float>(lens.blades), inside, lens.shows_focus ? 1.f : 0.f};
+      in_passes = small_passes && lens.passes && blurred;
+      const float told[] = {s.most, s.power, s.scale, in_passes ? -looks : looks, s.axis[0], s.axis[1], s.axis[2], pattern.turn,
+                            lens.highlights, static_cast<float>(lens.blades), pattern.inside, lens.shows_focus ? 1.f : 0.f};
       std::copy_n(told, 12, values + 4);
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
     }
