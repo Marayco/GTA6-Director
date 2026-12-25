@@ -4,6 +4,8 @@
 #include <cmath>
 #include <set>
 
+#include "core/own_light.h"
+
 namespace gta6d {
 
 bool IsStudioLight(const Item& light) {
@@ -24,6 +26,27 @@ bool OverTheStudio(const Shot& shot, int light) {
   if (found == shot.items.end() || !IsStudioLight(*found) || found->hidden) return false;
   const std::vector<int> have = StudioLightsOf(shot);
   return std::find(have.begin(), have.end(), light) == have.end();
+}
+
+StudioLight StudioLightOf(const Item& light, const LightAim& aim, double time) {
+  StudioLight out;
+  out.key = light.id;
+  out.soft = light.light_shape == LightShape::Soft;
+  for (int i = 0; i < 3; ++i) out.position[i] = aim.position[i];
+  DirectionOf(aim.yaw, aim.pitch, out.forward);
+  out.across[0] = std::cos(aim.yaw);
+  out.across[1] = 0;
+  out.across[2] = -std::sin(aim.yaw);
+  out.outer = std::clamp(light.light_cone, kConeLeast, kConeMost) / 57.2957795f;
+  out.inner = out.outer * (1.0f - std::clamp(light.light_edge, 0.0f, 1.0f));
+  out.width = std::clamp(light.light_width, kSheetLeast, kSheetMost);
+  out.height = std::clamp(light.light_height, kSheetLeast, kSheetMost);
+  const uint32_t colour = LightColourAt(light, time);
+  for (int i = 0; i < 3; ++i) out.colour[i] = static_cast<float>((colour >> (16 - 8 * i)) & 0xFF) / 255.0f;
+  out.reach = std::min(LightReachAt(light, time), kStudioReachMost);
+  out.bright = std::clamp(LightBrightAt(light, time), 0.0f, 1.0f);
+  out.shadows = light.light_shadows;
+  return out;
 }
 
 bool StudioRig::ReadPresets(StudioGame* game) {

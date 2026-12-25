@@ -53,13 +53,13 @@ class HourSettle {
   void Forget() { known_ = false; }
   // Each time the hour is set. `runs`: the world's time runs, and the exposure with it. `waits`: not now (the playhead is
   // being dragged). True when the world is to run a moment for this hour; it counts as settled then.
-  bool Step(float hour, bool runs, bool waits, float far) {
+  bool Step(float hour, bool runs, bool waits, float apart) {
     if (runs) {
       known_ = true;
       settled_ = hour;
       return false;
     }
-    if (waits || (known_ && HoursApart(hour, settled_) <= far)) return false;
+    if (waits || (known_ && HoursApart(hour, settled_) <= apart)) return false;
     known_ = true;
     settled_ = hour;
     return true;

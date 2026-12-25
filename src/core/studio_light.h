@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/light_place.h"
 
 namespace gta6d {
 
@@ -35,13 +36,16 @@ struct StudioLight {
   float position[3] = {};
   float forward[3] = {0, 1, 0};   // unit
   float across[3] = {1, 0, 0};    // unit, square to it: along a softbox's width
-  float inner = 0, outer = 0;     // a spot's cone, radians
+  float inner = 0, outer = 0;     // a spot's cone where it is full and where it ends, the whole angle, radians
   float width = 1, height = 1;    // a softbox's, metres
   float colour[3] = {1, 1, 1};
   float reach = 10;            // metres
   float bright = 0.3f;         // 0 to 1
   bool shadows = true;
 };
+
+// The film's light as its keys have it at `time`, at a place and shining as LightAimAt says.
+StudioLight StudioLightOf(const Item& light, const LightAim& aim, double time);
 
 // What is known of a preset, read once while they may be read.
 struct StudioPreset {

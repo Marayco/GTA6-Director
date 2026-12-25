@@ -242,6 +242,32 @@ void OtherPresets() {
   }
 }
 
+void TheFilmsLightAsTheGameHasIt() {
+  Item light;
+  light.id = 5;
+  light.kind = ItemKind::Light;
+  light.light = LightKind::Own;
+  light.light_shape = LightShape::Soft;
+  light.light_colour = 0xFF8000;
+  light.light_bright_keys = {LookKey{0, 0.0f, KeyEase::Linear}, LookKey{10, 1.0f, KeyEase::Linear}};
+  light.light_reach = 80;
+  light.light_cone = 60;
+  light.light_edge = 0.25f;
+  light.light_width = 3;
+  light.light_shadows = false;
+  LightAim aim;
+  aim.position[1] = 2;
+  aim.yaw = 0.7f;
+  aim.pitch = -0.4f;
+  const StudioLight as = StudioLightOf(light, aim, 5);
+  const auto near = [](float a, float b) { return a - b < 1e-4f && b - a < 1e-4f; };
+  CHECK(as.key == 5 && as.soft && as.position[1] == 2 && as.width == 3 && as.height == 1 && !as.shadows);
+  CHECK(near(as.bright, 0.5f) && as.reach == kStudioReachMost && near(as.outer, 1.0472f) && near(as.inner, 0.7854f));
+  CHECK(as.colour[0] == 1 && near(as.colour[1], 0.50196f) && as.colour[2] == 0);
+  const auto dot = [](const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  CHECK(near(dot(as.forward, as.forward), 1) && near(dot(as.across, as.across), 1) && near(dot(as.forward, as.across), 0));
+}
+
 void TheGameSwitchesThemOff() {
   Strict game;
   StudioRig rig;
@@ -271,5 +297,6 @@ int main() {
   AGameWithoutThem();
   OtherPresets();
   TheGameSwitchesThemOff();
+  TheFilmsLightAsTheGameHasIt();
   return test::Finish("studio_light_tests");
 }
