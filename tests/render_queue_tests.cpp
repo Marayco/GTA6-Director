@@ -311,6 +311,41 @@ void AHalfVideoHasAnotherName() {
   CHECK(BeingMadePath("D:\\Out\\v1.2 frames", true) == "D:\\Out\\v1.2 frames (being made)");
   CHECK(StoppedPath("D:\\Out\\Scene 1.mp4", false) == "D:\\Out\\Scene 1 (stopped).mp4");
   CHECK(StoppedPath("D:\\Out\\Caf\xC3\xA9.mp4", false) == "D:\\Out\\Caf\xC3\xA9 (stopped).mp4");
+  CHECK(WithoutEndSlashes("D:\\Out\\") == "D:\\Out" && WithoutEndSlashes("D:\\Out/\\") == "D:\\Out");
+  CHECK(WithoutEndSlashes("D:\\Out") == "D:\\Out" && WithoutEndSlashes("D:\\") == "D:\\" && WithoutEndSlashes("").empty());
+}
+
+// Windows opens a path of 259 characters at most: one that has room for the video's own name has it for the others.
+void ALongNameCanStillBeMade() {
+  const auto length = [](const std::string& path) { return fs::u8path(path).wstring().size(); };
+  const fs::path folder = fs::temp_directory_path() / "gta6d render queue long test";
+  fs::remove_all(folder);
+  fs::create_directories(folder);
+  for (const char* letter : {"a", "\xC3\xA9", "\xF0\x9F\x8E\xAC"}) {
+    std::string name;
+    while (length((folder / fs::u8path(name + letter + ".mp4")).u8string()) <= 259) name += letter;
+    const std::string target = (folder / fs::u8path(name + ".mp4")).u8string();
+    const std::string making = BeingMadePath(target, false), stopped = StoppedPath(target, false);
+    CHECK(length(target) >= 258 && length(making) <= 259 && length(stopped) <= 259 && making != stopped && making != target);
+    CHECK(making.find(std::string(letter) + " (being made).mp4") != std::string::npos);   // no half of a character
+    Write(fs::u8path(making), letter);
+    CHECK(Read(fs::u8path(making)) == letter);
+    std::string placed, error;
+    CHECK(PutRendered(making, target, "now", &placed, &error) && placed == target && Read(fs::u8path(target)) == letter);
+  }
+  // Frames: their folder's name is in theirs too.
+  std::string name(40, 'f');
+  while (length((folder / (name + "f") / (name + "f 000001.png")).u8string()) <= 259) name += "f";
+  const std::string target = (folder / name).u8string(), making = BeingMadePath(target, true);
+  CHECK(making != target && making.find(" (being made)") == making.size() - 13);
+  fs::create_directories(fs::u8path(making));
+  const fs::path frame = fs::u8path(making) / (name + " 000001.png");
+  Write(frame, "one");
+  CHECK(frame.wstring().size() <= 259 && Read(frame) == "one");
+  // Short ones are as they are, and so is one that was too long already.
+  const std::string over = "D:\\" + std::string(300, 'x');
+  CHECK(BeingMadePath(over + ".mp4", false) == over + " (being made).mp4");
+  fs::remove_all(folder);
 }
 
 }  // namespace
@@ -329,5 +364,6 @@ int main() {
   TheWaitingOnesAsOneVideo();
   ASceneInOneVideoHasTheFirstOnesFile();
   AHalfVideoHasAnotherName();
+  ALongNameCanStillBeMade();
   return test::Finish("render_queue_tests");
 }

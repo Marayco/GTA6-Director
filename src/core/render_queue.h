@@ -48,6 +48,8 @@ std::string RenderTarget(const RenderJob& job);
 // The name a video has while it is made, beside its own: "<name> (being made).mp4". It gets its own once it is whole
 // (PutRendered), so nothing that has the video's name is ever half of one. `folder`: frames in a folder of that name.
 std::string BeingMadePath(const std::string& target, bool folder);
+// A folder as it is named above and in PutRendered: "D:\\Frames", also where it was given as "D:\\Frames\\".
+std::string WithoutEndSlashes(std::string path);
 // And the first part of one that was stopped or broke off, which plays: "<name> (stopped).mp4".
 std::string StoppedPath(const std::string& target, bool folder);
 // Two paths that are one file to Windows.

@@ -10446,9 +10446,9 @@ bool StartVideo(const VideoGoes& goes, const ExportSettings& settings) {
 bool StartVideo(const std::string& path, const ExportSettings& settings) {
   const bool folder = settings.format != ExportFormat::Mp4;
   VideoGoes goes;
-  goes.path = BeingMadePath(path, folder);
-  goes.target = path;
-  goes.name = FileNameOf(path);
+  goes.target = folder ? WithoutEndSlashes(path) : path;
+  goes.path = BeingMadePath(goes.target, folder);
+  goes.name = FileNameOf(goes.target);
   return StartVideo(goes, settings);
 }
 

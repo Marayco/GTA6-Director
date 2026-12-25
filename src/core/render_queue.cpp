@@ -40,12 +40,23 @@ double NumberOf(const Value& object, const char* key) {
   return value ? value->as_number() : 0.0;
 }
 
-// "<folder>\\<name><added>.mp4", or the folder's name with it.
-std::string NamedWith(const std::string& target, bool folder, const char* added) {
-  std::filesystem::path path = std::filesystem::u8path(target);
-  if (folder) return target + added;
-  const std::string extension = path.extension().u8string();
-  return path.replace_filename(std::filesystem::u8path(path.stem().u8string() + added + extension)).u8string();
+// The longest path Windows opens as it is, in its own characters, and what is written into a folder of frames beside
+// their name ("\\<name> 000001.png").
+constexpr size_t kMostPath = 259;
+constexpr size_t kFrameTail = 12;
+
+// "<folder>\\<name><added>.mp4", or the folder's name with it. Where only what is added makes the path too long to be
+// written to, the name loses its end.
+std::string NamedWith(const std::string& target, bool folder, const std::wstring& added) {
+  const std::filesystem::path path = std::filesystem::u8path(target);
+  std::wstring name = folder ? path.filename().wstring() : path.stem().wstring();
+  const size_t own = path.wstring().size() + (folder ? name.size() + kFrameTail : 0), whole = own + added.size();
+  if (own <= kMostPath && whole > kMostPath && whole - kMostPath < name.size()) {
+    size_t keep = name.size() - (whole - kMostPath);
+    if (name[keep] >= 0xDC00 && name[keep] <= 0xDFFF) --keep;   // not between the two halves of a character
+    name.resize(keep);
+  }
+  return (path.parent_path() / (name + added + (folder ? std::wstring() : path.extension().wstring()))).u8string();
 }
 
 }  // namespace
@@ -68,8 +79,13 @@ std::string RenderTarget(const RenderJob& job) {
   return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
 }
 
-std::string BeingMadePath(const std::string& target, bool folder) { return NamedWith(target, folder, " (being made)"); }
-std::string StoppedPath(const std::string& target, bool folder) { return NamedWith(target, folder, " (stopped)"); }
+std::string WithoutEndSlashes(std::string path) {
+  while (path.size() > 1 && (path.back() == '\\' || path.back() == '/') && path[path.size() - 2] != ':') path.pop_back();
+  return path;
+}
+
+std::string BeingMadePath(const std::string& target, bool folder) { return NamedWith(target, folder, L" (being made)"); }
+std::string StoppedPath(const std::string& target, bool folder) { return NamedWith(target, folder, L" (stopped)"); }
 
 std::string RenderNameOf(const Film& film, int shot, int camera, std::string_view file_path) {
   std::string name(file_path);
