@@ -12,6 +12,7 @@
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/files.h"
+#include "ui/luts.h"
 #include "ui/ui_parts.h"
 
 namespace gta6d::ui {
@@ -86,9 +87,23 @@ void DirectorUi::CloseFilmDialog() {
   replace_armed_ = false;
 }
 
+// The film's LUT goes with it: a copy of it beside the file it is saved to.
+void DirectorUi::CarryLut(const std::string& path) {
+  const std::string lut = doc_->film().look.lut;
+  const std::string from = FindLut(doc_->file_path(), lut);
+  if (from.empty() || from == LutsFolder(path) + "\\" + lut) return;
+  std::string name, error;
+  if (!PutLut(from, path, &name, &error)) {
+    Notify("The film's LUT was not copied beside it: " + error + ".", 2);
+  } else if (name != lut) {
+    doc_->EditFilm("LUT")->look.lut = name;   // another one has its name there
+  }
+}
+
 bool DirectorUi::WriteFilm(const std::string& path) {
   std::string error;
   host_->BeforeSaving();
+  CarryLut(path);
   if (!WriteText(path, FilmToText(doc_->film()), &error)) {
     Notify("The film was not saved: " + error + ".", 2);
     return false;

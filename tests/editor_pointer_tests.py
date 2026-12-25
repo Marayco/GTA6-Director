@@ -1418,6 +1418,118 @@ def test_a_citys_look() -> None:
           abs(theirs.get("vignette_amount", 0) - 0.6) < 0.001 and abs(theirs.get("sharpness", 0) - 0.3) < 0.001 and theirs.get("tone") == 3)
 
 
+def test_the_time_of_day() -> None:
+    # "world": the clock at 14:00, no keys. The slider sets the film's hour as one step of undo; its diamond keys it, and from
+    # then on what is set is keyed at the playhead. "world-hours": 17:15 at 0, 19:00 at 200, 6:30 at 420, the playhead at 240.
+    start = lab("wait", state="world")
+    well, mark, sunset = named(start, "world:hour"), named(start, "look:key:hour"), named(start, "world:moment:Sunset")
+    check("the World page has the hour, its diamond and the light of a day by name", well[2] > well[0] and mark[2] > mark[0]
+          and all(named(start, f"world:moment:{name}")[2] > 0 for name in ("Sunrise", "Golden hour", "Sunset", "Blue hour", "Night")))
+    drag = f"move {along(well, 0.2)}; down; move {along(well, 0.4)}; wait; move {along(well, 0.75)}; wait; up; wait"
+    evening = lab(drag, state="world")
+    check("the slider sets the film's hour", abs(evening.get("hour", 0) - 18) < 0.5 and evening.get("film_hour") == evening.get("hour")
+          and evening.get("undo") == "Time of day" and look_keys(evening, "hour") == [])
+    undone = lab(f"{drag}; run undo; wait", state="world")
+    check("its whole drag is one step of undo, back to the hour it was", undone.get("hour") == 14 and undone.get("redo") == "Time of day"
+          and undone.get("undo") == start.get("undo"))
+    again = lab(f"{drag}; run undo; wait; run redo; wait", state="world")
+    check("and redo brings it again", again.get("hour") == evening.get("hour"))
+    click = f"move {middle_of(sunset)}; down; up; wait"
+    set_at = lab(click, state="world")
+    check("Sunset is a quarter past six in the evening, one step of undo", set_at.get("hour") == 18.25 and set_at.get("undo") == "Time of day"
+          and lab(f"{click}; run undo; wait", state="world").get("hour") == 14)
+    here = start.get("playhead")
+    keyed = lab(f"move {middle_of(mark)}; down; up; wait", state="world")
+    check("the diamond keys the hour at the playhead", look_keys(keyed, "hour") == [[here, 14.0]] and keyed.get("undo") == "Key Time of day")
+    then = lab(f"move {middle_of(mark)}; down; up; wait; {click}", state="world")
+    check("with a key the light of a day is keyed, and the film's own hour stays", look_keys(then, "hour") == [[here, 18.25]]
+          and then.get("film_hour") == start.get("film_hour"))
+
+    hours = lab("wait", state="world-hours")
+    check("the hour goes on over midnight between two keys", 20 <= hours.get("hour", 0) < 21)
+    row = named(hours, "look-keys:hour")
+    check("the hours have a row on the timeline", row[2] > row[0] and named(hours, "look-key:hour:2")[2] > 0)
+    shown = lab(f"run page-look; wait; move {row[0] + 60:.0f},{(row[1] + row[3]) / 2:.0f}; down; up; wait", state="world-hours")
+    check("a click on its name shows the World page", named(shown, "world:hour")[2] > 0)
+    mark = named(hours, "look:key:hour")
+    between = lab(f"move {middle_of(mark)}; down; up; wait", state="world-hours")
+    check("a key put between two keeps the hour it is", len(look_keys(between, "hour")) == 4 and abs(look_keys(between, "hour")[2][1] - hours.get("hour", 0)) < 0.01)
+    menu = lab(f"move {middle_of(mark)}; rdown; rup; wait; wait", state="world-hours")
+    clear = named(menu, "look:key-menu:clear:hour")
+    cleared = lab(f"move {middle_of(mark)}; rdown; rup; wait; wait; move {middle_of(clear)}; down; up; wait", state="world-hours")
+    check("its keys taken away, it stays the hour it is", look_keys(cleared, "hour") == [] and abs(cleared.get("hour", 0) - hours.get("hour", 0)) < 0.01)
+    back = lab(f"move {middle_of(mark)}; rdown; rup; wait; wait; move {middle_of(clear)}; down; up; wait; run undo; wait", state="world-hours")
+    check("one undo brings them all back", look_keys(back, "hour") == look_keys(hours, "hour"))
+
+
+def test_a_films_lut() -> None:
+    # "look-lut": a film with a LUT, its strength keyed from none at 0 to all of it at 300, the playhead at 240.
+    without = lab("wait", state="look-city", size="1920x1080")
+    check("the Look page offers to load a LUT, and has no strength for none", named(without, "look:lut")[2] > 0
+          and named(without, "look:value:lut")[2] == 0 and without.get("lut") == "")
+    start = lab("wait", state="look-lut", size="1920x1080")
+    check("with one it has its strength, keyed", start.get("lut") == "Warm evening.cube" and named(start, "look:value:lut")[2] > 0
+          and [key[0] for key in look_keys(start, "lut")] == [0, 300] and named(start, "look-keys:lut")[2] > 0)
+    away = f"move {middle_of(named(start, 'look:lut:remove'))}; down; up; wait"
+    gone = lab(away, state="look-lut", size="1920x1080")
+    check("the cross takes it out, as a step of undo", gone.get("lut") == "" and gone.get("undo") == "Remove LUT"
+          and lab(f"{away}; run undo; wait", state="look-lut", size="1920x1080").get("lut") == "Warm evening.cube")
+    plain = lab(f"move {middle_of(named(start, 'look:preset:Game'))}; down; up; wait", state="look-lut", size="1920x1080")
+    check("the game's own look has none", plain.get("lut") == "")
+    missing = lab("wait", state="look-lut-missing", size="1920x1080")
+    gap = lambda result: named(result, "look:value:lut")[1] - named(result, "look:lut")[3]
+    check("a film whose LUT is not there says so under it", gap(missing) > gap(start) + 10)
+
+
+def test_lights_with_a_shape() -> None:
+    # "lights-spot": Light 2, a spot, goes with Actor 1 and turns with him. "lights-city": the same light, a point, and nobody
+    # to go with.
+    def two(result: dict) -> dict:
+        return next((light for light in lights(result) if light.get("name") == "Light 2"), {})
+
+    size = "1920x1080"
+    plain = lab("wait", state="lights-city", size=size)
+    shape = named(plain, "light:shape")
+    check("a light is a point, a spot or a softbox", shape[2] > shape[0] and lights(plain)[0].get("shape") == 0
+          and named(plain, "light:Cone")[2] == 0 and named(plain, "light-with")[2] == 0)
+    spot = lab(f"move {along(shape, 0.5)}; down; up; wait; wait", state="lights-city", size=size)
+    check("a click makes it a spot that shines the way the camera looks", lights(spot)[0].get("shape") == 1 and spot.get("undo") == "Light shape"
+          and abs(lights(spot)[0].get("turn", 9)) < 0.01 and abs(lights(spot)[0].get("tilt", 0) - 4.58) < 0.05 and named(spot, "light:Cone")[2] > 0)
+
+    start = lab("wait", state="lights-spot", size=size)
+    light = two(start)
+    check("the lab's spot goes with the actor", light.get("shape") == 1 and light.get("follow", 0) > 0 and light.get("turns") is True)
+    cone = named(start, "light:Cone")
+    drag = f"move {along(cone, 0.3)}; down; move {along(cone, 0.5)}; wait; move {along(cone, 1.0)}; wait; up; wait"
+    wide = lab(drag, state="lights-spot", size=size)
+    check("Cone is how wide it is, a whole drag one step of undo", two(wide).get("cone", 0) > 145 and wide.get("undo") == "Light cone"
+          and two(lab(f"{drag}; run undo; wait", state="lights-spot", size=size)).get("cone") == light.get("cone"))
+    marker = named(start, f"light-marker:{light.get('id')}")
+    cx, cy = centre(marker)
+    moved = lab(f"move {cx:.0f},{cy:.0f}; down; move {cx + 40:.0f},{cy - 30:.0f}; wait; move {cx + 80:.0f},{cy - 60:.0f}; wait; up; wait",
+                state="lights-spot", size=size)
+    after = centre(named(moved, f"light-marker:{light.get('id')}"))
+    check("dragged in the picture it goes with the pointer and still with him", screen_apart(after, (cx + 80, cy - 60)) < 2
+          and two(moved).get("follow") == light.get("follow") and moved.get("undo") == "Move light")
+    turns = lab(f"move {middle_of(named(start, 'light:turns'))}; down; up; wait", state="lights-spot", size=size)
+    kept = centre(named(turns, f"light-marker:{light.get('id')}"))
+    check("told not to turn with him it stays where it is", two(turns).get("turns") is False and screen_apart(kept, (cx, cy)) < 2)
+    chosen = lab(f"move {middle_of(named(start, 'light-with'))}; down; up; wait; wait", state="lights-spot", size=size)
+    alone = lab(f"move {middle_of(named(start, 'light-with'))}; down; up; wait; wait; move {middle_of(named(chosen, 'light-with:0'))}; down; up; wait",
+                state="lights-spot", size=size)
+    kept = centre(named(alone, f"light-marker:{light.get('id')}"))
+    check("left alone it stays where it is", two(alone).get("follow") == 0 and screen_apart(kept, (cx, cy)) < 2)
+    camera = lab(f"move {middle_of(named(start, 'light:as-camera'))}; down; up; wait", state="lights-spot", size=size)
+    check("Put at the camera is one step", two(camera).get("follow") == light.get("follow") and camera.get("undo") == "Put light at the camera"
+          and all(abs(a - b) < 0.01 for a, b in zip(two(camera).get("at", [0, 0, 0]), [-963.0, 200.9, 177.0])))
+    aimed = lab("wait", state="lights-softbox", size=size)
+    check("a softbox that shines at him has no turn and tilt of its own", two(aimed).get("shape") == 2 and named(aimed, "light:Turn")[2] == 0
+          and named(aimed, "light:Width")[2] > 0 and named(start, "light:Turn")[2] > 0)
+    room = lambda result: named(result, "light-with")[1] - named(result, "light:shadows")[3]
+    full, refused = lab("wait", state="lights-full", size=size), lab("wait", state="lights-refused", size=size)
+    check("one more than the game has says so, and so does a game without them", room(full) > room(start) + 10 and room(refused) > room(start) + 10)
+
+
 def look_keys(result: dict, channel: str) -> list:
     """The keys of one of the look's values: each a frame and its value."""
     return (result.get("look_keys") or {}).get(channel) or []
@@ -3839,7 +3951,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_a_citys_look, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

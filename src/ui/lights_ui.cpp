@@ -13,6 +13,7 @@
 #include "core/cast.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
+#include "core/studio_light.h"
 #include "core/timecode.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -59,6 +60,7 @@ std::string OwnText(const Item& item, int frame) {
     name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
     text += ", " + name;
   }
+  if (item.light_shape != LightShape::Point) text += item.light_shape == LightShape::Spot ? ", spot" : ", softbox";
   return text;
 }
 
@@ -311,7 +313,7 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
     for (const Item& item : doc_->shot().items) {
       if (item.id != framed || item.light_camera) continue;
       const std::string name = item.name;
-      if (!host_->FramePoint(item.position, kFrameMetres)) Notify("The camera cannot be brought to " + name + " now.", 2);
+      if (!host_->FramePoint(LightAimOf(item).position, kFrameMetres)) Notify("The camera cannot be brought to " + name + " now.", 2);
       break;
     }
   }
@@ -499,7 +501,8 @@ void DirectorUi::DrawLightPage() {
     }
     const bool reach_mark = mark(LightValue::Reach);
     float reach = LightReachAt(item, time);
-    const bool reach_set = SliderField("Reach", &reach, kLightReachLeast, kLightReachMost, Format("%.0f m", reach));
+    const float reach_most = IsStudioLight(item) ? kStudioReachMost : kLightReachMost;
+    const bool reach_set = SliderField("Reach", &reach, kLightReachLeast, reach_most, Format("%.0f m", std::min(reach, reach_most)));
     label_indent_ = 0;
     boxes_["light:reach"] = field_box_;
     if (reach_set) {
@@ -508,6 +511,7 @@ void DirectorUi::DrawLightPage() {
     } else if (reach_mark) {
       toggle(LightValue::Reach, reach, "light reach");
     }
+    DrawLightShape(item);   // light_shape_ui.cpp
     // A slider's drag is one step of undo: it ends when the button is let go.
     if (light_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
       doc_->EndGesture();
@@ -529,7 +533,9 @@ void DirectorUi::DrawLightPage() {
           edit->switches.insert(edit->switches.begin(), item.light_camera ? 0 : 1);
         }
         edit->light_camera = !item.light_camera;
+        edit->light_follow = 0;
         for (int i = 0; i < 3; ++i) edit->position[i] = view.position[i];
+        if (item.light_camera && item.light_shape != LightShape::Point) PutLight(edit, view.position, view.yaw, view.pitch, {});
         Notify(item.name + (edit->light_camera ? " follows the camera." : " stays here."), 1);
       }
     }
@@ -808,12 +814,14 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
       light_drag_moved_ = false;
     } else {
       float to[3];
-      if (DragLight(view, aspect, u - light_drag_du_, v - light_drag_dv_, held->position, to)) {
-        const float moved = std::fabs(to[0] - held->position[0]) + std::fabs(to[1] - held->position[1]) +
-                            std::fabs(to[2] - held->position[2]);
+      const LightAim from = LightAimOf(*held);
+      if (DragLight(view, aspect, u - light_drag_du_, v - light_drag_dv_, from.position, to)) {
+        const float moved = std::fabs(to[0] - from.position[0]) + std::fabs(to[1] - from.position[1]) +
+                            std::fabs(to[2] - from.position[2]);
         if (moved > 0.002f) {
+          const SubjectAt with = GoesWithAt(*held);
           if (Item* edit = doc_->EditItem(light_drag_, "Move light", "move-light")) {
-            for (int i = 0; i < 3; ++i) edit->position[i] = to[i];
+            MoveLight(edit, to, with);
             light_drag_moved_ = true;
           }
         }
@@ -836,7 +844,9 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
   for (const Item& item : doc_->shot().items) {
     if (!Own(item) || item.light_camera) continue;
     ImVec2 centre;
-    if (!at(item.position, &centre)) continue;
+    const LightAim aim = LightAimOf(item);
+    if (item.id == shown_id) DrawLightCone(list, view, aspect, item, aim);
+    if (!at(aim.position, &centre)) continue;
     const bool on = OwnLightOn(item, doc_->playhead());
     const bool chosen = item.id == shown_id;
     const float r = chosen ? px(11) : px(8);

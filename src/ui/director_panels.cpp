@@ -8,6 +8,7 @@
 
 #include "core/anim_names.h"
 #include "core/cast.h"
+#include "core/day_time.h"
 #include "core/drive_plan.h"
 #include "core/handheld.h"
 #include "core/lens.h"
@@ -119,6 +120,7 @@ const KnobRow kRows[] = {
     {Page::Look, "Picture", Knob::LookSharpness, "Sharpness", 0.0f, 3.0f, "%.2f", kNone},
     {Page::Look, "Picture", Knob::LookTone, "Tone", 0, 0, nullptr, kNone},   // a choice: kTones
     {Page::Look, "Picture", Knob::LookFade, "Fade to black", 0.0f, 1.0f, "%.2f", kNone},
+    {Page::Look, "Picture", Knob::LookLut, "LUT strength", 0.0f, 100.0f, "%.0f%%", kNone},   // with a LUT only
     {Page::Look, "Exposure", Knob::LookExposureShift, "Exposure shift", -3.0f, 3.0f, "%+.1f EV", kNone},
     {Page::Look, "Exposure", Knob::LookExposureFixed, "Fixed exposure", 0, 0, nullptr, kNone},
     {Page::Look, "Exposure", Knob::LookExposure, "Exposure", -6.0f, 6.0f, "%+.1f EV", Knob::LookExposureFixed},
@@ -186,6 +188,7 @@ const KeyedKnob kKeyed[] = {
     {Knob::LookFlare, LookChannel::Flare, true},           {Knob::LookStreak, LookChannel::Streak, true},
     {Knob::LookBrightness, LookChannel::Brightness, true},  {Knob::LookSharpness, LookChannel::Sharpness, true},
     {Knob::LookVignetteAmount, LookChannel::Vignette, true}, {Knob::LookGrainAmount, LookChannel::Grain, true},
+    {Knob::LookLut, LookChannel::Lut, true},                {Knob::WorldHour, LookChannel::Hour, false},
 };
 const KeyedKnob* KeyedOf(Knob knob) {
   for (const KeyedKnob& keyed : kKeyed) {
@@ -228,10 +231,12 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::LookChromatic: return "Subtle color fringing near the edges of the frame";
     case Knob::LookFisheye: return "Wide-angle barrel / fisheye lens warp (keeps corners filled, leaves phone HUD crisp)";
     case Knob::LookFlare: return "Ghosts, a ring and rays from the brightest lights in the picture: the sun, headlights, stage lights";
+    case Knob::LookLut: return "How much of the LUT shows";
     case Knob::LookStreak: return "A thin line of light across the picture through each bright light, like an anamorphic lens";
     case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
     case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
-    case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59)";
+    case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59). With keys it goes forward from each to the next: an earlier "
+                                 "hour is on the next day";
     case Knob::WorldClock: return "Whether the in-game sun and clock advance automatically";
     case Knob::WorldWetness: return "Wet tarmac & puddle reflections (great for night shots and taillights)";
     case Knob::WorldOwnSoldier: return "Show or hide your own player character in the shot";
@@ -252,6 +257,7 @@ const Knob kLookKnobs[] = {
     Knob::LookGrainAmount, Knob::LookGrainSize,  Knob::LookGrainSaturation, Knob::LookGrainHue,
     Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookHalation,       Knob::LookChromatic,
     Knob::LookFisheye,     Knob::LookFlare,      Knob::LookStreak,         Knob::LookLens,       Knob::LookOcclusion,      Knob::LookReflections,
+    Knob::LookLut,
 };
 
 struct PresetValue {
@@ -1193,6 +1199,8 @@ void DirectorUi::DrawPage(Page page) {
   for (size_t i = 0; i < kRowCount; ++i) {
     const KnobRow& row = kRows[i];
     if (row.page != page || !host_->Has(row.knob)) continue;
+    // Keys of the time of day stop the game's clock.
+    if (row.knob == Knob::WorldClock && !doc_->shot().hour_keys.empty()) continue;
     if (page == Page::Look && look_filter_[0] && !ImStristr(row.label, nullptr, look_filter_, nullptr) &&
         !ImStristr(row.section, nullptr, look_filter_, nullptr) &&
         !(std::strcmp(row.section, "Depth of field") == 0 &&
@@ -1208,13 +1216,21 @@ void DirectorUi::DrawPage(Page page) {
         if (page == Page::Look && std::strcmp(section, "Depth of field") == 0) {
           ResetLens(doc_->EditShot("Reset depth of field"));
         }
+        if (page == Page::Look && std::strcmp(section, "Picture") == 0 && !doc_->film().look.lut.empty()) {
+          doc_->EditFilm("Remove LUT")->look.lut.clear();
+        }
         for (const KnobRow& other : kRows) {
           if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
         }
       }
     }
     any = true;
+    if (row.knob == Knob::LookLut) {
+      DrawLutFile();   // lut_ui.cpp
+      if (doc_->film().look.lut.empty()) continue;
+    }
     DrawKnobRow(i, row.knob != Knob::LookDof && row.knob != Knob::LookVignette);
+    if (row.knob == Knob::WorldHour) DrawDayMoments();   // hour_ui.cpp
     // Keep the keyable focus and blur controls above the optional lens settings.
     if (row.knob == Knob::LookDofBlur || (row.knob == Knob::LookDof && !host_->Has(Knob::LookDofBlur)))
       DrawLookCurves();
@@ -1516,8 +1532,8 @@ const char* DirectorUi::LookLabel(LookChannel channel) {
   return LookChannelName(channel);
 }
 
-// The look's keys on the timeline: a row for each value of the Look page that has keys, under the cameras' tracks.
-// A click on a row's name shows the Look page.
+// The look's keys on the timeline: a row for each value of the Look page that has keys, and for the time of day, under the
+// cameras' tracks. A click on a row's name shows its page.
 void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
                              float span) {
   for (const KeyedKnob& keyed : kKeyed) {
@@ -1529,7 +1545,7 @@ void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float w
     const KeyRowDid did = ValueKeyRow(rows, static_cast<int>(channel), std::string("look-keys:") + name, std::string("look-key:") + name,
                                       label, frames, {}, left, header, width, row, lane_x, lane_w, span);
     if (did.head) {
-      page_ = Page::Look;
+      page_ = channel == LookChannel::Hour ? Page::World : Page::Look;
       panels_.right = true;
     }
     if (did.to >= 0) MoveKey(&LookKeysOf(*doc_->EditShot(std::string("Move key of ") + label, "drag-value-key"), channel), did.from, did.to);
@@ -1824,7 +1840,8 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     const std::vector<LookKey>& keys = LookKeysOf(doc_->shot(), keyed->channel);
     const int frame = doc_->playhead();
     key_count = keys.size();
-    animated = keyed->channel == LookChannel::DofFocus
+    animated = keyed->channel == LookChannel::Hour ? SampleHour(keys, doc_->time(), &key_value)
+               : keyed->channel == LookChannel::DofFocus
                    ? SampleFocusCurve(keys, doc_->time(), doc_->shot().optical_pull, &key_value)
                    : SampleLookCurve(keys, doc_->time(), &key_value);
     key_here = std::any_of(keys.begin(), keys.end(), [frame](const LookKey& key) { return key.frame == frame; });
@@ -1836,8 +1853,8 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     mark_hit = KeyMark("##key", std::string("look:key:") + LookChannelName(keyed->channel), key_here ? 2 : animated ? 1 : 0, tip, &mark_menu);
     ImGui::PopID();
   }
-  // Every row of the Look page starts after the diamonds' column, so the names stand in one line.
-  if (row.page == Page::Look) label_indent_ = KeyGutter();
+  // Every row of the Look page starts after the diamonds' column, so the names stand in one line; those of the sky too.
+  if (row.page == Page::Look || std::strcmp(row.section, "Sky") == 0) label_indent_ = KeyGutter();
   if (row.knob == Knob::LookTone) {
     const int count = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
     const int chosen = ChoiceField(row.label, kTones, count, host_->Get(row.knob));
@@ -1852,13 +1869,9 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       host_->Set(row.knob, static_cast<float>(chosen));
     }
   } else if (row.knob == Knob::WorldHour) {
-    float value = host_->Get(row.knob);
-    const int minutes = static_cast<int>(std::lround(value * 60.0f)) % (24 * 60);
-    char clock[16];
-    std::snprintf(clock, sizeof(clock), "%02d:%02d", minutes / 60, minutes % 60);
-    if (SliderField(row.label, &value, row.low, row.high, clock)) {
-      host_->Set(row.knob, value);
-    }
+    float value = animated ? key_value : host_->Get(row.knob);
+    if (SliderField(row.label, &value, row.low, row.high, HourText(value))) SetHourHere(value, true);
+    boxes_["world:hour"] = field_box_;
   } else if (row.format) {
     float value = animated ? key_value : host_->Get(row.knob);
     const bool levels_own = value < row.low;
@@ -1929,7 +1942,10 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       Shot* edit = doc_->EditShot(std::string("Key ") + row.label);
       if (channel == LookChannel::DofFocus) edit->dof_focus_actor = 0;
       std::vector<LookKey>* keys = &LookKeysOf(*edit, channel);
-      if (BentAt(*keys, frame)) InsertLookKey(keys, frame, channel == LookChannel::DofFocus && edit->optical_pull);   // its curve runs on as it did
+      if (BentAt(*keys, frame)) {   // its curve runs on as it did
+        if (channel == LookChannel::Hour) InsertHourKey(keys, frame);
+        else InsertLookKey(keys, frame, channel == LookChannel::DofFocus && edit->optical_pull);
+      }
       SetLookKey(keys, frame, value);
     }
     // Right-click: to the key before or after the playhead, and all of them away.
@@ -1968,8 +1984,12 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       }
       if (clear) {
         // The value stays what the keys made of it here.
-        host_->Set(row.knob, key_value);
-        LookKeysOf(*doc_->EditShot(std::string("Remove the keys of ") + row.label), channel).clear();
+        if (channel == LookChannel::Hour) {
+          ClearHourKeys(key_value);
+        } else {
+          host_->Set(row.knob, key_value);
+          LookKeysOf(*doc_->EditShot(std::string("Remove the keys of ") + row.label), channel).clear();
+        }
         Notify(std::string(row.label) + " has no keys now. Ctrl+Z brings them back.", 1);
       }
     }
@@ -2518,6 +2538,7 @@ void DirectorUi::ApplyPreset(LookPreset preset) {
   for (const Knob knob : kLookKnobs) {
     if (host_->Has(knob)) host_->Reset(knob);
   }
+  if (!doc_->film().look.lut.empty()) doc_->EditFilm("Remove LUT")->look.lut.clear();
   const auto apply = [this](const PresetValue* values, size_t count) {
     for (size_t i = 0; i < count; ++i) {
       if (host_->Has(values[i].knob)) host_->Set(values[i].knob, values[i].value);

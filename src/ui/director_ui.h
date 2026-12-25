@@ -47,6 +47,7 @@
 #include "core/pose_track.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
+#include "core/light_place.h"
 #include "core/motion.h"
 #include "core/places.h"
 #include "core/ram_preview.h"
@@ -63,6 +64,7 @@
 #include "core/dress.h"
 #include "imgui.h"
 #include "ui/files.h"
+#include "ui/luts.h"
 #include "ui/ui_style.h"
 
 namespace gta6d::ui {
@@ -101,6 +103,7 @@ enum class Knob {
   LookFisheye,        // percent: 0 none to 100 wide-angle barrel / fisheye lens warp
   LookFlare,          // percent: 0 none to 100 a lens's ghosts, ring and rays from the brightest lights
   LookStreak,         // percent: 0 none to 100 an anamorphic lens's line of light through them
+  LookLut,            // percent: how much of the film's LUT shows (core/cube_lut.h), 100 all of it
   LookLens,           // switch: the game's lens bends the picture and fringes its edges with colour
   LookOcclusion,      // switch: ambient occlusion, the shade in corners and under things
   LookReflections,    // switch: screen-space reflections
@@ -199,6 +202,21 @@ struct FilmLightNow {
   int fights = 0;             // times the level switched it back and the film switched it again
   bool shared = false;        // another light of the film is the same light, and holds it
   float distance = -1;        // metres from the camera; below 0 with none
+};
+
+// The game's own studio lights, which the film's spots and softboxes shine as (core/studio_light.h).
+struct StudioLightsNow {
+  bool can = false;           // the game has them
+  bool coming = false;        // it is switching them on
+  std::string why;            // why those of the film shine as plain lights; empty while they do not
+};
+
+// The film's LUT as the host has it (core/cube_lut.h).
+struct LutNow {
+  bool reading = false;
+  std::string problem;        // why it does not show; empty while it does
+  std::string title;          // what the file calls itself
+  int size = 0;               // points a side
 };
 
 // A vehicle of the film as the host holds it (Host::FilmVehicle).
@@ -735,6 +753,8 @@ class Host {
   // Nearest the camera first, at most `most` of them within `metres`.
   virtual std::vector<LightInfo> LevelLights(float metres, size_t most) const { return {}; }
   virtual FilmLightNow FilmLight(int item) const { return {}; }
+  virtual StudioLightsNow StudioLights() const { return {}; }
+  virtual LutNow Lut() const { return {}; }
   // The film's vehicles (plugin/vehicles.h): a vehicle item (ItemKind::Vehicle) whose kit is a kind's path is
   // made by the game and held at its position, turned to its heading, for as long as the film has it
   // and it is not hidden. CanVehicle: the host makes them at all. VehicleKinds: what it can make.
@@ -977,6 +997,7 @@ class DirectorUi {
 
   PanelState& panels() { return panels_; }
   void ShowPage(Page page) { page_ = page; }
+  void ShowLight(int item) { light_ = item; }   // on the Light page
   void ShowPoseDots(bool on) { pose_dots_ = on; }   // the shown actor's joints in the picture
   Page page() const { return page_; }
   // The keys picked in the outliner or on the timeline: one camera's, by frame.
@@ -1744,6 +1765,12 @@ class DirectorUi {
   bool OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
   void DrawLightList(ImDrawList* list, float width);
   void DrawLightPage();
+  // light_shape_ui.cpp: what a light of the film's own shines as, whom it goes with and where it points.
+  void DrawLightShape(const Item& item);
+  void DrawLightCone(ImDrawList* list, const CameraView& view, float aspect, const Item& item, const LightAim& aim);
+  PlanSource LightPlans() const;
+  LightAim LightAimOf(const Item& light) const;      // at the moment the film's people are at
+  SubjectAt GoesWithAt(const Item& light) const;     // where the one it goes with is then
   // Markers over the level's lights while picking, and over the film's light shown on its page. True
   // when the click was taken (picking).
   bool LightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
@@ -1883,6 +1910,10 @@ class DirectorUi {
   // The focus view can be switched on: the lens blurs now. Asked of the lens itself, which keys alone turn on too.
   bool OffersFocusView() const { return host_->CanShowFocus() && host_->Get(Knob::LookDof) > 0.5f; }
   void DrawSpeedRamp();
+  // hour_ui.cpp: the time of day, keyed at the playhead once it has keys, else the film's; `slides`: a slider is dragged.
+  void SetHourHere(float hour, bool slides);
+  void ClearHourKeys(float stays);
+  void DrawDayMoments();
   void DrawClearLevel();
   void DrawMissionHold();
   void ToggleMissionHold();
@@ -1941,6 +1972,7 @@ class DirectorUi {
   void AskToSave(AfterSave then);
   void Then(AfterSave then);
   bool WriteFilm(const std::string& path);
+  void CarryLut(const std::string& path);
   bool ReadFilm(const std::string& path);
   bool JumpToScene(bool notify = false);
   void ShowFilmsFolder();
@@ -2232,6 +2264,12 @@ class DirectorUi {
   bool custom_size_ = false, custom_rate_ = false;
   bool transpose_custom_size_ = false;  // fixed while editing either field
   std::future<std::string> export_folder_;
+  // lut_ui.cpp: the film's LUT.
+  void ChooseLut();
+  void TakeChosenLut();
+  void DrawLutFile();
+  std::future<LutPicked> lut_pick_;   // the one being chosen, and for which film
+  uint64_t lut_pick_film_ = 0;
   bool export_open_ = false;           // File > Export video's window
   // The saved scene the pointer is at, in whichever list it is, for the preview beside it (scene_hover.cpp).
   struct SceneHover {

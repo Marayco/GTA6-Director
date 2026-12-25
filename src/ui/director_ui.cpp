@@ -2709,6 +2709,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawVehiclePicker();   // vehicles_ui.cpp
   DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
+  TakeChosenLut();
   DrawExportDialog();
   DrawRenderQueue();   // render_queue_ui.cpp
   DrawStillDialog();

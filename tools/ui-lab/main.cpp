@@ -57,7 +57,9 @@
 // in the city: its weapons, and no kit's own), actor-mark-city and actor-walk-city (actor-mark and
 // actor-walk in the city: a walk is a walk or a run, and no take is recorded), lights-city (two lights
 // of the film's own, which the city's game draws where the film has them, the Light page on the first)
-// and lights-city-empty (that page with no light yet), actor-menu (his own
+// and lights-city-empty (that page with no light yet), lights-spot, lights-softbox, lights-full and lights-refused (spots and
+// softboxes on the game's studio lights), world-hours (the time of day keyed), look-lut and look-lut-missing (a film with a
+// LUT), actor-menu (his own
 // menu open), actor-time (Move in time open), keep-pose (Keep a pose open on his first performance),
 // actor-pose (Actor 1 on his mark with his joints in the picture, to be posed by hand),
 // browser-shelf and browser-poses (the browser on the shelf's Favourites or Poses), actor-wardrobe (a C Actor in
@@ -93,10 +95,12 @@
 #include "core/car_perch.h"
 #include "core/cast.h"
 #include "core/chord_reader.h"
+#include "core/day_time.h"
 #include "core/dress.h"
 #include "core/film.h"
 #include "core/places.h"
 #include "core/keymap.h"
+#include "core/light_place.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/portrait.h"
@@ -505,6 +509,7 @@ class LabHost : public ui::Host {
                               -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft: the level's own
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
                               0.0f, 0.0f,                             // lens flare, light streaks
+                              100.0f,                                 // how much of the LUT shows
                               1.0f,                                   // lens
                               1.0f, 1.0f,                             // occlusion, reflections
                               0.0f, 12.0f, 0.5f,                      // depth of field
@@ -608,7 +613,16 @@ class LabHost : public ui::Host {
     for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
     return weathers;
   }
-  float Get(ui::Knob knob) const override { return values_[Index(knob)]; }
+  float Get(ui::Knob knob) const override {
+    // The clock is where the film has it, as the game's is (its keys, its hour, an undo of that).
+    float hour = 0;
+    if (knob == ui::Knob::WorldHour && film_ && SampleHour(film_->shot().hour_keys, film_->hour_time(), &hour)) return hour;
+    if (knob == ui::Knob::WorldHour && film_ && film_->film().world.hour >= 0) return film_->film().world.hour;
+    return values_[Index(knob)];
+  }
+  // "look-lut" and "look-lut-missing": the film's LUT as the game's side would have it.
+  ui::LutNow lut_;
+  ui::LutNow Lut() const override { return lut_; }
   void Set(ui::Knob knob, float value) override { values_[Index(knob)] = value; }
   void Reset(ui::Knob knob) override { values_[Index(knob)] = defaults_[Index(knob)]; }
   // The clip whose name ends in `end`, for staging a picture; 0 if none does.
@@ -728,6 +742,9 @@ class LabHost : public ui::Host {
   bool city_lights_ = false;
   bool CanLight() const override { return lights_ || city_lights_; }
   bool MakesLights() const override { return city_lights_; }
+  // "lights-refused": the game does not offer its studio lights.
+  std::string studio_why_;
+  ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, studio_why_}; }
   const Item* FilmLightItem(const LabLight& light) const {
     if (!film_) return nullptr;
     for (const Item& item : film_->shot().items) {
@@ -2286,6 +2303,31 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->SetPlayhead(150);
     editor->RunAction("timeline-graph");
   }
+  // "world-hours": the time of day keyed over the film, from the afternoon through the night into the morning, the
+  // playhead after the sun is down.
+  if (state == "world-hours") {
+    Shot* shot = doc->EditShot("Key time of day");
+    SetLookKey(&shot->hour_keys, 0, 17.25f);
+    SetLookKey(&shot->hour_keys, 200, 19.0f);
+    SetLookKey(&shot->hour_keys, 420, 6.5f);
+    doc->EndGesture();
+    doc->SetPlayhead(240);
+  }
+  // "look-lut": a film with a LUT, keyed from none of it to all of it. "look-lut-missing": its file is not there.
+  if (state == "look-lut" || state == "look-lut-missing") {
+    host->grades_itself_ = true;
+    doc->EditFilm("LUT")->look.lut = "Warm evening.cube";
+    host->lut_.size = state == "look-lut" ? 33 : 0;
+    host->lut_.title = state == "look-lut" ? "Warm evening" : "";
+    if (state == "look-lut-missing") host->lut_.problem = "the file Warm evening.cube is not in the LUTs folder beside the film";
+    if (state == "look-lut") {
+      Shot* shot = doc->EditShot("Key LUT strength");
+      SetLookKey(&shot->lut_keys, 0, 0.0f);
+      SetLookKey(&shot->lut_keys, 300, 100.0f);
+    }
+    doc->EndGesture();
+    editor->ShowPage(ui::DirectorUi::Page::Look);
+  }
   if (state == "look-city" || state == "look-dof-city") host->grades_itself_ = true;
   if (state == "look" || state == "look-city") editor->ShowPage(ui::DirectorUi::Page::Look);
   if (state.rfind("world", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::World);
@@ -2475,8 +2517,12 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // "lights-city": two lights of the film's own in the city, the first keyed off at 120 and on again at
   // 300, in front of the camera to the left and the right, the Light page on the first with the playhead
   // where it is off. "lights-city-empty": the Light page there with no light yet.
-  if (state == "lights-city" || state == "lights-city-empty") host->city_lights_ = true;
-  if (state == "lights-city") {
+  // "lights-spot": Light 2 a spot that goes with Actor 1 and turns with him, its page shown. "lights-softbox": it is a
+  // softbox that shines at him. "lights-full": five spots before it, more than which the game has not. "lights-refused": the
+  // game does not offer them.
+  const bool shaped = state == "lights-spot" || state == "lights-softbox" || state == "lights-full" || state == "lights-refused";
+  if (state == "lights-city" || state == "lights-city-empty" || shaped) host->city_lights_ = true;
+  if (state == "lights-city" || shaped) {
     const int selected = doc->selected_id();
     host->view_.position[0] = -963.0f;
     host->view_.position[1] = 200.9f;
@@ -2502,11 +2548,55 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     fill->light_reach = 20.0f;
     RayThrough(host->view_, 16.0f / 9.0f, 0.65f, 0.5f, origin, ray);
     for (int i = 0; i < 3; ++i) fill->position[i] = origin[i] + ray[i] * 5.0f;
+    if (shaped) {
+      const int actor = doc->AddItem(ItemKind::Actor, "Actor 1", "lab-lights", false);
+      host->GiveSoldier(actor, 0x1001);
+      Item* placed = doc->EditItem(actor, "Place actor", "lab-lights");
+      placed->position[0] = -963.4f;
+      placed->position[1] = 199.1f;
+      placed->position[2] = 171.0f;
+      placed->marked = true;
+      for (int i = 0; i < (state == "lights-full" ? 5 : 0); ++i) {
+        const int more = doc->AddItem(ItemKind::Light, "Spot " + std::to_string(i + 1), "lab-lights", false);
+        Item* spot = doc->EditItem(more, "Add light", "lab-lights");
+        spot->light = LightKind::Own;
+        spot->light_shape = LightShape::Spot;
+        spot->hidden = false;
+        for (int k = 0; k < 3; ++k) spot->position[k] = placed->position[k];
+        spot->position[0] += static_cast<float>(i) - 2.0f;
+        spot->position[1] += 3.0f;
+      }
+      Item changed;
+      for (const Item& item : doc->shot().items) {
+        if (item.id == second) changed = item;
+      }
+      changed.light_shape = state == "lights-softbox" ? LightShape::Soft : LightShape::Spot;
+      changed.position[0] = -962.0f;
+      changed.position[1] = 201.4f;
+      changed.position[2] = 171.6f;
+      changed.light_yaw = 40.0f;
+      changed.light_pitch = -35.0f;
+      if (state == "lights-softbox") changed.light_target = actor;
+      if (state == "lights-spot") FollowWith(&changed, doc->shot(), actor, true, 0, host->CameraRigSource());
+      if (state == "lights-refused") host->studio_why_ = "This version of the game does not offer its studio lights";
+      Item* fill_now = doc->EditItem(second, "Add light", "lab-lights");
+      *fill_now = changed;
+      if (state == "lights-full") {   // the last of them in the film's order
+        Shot* shot = doc->EditShot("Add light", "lab-lights");
+        const auto at = std::find_if(shot->items.begin(), shot->items.end(), [&](const Item& item) { return item.id == second; });
+        std::rotate(at, at + 1, shot->items.end());
+      }
+    }
     doc->EndGesture();
     doc->Select(selected);
     doc->SetPlayhead(200);
   }
-  if (state == "lights-city" || state == "lights-city-empty") editor->RunAction("page-light");
+  if (state == "lights-city" || state == "lights-city-empty" || shaped) editor->RunAction("page-light");
+  if (shaped) {
+    for (const Item& item : doc->shot().items) {
+      if (item.name == "Light 2") editor->ShowLight(item.id);
+    }
+  }
   // "vehicles": a tank and a helicopter of the stand-in's in the film, the Vehicle page on the tank.
   // "vehicles-apart": the same with the helicopter farther off, the stand-in making soldiers and having
   // its lights. "vehicles-drag-turn": as "vehicles-apart", R switching a drag from moving to turning
@@ -3226,6 +3316,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"
                  "        actor-wardrobe actor-wardrobe-wearing actor-wardrobe-person actor-wardrobe-unmade\n"
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
+                 "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
@@ -3676,8 +3767,12 @@ int wmain(int argc, wchar_t** argv) {
                           static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
                           static_cast<double>(item.position[2]), static_cast<unsigned>(item.light_colour & 0xFFFFFFu),
                           static_cast<double>(item.light_bright), static_cast<double>(item.light_reach));
+            char more[200];
+            std::snprintf(more, sizeof more, ",\"shape\":%d,\"follow\":%d,\"turns\":%s,\"target\":%d,\"turn\":%.2f,\"tilt\":%.2f,\"cone\":%.1f",
+                          static_cast<int>(item.light_shape), item.light_follow, flag(item.light_turns), item.light_target,
+                          static_cast<double>(item.light_yaw), static_cast<double>(item.light_pitch), static_cast<double>(item.light_cone));
             lights += std::string(lights.empty() ? "" : ",") + "{\"id\":" + std::to_string(item.id) + ",\"name\":\"" +
-                      protocol::Escape(item.name) + "\",\"kind\":\"" + LightKindName(item.light) + "\"," + numbers +
+                      protocol::Escape(item.name) + "\",\"kind\":\"" + LightKindName(item.light) + "\"," + numbers + more +
                       ",\"hidden\":" + flag(item.hidden) + ",\"on\":" + flag(OwnLightOn(item, document.playhead())) +
                       ",\"keys\":[" + light_keys + "]";
             // What of it changes over the film: each value's keys, and the light as they make it at the playhead.
@@ -3713,6 +3808,8 @@ int wmain(int argc, wchar_t** argv) {
             }
             look_keys += std::string(look_keys.empty() ? "\"" : ",\"") + LookChannelName(channel) + "\":[" + channel_keys + "]";
           }
+          std::printf("\"hour\":%.3f,\"film_hour\":%.3f,\"lut\":\"%s\",", static_cast<double>(host.Get(ui::Knob::WorldHour)),
+                      static_cast<double>(document.film().world.hour), protocol::Escape(document.film().look.lut).c_str());
           std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
