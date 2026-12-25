@@ -347,7 +347,6 @@ struct PreviewNow {
 struct VideoNow {
   bool can = false;           // the host can make one at all
   bool hides_interface = true;   // it can take the game's interface out of the frames
-  bool passes = true;            // it can make a depth pass and a clean plate beside the video
   bool finer = false;            // it can make each frame of several, and blur them (ExportSettings::samples, shutter)
   bool busy = false;
   bool settling = false;      // while busy: it waits for the first view's light and detail
@@ -459,6 +458,8 @@ struct StillNow {
   bool can = false;           // the host can take one at all
   bool supersample = false;   // and draw it larger (core/still_settings.h)
   bool finer = false;         // and make it of several frames and views (StillSettings::samples, parts)
+  bool can_layer = false;     // and write layers beside it (core/layers.h)
+  std::string no_depth;       // while it cannot make those of the depth: why
   bool hides_interface = true;   // and take the game's interface out of it
   bool busy = false;
   bool settling = false;      // while busy: it waits for the view's light and detail
@@ -468,6 +469,8 @@ struct StillNow {
   bool failed = false;
   std::string note;           // the outcome, as a sentence
   std::string path;           // the file the last one went to, when it was saved
+  std::vector<std::string> layers;   // and its layers' files
+  bool partly = false;        // it was saved, but not every layer asked for: `note` says why
 };
 // The controller, for the settings, the hints and F1 (Host::Pad).
 struct PadNow {
@@ -1402,6 +1405,7 @@ class DirectorUi {
   // still_dialog.cpp: File > Export still, a small window of its own (core/still_settings.h).
   void OpenStillDialog();
   void DrawStillDialog();
+  void WhoField(std::vector<int>* who);
   void StartStill();                   // as the window's choices (settings_.still) say
   void DrawVideoProgress();            // over the workspace while a video is written
   void DrawStillProgress();            // and while a still is taken, once that takes a moment
@@ -2198,6 +2202,12 @@ class DirectorUi {
   // A row of buttons, one lit: the choice whose value `value` is. The choice clicked, or -1.
   // `well`, when given, is where its buttons were drawn.
   int ChoiceField(const char* label, const Choice* choices, int count, float value, Rect* well = nullptr);
+  // The same row where any number of cells are lit, a bit of `lit` for each: gives the one clicked, to be turned over, or
+  // -1. Those in `off` cannot be, and say `why_off`.
+  int SeveralField(const char* label, const Choice* choices, int count, uint32_t lit, uint32_t off, const std::string& why_off,
+                   Rect* well = nullptr);
+  int CellsField(const char* label, const Choice* choices, int count, const float* value, uint32_t several, uint32_t off,
+                 const std::string& why_off, Rect* well);
   // A recessed dropdown box matching Played by: shows the chosen option's full label and opens a
   // popup menu on click so long or variable-length item lists (Aim at, Auto-focus) never clip.
   bool DropdownField(const char* id, const char* label, const std::vector<DropdownOption>& options, int current,
@@ -2408,6 +2418,7 @@ class DirectorUi {
   bool export_focus_ = false;          // brought to the front on its next frame
   bool still_open_ = false;            // File > Export still's window
   bool still_focus_ = false;
+  float still_below_ = 0;              // how much taller its rows are than one line each: cells under their label (CellsField)
   uint64_t settings_revision_ = ~0ull; // the host's revision of them; ~0 before the first frame
   bool settings_window_open_ = false;
   bool settings_window_focus_ = false; // it comes to the front in its next frame

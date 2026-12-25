@@ -1335,6 +1335,12 @@ bool InSceneNow(const Item& item) {
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
+// Who is out of the picture while the frames without them are read for a still's or a video's layers (core/layers.h), by
+// item. The film and what they do in it stay as they are. The second one alone lets them all be seen again.
+std::set<int> g_layer_hidden;   // under g_mutex
+std::atomic<bool> g_layer_hides{false};
+bool HiddenForLayer(int item) { return g_layer_hides.load(std::memory_order_acquire) && g_layer_hidden.count(item) != 0; }
+
 // An actor's ped goes, for another to play it: on foot and alive, the next ped of this actor takes its place as the
 // game has it (PumpMaking). Returns the lease after it.
 std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
@@ -1424,7 +1430,7 @@ void KeepCast() {
       actors::SetGhost(lease.actor, ghost);
       lease.ghosted = ghost;
     }
-    const bool visible = (!item.hidden && present) || stored;
+    const bool visible = ((!item.hidden && present) || stored) && !HiddenForLayer(item.id);
     if (visible != lease.visible) {
       actors::SetVisible(lease.actor, visible);
       lease.visible = visible;
@@ -1838,7 +1844,7 @@ void KeepVehicles() {
         parked.present = present;
       }
     }
-    const bool visible = !item.hidden && parked.present;
+    const bool visible = !item.hidden && parked.present && !HiddenForLayer(item.id);
     if (visible != parked.visible) {
       vehicles::SetVisible(parked.vehicle, visible);
       parked.visible = visible;
@@ -2240,6 +2246,7 @@ std::thread g_still_thread;
 std::mutex g_video_mutex;
 ui::VideoNow g_video;
 std::thread g_video_thread;
+std::string NoDepthHere();
 bool StartStill(const std::string& path, const StillSettings& settings);
 // Where a video goes.
 struct VideoGoes {
@@ -3650,6 +3657,8 @@ class GtaHost : public ui::Host {
     out.can = true;
     out.supersample = false;
     out.finer = true;
+    out.can_layer = true;
+    out.no_depth = NoDepthHere();
     out.hides_interface = interface_layer::Known();
     out.settling = g_export_settles.load();
     out.loading = PlaceLoads();
@@ -3664,7 +3673,6 @@ class GtaHost : public ui::Host {
     ui::VideoNow out = g_video;
     out.can = true;
     out.hides_interface = interface_layer::Known();
-    out.passes = false;
     out.finer = true;
     out.settling = g_export_settles.load();
     out.loading = PlaceLoads();
@@ -6644,7 +6652,7 @@ void KeepProps() {
     stand_in.model = ModelKey(lease.kit);
     for (int i = 0; i < 3; ++i) stand_in.place[i] = item->position[i];
     stand_in.heading = item->heading * 0.0174532925f;
-    props::Keep(item_id, actor.ped, wants, stand_in);
+    props::Keep(item_id, actor.ped, wants, stand_in, lease.visible);
   }
   props::EndTick();
 }
@@ -8950,6 +8958,23 @@ bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t
   return ReadThroughAStall([&] { return overlay::MeasureDeep(stats, why, deep); }, why);
 }
 
+// The depth of the game's next frame, packed. False with why: the game has none where its picture is not 16:9.
+bool ReadDepth(DepthFrame* out, std::string* why) {
+  overlay::DepthStats depth;
+  std::vector<float> raw;
+  const auto read = [&] {
+    const uint64_t since = overlay::PresentCount();
+    if (overlay::MeasureDepth(&depth, why, nullptr, &raw)) return true;
+    // It drew next to nothing meanwhile: a stall, which says nothing about the depth.
+    if (overlay::PresentCount() - since < 10) *why = overlay::kNoFrameCame;
+    return false;
+  };
+  if (!ReadThroughAStall(read, why)) return false;
+  if (PackDepth(raw, depth.width, depth.height, DepthRange{depth.near_plane, depth.far_plane, depth.inverted}, out)) return true;
+  *why = "the game's depth is not one that can be read";
+  return false;
+}
+
 // The camera held at `pose` for a view of an export made of several frames (core/render_samples.h).
 // The game's next frame at 16 bits a channel, passed over while the frame after it is brighter: a frame the game drew
 // without its bounced light, and the frames that take it back, are not taken (core/render_samples.h SteadyLight).
@@ -9150,8 +9175,10 @@ void SettleBeforeExport() {
 // One view of a still, or a frame of a video, as the mean of `samples` of the game's frames: the camera put at
 // `pose` and given `settle` of the game's frames, then a frame read; before each of the others the camera is
 // nudged by less than a pixel (a run of offsets that covers the pixel evenly) and given `each` frames. False with a
-// reason.
-bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error) {
+// reason. With `depths` the depth of the first kLeastLayerSamples of them is read too; one that cannot be read costs the
+// layers, not the picture: `no_depth` says why, and `depths` is empty. Without `mean` the depths are all that is read.
+bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error,
+                 std::vector<DepthFrame>* depths = nullptr, std::string* no_depth = nullptr) {
   ForcePose(pose, fov);
   if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, settle)), kStallSeconds)) {
     *error = "the game drew no new frames";
@@ -9175,13 +9202,24 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
     }
     overlay::Stats stats;
     std::string why;
-    if (!ReadSteadyFrame(&stats, &deep, &spare, &why)) {
-      *error = "the frame could not be read (" + why + ")";
-      return false;
+    if (mean) {
+      if (!ReadSteadyFrame(&stats, &deep, &spare, &why)) {
+        *error = "the frame could not be read (" + why + ")";
+        return false;
+      }
+      if (!mean->Add(deep.data(), stats.width, stats.height)) {
+        *error = "the picture changed its size";
+        return false;
+      }
     }
-    if (!mean->Add(deep.data(), stats.width, stats.height)) {
-      *error = "the picture changed its size";
-      return false;
+    if (depths && no_depth->empty() && j < kLeastLayerSamples) {
+      DepthFrame depth;
+      if (ReadDepth(&depth, &why)) {
+        depths->push_back(std::move(depth));
+      } else {
+        *no_depth = "the depth could not be read (" + why + ")";
+        depths->clear();
+      }
     }
     g_still_done.fetch_add(1);
   }
@@ -9197,11 +9235,135 @@ void WaitForStride() {
   }
 }
 
+// Whom a still's layers cut out of the scene as it is at the playhead, by item: the chosen people and vehicles that are in
+// it to be seen (none chosen: all), and whoever rides in or stands on such a vehicle. Under g_mutex.
+std::set<int> CutOutNow(const LayerChoice& layers) {
+  std::set<int> out;
+  const Shot& shot = g_doc->shot();
+  const auto seen = [](const Item& item) { return item.marked && !item.hidden && InSceneNow(item); };
+  for (const Item& item : shot.items) {
+    if ((item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle) || !seen(item)) continue;
+    if (layers.who.empty() || std::find(layers.who.begin(), layers.who.end(), item.id) != layers.who.end()) out.insert(item.id);
+  }
+  const std::set<int> chosen = out;
+  for (const Item& item : shot.items) {
+    Riding riding;
+    if (item.kind != ItemKind::Actor || !seen(item)) continue;
+    if (chosen.count(item.perch) || (RidesAt(shot, item, g_doc->playhead(), &riding) && chosen.count(riding.vehicle))) out.insert(item.id);
+  }
+  return out;
+}
+
+// Why the game has no depth to make layers of, "" when it has one.
+std::string NoDepthHere() {
+  const overlay::State picture = overlay::Get();
+  return WideAsAFilm(picture.width, picture.height) ? "" : "they need a game window of 16:9, as 1920 x 1080";
+}
+
+// A still's views as the game drew them, before they are joined: its picture's, and what its layers are made of.
+struct StillViews {
+  FlyPose pose;
+  float fov = 0;
+  int parts = 1;
+  std::vector<StillPart> plan;        // with more than one part
+  Picture16 whole;                    // the whole view: the picture itself without parts
+  std::vector<Picture16> pictures;    // each part's
+  Picture16 clean_whole;              // the same two without the people cut out
+  std::vector<Picture16> cleans;
+  std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
+  std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
+
+  // The picture (or the clean plate) and the planes joined; what they were made of is let go.
+  bool Join(bool clean, Picture16* out) {
+    Picture16& all = clean ? clean_whole : whole;
+    std::vector<Picture16>& each = clean ? cleans : pictures;
+    if (parts > 1 && !JoinStillParts(pose, fov, parts, kStillPartOverlap, plan, each, all, out)) return false;
+    if (parts <= 1) *out = std::move(all);
+    all = {};
+    each = {};
+    return !out->rgb.empty();
+  }
+  bool Join(std::vector<Plane>* planes, bool depth, Plane* out) {
+    if (planes->empty() || (parts > 1 && !JoinStillPlanes(pose, fov, parts, kStillPartOverlap, plan, *planes, depth, out))) return false;
+    if (parts <= 1) *out = std::move(planes->front());
+    *planes = {};
+    return true;
+  }
+};
+
+// The still's views once more without the people cut out: the clean plate where one is needed, and the matte of each view
+// from its depths with them (`with`) and without. False with a reason; they are seen again however it ends.
+bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples, std::vector<std::vector<DepthFrame>>* with,
+                      std::string* error) {
+  {
+    FilmLock lock(g_mutex);
+    g_layer_hidden = CutOutNow(layers);
+    if (g_layer_hidden.empty()) {
+      *error = layers.who.empty() ? "there is nobody in the scene to cut out" : "none of those chosen is in the scene";
+      return false;
+    }
+    g_layer_hides.store(true, std::memory_order_release);
+  }
+  AtEnd seen([] {
+    g_layer_hides.store(false, std::memory_order_release);
+    WaitForTicks(2);
+  });
+  const bool plate = layers.Plate(), cuts = layers.Cuts();
+  if (!WaitForTicks(2) || !WaitForPresents(overlay::PresentCount(), plate ? kGoneFrames : kShapeGoneFrames, kStallSeconds)) {
+    *error = "the game drew no new frames";
+    return false;
+  }
+  LinearMean mean;
+  const auto view = [&](const FlyPose& pose, float fov, size_t part, bool depth, Picture16* clean) {
+    mean.Clear();
+    std::vector<DepthFrame> without;
+    std::string no_depth;
+    if (!ViewSamples(pose, fov, plate ? samples : kLeastLayerSamples, kStillPartSettleFrames, kStillSampleFrames, plate ? &mean : nullptr,
+                     error, depth ? &without : nullptr, &no_depth)) {
+      return false;
+    }
+    if (!no_depth.empty()) {
+      *error = no_depth;
+      return false;
+    }
+    if (plate) {
+      if (!mean.Mean(&clean->rgb)) return false;
+      clean->width = mean.width();
+      clean->height = mean.height();
+    }
+    if (!depth) return true;
+    const Picture16& picture = views->parts > 1 ? views->pictures[part] : views->whole;
+    CoverMean cover;
+    std::vector<uint8_t> covers;
+    std::vector<DepthFrame>& theirs = (*with)[part];
+    for (size_t i = 0; i < std::min(theirs.size(), without.size()); ++i) {
+      if (CutOut(theirs[i], without[i], &covers)) cover.Add(covers, without[i].width, without[i].height, picture.width, picture.height);
+    }
+    theirs = {};
+    Plane matte;
+    if (!cover.Mean(&matte)) {
+      *error = "the depths with them and without are not of one size";
+      return false;
+    }
+    DropSpecks(LeastPiece(matte.width, matte.height), &matte);
+    views->mattes.push_back(std::move(matte));
+    return true;
+  };
+  if (views->parts <= 1) return view(views->pose, views->fov, 0, cuts, &views->clean_whole);
+  if (plate && !view(views->pose, views->fov, 0, false, &views->clean_whole)) return false;
+  for (size_t i = 0; i < views->plan.size(); ++i) {
+    Picture16 clean;
+    if (!view(views->plan[i].pose, views->plan[i].fov, i, cuts, &clean)) return false;
+    if (plate) views->cleans.push_back(std::move(clean));
+  }
+  return true;
+}
+
 // A still made finer than the game's frame (core/render_samples.h): the world stands, the film pauses where it is,
 // and the camera is held at the view; each view
-// is the mean of its samples, and a still of parts is joined from them and a view of the whole. The picture comes
-// back ungraded, with the grade and the frame to grade it as.
-bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade, unsigned* frame, std::string* error) {
+// is the mean of its samples, and a still of parts is joined from them and a view of the whole. The views come
+// back ungraded, with the grade and the frame to grade them as.
+bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade, unsigned* frame, std::string* error) {
   FlyPose pose;
   float fov = 0;
   // A Look through or a seek asked for just before the still has moved the camera by the second tick from here.
@@ -9268,10 +9430,12 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
       ForcePose(pose, fov);
     }
   }
-  const int samples = std::clamp(settings.samples, 1, kMostStillSamples);
+  const LayerChoice& layers = settings.layers;
+  const int samples = StillSamples(settings);
   const int parts = std::clamp(settings.parts, 1, kMostStillParts);
   g_still_in_parts.store(parts > 1, std::memory_order_release);
-  g_still_steps.store(samples * (parts > 1 ? parts * parts + 1 : 1));
+  const int tiles = parts * parts, views = parts > 1 ? tiles + 1 : 1;
+  g_still_steps.store(samples * views + (layers.Plate() ? samples * views : layers.Hides() ? kLeastLayerSamples * tiles : 0));
   g_grade_raw.store(true, std::memory_order_release);
   g_averaged.store(samples > 1);
   g_still_taking.store(true, std::memory_order_release);
@@ -9280,35 +9444,51 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
             pose.position[0], pose.position[1], pose.position[2], fov);
   if (follows) WaitForTicks(1);
   else SettleBeforeExport();
-  bool ok = true;
+  const double world_before = game_clock::WorldSeconds();
   LinearMean mean;
-  Picture16 whole;
+  std::vector<std::vector<DepthFrame>> depths(static_cast<size_t>(tiles));
+  out->pose = pose;
+  out->fov = fov;
+  out->parts = parts;
+  // A view's picture, its distances, and its depths kept for the matte.
+  const auto view = [&](const FlyPose& at, float at_fov, Picture16* picture, std::vector<DepthFrame>* depth) {
+    mean.Clear();
+    if (!ViewSamples(at, at_fov, samples, kStillPartSettleFrames, kStillSampleFrames, &mean, error, depth, &out->no_depth) ||
+        !mean.Mean(&picture->rgb)) {
+      return false;
+    }
+    picture->width = mean.width();
+    picture->height = mean.height();
+    if (!depth || depth->empty() || !layers.depth) return true;
+    Plane metres;
+    if (DepthPlane(*depth, picture->width, picture->height, &metres)) out->metres.push_back(std::move(metres));
+    if (!layers.Cuts()) *depth = {};
+    return true;
+  };
+  const bool reads_depth = layers.depth || layers.Cuts();
   // The whole view first: the still itself when it has no parts, and what the parts' light is matched to.
-  ok = ViewSamples(pose, fov, samples, kStillPartSettleFrames, kStillSampleFrames, &mean, error) && mean.Mean(&whole.rgb);
-  whole.width = mean.width();
-  whole.height = mean.height();
+  bool ok = view(pose, fov, &out->whole, reads_depth && parts <= 1 ? &depths[0] : nullptr);
   if (ok && parts > 1) {
-    const float aspect = static_cast<float>(whole.width) / static_cast<float>(std::max(1u, whole.height));
-    const std::vector<StillPart> plan = PlanStillParts(pose, fov, aspect, parts, kStillPartOverlap);
-    std::vector<Picture16> pictures;
-    for (const StillPart& part : plan) {
-      mean.Clear();
+    const float aspect = static_cast<float>(out->whole.width) / static_cast<float>(std::max(1u, out->whole.height));
+    out->plan = PlanStillParts(pose, fov, aspect, parts, kStillPartOverlap);
+    for (size_t i = 0; ok && i < out->plan.size(); ++i) {
       Picture16 picture;
-      if (!ViewSamples(part.pose, part.fov, samples, kStillPartSettleFrames, kStillSampleFrames, &mean, error) ||
-          !mean.Mean(&picture.rgb)) {
-        ok = false;
-        break;
-      }
-      picture.width = mean.width();
-      picture.height = mean.height();
-      pictures.push_back(std::move(picture));
+      ok = view(out->plan[i].pose, out->plan[i].fov, &picture, reads_depth ? &depths[i] : nullptr);
+      out->pictures.push_back(std::move(picture));
     }
-    if (ok && !JoinStillParts(pose, fov, parts, kStillPartOverlap, plan, pictures, whole, out)) {
+  }
+  LayerChoice left = layers;
+  if (!out->no_depth.empty()) left.green = left.matte = false;
+  if (ok && left.Hides()) {
+    // No memory for it, or anything else in the way of it, costs the layers and not the still.
+    char broke[kWhyRoom] = "";
+    if (!RunWork([&] { ViewsWithoutThem(out, left, samples, &depths, &out->no_cut); }, broke)) out->no_cut = broke;
+    const double moved = game_clock::WorldSeconds() - world_before;
+    if (moved > 0.004) log::Line("still: the world went on by %.3f s between the views with the people and without", moved);
+    if (ExportStopped()) {
       ok = false;
-      *error = "the views could not be joined";
+      *error = "it was stopped";
     }
-  } else if (ok) {
-    *out = std::move(whole);
   }
   // The camera back where it was, and the world and the grade to the film.
   ForcePose(pose, fov);
@@ -9327,8 +9507,106 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
   return ok;
 }
 
+bool WriteStillPicture(const std::string& path, StillFormat format, const uint16_t* pixels, uint32_t width, uint32_t height,
+                       uint32_t stride, std::string* why) {
+  const std::wstring file = std::filesystem::u8path(path).wstring();
+  if (format == StillFormat::Png16) return WritePng16File(file, pixels, width, height, stride, why);
+  std::vector<uint8_t> narrow;
+  NarrowRgb16(pixels, width, height, stride, &narrow);
+  return WritePngFile(file, narrow.data(), width, height, width, why);
+}
+
+// A finished still's layers, each beside it at its size (`width` x `height`, `format`) and with its look: `picture` is it
+// joined and not graded. What was written is in `made`; one that could not be, in `why`.
+void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat format, const Grade& grade, unsigned frame, bool portrait,
+                 uint32_t width, uint32_t height, StillViews* views, Picture16* picture, LayerChoice* made, std::string* why) {
+  const auto missing = [&](Layer layer, const std::string& reason) {
+    if (why->find(reason) == std::string::npos) *why += (why->empty() ? "" : "; ") + reason;
+    log::Line("still: no %s: %s", LayerFileWord(layer), reason.c_str());
+  };
+  const auto write_picture = [&](Layer layer, const Picture16& full) {
+    std::vector<uint16_t> smaller;
+    const bool shrinks = width < full.width || height < full.height;
+    if (shrinks) ShrinkRgb16(full.rgb.data(), full.width, full.height, full.width, width, height, &smaller);
+    const std::string file = LayerPath(path, layer);
+    std::string error;
+    if (WriteStillPicture(file, format, shrinks ? smaller.data() : full.rgb.data(), width, height, shrinks ? width : full.width, &error)) made->Set(layer, true);
+    else missing(layer, "it could not be written (" + error + ")");
+  };
+  const auto write_plane = [&](Layer layer, const Plane& full, bool nearest, float white) {
+    Plane smaller;
+    const bool shrinks = width < full.width || height < full.height;
+    if (shrinks) ShrinkPlane(full, width, height, nearest, &smaller);
+    Plane16 coded;
+    CodePlane(shrinks ? smaller : full, white, &coded);
+    const std::string file = LayerPath(path, layer);
+    std::string error;
+    if (WriteGrey16PngFile(std::filesystem::u8path(file).wstring(), coded.value.data(), coded.width, coded.height, coded.width, &error)) {
+      made->Set(layer, true);
+      return true;
+    }
+    missing(layer, "it could not be written (" + error + ")");
+    return false;
+  };
+  if (layers.depth) {
+    Plane metres;
+    if (!views->no_depth.empty()) {
+      missing(Layer::Depth, views->no_depth);
+    } else if (!views->Join(&views->metres, true, &metres)) {
+      missing(Layer::Depth, "the views' depths could not be joined");
+    } else {
+      BendPlane(grade.fisheye, portrait, true, &metres);
+      if (write_plane(Layer::Depth, metres, true, layers.far_metres)) {
+        // Its far end in words: the picture alone does not say it.
+        const std::string file = LayerPath(path, Layer::Depth);
+        std::ofstream note(std::filesystem::u8path(file.substr(0, file.size() - 4) + ".txt"), std::ios::binary | std::ios::trunc);
+        note << DepthNote(FileNameOf(file), layers.far_metres);
+        if (!note.flush()) missing(Layer::Depth, "the note beside it could not be written");
+      }
+    }
+  }
+  if (!layers.Hides()) return;
+  const std::string no_cut = !views->no_cut.empty() ? views->no_cut : layers.Cuts() ? views->no_depth : std::string();
+  Plane matte;
+  Picture16 clean;
+  const bool cut = layers.Cuts() && no_cut.empty() && views->Join(&views->mattes, false, &matte);
+  const bool plate = layers.Plate() && views->no_cut.empty() && views->Join(true, &clean);
+  if (cut && std::none_of(matte.value.begin(), matte.value.end(), [](float there) { return there > 0; })) {
+    *why += std::string(why->empty() ? "" : "; ") + "none of the people cut out are in the picture";
+  }
+  if (layers.green) {
+    if (cut && plate && OffThePlate(*picture, clean, matte, picture)) {
+      GradePicture(grade, frame, picture, portrait);
+      Plane bent = matte;
+      BendPlane(grade.fisheye, portrait, false, &bent);
+      if (LayOnGreen(bent, picture)) write_picture(Layer::Green, *picture);
+    } else {
+      missing(Layer::Green, no_cut.empty() ? "the views could not be joined" : no_cut);
+    }
+  }
+  *picture = {};
+  if (layers.matte) {
+    if (cut) {
+      BendPlane(grade.fisheye, portrait, false, &matte);
+      write_plane(Layer::Matte, matte, false, 1.0f);
+    } else {
+      missing(Layer::Matte, no_cut.empty() ? "the views could not be joined" : no_cut);
+    }
+  }
+  matte = {};
+  if (layers.clean) {
+    if (plate) {
+      GradePicture(grade, frame, &clean, portrait);
+      write_picture(Layer::Clean, clean);
+    } else {
+      missing(Layer::Clean, !views->no_cut.empty() ? views->no_cut : "the views could not be joined");
+    }
+  }
+}
+
 // File > Export still (core/still_settings.h): the game's next frame, without the editor, at 16 bits
-// a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill). On its own thread.
+// a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill), its layers beside it. On its own
+// thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
   bool portrait = false;
@@ -9349,17 +9627,34 @@ void TakeStill(const std::string& path, StillSettings settings) {
   std::vector<uint16_t> deep, spare;
   std::string why;
   uint32_t picture_width = 0, picture_height = 0;
+  LayerChoice& layers = settings.layers;
+  std::string no_layers;       // why one asked for is missing
+  LayerChoice layers_made;
+  if (layers.depth || layers.Cuts()) {
+    no_layers = NoDepthHere();
+    if (!no_layers.empty()) {
+      LayerChoice asked = layers;
+      asked.clean = false;
+      no_layers = "no " + LayersWords(asked) + ": " + no_layers;
+      layers.depth = layers.green = layers.matte = false;
+    }
+  }
+  StillViews views;
+  Picture16 plain;   // the picture before its grade, for the green screen
+  Grade grade;
+  unsigned frame = 0;
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
-    Grade grade;
-    unsigned frame = 0;
-    if (TakeFinerStill(settings, &picture, &grade, &frame, &why)) {
+    if (!TakeFinerStill(settings, &views, &grade, &frame, &why)) {
+      error = why;
+    } else if (!views.Join(false, &picture)) {
+      error = "the views could not be joined";
+    } else {
+      if (layers.green && views.no_cut.empty() && views.no_depth.empty()) RunWork([&] { plain = picture; });
       GradePicture(grade, frame, &picture, portrait);
       deep = std::move(picture.rgb);
       picture_width = picture.width;
       picture_height = picture.height;
-    } else {
-      error = why;
     }
   } else if (error.empty()) {
     // A playing film's still is of this moment, and so is one of a world that runs (a scene tried from the browser). Any
@@ -9415,15 +9710,20 @@ void TakeStill(const std::string& path, StillSettings settings) {
     std::error_code made;
     const std::filesystem::path file = std::filesystem::u8path(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
-    bool ok = false;
-    if (settings.format == StillFormat::Png16) {
-      ok = WritePng16File(file.wstring(), pixels, width, height, stride, &why);
-    } else {
-      std::vector<uint8_t> narrow;
-      NarrowRgb16(pixels, width, height, stride, &narrow);
-      ok = WritePngFile(file.wstring(), narrow.data(), width, height, width, &why);
+    if (!WriteStillPicture(path, settings.format, pixels, width, height, stride, &why)) error = "it could not be written (" + why + ")";
+  }
+  if (error.empty() && layers.Any()) {
+    deep = {};
+    spare = {};
+    // The still is safe: what goes wrong from here on costs a layer.
+    char broke[kWhyRoom] = "";
+    std::string missing;
+    if (!RunWork([&] {
+          WriteLayers(path, layers, settings.format, grade, frame, portrait, width, height, &views, &plain, &layers_made, &missing);
+        }, broke)) {
+      missing += (missing.empty() ? "" : "; ") + std::string(broke);
     }
-    if (!ok) error = "it could not be written (" + why + ")";
+    if (!missing.empty()) no_layers += (no_layers.empty() ? "" : "; ") + missing;
   }
   char detail[160];
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
@@ -9435,9 +9735,16 @@ void TakeStill(const std::string& path, StillSettings settings) {
   g_still.failed = !error.empty() && !stopped;
   const std::string where = SavedWhere(path, ui::StillsFolder(), "Documents\\GTA6 Director\\Stills");
   g_still.note = stopped         ? std::string("Stopped: no still was saved.")
-                 : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail + "."
+                 : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail +
+                                       (layers_made.Any() ? ", and beside it its " + LayersWords(layers_made) : "") + "." +
+                                       (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".")
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
+  g_still.layers.clear();
+  for (const Layer layer : kLayers) {
+    if (error.empty() && layers_made.Has(layer)) g_still.layers.push_back(LayerPath(path, layer));
+  }
+  g_still.partly = error.empty() && !no_layers.empty();
   ++g_still.serial;
   log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
             g_frames_passed.load(std::memory_order_relaxed) - passed_before);
@@ -9458,7 +9765,9 @@ void StillBrokeLocked(const char* why) {
   g_still_running.store(false);
   g_still.busy = false;
   g_still.failed = true;
+  g_still.partly = false;
   g_still.path.clear();
+  g_still.layers.clear();
   ++g_still.serial;
   RunWork([&] {
     g_still.note = std::string("The still could not be saved: ") + why + ".";
@@ -12728,6 +13037,27 @@ bool ExportStill(const std::string& path, const StillSettings& settings, std::st
     }
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
     to = folder + "\\Still " + std::to_string(now.count()) + ".png";
+  }
+  // One of its layers that cannot be made: said before anything is taken.
+  if (settings.layers.depth || settings.layers.Cuts()) {
+    *error = NoDepthHere();
+    if (!error->empty()) {
+      *error = "no depth, matte or green screen here: " + *error;
+      return false;
+    }
+  }
+  if (settings.layers.Hides()) {
+    FilmLock lock(g_mutex);
+    Ensure();
+    for (const int who : settings.layers.who) {
+      if (ActorItem(who) || VehicleItem(who)) continue;
+      *error = "who: no actor or vehicle " + std::to_string(who) + " in this scene";
+      return false;
+    }
+    if (CutOutNow(settings.layers).empty()) {
+      *error = "there is nobody in the scene to cut out";
+      return false;
+    }
   }
   if (!StartStill(to, settings)) {
     *error = "a still is being taken";

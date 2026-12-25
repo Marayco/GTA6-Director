@@ -2416,7 +2416,12 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
                    std::vector<uint16_t>* deep, std::string* error, DepthStats* depth = nullptr) {
   const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
   const auto rest = depth ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_PRESENT;
-  if (depth && pixels && !RunWork([&] { pixels->resize(static_cast<size_t>(depth->width) * depth->height * 3); })) {
+  // The depth's own numbers go out as they are, a float in two of the 16-bit values.
+  if (depth && !RunWork([&] {
+        const size_t count = static_cast<size_t>(depth->width) * depth->height;
+        if (pixels) pixels->resize(count * 3);
+        if (deep) deep->resize(count * 2);
+      })) {
     *error = kNoMemory;
     return false;
   }
@@ -2495,6 +2500,7 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
         size_t zeros = 0, ones = 0, valid = 0;
         for (UINT y = 0; y < depth->height; ++y) {
           const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped) + y * footprint.Footprint.RowPitch);
+          if (deep) std::memcpy(deep->data() + static_cast<size_t>(y) * depth->width * 2, row, depth->width * sizeof(float));
           for (UINT x = 0; x < depth->width; ++x) {
             const float z = row[x];
             if (!(z >= 0 && z <= 1)) continue;
@@ -2512,7 +2518,8 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
         }
         depth->zero_share = static_cast<float>(zeros) / static_cast<float>(count);
         depth->one_share = static_cast<float>(ones) / static_cast<float>(count);
-        ok = valid == count && depth->max > depth->min;
+        // One depth all over is a buffer nothing was drawn in yet, but to whoever wants its numbers it is the sky.
+        ok = valid == count && (deep || depth->max > depth->min);
         if (!ok) *error = "Empty or invalid depth frame.";
       } else if (!RunWork([&] {
                    ok = ReadCopy(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
@@ -2673,12 +2680,13 @@ bool DrawFrame(IDXGISwapChain* swap) {
     if (copy) {
       Stats stats;
       std::vector<uint8_t> pixels;
+      std::vector<uint16_t> raw;
       std::string error;
       const bool ok = MeasureBuffer(r, copy, slot, &stats, g_measure_keep.load() ? &pixels : nullptr,
-                                    nullptr, &error, &g_depth_stats);
+                                    g_measure_deep.load() ? &raw : nullptr, &error, &g_depth_stats);
       if (r.fence->GetCompletedValue() >= slot.busy_until) copy->Release();
       else ReleaseLater(r, copy);
-      FinishMeasure(ok, stats, std::move(pixels), error);
+      FinishMeasure(ok, stats, std::move(pixels), error, std::move(raw));
     }
   } else if (measure && !after_editor) TakeMeasure(r, buffer, slot);
   if (!g_visible.load(std::memory_order_acquire)) {
@@ -3254,9 +3262,18 @@ bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16) {
   return MeasureNext(out, error, nullptr, false, false, rgb16);
 }
 
-bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels) {
+bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels, std::vector<float>* raw) {
   Stats ignored;
-  if (MeasureNext(&ignored, error, pixels, false, true, nullptr, out)) return true;
+  std::vector<uint16_t> halves;
+  if (MeasureNext(&ignored, error, pixels, false, true, raw ? &halves : nullptr, out)) {
+    if (!raw) return true;
+    if (RunWork([&] { raw->resize(halves.size() / 2); })) {
+      std::memcpy(raw->data(), halves.data(), raw->size() * sizeof(float));
+      return true;
+    }
+    *error = kNoMemory;
+    return false;
+  }
   if (*error == kNoFrameCame) {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     *error = scene_depth::reason;

@@ -53,12 +53,16 @@ bool StillPresetOf(const StillSettings& settings, StillPreset* out) {
   return false;
 }
 
+int StillSamples(const StillSettings& settings) {
+  return std::clamp(settings.samples, settings.layers.Any() ? kLeastLayerSamples : 1, kMostStillSamples);
+}
+
 const char* StillFormatName(StillFormat format) { return format == StillFormat::Png16 ? "png16" : "png"; }
 
 StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait) {
   StillPlan plan;
   plan.parts = std::clamp(settings.parts, 1, kMostStillParts);
-  plan.samples = std::clamp(settings.samples, 1, kMostStillSamples);
+  plan.samples = StillSamples(settings);
   ExportSize(picture_width * static_cast<uint32_t>(plan.parts), picture_height * static_cast<uint32_t>(plan.parts),
              settings.height, false, &plan.width, &plan.height);
   if (portrait) {
@@ -81,6 +85,22 @@ StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint3
     const int views = plan.parts > 1 ? plan.parts * plan.parts + 1 : 1;
     const double view = (kStillPartSettleFrames + plan.samples * kStillSampleFrames) / rate * 1.15 + plan.samples * 0.05;
     plan.estimate = 1.0 + views * view + (plan.parts > 1 ? 0.5 * plan.parts * plan.parts : 0.0);
+  }
+  plan.layers = LayersWords(settings.layers);
+  if (settings.layers.Any()) {
+    // Its views, each frame's depth read too; then the same views once more without the film's people.
+    const double rate = ExpectedPresentRate(1.0f);
+    const int frames = plan.samples, tiles = plan.parts * plan.parts;
+    const auto views = [&](int count, int each, double read) {
+      return count * ((kStillPartSettleFrames + each * kStillSampleFrames) / rate * 1.15 + each * read);
+    };
+    plan.estimate = 1.0 + views(plan.parts > 1 ? tiles + 1 : 1, frames, 0.05) + tiles * kLeastLayerSamples * 0.05;
+    if (settings.layers.Hides()) {
+      const bool plate = settings.layers.Plate();
+      plan.estimate += (plate ? kGoneFrames : kShapeGoneFrames) / rate +
+                       views(plate && plan.parts > 1 ? tiles + 1 : tiles, plate ? frames : kLeastLayerSamples, plate ? 0.1 : 0.05);
+    }
+    if (plan.parts > 1) plan.estimate += tiles;
   }
   return plan;
 }
@@ -106,6 +126,7 @@ std::string StillSummary(const StillPlan& plan) {
     std::snprintf(text, sizeof(text), ", drawn at %u x %u", plan.drawn_width, plan.drawn_height);
     out += text;
   }
+  if (!plan.layers.empty()) out += ", with " + plan.layers;
   std::snprintf(text, sizeof(text), ": about %.0f s", std::max(1.0, std::round(plan.estimate)));
   return out + text;
 }
@@ -157,7 +178,25 @@ bool ApplyStillOption(std::string_view key, std::string_view value, StillSetting
     settings->parts = number;
     return true;
   }
-  *error = "no option " + std::string(key) + " (preset, format, supersample, height, interface, samples, parts)";
+  if (key == "layers") {
+    if (!ParseLayers(value, &settings->layers)) return wrong("none, all, or some of depth,green,matte,clean");
+    return true;
+  }
+  if (key == "depth-far") {
+    double metres = 0;
+    const auto [end, bad] = std::from_chars(value.data(), value.data() + value.size(), metres);
+    if (value.empty() || bad != std::errc() || end != value.data() + value.size() || !(metres >= kLeastDepthFar && metres <= kMostDepthFar)) {
+      return wrong("1 to 10000 metres");
+    }
+    settings->layers.far_metres = static_cast<float>(metres);
+    return true;
+  }
+  if (key == "who") {
+    if (!ParseLayerWho(value, &settings->layers)) return wrong("all, or people and vehicles by their numbers, as 3,7");
+    return true;
+  }
+  *error = "no option " + std::string(key) +
+           " (preset, format, supersample, height, interface, samples, parts, layers, depth-far, who)";
   return false;
 }
 
@@ -169,6 +208,8 @@ json::Value StillSettingsValue(const StillSettings& settings) {
   value.Set("interface", json::Value::String(settings.hide_interface ? "hide" : "show"));
   value.Set("samples", json::Value::Number(settings.samples));
   value.Set("parts", json::Value::Number(settings.parts));
+  value.Set("layers", json::Value::String(LayersText(settings.layers)));
+  value.Set("depth-far", json::Value::Number(settings.layers.far_metres));
   return value;
 }
 
@@ -176,7 +217,7 @@ void ReadStillSettings(const json::Value& value, StillSettings* settings) {
   if (!value.is_object()) return;
   std::string ignored;
   for (const auto& [key, member] : value.members()) {
-    if (key == "preset") continue;
+    if (key == "preset" || key == "who") continue;
     if (member.is_string()) {
       ApplyStillOption(key, member.as_string(), settings, &ignored);
     } else if (member.is_number()) {

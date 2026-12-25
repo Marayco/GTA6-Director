@@ -41,8 +41,6 @@ struct ExportSettings {
   int settle_ms = 75;           // how long the game has to draw a frame once it is placed
   float supersample = 1.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
   bool game_audio = true;
-  bool pass_depth = false;      // synchronized Z-buffer depth pass (requires DLSS/DLAA)
-  bool pass_matte = false;      // synchronized matte/clean-plate pass (ground, sky, particles off)
   // Finer than the game draws it (core/render_samples.h): each frame the mean of `samples` of the game's frames,
   // the camera moved by less than a pixel between them, spread over `shutter` of the frame's time (0: none, 0.5:
   // a film camera's 180 degrees, 1: all of it), which is motion blur.
@@ -52,8 +50,8 @@ struct ExportSettings {
   bool operator==(const ExportSettings& other) const {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
-           settle_ms == other.settle_ms && supersample == other.supersample && pass_depth == other.pass_depth &&
-           pass_matte == other.pass_matte && samples == other.samples && shutter == other.shutter;
+           settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
+           shutter == other.shutter;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
@@ -157,15 +155,11 @@ std::string ExportSummary(const ExportPlan& plan);
 
 // One option of `video export key=value ...`: range=camera|film|custom, in=<frame>, out=<frame>,
 // fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
-// interface=hide|show, settle=<ms>, supersample=1|1.5|2, depth=on|off, matte=on|off, samples=<1-32>,
+// interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>,
 // blur=off|<degrees of a film camera's shutter, 0-360>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.
 bool ApplyExportOption(std::string_view key, std::string_view value, ExportSettings* settings, std::string* error);
-
-// Companion pass output path beside the beauty export: for an MP4 (`foo.mp4`) returns `foo_<pass>.mp4`;
-// for a PNG sequence folder (`foo`) returns `foo\<pass>`.
-std::string ExportPassPath(const std::string& beauty_path, bool png_folder, std::string_view pass_name);
 
 // The settings as the editor keeps them in settings.json ("export"), and read back: what the value
 // does not say, or says wrongly, stays as it was.
@@ -175,6 +169,14 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings);
 // The size of a frame of `width` x `height` made `height_wanted` high (0: as it is), never larger
 // than it is, the width kept in proportion; both even when `even`.
 void ExportSize(uint32_t width, uint32_t height, int height_wanted, bool even, uint32_t* out_width, uint32_t* out_height);
+
+// For each pixel of a new row (or column) of `to`, the old ones of `from` it covers and how much of each; `scale` old
+// pixels to a new one, the same middle.
+struct Cover {
+  uint32_t first = 0;
+  std::vector<double> weights;
+};
+std::vector<Cover> Covers(uint32_t from, uint32_t to, double scale);
 
 // A picture (red, green, blue, 8 bits each, rows top to bottom, `stride` pixels to a row) made
 // smaller: each pixel of the new one is the mean of the part of the old one it covers, taken in

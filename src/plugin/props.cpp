@@ -39,6 +39,7 @@ struct Made {
   // A floor piece: what the game's frame for the ped's bone 0 (its skeleton's root, a few degrees and centimetres off
   // the ped's own place and heading, and moving with its pose) asks besides: found by where the piece lies.
   float correction[4] = {};     // across, along, up (the ped's axes), turn
+  bool seen = true;             // drawn: a new one is
   int settled = 0;              // ticks since it was last fastened: the game moves it in its own time
   ULONGLONG failed_at = 0;
   std::string why;
@@ -67,6 +68,7 @@ void Delete(Made& made) {
   made.ticket = 0;
   made.on = natives::Entity{};
   made.bone = -1;
+  made.seen = true;
   for (float& one : made.correction) one = 0;
 }
 
@@ -124,6 +126,7 @@ bool TakeTicket(Made& made) {
   if (made.object.valid() && !game::Exists(made.object)) {
     made.object = natives::Entity{};
     made.on = natives::Entity{};
+    made.seen = true;
   }
   if (!made.ticket) return true;
   const spawn::Ticket ticket = spawn::Look(made.ticket, false);
@@ -278,7 +281,7 @@ natives::Entity KeepStand(int owner, const StandIn& asked) {
 
 }  // namespace
 
-void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants, const StandIn& stand_in) {
+void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants, const StandIn& stand_in, bool seen) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_kept.insert(owner);
   std::map<std::string, Made>& mine = g_made[owner];
@@ -302,6 +305,10 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
     const natives::Entity& to = want.bone.empty() ? floor : ped;
     if (to.valid() && game::Exists(to)) StepOne(made, to);
     else TakeTicket(made);
+    if (made.object.valid() && !want.bone.empty() && made.seen != seen) {
+      game::Show(made.object, seen);
+      made.seen = seen;
+    }
   }
   for (auto it = mine.begin(); it != mine.end();) {
     if (wanted.count(it->first)) {

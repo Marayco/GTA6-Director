@@ -2690,7 +2690,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     const StillNow still = host_->StillState();
     if (still.serial != still_serial_) {
       still_serial_ = still.serial;
-      if (!still.note.empty()) Notify(still.note, still.failed ? 2 : still.path.empty() ? 0 : 1);
+      if (!still.note.empty()) Notify(still.note, still.failed || still.partly ? 2 : still.path.empty() ? 0 : 1);
     }
   }
   window_ = host_->HasWindow() ? host_->WindowState() : WindowNow{};

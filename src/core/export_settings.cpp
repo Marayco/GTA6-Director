@@ -115,11 +115,7 @@ uint16_t FromLinear16(double c) {
   return static_cast<uint16_t>(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
 }
 
-// For each pixel of the new row (or column), the old ones it covers and how much of each.
-struct Cover {
-  uint32_t first = 0;
-  std::vector<double> weights;
-};
+}  // namespace
 
 std::vector<Cover> Covers(uint32_t from, uint32_t to, double scale) {
   std::vector<Cover> covers(to);
@@ -144,8 +140,6 @@ std::vector<Cover> Covers(uint32_t from, uint32_t to, double scale) {
   }
   return covers;
 }
-
-}  // namespace
 
 float NearestSupersample(float value) {
   if (!std::isfinite(value)) return 1.0f;
@@ -349,15 +343,13 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   const double rate = ExpectedPresentRate(supersample);
   // As the host gives each frame its time (plugin/director.cpp, WriteVideo): the settle, then a few of
   // the game's frames with some room, then reading and writing.
-  double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045}) +
-                (settings.pass_depth ? 0.015 : 0.0);
+  double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045});
   // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
   if (Sampled(settings)) {
     const int samples = std::clamp(settings.samples, 1, kMostVideoSamples);
     each = kOpeningFrames / rate * 1.15 + samples * (kSampleFrames / rate * 1.15 + 0.05) + 0.08;
   }
-  const double passes = settings.pass_matte ? 2.0 : 1.0;
-  plan.estimate = plan.frames * each * passes + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
+  plan.estimate = plan.frames * each + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
   plan.ok = true;
   return plan;
 }
@@ -480,32 +472,16 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     settings->shutter = ShutterOfDegrees(number);
     return true;
   }
-  if (key == "audio" || key == "depth" || key == "matte" || key == "clean") {
-    bool on = false;
-    if (value == "on" || value == "true" || value == "1") on = true;
-    else if (value == "off" || value == "false" || value == "0") on = false;
+  if (key == "audio") {
+    if (value == "on" || value == "true" || value == "1") settings->game_audio = true;
+    else if (value == "off" || value == "false" || value == "0") settings->game_audio = false;
     else return wrong("on or off");
-    (key == "audio" ? settings->game_audio : key == "depth" ? settings->pass_depth : settings->pass_matte) = on;
     return true;
   }
+  if (key == "layers" || key == "depth" || key == "matte" || key == "clean") return wrong("only a still has layers (still export layers=...)");
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio, depth, "
-           "matte, clean)";
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio)";
   return false;
-}
-
-std::string ExportPassPath(const std::string& beauty_path, bool png_folder, std::string_view pass_name) {
-  if (png_folder) {
-    std::string base = beauty_path;
-    while (!base.empty() && (base.back() == '\\' || base.back() == '/')) base.pop_back();
-    return base + "\\" + std::string(pass_name);
-  }
-  const size_t slash = beauty_path.find_last_of("\\/");
-  const size_t dot = beauty_path.find_last_of('.');
-  if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
-    return beauty_path.substr(0, dot) + "_" + std::string(pass_name) + beauty_path.substr(dot);
-  }
-  return beauty_path + "_" + std::string(pass_name);
 }
 
 json::Value ExportSettingsValue(const ExportSettings& settings) {
@@ -523,8 +499,6 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("settle", json::Value::Number(settings.settle_ms));
   value.Set("supersample", json::Value::Number(settings.supersample));
   value.Set("audio", json::Value::Bool(settings.game_audio));
-  value.Set("depth", json::Value::Bool(settings.pass_depth));
-  value.Set("matte", json::Value::Bool(settings.pass_matte));
   value.Set("samples", json::Value::Number(settings.samples));
   value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
   return value;

@@ -194,6 +194,30 @@ void ADeepPictureReadsBackExactly() {
   CHECK(!WritePng16File(path, nullptr, 1, 1, 1, &error));
 }
 
+// A layer's numbers: one grey channel of 16 bits, each value read back as it went in.
+void AGreyPictureReadsBackExactly() {
+  const uint32_t width = 23, height = 11, stride = 26;
+  std::vector<uint16_t> grey(static_cast<size_t>(stride) * height);
+  for (size_t i = 0; i < grey.size(); ++i) grey[i] = static_cast<uint16_t>(i * 227 + 1);
+  const std::wstring path = TempFile(L"gta6d-image-file-grey.png");
+  std::string error;
+  CHECK(WriteGrey16PngFile(path, grey.data(), width, height, stride, &error));
+  CHECK(BitDepthOf(path) == 16);
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> bytes;
+  // Read as grey: a third of the bytes that a picture of three channels has.
+  CHECK(ReadImage(path, GUID_WICPixelFormat16bppGray, 2, &w, &h, &bytes) && w == width && h == height);
+  bool same = bytes.size() >= static_cast<size_t>(width) * height * 2;
+  for (uint32_t y = 0; same && y < height; ++y) {
+    // ReadImage's rows are as long as three channels'.
+    same = std::memcmp(bytes.data() + static_cast<size_t>(y) * width * 6, grey.data() + static_cast<size_t>(y) * stride, width * 2) == 0;
+  }
+  CHECK(same);
+  DeleteFileW(path.c_str());
+  CHECK(!WriteGrey16PngFile(path, nullptr, 1, 1, 1, &error));
+  CHECK(!WriteGrey16PngFile(path, grey.data(), 5, 1, 4, &error));
+}
+
 void BadRequestsAreRefused() {
   std::string error;
   const uint8_t pixel[3] = {1, 2, 3};
@@ -210,6 +234,7 @@ void BadRequestsAreRefused() {
 int main() {
   AFrameReadsBackExactly();
   ADeepPictureReadsBackExactly();
+  AGreyPictureReadsBackExactly();
   BadRequestsAreRefused();
   return test::Finish("image_file_tests");
 }

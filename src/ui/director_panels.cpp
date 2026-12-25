@@ -968,6 +968,17 @@ bool DirectorUi::ToggleField(const char* label, bool* value) {
 // core/ui_layout.h). When even the least room does not fit beside the label, the well takes a
 // line of its own under it.
 int DirectorUi::ChoiceField(const char* label, const Choice* choices, int count, float value, Rect* well) {
+  return CellsField(label, choices, count, &value, 0, 0, {}, well);
+}
+
+int DirectorUi::SeveralField(const char* label, const Choice* choices, int count, uint32_t lit, uint32_t off, const std::string& why_off,
+                             Rect* well) {
+  return CellsField(label, choices, count, nullptr, lit, off, why_off, well);
+}
+
+// ChoiceField's and SeveralField's row: with `value` one cell is lit, else those of `several`.
+int DirectorUi::CellsField(const char* label, const Choice* choices, int count, const float* value, uint32_t several, uint32_t off,
+                           const std::string& why_off, Rect* well) {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const float height = px(28);
   std::vector<float> words(static_cast<size_t>(std::max(0, count)));
@@ -1003,15 +1014,24 @@ int DirectorUi::ChoiceField(const char* label, const Choice* choices, int count,
     values[n] = choices[i].value;
     ImGui::SetCursorScreenPos(mins[n]);
     ImGui::PushID(i);
-    if (ImGui::InvisibleButton("##choice", ImVec2(std::max(1.0f, maxs[n].x - mins[n].x), maxs[n].y - mins[n].y))) clicked = i;
+    const bool closed = (off >> i & 1u) != 0;
+    if (!value) boxes_[std::string("cell:") + label + ":" + choices[i].label] = Rect{mins[n].x, mins[n].y, maxs[n].x - mins[n].x, height};
+    if (ImGui::InvisibleButton("##choice", ImVec2(std::max(1.0f, maxs[n].x - mins[n].x), maxs[n].y - mins[n].y)) && !closed) clicked = i;
     const bool hovered = ImGui::IsItemHovered();
-    hover[n] = Eased(ImGui::GetItemID(), hovered ? 1.0f : 0.0f, 0.1f);
+    hover[n] = Eased(ImGui::GetItemID(), hovered && !closed ? 1.0f : 0.0f, 0.1f);
     ImGui::PopID();
-    if (hovered && choices[i].tip) Tooltip(choices[i].tip, {});
+    if (hovered && closed) Tooltip(why_off, {});
+    else if (hovered && choices[i].tip) Tooltip(choices[i].tip, {});
   }
+  const auto face = [&](float left, float right) {
+    const ImVec2 thumb_min(std::round(left + px(2)), box_min.y + px(2));
+    const ImVec2 thumb_max(std::round(right - px(2)), box_min.y + height - px(2));
+    SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+    Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
+  };
   // One is lit: the nearest to the value (core/ui_layout.h NearestChoice). Its face slides
   // from the one chosen before.
-  const int chosen = NearestChoice(values.data(), count, value);
+  const int chosen = value ? NearestChoice(values.data(), count, *value) : -1;
   const float face_at = chosen >= 0 ? Eased(ImGui::GetID("##face"), static_cast<float>(chosen), 0.16f) : -2.0f;
   if (chosen >= 0) {
     const int from = std::max(0, std::min(count - 1, static_cast<int>(std::floor(face_at))));
@@ -1019,20 +1039,22 @@ int DirectorUi::ChoiceField(const char* label, const Choice* choices, int count,
     const float part = std::max(0.0f, std::min(1.0f, face_at - static_cast<float>(from)));
     const size_t a = static_cast<size_t>(from);
     const size_t b = static_cast<size_t>(to);
-    const ImVec2 thumb_min(std::round(mins[a].x + (mins[b].x - mins[a].x) * part + px(2)), box_min.y + px(2));
-    const ImVec2 thumb_max(std::round(maxs[a].x + (maxs[b].x - maxs[a].x) * part - px(2)), box_min.y + height - px(2));
-    SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
-    Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
+    face(mins[a].x + (mins[b].x - mins[a].x) * part, maxs[a].x + (maxs[b].x - maxs[a].x) * part);
+  }
+  for (int i = 0; i < count && !value; ++i) {
+    if (several >> i & 1u) face(mins[static_cast<size_t>(i)].x, maxs[static_cast<size_t>(i)].x);
   }
   for (int i = 0; i < count; ++i) {
     const size_t n = static_cast<size_t>(i);
-    const float lit = std::max(0.0f, 1.0f - std::fabs(face_at - static_cast<float>(i)));
+    const bool closed = (off >> i & 1u) != 0;
+    const float lit = !value ? (several >> i & 1u ? 1.0f : 0.0f) : std::max(0.0f, 1.0f - std::fabs(face_at - static_cast<float>(i)));
     const float room = std::max(0.0f, maxs[n].x - mins[n].x - inset * 2);
     const float text_width = std::min(room, words[n]);
     DrawTextFit(list, fonts_.body,
                 ImVec2(std::round((mins[n].x + maxs[n].x - text_width) * 0.5f),
                        std::round(mins[n].y + (height - fonts_.body->FontSize) * 0.5f)),
-                room, Blend(Blend(color::kTextDim, color::kText, hover[n]), color::Accent(), lit), choices[i].label);
+                room, closed ? color::kTextFaint : Blend(Blend(color::kTextDim, color::kText, hover[n]), color::Accent(), lit),
+                choices[i].label);
   }
   ImGui::PopID();
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34) + below));

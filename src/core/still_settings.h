@@ -12,6 +12,7 @@
 
 #include "core/export_settings.h"
 #include "core/json.h"
+#include "core/layers.h"
 
 namespace gta6d {
 
@@ -31,10 +32,12 @@ struct StillSettings {
   // `parts` times as wide and high.
   int samples = 16;
   int parts = 2;
+  LayerChoice layers;           // files beside the picture (core/layers.h), written with any preset
 
   bool operator==(const StillSettings& other) const {
     return format == other.format && supersample == other.supersample && height == other.height &&
-           hide_interface == other.hide_interface && samples == other.samples && parts == other.parts;
+           hide_interface == other.hide_interface && samples == other.samples && parts == other.parts &&
+           layers == other.layers;
   }
   bool operator!=(const StillSettings& other) const { return !(*this == other); }
 };
@@ -55,8 +58,16 @@ inline constexpr float kStillPartOverlap = 0.12f;
 inline constexpr int kStillPartSettleFrames = 14;
 inline constexpr int kStillSampleFrames = 3;
 
+// A layer's edge is the mean of this many of the game's frames: of one alone it is a staircase. The picture is made of as
+// many at least, so that the edges of the two are one.
+inline constexpr int kLeastLayerSamples = 8;
+int StillSamples(const StillSettings& settings);
 // Whether the still is made of several of the game's frames.
-inline bool Sampled(const StillSettings& s) { return s.samples > 1 || s.parts > 1; }
+inline bool Sampled(const StillSettings& s) { return StillSamples(s) > 1 || s.parts > 1; }
+// The game's frames the street without its people is given: their light and shadows go out of it over about a second
+// (within a level of what it stays at after 30 to 45). Their shape is gone from the depth with the next frame.
+inline constexpr int kGoneFrames = 45;
+inline constexpr int kShapeGoneFrames = 6;
 
 // What will be made.
 struct StillPlan {
@@ -68,20 +79,22 @@ struct StillPlan {
   int samples = 1;             // frames of the game in each view
   int parts = 1;               // views across and down
   int bits = 8;                // a channel
+  std::string layers;          // "depth and matte"; "" without any
   double estimate = 0;         // seconds it should take
 };
 StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait = false);
 
-// "1920 x 1030 PNG, 16 bits a channel, drawn at 3840 x 2060: about 4 s".
+// "1920 x 1030 PNG, 16 bits a channel, drawn at 3840 x 2060, with depth and matte: about 4 s".
 std::string StillSummary(const StillPlan& plan);
 
 // One option of `still export key=value ...`: preset=quick|best (sets the file and the supersample,
 // so it comes first), format=png|png16, supersample=1|1.5|2, height=<pixels|picture>,
-// interface=hide|show, samples=<1-64>, parts=1|2|3. False with a reason when the key or the value is not one.
+// interface=hide|show, samples=<1-64>, parts=1|2|3, layers=none|all|<of depth,green,matte,clean>, depth-far=<metres>,
+// who=all|<items, 3,7>. False with a reason when the key or the value is not one.
 bool ApplyStillOption(std::string_view key, std::string_view value, StillSettings* settings, std::string* error);
 
 // The settings as the editor keeps them in settings.json ("still"), and read back: what the value
-// does not say, or says wrongly, stays as it was.
+// does not say, or says wrongly, stays as it was. Whom a layer cuts out is not kept: another film's items are others.
 json::Value StillSettingsValue(const StillSettings& settings);
 void ReadStillSettings(const json::Value& value, StillSettings* settings);
 

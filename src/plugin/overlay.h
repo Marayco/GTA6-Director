@@ -200,9 +200,10 @@ struct DepthStats {
 };
 
 // Copies the depth of the next frame presented and measures it. With `pixels`, a picture of
-// it (8 bits a channel, grey: near is light, far is dark, nothing drawn is black). Waits up
+// it (8 bits a channel, grey: near is light, far is dark, nothing drawn is black). With `raw`, its
+// own numbers (core/scene_depth.h DepthRange makes metres of them), rows top to bottom. Waits up
 // to 3 s. Not to be called on the presenting thread.
-bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr);
+bool MeasureDepth(DepthStats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr, std::vector<float>* raw = nullptr);
 
 // A soldier's portrait for the editor's catalog (core/portrait.h): one cell's pixels (kPortraitWidth
 // by kPortraitHeight, red, green, blue, alpha). Kept here, and copied into the sheet the editor

@@ -1,6 +1,6 @@
 // File > Export still: a small window of its own beside the outliner, as Export video's. A preset sets the file and
-// how large the game draws it; the size and the HUD are chosen under it. The bottom line says what
-// will be made and about how long it takes.
+// how large the game draws it; the size, the HUD and the layers beside it (core/layers.h) are chosen under it. The bottom
+// line says what will be made and about how long it takes.
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +13,8 @@
 #include "core/still_settings.h"
 #include "ui/director_ui.h"
 #include "ui/files.h"
+
+#include "imgui_internal.h"
 
 namespace gta6d::ui {
 
@@ -43,11 +45,102 @@ constexpr Choice kStillSamples[] = {
     {16.0f, "16", "16 frames: smoother"},
     {32.0f, "32", "32 frames: the smoothest, slower"},
 };
+// In core/layers.h kLayers' order.
+constexpr Choice kStillLayers[] = {
+    {0, "Depth", "How far everything is: a 16-bit PNG, black at the camera and white at the distance chosen below, which a text "
+                 "file beside it says"},
+    {1, "Green screen", "The people and vehicles alone, cut out on green"},
+    {2, "Matte", "White where the people and vehicles are, black elsewhere"},
+    {3, "Clean plate", "The picture without the people and vehicles, and without their shadows"},
+};
+static_assert(std::size(kStillLayers) == std::size(kLayers));
+constexpr Choice kDepthEnds[] = {
+    {10, "10 m", "White at 10 m and beyond: the finest steps, for a face or a room"},
+    {25, "25 m", "White at 25 m and beyond"},
+    {50, "50 m", "White at 50 m and beyond: a street"},
+    {200, "200 m", "White at 200 m and beyond"},
+    {1000, "1 km", "White at 1 km and beyond: a view over the city"},
+};
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
+// What this still cannot have is left out of it, and stays chosen for the next.
+void LeaveOut(const StillNow& still, LayerChoice* layers) {
+  if (!still.can_layer) *layers = {};
+  if (!still.no_depth.empty()) layers->depth = layers->green = layers->matte = false;
+}
 constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p", "2160p"};
 static_assert(std::size(kStillHeightNames) == std::size(kStillHeights));
 
 }  // namespace
+
+// Whom a layer cuts out: everyone of the film, or those ticked in a list that stays open. By item; none is everyone.
+void DirectorUi::WhoField(std::vector<int>* who) {
+  std::vector<const Item*> there;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle) there.push_back(&item);
+  }
+  const auto chosen = [&](int id) { return std::find(who->begin(), who->end(), id) != who->end(); };
+  // Another scene's are no one here.
+  who->erase(std::remove_if(who->begin(), who->end(),
+                            [&](int id) { return std::none_of(there.begin(), there.end(), [&](const Item* one) { return one->id == id; }); }),
+             who->end());
+  std::string label = there.empty() ? "Nobody in this scene" : "Everyone, and every vehicle";
+  if (!who->empty()) {
+    label.clear();
+    for (const Item* one : there) {
+      if (chosen(one->id)) label += (label.empty() ? "" : ", ") + one->name;
+    }
+  }
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  RowLabel("Cut out");
+  const ImVec2 box_min = ImGui::GetCursorScreenPos();
+  const ImVec2 box_max(at.x + row_width_, box_min.y + px(28));
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  boxes_["still:who"] = Rect{box_min.x, box_min.y, box_max.x - box_min.x, box_max.y - box_min.y};
+  ImGui::PushID("still-who");
+  ImGui::BeginDisabled(there.empty());
+  const bool clicked = ImGui::InvisibleButton("##box", ImVec2(std::max(1.0f, box_max.x - box_min.x), px(28)));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool open = ImGui::IsPopupOpen("##still-who");
+  Recessed(list, box_min, box_max, px(5), hovered || open ? color::kInsetHover : color::kInset);
+  DrawTextFit(list, fonts_.body, ImVec2(box_min.x + px(8), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
+              box_max.x - box_min.x - px(30), there.empty() ? color::kTextDim : color::kText, label);
+  const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
+  list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
+                          hovered || open ? color::kText : color::kTextDim);
+  if (hovered && !open) Tooltip("Who is on the green screen and in the matte, and gone from the clean plate. Whoever rides in a chosen vehicle goes with it", {});
+  if (clicked) ImGui::OpenPopup("##still-who");
+  ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), px(420)));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
+  ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+  const bool shown = ImGui::BeginPopup("##still-who");
+  ImGui::PopStyleVar(2);
+  if (shown) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
+    ImGui::PushFont(fonts_.body);
+    if (ImGui::MenuItem("Everyone, and every vehicle", nullptr, who->empty())) who->clear();
+    ImGui::PushItemFlag(ImGuiItemFlags_SelectableDontClosePopup, true);
+    for (const Item* one : there) {
+      ImGui::PushID(one->id);
+      const bool mine = chosen(one->id);
+      if (ImGui::MenuItem(one->name.c_str(), one->kind == ItemKind::Vehicle ? "vehicle" : nullptr, mine)) {
+        if (mine) who->erase(std::remove(who->begin(), who->end(), one->id), who->end());
+        else who->push_back(one->id);
+      }
+      const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+      boxes_["still:who:" + std::to_string(one->id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
+      ImGui::PopID();
+    }
+    ImGui::PopItemFlag();
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
+    ImGui::EndPopup();
+  }
+  ImGui::EndDisabled();
+  ImGui::PopID();
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+}
 
 void DirectorUi::OpenStillDialog() {
   const StillNow still = host_->StillState();
@@ -73,10 +166,14 @@ void DirectorUi::DrawStillDialog() {
   // The picture's own width, which the interface's is not in a window of another shape.
   const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, std::round(in_->height * in_->picture_aspect)));
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
-  const int rows = still.finer ? 6 : 5;
+  LayerChoice& layers = chosen.layers;
+  const bool no_depth = !still.no_depth.empty();   // those that need it stay chosen, for when there is one again
+  const bool depth_row = still.can_layer && layers.depth && !no_depth;
+  const bool who_row = still.can_layer && (layers.clean || (layers.Cuts() && !no_depth));
+  const int rows = (still.finer ? 6 : 5) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
   const float strip = px(46);
   const float width = px(440);
-  const float height = strip + px(10) + px(34) * static_cast<float>(rows) + px(12) + px(40) + px(32) + px(18);
+  const float height = strip + px(10) + px(34) * static_cast<float>(rows) + still_below_ + px(12) + px(40) + px(32) + px(18);
   // Beside the outliner, over the top of the picture, as the other small windows are.
   const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, layout_.picture.y + px(10));
   Rect content;
@@ -138,8 +235,31 @@ void DirectorUi::DrawStillDialog() {
         Tooltip("Leaves out what the game draws over its picture: map, messages, ammo, crosshair, subtitles", {});
       }
     }
+    // Files of their own beside the picture. One lit by this click gets its row with the next frame, as the window its size.
+    if (still.can_layer) {
+      row();
+      uint32_t shown_lit = 0, off = 0;
+      for (size_t i = 0; i < std::size(kLayers); ++i) {
+        const bool closed = no_depth && kLayers[i] != Layer::Clean;
+        if (layers.Has(kLayers[i]) && !closed) shown_lit |= 1u << i;
+        if (closed) off |= 1u << i;
+      }
+      const int layer = SeveralField("Layers", kStillLayers, static_cast<int>(std::size(kStillLayers)), shown_lit, off,
+                                     "Depth, green screen and matte: " + still.no_depth);
+      if (depth_row) {
+        row();
+        const int end = ChoiceField("Depth to", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers.far_metres);
+        if (end >= 0) layers.far_metres = kDepthEnds[end].value;
+      }
+      if (who_row) {
+        row();
+        WhoField(&layers.who);
+      }
+      if (layer >= 0) layers.Set(kLayers[layer], !layers.Has(kLayers[layer]));
+    }
     row_width_ = page_width;
     label_share_ = page_share;
+    still_below_ = std::max(0.0f, ImGui::GetCursorScreenPos().y - content.y - px(34) * static_cast<float>(rows));
 
     // What will be made; then Take still.
     ImDrawList* list = ImGui::GetWindowDrawList();
@@ -148,6 +268,7 @@ void DirectorUi::DrawStillDialog() {
     if (!still.supersample) shown.supersample = 1.0f;
     if (!still.finer) shown.samples = shown.parts = 1;
     if (single) shown.parts = 1;
+    LeaveOut(still, &shown.layers);
     const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
@@ -155,6 +276,7 @@ void DirectorUi::DrawStillDialog() {
     const float button = std::max(px(110), DialogButtonWidth(label));
     const ImVec2 at(content.right() - button, y + px(44));
     start = DialogButton(label, at, button, 1, !still.busy);
+    boxes_["still:start"] = Rect{at.x, at.y, button, px(32)};
     if (CaptionButton("##show-stills", "Show the folder", ImVec2(at.x - px(12), at.y + px(6)), "Documents\\GTA6 Director\\Stills")) {
       const std::string folder = StillsFolder();
       std::string error;
@@ -198,6 +320,15 @@ void DirectorUi::StartStill() {
   const bool portrait = camera && camera->phone_portrait;
   if (portrait && camera->phone_overlay) settings.parts = 1;
   if (!still.supersample) settings.supersample = 1.0f;
+  LeaveOut(still, &settings.layers);
+  if (settings.layers.Hides()) {
+    // Those of another scene are no one in this one.
+    auto& who = settings.layers.who;
+    const auto& items = doc_->shot().items;
+    who.erase(std::remove_if(who.begin(), who.end(),
+                             [&](int id) { return std::none_of(items.begin(), items.end(), [&](const Item& one) { return one.id == id; }); }),
+              who.end());
+  }
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),

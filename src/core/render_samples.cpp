@@ -449,6 +449,76 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
   return true;
 }
 
+bool JoinStillPlanes(const FlyPose& pose, float fov, int parts, float overlap, const std::vector<StillPart>& plan,
+                     const std::vector<Plane>& planes, bool depth, Plane* out) {
+  if (!out || parts < 1 || parts > kMostParts || plan.size() != static_cast<size_t>(parts * parts) || planes.size() != plan.size()) {
+    return false;
+  }
+  const uint32_t w = planes[0].width, h = planes[0].height;
+  if (!w || !h) return false;
+  for (const Plane& p : planes) {
+    if (p.width != w || p.height != h || p.value.size() != static_cast<size_t>(w) * h) return false;
+  }
+  const double aspect = static_cast<double>(w) / h;
+  const View whole_view = ViewOf(pose, fov, aspect);
+  std::vector<View> views;
+  std::vector<Share> shares;
+  for (const StillPart& part : plan) {
+    views.push_back(ViewOf(part.pose, part.fov, aspect));
+    shares.push_back(ShareOf(part.column, part.row, parts, whole_view.wide, whole_view.tall, overlap));
+  }
+  out->width = w * static_cast<uint32_t>(parts);
+  out->height = h * static_cast<uint32_t>(parts);
+  out->value.assign(static_cast<size_t>(out->width) * out->height, 0.0f);
+  const double cw = 2.0 * whole_view.wide / parts, ch = 2.0 * whole_view.tall / parts;
+  OverRows(out->height, [&](uint32_t first, uint32_t last) {
+    for (uint32_t oy = first; oy < last; ++oy) {
+      const double y = (1.0 - (oy + 0.5) / out->height * 2.0) * whole_view.tall;
+      const int row = std::clamp(static_cast<int>(std::floor((whole_view.tall - y) / ch)), 0, parts - 1);
+      for (uint32_t ox = 0; ox < out->width; ++ox) {
+        const double x = ((ox + 0.5) / out->width * 2.0 - 1.0) * whole_view.wide;
+        const int column = std::clamp(static_cast<int>(std::floor((x + whole_view.wide) / cw)), 0, parts - 1);
+        const Vec d = whole_view.axes.ahead() + whole_view.axes.right * x + whole_view.axes.up * y;
+        float& to = out->value[static_cast<size_t>(oy) * out->width + ox];
+        double px = 0, py = 0;
+        if (depth) {   // its own part's: the others' hold no more of it
+          const View& view = views[static_cast<size_t>(row * parts + column)];
+          const Plane& plane = planes[static_cast<size_t>(row * parts + column)];
+          const double ahead = Dot(d, view.axes.ahead());   // `d` is one metre along the whole's axis
+          if (!view.Land(d, w, h, &px, &py)) continue;
+          const uint32_t sx = static_cast<uint32_t>(std::clamp(px, 0.0, w - 1.0)), sy = static_cast<uint32_t>(std::clamp(py, 0.0, h - 1.0));
+          to = static_cast<float>(plane.value[static_cast<size_t>(sy) * w + sx] / ahead);
+          continue;
+        }
+        double sum = 0, total = 0;
+        for (int r = std::max(0, row - 1); r <= std::min(parts - 1, row + 1); ++r) {
+          for (int c = std::max(0, column - 1); c <= std::min(parts - 1, column + 1); ++c) {
+            const size_t i = static_cast<size_t>(r * parts + c);
+            const double weight = Weight(shares[i], x, y);
+            if (weight <= 0 || !views[i].Land(d, w, h, &px, &py) || px < 0 || py < 0 || px > w || py > h) continue;
+            sum += weight * PlaneAt(planes[i], px, py);
+            total += weight;
+          }
+        }
+        if (total > 1e-9) to = static_cast<float>(sum / total);
+      }
+    }
+  });
+  return true;
+}
+
+float PlaneAt(const Plane& plane, double x, double y) {
+  const int w = static_cast<int>(plane.width), h = static_cast<int>(plane.height);
+  const double px = std::clamp(x - 0.5, 0.0, w - 1.0), py = std::clamp(y - 0.5, 0.0, h - 1.0);
+  const int x0 = static_cast<int>(px), y0 = static_cast<int>(py);
+  const int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+  const float fx = static_cast<float>(px - x0), fy = static_cast<float>(py - y0);
+  const auto at = [&](int cx, int cy) { return plane.value[static_cast<size_t>(cy) * plane.width + cx]; };
+  const float top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+  const float bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+  return top + (bottom - top) * fy;
+}
+
 void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait) {
   if (!picture || !GradeActive(grade) || picture->width == 0 || picture->height == 0) return;
   const uint32_t w = picture->width, h = picture->height;

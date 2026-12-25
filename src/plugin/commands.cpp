@@ -2953,7 +2953,8 @@ std::string PropCommand(const Tokens& t) {
 // with its present, clock and tick (frame_burst.h), in the "shots" folder as <name>.burst.
 // frame stats | frame save <name> [editor]: the next frame the game presents, measured, or as a PNG
 // in the "shots" folder next to the plugin: the game's own picture, with "editor" the picture with
-// the editor drawn over it. Only the game's frame is read: never the screen.
+// the editor drawn over it. "depth" is the distance as grey, with the raw numbers beside it as <name>.f32 (floats,
+// row by row). Only the game's frame is read: never the screen.
 std::string FrameCommand(const Context& context, const Tokens& t) {
   const std::string usage = "usage: frame stats | frame save <name: letters, digits, - and _> [editor|depth] | "
                             "frame burst <name> <pictures> <x> <y> <width> <height>";
@@ -2991,7 +2992,11 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
   std::vector<uint8_t> pixels;
   overlay::DepthStats depth;
   if (t.size() == 4 && t[3] == "depth") {
-    if (!overlay::MeasureDepth(&depth, &error, &pixels)) return protocol::Error(error);
+    std::vector<float> raw;
+    if (!overlay::MeasureDepth(&depth, &error, &pixels, &raw)) return protocol::Error(error);
+    std::ofstream numbers(shots + L"\\" + Widen(t[2]) + L".f32", std::ios::binary | std::ios::trunc);
+    numbers.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size() * sizeof(float)));
+    if (!numbers.flush()) return protocol::Error("cannot write " + t[2] + ".f32");
     stats.width = depth.width;
     stats.height = depth.height;
   } else if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4, false, true)) return protocol::Error(error);
@@ -3280,8 +3285,16 @@ std::string QueueCommand(const Tokens& t) {
 
 // still export [key=value ...] [path] | still state: a still of the game's picture (director.h
 // ExportStill; core/still_settings.h ApplyStillOption), and how the last one went.
+std::string LayerFiles(const std::vector<std::string>& files) {
+  json::Value out = json::Value::Array();
+  for (const std::string& file : files) out.Push(json::Value::String(file));
+  return json::Write(out);
+}
+
 std::string StillCommand(const Tokens& t) {
-  const std::string usage = "usage: still export [preset|format|height=<value> ...] [path] | still cancel | still state";
+  const std::string usage =
+      "usage: still export [preset|format|height|samples|parts=<value> ...] [layers=all|<of depth,green,matte,clean> "
+      "[depth-far=<metres>] [who=all|<items, 3,7>]] [path] | still cancel | still state";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "export") {
@@ -3317,6 +3330,8 @@ std::string StillCommand(const Tokens& t) {
       .Bool("failed", still.failed)
       .Str("note", still.note)
       .Str("path", still.path)
+      .Raw("layers", LayerFiles(still.layers))
+      .Bool("partly", still.partly)
       .Done();
 }
 

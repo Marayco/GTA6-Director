@@ -3910,6 +3910,43 @@ def test_only_the_picture() -> None:
     check("and so does Play", spaced.get("clean") is True and spaced.get("playing") is True)
 
 
+def test_the_layers_of_a_still() -> None:
+    def click(box) -> str:
+        x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
+        return f"move {x:.0f},{y:.0f}; wait; down; wait; up; wait; wait"
+
+    opened = lab("wait; wait", state="export-still-layers")
+    boxes = opened.get("boxes") or {}
+    names = ("Depth", "Green screen", "Matte", "Clean plate")
+    check("Export still has a layer for each file beside the picture", all(f"cell:Layers:{name}" in boxes for name in names))
+    if not all(f"cell:Layers:{name}" in boxes for name in names) or "still:who" not in boxes:
+        check("and whom to cut out", False)
+        return
+    taken = lab(f"wait; wait; {click(boxes['still:start'])}", state="export-still-layers").get("still_asked") or {}
+    check("a still is asked for with the layers that are lit", taken.get("layers") == "depth,matte" and taken.get("who") == [])
+    # Several are lit at once: one more, and one less.
+    more = f"wait; wait; {click(boxes['cell:Layers:Clean plate'])}; {click(boxes['cell:Layers:Matte'])}"
+    after = lab(more, state="export-still-layers").get("boxes") or {}
+    taken = lab(f"{more}; {click(after['still:start'])}", state="export-still-layers").get("still_asked") or {}
+    check("a click lights one more or puts one out", taken.get("layers") == "depth,clean")
+    # The list of whom to cut out stays open for a second tick.
+    listed = lab(f"wait; wait; {click(boxes['still:who'])}", state="export-still-layers").get("boxes") or {}
+    rows = [box for name, box in sorted(listed.items()) if name.startswith("still:who:")]
+    check("the list has the scene's people and vehicles", len(rows) >= 3)
+    if len(rows) >= 3:
+        away = "move 4,4; wait; down; wait; up; wait; wait"
+        two = f"wait; wait; {click(boxes['still:who'])}; {click(rows[-1])}; {click(rows[-2])}; {away}; {click(boxes['still:start'])}"
+        taken = lab(two, state="export-still-layers").get("still_asked") or {}
+        check("two of them ticked are the two cut out", len(taken.get("who") or []) == 2)
+    # Without layers there is no row for them, and nothing of the depth where the game has none.
+    none = lab(f"wait; wait; {click(boxes['cell:Layers:Depth'])}; {click(boxes['cell:Layers:Matte'])}", state="export-still-layers")
+    check("no layers, no list of whom to cut out", "still:who" not in (none.get("boxes") or {}))
+    flat = lab("wait; wait", state="export-still-no-depth").get("boxes") or {}
+    if "cell:Layers:Green screen" in flat:
+        tried = lab(f"wait; wait; {click(flat['cell:Layers:Green screen'])}; {click(flat['still:start'])}", state="export-still-no-depth")
+        check("where the game has no depth its layers cannot be lit", (tried.get("still_asked") or {}).get("layers") == "none")
+
+
 def test_windows_over_the_picture_alone() -> None:
     # A window that is drawn over the picture stays there, and Esc closes it before it brings the panels back.
     # (The two export states start with theirs open: the first Esc closes it, and is the first check of that.)
@@ -4043,7 +4080,7 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
+             test_only_the_picture, test_the_layers_of_a_still, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

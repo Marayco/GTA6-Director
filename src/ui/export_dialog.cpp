@@ -180,7 +180,7 @@ void DirectorUi::DrawExportDialog() {
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
   static bool advanced = false;
-  const int rows = 6 + (video.hides_interface ? 1 : 0) + (video.passes ? 2 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
+  const int rows = 6 + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
   const float strip = px(46);
   const float width = px(520);
   const float blast_extra = blasted ? px(34) : 0.0f;
@@ -326,12 +326,6 @@ void DirectorUi::DrawExportDialog() {
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
         Tooltip("Leaves out what the game draws over its picture: map, messages, ammo, crosshair, subtitles", {});
       }
-    }
-    if (video.passes) {
-      row();
-      ToggleField("Depth pass (DLSS)", &chosen.pass_depth);
-      row();
-      ToggleField("Clean plate pass", &chosen.pass_matte);
     }
     row();
     const std::string destination = chosen.folder.empty() ? VideosFolder() : chosen.folder;

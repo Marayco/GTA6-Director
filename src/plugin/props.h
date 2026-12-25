@@ -43,8 +43,8 @@ struct StandIn {
 };
 
 // What this owner (an actor's item) should have now, fastened to this ped (or to its stand-in, made when one of the
-// wants lies on the ground).
-void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants, const StandIn& stand_in);
+// wants lies on the ground). What is in a hand is `seen` or not, as the actor is: the game draws it by itself.
+void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants, const StandIn& stand_in, bool seen = true);
 // A stand-in of its own for `key` (below 0: never an owner's item), held where `at` says, not drawn and met by nothing:
 // what a climbing actor is fastened to (plugin/director.cpp KeepClimbs). Invalid until it is made. It is kept while it
 // is asked for each tick, as an owner's things are, and goes at the EndTick of a tick it was not.

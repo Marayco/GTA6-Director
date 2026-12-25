@@ -464,30 +464,21 @@ void AFailedVideoSaysWhatIsLeft() {
   CHECK_EQ(FailedVideoNote(false, 40, 600, why, "", true), "The video stopped at frame 40 of 600: " + why + ".");   // a queue's
 }
 
-void MultiPassOptionsAndPaths() {
+// A video has no layers: what would do nothing is refused, and said, not taken in.
+void NoSwitchWithoutAnEffect() {
   ExportSettings settings;
   std::string error;
-  CHECK(!settings.pass_depth && !settings.pass_matte);
-  CHECK(ApplyExportOption("depth", "on", &settings, &error) && settings.pass_depth);
-  CHECK(ApplyExportOption("matte", "on", &settings, &error) && settings.pass_matte);
-  CHECK(!ApplyExportOption("depth", "maybe", &settings, &error));
-  CHECK(settings.pass_depth);
-  ExportSettings back;
-  ReadExportSettings(ExportSettingsValue(settings), &back);
-  CHECK(back.pass_depth && back.pass_matte);
-  CHECK(ApplyExportOption("depth", "off", &settings, &error) && !settings.pass_depth);
-  CHECK(ApplyExportOption("matte", "off", &settings, &error) && !settings.pass_matte);
-  CHECK(ApplyExportOption("clean", "on", &settings, &error) && settings.pass_matte);
-  CHECK(ApplyExportOption("clean", "off", &settings, &error) && !settings.pass_matte);
-  CHECK_EQ(ExportPassPath("C:\\Videos\\Shot.mp4", false, "matte"), "C:\\Videos\\Shot_matte.mp4");
-  CHECK_EQ(ExportPassPath("C:\\Videos\\Shot.mp4", false, "depth"), "C:\\Videos\\Shot_depth.mp4");
-  CHECK_EQ(ExportPassPath("C:\\Videos\\Shot", true, "matte"), "C:\\Videos\\Shot\\matte");
-  CHECK_EQ(ExportPassPath("C:\\Videos\\Shot\\", true, "depth"), "C:\\Videos\\Shot\\depth");
-  ExportSettings plain;
-  ExportSettings with_matte;
-  with_matte.pass_matte = true;
-  CHECK(PlanExport(with_matte, Source()).estimate > PlanExport(plain, Source()).estimate);
-  // Upscaling a lower-res DLSS depth buffer to output resolution preserves flat values cleanly.
+  for (const char* key : {"layers", "depth", "matte", "clean"}) {
+    for (const char* value : {"on", "off", "all"}) {
+      error.clear();
+      CHECK(!ApplyExportOption(key, value, &settings, &error) && error.find("still") != std::string::npos);
+    }
+  }
+  CHECK(settings == ExportSettings());
+}
+
+void SmallerAndLarger() {
+  // Made larger, a flat picture stays flat.
   std::vector<uint8_t> small(2 * 2 * 3, 180);
   std::vector<uint8_t> up;
   ShrinkRgb(small.data(), 2, 2, 2, 4, 4, &up);
@@ -619,6 +610,7 @@ int main() {
   TheBestIsDrawnLargerAndKeepsEveryShade();
   TenBitsWidenedLoseNothing();
   ADeepFrameMadeSmaller();
-  MultiPassOptionsAndPaths();
+  NoSwitchWithoutAnEffect();
+  SmallerAndLarger();
   return test::Finish("export_settings_tests");
 }

@@ -118,6 +118,18 @@ struct Picture16 {
 bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, const std::vector<StillPart>& plan,
                     const std::vector<Picture16>& pictures, const Picture16& whole, Picture16* out);
 
+// One channel, rows top to bottom, no picture's curve: how much of a matte is there (0 to 1), or metres.
+struct Plane {
+  uint32_t width = 0, height = 0;
+  std::vector<float> value;
+};
+// Its value at a place in pixels (continuous: a pixel's middle is at +0.5), bilinear, the edges held.
+float PlaneAt(const Plane& plane, double x, double y);
+// The planes of a still's parts joined as JoinStillParts joins its pictures. `depth`: metres along each part's own axis,
+// made metres along the whole's and taken from one part at each place, never mixed.
+bool JoinStillPlanes(const FlyPose& pose, float fov, int parts, float overlap, const std::vector<StillPart>& plan,
+                     const std::vector<Plane>& planes, bool depth, Plane* out);
+
 // --- the grade, done to a finished picture ---
 
 // The Look page's grade done to `picture` as the editor's pass does it to the game's frames (core/grade.h

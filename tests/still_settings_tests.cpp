@@ -143,6 +143,50 @@ void KeptInTheSettingsFile() {
   CHECK(kept == settings);
 }
 
+// The layers beside a still: options, what is said of them, and what they do to the plan.
+void LayersBesideTheStill() {
+  StillSettings settings;
+  std::string error;
+  CHECK(!settings.layers.Any());
+  CHECK(ApplyStillOption("layers", "depth,matte", &settings, &error) && settings.layers.depth && settings.layers.matte);
+  CHECK(ApplyStillOption("depth-far", "120.5", &settings, &error));
+  CHECK_NEAR(settings.layers.far_metres, 120.5, 1e-4);
+  for (const char* wrong : {"0", "20000", "near", "", "10m"}) CHECK(!ApplyStillOption("depth-far", wrong, &settings, &error));
+  CHECK(!ApplyStillOption("layers", "shadow", &settings, &error) && Has(error, "depth,green,matte,clean"));
+  CHECK(ApplyStillOption("who", "3,7", &settings, &error) && settings.layers.who.size() == 2);
+  CHECK(!ApplyStillOption("who", "him", &settings, &error) && settings.layers.who.size() == 2);
+  // A preset leaves them, and they leave the preset what it is.
+  ApplyStillPreset(StillPreset::Quick, &settings);
+  StillPreset seen = StillPreset::Best;
+  CHECK(settings.layers.matte && StillPresetOf(settings, &seen) && seen == StillPreset::Quick);
+  // One frame's edge is a staircase: with a layer the picture is made of eight, as it is.
+  CHECK(Sampled(settings) && StillSamples(settings) == kLeastLayerSamples);
+  const StillPlan with = PlanStill(settings, 3840, 2160);
+  CHECK(with.samples == kLeastLayerSamples && with.width == 3840);
+  CHECK(Has(StillSummary(with), "with depth and matte"));
+  const auto seconds = [&](const char* layers, int parts, int samples) {
+    StillSettings one = settings;
+    std::string ignored;
+    ApplyStillOption("layers", layers, &one, &ignored);
+    one.parts = parts;
+    one.samples = samples;
+    return PlanStill(one, 3840, 2160).estimate;
+  };
+  CHECK(seconds("none", 2, 16) < seconds("depth", 2, 16));
+  CHECK(seconds("depth", 2, 16) < seconds("matte", 2, 16));
+  CHECK(seconds("matte", 2, 16) < seconds("green", 2, 16));
+  CHECK(seconds("all", 2, 16) < 120 && seconds("matte", 1, 8) < 15);
+  // Kept for the next still, but whom they cut out is this film's.
+  StillSettings back;
+  ReadStillSettings(StillSettingsValue(settings), &back);
+  CHECK(back.layers.depth && back.layers.matte && !back.layers.green && back.layers.who.empty());
+  CHECK_NEAR(back.layers.far_metres, 120.5, 1e-3);
+  json::Value theirs = StillSettingsValue(settings);
+  theirs.Set("who", json::Value::String("3,7"));
+  ReadStillSettings(theirs, &back);
+  CHECK(back.layers.who.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -156,5 +200,6 @@ int main() {
   ThePlanSaysWhatIsMade();
   OptionsByCommand();
   KeptInTheSettingsFile();
+  LayersBesideTheStill();
   return test::Finish("still_settings_tests");
 }
