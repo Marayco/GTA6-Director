@@ -21,6 +21,7 @@
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/poser.h"
+#include "plugin/switched_off.h"
 
 namespace gta6d::body_capture {
 namespace {
@@ -349,7 +350,7 @@ void Tick(double now, const std::vector<Seen>& people) {
   if (!g_on || g_off) return;
   if (g_zero < 0) {
     g_zero = now;
-    if (!g_allowed) g_why = "it is switched off";
+    if (!g_allowed || switched_off::Is(SwitchedPart::BodyCapture)) g_why = "it is switched off";
     else if (g_faulted) g_why = "it reached memory it could not read, and is off until the game starts again";
     else if (poser::HookIn(&g_why)) g_why.clear();
     g_off = !g_why.empty();
@@ -513,7 +514,7 @@ State Get() {
   std::lock_guard<std::mutex> lock(g_mutex);
   State state;
   state.on = g_on && !g_off;
-  state.allowed = g_allowed;
+  state.allowed = g_allowed && !switched_off::Is(SwitchedPart::BodyCapture);
   state.why = g_why;
   for (const auto& person : g_people) state.people += person->rig ? 1 : 0;
   state.tracks = g_on ? g_people.size() : g_tracks;

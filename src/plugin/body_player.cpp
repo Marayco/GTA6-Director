@@ -16,6 +16,7 @@
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/poser.h"
+#include "plugin/switched_off.h"
 
 namespace gta6d::body_player {
 namespace {
@@ -231,7 +232,7 @@ bool TakePlace(Person* person) {
 }  // namespace
 
 Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, std::string* why) {
-  if (!g_allowed) {
+  if (!Allowed()) {
     *why = "it is switched off";
     return Fit::No;
   }
@@ -390,6 +391,6 @@ void Measure(bool on) {
 }
 
 void Allow(bool on) { g_allowed = on; }
-bool Allowed() { return g_allowed; }
+bool Allowed() { return g_allowed && !switched_off::Is(SwitchedPart::BodyPlayback); }
 
 }  // namespace gta6d::body_player

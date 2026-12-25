@@ -15,6 +15,7 @@
 #include "plugin/game_window.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/switched_off.h"
 
 namespace gta6d::gamepad {
 namespace {
@@ -200,6 +201,10 @@ void Look(ULONGLONG now) {
 
 void Init(bool supported_build) {
   if (!supported_build) return;
+  if (switched_off::Is(SwitchedPart::PadHold)) {
+    Problem("holding the game's controls is switched off: a controller stays the game's");
+    return;
+  }
   g_can.store(game::CanHoldControls());
   if (!g_can.load()) Problem("this build of the game does not let its controls be held: a controller stays the game's");
 }

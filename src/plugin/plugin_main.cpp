@@ -62,6 +62,7 @@
 #include "plugin/script_tick.h"
 #include "ui/files.h"
 #include "plugin/spawn.h"
+#include "plugin/switched_off.h"
 #include "plugin/vise_entry.h"
 
 namespace {
@@ -259,6 +260,7 @@ DWORD WINAPI Worker(LPVOID) {
 
   const bool game = context.build != nullptr;
   if (game) {
+    switched_off::Load();
     const size_t bound = natives::Scan();
     log::Line("natives: %zu bound", bound);
     keys::Load();

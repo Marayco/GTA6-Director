@@ -57,6 +57,7 @@
 #include "plugin/native_cursor.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
+#include "plugin/switched_off.h"
 #include "ui/key_codes.h"
 #include "ui/record_badge.h"
 #include "ui/ui_style.h"
@@ -3119,7 +3120,7 @@ bool InstallHooks(std::string* error) {
     g_gone.store(true);
     return false;
   }
-  interface_layer::Start(calls.older_barrier);
+  if (!switched_off::Is(SwitchedPart::Hud)) interface_layer::Start(calls.older_barrier);
   g_hooked.store(true);
   return true;
 }

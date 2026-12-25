@@ -9,6 +9,7 @@
 #include "plugin/game.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/switched_off.h"
 
 namespace gta6d::studio_lights {
 namespace {
@@ -55,6 +56,8 @@ constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kE
                                id::kStillShadows, id::kIntensity};
 
 std::atomic<bool> g_allowed{true};
+// Without them for good: switched-off.txt has them.
+bool Off() { return switched_off::Is(SwitchedPart::StudioLights); }
 std::atomic<bool> g_half_cone{false};
 std::atomic<bool> g_width_up{false};
 std::atomic<bool> g_faulted{false};    // one of the calls did: none is made again while the plugin is there
@@ -78,7 +81,7 @@ uint64_t Missing() {
 class Game final : public StudioGame {
  public:
   bool Offers() override {
-    if (!g_allowed.load()) return false;
+    if (!g_allowed.load() || Off()) return false;
     const uint64_t missing = Missing();
     if (missing) log::Line("studio lights: not offered, the game has no native %016llx", static_cast<unsigned long long>(missing));
     return missing == 0;
@@ -253,7 +256,9 @@ bool Left(std::vector<int>* lights) {
   return g_rig.switched();
 }
 
-void TakeAway(const std::vector<int>& lights) { g_game.TakeAway(lights); }
+void TakeAway(const std::vector<int>& lights) {
+  if (!Off()) g_game.TakeAway(lights);
+}
 
 State Get() {
   State now;
@@ -261,7 +266,7 @@ State Get() {
     std::lock_guard<std::mutex> lock(g_mutex);
     now = g_state;
   }
-  now.offered = now.why.empty() && g_allowed.load() && !g_faulted.load() && Missing() == 0;
+  now.offered = now.why.empty() && g_allowed.load() && !Off() && !g_faulted.load() && Missing() == 0;
   return now;
 }
 

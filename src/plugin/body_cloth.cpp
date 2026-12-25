@@ -12,6 +12,7 @@
 #include "plugin/body_player.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/switched_off.h"
 
 namespace gta6d::body_cloth {
 namespace {
@@ -97,6 +98,10 @@ uintptr_t OnJob(uintptr_t job) {
 }  // namespace
 
 bool HookIn(std::string* why) {
+  if (switched_off::Is(SwitchedPart::BodyCloth)) {
+    *why = "it is switched off";
+    return false;
+  }
   if (g_hook.installed()) return true;
   if (g_checked == 0) {
     const game_image::Image& image = game_image::Get();
@@ -131,7 +136,7 @@ void Allow(bool on) { g_allowed = on; }
 State Get() {
   State state;
   state.in = g_hook.installed();
-  state.allowed = g_allowed;
+  state.allowed = g_allowed && !switched_off::Is(SwitchedPart::BodyCloth);
   state.faulted = g_faulted;
   state.jobs = g_jobs;
   state.unknown = g_unknown;
