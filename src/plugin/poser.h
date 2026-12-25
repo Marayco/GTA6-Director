@@ -45,6 +45,10 @@ bool Describe(const natives::Entity& ped, std::string* out, std::string* why);
 // with no names.
 bool Record(const natives::Entity& ped, const std::string& file, const std::vector<std::string>& names, std::string* why);
 
+// On the script thread: whether every pose of the game goes through the plugin, for recorded movement
+// (plugin/body_capture.h); the hook goes in when it is not in yet. False with the reason.
+bool HookIn(std::string* why);
+
 // Takes the hook out. False when it had to stay, and with it the plugin.
 bool Remove();
 

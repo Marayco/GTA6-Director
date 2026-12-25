@@ -464,6 +464,8 @@ int Male(const Entity& ped) {
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
+bool Limp(const Entity& ped) { return ped.valid() && Call(id::kIsPedRagdoll, Args().E(ped)).Bool(); }
+
 bool OnItsFeet(const Entity& ped) {
   return ped.valid() && !Jumping(ped) && !Call(id::kIsEntityInAir, Args().E(ped)).Bool() &&
          !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && Call(id::kIsPedOnFoot, Args().E(ped)).Bool();

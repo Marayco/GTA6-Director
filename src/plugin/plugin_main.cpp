@@ -28,7 +28,9 @@
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
 #include "plugin/director.h"
+#include "plugin/body_capture.h"
 #include "plugin/faces.h"
+#include "plugin/film_movement.h"
 #include "plugin/fly.h"
 #include "plugin/frame_order.h"
 #include "plugin/free_camera.h"
@@ -313,6 +315,9 @@ DWORD WINAPI Worker(LPVOID) {
   heat::Shutdown();
   Leaving("the film");
   director::Shutdown();
+  Leaving("the recorded movement");
+  body_capture::Shutdown();
+  film_movement::Shutdown();
   // The film's people and vehicles out while the notices' watch still answers the game (it reads the
   // picture through the editor's drawing and presses its keys through the game's input): a notice that came
   // up as the camera went back stood the scripts, and the cast stayed in the game (2026-12-16). What still

@@ -111,6 +111,7 @@
 #include "plugin/commands.h"
 #include "plugin/faces.h"
 #include "plugin/film_lut.h"
+#include "plugin/film_movement.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -3666,7 +3667,10 @@ class GtaHost : public ui::Host {
   bool QueueOneVideo(bool on, const std::string& name) override { return QueueOneVideoNow(on, name); }
   bool QueueCrossfade(int id, double seconds) override { return QueueCrossfadeNow(id, seconds); }
   void BeforeSaving() override { NoteTheFilmsLook(); }
-  void FilmSaved(const std::string& path, const std::string& before) override { KeepPreview(path, before); }
+  void FilmSaved(const std::string& path, const std::string& before) override {
+    KeepPreview(path, before);
+    film_movement::Saved(path, g_doc->film());
+  }
   ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
@@ -10768,6 +10772,7 @@ void EditorFrame(void* context) {
     tick_fault_told = true;
     g_ui->Notify("Director ran into an error. Save the film under a new name, then restart the game.", 2);
   }
+  for (std::string& text : film_movement::ToSay()) g_to_say.emplace_back(std::move(text), 2);
   for (const auto& [text, level] : g_to_say) g_ui->Notify(text, level);
   g_to_say.clear();
   if (!g_scene_notice.empty()) {
@@ -10800,6 +10805,7 @@ void EditorFrame(void* context) {
   input.connected = true;
   input.recording = args.recording;
   input.recording_seconds = args.recording_seconds;
+  input.recording_note = args.recording_note;
   input.recording_stop = args.recording_stop;
   input.link = args.recording ? (args.recording_stop.empty() ? std::string("Recording")
                                                               : "Recording: " + args.recording_stop + " ends it")
@@ -11410,7 +11416,9 @@ void KeepFilm() {
 // the writing of the kept one. Passed over in a frame the film is busy.
 void FilmFilesStep(float) {
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
-  if (!lock.owns_lock() || !g_doc || g_files_off || g_queue_runs.load()) return;   // the queue's scenes are not the person's film
+  if (!lock.owns_lock() || !g_doc || g_files_off) return;
+  film_movement::Follow(*g_doc);
+  if (g_queue_runs.load()) return;   // the queue's scenes are not the person's film
   CarryFilmLater();
   TrialStep();
   KeepFilm();
@@ -12753,7 +12761,7 @@ namespace {
 // A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
 // place as its mark.
 bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps,
-                        const std::vector<WalkClimb>& climbs, std::string* name, std::string* error) {
+                        const std::vector<WalkClimb>& climbs, const BodyUse& body, std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -12772,6 +12780,7 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, c
   take.take = keys;
   take.jumps = jumps;
   take.climbs = climbs;
+  take.body = body;
   if (!actor->marked) {
     Item* marked = g_doc->EditItem(item, kLabel, kGesture);
     for (int i = 0; i < 3; ++i) marked->position[i] = keys.front().place[static_cast<size_t>(i)];
@@ -12857,6 +12866,10 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
     OtherTrack track;
     track.vehicle = other.vehicle;
     track.key = static_cast<int>(index);   // GunOf's targets
+    if (!other.vehicle && played.movement.file) {
+      track.movement = played.movement.TrackOf(other.entity);
+      track.movement_from = first - played.movement.zero;
+    }
     float lift = 0;
     if (other.vehicle) {
       const VehicleKind* kind = nullptr;
@@ -12902,6 +12915,29 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
     out.push_back(std::move(track));
   }
   return out;
+}
+
+// How everyone moved in it (record::Played::movement), kept from now on under a name of its own.
+void BringMovement(const record::Played& played, Recording* recording) {
+  if (!played.movement.file) return;
+  recording->movement = film_movement::Keep(played.movement.file);
+  recording->movement_track = played.movement.own;
+  recording->movement_from = played.movement.zero;
+}
+
+// Of a recording whose bodies were not taken, or not to its end: said, the first once.
+void SayHowItMoved(const body_capture::Captured& movement) {
+  static bool said = false;
+  if (!movement.file && !std::exchange(said, true)) {
+    Say("Recordings keep where people went, and walk them again: the movement of their bodies could not be taken (" +
+            (movement.why.empty() ? std::string("nothing was seen of it") : movement.why) + ").", 0);
+  }
+  if (movement.file && movement.until >= 0) {
+    char text[200];
+    std::snprintf(text, sizeof(text), "The movement of the bodies was taken for the first %.0f seconds: there is no room for more. After that everyone is walked again.",
+                  movement.until);
+    Say(text, 2);
+  }
 }
 
 // The person's gun in a recording (record::Played::gun) as the recording's (core/gunplay.h GunSample): seconds
@@ -13102,6 +13138,7 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
   recording.others = OthersOf(played, first);
   recording.views = PlayerViewOf(played, first);
   recording.gun = GunOf(played, first);
+  BringMovement(played, &recording);
   RecordedDriver driver;
   driver.kit = PersonModel(played);
   if (picked && ActorItem(picked)) {
@@ -13151,6 +13188,7 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::
   recording.others = OthersOf(played, first);
   recording.views = PlayerViewOf(played, first);
   recording.gun = GunOf(played, first);
+  BringMovement(played, &recording);
   const Item* had = ActorItem(g_recorded_actor);
   // Never a C Actor (its clothes are its own): a new actor walks the recording.
   const int item = had && had->kit == model && !had->custom ? g_recorded_actor : 0;
@@ -13187,6 +13225,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
   if (!all) {
     without = recorded;
     without.car = std::move(cars);
+    without.movement.own = -1;   // it sat where the film has nothing to sit on
     StandWhileLeftOut(recorded.car, without.car, &without.body);
     // They sat in it all along: with nobody on foot there is nothing to hang what they saw and who was around on. Their
     // character stands where the vehicle was at first.
@@ -13201,7 +13240,8 @@ int AddTake(const record::Played& recorded, std::string* error) {
   }
   const record::Played& played = all ? recorded : without;
   // Said once the take is in the film.
-  const auto say_left_out = [&left_out] {
+  const auto say_left_out = [&left_out, &recorded] {
+    SayHowItMoved(recorded.movement);
     if (left_out.empty()) return;
     char text[160];
     std::snprintf(text, sizeof(text), "The recording is without a vehicle you were in: the director does not have it (model 0x%llX).",
@@ -13253,7 +13293,13 @@ int AddTake(const record::Played& recorded, std::string* error) {
       say_left_out();
       return actor;
     }
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), &question.name, error)) {
+    BodyUse body;
+    if (played.movement.file && played.movement.own >= 0 && !taken.empty()) {
+      body.file = film_movement::Keep(played.movement.file);
+      body.track = played.movement.own;
+      body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
+    }
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, &question.name, error)) {
       return 0;
     }
     question.asking = true;
@@ -13731,6 +13777,7 @@ bool SaveSceneCopy(const std::string& name, std::string* path, std::string* erro
   // The copy's LUT lies beside it, as a saved film's does.
   if (const std::string lut = ui::FindLut(g_doc->file_path(), film.look.lut); !lut.empty() && !ui::PutLut(lut, *path, &film.look.lut, error)) return false;
   if (!ui::WriteText(*path, FilmToText(film), error)) return false;
+  film_movement::Saved(*path, film);
   KeepPreview(*path, g_doc->file_path());
   g_copied_serial = g_doc->serial();
   g_copied_revision = g_doc->revision();

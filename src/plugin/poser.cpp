@@ -16,6 +16,7 @@
 #include <kinhook/core/types.hpp>
 #include <kinhook/hooks/hook_engine.hpp>
 
+#include "plugin/body_capture.h"
 #include "plugin/bones.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -168,6 +169,8 @@ uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c) {
     for (int i = 0; i < 2000 && !g_gone.load(std::memory_order_acquire); ++i) Sleep(1);
     result = reinterpret_cast<PoseFn>(g_target)(skeleton, a, b, c);
   } else {
+    // What it is about to be posed by: a frame of numbers, and where each bone's are in it (core/body_channels.h).
+    body_capture::AtThePose(skeleton, reinterpret_cast<const float*>(a), reinterpret_cast<const BoneChannels*>(b));
     result = g_hook.Original<PoseFn>()(skeleton, a, b, c);
     AfterThePose(skeleton);
   }
@@ -356,6 +359,12 @@ bool Tick(double frame) {
 }
 
 bool Any() { return !g_bodies.empty(); }
+
+bool HookIn(std::string* why) {
+  if (Ready(why)) return true;
+  if (g_checked < 0) *why = "it needs game build 1.0.2.1, with no other mod on its skeletons";
+  return false;
+}
 
 bool Stand(const natives::Entity& ped, PosedBody* body) {
   uintptr_t skeleton = 0;

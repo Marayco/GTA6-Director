@@ -134,6 +134,7 @@ int Male(const Entity& ped);
 // Whether a ped is in a jump (IS_PED_JUMPING, as Kerosene's player.cpp asks it), and the game's own jump for
 // one (TASK_JUMP, as its npc.cpp gives it): from where it stands, or on along where it goes.
 bool Jumping(const Entity& ped);
+bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnItsFeet(const Entity& ped);   // on foot on the ground: not in a jump, a fall or the game's ragdoll
 void Jump(const Entity& ped);
 // Climbing or vaulting (IS_PED_CLIMBING, IS_PED_VAULTING): over the whole of a climb onto a car's roof, never jumping

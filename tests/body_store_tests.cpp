@@ -183,6 +183,21 @@ void TestNothingIsLeftBehindOrLost() {
   CHECK(fs::exists(home / "Film movement" / "notes.txt") && !fs::exists(BodyPathIn(home / "Film movement", id)));
 }
 
+void TestSavingInTheBackground() {
+  const fs::path home = Fresh("later");
+  BodyStore store;
+  store.SetWorkFolder([&] { return home / "Movement"; });
+  std::vector<std::string> failed;
+  const auto fail = [&](const std::string& error) { failed.push_back(error); };
+  const std::string id = store.Keep(Made(1));   // still on its way to the disk as the film is saved
+  store.SaveBesideLater((home / "Film.gta6film").u8string(), {id}, fail);
+  store.WaitUntilDone();
+  CHECK(failed.empty() && fs::exists(BodyPathIn(home / "Film movement", id)));
+  store.SaveBesideLater((home / "Film.gta6film").u8string(), {id, "0123456789abcdef"}, fail);
+  store.WaitUntilDone();
+  CHECK(failed.size() == 1);
+}
+
 void TestNoFolderToWriteIn() {
   BodyStore store;
   store.SetWorkFolder([] { return fs::path(); });
@@ -227,6 +242,7 @@ int main() {
   TestDamagedFiles();
   TestARecordingIsKeptAndSaved();
   TestNothingIsLeftBehindOrLost();
+  TestSavingInTheBackground();
   TestNoFolderToWriteIn();
   TestTidy();
   std::error_code code;

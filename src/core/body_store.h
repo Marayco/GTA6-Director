@@ -50,6 +50,8 @@ class BodyStore {
   // goes to the movement folder instead of being lost. False when one could not be put there; the film can be saved
   // all the same, for the movement folder still has it.
   bool SaveBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error);
+  // The same on the store's thread, after all it was given before; `failed` is called there when it could not be done.
+  void SaveBesideLater(const std::string& film, const std::vector<std::string>& ids, std::function<void(const std::string&)> failed);
 
   // Removes files of the movement folder that nobody has written to for `days` and no film or carried film under `home`
   // names. A saved film has its own beside it.
@@ -66,6 +68,7 @@ class BodyStore {
     bool wanted = false;
   };
   void Do(std::function<void()> job);
+  bool PutBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error);
   void Run();
   void Load(const std::string& id, const std::filesystem::path& film);
   void Write(const std::string& id, std::shared_ptr<const BodyFile> file);

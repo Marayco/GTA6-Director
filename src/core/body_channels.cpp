@@ -150,6 +150,17 @@ void WriteChannels(float* frame, size_t frame_floats, const BoneChannels* channe
   }
 }
 
+uint64_t SumOfTurns(const float* frame, const BoneChannels* channels, size_t count) {
+  uint64_t sum = 1469598103934665603ull;
+  for (size_t i = 0; i < count; ++i) {
+    if (channels[i].turn & kSharedChannel) continue;
+    uint64_t halves[2];
+    std::memcpy(halves, frame + channels[i].turn, sizeof halves);
+    for (const uint64_t half : halves) sum = (sum ^ half) * 1099511628211ull;
+  }
+  return sum;
+}
+
 std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, int head) {
   std::vector<uint8_t> parts(count, kBodyLower);
   for (size_t i = 0; i < count; ++i) {
@@ -161,6 +172,18 @@ std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, in
     if (static_cast<int>(i) == spine) parts[i] = kBodyUpper;
   }
   return parts;
+}
+
+bool BoneWithin(const BodyBone* pose, const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[3]) {
+  if (bone < 0 || static_cast<size_t>(bone) >= count) return false;
+  const auto place = [&](int i) { return pose[i].place_is == BodyIs::Value ? pose[i].place : rest[i].place; };
+  std::memcpy(out, place(bone), 3 * sizeof(float));
+  for (int at = bone, on = parents[bone]; on >= 0 && on < at; at = on, on = parents[on]) {
+    float moved[3];
+    Rotate(pose[on].turn_is == BodyIs::Value ? pose[on].turn : rest[on].turn, out, moved);
+    for (int k = 0; k < 3; ++k) out[k] = place(on)[k] + moved[k];
+  }
+  return true;
 }
 
 std::vector<int> MatchGroups(const BodyLayout& recorded, const BodyLayout& now) {
@@ -192,6 +215,7 @@ PoseApart Compare(const BodyBone* a, const BodyBone* b, const RestBone* rest, co
     if ((skip && skip[i]) || a[i].turn_is == BodyIs::Live || b[i].turn_is == BodyIs::Live) continue;
     ++apart.compared;
     const float degrees = DegreesApart(a[i].turn_is == BodyIs::Value ? a[i].turn : rest[i].turn, b[i].turn_is == BodyIs::Value ? b[i].turn : rest[i].turn);
+    apart.degrees_in_all += degrees;
     if (degrees > apart.degrees) {
       apart.degrees = degrees;
       apart.turned = static_cast<int>(i);

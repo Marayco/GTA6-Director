@@ -8,14 +8,14 @@
 namespace gta6d::ui {
 
 void DrawRecordBadge(const Fonts& fonts, float width, float height, float scale, double seconds,
-                     const std::string& stop_key) {
+                     const std::string& stop_key, const std::string& note) {
   if (width <= 0 || height <= 0) return;
   const float margin = std::round(18.0f * scale);
-  DrawRecordBadgeAt(ImGui::GetForegroundDrawList(), fonts, width - margin, margin, scale, seconds, stop_key);
+  DrawRecordBadgeAt(ImGui::GetForegroundDrawList(), fonts, width - margin, margin, scale, seconds, stop_key, note);
 }
 
 ImVec2 DrawRecordBadgeAt(ImDrawList* list, const Fonts& fonts, float right, float top, float scale, double seconds,
-                         const std::string& stop_key) {
+                         const std::string& stop_key, const std::string& note) {
   ImFont* font = fonts.title ? fonts.title : fonts.body;
   if (!font || !list) return ImVec2(0, 0);
   const auto px = [scale](float units) { return std::round(units * scale); };
@@ -42,6 +42,12 @@ ImVec2 DrawRecordBadgeAt(ImDrawList* list, const Fonts& fonts, float right, floa
   const ImVec2 min(std::round(right - w), std::round(top));
   const ImVec2 max(min.x + w, min.y + h);
 
+  if (!note.empty()) {
+    const float note_w = small->CalcTextSizeA(small->FontSize, 10000.0f, 0.0f, note.c_str()).x, note_h = small->FontSize + px(10);
+    const ImVec2 to(max.x, max.y + px(6) + note_h), from(std::round(to.x - note_w - pad * 2), to.y - note_h);
+    list->AddRectFilled(from, to, Hex(0x141414, 215), note_h * 0.5f);
+    list->AddText(small, small->FontSize, ImVec2(from.x + pad, std::round(from.y + (note_h - small->FontSize) * 0.5f)), color::kText, note.c_str());
+  }
   list->AddRectFilled(ImVec2(min.x + px(1), min.y + px(2)), ImVec2(max.x + px(1), max.y + px(2)), Hex(0x000000, 90),
                       h * 0.5f);
   list->AddRectFilled(min, max, Hex(0x141414, 215), h * 0.5f);

@@ -194,6 +194,26 @@ void TestHowFarTwoPosesAreApart() {
   CHECK(Compare(a.data(), b.data(), rig.rest, rig.parents, 4, nullptr).compared == 3);
 }
 
+void TestAWrittenFrameIsKnownAgain() {
+  Rig rig;
+  const uint64_t before = SumOfTurns(rig.frame, rig.channels, 4);
+  rig.frame[48] = 0.25f;   // a shared one says nothing
+  rig.frame[4] = 0.25f;    // nor does a place
+  CHECK(SumOfTurns(rig.frame, rig.channels, 4) == before);
+  rig.frame[13] = 0.25f;
+  CHECK(SumOfTurns(rig.frame, rig.channels, 4) != before);
+}
+
+void TestABonesPlaceWithinTheBody() {
+  Rig rig;
+  std::vector<BodyBone> pose(4);
+  float at[3] = {};
+  CHECK(BoneWithin(pose.data(), rig.rest, rig.parents, 4, 3, at) && std::fabs(at[0] - 3) < 1e-6f && at[1] == 0 && at[2] == 0);
+  pose[1] = Turned(90);   // the way it turns takes x to -z
+  CHECK(BoneWithin(pose.data(), rig.rest, rig.parents, 4, 3, at) && std::fabs(at[0] - 1) < 1e-6f && std::fabs(at[2] + 2) < 1e-6f);
+  CHECK(!BoneWithin(pose.data(), rig.rest, rig.parents, 4, -1, at) && !BoneWithin(pose.data(), rig.rest, rig.parents, 4, 4, at));
+}
+
 }  // namespace
 
 int main() {
@@ -204,5 +224,7 @@ int main() {
   TestThePartsOfABody();
   TestGroupsAreFoundAgain();
   TestHowFarTwoPosesAreApart();
+  TestABonesPlaceWithinTheBody();
+  TestAWrittenFrameIsKnownAgain();
   return test::Finish("body_channels_tests");
 }

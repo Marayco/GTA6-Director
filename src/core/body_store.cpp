@@ -257,11 +257,24 @@ BodyStore::State BodyStore::StateOf(const std::string& id, std::string* why) con
 }
 
 bool BodyStore::SaveBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error) {
+  if (!ids.empty()) WaitUntilDone();   // a recording that was just made is on its way to the disk
+  return PutBeside(film, ids, error);
+}
+
+void BodyStore::SaveBesideLater(const std::string& film, const std::vector<std::string>& ids, std::function<void(const std::string&)> failed) {
+  Do([this, film, ids, failed = std::move(failed)] {
+    std::string error;
+    if (PutBeside(film, ids, &error)) return;
+    Say("movement: " + error);
+    if (failed) failed(error);
+  });
+}
+
+bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error) {
   const fs::path beside = MovementBeside(fs::u8path(film));
   std::error_code code;
   const bool had = fs::is_directory(beside, code);
   if (ids.empty() && !had) return true;
-  if (!ids.empty()) WaitUntilDone();   // a recording that was just made is on its way to the disk
   const fs::path work = Work();
   int failed = 0;
   std::string why;

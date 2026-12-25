@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <utility>
 
@@ -45,11 +46,13 @@ uint64_t g_looks = 0;   // ticks the others were followed in: the game's lists a
 // around the character are read for new ones: a vehicle with someone at its wheel (a parked one stays as the
 // world has it), a person on foot (one in a vehicle is its driver or a passenger); never the person's own
 // character or vehicle, nor one of the director's. Then each one followed that the game still has is read.
-void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now) {
+// `people`: the ones on foot are added to it, as the movement's capture wants them.
+void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now, std::vector<body_capture::Seen>* people) {
   struct Followed {
     natives::Entity entity;
     bool vehicle = false;
     float feet_below = actors::kMiddleOverFeet;
+    uint64_t model = 0;
   };
   std::vector<Followed> followed;   // in the order of g_played.others
   bool look = false;
@@ -57,7 +60,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     look = g_looks++ % 5 == 0;
-    for (const Other& other : g_played.others) followed.push_back({other.entity, other.vehicle, other.feet_below});
+    for (const Other& other : g_played.others) followed.push_back({other.entity, other.vehicle, other.feet_below, other.model});
   }
   std::vector<Other> found;
   float me[3] = {};
@@ -104,11 +107,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
           const float up = game::MiddleOverFeet(entity);
           other.feet_below = up > 0 ? up : actors::kMiddleOverFeet;
         }
-        followed.push_back({entity, vehicles, other.feet_below});
+        followed.push_back({entity, vehicles, other.feet_below, other.model});
         found.push_back(std::move(other));
       }
     }
   }
+  float own_at[3] = {};
+  const float* own_place = game::Where(player, own_at, nullptr) ? own_at : nullptr;
   std::vector<std::pair<size_t, OtherSample>> read;
   for (size_t i = 0; i < followed.size(); ++i) {
     const natives::Entity& entity = followed[i].entity;
@@ -128,6 +133,16 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       sample.seated = game::VehicleOf(entity).valid();
       sample.jumping = !sample.seated && game::Jumping(entity);
       sample.dead = game::Down(entity);
+      body_capture::Seen seen;
+      seen.ped = entity;
+      std::memcpy(seen.place, at, sizeof seen.place);
+      seen.heading = heading;
+      seen.seated = sample.seated;
+      seen.limp = !sample.seated && game::Limp(entity);
+      seen.distance = own_place ? std::hypot(at[0] - own_place[0], at[1] - own_place[1], at[2] - own_place[2]) : 0.0f;
+      seen.feet_below = followed[i].feet_below;
+      seen.model = followed[i].model;
+      people->push_back(seen);
     }
     read.emplace_back(i, sample);
   }
@@ -289,7 +304,21 @@ void Step(float) {
     log::Line("record: a shot %.2f s in, weapon 0x%08X, aimed at %s, the line met %s", shot_at, gun.weapon,
               gun.target.valid() ? "someone" : "nobody", gun.has_at ? "the world" : "nothing");
   }
-  if (player.valid()) FollowOthers(player, car.car, now);
+  std::vector<body_capture::Seen> people;
+  if (body_read) {
+    body_capture::Seen own;
+    own.ped = player;
+    own.own = true;
+    std::memcpy(own.place, place, sizeof own.place);
+    own.heading = body.heading;
+    own.seated = car.car.valid();
+    own.limp = !own.seated && game::Limp(player);
+    own.feet_below = g_feet_below;
+    own.model = person_model;
+    people.push_back(own);
+  }
+  if (player.valid()) FollowOthers(player, car.car, now, &people);
+  body_capture::Tick(now, people);
 }
 
 }  // namespace
@@ -297,6 +326,7 @@ void Step(float) {
 void Init() { script_tick::AddFrame(&Step, "record"); }
 
 void Begin() {
+  body_capture::Begin();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played = Played{};
   g_played.began = Seconds();
@@ -307,9 +337,14 @@ void Begin() {
 }
 
 Played End() {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_on) g_played.seconds = Seconds() - g_played.began;
+    g_on = false;
+  }
+  body_capture::Captured movement = body_capture::End();
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_on) g_played.seconds = Seconds() - g_played.began;
-  g_on = false;
+  g_played.movement = std::move(movement);
   script_tick::Post([] { if (!g_on.load()) Protect({}); });
   return std::exchange(g_played, Played{});
 }

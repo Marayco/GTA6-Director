@@ -116,6 +116,7 @@ struct FrameArgs {
   // plays, listens to nothing and changes nothing until the take ends.
   bool recording = false;
   double recording_seconds = 0;
+  std::string recording_note;
   std::string recording_stop;   // the key that ends it
 };
 // A fault inside the editor (an access violation: a bug of its own) is caught below the director's

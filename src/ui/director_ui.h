@@ -992,6 +992,7 @@ struct FrameInput {
   // hears no key and no click then (the host gives it none), and the picture is the game's as the person plays it.
   bool recording = false;
   double recording_seconds = 0;        // since the take began
+  std::string recording_note;          // a line under its timer; empty: none
   std::string recording_stop;          // the key that ends it ("F6"), empty for none
 };
 

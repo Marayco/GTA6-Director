@@ -58,9 +58,16 @@ struct BodyShares {
 void WriteChannels(float* frame, size_t frame_floats, const BoneChannels* channels, const RestBone* rest, const BodyBone* pose,
                    const uint8_t* parts, size_t count, const BodyShares& shares, WrittenChannels* told);
 
+// A number out of the turns in a frame that are the bones' own to write: a frame that gives the number it gave after it was
+// written is written already.
+uint64_t SumOfTurns(const float* frame, const BoneChannels* channels, size_t count);
+
 // The part each bone is of: `parents` as for Compare; what hangs on `spine` is the upper body, what hangs on `head` the
 // face. Either below 0: not known, and none is of that part.
 std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, int head);
+
+// Where a bone of a pose is within the body, along the bones it hangs on. False for a bone that is none.
+bool BoneWithin(const BodyBone* pose, const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[3]);
 
 // Finds the groups of a recorded layout among those a skeleton has now: for each of `now`, where its bones begin in the
 // recording, or -1. By key and number of bones, each once; the body itself (the first group) by its number of bones alone
@@ -74,6 +81,7 @@ struct PoseApart {
   float centimetres = 0;   // the largest distance between two places within the body
   int moved = -1;
   int compared = 0;
+  double degrees_in_all = 0;   // over all of them
 };
 // `parents`: for each bone the one it hangs on, itself counted before its children, or -1.
 PoseApart Compare(const BodyBone* a, const BodyBone* b, const RestBone* rest, const int16_t* parents, size_t count, const uint8_t* skip = nullptr);

@@ -205,7 +205,7 @@ void DirectorUi::DrawRecordingInPicture(ImDrawList* list) {
                 ImVec2(monitor_.right() - edge * 0.5f, monitor_.bottom() - edge * 0.5f), color::kRecord, 0.0f, 0, edge);
   const float right = monitor_.right() - px(12);
   const float top = monitor_.y + px(12);
-  const ImVec2 size = DrawRecordBadgeAt(list, fonts_, right, top, s_, in_->recording_seconds, in_->recording_stop);
+  const ImVec2 size = DrawRecordBadgeAt(list, fonts_, right, top, s_, in_->recording_seconds, in_->recording_stop, in_->recording_note);
   boxes_["recording:badge"] = Rect{right - size.x, top, size.x, size.y};
 }
 

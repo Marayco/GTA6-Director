@@ -37,6 +37,7 @@
 #include "core/ui_layout.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "plugin/body_capture.h"
 #include "plugin/commands.h"
 #include "plugin/depth_blur.h"
 #include "plugin/flare_lights.h"
@@ -2723,6 +2724,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.recording = taking;
   if (taking) {
     args.recording_seconds = record::Get().elapsed;
+    args.recording_note = body_capture::Note();
     args.recording_stop = StopKey();
   }
   args.picture_aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 16.0f / 9.0f;
@@ -2731,7 +2733,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.ram_preview = r.texture_heap ? RamPreviewId(r) : nullptr;
   if (taking && !shown) {
     // The take's timer and the key that ends it, over the game's frame.
-    ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop);
+    ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop,
+                        args.recording_note);
   } else if (const uint32_t fault = director::Frame(r.fonts, args)) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
     EditorFaulted(fault);

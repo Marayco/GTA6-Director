@@ -12,6 +12,7 @@
 
 #include "core/film.h"
 #include "core/walk_plan.h"
+#include "plugin/body_capture.h"
 #include "plugin/game.h"
 #include "plugin/natives.h"
 
@@ -92,6 +93,8 @@ struct Played {
   std::vector<Other> others;
   // The gun, each tick on foot (GunTick).
   std::vector<GunTick> gun;
+  // How the bodies of the person's character and of the people around moved (plugin/body_capture.h).
+  body_capture::Captured movement;
 };
 
 // Adds the recorder's step to the script tick. Before script_tick::Install.
