@@ -3502,6 +3502,7 @@ class GtaHost : public ui::Host {
           world->clock_runs = g_clock_runs ? 1 : 0;
           if (!g_clock_runs && g_hour_before < 0) world->hour = Get(Knob::WorldHour);   // the hour it stands at
         });
+        if (g_doc) g_hour_of_film = g_doc->film().world.hour;   // the clock is there already
         return;
       case Knob::WorldWeather: {
         const int kind = static_cast<int>(std::lround(value));
@@ -11450,16 +11451,17 @@ bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings&
 // What the director has of its own, beside the film: a scene without a word about it is made with what was there when
 // the queue began, and the person has it back afterwards.
 struct OwnSession {
-  float hour = 0, wetness = 0;
+  float hour = 0, hour_before = -1, wetness = 0;
   bool clock_runs = true, people_held = false, parked_cleared = false;
   int weather = -1;
   Grade grade;
 };
 OwnSession SessionNow() {
-  return {PlainHour(), g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
+  return {PlainHour(), g_hour_before, g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
 }
 void SessionBack(const OwnSession& own) {
   g_hour_wish = own.hour;
+  g_hour_before = own.hour_before;
   g_wetness = own.wetness;
   g_clock_runs = own.clock_runs;
   g_weather = own.weather;
@@ -11721,6 +11723,7 @@ void FilmBackLocked() {
   g_aside.doc.reset();
   SessionBack(g_aside.own);
   g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
+  g_hour_of_film = g_doc->film().world.hour;
   g_placed_time = -1;
   Apply(false);
   if (g_aside.camera.kept && fly::Get().flying) {
