@@ -239,6 +239,19 @@ class OnlyToTheBin final : public IFileOperationProgressSink {
   IFACEMETHODIMP ResumeTimer() override { return S_OK; }
 };
 
+// Whether the person has Windows delete for good on that drive: "Don't move files to the Recycle Bin". Windows does not say so
+// when it is asked for each file.
+bool BinIsOff(const std::string& path) {
+  wchar_t drive[MAX_PATH] = L"", volume[64] = L"";   // as \\?\Volume{...}\ , whose number the setting has
+  if (!GetVolumePathNameW(WideText(path).c_str(), drive, MAX_PATH) || !GetVolumeNameForVolumeMountPointW(drive, volume, 64)) return false;
+  const std::wstring name = volume;
+  const size_t from = name.find(L'{');
+  if (from == std::wstring::npos) return false;
+  const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + name.substr(from, name.find(L'}') + 1 - from);
+  DWORD off = 0, bytes = sizeof(off);
+  return RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"NukeOnDelete", RRF_RT_REG_DWORD, nullptr, &off, &bytes) == ERROR_SUCCESS && off != 0;
+}
+
 HRESULT Recycle(const std::vector<std::string>& paths, OnlyToTheBin* sink) {
   IFileOperation* operation = nullptr;
   HRESULT result = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation));
@@ -261,6 +274,10 @@ HRESULT Recycle(const std::vector<std::string>& paths, OnlyToTheBin* sink) {
 }  // namespace
 
 bool ToRecycleBin(const std::vector<std::string>& paths, std::string* error) {
+  if (!paths.empty() && BinIsOff(paths[0])) {
+    *error = "the recycle bin is switched off for that drive in Windows";
+    return false;
+  }
   if (const HRESULT started = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); FAILED(started)) {
     *error = WindowsMessage(static_cast<uint32_t>(started));
     return false;

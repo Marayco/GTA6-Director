@@ -370,7 +370,7 @@ if ($wantUi) {
   $exe = Join-Path $dirs.outUi 'gta6-ui-lab.exe'
   # tests\editor_pointer_tests.py skips a lab older than any file of src\ui, src\core or
   # tools\ui-lab, so the lab is linked again whenever one of them is newer than it.
-  Add-Made 'link gta6-ui-lab.exe' $exe "link /nologo $objList `"$assetsRes`" kernel32.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib imm32.lib shell32.lib uuid.lib /OUT:`"$exe`"" ($inputs + @($assetsRes)) `
+  Add-Made 'link gta6-ui-lab.exe' $exe "link /nologo $objList `"$assetsRes`" kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib imm32.lib shell32.lib uuid.lib /OUT:`"$exe`"" ($inputs + @($assetsRes)) `
     @((Join-Path $root 'src\ui'), (Join-Path $root 'src\core'), (Join-Path $root 'tools\ui-lab'))
 }
 
