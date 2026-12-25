@@ -254,9 +254,8 @@ void DirectorUi::DrawStillDialog() {
       row();
       uint32_t shown_lit = 0, off = 0;
       for (size_t i = 0; i < std::size(kLayers); ++i) {
-        const bool closed = no_depth && kLayers[i] != Layer::Clean;
-        if (layers.Has(kLayers[i]) && !closed) shown_lit |= 1u << i;
-        if (closed) off |= 1u << i;
+        if (layers.Has(kLayers[i])) shown_lit |= 1u << i;
+        if (no_depth && kLayers[i] != Layer::Clean) off |= 1u << i;
       }
       const int layer = SeveralField("Layers", kStillLayers, static_cast<int>(std::size(kStillLayers)), shown_lit, off,
                                      "Depth, green screen and matte: " + still.no_depth);
