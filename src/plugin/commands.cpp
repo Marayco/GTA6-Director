@@ -2116,13 +2116,13 @@ std::string RayCommand(const Tokens& t) {
   if (!ParseFloats(t, 1, v, 6)) return protocol::Error(usage);
   if (t.size() == 8 && !ParseNumber(t[7], &what)) return protocol::Error(usage);
   bool found = false, wet = false;
-  float hit[3] = {};
+  float hit[3] = {}, normal[3] = {};
   float surface = 0;
   uint64_t entity[2] = {};
   std::string error;
   if (!script_tick::Run(
           [&] {
-            found = game::Probe(v, v + 3, hit, natives::Entity{}, static_cast<int>(what), entity);
+            found = game::Probe(v, v + 3, hit, natives::Entity{}, static_cast<int>(what), entity, normal);
             const float* end = found ? hit : v + 3;
             wet = game::Water(end, end[1], &surface);
           },
@@ -2133,6 +2133,7 @@ std::string RayCommand(const Tokens& t) {
   reply.Bool("ok", true)
       .Bool("hit", found)
       .Raw("at", Floats(hit, 3))
+      .Raw("normal", Floats(normal, 3))
       .Str("entity_a", kinhook::HexAddress(entity[0]))
       .Str("entity_b", kinhook::HexAddress(entity[1]));
   // The water's surface over where the line ended (the game's lines go through it).
@@ -2175,7 +2176,7 @@ std::string AroundCommand(const Tokens& t) {
 
 // limbs [<actor>]: the limbs of the film's actor, or of all of the shot's, that go through something at the playhead
 // (core/seat_fit.h): which, into what, how many centimetres it has to go to be out, and where. A limb that only touches or
-// rests on a thing is none. `film fit` puts one right.
+// rests on a thing is none. `no_collision` names a prop under it that nothing can be found of. `film fit` puts one right.
 std::string LimbsCommand(const Tokens& t) {
   const std::string usage = "usage: limbs [<actor>]: the limbs that go through something, with their depth in centimetres";
   uint64_t only = 0;
@@ -2184,8 +2185,8 @@ std::string LimbsCommand(const Tokens& t) {
   std::string list = "[";
   for (int actor : actors) {
     std::vector<director::LimbSeen> limbs;
-    std::string error;
-    const bool looked = director::LimbsBy(actor, &limbs, &error);
+    std::string unseen, error;
+    const bool looked = director::LimbsBy(actor, &limbs, &unseen, &error);
     if (!looked && t.size() == 2) return protocol::Error(error);
     std::string through = "[";
     for (const director::LimbSeen& one : limbs) {
@@ -2196,6 +2197,7 @@ std::string LimbsCommand(const Tokens& t) {
     Reply who;
     who.U64("actor", static_cast<uint64_t>(actor)).Bool("looked", looked);
     if (!looked) who.Str("why", error);
+    if (!unseen.empty()) who.Str("no_collision", unseen);
     list += who.Raw("through", through + "]").Done();
   }
   return Reply().Bool("ok", true).Raw("actors", list + "]").Done();

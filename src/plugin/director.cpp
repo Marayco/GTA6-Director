@@ -8772,15 +8772,16 @@ std::string ThingName(const LimbIn& limb, const std::map<uint64_t, natives::Enti
   return ThingName(limb.into, met, stands ? "the ground" : "the scenery");
 }
 
-// A prop of the film at the hips that no line can meet, by its name; empty for none.
-std::string PropWithoutCollision(const PosedBody& body, const std::map<uint64_t, natives::Entity>& met) {
+// A prop of the film within `beside` of the hips that no line can meet, by its name; empty for none. `free`: how far down from
+// the hips nothing was met.
+std::string PropWithoutCollision(const PosedBody& body, const std::map<uint64_t, natives::Entity>& met, float beside = 0.2f, float free = 2) {
   const float* hips = body.joints.front().at;
   const float down[3] = {0, -1, 0};
   for (const Item& item : g_doc->shot().items) {
     PropBox box;
     if (item.kind != ItemKind::Prop || item.hidden || !scene_props::BoxOf(ModelKey(item.kit), &box)) continue;
-    const float away = PropHit(box, item.position, item.heading, item.tilt, hips, down, 0.2f);
-    if (away < 0 || away > 1) continue;
+    const float away = PropHit(box, item.position, item.heading, item.tilt, hips, down, beside);
+    if (away < 0 || away > std::min(1.0f, free - 0.05f)) continue;
     if (std::none_of(met.begin(), met.end(), [&](const auto& one) { return scene_props::ItemOf(one.second) == item.id; })) return item.name;
   }
   return {};
@@ -15880,8 +15881,12 @@ bool FitBy(int actor, const std::string& limb, uint64_t* fit, std::string* error
     *error = "the film has no actor " + std::to_string(actor);
     return false;
   }
-  std::string name = limb;
-  if (!name.empty()) name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  std::string name;
+  for (char c : limb) name += static_cast<char>(name.empty() ? std::toupper(static_cast<unsigned char>(c)) : std::tolower(static_cast<unsigned char>(c)));
+  if (!name.empty() && !IsLimb(name)) {
+    *error = "no limb is called \"" + limb + "\": right shin, left hand, body, as `limbs` names them";
+    return false;
+  }
   *fit = BeginFit(actor, name, 0);
   return true;
 }
@@ -15909,7 +15914,7 @@ std::vector<int> ActorsInShot() {
   return actors;
 }
 
-bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* error) {
+bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* unseen, std::string* error) {
   uint64_t ped = 0;
   {
     FilmLock lock(g_mutex);
@@ -15927,11 +15932,20 @@ bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* error) {
   FitLines lines;
   std::vector<LimbIn> limbs;
   bool there = false, done = false;
+  float free = 2;   // metres under the hips without a thing
   while (!done) {
     const auto look = [&] {
       actors::Actor actor;
       if (!there) there = actors::Find(ped, &actor) && actor.there && poser::Stand(actor.ped, &body);
-      done = !there || lines.Turn([&](const RayFn& ray) { limbs = LimbsThrough(body, ray); });
+      done = !there || lines.Turn([&](const RayFn& ray) {
+        limbs = LimbsThrough(body, ray);
+        const float* hips = body.joints.front().at;
+        for (const auto& [x, z] : {std::pair{0.0f, 0.0f}, {0.2f, 0.0f}, {-0.2f, 0.0f}, {0.0f, 0.2f}, {0.0f, -0.2f}}) {
+          const float from[3] = {hips[0] + x, hips[1], hips[2] + z}, to[3] = {from[0], from[1] - 1.2f, from[2]};
+          const RayHit under = ray(from, to);
+          if (under.hit && x == 0 && z == 0) free = hips[1] - under.point[1];
+        }
+      });
     };
     if (!script_tick::Run(look, 3000, error)) return false;
   }
@@ -15940,11 +15954,22 @@ bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* error) {
     return false;
   }
   std::vector<std::string> into(limbs.size());
+  // The game's scripts do not wait for the film's lock longer than a tick does.
+  bool named = false;
   const auto name = [&] {
-    FilmLock lock(g_mutex);
+    const std::unique_lock<std::mutex> lock = LockWithin(g_mutex, kFilmLockWait);
+    if (!lock.owns_lock()) return;
+    named = true;
     for (size_t i = 0; g_doc && i < limbs.size(); ++i) into[i] = ThingName(limbs[i], lines.met);
+    if (g_doc) *unseen = PropWithoutCollision(body, lines.met, 0, free);
   };
-  if (!script_tick::Run(name, 3000, error)) return false;
+  for (int tries = 0; !named; ++tries) {
+    if (tries == 200) {
+      *error = "the film is in use: ask again in a moment";
+      return false;
+    }
+    if (!script_tick::Run(name, 3000, error)) return false;
+  }
   for (size_t i = 0; i < limbs.size(); ++i) {
     LimbSeen one;
     one.limb = limbs[i].name;

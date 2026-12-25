@@ -310,13 +310,14 @@ bool JointsBy(int actor, PosedBody* body, std::string* error);
 // through ("right shin"). Begun here; FitAnswer says so once it is done, with what the editor says of it.
 bool FitBy(int actor, const std::string& limb, uint64_t* fit, std::string* error);
 bool FitAnswer(uint64_t fit, std::string* said, bool* good);
-// The limbs of an actor that go through something now. Waits for the game's lines, a few a tick.
+// The limbs of an actor that go through something now, and in `unseen` a prop under it without collision, which no line can
+// find (empty: none). Waits for the game's lines, a few a tick.
 struct LimbSeen {
   std::string limb, into;
   float depth = 0;   // metres
   float at[3] = {};
 };
-bool LimbsBy(int actor, std::vector<LimbSeen>* limbs, std::string* error);
+bool LimbsBy(int actor, std::vector<LimbSeen>* limbs, std::string* unseen, std::string* error);
 std::vector<int> ActorsInShot();
 // A prop in an actor's hand (core/hand_props.h; an empty key: nothing), and cash on the floor around it.
 bool HoldBy(int actor, bool left, const std::string& key, std::string* error);
