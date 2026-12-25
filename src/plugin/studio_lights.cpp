@@ -21,6 +21,7 @@ namespace id {
 constexpr uint64_t kSwitchOn = 0x8A1A5522F534D835ull;        // (); on some frames later
 constexpr uint64_t kSwitchOff = 0x901C13EBF2873B42ull;       // ()
 constexpr uint64_t kAreOn = 0xF43518F1377A2AB1ull;           // () -> bool
+constexpr uint64_t kPauseGame = 0xD74E21B50513F772ull;       // (bool)
 constexpr uint64_t kEnableFor = 0xC69645F312B47851ull;       // (ped)
 constexpr uint64_t kDisableFor = 0xE9017602FFA7F6F6ull;      // (ped)
 constexpr uint64_t kPresetCount = 0x93E605BB2CA1AE3Full;     // () -> int
@@ -49,13 +50,18 @@ constexpr uint64_t kStillShadows = 0xFD87F42BFDE69021ull;    // (light, bool)
 constexpr uint64_t kIntensity = 0x30C8ED8D2018A988ull;       // (light, float)
 }  // namespace id
 
-constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kEnableFor, id::kDisableFor, id::kPresetCount,
+constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kPauseGame, id::kEnableFor, id::kDisableFor, id::kPresetCount,
                                id::kPresetTitle, id::kPresetMost, id::kPresetCurve, id::kPresetByArea, id::kEasing, id::kAdd,
                                id::kRemove, id::kPreset, id::kVisible, id::kPosition, id::kDirection, id::kTangent, id::kInner,
                                id::kOuter, id::kWidth, id::kHeight, id::kColour, id::kReach, id::kMovingShadows,
                                id::kStillShadows, id::kIntensity};
 
 std::atomic<bool> g_allowed{true};
+// The game pauses itself once as the lights come on, as its photo mode wants it, and takes that back only when they go off.
+// Its scripts stand in that pause, the plugin's among them, so OnFrame ends it from the thread that draws. Looked for until
+// the scripts have run this often with the lights on: the pause comes a moment after them.
+constexpr int kRunsAfterThePause = 10;
+std::atomic<int> g_pause_comes{0};
 // Without them for good: switched-off.txt has them.
 bool Off() { return switched_off::Is(SwitchedPart::StudioLights); }
 std::atomic<bool> g_half_cone{false};
@@ -89,14 +95,18 @@ class Game final : public StudioGame {
   bool Faulted() override { return g_faulted.load(); }
   void SwitchOn() override {
     log::Line("studio lights: switched on");
+    g_pause_comes.store(kRunsAfterThePause);
     Ask(id::kSwitchOn);
   }
   bool On() override {
     const natives::Result on = Ask(id::kAreOn);
-    return on.ok && on.Bool();
+    if (!on.ok || !on.Bool()) return false;
+    if (g_pause_comes.load() > 0) --g_pause_comes;
+    return true;
   }
   void SwitchOff() override {
     Ask(id::kSwitchOff);
+    g_pause_comes.store(0);
     log::Line("studio lights: switched off");
   }
   bool ForThePlayer(bool on) override {
@@ -244,6 +254,12 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
   std::vector<int> shine = g_rig.Step(&g_game, lights, seconds);
   Tell();
   return shine;
+}
+
+void OnFrame() {
+  if (g_pause_comes.load(std::memory_order_relaxed) <= 0) return;
+  const natives::Result on = Call(id::kAreOn);
+  if (on.ok && on.Bool()) Call(id::kPauseGame, Args().B(false));
 }
 
 void Release() {
