@@ -20,11 +20,11 @@ void TestAStickAtRestAsksForNothing() {
   ShapeStick(0, 0, usual, &x, &y);
   CHECK(x == 0 && y == 0);
   // A worn stick rests a little off its middle.
-  ShapeStick(0.09f, -0.08f, usual, &x, &y);
+  ShapeStick(0.16f, -0.15f, usual, &x, &y);
   CHECK(x == 0 && y == 0);
   PadState pad;
-  pad.left_x = 0.1f;
-  pad.right_y = -0.1f;
+  pad.left_x = 0.2f;
+  pad.right_y = -0.2f;
   pad.left_trigger = 0.05f;
   CHECK(FlightOf(pad, usual).idle());
 }

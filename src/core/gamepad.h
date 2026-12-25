@@ -40,7 +40,7 @@ enum class PadLayout : uint8_t { Standard, Drone };
 struct PadSettings {
   bool on = true;
   PadLayout layout = PadLayout::Standard;
-  float dead_zone = 0.14f;    // of a stick's way
+  float dead_zone = 0.24f;    // of a stick's way: XInput's own, for a worn one
   float response = 1.8f;      // the power a stick's way is raised to: 1 even, more finer near the middle
   float look_speed = 110.0f;  // degrees a second with the stick at its end
   bool invert_look = false;   // pushing the look stick away looks down
