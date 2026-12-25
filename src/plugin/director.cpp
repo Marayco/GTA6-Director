@@ -9218,12 +9218,19 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
       }
     }
     if (depths && no_depth->empty() && j < kLeastLayerSamples) {
-      DepthFrame depth;
-      if (ReadDepth(&depth, &why)) {
-        depths->push_back(std::move(depth));
-      } else {
+      bool read = false;
+      char broke[kWhyRoom] = "";
+      if (!RunWork([&] {
+            DepthFrame depth;
+            read = ReadDepth(&depth, &why);
+            if (read) depths->push_back(std::move(depth));
+          }, broke)) {
+        read = false;
+        why = broke;
+      }
+      if (!read) {
+        *depths = {};
         *no_depth = "the depth could not be read (" + why + ")";
-        depths->clear();
       }
     }
     g_still_done.fetch_add(1);
@@ -9317,6 +9324,23 @@ struct StillViews {
   std::vector<Picture16> cleans;
   std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
   std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
+
+  // What the layers are made of is let go, for the still's sake or because it is no use by itself.
+  void DropDepths(const char* why) {
+    metres = {};
+    mattes = {};
+    if (no_depth.empty()) no_depth = why;
+  }
+  void DropCuts() {
+    mattes = {};
+    clean_whole = {};
+    cleans = {};
+  }
+  void DropLayers(const char* why) {
+    DropCuts();
+    DropDepths(why);
+    if (no_cut.empty()) no_cut = why;
+  }
 
   // The picture (or the clean plate) and the planes joined; what they were made of is let go.
   bool Join(bool clean, Picture16* out) {
@@ -9549,20 +9573,49 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     picture->width = mean.width();
     picture->height = mean.height();
     if (!depth || depth->empty() || !layers.depth) return true;
-    Plane metres;
-    if (DepthPlane(*depth, picture->width, picture->height, &metres)) out->metres.push_back(std::move(metres));
+    char broke[kWhyRoom] = "";
+    if (!RunWork([&] {
+          Plane metres;
+          if (DepthPlane(*depth, picture->width, picture->height, &metres)) out->metres.push_back(std::move(metres));
+        }, broke)) {
+      out->DropDepths(broke);
+    }
     if (!layers.Cuts()) *depth = {};
     return true;
   };
   const bool reads_depth = layers.depth || layers.Cuts();
+  // One without the other is no use: with one view's distances missing, those of the others are let go.
+  const auto drop_depths = [&](const char* why) {
+    for (std::vector<DepthFrame>& one : depths) one = {};
+    out->DropDepths(why);
+  };
+  // Where memory is short the picture is taken once more without the distances.
+  const auto view_of = [&](const FlyPose& at, float at_fov, Picture16* picture, std::vector<DepthFrame>* depth) {
+    const bool holds = reads_depth && out->no_depth.empty();
+    const int done = g_still_done.load();
+    bool drawn = false;
+    char broke[kWhyRoom] = "";
+    if (!RunWork([&] { drawn = view(at, at_fov, picture, depth); }, broke)) {
+      drawn = false;
+      *error = broke;
+    }
+    if (!drawn && holds && error->find(kNoMemory) != std::string::npos) {
+      drop_depths(kNoMemory);
+      error->clear();
+      g_still_done.store(done);
+      if (!RunWork([&] { drawn = view(at, at_fov, picture, nullptr); }, broke)) *error = broke;
+    }
+    if (!out->no_depth.empty()) drop_depths("");
+    return drawn;
+  };
   // The whole view first: the still itself when it has no parts, and what the parts' light is matched to.
-  bool ok = view(pose, fov, &out->whole, reads_depth && parts <= 1 ? &depths[0] : nullptr);
+  bool ok = view_of(pose, fov, &out->whole, reads_depth && parts <= 1 ? &depths[0] : nullptr);
   if (ok && parts > 1) {
     const float aspect = static_cast<float>(out->whole.width) / static_cast<float>(std::max(1u, out->whole.height));
     out->plan = PlanStillParts(pose, fov, aspect, parts, kStillPartOverlap);
     for (size_t i = 0; ok && i < out->plan.size(); ++i) {
       Picture16 picture;
-      ok = view(out->plan[i].pose, out->plan[i].fov, &picture, reads_depth ? &depths[i] : nullptr);
+      ok = view_of(out->plan[i].pose, out->plan[i].fov, &picture, reads_depth ? &depths[i] : nullptr);
       out->pictures.push_back(std::move(picture));
     }
   }
@@ -9572,6 +9625,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     // No memory for it, or anything else in the way of it, costs the layers and not the still.
     char broke[kWhyRoom] = "";
     if (!RunWork([&] { ViewsWithoutThem(out, left, samples, &depths, &out->no_cut); }, broke)) out->no_cut = broke;
+    if (!out->no_cut.empty()) out->DropCuts();
     const double moved = game_clock::WorldSeconds() - world_before;
     if (moved > 0.004) log::Line("still: the world went on by %.3f s between the views with the people and without", moved);
     if (ExportStopped()) {
@@ -9675,7 +9729,7 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
       BendPlane(grade.fisheye, portrait, false, &bent);
       if (LayOnGreen(bent, picture)) write_picture(Layer::Green, *picture);
     } else {
-      missing(Layer::Green, no_cut.empty() ? "the views could not be joined" : no_cut);
+      missing(Layer::Green, !no_cut.empty() ? no_cut : picture->rgb.empty() ? kNoMemory : "the views could not be joined");
     }
   }
   *picture = {};
@@ -9737,15 +9791,29 @@ void TakeStill(const std::string& path, StillSettings settings) {
   Picture16 plain;   // the picture before its grade, for the green screen
   Grade grade;
   unsigned frame = 0;
+  // The still goes before its layers: what there is no memory for is done once more without what they are made of.
+  const auto with_room = [&](const auto& work) {
+    char broke[kWhyRoom] = "";
+    if (RunWork(work, broke)) return;
+    if (layers.Any()) {
+      plain = {};
+      views.DropLayers(broke);
+      if (RunWork(work, broke)) return;
+    }
+    error = broke;
+  };
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
     if (!TakeFinerStill(settings, &views, &grade, &frame, &why)) {
       error = why;
-    } else if (!views.Join(false, &picture)) {
-      error = "the views could not be joined";
     } else {
-      if (layers.green && views.no_cut.empty() && views.no_depth.empty()) RunWork([&] { plain = picture; });
-      GradePicture(grade, frame, &picture, portrait);
+      bool joined = false;
+      with_room([&] { joined = views.Join(false, &picture); });
+      if (error.empty() && !joined) error = "the views could not be joined";
+    }
+    if (error.empty()) {
+      if (layers.green && views.no_cut.empty() && views.no_depth.empty() && !RunWork([&] { plain = picture; })) plain = {};
+      with_room([&] { GradePicture(grade, frame, &picture, portrait); });
       deep = std::move(picture.rgb);
       picture_width = picture.width;
       picture_height = picture.height;
@@ -9793,18 +9861,22 @@ void TakeStill(const std::string& path, StillSettings settings) {
     const StillPlan size = PlanStill(finished, picture_width, picture_height, portrait);
     width = size.width;
     height = size.height;
-    const uint16_t* pixels = deep.data();
-    uint32_t stride = picture_width;
-    std::vector<uint16_t> smaller;
-    if (width < picture_width || height < picture_height) {
-      ShrinkRgb16(deep.data(), picture_width, picture_height, picture_width, width, height, &smaller);
-      pixels = smaller.data();
-      stride = width;
-    }
     std::error_code made;
     const std::filesystem::path file = std::filesystem::u8path(path);
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
-    if (!WriteStillPicture(path, settings.format, pixels, width, height, stride, &why)) error = "it could not be written (" + why + ")";
+    bool written = false;
+    with_room([&] {
+      const uint16_t* pixels = deep.data();
+      uint32_t stride = picture_width;
+      std::vector<uint16_t> smaller;
+      if (width < picture_width || height < picture_height) {
+        ShrinkRgb16(deep.data(), picture_width, picture_height, picture_width, width, height, &smaller);
+        pixels = smaller.data();
+        stride = width;
+      }
+      written = WriteStillPicture(path, settings.format, pixels, width, height, stride, &why);
+    });
+    if (error.empty() && !written) error = "it could not be written (" + why + ")";
   }
   if (error.empty() && layers.Any()) {
     deep = {};
