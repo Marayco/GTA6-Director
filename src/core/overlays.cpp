@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <utility>
 
 #include "core/film.h"
@@ -296,13 +295,13 @@ std::vector<int> OverlayRows(const Shot& shot) {
   std::vector<int> rows;
   for (size_t i = 0; i < shot.overlays.size(); ++i) {
     const Overlay& one = shot.overlays[i];
-    std::set<int> taken;
+    std::vector<char> taken(i + 1);
     for (size_t j = 0; j < i; ++j) {
       const Overlay& other = shot.overlays[j];
-      if (one.first < other.first + other.length && other.first < one.first + one.length) taken.insert(rows[j]);
+      if (one.first < other.first + other.length && other.first < one.first + one.length) taken[static_cast<size_t>(rows[j])] = 1;
     }
     int row = 0;
-    while (taken.count(row)) ++row;
+    while (taken[static_cast<size_t>(row)]) ++row;
     rows.push_back(row);
   }
   return rows;
