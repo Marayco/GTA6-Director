@@ -30,9 +30,14 @@ class MarksPass {
            float height, const D3D12_RECT& clip) const;
   // Waits for the thread and lets go of everything. The card is done with it.
   void Release();
+  // Waits for the thread alone.
+  void Finish() {
+    if (work_) Take();
+  }
 
  private:
   struct Work;
+  void Take();
   Work* work_ = nullptr;   // never freed by a destructor: at the process's end its thread is gone already
   DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
   ID3D12RootSignature* root_ = nullptr;

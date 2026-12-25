@@ -86,14 +86,16 @@ bool MarksPass::Ready(ID3D12Device* device, DXGI_FORMAT format) {
       make();   // no thread to be had: here
     }
   }
-  if (work_ && work_->done.load(std::memory_order_acquire)) {
-    if (work_->thread.joinable()) work_->thread.join();
-    root_ = work_->root;
-    pipeline_ = work_->pipeline;
-    delete work_;
-    work_ = nullptr;
-  }
+  if (work_ && work_->done.load(std::memory_order_acquire)) Take();
   return !work_ && pipeline_;
+}
+
+void MarksPass::Take() {
+  if (work_->thread.joinable()) work_->thread.join();
+  root_ = work_->root;
+  pipeline_ = work_->pipeline;
+  delete work_;
+  work_ = nullptr;
 }
 
 int MarksPass::Draw(ID3D12GraphicsCommandList* list, const MarksFrame& frame, const float picture[4], const Depth& depth,
@@ -127,13 +129,7 @@ int MarksPass::Draw(ID3D12GraphicsCommandList* list, const MarksFrame& frame, co
 }
 
 void MarksPass::Release() {
-  if (work_) {
-    if (work_->thread.joinable()) work_->thread.join();
-    root_ = work_->root;
-    pipeline_ = work_->pipeline;
-    delete work_;
-    work_ = nullptr;
-  }
+  Finish();
   if (pipeline_) pipeline_->Release();
   if (root_) root_->Release();
   pipeline_ = nullptr;

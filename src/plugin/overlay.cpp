@@ -713,8 +713,9 @@ void ReleaseRenderer() {
       ImGui::GetIO().BackendRendererUserData = nullptr;
       ImGui::DestroyContext();
     }
-    r.pipelines.Finish();   // its thread ends all the same
+    r.pipelines.Finish();   // their threads end all the same
     r.overlays.Finish();
+    r.marks.Finish();
     ForgetPortraitUploads();
     ForgetVehiclePreviewUploads();
     r = Renderer{};
@@ -3691,10 +3692,12 @@ bool Shutdown() {
       Release(scene_depth::texture);
       Release(scene_depth::retired);
     }
-    if (!g_broken.load()) ReleaseRenderer();
-    else {   // nothing else is taken apart, but none of our threads may outlive us
+    if (!g_broken.load()) {
+      ReleaseRenderer();
+    } else {   // nothing else is taken apart, but none of our threads may outlive us
       g_renderer.pipelines.Finish();
       g_renderer.overlays.Finish();
+      g_renderer.marks.Finish();
     }
   }
   if (clean && g_tls != TLS_OUT_OF_INDEXES) {
