@@ -459,6 +459,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
   const float scale_x = std::max(ratio, 1.0f), scale_y = std::max(1.0f / ratio, 1.0f);
   const float fisheye = std::clamp(grade.fisheye, 0.0f, 1.0f);
   const float fish_aspect = portrait ? (9.0f / 16.0f) : std::max(0.1f, static_cast<float>(w) / static_cast<float>(h));
+  const float lut = LutShows(grade);
   const std::vector<uint16_t> source = picture->rgb;
   OverRows(h, [&](uint32_t first, uint32_t last) {
     const auto at = [&](uint32_t px, uint32_t py, int c) {
@@ -516,6 +517,10 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
           channel = std::clamp(channel + (channel - .5f) * grade.contrast, 0.f, 1.f);
         }
         TintColour(grade, c);
+        if (lut > 0) {
+          for (float& channel : c) channel = std::clamp(channel, 0.f, 1.f);
+          ApplyLut(*grade.lut, lut, c);
+        }
         for (float& channel : c) channel = Matted(std::clamp(channel, 0.f, 1.f) * shade, grade.matte);
         if (k[5] > 0) {
           const float cx = (x + 0.5f) / k[6], cy = (y + 0.5f) / k[6];

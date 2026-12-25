@@ -40,6 +40,7 @@
 #include "plugin/commands.h"
 #include "plugin/depth_blur.h"
 #include "plugin/flare_lights.h"
+#include "plugin/lut_texture.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
@@ -74,7 +75,8 @@ constexpr size_t kPresent1Slot = 22;   // IDXGISwapChain1::Present1
 constexpr UINT kMaxBuffers = 8;
 constexpr UINT kBlurSlot = 14;            // the depth of field's layers (plugin/depth_blur.h)
 constexpr UINT kFlareSlot = kBlurSlot + DepthBlur::kViews;   // the lights the lens flares from (plugin/flare_lights.h)
-constexpr UINT kTextures = kFlareSlot + 1;   // room in the texture heap; the font takes the first
+constexpr UINT kLutSlot = kFlareSlot + 1;   // the film's LUT (plugin/lut_texture.h)
+constexpr UINT kTextures = kLutSlot + 1;   // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -184,6 +186,7 @@ struct Renderer {
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
   DepthBlur blur;                        // the depth of field in small passes, for what is watched
   FlareLights flare;                     // the lights the lens flares from
+  LutTexture lut;                        // the film's LUT
   bool blur_failed = false;              // those could not be made for this size: pixel by pixel, as in a still
   uint64_t alone_at = 0;                 // the present the game's own lens was first told sharp by, under this one's blur
   bool blurs_twice = false;              // the frame graded last may have the game's own blur in it too
@@ -722,6 +725,7 @@ void ReleaseRenderer() {
   Release(r.grade_root);
   r.blur.Release();
   r.flare.Release();
+  r.lut.Release();
   Release(r.stamps);
   Release(r.stamps_read);
   Release(r.readback);
@@ -849,6 +853,9 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
       slot_cpu.ptr += static_cast<SIZE_T>(kBlurSlot + i) * r.texture_size;
       r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
     }
+    slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    slot_cpu.ptr += static_cast<SIZE_T>(kLutSlot) * r.texture_size;
+    LutTexture::NoView(r.device, slot_cpu);
   }
   r.sized_dpi = WindowDpi(desc.OutputWindow);
   r.scale = WantedScale(desc.BufferDesc.Width, desc.BufferDesc.Height, r.sized_dpi);
@@ -1026,16 +1033,20 @@ bool GradeFormat(DXGI_FORMAT format) {
 constexpr UINT kSmokeFloats = 25;
 static_assert(sizeof(SmokeSprite) == kSmokeFloats * sizeof(float));
 
-// What the pass's shaders are given: constants, the last three frames, the scene's depth, the blur's layers.
+// The pass's constants: GradeConstants, the 32 of its other parts, and the LUT's two (depth_of_field.hlsli G).
+constexpr UINT kGradeNumbers = kGradeFloats + 32 + 2;
+
+// What the pass's shaders are given: constants, the last three frames, the scene's depth, the blur's layers, the flare's
+// lights and the LUT.
 bool EnsureGradeRoot(Renderer& r) {
   if (r.grade_root) return true;
   if (r.grade_failed) return false;
   D3D12_DESCRIPTOR_RANGE range{};
   range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
   range.NumDescriptors = 3;
-  D3D12_ROOT_PARAMETER parameters[5] = {};
+  D3D12_ROOT_PARAMETER parameters[6] = {};
   parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeFloats + 32);
+  parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeNumbers);
   parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   parameters[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -1056,6 +1067,10 @@ bool EnsureGradeRoot(Renderer& r) {
   flare_range.BaseShaderRegister = 4 + DepthBlur::kViews / 2;
   parameters[4] = parameters[1];   // for the vertices, which gather the lights
   parameters[4].DescriptorTable.pDescriptorRanges = &flare_range;
+  D3D12_DESCRIPTOR_RANGE lut_range = flare_range;
+  lut_range.BaseShaderRegister = flare_range.BaseShaderRegister + 1;
+  parameters[5] = parameters[2];
+  parameters[5].DescriptorTable.pDescriptorRanges = &lut_range;
   D3D12_STATIC_SAMPLER_DESC sampler{};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
   sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1063,7 +1078,7 @@ bool EnsureGradeRoot(Renderer& r) {
   sampler.MaxLOD = D3D12_FLOAT32_MAX;
   sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   D3D12_ROOT_SIGNATURE_DESC root{};
-  root.NumParameters = 5;
+  root.NumParameters = 6;
   root.pParameters = parameters;
   root.NumStaticSamplers = 1;
   root.pStaticSamplers = &sampler;
@@ -1214,6 +1229,9 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     small_passes = lens.watched && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
                    EnsureBlur(r);
   }
+  // Another LUT: the card is done with the one before it first.
+  const CubeLut* lut = LutShows(grade) > 0 ? grade.lut.get() : nullptr;
+  if (lut && !r.lut.Settled(*lut) && !Drain(r)) return false;
   if (!slot.grade_allocator &&
       FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator)))) {
     return false;
@@ -1221,7 +1239,15 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
   const bool timed = EnsureStamps(r);
   if (timed) r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
-  float k[kGradeFloats + 32] = {};
+  float k[kGradeNumbers] = {};
+  if (lut) {
+    auto view = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += static_cast<SIZE_T>(kLutSlot) * r.texture_size;
+    if (!r.lut.Settled(*lut) && !r.lut.Make(r.device, r.list, view, *lut)) {
+      log::Line("grade: the graphics card has no room for the LUT; the picture is shown without it");
+    }
+    if (r.lut.Shows(*lut)) GradeLut(grade, k + kGradeFloats + 32);
+  }
   // The grain moves with each frame; in a video with its pictures, the same in each making of it.
   const unsigned grain = export_time >= 0 ? static_cast<unsigned>(std::llround(export_time * 1000.0)) : r.grade_frame;
   ++r.grade_frame;
@@ -1330,7 +1356,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   }
   depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
-  r.list->SetGraphicsRoot32BitConstants(0, kGradeFloats + 32, k, 0);
+  r.list->SetGraphicsRoot32BitConstants(0, kGradeNumbers, k, 0);
   D3D12_GPU_DESCRIPTOR_HANDLE source = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   source.ptr += static_cast<UINT64>(kGradeSlot + r.source_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(1, source);
@@ -1340,6 +1366,9 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   auto flare_cells = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   flare_cells.ptr += static_cast<UINT64>(kFlareSlot) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(4, flare_cells);
+  auto lut_table = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  lut_table.ptr += static_cast<UINT64>(kLutSlot) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(5, lut_table);
   if (in_passes) r.blur.Draw(r.list, r.pipelines.blur, 3, layers, r.texture_size);
   if (flare) r.flare.Draw(r.list, r.pipelines.flare);
   r.list->RSSetViewports(1, &viewport);
@@ -1353,7 +1382,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2 + 1);
     r.list->ResolveQueryData(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2, 2, r.stamps_read, index * 2 * sizeof(UINT64));
   }
-  if (FAILED(r.list->Close())) return false;
+  if (FAILED(r.list->Close())) {
+    r.lut.Lost();
+    return false;
+  }
   slot.card_timed = timed;
   if (depth_index >= 12) scene_depth::rendered.store(GetTickCount64());
   // The game is told to leave the blur to this one once this one is seen to be there; its pictures follow some presents

@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/cube_lut.h"
+
 namespace gta6d {
 
 struct Grade {
@@ -38,6 +40,8 @@ struct Grade {
   float fisheye = 0.0f;         // 0..1: wide-angle barrel / fisheye lens distortion
   float flare = 0.0f;           // 0..1: a lens's ghosts, ring and rays from the brightest lights (src/shaders/flare.hlsli)
   float streak = 0.0f;          // 0..1: the line of light an anamorphic lens draws through them
+  CubeLutPtr lut;               // the film's LUT (core/cube_lut.h), null for none
+  float lut_strength = 1.0f;    // 0 none of it to 1
   float af_blur = 0.0f;         // 0..1: transient phone auto-focus hunt blur
   float ae_ev = 0.0f;           // transient phone auto-exposure shift in EV
 };
@@ -48,6 +52,9 @@ inline constexpr float kGradeExposureMost = 3.0f;   // EV either way
 // a fine grain and 12 a rough one).
 inline constexpr float kGrainStrength = 0.005f;
 
+// How much of a LUT shows: none without one.
+inline float LutShows(const Grade& g) { return g.lut && g.lut_strength > 0.001f ? std::min(g.lut_strength, 1.0f) : 0.0f; }
+
 // Whether the pass has anything to do: a grade that changes nothing costs nothing.
 inline bool GradeActive(const Grade& g) {
   return std::fabs(g.contrast) > .001f || std::fabs(g.saturation) > .001f || std::fabs(g.temperature) > .001f ||
@@ -55,7 +62,8 @@ inline bool GradeActive(const Grade& g) {
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
          (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
          g.fisheye > 0.001f || g.flare > 0.001f || g.streak > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
-         std::fabs(g.shadow_tint) > 0.001f || std::fabs(g.highlight_tint) > 0.001f || g.matte > 0.001f;
+         std::fabs(g.shadow_tint) > 0.001f || std::fabs(g.highlight_tint) > 0.001f || g.matte > 0.001f ||
+         LutShows(g) > 0;
 }
 
 // The pass's numbers:
@@ -116,6 +124,13 @@ inline void GradeOptics(const Grade& g, float out[4]) {
   out[1] = std::clamp(g.chromatic, 0.0f, 1.0f);
   out[2] = std::clamp(g.af_blur, 0.0f, 1.0f);
   out[3] = std::pow(2.0f, std::clamp(g.ae_ev, -1.5f, 1.5f) / 2.2f);
+}
+
+// The LUT's numbers for the pass: its points along a side, and how much of it shows. Both 0 without one. The table brings
+// the rest (core/cube_lut.h LutPoints).
+inline void GradeLut(const Grade& g, float out[2]) {
+  out[1] = LutShows(g);
+  out[0] = out[1] > 0 ? static_cast<float>(g.lut->size) : 0.0f;
 }
 
 // Both of the flare's amounts in one number: whole steps of 255 for the ghosts, what is behind the point for the streaks. 0: none.

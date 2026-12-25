@@ -2,6 +2,7 @@
 // viewfinder. k0 to k3 are GradeConstants' sixteen floats.
 #include "depth_of_field.hlsli"
 #include "flare.hlsli"
+#include "lut.hlsli"
 
 Texture2D t1 : register(t1);
 Texture2D t2 : register(t2);
@@ -237,6 +238,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
     tint += light * (2.0 - light) * abs(split.y) * (split.y < 0 ? float3(-0.20, -0.05, 0.05) : float3(0.02, -0.01, -0.24));
     c = saturate(c * (1.0 + tint));
   }
+  [branch] if (lutStrength > 0) c = lutColour(c);   // core/cube_lut.cpp ApplyLut
   float2 d = (frameUV - 0.5) * 2.0;
   float t = saturate((length(d) / 1.41421356 - 0.35) / 0.65);
   c *= 1.0 - k1.x * t * t * (3.0 - 2.0 * t);

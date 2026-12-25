@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "check.h"
@@ -325,6 +327,61 @@ void TheGradeAsThePassDoesIt() {
   CHECK(std::abs(static_cast<int>(warp_mid) - static_cast<int>(orig_mid)) <= 600);
 }
 
+// The film's LUT comes after the tints and before the vignette and the grain, and without strength it is not there.
+void TheLutInItsPlace() {
+  std::string text = "LUT_3D_SIZE 2\n";
+  for (int i = 0; i < 8; ++i) text += std::string(i & 4 ? "1 " : "0 ") + (i & 2 ? "0 " : "1 ") + (i & 1 ? "1\n" : "0\n");   // red and blue change places, green round
+  CubeLut lut;
+  CHECK(ReadCubeLut(text, &lut, nullptr));
+  Picture16 p;
+  p.width = 64;
+  p.height = 36;
+  p.rgb.resize(static_cast<size_t>(p.width) * p.height * 3);
+  for (size_t i = 0; i < p.rgb.size(); i += 3) {
+    p.rgb[i] = 10000;
+    p.rgb[i + 1] = 20000;
+    p.rgb[i + 2] = 50000;
+  }
+  Grade grade;
+  grade.lut = std::make_shared<const CubeLut>(lut);
+  CHECK(GradeActive(grade));
+  Picture16 made = p;
+  GradePicture(grade, 0, &made);
+  const size_t middle = (18 * 64 + 32) * 3;
+  CHECK_NEAR(made.rgb[middle], 50000, 2);
+  CHECK_NEAR(made.rgb[middle + 1], 65535 - 20000, 2);
+  CHECK_NEAR(made.rgb[middle + 2], 10000, 2);
+  grade.lut_strength = 0.5f;
+  made = p;
+  GradePicture(grade, 0, &made);
+  CHECK_NEAR(made.rgb[middle], 30000, 2);
+  grade.lut_strength = 0;
+  CHECK(!GradeActive(grade));
+  // The tints first: the LUT takes the colour they made. The vignette after: its corners are dark whatever the LUT says.
+  grade.lut_strength = 1;
+  grade.temperature = 0.8f;
+  Grade tint = grade;
+  tint.lut = nullptr;
+  Picture16 tinted = p;
+  GradePicture(tint, 0, &tinted);
+  made = p;
+  GradePicture(grade, 0, &made);
+  CHECK_NEAR(made.rgb[middle], tinted.rgb[middle + 2], 2);
+  CHECK_NEAR(made.rgb[middle + 2], tinted.rgb[middle], 2);
+  Grade dark = grade;
+  dark.temperature = 0;
+  dark.vignette = true;
+  dark.vignette_amount = 2;
+  Picture16 cornered = p;
+  GradePicture(dark, 0, &cornered);
+  CHECK(cornered.rgb[1] < 65535 - 20000 - 3000);
+  float numbers[2];
+  GradeLut(grade, numbers);
+  CHECK(numbers[0] == 2 && numbers[1] == 1);
+  GradeLut(tint, numbers);
+  CHECK(numbers[0] == 0 && numbers[1] == 0);
+}
+
 // The frames' levels read in the game on 2026-12-17 (the green mean, thousandths, a frame each): a frame without its
 // bounced light (78), the slow recovery after it, and a dip without a dark frame (218, ...).
 void AFrameWithoutItsBouncedLight() {
@@ -361,5 +418,6 @@ int main() {
   PartsCoverTheWhole();
   AStillJoinedFromParts();
   TheGradeAsThePassDoesIt();
+  TheLutInItsPlace();
   return test::Finish("render_samples_tests");
 }

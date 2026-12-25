@@ -4,6 +4,7 @@
 #include "plugin/depth_blur.cpp"
 #include "plugin/flare_lights.cpp"
 #include "plugin/grade_pipelines.cpp"
+#include "plugin/lut_texture.cpp"
 
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
@@ -15,11 +16,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "check.h"
 #include "core/grade.h"
+#include "core/render_samples.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -42,7 +45,7 @@ namespace {
 constexpr UINT kWide = 960, kHigh = 1080, kDepthWide = 640, kDepthHigh = 720;   // the game's lines, half as wide
 constexpr float kAspect = static_cast<float>(kWide) / kHigh;
 constexpr DXGI_FORMAT kPicture = DXGI_FORMAT_R10G10B10A2_UNORM;
-constexpr int kConstants = 48;
+constexpr int kConstants = 50;
 
 struct Colour { float r, g, b; };
 using Picture = std::vector<Colour>;
@@ -88,13 +91,16 @@ class Card {
 
   // The picture graded, its depth of field with `looks` for a pixel (0: none) or, `passes`, from the small passes.
   // `flares` as FlarePacked has it, from the lights `flare` finds.
-  Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks, FlareLights* flare = nullptr, float flares = 0) {
+  Picture Draw(const GradePipelines& pipelines, DepthBlur* passes, float looks, FlareLights* flare = nullptr, float flares = 0,
+               const Grade& look = {}) {
     const float mm = 12 / std::tan(40 * 0.00872664626f);
     const float focus = 2.5f, scale = mm * mm * 2.5f * (1080.0f / (2 * 24 * 1400.0f)) / (1 - mm / (1000 * focus));
     // GradeConstants and the rest as GradeFrame fills them in for a film without a look (plugin/overlay.cpp).
-    const float k[kConstants] = {1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1.0f / kWide, 1.0f / kHigh, kAspect, 0, 0, 1, 0, 0, 0, 0, 0, 1,
+    float k[kConstants] = {1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1.0f / kWide, 1.0f / kHigh, kAspect, 0, 0, 1, 0, 0, 0, 0, 0, 1,
                                  0, 0, 0, 0, 0, 1, kDepthWide, kDepthHigh, 24, 1 / focus, scale, passes ? -looks : looks, 1, 0, 0, 0,
                                  .5f, 0, .5f, 0, 0, 0, 0, flares};
+    k[27] = look.temperature;
+    GradeLut(look, k + 48);
     const auto target = targets_->GetCPUDescriptorHandleForHeapStart();
     const D3D12_VIEWPORT viewport{0, 0, kWide, kHigh, 0, 1};
     const D3D12_RECT all{0, 0, kWide, kHigh};
@@ -106,6 +112,7 @@ class Card {
     list_->SetGraphicsRootDescriptorTable(2, View(3));
     list_->SetGraphicsRootDescriptorTable(3, View(4));
     list_->SetGraphicsRootDescriptorTable(4, View(4 + DepthBlur::kViews));
+    list_->SetGraphicsRootDescriptorTable(5, View(5 + DepthBlur::kViews));
     if (flare) flare->Draw(list_.Get(), pipelines.flare);
     if (passes) passes->Draw(list_.Get(), pipelines.blur, 3, View(4), step_);
     list_->RSSetViewports(1, &viewport);
@@ -132,6 +139,7 @@ class Card {
     return true;
   }
   UINT step() const { return step_; }
+  ID3D12GraphicsCommandList* list() { return list_.Get(); }
 
   // What Direct3D had to say against any of it, when its checks are there (Windows' "Graphics Tools").
   int Complaints() {
@@ -153,21 +161,24 @@ class Card {
  private:
   bool MakeRoot() {
     const D3D12_DESCRIPTOR_RANGE pictures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0}, depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0},
-        layers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 4, 0, 0}, lights{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0};
-    D3D12_ROOT_PARAMETER p[5]{};
+        layers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 4, 0, 0}, lights{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0},
+        lut{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, 0};
+    D3D12_ROOT_PARAMETER p[6]{};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.Num32BitValues = kConstants;
-    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = p[4].ParameterType = p[5].ParameterType =
+        D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     p[1].DescriptorTable = {1, &pictures};
     p[2].DescriptorTable = {1, &depth};
     p[3].DescriptorTable = {1, &layers};
     p[4].DescriptorTable = {1, &lights};
+    p[5].DescriptorTable = {1, &lut};
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    const D3D12_ROOT_SIGNATURE_DESC desc{5, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    const D3D12_ROOT_SIGNATURE_DESC desc{6, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob;
     return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) &&
            SUCCEEDED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)));
@@ -192,7 +203,7 @@ class Card {
         powers[y * kDepthWide + x] = 1 / MetresOf(ThingAt((x + .5f) / kDepthWide, (y + .5f) / kDepthHigh));
       }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 5 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 6 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&views_)))) return false;
     heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) return false;
@@ -218,6 +229,7 @@ class Card {
       device_->CreateShaderResourceView(nullptr, &none, at);
       at.ptr += step_;
     }
+    LutTexture::NoView(device_.Get(), at);
     device_->CreateRenderTargetView(target_.Get(), nullptr, targets_->GetCPUDescriptorHandleForHeapStart());
     return true;
   }
@@ -439,6 +451,59 @@ void TheLensFlaresFromLights(Card& card, const GradePipelines& pipelines) {
   flare.Release();
 }
 
+// The card's picture through a LUT is the one the CPU makes for stills and videos, colour for colour.
+void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
+  // Every colour of a cube of 100 steps a side, in no order that follows the picture.
+  const auto colours = [](float u, float v) {
+    const auto i = static_cast<uint32_t>(v * kHigh) * kWide + static_cast<uint32_t>(u * kWide);
+    const uint32_t n = i * 7919u % 1000000u;
+    return Colour{n % 100 / 99.0f, n / 100 % 100 / 99.0f, n / 10000 / 99.0f};
+  };
+  CHECK(card.Show(colours));
+  LutTexture texture;
+  for (const int size : {2, 17, 65}) {
+    CubeLut lut;
+    lut.size = size;
+    lut.id = 1000 + static_cast<uint64_t>(size);
+    lut.low[1] = -0.1f;
+    lut.high[2] = 1.2f;
+    for (int i = 0; i < size * size * size; ++i) {
+      const float r = static_cast<float>(i % size) / (size - 1), g = static_cast<float>(i / size % size) / (size - 1), b = static_cast<float>(i / size / size) / (size - 1);
+      lut.table.insert(lut.table.end(), {b * b, 1 - r * g, std::sqrt(g) * (0.3f + 0.7f * r)});
+    }
+    Grade grade;
+    grade.lut = std::make_shared<const CubeLut>(lut);
+    grade.lut_strength = size == 17 ? 0.6f : 1.0f;
+    grade.temperature = 0.3f;
+    CHECK(!texture.Settled(lut) && texture.Make(card.device(), card.list(), card.LayerViews(DepthBlur::kViews + 1), lut) && texture.Shows(lut));
+    const Picture drawn = card.Draw(pipelines, nullptr, 0, nullptr, 0, grade);
+    Picture16 made;
+    made.width = kWide;
+    made.height = kHigh;
+    made.rgb.resize(static_cast<size_t>(kWide) * kHigh * 3);
+    for (UINT y = 0; y < kHigh; ++y) {
+      for (UINT x = 0; x < kWide; ++x) {
+        const Colour c = colours((x + .5f) / kWide, (y + .5f) / kHigh);
+        const float three[3] = {c.r, c.g, c.b};
+        // As the picture's ten bits have it.
+        for (size_t i = 0; i < 3; ++i) {
+          made.rgb[(static_cast<size_t>(y) * kWide + x) * 3 + i] = static_cast<uint16_t>(std::lround(std::lround(three[i] * 1023) / 1023.0 * 65535));
+        }
+      }
+    }
+    GradePicture(grade, 0, &made);
+    double worst = 0;
+    for (size_t i = 0; i < drawn.size(); ++i) {
+      const float three[3] = {drawn[i].r, drawn[i].g, drawn[i].b};
+      for (size_t c = 0; c < 3; ++c) worst = std::max(worst, std::fabs(three[c] - made.rgb[i * 3 + c] / 65535.0));
+    }
+    std::printf("a LUT of %d points: the card and the CPU %.5f apart at the most\n", size, worst);
+    CHECK(worst < 0.5 / 1023 + 1e-4);   // as near as ten bits can say it
+  }
+  texture.Release();
+  LutTexture::NoView(card.device(), card.LayerViews(DepthBlur::kViews + 1));
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +564,7 @@ int main() {
     CHECK(light / was > .9 && light / was < 1.35);
   }
   TheLensFlaresFromLights(card, pipelines);
+  TheLutIsTheSameOnTheCard(card, pipelines);
   CHECK(card.Complaints() == 0);
   // Made anew, and let go of while it is still at work.
   pipelines.Ask(card.device(), card.root(), DXGI_FORMAT_R8G8B8A8_UNORM);
