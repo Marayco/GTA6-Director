@@ -7729,6 +7729,22 @@ void KeepArms() {
   g_armed = std::move(now);
 }
 
+// The view the game draws now, and the shot it is a part of while a still of parts is taken.
+LensView SeenNow() {
+  const auto cam = fly::Get();
+  LensView view;
+  std::copy_n(cam.position, 3, view.pose.position);
+  view.pose.yaw = cam.yaw;
+  view.pose.pitch = cam.pitch;
+  view.pose.roll = cam.roll;
+  view.fov = cam.fov >= 1 ? cam.fov : kLensWithoutOne;
+  return view;
+}
+LensView StillWhole(const LensView& seen) {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  return g_forced.on && g_forced.part ? LensView{g_forced.whole, g_forced.whole_fov} : seen;
+}
+
 // On the script thread: the film's own lights that are on at the playhead (core/own_light.h), for the
 // lights' step to ask the game for in this frame and every one after (plugin/lights.h).
 int g_lens_light = 0;
@@ -7740,9 +7756,10 @@ void KeepLights() {
   const std::vector<Item>& items = g_doc->shot().items;
   const bool goes = std::any_of(items.begin(), items.end(), [](const Item& item) { return item.light_follow != 0 || item.light_target != 0; });
   const PlanSource source = goes ? RigSourceLocked(std::max(1, g_doc->film().fps)) : PlanSource{};
+  // A light at the camera shines on all parts of a large still as on the whole of it.
+  const FlyPose lens = StillWhole(SeenNow()).pose;
   const auto aim_of = [&](const Item& item) {
-    const auto lens = fly::Get();
-    if (!item.light_camera || !lens.flying) return LightAimAt(g_doc->shot(), item, time, source);
+    if (!item.light_camera || !fly::Get().flying) return LightAimAt(g_doc->shot(), item, time, source);
     Item at_lens = item;
     std::memcpy(at_lens.position, lens.position, sizeof(at_lens.position));
     at_lens.light_yaw = Degrees(lens.yaw);
@@ -7786,8 +7803,7 @@ void KeepLights() {
   }
   // Camera-mounted phone LED flashlight (forward-projected cool-white pair).
   if (const Item* camera = CameraInUse(); camera && camera->phone_flash > 0.001f) {
-    const auto lens = fly::Get();
-    if (lens.flying) {
+    if (fly::Get().flying) {
       const float sy = std::sin(lens.yaw), cy = std::cos(lens.yaw);
       const float sp = std::sin(lens.pitch), cp = std::cos(lens.pitch);
       const float fwd[3] = {-sy * cp, sp, -cy * cp};
@@ -7915,22 +7931,6 @@ float ReadingAtLens(const Shot& shot, const CameraView& view) {
   }
   const float depth = FocusDepth(view, g_picture_aspect, point);
   return depth > 0 ? std::clamp(depth + shot.focus_offset, 0.1f, 500.0f) : 0;
-}
-
-// The view the game draws now, and the shot it is a part of while a still of parts is taken.
-LensView SeenNow() {
-  const auto cam = fly::Get();
-  LensView view;
-  std::copy_n(cam.position, 3, view.pose.position);
-  view.pose.yaw = cam.yaw;
-  view.pose.pitch = cam.pitch;
-  view.pose.roll = cam.roll;
-  view.fov = cam.fov >= 1 ? cam.fov : kLensWithoutOne;
-  return view;
-}
-LensView StillWhole(const LensView& seen) {
-  std::lock_guard<std::mutex> lock(g_force_mutex);
-  return g_forced.on && g_forced.part ? LensView{g_forced.whole, g_forced.whole_fov} : seen;
 }
 
 struct TrackingLens {
