@@ -1531,8 +1531,7 @@ class DirectorUi {
     float seconds = 3.0f;      // the last length chosen
     int subject = 0;           // the actor or vehicle it is about; 0 none
     bool moves = false;        // who moves meanwhile
-    std::vector<DropdownOption> subjects;   // those that have a place in the film at `first`, as of the film's
-    uint64_t subjects_of = 0;               // revision
+    std::vector<DropdownOption> subjects;   // those that have a place in the film at `first`; empty: not looked for yet
     int first = 0, length = 0; // frames
     int offered = 0, into = 0; // the camera in use, when it takes the keys; and whether it is to
     CameraView start;          // the view the move begins on

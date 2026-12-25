@@ -159,6 +159,7 @@ void DirectorUi::StartMovePanel(int kind) {
   panel.document = doc_->serial();
   panel.step = 0;
   panel.camera = 0;
+  panel.subjects.clear();
   panel.before = doc_->last_step();
   if (kind >= 0) ChooseMoveKind(static_cast<ReadyMoveKind>(kind));
 
@@ -287,7 +288,13 @@ void DirectorUi::FollowMovePanel() {
   const bool same_film = panel.document == doc_->serial();
   if (same_film && doc_->last_step() == (panel.step != 0 ? panel.step : panel.before)) return;
   panel.open = false;
-  if (same_film && doc_->last_step() == panel.before) PutMoveViewBack();
+  if (!same_film) return;
+  if (doc_->last_step() == panel.before) {
+    doc_->AbandonGesture(kMoveGesture);   // the undo cut it: the next move is one of its own
+    PutMoveViewBack();
+  } else if (panel.step != 0) {
+    Notify("The film was changed: the camera move stays in it.");
+  }
 }
 
 bool DirectorUi::NumberField(const char* label, const char* id, float* value, float a_pixel, float least, float most,
@@ -379,8 +386,7 @@ void DirectorUi::DrawMovePanel() {
       PlanSource source = host_->CameraRigSource();
       source.fps = fps;
       const bool around = kind == ReadyMoveKind::Orbit || kind == ReadyMoveKind::DollyZoom;
-      if (panel.subjects.empty() || panel.subjects_of != doc_->revision()) {
-        panel.subjects_of = doc_->revision();
+      if (panel.subjects.empty()) {   // once: a change of the film that is not the move's closes the window
         panel.subjects = {{0, {}, {}}};
         for (const Item& item : shot.items) {
           if (item.hidden || (item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle)) continue;

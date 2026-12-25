@@ -69,6 +69,9 @@ def test_a_move() -> None:
     gone = run("wait; wait; run undo; wait; wait", "camera-move")
     check("an undo closes the window and puts the view back", gone.get("move_open") is False and names(gone) == before and
           gone.get("jumped") == "6.000,1.600,-6.000")
+    looked = run("wait; wait; run undo; wait; run move-push; wait; wait; esc; esc up; wait; wait", "camera-move")
+    check("one that is given up after it keeps the redo", gone.get("can_redo") is True and names(looked) == before and
+          looked.get("can_redo") is True and looked.get("redo") == ADDED)
     edited = run("wait; wait; run add-camera; wait; wait", "camera-move")
     check("another change of the film leaves the move there", edited.get("move_open") is False and
           path(edited, "Push in") == push)
