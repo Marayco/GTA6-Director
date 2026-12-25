@@ -280,6 +280,49 @@ void DeletedIsInTheBin() {
   CHECK(MakeProject(at.all, "Empty", &at.error) && DeleteProject(at.all, "Empty", full, &at.error) && !FolderExists(at.Path("Empty")));
 }
 
+void RecordedMovementGoesAlong() {
+  Folders at;
+  const std::string film = at.Film("Night watch"), walk = "\\0123456789abcdef.g6move", run = "\\fedcba9876543210.g6move";
+  const auto beside = [&](const std::string& name) { return at.Path(name + " movement"); };
+  at.Put(beside("Night watch") + walk, "walk");
+  at.Put(beside("Night watch") + run, "run");
+  at.Film("Slow movement\\Dawn");   // a project may be called so: it is a person's when there is anything else in it
+  fs::create_directories(at.Path("No movement"));
+  const FilmList list = ListFilms(at.all);
+  CHECK((list.projects == std::vector<std::string>{"No movement", "Slow movement"}) && list.films.size() == 2);
+
+  FilmChange done;
+  const std::string moved = at.Path("Military\\Dusk.gta6film");
+  fs::create_directories(at.Path("Military"));
+  at.Put(beside("Military\\Dusk") + walk, "wal");   // half of one, from a copy that was broken off
+  CHECK(at.Move(film, moved, &done) && !FolderExists(beside("Night watch")));
+  CHECK(TextOf(beside("Military\\Dusk") + walk) == "walk" && TextOf(beside("Military\\Dusk") + run) == "run");
+
+  // Of the copy it is its own: what becomes of one is nothing to the other.
+  std::string copy;
+  CHECK(DuplicateFilm(moved, &copy, &at.error) && TextOf(beside("Military\\Dusk 2") + run) == "run");
+  std::vector<std::string> binned;
+  const ToBin bin = [&binned](const std::vector<std::string>& paths, std::string*) {
+    binned = paths;
+    for (const std::string& path : paths) fs::remove_all(fs::u8path(path));
+    return true;
+  };
+  CHECK(DeleteFilm(copy, bin, &at.error) && (binned == std::vector<std::string>{copy, beside("Military\\Dusk 2")}));
+  CHECK(TextOf(beside("Military\\Dusk") + run) == "run");
+
+  // A film that stays keeps it, and nothing is left where it was to go.
+  at.Film("Taken");
+  CHECK(!at.Move(moved, at.Path("Taken.gta6film"), &done) && !FolderExists(beside("Taken")) && FolderExists(beside("Military\\Dusk")));
+  {
+    const HANDLE held = CreateFileW(WideText(moved).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(!at.Move(moved, at.Path("Held.gta6film"), &done) && !FolderExists(beside("Held")) && TextOf(beside("Military\\Dusk") + walk) == "walk");
+    CloseHandle(held);
+  }
+  // Left without its film it holds no project.
+  fs::remove(fs::u8path(moved));
+  CHECK(DeleteProject(at.all, "Military", bin, &at.error) && binned.size() == 1 && binned[0] == at.Path("Military"));
+}
+
 void ARenamedProjectTakesItsScenesAlong() {
   Folders at;
   const std::string film = at.Film("Military\\Night watch", 100, {}, "picture");
@@ -473,6 +516,7 @@ int main() {
   WhatCannotBeDoneIsNotDoneByHalf();
   ADuplicateHasTheNextNumber();
   DeletedIsInTheBin();
+  RecordedMovementGoesAlong();
   ARenamedProjectTakesItsScenesAlong();
   TheThreadsShareTheFiles();
   NothingIsWrittenOver();

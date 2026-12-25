@@ -37,6 +37,72 @@ void EachIn(const std::string& folder, const std::string& pattern, Each&& each) 
   FindClose(search);
 }
 
+// The movement of bodies recorded for a film lies beside it, in "Night watch movement". A file of it never changes and is named
+// after what is in it, so one that is there under its name is the right one.
+constexpr char kMovement[] = " movement", kMovementFile[] = ".g6move";
+constexpr size_t kMovementEnd = sizeof(kMovement) - 1;
+
+std::string MovementOf(const std::string& film) { return film.substr(0, film.size() - std::min(film.size(), kExtension)) + kMovement; }
+
+// Whether a folder is such a one: with nothing of a person's in it.
+bool IsMovement(const std::string& folder) {
+  if (folder.size() <= kMovementEnd || !SameName(std::string_view(folder).substr(folder.size() - kMovementEnd), kMovement)) return false;
+  bool some = false, other = false;
+  EachIn(folder, "*", [&](const std::string& file, const WIN32_FIND_DATAW& found) {
+    const bool movement = !(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && file.find(kMovementFile) != std::string::npos;
+    if (movement) some = true;
+    else if (!(found.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)) other = true;
+  });
+  return some && !other;
+}
+
+// Puts a film's movement beside another one too: one file with two names where the disk can, else a copy. `made`: the new ones.
+bool ShareMovement(const std::string& from_film, const std::string& to_film, std::vector<std::string>* made, std::string* error) {
+  const std::string from = MovementOf(from_film), to = MovementOf(to_film);
+  if (SameName(from, to)) return true;
+  bool whole = true;
+  EachIn(from, std::string("*") + kMovementFile, [&](const std::string& file, const WIN32_FIND_DATAW& found) {
+    if (!whole || (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+    const std::wstring old = WideText(from + "\\" + file), now = WideText(to + "\\" + file), half = now + L".saving";
+    WIN32_FILE_ATTRIBUTE_DATA there{};
+    if (GetFileAttributesExW(now.c_str(), GetFileExInfoStandard, &there) && there.nFileSizeLow == found.nFileSizeLow &&
+        there.nFileSizeHigh == found.nFileSizeHigh) {
+      return;
+    }
+    CreateDirectoryW(WideText(to).c_str(), nullptr);
+    if (CreateHardLinkW(now.c_str(), old.c_str(), nullptr) ||
+        (CopyFileW(old.c_str(), half.c_str(), FALSE) && MoveFileExW(half.c_str(), now.c_str(), MOVEFILE_REPLACE_EXISTING))) {
+      made->push_back(to + "\\" + file);
+      return;
+    }
+    *error = "its recorded movement could not be copied (" + WindowsMessage(GetLastError()) + ")";
+    DeleteFileW(half.c_str());
+    whole = false;
+  });
+  return whole;
+}
+
+// Copies that nobody needs after all, and the folder they were made for.
+void TakeBack(const std::vector<std::string>& made) {
+  for (const std::string& path : made) {
+    DeleteFileW(WideText(path).c_str());
+    if (path.size() > sizeof(kMovementFile) && path.find(kMovementFile, path.size() - sizeof(kMovementFile) + 1) != std::string::npos) {
+      RemoveDirectoryW(WideText(FolderOf(path)).c_str());   // only an empty one goes
+    }
+  }
+}
+
+// The film is somewhere else, and its movement is there: what is left where it was goes. What cannot, stays and harms nothing.
+void DropMovement(const std::string& from_film, const std::string& to_film) {
+  const std::string from = MovementOf(from_film), to = MovementOf(to_film);
+  if (SameName(from, to) || !FolderExists(from)) return;
+  std::vector<std::string> left;
+  EachIn(from, std::string("*") + kMovementFile, [&](const std::string& file, const WIN32_FIND_DATAW&) {
+    if (FileExists(to + "\\" + file)) left.push_back(from + "\\" + file);
+  });
+  TakeBack(left);
+}
+
 void AddFilmsIn(const std::string& films_folder, const std::string& project, int number, std::vector<SavedFilm>* films) {
   const std::string folder = project.empty() ? films_folder : films_folder + "\\" + project;
   EachIn(folder, std::string("*") + kFilmExtension, [&](const std::string& file, const WIN32_FIND_DATAW& found) {
@@ -57,6 +123,7 @@ std::vector<std::string> ProjectsIn(const std::string& films_folder) {
   EachIn(films_folder, "*", [&](const std::string& name, const WIN32_FIND_DATAW& found) {
     if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || OwnFolder(name)) return;
     if (found.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) return;
+    if (IsMovement(films_folder + "\\" + name)) return;
     projects.push_back(name);
   });
   return projects;
@@ -331,10 +398,10 @@ bool MoveFilm(const FilmMove& move, FilmChange* done, std::string* error) {
     return false;
   }
 
-  // Its LUTs first: a copy nobody uses yet harms nothing, and is taken away again when the film stays.
+  // Its LUTs and its movement first: a copy nobody uses yet harms nothing, and is taken away again when the film stays.
   std::vector<std::string> made;
   const auto give_up = [&] {
-    for (const std::string& path : made) DeleteFileW(WideText(path).c_str());
+    TakeBack(made);
     return false;
   };
   std::string film_lut, new_lut;
@@ -361,7 +428,7 @@ bool MoveFilm(const FilmMove& move, FilmChange* done, std::string* error) {
     }
   }
 
-  if (!Rename(move.from, move.to, error)) return give_up();
+  if (!ShareMovement(move.from, move.to, &made, error) || !Rename(move.from, move.to, error)) return give_up();
   if ((!move.title.empty() || !new_lut.empty()) && !NameFilm(move.to, move.title, new_lut, error)) {
     std::string stays;
     if (Rename(move.to, move.from, &stays)) return give_up();
@@ -370,6 +437,7 @@ bool MoveFilm(const FilmMove& move, FilmChange* done, std::string* error) {
     error->clear();
   }
   MovePreview(move.from, move.to);
+  DropMovement(move.from, move.to);
   return true;
 }
 
@@ -392,7 +460,11 @@ bool DuplicateFilm(const std::string& from, std::string* to, std::string* error)
     const std::string path = FolderOf(from) + "\\" + name + kFilmExtension;
     if (!PathFits(path, error)) return false;
     if (FileExists(path)) continue;
-    if (!WriteText(path, WithFilmNames(text, name, {}, &named) ? named : text, error, false)) return false;
+    std::vector<std::string> made;
+    if (!ShareMovement(from, path, &made, error) || !WriteText(path, WithFilmNames(text, name, {}, &named) ? named : text, error, false)) {
+      TakeBack(made);
+      return false;
+    }
     const std::string preview = PreviewPathOf(path);
     if (!CopyFileW(WideText(PreviewPathOf(from)).c_str(), WideText(preview).c_str(), FALSE)) DeleteFileW(WideText(preview).c_str());
     *to = path;
@@ -409,6 +481,7 @@ bool DeleteFilm(const std::string& path, const ToBin& bin, std::string* error) {
   }
   std::vector<std::string> paths{path};
   if (const std::string preview = PreviewPathOf(path); FileExists(preview)) paths.push_back(preview);
+  if (const std::string movement = MovementOf(path); IsMovement(movement)) paths.push_back(movement);
   return bin(paths, error);
 }
 
@@ -471,7 +544,7 @@ bool DeleteProject(const std::vector<std::string>& folders, const std::string& n
     bool own = false, other = false;
     EachIn(folder, "*", [&](const std::string& file, const WIN32_FIND_DATAW& found) {
       const bool hidden = (found.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0;   // Explorer's own
-      const bool ours = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? OwnFolder(file) : hidden;
+      const bool ours = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? OwnFolder(file) || IsMovement(folder + "\\" + file) : hidden;
       (ours ? own : other) = true;
     });
     if (!scenes.empty() || other) {

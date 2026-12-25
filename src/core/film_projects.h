@@ -2,12 +2,12 @@
 
 // The saved films and the projects they are sorted into. A project is a folder in the Films folder: the file
 // Films\Military\Night watch.gta6film is the scene "Night watch" of the project "Military", and one directly in Films has
-// no project. Nothing about it is in the film's file. The folders of the previews and the LUTs are no projects, nor are
-// hidden ones, nor anything deeper.
+// no project. Nothing about it is in the film's file. The folders of the previews, the LUTs and a film's recorded movement
+// ("Night watch movement") are no projects, nor are hidden ones, nor anything deeper.
 //
-// A film's preview (core/scene_preview.h) goes where the film goes, and a copy of its LUT lies beside it there. Nothing here
-// writes over a film, and what cannot be done whole is not done: the film is then where it was. Every reason given is the end
-// of a sentence ("Night watch was not moved: ...").
+// A film's preview (core/scene_preview.h) and movement go where the film goes, and a copy of its LUT lies beside it there.
+// Nothing here writes over a film, and what cannot be done whole is not done: the film is then where it was. Every reason given
+// is the end of a sentence ("Night watch was not moved: ...").
 
 #include <atomic>
 #include <cstdint>
