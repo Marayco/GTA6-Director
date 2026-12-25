@@ -564,7 +564,7 @@ class Host {
   // `show_director`: the editor stays on screen while the person plays, the game's picture in its monitor and
   // nothing of it taking the mouse or a key (Settings::record_director); false, only the take's timer is over the game.
   virtual void Record(bool show_director) { (void)show_director; }
-  // Record mode for an actor (an item of the film): the person plays in first person and the way
+  // Record mode for an actor (an item of the film): the person plays as the game shows them and the way
   // their soldier goes becomes a take on that actor's track, from the playhead (core/walk.h
   // Walk::take).
   virtual void RecordTake(int item, bool show_director) {
@@ -973,6 +973,21 @@ class DirectorUi {
   const KeyPicks& key_picks() const { return key_picks_; }
   void OpenPalette(const std::string& query = {});
   void ShowShortcuts(bool show) { shortcuts_open_ = show; }
+  bool shortcuts_open() const { return shortcuts_open_; }
+  // What the keyboard shortcuts sheet lists: how the camera is flown first, then the actions that have a key,
+  // each row with the keys the person has for it (Settings > Keys).
+  struct SheetRow {
+    std::string title;
+    std::vector<std::string> keys;
+  };
+  struct SheetGroup {
+    std::string title;
+    std::vector<SheetRow> rows;
+  };
+  std::vector<SheetGroup> SheetGroups() const;
+  // The picture on its own, over the whole window, or the panels back as they were. Never kept: the editor
+  // starts with its panels. Outside the editor's frame too, to bring them back (no ImGui call then).
+  void ShowOnlyPicture(bool only);
   void Notify(const std::string& text, int level = 0);   // 0 note, 1 done, 2 problem
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);
@@ -1213,6 +1228,13 @@ class DirectorUi {
   void HandleShortcuts();
   void Advance(float dt);
   void StopPlayback();
+  // While only the picture is shown, whatever goes with the panels brings them back, for it could not be
+  // seen: a page or a panel asked for (Search actions, Ctrl+1), a window of theirs or a tool that works in
+  // the picture opened, a take that waits for its answer. The dialogs (Export video, Settings, the shortcuts
+  // sheet, a card of an export under way) are drawn over the picture as they are.
+  void FollowOnlyPicture();
+  bool ToolInPicture() const;          // something is placed, drawn, turned or chosen in the picture
+  int WindowsOfThePanels() const;      // how many windows drawn only with the panels are open
   bool ExportInTheWay();   // a still or a video has the film: said, and nothing plays
   const Item* Camera() const;          // the camera in use: the selected one, else the first
   // A camera picked by a click (the outliner, its track). A Player view is only ever looked through, so
@@ -1387,6 +1409,7 @@ class DirectorUi {
   void Record(int actor, bool show_director);
   void DrawRecordQuestion();
   void AnswerRecordQuestion(bool show_director);
+  std::string EndTakeText() const;     // "F2 ends the recording."
   // The take that came back, over the picture: Keep or Discard (record_question.cpp).
   float DrawTakeQuestion(ImDrawList* list, float y);
   void AnswerTake(bool keep);
@@ -2089,6 +2112,9 @@ class DirectorUi {
   Host* host_;
   Fonts fonts_;
   PanelState panels_;
+  PanelState panels_away_;             // while only the picture is shown: the panels as they were
+  int windows_away_ = 0;               // and how many of their windows were open
+  bool take_asking_ = false;           // a take waited for its answer in the last frame
   Layout layout_;
   Rect monitor_;
   const FrameInput* in_ = nullptr;

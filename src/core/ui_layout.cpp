@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace gta6d {
 namespace {
@@ -244,23 +245,40 @@ Rect FirstPlace(const Layout& layout, float width, float height, float w, float 
   return {x, y, w, h};
 }
 
-float SheetHeight(const std::vector<float>& heights, int columns, float chrome) {
-  const size_t count = heights.size();
-  const size_t across = static_cast<size_t>(std::max(1, columns));
-  const size_t per_column = std::max<size_t>(1, (count + across - 1) / across);
-  float tallest = 0;
-  for (size_t first = 0; first < count; first += per_column) {
-    float column = 0;
-    for (size_t g = first; g < std::min(count, first + per_column); ++g) column += heights[g];
-    tallest = std::max(tallest, column);
+std::vector<int> SheetPlaces(const std::vector<float>& heights, int columns) {
+  // The tallest group first, each into the column that is lowest so far.
+  std::vector<size_t> order(heights.size());
+  std::iota(order.begin(), order.end(), size_t{0});
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return heights[a] > heights[b]; });
+  std::vector<float> filled(static_cast<size_t>(std::max(1, columns)));
+  std::vector<int> places(heights.size());
+  for (const size_t g : order) {
+    const auto lowest = std::min_element(filled.begin(), filled.end());
+    *lowest += heights[g];
+    places[g] = static_cast<int>(lowest - filled.begin());
   }
-  return chrome + tallest;
+  // From the left in the order of the first group in each.
+  std::vector<int> column(filled.size(), -1);
+  int next = 0;
+  for (int& place : places) {
+    int& at = column[static_cast<size_t>(place)];
+    if (at < 0) at = next++;
+    place = at;
+  }
+  return places;
+}
+
+float SheetHeight(const std::vector<float>& heights, int columns, float chrome) {
+  const std::vector<int> places = SheetPlaces(heights, columns);
+  std::vector<float> filled(static_cast<size_t>(std::max(1, columns)));
+  for (size_t g = 0; g < heights.size(); ++g) filled[static_cast<size_t>(places[g])] += heights[g];
+  return chrome + *std::max_element(filled.begin(), filled.end());
 }
 
 int SheetColumns(const std::vector<float>& heights, int most, float chrome, float room) {
-  if (most <= 1) return 1;
-  if (most >= 3 && SheetHeight(heights, 2, chrome) > room) return 3;
-  return 2;
+  int columns = std::min(2, std::max(1, most));
+  while (columns < most && SheetHeight(heights, columns, chrome) > room) ++columns;
+  return columns;
 }
 
 Rect FitAspect(const Rect& area, float aspect) {

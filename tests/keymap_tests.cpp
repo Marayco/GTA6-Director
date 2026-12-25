@@ -342,13 +342,13 @@ void TestRTurnsActorsInTheEditorAndLevelsTheCameraInFlight() {
 void TestSetGivesASlotAChord() {
   Keymap keymap;
   std::string taken = "junk";
-  CHECK(keymap.Set("guides", 1, Key('H'), &taken));
+  CHECK(keymap.Set("guides", 1, Key('U'), &taken));
   CHECK(taken.empty());
-  CHECK(keymap.Get("guides", 0) == Key('G') && keymap.Get("guides", 1) == Key('H'));
-  CHECK(keymap.Matches("guides", Key('H')));
+  CHECK(keymap.Get("guides", 0) == Key('G') && keymap.Get("guides", 1) == Key('U'));
+  CHECK(keymap.Matches("guides", Key('U')));
   CHECK(!keymap.IsDefault("guides"));
   CHECK(keymap.Set("guides", 0, Key('J')));                         // taken_from may be left out
-  CHECK(keymap.Get("guides", 0) == Key('J') && keymap.Get("guides", 1) == Key('H'));
+  CHECK(keymap.Get("guides", 0) == Key('J') && keymap.Get("guides", 1) == Key('U'));
 }
 
 void TestSettingAChordTheOtherSlotHasMovesIt() {
@@ -564,7 +564,7 @@ void TestATextFieldKeepsTheKeysItEditsWith() {
 
 void TestTheDefaultsAreMgsvDirectorsBinds() {
   const std::vector<KeyBinding>& defaults = DefaultBindings();
-  CHECK(defaults.size() == 53);
+  CHECK(defaults.size() == 55);
   if (defaults.empty()) return;
   CHECK(defaults.front().id == "free-camera" && defaults.back().id == "full-screen");
   const Keymap keymap;
@@ -584,6 +584,7 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(keymap.Get("place-key") == Key(kMiddleMouse));
   CHECK(keymap.Get("time-slower") == Key(kLeft) && keymap.Get("time-faster") == Key(kRight));
   CHECK(keymap.Get("save-film-as") == Key('S', true, true));
+  CHECK(keymap.Get("take-still") == Key('P') && keymap.Get("picture-only") == Key('H'));
   CHECK(keymap.Get("settings") == Key(kComma, true));
   CHECK(keymap.Get("toggle-timeline") == Key('2', true));
   CHECK(keymap.Get("aspect") == Key('G', false, true));
@@ -601,6 +602,29 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(fast != nullptr && fast->held && fast->title == "Fly four times faster (held)");
   const KeyBinding* play = keymap.Find("play");
   CHECK(play != nullptr && play->scope == KeyScope::Editor && !play->held);
+}
+
+// P takes a still and H leaves only the picture: plain letters, so a text field keeps them, and the editor's
+// own, so the game's reads and the flight never have them.
+void TestPAndHAreTheEditorsAlone() {
+  const Keymap keymap;
+  for (const char* id : {"take-still", "picture-only"}) {
+    const KeyBinding* binding = keymap.Find(id);
+    CHECK(binding != nullptr);
+    if (!binding) continue;
+    CHECK(binding->scope == KeyScope::Editor && !binding->held && !binding->title.empty());
+    CHECK(binding->chords[1] == Chord());
+    CHECK(FieldKeepsChord(binding->chords[0]));
+    // On any other binding, in any scope and with any modifiers, the key is not used.
+    int others = 0;
+    for (const KeyBinding& other : keymap.bindings()) {
+      for (const Chord& chord : other.chords) others += other.id != id && chord.key == binding->chords[0].key ? 1 : 0;
+    }
+    CHECK(others == 0);
+  }
+  const std::vector<int> polled = keymap.PressedKeys();
+  CHECK(std::find(polled.begin(), polled.end(), 'P') == polled.end());
+  CHECK(std::find(polled.begin(), polled.end(), 'H') == polled.end());
 }
 
 void TestEveryDefaultCanBeShownAndBound() {
@@ -709,6 +733,7 @@ int main() {
   TestTheRevisionMovesOnlyWhenSomethingChanges();
   TestTheDefaultsAreMgsvDirectorsBinds();
   TestATextFieldKeepsTheKeysItEditsWith();
+  TestPAndHAreTheEditorsAlone();
   TestEveryDefaultCanBeShownAndBound();
   TestTheDefaultsHaveNoClashWhereScopesMeet();
   return test::Finish("keymap_tests");

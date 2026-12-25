@@ -170,11 +170,14 @@ TopBarPlaces PlaceTopBar(const TopBarParts& parts);
 // there. In whole pixels.
 Rect FirstPlace(const Layout& layout, float width, float height, float w, float h);
 
-// The keyboard shortcuts sheet (F1): its groups, `heights` each in their order, go into columns,
-// the same number of groups to each but the last. SheetHeight is the tallest column and `chrome`
-// (its title and margins). SheetColumns is how many: two where `most` (as many as the window is
-// wide enough for, 1 to 3) allows, three only where two would leave the sheet taller than `room`,
-// so a wide window keeps the sheet it had and a short one keeps the whole sheet on the screen.
+// The keyboard shortcuts sheet (F1): its groups, `heights` each in their order, are shared out over
+// columns by height, so that the columns end about as low as each other. SheetPlaces is the column
+// of each group, from 0 at the left, where the first group always is; groups of one column keep
+// their order. SheetHeight is the tallest column and `chrome` (its title and margins).
+// SheetColumns is how many: two where `most` (as many as the window is wide enough for) allows, and
+// one more at a time only while the sheet would be taller than `room`, so a tall window keeps two
+// and a short one keeps the whole sheet on the screen.
+std::vector<int> SheetPlaces(const std::vector<float>& heights, int columns);
 float SheetHeight(const std::vector<float>& heights, int columns, float chrome);
 int SheetColumns(const std::vector<float>& heights, int most, float chrome, float room);
 

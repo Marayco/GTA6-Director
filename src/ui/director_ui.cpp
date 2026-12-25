@@ -360,7 +360,7 @@ void DirectorUi::BuildActions() {
     if (following_) EndFollowing(true);
     RemoveActor(shown);
   });
-  add("record-take", "Record a take for this actor: play it yourself in first person", "Actor", ImGuiKey_None, 0, false,
+  add("record-take", "Record a take for this actor: play it yourself", "Actor", ImGuiKey_None, 0, false,
       [this] {
         const int shown = ShownActor();
         if (shown == 0) {
@@ -612,6 +612,7 @@ void DirectorUi::BuildActions() {
       [this] { panels_.timeline = !panels_.timeline; });
   add("toggle-right", "Show or hide the properties", "View", ImGuiKey_3, 1, false,
       [this] { panels_.right = !panels_.right; });
+  add("picture-only", "Show only the picture", "View", ImGuiKey_H, 0, false, [this] { ShowOnlyPicture(!panels_.clean); });
   add("guides", "Show or hide framing guides", "View", ImGuiKey_G, 0, false, [this] { guides_ = !guides_; });
   add("scene-arrows", "Show or hide the scenes that fit around an actor", "View", ImGuiKey_None, 0, false, [this] {
     fit_arrows_ = !fit_arrows_;
@@ -667,7 +668,7 @@ void DirectorUi::BuildActions() {
   add("show-films", "Show the films folder", "File", ImGuiKey_None, 0, false, [this] { ShowFilmsFolder(); });
   // A still of the picture as it is, without the editor, into Documents\GTA6 Director\Stills.
   add("export-still", "Export still", "File", ImGuiKey_None, 0, false, [this] { OpenStillDialog(); });
-  add("take-still", "Take a still now, as Export still's window says", "File", ImGuiKey_None, 0, false,
+  add("take-still", "Take a still now, as Export still's window says", "File", ImGuiKey_P, 0, false,
       [this] { StartStill(); });
   add("show-stills", "Show the stills folder", "File", ImGuiKey_None, 0, false, [this] {
     const std::string folder = StillsFolder();
@@ -802,6 +803,58 @@ void DirectorUi::NotifyOf(const std::string& topic, const std::string& text, int
 }
 
 void DirectorUi::StopPlayback() { doc_->Stop(); }
+
+// The topic of the note that says how the panels come back: it goes when they do.
+constexpr char kPictureOnlyNote[] = "picture-only";
+
+bool DirectorUi::ToolInPicture() const {
+  return placing_ || placing_vehicle_ || vehicle_following_ || following_ || picking_light_ || drive_vehicle_ != 0 ||
+         walk_actor_ != 0 || catalog_open_ || vehicle_picker_open_;
+}
+
+int DirectorUi::WindowsOfThePanels() const {
+  return static_cast<int>(popouts_.size()) + (camera_monitor_ ? 1 : 0) + (multi_view_ ? 1 : 0) + (time_open_ ? 1 : 0) +
+         (keep_pose_open_ ? 1 : 0);
+}
+
+void DirectorUi::ShowOnlyPicture(bool only) {
+  if (only == panels_.clean) return;
+  if (!only) {
+    // As they were, and with them the one asked for meanwhile.
+    panels_.clean = false;
+    panels_.left = panels_.left || panels_away_.left;
+    panels_.right = panels_.right || panels_away_.right;
+    panels_.timeline = panels_.timeline || panels_away_.timeline;
+    toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.topic == kPictureOnlyNote; }),
+                  toasts_.end());
+    return;
+  }
+  // What is under way in the picture is drawn with the panels, and could be neither seen nor ended without them.
+  if (ToolInPicture() || ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    Notify("Finish what you are doing in the picture first, then hide the panels.");
+    return;
+  }
+  panels_away_ = panels_;
+  windows_away_ = WindowsOfThePanels();
+  panels_.left = panels_.right = panels_.timeline = false;
+  panels_.clean = true;
+  const Action* action = FindAction("picture-only");
+  const std::string key = action ? ShortcutText(*action) : std::string();
+  NotifyOf(kPictureOnlyNote, key.empty() ? std::string("Esc brings the panels back.") : "Esc or " + key + " brings the panels back.");
+}
+
+void DirectorUi::FollowOnlyPicture() {
+  const bool asking = host_->TakeState().asking;
+  const bool take_came = asking && !take_asking_;
+  take_asking_ = asking;
+  if (!panels_.clean) return;
+  const int windows = WindowsOfThePanels();
+  if (panels_.left || panels_.right || panels_.timeline || windows > windows_away_ || ToolInPicture() || take_came) {
+    ShowOnlyPicture(false);
+  } else {
+    windows_away_ = windows;
+  }
+}
 
 const Item* DirectorUi::Camera() const {
   // The selected camera while one is selected, else the first one.
@@ -2233,14 +2286,20 @@ void DirectorUi::HandleShortcuts() {
       palette_open_ = false;
     } else if (shortcuts_open_) {
       shortcuts_open_ = false;
+    } else if (places_open_) {
+      ClosePlaces();   // places_ui.cpp: and nothing behind it
+    } else if (export_open_ || still_open_ || queue_open_) {
+      // While one of its fields has the keyboard, Esc only lets go of it.
+      if (!io.WantTextInput) export_open_ = still_open_ = queue_open_ = false;
+    } else if (panels_.clean) {
+      ShowOnlyPicture(false);   // before the windows that are away with the panels
     } else if (keep_pose_open_) {
       keep_pose_open_ = false;   // actor_menu.cpp: the small windows of an actor's menu, the last opened first
     } else if (time_open_) {
       time_open_ = false;
-    } else if (!popouts_.empty() && !io.WantTextInput && !(panels_.clean && popouts_.back() == kStoreWindow)) {
+    } else if (!popouts_.empty() && !io.WantTextInput) {
       // The window of its own opened last closes. While the browser's or the store's search has the
-      // keyboard, Esc only lets go of it. The store is not drawn while the panels are hidden: Esc
-      // brings them back first.
+      // keyboard, Esc only lets go of it.
       const Knob front = popouts_.back();
       if (front == Knob::Count) {
         browser_open_ = false;
@@ -2250,8 +2309,6 @@ void DirectorUi::HandleShortcuts() {
         settings_open_[static_cast<size_t>(front)] = false;
       }
       NotePopOut(front, false);
-    } else if (panels_.clean) {
-      panels_.clean = false;
     } else if (turning_ && !dragging_ && !vehicle_dragged_) {
       // Not halfway through a drag that turns: it would go on as one that moves.
       turning_ = false;
@@ -2621,6 +2678,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   HandleShortcuts();
   // After the shortcuts, which rest while a key is awaited: the key read here is not also run.
   ReadCapturedKey();
+  FollowOnlyPicture();
   FollowKeyPicks();   // an undo or a removed camera may have taken picked keys away
   // A click anywhere but on an actor (or on the Actor page) gives Delete back to the camera's keys;
   // picking an actor in the drawing below takes it again. The picked keys keep it the same way
@@ -3708,7 +3766,7 @@ void DirectorUi::DrawStatus() {
   } else if (phone_take_.active()) {
     hint = "Recording phone take. WASD walks, right mouse steers, Space finishes and opens export.";
   } else if (phone_take_.armed()) {
-    hint = "Phone take ready. Frame your opening angle, then press Space to record (Esc cancels).";
+    hint = "Phone take ready. Frame your opening angle, then press Space to record (Cancel is on the Camera page).";
   } else if (placing_) {
     hint = "Placing actor. Click the ground in the picture to drop them (Esc cancels).";
   } else if (placing_vehicle_) {
@@ -3718,7 +3776,7 @@ void DirectorUi::DrawStatus() {
   } else if (walk_actor_ != 0) {
     hint = "Drawing walk path. Click the ground for each waypoint (Enter or Esc finishes).";
   } else if (drive_vehicle_ != 0) {
-    hint = "Drawing drive path. Click the ground for each waypoint (Enter or Esc finishes).";
+    hint = "Drawing drive path. Click the ground for each waypoint (Enter finishes, Esc gives it up).";
   } else if (doc_->playing()) {
     hint = "Playing. Space pauses.";
   } else if (doc_->paused()) {
@@ -3891,32 +3949,114 @@ void DirectorUi::DrawPalette() {
 
 // --- shortcut sheet ----------------------------------------------------------------------------
 
+namespace {
+
+// What the sheet calls the actions whose own titles are longer than a row of it.
+constexpr struct {
+  const char* id;
+  const char* title;
+} kSheetTitles[] = {
+    {"cine-segment", "Preview between two keys"},
+    {"camera-view", "Look through the camera, or fly"},
+    {"unkey", "Remove what is picked, or the key"},
+    {"rotate-actors", "Move or turn the picked actors"},
+    {"duplicate-actor", "Duplicate the picked actor"},
+    {"copy-performances", "Copy performances or the actor"},
+    {"paste-performances", "Paste performances or the actor"},
+    {"take-still", "Take a still"},
+};
+
+}  // namespace
+
+std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
+  // The keys of the flight are the keymap's own (Settings > Keys): no action of the editor's has them.
+  // The right mouse button and the wheel are always the flight's.
+  const Keymap& keys = settings_.keys;
+  std::vector<SheetGroup> groups = {{"Flying", {}}};
+  // One row for the first key of each binding, in the order its title names them; a dash for one
+  // without, and no row when none has a key.
+  const auto first_keys = [&keys](const char* title, std::initializer_list<const char*> ids) {
+    SheetRow row{title, {}};
+    bool any = false;
+    for (const char* id : ids) {
+      std::string key = ChordText(keys.Get(id, 0));
+      if (key.empty()) key = ChordText(keys.Get(id, 1));
+      any = any || !key.empty();
+      row.keys.push_back(key.empty() ? std::string("\xE2\x80\x93") : key);
+    }
+    if (!any) row.keys.clear();
+    return row;
+  };
+  // One row for both keys of a binding.
+  const auto both_keys = [&keys](const char* title, const char* id) {
+    SheetRow row{title, {}};
+    for (int slot = 0; slot < 2; ++slot) {
+      const std::string key = ChordText(keys.Get(id, slot));
+      if (!key.empty()) row.keys.push_back(key);
+    }
+    return row;
+  };
+  for (const SheetRow& row : {
+           first_keys("Open or close the editor", {"free-camera"}),
+           SheetRow{"Hold to fly and look around", {"Right mouse"}},
+           first_keys("Forward, left, back, right", {"fly-forward", "fly-left", "fly-back", "fly-right"}),
+           both_keys("Up", "fly-up"),
+           both_keys("Down", "fly-down"),
+           first_keys("Faster, slower while held", {"fly-fast", "fly-slow"}),
+           first_keys("Raise, lower the fly speed", {"speed-up", "speed-down"}),
+           first_keys("Roll left, right", {"roll-left", "roll-right"}),
+           first_keys("Level the camera", {"level"}),
+           SheetRow{"Zoom", {"Wheel"}},
+           first_keys("Key while flying", {"place-key"}),
+           first_keys("Take the last camera key away", {"remove-key"}),
+       }) {
+    if (!row.keys.empty()) groups.front().rows.push_back(row);
+  }
+  // The actions that have a key, their groups in the order they first appear in the registry.
+  const auto list = [&groups](const std::string& title, SheetRow row) {
+    if (row.keys.empty()) return;
+    auto group = std::find_if(groups.begin(), groups.end(), [&](const SheetGroup& one) { return one.title == title; });
+    if (group == groups.end()) group = groups.insert(groups.end(), SheetGroup{title, {}});
+    group->rows.push_back(std::move(row));
+  };
+  for (const Action& action : actions_) {
+    std::string title = action.title;
+    for (const auto& one : kSheetTitles) {
+      if (action.id == one.id) title = one.title;
+    }
+    if (const std::string key = ShortcutText(action); !key.empty()) list(action.group, {title, {key}});
+    // The key that stops is the watcher's alone (core/director_keys.h), beside the one that plays.
+    if (action.id == "cinematic") list(action.group, first_keys("Stop playing", {"stop"}));
+  }
+  return groups;
+}
+
 void DirectorUi::DrawShortcutSheet() {
   if (!shortcuts_open_) return;
-  // Groups in the order they first appear in the registry.
-  // Only actions with a key are listed.
-  const auto keyed = [](const Action& action) { return action.chords[0].key != 0 || action.chords[1].key != 0; };
-  std::vector<std::string> groups;
-  for (const Action& action : actions_) {
-    if (!keyed(action)) continue;
-    if (std::find(groups.begin(), groups.end(), action.group) == groups.end()) groups.push_back(action.group);
-  }
-  const float column = px(330);
-  const float row = px(29);
-  // Two columns of groups when the window is wide enough for them; three when two would run past
-  // the window's foot (2026-12-09: at the editor's own size a 1280x720 window cut the sheet off).
-  std::vector<float> group_heights;
-  for (const std::string& group : groups) {
-    size_t count = 0;
-    for (const Action& action : actions_) count += keyed(action) && action.group == group ? 1 : 0;
-    group_heights.push_back(px(36) + row * static_cast<float>(count) + px(10));
-  }
-  const int most = in_->width >= column * 3 + px(120) ? 3 : in_->width >= column * 2 + px(120) ? 2 : 1;
+  const std::vector<SheetGroup> groups = SheetGroups();
+  // Two columns of groups when the window is wide enough for them; more, a little narrower where they
+  // have to be, when they would run past the window's foot (2026-12-09: at the editor's own size a
+  // 1280x720 window cut the sheet off); and where even those would, lower rows.
   const float chrome = px(64) + px(12);
-  const size_t columns = static_cast<size_t>(SheetColumns(group_heights, most, chrome, in_->height - px(40)));
-  const size_t per_column = std::max<size_t>(1, (groups.size() + columns - 1) / columns);
+  const float room = in_->height - px(40);
+  const float across = in_->width - px(60);
+  const int most = std::clamp(static_cast<int>(across / px(290)), 1, 4);
+  float row = 0;
+  size_t columns = 1;
+  std::vector<float> group_heights;
+  for (const float units : {29.0f, 26.0f, 23.0f}) {
+    row = px(units);
+    group_heights.clear();
+    for (const SheetGroup& group : groups) {
+      group_heights.push_back(px(36) + row * static_cast<float>(group.rows.size()) + px(10));
+    }
+    columns = static_cast<size_t>(SheetColumns(group_heights, most, chrome, room));
+    if (SheetHeight(group_heights, static_cast<int>(columns), chrome) <= room) break;
+  }
+  const float column = std::min(px(330), std::floor(across / static_cast<float>(columns)));
+  const std::vector<int> places = SheetPlaces(group_heights, static_cast<int>(columns));
   const float height = SheetHeight(group_heights, static_cast<int>(columns), chrome);
-  const float width = column * static_cast<float>(columns) + px(40);
+  const float width = column * static_cast<float>(columns) + px(20);
   const ImVec2 panel_min(std::round((in_->width - width) * 0.5f), std::round(std::max(px(20), (in_->height - height) * 0.5f)));
   const ImVec2 panel_max(panel_min.x + width, panel_min.y + height);
 
@@ -3932,26 +4072,35 @@ void DirectorUi::DrawShortcutSheet() {
   Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel_min.x + px(20), panel_min.y + px(18)), color::kText,
                 "Keyboard shortcuts");
-  const std::string close = "Esc or F1 closes";
+  const Action* toggle = FindAction("shortcuts");
+  const std::string key = toggle ? ShortcutText(*toggle) : std::string();
+  const std::string close = key.empty() ? std::string("Esc closes") : "Esc or " + key + " closes";
   list->AddText(fonts_.caption, fonts_.caption->FontSize,
                 ImVec2(panel_max.x - px(20) - TextWidth(fonts_.caption, close), panel_min.y + px(22)), color::kTextFaint,
                 close.c_str());
 
-  float column_y[3] = {panel_min.y + px(58), panel_min.y + px(58), panel_min.y + px(58)};
+  boxes_["shortcuts"] = Rect{panel_min.x, panel_min.y, width, height};
+  std::vector<float> column_y(columns, panel_min.y + px(58));
   for (size_t g = 0; g < groups.size(); ++g) {
-    const size_t c = g / per_column;
+    const size_t c = static_cast<size_t>(places[g]);
     const float x = panel_min.x + px(20) + column * static_cast<float>(c);
     float& y = column_y[c];
-    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, y + px(8)), color::kTextDim, groups[g].c_str());
+    boxes_["shortcuts:" + groups[g].title] = Rect{x, y, column - px(20), group_heights[g]};
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, y + px(8)), color::kTextDim, groups[g].title.c_str());
     EtchH(list, x, x + column - px(20), y + px(29));
     y += px(36);
-    for (const Action& action : actions_) {
-      if (!keyed(action) || action.group != groups[g]) continue;
-      const std::string shortcut = ShortcutText(action);
-      const float cap = KeyCap(list, ImVec2(0, 0), shortcut, false);
-      DrawTextFit(list, fonts_.body, ImVec2(x, y + std::round((row - fonts_.body->FontSize) * 0.5f)),
-                  column - px(36) - cap, color::kText, action.title);
-      KeyCap(list, ImVec2(x + column - px(20) - cap, y + std::round((row - fonts_.caption->FontSize - px(5)) * 0.5f)), shortcut);
+    for (const SheetRow& one : groups[g].rows) {
+      // Its keys at the right, in their order.
+      float left = x + column - px(20);
+      for (size_t k = one.keys.size(); k-- > 0;) {
+        left -= KeyCap(list, ImVec2(0, 0), one.keys[k], false);
+        KeyCap(list, ImVec2(left, y + std::round((row - fonts_.caption->FontSize - px(5)) * 0.5f)), one.keys[k]);
+        left -= px(4);
+      }
+      const float wide = left - px(12) - x;
+      DrawTextFit(list, fonts_.body, ImVec2(x, y + std::round((row - fonts_.body->FontSize) * 0.5f)), wide, color::kText,
+                  one.title);
+      if (TextWidth(fonts_.body, one.title) > wide) boxes_["shortcuts-cut"] = Rect{x, y, wide, row};
       y += row;
     }
     y += px(10);

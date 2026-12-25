@@ -12039,6 +12039,7 @@ void FlightStarted() {
   // The camera starts where it is, not where the film was left: so it is not looking through the film's camera,
   // whatever it did before. Left on, the editor said Camera 1 and showed (and took stills of) another view.
   if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+  if (g_ui) g_ui->ShowOnlyPicture(false);   // the editor opens with its panels, whatever it was left with
   // The game's clock ran while the camera was off: a film whose clock stands has its hour again.
   if (const FilmWorld& world = g_doc->film().world; world.clock_runs == 0) {
     g_clock_runs = false;

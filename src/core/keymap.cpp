@@ -375,7 +375,7 @@ std::vector<KeyBinding> MakeDefaults() {
       DirectorKey("stop", "Stop playing", KeyOnly(kVkF4)),
       // Without a key until this game has them (a take is not recorded yet), and F6 and F7 are Vodka's.
       DirectorKey("eyes", "Whose eyes the game uses for the player's", Chord()),
-      DirectorKey("record", "Record a take in first person, or end it", Chord()),
+      DirectorKey("record", "Record yourself playing, or end the take", Chord()),
       // Flying, held. Ctrl here is the Ctrl key itself, not a modifier.
       HeldFlightKey("fly-forward", "Fly forward", KeyOnly('W')),
       HeldFlightKey("fly-back", "Fly back", KeyOnly('S')),
@@ -419,10 +419,12 @@ std::vector<KeyBinding> MakeDefaults() {
       EditorKey("open-film", "Open a film", WithCtrl('O')),
       EditorKey("save-film", "Save the film", WithCtrl('S')),
       EditorKey("save-film-as", "Save the film as", WithCtrlShift('S')),
+      EditorKey("take-still", "Take a still", KeyOnly('P')),
       EditorKey("settings", "Settings", WithCtrl(kVkComma)),
       EditorKey("toggle-left", "Show or hide the outliner", WithCtrl('1')),
       EditorKey("toggle-timeline", "Show or hide the timeline", WithCtrl('2')),
       EditorKey("toggle-right", "Show or hide the properties", WithCtrl('3')),
+      EditorKey("picture-only", "Show only the picture, or bring the panels back", KeyOnly('H')),
       EditorKey("guides", "Show or hide framing guides", KeyOnly('G')),
       EditorKey("aspect", "Next aspect gate", WithShift('G')),
       EditorKey("palette", "Search actions", WithCtrl('K')),

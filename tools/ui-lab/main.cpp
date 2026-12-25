@@ -30,6 +30,7 @@
 // actor-mark (Actor 1 on a mark), actor-walk (and a walk of his), browser (the animation
 // browser in a folder with a clip chosen), browser-all, browser-actor (and an actor it offers clips
 // for), frozen, playing, palette, shortcuts,
+// shortcuts-changed (the sheet with keys of the person's own),
 // clean, collapsed, empty, toast, settings, settings-editor (Settings on its Editor page),
 // save-as (the Save as dialog), recording (record mode: the picture and the take's timer), makes
 // (the stand-in makes soldiers, as the game does), makes-busy (and is busy with soldiers of its
@@ -3006,6 +3007,25 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "palette") editor->OpenPalette("key");
   if (state == "shortcuts") editor->ShowShortcuts(true);
+  if (state == "shortcuts-changed") {
+    // F12 opens the editor, the arrows fly, the roll to the left has no key, and U hides the panels.
+    Settings settings = host->GetSettings();
+    const auto set = [&settings](const char* id, int key) {
+      gta6d::Chord chord;
+      chord.key = key;
+      settings.keys.Set(id, 0, chord);
+    };
+    set("free-camera", 0x7B);
+    set("fly-forward", 0x26);
+    set("fly-left", 0x25);
+    set("fly-back", 0x28);
+    set("fly-right", 0x27);
+    set("picture-only", 'U');
+    settings.keys.Clear("roll-left", 0);
+    std::string ignored;
+    host->SetSettings(settings, &ignored);
+    editor->ShowShortcuts(true);
+  }
   if (state == "settings" || state == "settings-capture" || state == "settings-changed") {
     if (state == "settings-changed") {
       // P pauses in place of N, and F5 plays the cinematic as well as F3.
@@ -3028,7 +3048,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // action asked for by command runs: the settings it changes start from the host's, so an
   // accent given with --accent stays.
   if (state == "label-off") editor->RunAction("camera-label");
-  if (state == "clean") editor->panels().clean = true;
+  if (state == "clean") editor->RunAction("picture-only");
   if (state == "collapsed") {
     editor->panels().left = false;
     editor->panels().right = false;
@@ -3142,13 +3162,14 @@ int wmain(int argc, wchar_t** argv) {
                  "usage: gta6-ui-lab [--shot out.png] [--size WxH] [--scale S] [--dpi 96|120|144|...] [--state name]\n"
                  "                  [--backdrop picture.png] [--hover x,y] [--click x,y]\n"
                  "                  [--script \"move x,y; down; up; wheel n; ctrl on|off; shift on|off; type <text>;\n"
-                 "                             rdown; rup; run <action>; wait; scale n; key <letter or delete>;\n"
+                 "                             rdown; rup; run <action>; wait; scale n; key <letter, digit, f1 or delete>;\n"
                  "                             and the keys enter esc left right arrow-up arrow-down, each\n"
                  "                             key let go of with ' up' after its name\"]\n"
                  "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
                  "states: camera onkey eased update look look-city look-dof look-settings look-grain world world-ramp world-level\n"
                  "        world-level-stay world-level-refused actor browser browser-all browser-actor\n"
-                 "        graph frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
+                 "        graph frozen window window-full window-resizing playing palette shortcuts shortcuts-changed clean\n"
+                 "        collapsed empty toast\n"
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
                  "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"
@@ -3275,7 +3296,7 @@ int wmain(int argc, wchar_t** argv) {
       }
       editor.Frame(input);
     }
-    if (host.TakeFly()) editor.panels().clean = !editor.panels().clean;
+    if (host.TakeFly()) editor.ShowOnlyPicture(!editor.panels().clean);
     ImGui::Render();
     const float clear[4] = {0.047f, 0.047f, 0.047f, 1.0f};
     g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, nullptr);
@@ -3348,13 +3369,15 @@ int wmain(int argc, wchar_t** argv) {
           // Text typed into the field that has the keyboard ("type scoop").
           io.AddInputCharactersUTF8(step.c_str() + 5);
         } else if (step.rfind("key ", 0) == 0) {
-          // A key by its letter, delete or backspace: pressed, and let go of with " up" after it
+          // A key by its letter or digit, f1 to f12, delete or backspace: pressed, and let go of with " up" after it
           // ("key d", "key d up"); with "ctrl on" before it, Ctrl+D.
           std::string name = step.substr(4);
           const bool up = name.size() > 3 && name.compare(name.size() - 3, 3, " up") == 0;
           if (up) name.resize(name.size() - 3);
           ImGuiKey key = ImGuiKey_None;
           if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z') key = static_cast<ImGuiKey>(ImGuiKey_A + (name[0] - 'a'));
+          if (name.size() == 1 && name[0] >= '0' && name[0] <= '9') key = static_cast<ImGuiKey>(ImGuiKey_0 + (name[0] - '0'));
+          if (int f = 0; sscanf_s(name.c_str(), "f%d", &f) == 1 && f >= 1 && f <= 12) key = static_cast<ImGuiKey>(ImGuiKey_F1 + (f - 1));
           if (name == "tab") key = ImGuiKey_Tab;
           if (name == "delete") key = ImGuiKey_Delete;
           if (name == "backspace") key = ImGuiKey_Backspace;
@@ -3656,6 +3679,19 @@ int wmain(int argc, wchar_t** argv) {
             picked_drive_item = 0;
             picked_drive = -1;
           }
+          // The picture on its own, the windows that stand over it, and what the shortcuts sheet lists.
+          std::string sheet;
+          for (const ui::DirectorUi::SheetGroup& group : editor.SheetGroups()) {
+            sheet += (sheet.empty() ? "\"" : ",\"") + protocol::Escape(group.title) + "\":[";
+            for (size_t r = 0; r < group.rows.size(); ++r) {
+              sheet += (r ? ",[\"" : "[\"") + protocol::Escape(group.rows[r].title) + "\"," + strings(group.rows[r].keys) + "]";
+            }
+            sheet += "]";
+          }
+          std::printf("\"clean\":%s,\"shortcuts_open\":%s,\"settings_open\":%s,\"export_open\":%s,\"still_open\":%s,"
+                      "\"queue_open\":%s,\"sheet\":{%s},",
+                      flag(editor.panels().clean), flag(editor.shortcuts_open()), flag(editor.settings_window_open()),
+                      flag(editor.export_open()), flag(editor.still_open()), flag(editor.queue_open()), sheet.c_str());
           std::printf("\"drive_tool\":%d,\"drive_picked\":[%d,%d],%s,", editor.DriveToolItem(), picked_drive_item, picked_drive,
                       host.DriveNotesJson().c_str());
           std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"

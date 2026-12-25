@@ -3670,6 +3670,162 @@ def test_the_card_of_a_still() -> None:
     check("with no still about it plays", lab("wait; run play; wait").get("playing") is True)
 
 
+# Show only the picture: H, its row in the View menu and Esc.
+H = "key h; key h up; wait"
+ESC = "esc; esc up; wait"
+
+
+def panels_shown(result: dict) -> bool:
+    """The bars and the panels are there: the timeline's freeze button is one of theirs."""
+    return result.get("clean") is False and named(result, "timeline-freeze")[2] > 0
+
+
+def test_only_the_picture() -> None:
+    start = lab("wait")
+    check("the editor starts with its panels", panels_shown(start))
+    alone = lab(f"wait; {H}; wait")
+    picture = box(alone, "monitor_at")
+    check("H leaves only the picture", alone.get("clean") is True and "timeline-freeze" not in (alone.get("boxes") or {}))
+    check("over the whole window", within((0, 0, 1551, 845), picture, 60) and picture[2] - picture[0] > 1450)
+    check("and says how the panels come back", alone.get("said") == "Esc or H brings the panels back.")
+    for name, keys in (("H", H), ("Esc", ESC), ("its action", "run picture-only; wait")):
+        back = lab(f"wait; {H}; {keys}; wait")
+        check(f"{name} brings the panels back", panels_shown(back) and box(back, "monitor_at") == box(start, "monitor_at"))
+    left = lab(f"wait; run toggle-left; wait; {H}; {H}; wait")
+    check("as they were: one hidden before stays hidden", panels_shown(left) and
+          box(left, "monitor_at") == box(lab("wait; run toggle-left; wait; wait"), "monitor_at"))
+    # A second Esc has nothing left to do with it, and one meant for a window that is away brings the panels first.
+    window = lab(f"wait; run animations; wait; {H}; {ESC}; wait")
+    check("Esc brings the panels back before it closes a window of theirs", panels_shown(window) and
+          window.get("browser_open") is True)
+
+    # Typed in a field they are letters.
+    typed = lab("ctrl on; key k; key k up; ctrl off; wait; key h; type h; key h up; key p; type p; key p up; wait")
+    check("H and P in Search actions are letters", typed.get("clean") is False and typed.get("said") == start.get("said"))
+    named_pose = lab("wait; key h; type h; key h up; key p; type p; key p up; wait", state="keep-pose")
+    check("and in a field of a window", named_pose.get("typing") is True and named_pose.get("clean") is False and
+          "still" not in named_pose.get("said", ""))
+
+    # What works without the panels.
+    keyed = lab(f"wait; {H}; key k; key k up; wait")
+    check("K keys the camera without the panels", keyed.get("clean") is True and
+          keyed.get("keys") == lab("wait; key k; key k up; wait").get("keys") and keyed.get("keys") != start.get("keys"))
+    played = lab(f"wait; {H}; run cinematic; wait; wait")
+    check("F3 plays without the panels", played.get("clean") is True and played.get("cinematic") is True)
+    spaced = lab(f"wait; {H}; run play; wait; wait")
+    check("and so does Play", spaced.get("clean") is True and spaced.get("playing") is True)
+
+
+def test_windows_over_the_picture_alone() -> None:
+    # A window that is drawn over the picture stays there, and Esc closes it before it brings the panels back.
+    # (The two export states start with theirs open: the first Esc closes it, and is the first check of that.)
+    for name, action, flag, state in (("Export video", "export-video", "export_open", "export-video-finer"),
+                                      ("Export still", "export-still", "still_open", "export-still-finer"),
+                                      ("the render queue", "render-queue", "queue_open", "camera"),
+                                      ("Settings", "settings", "settings_open", "camera"),
+                                      ("the shortcuts sheet", "shortcuts", "shortcuts_open", "camera"),
+                                      ("Go to a place", "places-open", "places_open", "world-places")):
+        opened = lab(f"wait; {ESC}; {H}; run {action}; wait; wait", state=state)
+        check(f"{name} opens over the picture alone", opened.get(flag) is True and opened.get("clean") is True)
+        once = lab(f"wait; {ESC}; {H}; run {action}; wait; wait; {ESC}; wait", state=state)
+        check(f"Esc closes {name} and leaves the picture alone", once.get(flag) is False and once.get("clean") is True)
+        twice = lab(f"wait; {ESC}; {H}; run {action}; wait; wait; {ESC}; {ESC}; wait", state=state)
+        check(f"and the next Esc, after {name}, brings the panels back", panels_shown(twice))
+        plain = lab(f"wait; {ESC}; run {action}; wait; wait; {ESC}; wait", state=state)
+        check(f"Esc closes {name} with the panels up too", plain.get(flag) is False and panels_shown(plain))
+    # The sheet has the keyboard: H does nothing under it.
+    sheet = lab(f"wait; key f1; key f1 up; wait; {H}; wait")
+    check("H does nothing under the shortcuts sheet", sheet.get("shortcuts_open") is True and sheet.get("clean") is False)
+    # A still or a video under way has its card over the picture, and its Esc.
+    still = lab("; ".join(["wait"] * 12) + f"; {H}; wait", state="still-frames")
+    check("H waits for a still under way", still.get("clean") is False and named(still, "progress-cancel")[2] > 0)
+
+    # What is drawn with the panels brings them back.
+    for name, action in (("a page", "page-look"), ("a panel's own action", "toggle-timeline"),
+                         ("the animation browser", "animations"), ("the camera monitor", "camera-monitor"),
+                         ("multi-view", "multi-view"), ("Add an actor", "add-actor"), ("Add a vehicle", "add-vehicle")):
+        asked = lab(f"wait; {H}; run {action}; wait; wait", state="vehicle-city" if "vehicle" in action else "camera")
+        check(f"{name} brings the panels back", asked.get("clean") is False)
+    timeline = lab(f"wait; {H}; ctrl on; key 2; key 2 up; ctrl off; wait; wait")
+    check("Ctrl+2 brings the timeline back, not takes it away", panels_shown(timeline))
+    walk = lab(f"wait; {H}; run draw-walk; wait; wait", state="actor-mark")
+    check("a walk to draw brings the panels back", walk.get("clean") is False)
+    # While something is in hand in the picture its words and handles are needed: H says so.
+    held = lab(f"wait; run draw-walk; wait; {H}; wait", state="actor-mark")
+    check("H waits for the walk being drawn", held.get("clean") is False and "first" in held.get("said", ""))
+
+    # A take: its question is asked in the picture, and the panels are there for the answer.
+    question = lab(f"wait; {H}; run record; wait; wait", state="vehicle-city")
+    check("Record's question is asked over the picture alone", question.get("record_question") is True and
+          question.get("clean") is True)
+    taken = lab(f"wait; {H}; run record; wait; {HIDE}; wait; wait", state="vehicle-city")
+    check("a take that comes back finds the panels", taken.get("recorded") is True and taken.get("clean") is False)
+    answer = lab(f"wait; wait; {H}; wait; wait", state="take-question")
+    check("H while a take waits for its answer hides the panels as asked", answer.get("clean") is True)
+
+
+def test_a_still_by_its_key() -> None:
+    # The stand-in takes no stills: the action the menu runs says so, and the key runs the same one.
+    menu = lab("wait; run take-still; wait")
+    key = lab("wait; key p; key p up; wait")
+    check("P takes a still, by the menu's own action", "still" in key.get("said", "") and key.get("said") == menu.get("said"))
+    check("which changes nothing of the film", key.get("can_undo") == menu.get("can_undo") and key.get("keys") == menu.get("keys"))
+    alone = lab(f"wait; {H}; key p; key p up; wait")
+    check("without the panels too", alone.get("clean") is True and alone.get("said") == menu.get("said"))
+    # Settings > Keys has both, with the keys the person gives them ("settings-changed": P pauses).
+    given = lab("wait; esc; esc up; wait; key p; key p up; wait", state="settings-changed")
+    check("a P given to another action is that action's alone", "still" not in given.get("said", ""))
+
+
+def test_the_shortcuts_sheet() -> None:
+    groups_of = lambda result: {name[len("shortcuts:"):]: named(result, name) for name in (result.get("boxes") or {})
+                                if name.startswith("shortcuts:")}
+    for size in ("1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440"):
+        width, height = (int(side) for side in size.split("x"))
+        for scale in ("0", "1"):   # the size the editor opens with there, and its full size
+            sheet = lab("wait; wait", state="shortcuts", size=size, scale=scale)
+            whole, groups = named(sheet, "shortcuts"), groups_of(sheet)
+            what = f"{size} at {sheet.get('scale')}"
+            check(f"{what}: the sheet is inside the window", whole[2] > whole[0] and within(whole, (0, 0, width, height)))
+            check(f"{what}: no row cut short", "shortcuts-cut" not in (sheet.get("boxes") or {}))
+            check(f"{what}: with every group", list(sheet.get("sheet") or {}) and set(groups) == set(sheet.get("sheet") or {}))
+            check(f"{what}: each inside the sheet", all(within(group, whole) for group in groups.values()))
+            check(f"{what}: none over another", not any(
+                a != b and groups[a][0] < groups[b][2] and groups[b][0] < groups[a][2] and
+                groups[a][1] < groups[b][3] - 0.5 and groups[b][1] < groups[a][3] - 0.5 for a in groups for b in groups))
+            feet = {}
+            for left, _, _, bottom in groups.values():
+                feet[left] = max(feet.get(left, 0), bottom)
+            check(f"{what}: Flying comes first", bool(groups) and groups["Flying"][0] == min(feet) and
+                  groups["Flying"][1] == min(group[1] for group in groups.values()))
+            if size == "1920x1080":
+                check(f"{what}: even columns", max(feet.values()) - min(feet.values()) < 0.25 * (whole[3] - whole[1]))
+
+    rows = lambda result, group: {title: keys for title, keys in (result.get("sheet") or {}).get(group, [])}
+    plain = lab("wait", state="shortcuts")
+    flying = rows(plain, "Flying")
+    check("the sheet says how the editor opens and the camera is flown",
+          flying.get("Open or close the editor") == ["F2"] and flying.get("Hold to fly and look around") == ["Right mouse"] and
+          flying.get("Forward, left, back, right") == ["W", "A", "S", "D"] and flying.get("Up") == ["Space", "E"] and
+          flying.get("Down") == ["Ctrl", "Q"] and flying.get("Faster, slower while held") == ["Shift", "Alt"] and
+          flying.get("Roll left, right") == ["Z", "C"] and flying.get("Level the camera") == ["R"] and
+          flying.get("Zoom") == ["Wheel"] and flying.get("Key while flying") == ["Middle mouse"])
+    check("what plays and what stops", rows(plain, "Playback").get("Play cinematic") == ["F3"] and
+          rows(plain, "Playback").get("Stop playing") == ["F4"])
+    check("the picture alone and a still", rows(plain, "View").get("Show only the picture") == ["H"] and
+          rows(plain, "File").get("Take a still") == ["P"])
+    changed = lab(f"wait; {ESC}; key u; key u up; wait", state="shortcuts-changed")
+    flying = rows(changed, "Flying")
+    check("keys the person changed are the ones shown", flying.get("Open or close the editor") == ["F12"] and
+          flying.get("Forward, left, back, right") == ["Up", "Left", "Down", "Right"] and
+          len(flying.get("Roll left, right", [])) == 2 and flying["Roll left, right"][1] == "C" and rows(changed, "View").get("Show only the picture") == ["U"])
+    check("and the note names the one that brings the panels back", changed.get("clean") is True and
+          changed.get("said") == "Esc or U brings the panels back.")
+    closed = lab("wait; key f1; key f1 up; wait; key f1; key f1 up; wait")
+    check("F1 opens the sheet and closes it", closed.get("shortcuts_open") is False and
+          lab("wait; key f1; key f1 up; wait").get("shortcuts_open") is True)
+
+
 def main() -> int:
     if not os.path.exists(LAB):
         print("SKIP editor_pointer_tests: the UI lab is not built (gta6 build, or scripts/build.ps1 -Target ui)")
@@ -3691,7 +3847,8 @@ def main() -> int:
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_leaning_on_a_car_under_gestures,
-             test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still]
+             test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
+             test_only_the_picture, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

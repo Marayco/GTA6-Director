@@ -935,25 +935,66 @@ void TestAWindowOfItsOwnOpensOnTheScreen() {
   CHECK(off == 0);
 }
 
+// The keyboard shortcuts sheet's groups as the editor has them: Flying, Playback, Camera, Timeline, Actor, Edit,
+// View, File, Settings, Window, each a title and its rows (DirectorUi::SheetGroups, at scale 1).
+const std::initializer_list<int> kSheetRows = {12, 18, 3, 5, 4, 2, 9, 5, 1, 1};
+
+std::vector<float> SheetGroupHeights(std::initializer_list<int> rows) {
+  std::vector<float> groups;
+  for (const int count : rows) groups.push_back(36.0f + 29.0f * static_cast<float>(count) + 10.0f);
+  return groups;
+}
+
 // Found in the lab on 2026-12-09, with the editor at its own size in a window: in a 1280x720 window
 // the keyboard shortcuts sheet (F1) ran past the window's foot, its last rows and its edge cut off.
 // Two columns made it 753 units high.
 void TestTheShortcutSheetFitsAShortWindow() {
-  // Its groups as the editor has them: Playback, Camera, Actor, Edit, View, File, Settings, Window,
-  // each a title and its rows (DirectorUi::DrawShortcutSheet, at scale 1).
-  std::vector<float> groups;
-  for (const int rows : {9, 4, 1, 3, 7, 4, 1, 1}) groups.push_back(36.0f + 29.0f * static_cast<float>(rows) + 10.0f);
+  const std::vector<float> groups = SheetGroupHeights(kSheetRows);
   const float chrome = 76;
-  CHECK(SheetHeight(groups, 2, chrome) > 720 - 40);   // what was drawn
+  CHECK(SheetHeight(groups, 3, chrome) > 720 - 40);
+  CHECK(SheetColumns(groups, 4, chrome, 720 - 40) == 4);
+  CHECK(SheetHeight(groups, 4, chrome) <= 720 - 40);
+  // A window tall enough keeps to fewer; one too narrow for as many as it would take has what it can.
+  CHECK(SheetColumns(groups, 4, chrome, 1080 - 40) == 3 && SheetHeight(groups, 3, chrome) <= 1080 - 40);
+  CHECK(SheetColumns(groups, 4, chrome, 1440 - 40) == 2 && SheetHeight(groups, 2, chrome) <= 1440 - 40);
   CHECK(SheetColumns(groups, 3, chrome, 720 - 40) == 3);
-  CHECK(SheetHeight(groups, 3, chrome) <= 720 - 40);
-  // A window tall enough keeps the two columns it had; one too narrow for three keeps two.
-  CHECK(SheetColumns(groups, 3, chrome, 1080 - 40) == 2);
   CHECK(SheetColumns(groups, 2, chrome, 720 - 40) == 2);
   CHECK(SheetColumns(groups, 1, chrome, 720 - 40) == 1);
   float all = chrome;
   for (const float g : groups) all += g;
   CHECK(SheetHeight(groups, 1, chrome) == all);
+}
+
+// The groups were shared out by their number: Flying and Playback, the two longest, came into one column
+// and the last held a few rows.
+void TestTheShortcutSheetsColumnsAreEven() {
+  const std::vector<float> groups = SheetGroupHeights(kSheetRows);
+  for (int columns = 1; columns <= 4; ++columns) {
+    const std::vector<int> places = SheetPlaces(groups, columns);
+    CHECK(places.size() == groups.size());
+    std::vector<float> filled(static_cast<size_t>(columns));
+    bool inside = true;
+    for (size_t g = 0; g < places.size(); ++g) {
+      inside = inside && places[g] >= 0 && places[g] < columns;
+      if (inside) filled[static_cast<size_t>(places[g])] += groups[g];
+    }
+    CHECK(inside);
+    // Flying is at the left, and the next group that starts a column starts the one beside it.
+    CHECK(places.front() == 0);
+    int next = 0;
+    for (const int place : places) {
+      CHECK(place <= next);
+      next = std::max(next, place + 1);
+    }
+    // No column ends more than three rows above another.
+    const auto [low, high] = std::minmax_element(filled.begin(), filled.end());
+    CHECK(*high - *low <= 3 * 29.0f);
+    CHECK(SheetHeight(groups, columns, 76) == 76 + *high);
+  }
+  CHECK(SheetPlaces(groups, 0) == SheetPlaces(groups, 1));   // never without a column
+  // One group longer than the rest together has its column to itself.
+  CHECK(SheetPlaces(SheetGroupHeights({2, 30, 3, 4}), 2) == (std::vector<int>{0, 1, 0, 0}));
+  CHECK(SheetPlaces({}, 3).empty() && SheetHeight({}, 3, 76) == 76);
 }
 
 }  // namespace
@@ -993,5 +1034,6 @@ int main() {
   TestTheTopBarsControlsNeverMeet();
   TestAWindowOfItsOwnOpensOnTheScreen();
   TestTheShortcutSheetFitsAShortWindow();
+  TestTheShortcutSheetsColumnsAreEven();
   return test::Finish("ui_layout_tests");
 }

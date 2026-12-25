@@ -209,7 +209,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::CameraFov: return phone_zoom ? "Phone optical/digital zoom factor (scroll wheel also zooms)"
                                             : "Vertical field of view: smaller is zoomed in, larger is wide angle";
     case Knob::CameraRoll: return "Dutch tilt / roll angle in degrees (Z and C roll smoothly while flying)";
-    case Knob::FlySpeed: return "Free-camera flight speed (Shift flies faster, Ctrl flies slower)";
+    case Knob::FlySpeed: return "Free-camera flight speed (Shift flies faster, Alt flies slower)";
     case Knob::LookBrightness: return "Overall picture lift/brightness";
     case Knob::LookShadowTint: return "The colour of the dark parts: left is teal, right is amber";
     case Knob::LookHighlightTint: return "The colour of the bright parts: left is blue, right is cream";

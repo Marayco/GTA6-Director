@@ -123,6 +123,7 @@ void DirectorUi::DrawMenu(int menu) {
       ImGui::Separator();
       const StillNow still = host_->StillState();
       MenuAction("export-still", still.busy ? "Taking a still..." : "Export still...", false, still.can);
+      MenuAction("take-still", "Take a still now", false, still.can && !still.busy);
       MenuAction("show-stills");
       const VideoNow video = host_->VideoState();
       MenuAction("export-video", video.busy ? "Exporting a video..." : "Export video...", false, video.can && !video.busy);
@@ -188,6 +189,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("toggle-left", "Outliner", panels_.left);
       MenuAction("toggle-timeline", "Timeline", panels_.timeline);
       MenuAction("toggle-right", "Properties", panels_.right);
+      MenuAction("picture-only");
       ImGui::Separator();
       MenuAction("cycle-camera");
       MenuAction("camera-monitor", "Camera monitor", camera_monitor_);

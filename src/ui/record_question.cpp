@@ -50,6 +50,14 @@ void DirectorUi::Record(int actor, bool show_director) {
   }
 }
 
+// The key that ends a take, as the game's timer says it (plugin/overlay.cpp StopKey): Record's, else the free
+// camera's.
+std::string DirectorUi::EndTakeText() const {
+  Chord stop = settings_.keys.Get("record");
+  if (stop.key == 0) stop = settings_.keys.Get("free-camera");
+  return stop.key != 0 ? ChordText(stop) + " ends the recording." : "Record again ends it.";
+}
+
 void DirectorUi::AnswerRecordQuestion(bool show_director) {
   if (!record_question_.open) return;
   const RecordQuestion asked = record_question_;
@@ -70,15 +78,10 @@ void DirectorUi::AnswerRecordQuestion(bool show_director) {
 void DirectorUi::DrawRecordQuestion() {
   if (!record_question_.open) return;
   const float pad = px(20);
-  // The key that ends a take, as the game's timer says it (plugin/overlay.cpp StopKey): Record's, else the free
-  // camera's.
-  Chord stop = settings_.keys.Get("record");
-  if (stop.key == 0) stop = settings_.keys.Get("free-camera");
-  const std::string ends = stop.key != 0 ? ChordText(stop) + " ends the recording." : "Record again ends it.";
   const char* title = record_question_.actor ? "Record a take" : "Record";
   const std::string text = "Hide director shows only the recording's timer over the game.\nShow director keeps the editor "
                            "on screen, and you play in its picture.\n" +
-                           ends;
+                           EndTakeText();
   const char* remember_label = "Always remember this option";
   const float square = px(16);
   const float hide_w = DialogButtonWidth("Hide director");
@@ -207,6 +210,7 @@ void DirectorUi::DrawRecordingInPicture(ImDrawList* list) {
 }
 
 void DirectorUi::LetGoForATake() {
+  ShowOnlyPicture(false);   // the take's timer and its red edge go with the panels
   record_question_ = RecordQuestion{};
   reaction_ = {};
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
