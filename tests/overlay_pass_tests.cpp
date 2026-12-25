@@ -240,6 +240,96 @@ void Bands(Card& card, OverlaysOnPictures* laid, OverlayPass* pass) {
   CHECK(apart < 1.5 / 1023);
 }
 
+// The columns from `left` on, `width` of them.
+Picture Part(const Picture& from, UINT wide, UINT high, UINT left, UINT width) {
+  Picture part;
+  for (UINT y = 0; y < high; ++y) {
+    const auto row = from.begin() + (static_cast<size_t>(y) * wide + left) * 3;
+    part.insert(part.end(), row, row + static_cast<size_t>(width) * 3);
+  }
+  return part;
+}
+
+Picture Turned(const Picture& from, UINT wide, UINT high, bool across, bool down) {
+  Picture turned(from.size());
+  for (UINT y = 0; y < high; ++y) {
+    for (UINT x = 0; x < wide; ++x) {
+      const size_t to = (static_cast<size_t>(down ? high - 1 - y : y) * wide + (across ? wide - 1 - x : x)) * 3;
+      std::copy_n(from.begin() + (static_cast<size_t>(y) * wide + x) * 3, 3, turned.begin() + to);
+    }
+  }
+  return turned;
+}
+
+// Mirrored, a kind makes of a mirrored picture the mirror image; and in an upright phone's part of a picture it lies as it
+// does on a picture of that shape.
+void EveryWayRound(OverlaysOnPictures* laid) {
+  constexpr UINT kWide = 512, kHigh = 288, kUpright = 162;
+  constexpr UINT kLeft = (kWide - kUpright) / 2;
+  const Picture street = Street(kWide, kHigh), middle = Part(street, kWide, kHigh, kLeft, kUpright);
+  std::string why;
+  for (int k = 0; k < kOverlayKinds; ++k) {
+    Shot shot = FilmOf(static_cast<OverlayKind>(k));
+    Overlay& overlay = shot.overlays[0];
+    const double at = overlay.first + std::min(overlay.length, 240) * 0.4;
+    const auto draw = [&](const Picture& on, UINT width, bool portrait) {
+      Picture picture = on;
+      OverlayPicture what = With(shot, at);
+      what.portrait = portrait;
+      CHECK(laid->Lay(what, picture.data(), width, kHigh, &why));
+      return picture;
+    };
+    const Picture straight = draw(street, kWide, false);
+    double most[3] = {};
+    for (int way = 1; way <= 3; ++way) {
+      overlay.mirror_x = (way & 1) != 0;
+      overlay.mirror_y = (way & 2) != 0;
+      const Picture turned = draw(Turned(street, kWide, kHigh, overlay.mirror_x, overlay.mirror_y), kWide, false);
+      most[way - 1] = Apart(Turned(turned, kWide, kHigh, overlay.mirror_x, overlay.mirror_y), straight);
+      CHECK(most[way - 1] < .004);
+    }
+    overlay.mirror_x = overlay.mirror_y = false;
+    const double upright = Apart(Part(draw(street, kWide, true), kWide, kHigh, kLeft, kUpright), draw(middle, kUpright, false));
+    std::printf("%-10s mirrored %.5f %.5f %.5f from its mirror image, upright %.5f from one of that shape\n", OverlayInfo(overlay.look.kind).id,
+                most[0], most[1], most[2], upright);
+    CHECK(upright < .002);
+  }
+}
+
+// Each value of a kind's own does something: from its low end on, half way to its high one or there, the picture changes.
+void EachValue(OverlaysOnPictures* laid) {
+  std::string why;
+  for (int k = 0; k < kOverlayKinds; ++k) {
+    const OverlayKindInfo& info = OverlayInfo(static_cast<OverlayKind>(k));
+    // The lines of an old screen are drawn where they have room.
+    const UINT kWide = 320, kHigh = info.kind == OverlayKind::Tape ? 720 : 180;
+    const Picture street = Street(kWide, kHigh);
+    std::printf("%-10s", info.id);
+    for (int v = 0; v < info.values; ++v) {
+      double changed = 0;
+      for (int i = 1; i < 9; ++i) {
+        Picture drawn[3] = {street, street, street};
+        for (int step = 0; step < 3; ++step) {
+          Shot shot;
+          shot.length = 600;
+          OverlayLook look = StartOverlayLook(info.kind);
+          look.value[v] = info.value[v].low + (info.value[v].high - info.value[v].low) * 0.5f * step;
+          AddOverlay(&shot, NewOverlay(shot, 60, look, 4, 0));
+          CHECK(laid->Lay(With(shot, i * 26.0), drawn[step].data(), kWide, kHigh, &why));
+        }
+        for (int step = 1; step < 3; ++step) {
+          double most = 0;
+          Apart(drawn[0], drawn[step], &most);
+          changed = std::max(changed, most);
+        }
+      }
+      std::printf(" %s %.2f", info.value[v].id, changed);
+      CHECK(changed > .02);
+    }
+    std::puts("");
+  }
+}
+
 void UprightAndViewfinder(OverlaysOnPictures* laid) {
   constexpr UINT kWide = 480, kHigh = 270;
   const Shot shot = FilmOf(OverlayKind::LightLeak);
@@ -290,6 +380,8 @@ int main() {
   if (pass.Ready()) {
     EachKind(card, &laid, &pass);
     Bands(card, &laid, &pass);
+    EveryWayRound(&laid);
+    EachValue(&laid);
     UprightAndViewfinder(&laid);
   }
   laid.Close();

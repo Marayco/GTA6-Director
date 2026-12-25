@@ -441,7 +441,7 @@ float3 ovTape(float3 below, OvLayer l, OvPlace at) {
   float3 white = float3(0.88, 0.90, 0.92) * l.light;
   c = ovLaid(c, white, light * 0.85, l.blend);
   // The lines of the screen, as long as the picture has room for them.
-  float tall = 1 / (240 * at.pixel);   // pixels to a line
+  float tall = 2 * at.halfSize.y / (240 * at.pixel);   // pixels to a line
   float line1 = 0.5 + 0.5 * cos(at.uv.y * 240 * 6.2831853);
   c *= 1 - lines * 0.38 * line1 * saturate((tall - 2.2) / 1.6);
   return lerp(below, saturate(c), l.amount);
@@ -801,14 +801,14 @@ float3 ovScope(float3 below, OvLayer l, OvPlace at) {
 
 // --- All layers ---------------------------------------------------------------------------------
 
-// The picture where it has been moved: red and blue apart by split, colour drawn out to the right by smear,
-// the whole softened along its lines; all as shares of the width.
+// The picture where it has been moved: red and blue apart by split, colour drawn out to the right by smear (to
+// the left below 0, for a mirrored layer), the whole softened along its lines; all as shares of the width.
 float3 ovPicked(float2 uv, float split, float smear, float soft) {
   static const float3 weigh = float3(0.30, 0.59, 0.11);
   float3 c = beneath(saturate(uv));
   [branch] if (split != 0) c = float3(beneath(saturate(uv + float2(split, 0))).r, c.g, beneath(saturate(uv - float2(split, 0))).b);
-  [branch] if (smear + soft > 0) {
-    float2 near = float2(soft, 0);
+  [branch] if (abs(smear) + soft > 0) {
+    float2 near = float2(smear < 0 ? -soft : soft, 0);
     float left = dot(beneath(saturate(uv - near)), weigh), right = dot(beneath(saturate(uv + near)), weigh), grey = dot(c, weigh);
     float blurred = (left + right) * 0.27 + grey * 0.46;
     float3 colour = c - grey;
