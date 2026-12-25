@@ -22,6 +22,23 @@ uint64_t recorded = 0, consumed = 0;
 std::atomic<uint64_t> measure_after{0};
 std::string reason = "No compatible scene depth. Wait for gameplay.";
 
+// The last depth that was passed over for being too small, and when: two halves of 32 bits, and the present.
+std::atomic<uint64_t> small_size{0}, small_at{0};
+void NoteSmall(uint32_t width, uint32_t height) {
+  small_size.store(static_cast<uint64_t>(width) << 32 | height);
+  small_at.store(PresentCount());
+}
+// Why there is no depth. Under `mutex`.
+std::string WhyNone() {
+  constexpr uint64_t kLately = 60;   // presents
+  const uint64_t size = small_size.load(), at = small_at.load(), copied = last_copy.load();
+  if (!size || PresentCount() - at > kLately || (copied && at < copied + kLately)) return reason;
+  char text[160];
+  std::snprintf(text, sizeof(text), "The game draws at %u x %u and it takes %u x %u: a larger window, or a finer upscaling mode.",
+                static_cast<uint32_t>(size >> 32), static_cast<uint32_t>(size), kLeastDepthWidth, kLeastDepthHeight);
+  return text;
+}
+
 bool Wanted() {
   return enabled.load() && !g_broken.load() && ((requested.load() && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
 }

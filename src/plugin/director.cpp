@@ -9299,7 +9299,8 @@ std::vector<CutPlace> PlacesOf(const std::set<int>& ids) {
 std::string NoDepthHere() {
   uint32_t width = 0, height = 0;
   overlay::PictureSize(&width, &height);   // the editor asks as it is drawn, with the film's lock held
-  return WideAsAFilm(width, height) ? "" : "they need a game window of 16:9, as 1920 x 1080";
+  if (!WideAsAFilm(width, height)) return "they need a game window of 16:9, as 1920 x 1080";
+  return DepthTooSmall(width, height) ? "they need a larger game window, as 1920 x 1080" : "";
 }
 
 // A still's views as the game drew them, before they are joined: its picture's, and what its layers are made of.

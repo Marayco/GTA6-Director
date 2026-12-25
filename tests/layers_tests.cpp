@@ -197,6 +197,22 @@ void TheirNames() {
   CHECK(note.find("Shot depth.png") == 0 && note.find("50 m") != std::string::npos && note.find("65535 x 50") != std::string::npos);
 }
 
+// The game's depth is taken at every size the picture is drawn at up to 8K, upscaled or not, and never its half-size copy.
+void TheSizesItIsReadAt() {
+  struct Size {
+    uint32_t width, height;
+  };
+  for (const Size picture : {Size{7680, 4320}, Size{3840, 2160}, Size{2560, 1440}, Size{1920, 1080}}) {
+    for (const Size share : {Size{1, 1}, Size{2, 3}, Size{1, 2}}) {
+      const uint32_t w = picture.width * share.width / share.height, h = picture.height * share.width / share.height;
+      CHECK(RenderedFor(w, h, picture.width, picture.height) && DepthSizeTaken(w, h));
+    }
+  }
+  CHECK(DepthSizeTaken(5120, 2880) && DepthSizeTaken(1280, 720));   // an 8K picture two thirds drawn, a third of a 4K one
+  CHECK(!DepthSizeTaken(640, 360) && DepthTooSmall(640, 360) && !DepthTooSmall(800, 450));
+  CHECK(!DepthSizeTaken(8192, 4608) && !DepthTooSmall(8192, 4608));
+}
+
 void ThePackedDepth() {
   std::vector<float> raw;
   std::vector<double> metres;
@@ -546,6 +562,7 @@ void TheGreenScreen() {
 
 int main() {
   TheirNames();
+  TheSizesItIsReadAt();
   ThePackedDepth();
   TheMatte();
   OnlyWhatIsByThem();
