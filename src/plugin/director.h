@@ -337,6 +337,19 @@ std::string PerchState(int vehicle);
 int AddProp(const std::string& model, const float place[3], float degrees, std::string* error);
 bool ChangeProp(int item, const char* label, const std::function<void(Item*)>& change, std::string* error);
 bool RemoveProp(int item, std::string* error);
+// By command: the film's overlays (core/overlays.h). As they are, with the playhead's frame, how many are drawn there and
+// what keeps them from it; a new one, its first frame below 0 for the playhead's and its frames 0 for as long as its look
+// is; one as it is now to be, and one removed, each one undo step.
+struct FilmOverlays {
+  std::vector<Overlay> overlays;
+  double frame = 0;
+  int drawn = 0;
+  std::string problem;
+};
+FilmOverlays Overlays();
+int AddOverlay(const ReadyOverlay& ready, int first, int frames, std::string* error);
+bool PutOverlay(const char* label, const Overlay& overlay, std::string* error);
+bool RemoveOverlay(int item, std::string* error);
 struct FilmRide {
   int actor = 0;
   int vehicle = 0;        // the vehicle's item

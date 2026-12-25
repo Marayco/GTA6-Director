@@ -2252,6 +2252,9 @@ std::atomic<float> g_export_scale{-1.0f};
 // An export made of several of the game's frames (core/render_samples.h) grades the finished picture itself: the
 // editor's pass leaves the game's frames as they are meanwhile.
 std::atomic<bool> g_grade_raw{false};
+// And it lays the film's overlays over that itself, and the phone's viewfinder over them (LayOverPicture).
+std::atomic<bool> g_overlays_later{false};
+std::string g_overlays_missing;   // why it has none of them; under g_mutex
 // Such a still is put together of parts, each a view of its own: a flare in each would not be the whole picture's.
 std::atomic<bool> g_still_in_parts{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
@@ -4067,6 +4070,10 @@ class GtaHost : public ui::Host {
     const studio_lights::State now = studio_lights::Get();
     return {now.offered, now.coming, now.why};
   }
+  std::string OverlayProblem() const override {
+    return switched_off::Is(SwitchedPart::Overlays) ? "they are switched off in switched-off.txt" : overlay::OverlaysProblem();
+  }
+  std::string OwnFolder() const override { return ui::HomeFolder(); }
   ui::LutNow Lut() const override {
     const film_lut::State now = film_lut::Get();
     return {now.reading, now.problem, now.title, now.size};
@@ -8221,6 +8228,17 @@ Grade GradeAt(double frame) {
 
 std::string g_lut_said;   // the LUT the person was told of that it could not be read
 
+// With g_mutex held.
+bool FilmHasOverlays() { return g_doc && !g_doc->shot().overlays.empty() && !switched_off::Is(SwitchedPart::Overlays); }
+
+// What the phone's viewfinder counts at a moment of the film, in seconds.
+int PhoneClock(const Item* camera, double seconds) {
+  const double export_time = g_phone_export_seconds.load();
+  if (export_time >= 0) return static_cast<int>(export_time);
+  const double start = camera && IsPlayerView(*camera) ? camera->played.front().frame : 0;
+  return static_cast<int>(std::max(0.0, seconds - start / std::max(1, g_doc->film().fps)));
+}
+
 void KeepGrade(std::vector<DriftTrail> trails) {
   const Item* camera = CameraInUse();
   const double seconds = g_doc->time() / std::max(1, g_doc->film().fps);
@@ -8253,11 +8271,10 @@ void KeepGrade(std::vector<DriftTrail> trails) {
   g_shown_fisheye.store(flying ? grade.fisheye : 0.0f, std::memory_order_relaxed);
   g_shown_upright.store(flying && camera && camera->phone_portrait, std::memory_order_relaxed);
   // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
-  const double export_time = g_phone_export_seconds.load();
-  int elapsed = export_time < 0 ? -1 : static_cast<int>(export_time);
-  if (elapsed < 0) {
-    const double start = camera && IsPlayerView(*camera) ? camera->played.front().frame : 0;
-    elapsed = static_cast<int>(std::max(0.0, seconds - start / std::max(1, g_doc->film().fps)));
+  const bool overlays = FilmHasOverlays();
+  OverlayLayers shown;
+  if (overlays && flying && !g_grade_raw.load(std::memory_order_acquire)) {
+    shown = OverlayLayersAt(g_doc->shot(), g_doc->time(), std::max(1, g_doc->film().fps), grade.fade);
   }
   Grade given = flying ? grade : Grade();
   if (g_grade_raw.load(std::memory_order_acquire)) {
@@ -8268,10 +8285,54 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     }
   }
   overlay::SetGrade(given, std::move(trails),
-                    flying && camera && camera->phone_overlay ? elapsed : -1,
-                    flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()), export_time,
+                    flying && camera && camera->phone_overlay && !g_overlays_later.load() ? PhoneClock(camera, seconds) : -1,
+                    flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()),
+                    g_phone_export_seconds.load(),
                     flying && camera && g_lens_light && !g_exporting.load() && !g_still_taking.load()
-                        ? (static_cast<uint64_t>(camera->id) << 32) | static_cast<uint32_t>(g_lens_light) : 0);
+                        ? (static_cast<uint64_t>(camera->id) << 32) | static_cast<uint32_t>(g_lens_light) : 0,
+                    overlays ? &shown : nullptr);
+}
+
+// An export of several frames begins: it lays the film's overlays over each finished picture. False when there are none, or
+// none to be had (WithoutOverlays); the picture is then made without them. Not under g_mutex.
+bool OverlaysLater() {
+  {
+    FilmLock lock(g_mutex);
+    if (!FilmHasOverlays()) return false;
+  }
+  std::string why;
+  if (overlay::LayOverReady(&why)) {
+    g_overlays_later.store(true);
+    return true;
+  }
+  FilmLock lock(g_mutex);
+  g_overlays_missing = why;
+  return false;
+}
+void NoOverlaysLater() {
+  if (g_overlays_later.exchange(false)) overlay::LayOverDone();
+}
+
+// The film's overlays at `frame` over its finished picture, already graded with `grade`.
+bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* picture, std::string* why) {
+  OverlayLayers shown;
+  int phone_seconds = -1;
+  {
+    FilmLock lock(g_mutex);
+    const int fps = std::max(1, g_doc->film().fps);
+    shown = OverlayLayersAt(g_doc->shot(), frame, fps, grade.fade);
+    if (const Item* camera = CameraInUse(); camera && camera->phone_overlay) phone_seconds = PhoneClock(camera, frame / fps);
+  }
+  return overlay::LayOver(shown, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why);
+}
+
+// For the note of a still or a video that was made without its film's overlays; empty for any other.
+std::string WithoutOverlays() {
+  FilmLock lock(g_mutex);
+  std::string why;
+  if (FilmHasOverlays()) why = g_overlays_missing.empty() ? overlay::OverlaysProblem() : g_overlays_missing;
+  g_overlays_missing.clear();
+  return why.empty() ? why : " Its overlays are missing: " + why + ".";
 }
 
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
@@ -10222,8 +10283,8 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
 // A still made finer than the game's frame (core/render_samples.h): the world stands, the film pauses where it is,
 // and the camera is held at the view; each view
 // is the mean of its samples, and a still of parts is joined from them and a view of the whole. The views come
-// back ungraded, with the grade and the frame to grade them as.
-bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade, unsigned* frame, std::string* error) {
+// back ungraded, with the grade, the film's moment and the frame to grade them as.
+bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade, double* at, unsigned* frame, std::string* error) {
   FlyPose pose;
   float fov = 0;
   // A Look through or a seek asked for just before the still has moved the camera by the second tick from here.
@@ -10255,7 +10316,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     pose.pitch = view.pitch;
     pose.roll = view.roll;
     fov = view.fov;
-    *grade = GradeAt(g_doc->time());
+    *at = g_doc->time();
+    *grade = GradeAt(*at);
     *frame = static_cast<unsigned>(std::max(0, g_doc->playhead()));
     out->film = g_doc->serial();
     out->scene = g_doc->shot_index();
@@ -10561,7 +10623,10 @@ void TakeStill(const std::string& path, StillSettings settings) {
   };
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
-    if (!TakeFinerStill(settings, &views, &grade, &frame, &why)) {
+    double at = 0;
+    const AtEnd no_overlays(NoOverlaysLater);
+    const bool overlays = OverlaysLater();
+    if (!TakeFinerStill(settings, &views, &grade, &at, &frame, &why)) {
       error = why;
     } else {
       bool joined = false;
@@ -10571,6 +10636,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     if (error.empty()) {
       if (layers.green && views.no_cut.empty() && views.no_depth.empty() && !RunWork([&] { plain = picture; })) plain = {};
       with_room([&] { GradePicture(grade, frame, &picture, portrait); });
+      if (error.empty() && overlays && !LayOverPicture(at, grade, portrait, &picture, &why)) error = "its overlays could not be drawn (" + why + ")";
       deep = std::move(picture.rgb);
       picture_width = picture.width;
       picture_height = picture.height;
@@ -10669,6 +10735,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
   const bool stopped = !error.empty() && g_still_cancel.load();
+  const std::string without = WithoutOverlays();
   std::lock_guard<std::mutex> lock(g_still_mutex);
   g_still_running.store(false);
   g_still.busy = false;
@@ -10681,7 +10748,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
                                        (soft ? " Depth of field blurs some of those cut out, and a matte's edges are sharp: turn it "
                                                "off, or focus on them, for a clean cut." : "") +
                                        (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
-                                       (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "")
+                                       (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "") + without
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   g_still.layers.clear();
@@ -11086,6 +11153,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   }
   // Everything back as it was, however this ends: the world's speed, the grade, the camera, the playhead.
   AtEnd at_end([&] {
+    NoOverlaysLater();
     if (!g_exporting.load()) return;
     g_export_scale.store(-1.0f);
     g_grade_raw.store(false, std::memory_order_release);
@@ -11420,6 +11488,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_grade_raw.store(true, std::memory_order_release);
     log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
   }
+  const bool overlays = sampled && error.empty() && !cancelled && OverlaysLater();
   // By exact steps: the film and its world go on to a moment, the camera with them, and stand there. Asked for and waited
   // for apart, so the next picture is on its way while this one is written.
   const bool by_steps = g_video_steps.load() && game_clock::Read() && game::SmallestStepNow() > 0;
@@ -11753,6 +11822,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       }
       if (layers) layers->Picture(i, picture, grade);
       GradePicture(grade, static_cast<unsigned>(i), &picture, portrait);
+      if (std::string why; overlays && !LayOverPicture(frame, grade, portrait, &picture, &why)) {
+        error = "the overlays could not be drawn (" + why + ")";
+        break;
+      }
       const Clock::time_point read = Clock::now();
       const bool resized = out.height != picture_height || out.width != picture_width;
       const uint16_t* frame_deep = picture.rgb.data();
@@ -11975,6 +12048,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     }
   }
   at_end.Now();
+  const std::string without = WithoutOverlays();
   // Whole, it gets its name; the first part of one that was stopped gets another, so that nothing called like the
   // video is ever half of one.
   std::string placed = path, unnamed;
@@ -12002,7 +12076,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
     return {true, true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + "." +
                             (unnamed.empty() ? std::string() : " It has not its own name yet: " + unnamed + ".") +
-                            (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + "."), begun};
+                            (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + ".") + without, begun};
   }
 }
 
@@ -13291,6 +13365,7 @@ std::string MadeWithout() {
   std::string out = PeopleNotMade();
   const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
   if (!film_lut::Get().problem.empty()) add("its LUT");
+  if (FilmHasOverlays() && !overlay::OverlaysProblem().empty()) add("its overlays");
   if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
   int props = 0;
   bool walked = false;   // though its takes have the movement they were recorded with
@@ -16781,6 +16856,57 @@ bool RemoveProp(int item, std::string* error) {
   Shot* shot = g_doc->EditShot("Remove prop");
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(), is_it), shot->items.end());
   return true;
+}
+
+FilmOverlays Overlays() {
+  FilmLock lock(g_mutex);
+  Ensure();
+  FilmOverlays now;
+  now.overlays = g_doc->shot().overlays;
+  now.frame = g_doc->time();
+  now.problem = g_host.OverlayProblem();
+  if (now.problem.empty() && fly::Get().flying) now.drawn = OverlayLayersAt(g_doc->shot(), now.frame, std::max(1, g_doc->film().fps), 0).count;
+  return now;
+}
+
+int AddOverlay(const ReadyOverlay& ready, int first, int frames, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  const Shot& now = g_doc->shot();
+  if (now.overlays.size() >= kMostOverlays) {
+    *error = "a scene holds " + std::to_string(kMostOverlays) + " overlays at most";
+    return 0;
+  }
+  if (first < 0) first = g_doc->playhead();
+  if (first >= now.length) {
+    *error = "the film ends at frame " + std::to_string(now.length);
+    return 0;
+  }
+  Overlay overlay = NewOverlay(now, std::max(1, g_doc->film().fps), ready.look, ready.seconds, first);
+  overlay.ready = ready.id;
+  if (frames > 0) SetOverlaySpan(&overlay, first, std::min(first + frames, now.length));
+  return gta6d::AddOverlay(g_doc->EditShot("Add overlay"), std::move(overlay));
+}
+
+bool PutOverlay(const char* label, const Overlay& overlay, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  if (OverlayOf(g_doc->shot(), overlay.id)) {
+    Shot* shot = g_doc->EditShot(label);
+    *OverlayOf(shot, overlay.id) = overlay;
+    OverlaysToTheEnd(shot);
+    return true;
+  }
+  *error = "the scene has no overlay " + std::to_string(overlay.id);
+  return false;
+}
+
+bool RemoveOverlay(int item, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  if (OverlayOf(g_doc->shot(), item)) return gta6d::RemoveOverlay(g_doc->EditShot("Remove overlay"), item);
+  *error = "the scene has no overlay " + std::to_string(item);
+  return false;
 }
 
 int AddLight(const float* place, std::string* error) {

@@ -26,6 +26,7 @@
 #include "core/fence_wait.h"
 #include "core/frame_pixels.h"
 #include "core/game_start.h"
+#include "core/guarded_call.h"
 #include "core/guarded_work.h"
 #include "core/image_cell.h"
 #include "core/hands.h"
@@ -54,6 +55,7 @@
 #include "core/scene_depth.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/overlay_pass.h"
 #include "plugin/native_cursor.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
@@ -223,7 +225,9 @@ struct Renderer {
   ULONGLONG readback_used = 0;
   double stamps_per_ms = 0;
   bool grade_failed = false;             // its pipeline could not be made: not tried again
+  OverlayPass overlays;                  // the film's overlays, over the grade
   PhoneZoomUi zoom_ui;
+  float phone_zoom = 1, phone_badge = 0;   // the viewfinder's lens in the frame graded last
   unsigned grade_frame = 0;
   UINT picture_width = 0;
   UINT picture_height = 0;
@@ -706,6 +710,7 @@ void ReleaseRenderer() {
       ImGui::DestroyContext();
     }
     r.pipelines.Finish();   // its thread ends all the same
+    r.overlays.Finish();
     ForgetPortraitUploads();
     ForgetVehiclePreviewUploads();
     r = Renderer{};
@@ -737,6 +742,7 @@ void ReleaseRenderer() {
   r.picture_ready = false;
   for (auto& texture : r.grade_source) Release(texture);
   r.pipelines.Release();
+  r.overlays.Release();
   Release(r.grade_root);
   r.blur.Release();
   r.flare.Release();
@@ -1028,6 +1034,9 @@ double g_export_time = -1;
 uint64_t g_light_key = 0;
 bool g_portrait = false;
 std::string g_grade_problem;
+OverlayLayers g_overlays;                    // that show now
+std::string g_overlays_problem;
+std::atomic<bool> g_overlays_held{false};    // the film has some, now or later
 std::atomic<bool> g_grade_active{false};
 std::atomic<uint64_t> g_graded{0};
 std::atomic<uint64_t> g_without_look{0};   // frames that went out before their look was there, or was right
@@ -1037,6 +1046,12 @@ void GradeProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
   if (g_grade_problem != text && !text.empty()) log::Line("grade: %s", text.c_str());
   g_grade_problem = text;
+}
+
+void SayOverlaysProblem(const std::string& text) {
+  std::lock_guard<std::mutex> lock(g_grade_mutex);
+  if (g_overlays_problem != text && !text.empty()) log::Line("overlays: not drawn: %s", text.c_str());
+  g_overlays_problem = text;
 }
 
 // The frames the pass is written for: eight or ten bits a channel, display-coded.
@@ -1232,9 +1247,11 @@ void ReadStamps(Renderer& r, FrameSlot& slot, UINT index) {
 
 // Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
 // commands of its own, given to the queue before anything else of this frame: a measurement and the
-// editor's copy of the picture then find the graded frame.
+// editor's copy of the picture then find the graded frame. The phone's viewfinder is drawn into it unless it comes
+// `viewfinder_later`, over the overlays.
 bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade,
-                const std::vector<SmokeSprite>& smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
+                const std::vector<SmokeSprite>& smoke, int phone_seconds, bool viewfinder_later, bool portrait, double export_time,
+                uint64_t light_key) {
   if (!EnsureGrade(r, buffer)) return false;
   ReadStamps(r, slot, index);
   // A still taken while the film plays is read before the director has said that one is taken: it is made as one all the same.
@@ -1283,7 +1300,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   const float flares = FlarePacked(grade);
   const bool flare = flares > 0 && r.pipelines.flare && r.flare.Make(r.device, lights);
   k[kGradeFloats + 31] = flare ? flares : 0.0f;
-  k[15] = static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
+  k[15] = viewfinder_later ? 0.0f : static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
   k[kGradeFloats] = portrait ? 1.0f : 0.0f;
   const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
   k[kGradeFloats + 1] = zoom;
@@ -1291,6 +1308,8 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   const double now = export_time >= 0 ? export_time :
       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   k[kGradeFloats + 2] = phone_seconds >= 0 ? r.zoom_ui.Update(zoom, now, export_time >= 0) : 0.f;
+  r.phone_zoom = zoom;
+  r.phone_badge = k[kGradeFloats + 2];
   D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
   target.ptr += static_cast<SIZE_T>(index) * r.target_size;
   r.device->CreateRenderTargetView(buffer, nullptr, target);
@@ -1419,6 +1438,25 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   r.queue->Signal(r.fence, r.fence_value);
   slot.fence_value = r.fence_value;
   return true;
+}
+
+// Lays the overlays over the graded frame, which is in the PRESENT state before and after. With commands of its own, given
+// to the queue after the grade's. A fault in it ends the overlays and nothing else.
+bool LayOverlays(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const OverlayPicture& what) {
+  static_assert(kMaxBuffers <= OverlayPass::kSlots);
+  bool done = false;
+  const uint32_t fault = Guarded([&] {
+    if (!r.overlays.Fits(buffer->GetDesc()) && !Drain(r)) return;
+    ID3D12CommandList* const list = r.overlays.Record(r.device, buffer, D3D12_RESOURCE_STATE_PRESENT, index, what);
+    if (!list) return;
+    r.queue->ExecuteCommandLists(1, &list);
+    ++r.fence_value;
+    r.queue->Signal(r.fence, r.fence_value);
+    slot.fence_value = r.fence_value;
+    done = true;
+  });
+  if (fault) r.overlays.Fail("drawing them faulted");
+  return done;
 }
 
 // Render the clean picture into a single tile using the existing ImGui
@@ -2623,6 +2661,21 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
   const bool plain = g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire);
+  // The overlays go over the graded frame. Their pipeline is asked for as soon as the film has any.
+  OverlayPicture over;
+  bool overlays_come = false;
+  const bool overlays_held = !plain && g_overlays_held.load(std::memory_order_acquire);
+  if (overlays_held) {
+    const DXGI_FORMAT format = buffer->GetDesc().Format;
+    if (GradeFormat(format)) r.overlays.Ask(r.device, format);
+    else r.overlays.Fail("the picture's format (" + std::to_string(static_cast<unsigned>(format)) + ") is not one they are drawn on");
+    std::lock_guard<std::mutex> lock(g_grade_mutex);
+    over.layers = g_overlays;
+  }
+  if (!over.empty() && !r.overlays.Ready()) {
+    overlays_come = r.overlays.Coming();
+    over = OverlayPicture();
+  }
   if (!plain && (g_grade_active.load(std::memory_order_acquire) ||
                  (scene_depth::requested.load() && scene_depth::Available()))) {
     Grade grade;
@@ -2655,15 +2708,22 @@ bool DrawFrame(IDXGISwapChain* swap) {
         for (const auto& t : *trails) ProjectTireSmoke(view, t.pose, t.size, t.clouds, &smoke);
       }
     }
-    if (GradeFrame(r, buffer, slot, index, grade, smoke, phone_seconds, portrait, export_time, light_key)) {
+    if (GradeFrame(r, buffer, slot, index, grade, smoke, phone_seconds, !over.empty(), portrait, export_time, light_key)) {
       g_graded.fetch_add(1, std::memory_order_relaxed);
       GradeProblem("");
       look_comes = r.blurs_twice;
+      over.portrait = portrait;
+      over.phone_seconds = phone_seconds;
+      over.zoom = r.phone_zoom;
+      over.badge = r.phone_badge;
     } else {
       look_comes = r.pipelines.Coming();
     }
-    if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
   }
+  if (!over.empty()) LayOverlays(r, buffer, slot, index, over);
+  if (overlays_held) SayOverlaysProblem(r.overlays.problem());
+  if (overlays_come) look_comes = true;
+  if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
 
   if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
@@ -3431,9 +3491,13 @@ bool DepthLens(const EditorLens& lens) {
   return lens.blurs && DepthLensReady();
 }
 
-void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
+void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key,
+              const OverlayLayers* overlays) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
   g_grade = grade;
+  g_overlays = overlays ? *overlays : OverlayLayers();
+  if (!overlays) g_overlays_problem.clear();
+  g_overlays_held.store(overlays != nullptr, std::memory_order_release);
   const uint64_t present = PresentCount();
   Trails trails;
   if (!smoke.empty()) {
@@ -3462,6 +3526,66 @@ GradeNow GetGrade() {
 void PictureSize(uint32_t* width, uint32_t* height) {
   *width = g_width.load();
   *height = g_height.load();
+}
+
+std::string OverlaysProblem() {
+  std::lock_guard<std::mutex> lock(g_grade_mutex);
+  return g_overlays_problem;
+}
+
+namespace {
+std::mutex g_laid_mutex;   // the two below
+OverlaysOnPictures g_laid;
+PhoneZoomUi g_laid_zoom;
+}  // namespace
+
+bool LayOverReady(std::string* why) {
+  ID3D12Device* device = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_draw);
+    if (!g_broken.load(std::memory_order_acquire)) device = g_renderer.device;
+    if (device) device->AddRef();
+  }
+  if (!device) {
+    *why = "the game's graphics device is not known";
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_laid_mutex);
+  g_laid_zoom = PhoneZoomUi();
+  bool ready = false;
+  if (Guarded([&] { ready = g_laid.Open(device, why); })) {
+    g_laid = OverlaysOnPictures();   // what it was at is not touched again
+    *why = "making them ready faulted";
+    ready = false;
+  }
+  device->Release();
+  if (!ready) log::Line("overlays: none for this picture: %s", why->c_str());
+  return ready;
+}
+
+bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why) {
+  std::lock_guard<std::mutex> lock(g_laid_mutex);
+  OverlayPicture what;
+  what.layers = overlays;
+  what.portrait = portrait;
+  what.phone_seconds = phone_seconds;
+  if (phone_seconds >= 0) {
+    what.zoom = PhoneZoom(fly::Seen().fov);
+    what.badge = g_laid_zoom.Update(what.zoom, export_time, true);
+  }
+  bool laid = false;
+  if (Guarded([&] { laid = g_laid.Lay(what, picture->rgb.data(), picture->width, picture->height, why); })) {
+    g_laid = OverlaysOnPictures();
+    *why = "drawing them faulted";
+    laid = false;
+  }
+  if (!laid) log::Line("overlays: none on this picture: %s", why->c_str());
+  return laid;
+}
+
+void LayOverDone() {
+  std::lock_guard<std::mutex> lock(g_laid_mutex);
+  if (Guarded([] { g_laid.Close(); })) g_laid = OverlaysOnPictures();
 }
 
 State Get() {
@@ -3567,7 +3691,10 @@ bool Shutdown() {
       Release(scene_depth::retired);
     }
     if (!g_broken.load()) ReleaseRenderer();
-    else g_renderer.pipelines.Finish();   // nothing else is taken apart, but none of our threads may outlive us
+    else {   // nothing else is taken apart, but none of our threads may outlive us
+      g_renderer.pipelines.Finish();
+      g_renderer.overlays.Finish();
+    }
   }
   if (clean && g_tls != TLS_OUT_OF_INDEXES) {
     TlsFree(g_tls);

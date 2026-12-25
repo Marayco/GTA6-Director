@@ -19,6 +19,8 @@
 
 #include "core/grade.h"
 #include "core/lens.h"
+#include "core/overlays.h"
+#include "core/render_samples.h"
 #include "core/tire_smoke.h"
 
 namespace gta6d::overlay {
@@ -124,7 +126,9 @@ bool DepthLens(const EditorLens& lens);
 // What is watched too pixel by pixel, as a still is (false), to compare the two and what they cost (Timing card).
 void SmallPasses(bool on);
 bool SmallPassesOn();
-void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key);
+// `overlays`: what the film lays over the graded picture (plugin/overlay_pass.h); null when it has nothing to lay over any.
+void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key,
+              const OverlayLayers* overlays);
 struct GradeNow {
   Grade grade;
   bool active = false;       // it changes the picture
@@ -132,6 +136,14 @@ struct GradeNow {
   std::string problem;       // why it is not done, when it should be
 };
 GradeNow GetGrade();
+// Why the film's overlays are not drawn, when they should be.
+std::string OverlaysProblem();
+// The same overlays over a picture that is not on the screen: a still's or a video's of several of the game's frames, once
+// it is graded. LayOverReady first, which may wait some seconds for the graphics driver; LayOverDone at the end. The phone's
+// viewfinder goes over them. Not on the presenting thread. False with the reason; the picture is then not to be used.
+bool LayOverReady(std::string* why);
+bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why);
+void LayOverDone();
 State Get();   // takes the film's lock for a moment (director::Monitor): never with it held, as the editor is drawn
 // The size of the game's picture alone, from any thread and under any lock.
 void PictureSize(uint32_t* width, uint32_t* height);
