@@ -2244,6 +2244,37 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->EndGesture();
     doc->SetPlayhead(150);
   }
+  // "graph": the timeline's graph open on the camera's tilt with a key picked, and a value of the Look page, the speed and
+  // a joint of an actor keyed as well: a curve of each kind in the list.
+  if (state == "graph") {
+    const int camera = doc->selected_id();
+    Shot* shot = doc->EditShot("lab-graph", "lab-graph");
+    for (Item& item : shot->items) {
+      if (item.id != camera) continue;
+      const float tilts[4] = {-0.05f, 0.12f, 0.02f, 0.2f};
+      for (size_t i = 0; i < item.views.size() && i < 4; ++i) item.views[i].pitch = tilts[i];
+    }
+    SetLookKey(&LookKeysOf(*shot, LookChannel::Contrast), 60, 0.0f);
+    SetLookKey(&LookKeysOf(*shot, LookChannel::Contrast), 300, 40.0f);
+    SetSpeedKey(&shot->speed_keys, 120, 1.0f);
+    SetSpeedKey(&shot->speed_keys, 260, 0.4f);
+    doc->EndGesture();
+    const int actor = doc->AddItem(ItemKind::Actor, "Actor 1");
+    host->GiveSoldier(actor, 0x1001);
+    PoseTrack arm;
+    arm.joint = "l-forearm";
+    for (const int frame : {100, 200}) {
+      PoseKey bent;
+      bent.frame = frame;
+      bent.turn[0] = frame == 200 ? 70.0f : 0.0f;
+      arm.keys.push_back(bent);
+    }
+    doc->EditItem(actor, "Pose actor")->pose.push_back(arm);
+    doc->EndGesture();
+    doc->Select(camera);
+    doc->SetPlayhead(150);
+    editor->RunAction("timeline-graph");
+  }
   if (state == "look-city" || state == "look-dof-city") host->grades_itself_ = true;
   if (state == "look" || state == "look-city") editor->ShowPage(ui::DirectorUi::Page::Look);
   if (state.rfind("world", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::World);
@@ -3117,7 +3148,7 @@ int wmain(int argc, wchar_t** argv) {
                  "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
                  "states: camera onkey eased update look look-city look-dof look-settings look-grain world world-ramp world-level\n"
                  "        world-level-stay world-level-refused actor browser browser-all browser-actor\n"
-                 "        frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
+                 "        graph frozen window window-full window-resizing playing palette shortcuts clean collapsed empty toast\n"
                  "        settings settings-editor save-as label-off\n"
                  "        makes makes-busy catalog catalog-second catalog-cast catalog-preview\n"
                  "        actor-cast actor-city actor-mark-city actor-walk-city actor-menu actor-time keep-pose\n"

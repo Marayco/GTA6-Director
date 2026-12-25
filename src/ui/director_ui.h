@@ -41,6 +41,7 @@
 #include "core/duo_list.h"
 #include "core/film.h"
 #include "core/game_performances.h"
+#include "core/graph_track.h"
 #include "core/phone_take.h"
 #include "core/pose_track.h"
 #include "core/key_picks.h"
@@ -1701,6 +1702,27 @@ class DirectorUi {
   bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
   bool shake_sliding_ = false;           // a slider of the camera's Handheld section is dragged: one step of undo
   bool look_sliding_ = false;            // a keyed value's slider is dragged: its key is one step of undo
+  // graph_ui.cpp: the timeline zoomed (the frames shown; both 0: all of them) and its graph.
+  double time_from_ = 0, time_to_ = 0;
+  double time_head_ = 0;                 // where the playhead was a frame ago
+  double time_grab_ = -1, time_bar_grab_ = 0;
+  uint64_t time_serial_ = 0;             // the document and shot it is about
+  int time_shot_ = 0;
+  bool graph_open_ = false;
+  bool graph_fresh_ = false;             // just opened: fitted to its keys when it is drawn
+  bool graph_chosen_ = false;
+  GraphTrack graph_track_;               // the value whose curve is shown
+  std::vector<int> graph_picks_;         // the frames of its picked keys
+  bool graph_focus_ = false;             // the last click was in it: Delete removes the picked keys
+  double graph_low_ = 0, graph_high_ = 0;   // the values at the plot's foot and roof
+  enum class GraphDrag { None, Idle, Key, In, Out, Sweep } graph_drag_ = GraphDrag::None;
+  bool graph_moved_ = false, graph_joined_ = false;
+  float graph_press_[2] = {0, 0}, graph_grab_[2] = {0, 0};
+  int graph_key_ = 0, graph_shifted_ = 0;   // the key held, and how many frames the drag has moved it
+  uint64_t graph_step_ = 0;                 // the undo step the drag makes
+  int graph_seen_ = 0;                      // the picture (ImGui's count) it was last drawn in
+  std::vector<GraphValueAt> graph_start_;   // the picked keys as they were when the drag began
+  std::vector<ImVec2> graph_line_;
   int look_key_channel_ = -1;            // the value key held on the timeline: its row (ValueKeyRow's slot) and its frame
   int look_key_frame_ = 0;
   bool look_key_dragging_ = false;
@@ -1899,6 +1921,21 @@ class DirectorUi {
   void DrawAnimations();   // the Actor page's part: how many clips, and the way to the browser
   void DrawProperties();
   void DrawTimeline();
+  // graph_ui.cpp: the stretch of the film the timeline shows, and its graph of the curves between the keys.
+  bool TimeZoomed() const { return time_to_ > time_from_; }
+  void ShowTime(double from, double to);             // frames; the whole film when it is that wide
+  void ZoomTime(double around, double by);           // by less than 1: nearer
+  void FitTime();
+  void TimeWindow(const Rect& lanes, float ruler, float length, float* lane_x, float* lane_w);
+  void DrawTimeBar(const Rect& bar);
+  void GraphActions(const std::function<void(const char*, const char*, const char*, std::function<void()>)>& add);
+  void GraphEaseButtons(float right, float y, float height, float least);
+  void FollowGraphTrack(const std::vector<GraphTrack>& tracks);
+  std::string GraphName(const GraphTrack& track) const;
+  ImU32 GraphTint(const GraphTrack& track) const;
+  void DrawGraphNames(const Rect& area, const std::vector<GraphTrack>& tracks);
+  void DrawGraph(const Rect& area, float header, float lane_x, float lane_w, float length);
+  void RemoveGraphPicks();
   void DrawPage(Page page);
   float PageStrip(ImVec2 pos, float width);
 
@@ -1985,6 +2022,7 @@ class DirectorUi {
   bool KeyMark(const char* id, const std::string& box, int state, const std::string& tip, bool* menu = nullptr);
   float KeyGutter() const;
   // The look's keys on the timeline: a row for each value that has any, under the tracks.
+  static const char* LookLabel(LookChannel channel);   // as its row of the Look page is called
   void LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w, float span);
   // One such row: the keys of a value at `frames`, each in its tint. What the pointer did to it is told,
   // and the caller changes the film: a key dragged from a frame to another (`ended` when it is let go),

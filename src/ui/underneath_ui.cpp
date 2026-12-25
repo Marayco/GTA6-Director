@@ -131,7 +131,7 @@ void DirectorUi::UnderneathRow(ImDrawList* rows, int item_id, float left, float 
   boxes_["under-row:" + tail] = Rect{left, at.y, width, height};
   rows->PushClipRect(lane_min, lane_max, true);
   if (what.empty()) {
-    rows->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(lane_x + px(4), std::round(cy - fonts_.caption->FontSize * 0.5f)),
+    rows->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(lane_min.x + px(16), std::round(cy - fonts_.caption->FontSize * 0.5f)),
                   color::kTextFaint, "Drop it here to play it under the track, for the whole film");
   } else {
     const ImVec2 min(std::round(lane_x), at.y + px(3));

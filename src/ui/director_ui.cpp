@@ -119,6 +119,10 @@ void DirectorUi::BuildActions() {
     Notify("Frozen at " + FormatTimecode(doc_->scene_frame(), doc_->film().fps) +
            ": the playhead is at the start, and the cameras play their paths over it.");
   });
+  GraphActions([&add](const char* id, const char* title, const char* group, std::function<void()> run) {
+    // No keys of their own: = and - are the flight's speed, over the editor too.
+    add(id, title, group, ImGuiKey_None, 0, std::string(id).rfind("timeline-zoom", 0) == 0, std::move(run));
+  });
   add("ram-preview-clear", "Clear scrub cache", "Playback", ImGuiKey_None, 0, false,
       [this] { host_->ClearRamPreview(); });
   add("workspace-in", "Set workspace In at playhead", "Playback", ImGuiKey_I, 0, false,
@@ -226,6 +230,14 @@ void DirectorUi::BuildActions() {
     }
     const float left = SampleSpeedRamp(old, a), right = SampleSpeedRamp(old, b);
     auto& keys = doc_->EditShot("Bullet time")->speed_keys;
+    // The dip's own two ends cut the curve there: outside them it runs on as it did.
+    for (const int end : {a, b}) {
+      if (BentAt(keys, end)) InsertSpeedKey(&keys, end);
+    }
+    for (SpeedKey& key : keys) {
+      if (key.frame == a) key.bend.out_reach = key.bend.out_slope = 0;
+      if (key.frame == b) key.bend.in_reach = key.bend.in_slope = 0;
+    }
     if (a < f) SetSpeedKey(&keys, a, left);
     SetSpeedKey(&keys, f, .1f);
     if (b > f) SetSpeedKey(&keys, b, right);
@@ -262,7 +274,9 @@ void DirectorUi::BuildActions() {
   // last click picked one of them, else the camera's key at the playhead.
   add("unkey", "Remove the picked keys, performance or actors, or the key at the playhead", "Camera", ImGuiKey_Delete, 0,
       false, [this] {
-    if (gait_key_focus_ && gait_key_item_ != 0) {
+    if (graph_open_ && graph_focus_ && !graph_picks_.empty()) {
+      RemoveGraphPicks();      // graph_ui.cpp: the picked keys of the curve
+    } else if (gait_key_focus_ && gait_key_item_ != 0) {
       RemovePickedGaitKey();   // walk_tool.cpp: the picked gait key of a walk
     } else if (cue_focus_ && cue_item_ != 0 && cue_index_ >= 0) {
       RemovePickedCue();       // vehicle_cue_ui.cpp: the picked explosion marker
@@ -2617,6 +2631,10 @@ void DirectorUi::Frame(const FrameInput& input) {
     if (!(on_page && page_ == Page::Vehicle)) drive_focus_ = false;     // so does a click on a drive's point or bar
     if (!(on_page && page_ == Page::Vehicle)) cue_focus_ = false;
     if (!(on_page && page_ == Page::Camera)) key_focus_ = false;
+    // The graph's ease buttons, its names and a key's own menu are about its picked keys.
+    const Rect& foot = layout_.timeline;
+    const bool at_graph = graph_open_ && at.x >= foot.x && at.x < foot.right() && at.y >= foot.y && at.y < foot.bottom();
+    if (!at_graph && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) graph_focus_ = false;
     clip_focus_ = false;   // a click on a clip of the timeline, in the drawing below, takes it again
   }
   // The picture's region is cut to the shape of the game's frame, so the monitor shows all of

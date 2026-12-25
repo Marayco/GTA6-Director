@@ -472,7 +472,9 @@ void DirectorUi::DrawLightPage() {
       if (here) {
         RemoveLookKey(&LightKeysOf(*edit, which), frame);
       } else {
-        SetLookKey(&LightKeysOf(*edit, which), frame, ClampLightValue(which, value));
+        std::vector<LookKey>* keys = &LightKeysOf(*edit, which);
+        if (BentAt(*keys, frame)) InsertLookKey(keys, frame);   // its curve runs on as it did
+        SetLookKey(keys, frame, ClampLightValue(which, value));
       }
     };
     const bool colour_mark = mark(LightValue::Colour);

@@ -3569,6 +3569,77 @@ def test_workspace_handles() -> None:
     check("workspace-clear removes the custom workspace bar", "workspace-bar" not in (r6.get("boxes") or {}))
 
 
+def test_the_graph() -> None:
+    """The curves between the keys: found, picked, dragged and bent, as one step of undo each."""
+    start = lab("wait; wait", state="graph")
+    boxes = start.get("boxes") or {}
+    keys = [name for name in boxes if name.startswith("graph-key:")]
+    values = [name for name in boxes if name.startswith("graph-value:")]
+    check("the graph shows the camera's four keys", len(keys) == 4)
+    check("and lists every value with keys", len(values) >= 9)
+    plot = boxes.get("graph") or [0, 0, 0, 0]
+    check("in place of the tracks", plot[2] > 600 and plot[3] > 60)
+    if len(keys) != 4:
+        return
+
+    def mid(name: str, of: dict = boxes) -> tuple[float, float]:
+        x, y, w, h = of[name]
+        return x + w / 2, y + h / 2
+
+    def drag(script: str, a: tuple, b: tuple, more: str = "") -> str:
+        half = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        return (f"{script}; move {a[0]:.1f},{a[1]:.1f}; {more}down; move {half[0]:.1f},{half[1]:.1f}; "
+                f"move {b[0]:.1f},{b[1]:.1f}; wait; up; wait; wait")
+
+    x, y = mid("graph-key:1")
+    picked = lab(f"wait; wait; move {x:.1f},{y:.1f}; down; up; wait; wait", state="graph")
+    check("a click on a key goes to it", picked.get("playhead") == 150)
+    check("and shows its two handles", "graph-handle:1:in" in picked["boxes"] and "graph-handle:1:out" in picked["boxes"])
+    check("and changes nothing", picked.get("undo") == start.get("undo"))
+
+    raised = lab(drag("wait; wait", (x, y), (x, y + 24)), state="graph")
+    check("a key dragged down is one step", raised.get("undo") == "Change key" and raised.get("keys") == start.get("keys"))
+    along = lab(drag("wait; wait", (x, y), (x + 40, y)), state="graph")
+    check("a key dragged along keeps its place among the others", along["keys"][1] > 155 and along["keys"][0] == 0 and along["keys"][2] == 330)
+
+    # Picking a key makes room for its handles: let the graph come to rest before one is taken hold of.
+    rest = "; ".join(["wait"] * 20)
+    settled = lab(f"wait; wait; move {x:.1f},{y:.1f}; down; up; {rest}", state="graph")
+    hx, hy = mid("graph-handle:1:out", settled["boxes"])
+    pick = f"wait; wait; move {x:.1f},{y:.1f}; down; up; {rest}"
+    bent = lab(drag(pick, (hx, hy), (hx + 12, hy - 20)), state="graph")
+    check("a handle dragged bends the curve in one step", bent.get("undo") == "Bend curve")
+    check("and moves no key", bent.get("keys") == start.get("keys"))
+    eased = lab(drag(pick, (hx, hy), (hx + 12, hy - 20)) + "; run graph-linear; wait", state="graph")
+    check("an ease of the row above lets go of the handles", eased.get("undo") == "Ease key" and eased["eases"][1] == "linear")
+
+    gone = lab(f"{pick}; key delete; wait; wait", state="graph")
+    check("Delete takes the picked key", len(gone.get("keys") or []) == 3)
+
+    # Another value's curve from the list.
+    lx, ly = mid("graph-value:2")
+    down_it = f"wait; wait; move {lx:.1f},{ly:.1f}; wheel -2; {rest}"
+    vx, vy = mid("graph-value:7", lab(down_it, state="graph")["boxes"])
+    check("the wheel over the names brings the rest of them up", plot[1] < vy < plot[1] + plot[3])
+    other = lab(f"{down_it}; move {vx:.1f},{vy:.1f}; down; up; wait; wait", state="graph")
+    check("a value of the list shows its own keys", len([n for n in other["boxes"] if n.startswith("graph-key:")]) == 2)
+
+
+def test_the_timeline_nearer() -> None:
+    """Ctrl and the wheel over the tracks: a part of the film over the whole width, and what is there still where it is drawn."""
+    start = lab("wait")
+    check("the whole film is shown at first", "time-bar" not in start["boxes"])
+    near_it = f"move {at(330)}; ctrl on; wheel 5; ctrl off; wait; wait"
+    zoomed = lab(near_it)
+    check("nearer, a bar tells which part is shown", "time-bar" in zoomed["boxes"] and "timeline-fit" in zoomed["boxes"])
+    picked = lab(f"{near_it}; move {at(330)}; down; up; wait")
+    check("the key under the pointer stays under it", picked.get("playhead") == 330 and picked.get("picked") == [330])
+    names = lab(f"{near_it}; move {LANE_X - 60},{LANE_Y}; down; up; wait")
+    check("a click on a name moves no playhead", names.get("playhead") == zoomed.get("playhead"))
+    whole = lab(f"{near_it}; run timeline-fit; wait")
+    check("Fit shows the whole film again", "time-bar" not in whole["boxes"])
+
+
 def test_the_card_of_a_still() -> None:
     # A still of many frames takes up to half a minute: the editor says how far it is, and it can be ended.
     a_moment = "; ".join(["wait"] * 12)   # 0.6 s: a still of one frame is done before, and has no card
@@ -3612,7 +3683,7 @@ def main() -> int:
              test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
-             test_the_drive_tool_gives_way, test_workspace_handles, test_scenes_that_fit_around_an_actor,
+             test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the

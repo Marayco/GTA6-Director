@@ -215,6 +215,11 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("play", doc_->playing() ? "Pause" : "Play");
       MenuAction("record", "Record", false, host_->CanRecord());
       ImGui::Separator();
+      MenuAction("timeline-graph", "Graph editor", graph_open_);
+      MenuAction("timeline-zoom-in");
+      MenuAction("timeline-zoom-out");
+      MenuAction("timeline-fit", graph_open_ ? "Fit the graph" : "Show the whole film");
+      ImGui::Separator();
       if (BeginMenuRow("Markers")) {
         MenuAction("marker");
         MenuAction("remove-marker", nullptr, false, doc_->shot().markers.count(doc_->playhead()) != 0);

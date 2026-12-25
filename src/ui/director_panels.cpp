@@ -1498,6 +1498,16 @@ std::vector<int> FramesOf(const std::vector<LookKey>& keys) {
 
 }  // namespace
 
+const char* DirectorUi::LookLabel(LookChannel channel) {
+  for (const KeyedKnob& keyed : kKeyed) {
+    if (keyed.channel != channel) continue;
+    for (const KnobRow& row : kRows) {
+      if (row.knob == keyed.knob) return row.label;
+    }
+  }
+  return LookChannelName(channel);
+}
+
 // The look's keys on the timeline: a row for each value of the Look page that has keys, under the cameras' tracks.
 // A click on a row's name shows the Look page.
 void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w,
@@ -1507,10 +1517,7 @@ void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float w
     const std::vector<int> frames = FramesOf(LookKeysOf(doc_->shot(), channel));
     if (frames.empty()) continue;
     const char* name = LookChannelName(channel);
-    const char* label = name;
-    for (const KnobRow& knob_row : kRows) {
-      if (knob_row.knob == keyed.knob) label = knob_row.label;
-    }
+    const char* label = LookLabel(channel);
     const KeyRowDid did = ValueKeyRow(rows, static_cast<int>(channel), std::string("look-keys:") + name, std::string("look-key:") + name,
                                       label, frames, {}, left, header, width, row, lane_x, lane_w, span);
     if (did.head) {
@@ -1905,7 +1912,9 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       const float value = ClampLookValue(channel, animated ? key_value : host_->Get(row.knob));
       Shot* edit = doc_->EditShot(std::string("Key ") + row.label);
       if (channel == LookChannel::DofFocus) edit->dof_focus_actor = 0;
-      SetLookKey(&LookKeysOf(*edit, channel), frame, value);
+      std::vector<LookKey>* keys = &LookKeysOf(*edit, channel);
+      if (BentAt(*keys, frame)) InsertLookKey(keys, frame, channel == LookChannel::DofFocus && edit->optical_pull);   // its curve runs on as it did
+      SetLookKey(keys, frame, value);
     }
     // Right-click: to the key before or after the playhead, and all of them away.
     ImGui::PushID(row.label);
@@ -3249,6 +3258,18 @@ void DirectorUi::DrawTimeline() {
     const float cell = std::max(px(38), TextWidth(fonts_.caption, "0.25\xC3\x97") + px(12));
     if (x + cell * kCount < area.right() - px(10)) x += ButtonGroup(ImVec2(x, by), cell, button, speeds, kCount) + px(14);
   }
+  // At the far end what the graph needs at hand: how its picked keys are come to and left, and its fit.
+  if (graph_open_ || TimeZoomed()) {
+    GroupButton fit{"timeline-fit", Icon::Play};
+    fit.label = "Fit";
+    const float cell = TextWidth(fonts_.caption, "Fit") + px(20);
+    const float at = area.right() - px(10) - cell;
+    if (at > x) {
+      ButtonGroup(ImVec2(at, by), cell, button, &fit, 1);
+      boxes_["timeline-fit"] = Rect{at, by, cell, button};
+      if (graph_open_) GraphEaseButtons(at - px(10), by, button, x);
+    }
+  }
 
   const float body_top = area.y + strip;
   const float body_height = area.h - strip;
@@ -3257,9 +3278,12 @@ void DirectorUi::DrawTimeline() {
   // Tracks.
   const float header = layout_.left.w > 0 ? layout_.left.w : px(230);
   const float ruler = px(24);
-  const float lane_x = area.x + header + px(12);
-  const float lane_w = std::max(px(40), area.right() - px(18) - lane_x);
+  float lane_x = area.x + header + px(12);
+  float lane_w = std::max(px(40), area.right() - px(18) - lane_x);
   const float length = static_cast<float>(std::max(1, shot.length - 1));
+  // Looked at closer, the film is drawn wider than the lanes and starts before them (graph_ui.cpp).
+  const Rect lanes{area.x + header, body_top, area.w - header, body_height};
+  TimeWindow(lanes, ruler, length, &lane_x, &lane_w);
   const auto time_x = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / length); };
   const auto frame_x = [&](int frame) { return time_x(static_cast<double>(frame)); };
   const auto x_frame = [&](float mouse_x) {
@@ -3279,6 +3303,7 @@ void DirectorUi::DrawTimeline() {
   // Moveable workspace In/Out bar along the foot of the ruler: defines the loop region (auto-loops
   // at Out -> In), the RAM Preview work area, and the custom export stretch. Drag either end-cap
   // to move In or Out, drag the bottom bar to slide the whole range, or press I / O at the playhead.
+  list->PushClipRect(Min(lanes), Max(lanes), true);
   int workspace_guide_a = -1;
   int workspace_guide_b = -1;
   bool workspace_owned_mouse = false;
@@ -3297,12 +3322,12 @@ void DirectorUi::DrawTimeline() {
     const float hit_half = px(6.5f);
     const float bar_h = px(7.0f);
     const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const bool in_ruler_y = mouse.y >= body_top && mouse.y <= bottom;
+    const bool in_ruler_y = mouse.y >= body_top && mouse.y <= bottom && mouse.x >= lanes.x;
     const float cur_head_x = time_x(doc_->time());
     const bool on_playhead_cap = in_ruler_y && mouse.y < bottom - bar_h && std::fabs(mouse.x - cur_head_x) <= px(6.0f);
     const bool on_left = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x0) <= hit_half;
     const bool on_right = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x1) <= hit_half && !on_left;
-    const bool on_bar = shown && mouse.y >= bottom - bar_h && mouse.y <= bottom &&
+    const bool on_bar = shown && in_ruler_y && mouse.y >= bottom - bar_h && mouse.y <= bottom &&
                         mouse.x > x0 + hit_half && mouse.x < x1 - hit_half;
 
     // Begin drag on left handle, right handle, or bar body (also allows pulling In/Out from timeline edges).
@@ -3443,10 +3468,13 @@ void DirectorUi::DrawTimeline() {
     while (step < shot.length / 2 && static_cast<float>(step) * per_frame < px(64)) step *= 2;
     const int minor = step % 4 == 0 && static_cast<float>(step / 4) * per_frame >= px(7) ? step / 4 : step % 2 == 0 ? step / 2 : step;
     // Counted past an int's end: the last mark of the longest film there is has another after it.
-    for (int64_t mark = 0; mark < shot.length; mark += std::max(1, minor)) {
+    const int64_t pace = std::max(1, minor);
+    const int64_t shown_from = std::max<int64_t>(0, static_cast<int64_t>((lanes.x - px(60) - lane_x) / per_frame));
+    for (int64_t mark = shown_from / pace * pace; mark < shot.length; mark += pace) {
       const int frame = static_cast<int>(mark);
       const bool major = frame % step == 0;
       const float tx = frame_x(frame);
+      if (tx > lanes.right()) break;
       VLine(list, tx, body_top + ruler - (major ? px(9) : px(4)), body_top + ruler, major ? color::kLineStrong : color::kLine);
       if (major && tx < lane_x + lane_w - px(30)) {
         char label[24];
@@ -3458,7 +3486,9 @@ void DirectorUi::DrawTimeline() {
         list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(tx + px(5), body_top + px(3)), color::kTextFaint, label);
       }
     }
-    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(area.x + px(14), body_top + px(5)), color::kTextFaint, "Tracks");
+    list->PopClipRect();
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(area.x + px(14), body_top + px(5)), color::kTextFaint,
+                  graph_open_ ? "Curves" : "Tracks");
     // FAF, Freeze at Frame, at the end of the Tracks' row over the eyes: the film held at the playhead's moment
     // while the cameras play their paths. Lit while it holds;
     // its moment is marked on the ruler. Its tooltip spells it out.
@@ -3470,6 +3500,14 @@ void DirectorUi::DrawTimeline() {
       const ImVec2 at(area.x + header - px(6) - cell, body_top + px(3));
       ButtonGroup(at, cell, tall, &freeze, 1, true);
       boxes_["timeline-freeze"] = Rect{at.x, at.y, cell, tall};
+      // Beside it the graph: the same film, its values as curves between their keys.
+      GroupButton graph{"timeline-graph", Icon::Play, graph_open_};
+      graph.label = "Graph";
+      const float wide = TextWidth(fonts_.caption, "Graph") + px(16);
+      const ImVec2 graph_at(at.x - px(5) - wide, at.y);
+      ButtonGroup(graph_at, wide, tall, &graph, 1, true);
+      boxes_["timeline-graph"] = Rect{graph_at.x, graph_at.y, wide, tall};
+      list->PushClipRect(Min(lanes), Max(lanes), true);
       if (doc_->frozen()) {
         const float fx = time_x(std::clamp(doc_->frozen_at(), 0.0, static_cast<double>(length)));
         VLine(list, fx, body_top + Pixel(), body_top + ruler, Hex(0x8FD3FF, 230));
@@ -3515,6 +3553,7 @@ void DirectorUi::DrawTimeline() {
     }
   }
 
+  list->PopClipRect();
   if (ImGui::BeginPopup("##marker-popup")) {
     ImGui::TextDisabled("MARKER    %d", marker_frame_);
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -3537,7 +3576,32 @@ void DirectorUi::DrawTimeline() {
   }
   // Rows scroll; the ruler does not.
   const float rows_top = body_top + ruler + Pixel();   // below the ruler's seam
-  const float rows_height = area.bottom() - rows_top;
+  const float bar_height = TimeZoomed() ? px(8) : 0.0f;
+  const float rows_height = area.bottom() - rows_top - bar_height;
+  // The playhead's cap in the ruler, over what lies below it.
+  const auto draw_cap = [&] {
+    const float x_now = time_x(doc_->time());
+    const float cap_w = std::max(1.0f, std::round(s_));
+    list->PushClipRect(ImVec2(lanes.x, body_top), Max(area), true);
+    list->AddLine(ImVec2(x_now, body_top + px(4)), ImVec2(x_now, rows_top), color::Accent(), cap_w);
+    const float cap = px(6);
+    const ImVec2 points[5] = {{x_now - cap, body_top + px(3)},
+                              {x_now + cap, body_top + px(3)},
+                              {x_now + cap, body_top + px(11)},
+                              {x_now, body_top + px(18)},
+                              {x_now - cap, body_top + px(11)}};
+    list->AddConvexPolyFilled(points, 5, color::Accent());
+    list->AddLine(ImVec2(x_now - cap + Pixel(), body_top + px(3) + Pixel() * 0.5f),
+                  ImVec2(x_now + cap - Pixel(), body_top + px(3) + Pixel() * 0.5f), Hex(0xFFFFFF, 110), Pixel());
+    list->PopClipRect();
+  };
+  const Rect time_bar{lanes.x, area.bottom() - bar_height, lanes.w, bar_height};
+  if (graph_open_) {
+    DrawGraph(Rect{area.x, rows_top, area.w, rows_height}, header, lane_x, lane_w, length);
+    DrawTimeBar(time_bar);
+    draw_cap();
+    return;
+  }
   ImGui::SetCursorScreenPos(ImVec2(area.x, rows_top));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
   ImGui::BeginChild("##tracks", ImVec2(area.w, rows_height), false, ImGuiWindowFlags_NoScrollWithMouse);
@@ -3717,6 +3781,7 @@ void DirectorUi::DrawTimeline() {
       rows->AddRectFilled(lane_min, lane_max, Hex(0x181818));
     }
     HLine(rows, lane_min.x, lane_max.x, at.y + row - Pixel(), Hex(0x0B0B0B));
+    rows->PushClipRect(lane_min, lane_max, true);
 
     const float cy = at.y + row * 0.5f;
     if (light) {
@@ -3740,7 +3805,7 @@ void DirectorUi::DrawTimeline() {
       }
       if (item.keys.empty() && !own && (current || lane_hovered)) {
         rows->AddText(fonts_.caption, fonts_.caption->FontSize,
-                      ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
+                      ImVec2(lanes.x + px(16), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
                       "No keys yet: On or Off at the playhead on the Light page. Until its first key it is as the level has it");
       }
     } else if (int first = 0, last = 0; IsPlayerView(item) && CameraSpan(item, &first, &last)) {
@@ -3791,6 +3856,7 @@ void DirectorUi::DrawTimeline() {
       const bool off = light && k < item.switches.size() && item.switches[k] == 0;
       KeyDiamond(rows, centre, r, here || lifted ? color::kText : off ? Hex(0x4A4A4A) : Tape(item.tape));
     }
+    rows->PopClipRect();
   };
   for (const Item& item : shot.items) {
     if (item.kind == ItemKind::Camera) keyed_track(item);
@@ -4009,7 +4075,7 @@ void DirectorUi::DrawTimeline() {
       HLine(rows, lane_min.x, lane_max.x, at.y + row - Pixel(), Hex(0x0B0B0B));
       if (item.clips.empty() && item.walks.empty() && (current || lane_hovered)) {
         rows->AddText(fonts_.caption, fonts_.caption->FontSize,
-                      ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
+                      ImVec2(lanes.x + px(16), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
                       "No performance yet: + on a cue of the Actor page, or a clip dragged from the animation browser");
       }
 
@@ -4143,7 +4209,7 @@ void DirectorUi::DrawTimeline() {
     if (item.drives.empty() && item.cues.empty() && (current || lane_hovered) && host_->CanDrive() && host_->CanDriveKind(item.kit)) {
       const bool fixed = DriveTimingOf(item.kit).mover == VehicleMover::Fixed;
       rows->AddText(fonts_.caption, fonts_.caption->FontSize,
-                    ImVec2(lane_x + px(4), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
+                    ImVec2(lanes.x + px(16), at.y + std::round((row - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint,
                     fixed ? "A gun stays where it is put" : "No drive yet: Draw a drive on its page, then click the ground");
     }
     rows->PushClipRect(lane_min, lane_max, true);
@@ -4207,17 +4273,8 @@ void DirectorUi::DrawTimeline() {
   ImGui::EndChild();
   ImGui::PopStyleVar();
 
-  // Playhead cap in the ruler.
-  list->AddLine(ImVec2(head_x, body_top + px(4)), ImVec2(head_x, rows_top), color::Accent(), head_w);
-  const float cap = px(6);
-  const ImVec2 points[5] = {{head_x - cap, body_top + px(3)},
-                            {head_x + cap, body_top + px(3)},
-                            {head_x + cap, body_top + px(11)},
-                            {head_x, body_top + px(18)},
-                            {head_x - cap, body_top + px(11)}};
-  list->AddConvexPolyFilled(points, 5, color::Accent());
-  list->AddLine(ImVec2(head_x - cap + Pixel(), body_top + px(3) + Pixel() * 0.5f),
-                ImVec2(head_x + cap - Pixel(), body_top + px(3) + Pixel() * 0.5f), Hex(0xFFFFFF, 110), Pixel());
+  DrawTimeBar(time_bar);
+  draw_cap();
 }
 
 }  // namespace gta6d::ui
