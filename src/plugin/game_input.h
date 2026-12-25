@@ -69,6 +69,8 @@ void Block(bool on);
 // routed. PressedReads: how many of the host's reads were answered so.
 bool Press(int virtual_key, uint32_t milliseconds, std::string* error);
 uint64_t PressedReads();
+// A key pressed so is down, or was a moment ago.
+bool PressingNow();
 // Holds the cursor where it is (the camera is flown with the right button), or lets it go.
 // Only while blocked, and only while a window of the game is in front.
 void Lock(bool on);

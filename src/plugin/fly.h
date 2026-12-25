@@ -19,6 +19,9 @@
 // and the editor up (Hold), the mouse is the editor's (its pointer is the system cursor) and
 // so is the wheel; with the editor down, the wheel and the speed keys still work. Input
 // counts only while a window of this process is in front (core/fly_camera.h, RouteFlyInput).
+//
+// A controller, when there is one, flies the same camera at any time (plugin/gamepad.h). How fast the camera flies, how
+// the mouse turns it and whether it starts and stops softly are the person's settings (core/flight_settings.h).
 
 #include <cstdint>
 #include <mutex>
@@ -44,6 +47,7 @@ struct State {
   uint32_t restored = 0;       // the host's wishes for its raw input, carried out when flying stops
   bool held = false;           // the editor is up: without the right button, the mouse is its
   bool steering = false;       // the right mouse button is held: the hands fly the camera
+  bool by_pad = false;         // a controller moves the camera this moment (plugin/gamepad.h)
   uint32_t buttons = 0;        // the buttons down as the raw input reports them: 1 left, 2 right, 4 middle
   uint64_t retakes = 0;        // times the raw input had to be taken back from the host, over all flights
 };
@@ -102,6 +106,9 @@ void SetSpeed(float metres_per_second);
 // How many times minus and plus have changed the speed, and the speed now: the editor says it.
 uint32_t SpeedKeyed();
 float Speed();
+// As so many presses of plus (negative: of minus), and as the level key: a controller's buttons.
+void StepSpeed(int steps);
+void Level();
 // The editor is up, or down again: while it is up and the right mouse button is not held,
 // the mouse moves its pointer and the wheel is its own. A move by command still
 // takes the camera. Ends with the flight.

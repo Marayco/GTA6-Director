@@ -21,6 +21,7 @@
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_input.h"
+#include "plugin/gamepad.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
@@ -34,6 +35,9 @@ constexpr USHORT kUsagePageGeneric = 1;
 constexpr USHORT kUsageMouse = 2;
 constexpr USHORT kUsageKeyboard = 6;
 constexpr float kNoRequest = -1.0f;
+constexpr float kPadZoom = 7.0f;       // notches of the wheel a second, while a controller zooms
+constexpr float kPadFast = 4.0f;       // as Shift
+constexpr float kLookRate = 18.0f, kGentleLookRate = 9.0f, kPhoneLookRate = 12.5f;   // LookMotion's, a second
 
 std::mutex g_control;            // Start and Stop, one at a time
 std::thread g_thread;
@@ -65,6 +69,9 @@ std::atomic<Tick> g_tick{nullptr};
 std::atomic<bool> g_with_the_film{false};   // GoesWithTheFilm
 std::atomic<float> g_held_wheel{0.0f};
 std::atomic<bool> g_steering{false};
+std::atomic<bool> g_by_pad{false};          // a controller moves the camera this moment
+std::atomic<int> g_pad_steps{0};            // the presses of its buttons for the next step: the speed's,
+std::atomic<bool> g_pad_level{false};       // and levelling the camera
 // The mouse buttons as the raw input reports them: left, right, middle. Read from the raw
 // input rather than the system's key state, which legacy-free input may leave behind.
 std::atomic<bool> g_button[3] = {};
@@ -150,6 +157,7 @@ struct Session {
   RollMotion roll;
   LookMotion look;
   WalkMotion walk;
+  GlideMotion glide;
   double walk_time = 0;
   float walk_mix = 0;
   bool floor_known = false;
@@ -170,6 +178,7 @@ struct Session {
   // The person's keys (Settings > Keys, plugin/keys.h), taken again whenever they change.
   Keymap keymap;
   FlightHeldKeys held = HeldKeysOf(keymap);
+  FlightSettings flight;
   uint64_t keys_revision = 0;
   uint64_t mouse_events = 0;
   uint64_t key_events = 0;
@@ -515,7 +524,10 @@ void Step(Session* session, float seconds) {
         session->roll.Reset();
         session->look.Reset();
       }
-      if (taken.placed || asked.move) session->walk.Reset();
+      if (taken.placed || asked.move) {
+        session->walk.Reset();
+        session->glide.Reset();
+      }
       if (taken.placed) {
         path_fov = taken.fov;
         on_path = true;
@@ -527,8 +539,10 @@ void Step(Session* session, float seconds) {
 
   if (keys::Revision() != session->keys_revision) {
     session->keys_revision = keys::Revision();
-    session->keymap = keys::Get().keys;
+    const Settings settings = keys::Get();
+    session->keymap = settings.keys;
     session->held = HeldKeysOf(session->keymap);
+    session->flight = settings.flight;
   }
   FlyInput input;
   float wheel = 0;
@@ -547,7 +561,7 @@ void Step(Session* session, float seconds) {
     if (route.steer) {
       ReadHeldKeys(session->held, session->keys, &input);
       input.turn = session->mouse_x;
-      input.look_up = -session->mouse_y;   // raw mouse y grows towards the user
+      input.look_up = session->flight.invert_mouse ? session->mouse_y : -session->mouse_y;   // raw y grows towards the user
     }
     // The flight's own presses since the last step (level the camera, fly faster or slower),
     // where the keymap says they are the flight's. None while Settings > Keys waits for a key.
@@ -582,10 +596,29 @@ void Step(Session* session, float seconds) {
     session->mouse_y = 0;
     session->wheel = 0;
   }
+  // A controller flies beside the mouse and the keys, over the editor too, and needs no button held for it. Not on a step
+  // that is placed: what its sticks ask for is then left alone, as the mouse's is.
+  PadFlight pad;
+  if (PadState now; gamepad::Read(front, &now)) pad = FlightOf(now, session->flight.pad);
+  if (on_path) pad = {};
+  g_by_pad.store(!pad.idle(), std::memory_order_release);
+  if (!pad.idle()) {
+    input.forward += pad.forward;
+    input.ahead = pad.ahead;
+    input.right += pad.right;
+    input.up += pad.up;
+    input.roll = std::clamp(input.roll + pad.roll, -1.0f, 1.0f);
+    if (pad.fast && input.speed_scale == 1.0f) input.speed_scale = kPadFast;
+    wheel += pad.zoom * kPadZoom * std::clamp(seconds, 0.0f, 0.1f);
+  }
+  if (g_pad_level.exchange(false)) input.level = true;
+  const int pad_steps = g_pad_steps.exchange(0);
   // Minus and plus change the speed whenever the flight is in front, over the editor too, as in MGSV
   // Director, but not while a field of the editor takes the keys. The editor says the new speed
   // (SpeedKeyed).
-  if (speed_steps != 0 && !(editor && director::Typing())) {
+  if (editor && director::Typing()) speed_steps = 0;
+  speed_steps += pad_steps;
+  if (speed_steps != 0) {
     g_speed.store(StepFlySpeed(g_speed.load(), speed_steps));
     g_speed_keyed.fetch_add(1, std::memory_order_release);
   }
@@ -625,21 +658,31 @@ void Step(Session* session, float seconds) {
     tuning.radians_per_count *= FlyLookScale(session->fov);
     const float roll_input = input.roll;
     const bool level_input = input.level;
-    const float turn_input = input.turn;
-    const float look_up_input = input.look_up;
+    // In radians: the mouse's counts, and what a controller's stick turns in this step.
+    const float pad_look = std::clamp(seconds, 0.0f, 0.1f) * FlyLookScale(session->fov);
+    const float turn_input = input.turn * tuning.radians_per_count * session->flight.mouse + pad.turn * pad_look;
+    const float look_up_input = input.look_up * tuning.radians_per_count * session->flight.mouse + pad.look_up * pad_look;
     input.roll = 0;
     input.level = false;
     input.turn = 0;
     input.look_up = 0;
     // Smooth mouse look first so WASD moves along the smoothed heading.
-    const float look_rate = g_phone.phone ? 12.5f : 18.0f;
-    session->look.Step(&session->pose.yaw, &session->pose.pitch, turn_input, look_up_input, seconds,
-                       tuning.radians_per_count, tuning.pitch_limit, look_rate);
+    const bool gentle = session->flight.gentle;
+    const float look_rate = g_phone.phone ? kPhoneLookRate : gentle ? kGentleLookRate : kLookRate;
+    session->look.Step(&session->pose.yaw, &session->pose.pitch, turn_input, look_up_input, seconds, 1.0f,
+                       tuning.pitch_limit, look_rate);
     if (g_phone.pace > 0) {
       session->walk_mix = session->walk.Step(&session->pose, input, seconds, 1.4f * g_phone.pace);
+      session->glide.Reset();
     } else {
       session->walk.Reset();
-      session->pose = StepFly(session->pose, input, seconds, tuning);
+      const FlyPose before = session->pose;
+      session->pose = StepFly(before, input, seconds, tuning);
+      if (gentle) {
+        session->glide.Step(before, &session->pose, seconds);
+      } else {
+        session->glide.Reset();
+      }
     }
     session->pose.roll = session->roll.Step(session->pose.roll, roll_input, level_input, seconds, tuning.roll_rate);
     if (g_phone.phone) {
@@ -658,6 +701,7 @@ void Step(Session* session, float seconds) {
     session->roll.Reset();
     session->look.Reset();
     session->walk.Reset();
+    session->glide.Reset();
     session->floor_known = false;
   }
 
@@ -743,6 +787,7 @@ void FrameStep(float seconds) {
   if (!g_camera_on.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_session_mutex);
   if (!g_session) return;
+  gamepad::HoldTheGames();
   if (const Tick tick = g_tick.load(std::memory_order_acquire)) tick(seconds);
   Step(g_session, g_with_the_film.load(std::memory_order_acquire) ? static_cast<float>(game_clock::Last().frame) : seconds);
   Publish(*g_session, true, true);
@@ -842,6 +887,9 @@ void Run(HANDLE ready, bool* started, std::string* error) {
   }
   g_held_wheel.store(0.0f);
   g_steering.store(false);
+  g_by_pad.store(false);
+  g_pad_steps.store(0);
+  g_pad_level.store(false);
   for (std::atomic<bool>& button : g_button) button.store(false);
   Publish(session, false);
   log::Line("fly: stopped and gave the input back");
@@ -856,7 +904,10 @@ void StopInput() {
 
 }  // namespace
 
-void Init() { script_tick::AddFrame(&FrameStep, "the flight and the director"); }
+void Init() {
+  g_speed.store(keys::Get().flight.speed);
+  script_tick::AddFrame(&FrameStep, "the flight and the director");
+}
 
 bool Start(std::string* error) {
   std::lock_guard<std::mutex> lock(g_control);
@@ -1022,6 +1073,7 @@ State Get() {
   state.speed = g_speed.load();
   state.held = g_hold.load();
   state.steering = g_steering.load();
+  state.by_pad = g_by_pad.load();
   uint32_t buttons = 0;
   for (int i = 0; i < 3; ++i) {
     if (g_button[i].load()) buttons |= 1u << i;
@@ -1062,6 +1114,9 @@ RawState Raw() {
 }
 
 bool Steering() { return g_steering.load(std::memory_order_acquire); }
+
+void StepSpeed(int steps) { g_pad_steps.fetch_add(steps); }
+void Level() { g_pad_level.store(true); }
 
 bool ButtonDown(int button) { return button >= 0 && button < 3 && g_flying.load() && g_button[button].load(); }
 

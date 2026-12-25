@@ -463,6 +463,8 @@ bool Press(int virtual_key, uint32_t milliseconds, std::string* error) {
 
 uint64_t PressedReads() { return g_pressed_reads.load(); }
 
+bool PressingNow() { return Pressing(); }
+
 void Block(bool on) {
   std::lock_guard<std::mutex> lock(g_control);
   BlockLocked(on);

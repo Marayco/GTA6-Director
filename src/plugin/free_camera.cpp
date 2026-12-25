@@ -15,6 +15,7 @@
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/game_input.h"
+#include "plugin/gamepad.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
@@ -192,9 +193,56 @@ void Press(const Keymap& keymap, int key) {
   Act(DirectorActionForChord(keymap, chord, flying, editor));
 }
 
+// A press of a controller's button while the free camera is on.
+void Press(PadPress press) {
+  std::string error;
+  std::string what;
+  bool done = true;
+  switch (press) {
+    case PadPress::Faster:
+      fly::StepSpeed(1);
+      return;
+    case PadPress::Slower:
+      fly::StepSpeed(-1);
+      return;
+    case PadPress::Level:
+      fly::Level();
+      return;
+    case PadPress::KeyHere:
+      done = director::KeyHere(&error);
+      if (done) Say("keyed the camera; " + std::to_string(director::Get().keys.size()) + " keys");
+      break;
+    case PadPress::PlayPause:
+      Say(director::TogglePlay() ? "film playing" : "film paused");
+      break;
+    case PadPress::Undo:
+      done = director::UndoHere(&what, &error);
+      if (done) Say("undone: " + what);
+      break;
+  }
+  g_presses.fetch_add(1);
+  if (!done) Say("not done: " + error);
+}
+
+// The speed the camera flies at is the person's: once it has stood for a second as plus, minus, a controller or the
+// editor left it, it goes into their settings.
+void KeepSpeed(float kept) {
+  static float last = kept;
+  static uint64_t since = 0;
+  const float now = fly::Speed();
+  if (now != last) {
+    last = now;
+    since = GetTickCount64();
+  }
+  if (now == kept || GetTickCount64() < since + 1000) return;
+  std::string error;
+  if (!keys::KeepFlySpeed(now, &error)) log::Line("fly: the speed is not kept for next time: %s", error.c_str());
+}
+
 void Watch() {
   // The keys the person chose (Settings > Keys), taken again whenever they change.
   Keymap keymap;
+  float fly_speed = fly::Speed();
   uint64_t revision = ~keys::Revision();   // none yet
   std::vector<int> watched;
   bool was_down[256] = {};
@@ -226,10 +274,14 @@ void Watch() {
       if (now && !g_on.load() && !g_recording.load()) Act(DirectorAction::ToggleFreeCamera);
     }
     if (const uint64_t latest = keys::Revision(); latest != revision) {
-      keymap = keys::Get().keys;
+      const Settings settings = keys::Get();
+      keymap = settings.keys;
+      fly_speed = settings.flight.speed;
       watched = keymap.PressedKeys();
       revision = latest;
     }
+    KeepSpeed(fly_speed);
+    for (const PadPress press : gamepad::Watch(g_on.load())) Press(press);
     const bool front = InFront();
     // While Settings > Keys waits for a new key, the press is that wait's.
     const bool resting = keys::Capturing();

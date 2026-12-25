@@ -436,6 +436,13 @@ struct StillNow {
   std::string path;           // the file the last one went to, when it was saved
 };
 struct AnimListing {
+// The controller, for the settings, the hints and F1 (Host::Pad).
+struct PadNow {
+  bool can = false;           // this host flies the camera with one at all
+  bool connected = false;     // one is there that flies it
+  bool other = false;         // one is there that Windows does not offer as an Xbox controller: it does not fly
+  std::string problem;        // why it cannot, as a sentence; empty when it can
+};
   bool can_read = false;      // the host can find the level's clips at all
   bool reading = false;       // it is finding them now
   float progress = 0;         // 0..1 while reading
@@ -899,6 +906,8 @@ class Host {
   // False, with a reason, when they could not be kept for the next time; they are used anyway.
   virtual bool SetSettings(const Settings& settings, std::string* error) { return true; }
   // While Settings waits for a new key, polled every frame: the key pressed since the last
+  // The controller that flies the free camera (core/gamepad.h).
+  virtual PadNow Pad() const { return {}; }
   // call, with the modifiers held then (core/chord_reader.h). False while there is none.
   virtual bool PressedChord(Chord* chord) { return false; }
 };

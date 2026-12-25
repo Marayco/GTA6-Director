@@ -39,6 +39,35 @@ std::wstring Wide(const std::string& text) {
   return wide;
 }
 
+// Says that the settings changed, and writes the file. False with the reason when it cannot be written.
+bool Write(std::string* error) {
+  g_revision.fetch_add(1);
+  std::lock_guard<std::mutex> file(g_file_mutex);
+  // What is written is what is there by now, so a later change is never overwritten by an
+  // earlier one.
+  Settings now;
+  std::string path;
+  bool unreadable = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    now = g_settings;
+    path = g_path;
+    unreadable = g_unreadable;
+    g_unreadable = false;
+  }
+  if (path.empty()) {
+    *error = "the keys are kept until the game closes: Windows did not say where Documents is";
+    return false;
+  }
+  if (unreadable) {
+    // A file that could not be read is kept beside the new one, for whoever wants it back.
+    const std::wstring from = Wide(path);
+    const std::wstring to = from + L".unreadable";
+    if (CopyFileW(from.c_str(), to.c_str(), FALSE)) log::Line("keys: the old settings are kept as %s.unreadable", path.c_str());
+  }
+  return ui::WriteText(path, SettingsToText(now), error);
+}
+
 }  // namespace
 
 void Load() {
@@ -83,31 +112,15 @@ bool Set(const Settings& settings, std::string* error) {
     g_settings = settings;
     g_interface_size.store(settings.interface_size);
   }
-  g_revision.fetch_add(1);
-  std::lock_guard<std::mutex> file(g_file_mutex);
-  // What is written is what is there by now, so a later change is never overwritten by an
-  // earlier one.
-  Settings now;
-  std::string path;
-  bool unreadable = false;
+  return Write(error);
+}
+
+bool KeepFlySpeed(float metres_per_second, std::string* error) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    now = g_settings;
-    path = g_path;
-    unreadable = g_unreadable;
-    g_unreadable = false;
+    g_settings.flight.speed = metres_per_second;
   }
-  if (path.empty()) {
-    *error = "the keys are kept until the game closes: Windows did not say where Documents is";
-    return false;
-  }
-  if (unreadable) {
-    // A file that could not be read is kept beside the new one, for whoever wants it back.
-    const std::wstring from = Wide(path);
-    const std::wstring to = from + L".unreadable";
-    if (CopyFileW(from.c_str(), to.c_str(), FALSE)) log::Line("keys: the old settings are kept as %s.unreadable", path.c_str());
-  }
-  return ui::WriteText(path, SettingsToText(now), error);
+  return Write(error);
 }
 
 bool WatcherTakes(const Chord& pressed) {

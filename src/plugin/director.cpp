@@ -109,6 +109,7 @@
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
+#include "plugin/gamepad.h"
 #include "plugin/heat.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -4180,6 +4181,15 @@ class GtaHost : public ui::Host {
   uint64_t SettingsRevision() const override { return keys::Revision(); }
   bool SetSettings(const Settings& settings, std::string* error) override { return keys::Set(settings, error); }
   bool PressedChord(Chord* chord) override { return keys::PollCapture(chord); }
+  ui::PadNow Pad() const override {
+    const gamepad::State pad = gamepad::Get();
+    ui::PadNow now;
+    now.can = pad.can;
+    now.connected = pad.connected;
+    now.other = pad.other;
+    now.problem = pad.problem;
+    return now;
+  }
 };
 
 GtaHost g_host;
@@ -7673,7 +7683,7 @@ void KeepCameraBone() {
   const bool video = g_exporting.load();
   if (!video && !FliesThePath(*g_doc)) return;
   const auto now = fly::Get();
-  if (!now.flying || (!video && now.steering)) return;
+  if (!now.flying || (!video && (now.steering || now.by_pad))) return;
   float position[3] = {now.position[0], now.position[1], now.position[2]};
   float angles[3] = {now.yaw, now.pitch, now.roll};
   float fov = now.fov;
@@ -8868,7 +8878,7 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
   if (WaitForTicks(1)) {
     FilmLock lock(g_mutex);
     const fly::State view = fly::Get();
-    if (on_a_bone() && view.flying && !view.steering) {
+    if (on_a_bone() && view.flying && !view.steering && !view.by_pad) {
       std::copy_n(view.position, 3, pose.position);
       pose.yaw = view.yaw;
       pose.pitch = view.pitch;
@@ -10561,7 +10571,7 @@ void EditorFrame(void* context) {
   input.dt = args.dt;
   input.picture = args.picture;
   input.retain_picture = args.retain_picture;
-  input.steering = flight.steering;
+  input.steering = flight.steering || flight.by_pad;
   input.path_frames = args.path_frames;
   input.path_sheet = args.path_sheet;
   input.picture_aspect = args.picture_aspect;
@@ -10576,6 +10586,7 @@ void EditorFrame(void* context) {
   input.link = args.recording ? (args.recording_stop.empty() ? std::string("Recording")
                                                               : "Recording: " + args.recording_stop + " ends it")
                : PlaceLoads() && !g_doc->playing() ? "The game is loading this place"
+               : flight.flying && gamepad::Get().connected ? "In the game: the right mouse button or the controller flies"
                : flight.flying ? "In the game: hold the right mouse button to fly"
                                : "In the game";
   input.own_clock = !flight.flying;   // while flying, the flight moves the film on
@@ -13005,6 +13016,20 @@ bool SetRig(const std::string& mode, int subject, std::string* error) {
       return false;
     }
   }
+  Apply();
+  return true;
+}
+
+bool UndoHere(std::string* what, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  if (TakenByAnExport(error)) return false;
+  *what = g_doc->UndoLabel();
+  if (!g_doc->Undo()) {
+    *error = "nothing to undo";
+    return false;
+  }
+  if (g_ui) g_ui->NotifyOf("undo", "Undone: " + *what);
   Apply();
   return true;
 }

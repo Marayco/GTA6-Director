@@ -37,6 +37,7 @@
 #include "plugin/heat.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
+#include "plugin/gamepad.h"
 #include "plugin/upscale_tap.h"
 #include "plugin/keys.h"
 #include "plugin/last_words.h"
@@ -281,6 +282,7 @@ DWORD WINAPI Worker(LPVOID) {
     if (as_mod) WaitForItsScripts();
   }
   game_input::Init(game);
+  gamepad::Init(game);
   free_camera::Init(game);
   notices::Init(game);
 
@@ -336,6 +338,7 @@ DWORD WINAPI Worker(LPVOID) {
   out(overlay::Shutdown(), "the editor's drawing");
   Leaving("the game's input");
   out(game_input::Shutdown(), "the game's input");
+  out(gamepad::Shutdown(), "the controller");
   Leaving("the skeletons");
   out(poser::Remove(), "the game's skeleton routine");
   Leaving("the upscaler's call");

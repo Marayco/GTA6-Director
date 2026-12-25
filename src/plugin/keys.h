@@ -26,6 +26,8 @@ float InterfaceSize();
 // Takes the settings and writes the file. They are taken even when the file cannot be
 // written; false then, with the reason.
 bool Set(const Settings& settings, std::string* error);
+// Keeps the speed the free camera flies at, and nothing else of the settings changes.
+bool KeepFlySpeed(float metres_per_second, std::string* error);
 
 // Whether a press belongs to the watcher of the director's keys over the editor (a Director
 // binding): the overlay keeps those from the editor, so that one press does not do two things.

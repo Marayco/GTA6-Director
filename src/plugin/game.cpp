@@ -126,6 +126,7 @@ constexpr uint64_t kSetRandomWeatherType = 0x1354C38D91A58041ull;
 constexpr uint64_t kSetRain = 0xD97CF029E6C203FAull;
 constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
 constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
+constexpr uint64_t kDisableControlAction = 0xF863094301664992ull;   // (whose control, action, those on the same input too)
 }  // namespace id
 
 constexpr float kDegrees = 57.29577951f;
@@ -363,6 +364,12 @@ bool IsPlayer(const Entity& ped) { return ped.valid() && Call(id::kIsPedAPlayer,
 Entity LastVehicle() {
   const natives::Result result = Call(id::kGetPlayersLastVehicle);
   return result.ok ? result.Ent() : Entity{};
+}
+
+bool CanHoldControls() { return natives::HandlerOf(id::kDisableControlAction) != 0; }
+
+bool HoldControl(int type, uint32_t action) {
+  return Call(id::kDisableControlAction, Args().I(type).U(action).B(true)).ok;
 }
 
 void PopulationThisFrame(float people, float traffic) {

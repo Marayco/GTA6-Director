@@ -51,6 +51,7 @@
 #include "plugin/game_image.h"
 #include "plugin/upscale_tap.h"
 #include "plugin/game_input.h"
+#include "plugin/gamepad.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -1780,6 +1781,7 @@ std::string FlightJson() {
       .Raw("speed", Number(s.speed))
       .Bool("held", s.held)
       .Bool("steering", s.steering)
+      .Bool("by_pad", s.by_pad)
       .U64("buttons", s.buttons)
       .U64("mouse_events", s.mouse_events)
       .U64("key_events", s.key_events)
@@ -2741,6 +2743,55 @@ std::string InputCommand(const Tokens& t) {
       .U64("registrations_kept", s.registrations_kept)
       .U64("front_reads", s.front_reads)
       .U64("front_reads_answered", s.front_reads_answered)
+      .Str("problem", s.problem)
+      .Done();
+}
+
+// pad [state] | pad hold <seconds> [lx=-1..1] [ly=..] [rx=..] [ry=..] [lt=0..1] [rt=..] [button...]: the controller that
+// flies the camera, or one made up for a while: its sticks and triggers held so, and its buttons (a b x l3 r3 lb rb up
+// down left right) down.
+std::string PadCommand(const Tokens& t) {
+  const std::string usage = "usage: pad [state] | pad hold <seconds> [lx= ly= rx= ry= lt= rt=] [a b x l3 r3 lb rb up down left right]";
+  if (t.size() >= 3 && t[1] == "hold") {
+    float seconds = 0;
+    if (!ParseNumber(t[2], &seconds) || !(seconds >= 0 && seconds <= 60)) return protocol::Error(usage);
+    PadState pad;
+    const struct { const char* name; float* value; } sticks[] = {
+        {"lx=", &pad.left_x}, {"ly=", &pad.left_y}, {"rx=", &pad.right_x},
+        {"ry=", &pad.right_y}, {"lt=", &pad.left_trigger}, {"rt=", &pad.right_trigger}};
+    const struct { const char* name; uint16_t button; } buttons[] = {
+        {"a", kPadA}, {"b", kPadB}, {"x", kPadX}, {"l3", kPadLeftStick}, {"r3", kPadRightStick}, {"lb", kPadLeftBumper},
+        {"rb", kPadRightBumper}, {"up", kPadUp}, {"down", kPadDown}, {"left", kPadLeft}, {"right", kPadRight}};
+    for (size_t i = 3; i < t.size(); ++i) {
+      bool known = false;
+      for (const auto& stick : sticks) {
+        if (t[i].rfind(stick.name, 0) != 0) continue;
+        if (!ParseNumber(t[i].substr(3), stick.value)) return protocol::Error(usage);
+        *stick.value = std::clamp(*stick.value, -1.0f, 1.0f);
+        known = true;
+      }
+      for (const auto& button : buttons) {
+        if (t[i] != button.name) continue;
+        pad.buttons |= button.button;
+        known = true;
+      }
+      if (!known) return protocol::Error(usage);
+    }
+    gamepad::Pretend(pad, static_cast<uint32_t>(seconds * 1000.0f));
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error(usage);
+  }
+  const gamepad::State s = gamepad::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("can", s.can)
+      .Bool("connected", s.connected)
+      .Raw("slot", std::to_string(s.slot))
+      .Bool("other", s.other)
+      .Bool("held_back", s.held_back)
+      .U64("held_frames", s.held_frames)
+      .U64("host_reads", s.host_reads)
+      .U64("host_reads_kept", s.host_reads_kept)
       .Str("problem", s.problem)
       .Done();
 }
@@ -4209,6 +4260,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "around") return AroundCommand(t);
   if (name == "fly") return FlyCommand(t);
   if (name == "input") return InputCommand(t);
+  if (name == "pad") return PadCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "prop") return PropCommand(t);
   if (name == "tap") return TapCommand(t);

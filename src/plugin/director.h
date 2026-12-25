@@ -141,6 +141,8 @@ std::string LastNotice();
 // Keys the camera in use at the playhead with what the flown camera sees.
 bool KeyHere(std::string* error);
 bool UnkeyLast(std::string* error);
+// Takes the film's last change back, whether the editor is shown or not; `what`: what it was called.
+bool UndoHere(std::string* what, std::string* error);
 // Sets the camera in use to "own", "watch", "follow", or "eyes" targeting `subject` (actor or vehicle item; 0 for none).
 bool SetRig(const std::string& mode, int subject, std::string* error);
 // Looks through the camera and plays its path once, first key to last.

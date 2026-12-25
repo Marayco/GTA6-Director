@@ -91,6 +91,12 @@ Entity LastVehicle();
 // The game's people and traffic made this frame, as a share of its own (1): 0 makes none. The natives hold
 // only for the frame they are called in (Kerosene's src/world.cpp).
 void PopulationThisFrame(float people, float traffic);
+// Whether one of the game's controls can be held off (HoldControl): any thread, once the natives are bound.
+bool CanHoldControls();
+// One of the game's controls does nothing for this frame, nor does any other on the same button or stick: whose it is (0
+// the player's, 1 the camera's, 2 the menus') and the hash of its name. It is the game's again in the next frame. False
+// when the call did not work.
+bool HoldControl(int type, uint32_t action);
 // Has a ped go to a vehicle's door and get in with the game's own moves, giving up after `ms`: `pace` 1
 // walks there, 2 runs. It walked 1.3 m and sat at the wheel within four seconds (2026-12-16).
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace);
