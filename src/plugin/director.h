@@ -477,6 +477,23 @@ struct SyncNow {
 void SyncWatchOn(bool on);
 SyncNow SyncState();
 std::string SyncCsv(bool pictures);
+// `movement`: which of the film's actors have recorded movement (core/body_play.h) and how it plays now.
+struct MovementNow {
+  struct One {
+    int item = 0;
+    std::string name, file, state;   // of the file: "there", "loading", "missing"
+    int track = 0;
+    bool on = false;                 // switched to it
+    bool now = false, placed = false, waits = false;
+    double seconds = 0;              // of its track
+    float body = 0, upper = 0, face = 0;
+    std::string why;                 // why it walks again all the same
+  };
+  std::vector<One> actors;
+  uint64_t pictures_late = 0;        // a video's, made without the bodies' poses of their moment
+};
+MovementNow MovementState();
+bool UseMovement(int item, bool on, std::string* error);
 void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
 ui::StillNow StillState();

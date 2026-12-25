@@ -31,6 +31,9 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/around.h"
+#include "plugin/body_capture.h"
+#include "plugin/body_cloth.h"
+#include "plugin/body_player.h"
 #include "plugin/bones.h"
 #include "plugin/interface_layer.h"
 #include "plugin/scene_props.h"
@@ -3049,6 +3052,72 @@ std::string SyncCommand(const Context& context, const Tokens& t) {
   return Reply().Bool("ok", true).Bool("on", now.on).U64("rows", now.rows).Raw("items", list).Done();
 }
 
+// movement [state] | movement capture|play|cloth on|off | movement check start|stop | movement use <actor> real|walk: the
+// recorded movement of bodies: what is taken while a recording runs, how it plays, and, between check start and stop, how
+// far the skeletons are from it (core/body_channels.h PoseApart). Off and on are for checks in the game.
+std::string MovementCommand(const Tokens& t) {
+  const std::string usage = "usage: movement [state] | movement capture|play|cloth on|off | movement check start|stop | movement use <actor> real|walk";
+  std::string why;
+  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth") && (t[2] == "on" || t[2] == "off")) {
+    const bool on = t[2] == "on";
+    if (t[1] == "capture") body_capture::Allow(on);
+    if (t[1] == "play") body_player::Allow(on);
+    if (t[1] == "cloth") body_cloth::Allow(on);
+  } else if (t.size() == 3 && t[1] == "check" && (t[2] == "start" || t[2] == "stop")) {
+    if (!script_tick::Run([&] { body_player::Measure(t[2] == "start"); }, 1500, &why)) return protocol::Error(why);
+  } else if (t.size() == 4 && t[1] == "use" && (t[3] == "real" || t[3] == "walk")) {
+    if (!director::UseMovement(std::atoi(t[2].c_str()), t[3] == "real", &why)) return protocol::Error(why);
+  } else if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) {
+    return protocol::Error(usage);
+  }
+  const auto quoted = [](const std::string& text) { return "\"" + protocol::Escape(text) + "\""; };
+  const auto yes = [](bool on) { return std::string(on ? "true" : "false"); };
+  const body_capture::State taken = body_capture::Get();
+  std::string capture = "{\"on\":" + yes(taken.on) + ",\"allowed\":" + yes(taken.allowed) + ",\"why\":" + quoted(taken.why);
+  const std::pair<const char*, uint64_t> counts[] = {
+      {"people", taken.people}, {"tracks", taken.tracks}, {"samples", taken.samples}, {"from_skeleton", taken.from_skeleton},
+      {"not_new", taken.not_new}, {"dropped", taken.dropped}, {"changed", taken.changed}, {"same_frame", taken.same_frame},
+      {"frame_before", taken.frame_before}, {"bytes", taken.bytes}, {"limit", taken.limit}};
+  for (const auto& [name, count] : counts) capture += std::string(",\"") + name + "\":" + std::to_string(count);
+  capture += ",\"full\":" + yes(taken.full) + ",\"seconds_left\":" + Number(taken.seconds_left) + ",\"slide\":" + Floats(taken.slide, 3) + "}";
+  const body_cloth::State cloth = body_cloth::Get();
+  const std::string clothes = "{\"hooked\":" + yes(cloth.in) + ",\"allowed\":" + yes(cloth.allowed) + ",\"faulted\":" + yes(cloth.faulted) +
+                              ",\"jobs\":" + std::to_string(cloth.jobs) + ",\"unknown\":" + std::to_string(cloth.unknown) +
+                              ",\"followed\":" + std::to_string(cloth.followed) + "}";
+  std::vector<body_player::Look> looks;
+  const bool looked = script_tick::Run([&] { looks = body_player::Looks(); }, 1500, &why);
+  const director::MovementNow film = director::MovementState();
+  std::string actors = "[";
+  for (const auto& one : film.actors) {
+    if (actors.size() > 1) actors.push_back(',');
+    const float shares[3] = {one.body, one.upper, one.face};
+    actors += "{\"item\":" + std::to_string(one.item) + ",\"name\":" + quoted(one.name) + ",\"file\":" + quoted(one.file) +
+              ",\"track\":" + std::to_string(one.track) + ",\"real\":" + yes(one.on) + ",\"state\":" + quoted(one.state) + ",\"why\":" + quoted(one.why) +
+              ",\"now\":" + yes(one.now) + ",\"placed\":" + yes(one.placed) + ",\"waits\":" + yes(one.waits) + ",\"seconds\":" + Number(one.seconds) +
+              ",\"shares\":" + Floats(shares, 3) + "}";
+  }
+  actors.push_back(']');
+  std::string bodies = "[";
+  for (const body_player::Look& look : looks) {
+    if (bodies.size() > 1) bodies.push_back(',');
+    char text[640];
+    std::snprintf(text, sizeof(text),
+                  "{\"item\":%d,\"bones\":%u,\"groups\":%u,\"matched\":%u,\"seconds\":%.4f,\"written\":%llu,\"shared\":%u,\"outside\":%u,"
+                  "\"changed\":%llu,\"clothed\":%llu,\"before_scripts\":%s,\"compared\":%llu,\"most_degrees\":%.3f,\"turned_bone\":%d,"
+                  "\"most_cm\":%.3f,\"moved_bone\":%d,\"mean_degrees\":%.4f}",
+                  look.item, look.bones, look.groups, look.matched, look.seconds, static_cast<unsigned long long>(look.written), look.shared,
+                  look.outside, static_cast<unsigned long long>(look.changed), static_cast<unsigned long long>(look.clothed),
+                  look.before_scripts ? "true" : "false", static_cast<unsigned long long>(look.compared), look.degrees, look.turned,
+                  look.centimetres, look.moved, look.mean_degrees);
+    bodies += text;
+  }
+  bodies.push_back(']');
+  Reply reply;
+  reply.Bool("ok", true).Raw("capture", capture).Bool("play", body_player::Allowed()).Raw("cloth", clothes).Raw("actors", actors).Raw("bodies", bodies);
+  if (!looked) reply.Str("bodies_why", why);
+  return reply.U64("pictures_late", film.pictures_late).Done();
+}
+
 // video export [key=value ...] [path] | video state | video cancel | video steps on|off | video info <path> |
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
@@ -4383,6 +4452,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "video") return VideoCommand(t);
   if (name == "queue") return QueueCommand(t);
   if (name == "sync") return SyncCommand(context, t);
+  if (name == "movement") return MovementCommand(t);
   if (name == "still") return StillCommand(t);
   if (name == "load") return Load(context, t);
   if (name == "log") {

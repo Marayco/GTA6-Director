@@ -12632,6 +12632,65 @@ std::string SyncCsv(bool pictures) {
   FilmLock lock(g_mutex);
   return g_sync.Csv(pictures);
 }
+
+MovementNow MovementState() {
+  FilmLock lock(g_mutex);
+  MovementNow now;
+  now.pictures_late = g_pictures_late;
+  if (!g_doc) return now;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor) continue;
+    std::vector<BodyUse> uses{item.seat_body};
+    for (const Walk& walk : item.walks) uses.push_back(walk.body);
+    for (const BodyUse& use : uses) {
+      if (!use.has()) continue;
+      MovementNow::One one;
+      one.item = item.id;
+      one.name = item.name;
+      one.file = use.file;
+      one.track = use.track;
+      one.on = use.on;
+      const BodyStore::State state = film_movement::StateOf(use.file, &one.why);
+      one.state = state == BodyStore::State::There ? "there" : state == BodyStore::State::Missing ? "missing" : "loading";
+      if (const auto lease = g_leases.find(item.id); lease != g_leases.end()) {
+        const Lease::Real& real = lease->second.real;
+        if (one.why.empty()) one.why = real.why;
+        one.waits = real.waits;
+        if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].use == use) {
+          one.now = true;
+          one.placed = real.place;
+          one.seconds = real.now.seconds;
+          one.body = real.now.body;
+          one.upper = real.now.upper;
+          one.face = real.now.face;
+        }
+      }
+      now.actors.push_back(std::move(one));
+    }
+  }
+  return now;
+}
+
+bool UseMovement(int item, bool on, std::string* error) {
+  FilmLock lock(g_mutex);
+  const Item* actor = g_doc ? ActorItem(item) : nullptr;
+  if (!actor) {
+    *error = "the film has no such actor";
+    return false;
+  }
+  std::vector<std::string> files;
+  if (actor->seat_body.has()) files.push_back(actor->seat_body.file);
+  for (const Walk& walk : actor->walks) {
+    if (walk.body.has()) files.push_back(walk.body.file);
+  }
+  if (files.empty()) {
+    *error = "none of its takes has recorded movement";
+    return false;
+  }
+  for (const std::string& file : files) PlayRealMovement(g_doc.get(), item, file, on);
+  g_doc->EndGesture();
+  return true;
+}
 void CancelStill() { g_still_cancel.store(true); }
 
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error) {
