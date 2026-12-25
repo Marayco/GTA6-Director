@@ -221,6 +221,41 @@ void TestASlideAndACraneHoldTheFraming() {
   CHECK(Near(Made(start, up, 0, 90, subject).views.back().position[1], start.position[1] + 3));
 }
 
+// The same when the camera goes by close to him, and when it is a car that goes by the camera.
+void TestTheFramingHoldsWhereTheCameraTurnsFast() {
+  const CameraView start = Framed();
+  const MoveAim car = [start](double frame, float point[3]) {   // 15 metres a second, along the picture
+    PointFrom(start, 8, static_cast<float>(frame) / kFps * 15 - 4, point);
+    return true;
+  };
+  for (const bool passes : {false, true}) {
+    const MoveAim subject = passes ? car : Standing(start, 3, 0);
+    float p[3], u0 = 0, v0 = 0;
+    subject(0, p);
+    CHECK(PictureOf(start, kAspect, p, &u0, &v0));
+    for (const ReadyMoveKind kind : {ReadyMoveKind::Slide, ReadyMoveKind::Crane}) {
+      ReadyMove move;
+      move.kind = kind;
+      move.along = false;
+      move.amount = passes ? 2.0f : 25.0f;
+      const MoveKeys keys = Made(start, move, 0, 90, subject);
+      float worst = 0;
+      for (int frame = 0; frame <= 90; ++frame) {
+        float u = 0, v = 0;
+        subject(frame, p);
+        CHECK(PictureOf(Seen(keys, static_cast<float>(frame)), kAspect, p, &u, &v));
+        worst = std::max(worst, std::hypot((u - u0) * kAspect, v - v0));
+      }
+      CHECK(worst < 0.006f);
+    }
+  }
+  // A usual one has no more keys for it.
+  ReadyMove move;
+  move.kind = ReadyMoveKind::Slide;
+  move.amount = 2;
+  CHECK(Made(start, move, 0, 90, Standing(start, 6, 0)).frames.size() == 11);
+}
+
 // What stands as far as the subject keeps its size and its place while the lens and the distance change.
 void TestADollyZoomKeepsTheSubjectsSize() {
   const CameraView start = Framed();
@@ -388,6 +423,7 @@ int main() {
   TestAPushGoesToTheSubject();
   TestAnOrbitKeepsTheSubjectInItsPlace();
   TestASlideAndACraneHoldTheFraming();
+  TestTheFramingHoldsWhereTheCameraTurnsFast();
   TestADollyZoomKeepsTheSubjectsSize();
   TestTheCameraGoesAlong();
   TestTheEaseIsTheOneAskedFor();

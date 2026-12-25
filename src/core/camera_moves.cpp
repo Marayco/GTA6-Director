@@ -16,6 +16,7 @@ constexpr double kNearest = 0.6;        // metres: no move takes the lens nearer
 constexpr double kPitchLimit = 1.553;   // as far as the camera looks up or down
 constexpr double kNarrowest = 5.0, kWidest = 120.0;   // degrees of lens a dolly zoom goes to
 constexpr double kDegreesAKey = 15.0;   // of a turn around the subject between two keys
+constexpr double kShiftAKey = 0.25;     // of its distance, that a subject shifts before the camera between two keys
 constexpr float kInViewMost = 120.0f;   // metres: farther off, a subject is no more than a dot
 constexpr float kCarHeight = 0.7f;      // metres over the ground: about the middle of a car
 
@@ -174,14 +175,28 @@ bool MakeReadyMove(const CameraView& start, const ReadyMove& move, int first, in
 
   // A straight way with one aim is two keys. A curve, a lens that changes with the distance and a subject that moves
   // need more: one for each part of the turn, and some for the ease.
-  const bool walks = about && move.along && MovesBetween(subject, first, last);
   const bool turns = about && move.framed && (move.kind == ReadyMoveKind::Slide || move.kind == ReadyMoveKind::Crane);
+  const bool walks = about && (move.along || turns) && MovesBetween(subject, first, last);
   int parts = 1;
   if (move.kind == ReadyMoveKind::Orbit) parts = std::max(8, static_cast<int>(std::ceil(amount / kDegreesAKey)));
   if (turns || move.kind == ReadyMoveKind::DollyZoom) parts = 10;
   if (rolls && amount > 170) parts = std::max(8, static_cast<int>(std::ceil(amount / 45)));
-  if (walks || (turns && MovesBetween(subject, first, last))) {
-    parts = std::max(parts, static_cast<int>(std::ceil(4.0 * (last - first) / std::max(1, fps))));
+  if (walks) parts = std::max(parts, static_cast<int>(std::ceil(4.0 * (last - first) / std::max(1, fps))));
+  if (turns) {
+    // The nearer the two pass each other, the faster the camera turns: enough keys for where it is fastest.
+    constexpr int kLooks = 60;
+    const V3 side = move.kind == ReadyMoveKind::Slide ? axes.right * -way : V3{0, way, 0};
+    double fastest = 0;
+    V3 at = there, before = to;
+    for (int i = 1; i <= kLooks; ++i) {
+      const double t = static_cast<double>(i) / kLooks;
+      float point[3];
+      if (subject(first + (last - first) * t, point)) at = At(point);
+      const V3 arm = (move.along ? there : at) - from - side * Eased(t, move.ease);
+      fastest = std::max(fastest, Length(arm - before) / std::max(Length(arm), kNearest * 0.5));
+      before = arm;
+    }
+    parts = std::max(parts, static_cast<int>(std::ceil(fastest * kLooks / kShiftAKey)));
   }
   parts = std::clamp(parts, 1, std::min(last - first, 240));
 
@@ -239,8 +254,8 @@ bool MakeReadyMove(const CameraView& start, const ReadyMove& move, int first, in
     for (KeyBend& bend : key.bends) bend = {};
     key.anchored = false;
     key.ease = KeyEase::Smooth;
-    // A key it rests on holds all of the camera back, also what goes along with one who walks: then the ease is in the
-    // keys' places alone.
+    // A key it rests on holds all of the camera back, also what goes along with one who walks or turns after them: then
+    // the ease is in the keys' places alone.
     const bool rests = !walks && (i == 0 ? move.ease == ReadyMoveEase::Both || move.ease == ReadyMoveEase::Start
                                          : move.ease == ReadyMoveEase::Both || move.ease == ReadyMoveEase::End);
     if (i == 0 || i == parts) key.ease = rests ? KeyEase::Ease : KeyEase::Linear;
