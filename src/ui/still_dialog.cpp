@@ -62,7 +62,8 @@ constexpr Choice kDepthEnds[] = {
     {1000, "1 km", "White at 1 km and beyond: a view over the city"},
 };
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
-// What this still cannot have is left out of it, and stays chosen for the next.
+// What this still cannot have, left out of what the window says it will be: it stays chosen, and the still's own answer
+// says what is missing.
 void LeaveOut(const StillNow& still, LayerChoice* layers) {
   if (!still.can_layer) *layers = {};
   if (!still.no_depth.empty()) layers->depth = layers->green = layers->matte = false;
@@ -320,7 +321,7 @@ void DirectorUi::StartStill() {
   const bool portrait = camera && camera->phone_portrait;
   if (portrait && camera->phone_overlay) settings.parts = 1;
   if (!still.supersample) settings.supersample = 1.0f;
-  LeaveOut(still, &settings.layers);
+  if (!still.can_layer) settings.layers = {};
   if (settings.layers.Hides()) {
     // Those of another scene are no one in this one.
     auto& who = settings.layers.who;
@@ -331,6 +332,7 @@ void DirectorUi::StartStill() {
   }
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
+  LeaveOut(still, &settings.layers);
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
                                    static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +

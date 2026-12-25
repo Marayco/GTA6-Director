@@ -3944,7 +3944,9 @@ def test_the_layers_of_a_still() -> None:
     flat = lab("wait; wait", state="export-still-no-depth").get("boxes") or {}
     if "cell:Layers:Green screen" in flat:
         tried = lab(f"wait; wait; {click(flat['cell:Layers:Green screen'])}; {click(flat['still:start'])}", state="export-still-no-depth")
-        check("where the game has no depth its layers cannot be lit", (tried.get("still_asked") or {}).get("layers") == "none")
+        asked = (tried.get("still_asked") or {}).get("layers")
+        check("where the game has no depth its layers cannot be lit, and those chosen before are asked for, to be told why not",
+              asked == "depth,matte")
 
 
 def test_windows_over_the_picture_alone() -> None:
