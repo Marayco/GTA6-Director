@@ -8331,8 +8331,10 @@ void DecideBodies() {
           std::string cloth;
           body_cloth::HookIn(&cloth);
         }
-        if (fit == body_player::Fit::No && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
-        if (fit != body_player::Fit::NotYet) real.why = why;
+        // A body that does not come at all is said too.
+        const bool in_vain = fit == body_player::Fit::NotYet && real.waited >= kBodyComesWithin;
+        if ((fit == body_player::Fit::No || in_vain) && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
+        if (fit != body_player::Fit::NotYet || in_vain) real.why = why;
       }
       real.place = real.now.inside && real.spans[static_cast<size_t>(real.now.span)].walk >= 0;
     }
@@ -12651,7 +12653,8 @@ MovementNow MovementState() {
     if (item.kind != ItemKind::Actor) continue;
     std::vector<BodyUse> uses{item.seat_body};
     for (const Walk& walk : item.walks) uses.push_back(walk.body);
-    for (const BodyUse& use : uses) {
+    for (size_t i = 0; i < uses.size(); ++i) {
+      const BodyUse& use = uses[i];
       if (!use.has()) continue;
       MovementNow::One one;
       one.item = item.id;
@@ -12665,7 +12668,7 @@ MovementNow MovementState() {
         const Lease::Real& real = lease->second.real;
         if (one.why.empty()) one.why = real.why;
         one.waits = real.waits;
-        if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].use == use) {
+        if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].walk == static_cast<int>(i) - 1) {
           one.now = true;
           one.placed = real.place;
           one.seconds = real.now.seconds;
