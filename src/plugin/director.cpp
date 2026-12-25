@@ -1008,7 +1008,7 @@ struct Lease {
     bool waits = false;       // its body is not there yet, and for how many ticks it has not been
     int waited = 0;
     std::string why;          // why it walks its takes again, though they have their movement
-    double posed_for = -1;    // the moment the world was last run for its pose, and how often
+    double posed_for = -1;    // the moment whose pose it last had, or the world was run for, and how often it was
     int posed_again = 0;
     int rests = 0;            // ticks until it is tried again, once it could not be put
   } real;
@@ -8553,9 +8553,25 @@ void KeepBodies() {
         lease.faces = NAN;
       }
     }
+    // The second time through a video for its layers a world the person stood runs as it did the first time, when this one
+    // was in the picture: what else moves with it is where it was. In a freeze of the shot nobody needed that.
+    if (g_layer_follows && HiddenForLayer(item_id)) {
+      if (g_world_stood && StoodByHand() && !g_held.holding() && PlayedMoment(real, real.now).any() &&
+          std::fabs(real.posed_for - real.now.seconds) > kBodySame) {
+        real.posed_for = real.now.seconds;
+        RunTheWorldFor(kPerformancePoseSeconds, "a body stands as it was recorded");
+      }
+      continue;
+    }
     // One out of the picture, for a still's layers or by the film, needs no new pose: a still's world stands for all its views.
     const double late = lease.visible ? body_player::Late(item_id) : 0;
-    if (late <= kBodySame) continue;
+    if (late <= kBodySame) {
+      if (lease.visible && real.posed_for != real.now.seconds) {
+        real.posed_for = real.now.seconds;
+        real.posed_again = 0;
+      }
+      continue;
+    }
     if (SeenByTheCamera(actor.position)) g_bodies_late = true;
     // While the world stands the game poses nobody: it runs a moment for a new pose. Not without end, should it leave
     // this one out.
