@@ -1,0 +1,67 @@
+#pragma once
+
+// Recorded movement put on the film's actors (core/body_play.h): before the game hands a pose from its animation to a
+// skeleton (plugin/poser.h's routine), the numbers of that pose are written over with the recording's, so that the game
+// builds the body, what it wears and what it holds from them as from its own. Which pose that is follows from the film's
+// time alone. The game makes a pose before its scripts run or after them: the script thread leaves both the pose of this
+// moment and the one of the moment the film will be at with the game's next step, and the game's thread takes the one that
+// belongs to its frame. It never waits and never allocates. Nothing stays behind: a frame that is not written over is the
+// game's own.
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/body_channels.h"
+#include "core/body_file.h"
+#include "plugin/natives.h"
+
+namespace gta6d::body_player {
+
+inline constexpr size_t kMostPlayed = 24;
+
+// Whether a track's movement is this body's: another person's skeleton has other bones.
+enum class Fit { Yes, NotYet, No };
+Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, std::string* why);
+
+struct Moment {
+  std::shared_ptr<const BodyFile> file;
+  int track = 0;
+  double seconds = 0;          // of the track
+  BodyShares shares{{0, 0, 0}};
+  bool any() const { return shares.of[0] > 0 || shares.of[1] > 0 || shares.of[2] > 0; }
+};
+// On the script thread, in every tick for every actor that moves as recorded. `own`: where the recording had the body at
+// `now`.
+bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& ahead, BodyBone* own);
+// After all of them: who was not asked for again is the game's from here on. True when it let go of someone.
+bool Tick();
+// How far the pose the game last built the body from is from the one of `now`, in seconds; 0 for a body that has none.
+double Late(int item);
+void Clear();
+
+// From the game's threads, as the game is about to pose a skeleton from `frame`.
+void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels);
+
+// How it goes, for a look in the game.
+struct Look {
+  int item = 0;
+  uint32_t bones = 0, groups = 0, matched = 0;   // of the body and what it wears; the groups the recording has too
+  double seconds = -1;                           // the track's, as last written
+  uint64_t written = 0;                          // poses
+  uint32_t shared = 0, outside = 0;              // values of the last one that could not be written
+  uint64_t changed = 0;                          // poses of a skeleton that had just changed
+  bool before_scripts = false;                   // the game poses it before its scripts run
+  // The skeleton against the recording, the most since Measure(true): the bones that go by the recording alone.
+  uint64_t compared = 0;
+  float degrees = 0, centimetres = 0;
+  int turned = -1, moved = -1;                   // those bones
+  float mean_degrees = 0;                        // over every bone and pose compared
+};
+std::vector<Look> Looks();
+void Measure(bool on);     // compares with every tick, which takes time
+void Allow(bool on);       // for checks in the game
+bool Allowed();
+
+}  // namespace gta6d::body_player

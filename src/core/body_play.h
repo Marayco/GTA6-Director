@@ -30,6 +30,7 @@ struct BodySpan {
   BodyUse use;
   double at = 0;       // the track's second at `from`
 };
+bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
 // recording, no stretch shorter than kBodyShortest. In the order of time.
 std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for);

@@ -1,0 +1,364 @@
+#include "plugin/body_player.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <iterator>
+#include <map>
+#include <utility>
+
+#include "core/body_handover.h"
+#include "plugin/body_rig.h"
+#include "plugin/game_clock.h"
+#include "plugin/log.h"
+#include "plugin/poser.h"
+
+namespace gta6d::body_player {
+namespace {
+
+constexpr double kSame = 1e-5;     // seconds of a track
+constexpr int kForgotten = 600;    // ticks after which what is known of an actor's body is let go
+
+struct Pose {
+  double seconds = 0;            // of the track
+  BodyShares shares;
+  bool any = false;
+  std::vector<BodyBone> bones;   // as the skeleton has them now
+};
+struct Written {
+  uintptr_t skeleton = 0;
+  std::shared_ptr<const body_rig::Rig> rig;
+  Pose now, ahead;
+  bool one = false;              // `ahead` is `now`
+  uint32_t frame = 0;            // game_clock::FramesAtTick
+};
+struct Place {
+  std::atomic<uintptr_t> skeleton{0};
+  Shown<Written> pose;
+  std::atomic<double> seconds{-1};        // of the last pose written, and whether it was the one ahead
+  std::atomic<bool> ahead{false};
+  std::atomic<uint64_t> written{0}, changed{0};
+  std::atomic<uint32_t> shared{0}, outside{0};
+  std::atomic<uint64_t> sum{0};           // of the frame last written by less than the whole (SumOfTurns)
+};
+std::array<Place, kMostPlayed> g_places;
+std::atomic<int> g_played{0};
+std::atomic<bool> g_faulted{false};
+std::atomic<bool> g_allowed{true};
+
+struct Compared {
+  uint64_t count = 0;
+  float degrees = 0, centimetres = 0;
+  int turned = -1, moved = -1;
+  double sum = 0;
+  uint64_t bones = 0;
+};
+struct Person {
+  natives::Entity ped;
+  std::shared_ptr<const body_rig::Rig> rig;
+  std::string why;                        // why there is none
+  std::shared_ptr<const BodyFile> file;   // and its track, whose groups are matched with the rig's
+  int track = -1;
+  std::vector<std::vector<int>> begins;   // for each of the track's layouts, core/body_channels.h MatchGroups
+  bool fits = false;
+  BodyReader reader;
+  BodyPose read;
+  int place = -1;
+  bool asked = false;
+  int idle = 0;                           // ticks since it was last asked for
+  Moment now;
+  Compared compared;
+};
+std::map<int, Person> g_people;   // the script thread's
+std::atomic<bool> g_measure{false};
+
+bool Whole(const BodyShares& shares) { return shares.of[0] >= 1 && shares.of[1] >= 1 && shares.of[2] >= 1; }
+
+// 1 written, 0 the skeleton has changed, -1 a fault.
+int Write(Place* place, const Written& written, const Pose& pose, float* frame, size_t frame_floats, const BoneChannels* channels, WrittenChannels* told) {
+  const bool mixes = !Whole(pose.shares);
+  int done = 1;
+  __try {
+    const body_rig::Rig& rig = *written.rig;
+    if (!body_rig::HasGroups(written.skeleton, rig.groups.data(), rig.counts.data(), rig.groups.size())) {
+      done = 0;
+    } else {
+      const size_t body = rig.counts.front();
+      // Mixed a second time, the body would be nearer to the recording than its share.
+      if (!mixes || SumOfTurns(frame, channels, body) != place->sum.load(std::memory_order_relaxed)) {
+        WriteChannels(frame, frame_floats, channels, rig.rest.data(), pose.bones.data(), rig.parts.data(), pose.bones.size(), pose.shares, told);
+        if (mixes) place->sum.store(SumOfTurns(frame, channels, body), std::memory_order_relaxed);
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    done = -1;
+  }
+  return done;
+}
+
+// The place of a body that moves as recorded, and its pose for the frame the game is at. A frame later than the tick's: the
+// world has gone on since, and the film goes with it.
+const Pose* PoseNow(const Written& written, bool* ahead) {
+  const uint32_t frames = game_clock::FramesNow();
+  *ahead = frames != 0 && frames > written.frame;
+  const Pose& pose = *ahead && !written.one ? written.ahead : written.now;
+  return pose.any ? &pose : nullptr;
+}
+
+bool Same(const Moment& a, const Moment& b) {
+  return a.file == b.file && a.track == b.track && std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
+}
+
+// The ped's skeleton, read again when it is another.
+bool RigOf(Person* person, const natives::Entity& ped, std::string* why) {
+  if (person->rig && person->ped == ped && body_rig::Still(*person->rig)) return true;
+  person->rig.reset();
+  person->file.reset();
+  person->ped = ped;
+  auto rig = std::make_shared<body_rig::Rig>();
+  if (!body_rig::Read(ped, rig.get(), why)) return false;
+  person->rig = std::move(rig);
+  return true;
+}
+
+// Finds which of the track's bones are the rig's. False when the body itself is another.
+bool Match(Person* person, const std::shared_ptr<const BodyFile>& file, int track) {
+  if (person->file == file && person->track == track) return person->fits;
+  person->file = file;
+  person->track = track;
+  person->fits = false;
+  person->begins.clear();
+  for (const BodyLayout& layout : file->tracks[static_cast<size_t>(track)].layouts) {
+    person->begins.push_back(MatchGroups(layout, person->rig->layout));
+    person->fits = person->fits || (!person->begins.back().empty() && person->begins.back().front() >= 0);
+  }
+  return person->fits;
+}
+
+// A moment's pose in the order of the rig's bones. False when the skeleton then was another one.
+bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
+  out->seconds = moment.seconds;
+  out->shares = moment.shares;
+  out->any = false;
+  if (!moment.any()) return true;
+  if (!moment.file || moment.track < 0 || static_cast<size_t>(moment.track) >= moment.file->tracks.size()) return false;
+  if (!Match(person, moment.file, moment.track)) return false;
+  const BodyTrack& track = moment.file->tracks[static_cast<size_t>(moment.track)];
+  if (!person->reader.At(track, moment.seconds, &person->read)) return false;
+  if (own) *own = person->read.body;
+  const std::vector<int>& begins = person->begins[static_cast<size_t>(person->read.layout)];
+  if (begins.empty() || begins.front() < 0) return false;
+  BodyBone live;
+  live.turn_is = live.place_is = live.size_is = BodyIs::Live;
+  out->bones.assign(person->rig->bones(), live);
+  size_t at = 0;
+  for (size_t g = 0; g < begins.size(); ++g) {
+    const size_t bones = person->rig->layout.groups[g].bones;
+    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= person->read.bones.size()) {
+      std::copy_n(person->read.bones.begin() + begins[g], bones, out->bones.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    at += bones;
+  }
+  out->any = true;
+  return true;
+}
+
+// The skeleton as the game left it against the pose that was written for it last.
+void CompareNow(Person* person) {
+  Place& place = g_places[static_cast<size_t>(person->place)];
+  const Written* written = place.pose.shown();
+  if (!written || written->rig != person->rig) return;
+  const double seconds = place.seconds.load();
+  const Pose& pose = written->one || !place.ahead.load() ? written->now : written->ahead;
+  if (!pose.any || std::fabs(pose.seconds - seconds) > kSame) return;
+  std::vector<BodyBone> bones;
+  const body_rig::Rig& rig = *person->rig;
+  if (!body_rig::Posed(rig, &bones)) return;
+  std::vector<uint8_t> skip(rig.bones());
+  for (size_t i = 0; i < skip.size(); ++i) skip[i] = pose.shares.of[rig.parts[i]] < 1.0f;
+  const PoseApart apart = Compare(pose.bones.data(), bones.data(), rig.rest.data(), rig.parents.data(), rig.bones(), skip.data());
+  if (apart.compared == 0) return;
+  Compared& all = person->compared;
+  ++all.count;
+  if (apart.degrees > all.degrees) {
+    all.degrees = apart.degrees;
+    all.turned = apart.turned;
+  }
+  if (apart.centimetres > all.centimetres) {
+    all.centimetres = apart.centimetres;
+    all.moved = apart.moved;
+  }
+  all.sum += apart.degrees_in_all;
+  all.bones += static_cast<uint64_t>(apart.compared);
+}
+
+void LetGo(Person* person) {
+  if (person->place < 0) return;
+  Place& place = g_places[static_cast<size_t>(person->place)];
+  place.skeleton.store(0, std::memory_order_release);
+  place.pose.Show(nullptr);
+  place.seconds = -1.0;
+  person->place = -1;
+  g_played.fetch_sub(1);
+}
+
+bool TakePlace(Person* person) {
+  if (person->place >= 0) return true;
+  for (size_t i = 0; i < g_places.size(); ++i) {
+    if (std::any_of(g_people.begin(), g_people.end(), [&](const auto& one) { return one.second.place == static_cast<int>(i); })) continue;
+    Place& place = g_places[i];
+    place.seconds = -1.0;
+    place.written = place.changed = 0;
+    place.shared = place.outside = 0;
+    place.sum = 0;
+    person->place = static_cast<int>(i);
+    g_played.fetch_add(1);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, std::string* why) {
+  if (!g_allowed) {
+    *why = "it is switched off";
+    return Fit::No;
+  }
+  if (g_faulted) {
+    *why = "it reached memory it could not read, and is off until the game starts again";
+    return Fit::No;
+  }
+  if (!poser::HookIn(why)) return Fit::No;
+  Person& person = g_people[item];
+  person.idle = 0;
+  if (!RigOf(&person, ped, why)) return Fit::NotYet;
+  if (Match(&person, file, track)) return Fit::Yes;
+  *why = "this actor's body has other bones than the one that was recorded";
+  return Fit::No;
+}
+
+bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& ahead, BodyBone* own) {
+  if (g_faulted || !g_allowed) return false;
+  Person& person = g_people[item];
+  std::string why;
+  if (person.place >= 0 && g_measure && person.rig) CompareNow(&person);
+  if (!RigOf(&person, ped, &why)) return false;
+  if (!TakePlace(&person)) return false;
+  Place& place = g_places[static_cast<size_t>(person.place)];
+  auto next = place.pose.Spare();
+  if (!next) next = std::make_unique<Written>();
+  next->skeleton = person.rig->skeleton;
+  next->rig = person.rig;
+  next->frame = game_clock::FramesAtTick();
+  if (!Fill(&person, now, &next->now, own)) return false;
+  next->one = Same(now, ahead);
+  if (!next->one) Fill(&person, ahead, &next->ahead, nullptr);
+  person.now = now;
+  person.asked = true;
+  person.idle = 0;
+  place.pose.Show(std::move(next));
+  place.skeleton.store(person.rig->skeleton, std::memory_order_release);
+  if (place.pose.old() > 3) place.pose.Settle();
+  return true;
+}
+
+bool Tick() {
+  bool let_go = false;
+  for (auto one = g_people.begin(); one != g_people.end();) {
+    Person& person = one->second;
+    if (!person.asked && person.place >= 0) {
+      LetGo(&person);
+      let_go = true;
+    }
+    person.asked = false;
+    one = ++person.idle > kForgotten ? g_people.erase(one) : std::next(one);
+  }
+  return let_go;
+}
+
+double Late(int item) {
+  const auto found = g_people.find(item);
+  if (found == g_people.end() || found->second.place < 0 || !found->second.now.any()) return 0;
+  const double shown = g_places[static_cast<size_t>(found->second.place)].seconds.load();
+  return shown < 0 ? 1e9 : std::fabs(shown - found->second.now.seconds);
+}
+
+void Clear() {
+  for (auto& [item, person] : g_people) LetGo(&person);
+  g_people.clear();
+  for (Place& place : g_places) place.pose.Settle();
+}
+
+void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels) {
+  if (g_played.load(std::memory_order_acquire) == 0 || !frame || !channels || g_faulted.load(std::memory_order_relaxed)) return;
+  for (Place& place : g_places) {
+    if (place.skeleton.load(std::memory_order_relaxed) != skeleton) continue;
+    Shown<Written>::Look look(&place.pose);
+    const Written* written = look.get();
+    if (!written || written->skeleton != skeleton) continue;
+    bool ahead = false;
+    const Pose* pose = PoseNow(*written, &ahead);
+    if (!pose) return;
+    WrittenChannels told;
+    const int done = Write(&place, *written, *pose, frame, 0, channels, &told);
+    if (done < 0) {
+      g_faulted = true;
+    } else if (done == 0) {
+      place.changed.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      place.seconds.store(pose->seconds, std::memory_order_relaxed);
+      place.ahead.store(ahead, std::memory_order_relaxed);
+      place.written.fetch_add(1, std::memory_order_relaxed);
+      if (told.written) {
+        place.shared.store(told.shared, std::memory_order_relaxed);
+        place.outside.store(told.outside, std::memory_order_relaxed);
+      }
+    }
+    return;
+  }
+}
+
+std::vector<Look> Looks() {
+  std::vector<Look> out;
+  for (const auto& [item, person] : g_people) {
+    if (person.place < 0 || !person.rig) continue;
+    const Place& place = g_places[static_cast<size_t>(person.place)];
+    Look look;
+    look.item = item;
+    look.bones = static_cast<uint32_t>(person.rig->bones());
+    look.groups = static_cast<uint32_t>(person.rig->layout.groups.size());
+    if (person.read.layout >= 0 && static_cast<size_t>(person.read.layout) < person.begins.size()) {
+      for (const int begins : person.begins[static_cast<size_t>(person.read.layout)]) look.matched += begins >= 0 ? 1 : 0;
+    }
+    look.seconds = place.seconds;
+    look.written = place.written;
+    look.shared = place.shared;
+    look.outside = place.outside;
+    look.changed = place.changed;
+    look.before_scripts = place.ahead;
+    look.compared = person.compared.count;
+    look.degrees = person.compared.degrees;
+    look.centimetres = person.compared.centimetres;
+    look.turned = person.compared.turned;
+    look.moved = person.compared.moved;
+    look.mean_degrees = person.compared.bones ? static_cast<float>(person.compared.sum / static_cast<double>(person.compared.bones)) : 0.0f;
+    out.push_back(look);
+  }
+  return out;
+}
+
+void Measure(bool on) {
+  g_measure = on;
+  if (!on) return;
+  for (auto& [item, person] : g_people) person.compared = Compared{};
+}
+
+void Allow(bool on) { g_allowed = on; }
+bool Allowed() { return g_allowed; }
+
+}  // namespace gta6d::body_player

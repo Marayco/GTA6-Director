@@ -17,6 +17,7 @@
 #include <kinhook/hooks/hook_engine.hpp>
 
 #include "plugin/body_capture.h"
+#include "plugin/body_player.h"
 #include "plugin/bones.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -171,6 +172,7 @@ uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c) {
   } else {
     // What it is about to be posed by: a frame of numbers, and where each bone's are in it (core/body_channels.h).
     body_capture::AtThePose(skeleton, reinterpret_cast<const float*>(a), reinterpret_cast<const BoneChannels*>(b));
+    body_player::AtThePose(skeleton, reinterpret_cast<float*>(a), reinterpret_cast<const BoneChannels*>(b));
     result = g_hook.Original<PoseFn>()(skeleton, a, b, c);
     AfterThePose(skeleton);
   }

@@ -56,6 +56,11 @@ double HeadingOf(const BodyBone& body) { return 2.0 * std::atan2(static_cast<dou
 
 }  // namespace
 
+bool HasRealMovement(const Item& actor) {
+  const auto plays = [](const BodyUse& use) { return use.has() && use.on; };
+  return plays(actor.seat_body) || std::any_of(actor.walks.begin(), actor.walks.end(), [&](const Walk& walk) { return plays(walk.body); });
+}
+
 std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for) {
   std::vector<BodySpan> spans;
   if (actor.kind != ItemKind::Actor || !track_for) return spans;

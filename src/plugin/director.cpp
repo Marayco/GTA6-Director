@@ -126,6 +126,7 @@
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
+#include "plugin/body_player.h"
 #include "plugin/bones.h"
 #include "plugin/walker.h"
 #include "plugin/mission.h"
@@ -985,6 +986,20 @@ struct Lease {
   // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
   // was; nothing of the film walks, seats, fights or plays it there.
   bool at_store = false;
+  // Its body as it was recorded (DecideBodies, core/body_play.h): where in the film it moves so, and how much of it does
+  // now and at the film's next step.
+  struct Real {
+    std::vector<BodySpan> spans;
+    BodyMoment now, ahead;
+    bool place = false;       // it is where the recording had it too: no one else moves it
+    bool held = false;        // it was put there, with nothing else to do
+    bool waits = false;       // its body is not there yet, and for how many ticks it has not been
+    int waited = 0;
+    std::string why;          // why it walks its takes again, though they have their movement
+    double posed_for = -1;    // the moment the world was last run for its pose, and how often
+    int posed_again = 0;
+    int rests = 0;            // ticks until it is tried again, once it could not be put
+  } real;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
 // A film vehicle's shape for its spots, read by lines down onto it (vehicles only) once it stands, and where it is.
@@ -1431,8 +1446,9 @@ void KeepCast() {
     if (!item.marked) continue;
     // In a vehicle's seat, or on its way into it (KeepSeats): it is where the vehicle is.
     if (lease.ride != Lease::Ride::None || lease.put_away) continue;
-    // On a vehicle's hood or roof (KeepPerches), or in a climb (KeepClimbs): fastened there.
-    if (lease.perched || lease.climbing) continue;
+    // On a vehicle's hood or roof (KeepPerches), or in a climb (KeepClimbs): fastened there. Where the recording had it
+    // (KeepBodies): put there with every tick.
+    if (lease.perched || lease.climbing || lease.real.place) continue;
     // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
     // facing what it aims at (KeepAims).
     if (lease.aiming() || lease.dead || lease.weapon_told) continue;
@@ -5317,10 +5333,12 @@ void KeepSeats() {
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
-    const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps;
+    // (Not one who did so in the recording, and moves as in it: they only have to sit.)
+    const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps &&
+                         !RealUpTo(lease.real.spans, ride_now.from);
     // And out: the film plays, and has just come to the frame it gets out at.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
-                          frame < ride_now.until + kGetsOutWithin * fps;
+                          frame < ride_now.until + kGetsOutWithin * fps && !RealFrom(lease.real.spans, ride_now.until);
 
     if (lease.ride == Lease::Ride::Probing) {
       SeatProbe& probe = g_seat_probe;
@@ -5530,7 +5548,7 @@ void KeepClimbs() {
     }
     actors::Actor actor;
     const bool free = any && lease.ride == Lease::Ride::None && !lease.put_away && !lease.perched && lease.act.empty() &&
-                      !lease.act_ending && !lease.dead && !lease.aiming() && !lease.at_store;
+                      !lease.act_ending && !lease.dead && !lease.aiming() && !lease.at_store && !lease.real.place;
     if (!free || !actors::Find(lease.actor, &actor) || !actor.there) {
       LetGoOfTheClimb(&lease, item_id);
       continue;
@@ -5737,6 +5755,7 @@ void PrepareStride(const TickSeconds& passed) {
       const auto lease = g_leases.find(item.id);
       const bool due = lease == g_leases.end() && !item.kit.empty() && PersonNow(item) == NotMade::kAsk;
       if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
+      if (!due && RealBodyAt(item, lease->second.real.spans, frame, fps).inside) continue;   // no stride to find
       const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
       const Stand at = StandByPlan(item, *plan, frame, fps, MeasuredGaits());
       if (at.walk < 0 || at.metres < .1) continue;
@@ -5865,7 +5884,7 @@ void LandThem() {
     const Item* ends = lease.landing && lease.from_walk && g_film_follows ? ActorItem(item_id) : nullptr;
     if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || g_walk_follower.Walking(item_id)) continue;
     if (lease.ride != Lease::Ride::None || lease.put_away || lease.perched || lease.climbing || lease.aiming() || lease.dead ||
-        lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
+        lease.real.place || lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
     // A scene has them now: moved after it was told, the game lets it go.
     if (lease.scene_leaving || lease.scene_seated || (lease.scene_told && lease.scene_start.tells > 0)) {
       lease.landed_for = kLandsWithin;
@@ -5923,8 +5942,9 @@ void KeepWalks() {
     if (lease->second.aiming() || lease->second.dead) return 0;
     // Nor in a vehicle's seat, or getting into it (KeepSeats), nor while it is dressed in the store (KeepStore).
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away || lease->second.at_store) return 0;
-    // Nor while it is on a vehicle's hood or roof (KeepPerches), or carried through a climb (KeepClimbs).
-    if (lease->second.perched || lease->second.climbing) return 0;
+    // Nor while it is on a vehicle's hood or roof (KeepPerches), or carried through a climb (KeepClimbs), or where the
+    // recording had it (KeepBodies).
+    if (lease->second.perched || lease->second.climbing || lease->second.real.place) return 0;
     // Nor once a clip that goes somewhere has it, however far from the walk's end it still is (KeepPerformances).
     if (const Item* actor = ActorItem(item); actor && CarriedAt(*PlanNow(*actor), time)) return 0;
     return lease->second.actor;
@@ -6217,7 +6237,7 @@ void KeepGuns() {
     const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
     // A clip of its track is what the person wants to see it do.
     const bool free = there && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store &&
-                      !lease.perched && !lease.climbing && ClipAt(item->clips, frame) < 0;
+                      !lease.perched && !lease.climbing && !lease.real.place && ClipAt(item->clips, frame) < 0;
     const AimNow was = lease.aim;
     AimNow now = free ? AimToPlay(item->gun, frame, fps, acting, was, g_aims_fight.load(std::memory_order_relaxed)) : AimNow{};
     const GunAim* aim = now.by != AimBy::None ? &item->gun.aims[static_cast<size_t>(now.aim)] : nullptr;
@@ -6389,7 +6409,7 @@ void KeepAims() {
                        !lease.perf_hand.empty();
     const bool free = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.aiming() &&
                       lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
-                      !lease.perched && !lease.climbing && !g_walk_follower.Walking(item_id);
+                      !lease.perched && !lease.climbing && !lease.real.place && !g_walk_follower.Walking(item_id);
     if (!free || move == WeaponMove::None) {
       if (lease.weapon_move != WeaponMove::None) {
         // A scene or a recording's fight told over it has its own task now: left to it.
@@ -7111,7 +7131,7 @@ void KeepPoses() {
 
 // Whether something of the film has an actor's body now, so that it does not only stand.
 bool HasSomethingToDo(const Item& item, const Lease& lease) {
-  if (lease.at_store || lease.put_away || lease.dead || lease.aiming() || lease.weapon_told || lease.climbing) return true;
+  if (lease.at_store || lease.put_away || lease.dead || lease.aiming() || lease.weapon_told || lease.climbing || lease.real.place) return true;
   if (lease.ride != Lease::Ride::None) return true;
   // On a vehicle nobody aims or acts (KeepAims, KeepActs): what they do underneath goes on.
   if (!lease.perched && (lease.weapon_hand != WeaponMove::None || lease.weapon_move != WeaponMove::None || !lease.act.empty() ||
@@ -8229,6 +8249,179 @@ bool AskNotLoadedAgain() {
   return any;
 }
 
+// --- recorded movement (core/body_play.h, plugin/body_player.h) ------------------------------------
+
+constexpr double kBodySame = 1e-4;       // seconds: a pose this near its moment is that moment's
+constexpr double kHeldBodyWithin = 0.05; // ... and one of a film that was stopped as it played
+constexpr int kBodyRests = 30;           // ticks before a body that could not be put is tried again
+constexpr float kPutAnew = 3.0f;         // metres: further away it is put there, not brought there
+constexpr int kPosedAgain = 3;           // times the world is run for one pose while the film stands
+constexpr int kBodyWaits = 4;            // ticks a video's picture waits for the bodies in it
+constexpr int kWaitedInVain = 5;         // pictures in a row after which none waits any more
+constexpr int kBodyComesWithin = 150;    // ticks a video waits for the skeleton of someone just made
+
+bool g_bodies_late = false;              // someone in view does not have this moment's pose yet
+uint64_t g_pictures_late = 0;            // of videos, made all the same
+std::map<uint64_t, natives::Entity> g_bodies_held;   // who is held where the recording has them, by actor; the script thread's
+
+// On the script thread, as the director's camera goes: nobody is held or moved as recorded, until its next tick.
+void GiveTheBodiesBack() {
+  for (const auto& [actor, ped] : g_bodies_held) {
+    if (game::Exists(ped)) game::Freeze(ped, false);
+  }
+  g_bodies_held.clear();
+  body_player::Clear();
+}
+
+// Someone who was where the recording had them is the others' again.
+void LetGoOfTheBody(Lease* lease, const Item* item) {
+  lease->real.place = false;
+  g_bodies_held.erase(lease->actor);
+  if (!std::exchange(lease->real.held, false)) return;
+  actors::Actor actor;
+  if (actors::Find(lease->actor, &actor) && actor.there) game::Freeze(actor.ped, false);
+  Riding riding;
+  // One who sits down now does so from where they are; everyone else is put where the film has them.
+  if (!item || !RidesAt(g_doc->shot(), *item, static_cast<int>(g_doc->scene_time()), &riding)) lease->placed = false;
+  lease->landing = lease->loose = false;
+}
+
+// On the script thread, once the film has moved on and before anyone is seated, walked or put: whose body moves as it was
+// recorded at this moment, and at the film's next step. The others who move people leave those alone.
+void DecideBodies() {
+  const int fps = std::max(1, g_doc->film().fps);
+  const GaitTable gaits = MeasuredGaits();
+  const double time = g_doc->scene_time();
+  const double next = g_ahead.film > 0 ? std::max(time, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film)) : time;
+  film_movement::Tracks tracks;
+  const BodyTrackFor track_for = tracks.For();
+  for (auto& [item_id, lease] : g_leases) {
+    Lease::Real& real = lease.real;
+    real.spans.clear();
+    real.now = real.ahead = BodyMoment{};
+    real.place = real.waits = false;
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (real.rests > 0) --real.rests;
+    if (item && item->marked && HasRealMovement(*item) && real.rests == 0 && !lease.dead && !lease.perched && !lease.at_store && !lease.put_away && lease.act.empty() &&
+        !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there) {
+      const std::vector<WalkBlock> blocks = item->walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(*item, *PlanNow(*item), fps, gaits);
+      real.spans = BodySpansOf(*item, blocks, fps, track_for);
+      real.now = RealBodyAt(*item, real.spans, time, fps);
+      real.ahead = next > time ? RealBodyAt(*item, real.spans, next, fps) : real.now;
+      if (const int span = real.now.span >= 0 ? real.now.span : real.ahead.span; span >= 0) {
+        const BodyUse& use = real.spans[static_cast<size_t>(span)].use;
+        std::string why;
+        const body_player::Fit fit = body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, &why);
+        if (fit != body_player::Fit::Yes) {
+          real.waits = fit == body_player::Fit::NotYet;
+          real.spans.clear();
+          real.now = real.ahead = BodyMoment{};
+        }
+        if (fit == body_player::Fit::No && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
+        if (fit != body_player::Fit::NotYet) real.why = why;
+      }
+      real.place = real.now.inside && real.spans[static_cast<size_t>(real.now.span)].walk >= 0;
+    }
+    real.waited = real.waits ? real.waited + 1 : 0;
+    if (!real.place) LetGoOfTheBody(&lease, item);
+  }
+}
+
+body_player::Moment PlayedMoment(const Lease::Real& real, const BodyMoment& moment) {
+  body_player::Moment out;
+  if (moment.span < 0) return out;
+  const BodySpan& span = real.spans[static_cast<size_t>(moment.span)];
+  out.file = film_movement::Get(span.use.file);
+  out.track = span.use.track;
+  out.seconds = moment.seconds;
+  out.shares.of[kBodyLower] = moment.body;
+  out.shares.of[kBodyUpper] = moment.upper;
+  out.shares.of[kBodyFace] = moment.face;
+  return out;
+}
+
+// Those of DecideBodies: their pose is left for the game's threads, and they are put where the recording had them. After
+// everyone else who moves people.
+void KeepBodies() {
+  static BodyReader reader;
+  const int fps = std::max(1, g_doc->film().fps);
+  g_bodies_late = false;
+  film_movement::Tracks tracks;
+  for (auto& [item_id, lease] : g_leases) {
+    Lease::Real& real = lease.real;
+    const int at_span = real.now.span >= 0 ? real.now.span : real.ahead.span;
+    if (at_span < 0) continue;
+    const Item* item = ActorItem(item_id);
+    const bool seat = real.spans[static_cast<size_t>(at_span)].walk < 0;
+    actors::Actor actor;
+    BodyBone own;
+    if (!item || lease.ride != (seat ? Lease::Ride::In : Lease::Ride::None) || !actors::Find(lease.actor, &actor) || !actor.there) {
+      LetGoOfTheBody(&lease, item);
+      continue;
+    }
+    if (!body_player::Put(item_id, actor.ped, PlayedMoment(real, real.now), PlayedMoment(real, real.ahead), &own)) {
+      real.rests = kBodyRests;
+      LetGoOfTheBody(&lease, item);
+      continue;
+    }
+    if (real.place) {
+      const BodySpan& span = real.spans[static_cast<size_t>(real.now.span)];
+      const BodyTrack* track = tracks.Of(span.use);
+      const std::vector<WalkBlock> blocks = BlocksByPlan(*item, *PlanNow(*item), fps, MeasuredGaits());
+      WalkPoint feet{};
+      float heading = 0;
+      if (track && static_cast<size_t>(span.walk) < blocks.size() &&
+          BodyPlace(*track, &reader, item->walks[static_cast<size_t>(span.walk)], blocks[static_cast<size_t>(span.walk)], span, own, &feet, &heading)) {
+        if (!std::exchange(real.held, true) && lease.perf.path.empty()) {
+          // What it was told before would go on moving it.
+          natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
+        }
+        game::Freeze(actor.ped, true);
+        g_bodies_held[lease.actor] = actor.ped;
+        const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
+        float is[3] = {}, faces = 0;
+        const bool known = game::Where(actor.ped, is, &faces);
+        const float off = known ? std::hypot(is[0] - middle[0], is[1] - middle[1], is[2] - middle[2]) : kPutAnew;
+        if (off > 5e-4f) game::Shift(actor.ped, middle, off < kPutAnew);
+        if (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f) game::Face(actor.ped, heading);
+        std::copy(feet.begin(), feet.end(), lease.mark);
+        lease.heading = heading;
+        lease.placed = true;
+        lease.landing = lease.loose = false;
+        lease.faces = NAN;
+      }
+    }
+    const double late = body_player::Late(item_id);
+    if (late <= kBodySame) continue;
+    if (SeenByTheCamera(actor.position)) g_bodies_late = true;
+    // While the world stands the game poses nobody: it runs a moment for a new pose. Not without end, should it leave
+    // this one out.
+    if (!g_world_stood || g_reveal_left > 0 || late <= (g_held.holding() ? kHeldBodyWithin : kBodySame)) continue;
+    if (std::fabs(real.posed_for - real.now.seconds) > 1e-9) real.posed_again = 0;
+    real.posed_for = real.now.seconds;
+    if (real.posed_again++ < kPosedAgain) RunTheWorldFor(kPerformancePoseSeconds, "a body stands as it was recorded");
+  }
+  if (body_player::Tick()) RunTheWorldFor(kPerformancePoseSeconds, "a recorded body is given back");
+}
+
+// A video's picture waits a few ticks for the bodies in it; not once that did not help several times in a row.
+bool PictureWaitsForBodies() {
+  static int waited = 0, in_vain = 0;
+  static bool said = false;
+  if (!g_bodies_late) {
+    waited = in_vain = 0;
+    return false;
+  }
+  if (in_vain < kWaitedInVain && ++waited <= kBodyWaits) return true;
+  if (waited > 0 && ++in_vain == kWaitedInVain && !std::exchange(said, true)) {
+    log::Line("movement: the game does not pose the bodies between a video's pictures: none waits for them");
+  }
+  waited = 0;
+  ++g_pictures_late;
+  return false;
+}
+
 // Someone or something the film has here is still being made, or goes to be made anew (one who died or blew up in an
 // earlier pass over the film): an export waits for them.
 bool SomeoneToCome() {
@@ -8236,6 +8429,8 @@ bool SomeoneToCome() {
   if (std::any_of(g_parked.begin(), g_parked.end(), [](const auto& one) { return one.second.vehicle == 0; })) return true;
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
   if (scene_props::AnyToCome()) return true;
+  if (film_movement::Loading()) return true;
+  if (std::any_of(g_leases.begin(), g_leases.end(), [](const auto& one) { return one.second.real.waited > 0 && one.second.real.waited < kBodyComesWithin; })) return true;
   const auto& items = g_doc->shot().items;
   return std::any_of(items.begin(), items.end(), [](const Item& item) {
     if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
@@ -8580,6 +8775,8 @@ void Tick(float seconds) {
   fly::GoesWithTheFilm(g_doc->playing());
   g_played_to = g_doc->playing() ? g_doc->time() : -1;
   if (g_sync.on()) timed("director: how far off everything is", [&] { WatchSync(video_picture); });
+  film_movement::Follow(*g_doc);
+  timed("director: recorded bodies", [] { DecideBodies(); });
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (!g_held.holding()) {
     const bool ended = played && !FilmRuns() && g_film_ran > 0;   // the film came to its end in this tick
@@ -8607,6 +8804,7 @@ void Tick(float seconds) {
   timed("director: arms", [] { KeepArms(); });
   timed("director: standing", [] { KeepStanding(); });
   timed("director: faces", [] { KeepFaces(); });
+  timed("director: recorded bodies", [] { KeepBodies(); });
   timed("director: poses", [] { KeepPoses(); });
   timed("director: grips", [] { KeepGrips(); });
   // After every Ready of the performances, the standings and the grips: a dictionary someone still plays is never let go
@@ -8636,9 +8834,11 @@ void Tick(float seconds) {
   g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone,
                          std::memory_order_release);
   if (g_sync.on()) SyncTickEnds();
-  if (video_there && (g_reveal_left > 0 || g_sky_comes > 0)) {
+  const bool light_comes = g_reveal_left > 0 || g_sky_comes > 0;
+  const bool due = video_there || (g_step.on && g_step.holds && !light_comes);
+  if ((video_there && light_comes) || (due && PictureWaitsForBodies())) {
     g_step.holds = true;   // what is posed for a freeze is drawn once the world has run a moment, a new hour's sky frames later
-  } else if (video_there || (g_step.on && g_step.holds && g_reveal_left <= 0 && g_sky_comes <= 0)) {
+  } else if (due) {
     g_step.holds = false;
     g_step_presents.store(overlay::PresentCount(), std::memory_order_relaxed);
     g_steps_done.fetch_add(1, std::memory_order_release);
@@ -12317,6 +12517,7 @@ void Shutdown() {
     game::TimeScale(1.0f);
     g_told_speed = kSpeedNotTold;
     GiveTheStepBack();
+    GiveTheBodiesBack();
     if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     g_player_hidden = false;
     g_hidden_ped = natives::Entity{};
@@ -12475,6 +12676,7 @@ void GiveTheGameBack(bool for_a_recording) {
   if (g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(1.0f);
   g_told_speed = 1.0f;
   GiveTheStepBack();
+  GiveTheBodiesBack();
   // The one that was hidden: the game may have the person in another by now.
   if (g_player_hidden) game::Ghost(game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player(), false);
   g_player_hidden = false;

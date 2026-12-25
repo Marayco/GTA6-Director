@@ -109,7 +109,9 @@ void TestATakePlaysItsBody() {
   CHECK(!now.inside && std::fabs(now.body - 0.5f) < 1e-3f && std::fabs(now.seconds - 10) < 1e-3);
   CHECK(!RealBodyAt(actor, spans, 40, 60).any() && !RealBodyAt(actor, spans, 700, 60).any());
   // Switched off, without its file, and an old take: walked again.
+  CHECK(HasRealMovement(actor));
   actor.walks[0].body.on = false;
+  CHECK(!HasRealMovement(actor));
   CHECK(BodySpansOf(actor, BlocksOf(actor), 60, all).empty());
   actor.walks[0].body.on = true;
   CHECK(BodySpansOf(actor, BlocksOf(actor), 60, [](const BodyUse&) { return nullptr; }).empty());
