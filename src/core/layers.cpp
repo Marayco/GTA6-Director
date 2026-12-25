@@ -172,7 +172,11 @@ bool PackDepth(const std::vector<float>& raw, uint32_t width, uint32_t height, c
   return true;
 }
 
-bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8_t>* covers) {
+float VehicleReach(float length, float width) {
+  return 0.5f * std::sqrt(length * length + width * width) + 2.5f;
+}
+
+bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8_t>* covers, const CutView* view) {
   const size_t count = static_cast<size_t>(with.width) * with.height;
   if (!count || with.width != without.width || with.height != without.height || with.near_weight.size() != count ||
       without.near_weight.size() != count) {
@@ -180,6 +184,27 @@ bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8
   }
   const int w = static_cast<int>(with.width), h = static_cast<int>(with.height);
   covers->assign(count, 0);
+  float axes[16] = {};
+  float tall = 0, wide = 0;   // half the view at one metre
+  if (view) {
+    WriteFlyMatrix(view->pose, axes);
+    tall = std::tan(view->fov * 3.14159265f / 360.0f);
+    wide = tall * static_cast<float>(w) / static_cast<float>(h);
+  }
+  const auto within_reach = [&](int x, int y, float metres) {
+    const float across = ((x + 0.5f) / w * 2 - 1) * wide * metres, up = (1 - (y + 0.5f) / h * 2) * tall * metres;
+    float at[3];   // from the camera
+    for (int i = 0; i < 3; ++i) at[i] = axes[i] * across + axes[4 + i] * up - axes[8 + i] * metres;
+    for (const CutPlace& place : view->places) {
+      float apart = 0;
+      for (int i = 0; i < 3; ++i) {
+        const float off = view->pose.position[i] + at[i] - place.at[i];
+        apart += off * off;
+      }
+      if (apart <= place.reach * place.reach) return true;
+    }
+    return false;
+  };
   // Of the street at a place beside the picture's edge as much more than at the edge as it is there more than within: the
   // ground at the picture's foot comes nearer with each row, and the next row is not there.
   const auto beyond = [&](size_t edge, size_t within) {
@@ -203,7 +228,7 @@ bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8
         const float here = with.Metres(i), near_part = Unpack(nearest);
         const float there = 1.0f / (near_part / without.range.near_plane + (1.0f - near_part) / without.range.far_plane);
         // Small enough for a shoe's sole on the ground, more than one reading differs from the next by.
-        if (here + here * 0.003f + 0.002f < there) (*covers)[i] = 255;
+        if (here + here * 0.003f + 0.002f < there && (!view || within_reach(x, y, here))) (*covers)[i] = 255;
       }
     }
   });

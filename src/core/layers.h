@@ -84,10 +84,27 @@ struct DepthFrame {
 // False when the numbers do not fit the size or the range is none.
 bool PackDepth(const std::vector<float>& raw, uint32_t width, uint32_t height, const DepthRange& range, DepthFrame* out);
 
+// Where those cut out are in the level: what stands no farther than `reach` metres from the middle of one of them is
+// theirs, with what they hold.
+struct CutPlace {
+  float at[3] = {};
+  float reach = 0;
+};
+struct CutView {
+  FlyPose pose;                   // the view the two depths are of
+  float fov = 0;                  // degrees from top to bottom
+  std::vector<CutPlace> places;
+};
+// The arms and a long weapon, a hat, a fall: all of a person and of what is in their hands, from their middle.
+inline constexpr float kPersonReach = 3.0f;
+// A vehicle's: half its box from corner to corner, and those who lean out of it or stand on it.
+float VehicleReach(float length, float width);
+
 // 255 where `with` is nearer than everything `without` has at that place and right beside it, 0 elsewhere. Beside it
 // too: the game moves its picture by less than a pixel from frame to frame, so an edge of the street is not quite
-// where it was. False when the two are not of one size.
-bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8_t>* covers);
+// where it was. With `view` only what is within reach of one of its places: far off, wires and leaves are thinner than
+// the depth is fine, and stand in one reading and not in the next. False when the two are not of one size.
+bool CutOut(const DepthFrame& with, const DepthFrame& without, std::vector<uint8_t>* covers, const CutView* view = nullptr);
 
 // The mean of several cut-outs at a picture's size, each taken bilinear.
 class CoverMean {

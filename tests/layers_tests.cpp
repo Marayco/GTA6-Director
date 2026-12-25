@@ -273,6 +273,67 @@ void TheMatte() {
   CHECK(!CutOut(ball, DrawDepth(s, s.pose, s.fov, 95, 54, false), &covers));
 }
 
+// Far wires and leaves are in one reading of the depth and not in the next. Only what stands by those cut out is theirs;
+// of them, what they hold and a vehicle's far end nothing is lost.
+void OnlyWhatIsByThem() {
+  Street s = AStreet();
+  s.pose.roll = 0.2f;
+  const uint32_t w = 256, h = 144;
+  const FlyPose parts[] = {s.pose, NudgedByPixels(s.pose, s.fov, h, 60, -20)};   // the picture's middle, and a part beside it
+  for (const FlyPose& pose : parts) {
+    const DepthFrame without = DrawDepth(s, pose, s.fov, w, h, false);
+    DepthFrame with = DrawDepth(s, pose, s.fov, w, h, true);
+    std::vector<uint8_t> his;
+    CHECK(CutOut(with, without, &his));
+    const auto count = [](const std::vector<uint8_t>& covers) { return std::count(covers.begin(), covers.end(), uint8_t{255}); };
+    CHECK(count(his) > 2000);
+    // Wires 45 m away, in front of the sky.
+    DepthFrame wire;
+    CHECK(PackDepth({static_cast<float>((1 / 45.0 - 1 / kGames.far_plane) / (1 / kGames.near_plane - 1 / kGames.far_plane))}, 1, 1, kGames, &wire));
+    size_t strung = 0;
+    for (uint32_t y = 2; y < h; y += 9) {
+      for (uint32_t x = 0; x < w; ++x) {
+        if (with.near_weight[static_cast<size_t>(y) * w + x]) continue;
+        with.near_weight[static_cast<size_t>(y) * w + x] = wire.near_weight[0];
+        ++strung;
+      }
+    }
+    CHECK(strung > 500);
+    std::vector<uint8_t> covers;
+    CHECK(CutOut(with, without, &covers) && count(covers) == count(his) + static_cast<ptrdiff_t>(strung));
+    // The ball is a person whose middle is 2 m off it to the side: what is that far out, a long weapon's end, stays.
+    CutView view{pose, s.fov, {}};
+    CutPlace person;
+    person.at[0] = static_cast<float>(s.ball_at.x + 2);
+    person.at[1] = static_cast<float>(s.ball_at.y);
+    person.at[2] = static_cast<float>(s.ball_at.z);
+    person.reach = kPersonReach;
+    view.places = {person};
+    CHECK(CutOut(with, without, &covers, &view) && covers == his);
+    // Its near side is `radius` from its middle, to a few centimetres: the places are the level's.
+    CutPlace middle;
+    middle.at[0] = static_cast<float>(s.ball_at.x);
+    middle.at[1] = static_cast<float>(s.ball_at.y);
+    middle.at[2] = static_cast<float>(s.ball_at.z);
+    middle.reach = static_cast<float>(s.radius) + 0.02f;
+    view.places = {middle};
+    CHECK(CutOut(with, without, &covers, &view) && covers == his);
+    view.places[0].reach = static_cast<float>(s.radius) - 0.02f;
+    CHECK(CutOut(with, without, &covers, &view) && count(covers) == 0);
+    // One of two is enough, and with nobody there nothing is anyone's.
+    view.places = {middle, CutPlace{}};
+    CHECK(CutOut(with, without, &covers, &view) && covers == his);
+    view.places.clear();
+    CHECK(CutOut(with, without, &covers, &view) && count(covers) == 0);
+  }
+  // From a vehicle's middle to a corner of its box, and more: a car, a bus, an airliner.
+  for (const float length : {4.7f, 12.0f, 60.0f}) {
+    const float width = length < 20 ? length * 0.3f : length;
+    const float corner = 0.5f * std::sqrt(length * length + width * width);
+    CHECK(VehicleReach(length, width) > corner + 2 && VehicleReach(length, width) < corner + 4);
+  }
+}
+
 void WhatDoesNotFit() {
   CoverMean mean;
   Plane out;
@@ -487,6 +548,7 @@ int main() {
   TheirNames();
   ThePackedDepth();
   TheMatte();
+  OnlyWhatIsByThem();
   WhatDoesNotFit();
   TheDepth();
   JoinedFromParts();

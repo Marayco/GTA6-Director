@@ -9258,6 +9258,43 @@ std::set<int> CutOutNow(const LayerChoice& layers) {
   return out;
 }
 
+// Where those are, for the matte: each vehicle by its size, each person by the middle the game has them at and by their
+// pelvis, which some clips take away from it. Not under g_mutex: the script thread reads the pelvis.
+std::vector<CutPlace> PlacesOf(const std::set<int>& ids) {
+  std::vector<CutPlace> places;
+  std::vector<natives::Entity> people;
+  {
+    FilmLock lock(g_mutex);
+    for (const int id : ids) {
+      const auto lease = g_leases.find(id);
+      actors::Actor actor;
+      if (lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there) {
+        places.push_back({{actor.position[0], actor.position[1] + actor.feet_below, actor.position[2]}, kPersonReach});
+        people.push_back(actor.ped);
+      }
+      const auto parked = g_parked.find(id);
+      const Item* item = VehicleItem(id);
+      vehicles::Vehicle vehicle;
+      if (item && parked != g_parked.end() && vehicles::Find(parked->second.vehicle, &vehicle) && vehicle.there) {
+        const VehicleSize known = VehicleSizeOf(item->kit);
+        places.push_back({{vehicle.position[0], vehicle.position[1], vehicle.position[2]},
+                          VehicleReach(std::max(vehicle.length, known.length), std::max(vehicle.width, known.width))});
+      }
+    }
+  }
+  std::vector<CutPlace> pelvises;
+  std::string ignored;
+  const bool read = script_tick::Run([&] {
+    for (const natives::Entity& ped : people) {
+      CutPlace pelvis;
+      pelvis.reach = kPersonReach;
+      if (bones::CameraPoint(ped, 5, pelvis.at)) pelvises.push_back(pelvis);
+    }
+  }, 1000, &ignored);
+  if (read) places.insert(places.end(), pelvises.begin(), pelvises.end());
+  return places;
+}
+
 // Why the game has no depth to make layers of, "" when it has one.
 std::string NoDepthHere() {
   uint32_t width = 0, height = 0;
@@ -9325,6 +9362,7 @@ void ShowThemAgain() {
 bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples, std::vector<std::vector<DepthFrame>>* with,
                       std::string* error) {
   constexpr char kLeft[] = "the free camera was left";
+  std::set<int> hidden;
   {
     FilmLock lock(g_mutex);
     // Left since the last view: nobody would show them again (TicksEnded has been).
@@ -9337,6 +9375,7 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
       *error = layers.who.empty() ? "there is nobody in the scene to cut out" : "none of those chosen is in the scene";
       return false;
     }
+    hidden = g_layer_hidden;
     g_layer_hides.store(true, std::memory_order_release);
   }
   AtEnd seen([] {
@@ -9344,6 +9383,8 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     WaitForTicks(2);
   });
   const bool plate = layers.Plate(), cuts = layers.Cuts();
+  CutView cut;
+  if (cuts) cut.places = PlacesOf(hidden);
   if (!WaitForTicks(2) || !WaitForPresents(overlay::PresentCount(), plate ? kGoneFrames : kShapeGoneFrames, kStallSeconds)) {
     *error = "the game drew no new frames";
     return false;
@@ -9379,8 +9420,10 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     if (!depth) return true;
     CoverMean cover;
     std::vector<uint8_t> covers;
+    cut.pose = pose;
+    cut.fov = fov;
     for (size_t i = 0; i < std::min(theirs->size(), without.size()); ++i) {
-      if (CutOut((*theirs)[i], without[i], &covers)) cover.Add(covers, without[i].width, without[i].height, picture.width, picture.height);
+      if (CutOut((*theirs)[i], without[i], &covers, &cut)) cover.Add(covers, without[i].width, without[i].height, picture.width, picture.height);
     }
     *theirs = {};
     Plane matte;
