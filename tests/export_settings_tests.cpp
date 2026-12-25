@@ -516,6 +516,29 @@ void ItsLayers() {
   ReadExportSettings(ExportSettingsValue(settings), &off);
   CHECK(!off.separate && off.layers.depth && off.layers.matte && !off.layers.green && !off.layers.clean);
   CHECK(off != ExportSettings());
+
+  // One or the other: through the real lens there are none, and those chosen stay chosen.
+  CHECK(ApplyExportOption("layers", "depth,matte", &settings, &error) && ApplyExportOption("lens", "64", &settings, &error));
+  CHECK(settings.separate && !Separate(settings) && VideoSamples(settings) == 64 && PlanExport(settings, source).layers.empty());
+  ExportSource phone = source;
+  phone.viewfinder = true;   // which is not taken through it
+  CHECK_EQ(PlanExport(settings, phone).layers, "depth and matte");
+  CHECK(ApplyExportOption("lens", "off", &settings, &error) && Separate(settings));
+
+  // A video that waits from before there were layers.
+  json::Value old;
+  std::string why;
+  CHECK(json::Parse("{\"format\":\"mp4\",\"depth\":true,\"matte\":false}", &old, &why));
+  ExportSettings had;
+  ReadExportSettings(old, &had);
+  CHECK(Separate(had) && LayersText(had.layers) == "depth");
+  CHECK(json::Parse("{\"depth\":true,\"matte\":true}", &old, &why));
+  ReadExportSettings(old, &had);
+  CHECK(Separate(had) && LayersText(had.layers) == "depth,clean");
+  CHECK(json::Parse("{\"depth\":false,\"matte\":false}", &old, &why));
+  ExportSettings none;
+  ReadExportSettings(old, &none);
+  CHECK(!none.separate && none == ExportSettings());
 }
 
 void SmallerAndLarger() {

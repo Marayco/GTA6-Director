@@ -593,6 +593,17 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
       ApplyExportOption(key, std::to_string(static_cast<int>(n)), settings, &ignored);
     }
   }
+  // Written before there were layers: a depth, and what was called the clean plate and kept as "matte".
+  const auto on = [&](const char* key) {
+    const json::Value* pass = value.Find(key);
+    return pass && pass->is_bool() && pass->as_bool();
+  };
+  if (!value.Find("separate") && (on("depth") || on("matte"))) {
+    for (const Layer layer : kLayers) settings->layers.Set(layer, false);
+    settings->layers.depth = on("depth");
+    settings->layers.clean = on("matte");
+    settings->separate = true;
+  }
 }
 
 void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,
