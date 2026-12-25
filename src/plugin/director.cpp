@@ -9546,6 +9546,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   // A frame's time on the clock: longer where a ramp takes the film further on than the world can run in it.
   const auto share = [&](int i) { return std::max(frame_seconds, world_step(i) / kFastestWorld); };
   VideoOut out;
+  std::string no_sound;   // why it is made without the game's sound that was asked for
   out.preview = std::make_unique<PreviewTaker>(plan.frames, plan.fps);
   out.png = settings.format != ExportFormat::Mp4;
   out.deep = settings.format == ExportFormat::Png16Sequence;
@@ -9607,8 +9608,14 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       // at 3 frames a second it takes five times its length).
       const double length = (plan.last - plan.first + tail) / film_fps;
       const double most = std::min(length * 5.0 + 10.0, std::max(length * 1.5 + 5.0, 4100.0));
-      if (!CaptureGameAudio(GetCurrentProcessId(), most, goes, &out.audio, &error)) out.audio.clear();
-      if (error.empty() && !g_video_cancel.load() && !g_sound_over.load(std::memory_order_acquire)) {
+      if (!CaptureGameAudio(GetCurrentProcessId(), most, goes, &out.audio, &no_sound)) out.audio.clear();
+      if (!error.empty() || g_video_cancel.load()) no_sound.clear();   // stopped from here
+      if (!no_sound.empty()) {
+        // No sound is no reason for no pictures: no speakers, the game muted, or gta6d.exe kept from running.
+        log::Line("export: no game sound: %s", no_sound.c_str());
+        FilmLock lock(g_mutex);
+        if (g_ui && !g_queue_runs.load()) g_ui->Notify("The video is made without sound: " + no_sound + ".", 2);
+      } else if (error.empty() && !g_video_cancel.load() && !g_sound_over.load(std::memory_order_acquire)) {
         error = "the game ran too slowly for the film's sound to be recorded";
       }
       g_export_scale.store(0);
@@ -10170,7 +10177,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     char text[240];
     std::snprintf(text, sizeof(text), " (%d frames, %ux%u, %d fps, %.1f s%s; it took %.0f s)", written, out.width, out.height,
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
-    VideoDone(true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + ".");
+    VideoDone(true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + "." +
+                        (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + "."));
   }
 }
 
