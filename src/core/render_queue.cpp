@@ -430,7 +430,7 @@ void GiveBack(const std::filesystem::path& aside, const std::filesystem::path& t
 }  // namespace
 
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error, double patience, std::string* before) {
+                 std::string* error, double patience, std::string* before, const std::string& video) {
   namespace fs = std::filesystem;
   std::error_code code;
   const fs::path from = fs::u8path(made);
@@ -443,9 +443,10 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
   // Frames are in a folder, whose name has no extension to tell from the rest of it.
   const bool folder = fs::is_directory(from, code);
   const std::string name = folder ? to.filename().u8string() : stem, tail = folder ? std::string() : extension;
+  const std::string within = video.empty() ? name : video;
   fs::path aside;
   if (fs::exists(to, code)) {
-    if (folder && !ARender(to, name)) {
+    if (folder && !ARender(to, within)) {
       code = std::make_error_code(std::errc::file_exists);
     } else {
       const fs::path earlier = to.parent_path() / "Earlier versions";
@@ -474,7 +475,7 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
   }
   *placed = to.u8string();
   if (!aside.empty()) {
-    if (folder) GiveBack(aside, to, name);
+    if (folder) GiveBack(aside, to, within);
     if (before) *before = aside.u8string();
   }
   return true;

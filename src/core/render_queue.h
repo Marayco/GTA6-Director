@@ -129,8 +129,9 @@ std::string RenderQueueSummary(const RenderQueue& queue);
 // it is tried for `patience` seconds. Still held then, it stays where it was written, `placed` says so and `error` why.
 // False only when there is no finished video.
 // Out of a folder that makes way what the person put into it comes into the new one: a project made of the layers beside
-// them. `before`: where the one before is now, if there was one.
+// them. `before`: where the one before is now, if there was one. `video`: what the video or the frames in a folder are
+// called, where that is not the folder's own name ("Scene 1" in "Scene 1 (stopped)").
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error, double patience = 10.0, std::string* before = nullptr);
+                 std::string* error, double patience = 10.0, std::string* before = nullptr, const std::string& video = {});
 
 }  // namespace gta6d

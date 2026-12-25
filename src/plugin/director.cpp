@@ -10736,7 +10736,8 @@ bool StartStill(const std::string& path, const StillSettings& settings) {
 
 struct VideoEnd {
   bool ok = false, whole = false;
-  std::string note;   // the video's: nothing said of its layers
+  std::string note;     // the video's: nothing said of its layers
+  bool begun = false;   // its file was, and what was left there of an earlier one is gone
 };
 
 void VideoDone(const VideoEnd& end, const std::string& note, const LayerChoice& made = {}, const std::string& no_layers = {}) {
@@ -11253,6 +11254,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // A frame's time on the clock: longer where a ramp takes the film further on than the world can run in it.
   const auto share = [&](int i) { return std::max(frame_seconds, world_step(i) / kFastestWorld); };
   VideoOut out;
+  bool begun = false;   // the file (VideoEnd)
   std::string no_sound;   // why it is made without the game's sound that was asked for
   if (!again) out.preview = std::make_unique<PreviewTaker>(plan.frames, plan.fps);
   out.png = settings.format != ExportFormat::Mp4;
@@ -11528,9 +11530,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       uint32_t w = 0, h = 0;
       if (settings.width > 0 || portrait) { w = plan.width; h = plan.height; }
       else ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
-      // What a game that closed in the middle of one of this name left.
+      // What a game that closed in the middle of one of this name left. With layers it is their folder.
       std::error_code left;
-      if (!layers && !into.target.empty()) std::filesystem::remove_all(std::filesystem::u8path(path), left);
+      if (!again && !into.target.empty()) std::filesystem::remove_all(std::filesystem::u8path(layers ? into.folder : path), left);
+      begun = true;
       if (!again && !OpenVideoOut(&out, w, h, plan, settings, &why)) {
         error = "the file could not be started (" + why + ")";
       } else if (layers && !layers->Open(plan, w, h, picture_width, picture_height, portrait, by_steps, &why)) {
@@ -11954,18 +11957,19 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     const bool whole = error.empty() && !cancelled;
     const std::string to = whole ? into.target : StoppedPath(into.target, out.png || layers);
     if (layers) placed = to + "\\" + FileNameOf(path);   // once they are made too: MakeVideo
-    else PutRendered(path, to, TimeInAName(), &placed, &unnamed);
+    else PutRendered(path, to, TimeInAName(), &placed, &unnamed, 10.0, nullptr, into.name);
     if (!unnamed.empty()) log::Line("video: %s: %s", placed.c_str(), unnamed.c_str());
   }
   const std::string file = FileNameOf(placed);
   const std::string where = SavedWhere(placed, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos");
   const double took = std::chrono::duration<double>(Clock::now() - began).count();
   if (!error.empty()) {
-    return {false, false, FailedVideoNote(out.png, written, plan.frames, error, g_queue_runs.load() ? std::string() : file, finished)};
+    const std::string in = layers ? FileNameOf(std::filesystem::u8path(placed).parent_path().u8string()) + "\\" : std::string();
+    return {false, false, FailedVideoNote(out.png, written, plan.frames, error, g_queue_runs.load() ? std::string() : in + file, finished), begun};
   } else if (cancelled) {
     return {true, false, written > 0 ? "Stopped. The first " + std::to_string(written) + " of " + std::to_string(plan.frames) +
                                            " frames are in " + file + " " + where + "."
-                                     : "Stopped before the first frame: no video."};
+                                     : "Stopped before the first frame: no video.", begun};
   } else {
     RunWork([&] { KeepVideosPreview(plan, *out.preview); });   // without the memory for it there is none; the video is whole
     char text[240];
@@ -11973,7 +11977,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
     return {true, true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + "." +
                             (unnamed.empty() ? std::string() : " It has not its own name yet: " + unnamed + ".") +
-                            (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + ".")};
+                            (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + "."), begun};
   }
 }
 
@@ -11982,8 +11986,6 @@ void MakeVideo(const VideoGoes& goes, const ExportSettings& settings) {
   std::unique_ptr<VideoLayers> layers;
   if (Separate(settings) && !goes.folder.empty()) layers = std::make_unique<VideoLayers>(goes.path, settings);
   const std::filesystem::path folder = std::filesystem::u8path(goes.folder);
-  std::error_code ignored;
-  if (layers && !goes.target.empty()) std::filesystem::remove_all(folder, ignored);   // what a game that closed in the middle of one left
   // For those that cannot be made here at all, as VideoLayers says, no frame is made of more of the game's than were asked.
   ExportSettings can = settings;
   if (!NoDepthHere().empty()) can.layers.depth = can.layers.green = can.layers.matte = false;
@@ -12002,13 +12004,17 @@ void MakeVideo(const VideoGoes& goes, const ExportSettings& settings) {
   const LayerChoice made = layers->made();
   const std::string missing = layers->missing();
   layers.reset();   // what was kept for them goes before the video is said to be done
-  // Stopped before the first frame its folder has nothing in it (and stays if it has).
-  if (!end.whole && std::filesystem::symlink_status(folder, ignored).type() == std::filesystem::file_type::directory) std::filesystem::remove(folder, ignored);
+  // Stopped before the first frame its folder has nothing in it (and stays if it has). One that was there before this
+  // video began a file is another's.
+  std::error_code ignored;
+  if (end.begun && !end.whole && std::filesystem::symlink_status(folder, ignored).type() == std::filesystem::file_type::directory) std::filesystem::remove(folder, ignored);
   // The folder gets its name with all that is in it, as a video alone does (WriteVideo).
-  if (!goes.target.empty() && std::filesystem::exists(folder, ignored)) {
+  if (end.begun && !goes.target.empty() && std::filesystem::exists(folder, ignored)) {
+    const std::filesystem::path video = std::filesystem::u8path(goes.path);
+    const std::string name = (settings.format == ExportFormat::Mp4 ? video.stem() : video.filename()).u8string();
     const std::string to = end.whole ? goes.target : StoppedPath(goes.target, true);
     std::string placed, unnamed;
-    if (PutRendered(goes.folder, to, TimeInAName(), &placed, &unnamed)) {
+    if (PutRendered(goes.folder, to, TimeInAName(), &placed, &unnamed, 10.0, nullptr, name)) {
       if (!unnamed.empty()) words += " Their folder has not its own name yet, it is " + FileNameOf(placed) + ": " + unnamed + ".";
       else if (!SamePath(placed, to)) words += " What has that folder's name stays where it is, so theirs is " + FileNameOf(placed) + ".";
     }

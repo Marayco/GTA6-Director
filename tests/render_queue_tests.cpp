@@ -270,6 +270,20 @@ void AVideoMadeAgainKeepsTheOneBefore() {
   CHECK(placed == (folder / "Dawn 2").u8string() && before.empty() && Read(folder / "Dawn 2" / "Dawn.mp4") == "new");
   CHECK(Read(folder / "Dawn" / "cut.aep") == "theirs" && fs::exists(folder / "Dawn" / "footage"));
   CHECK(!fs::exists(aside / "Dusk.aep") && !fs::exists(dusk / "Dusk - matte.mp4") && Read(aside / "Dusk - matte.mp4") == "old");
+  // One that was stopped is a folder of another name than what is in it, frames or a video with its layers: stopped
+  // twice, the earlier one makes way as a whole one does, and what the person put beside it comes along.
+  for (const char* file : {"Noon 000001.png", "Noon.mp4"}) {
+    const fs::path noon = folder / "Noon (stopped)", earlier = folder / "Earlier versions" / (std::string("Noon (stopped) ") + file);
+    for (const char* text : {"old", "new"}) {
+      fs::create_directories(folder / "making");
+      Write(folder / "making" / file, text);
+      if (*text == 'n') Write(noon / "Noon.aep", "theirs");
+      CHECK(PutRendered((folder / "making").u8string(), noon.u8string(), file, &placed, &error, 10.0, nullptr, "Noon") && placed == noon.u8string());
+    }
+    CHECK(Read(noon / file) == "new" && Read(noon / "Noon.aep") == "theirs" && Read(earlier / file) == "old");
+    CHECK(!fs::exists(earlier / "Noon.aep"));
+    fs::remove_all(noon);
+  }
   fs::remove_all(folder);
 }
 
