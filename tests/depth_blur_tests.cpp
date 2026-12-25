@@ -506,31 +506,49 @@ void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
   LutTexture::NoView(card.device(), card.LayerViews(DepthBlur::kViews + 1));
 }
 
-// The disc a small light on the wall far out of focus becomes, of so many frames averaged as a still does: how uneven it is
-// (the spread of its light over its mean), and its middle against the rest.
+// The disc a small light far out of focus becomes, of so many frames averaged as a still does: how uneven it is (the spread
+// of its light over its mean), its middle against the rest, and all its light together.
 struct DiscSeen {
-  double uneven = 0, middle = 0;
+  double uneven = 0, middle = 0, light = 0;
 };
-DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* passes, int samples, float grown) {
-  constexpr float kU = .4f, kV = .15f;
-  constexpr int kX = static_cast<int>(kU * kWide), kY = static_cast<int>(kV * kHigh), kHalf = 60;   // no disc reaches out of this square
-  const D3D12_RECT square{kX - kHalf, kY - kHalf, kX + kHalf, kY + kHalf};
-  std::vector<double> light(kWide * kHigh);
+constexpr float kLightU = .4f, kLightV = .15f;
+constexpr float kGrown = 3;           // a part of a still, so that the disc is as large as one ever is
+constexpr double kDisc = 15.5 * kGrown;   // its radius, of a wall 20 m away
+D3D12_RECT Around(double u, double v, int half) {
+  const LONG x = std::lround(u * kWide), y = std::lround(v * kHigh);
+  return {x - half, y - half, x + half, y + half};
+}
+// The mean light of the green of a square of `samples` frames, by its rows.
+std::vector<double> LightOf(Card& card, const GradePipelines& pipelines, DepthBlur* passes, int samples, const D3D12_RECT& square, float grown) {
+  std::vector<double> light(static_cast<size_t>(square.right - square.left) * static_cast<size_t>(square.bottom - square.top));
   for (int sample = 0; sample < samples; ++sample) {
     const Picture one = card.Draw(pipelines, passes, passes ? 128.0f : 256.0f, nullptr, 0, LookPatternOf(sample, samples), grown, &square);
-    for (size_t i = 0; i < one.size(); ++i) light[i] += double{one[i].g} * one[i].g / samples;
+    size_t i = 0;
+    for (LONG y = square.top; y < square.bottom; ++y) {
+      for (LONG x = square.left; x < square.right; ++x) {
+        const double g = one[static_cast<size_t>(y) * kWide + static_cast<size_t>(x)].g;
+        light[i++] += g * g / samples;
+      }
+    }
   }
-  const double radius = 15.5 * grown;
+  return light;
+}
+DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* passes, int samples) {
+  const D3D12_RECT square = Around(kLightU, kLightV, 60);
+  const std::vector<double> light = LightOf(card, pipelines, passes, samples, square, kGrown);
+  DiscSeen seen;
   double sum = 0, squares = 0, middle = 0;
   int count = 0, inner = 0;
-  for (int y = square.top; y < square.bottom; ++y) {
-    for (int x = square.left; x < square.right; ++x) {
-      const double far_off = std::hypot(x + .5 - double{kU} * kWide, y + .5 - double{kV} * kHigh);
-      const double here = light[static_cast<size_t>(y) * kWide + static_cast<size_t>(x)] - .0025;   // without the wall's own
+  size_t i = 0;
+  for (LONG y = square.top; y < square.bottom; ++y) {
+    for (LONG x = square.left; x < square.right; ++x) {
+      const double far_off = std::hypot(x + .5 - double{kLightU} * kWide, y + .5 - double{kLightV} * kHigh);
+      const double here = light[i++] - .0025;   // without the wall's own
+      seen.light += here;
       if (far_off < 2) {
         middle += here;
         ++inner;
-      } else if (far_off > 5 && far_off < radius * .85) {
+      } else if (far_off > 5 && far_off < kDisc * .85) {
         sum += here;
         squares += here * here;
         ++count;
@@ -538,20 +556,38 @@ DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* pas
     }
   }
   const double mean = sum / count;
-  return {std::sqrt(std::max(0.0, squares / count - mean * mean)) / mean, middle / inner / mean};
+  seen.uneven = std::sqrt(std::max(0.0, squares / count - mean * mean)) / mean;
+  seen.middle = middle / inner / mean;
+  return seen;
+}
+// A dark picture with one white light, `radius` of its height, whose edge takes the pixels it crosses in part.
+auto SmallLight(float radius, float at_u = kLightU, float at_v = kLightV) {
+  return [=](float u, float v) {
+    const float part = std::clamp((radius - std::hypot((u - at_u) * kAspect, v - at_v)) * kHigh + .5f, 0.0f, 1.0f);
+    const float c = std::sqrt(.0025f + .9975f * part);
+    return Colour{c, c, c};
+  };
 }
 
 void ASmallLightsDiscIsEven(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
-  CHECK(card.Show([](float u, float v) {
-    const float x = (u - .4f) * kAspect, y = v - .15f;
-    return x * x + y * y < .002f * .002f ? Colour{1, 1, 1} : Colour{.05f, .05f, .05f};
-  }));
-  const DiscSeen one = DiscOfLight(card, pipelines, nullptr, 1, 3), eight = DiscOfLight(card, pipelines, nullptr, 8, 3),
-                 many = DiscOfLight(card, pipelines, nullptr, 32, 3), watched = DiscOfLight(card, pipelines, &blur, 1, 1);
-  std::printf("a small light's disc is uneven by %.2f in one frame, %.2f in 8, %.2f in 32, %.2f as it is watched; its middle %.2f, %.2f, %.2f, %.2f of the rest\n",
-              one.uneven, eight.uneven, many.uneven, watched.uneven, one.middle, eight.middle, many.middle, watched.middle);
-  CHECK(many.uneven < .2 && many.uneven < eight.uneven && eight.uneven < one.uneven);
-  CHECK(many.middle < 1.35 && watched.middle < 1.35);
+  CHECK(card.Show(SmallLight(.002f)));
+  // Pixel by pixel, the more frames the evener; the passes in the one frame that is watched.
+  DiscSeen last;
+  double most = 0, least = 1e9;
+  for (const int frames : {1, 8, 32}) {
+    const DiscSeen seen = DiscOfLight(card, pipelines, nullptr, frames);
+    std::printf("a small light's disc of %d frames is uneven by %.3f, its middle %.2f of the rest, its light %.0f\n", frames, seen.uneven, seen.middle, seen.light);
+    CHECK(frames == 1 || (seen.uneven < last.uneven && seen.middle < 1.25));
+    CHECK(seen.uneven < (frames == 1 ? 1.2 : frames == 8 ? .4 : .08));
+    most = std::max(most, seen.light);
+    least = std::min(least, seen.light);
+    last = seen;
+  }
+  const DiscSeen watched = DiscOfLight(card, pipelines, &blur, 1);
+  std::printf("as it is watched it is uneven by %.3f, its middle %.2f of the rest, its light %.0f\n", watched.uneven, watched.middle, watched.light);
+  CHECK(watched.uneven < .3 && watched.middle < 1.35);
+  // However it is made, it is as bright.
+  CHECK(most < least * 1.02 && std::fabs(watched.light / last.light - 1) < .05);
 }
 
 }  // namespace

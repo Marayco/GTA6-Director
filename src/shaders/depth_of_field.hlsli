@@ -19,9 +19,17 @@ float disk(float2 uv) {
   float ahead = max(.1, dot(axis.xyz, float3(1, uv.x*2-1, 1-uv.y*2)));
   return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
 }
-// How much more a bright place counts, and the same of light already squared.
+// How much more a bright place counts, and how much of light that is counted so already (c*c*shine(c), as the passes have
+// it) is that: the colour it came from is found by halving.
 float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
-float shineOfLight(float3 c) { return 1 + 5 * iris.x * smoothstep(.5625,1.,max(c.r,max(c.g,c.b))); }
+float shineIn(float3 light) {
+  float most = max(light.r,max(light.g,light.b)), at = .75, much = 1;
+  [branch] if (most > .5625) {
+    [unroll] for (float next = .125; next > .001; next *= .5) if ((at+next)*(at+next)*shine(at+next) < most) at += next;
+    much = shine(at);
+  }
+  return much;
+}
 float2 turned(float2 dir) { return float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y); }
 
 // How much a pixel counts of its own light among `count` looks over its disc: as many of them as would fall on it. A whole

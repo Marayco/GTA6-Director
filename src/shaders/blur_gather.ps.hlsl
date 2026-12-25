@@ -20,13 +20,13 @@ Layers main(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     if (over > reach) span = max(span, over);
   }
   Layers o;
-  o.back = here;
+  o.back = float4(here.rgb/shineIn(here.rgb), center);
   o.front = 0;
   if (span < .5) return o;
   uint mine = order[(me.x&3) + 4*(me.y&3)];
   int count = int(clamp(span*span, 16, most));
-  float backWeight = shineOfLight(here.rgb) * ownShare(center, count, 1/(unit.x*unit.y)), frontWeight = 0, cover = 0;
-  float3 back = here.rgb*backWeight, front = 0;
+  float looks = ownShare(center, count, 1/(unit.x*unit.y)), backWeight = looks*shineIn(here.rgb), frontWeight = 0, cover = 0;
+  float3 back = looks*here.rgb, front = 0;
   float start = axis.w + mine*(6.2831853*.61803399), inner = (mine+.5)/16;
   float2 dir;
   sincos(start, dir.y, dir.x);
@@ -45,14 +45,14 @@ Layers main(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     bool nearer = other < center-.5;
     float coverage = !nearer && center < 0 ? 1 : saturate(abs(other)-dist+.5);
     if (!nearer) coverage *= saturate(abs(center)-dist+.5);
-    float w = coverage * shineOfLight(there.rgb);
-    float share = nearer ? whole/max(.25,other*other) : 0;
-    cover += coverage*share;
-    front += w*share*there.rgb;
-    frontWeight += w*share;
-    w = nearer ? 0 : w;
+    float s = shineIn(there.rgb);
+    float share = nearer ? coverage*whole/max(.25,other*other) : 0;
+    cover += share;
+    front += share*there.rgb;
+    frontWeight += share*s;
+    float w = nearer ? 0 : coverage;
     back += w*there.rgb;
-    backWeight += w;
+    backWeight += w*s;
   }
   o.back.rgb = back/backWeight;
   cover = saturate(cover);
