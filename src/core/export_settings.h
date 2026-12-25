@@ -53,6 +53,10 @@ struct ExportSettings {
   // a film camera's 180 degrees, 1: all of it), which is motion blur.
   int samples = 1;
   float shutter = 0.0f;
+  // Through a real lens (core/real_lens.h): each frame the mean of this many of the game's, taken from as many points of
+  // the glass; 0 is the editor's own blur. They stand in for `samples` and are spread over the shutter as those are, and
+  // leave the layers out: a layer is cut out by one frame's depth, which a blurred edge has none of.
+  int lens = 0;
   bool separate = false;        // its layers are files of their own, in one folder with it (core/video_layers.h), with any preset
   LayerChoice layers = EveryLayer();   // which of them, while `separate`
 
@@ -60,13 +64,13 @@ struct ExportSettings {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
-           shutter == other.shutter && separate == other.separate && layers == other.layers;
+           shutter == other.shutter && lens == other.lens && separate == other.separate && layers == other.layers;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
 
 // Whether layers are made with it at all.
-inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any(); }
+inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any() && s.lens == 0; }
 
 // The choices a dialog offers, best first where it matters.
 inline constexpr int kExportRates[] = {24, 25, 30, 50, 60};
@@ -90,6 +94,11 @@ bool ParseSupersample(std::string_view text, float* out);
 // size (measured 2026-12-15 under Vodka: 29.7 to 30.0) and is not drawn larger yet; the figures above
 // 1x are the ones measured where the editor came from.
 double ExpectedPresentRate(float supersample);
+// The rate an estimate counts on: `expected`, or what the game does at this moment (0 when it is not known) where that is
+// slower, as on a PC that has other work. Never faster: a menu's rate is not that of a full street.
+double SlowerRate(double expected, double now);
+// Seconds a frame takes to be read once it is drawn. The next is often waited for, to see that its light stands still.
+double ReadingSeconds(double rate);
 // Frames the game is given to draw after the supersample changes before a frame is taken: it makes
 // its buffers again (the first frame came 1-2.5 s later) and its anti-aliasing gathers a history.
 inline constexpr int kSupersampleSettleFrames = 10;
@@ -108,7 +117,7 @@ inline constexpr int kOpeningFrames = 4;
 inline float ShutterOfDegrees(int degrees) { return static_cast<float>(degrees < 0 ? 0 : degrees > 360 ? 360 : degrees) / 360.0f; }
 inline int DegreesOfShutter(float shutter) { return static_cast<int>(shutter * 360.0f + 0.5f); }
 // Whether the frames are made of several: a sample of one with no shutter is the game's frame as it is.
-inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f || Separate(s); }
+inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f || s.lens > 0 || Separate(s); }
 // The game's frames in each of the video's: with layers no fewer than their edges are made of, so that the two are one.
 int VideoSamples(const ExportSettings& settings);
 
@@ -135,6 +144,7 @@ struct ExportSource {
   uint32_t picture_width = 0;        // the game's picture, 0 when it is not known
   uint32_t picture_height = 0;
   bool portrait = false;            // the selected camera uses a 9:16 viewfinder
+  double rate = 0;                  // frames a second the game draws at this moment, 0 when it is not known: for the time it takes
 };
 
 // What will be made.
@@ -151,6 +161,7 @@ struct ExportPlan {
   double seconds = 0;      // the video's length
   double estimate = 0;     // seconds it should take to make
   std::string layers;      // the files beside it: "depth and matte"; empty without
+  bool lens = false;       // its frames are taken through a real lens
 };
 ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source);
 
@@ -170,7 +181,7 @@ std::string ExportSummary(const ExportPlan& plan);
 
 // One option of `video export key=value ...`: range=camera|film|custom, in=<frame>, out=<frame>,
 // fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
-// interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>,
+// interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>, lens=off|<32-256>,
 // blur=off|<degrees of a film camera's shutter, 0-360>,
 // layers=none|all|<some of depth,green,matte,clean> (none: `separate` off), depth-far=<metres>, who=all|<items>,
 // preset=quick|best|editing (sets them all, so it comes first).

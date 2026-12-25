@@ -9,6 +9,7 @@
 #include <string>
 
 #include "core/over_rows.h"
+#include "core/real_lens.h"
 #include "core/still_settings.h"
 
 namespace gta6d {
@@ -174,6 +175,9 @@ double ExpectedPresentRate(float supersample) {
   return 11.0 + (s - 1.5f) / 0.5f * (5.0 - 11.0);
 }
 
+double SlowerRate(double expected, double now) { return now > 0 ? std::clamp(now, 2.0, expected) : expected; }
+double ReadingSeconds(double rate) { return std::max(0.05, 1.5 / rate); }
+
 void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   const PresetValues values = ValuesOf(preset);
   settings->format = values.format;
@@ -182,6 +186,7 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->supersample = values.supersample;
   settings->samples = values.samples;
   settings->shutter = values.shutter;
+  settings->lens = 0;
   settings->hide_interface = true;
 }
 
@@ -190,7 +195,7 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.quality == values.quality &&
         settings.settle_ms == values.settle_ms && settings.supersample == values.supersample &&
-        settings.samples == values.samples && settings.shutter == values.shutter && settings.hide_interface) {
+        settings.samples == values.samples && settings.shutter == values.shutter && settings.lens == 0 && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -262,6 +267,7 @@ bool FitsH264(uint32_t width, uint32_t height) {
 }
 
 int VideoSamples(const ExportSettings& settings) {
+  if (settings.lens > 0) return std::clamp(settings.lens, kLeastGlassFrames, kMostGlassFrames);
   return std::clamp(settings.samples, Separate(settings) ? kLeastLayerSamples : 1, kMostVideoSamples);
 }
 
@@ -345,25 +351,27 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   // Each frame waits for its settling and for the game to draw it a few times; drawn larger, the
   // game draws far fewer frames a second, and it first takes a while to make its buffers again.
   const float supersample = NearestSupersample(settings.supersample);
-  const double rate = ExpectedPresentRate(supersample);
+  const double rate = SlowerRate(ExpectedPresentRate(supersample), source.rate);
   // As the host gives each frame its time (plugin/director.cpp, WriteVideo): the settle, then a few of
   // the game's frames with some room, then reading and writing.
   double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045});
   // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
   if (Sampled(settings)) {
-    const auto made_of = [&](int samples, double read) {
-      return kOpeningFrames / rate * 1.15 + samples * (kSampleFrames / rate * 1.15 + read) + 0.08;
-    };
     const int samples = VideoSamples(settings);
-    each = made_of(samples, 0.05);
+    const double reading = ReadingSeconds(rate);
+    const auto made_of = [&](int count, double read) {
+      return kOpeningFrames / rate * 1.15 + count * (kSampleFrames / rate * 1.15 + read) + 0.08;
+    };
+    each = made_of(samples, reading);
     if (Separate(settings)) {
       // Some of the frames' depth is read too, and what is made of them. Then the film once more, without its people.
-      const double depths = kLeastLayerSamples * 0.05 + 0.15;
+      const double depths = kLeastLayerSamples * reading + 0.15;
       each += depths;
-      if (settings.layers.Hides()) each += made_of(settings.layers.Plate() ? samples : kLeastLayerSamples, settings.layers.Plate() ? 0.05 : 0.0) + depths;
+      if (settings.layers.Hides()) each += made_of(settings.layers.Plate() ? samples : kLeastLayerSamples, settings.layers.Plate() ? reading : 0.0) + depths;
     }
   }
   if (Separate(settings)) plan.layers = LayersWords(settings.layers);
+  plan.lens = settings.lens > 0;
   plan.estimate = plan.frames * each + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
   plan.ok = true;
   return plan;
@@ -389,7 +397,8 @@ std::string ExportSummary(const ExportPlan& plan) {
     std::snprintf(text, sizeof(text), "%u x %u", plan.width, plan.height);
     size = text;
   }
-  std::snprintf(text, sizeof(text), ", %d fps, %.1f s, %d frames", plan.fps, plan.seconds, plan.frames);
+  std::snprintf(text, sizeof(text), ", %d fps, %.1f s, %d frames%s", plan.fps, plan.seconds, plan.frames,
+                plan.lens ? " through a real lens" : "");
   return size + text + (plan.layers.empty() ? "" : ", with " + plan.layers) + ": about " + Duration(plan.estimate) + " to make";
 }
 
@@ -477,6 +486,10 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     settings->samples = number;
     return true;
   }
+  if (key == "lens") {
+    if (!ParseGlassFrames(value, &settings->lens)) return wrong("off, or 32 to 256 frames through the glass");
+    return true;
+  }
   if (key == "blur") {
     if (value == "off") {
       settings->shutter = 0.0f;
@@ -509,7 +522,7 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio, "
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, lens, blur, audio, "
            "layers, depth-far, who)";
   return false;
 }
@@ -530,6 +543,7 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("supersample", json::Value::Number(settings.supersample));
   value.Set("audio", json::Value::Bool(settings.game_audio));
   value.Set("samples", json::Value::Number(settings.samples));
+  value.Set("lens", json::Value::Number(settings.lens));
   value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
   value.Set("separate", json::Value::Bool(settings.separate));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));

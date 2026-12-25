@@ -32,11 +32,15 @@ struct StillSettings {
   // `parts` times as wide and high.
   int samples = 16;
   int parts = 2;
+  // Through a real lens (core/real_lens.h): each view the mean of this many frames, taken from as many points of the
+  // glass; 0 is the editor's own blur. They smooth the picture too, in `samples`' place, and leave the layers out: a layer
+  // is cut out by one frame's depth, which a blurred edge has none of.
+  int lens = 0;
   LayerChoice layers;           // files beside the picture (core/layers.h), written with any preset
 
   bool operator==(const StillSettings& other) const {
     return format == other.format && supersample == other.supersample && height == other.height &&
-           hide_interface == other.hide_interface && samples == other.samples && parts == other.parts &&
+           hide_interface == other.hide_interface && samples == other.samples && parts == other.parts && lens == other.lens &&
            layers == other.layers;
   }
   bool operator!=(const StillSettings& other) const { return !(*this == other); }
@@ -81,15 +85,19 @@ struct StillPlan {
   int bits = 8;                // a channel
   std::string layers;          // "depth and matte"; "" without any
   double estimate = 0;         // seconds it should take
+  bool lens = false;           // the frames are taken through a real lens
 };
-StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait = false);
+// `rate`: frames a second the game draws at this moment, 0 when it is not known (core/export_settings.h SlowerRate).
+StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait = false, double rate = 0);
 
 // "1920 x 1030 PNG, 16 bits a channel, drawn at 3840 x 2060, with depth and matte: about 4 s".
 std::string StillSummary(const StillPlan& plan);
+// Its estimate in words: "4 s", "6 min".
+std::string StillTime(const StillPlan& plan);
 
 // One option of `still export key=value ...`: preset=quick|best (sets the file and the supersample,
 // so it comes first), format=png|png16, supersample=1|1.5|2, height=<pixels|picture>,
-// interface=hide|show, samples=<1-64>, parts=1|2|3, layers=none|all|<of depth,green,matte,clean>, depth-far=<metres>,
+// interface=hide|show, samples=<1-64>, parts=1|2|3, lens=off|<32-256>, layers=none|all|<of depth,green,matte,clean>, depth-far=<metres>,
 // who=all|<items, 3,7>. False with a reason when the key or the value is not one.
 bool ApplyStillOption(std::string_view key, std::string_view value, StillSettings* settings, std::string* error);
 

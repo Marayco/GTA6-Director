@@ -110,7 +110,7 @@ void WhatIsInFocusStays() {
   struct Case { float fov, focus; bool askew; };
   for (const auto [fov, away, is_askew] : {Case{50.0f, 2.0f, true}, Case{15.0f, 2.0f, true}, Case{8.0f, 30.0f, false}}) {
     const Glass glass{0.03f, away};
-    const LensView view{shot.pose, fov};
+    const LensView view{Somewhere(), fov};
     const double tall = std::tan(fov * 0.00872664625997);
     bool askew = false;
     for (int i = 0; i < 64; ++i) {

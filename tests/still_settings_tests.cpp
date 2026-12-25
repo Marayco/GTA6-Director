@@ -187,9 +187,38 @@ void LayersBesideTheStill() {
   CHECK(back.layers.who.empty());
 }
 
+// Through a real lens: its frames stand in for the smoothing, no preset is lit, and the time is that of its frames, longer
+// where the game is slower at this moment.
+void ThroughARealLens() {
+  StillSettings settings;
+  std::string error;
+  CHECK(settings.lens == 0);
+  CHECK(ApplyStillOption("lens", "64", &settings, &error) && settings.lens == 64);
+  CHECK(StillSamples(settings) == 64 && Sampled(settings));
+  StillPreset preset;
+  CHECK(!StillPresetOf(settings, &preset));
+  CHECK(!ApplyStillOption("lens", "20", &settings, &error) && Has(error, "32 to 256") && settings.lens == 64);
+  StillSettings back;
+  ReadStillSettings(StillSettingsValue(settings), &back);
+  CHECK(back.lens == 64 && back == settings);
+  settings.parts = 1;
+  const StillPlan one = PlanStill(settings, 2560, 1440);
+  CHECK(one.lens && one.samples == 64 && Has(StillSummary(one), "64 frames each through a real lens"));
+  CHECK(one.estimate > 8 && one.estimate < 20);
+  const double slow = PlanStill(settings, 2560, 1440, false, 12.0).estimate;
+  CHECK(slow > one.estimate * 2 && slow < one.estimate * 3.5);
+  CHECK(PlanStill(settings, 2560, 1440, false, 240.0).estimate == one.estimate);
+  settings.parts = 3;
+  settings.lens = 256;
+  CHECK(Has(StillSummary(PlanStill(settings, 2560, 1440)), " min"));
+  ApplyStillPreset(StillPreset::Best, &settings);
+  CHECK(settings.lens == 0);
+}
+
 }  // namespace
 
 int main() {
+  ThroughARealLens();
   StillSettings single;
   single.parts = 1;
   const auto portrait = PlanStill(single, 1920, 1080, true);

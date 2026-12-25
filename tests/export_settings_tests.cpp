@@ -631,7 +631,30 @@ void VerticalPhoneVideo() {
   for (size_t i = 0; i < output.size(); i += 3) CHECK(output[i] == 255);
 }
 
+// Through a real lens: its frames stand in for the samples, no preset is lit, and the note says so.
+void ThroughARealLens() {
+  ExportSettings settings;
+  std::string error;
+  CHECK(settings.lens == 0 && !Sampled(settings));
+  CHECK(ApplyExportOption("lens", "64", &settings, &error) && settings.lens == 64);
+  CHECK(Sampled(settings) && VideoSamples(settings) == 64);
+  ExportPreset preset;
+  CHECK(!PresetOf(settings, &preset));
+  CHECK(!ApplyExportOption("lens", "5", &settings, &error) && Has(error, "32 to 256") && settings.lens == 64);
+  ExportSettings back;
+  ReadExportSettings(ExportSettingsValue(settings), &back);
+  CHECK(back.lens == 64);
+  const ExportPlan plan = PlanExport(settings, Source());
+  CHECK(plan.lens && Has(ExportSummary(plan), "through a real lens"));
+  ExportSource slow = Source();
+  slow.rate = 12.0;
+  CHECK(PlanExport(settings, slow).estimate > plan.estimate * 2);
+  ApplyPreset(ExportPreset::Best, &settings);
+  CHECK(settings.lens == 0 && !PlanExport(settings, Source()).lens);
+}
+
 int main() {
+  ThroughARealLens();
   VerticalPhoneVideo();
   DeliveryDimensionsAndRate();
   FramesOfSeveralAndMotionBlur();

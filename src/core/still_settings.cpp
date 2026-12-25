@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/real_lens.h"
+
 namespace gta6d {
 
 namespace {
@@ -38,6 +40,7 @@ void ApplyStillPreset(StillPreset preset, StillSettings* settings) {
   settings->supersample = values.supersample;
   settings->samples = values.samples;
   settings->parts = values.parts;
+  settings->lens = 0;
   settings->hide_interface = true;
 }
 
@@ -45,7 +48,7 @@ bool StillPresetOf(const StillSettings& settings, StillPreset* out) {
   for (const StillPreset preset : {StillPreset::Quick, StillPreset::Best}) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.supersample == values.supersample && settings.samples == values.samples &&
-        settings.parts == values.parts && settings.hide_interface) {
+        settings.parts == values.parts && settings.lens == 0 && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -54,13 +57,16 @@ bool StillPresetOf(const StillSettings& settings, StillPreset* out) {
 }
 
 int StillSamples(const StillSettings& settings) {
+  if (settings.lens > 0) return std::clamp(settings.lens, kLeastGlassFrames, kMostGlassFrames);
   return std::clamp(settings.samples, settings.layers.Any() ? kLeastLayerSamples : 1, kMostStillSamples);
 }
 
 const char* StillFormatName(StillFormat format) { return format == StillFormat::Png16 ? "png16" : "png"; }
 
-StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait) {
+StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait, double present_rate) {
   StillPlan plan;
+  plan.lens = settings.lens > 0;
+  const double rate = SlowerRate(ExpectedPresentRate(1.0f), present_rate), reading = ReadingSeconds(rate);
   plan.parts = std::clamp(settings.parts, 1, kMostStillParts);
   plan.samples = StillSamples(settings);
   ExportSize(picture_width * static_cast<uint32_t>(plan.parts), picture_height * static_cast<uint32_t>(plan.parts),
@@ -81,24 +87,22 @@ StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint3
   if (supersample > 1.0f) plan.estimate += 2.0 + kSupersampleSettleFrames / ExpectedPresentRate(supersample);
   if (Sampled(settings)) {
     // Each view (the whole, and each part) settles, then its samples are drawn and read; the parts are joined.
-    const double rate = ExpectedPresentRate(1.0f);
     const int views = plan.parts > 1 ? plan.parts * plan.parts + 1 : 1;
-    const double view = (kStillPartSettleFrames + plan.samples * kStillSampleFrames) / rate * 1.15 + plan.samples * 0.05;
+    const double view = (kStillPartSettleFrames + plan.samples * kStillSampleFrames) / rate * 1.15 + plan.samples * reading;
     plan.estimate = 1.0 + views * view + (plan.parts > 1 ? 0.5 * plan.parts * plan.parts : 0.0);
   }
   plan.layers = LayersWords(settings.layers);
   if (settings.layers.Any()) {
     // Its views, each frame's depth read too; then the same views once more without the film's people.
-    const double rate = ExpectedPresentRate(1.0f);
     const int frames = plan.samples, tiles = plan.parts * plan.parts;
     const auto views = [&](int count, int each, double read) {
       return count * ((kStillPartSettleFrames + each * kStillSampleFrames) / rate * 1.15 + each * read);
     };
-    plan.estimate = 1.0 + views(plan.parts > 1 ? tiles + 1 : 1, frames, 0.05) + tiles * kLeastLayerSamples * 0.05;
+    plan.estimate = 1.0 + views(plan.parts > 1 ? tiles + 1 : 1, frames, reading) + tiles * kLeastLayerSamples * reading;
     if (settings.layers.Hides()) {
       const bool plate = settings.layers.Plate();
       plan.estimate += (plate ? kGoneFrames : kShapeGoneFrames) / rate +
-                       views(plate && plan.parts > 1 ? tiles + 1 : tiles, plate ? frames : kLeastLayerSamples, plate ? 0.1 : 0.05);
+                       views(plate && plan.parts > 1 ? tiles + 1 : tiles, plate ? frames : kLeastLayerSamples, plate ? 2 * reading : reading);
     }
     if (plan.parts > 1) plan.estimate += tiles;
   }
@@ -119,7 +123,7 @@ std::string StillSummary(const StillPlan& plan) {
     out += text;
   }
   if (plan.samples > 1) {
-    std::snprintf(text, sizeof(text), ", %d frames each", plan.samples);
+    std::snprintf(text, sizeof(text), ", %d frames each%s", plan.samples, plan.lens ? " through a real lens" : "");
     out += text;
   }
   if (plan.supersample > 1.0f && plan.drawn_width && plan.drawn_height) {
@@ -127,8 +131,15 @@ std::string StillSummary(const StillPlan& plan) {
     out += text;
   }
   if (!plan.layers.empty()) out += ", with " + plan.layers;
-  std::snprintf(text, sizeof(text), ": about %.0f s", std::max(1.0, std::round(plan.estimate)));
-  return out + text;
+  return out + ": about " + StillTime(plan);
+}
+
+std::string StillTime(const StillPlan& plan) {
+  const double seconds = std::max(1.0, std::round(plan.estimate));
+  char text[32];
+  if (seconds < 100) std::snprintf(text, sizeof(text), "%.0f s", seconds);
+  else std::snprintf(text, sizeof(text), "%.0f min", std::ceil(seconds / 60));
+  return text;
 }
 
 bool ApplyStillOption(std::string_view key, std::string_view value, StillSettings* settings, std::string* error) {
@@ -178,6 +189,10 @@ bool ApplyStillOption(std::string_view key, std::string_view value, StillSetting
     settings->parts = number;
     return true;
   }
+  if (key == "lens") {
+    if (!ParseGlassFrames(value, &settings->lens)) return wrong("off, or 32 to 256 frames through the glass");
+    return true;
+  }
   if (key == "layers") {
     if (!ParseLayers(value, &settings->layers)) return wrong("none, all, or some of depth,green,matte,clean");
     return true;
@@ -196,7 +211,7 @@ bool ApplyStillOption(std::string_view key, std::string_view value, StillSetting
     return true;
   }
   *error = "no option " + std::string(key) +
-           " (preset, format, supersample, height, interface, samples, parts, layers, depth-far, who)";
+           " (preset, format, supersample, height, interface, samples, parts, lens, layers, depth-far, who)";
   return false;
 }
 
@@ -208,6 +223,7 @@ json::Value StillSettingsValue(const StillSettings& settings) {
   value.Set("interface", json::Value::String(settings.hide_interface ? "hide" : "show"));
   value.Set("samples", json::Value::Number(settings.samples));
   value.Set("parts", json::Value::Number(settings.parts));
+  value.Set("lens", json::Value::Number(settings.lens));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));
   value.Set("depth-far", json::Value::Number(settings.layers.far_metres));
   return value;
