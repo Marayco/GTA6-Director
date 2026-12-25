@@ -283,14 +283,13 @@ float OverlayStrengthAt(const Overlay& overlay, double frame) {
   return static_cast<float>(shows);
 }
 
-bool OverlayWaits(const Shot& shot, int id, double frame) {
+std::vector<int> OverlaysWaiting(const Shot& shot, double frame) {
+  std::vector<int> waiting;
   int below = 0;
   for (const Overlay& overlay : shot.overlays) {
-    if (OverlayStrengthAt(overlay, frame) <= 0) continue;
-    if (overlay.id == id) return below >= kOverlaysAtOnce;
-    ++below;
+    if (OverlayStrengthAt(overlay, frame) > 0 && ++below > kOverlaysAtOnce) waiting.push_back(overlay.id);
   }
-  return false;
+  return waiting;
 }
 
 std::vector<int> OverlayRows(const Shot& shot) {

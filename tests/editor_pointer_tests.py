@@ -1943,6 +1943,9 @@ def test_overlays() -> None:
         check(f"{size}: twelve bars, none over another", all(b[2] > b[0] for b in bars) and not any(
             a is not b and a[0] < b[2] - 1 and b[0] < a[2] - 1 and a[1] < b[3] and b[1] < a[3] for a in bars for b in bars))
         check(f"{size}: of which four show at once at the most", 0 < many.get("overlays_drawn", 0) <= 4)
+        five = at("seek 340; wait; ", "overlays-many")
+        check(f"{size}: and it says so where there are more", five.get("overlays_drawn") == 4 and "overlay:waiting" in five.get("boxes", {})
+              and "overlay:waiting" not in start.get("boxes", {}))
 
     # A look kept under a name is there in the next film; a file nobody can read is put aside, not lost.
     with tempfile.TemporaryDirectory() as folder:

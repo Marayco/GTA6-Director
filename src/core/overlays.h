@@ -68,8 +68,8 @@ void TrimOverlays(Shot* shot, int first, int end);
 int OverlayRun(const Overlay& overlay);   // frames of its whole run
 float OverlayAmountAt(const Overlay& overlay, double frame);     // 0..100, with its keys
 float OverlayStrengthAt(const Overlay& overlay, double frame);   // 0..1, with its fades; 0 where it is not
-// Whether it is one too many at `frame`: kOverlaysAtOnce show there already.
-bool OverlayWaits(const Shot& shot, int id, double frame);
+// Those that are too many at `frame`: kOverlaysAtOnce under them show there already.
+std::vector<int> OverlaysWaiting(const Shot& shot, double frame);
 
 // The rows the timeline draws them in: for each overlay, in the shot's order, the first row with room for it.
 std::vector<int> OverlayRows(const Shot& shot);

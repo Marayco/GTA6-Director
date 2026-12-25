@@ -39,6 +39,8 @@ bool SameLook(const OverlayLook& a, const OverlayLook& b) {
          std::equal(a.colour[0], a.colour[0] + 3, b.colour[0]) && std::equal(a.colour[1], a.colour[1] + 3, b.colour[1]);
 }
 
+bool Holds(const std::vector<int>& ids, int id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }
+
 std::string ValueText(const OverlayValue& value, float number) {
   return Format(value.decimals == 0 ? "%.0f" : value.decimals == 1 ? "%.1f" : "%.2f", number) + (value.unit ? value.unit : "");
 }
@@ -258,6 +260,7 @@ void DirectorUi::DrawOverlayList() {
   }
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float height = px(30);
+  const std::vector<int> waiting = overlays_.open ? OverlaysWaiting(shot, doc_->time()) : std::vector<int>();
   // The one laid over the others first, as the timeline has them.
   for (size_t i = count; overlays_.open && i-- > 0;) {
     const Overlay& overlay = shot.overlays[i];
@@ -268,7 +271,7 @@ void DirectorUi::DrawOverlayList() {
     ImGui::SetItemAllowOverlap();
     NoteBox("overlay:row:" + std::to_string(overlay.id));
     const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(min, max);
-    const bool here = OverlayStrengthAt(overlay, doc_->time()) > 0;
+    const bool here = OverlayStrengthAt(overlay, doc_->time()) > 0 && !Holds(waiting, overlay.id);
     RowPlate(list, min, ImVec2(max.x, max.y - px(1)), false, hovered);
     TapeStrip(list, ImVec2(min.x + px(8), min.y + px(8)), ImVec2(min.x + px(13), max.y - px(9)), Tape(TintOf(overlay.look.kind)), px(1.5f));
     const std::string when = FormatTimecode(overlay.first, fps);
@@ -284,6 +287,12 @@ void DirectorUi::DrawOverlayList() {
     }
     ImGui::PopID();
     y = max.y;
+  }
+  if (!waiting.empty()) {
+    const std::string which = waiting.size() == 1 ? OverlayTitle(*OverlayOf(shot, waiting.front())) + " does" : std::to_string(waiting.size()) + " overlays here do";
+    Note(fonts_.caption, at.x, y + px(4), row_width_, (which + " not show: four show at once.").c_str());
+    boxes_["overlay:waiting"] = Rect{at.x, y + px(4), row_width_, ImGui::GetCursorScreenPos().y - y - px(4)};
+    y = ImGui::GetCursorScreenPos().y + px(4);
   }
   ImGui::SetCursorScreenPos(ImVec2(at.x, y + (overlays_.open ? px(2) : 0)));
   ImGui::Dummy(ImVec2(row_width_, 0));
@@ -347,7 +356,7 @@ bool DirectorUi::DrawOverlayPage() {
   const std::string problem = host_->OverlayProblem();
   const bool inside = frame >= overlay.first && frame < overlay.first + overlay.length;
   const std::string note = !problem.empty() ? "It does not show: " + problem + "."
-                           : OverlayWaits(shot, id, doc_->time())
+                           : Holds(OverlaysWaiting(shot, doc_->time()), id)
                                ? "Four overlays show at once, and four are under this one here. Move it, or take one of them away."
                            : !inside ? "The playhead is outside it." : std::string();
   if (!note.empty()) {
@@ -650,7 +659,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
   }
   DragOverlay(lane_w, span);
   const Shot& shot = doc_->shot();
-  const std::vector<int> places = OverlayRows(shot);
+  const std::vector<int> places = OverlayRows(shot), waiting = OverlaysWaiting(shot, doc_->time());
   const int count = *std::max_element(places.begin(), places.end()) + 1;
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
@@ -725,7 +734,8 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
               : part == kFadeOut ? std::string("Drag to fade it out")
               : part != kMove    ? std::string("Drag to make it longer or shorter")
                                  : OverlayTitle(*one) + ", " + OverlayInfo(one->look.kind).label +
-                                       ". Drag to move it, its ends for its length, its upper corners to fade it. Right-click for more.",
+                                       ". Drag to move it, its ends for its length, its upper corners to fade it. Right-click for more." +
+                                       (Holds(waiting, under) ? " It does not show at the playhead: four show at once." : ""),
               {});
     }
 
@@ -749,11 +759,11 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
       const Overlay& one = shot.overlays[i];
       const Rect b = bar(one);
       const ImVec2 min(b.x, b.y), max(b.right(), b.bottom());
-      const bool picked = overlays_.shown == one.id && page_ == Page::Look, lit = picked || under == one.id;
+      const bool picked = overlays_.shown == one.id && page_ == Page::Look, lit = picked || under == one.id, waits = Holds(waiting, one.id);
       const ImU32 tape = Tape(TintOf(one.look.kind));
       boxes_["overlay-bar:" + std::to_string(one.id)] = b;
       SoftShadow(rows, min, max, px(4), px(3), 90);
-      FillV(rows, min, max, Blend(Hex(0x262626), tape, lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, lit ? 0.46f : 0.32f), px(4));
+      FillV(rows, min, max, Blend(Hex(0x262626), tape, waits ? 0.14f : lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, waits ? 0.10f : lit ? 0.46f : 0.32f), px(4));
       // What a fade takes of it is dark: a corner cut off by the line the fade runs along.
       const ImVec2 in = grip(one, b, true), out = grip(one, b, false);
       if (in.x > b.x + r + Pixel()) rows->AddTriangleFilled(min, ImVec2(in.x, b.y), ImVec2(b.x, b.bottom()), Hex(0x101010, 170));
@@ -762,7 +772,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
       if (b.w > px(26)) {
         rows->PushClipRect(ImVec2(min.x + px(2), min.y), ImVec2(max.x - px(7), max.y), true);
         rows->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(std::max(min.x, lane_min.x) + px(9), std::round((min.y + max.y - fonts_.caption->FontSize) * 0.5f)),
-                      lit ? color::kText : Hex(0xDADADA), OverlayTitle(one).c_str());
+                      waits ? color::kTextDim : lit ? color::kText : Hex(0xDADADA), OverlayTitle(one).c_str());
         rows->PopClipRect();
       }
       if (b.w >= px(16) && lit) {

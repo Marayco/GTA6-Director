@@ -130,11 +130,11 @@ void TestFourAtOnce() {
   for (Overlay& one : shot.overlays) SetOverlayFades(&one, 0, 0);
   OverlayLayers layers = OverlayLayersAt(shot, 10, kFps, 0);
   CHECK(layers.count == 4 && layers.layer[3][0] == 3);
-  CHECK(!OverlayWaits(shot, 4, 10) && OverlayWaits(shot, 5, 10) && OverlayWaits(shot, 6, 10));
+  CHECK((OverlaysWaiting(shot, 10) == std::vector<int>{5, 6}) && OverlaysWaiting(shot, -1).empty());
   // One that shows nothing takes no place.
   shot.overlays[1].amount = 0;
   layers = OverlayLayersAt(shot, 10, kFps, 0);
-  CHECK(layers.count == 4 && layers.layer[1][0] == 2 && !OverlayWaits(shot, 5, 10) && !OverlayWaits(shot, 2, 10));
+  CHECK(layers.count == 4 && layers.layer[1][0] == 2 && OverlaysWaiting(shot, 10) == std::vector<int>{6});
   CHECK((OverlayRows(shot) == std::vector<int>{0, 1, 2, 3, 4, 5}));
   CHECK(RaiseOverlay(&shot, 6, -1) && shot.overlays[4].id == 6 && RaiseOverlay(&shot, 6, 1) && !RaiseOverlay(&shot, 6, 1));
   shot.overlays.clear();
