@@ -9239,7 +9239,8 @@ void WaitForStride() {
 }
 
 // Whom a still's layers cut out of the scene as it is at the playhead, by item: the chosen people and vehicles that are in
-// it to be seen (none chosen: all), and whoever rides in or stands on such a vehicle. Under g_mutex.
+// it to be seen (none chosen: all), and whoever rides in or stands on such a vehicle, by the scene's time as KeepSeats has
+// it: a freeze holds them in their seats. Under g_mutex.
 std::set<int> CutOutNow(const LayerChoice& layers) {
   std::set<int> out;
   const Shot& shot = g_doc->shot();
@@ -9252,7 +9253,7 @@ std::set<int> CutOutNow(const LayerChoice& layers) {
   for (const Item& item : shot.items) {
     Riding riding;
     if (item.kind != ItemKind::Actor || !seen(item)) continue;
-    if (chosen.count(item.perch) || (RidesAt(shot, item, g_doc->playhead(), &riding) && chosen.count(riding.vehicle))) out.insert(item.id);
+    if (chosen.count(item.perch) || (RidesAt(shot, item, g_doc->scene_frame(), &riding) && chosen.count(riding.vehicle))) out.insert(item.id);
   }
   return out;
 }

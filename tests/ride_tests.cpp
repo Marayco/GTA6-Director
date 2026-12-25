@@ -162,6 +162,26 @@ void TestASavedFilmKeepsTheSeats() {
   CHECK(riders == 1);
 }
 
+// Who sits in a vehicle now goes by the scene's time: a freeze of the shot, and a scene held while the playhead is
+// elsewhere, keep him in his seat past the frame he gets out at.
+void TestAFreezeKeepsHimInHisSeat() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideStart(&doc, stage.ann, 60) && SetRideEnd(&doc, stage.ann, 180));
+  doc.EditShot("Freeze")->freezes[100] = 200;
+  const auto sits = [&](int frame) { return RidesAt(doc.shot(), *Find(doc, stage.ann), frame); };
+  for (const int playhead : {220, 250}) {
+    doc.SetPlayhead(playhead);
+    CHECK(doc.scene_frame() == playhead - 100 && sits(doc.scene_frame()) && !sits(playhead));
+  }
+  doc.SetPlayhead(290);
+  CHECK(!sits(doc.scene_frame()));
+  doc.SetPlayhead(220);
+  doc.Freeze(true);
+  doc.SetPlayhead(0);
+  CHECK(doc.scene_frame() == 120 && sits(doc.scene_frame()) && !sits(0));
+}
+
 // Out of the vehicle at a frame: from it on he is on foot. Never out before he is in; a later start, or
 // on foot and in again, has him ride to the end.
 void TestHeGetsOutAtAFrame() {
@@ -690,6 +710,7 @@ int main() {
   TestASeatHasOneActor();
   TestHeRidesFromAFrame();
   TestHeGetsOutAtAFrame();
+  TestAFreezeKeepsHimInHisSeat();
   TestASavedFilmKeepsWhenHeGetsOut();
   TestHeGetsOutBesideHisDoor();
   TestHisWalksGoOnFromTheDoor();
