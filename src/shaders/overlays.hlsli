@@ -253,11 +253,11 @@ float3 ovLightLeak(float3 below, OvLayer l, OvPlace at) {
       float2 centre = float2(across + size * (0.1 + 0.7 * r.x), (r.y - 0.5) * 0.9) + 0.06 * float2(ovSway(t * 0.3, l.seed + 91u + g), ovSway(t * 0.24, l.seed + 95u + g));
       float2 to = (side - centre) * float2(1.6, 1), way;
       sincos(r.z * 2.4 - 0.4 + 0.25 * ovSway(t * 0.2, l.seed + 99u + g), way.y, way.x);
-      float along = dot(to, way), wide = 0.004 + 0.022 * r2.x * r2.x + 0.012 * soft;
-      float aside = dot(to, float2(-way.y, way.x)) + along * along * (r2.y - 0.5) * 1.6;
-      float3 split = aside / wide + float3(-0.9, 0, 0.9) * (0.4 + r2.z);
+      float along = dot(to, way), wide = 0.003 + 0.010 * r2.x * r2.x + 0.007 * soft;
+      float aside = dot(to, float2(-way.y, way.x)) + along * along * (r2.y - 0.5) * 1.3;
+      float3 split = aside / wide + float3(-0.9, 0, 0.9) * (0.15 + 0.5 * r2.z);
       float shows = saturate(ovSway(t * (0.3 + 0.3 * r2.w) + 9 * r.w, l.seed + 103u + g) * 1.4 + 0.25);
-      light += exp(-split * split) * exp(-along * along / (0.010 + 0.05 * r2.y)) * shows * glints * (0.35 + 0.9 * r.w) * lerp(1, one + 0.25, 0.5);
+      light += exp(-split * split) * exp(-along * along / (0.004 + 0.022 * r2.y)) * shows * glints * (0.35 + 0.65 * r.w) * lerp(1, one + 0.25, 0.5);
     }
   }
   // Bright light keeps its colour for long and then pales.

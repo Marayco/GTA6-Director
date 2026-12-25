@@ -109,13 +109,13 @@ const OverlayKindInfo kInfo[kOverlayKinds] = {
 const ReadyOverlay kFilmBurn[] = {
     {"warm-flash", "Warm flash", {K::FilmBurn, B::Screen, {85, 65, 90, 35, 270, 20, 25, 0}, {{0.86f, 0.16f, 0.04f}, {1.0f, 0.95f, 0.80f}}, 1}, 1.2f},
     {"from-the-left", "From the left", {K::FilmBurn, B::Screen, {62, 72, 55, 75, 0, 80, 25, 0}, {{0.80f, 0.22f, 0.05f}, {1.0f, 0.96f, 0.86f}}, 1}, 2.5f},
-    {"end-of-the-roll", "End of the roll", {K::FilmBurn, B::Screen, {60, 55, 10, 20, 0, 30, 60, 100}, {{0.86f, 0.10f, 0.05f}, {1.0f, 0.90f, 0.70f}}, 1}, 1.0f},
+    {"end-of-the-roll", "End of the roll", {K::FilmBurn, B::Screen, {60, 75, 26, 45, 0, 30, 60, 100}, {{0.86f, 0.21f, 0.07f}, {1.0f, 0.94f, 0.82f}}, 1}, 1.0f},
     {"along-the-edge", "Along the edge", {K::FilmBurn, B::Screen, {28, 80, 32, 100, 90, 0, 55, 25}, {{0.85f, 0.10f, 0.05f}, {1.0f, 0.94f, 0.84f}}, 1}, 1.0f},
     {"through-the-gate", "Through the gate", {K::FilmBurn, B::Screen, {50, 50, 45, 70, 180, 60, 45, 30}, {{0.82f, 0.20f, 0.06f}, {1.0f, 0.93f, 0.78f}}, 1}, 1.6f},
 };
 const ReadyOverlay kLightLeak[] = {
     {"low-sun", "Low sun", {K::LightLeak, B::Screen, {48, 56, 75, 180, 22, 30, 0, 10}, {{1.0f, 0.62f, 0.26f}, {0.90f, 0.26f, 0.14f}}, 1}, 5.0f},
-    {"blue-glass", "Blue glass", {K::LightLeak, B::Screen, {55, 48, 60, 0, 45, 30, 60, 4}, {{0.22f, 0.42f, 0.85f}, {0.50f, 0.42f, 0.52f}}, 1}, 6.0f},
+    {"blue-glass", "Blue glass", {K::LightLeak, B::Screen, {55, 38, 60, 0, 45, 30, 60, 4}, {{0.30f, 0.46f, 0.78f}, {0.52f, 0.46f, 0.54f}}, 1}, 6.0f},
     {"orange-sweep", "Orange sweep", {K::LightLeak, B::Screen, {75, 72, 75, 270, 100, 35, 0, 10}, {{1.0f, 0.68f, 0.28f}, {0.94f, 0.30f, 0.12f}}, 1}, 1.0f},
     {"violet-evening", "Violet evening", {K::LightLeak, B::Screen, {75, 32, 90, 30, 50, 35, 0, 18}, {{0.44f, 0.20f, 0.60f}, {0.20f, 0.22f, 0.66f}}, 1}, 8.0f},
     {"white-window", "White window", {K::LightLeak, B::Screen, {45, 60, 55, 200, 25, 25, 25, 8}, {{1.0f, 0.95f, 0.86f}, {0.80f, 0.62f, 0.46f}}, 1}, 5.0f},
