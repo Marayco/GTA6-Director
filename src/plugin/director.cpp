@@ -104,6 +104,7 @@
 #include "plugin/around.h"
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
+#include "plugin/commands.h"
 #include "plugin/faces.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -3360,6 +3361,7 @@ void StreamAroundLocked(const float point[3]);
 
 class GtaHost : public ui::Host {
  public:
+  std::string Version() const override { return kPluginVersion; }
   bool Has(Knob knob) const override {
     switch (knob) {
       case Knob::CameraFov: {

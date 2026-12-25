@@ -299,6 +299,12 @@ void DirectorUi::DrawMenu(int menu) {
     case 6: {   // Help
       MenuAction("shortcuts", "Keyboard shortcuts");
       MenuAction("palette", "Search actions");
+      // Which one it is, for somebody who says what went wrong.
+      const std::string version = host_->Version();
+      if (!version.empty()) {
+        ImGui::Separator();
+        MenuRow(("GTA6 Director " + version).c_str(), nullptr, false, false);
+      }
       break;
     }
     default:
