@@ -274,8 +274,15 @@ void TestTheFilmKeepsWhoIsOnAVehicle() {
   // Seated, it is off the hood; put on the roof, out of the seat.
   CHECK(SeatActor(&doc, bob, car, 1));
   CHECK(Find(doc, bob)->perch == 0 && Find(doc, bob)->rides == car);
+  Item* seated = doc.EditItem(bob, "Movement");
+  CHECK(seated);
+  if (seated) {
+    seated->seat_body.file = "0123456789abcdef";
+    seated->seat_body_at = 60;
+  }
   CHECK(PerchActor(&doc, bob, car, "roof"));
   CHECK(Find(doc, bob)->rides == 0 && Find(doc, bob)->perch_spot == "roof");
+  CHECK(!Find(doc, bob)->seat_body.has() && Find(doc, bob)->seat_body_at == 0);   // recorded in the seat
   CHECK(PerchActor(&doc, bob, 0, std::string()));
   CHECK(Find(doc, bob)->perch == 0 && Find(doc, bob)->perch_spot.empty());
   CHECK(!PerchActor(&doc, bob, 0, std::string()));     // off already

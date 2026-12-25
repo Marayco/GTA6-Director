@@ -297,6 +297,8 @@ bool PerchActor(Document* doc, int actor, int vehicle, const std::string& spot, 
     edit->rides = edit->seat = edit->rides_from = 0;
     edit->rides_until = -1;
     edit->later_rides.clear();
+    edit->seat_body = {};
+    edit->seat_body_at = 0;
     if (GesturesGoOver(*edit)) LayGesturesOver(edit);   // its pose on the vehicle stays under them
   }
   if (gesture.empty()) doc->EndGesture();
