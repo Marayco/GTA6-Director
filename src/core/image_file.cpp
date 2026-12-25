@@ -52,11 +52,27 @@ IWICImagingFactory* Factory(std::string* error) {
   return factory;
 }
 
+// The encoder calls every PNG sRGB that is not given a gamma. One of plain numbers is given a gamma of 1, no curve, so
+// that a program which goes by the file's own words reads the numbers that are in it.
+HRESULT SayNoCurve(IWICBitmapFrameEncode* frame) {
+  IWICMetadataQueryWriter* words = nullptr;
+  HRESULT hr = frame->GetMetadataQueryWriter(&words);
+  if (SUCCEEDED(hr)) {
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    value.vt = VT_UI4;
+    value.ulVal = 100000;   // the file has it in 100000ths
+    hr = words->SetMetadataByName(L"/gAMA/ImageGamma", &value);
+  }
+  Release(words);
+  return hr;
+}
+
 // A PNG of `width` x `height` in `wanted` (a WIC pixel format the PNG encoder takes as it is), each
-// row of `row_bytes` handed over by `row(y, bytes)`.
+// row of `row_bytes` handed over by `row(y, bytes)`. `numbers`: not a picture's shades.
 template <typename Row>
 bool WritePng(const std::wstring& path, uint32_t width, uint32_t height, const WICPixelFormatGUID& wanted, UINT row_bytes,
-              Row row, std::string* error) {
+              Row row, std::string* error, bool numbers = false) {
   Com com;
   IWICImagingFactory* factory = Factory(error);
   if (!factory) return false;
@@ -77,6 +93,7 @@ bool WritePng(const std::wstring& path, uint32_t width, uint32_t height, const W
     WICPixelFormatGUID format = wanted;
     if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&format);
     if (SUCCEEDED(hr) && !IsEqualGUID(format, wanted)) hr = E_FAIL;   // it would convert the pixels: not ours
+    if (SUCCEEDED(hr) && numbers) hr = SayNoCurve(frame);
     std::vector<uint8_t> bytes(row_bytes);
     for (uint32_t y = 0; y < height && SUCCEEDED(hr); ++y) {
       row(y, bytes.data());
@@ -144,7 +161,7 @@ bool WriteGrey16PngFile(const std::wstring& path, const uint16_t* grey, uint32_t
       [&](uint32_t y, uint8_t* row) {
         std::memcpy(row, grey + static_cast<size_t>(y) * stride, static_cast<size_t>(width) * 2);
       },
-      error);
+      error, true);
 }
 
 }  // namespace gta6d

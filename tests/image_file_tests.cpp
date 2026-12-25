@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -194,7 +196,32 @@ void ADeepPictureReadsBackExactly() {
   CHECK(!WritePng16File(path, nullptr, 1, 1, 1, &error));
 }
 
-// A layer's numbers: one grey channel of 16 bits, each value read back as it went in.
+// The four bytes at `at`, the most significant first, as a PNG has them.
+uint32_t BigEndian(const std::vector<uint8_t>& bytes, size_t at) {
+  uint32_t value = 0;
+  for (size_t i = 0; i < 4; ++i) value = value << 8 | bytes[at + i];
+  return value;
+}
+
+// What the PNG has in its chunk `name` ("gAMA"); false when it has none.
+bool ChunkOf(const std::wstring& path, const char* name, std::vector<uint8_t>* out) {
+  std::ifstream file(path, std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  for (size_t at = 8; at + 12 <= bytes.size();) {   // past the signature: length, name, content, checksum
+    const size_t length = BigEndian(bytes, at);
+    if (length > bytes.size() - at - 12) return false;
+    if (std::memcmp(bytes.data() + at + 4, name, 4) == 0) {
+      const auto from = bytes.begin() + static_cast<ptrdiff_t>(at + 8);
+      out->assign(from, from + static_cast<ptrdiff_t>(length));
+      return true;
+    }
+    at += 12 + length;
+  }
+  return false;
+}
+
+// A layer's numbers: one grey channel of 16 bits, each value read back as it went in, and a file that says so: a gamma of
+// 1 and not a picture's sRGB, which would have a program take 25 m for 10.7 m.
 void AGreyPictureReadsBackExactly() {
   const uint32_t width = 23, height = 11, stride = 26;
   std::vector<uint16_t> grey(static_cast<size_t>(stride) * height);
@@ -203,6 +230,9 @@ void AGreyPictureReadsBackExactly() {
   std::string error;
   CHECK(WriteGrey16PngFile(path, grey.data(), width, height, stride, &error));
   CHECK(BitDepthOf(path) == 16);
+  std::vector<uint8_t> said;
+  CHECK(ChunkOf(path, "gAMA", &said) && said.size() == 4 && BigEndian(said, 0) == 100000);
+  CHECK(!ChunkOf(path, "sRGB", &said));
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> bytes;
   // Read as grey: a third of the bytes that a picture of three channels has.
