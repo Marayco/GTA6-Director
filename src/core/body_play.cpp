@@ -54,6 +54,23 @@ double Wrapped(double angle) {
 // A heading as BodyWriter::Add is given it: a turn about the axis that points up.
 double HeadingOf(const BodyBone& body) { return 2.0 * std::atan2(static_cast<double>(body.turn[1]), static_cast<double>(body.turn[3])); }
 
+// The first pose from a second on that has the body's place, and its second; below 0: none for kBodyHolds. The last pose in a
+// seat has none, and a take may begin with it.
+double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyPose* pose) {
+  const auto placed = [&](double at) { return reader->At(track, at, pose) && pose->body.place_is == BodyIs::Value && pose->body.turn_is == BodyIs::Value; };
+  if (placed(from)) return from;
+  for (const BodyBlock& block : track.blocks) {
+    if (block.times.back() / kBodyTicks <= from) continue;
+    for (const uint32_t time : block.times) {
+      const double at = time / kBodyTicks;
+      if (at <= from) continue;
+      if (at > from + kBodyHolds) return -1;
+      if (placed(at)) return at;
+    }
+  }
+  return -1;
+}
+
 }  // namespace
 
 bool HasRealMovement(const Item& actor) {
@@ -126,8 +143,9 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
   if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
   // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
   BodyPose first;
-  if (!reader->At(track, std::max(span.at, track.first()), &first) || first.body.place_is != BodyIs::Value || first.body.turn_is != BodyIs::Value) return false;
-  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, std::max(span.at, track.first()) - walk.body.from);
+  const double meet = FirstPlace(track, reader, std::max(span.at, track.first()), &first);
+  if (meet < 0) return false;
+  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - walk.body.from);
   double turn = Wrapped(film.heading - HeadingOf(first.body));
   // The track has the body's middle, a take where its feet are.
   const double was[3] = {first.body.place[0], first.body.place[1] - static_cast<double>(track.feet_below), first.body.place[2]};

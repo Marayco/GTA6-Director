@@ -197,6 +197,42 @@ void TestTheBodyIsWhereItWas() {
   CHECK(off < 0.06f);
 }
 
+// Someone who gets out of a vehicle has no place of their own until then: the body is placed by the first pose that has one.
+void TestAWalkFromASeat() {
+  BodyTrack track;
+  track.feet_below = kFeetBelow;
+  BodyWriter writer(&track);
+  BodyLayout layout;
+  layout.groups = {{1, 1}};
+  for (int i = 0; i <= 300; ++i) {
+    BodyBone bone;
+    bone.turn_is = BodyIs::Value;
+    writer.Add(i / 30.0, layout, i <= 150 ? BodyBone{} : BodyOf(i / 30.0), &bone, 1);
+  }
+  writer.Finish();
+  Item actor = Walker(10);
+  const WalkPoint out = BowAt(5);
+  for (size_t i = 0; i < 3; ++i) actor.position[i] = out[i];
+  actor.heading = BowHeading(5) * 180 / kPi;
+  actor.walks[0].take = KeysOfBody(Samples(5, 10));
+  actor.walks[0].body.from = 5;
+  const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+  CHECK(spans.size() == 1);
+  BodyReader reader, other;
+  BodyPose pose;
+  float off = 0;
+  for (int frame = 6; frame < 300; ++frame) {
+    const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+    WalkPoint place{};
+    float heading = 0;
+    CHECK(reader.At(track, now.seconds, &pose));
+    CHECK(BodyPlace(track, &other, actor.walks[0], BlocksOf(actor)[0], spans[0], pose.body, &place, &heading));
+    const WalkPoint was = BowAt(now.seconds);
+    for (size_t i = 0; i < 3; ++i) off = std::max(off, std::fabs(place[i] - was[i]));
+  }
+  CHECK(off < 0.002f);
+}
+
 // Cut in two, the two halves go on as the whole did, and no blend shows where they meet.
 void TestATrimmedTakeGoesOn() {
   const BodyTrack track = TrackOver({{0, 10}});
@@ -461,6 +497,7 @@ int main() {
   TestWhatWasNotSeenIsWalked();
   TestWhatElseMovesTheBody();
   TestTheBodyIsWhereItWas();
+  TestAWalkFromASeat();
   TestATrimmedTakeGoesOn();
   TestInASeat();
   TestGettingInByTheRecording();
