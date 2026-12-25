@@ -29,7 +29,7 @@ const OverlayKindInfo kInfo[kOverlayKinds] = {
       {"strength", "Strength", "How bright its middle is", 0, 100, 60, 0, "%"},
       {"soft", "Softness", "How far out of focus it is", 0, 100, 75, 0, "%"},
       {"side", "From", "The side it comes from: 0 the left, 90 the top, 180 the right, 270 the bottom", 0, 360, 0, 0, "\xC2\xB0"},
-      {"drift", "Drift", "How far it wanders", 0, 100, 40, 0, "%"},
+      {"travel", "Travel", "How far it moves on to the other side", 0, 100, 40, 0, "%"},
       {"breath", "Breathing", "How much it swells and fades", 0, 100, 30, 0, "%"},
       {"glints", "Glints", "Thin streaks of light, as from the edge of a glass", 0, 100, 0, 0, "%"},
       {"haze", "Haze", "A thin veil of its light over the whole picture", 0, 100, 15, 0, "%"}}},
@@ -105,7 +105,7 @@ const OverlayKindInfo kInfo[kOverlayKinds] = {
       {"zoom", "Magnify", "How much nearer the picture looks", 1, 4, 1, 1, "x"}}},
 };
 
-// The first ready-made looks; a look names every value in the order of the table above.
+// The ready-made looks; a look names every value in the order of the table above.
 const ReadyOverlay kFilmBurn[] = {
     {"warm-flash", "Warm flash", {K::FilmBurn, B::Screen, {85, 65, 90, 35, 270, 20, 25, 0}, {{0.86f, 0.16f, 0.04f}, {1.0f, 0.95f, 0.80f}}, 1}, 1.2f},
     {"from-the-left", "From the left", {K::FilmBurn, B::Screen, {62, 72, 55, 75, 0, 80, 25, 0}, {{0.80f, 0.22f, 0.05f}, {1.0f, 0.96f, 0.86f}}, 1}, 2.5f},
@@ -114,15 +114,15 @@ const ReadyOverlay kFilmBurn[] = {
     {"through-the-gate", "Through the gate", {K::FilmBurn, B::Screen, {50, 50, 45, 70, 180, 60, 45, 30}, {{0.82f, 0.20f, 0.06f}, {1.0f, 0.93f, 0.78f}}, 1}, 1.6f},
 };
 const ReadyOverlay kLightLeak[] = {
-    {"low-sun", "Low sun", {K::LightLeak, B::Screen, {55, 60, 75, 180, 35, 30, 0, 15}, {{1.0f, 0.62f, 0.26f}, {0.90f, 0.26f, 0.14f}}, 1}, 5.0f},
+    {"low-sun", "Low sun", {K::LightLeak, B::Screen, {48, 56, 75, 180, 22, 30, 0, 10}, {{1.0f, 0.62f, 0.26f}, {0.90f, 0.26f, 0.14f}}, 1}, 5.0f},
     {"blue-glass", "Blue glass", {K::LightLeak, B::Screen, {55, 48, 60, 0, 45, 30, 60, 4}, {{0.22f, 0.42f, 0.85f}, {0.50f, 0.42f, 0.52f}}, 1}, 6.0f},
-    {"orange-sweep", "Orange sweep", {K::LightLeak, B::Screen, {90, 85, 80, 270, 90, 40, 0, 20}, {{1.0f, 0.68f, 0.28f}, {0.94f, 0.30f, 0.12f}}, 1}, 1.0f},
-    {"violet-evening", "Violet evening", {K::LightLeak, B::Screen, {75, 38, 90, 30, 50, 35, 0, 18}, {{0.44f, 0.20f, 0.60f}, {0.20f, 0.22f, 0.66f}}, 1}, 8.0f},
+    {"orange-sweep", "Orange sweep", {K::LightLeak, B::Screen, {75, 72, 75, 270, 100, 35, 0, 10}, {{1.0f, 0.68f, 0.28f}, {0.94f, 0.30f, 0.12f}}, 1}, 1.0f},
+    {"violet-evening", "Violet evening", {K::LightLeak, B::Screen, {75, 32, 90, 30, 50, 35, 0, 18}, {{0.44f, 0.20f, 0.60f}, {0.20f, 0.22f, 0.66f}}, 1}, 8.0f},
     {"white-window", "White window", {K::LightLeak, B::Screen, {45, 60, 55, 200, 25, 25, 25, 8}, {{1.0f, 0.95f, 0.86f}, {0.80f, 0.62f, 0.46f}}, 1}, 5.0f},
 };
 const ReadyOverlay kDust[] = {
     {"clean-print", "Clean print", {K::Dust, B::Screen, {20, 8, 0, 90, 30, 30, 5, 20}, {{0.96f, 0.94f, 0.88f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
-    {"old-reel", "Old reel", {K::Dust, B::Screen, {60, 40, 45, 110, 30, 45, 35, 50}, {{0.96f, 0.93f, 0.84f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
+    {"old-reel", "Old reel", {K::Dust, B::Screen, {75, 45, 45, 110, 30, 45, 35, 50}, {{0.96f, 0.93f, 0.84f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
     {"hair-in-the-gate", "Hair in the gate", {K::Dust, B::Screen, {15, 80, 0, 140, 40, 85, 5, 40}, {{0.96f, 0.94f, 0.88f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
     {"scratched", "Scratched", {K::Dust, B::Screen, {25, 10, 100, 130, 15, 35, 20, 40}, {{0.94f, 0.96f, 0.92f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
     {"dark-specks", "Dark specks", {K::Dust, B::Screen, {45, 20, 0, 120, 45, 100, 8, 30}, {{0.96f, 0.94f, 0.88f}, {0.05f, 0.04f, 0.03f}}, 1}, 0},
@@ -134,10 +134,10 @@ const ReadyOverlay kTape[] = {
     {"rewound", "Rewound", {K::Tape, B::Cover, {100, 100, 50, 80, 85, 70, 60, 20}, {{1, 1, 1}, {1, 1, 1}}, 1}, 1.5f},
 };
 const ReadyOverlay kGlitch[] = {
-    {"short-tear", "Short tear", {K::Glitch, B::Cover, {55, 0, 35, 0, 0, 50, 55, 14}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 0.8f},
+    {"short-tear", "Short tear", {K::Glitch, B::Cover, {55, 0, 35, 0, 0, 50, 70, 14}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 0.8f},
     {"bad-signal", "Bad signal", {K::Glitch, B::Cover, {4, 0, 12, 90, 0, 40, 75, 12}, {{0.20f, 0.55f, 1.0f}, {0.45f, 0.25f, 0.95f}}, 1}, 4.0f},
-    {"lost-blocks", "Lost blocks", {K::Glitch, B::Cover, {30, 80, 30, 0, 10, 40, 60, 10}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 1.0f},
-    {"broken-file", "Broken file", {K::Glitch, B::Cover, {60, 45, 50, 20, 80, 45, 80, 12}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 1.0f},
+    {"lost-blocks", "Lost blocks", {K::Glitch, B::Cover, {25, 65, 25, 0, 0, 40, 60, 10}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 1.0f},
+    {"broken-file", "Broken file", {K::Glitch, B::Cover, {45, 30, 45, 15, 50, 50, 75, 12}, {{0.20f, 0.55f, 1.0f}, {0.55f, 0.25f, 1.0f}}, 1}, 1.0f},
 };
 const ReadyOverlay kWaves[] = {
     {"rainbow-lines", "Rainbow lines", {K::Waves, B::Screen, {54, 55, 50, 50, 100, 30, 0, 0}, {{0.10f, 0.85f, 0.95f}, {0.95f, 0.25f, 0.65f}}, 1}, 4.0f},
