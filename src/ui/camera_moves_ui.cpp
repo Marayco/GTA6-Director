@@ -149,6 +149,13 @@ void DirectorUi::StartMovePanel(int kind) {
     Notify(kNoRoom, 2);
     return;
   }
+  // What the pointer has in hand would go on changing the film under the move, and close the window with its next step.
+  if (placing_) EndPlacing(false);
+  if (following_) EndFollowing(true);
+  if (placing_vehicle_) EndPlacingVehicle(true);
+  if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
   StopPlayback();
   panel.open = panel.focus = true;
   panel.start = start;
