@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/body_play.h"
 #include "core/cast.h"
 #include "core/ride.h"
 #include "core/timeline_snap.h"
@@ -448,6 +449,34 @@ void DirectorUi::DrawWalkTool(ImDrawList* list) {
   }
 }
 
+// Whether a take's body, or the one in a vehicle's seat, moves as it was recorded. True when that was changed: the film's
+// items are others then.
+bool DirectorUi::DrawMovementSwitch(const Item& actor, const BodyUse& use, bool seated) {
+  if (!use.has()) return false;
+  const TakeMovement movement = host_->MovementOf(actor.id, use.file);
+  int chosen = -1;
+  if (movement.there) {
+    static const Choice kBodies[] = {{1.0f, "Real movement", "The body moves as it was recorded"},
+                                     {0.0f, "Walk again", "The game walks the recorded way with its own animations"}};
+    static const Choice kSeated[] = {kBodies[0], {0.0f, "Only sit", "The actor sits in the vehicle with the game's own animation"}};
+    Rect well;
+    chosen = ChoiceField(seated ? "Seated" : "Body", seated ? kSeated : kBodies, 2, use.on ? 1.0f : 0.0f, &well);
+    boxes_["walk:movement"] = well;
+  }
+  if ((!movement.there || use.on) && !movement.problem.empty()) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    Note(fonts_.caption, at.x, at.y, row_width_, ((seated ? "The actor only sits: " : "The game walks this take: ") + movement.problem + ".").c_str());
+    NoteBox("walk:movement-problem");
+    ImGui::Dummy(ImVec2(row_width_, px(4)));
+  }
+  const bool on = chosen == 0;
+  if (chosen < 0 || on == use.on) return false;
+  const std::string file = use.file;
+  PlayRealMovement(doc_, actor.id, file, on);
+  doc_->EndGesture();
+  return true;
+}
+
 void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
   record_take_at_ = Rect{};
   FollowDrawnWalk();
@@ -506,7 +535,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     ImGui::SetCursorScreenPos(row_min);
     const bool row_clicked = ImGui::InvisibleButton("##walk-row", ImVec2(std::max(1.0f, row_width_ - actions_w - px(4)), row - px(2)));
     const bool row_hovered = ImGui::IsItemHovered();
-    if (row_hovered) Tooltip(IsTake(walk) ? "Pick this take" : "Pick this walk: its gait, curve and pace show under it", {});
+    if (row_hovered) Tooltip(IsTake(walk) ? (walk.body.has() ? "Pick this take: how its body moves shows under it" : "Pick this take") : "Pick this walk: its gait, curve and pace show under it", {});
     if (row_clicked) {
       walk_item_ = item_id;
       walk_index_ = static_cast<int>(i);
@@ -550,6 +579,14 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       break;
     }
     at.y += row + px(2);
+    if (open && IsTake(walk) && walk.body.has()) {
+      ImGui::SetCursorScreenPos(at);
+      if (DrawMovementSwitch(*actor, walk.body, false)) {
+        ImGui::PopID();
+        break;
+      }
+      at = ImGui::GetCursorScreenPos();
+    }
     // Walk, run or crouch: one lit, as the rest of the editor's rows of choices.
     if (open && !IsTake(walk)) {
       ImGui::SetCursorScreenPos(at);
@@ -677,6 +714,13 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     doc_->EndGesture();
   }
   ImGui::SetCursorScreenPos(at);
+  // One who was recorded in a vehicle's seat alone has no take to pick.
+  for (const Item& item : doc_->shot().items) {
+    if (item.id != item_id || !item.seat_body.has()) continue;
+    if (std::any_of(item.walks.begin(), item.walks.end(), [&](const Walk& walk) { return walk.body.file == item.seat_body.file; })) break;
+    DrawMovementSwitch(item, item.seat_body, true);
+    break;
+  }
   ImGui::Dummy(ImVec2(row_width_, px(6)));
 }
 

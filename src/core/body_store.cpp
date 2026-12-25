@@ -302,7 +302,7 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
       continue;
     }
     ++failed;
-    why = own.empty() ? "its file is not there" : own;
+    why = own.empty() ? "the file with its movement is missing" : own;
   }
   for (const std::string& id : IdsIn(beside)) {
     if (std::find(ids.begin(), ids.end(), id) != ids.end()) continue;

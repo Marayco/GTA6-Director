@@ -4069,6 +4069,15 @@ class GtaHost : public ui::Host {
     const auto lease = g_leases.find(actor_item);
     return lease == g_leases.end() ? std::string() : lease->second.seat_problem;
   }
+  ui::TakeMovement MovementOf(int actor_item, const std::string& file) const override {
+    ui::TakeMovement now;
+    const BodyStore::State state = film_movement::StateOf(file, &now.problem);
+    now.there = state != BodyStore::State::Missing;
+    if (state != BodyStore::State::There) return now;
+    const auto lease = g_leases.find(actor_item);
+    now.problem = lease == g_leases.end() ? std::string() : lease->second.real.why;
+    return now;
+  }
   bool CanBlowUp() const override { return script_tick::Get().hooked; }
   // Not here: the editor is drawn inside the present call, and taking it down from there would
   // wait on the very call it is in. The free camera's watcher does it.

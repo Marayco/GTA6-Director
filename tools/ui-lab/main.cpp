@@ -27,7 +27,8 @@
 // look-settings (two effects' windows), look-grain (film grain's window, set by
 // hand), world, world-level (the stand-in can take the level's twelve soldiers away),
 // world-level-stay (three of them stay), world-level-refused (it takes no request now), actor,
-// actor-mark (Actor 1 on a mark), actor-walk (and a walk of his), browser (the animation
+// actor-mark (Actor 1 on a mark), actor-walk (and a walk of his), actor-take (a take of his with recorded
+// movement; actor-take-walk, -two, -missing, -other and -seat: see ApplyState), browser (the animation
 // browser in a folder with a clip chosen), browser-all, browser-actor (and an actor it offers clips
 // for), frozen, playing, palette, shortcuts,
 // shortcuts-changed (the sheet with keys of the person's own),
@@ -2126,6 +2127,10 @@ class LabHost : public ui::Host {
     Ask(name, 2.0, playhead_before);
   }
   int took_for_ = 0;
+  // "actor-take": the takes' recorded movement; "actor-take-missing", "actor-take-other": its file is gone, or the actor's
+  // body is another.
+  ui::TakeMovement MovementOf(int, const std::string&) const override { return movement_; }
+  ui::TakeMovement movement_;
   bool Recorded() const { return recorded_; }
   void Fly() override { fly_ = true; }
   // The game's window, as the "window" state pretends: the title bar's buttons are there, and
@@ -2467,6 +2472,48 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->view_.yaw = 0.15f;
     host->view_.pitch = -0.12f;
     host->view_.roll = 0.0f;
+  }
+  // "actor-take": a take recorded for Actor 1 with the movement of the body; "actor-take-walk": it is walked again;
+  // "actor-take-missing": its movement's file is gone; "actor-take-other": the actor has another body; "actor-take-seat": the
+  // actor was recorded in a vehicle's seat.
+  if (state.rfind("actor-take", 0) == 0) {
+    host->city_walks_ = true;
+    host->no_cues_ = true;
+    const int selected = doc->selected_id();
+    const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
+    host->GiveSoldier(first, 0x1001);
+    Item* placed = doc->EditItem(first, "Place actor");
+    placed->position[0] = -964.0f;
+    placed->position[1] = 199.1f;
+    placed->position[2] = 171.0f;
+    placed->marked = true;
+    BodyUse body;
+    body.file = "0123456789abcdef";
+    body.on = state != "actor-take-walk";
+    if (state == "actor-take-seat") placed->seat_body = body;
+    // "actor-take-two": and a second one of an older film, without it. With two, the one picked shows its switch.
+    for (int n = 1; n <= (state == "actor-take-two" ? 2 : state == "actor-take-seat" ? 0 : 1); ++n) {
+      Walk take;
+      take.start = n == 1 ? 40 : 200;
+      take.name = "Take " + std::to_string(n);
+      for (int i = 0; i <= 8; ++i) {
+        BodyKey key;
+        key.seconds = 0.5f * static_cast<float>(i);
+        key.place = {-964.0f + 0.7f * static_cast<float>(i), 199.1f, 171.0f - (n == 1 ? 0.0f : 3.0f)};
+        take.take.push_back(key);
+      }
+      if (n == 1) take.body = body;
+      placed->walks.push_back(take);
+    }
+    if (state == "actor-take-missing") {
+      host->movement_.there = false;
+      host->movement_.problem = "the file with its movement is missing";
+    }
+    if (state == "actor-take-other") host->movement_.problem = "this actor's body has other bones than the one that was recorded";
+    doc->Select(selected);
+    doc->EndGesture();
+    host->MarksChanged();
+    editor->ShowPage(ui::DirectorUi::Page::Actor);
   }
   if (state == "actor" || state == "actor-outfits" || state == "actor-scenes" || state == "actor-scenes-playing" ||
       state == "actor-empty" || state == "actor-mark" || state == "actor-walk" || state == "actor-walk-keys" || state == "actor-walk-death") editor->ShowPage(ui::DirectorUi::Page::Actor);
@@ -3517,17 +3564,21 @@ int wmain(int argc, wchar_t** argv) {
     input.connected = false;
     input.link = "Stand-in picture, not the game";
     host.Tick();
-    if (options.state == "recording") {
+    // "recording-room", "recording-shown-room": and the room for the bodies' movement runs out.
+    const bool room = options.state == "recording-room" || options.state == "recording-shown-room";
+    const std::string note = room ? "Body movement: about 40 s left" : "";
+    if (options.state == "recording" || options.state == "recording-room") {
       // Record mode as the game shows it: the picture, and only the take's timer over it.
       ImGui::GetBackgroundDrawList()->AddImage(input.picture, ImVec2(0, 0), ImVec2(width, height), input.picture_uv0,
                                                input.picture_uv1);
       // The key that ends it, as Settings > Keys has it.
-      ui::DrawRecordBadge(fonts, width, height, scale, 12.4, gta6d::ChordText(host.GetSettings().keys.Get("record")));
+      ui::DrawRecordBadge(fonts, width, height, scale, 12.4, gta6d::ChordText(host.GetSettings().keys.Get("record")), note);
     } else {
-      if (options.state == "recording-shown") {
+      if (options.state == "recording-shown" || options.state == "recording-shown-room") {
         // Show director: the whole editor through the take, the timer over its picture.
         input.recording = true;
         input.recording_seconds = 12.4;
+        input.recording_note = note;
         // The key that ends it as the plugin's overlay says (StopKey): Record's, else the free camera's.
         const Settings keyed = host.GetSettings();
         gta6d::Chord stop = keyed.keys.Get("record");

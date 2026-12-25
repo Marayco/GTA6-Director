@@ -418,6 +418,12 @@ struct TravelNow {
   std::string said;        // how it ended, as a sentence
 };
 
+// The recorded movement of an actor's take (Host::MovementOf).
+struct TakeMovement {
+  bool there = true;      // its file is, or is still being read
+  std::string problem;    // why the game walks the take all the same; empty when it does not
+};
+
 // The take that came back last (Host::TakeState), while the person is asked whether to keep it. It is in
 // the film already, so it can be played before the answer; Discard takes it back whole (Host::AnswerTake).
 struct TakeNow {
@@ -578,6 +584,8 @@ class Host {
   virtual bool CanSeat() const { return false; }
   virtual int SeatsOf(const std::string& kit) const { return 2; }
   virtual std::string SeatProblem(int actor_item) const { return {}; }
+  // The recorded movement of a take of an actor's (core/body_use.h), by its file.
+  virtual TakeMovement MovementOf(int actor_item, const std::string& file) const { return {}; }
   // An actor on one of the film's vehicles (core/car_perch.h, Item::perch): whether the game can put one there, and
   // the spots the vehicle `item` has (its hood, its roof...), where they are in the level now. Empty until the host
   // has looked at the vehicle's shape.
@@ -1529,6 +1537,7 @@ class DirectorUi {
   // its buttons are under the pointer rather than the picture.
   void DrawWalkTool(ImDrawList* list);
   void DrawWalkSection(int item_id, const std::string& name);   // the Actor page
+  bool DrawMovementSwitch(const Item& actor, const BodyUse& use, bool seated);
   // The timeline: the walks of `item` as bars in its lane (x of a frame: lane_x + lane_w * frame /
   // span). WalkBarInput comes before the clips' input; true while a bar has the lane's drag.
   bool WalkBarInput(const Item& item, bool clip_under, float lane_x, float lane_w, float span, bool hovered,
