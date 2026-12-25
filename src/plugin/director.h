@@ -21,6 +21,7 @@
 
 #include "core/dress.h"
 #include "core/drive.h"
+#include "core/film.h"
 #include "core/left_behind.h"
 #include "core/path_preview.h"
 #include "core/places.h"
@@ -390,8 +391,12 @@ bool RemoveVehicle(int item, std::string* error);
 // none; its item, 0 with `error`. And what one is like: `what` is "on" or "off" (a key at the
 // playhead), "move" (three numbers), "colour" (a name or six hex digits), "bright" (0 to 100),
 // "reach" (metres), "follow" (an actor or a vehicle, or "none"), "shape" ("point", "spot" or "softbox"),
-// "aim" (an actor or a vehicle, or two angles), "cone", "edge", "size", "shadows" or "remove".
-int AddLight(const float* place, std::string* error);
+// "aim" (an actor or a vehicle, or two angles), "cone", "edge", "size", "shadows" or "remove"; and by the names of the Light
+// page's rows: "preset" (a word of core/light_preset.h), "intensity" and "range" (percent), "hue", "saturation", "inner",
+// "outer", "rotate", "size" (one side), "snap" (to the camera) and "default". A new light has a preset, or without one is a
+// point light.
+int AddLight(const float* place, LightPreset preset, std::string* error);
+std::vector<Item> FilmLights();   // the film's own, as they are without their keys
 bool SetLight(int item, const std::string& what, const std::vector<std::string>& values, std::string* error);
 // The film's LUT (core/cube_lut.h) from a .cube file, or none for an empty path.
 bool SetLut(const std::string& file, std::string* error);

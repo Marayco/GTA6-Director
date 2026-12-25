@@ -25,6 +25,7 @@
 #include "core/protocol.h"
 #include "core/hand_props.h"
 #include "core/hands.h"
+#include "core/light_preset.h"
 #include "core/native_guard.h"
 #include "core/vehicle_shop.h"
 #include "core/wardrobe_data.h"
@@ -2077,6 +2078,19 @@ std::string FilmReply() {
                     .Done();
   }
   vehicles += "]";
+  std::string film_lights;   // by the names of the Light page's rows, those a light has
+  for (const Item& light : director::FilmLights()) {
+    const LightPresetInfo* info = LightPresetOf(light.light_preset);
+    const HueSat colour = LightHueSat(light, light.light_colour);
+    Reply one;
+    one.U64("item", static_cast<uint64_t>(light.id)).Str("name", light.name).Str("preset", info ? info->word : "").Str("kind", LightKindTitle(light));
+    one.Raw("position", Floats(light.position, 3)).Raw("turn", Number(light.light_yaw)).Raw("tilt", Number(light.light_pitch));
+    one.Raw("intensity", Number(light.light_bright * 100.0f)).Raw("range", Number(RangeShare(light, light.light_reach) * 100.0f)).Raw("metres", Number(light.light_reach));
+    if (HasBeam(light)) one.Raw("inner", Number(InnerAngle(light))).Raw("outer", Number(light.light_cone));
+    if (HasSheet(light)) one.Raw("size", Number(SheetSize(light))).Raw("rotate", Number(light.light_roll));
+    one.Raw("hue", Number(colour.hue)).Raw("saturation", Number(colour.saturation * 100.0f)).Bool("shadows", light.light_shadows);
+    film_lights += (film_lights.empty() ? "" : ",") + one.Done();
+  }
   return Reply()
       .Bool("ok", true)
       .U64("fps", static_cast<uint64_t>(s.fps))
@@ -2095,6 +2109,7 @@ std::string FilmReply() {
       .U64("actors", static_cast<uint64_t>(s.actors))
       .Raw("cast", cast)
       .Raw("vehicles", vehicles)
+      .Raw("lights", "[" + film_lights + "]")
       .Raw("rides", rides)
       .Raw("guns", guns)
       .Raw("cabin_seats", cabins)
@@ -2276,7 +2291,8 @@ std::string SavedScenesReply(const std::string& project) {
 // `fit <actor>` brings an actor onto what it sits or leans on (core/seat_fit.h), the knees past the edge and the legs clear,
 // as one undo step; `fit <actor> right shin` brings one limb alone out of what it goes through. It answers once it is done.
 // `light add [<x> <y> <z>]` gives the film a light of its own (core/own_light.h), in front of the camera
-// without a place; `light <item> ...` keys it on or off at the playhead, moves it, and says what it is like.
+// without a place, a point light or one of the photo mode's six; `light <item> ...` keys it on or off at the playhead, moves
+// it, and says what it is like, also by the names of the Light page's rows.
 // `light state` (the command of that name) lists the film's lights with their items.
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
 // `list [<project>]` has the projects and the saved films, `project <name> <project>|none` moves one, `open <name>` opens one and
@@ -2290,12 +2306,13 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] [stage|reflector|flash|ring|softbox|bulb] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>] | "
       "light <item> follow none|<actor or vehicle> [turn|still] | light <item> shape point|spot|softbox | light <item> aim <actor or vehicle>|0 | "
       "light <item> aim <turn> <tilt> | light <item> cone <degrees> | light <item> edge <0..100> | light <item> size <width> <height> | "
-      "light <item> shadows on|off";
+      "light <item> shadows on|off | light <item> preset stage|reflector|flash|ring|softbox|bulb | light <item> intensity|range|saturation <0..100> | "
+      "light <item> hue <0..360> | light <item> inner|outer|rotate <degrees> | light <item> size <metres> | light <item> snap|default";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
   if ((t.size() == 2 || t.size() == 3) && t[1] == "list") return SavedScenesReply(t.size() == 3 ? t[2] : std::string(kAllProjects));
   if (t.size() == 4 && t[1] == "project") {
@@ -2616,10 +2633,12 @@ std::string FilmCommand(const Tokens& t) {
     std::string words;
     for (size_t i = 3; i < t.size(); ++i) words += (i > 3 ? " " : "") + t[i];
     if (!director::PlayScene(static_cast<int>(number), words, &error)) return protocol::Error(error);
-  } else if (verb == "light" && (t.size() == 3 || t.size() == 6) && t[2] == "add") {
+  } else if (verb == "light" && t.size() >= 3 && t.size() <= 7 && t[2] == "add") {
     float place[3] = {};
-    if (t.size() == 6 && !ParseFloats(t, 3, place, 3)) return protocol::Error(usage);
-    if (director::AddLight(t.size() == 6 ? place : nullptr, &error) == 0) return protocol::Error(error);
+    LightPreset preset = LightPreset::None;
+    const size_t placed = t.size() - (LightPresetFromWord(t.back(), &preset) ? 1 : 0);
+    if ((placed != 3 && placed != 6) || (placed == 6 && !ParseFloats(t, 3, place, 3))) return protocol::Error(usage);
+    if (director::AddLight(placed == 6 ? place : nullptr, preset, &error) == 0) return protocol::Error(error);
   } else if (verb == "light" && t.size() >= 4 && protocol::ParseU64(t[2], &number)) {
     if (!director::SetLight(static_cast<int>(number), t[3], std::vector<std::string>(t.begin() + 4, t.end()), &error)) {
       return protocol::Error(error);

@@ -52,7 +52,7 @@ It is for story mode only and does nothing online. No game files are included, a
 - Actors with their own clothes, faces, poses, props, walks and animations
 - Cars, boats, planes and helicopters that follow a path you draw
 - Record yourself playing and use it as a take
-- Lights, weather, time of day, speed ramps, colour and depth of field
+- The six lights of the game's photo mode, weather, time of day, speed ramps, colour and depth of field
 - Film burns, light leaks, dust, old tape, glitches, ink and paper over the picture, each on a row of the timeline
 - Stills, video with sound and a render queue
 - Saved scenes sorted into projects, with a picture of each
@@ -146,6 +146,7 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `Ctrl+Space` | Preview between selected camera keys or the current segment |
 | `N` or `Space` | Play and pause the timeline (or start/stop a phone take) |
 | `V` | Look through the active camera |
+| `X` | On the Light page: move the light with the flying controls, or the camera again |
 | `M` / `Alt+M` | Add or remove a marker |
 | `Ctrl+Left` / `Ctrl+Right` | Jump to the previous or next marker |
 | `Shift+Left` / `Shift+Right` | Step one second |
@@ -225,6 +226,8 @@ In the zip download, read `program` where it says `build`. `build`, `test`, `pac
 | `gta6d cmd still export layers=depth,green,matte,clean [depth-far=50] [who=3,7] [path]` | Take a still with files of its own for the depth (white at `depth-far` metres), a green screen, a matte and a clean plate. `layers=all` is all four, and `who` names the actors and vehicles cut out (everyone without it) |
 | `gta6d cmd overlay`, `overlay kinds`, `overlay add <kind or look> [<first frame> [<frames>]]`, `overlay set <item> amount 60`, `overlay remove <item>` | List the film's overlays or the kinds there are, add one, change it, or take it out. `overlay key`, `unkey` and `shuffle` too |
 | `gta6d cmd film bokeh [radius highlights blades]` | Check the live depth status or set radius (0–24, 0 disables), highlights (0–1) and blades (0 for round or 3–9) |
+| `gta6d cmd film light add [x y z] [stage\|reflector\|flash\|ring\|softbox\|bulb]` | Add a light: one of the six, or a plain point light |
+| `gta6d cmd film light <item> preset\|intensity\|range\|hue\|saturation\|inner\|outer\|rotate\|size <value>` | Set a row of the Light page. `snap` puts the light at the camera, `default` restores its preset |
 | `gta6d cmd limbs [actor]` | List the limbs that go through something at the playhead: which, into what, and how many centimetres |
 | `gta6d cmd film fit <actor> [limb]` | Fit an actor to what it sits or leans on, or bring one limb out (`right shin`), as one undo step |
 | `gta6d cmd game key W 1500` | Hold a game key for a duration (milliseconds) |
@@ -283,7 +286,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - An MP4 can be up to 4096 x 2304. Larger pictures have to be PNG.
 - The default keys are for a QWERTY keyboard. On others you may want to change a few in Settings > Keys.
 - Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
-- Film lights cast no shadows. They stay where you put them or follow the camera.
+- The game has five of its photo mode's lights at once. A sixth one in a film shines every way and casts no shadow.
 - Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
 - A still's depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, and their edges are sharp even where the lens blurs.
 - The free camera passes through walls, and the world can't run faster than normal speed.

@@ -66,6 +66,7 @@
 #include "core/layer_people.h"
 #include "core/lens.h"
 #include "core/light_place.h"
+#include "core/light_preset.h"
 #include "core/lock_within.h"
 #include "core/look_track.h"
 #include "core/model_key.h"
@@ -127,8 +128,8 @@
 #include "plugin/heat.h"
 #include "plugin/interface_layer.h"
 #include "plugin/keys.h"
-#include "plugin/log.h"
 #include "plugin/light_hands.h"
+#include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/mod_shop.h"
 #include "plugin/scene_props.h"
@@ -17002,18 +17003,32 @@ bool RemoveOverlay(int item, std::string* error) {
   return false;
 }
 
-int AddLight(const float* place, std::string* error) {
+std::vector<Item> FilmLights() {
+  FilmLock lock(g_mutex);
+  std::vector<Item> out;
+  if (!g_doc) return out;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind == ItemKind::Light && item.light == LightKind::Own) out.push_back(item);
+  }
+  return out;
+}
+
+int AddLight(const float* place, LightPreset preset, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
-  float at[3];
-  if (place) {
+  float at[3], yaw = 0, pitch = 0;
+  CameraView view;
+  const bool camera = g_host.View(&view);
+  if (!place && !camera) {
+    *error = "no camera to put it in front of: give a place, or turn the free camera on";
+    return 0;
+  }
+  if (preset != LightPreset::None && !place) {
+    NewPresetPlace(view, at, &yaw, &pitch);
+  } else if (place) {
     std::memcpy(at, place, sizeof(at));
+    if (camera) yaw = view.yaw, pitch = view.pitch;
   } else {
-    CameraView view;
-    if (!g_host.View(&view)) {
-      *error = "no camera to put it in front of: give a place, or turn the free camera on";
-      return 0;
-    }
     NewLightPlace(view, at);
   }
   int number = 1;
@@ -17029,6 +17044,10 @@ int AddLight(const float* place, std::string* error) {
     item->light = LightKind::Own;
     std::memcpy(item->position, at, sizeof(at));
     item->detail = LightKindTitle(LightKind::Own);
+    if (preset != LightPreset::None) {
+      TakePreset(item, preset);
+      PutLight(item, at, yaw, pitch, {});
+    }
   }
   g_doc->EndGesture();
   return id;
@@ -17071,7 +17090,7 @@ bool SetLightAim(const Item& light, const std::string& what, const std::vector<s
   if (what == "shape" && values.size() == 1) {
     const LightShape shape = values[0] == "spot" ? LightShape::Spot : values[0] == "softbox" ? LightShape::Soft : LightShape::Point;
     if (shape == LightShape::Point && values[0] != "point") return false;
-    if (Item* edit = g_doc->EditItem(id, "Light shape")) edit->light_shape = shape;
+    if (Item* edit = g_doc->EditItem(id, "Light shape")) TakeShape(edit, shape);
     return true;
   }
   if (what == "aim" && numbers && values.size() == 1) {
@@ -17108,6 +17127,75 @@ bool SetLightAim(const Item& light, const std::string& what, const std::vector<s
     return true;
   }
   return false;
+}
+
+// The rows of the Light page by their names there. As SetLightAim, `light` being the film's own item: gone after an edit.
+bool SetLightRow(const Item& light, const std::string& what, const std::vector<std::string>& values, std::string* error) {
+  const int id = light.id;
+  if (what == "snap" && values.empty()) {
+    CameraView view;
+    if (!g_host.View(&view)) {
+      *error = "no camera to snap to: turn the free camera on";
+      return false;
+    }
+    const SubjectPlan plan = light.light_follow ? PlanOf(g_doc->shot(), light.light_follow, RigSourceLocked(g_doc->film().fps)) : SubjectPlan{};
+    const SubjectAt with = plan ? plan(g_doc->scene_time()) : SubjectAt{};
+    if (Item* edit = g_doc->EditItem(id, "Snap light to camera")) {
+      edit->light_target = 0;
+      PutLight(edit, view.position, view.yaw, view.pitch, with);
+    }
+    return true;
+  }
+  if (what == "default" && values.empty()) {
+    if (light.light_preset == LightPreset::None) {
+      *error = "a light without a preset has no default: give it one first";
+      return false;
+    }
+    if (Item* edit = g_doc->EditItem(id, "Restore default")) RestorePreset(edit);
+    return true;
+  }
+  if (values.size() != 1) return false;
+  if (LightPreset preset = LightPreset::None; what == "preset" && LightPresetFromWord(values[0], &preset)) {
+    if (Item* edit = g_doc->EditItem(id, "Light preset")) TakePreset(edit, preset);
+    return true;
+  }
+  char* end = nullptr;
+  const float v = std::strtof(values[0].c_str(), &end);
+  if (end == values[0].c_str() || *end != 0 || !std::isfinite(v)) return false;
+  const auto within = [v](float least, float most) { return v >= least && v <= most; };
+  const char* undo = nullptr;
+  Item to = light;
+  if (what == "intensity" && within(0, 100)) {
+    undo = "Light intensity";
+    to.light_bright = v / 100.0f;
+  } else if (what == "range" && within(0, 100)) {
+    undo = "Light range";
+    to.light_reach = RangeMetres(light, v / 100.0f);
+  } else if ((what == "hue" && within(0, 360)) || (what == "saturation" && within(0, 100))) {
+    undo = "Light colour";
+    const HueSat now = LightHueSat(light, light.light_colour);
+    to.light_colour = ChooseHueSat(&to, light.light_colour, what == "hue" ? v : now.hue, what == "hue" ? now.saturation : v / 100.0f);
+  } else if ((what == "inner" && within(kInnerLeast, OuterAngleMost(light))) || (what == "outer" && within(kConeLeast, OuterAngleMost(light)))) {
+    if (!HasBeam(light)) {
+      *error = std::string("a ") + LightKindTitle(light) + " has no beam angles";
+      return false;
+    }
+    undo = what == "inner" ? "Inner beam angle" : "Outer beam angle";
+    if (what == "inner") SetInnerAngle(&to, v);
+    else SetOuterAngle(&to, v);
+  } else if ((what == "rotate" && within(-180, 180)) || (what == "size" && within(kSheetLeast, kSheetMost))) {
+    if (!HasSheet(light)) {
+      *error = std::string("a ") + LightKindTitle(light) + " has no size and is not rotated";
+      return false;
+    }
+    undo = what == "rotate" ? "Rotate light" : "Light size";
+    if (what == "rotate") to.light_roll = v;
+    else SetSheetSize(&to, v);
+  } else {
+    return false;
+  }
+  if (Item* edit = g_doc->EditItem(id, undo)) *edit = to;
+  return true;
 }
 
 }  // namespace
@@ -17149,7 +17237,7 @@ bool SetLight(int item_id, const std::string& what, const std::vector<std::strin
     if (Item* edit = g_doc->EditItem(item_id, "Move light")) MoveLight(edit, v, with);
     return true;
   }
-  if (SetLightAim(*light, what, values, error)) return true;
+  if (SetLightAim(*light, what, values, error) || (error->empty() && SetLightRow(*light, what, values, error))) return true;
   if (!error->empty()) return false;
   uint32_t colour = 0;
   if (what == "colour" && values.size() == 1 && LightColourFromText(values[0], &colour)) {
@@ -17199,7 +17287,9 @@ bool SetLight(int item_id, const std::string& what, const std::vector<std::strin
   *error = "a light takes: on | off | move <x> <y> <z> | colour <name or RRGGBB> | bright <0..100> | reach <" +
            std::to_string(static_cast<int>(kLightReachLeast)) + ".." + std::to_string(static_cast<int>(kLightReachMost)) +
            " m> | key bright|reach|colour <frame> [<value>] | follow none|<item> [turn|still] | shape point|spot|softbox | "
-           "aim <item>|<turn> <tilt> | cone <degrees> | edge <0..100> | size <width> <height> | shadows on|off | remove";
+           "aim <item>|<turn> <tilt> | cone <degrees> | edge <0..100> | size <width> <height> | shadows on|off | remove | "
+           "preset stage|reflector|flash|ring|softbox|bulb | intensity <0..100> | range <0..100> | hue <0..360> | saturation <0..100> | "
+           "inner <degrees> | outer <degrees> | rotate <degrees> | size <metres> | snap | default";
   return false;
 }
 

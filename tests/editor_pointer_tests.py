@@ -1615,6 +1615,13 @@ def test_a_light_flown() -> None:
           and restored.get("undo") == "Restore default")
     old = run("wait", "lighting-old")
     check("a light without a preset has no default", named(old, "light:snap")[2] > 0 and named(old, "light:restore")[2] == 0)
+    # The search knows the photo mode's words.
+    search = lambda words: run(f"ctrl on; key k; key k up; ctrl off; wait; type {words}; wait; enter; enter up; wait; wait", "lighting-stage")
+    check("snap to camera", search("snap to camera").get("undo") == "Snap light to camera")
+    check("ring light", [light.get("preset") for light in lights(search("ring light"))] == ["stage", "ring"])
+    for words in ("lighting", "beam angle", "intensity", "saturation"):
+        found = run(f"run page-camera; wait; ctrl on; key k; key k up; ctrl off; wait; type {words}; wait; enter; enter up; wait; wait", "lighting-stage")
+        check(words, named(found, "light:preset")[2] > 0)
 
 
 def test_lights_with_a_shape() -> None:

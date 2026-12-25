@@ -21,7 +21,19 @@ constexpr char kFlight[] = "fly-light";   // the gesture: one flight is one step
 
 }  // namespace
 
+// What there is to a light by the names it goes by in the photo mode, for the search of actions as well.
 void DirectorUi::LightActions(const std::function<void(const char*, const char*, const char*, std::function<void()>)>& add) {
+  for (int i = 0; i < kLightPresets; ++i) {
+    const LightPresetInfo& info = LightPresetAt(i);
+    add((std::string("add-light-") + info.word).c_str(), (std::string("Add a light: ") + info.name).c_str(), "Light", [this, preset = info.preset] {
+      if (host_->MakesLights()) AddOwnLight(preset);
+      else StartPickingLight();
+    });
+  }
+  add("lighting", "Lighting: preset, intensity, beam angle, size, range, hue, saturation", "Light", [this] {
+    page_ = Page::Light;
+    panels_.right = true;
+  });
   add("light-camera", "Move the light, or the camera", "Light", [this] { SwitchLightOrCamera(); });
   add("light-snap", "Snap the light to the camera", "Light", [this] { SnapLightToCamera(); });
   add("light-restore", "Restore default: the light as its preset begins", "Light", [this] { RestoreLight(); });
