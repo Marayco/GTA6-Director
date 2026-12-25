@@ -339,8 +339,12 @@ void DirectorUi::DrawOutliner() {
   const int fps = std::max(1, doc_->film().fps);
   // Cameras.
   if (SectionHeader("Cameras", true, "Choose camera type")) ImGui::OpenPopup("##camera-types");
-  if (ImGui::BeginPopup("##camera-types")) {
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(14), px(8)));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(8), px(8)));
+  ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+  const bool types_shown = ImGui::BeginPopup("##camera-types");
+  ImGui::PopStyleVar(2);
+  if (types_shown) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
     ImGui::PushFont(fonts_.body);
     const char* types[] = {"Standard", "Handheld", "Phone (vertical)", "Phone (horizontal)", "Vertical (clean)"};
     const char* hints[] = {"Keyframed 16:9", "Keyframed + shake", "9:16 + phone UI", "16:9 + phone UI", "Keyframed 9:16"};
@@ -702,7 +706,12 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
   // it is wide; narrower, every tab shrinks alike (TabCells, core/ui_layout.h). No word
   // touches the edge of the box around it.
   float words[kTabs] = {};
-  for (int i = 0; i < kTabs; ++i) words[i] = TextWidth(fonts_.body, tabs[i].label);
+  ImFont* font = fonts_.body;
+  for (int i = 0; i < kTabs; ++i) words[i] = TextWidth(font, tabs[i].label);
+  if (CellsNeed(words, kTabs, px(kCellRoomLeast)) > width) {   // a small window: the smaller letters, whole words
+    font = fonts_.caption;
+    for (int i = 0; i < kTabs; ++i) words[i] = TextWidth(font, tabs[i].label);
+  }
   const std::vector<float> cells = TabCells(words, kTabs, width, px(kCellRoomMost), px(kCellRoomLeast));
   ImDrawList* list = ImGui::GetWindowDrawList();
   Recessed(list, pos, ImVec2(pos.x + width, pos.y + height), px(7), color::kInset);
@@ -755,8 +764,7 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
     // them out of the box.
     const float room = std::max(0.0f, cell - inset * 2);
     const float shown = std::min(words[i], room);
-    DrawTextFit(list, fonts_.body,
-                ImVec2(std::round(lefts[i] + (cell - shown) * 0.5f), pos.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
+    DrawTextFit(list, font, ImVec2(std::round(lefts[i] + (cell - shown) * 0.5f), pos.y + std::round((height - font->FontSize) * 0.5f)),
                 room, colour, tabs[i].label);
   }
   return height;

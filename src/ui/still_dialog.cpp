@@ -70,7 +70,8 @@ void DirectorUi::DrawStillDialog() {
   const Item* camera = Camera();
   const bool portrait = camera && camera->phone_portrait;
   const bool single = portrait && camera->phone_overlay;
-  const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, in_->width));
+  // The picture's own width, which the interface's is not in a window of another shape.
+  const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, std::round(in_->height * in_->picture_aspect)));
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   const int rows = still.finer ? 6 : 5;
   const float strip = px(46);

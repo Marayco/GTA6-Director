@@ -2391,7 +2391,10 @@ void DirectorUi::Tooltip(const std::string& text, const std::string& shortcut) {
   if (GImGui->HoveredIdTimer < 0.45f) return;   // not while the pointer is just passing
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(10), px(7)));
   ImGui::BeginTooltip();
+  // A long one is folded into lines a person can read, rather than one across the whole window.
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + px(400));
   ImGui::TextUnformatted(text.c_str());
+  ImGui::PopTextWrapPos();
   if (!shortcut.empty()) {
     ImGui::SameLine(0, px(10));
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -3679,8 +3682,10 @@ void DirectorUi::DrawStatus() {
   std::snprintf(text, sizeof(text), "%d fps", doc_->film().fps);
   right = readout(right - px(10), text, color::kTextFaint) - px(11);
   EtchV(list, right, bar.y + px(6), bar.bottom() - px(5));
-  // The picture's size, which is the window's: its sides and corners change it.
-  std::snprintf(text, sizeof(text), "%d \xC3\x97 %d", static_cast<int>(in_->width), static_cast<int>(in_->height));
+  // The picture's size, which is the window's: its sides and corners change it. The interface is laid out on a wider or
+  // narrower sheet than the picture when the window has another shape, so its own width is not the picture's.
+  std::snprintf(text, sizeof(text), "%d \xC3\x97 %d", static_cast<int>(std::lround(in_->height * in_->picture_aspect)),
+                static_cast<int>(in_->height));
   right = readout(right - px(10), text, color::kTextFaint) - px(11);
   ImGui::SetCursorScreenPos(ImVec2(right + px(11), bar.y));
   ImGui::Dummy(ImVec2(TextWidth(fonts_.caption, text), bar.h));

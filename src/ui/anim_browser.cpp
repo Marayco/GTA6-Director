@@ -365,7 +365,7 @@ void DirectorUi::DrawAnimBrowser() {
     Recessed(list, min, max, px(6), active || ImGui::IsMouseHoveringRect(min, max) ? color::kInsetHover : color::kInset);
     if (active) FocusRim(list, min, max, px(6));
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + height * 0.5f), px(14), color::kTextDim);
-    if (anim_filter_.empty() && !active) {
+    if (anim_filter_.empty()) {   // the keyboard is in here as it opens: the words stay until something is typed
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(min.x + px(30), min.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
                     color::kTextFaint,
                     anims_.scenes ? "Search: dance, sofa, cellphone\xE2\x80\xA6" : "Search: reload, idle, vault, HK433\xE2\x80\xA6");

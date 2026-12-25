@@ -151,7 +151,7 @@ void DirectorUi::DrawShopList(const Item& item, const ShopSlot& slot, ImVec2 box
     Recessed(list, min, max, px(6), active || ImGui::IsMouseHoveringRect(min, max) ? color::kInsetHover : color::kInset);
     if (active) FocusRim(list, min, max, px(6));
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(15), min.y + height * 0.5f), px(13), color::kTextDim);
-    if (shop_search_.empty() && !active) {
+    if (shop_search_.empty()) {
       const std::string hint = std::string("Search ") + std::to_string(slot.parts.size()) + (colours ? " paints: red, pearl\xE2\x80\xA6" : " parts");
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(min.x + px(28), min.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
                     color::kTextFaint, hint.c_str());

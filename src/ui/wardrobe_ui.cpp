@@ -731,7 +731,7 @@ void DirectorUi::DrawWardrobe() {
     Recessed(list, min, max, px(6), active || ImGui::IsMouseHoveringRect(min, max) ? color::kInsetHover : color::kInset);
     if (active) FocusRim(list, min, max, px(6));
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + height * 0.5f), px(14), color::kTextDim);
-    if (wardrobe_search_.empty() && !active) {
+    if (wardrobe_search_.empty()) {
       DrawTextFit(list, fonts_.body, ImVec2(min.x + px(30), min.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
                   max.x - min.x - px(38), color::kTextFaint,
                   wardrobe_view_ == WardrobeView::Person ? "Search: hiphop, corporate, Lucia\xE2\x80\xA6"

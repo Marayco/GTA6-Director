@@ -235,7 +235,7 @@ void DirectorUi::DrawKeysPage(const Rect& area) {
     Recessed(list, min, max, px(6), active || ImGui::IsMouseHoveringRect(min, max) ? color::kInsetHover : color::kInset);
     if (active) FocusRim(list, min, max, px(6));
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + height * 0.5f), px(14), color::kTextDim);
-    if (keys_filter_[0] == 0 && !active) {
+    if (keys_filter_[0] == 0) {
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(min.x + px(30), min.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
                     color::kTextFaint, "Search: fly, play, save, F3\xE2\x80\xA6");
     }
