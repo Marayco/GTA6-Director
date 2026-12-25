@@ -9,6 +9,7 @@
 #include <string>
 
 #include "core/over_rows.h"
+#include "core/still_settings.h"
 
 namespace gta6d {
 
@@ -260,6 +261,10 @@ bool FitsH264(uint32_t width, uint32_t height) {
   return static_cast<uint64_t>((width + 15) / 16) * ((height + 15) / 16) <= 36864;
 }
 
+int VideoSamples(const ExportSettings& settings) {
+  return std::clamp(settings.samples, Separate(settings) ? kLeastLayerSamples : 1, kMostVideoSamples);
+}
+
 ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& source) {
   ExportPlan plan;
   // Keep shared export preferences unchanged when switching cameras.
@@ -346,9 +351,19 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045});
   // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
   if (Sampled(settings)) {
-    const int samples = std::clamp(settings.samples, 1, kMostVideoSamples);
-    each = kOpeningFrames / rate * 1.15 + samples * (kSampleFrames / rate * 1.15 + 0.05) + 0.08;
+    const auto made_of = [&](int samples, double read) {
+      return kOpeningFrames / rate * 1.15 + samples * (kSampleFrames / rate * 1.15 + read) + 0.08;
+    };
+    const int samples = VideoSamples(settings);
+    each = made_of(samples, 0.05);
+    if (Separate(settings)) {
+      // Some of the frames' depth is read too, and what is made of them. Then the film once more, without its people.
+      const double depths = kLeastLayerSamples * 0.05 + 0.15;
+      each += depths;
+      if (settings.layers.Hides()) each += made_of(settings.layers.Plate() ? samples : kLeastLayerSamples, settings.layers.Plate() ? 0.05 : 0.0) + depths;
+    }
   }
+  if (Separate(settings)) plan.layers = LayersWords(settings.layers);
   plan.estimate = plan.frames * each + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
   plan.ok = true;
   return plan;
@@ -374,9 +389,8 @@ std::string ExportSummary(const ExportPlan& plan) {
     std::snprintf(text, sizeof(text), "%u x %u", plan.width, plan.height);
     size = text;
   }
-  std::snprintf(text, sizeof(text), ", %d fps, %.1f s, %d frames: about %s to make", plan.fps, plan.seconds, plan.frames,
-                Duration(plan.estimate).c_str());
-  return size + text;
+  std::snprintf(text, sizeof(text), ", %d fps, %.1f s, %d frames", plan.fps, plan.seconds, plan.frames);
+  return size + text + (plan.layers.empty() ? "" : ", with " + plan.layers) + ": about " + Duration(plan.estimate) + " to make";
 }
 
 bool ApplyExportOption(std::string_view key, std::string_view value, ExportSettings* settings, std::string* error) {
@@ -478,9 +492,25 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     else return wrong("on or off");
     return true;
   }
-  if (key == "layers" || key == "depth" || key == "matte" || key == "clean") return wrong("only a still has layers (still export layers=...)");
+  if (key == "layers") {
+    LayerChoice layers = settings->layers;
+    if (!ParseLayers(value, &layers)) return wrong("none, all, or some of depth,green,matte,clean");
+    settings->separate = layers.Any();
+    if (settings->separate) settings->layers = std::move(layers);   // without them those chosen are kept for the next time
+    return true;
+  }
+  if (key == "depth-far") {
+    if (!ParseInt(value, &number) || number < kLeastDepthFar || number > kMostDepthFar) return wrong("1 to 10000 metres");
+    settings->layers.far_metres = static_cast<float>(number);
+    return true;
+  }
+  if (key == "who") {
+    if (!ParseLayerWho(value, &settings->layers)) return wrong("all, or people and vehicles by their numbers, as 3,7");
+    return true;
+  }
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio)";
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, blur, audio, "
+           "layers, depth-far, who)";
   return false;
 }
 
@@ -501,6 +531,9 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("audio", json::Value::Bool(settings.game_audio));
   value.Set("samples", json::Value::Number(settings.samples));
   value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
+  value.Set("separate", json::Value::Bool(settings.separate));
+  value.Set("layers", json::Value::String(LayersText(settings.layers)));
+  value.Set("depth-far", json::Value::Number(settings.layers.far_metres));
   return value;
 }
 
@@ -508,8 +541,17 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
   if (!value.is_object()) return;
   std::string ignored;
   for (const auto& [key, member] : value.members()) {
-    if (key == "preset") continue;
+    if (key == "preset" || key == "who") continue;   // whom they cut out is a film's, not the person's for the next one
     if (key == "folder" && member.is_string()) { settings->folder = member.as_string(); continue; }
+    if (key == "separate") {
+      if (member.is_bool()) settings->separate = member.as_bool();
+      continue;
+    }
+    if (key == "layers") {   // which, whether they are made or not
+      LayerChoice layers = settings->layers;
+      if (member.is_string() && ParseLayers(member.as_string(), &layers) && layers.Any()) settings->layers = std::move(layers);
+      continue;
+    }
     if (key == "width" && member.is_number()) {
       const double w = member.as_number();
       if (w >= 0 && w <= 7680) settings->width = static_cast<int>(w);
@@ -651,7 +693,11 @@ std::string SavedWhere(const std::string& path, const std::string& folder, const
     while (!text.empty() && text.back() == '\\') text.pop_back();
     return text;
   };
-  if (!folder.empty() && same(parent) == same(folder)) return "in " + shown;
+  const std::string in = same(parent), own = same(folder);
+  if (!own.empty() && in == own) return "in " + shown;
+  if (!own.empty() && in.size() > own.size() && in[own.size()] == '\\' && in.compare(0, own.size(), own) == 0) {
+    return "in " + shown + parent.substr(own.size());
+  }
   return "in " + parent;
 }
 

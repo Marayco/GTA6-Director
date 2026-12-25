@@ -10,6 +10,7 @@
 #include "core/file_names.h"
 #include "core/joined_video.h"
 #include "core/json.h"
+#include "core/video_layers.h"
 
 namespace gta6d {
 namespace {
@@ -73,11 +74,17 @@ const char* RenderStateName(RenderState state) {
 
 bool SamePath(std::string_view a, std::string_view b) { return Folded(a) == Folded(b); }
 
-std::string RenderTarget(const RenderJob& job) {
+std::string RenderPlace(const RenderJob& job) {
   std::string folder = job.settings.folder;
   while (!folder.empty() && (folder.back() == '\\' || folder.back() == '/')) folder.pop_back();
-  return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
+  return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 && !Separate(job.settings) ? ".mp4" : "");
 }
+
+std::string RenderTarget(const RenderJob& job, const std::string& place) {
+  if (!Separate(job.settings)) return place;
+  return place + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
+}
+std::string RenderTarget(const RenderJob& job) { return RenderTarget(job, RenderPlace(job)); }
 
 std::string WithoutEndSlashes(std::string path) {
   while (path.size() > 1 && (path.back() == '\\' || path.back() == '/') && path[path.size() - 2] != ':') path.pop_back();
@@ -142,9 +149,9 @@ int RenderQueue::Add(RenderJob job, bool* again) {
   // Another scene's video keeps its name; the one being made now of this very scene gives way to the new one's.
   const std::string wanted = job.name;
   const auto taken = [&] {
-    const std::string target = RenderTarget(job);
+    const std::string place = RenderPlace(job);
     return std::any_of(jobs_.begin(), jobs_.end(), [&](const RenderJob& one) {
-      return &one != before && !SameScene(one, job) && SamePath(RenderTarget(one), target);
+      return &one != before && !SameScene(one, job) && SamePath(RenderPlace(one), place);
     });
   };
   for (int n = 2; taken(); ++n) job.name = wanted + " " + std::to_string(n);
@@ -306,6 +313,11 @@ std::string RenderQueue::Text() const {
     if (job.seconds > 0) one.Set("seconds", Value::Number(job.seconds));
     if (job.crossfade > 0) one.Set("crossfade", Value::Number(job.crossfade));
     one.Set("export", ExportSettingsValue(job.settings));
+    if (!job.settings.layers.who.empty()) {   // items of this film, which the person's own settings do not keep
+      Value who = Value::Array();
+      for (const int id : job.settings.layers.who) who.Push(Value::Number(id));
+      one.Set("cut_out", std::move(who));
+    }
     jobs.Push(std::move(one));
   }
   root.Set("jobs", std::move(jobs));
@@ -341,6 +353,11 @@ bool RenderQueue::Read(std::string_view text, std::string* error) {
     job.seconds = NumberOf(one, "seconds");
     job.crossfade = CrossfadeSeconds(NumberOf(one, "crossfade"));
     if (const Value* settings = one.Find("export")) ReadExportSettings(*settings, &job.settings);
+    if (const Value* who = one.Find("cut_out"); who && who->is_array()) {
+      for (const Value& id : who->items()) {
+        if (id.as_int() > 0) job.settings.layers.who.push_back(id.as_int());
+      }
+    }
     const std::string state = TextOf(one, "state");
     if (state == "done") job.state = RenderState::Done;
     else if (state == "failed") job.state = RenderState::Failed;
@@ -373,8 +390,37 @@ std::string RenderQueueSummary(const RenderQueue& queue) {
   return out;
 }
 
+namespace {
+
+// Whether a folder is what an earlier render of this name made, and may make way: one of the person's own stays.
+bool ARender(const std::filesystem::path& folder, const std::string& name) {
+  std::error_code code;
+  if (!std::filesystem::is_directory(folder, code)) return false;
+  for (const std::string& one : {name + ".mp4", name, name + " 000001.png", std::string("frame 000001.png"), std::string("timing.json")}) {
+    if (std::filesystem::exists(folder / std::filesystem::u8path(one), code)) return true;
+  }
+  return std::filesystem::is_empty(folder, code);
+}
+
+// The person's own things out of the folder that was put aside, back into the one in its place: a project beside the
+// layers it is made of. What cannot go back stays where it is.
+void GiveBack(const std::filesystem::path& aside, const std::filesystem::path& to, const std::string& name) {
+  namespace fs = std::filesystem;
+  std::error_code code;
+  std::vector<fs::path> theirs;
+  for (fs::directory_iterator at(aside, code), end; !code && at != end; at.increment(code)) {
+    if (!MadeWith(name, at->path().filename().u8string())) theirs.push_back(at->path());
+  }
+  for (const fs::path& one : theirs) {
+    std::error_code moved;
+    if (!fs::exists(to / one.filename(), moved)) fs::rename(one, to / one.filename(), moved);
+  }
+}
+
+}  // namespace
+
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error, double patience) {
+                 std::string* error, double patience, std::string* before) {
   namespace fs = std::filesystem;
   std::error_code code;
   const fs::path from = fs::u8path(made);
@@ -389,13 +435,17 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
   const std::string name = folder ? to.filename().u8string() : stem, tail = folder ? std::string() : extension;
   fs::path aside;
   if (fs::exists(to, code)) {
-    const fs::path earlier = to.parent_path() / "Earlier versions";
-    fs::create_directories(earlier, code);
-    fs::path kept = earlier / fs::u8path(name + " " + stamp + tail);
-    for (int n = 2; fs::exists(kept, code) && n < 100; ++n) kept = earlier / fs::u8path(name + " " + stamp + " " + std::to_string(n) + tail);
-    code.clear();
-    fs::rename(to, kept, code);
-    if (!code) aside = kept;
+    if (folder && !ARender(to, name)) {
+      code = std::make_error_code(std::errc::file_exists);
+    } else {
+      const fs::path earlier = to.parent_path() / "Earlier versions";
+      fs::create_directories(earlier, code);
+      fs::path kept = earlier / fs::u8path(name + " " + stamp + tail);
+      for (int n = 2; fs::exists(kept, code) && n < 100; ++n) kept = earlier / fs::u8path(name + " " + stamp + " " + std::to_string(n) + tail);
+      code.clear();
+      fs::rename(to, kept, code);
+      if (!code) aside = kept;
+    }
     for (int n = 2; code && fs::exists(to) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
   }
   using Clock = std::chrono::steady_clock;
@@ -413,6 +463,10 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
     return true;
   }
   *placed = to.u8string();
+  if (!aside.empty()) {
+    if (folder) GiveBack(aside, to, name);
+    if (before) *before = aside.u8string();
+  }
   return true;
 }
 

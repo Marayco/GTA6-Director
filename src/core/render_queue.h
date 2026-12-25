@@ -42,9 +42,13 @@ struct OneVideo {
   std::string name;         // what it is called, without an extension; empty: after the scenes it has (OneVideoName)
 };
 
-// Where a job's video goes: "<folder>\<name>.mp4", or a folder of that name for frames. No time in it: a scene made
-// again takes the place of the one before in whatever uses it (PutRendered keeps the older one beside it).
+// Where what a job makes goes: "<folder>\<name>.mp4", or a folder of that name for frames, and for a video with its
+// layers. No time in it: a scene made again takes the place of the one before in whatever uses it (PutRendered keeps the
+// older one beside it).
+std::string RenderPlace(const RenderJob& job);
+// And the video itself: with layers "<folder>\<name>\<name>.mp4". `place`: where what was made is, if not there.
 std::string RenderTarget(const RenderJob& job);
+std::string RenderTarget(const RenderJob& job, const std::string& place);
 // The name a video has while it is made, beside its own: "<name> (being made).mp4". It gets its own once it is whole
 // (PutRendered), so nothing that has the video's name is ever half of one. `folder`: frames in a folder of that name.
 std::string BeingMadePath(const std::string& target, bool folder);
@@ -120,11 +124,13 @@ std::string RenderQueueSummary(const RenderQueue& queue);
 
 // A finished video from where it was written to where it belongs. One that is there already is not lost: it goes to
 // "Earlier versions" beside it, with `stamp` ("2026-12-22 21-55-10") after its name. When it cannot be moved (another
-// program has it open) the new one gets a number instead. `placed` is where it is now.
+// program has it open), or is a folder no render made, the new one gets a number instead. `placed` is where it is now.
 // The new one may be held for a moment by whatever looks at new files (a virus scan, the search index, a sync client):
 // it is tried for `patience` seconds. Still held then, it stays where it was written, `placed` says so and `error` why.
 // False only when there is no finished video.
+// Out of a folder that makes way what the person put into it comes into the new one: a project made of the layers beside
+// them. `before`: where the one before is now, if there was one.
 bool PutRendered(const std::string& made, const std::string& target, const std::string& stamp, std::string* placed,
-                 std::string* error, double patience = 10.0);
+                 std::string* error, double patience = 10.0, std::string* before = nullptr);
 
 }  // namespace gta6d

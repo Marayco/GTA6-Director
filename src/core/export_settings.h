@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "core/layers.h"
 
 namespace gta6d {
 
@@ -26,6 +27,12 @@ enum class ExportFormat {
 };
 enum class ExportQuality { Good, High, Best };
 enum class ExportPreset { Quick, Best, Editing };
+
+inline LayerChoice EveryLayer() {
+  LayerChoice all;
+  for (const Layer layer : kLayers) all.Set(layer, true);
+  return all;
+}
 
 struct ExportSettings {
   ExportRange range = ExportRange::CameraKeys;
@@ -46,15 +53,20 @@ struct ExportSettings {
   // a film camera's 180 degrees, 1: all of it), which is motion blur.
   int samples = 1;
   float shutter = 0.0f;
+  bool separate = false;        // its layers are files of their own, in one folder with it (core/video_layers.h), with any preset
+  LayerChoice layers = EveryLayer();   // which of them, while `separate`
 
   bool operator==(const ExportSettings& other) const {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
-           shutter == other.shutter;
+           shutter == other.shutter && separate == other.separate && layers == other.layers;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
+
+// Whether layers are made with it at all.
+inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any(); }
 
 // The choices a dialog offers, best first where it matters.
 inline constexpr int kExportRates[] = {24, 25, 30, 50, 60};
@@ -96,7 +108,9 @@ inline constexpr int kOpeningFrames = 4;
 inline float ShutterOfDegrees(int degrees) { return static_cast<float>(degrees < 0 ? 0 : degrees > 360 ? 360 : degrees) / 360.0f; }
 inline int DegreesOfShutter(float shutter) { return static_cast<int>(shutter * 360.0f + 0.5f); }
 // Whether the frames are made of several: a sample of one with no shutter is the game's frame as it is.
-inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f; }
+inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f || Separate(s); }
+// The game's frames in each of the video's: with layers no fewer than their edges are made of, so that the two are one.
+int VideoSamples(const ExportSettings& settings);
 
 // A preset sets the file, its quality, how long each frame settles and the interface; the stretch,
 // the rate and the size stay the person's.
@@ -136,6 +150,7 @@ struct ExportPlan {
   uint32_t height = 0;
   double seconds = 0;      // the video's length
   double estimate = 0;     // seconds it should take to make
+  std::string layers;      // the files beside it: "depth and matte"; empty without
 };
 ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source);
 
@@ -157,6 +172,7 @@ std::string ExportSummary(const ExportPlan& plan);
 // fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
 // interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>,
 // blur=off|<degrees of a film camera's shutter, 0-360>,
+// layers=none|all|<some of depth,green,matte,clean> (none: `separate` off), depth-far=<metres>, who=all|<items>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.
 bool ApplyExportOption(std::string_view key, std::string_view value, ExportSettings* settings, std::string* error);
@@ -200,7 +216,7 @@ void NarrowRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t 
 
 // Where a saved file or folder of frames went, for its note: "in <shown>" when it lies right in
 // `folder` (the editor's own, e.g. Documents\GTA6 Director\Stills; case and slashes ignored) or is a
-// bare name, otherwise "in " + the folder that holds it.
+// bare name, "in <shown>\Shot" in a folder in there, otherwise "in " + the folder that holds it.
 std::string SavedWhere(const std::string& path, const std::string& folder, const std::string& shown);
 
 // What is said of a video that failed (`why`) after `written` of its `frames`. `finished`: what was written plays, or is

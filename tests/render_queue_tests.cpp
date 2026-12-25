@@ -110,6 +110,9 @@ void TheQueueComesBackFromItsFile() {
   job.settings.fps = 24;
   job.settings.width = 1920;
   job.settings.height = 1080;
+  job.settings.separate = true;
+  job.settings.layers.matte = false;
+  job.settings.layers.who = {3, 7};   // people of this film, which are kept with it
   const int one = queue.Add(job), two = queue.Add(Scene("Scene 2")), three = queue.Add(Scene("Scene 3"));
   queue.Finish(one, true, "87 frames", "D:\\Out\\Scene 1.mp4", 41.5);
   queue.Start(two);
@@ -159,7 +162,22 @@ void TheVideoHasTheScenesName() {
   CHECK(RenderTarget(job) == "D:\\Out\\Night.mp4");
   job.settings.format = ExportFormat::PngSequence;
   job.settings.folder = "D:\\Out\\";
-  CHECK(RenderTarget(job) == "D:\\Out\\Night");
+  CHECK(RenderTarget(job) == "D:\\Out\\Night" && RenderPlace(job) == RenderTarget(job));
+  // With its layers: all of them in one folder, which is what is put in its place.
+  job.settings.separate = true;
+  CHECK(RenderPlace(job) == "D:\\Out\\Night" && RenderTarget(job) == "D:\\Out\\Night\\Night");
+  job.settings.format = ExportFormat::Mp4;
+  CHECK(RenderPlace(job) == "D:\\Out\\Night" && RenderTarget(job) == "D:\\Out\\Night\\Night.mp4");
+  CHECK(RenderTarget(job, "D:\\Out\\Night 2") == "D:\\Out\\Night 2\\Night.mp4");
+  RenderQueue queue;
+  RenderJob frames = Scene("Night"), video = Scene("Night");
+  frames.source = "D:\\a.gta6film";
+  frames.settings.format = ExportFormat::PngSequence;
+  video.source = "D:\\b.gta6film";
+  job.source = "D:\\c.gta6film";
+  queue.Add(frames);
+  CHECK(queue.Find(queue.Add(job))->name == "Night 2");    // that folder is the frames of another scene
+  CHECK(queue.Find(queue.Add(video))->name == "Night");    // a file is in nobody's way
   CHECK(SamePath("D:/Out/night.MP4", "d:\\out\\Night.mp4") && !SamePath("a", "ab"));
 }
 
@@ -220,10 +238,38 @@ void AVideoMadeAgainKeepsTheOneBefore() {
   // Frames are a folder of pictures, and one with a dot in its name keeps it.
   for (const char* text : {"a", "b"}) {
     fs::create_directories(folder / "making");
-    Write(folder / "making" / "0001.png", text);
+    Write(folder / "making" / "Night v1.2 000001.png", text);
     CHECK(PutRendered((folder / "making").u8string(), (folder / "Night v1.2").u8string(), "now", &placed, &error));
   }
-  CHECK(Read(folder / "Night v1.2" / "0001.png") == "b" && Read(folder / "Earlier versions" / "Night v1.2 now" / "0001.png") == "a");
+  CHECK(Read(folder / "Night v1.2" / "Night v1.2 000001.png") == "b");
+  CHECK(Read(folder / "Earlier versions" / "Night v1.2 now" / "Night v1.2 000001.png") == "a");
+  // A project the person keeps beside the layers it is made of stays beside them, and nothing of the render before does.
+  const fs::path dusk = folder / "Dusk", aside = folder / "Earlier versions" / "Dusk now";
+  std::string before;
+  for (const char* text : {"old", "new"}) {
+    fs::create_directories(folder / "making" / "Dusk - depth");
+    Write(folder / "making" / "Dusk.mp4", text);
+    Write(folder / "making" / "Dusk - depth" / "depth 000001.png", text);
+    if (*text == 'o') Write(folder / "making" / "Dusk - matte.mp4", text);
+    CHECK(PutRendered((folder / "making").u8string(), dusk.u8string(), "now", &placed, &error, 10.0, &before));
+    if (*text != 'o') break;
+    CHECK(before.empty());
+    Write(dusk / "Dusk.aep", "theirs");
+    Write(dusk / "song.wav", "theirs too");
+    fs::create_directories(dusk / "Auto-Save");
+  }
+  CHECK(before == aside.u8string() && Read(dusk / "Dusk.mp4") == "new" && Read(aside / "Dusk.mp4") == "old");
+  CHECK(Read(dusk / "Dusk.aep") == "theirs" && Read(dusk / "song.wav") == "theirs too" && fs::exists(dusk / "Auto-Save"));
+  // A folder of theirs that only has the scene's name is no earlier render: it stays, and the new one has a number.
+  fs::create_directories(folder / "Dawn" / "footage");
+  Write(folder / "Dawn" / "cut.aep", "theirs");
+  fs::create_directories(folder / "making");
+  Write(folder / "making" / "Dawn.mp4", "new");
+  before.clear();
+  CHECK(PutRendered((folder / "making").u8string(), (folder / "Dawn").u8string(), "now", &placed, &error, 10.0, &before));
+  CHECK(placed == (folder / "Dawn 2").u8string() && before.empty() && Read(folder / "Dawn 2" / "Dawn.mp4") == "new");
+  CHECK(Read(folder / "Dawn" / "cut.aep") == "theirs" && fs::exists(folder / "Dawn" / "footage"));
+  CHECK(!fs::exists(aside / "Dusk.aep") && !fs::exists(dusk / "Dusk - matte.mp4") && Read(aside / "Dusk - matte.mp4") == "old");
   fs::remove_all(folder);
 }
 

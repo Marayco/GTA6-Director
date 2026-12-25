@@ -442,7 +442,9 @@ void TheNoteNamesTheFolderItWentTo() {
            "in Documents\\GTA6 Director\\Stills");
   // Anywhere else: that folder, whole.
   CHECK_EQ(SavedWhere("D:\\Renders\\shot.png", stills, shown), "in D:\\Renders");
-  CHECK_EQ(SavedWhere(stills + "\\deeper\\shot.png", stills, shown), "in " + stills + "\\deeper");
+  // A folder in it: from the editor's own on.
+  CHECK_EQ(SavedWhere(stills + "\\Shot 7\\Shot 7.mp4", stills, shown), "in Documents\\GTA6 Director\\Stills\\Shot 7");
+  CHECK_EQ(SavedWhere(stills + " of mine\\shot.png", stills, shown), "in " + stills + " of mine");
   // A folder of frames is named as it is, wherever it lies.
   CHECK_EQ(SavedWhere("D:\\Renders\\frames", "C:\\Videos", "Documents\\GTA6 Director\\Videos"), "in D:\\Renders");
   // A bare name and an unknown home: nothing to say but the known folder's name.
@@ -464,17 +466,56 @@ void AFailedVideoSaysWhatIsLeft() {
   CHECK_EQ(FailedVideoNote(false, 40, 600, why, "", true), "The video stopped at frame 40 of 600: " + why + ".");   // a queue's
 }
 
-// A video has no layers: what would do nothing is refused, and said, not taken in.
-void NoSwitchWithoutAnEffect() {
+// Its layers are one tick, off at first and all of them when it is on. They cost time that is told, and are kept with the
+// person's settings, but not whom they cut out: those are of a film.
+void ItsLayers() {
   ExportSettings settings;
   std::string error;
-  for (const char* key : {"layers", "depth", "matte", "clean"}) {
-    for (const char* value : {"on", "off", "all"}) {
-      error.clear();
-      CHECK(!ApplyExportOption(key, value, &settings, &error) && error.find("still") != std::string::npos);
-    }
-  }
-  CHECK(settings == ExportSettings());
+  ExportSource source;
+  source.film_fps = 30;
+  source.film_length = 300;
+  source.camera_keys = {0, 299};
+  source.picture_width = 1920;
+  source.picture_height = 1080;
+  const ExportPlan bare = PlanExport(settings, source);
+  CHECK(bare.ok && bare.layers.empty() && ExportSummary(bare).find("with") == std::string::npos);
+  CHECK(!settings.separate && !Separate(settings) && !Sampled(settings) && VideoSamples(settings) == 1);
+  settings.separate = true;
+  CHECK_EQ(PlanExport(settings, source).layers, "depth, green screen, matte and clean plate");
+  settings = ExportSettings();
+
+  CHECK(ApplyExportOption("layers", "depth", &settings, &error) && Sampled(settings) && VideoSamples(settings) == 8 && settings.samples == 1);
+  const ExportPlan depth = PlanExport(settings, source);
+  CHECK(ApplyExportOption("layers", "depth,matte", &settings, &error));
+  const ExportPlan matte = PlanExport(settings, source);
+  CHECK(ApplyExportOption("layers", "all", &settings, &error));
+  const ExportPlan all = PlanExport(settings, source);
+  CHECK(depth.ok && matte.ok && all.ok);
+  CHECK(bare.estimate < depth.estimate && depth.estimate < matte.estimate && matte.estimate < all.estimate);
+  CHECK_EQ(matte.layers, "depth and matte");
+  CHECK(ExportSummary(matte).find(" frames, with depth and matte: about ") != std::string::npos);
+  settings.samples = 16;
+  CHECK(VideoSamples(settings) == 16);
+
+  CHECK(ApplyExportOption("depth-far", "200", &settings, &error) && settings.layers.far_metres == 200);
+  CHECK(ApplyExportOption("who", "3,7", &settings, &error) && settings.layers.who.size() == 2);
+  const ExportSettings before = settings;
+  for (const char* wrong : {"on", "", "depth,sky"}) CHECK(!ApplyExportOption("layers", wrong, &settings, &error) && settings == before);
+  for (const char* wrong : {"0", "20000", "far"}) CHECK(!ApplyExportOption("depth-far", wrong, &settings, &error) && settings == before);
+  CHECK(!ApplyExportOption("who", "x", &settings, &error) && settings == before);
+
+  ExportSettings read;
+  ReadExportSettings(ExportSettingsValue(settings), &read);
+  CHECK(read.layers.who.empty() && read.layers.far_metres == 200 && read.layers.depth && read.layers.green && read.layers.matte && read.layers.clean);
+  read.layers.who = settings.layers.who;
+  CHECK(read.layers == settings.layers && read.separate);
+  // Turned off, those chosen are there again the next time.
+  CHECK(ApplyExportOption("layers", "depth,matte", &settings, &error) && ApplyExportOption("layers", "none", &settings, &error));
+  CHECK(!Separate(settings) && !Sampled(ExportSettings()) && PlanExport(settings, source).layers.empty());
+  ExportSettings off;
+  ReadExportSettings(ExportSettingsValue(settings), &off);
+  CHECK(!off.separate && off.layers.depth && off.layers.matte && !off.layers.green && !off.layers.clean);
+  CHECK(off != ExportSettings());
 }
 
 void SmallerAndLarger() {
@@ -610,7 +651,7 @@ int main() {
   TheBestIsDrawnLargerAndKeepsEveryShade();
   TenBitsWidenedLoseNothing();
   ADeepFrameMadeSmaller();
-  NoSwitchWithoutAnEffect();
+  ItsLayers();
   SmallerAndLarger();
   return test::Finish("export_settings_tests");
 }
