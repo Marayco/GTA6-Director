@@ -4472,6 +4472,55 @@ def test_saving_into_a_project() -> None:
         check("and made with the film in it", "Night shoots/Night watch" in files_in(home) and saved.get("film_path", "").endswith("Night shoots\\Night watch.gta6film"))
 
 
+def title_in(home: str, film: str) -> str:
+    """What the film in that file is called."""
+    try:
+        with open(os.path.join(home, "Films", *(film + ".gta6film").split("/")), encoding="utf-8") as file:
+            return json.load(file).get("title", "")
+    except OSError:
+        return "no file"
+
+
+def test_saving_after_explorer() -> None:
+    start = lab("wait", state="scenes-5", size=SCENES)
+    opened = f"{click(spot(start, 'scene:Military/Night watch'))}; enter; enter up; wait; run key; wait"
+    save = "; run save-film; wait; wait"
+    with tempfile.TemporaryDirectory() as home:
+        moved = lab(f"{opened}; rename Military/Night watch.gta6film > Before.gta6film{save}", state="scenes-5", size=SCENES, home=home)
+        check("a film whose file was moved away is saved where it was", moved.get("film_changed") is False
+              and {"Military/Night watch", "Before"} <= set(files_in(home)))
+    with tempfile.TemporaryDirectory() as home:
+        gone = f"{opened}; rename Military > Army{save}"
+        asked = lab(gone, state="scenes-5", size=SCENES, home=home)
+        check("when its folder is gone Save asks where to", "save-as:save" in asked.get("boxes", {}) and asked.get("film_changed") is True
+              and not in_films(home, "Military"))
+    with tempfile.TemporaryDirectory() as home:
+        saved = lab(f"{gone}; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("and saves it there", saved.get("film_changed") is False and {"Army/Night watch", "Night watch"} <= set(files_in(home))
+              and saved.get("film_path", "").endswith("Films\\Night watch.gta6film"))
+    # Another film has the file's name now: it is written over only when the person says so.
+    swapped = (f"{opened}; rename Military/Night watch.gta6film > Before.gta6film; rename Test drive.gta6film > Military/Night watch.gta6film"
+               f"{save}")
+    with tempfile.TemporaryDirectory() as home:
+        asked = lab(swapped, state="scenes-5", size=SCENES, home=home)
+        check("another film in its place is not written over", title_in(home, "Military/Night watch") == "Test drive"
+              and "save-as:save" in asked.get("boxes", {}) and asked.get("film_changed") is True)
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"{swapped}; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("nor at the first press", title_in(home, "Military/Night watch") == "Test drive")
+    with tempfile.TemporaryDirectory() as home:
+        over = lab(f"{swapped}; enter; enter up; wait; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("but at the second", title_in(home, "Military/Night watch") == "Night watch" and over.get("film_changed") is False)
+    with tempfile.TemporaryDirectory() as home:
+        twice = lab(f"{opened}{save}; run undo; wait{save}", state="scenes-5", size=SCENES, home=home)
+        check("its own file is saved again and again without a question", twice.get("film_changed") is False
+              and "save-as:save" not in twice.get("boxes", {}))
+        renamed = lab(f"wait; {press('f2')}; wait; type Test ride; enter; enter up; wait; enter; enter up; wait; run key; wait{save}",
+                      state="scenes-5", size=SCENES, home=home)
+        check("also after the editor gave it another name", "Test ride" in files_in(home) and "save-as:save" not in renamed.get("boxes", {})
+              and renamed.get("film_changed") is False and renamed.get("film_path", "").endswith("Test ride.gta6film"))
+
+
 def test_the_queues_list_of_scenes() -> None:
     start = lab("wait", state="scenes-5-queue", size=SCENES)
     add = f"{click(spot(start, 'queue:add-saved'))}; wait; wait"
@@ -4527,7 +4576,7 @@ def main() -> int:
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
              test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
-             test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project,
+             test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
              test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).

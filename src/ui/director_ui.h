@@ -2144,7 +2144,11 @@ class DirectorUi {
   // When the film has changes that are not saved, asks first: save, drop them, or cancel.
   void AskToSave(AfterSave then);
   void Then(AfterSave then);
-  bool WriteFilm(const std::string& path);
+  // Never over a film that is not the open one, unless the person said so (`over`).
+  bool WriteFilm(const std::string& path, bool over = false);
+  bool FileTaken() const;              // its file is another now than the one it was opened from or saved to last
+  void NoteFile();                     // this is that file
+  bool FolderGone() const;             // the one it is in
   void CarryLut(const std::string& path);
   bool ReadFilm(const std::string& path);
   bool JumpToScene(bool notify = false);
@@ -2465,6 +2469,8 @@ class DirectorUi {
   bool save_new_project_ = false;      // one that is not there yet, called:
   std::string save_project_name_;
   bool replace_armed_ = false;         // Save as: the name is taken, and the next press replaces it
+  std::string file_known_;             // NoteFile: the open film's, and when that was written
+  int64_t file_written_ = 0;
   AfterSave after_save_ = AfterSave::Nothing;
   bool unsaved_question_ = false;      // "Save the changes to ...?" is up
   int unsaved_frame_ = 0;              // since this frame of ImGui's

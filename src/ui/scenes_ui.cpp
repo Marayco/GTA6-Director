@@ -66,7 +66,10 @@ void DirectorUi::ReadScenes() { DoScenes(nullptr); }
 
 void DirectorUi::FollowFilms(std::unique_lock<std::mutex>* hold) {
   const std::vector<FilmChange> changes = scenes_.disk->files.Take(hold);
-  for (const FilmChange& change : changes) FollowFilm(doc_, change);
+  for (const FilmChange& change : changes) {
+    FollowFilm(doc_, change);
+    if (!file_known_.empty() && SamePath(file_known_, change.from)) file_known_ = change.to;
+  }
   if (!changes.empty()) host_->FilmsMoved(changes);
 }
 

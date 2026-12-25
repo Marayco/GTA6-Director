@@ -157,7 +157,8 @@ struct Options {
   // --script "move 100,190; down; move 100,238; up; ctrl on; run unkey": what a person does with
   // the pointer and the keys before the shot, a step a frame. Steps: move x,y; down; up; wheel n;
   // ctrl on|off; shift on|off; alt on|off; type <text>; run <editor action>; wait; scale n (the editor's size
-  // from the next frame on, as when the window or the size in Settings changes); and the keys
+  // from the next frame on, as when the window or the size in Settings changes); rename a > b (with the "scenes" states: a file
+  // or a folder in the Films folder, behind the editor's back, as in Explorer); and the keys
   // enter, esc, left, right, arrow-up and arrow-down, each pressed by its name and let go of by
   // "<name> up".
   std::vector<std::string> script;
@@ -3713,6 +3714,7 @@ int wmain(int argc, wchar_t** argv) {
                  "                  [--backdrop picture.png] [--hover x,y] [--click x,y]\n"
                  "                  [--script \"move x,y; down; up; wheel n; ctrl on|off; shift on|off; type <text>;\n"
                  "                             rdown; rup; run <action>; wait; scale n; key <letter, digit, f1 or delete>;\n"
+                 "                             rename <file in Films> > <its new name>;\n"
                  "                             and the keys enter esc left right arrow-up arrow-down, each\n"
                  "                             key let go of with ' up' after its name\"]\n"
                  "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
@@ -3927,6 +3929,11 @@ int wmain(int argc, wchar_t** argv) {
           io.AddKeyEvent(ImGuiKey_ModAlt, step == "alt on");
         } else if (step.rfind("run ", 0) == 0) {
           run = step.substr(4);
+        } else if (const size_t to = step.find(" > "); scenes && to != std::string::npos && step.rfind("rename ", 0) == 0) {
+          std::error_code failed;
+          const std::filesystem::path films = std::filesystem::u8path(scenes->home()) / "Films";
+          std::filesystem::rename(films / std::filesystem::u8path(step.substr(7, to - 7)), films / std::filesystem::u8path(step.substr(to + 3)), failed);
+          if (failed) std::fprintf(stderr, "not renamed: %s\n", step.c_str());
         } else if (step.rfind("type ", 0) == 0) {
           io.AddInputCharactersUTF8(step.c_str() + 5);
         } else if (step == "enter" || step == "enter up") {

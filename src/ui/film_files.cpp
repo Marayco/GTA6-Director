@@ -124,26 +124,44 @@ void DirectorUi::CarryLut(const std::string& path) {
   }
 }
 
-bool DirectorUi::WriteFilm(const std::string& to) {
+void DirectorUi::NoteFile() {
+  file_known_ = doc_->file_path();
+  file_written_ = file_known_.empty() ? 0 : FileWritten(file_known_);
+}
+
+bool DirectorUi::FileTaken() const {
+  if (file_written_ == 0 || !SamePath(file_known_, doc_->file_path())) return false;
+  const int64_t written = FileWritten(file_known_);
+  return written != 0 && written != file_written_;
+}
+
+bool DirectorUi::FolderGone() const {
+  const std::string& path = doc_->file_path();
+  return !path.empty() && !FolderExists(path.substr(0, path.find_last_of("\\/")));
+}
+
+bool DirectorUi::WriteFilm(const std::string& to, bool over) {
   // A film that is being moved just now is waited for: it is saved to where it is then.
   std::unique_lock<std::mutex> hold;
   const bool own = to == doc_->file_path();
   FollowFilms(&hold);
   const std::string path = own ? doc_->file_path() : to;
-  if (path.empty()) {   // it was deleted a moment ago
+  // It was deleted a moment ago, or Explorer or another program was at it: the person says where it goes (DrawSaveAs says why).
+  if (path.empty() || (own && (FolderGone() || (!over && FileTaken())))) {
     SaveFilmAs(AfterSave::Nothing);
     return false;
   }
   std::string error;
   host_->BeforeSaving();
   CarryLut(path);
-  if (!WriteText(path, FilmToText(doc_->film()), &error)) {
+  if (!WriteText(path, FilmToText(doc_->film()), &error, over || SamePath(path, doc_->file_path()))) {
     Notify("The film was not saved: " + error + ".", 2);
     return false;
   }
   const std::string before = doc_->file_path();
   doc_->MarkSaved();
   doc_->SetFilePath(path);
+  NoteFile();
   host_->FilmSaved(path, before);
   Notify("Saved " + FilmName() + ".", 1);
   return true;
@@ -169,6 +187,9 @@ bool DirectorUi::ReadFilm(const std::string& path) {
   std::string error;
   Film film;
   bool newer = false;
+  // Nothing is moved meanwhile: what became of the films before this is not taken for this one's.
+  std::unique_lock<std::mutex> hold;
+  FollowFilms(&hold);
   if (!ReadText(path, &text, &error) || !FilmFromText(text, &film, &error, nullptr, &newer)) {
     Notify("That film did not open: " + error + ".", 2);
     return false;
@@ -176,6 +197,7 @@ bool DirectorUi::ReadFilm(const std::string& path) {
   // Saved over, a newer director's film would lose what this one does not know: it has no file to be saved to,
   // and Save asks for a name.
   ShowFilm(std::move(film), newer ? std::string() : path);
+  NoteFile();
   if (newer) {
     Notify("Opened " + FilmName() + ". A newer GTA6 Director made it, and some of it may be missing here: save it under a new name.", 2);
   } else {
@@ -363,12 +385,16 @@ void DirectorUi::DrawSaveAs() {
 
   const std::string name = SafeFileName(save_name_);
   const std::string path = films_folder.empty() || !problem.empty() ? std::string() : FilmPath(films_folder, project, name);
-  const bool exists = !path.empty() && !SamePath(path, doc_->file_path()) && FileExists(path);
+  const bool own = SamePath(path, doc_->file_path());
+  const bool exists = !path.empty() && (!own || FileTaken()) && FileExists(path);
+  const bool gone = !exists && problem.empty() && FolderGone();
   const std::string note = films_folder.empty() ? "It cannot be saved until Windows lets the game write there."
                            : !problem.empty()   ? save_project_name_.empty() ? std::string() : static_cast<char>(std::toupper(problem[0])) + problem.substr(1) + "."
+                           : exists && own      ? "Its file was changed outside the editor."
                            : exists             ? "A film named " + name + " is there already."
+                           : gone               ? "The folder it was saved in is not there any more."
                                                 : "Saved as " + (project.empty() ? std::string() : project + "\\") + name + kFilmExtension;
-  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), inner_w, exists || !problem.empty() ? color::Accent() : color::kTextFaint, note);
+  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), inner_w, exists || gone || !problem.empty() ? color::Accent() : color::kTextFaint, note);
   const char* save_label = exists && replace_armed_ ? "Replace it" : "Save";
   const float save_w = DialogButtonWidth(save_label);
   const float cancel_w = DialogButtonWidth("Cancel##save");
@@ -391,7 +417,7 @@ void DirectorUi::DrawSaveAs() {
         Notify("The film was not saved: the project was not made (" + error + ").", 2);
       } else {
         if (!title.empty() && title != doc_->film().title) doc_->EditFilm("Name the film")->title = title;
-        if (WriteFilm(path)) {
+        if (WriteFilm(path, exists && replace_armed_)) {
           const AfterSave then = after_save_;
           after_save_ = AfterSave::Nothing;
           CloseFilmDialog();
@@ -446,6 +472,8 @@ void DirectorUi::DrawUnsavedQuestion() {
       SaveFilmAs(then);   // the rest follows once it is saved
     } else if (WriteFilm(doc_->file_path())) {
       Then(then);
+    } else if (film_dialog_ == FilmDialog::SaveAs) {
+      after_save_ = then;   // it asks where to first
     }
   } else if (drop) {
     unsaved_question_ = false;
