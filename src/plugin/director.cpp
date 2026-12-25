@@ -9809,6 +9809,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
+  else film_lut::WaitFor(15);   // of a film just opened
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep, spare;
