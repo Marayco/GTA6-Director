@@ -622,6 +622,29 @@ void ADiscHasNoEdgeInIt(Card& card, const GradePipelines& pipelines, DepthBlur& 
   CHECK(card.Stand([](float u, float v) { return MetresOf(ThingAt(u, v)); }));
 }
 
+// A white post near the camera before the dark wall, and before a white one a dark post: its blurred outline has no line in it.
+void ABlurredOutlineIsSoft(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
+  const D3D12_RECT square = Around(.24, .75, 8);
+  const int wide = square.right - square.left;
+  for (const bool white : {true, false}) {
+    CHECK(card.Show([=](float u, float v) { return (ThingAt(u, v) == Thing::Post) == white ? Colour{1, 1, 1} : Colour{.05f, .05f, .05f}; }));
+    for (DepthBlur* passes : {static_cast<DepthBlur*>(nullptr), &blur}) {
+      const std::vector<double> light = LightOf(card, pipelines, passes, passes ? 1 : 8, square, 1);
+      double most = 0;
+      for (int x = 0; x + 1 < wide; ++x) {
+        double step = 0;
+        for (int y = 0; y < wide; ++y) {
+          const size_t i = static_cast<size_t>(y * wide + x);
+          step += (std::sqrt(light[i + 1]) - std::sqrt(light[i])) / wide;
+        }
+        most = std::max(most, std::fabs(step));
+      }
+      std::printf("the outline of a blurred %s post steps by %.3f at the most%s\n", white ? "white" : "dark", most, passes ? " as it is watched" : "");
+      CHECK(most < (passes ? .04 : .03));
+    }
+  }
+}
+
 // A small light on the wall right beside the blurred post: its disc has no bright middle there either.
 void ADiscBesideAPostHasNoBrightMiddle(Card& card, const GradePipelines& pipelines) {
   constexpr float kU = .24f + 16.0f / kWide, kV = .75f;
@@ -706,6 +729,7 @@ int main() {
   }
   ASmallLightsDiscIsEven(card, pipelines, blur);
   ADiscHasNoEdgeInIt(card, pipelines, blur);
+  ABlurredOutlineIsSoft(card, pipelines, blur);
   ADiscBesideAPostHasNoBrightMiddle(card, pipelines);
   TheLensFlaresFromLights(card, pipelines);
   TheLutIsTheSameOnTheCard(card, pipelines);
