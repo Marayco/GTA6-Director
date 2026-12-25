@@ -474,7 +474,16 @@ void AProjectGoesAndItsScenesStay() {
     return true;
   };
   ScenesDone done = DeleteScenesProject(&files, where, {film}, "Military", bin);   // one of that name is there already
-  CHECK(!done.well && FileExists(film) && done.said.find("Military was not deleted. Night watch was not moved") == 0 && done.from.empty());
+  CHECK(!done.well && FileExists(film) && done.said == "Military was not deleted: there is another scene Night watch without a project." && done.from.empty());
+  // Told before anything is moved: no scene loses its project for one that stays.
+  const std::string second = at.Film("Military\\Second");
+  done = DeleteScenesProject(&files, where, {second, film}, "Military", bin);
+  CHECK(!done.well && FileExists(film) && FileExists(second) && files.Take().empty());
+  at.Put(at.Path("Harbour\\notes.txt"), "mine");
+  const std::string kept = at.Film("Harbour\\Kept");
+  done = DeleteScenesProject(&files, where, {kept}, "Harbour", bin);
+  CHECK(!done.well && FileExists(kept) && files.Take().empty() && done.said == "Harbour was not deleted: there are other files in its folder.");
+  fs::remove(fs::u8path(second));
   CHECK(RenameScene(&files, where, loose, "Dawn").well && !FileExists(loose) && TitleOf(at.Path("Dawn.gta6film")) == "Dawn|");
   done = DeleteScenesProject(&files, where, {film}, "Military", bin);
   CHECK(done.well && done.from == "Military" && FileExists(loose) && !FolderExists(at.Path("Military")));

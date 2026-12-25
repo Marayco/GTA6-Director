@@ -98,6 +98,8 @@ bool DeleteFilm(const std::string& path, const ToBin& bin, std::string* error);
 bool MakeProject(const std::vector<std::string>& folders, const std::string& name, std::string* error);
 bool RenameProject(const std::vector<std::string>& folders, const std::string& from, const std::string& to,
                    std::vector<FilmChange>* changes, std::string* error);
+// Whether its scenes can go to no project and its folder then be deleted: known before any of them is moved.
+bool ProjectCanGo(const std::vector<std::string>& folders, const std::string& name, std::string* error);
 // Only one with no scenes and nothing else of a person's in it.
 bool DeleteProject(const std::vector<std::string>& folders, const std::string& name, const ToBin& bin, std::string* error);
 

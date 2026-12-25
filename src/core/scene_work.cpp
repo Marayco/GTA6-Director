@@ -189,14 +189,19 @@ ScenesDone RenameScenesProject(FilmFiles* files, const ScenesAt& at, const std::
 ScenesDone DeleteScenesProject(FilmFiles* files, const ScenesAt& at, const std::vector<std::string>& films, const std::string& project,
                                const ToBin& bin) {
   ScenesDone out;
+  std::string error;
   if (!films.empty()) {
+    if (!ProjectCanGo(at.folders, project, &error)) {
+      out.well = false;
+      out.said = project + " was not deleted: " + error + ".";
+      return out;
+    }
     out = MoveScenes(files, at, films, {});
     if (!out.well) {
       out.said = project + " was not deleted. " + out.said;
       return out;
     }
   }
-  std::string error;
   bool ok = false;
   files->Do([&](std::vector<FilmChange>*) { ok = DeleteProject(at.folders, project, bin, &error); });
   out.well = ok;

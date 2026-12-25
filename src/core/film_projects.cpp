@@ -531,6 +531,41 @@ bool RenameProject(const std::vector<std::string>& folders, const std::string& f
   return true;
 }
 
+namespace {
+
+// Whether a project's folder has something of a person's in it that is no scene; `own`: something of the editor's or of Explorer's.
+bool HasOtherFiles(const std::string& folder, bool* own) {
+  bool other = false;
+  EachIn(folder, "*", [&](const std::string& file, const WIN32_FIND_DATAW& found) {
+    const bool inside = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (!inside && EndsWith(file, kFilmExtension)) return;
+    const bool hidden = (found.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0;
+    ((inside ? OwnFolder(file) || IsMovement(folder + "\\" + file) : hidden) ? *own : other) = true;
+  });
+  return other;
+}
+
+}  // namespace
+
+bool ProjectCanGo(const std::vector<std::string>& folders, const std::string& name, std::string* error) {
+  for (const std::string& films : folders) {
+    bool own = false;
+    if (films.empty()) continue;
+    if (HasOtherFiles(films + "\\" + name, &own)) {
+      *error = "there are other files in its folder";
+      return false;
+    }
+    std::vector<SavedFilm> scenes;
+    AddFilmsIn(films, name, 0, &scenes);
+    for (const SavedFilm& scene : scenes) {
+      if (!FileExists(FilmPath(films, {}, scene.name))) continue;
+      *error = "there is another scene " + scene.name + " without a project";
+      return false;
+    }
+  }
+  return true;
+}
+
 bool DeleteProject(const std::vector<std::string>& folders, const std::string& name, const ToBin& bin, std::string* error) {
   std::vector<std::string> empty, kept;   // the kept ones have only the editor's own files left in them
   for (const std::string& films : folders) {
@@ -538,13 +573,8 @@ bool DeleteProject(const std::vector<std::string>& folders, const std::string& n
     if (films.empty() || !FolderExists(folder)) continue;
     std::vector<SavedFilm> scenes;
     AddFilmsIn(films, name, 0, &scenes);
-    bool own = false, other = false;
-    EachIn(folder, "*", [&](const std::string& file, const WIN32_FIND_DATAW& found) {
-      const bool hidden = (found.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0;   // Explorer's own
-      const bool ours = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? OwnFolder(file) || IsMovement(folder + "\\" + file) : hidden;
-      (ours ? own : other) = true;
-    });
-    if (!scenes.empty() || other) {
+    bool own = false;
+    if (HasOtherFiles(folder, &own) || !scenes.empty()) {
       *error = scenes.empty() ? "there are other files in its folder" : "there are scenes in it";
       return false;
     }
