@@ -34,7 +34,7 @@ std::string WhyNone() {
   const uint64_t size = small_size.load(), at = small_at.load(), copied = last_copy.load();
   if (!size || PresentCount() - at > kLately || (copied && at < copied + kLately)) return reason;
   char text[160];
-  std::snprintf(text, sizeof(text), "The game draws at %u x %u and it takes %u x %u: a larger window, or a finer upscaling mode.",
+  std::snprintf(text, sizeof(text), "The game draws at %u x %u and its depth is read from %u x %u on: use a larger window or a finer upscaling mode.",
                 static_cast<uint32_t>(size >> 32), static_cast<uint32_t>(size), kLeastDepthWidth, kLeastDepthHeight);
   return text;
 }

@@ -20,8 +20,8 @@ inline bool RenderedFor(uint64_t width, uint32_t height, uint64_t picture_width,
   return off > -16 * static_cast<int64_t>(picture_width) && off < 16 * static_cast<int64_t>(picture_height);
 }
 
-// A depth of a size that is taken: up to an 8K picture's own. Not below 800 x 450: the game has half-size copies of its
-// depth too, of the same shape, and at 1920 x 1080 two thirds drawn they are 640 x 360.
+// A depth of a size that is taken: up to an 8K picture's own. Not below 800 x 450: a half-size copy of the depth has its
+// shape too, and at 1920 x 1080 two thirds drawn it would be 640 x 360.
 inline constexpr uint32_t kLeastDepthWidth = 800, kLeastDepthHeight = 450;
 inline constexpr uint32_t kMostDepthWidth = 7680, kMostDepthHeight = 4320;
 inline bool DepthTooSmall(uint64_t width, uint32_t height) { return width < kLeastDepthWidth || height < kLeastDepthHeight; }
