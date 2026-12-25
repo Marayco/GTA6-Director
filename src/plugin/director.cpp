@@ -1335,8 +1335,8 @@ bool InSceneNow(const Item& item) {
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
-// Who is out of the picture while the frames without them are read for a still's or a video's layers (core/layers.h), by
-// item. The film and what they do in it stay as they are. The second one alone lets them all be seen again.
+// Who is out of the picture while the frames without them are read for a still's layers (core/layers.h), by item. The film
+// and what they do in it stay as they are. ShowThemAgain ends it.
 std::set<int> g_layer_hidden;   // under g_mutex
 std::atomic<bool> g_layer_hides{false};
 bool HiddenForLayer(int item) { return g_layer_hides.load(std::memory_order_acquire) && g_layer_hidden.count(item) != 0; }
@@ -9295,12 +9295,42 @@ struct StillViews {
   }
 };
 
+// Those out of the picture for the layers are in it again, what they hold too, and told so here: the director's next tick
+// would show them (KeepCast, KeepVehicles, KeepProps), but with the camera left there is none. Whoever calls it first does
+// it, so that a take that has begun since is not touched.
+void ShowThemAgain() {
+  FilmLock lock(g_mutex);
+  g_layer_hides.store(false, std::memory_order_release);
+  const std::set<int> hidden = std::exchange(g_layer_hidden, {});
+  for (const int id : hidden) {
+    const auto lease = g_leases.find(id);
+    const Item* actor = ActorItem(id);
+    if (actor && lease != g_leases.end() && !lease->second.visible && (!actor->hidden || lease->second.at_store)) {
+      actors::SetVisible(lease->second.actor, true);
+      lease->second.visible = true;
+      script_tick::Post([id] { props::Show(id, true); });
+    }
+    const auto parked = g_parked.find(id);
+    const Item* vehicle = VehicleItem(id);
+    if (vehicle && parked != g_parked.end() && !parked->second.visible && !vehicle->hidden && parked->second.present) {
+      vehicles::SetVisible(parked->second.vehicle, true);
+      parked->second.visible = true;
+    }
+  }
+}
+
 // The still's views once more without the people cut out: the clean plate where one is needed, and the matte of each view
 // from its depths with them (`with`) and without. False with a reason; they are seen again however it ends.
 bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples, std::vector<std::vector<DepthFrame>>* with,
                       std::string* error) {
+  constexpr char kLeft[] = "the free camera was left";
   {
     FilmLock lock(g_mutex);
+    // Left since the last view: nobody would show them again (TicksEnded has been).
+    if (!fly::Get().flying) {
+      *error = kLeft;
+      return false;
+    }
     g_layer_hidden = CutOutNow(layers);
     if (g_layer_hidden.empty()) {
       *error = layers.who.empty() ? "there is nobody in the scene to cut out" : "none of those chosen is in the scene";
@@ -9309,7 +9339,7 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     g_layer_hides.store(true, std::memory_order_release);
   }
   AtEnd seen([] {
-    g_layer_hides.store(false, std::memory_order_release);
+    ShowThemAgain();
     WaitForTicks(2);
   });
   const bool plate = layers.Plate(), cuts = layers.Cuts();
@@ -9324,6 +9354,10 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     std::string no_depth;
     if (!ViewSamples(pose, fov, plate ? samples : kLeastLayerSamples, kStillPartSettleFrames, kStillSampleFrames, plate ? &mean : nullptr,
                      error, depth ? &without : nullptr, &no_depth)) {
+      return false;
+    }
+    if (!g_layer_hides.load(std::memory_order_acquire)) {   // left, and on again since: they are in this view
+      *error = kLeft;
       return false;
     }
     if (!no_depth.empty()) {
@@ -13140,6 +13174,7 @@ void FlightEnded(bool for_a_recording) {
 }
 
 void TicksEnded() {
+  ShowThemAgain();   // a still may be reading its views without them
   walker::Hold(false);
   std::string ignored;
   // A tick between FlightEnded and the camera's going had the character hidden again, and the world told: given back again.

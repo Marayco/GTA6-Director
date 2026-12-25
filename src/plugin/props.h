@@ -51,6 +51,8 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
 natives::Entity Anchor(int key, const StandIn& at);
 // The stand-ins there are: the film's, never the street's people to be taken out (plugin/population.h).
 std::vector<natives::Entity> StandIns();
+// What this owner has in its hands drawn or not from here on, as Keep's `seen` has it: where no Keep comes.
+void Show(int owner, bool seen);
 // Every owner not kept since the last call loses what it had. Once a tick, after the owners' Keep.
 void EndTick();
 // How it stands, as JSON: each owner's props, made or waiting, and why one failed; with `with_places` (on the script

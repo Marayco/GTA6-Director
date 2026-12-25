@@ -326,6 +326,17 @@ natives::Entity Anchor(int key, const StandIn& at) {
   return KeepStand(key, at);
 }
 
+void Show(int owner, bool seen) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto mine = g_made.find(owner);
+  if (mine == g_made.end()) return;
+  for (auto& [key, made] : mine->second) {
+    if (!made.object.valid() || made.want.bone.empty() || made.seen == seen || !game::Exists(made.object)) continue;
+    game::Show(made.object, seen);
+    made.seen = seen;
+  }
+}
+
 void EndTick() {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (auto it = g_made.begin(); it != g_made.end();) {
