@@ -1224,7 +1224,8 @@ void Place(const float position[3], const float angles[3], float fov) {
   }
   std::lock_guard<std::mutex> lock(g_path_mutex);
   for (int i = 0; i < 3; ++i) g_place.position[i] = position[i];
-  const float limit = FlyTuning().pitch_limit;
+  // Not the hands' limit, which is a little less: a view a little aside of one that looks straight down is past it.
+  constexpr float limit = 1.5707963f;
   g_place.yaw = angles[0];
   g_place.pitch = std::max(-limit, std::min(limit, angles[1]));
   g_place.roll = angles[2];
