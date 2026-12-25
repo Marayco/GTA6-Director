@@ -112,7 +112,7 @@ std::string OneVideoName(const RenderQueue& queue);
 // Its file, "" when nothing waits: in the folder of the first scene of it.
 std::string OneVideoTarget(const RenderQueue& queue);
 // A scene's settings in it: size, rate, file and quality are the first scene's for all of them, with `fps` the rate that
-// one has; its stretch, and how finely its frames are made, stay its own.
+// one has; its stretch, and how finely its frames are made, stay its own. Layers are only made of a video of its own.
 ExportSettings SettingsInOneVideo(const ExportSettings& first, int fps, const ExportSettings& own);
 
 // Whether a job is made of the film's own file, saved again since the scene was added, instead of the film as added:

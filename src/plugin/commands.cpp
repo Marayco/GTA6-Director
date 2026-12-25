@@ -3168,7 +3168,8 @@ std::string MovementCommand(const Tokens& t) {
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
-  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle=<value> ...] [path] | "
+  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|blur=<value> ...] "
+                            "[layers=all|<of depth,green,matte,clean> [depth-far=<metres>] [who=all|<items, 3,7>] (in a folder with it)] [path] | "
                             "video state | video cancel | video steps on|off | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);
   const auto rest = [&t](size_t from) {
@@ -3242,6 +3243,9 @@ std::string VideoCommand(const Tokens& t) {
       .U64("serial", video.serial)
       .Bool("failed", video.failed)
       .Str("note", video.note)
+      .Bool("layers", video.layers)
+      .Str("made", LayersText(video.made))
+      .Str("no_layers", video.no_layers)
       .U64("fps", static_cast<uint64_t>(video.fps))
       .Bool("png", video.png)
       .Bool("hardware", video.hardware)

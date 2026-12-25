@@ -242,6 +242,7 @@ std::string OneVideoTarget(const RenderQueue& queue) {
   RenderJob whole = *queue.Find(ids.front());
   whole.name = OneVideoName(queue);
   whole.settings.format = ExportFormat::Mp4;
+  whole.settings.separate = false;
   return RenderTarget(whole);
 }
 
@@ -253,6 +254,7 @@ ExportSettings SettingsInOneVideo(const ExportSettings& first, int fps, const Ex
   settings.format = ExportFormat::Mp4;
   settings.quality = first.quality;
   settings.folder = first.folder;
+  settings.separate = false;   // the layers are of a scene, not of what several are joined to
   return settings;
 }
 
