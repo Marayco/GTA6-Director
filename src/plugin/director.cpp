@@ -11887,7 +11887,7 @@ void MakeOneVideo(QueueRun* run) {
   const std::string making = BeingMadePath(target, false), name = FileNameOf(target);
   const auto began = Clock::now();
   std::vector<std::string> notes(jobs.size());
-  std::string why, output;
+  std::string why, output, unnamed;
   size_t failed_at = jobs.size();
   int64_t frames = 0;
   int fps = 0;
@@ -11937,7 +11937,6 @@ void MakeOneVideo(QueueRun* run) {
   }
   if (g_queue_stop.load()) run->stopped = true;
   if (whole) {
-    std::string unnamed;
     whole = PutRendered(making, target, TimeInAName(), &output, &unnamed);
     if (!whole) why = unnamed;
     else if (!unnamed.empty()) log::Line("queue: %s: %s", output.c_str(), unnamed.c_str());
@@ -11962,7 +11961,10 @@ void MakeOneVideo(QueueRun* run) {
     std::snprintf(text, sizeof(text), " (%zu scenes, %.1f s; it took %.0f s)", jobs.size(), static_cast<double>(frames) / std::max(1, fps), took);
     run->made = 1;
     run->one = "Saved the video " + FileNameOf(output) + " " + SavedWhere(output, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos") + text;
-  } else if (!run->stopped) {
+    if (!unnamed.empty()) run->one += ". It has not its own name yet: " + unnamed;
+  } else if (run->stopped) {
+    if (failed_at < jobs.size()) run->why = notes[failed_at];   // as when the camera was closed; empty when the person stopped it
+  } else {
     run->failed = 1;
     run->one = "The video was not made: " + (failed_at < jobs.size() ? jobs[failed_at].name + ": " : std::string()) + why;
   }

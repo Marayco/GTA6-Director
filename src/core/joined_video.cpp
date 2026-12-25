@@ -80,8 +80,11 @@ class FileSink : public JoinSink {
   FileSink(std::string path, int quality, bool sound) : path_(std::move(path)), quality_(quality), sound_(sound) {}
   ~FileSink() override {
     thread_.Do([this] {
-      std::string ignored;
-      if (open_) writer_->Close(&ignored);
+      try {
+        std::string ignored;
+        if (open_) writer_->Close(&ignored);
+      } catch (...) {   // no memory to finish a file that is given up: nothing may leave a destructor
+      }
       writer_.reset();
     });
   }
