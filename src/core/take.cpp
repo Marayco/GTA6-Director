@@ -4,56 +4,9 @@
 #include <cmath>
 #include <cstdio>
 
-#include "core/camera_path.h"
 #include "core/camera_track.h"
 
 namespace gta6d {
-
-namespace {
-
-constexpr float kTurn = 6.28318530718f;
-constexpr int kMostRounds = 64;
-
-// The same direction as `now`, the fewest turns from `previous`.
-float Unwrapped(float previous, float now) { return previous + std::remainder(now - previous, kTurn); }
-
-struct Framed {
-  FlyPose pose;   // heading and roll unwrapped: they never jump a turn from one frame to the next
-  float fov = 0;
-};
-
-Framed Mix(const Framed& a, const Framed& b, float t) {
-  Framed out;
-  for (int i = 0; i < 3; ++i) out.pose.position[i] = a.pose.position[i] + (b.pose.position[i] - a.pose.position[i]) * t;
-  out.pose.yaw = a.pose.yaw + (b.pose.yaw - a.pose.yaw) * t;
-  out.pose.pitch = a.pose.pitch + (b.pose.pitch - a.pose.pitch) * t;
-  out.pose.roll = a.pose.roll + (b.pose.roll - a.pose.roll) * t;
-  out.fov = a.fov + (b.fov - a.fov) * t;
-  return out;
-}
-
-Framed FramedOf(const TakeSample& sample) {
-  Framed out;
-  out.pose = sample.pose;
-  out.fov = sample.fov;
-  return out;
-}
-
-// How far the film's camera, at `pose` and `fov`, strays from the take's frame, as a share of the
-// tolerance: above 1 needs a key.
-float Strays(const Framed& at, const FlyPose& pose, float fov, const TakeTolerance& tolerance) {
-  float d2 = 0;
-  for (int k = 0; k < 3; ++k) d2 += (at.pose.position[k] - pose.position[k]) * (at.pose.position[k] - pose.position[k]);
-  float worst = std::sqrt(d2) / std::max(tolerance.metres, 1e-6f);
-  const float radians = std::max(tolerance.radians, 1e-7f);
-  worst = std::max(worst, std::fabs(std::remainder(at.pose.yaw - pose.yaw, kTurn)) / radians);
-  worst = std::max(worst, std::fabs(at.pose.pitch - pose.pitch) / radians);
-  worst = std::max(worst, std::fabs(std::remainder(at.pose.roll - pose.roll, kTurn)) / radians);
-  worst = std::max(worst, std::fabs(at.fov - fov) / std::max(tolerance.degrees, 1e-6f));
-  return worst;
-}
-
-}  // namespace
 
 namespace {
 
@@ -93,91 +46,6 @@ std::vector<TakeSample> TakeRecorder::Finish() {
 double TakeRecorder::seconds() const {
   if (samples_.empty()) return 0;
   return (has_repeat_ ? repeat_.seconds : samples_.back().seconds) - samples_.front().seconds;
-}
-
-std::vector<TakeKey> KeysOfTake(const std::vector<TakeSample>& samples, int fps, const TakeTolerance& tolerance) {
-  fps = std::max(1, fps);
-  // In time order, each heading and roll the fewest turns from the one before.
-  std::vector<TakeSample> kept;
-  kept.reserve(samples.size());
-  for (const TakeSample& sample : samples) {
-    if (!std::isfinite(sample.seconds) || (!kept.empty() && !(sample.seconds > kept.back().seconds))) continue;
-    TakeSample next = sample;
-    if (!kept.empty()) {
-      next.pose.yaw = Unwrapped(kept.back().pose.yaw, sample.pose.yaw);
-      next.pose.roll = Unwrapped(kept.back().pose.roll, sample.pose.roll);
-    }
-    kept.push_back(next);
-  }
-  if (kept.empty()) return {};
-
-  // The take on the film's frames.
-  const double start = kept.front().seconds;
-  const int last = static_cast<int>(std::llround((kept.back().seconds - start) * fps));
-  std::vector<Framed> frames(static_cast<size_t>(last) + 1);
-  size_t k = 0;
-  for (int f = 0; f <= last; ++f) {
-    const double t = start + static_cast<double>(f) / fps;
-    while (k + 1 < kept.size() && kept[k + 1].seconds < t) ++k;
-    if (k + 1 >= kept.size() || t >= kept.back().seconds) {
-      frames[static_cast<size_t>(f)] = FramedOf(kept.back());
-      continue;
-    }
-    const double span = kept[k + 1].seconds - kept[k].seconds;
-    const float u = static_cast<float>(std::clamp((t - kept[k].seconds) / span, 0.0, 1.0));
-    frames[static_cast<size_t>(f)] = Mix(FramedOf(kept[k]), FramedOf(kept[k + 1]), u);
-  }
-
-  // Keys at both ends and one a `most_seconds` at least; then, round after round, in every
-  // stretch between two keys where the film's own flight through them (core/camera_path.h)
-  // strays from the take, a key where it strays the most, until it strays nowhere.
-  const int most = std::max(1, static_cast<int>(std::lround(tolerance.most_seconds * fps)));
-  std::vector<bool> keyed(frames.size(), false);
-  const int pieces = (last + most - 1) / most;
-  for (int p = 0; p <= pieces; ++p) keyed[static_cast<size_t>(std::min(last, static_cast<int>(std::lround(static_cast<double>(last) * p / std::max(1, pieces)))))] = true;
-  for (int round = 0; round < kMostRounds; ++round) {
-    CameraPath path;
-    for (int f = 0; f <= last; ++f) {
-      if (keyed[static_cast<size_t>(f)]) path.Set(static_cast<float>(f) / fps, frames[static_cast<size_t>(f)].pose, frames[static_cast<size_t>(f)].fov);
-    }
-    bool added = false;
-    int worst_at = -1;
-    float worst = 1.0f;
-    for (int f = 0; f <= last; ++f) {
-      if (keyed[static_cast<size_t>(f)]) {
-        // A stretch ends: its worst frame becomes a key.
-        if (worst_at >= 0) {
-          keyed[static_cast<size_t>(worst_at)] = true;
-          added = true;
-        }
-        worst_at = -1;
-        worst = 1.0f;
-        continue;
-      }
-      FlyPose pose;
-      float fov = 0;
-      path.Sample(static_cast<float>(f) / fps, &pose, &fov);
-      const float strays = Strays(frames[static_cast<size_t>(f)], pose, fov, tolerance);
-      if (strays > worst) {
-        worst = strays;
-        worst_at = f;
-      }
-    }
-    if (!added) break;
-  }
-
-  std::vector<TakeKey> keys;
-  for (int f = 0; f <= last; ++f) {
-    if (!keyed[static_cast<size_t>(f)]) continue;
-    TakeKey key;
-    key.frame = f;
-    key.pose = frames[static_cast<size_t>(f)].pose;
-    key.pose.yaw = std::remainder(key.pose.yaw, kTurn);
-    key.pose.roll = std::remainder(key.pose.roll, kTurn);
-    key.fov = frames[static_cast<size_t>(f)].fov;
-    keys.push_back(key);
-  }
-  return keys;
 }
 
 std::string TakeClock(double seconds) {

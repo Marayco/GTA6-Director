@@ -32,9 +32,6 @@ std::string AccentText(uint32_t rgb);
 // False when it is neither; *rgb is untouched then.
 bool ParseAccent(std::string_view text, uint32_t* rgb);
 
-// The name of the choice that is this colour, or null for a colour of the person's own.
-const char* AccentName(uint32_t rgb);
-
 // The contrast of two colours as WCAG 2 measures it: 1 (the same) to 21 (black on white).
 double Contrast(uint32_t a, uint32_t b);
 

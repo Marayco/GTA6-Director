@@ -169,20 +169,6 @@ inline HandheldMove PhoneGripAt(double seconds, float fov, uint32_t seed, float 
   return grip;
 }
 
-// Keep the operator's chosen height when walking toward something above
-// or below eye level. The up/down keys still raise and lower the phone.
-inline FlyPose StepPhone(FlyPose pose, const FlyInput& input, float seconds, FlyTuning tuning, float pace) {
-  tuning.speed = 1.4f * pace;
-  const float pitch = pose.pitch;
-  pose.pitch = 0;
-  FlyInput level = input;
-  level.look_up = 0;
-  pose = StepFly(pose, level, seconds, tuning);
-  const float wanted = pitch + input.look_up * tuning.radians_per_count;
-  pose.pitch = std::fmin(tuning.pitch_limit, std::fmax(-tuning.pitch_limit, wanted));
-  return pose;
-}
-
 // The pose moved by the hands: turned, nodded and tilted, and moved along its own right, up and back.
 inline FlyPose WithHandheld(FlyPose pose, const HandheldMove& move) {
   const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);

@@ -43,7 +43,6 @@ void PresetsSetTheFileAndTheDetail() {
   CHECK(StillPresetOf(settings, &seen) && seen == StillPreset::Best);
   settings.supersample = 1.5f;   // one's own
   CHECK(!StillPresetOf(settings, &seen));
-  CHECK_EQ(std::string(StillPresetName(StillPreset::Best)), std::string("Best"));
 }
 
 // The plan: the file's size, what the game draws it at, the bits and about how long.

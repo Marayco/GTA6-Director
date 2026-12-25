@@ -210,23 +210,6 @@ void ALevelsLampIsWrittenAsBefore() {
   CHECK(text.find("\"bright\"") == std::string::npos);
 }
 
-// The first key the timeline's diamond gives one of them is Off: it was on until there.
-void ItsFirstKeyByTheDiamondIsOff() {
-  Document doc(GameFilm());
-  const int id = doc.AddItem(ItemKind::Light, "Light 1");
-  if (Item* edit = doc.EditItem(id, "Add light")) edit->light = LightKind::Own;
-  doc.SetPlayhead(60);
-  CHECK(doc.ToggleKey());
-  const Item* light = doc.selected();
-  CHECK(light && light->switches == std::vector<uint8_t>({0}));
-  CHECK(light && OwnLightOn(*light, 59) && !OwnLightOn(*light, 60));
-  doc.SetPlayhead(90);
-  CHECK(doc.ToggleKey());
-  light = doc.selected();
-  CHECK(light && light->switches == std::vector<uint8_t>({0, 1}));
-  CHECK(light && OwnLightOn(*light, 90));
-}
-
 }  // namespace
 
 // What of a light changes over the film (the diamonds before the Light page's rows, 2026-12-15): how
@@ -374,6 +357,5 @@ int main() {
   ADraggedLightStaysAsFarInFront();
   ItIsSavedWithTheFilm();
   ALevelsLampIsWrittenAsBefore();
-  ItsFirstKeyByTheDiamondIsOff();
   return test::Finish("own_light_tests");
 }

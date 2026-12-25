@@ -256,7 +256,7 @@ struct Item {
   std::vector<PoseTrack> pose;
   // The kind of soldier an actor is: the path of the kit the game dresses and arms him by
   // ("Game/GlacierSP/Kits/Mission01/Gameplay/PDAISC_Squad_Assault_M01"). The host makes a soldier
-  // of that kind for an actor that has none (core/cast.h PlanCast), so a film brings its actors.
+  // of that kind for an actor that has none, so a film brings its actors.
   // Empty for one of the level's own soldiers taken into the film: he is never made.
   std::string kit;
   // The weapon an actor is given: the path of the game's own record of it ("Common/Hardware/Weapons/
@@ -456,9 +456,6 @@ inline constexpr size_t kUndoBytes = size_t{256} << 20;
 // How many of the oldest steps go: `sizes`, the bytes of each, the oldest first.
 size_t UndoStepsToDrop(const std::vector<size_t>& sizes);
 
-// A small film to open the editor with.
-Film SampleFilm();
-
 // The film the editor starts with in the game: one timeline of ten seconds at sixty frames
 // a second, and one camera with no keys yet.
 Film GameFilm();
@@ -516,7 +513,6 @@ class Document {
 
   // Edits. Each records one undo step. Consecutive edits that pass the same non-empty
   // `gesture` share a step until EndGesture(), so dragging a slider undoes in one go.
-  Item* EditSelected(std::string_view label, std::string_view gesture = {});
   Item* EditItem(int item_id, std::string_view label, std::string_view gesture = {});
   Shot* EditShot(std::string_view label, std::string_view gesture = {});
   Film* EditFilm(std::string_view label, std::string_view gesture = {});
@@ -543,9 +539,6 @@ class Document {
   // so the UI calls this whenever it gives a gesture up, even one an undo took away.
   bool AbandonGesture(std::string_view gesture);
 
-  int AddShot(std::string name);                   // returns its index and goes there
-  bool DuplicateShot();
-  bool DeleteShot();                               // false for the last remaining shot
   // Returns its id and selects it. With a gesture, later edits of the same gesture join its
   // undo step. Without `select` the selection stays where it was (selecting ends a gesture, so an
   // item that is to be placed in the same step as it is added is added so).
@@ -555,7 +548,6 @@ class Document {
   // actor_copy.h). Returns its id.
   int AddCopy(Item item, std::string_view label, std::string_view gesture = {});
   bool RemoveSelected();
-  bool ToggleKey();                                // on the selection, at the playhead
   // Keys a camera at the playhead with what it sees: a new key, or the key there seen anew.
   bool KeyCamera(int item_id, const CameraView& view, std::string_view gesture = {});
   // The view of a camera's key at `frame`, or null when there is no such key.
@@ -615,8 +607,6 @@ class Document {
   // automatically wraps back to `first` (wherever the workspace In marker sits on the timeline).
   void SetLoopRange(int first, int last);
   void ClearLoopRange();
-  int loop_in() const { return loop_in_; }
-  int loop_out() const { return loop_out_; }
   // The playback speed, as host_timescale is: the film's clock runs at it, and everything the film carries
   // with it (the camera's path, the actors, the world). Not an edit and not saved.
   static constexpr float kSlowest = 0.05f;

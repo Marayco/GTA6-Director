@@ -120,7 +120,7 @@ void WhatIsNotAWholePackIsRefused() {
   CHECK(refused(huge));
 }
 
-// A cell of the sheet is red, green, blue and an opaque alpha (core/portrait.h MakePortrait); the
+// A cell of the sheet is red, green, blue and an opaque alpha; the
 // pack keeps blue, green, red, as Windows hands a picture's pixels over.
 void APackedPictureBecomesACellOfTheSheet() {
   std::vector<uint8_t> pack = Header(1);

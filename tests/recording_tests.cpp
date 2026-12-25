@@ -10,7 +10,6 @@
 #include "core/gunplay.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
-#include "core/tire_smoke.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -455,7 +454,7 @@ void TestARecordingHasItsPlayerView() {
   CHECK(doc.PlayCinematic() && doc.playing() && doc.cinematic());
   doc.Stop();
   // It takes no keys: no camera path is put on it.
-  CHECK(!doc.KeyCamera(made.player_view, CameraView{}) && !doc.ToggleKey());
+  CHECK(!doc.KeyCamera(made.player_view, CameraView{}));
   CHECK(Find(doc, made.player_view)->keys.empty());
   // Saved and opened again, it is the same.
   Film read;
@@ -659,12 +658,6 @@ int main() {
       CHECK(!track->Burning(0.5 * saved.fps));
       CHECK(track->Burning(0.7 * saved.fps));
       CHECK(!track->Burning(0.95 * saved.fps));
-      std::vector<TireCloud> smoke;
-      EmitTireSmoke(*track, 0.35 * saved.fps, {4.6f, 1.9f}, 100, 1.8f, &smoke);
-      CHECK(smoke.empty());  // Native tire effects only.
-      smoke.clear();
-      EmitTireSmoke(*track, 2.8 * saved.fps, {4.6f, 1.9f}, 100, 1.8f, &smoke);
-      CHECK(smoke.empty());
     }
   }
   TestTheFilmIsAsLongAsTheRecording();

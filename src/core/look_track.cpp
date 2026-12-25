@@ -240,15 +240,6 @@ float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame) {
   return ClampRampSpeed(value);
 }
 
-float AutoFocusDistance(const float camera_pos[3], const float actor_feet[3]) {
-  if (!camera_pos || !actor_feet) return 5.0f;
-  const double dx = static_cast<double>(actor_feet[0]) - camera_pos[0];
-  const double dy = (static_cast<double>(actor_feet[1]) + 1.35) - camera_pos[1];
-  const double dz = static_cast<double>(actor_feet[2]) - camera_pos[2];
-  const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-  return ClampLookValue(LookChannel::DofFocus, static_cast<float>(dist));
-}
-
 std::vector<double> BuildRampedFrames(int first, int last, int film_fps, int out_fps, double base_speed,
                                       const std::vector<SpeedKey>& keys) {
   std::vector<double> frames;

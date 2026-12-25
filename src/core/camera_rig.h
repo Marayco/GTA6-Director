@@ -109,9 +109,6 @@ const Item* RigSubject(const Shot& shot, const Item& camera);
 // plan does not know; the rig's view otherwise. False when there is nothing to see: no keys and no
 // eyes to see from.
 bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& subject, CameraView* out);
-// Whether CameraViewAt has a view for it at all (it has keys, or it is the eyes of an actor the plan
-// places).
-bool CameraHasView(const Item& camera, int fps, const SubjectPlan& subject);
 
 // The view a camera keys at `time` with what is seen there (the fly camera's view): marked with where
 // its actor (Item::subject) is then, when it has one the plan places; also while it is its own, so that

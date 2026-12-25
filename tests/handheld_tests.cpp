@@ -87,15 +87,6 @@ void TestPhoneWalk() {
   CHECK_NEAR(PhoneZoom(PhoneFov(0.1f)), 0.5, 1e-5);
   CHECK_NEAR(PhoneZoom(PhoneFov(22)), 8, 1e-5);
   CHECK_NEAR(PhoneZoom(PhoneFov(2.7f)), 2.7, 1e-5);
-  FlyInput input;
-  input.forward = 1;
-  FlyPose base;
-  base.pitch = -0.8f;
-  base.position[1] = 1.6f;
-  const FlyPose walk = StepPhone(base, input, 1.0f, FlyTuning{}, 1.0f);
-  CHECK_NEAR(walk.position[1], 1.6f, 0.0001);
-  CHECK_NEAR(walk.position[2], -1.4f, 0.0001);
-  CHECK_NEAR(walk.pitch, base.pitch, 0.0001);
   const auto start = PhoneWalkAt(4, 1, 2);
   const auto next = PhoneWalkAt(4.25, 1, 2);
   CHECK(std::fabs(next.position[1] - start.position[1]) > 0.01f);

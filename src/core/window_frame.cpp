@@ -4,40 +4,6 @@
 #include <cmath>
 
 namespace gta6d {
-namespace {
-
-using namespace window_bits;
-
-// What going without a frame takes off, and so what restoring puts back. Nothing else of
-// the style is touched in either direction.
-//
-// The window does not become a popup (WS_POPUP). It was made an overlapped window, and an
-// overlapped window without a caption, a border or a sizing border has no frame either:
-// adding WS_POPUP would buy nothing for the frame, and would change what kind of window
-// it is under the game. A game may also take a popup style for its own borderless full
-// screen and size the window to the monitor, which here would resize the picture. So the
-// change is kept to the frame, and restoring it is restoring a few bits.
-//
-// The minimise box and the window menu stay: they draw nothing without a caption, and they
-// keep minimising from the taskbar button and Alt+Space (Move, Minimise, Close) working.
-// The maximise box goes, so that neither the window menu nor a snap maximises the window.
-constexpr uint32_t kTaken = kCaption | kThickFrame | kMaximizeBox;
-constexpr uint32_t kTakenEx = kExDlgModalFrame | kExWindowEdge | kExClientEdge | kExStaticEdge;
-
-// What draws around the client. The raised window edge is drawn only on a caption or a
-// sizing border, so on its own it is not a frame.
-constexpr uint32_t kFraming = kCaption | kThickFrame;
-constexpr uint32_t kFramingEx = kExDlgModalFrame | kExClientEdge | kExStaticEdge;
-
-}  // namespace
-
-bool HasFrame(WindowStyle s) { return (s.style & kFraming) != 0 || (s.ex & kFramingEx) != 0; }
-
-WindowStyle Borderless(WindowStyle s) { return {s.style & ~kTaken, s.ex & ~kTakenEx}; }
-
-WindowStyle Restored(WindowStyle now, WindowStyle saved) {
-  return {(now.style & ~kTaken) | (saved.style & kTaken), (now.ex & ~kTakenEx) | (saved.ex & kTakenEx)};
-}
 
 FrameInsets InsetsOf(PixelRect window, PixelRect client) {
   return {client.left - window.left, client.top - window.top, window.right - client.right,
@@ -49,30 +15,9 @@ PixelRect WindowAround(PixelRect client, FrameInsets insets) {
           client.bottom + insets.bottom};
 }
 
-FrameInsets RestoreInsets(FrameInsets measured, FrameInsets computed) {
-  const bool negative = measured.left < 0 || measured.top < 0 || measured.right < 0 || measured.bottom < 0;
-  const bool none = measured.left == 0 && measured.top == 0 && measured.right == 0 && measured.bottom == 0;
-  return negative || none ? computed : measured;
-}
-
-PixelRect CorrectedWindow(PixelRect window, PixelRect client_now, PixelRect client_wanted) {
-  return {window.left + (client_wanted.left - client_now.left), window.top + (client_wanted.top - client_now.top),
-          window.right + (client_wanted.right - client_now.right),
-          window.bottom + (client_wanted.bottom - client_now.bottom)};
-}
-
 PixelPoint DragPosition(PixelPoint window_at_press, PixelPoint cursor_at_press, PixelPoint cursor_now) {
   return {window_at_press.x + (cursor_now.x - cursor_at_press.x),
           window_at_press.y + (cursor_now.y - cursor_at_press.y)};
-}
-
-std::vector<PixelSize> PictureSizes(PixelRect monitor) {
-  static constexpr PixelSize kWide[] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-  std::vector<PixelSize> out;
-  for (const PixelSize& size : kWide) {
-    if (size.width <= monitor.width() && size.height <= monitor.height()) out.push_back(size);
-  }
-  return out;
 }
 
 namespace {

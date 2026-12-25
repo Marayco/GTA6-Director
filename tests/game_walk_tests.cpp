@@ -26,9 +26,9 @@ void ASpeedTakesARatio() {
   CHECK_NEAR(MoveRatioForSpeed(0.81f), 0.25, 1e-4);
   CHECK_NEAR(MoveRatioForSpeed(5.3f), 2.0, 1e-4);
   CHECK_NEAR(MoveRatioForSpeed((1.68f + 2.05f) / 2), 1.125, 1e-3);
-  CHECK_NEAR(MoveRatioForSpeed(0.2f), kSlowestMoveRatio, 1e-6);
-  CHECK_NEAR(MoveRatioForSpeed(40.0f), kFastestMoveRatio, 1e-6);
-  CHECK_NEAR(MoveRatioForSpeed(-1.0f), kSlowestMoveRatio, 1e-6);
+  CHECK_NEAR(MoveRatioForSpeed(0.2f), 0.25f, 1e-6);
+  CHECK_NEAR(MoveRatioForSpeed(40.0f), 2.0f, 1e-6);
+  CHECK_NEAR(MoveRatioForSpeed(-1.0f), 0.25f, 1e-6);
   // A faster walk never takes a lower ratio.
   float before = 0;
   for (float speed = 0.5f; speed < 7.0f; speed += 0.05f) {
@@ -49,11 +49,11 @@ void ThePlansGaitsAreTheGamesOwn() {
   const GaitTable gaits = MeasuredGaits();
   CHECK_NEAR(MoveRatioForSpeed(gaits.walk.speed), 1.0, 0.03);
   CHECK(MoveRatioForSpeed(gaits.run.speed) > 1.7f);
-  CHECK(MoveRatioForSpeed(gaits.run.speed) < kFastestMoveRatio - 0.03f);
-  CHECK(SpeedOfMoveRatio(kFastestMoveRatio) >= gaits.run.speed * 1.05f);
+  CHECK(MoveRatioForSpeed(gaits.run.speed) < 2.0f - 0.03f);
+  CHECK(SpeedOfMoveRatio(2.0f) >= gaits.run.speed * 1.05f);
   // The slowest pace of a walk is still a walk the game has (2026-12-15: 0.81 m/s is the slowest a
   // ped goes; a pace under that would have it there before the timeline says).
-  CHECK(PacedTiming(gaits.walk, kSlowestPace).speed >= SpeedOfMoveRatio(kSlowestMoveRatio));
+  CHECK(PacedTiming(gaits.walk, kSlowestPace).speed >= SpeedOfMoveRatio(0.25f));
   CHECK(MoveRatioForSpeed(PacedTiming(gaits.walk, kSlowestPace).speed) < 0.5f);
 }
 

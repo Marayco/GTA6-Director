@@ -2,14 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 
 namespace gta6d {
 
 namespace {
-
-uint32_t Mult4(uint32_t v) { return std::max<uint32_t>(4u, (v + 2u) & ~3u); }
 
 inline uint16_t Pack565(uint8_t r, uint8_t g, uint8_t b) {
   return static_cast<uint16_t>((static_cast<uint16_t>(r >> 3) << 11) |
@@ -61,18 +58,6 @@ bool SupportedFormat(uint32_t dxgi_format) {
 }
 
 }  // namespace
-
-bool ScrubTargetDimensions(uint32_t src_width, uint32_t src_height, uint32_t target_height,
-                           uint32_t* out_width, uint32_t* out_height) {
-  if (!out_width || !out_height || src_width < 4 || src_height < 4) return false;
-  const uint32_t clamped_h = std::min(src_height, std::clamp(target_height, kMinRamPreviewHeight, kMaxRamPreviewHeight));
-  const uint32_t h = Mult4(clamped_h);
-  const double aspect = static_cast<double>(src_width) / static_cast<double>(src_height);
-  const uint32_t w = Mult4(static_cast<uint32_t>(std::lround(static_cast<double>(h) * aspect)));
-  *out_width = w;
-  *out_height = h;
-  return true;
-}
 
 size_t Bc1ByteSize(uint32_t width, uint32_t height) {
   if (width == 0 || height == 0 || (width & 3u) != 0 || (height & 3u) != 0) return 0;
@@ -327,207 +312,6 @@ bool DecodeBc1ToRgba(const uint8_t* bc1, size_t bc1_bytes, uint32_t width, uint3
     }
   }
   return true;
-}
-
-void RamPreviewStore::SetBudget(size_t budget_bytes) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  budget_bytes_ = std::max<size_t>(budget_bytes, 16ull * 1024ull * 1024ull);
-  while (bytes_used_ > budget_bytes_ && !frames_.empty()) {
-    auto it = std::prev(frames_.end());
-    bytes_used_ -= it->second.bc1 ? it->second.bc1->size() : 0;
-    frames_.erase(it);
-  }
-}
-
-void RamPreviewStore::ResetLocked(uint64_t doc_serial, uint64_t doc_revision, int camera_id,
-                                  uint32_t width, uint32_t height) {
-  frames_.clear();
-  bytes_used_ = 0;
-  doc_serial_ = doc_serial;
-  doc_revision_ = doc_revision;
-  camera_id_ = camera_id;
-  width_ = width;
-  height_ = height;
-  last_pass_id_ = 0;
-  last_pass_frame_ = -1;
-  ++generation_;
-}
-
-bool RamPreviewStore::StorePassive(int frame, uint64_t doc_serial, uint64_t doc_revision, int camera_id,
-                                   uint32_t width, uint32_t height, uint64_t pass_id, int sweep_from,
-                                   std::shared_ptr<const std::vector<uint8_t>> bc1) {
-  if (frame < 0 || !bc1) return false;
-  const size_t need = Bc1ByteSize(width, height);
-  if (need == 0 || bc1->size() < need) return false;
-
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (doc_serial != doc_serial_ || doc_revision != doc_revision_ || camera_id != camera_id_ ||
-      width != width_ || height != height_) {
-    ResetLocked(doc_serial, doc_revision, camera_id, width, height);
-  }
-  const size_t add = bc1->size();
-  if (add > budget_bytes_) return false;
-
-  // Coherent playback-pass sweep: erase any older-pass frames inside the swept interval so a new
-  // playback take never interleaves alternating frames with a previous explosion/physics pass —
-  // even if intermediate raw jobs were dropped from the background encoder queue.
-  if (pass_id != 0) {
-    int lo = -1;
-    if (pass_id == last_pass_id_ && last_pass_frame_ >= 0 && last_pass_frame_ < frame) {
-      lo = last_pass_frame_ + 1;
-    } else if (sweep_from >= 0 && sweep_from <= frame) {
-      lo = sweep_from;
-    }
-    if (lo >= 0) {
-      for (auto it = frames_.lower_bound(lo); it != frames_.end() && it->first <= frame;) {
-        if (it->second.pass_id != pass_id) {
-          bytes_used_ -= it->second.bc1 ? it->second.bc1->size() : 0;
-          it = frames_.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
-    last_pass_id_ = pass_id;
-    last_pass_frame_ = frame;
-  }
-
-  const auto existing = frames_.find(frame);
-  if (existing != frames_.end()) {
-    // A settled paused capture (pass_id == 0) never overwrites a frame from a coherent playback pass.
-    if (pass_id == 0 && existing->second.pass_id != 0) return false;
-    bytes_used_ -= existing->second.bc1 ? existing->second.bc1->size() : 0;
-    existing->second = Entry{std::move(bc1), pass_id};
-    bytes_used_ += add;
-    return true;
-  }
-
-  // Evict the cached frame furthest from the active playhead so the working range always stays hot.
-  while (bytes_used_ + add > budget_bytes_ && !frames_.empty()) {
-    const auto first = frames_.begin();
-    const auto last = std::prev(frames_.end());
-    const int d_first = std::abs(first->first - frame);
-    const int d_last = std::abs(last->first - frame);
-    const auto victim = d_first >= d_last ? first : last;
-    bytes_used_ -= victim->second.bc1 ? victim->second.bc1->size() : 0;
-    frames_.erase(victim);
-  }
-
-  frames_.emplace(frame, Entry{std::move(bc1), pass_id});
-  bytes_used_ += add;
-  return true;
-}
-
-void RamPreviewStore::Clear() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  frames_.clear();
-  bytes_used_ = 0;
-  doc_serial_ = 0;
-  doc_revision_ = 0;
-  camera_id_ = 0;
-  width_ = 0;
-  height_ = 0;
-  last_pass_id_ = 0;
-  last_pass_frame_ = -1;
-  ++generation_;
-}
-
-bool RamPreviewStore::HasFrame(int frame, uint64_t doc_serial, uint64_t doc_revision, int camera_id) const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (frames_.empty()) return false;
-  if (doc_serial != doc_serial_ || doc_revision != doc_revision_ || camera_id != camera_id_) return false;
-  return frames_.find(frame) != frames_.end();
-}
-
-bool RamPreviewStore::HasFrameFromPass(int frame, uint64_t doc_serial, uint64_t doc_revision, int camera_id,
-                                       uint64_t pass_id) const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (frames_.empty()) return false;
-  if (doc_serial != doc_serial_ || doc_revision != doc_revision_ || camera_id != camera_id_) return false;
-  const auto it = frames_.find(frame);
-  return it != frames_.end() && it->second.pass_id == pass_id;
-}
-
-bool RamPreviewStore::LookupNearest(int frame, uint64_t doc_serial, uint64_t doc_revision, int camera_id,
-                                    int max_distance, int min_frame, int max_frame, CachedFrame* out) const {
-  if (!out || frame < 0) return false;
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (frames_.empty()) return false;
-  if (doc_serial != doc_serial_ || doc_revision != doc_revision_ || camera_id != camera_id_) return false;
-
-  const int tol = std::max(0, max_distance);
-  auto it = frames_.lower_bound(frame);
-  auto best = frames_.end();
-  int best_dist = tol + 1;
-
-  if (it != frames_.end() && it->first >= min_frame && it->first <= max_frame) {
-    const int d = std::abs(it->first - frame);
-    if (d < best_dist) {
-      best_dist = d;
-      best = it;
-    }
-  }
-  if (it != frames_.begin()) {
-    const auto prev = std::prev(it);
-    if (prev->first >= min_frame && prev->first <= max_frame) {
-      const int d = std::abs(prev->first - frame);
-      if (d < best_dist) {
-        best_dist = d;
-        best = prev;
-      }
-    }
-  }
-  if (best == frames_.end() || !best->second.bc1) return false;
-
-  out->bc1 = best->second.bc1;
-  out->frame = best->first;
-  out->width = width_;
-  out->height = height_;
-  const uint64_t tag = ((generation_ * 0x9E3779B97F4A7C15ull) ^ (best->second.pass_id * 0xBF58476D1CE4E5B9ull)) ^
-                       (static_cast<uint64_t>(best->first) + 1ull);
-  out->tag = tag != 0 ? tag : 1ull;
-  return true;
-}
-
-std::vector<FrameRange> RamPreviewStore::RangesLocked() const {
-  std::vector<FrameRange> out;
-  if (frames_.empty()) return out;
-  // Coalesce cached frames up to 3 frames apart into continuous hairline spans (smooth at 1x and 2x).
-  constexpr int kGap = 3;
-  int start = -1, last = -1;
-  for (const auto& kv : frames_) {
-    if (start < 0) {
-      start = last = kv.first;
-    } else if (kv.first - last <= kGap) {
-      last = kv.first;
-    } else {
-      out.push_back(FrameRange{start, last});
-      start = last = kv.first;
-    }
-  }
-  if (start >= 0) out.push_back(FrameRange{start, last});
-  return out;
-}
-
-RamPreviewSnapshot RamPreviewStore::Snapshot(uint64_t current_doc_serial, uint64_t current_doc_revision,
-                                             int current_camera_id) const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  RamPreviewSnapshot snap;
-  snap.doc_serial = current_doc_serial;
-  snap.doc_revision = current_doc_revision;
-  snap.camera_id = current_camera_id;
-  snap.budget_bytes = budget_bytes_;
-  snap.generation = generation_;
-  if (frames_.empty() || doc_serial_ != current_doc_serial || doc_revision_ != current_doc_revision ||
-      camera_id_ != current_camera_id) {
-    return snap;
-  }
-  snap.cached_frames = static_cast<int>(frames_.size());
-  snap.width = width_;
-  snap.height = height_;
-  snap.bytes_used = bytes_used_;
-  snap.ranges = RangesLocked();
-  return snap;
 }
 
 }  // namespace gta6d

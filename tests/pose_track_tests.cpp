@@ -190,7 +190,7 @@ void TestTheFilmKeepsIt() {
   CHECK(!TrackOf(*actor(doc.film()), "head") && TrackOf(*actor(doc.film()), "hips"));
   CHECK(RemovePoseKey(&doc, ann, "l-arm", 40) && !RemovePoseKey(&doc, ann, "l-arm", 40));
   CHECK(RemovePoseKeysAt(&doc, ann, 10) && !TrackOf(*actor(doc.film()), "l-arm"));
-  CHECK(ClearPose(&doc, ann) && !HasPose(*actor(doc.film())) && !ClearPose(&doc, ann));
+  CHECK(ClearPose(&doc, ann) && actor(doc.film())->pose.empty() && !ClearPose(&doc, ann));
 }
 
 // A body as the game poses one: every joint hangs on its parent by a turn and a place, and what the film turns comes after

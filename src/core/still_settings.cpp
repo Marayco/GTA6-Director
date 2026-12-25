@@ -53,8 +53,6 @@ bool StillPresetOf(const StillSettings& settings, StillPreset* out) {
   return false;
 }
 
-const char* StillPresetName(StillPreset preset) { return preset == StillPreset::Quick ? "Quick" : "Best"; }
-
 const char* StillFormatName(StillFormat format) { return format == StillFormat::Png16 ? "png16" : "png"; }
 
 StillPlan PlanStill(const StillSettings& settings, uint32_t picture_width, uint32_t picture_height, bool portrait) {

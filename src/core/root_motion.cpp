@@ -10,8 +10,6 @@ namespace gta6d {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr float kMostClimb = 0.1f;   // metres the root may rise or sink and still be on the ground
-constexpr float kMostTilt = 0.05f;   // of a quaternion's x or z: about 6 degrees
 
 float Yaw(const float q[4]) { return static_cast<float>(2.0 * std::atan2(q[1], q[3])); }
 
@@ -63,24 +61,6 @@ void Sample(const Trajectory& t, double frame, float rotation[4], float position
 
 }  // namespace
 
-// Retain only the roll's elevation. Its rotation must not tilt the character controller.
-bool KeepFallHeight(Trajectory* t) {
-  if (t->keys.empty() || !std::isfinite(t->rate) || t->rate <= 0) return false;
-  const float floor = t->keys.front().position[1];
-  for (auto& k : t->keys) {
-    const float delta = k.position[1] - floor;
-    if (!std::isfinite(delta) || !std::isfinite(k.frame) || std::fabs(delta) > 2.0f) return false;
-    const float frame = k.frame;
-    k = TrajectoryKey{};
-    k.frame = frame;
-    // This is a grounded reaction to nearby debris. The clip's full
-    // trajectory launches him 1.61 m. Keep the shape and timing, with
-    // just enough clearance for the head and shoulders during the roll.
-    k.position[1] = std::clamp(0.30f * delta, 0.0f, 0.48f);
-  }
-  return t->keys.back().position[1] < 0.03f;
-}
-
 float FallHeight(const CueTravel* cue, const Clip& clip, double time, int fps) {
   if (time < clip.start) return 0;
   const double end = static_cast<double>(clip.start) + std::max(0, clip.length - 1);
@@ -110,19 +90,6 @@ float FallHeight(const CueTravel* cue, const Clip& clip, double time, int fps) {
   float q[4], p[3];
   Sample(t, t.keys.front().frame + seconds * t.rate, q, p);
   return std::max(0.0f, p[1] - t.keys.front().position[1]);
-}
-
-bool Grounded(const Trajectory& t) {
-  if (t.keys.empty()) return false;
-  const float y0 = t.keys.front().position[1];
-  for (const TrajectoryKey& key : t.keys) {
-    if (std::fabs(key.position[1] - y0) > kMostClimb) return false;
-    if (std::fabs(key.rotation[0]) > kMostTilt || std::fabs(key.rotation[2]) > kMostTilt) return false;
-    for (float v : key.position) {
-      if (!std::isfinite(v)) return false;
-    }
-  }
-  return true;
 }
 
 Travel Then(const Travel& a, const Travel& b) {
@@ -206,16 +173,6 @@ Placement Moved(const Placement& from, const Travel& travel) {
   return out;
 }
 
-Placement Before(const Placement& to, const Travel& travel) {
-  Placement out = to;
-  out.heading = Wrap(static_cast<double>(to.heading) - travel.turn);
-  float x = 0, z = 0;
-  Turn(static_cast<double>(out.heading) + kPi, travel.side, travel.ahead, &x, &z);
-  out.position[0] = to.position[0] - x;
-  out.position[2] = to.position[2] - z;
-  return out;
-}
-
 Travel TravelAlong(const std::vector<Clip>& clips, double time, int fps, const TravelOf& travel_of) {
   Travel travel;
   for (const Clip& clip : clips) {
@@ -229,11 +186,6 @@ Travel TravelAlong(const std::vector<Clip>& clips, double time, int fps, const T
     travel = Then(travel, TravelBetween(*cue, begins, now));
   }
   return travel;
-}
-
-Placement PlacementAt(const std::vector<Clip>& clips, double time, int fps, const Placement& mark,
-                      const TravelOf& travel_of) {
-  return Moved(mark, TravelAlong(clips, time, fps, travel_of));
 }
 
 }  // namespace gta6d

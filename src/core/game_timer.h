@@ -81,19 +81,6 @@ class StepPlan {
 inline double StepToAStand(double left, double usual) { return left > 0 && left <= 1.5 * usual ? left : usual; }
 
 
-// A frame passes, as the game counts it. For the tests, which play the game.
-inline void PassFrame(GameTimer* timer, float step) {
-  const float part = timer->part + step * 1000.0f;
-  const float whole = std::trunc(part);
-  timer->before_ms = timer->ms;
-  timer->ms += static_cast<uint32_t>(whole);
-  timer->part = part - whole;
-  timer->step = step;
-  timer->step_ms = static_cast<uint32_t>(step * 1000.0f);
-  timer->rate = step > 0 ? 1.0f / step : 0.0f;
-  timer->frames += 1;
-}
-
 // Whether what was read can be a timer: a step the game makes, its inverse, and a part of a millisecond.
 inline bool LooksLikeATimer(const GameTimer& timer) {
   if (!std::isfinite(timer.step) || timer.step < 0 || timer.step > 1.0f) return false;

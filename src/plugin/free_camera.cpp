@@ -147,7 +147,6 @@ void Act(DirectorAction action, int shown = -1) {
       if (done) Say("playing the cinematic, first key to last");
       break;
     case DirectorAction::StopPath:
-      fly::PathStop();
       done = director::Stop();
       if (done) Say("film stopped");
       else error = "a still or a video is being made";

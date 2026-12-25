@@ -207,10 +207,6 @@ void TheCityHasItsOwnTabs() {
   CHECK_EQ(war.size(), 6u);
   CHECK(war.front() == VehicleGroup::Tanks);
   CHECK_EQ(VehicleTabs({}).size(), 6u);
-  // A command finds one by its words.
-  CHECK_EQ(FindVehicleKind(kinds, "lowline"), 3);
-  CHECK_EQ(FindVehicleKind(kinds, "lowline:police"), 4);
-  CHECK_EQ(FindVehicleKind(kinds, "tempesta:wrapped"), 1);
 }
 
 // How each goes, and how much ground it covers: the game's own box where the list has it.
@@ -298,72 +294,13 @@ void TheCarriedListReads() {
 
 bool Near(float a, float b, float within = 1e-5f) { return std::fabs(a - b) <= within; }
 
-// The spawner's transform faces the heading as an actor does (left, up, forward, position), and its
-// turn is the one the keeper writes (measured live: the rows veh_trial.py wrote made it so).
-void ThePlaceFacesTheHeading() {
-  const float at[3] = {1, 2, 3};
+// Its turn is the one the keeper writes, and faces the heading as an actor does.
+void ItsTurnFacesTheHeading() {
   for (const float h : {0.0f, 0.7f, 1.5707964f, -2.5f}) {
-    float m[16];
-    VehiclePlace(at, h, m);
-    CHECK(Near(m[8], -std::sin(h)) && Near(m[9], 0) && Near(m[10], -std::cos(h)));   // forward
-    CHECK(Near(m[0], -std::cos(h)) && Near(m[2], std::sin(h)));                      // left
-    CHECK(Near(m[5], 1));
-    CHECK(Near(m[12], 1) && Near(m[13], 2) && Near(m[14], 3) && Near(m[15], 1));
-    // left = up x forward (h = 0: forward -z, left -x).
-    const float lx = m[5] * m[10] - m[6] * m[9], lz = m[4] * m[9] - m[5] * m[8];
-    CHECK(Near(lx, m[0]) && Near(lz, m[2]));
     float q[4];
     VehicleTurn(h, q);
     CHECK(Near(HeadingApart(HeadingOfRotation(q), h), 0, 1e-4f));
   }
-}
-
-// It is put back when it has gone along the ground or turned, not when physics settles it.
-void ItIsPutBackOnlyWhenItStrayed() {
-  const float wanted[3] = {10, 5, -3};
-  const float h = 0.5f;
-  float q[4];
-  VehicleTurn(h, q);
-  const float there[3] = {10, 5, -3};
-  CHECK(!VehicleStrayed(wanted, h, there, q));
-  const float settled[3] = {10.005f, 4.8f, -3.004f};   // the ground under it is a little lower
-  CHECK(!VehicleStrayed(wanted, h, settled, q));
-  const float sunk[3] = {10, 4.6f, -3};
-  CHECK(VehicleStrayed(wanted, h, sunk, q));
-  const float pushed[3] = {10.03f, 5, -3};
-  CHECK(VehicleStrayed(wanted, h, pushed, q));
-  float turned[4];
-  VehicleTurn(h + 0.03f, turned);
-  CHECK(VehicleStrayed(wanted, h, there, turned));
-  VehicleTurn(h + 0.01f, turned);
-  CHECK(!VehicleStrayed(wanted, h, there, turned));
-  const float nothing[4] = {0, 0, 0, 0};
-  CHECK(VehicleStrayed(wanted, h, there, nothing));
-  const float lost[3] = {std::nanf(""), 5, -3};
-  CHECK(VehicleStrayed(wanted, h, lost, q));
-}
-
-// Its height over uneven ground is the ground's (live 2026-12-09: an M1 Abrams wished 0.08 m over
-// the floor under its middle came to rest 0.34 m higher on its tracks, and the keeper put it back
-// 70 times a second for as long as it stood there). Only a vehicle that sank or fell, or one thrown
-// up, is put back.
-void UnevenGroundLiftsAVehicleWithoutAFight() {
-  const float wanted[3] = {-958, 199.18f, 163};
-  const float h = 3.927f;
-  float q[4];
-  VehicleTurn(h, q);
-  const float on_its_tracks[3] = {-958.005f, 199.52f, 162.99f};
-  CHECK(!VehicleStrayed(wanted, h, on_its_tracks, q));
-  const float on_a_kerb[3] = {-958, 200.6f, 163};
-  CHECK(!VehicleStrayed(wanted, h, on_a_kerb, q));
-  const float thrown[3] = {-958, 199.18f + kVehicleThrown + 0.1f, 163};
-  CHECK(VehicleStrayed(wanted, h, thrown, q));
-  const float fallen[3] = {-958, 199.18f - kVehicleHeight - 0.05f, 163};
-  CHECK(VehicleStrayed(wanted, h, fallen, q));
-  // A helicopter wished in the air that dropped to the ground is put back up.
-  const float hover[3] = {-958, 212, 163};
-  const float dropped[3] = {-958, 199.2f, 163};
-  CHECK(VehicleStrayed(hover, h, dropped, q));
 }
 
 // A vehicle's ground: the real vehicle's size, its corners turned with it.
@@ -503,71 +440,6 @@ void TheOneDraggedIntoAnotherWaits() {
   CHECK(waiting.size() == 1 && waiting[0].item == 2 && !waiting[0].held);
 }
 
-// A fight the keeper cannot win slows to once a second after a second of it.
-void ALostFightSlowsDown() {
-  CHECK(VehiclePutPause(0) == kVehiclePutEvery);
-  CHECK(VehiclePutPause(kVehicleUnsettledPuts - 1) == kVehiclePutEvery);
-  CHECK(VehiclePutPause(kVehicleUnsettledPuts) == 1.0);
-  CHECK(VehiclePutPause(5000) == 1.0);
-  // A fight that never even ends near the place (the level's crew and spline follower flying it off,
-  // live 2026-12-09) is given up: the vehicle is taken away after three slow puts.
-  CHECK(!VehicleStuck(kVehicleUnsettledPuts));
-  CHECK(!VehicleStuck(kVehicleUnsettledPuts + 2));
-  CHECK(VehicleStuck(kVehicleUnsettledPuts + 3));
-}
-
-// After a lost fight it is left where the game holds it when that is near the film's place: the tank
-// put against a crate (live 2026-12-09) stood 0.2 m off and tilted and jumped back once a second.
-void ANearPlaceIsLeftToTheGame() {
-  const float wanted[3] = {-958, 199.18f, 163};
-  const float h = 3.927f;
-  float q[4];
-  VehicleTurn(h, q);
-  const float against_the_crate[3] = {-958.134f, 199.79f, 163.148f};
-  CHECK(VehicleStrayed(wanted, h, against_the_crate, q));
-  CHECK(VehicleWithinGiveWay(wanted, h, against_the_crate, q));
-  float nudged[4];
-  VehicleTurn(h + 0.5f, nudged);
-  CHECK(VehicleWithinGiveWay(wanted, h, against_the_crate, nudged));
-  VehicleTurn(h + 0.9f, nudged);
-  CHECK(!VehicleWithinGiveWay(wanted, h, against_the_crate, nudged));
-  // The Marauder wished half into a container stood 3.1 m off.
-  const float out_of_the_container[3] = {-961.1f, 199.09f, 163.4f};
-  CHECK(VehicleWithinGiveWay(wanted, h, out_of_the_container, q));
-  const float rolled[3] = {-952.5f, 199.2f, 163};
-  CHECK(!VehicleWithinGiveWay(wanted, h, rolled, q));
-  const float fallen[3] = {-958, 198.5f, 163};
-  CHECK(!VehicleWithinGiveWay(wanted, h, fallen, q));
-  const float lost[3] = {std::nanf(""), 199.18f, 163};
-  CHECK(!VehicleWithinGiveWay(wanted, h, lost, q));
-}
-
-// A command names a kind by its path, its key, or words of its title and version: the plain version
-// when the words name only the model.
-void ACommandFindsAKindByItsWords() {
-  const std::vector<VehicleKind> kinds = {
-      Parsed(kRoot + "CombatGround/Vehicle_Abrams_Team_SP", 0x10),
-      Parsed(kRoot + "CombatGround/Vehicle_Abrams_SP", 0x11),
-      Parsed(kRoot + "CombatGround/Vehicle_Abrams_Player_SP_M07_NoTurret", 0x12),
-      Parsed(kRoot + "TransportAir/Vehicle_UH60_Enemy_SP", 0xABCDEF01),
-      Parsed(kRoot + "Exotics/Vehicle_RHIB_SP", 0x14),
-  };
-  CHECK_EQ(FindVehicleKind(kinds, "abrams"), 1);
-  CHECK_EQ(FindVehicleKind(kinds, "Abrams"), 1);
-  CHECK_EQ(FindVehicleKind(kinds, "abrams:team"), 0);
-  CHECK_EQ(FindVehicleKind(kinds, "abrams:no turret"), 2);
-  CHECK_EQ(FindVehicleKind(kinds, "abrams:noturret"), 2);   // the record's own spelling
-  CHECK_EQ(FindVehicleKind(kinds, "black hawk"), 3);
-  CHECK_EQ(FindVehicleKind(kinds, "uh60"), 3);              // no plain version: the shortest there is
-  CHECK_EQ(FindVehicleKind(kinds, "0xABCDEF01"), 3);
-  CHECK_EQ(FindVehicleKind(kinds, kRoot + "Exotics/Vehicle_RHIB_SP"), 4);
-  CHECK_EQ(FindVehicleKind(kinds, "boat"), 4);
-  CHECK_EQ(FindVehicleKind(kinds, "gripen"), -1);
-  CHECK_EQ(FindVehicleKind(kinds, "abrams:enemy"), -1);
-  CHECK_EQ(FindVehicleKind(kinds, ""), -1);
-  CHECK_EQ(FindVehicleKind({}, "abrams"), -1);
-}
-
 // A new vehicle is named after its model, numbered from the second of a name on.
 void ANewVehicleIsNamedAfterItsModel() {
   CHECK_EQ(NewVehicleName({}, "M1 Abrams"), "M1 Abrams");
@@ -617,135 +489,6 @@ void ThePointerReachesAVehicleUpToItsRoof() {
   CHECK(Near(along, 7.4f, 1e-3f));
 }
 
-// "Make it again" counts the wish's take up and nothing else: the keeper must see that as a new wish
-// (live 2026-12-09: `film vehicle remake 13` left the F-16 as it was, the keeper's serial unchanged).
-void ARemakeIsANewWish() {
-  VehicleWish one;
-  one.item = 13;
-  one.kind = 0x04B775FD;
-  one.position[0] = -889.4f;
-  one.position[1] = 199.1f;
-  one.position[2] = 164.7f;
-  one.heading = 4.468f;
-  const std::vector<VehicleWish> before{one};
-  CHECK(SameVehicleWishes(before, before));
-  VehicleWish again = one;
-  again.take = 1;
-  CHECK(!SameVehicleWishes(before, {again}));
-  VehicleWish moved = one;
-  moved.position[2] += 0.5f;
-  CHECK(!SameVehicleWishes(before, {moved}));
-  VehicleWish turned = one;
-  turned.heading += 0.1f;
-  CHECK(!SameVehicleWishes(before, {turned}));
-  VehicleWish other = one;
-  other.kind = 0x339363EC;
-  CHECK(!SameVehicleWishes(before, {other}));
-  // A wreck wished (an Explode cue the film has passed, core/vehicle_cue.h) is a new wish for the keeper:
-  // fails if the keeper is never told, or never told it is whole again.
-  VehicleWish wreck = one;
-  wreck.wrecked = true;
-  CHECK(!SameVehicleWishes(before, {wreck}));
-  CHECK(!SameVehicleWishes({wreck}, before));
-  CHECK(SameVehicleWishes({wreck}, {wreck}));
-  VehicleWish older = wreck;
-  older.wreck_age = 1.0;
-  CHECK(!SameVehicleWishes({wreck}, {older}));
-  VehicleWish paused = wreck;
-  paused.hold_live = true;
-  CHECK(!SameVehicleWishes({wreck}, {paused}));
-  VehicleWish catching_up = paused;
-  catching_up.settling_walk = true;
-  CHECK(!SameVehicleWishes({paused}, {catching_up}));
-  older.playing = true;
-  CHECK(!SameVehicleWishes({wreck}, {older}));
-  wreck.playing = true;
-  CHECK(SameVehicleWishes({wreck}, {older}));
-  // An engine switched off (its rotors run down) is a new wish too.
-  VehicleWish quiet = one;
-  quiet.engine = false;
-  CHECK(!SameVehicleWishes(before, {quiet}));
-  CHECK(SameVehicleWishes({quiet}, {quiet}));
-  CHECK(!SameVehicleWishes(before, {}));
-  CHECK(!SameVehicleWishes(before, {one, again}));
-}
-
-// The note of how a vehicle holds tells of this pass only: a give-way note goes once the vehicle is
-// thrown beyond the give-way (seen in `vehicle state` 2026-12-09: "the game keeps it ... cm off" on a
-// Marauder flown off by the level), and every note goes once it stands where the film has it.
-void AHoldNoteTellsOfThisPassOnly() {
-  CHECK_EQ(VehicleHoldNote(false, false, 0, 0), "");
-  CHECK_EQ(VehicleHoldNote(true, false, 3, 0.4f), "");   // a young fight says nothing
-  const std::string gave = VehicleHoldNote(true, true, kVehicleUnsettledPuts, 3.1f);
-  CHECK_EQ(gave, "the game keeps it 310 cm off its place: something there is in its way");
-  const std::string thrown = VehicleHoldNote(true, false, kVehicleUnsettledPuts + 1, 191);
-  CHECK(thrown != gave);
-  CHECK(thrown.find("cm off") == std::string::npos);
-  CHECK_EQ(VehicleHoldNote(false, false, kVehicleUnsettledPuts + 1, 0), "");
-  CHECK_EQ(VehicleHoldNote(true, true, 30, std::nanf("")),
-           "the game keeps it 0 cm off its place: something there is in its way");
-}
-
-// A helicopter made in the air fell after every put and stood on its place only for a moment each
-// time (live 2026-12-09): the count of puts must not start again for that, or the fight never ends.
-void AFightIsOverOnlyOnceItStaysPut() {
-  CHECK_EQ(VehicleUnsettledAfter(7, true, 0), 7u);       // strayed: the count stands (a put adds one)
-  CHECK_EQ(VehicleUnsettledAfter(7, false, 0.0), 7u);    // on its place just after a put
-  CHECK_EQ(VehicleUnsettledAfter(7, false, 0.25), 7u);   // the moment between two falls
-  CHECK_EQ(VehicleUnsettledAfter(7, false, kVehicleSettledSeconds), 0u);
-  CHECK_EQ(VehicleUnsettledAfter(7, false, 30), 0u);
-  // The falling UH-60, one look every 0.05 s: put, on its place 0.25 s, fallen 0.3 s, put again.
-  unsigned unsettled = 0;
-  double placed_since = -1;
-  for (int step = 0; step < 400 && !VehicleStuck(unsettled); ++step) {
-    const double now = step * 0.05;
-    const bool strayed = std::fmod(now, 0.55) >= 0.25;
-    if (!strayed && placed_since < 0) placed_since = now;
-    if (strayed) placed_since = -1;
-    unsettled = VehicleUnsettledAfter(unsettled, strayed, strayed ? 0 : now - placed_since);
-    if (strayed && std::fmod(now, 0.55) < 0.30) ++unsettled;   // one put per fall
-  }
-  CHECK(VehicleStuck(unsettled));
-}
-
-// One wished over the ground is made on it and lifted after it settled; one on the ground (its origin
-// kVehicleRest over it, or lifted a little by uneven ground) is made where wished.
-void AVehicleInTheAirIsMadeOnTheGroundFirst() {
-  CHECK(VehicleAirborne(211.1f, 199.1f));                          // the UH-60 12 m up
-  CHECK(!VehicleAirborne(199.1f + kVehicleRest, 199.1f));          // on the ground
-  CHECK(!VehicleAirborne(199.1f + kVehicleRest + 0.6f, 199.1f));   // on a kerb
-  CHECK(VehicleAirborne(199.1f + kVehicleRest + kVehicleAirborne + 0.1f, 199.1f));
-  CHECK(!VehicleAirborne(211.1f, std::nanf("")));                   // ground not known: made where wished
-  CHECK(!VehicleAirborne(std::nanf(""), 199.1f));
-  CHECK(kVehicleSettleSeconds >= 1.5);   // 0.5 s was too short, 1.5 s held
-}
-
-// A running follower is paused whoever paused it before (found reading the keeper: one it had paused
-// once and the level started again was skipped, and would have flown the film's vehicle on).
-void ARunningFollowerIsPausedWhoeverPausedItBefore() {
-  CHECK(FollowerToPause(kFollowerRunning));
-  CHECK(!FollowerToPause(kFollowerPaused));
-  CHECK(!FollowerToPause(kFollowerJumping));   // a pause sent while it jumps does not hold
-  CHECK(!FollowerToPause(kFollowerIdle));
-  CHECK(!FollowerToPause(kFollowerStopped));
-}
-
-// A vehicle is taken away only once the game has set it up (kVehicleMatureSeconds). The young ages are
-// those of the vehicles taken away last before the game died on 2026-12-09 (26, 32, 67 and 430 ms);
-// 12 s is the stress test's, which ran clean.
-void AYoungVehicleIsNotTakenAway() {
-  CHECK(!VehicleMayGo(0.026));
-  CHECK(!VehicleMayGo(0.032));
-  CHECK(!VehicleMayGo(0.067));
-  CHECK(!VehicleMayGo(0.43));
-  CHECK(!VehicleMayGo(kVehicleMatureSeconds - 0.01));
-  CHECK(VehicleMayGo(kVehicleMatureSeconds));
-  CHECK(VehicleMayGo(12.0));
-  CHECK(!VehicleMayGo(-0.5));            // made after now: not yet
-  CHECK(!VehicleMayGo(std::nan("")));
-  CHECK(kVehicleMatureSeconds >= 2.0);   // dozens taken away at 2 s or more, none harmed the game
-}
-
 }  // namespace
 
 // How each kind moves on a drive (core/drive_plan.h): by its group (tanks and cars on the ground,
@@ -773,8 +516,6 @@ void EachKindMovesAsItDoes() {
   // The kind gives the same as its path.
   const VehicleKind boat = Parsed(kRoot + "Exotics/Vehicle_RHIB_SP");
   CHECK(MoverOf(boat) == VehicleMover::Water);
-  CHECK(std::string(VehicleMoverName(VehicleMover::Air)) == "air");
-  CHECK(std::string(VehicleMoverName(VehicleMover::Fixed)) == "fixed");
 }
 
 // The rotation a vehicle is given on a drive: upright, exactly the turn an upright one has always had
@@ -834,20 +575,6 @@ void AnAttitudeIsAHeadingAPitchAndABank() {
   CHECK(std::isfinite(HeadingOfAttitude(up)) && HeadingApart(HeadingOfAttitude(up), 0.7f) < 1e-3f);
 }
 
-// A vehicle that leans where the film has it lean (a drive over a hill, a helicopter banking) has not
-// strayed for its heading: the keeper reads the heading through the tilt. Upright, nothing changed (the
-// tests above).
-void ATiltedVehicleIsNotPutBackForItsHeading() {
-  const float wanted[3] = {10, 5, -3};
-  const float h = -2.0f;
-  float tilted[4];
-  VehicleAttitude(h, 0.52f, 0.35f, tilted);   // 30 degrees up, 20 banked
-  CHECK(!VehicleStrayed(wanted, h, wanted, tilted));
-  float off[4];
-  VehicleAttitude(h + 0.03f, 0.52f, 0.35f, off);
-  CHECK(VehicleStrayed(wanted, h, wanted, off));
-}
-
 // A vehicle on a drive (VehicleSpot::moving) is always given where its track has it, and counts as
 // there for the others: the bake keeps it clear of every still vehicle's place and of the other movers,
 // so one standing in its way can only be one dragged there since, which waits.
@@ -887,35 +614,11 @@ void AMovingVehicleIsGivenItsPlace() {
   CHECK(both.size() == 2 && waiting.empty());
 }
 
-// A wish that differs only in its track (core/drive_plan.h DriveTrack, by the object: the bake keeps the
-// one an edit did not touch) is a new wish; the same track, or none on either side, is not.
-void ADriveIsPartOfTheWish() {
-  VehicleWish one;
-  one.item = 4;
-  one.kind = 0x04B775FD;
-  one.position[0] = 3;
-  one.heading = 1;
-  const auto track = std::make_shared<DriveTrack>();
-  const auto other = std::make_shared<DriveTrack>();
-  VehicleWish driven = one;
-  driven.track = track;
-  CHECK(SameVehicleWishes({one}, {one}));
-  CHECK(!SameVehicleWishes({one}, {driven}));
-  VehicleWish same = driven;
-  CHECK(SameVehicleWishes({driven}, {same}));
-  VehicleWish rebaked = driven;
-  rebaked.track = other;
-  CHECK(!SameVehicleWishes({driven}, {rebaked}));
-}
-
 int main() {
   EachKindMovesAsItDoes();
   AnAttitudeIsAHeadingAPitchAndABank();
-  ATiltedVehicleIsNotPutBackForItsHeading();
   AMovingVehicleIsGivenItsPlace();
-  ADriveIsPartOfTheWish();
   ThePointerReachesAVehicleUpToItsRoof();
-  ACommandFindsAKindByItsWords();
   ANewVehicleIsNamedAfterItsModel();
   ARecordNamesItsModelAndVersion();
   AVersionReadsInWords();
@@ -929,19 +632,9 @@ int main() {
   TheCityHasItsOwnTabs();
   ACityVehicleHasItsMoverAndItsSize();
   TheCarriedListReads();
-  ThePlaceFacesTheHeading();
-  ItIsPutBackOnlyWhenItStrayed();
-  UnevenGroundLiftsAVehicleWithoutAFight();
-  ALostFightSlowsDown();
+  ItsTurnFacesTheHeading();
   AVehicleCoversItsGround();
   TwoVehiclesMeetWhereTheirGroundDoes();
   TheOneDraggedIntoAnotherWaits();
-  ANearPlaceIsLeftToTheGame();
-  ARemakeIsANewWish();
-  AHoldNoteTellsOfThisPassOnly();
-  ARunningFollowerIsPausedWhoeverPausedItBefore();
-  AFightIsOverOnlyOnceItStaysPut();
-  AVehicleInTheAirIsMadeOnTheGroundFirst();
-  AYoungVehicleIsNotTakenAway();
   return test::Finish("vehicle_kinds_tests");
 }

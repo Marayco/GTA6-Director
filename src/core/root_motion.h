@@ -40,11 +40,6 @@ struct Trajectory {
   std::vector<TrajectoryKey> keys;   // in the order of their frames
 };
 
-// Whether a trajectory moves him along the ground only, turning about the up axis: one that climbs
-// or tilts by more than a little (a vignette's, which puts its root on a seat or a crate) is not
-// carried to the actor.
-bool Grounded(const Trajectory& trajectory);
-
 // How far a cue has taken him from where he stood at its start, in that start's own terms.
 struct Travel {
   float side = 0;    // metres to his left
@@ -59,7 +54,7 @@ Travel Undone(const Travel& travel);
 // After `seconds` of the clip, from its first key; held at its last key after it.
 Travel TravelAt(const Trajectory& trajectory, double seconds);
 
-// A cue as the travel goes: its trajectory, and its clock (core/performance.h CueClock).
+// A cue as the travel goes: its trajectory, and its clock.
 struct CueTravel {
   Trajectory trajectory;
   int length = 0;      // 60ths of a second it plays once through
@@ -73,7 +68,6 @@ Travel TravelInto(const CueTravel& cue, double seconds);
 Travel TravelBetween(const CueTravel& cue, double from, double to);
 // Whether the cue takes him anywhere at all: a centimetre or half a degree, at any moment.
 bool Moves(const CueTravel& cue);
-bool KeepFallHeight(Trajectory* trajectory);
 float FallHeight(const CueTravel* cue, const Clip& clip, double time, int fps);
 
 // What the director keeps of each cue's travel, by the cue's name: one that moves, and one that goes
@@ -111,8 +105,6 @@ struct Placement {
 };
 // From `from` by `travel`; the height stays (the floor under him is the game's to say).
 Placement Moved(const Placement& from, const Travel& travel);
-// Where he stood if `travel` brought him to `to`: Moved(Before(to, t), t) is `to`.
-Placement Before(const Placement& to, const Travel& travel);
 
 // How far his clips have taken an actor by the film's `time` (frames at `fps`): every clip before
 // the time to its end (a clip cut short ends its cue there), and the one the time is inside of to
@@ -120,8 +112,5 @@ Placement Before(const Placement& to, const Travel& travel);
 // gives a clip's cue by its label, nullptr for one that goes nowhere.
 using TravelOf = std::function<const CueTravel*(const std::string& cue)>;
 Travel TravelAlong(const std::vector<Clip>& clips, double time, int fps, const TravelOf& travel_of);
-// Where that leaves an actor whose mark is `mark`.
-Placement PlacementAt(const std::vector<Clip>& clips, double time, int fps, const Placement& mark,
-                      const TravelOf& travel_of);
 
 }  // namespace gta6d

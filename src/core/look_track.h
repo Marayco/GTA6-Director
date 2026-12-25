@@ -65,10 +65,6 @@ bool SampleFocusCurve(const std::vector<LookKey>& keys, double frame, bool optic
 // Evaluates the timeline speed multiplier at `frame` (1.0 when `keys` is empty).
 float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame);
 
-// Computes Euclidean DoF focus distance in metres from `camera_pos` to an actor standing at
-// `actor_feet` (aimed at chest height +1.35 m), clamped to valid DoF focus range.
-float AutoFocusDistance(const float camera_pos[3], const float actor_feet[3]);
-
 // Integrates film-frame timestamps for every output video frame of an export that uses a speed
 // ramp (`keys` non-empty). Returns an empty vector when inputs are degenerate (`last <= first`).
 std::vector<double> BuildRampedFrames(int first, int last, int film_fps, int out_fps, double base_speed,

@@ -65,14 +65,6 @@ bool CarryWatch::Look(double now) {
   return true;
 }
 
-std::vector<CarriedLease> GiveLeases(const std::vector<CarriedLease>& leases, const std::function<bool(const CarriedLease&)>& give) {
-  std::vector<CarriedLease> left;
-  for (const CarriedLease& lease : leases) {
-    if (!give(lease)) left.push_back(lease);
-  }
-  return left;
-}
-
 namespace {
 
 constexpr std::string_view kWritten = "written ";

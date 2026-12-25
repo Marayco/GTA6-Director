@@ -614,7 +614,7 @@ class Host {
   // Gives the actor `item` that soldier, in place of the one it had.
   virtual void GiveSoldier(int item, uint64_t soldier) {}
   // The actor `item` was recast as another kind (Item::kit): he lets go of the soldier he has, and
-  // the host gives him one of his kind, a spare or one made on his mark (core/cast.h PlanCast), as
+  // the host gives him one of his kind, a spare or one made on his mark, as
   // it does for an actor of a film just opened. The one let go goes as a spare does.
   virtual void LetGoOfSoldier(int item) {}
   // What the line from `from` to `to` meets first of the level's ground and buildings (not its

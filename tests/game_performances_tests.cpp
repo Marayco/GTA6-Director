@@ -3,6 +3,7 @@
 
 #include "core/game_performances.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -41,8 +42,6 @@ void TestTheListIsRead() {
   CHECK(list[3].path == "Performances/Guns/Rifle/Over the head-up");
   CHECK(list[3].weapons == (std::vector<std::string>{"rifle", "gun"}));
 
-  CHECK(FindPerformance(list, "Performances/Money/Count it") == &list[2]);
-  CHECK(FindPerformance(list, "Performances/Money/Nothing") == nullptr);
   CHECK(ParsePerformances("").empty());
 }
 
@@ -180,7 +179,7 @@ void TestTheBrowserTakesAPerformance() {
   CHECK(ClipFolder(path) == "Guns/Pistol");
   CHECK(ClipInFolder(path, "Guns") && ClipInFolder(path, "Guns/Pistol") && !ClipInFolder(path, "Guns/Rifle"));
   // Its title is written for a person already, numbers and all.
-  CHECK(ClipTitle(path) == "Spin it on a finger");
+  CHECK(ClipTitleAlone(path) == "Spin it on a finger");
   CHECK(ClipTitleAlone("Performances/Dance/Shuffle 2") == "Shuffle 2");
   CHECK(ClipCurated(path, 0) && ClipCurated(path, 10));
 }
@@ -262,8 +261,11 @@ void TestTheShippedList() {
     CHECK(picks.size() >= 4);
     CHECK(shelves.insert(picks).second);
   }
+  const auto shipped = [&](const std::string& path) {
+    return std::any_of(list.begin(), list.end(), [&](const GamePerformance& one) { return one.path == path; });
+  };
   for (const char* name : {"Raise overhead, one hand", "Relaxed low hold", "Muzzle down at the side", "On back, pistol raised"}) {
-    CHECK(FindPerformance(list, std::string("Performances/Guns/Carry/") + name) != nullptr);
+    CHECK(shipped(std::string("Performances/Guns/Carry/") + name));
   }
   // A performance for each kind of gun an actor is given most.
   for (const char* kind : {"pistol", "rifle", "smg", "shotgun"}) CHECK(!PerformanceFolderFor(list, kind).empty());

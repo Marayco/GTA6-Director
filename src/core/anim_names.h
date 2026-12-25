@@ -9,8 +9,6 @@
 
 namespace gta6d {
 
-// Printable ASCII of a sensible length: what a name read out of the game's memory must be.
-bool PlausibleClipName(const char* text, size_t length);
 // What follows the last '/': the clip itself, as a list shows it.
 std::string ClipShortName(const std::string& name);
 // Where the clip sits: the path before the last '/', without the "Animations/" every clip
@@ -75,9 +73,8 @@ bool ClipCurated(const std::string& name, int sixtieths);
 // A clip's title, as a person would say it: what the body does and how ("Stumble from front",
 // "Prone reload tactical", "Sharp turn back to forward running right foot"), from the words of its
 // name. A name with
-// none of the words it knows keeps its own, cleaned ("Patrol check watch"). No number.
-std::string ClipTitle(const std::string& name);
-// A clip's title with the game's own number (its name's last part, when all digits): "Stumble from
+// none of the words it knows keeps its own, cleaned ("Patrol check watch").
+// With the game's own number (its name's last part, when all digits): "Stumble from
 // front 2". What a clip is called wherever it is shown without its list.
 std::string ClipTitleAlone(const std::string& name);
 // The names of a list of clips, in its order: each as ClipTitleAlone calls it, except where two clips

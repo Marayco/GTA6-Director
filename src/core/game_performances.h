@@ -75,8 +75,6 @@ using PerformanceFor = std::function<const GamePerformance*(const Item& actor, c
 // clip whose path the list already has.
 // `root` begins their paths: the game's faces are such a list too (core/face_track.h).
 std::vector<GamePerformance> ParsePerformances(std::string_view text, const char* root = kPerformanceRoot);
-// The performance of that path; null for one the list does not have.
-const GamePerformance* FindPerformance(const std::vector<GamePerformance>& list, const std::string& path);
 
 // The kind of weapon a weapon's path names ("Weapons/pistol/Hawk & Little/0x1B06D571" -> "pistol"); empty for none.
 std::string WeaponKindOf(const std::string& weapon_path);

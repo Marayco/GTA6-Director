@@ -16,7 +16,6 @@
 #include "core/own_light.h"
 #include "core/performance.h"
 #include "core/scene_ease.h"
-#include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/timeline_snap.h"
 #include "core/weapon_moves.h"

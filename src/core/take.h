@@ -2,11 +2,6 @@
 
 // A take: the camera as the game showed it while the person played in first person (record
 // mode), sampled as it was shown, and the camera of the film made from it.
-//
-// The samples come at the game's pace, unevenly. They are put on the film's frames first, then
-// thinned to the keys the film needs: a key wherever leaving it out would make the camera stray
-// from the take by more than the tolerance, and at least one a `most_seconds`, so that a still
-// or steady stretch keeps handles to edit. The first sample is the film's first frame.
 
 #include <string>
 #include <vector>
@@ -20,13 +15,6 @@ struct TakeSample {
   double seconds = 0;   // on any clock that goes forward; only the differences count
   FlyPose pose;
   float fov = 55.0f;    // degrees
-};
-
-struct TakeTolerance {
-  float metres = 0.01f;
-  float radians = 0.0035f;   // a fifth of a degree
-  float degrees = 0.25f;     // of the field of view
-  float most_seconds = 1.0f;
 };
 
 struct TakeKey {
@@ -55,11 +43,6 @@ class TakeRecorder {
   TakeSample repeat_;          // the latest repeat of the last kept view
   bool has_repeat_ = false;
 };
-
-// The keys of a take, on frames of a film at `fps`, ascending. Samples whose time does not come
-// after the one before are left out.
-std::vector<TakeKey> KeysOfTake(const std::vector<TakeSample>& samples, int fps,
-                                const TakeTolerance& tolerance = TakeTolerance());
 
 // The time a take has run, as the recording badge shows it: "00:12.4", "1:01:02.5" past an hour.
 std::string TakeClock(double seconds);

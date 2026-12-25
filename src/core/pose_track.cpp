@@ -185,8 +185,6 @@ const PoseTrack* TrackOf(const Item& actor, std::string_view joint) {
   return nullptr;
 }
 
-bool HasPose(const Item& actor) { return !actor.pose.empty(); }
-
 bool PoseAt(const PoseTrack& track, double frame, float turn[3], float move[3]) {
   for (int i = 0; i < 3; ++i) turn[i] = move[i] = 0.0f;
   if (track.keys.empty()) return false;

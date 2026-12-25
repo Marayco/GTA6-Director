@@ -187,8 +187,6 @@ void TestACameraOfItsOwnFliesItsPathExactly() {
   Item empty = Camera(3, CameraRig::Own, 0);
   CameraView view;
   CHECK(!CameraViewAt(empty, 0, kFps, plan, &view));
-  CHECK(!CameraHasView(empty, kFps, plan));
-  CHECK(CameraHasView(camera, kFps, plan));
 }
 
 // Where the film has him: his mark and facing, along his walks, carried on by his clips' cues.
@@ -458,7 +456,6 @@ void TestTheEyesSeeFromHisHead() {
   Item actor = Actor(2, 1, 0.5f, 2, 30);
   const SubjectPlan plan = PlanFor(actor, Source());
   Item camera = Camera(1, CameraRig::Eyes, 2);
-  CHECK(CameraHasView(camera, kFps, plan));
   CameraView view;
   CHECK(CameraViewAt(camera, 0, kFps, plan, &view));
   float h = 30 * kDegrees;
@@ -480,7 +477,6 @@ void TestTheEyesSeeFromHisHead() {
   camera.keys.clear();
   camera.views.clear();
   CHECK(!CameraViewAt(camera, 45, kFps, plan, &view));
-  CHECK(!CameraHasView(camera, kFps, plan));
 }
 
 // A key is marked with where he is on a camera that has an actor (one of its own that remembers him
@@ -576,26 +572,6 @@ void TestSettingARigAnchorsTheKeys() {
   CHECK(!SetCameraRig(&doc, actor, CameraRig::Watch, other, source));
   CHECK(!SetCameraRig(&doc, camera, CameraRig::Follow, 0, source));
   CHECK(!SetCameraRig(&doc, camera, CameraRig::Watch, 999, source));
-}
-
-// A copied shot's cameras work with the copied shot's actors.
-void TestACopiedShotKeepsItsRigs() {
-  Document doc(GameFilm());
-  const int camera = CameraOf(doc);
-  const int actor = MarkedActor(&doc, "Actor 1", 3, -4, 45);
-  PlanSource source;
-  source.fps = doc.film().fps;
-  CHECK(SetCameraRig(&doc, camera, CameraRig::Follow, actor, source));
-  CHECK(doc.DuplicateShot());
-  const Item* copied_camera = nullptr;
-  const Item* copied_actor = nullptr;
-  for (const Item& item : doc.shot().items) {
-    if (item.kind == ItemKind::Camera) copied_camera = &item;
-    if (item.kind == ItemKind::Actor) copied_actor = &item;
-  }
-  CHECK(copied_camera && copied_actor && copied_actor->id != actor);
-  CHECK(copied_camera && copied_actor && copied_camera->subject == copied_actor->id &&
-        RigSubject(doc.shot(), *copied_camera) == copied_actor);
 }
 
 void TestTheOutlinerSaysWhom() {
@@ -727,7 +703,6 @@ int main() {
   TestTheEyesSeeFromHisHead();
   TestAKeyIsAnchoredWhereHeIs();
   TestSettingARigAnchorsTheKeys();
-  TestACopiedShotKeepsItsRigs();
   TestTheOutlinerSaysWhom();
   TestVehicleWatchAndCarMountedFollow();
   return test::Finish("camera_rig_tests");

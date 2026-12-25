@@ -105,13 +105,6 @@ std::vector<GamePerformance> ParsePerformances(std::string_view text, const char
   return list;
 }
 
-const GamePerformance* FindPerformance(const std::vector<GamePerformance>& list, const std::string& path) {
-  for (const GamePerformance& one : list) {
-    if (one.path == path) return &one;
-  }
-  return nullptr;
-}
-
 std::string WeaponKindOf(const std::string& weapon_path) {
   static const std::string kRoot = "Weapons/";
   if (weapon_path.compare(0, kRoot.size(), kRoot) != 0) return {};

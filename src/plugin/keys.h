@@ -26,9 +26,6 @@ float InterfaceSize();
 // Takes the settings and writes the file. They are taken even when the file cannot be
 // written; false then, with the reason.
 bool Set(const Settings& settings, std::string* error);
-// The settings file, and why it was not read at the start (empty when it was, or was not there).
-std::string Path();
-std::string LoadProblem();
 
 // Whether a press belongs to the watcher of the director's keys over the editor (a Director
 // binding): the overlay keeps those from the editor, so that one press does not do two things.

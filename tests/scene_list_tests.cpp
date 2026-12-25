@@ -53,7 +53,6 @@ void TestTheBrowserTakesAScene() {
   CHECK(ClipFolder(scene) == "Dance");
   CHECK(ClipInFolder(scene, "Dance") && !ClipInFolder(scene, "Sit") && ClipInFolder(scene, ""));
   CHECK(ClipShortName(scene) == "Stand Dance Techno Cringe High (Male) #1");
-  CHECK(ClipTitle(scene) == "Stand Dance Techno Cringe High (Male) #1");
   CHECK(ClipTitleAlone(scene) == "Stand Dance Techno Cringe High (Male) #1");
   CHECK(ClipLoops(scene));
   CHECK(ClipCurated(scene, 0));
@@ -107,7 +106,7 @@ void TestTheShippedList() {
   for (const std::string& chip : SceneChips()) {
     size_t found = 0;
     for (const Scene& scene : scenes) {
-      if (ClipMatches(scene.path + ' ' + ClipTitle(scene.path), chip)) ++found;
+      if (ClipMatches(scene.path + ' ' + ClipTitleAlone(scene.path), chip)) ++found;
     }
     CHECK(found >= 10 && found < scenes.size() / 2);
   }

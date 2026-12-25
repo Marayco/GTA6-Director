@@ -49,7 +49,6 @@ void NearestTurn(const float near[3], float turn[3]);
 // One joint's turn (and the hips' move) at a frame; false, and nothing, for a joint without keys.
 bool PoseAt(const PoseTrack& track, double frame, float turn[3], float move[3]);
 const PoseTrack* TrackOf(const Item& actor, std::string_view joint);
-bool HasPose(const Item& actor);
 
 // In the order of the joints and of their frames, one key at a frame, numbers within their bounds, no empty joint. A joint
 // that is not in the list is a bone of the skeleton by its own name ("fb_jaw").

@@ -2,18 +2,8 @@
 #include "core/window_frame.h"
 
 using namespace gta6d;
-namespace bits = gta6d::window_bits;
 
 namespace {
-
-// The game's window as read in the running campaign (2026-12-06): WS_OVERLAPPEDWINDOW,
-// visible, clipping its siblings.
-constexpr uint32_t kGameStyle = 0x14CF0000;
-// What a window like it usually carries in its extended style: a taskbar button and the
-// raised edge Windows gives every captioned window.
-constexpr uint32_t kAppWindow = 0x00040000;
-constexpr uint32_t kTopmost = 0x00000008;
-constexpr uint32_t kGameEx = kAppWindow | bits::kExWindowEdge;
 
 // A 1280x720 client at (100, 131) on the screen, in a frame of Windows 11 at 100 %: 8 pixels
 // of invisible sizing border on three sides and 31 of caption on top.
@@ -55,103 +45,6 @@ void TestASizeChangeGoesWhenTheGameNeverCatchesUp() {
   CHECK(MaySizeAgain(last, 10000 + kSettleMostMs, false, 500));
 }
 
-void TestTheGamesStyleLosesItsCaptionAndSizingBorder() {
-  const WindowStyle out = Borderless({kGameStyle, kGameEx});
-  CHECK((out.style & bits::kCaption) == 0);
-  CHECK((out.style & bits::kBorder) == 0);
-  CHECK((out.style & bits::kDlgFrame) == 0);
-  CHECK((out.style & bits::kThickFrame) == 0);
-  CHECK(out.style == 0x140A0000);
-}
-
-void TestMaximiseGoesBecauseItWouldResizeThePicture() {
-  const WindowStyle out = Borderless({kGameStyle, kGameEx});
-  CHECK((out.style & bits::kMaximizeBox) == 0);
-}
-
-void TestMinimiseAndTheWindowMenuStay() {
-  // The taskbar minimises the window on a click only while it has a minimise box, and the
-  // window menu (Alt+Space) keeps Move, Minimise and Close.
-  const WindowStyle out = Borderless({kGameStyle, kGameEx});
-  CHECK((out.style & bits::kMinimizeBox) != 0);
-  CHECK((out.style & bits::kSysMenu) != 0);
-}
-
-void TestItStaysAnOverlappedWindowAndDoesNotBecomeAPopup() {
-  const WindowStyle out = Borderless({kGameStyle, kGameEx});
-  CHECK((out.style & bits::kPopup) == 0);
-}
-
-void TestStateBitsAreNotTouched() {
-  const uint32_t state = bits::kVisible | bits::kMinimize | bits::kMaximize | bits::kClipSiblings | bits::kClipChildren;
-  const WindowStyle out = Borderless({kGameStyle | state, kGameEx});
-  CHECK((out.style & state) == state);
-  const WindowStyle hidden = Borderless({kGameStyle & ~bits::kVisible, kGameEx});
-  CHECK((hidden.style & bits::kVisible) == 0);
-}
-
-void TestEdgesComeOffTheExtendedStyleAndNothingElse() {
-  const uint32_t edges = bits::kExDlgModalFrame | bits::kExWindowEdge | bits::kExClientEdge | bits::kExStaticEdge;
-  const WindowStyle out = Borderless({kGameStyle, edges | kAppWindow | kTopmost});
-  CHECK(out.ex == (kAppWindow | kTopmost));
-}
-
-void TestGoingBorderlessTwiceIsGoingOnce() {
-  const WindowStyle once = Borderless({kGameStyle, kGameEx});
-  const WindowStyle twice = Borderless(once);
-  CHECK(once.style == twice.style);
-  CHECK(once.ex == twice.ex);
-}
-
-void TestTheGamesWindowHasAFrameAndTheBorderlessOneHasNone() {
-  CHECK(HasFrame({kGameStyle, kGameEx}));
-  CHECK(!HasFrame(Borderless({kGameStyle, kGameEx})));
-}
-
-void TestEachFramingBitIsAFrameOnItsOwn() {
-  CHECK(HasFrame({bits::kVisible | bits::kBorder, 0}));
-  CHECK(HasFrame({bits::kVisible | bits::kDlgFrame, 0}));
-  CHECK(HasFrame({bits::kVisible | bits::kThickFrame, 0}));
-  CHECK(HasFrame({bits::kVisible, bits::kExClientEdge}));
-  CHECK(HasFrame({bits::kVisible, bits::kExStaticEdge}));
-  CHECK(HasFrame({bits::kVisible, bits::kExDlgModalFrame}));
-}
-
-void TestAWindowWithoutFramingBitsHasNoFrame() {
-  // The game's own borderless full screen, for one: a popup and nothing else. The plugin
-  // leaves such a window alone.
-  CHECK(!HasFrame({bits::kPopup | bits::kVisible, kAppWindow}));
-  CHECK(!HasFrame({bits::kVisible | bits::kSysMenu | bits::kMinimizeBox | bits::kMaximizeBox, 0}));
-  // The raised edge alone draws nothing: Windows draws it on a caption or a sizing border.
-  CHECK(!HasFrame({bits::kVisible, bits::kExWindowEdge}));
-}
-
-void TestRestoringPutsTheGamesStyleBackExactly() {
-  const WindowStyle game{kGameStyle, kGameEx};
-  const WindowStyle back = Restored(Borderless(game), game);
-  CHECK(back.style == game.style);
-  CHECK(back.ex == game.ex);
-}
-
-void TestRestoringKeepsTheWindowsStateAsItIsNow() {
-  const WindowStyle game{kGameStyle, kGameEx};
-  // Minimised while it had no frame: it stays minimised with its frame back.
-  WindowStyle now = Borderless(game);
-  now.style |= bits::kMinimize;
-  CHECK((Restored(now, game).style & bits::kMinimize) != 0);
-  // Minimised when the frame was taken, and no more: it does not minimise again.
-  const WindowStyle minimised_then{kGameStyle | bits::kMinimize, kGameEx};
-  CHECK((Restored(Borderless(game), minimised_then).style & bits::kMinimize) == 0);
-  // Something the game changed since that has nothing to do with the frame stays changed.
-  now = Borderless(game);
-  now.style |= bits::kClipChildren;
-  now.ex |= kTopmost;
-  const WindowStyle back = Restored(now, game);
-  CHECK((back.style & bits::kClipChildren) != 0);
-  CHECK((back.ex & kTopmost) != 0);
-  CHECK((back.style & bits::kCaption) == bits::kCaption);
-}
-
 void TestInsetsAreHowFarTheFrameStandsOutOfTheClient() {
   const FrameInsets insets = InsetsOf(kWindow, kClient);
   CHECK(Same(insets, FrameInsets{8, 31, 8, 8}));
@@ -182,31 +75,6 @@ void TestAfterADragTheFrameComesBackAroundTheMovedClient() {
   const PixelRect window = WindowAround(moved, insets);
   CHECK(Same(window, PixelRect{kWindow.left - 300, kWindow.top + 40, kWindow.right - 300, kWindow.bottom + 40}));
   CHECK(window.width() == kWindow.width());
-}
-
-void TestMeasuredInsetsAreUsedWhenTheyShowAFrame() {
-  const FrameInsets measured{8, 31, 8, 8};
-  const FrameInsets computed{9, 38, 9, 9};   // a different DPI's idea of the same frame
-  CHECK(Same(RestoreInsets(measured, computed), measured));
-}
-
-void TestComputedInsetsStandInWhenTheFrameWasNeverDrawn() {
-  // The game put its style back without asking Windows to draw the frame: its window still
-  // measures as the bare client.
-  const FrameInsets computed{8, 31, 8, 8};
-  CHECK(Same(RestoreInsets(FrameInsets{}, computed), computed));
-  CHECK(Same(RestoreInsets(FrameInsets{-2, 31, 8, 8}, computed), computed));
-}
-
-void TestACorrectClientNeedsNoCorrection() {
-  CHECK(Same(CorrectedWindow(kWindow, kClient, kClient), kWindow));
-}
-
-void TestACorrectionMovesEachEdgeOfTheWindowByTheClientsError() {
-  // Two pixels too small on the right and at the bottom, one too far left.
-  const PixelRect now{kClient.left - 1, kClient.top, kClient.right - 2, kClient.bottom - 2};
-  const PixelRect fixed = CorrectedWindow(kWindow, now, kClient);
-  CHECK(Same(fixed, PixelRect{kWindow.left + 1, kWindow.top, kWindow.right + 2, kWindow.bottom + 2}));
 }
 
 void TestTheWindowFollowsTheCursor() {
@@ -247,32 +115,6 @@ constexpr PixelRect kWork{0, 2, 1920, 1032};
 constexpr PixelRect kLeftScreen{-1920, -47, 0, 1033};
 // The game's picture as it was, without its frame: 1280x720 at (458, 168).
 constexpr PixelRect kPicture{458, 168, 1738, 888};
-
-bool SameSizes(const std::vector<PixelSize>& sizes, std::initializer_list<PixelSize> wanted) {
-  if (sizes.size() != wanted.size()) return false;
-  size_t i = 0;
-  for (const PixelSize& size : wanted) {
-    if (sizes[i].width != size.width || sizes[i].height != size.height) return false;
-    ++i;
-  }
-  return true;
-}
-
-void TestTheSizesOfferedAreTheWidescreenOnesThatFitTheScreen() {
-  CHECK(SameSizes(PictureSizes(kScreen), {{1280, 720}, {1600, 900}, {1920, 1080}}));
-  CHECK(SameSizes(PictureSizes(PixelRect{0, 0, 2560, 1440}), {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}}));
-  CHECK(SameSizes(PictureSizes(PixelRect{0, 0, 3840, 2160}),
-                  {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}}));
-  // A screen of another shape offers the ones that fit on it.
-  CHECK(SameSizes(PictureSizes(PixelRect{0, 0, 3440, 1440}), {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}}));
-  CHECK(SameSizes(PictureSizes(PixelRect{0, 0, 1366, 768}), {{1280, 720}}));
-  CHECK(SameSizes(PictureSizes(kLeftScreen), {{1280, 720}, {1600, 900}, {1920, 1080}}));
-}
-
-void TestAScreenTooSmallForAnyOffersNone() {
-  CHECK(PictureSizes(PixelRect{0, 0, 1024, 768}).empty());
-  CHECK(PictureSizes(PixelRect{}).empty());
-}
 
 void TestALargerPictureGrowsAroundItsMiddle() {
   const PixelRect out = ResizedClient(kPicture, FrameInsets{}, 1600, 900, kScreen, kWork);
@@ -479,33 +321,15 @@ void TestNoEdgesLeavesTheClientAsItIs() {
 }  // namespace
 
 int main() {
-  TestTheGamesStyleLosesItsCaptionAndSizingBorder();
-  TestMaximiseGoesBecauseItWouldResizeThePicture();
-  TestMinimiseAndTheWindowMenuStay();
-  TestItStaysAnOverlappedWindowAndDoesNotBecomeAPopup();
-  TestStateBitsAreNotTouched();
-  TestEdgesComeOffTheExtendedStyleAndNothingElse();
-  TestGoingBorderlessTwiceIsGoingOnce();
-  TestTheGamesWindowHasAFrameAndTheBorderlessOneHasNone();
-  TestEachFramingBitIsAFrameOnItsOwn();
-  TestAWindowWithoutFramingBitsHasNoFrame();
-  TestRestoringPutsTheGamesStyleBackExactly();
-  TestRestoringKeepsTheWindowsStateAsItIsNow();
   TestInsetsAreHowFarTheFrameStandsOutOfTheClient();
   TestTheWindowAroundAClientIsTheClientWithItsInsets();
   TestWithoutAFrameTheWindowIsTheClient();
   TestTheClientKeepsItsPlaceAndSizeThroughBorderlessAndBack();
   TestAfterADragTheFrameComesBackAroundTheMovedClient();
-  TestMeasuredInsetsAreUsedWhenTheyShowAFrame();
-  TestComputedInsetsStandInWhenTheFrameWasNeverDrawn();
-  TestACorrectClientNeedsNoCorrection();
-  TestACorrectionMovesEachEdgeOfTheWindowByTheClientsError();
   TestTheWindowFollowsTheCursor();
   TestAPressWithoutMovementLeavesTheWindowWhereItIs();
   TestDraggingWorksLeftOfAndAboveThePrimaryScreen();
   TestTheGrabbedPointStaysUnderTheCursor();
-  TestTheSizesOfferedAreTheWidescreenOnesThatFitTheScreen();
-  TestAScreenTooSmallForAnyOffersNone();
   TestALargerPictureGrowsAroundItsMiddle();
   TestASmallerPictureShrinksAroundItsMiddle();
   TestTheSameSizeStaysWhereItIs();

@@ -2,17 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace gta6d {
 namespace {
 
 int End(const Clip& clip) { return clip.start + clip.length; }
-
-struct Timed {
-  double time = 0;
-  ClipEvent event;
-};
 
 }  // namespace
 
@@ -128,41 +122,6 @@ int ClipAt(const std::vector<Clip>& clips, double time) {
   return -1;
 }
 
-std::vector<ClipEvent> ClipEventsBetween(const Shot& shot, double from, double to) {
-  std::vector<Timed> found;
-  for (const Item& item : shot.items) {
-    if (item.kind != ItemKind::Actor) continue;
-    for (size_t i = 0; i < item.clips.size(); ++i) {
-      const Clip& clip = item.clips[i];
-      const double begins = clip.start;
-      const double ends = End(clip);
-      if (from < begins && begins <= to) found.push_back({begins, {item.id, static_cast<int>(i), true}});
-      if (from < ends && ends <= to) {
-        const bool followed = std::any_of(item.clips.begin(), item.clips.end(),
-                                          [&](const Clip& other) { return other.start == End(clip); });
-        if (!followed) found.push_back({ends, {item.id, static_cast<int>(i), false}});
-      }
-    }
-  }
-  std::stable_sort(found.begin(), found.end(), [](const Timed& a, const Timed& b) {
-    if (a.time != b.time) return a.time < b.time;
-    return !a.event.begins && b.event.begins;
-  });
-  std::vector<ClipEvent> events;
-  for (const Timed& one : found) events.push_back(one.event);
-  return events;
-}
-
-std::vector<ClipEvent> ClipsUnderway(const Shot& shot, double time) {
-  std::vector<ClipEvent> events;
-  for (const Item& item : shot.items) {
-    if (item.kind != ItemKind::Actor || item.clips.empty()) continue;
-    const int clip = ClipAt(item.clips, time);
-    events.push_back({item.id, clip, clip >= 0});
-  }
-  return events;
-}
-
 namespace {
 
 // A clip's rate as it is used: 1 for one that is no rate.
@@ -212,49 +171,6 @@ int ClipFramesToPlay(const Clip& clip, int cue, int fps) {
   return std::max(1, static_cast<int>(std::lround(left / per_frame)));
 }
 
-int CuePoint(int sixtieths, int length, bool loops) {
-  if (length <= 0) return 0;
-  const int into = std::max(0, sixtieths);
-  return std::max(1, loops ? into % length : std::min(into, length));
-}
-
-CueClock HeldAt(int point) { return CueClock{point, point, false}; }
-
-int FadingStridePoint(const CueClock& own, double phase, int substeps) {
-  if (!own.loops || !(phase >= 0 && phase < 1) || substeps < 1 || substeps > kMostPoseSubsteps ||
-      own.length <= 0 || own.length > std::numeric_limits<int>::max() / substeps) return 0;
-  const int length = own.length * substeps;
-  return CuePoint(static_cast<int>(std::floor(phase * length + 1e-6)), length, true);
-}
-
-CueClock RunningFrom(const CueClock& own, int point, int late) {
-  return CueClock{own.length, point + std::max(0, late), own.loops};
-}
-
-int CueSixtiethsPerTick(float world_scale) {
-  if (!(world_scale > 0) || !std::isfinite(world_scale)) return 0;
-  // A hair is let through: a scale written as a float of a half may read a little under it.
-  return static_cast<int>(std::floor(static_cast<double>(world_scale) * 2.0 + 1e-3));
-}
-
-bool GamePlaysCuesTrue(float world_scale) {
-  const int steps = CueSixtiethsPerTick(world_scale);
-  return steps > 0 && std::fabs(static_cast<double>(world_scale) * 2.0 - steps) < 1e-3;
-}
-
-int PoseSubsteps(float world_scale) {
-  if (!(world_scale > 0) || !std::isfinite(world_scale) || GamePlaysCuesTrue(world_scale)) return 1;
-  // 2 x scale 60ths go by at each tick: cut into parts of half that, two new ones come at each.
-  const double parts = std::ceil(1.0 / static_cast<double>(world_scale) - 1e-4);
-  return static_cast<int>(std::clamp(parts, 1.0, static_cast<double>(kMostPoseSubsteps)));
-}
-
-int FrozenPoseSubsteps(float film_speed) {
-  if (!(film_speed > 0) || !std::isfinite(film_speed) || film_speed >= 1.0f) return 1;
-  const double parts = std::ceil(1.0 / static_cast<double>(film_speed) - 1e-4);
-  return static_cast<int>(std::clamp(parts, 1.0, static_cast<double>(kMostPoseSubsteps)));
-}
-
 namespace {
 
 // `moment` 60ths in parts of `parts`: floor, a hair let through (a moment computed as 0.9999 of a
@@ -300,15 +216,6 @@ HandStep HandCueDriver::Over() {
   clocks_ = false;
   step.what = HandStep::What::End;
   return step;
-}
-
-int ChooseCopy(const std::vector<int>& others, int mine) {
-  if (mine >= 0 && mine < static_cast<int>(others.size())) return mine;
-  int best = -1;
-  for (size_t i = 0; i < others.size(); ++i) {
-    if (best < 0 || others[i] < others[static_cast<size_t>(best)]) best = static_cast<int>(i);
-  }
-  return best;
 }
 
 std::vector<ClipOrder> ClipFollower::Tick(const Shot& shot, double time, int fps, FilmPace pace,
@@ -387,8 +294,7 @@ std::vector<ClipOrder> ClipFollower::Tick(const Shot& shot, double time, int fps
     order.sixtieths = order.units = SixtiethsInto(clip, sample, fps);
     order.what = pace == FilmPace::Running ? ClipOrder::What::Play : ClipOrder::What::Pose;
     const double moment = ClipMoment(clip, sample, fps);
-    // A slowed film, or one through a frozen world, is posed in parts of a 60th (PoseSubsteps,
-    // FrozenPoseSubsteps), so that the body moves at every tick.
+    // A slowed film, or one through a frozen world, is posed in parts of a 60th, so that the body moves at every tick.
     if (death || !GamePlaysClip(clip)) {
       // A clip the game cannot play on its own clock (another rate or speed than the game's, reversed,
       // frozen, or a stride locked to the ground he covers) is posed, even while the film runs, at its
@@ -481,16 +387,6 @@ bool ClipFollower::Asked(int item, ClipOrder* out) const {
   if (found == given_.end()) return false;
   if (out) *out = found->second.order;
   return true;
-}
-
-std::vector<int> AskAgain::Due(uint64_t readings, const std::vector<int>& actors, const std::function<bool(int)>& refused) {
-  std::vector<int> due;
-  if (readings == seen_) return due;
-  seen_ = readings;
-  for (const int item : actors) {
-    if (refused && refused(item)) due.push_back(item);
-  }
-  return due;
 }
 
 }  // namespace gta6d

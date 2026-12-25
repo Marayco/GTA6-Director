@@ -126,14 +126,6 @@ int RiderOn(const Shot& shot, int vehicle, int seat, int except) {
   return 0;
 }
 
-std::string RideLabel(const Shot& shot, const Item& actor) {
-  const Item* vehicle = VehicleRidden(shot, actor);
-  if (!vehicle) return "On foot";
-  std::string seat = SeatName(actor.seat);
-  if (!seat.empty() && seat[0] >= 'A' && seat[0] <= 'Z') seat[0] = static_cast<char>(seat[0] - 'A' + 'a');
-  return vehicle->name + ", " + seat;
-}
-
 bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
   constexpr char kGesture[] = "seat";
   const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);

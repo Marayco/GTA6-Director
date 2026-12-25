@@ -105,7 +105,5 @@ int PercherOn(const Shot& shot, int vehicle, const std::string& spot, int except
 // Puts an actor on a spot of the film's vehicle (vehicle 0: off it, back on its mark), one undo step, or a part of
 // `gesture`. One already on that spot goes back to its mark; a ride the actor had ends. False when nothing changed.
 bool PerchActor(Document* doc, int actor, int vehicle, const std::string& spot, std::string_view gesture = {});
-// "On foot", or "Banshee, sit on the hood".
-std::string PerchLabel(const Shot& shot, const Item& actor);
 
 }  // namespace gta6d

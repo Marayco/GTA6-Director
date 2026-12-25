@@ -121,14 +121,6 @@ void SpeedRampAndRampedExportFrames() {
   CHECK(RemoveSpeedKey(&ramp, 30) && ramp.size() == 2);
 }
 
-void AutoFocusComputesChestDistance() {
-  const float cam[3] = {0.0f, 1.35f, 0.0f};
-  const float feet[3] = {10.0f, 0.0f, 0.0f};
-  CHECK_NEAR(AutoFocusDistance(cam, feet), 10.0, 1e-4);
-  const float close[3] = {0.0f, 0.0f, 0.01f};
-  CHECK_NEAR(AutoFocusDistance(cam, close), 0.1, 1e-4);
-}
-
 }  // namespace
 
 int main() {
@@ -143,6 +135,5 @@ int main() {
   LookCurveInterpolationAndMonotonicity();
   LinearAndEaseSegments();
   SpeedRampAndRampedExportFrames();
-  AutoFocusComputesChestDistance();
   return test::Finish("look_track_tests");
 }

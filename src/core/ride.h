@@ -61,9 +61,6 @@ bool RidesAt(const Shot& shot, const Item& actor, int frame, Riding* out = nullp
 // The actor that has a seat of a vehicle (at any time of the film), `except` left out: its item, or 0.
 int RiderOn(const Shot& shot, int vehicle, int seat, int except = 0);
 
-// "Banshee, driver's seat", or "On foot".
-std::string RideLabel(const Shot& shot, const Item& actor);
-
 // Puts the actor on a seat of a vehicle of his shot for the whole film, in one undo step; who had the
 // seat is on foot again. A vehicle of 0 puts him on foot. His later rides (Item::later_rides) are over
 // either way. False, and no step, when nothing changes or there is no such actor, vehicle or seat.

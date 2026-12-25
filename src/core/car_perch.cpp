@@ -303,12 +303,4 @@ bool PerchActor(Document* doc, int actor, int vehicle, const std::string& spot, 
   return true;
 }
 
-std::string PerchLabel(const Shot& shot, const Item& actor) {
-  const Item* vehicle = VehiclePerchedOn(shot, actor);
-  if (!vehicle) return "On foot";
-  std::string name = FindPerch(actor.perch_spot)->name;
-  if (!name.empty() && name[0] >= 'A' && name[0] <= 'Z') name[0] = static_cast<char>(name[0] - 'A' + 'a');
-  return vehicle->name + ", " + name;
-}
-
 }  // namespace gta6d

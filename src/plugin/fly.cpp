@@ -10,7 +10,6 @@
 #include <thread>
 #include <vector>
 
-#include "core/camera_path.h"
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/flight_keys.h"
@@ -49,14 +48,9 @@ std::atomic<bool> g_has_fov{false};
 std::atomic<bool> g_hold{false};                // the hands on the mouse and keys do not steer
 std::atomic<uint64_t> g_steps{0};               // steps taken and published, over all flights
 
-constexpr size_t kMostKeys = 4096;
 constexpr float kLensWithoutOne = 55.0f;        // degrees, for a key placed on a flight that cannot zoom
 
-std::mutex g_path_mutex;         // the path, its playback, and a move waiting to be taken
-CameraPath g_path;
-bool g_path_playing = false;
-bool g_path_paused = false;
-float g_path_time = 0;
+std::mutex g_path_mutex;         // a move waiting to be taken
 bool g_move_pending = false;
 bool g_move_angles = false;
 FlyPose g_move;
@@ -465,8 +459,8 @@ std::atomic<bool> g_camera_on{false};
 // One step, on the game's script thread: turn what was pressed and moved since the last step into a
 // new pose, and place the director's camera there.
 void Step(Session* session, float seconds) {
-  // A move asked for by command, or the camera path being played, decides this step's pose;
-  // the hands on the mouse and keys do not steer while a path plays.
+  // A move asked for by command, or a place, decides this step's pose;
+  // the hands on the mouse and keys do not steer on a step that is placed.
   bool on_path = false;
   float path_fov = 0;
   {
@@ -495,15 +489,6 @@ void Step(Session* session, float seconds) {
       }
       g_move_pending = false;
       g_place_pending = false;
-      g_path_playing = false;
-    }
-    if (g_path_playing) {
-      if (!g_path_paused) g_path_time += seconds;
-      FlyPose pose;
-      on_path = g_path.Sample(g_path_time, &pose, &path_fov);
-      if (on_path) session->pose = pose;
-      // At the end the camera stays on the last key, and the hands have it again.
-      if (!on_path || g_path_time >= g_path.duration()) g_path_playing = false;
     }
   }
 
@@ -812,10 +797,8 @@ void Run(HANDLE ready, bool* started, std::string* error) {
   g_flying.store(false);
   g_has_fov.store(false);
   {
-    // The keys stay for the next flight; a playback or a move belonged to this one.
+    // A move belonged to this flight.
     std::lock_guard<std::mutex> lock(g_path_mutex);
-    g_path_playing = false;
-    g_path_paused = false;
     g_move_pending = false;
     g_place_pending = false;
   }
@@ -1044,15 +1027,6 @@ bool Steering() { return g_steering.load(std::memory_order_acquire); }
 
 bool ButtonDown(int button) { return button >= 0 && button < 3 && g_flying.load() && g_button[button].load(); }
 
-uint32_t AsyncButtons() {
-  constexpr int kButtonVirtualKeys[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
-  uint32_t buttons = 0;
-  for (int i = 0; i < 3; ++i) {
-    if (GetAsyncKeyState(kButtonVirtualKeys[i]) & 0x8000) buttons |= 1u << i;
-  }
-  return buttons;
-}
-
 std::mutex& RegistrationLock() { return g_registration; }
 
 bool HoldsInput() { return g_holds.load(std::memory_order_acquire); }
@@ -1171,90 +1145,5 @@ void SetTick(Tick tick) { g_tick.store(tick, std::memory_order_release); }
 void GoesWithTheFilm(bool on) { g_with_the_film.store(on, std::memory_order_release); }
 
 float TakeWheel() { return g_held_wheel.exchange(0.0f); }
-
-bool PathAdd(std::string* error) {
-  if (!g_flying.load()) {
-    *error = "not flying: a key is placed at the view being flown";
-    return false;
-  }
-  FlyPose pose;
-  float fov = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    for (int i = 0; i < 3; ++i) pose.position[i] = g_state.position[i];
-    pose.yaw = g_state.yaw;
-    pose.pitch = g_state.pitch;
-    pose.roll = g_state.roll;
-    fov = g_state.fov;
-  }
-  if (!(fov >= 1.0f)) fov = kLensWithoutOne;
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  if (g_path.size() >= kMostKeys) {
-    *error = "the path is full";
-    return false;
-  }
-  g_path.Add(pose, fov);
-  return true;
-}
-
-bool PathRemoveLast() {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  const bool removed = g_path.RemoveLast();
-  if (g_path.size() < 2) g_path_playing = false;
-  return removed;
-}
-
-void PathClear() {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  g_path.Clear();
-  g_path_playing = false;
-}
-
-void PathSetSeconds(float seconds) {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  const float old = g_path.segment_seconds();
-  g_path.SetSegmentSeconds(seconds);
-  // A flight under way keeps its place on the path.
-  g_path_time *= g_path.segment_seconds() / old;
-}
-
-bool PathPlay(std::string* error) {
-  if (!g_flying.load()) {
-    *error = "not flying: a path is played by the camera being flown";
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  if (g_path.size() < 2) {
-    *error = "a path needs two keys";
-    return false;
-  }
-  g_path_time = 0;
-  g_path_paused = false;
-  g_path_playing = true;
-  return true;
-}
-
-void PathStop() {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  g_path_playing = false;
-  g_path_paused = false;
-}
-
-void PathPause(bool paused) {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  if (g_path_playing) g_path_paused = paused;
-}
-
-PathState GetPath() {
-  std::lock_guard<std::mutex> lock(g_path_mutex);
-  PathState state;
-  state.keys = static_cast<uint32_t>(g_path.size());
-  state.seconds = g_path.segment_seconds();
-  state.duration = g_path.duration();
-  state.playing = g_path_playing;
-  state.paused = g_path_playing && g_path_paused;
-  state.time = g_path_time;
-  return state;
-}
 
 }  // namespace gta6d::fly

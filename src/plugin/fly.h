@@ -101,17 +101,14 @@ void SetSpeed(float metres_per_second);
 uint32_t SpeedKeyed();
 float Speed();
 // The editor is up, or down again: while it is up and the right mouse button is not held,
-// the mouse moves its pointer and the wheel is its own. A move by command and a path still
-// take the camera. Ends with the flight.
+// the mouse moves its pointer and the wheel is its own. A move by command still
+// takes the camera. Ends with the flight.
 void Hold(bool hold);
 // The right mouse button is held over the game and the hands fly the camera.
 bool Steering();
 // A mouse button (0 left, 1 right, 2 middle) is down, as the flight's raw input reports it.
 // False when not flying.
 bool ButtonDown(int button);
-// The mouse buttons down as the system's key state has them (1 left, 2 right, 4 middle), read
-// through the plugin's own import, so never held back from it (plugin/game_input.h).
-uint32_t AsyncButtons();
 
 // For plugin/game_input.h, which routes the host's RegisterRawInputDevices calls here. Under
 // RegistrationLock, HoldsInput says exactly whether the flight holds the raw mouse and
@@ -157,29 +154,5 @@ void GoesWithTheFilm(bool on);
 
 // The wheel turned while the editor has it, in notches, since the last call.
 float TakeWheel();
-
-// The camera path (core/camera_path.h): keys placed at the view being flown, then flown
-// through in one smooth move. While a path plays the mouse and keys do not steer; when it
-// ends the camera stays on the last key. The keys outlive a flight.
-struct PathState {
-  uint32_t keys = 0;
-  float seconds = 0;     // from one key to the next
-  float duration = 0;    // of the whole path
-  bool playing = false;
-  bool paused = false;
-  float time = 0;        // seconds into the flight along the path
-};
-
-// Places a key at the view as it is now. False when not flying.
-bool PathAdd(std::string* error);
-bool PathRemoveLast();
-void PathClear();
-void PathSetSeconds(float seconds);
-// Plays from the first key. False when not flying, or with fewer than two keys.
-bool PathPlay(std::string* error);
-void PathStop();
-// Holds a playing path where it is, or lets it go on.
-void PathPause(bool paused);
-PathState GetPath();
 
 }  // namespace gta6d::fly

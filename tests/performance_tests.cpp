@@ -207,44 +207,6 @@ Shot ShotWith(std::vector<Clip> first, std::vector<Clip> second = {}) {
   return shot;
 }
 
-void EventsAsTimeGoesOn() {
-  const Shot shot = ShotWith({Make(10, 20), Make(30, 10), Make(100, 5)}, {Make(15, 5)});
-  // Nothing before the first clip, and a camera's clips ask for nothing.
-  CHECK(ClipEventsBetween(shot, 0, 9.5).empty());
-  // A clip begins when the time reaches its start, once.
-  std::vector<ClipEvent> events = ClipEventsBetween(shot, 9.5, 10.0);
-  CHECK_EQ(events.size(), size_t{1});
-  CHECK(events[0].item == 2 && events[0].clip == 0 && events[0].begins);
-  CHECK(ClipEventsBetween(shot, 10.0, 10.5).empty());
-  // In order of time across the actors: B begins at 15 and ends at 20.
-  events = ClipEventsBetween(shot, 10.0, 25.0);
-  CHECK_EQ(events.size(), size_t{2});
-  CHECK(events[0].item == 3 && events[0].begins);
-  CHECK(events[1].item == 3 && !events[1].begins);
-  // A's first clip ends where its second begins: only the beginning is asked for.
-  events = ClipEventsBetween(shot, 25.0, 35.0);
-  CHECK_EQ(events.size(), size_t{1});
-  CHECK(events[0].item == 2 && events[0].clip == 1 && events[0].begins);
-  // The second ends on nothing: he is stopped.
-  events = ClipEventsBetween(shot, 35.0, 99.0);
-  CHECK_EQ(events.size(), size_t{1});
-  CHECK(events[0].item == 2 && events[0].clip == 1 && !events[0].begins);
-  // A long step meets everything in it.
-  CHECK_EQ(ClipEventsBetween(shot, 0, 600).size(), size_t{7});
-}
-
-void UnderwayWhenPlayingStarts() {
-  const Shot shot = ShotWith({Make(10, 20)}, {});
-  std::vector<ClipEvent> events = ClipsUnderway(shot, 15.0);
-  CHECK_EQ(events.size(), size_t{1});   // the actor without clips is left alone
-  CHECK(events[0].item == 2 && events[0].clip == 0 && events[0].begins);
-  events = ClipsUnderway(shot, 10.0);   // on its very start
-  CHECK(events[0].begins);
-  events = ClipsUnderway(shot, 40.0);
-  CHECK_EQ(events.size(), size_t{1});
-  CHECK(events[0].item == 2 && events[0].clip == -1 && !events[0].begins);
-}
-
 void SixtiethsIntoAClip() {
   const Clip clip = Make(10, 48);
   CHECK_EQ(SixtiethsInto(clip, 10.0, 24), 0);
@@ -253,50 +215,6 @@ void SixtiethsIntoAClip() {
   CHECK_EQ(SixtiethsInto(clip, 4.0, 24), 0);      // before it
   CHECK_EQ(SixtiethsInto(clip, 34.0, 30), 48);    // another film's rate: 24 frames of 30 a second
   CHECK_EQ(SixtiethsInto(clip, 22.0, 0), 720);    // a rate of none counts as a frame a second
-}
-
-void TheMomentOfACueToShow() {
-  // Once through: it stays on its last moment.
-  CHECK_EQ(CuePoint(60, 100, false), 60);
-  CHECK_EQ(CuePoint(100, 100, false), 100);
-  CHECK_EQ(CuePoint(250, 100, false), 100);
-  // It loops: it starts over.
-  CHECK_EQ(CuePoint(60, 100, true), 60);
-  CHECK_EQ(CuePoint(250, 100, true), 50);
-  // Never a moment of no length.
-  CHECK_EQ(CuePoint(0, 100, false), 1);
-  CHECK_EQ(CuePoint(-5, 100, false), 1);
-  CHECK_EQ(CuePoint(200, 100, true), 1);
-  // A cue whose length is not known cannot be held anywhere.
-  CHECK_EQ(CuePoint(60, 0, false), 0);
-  CHECK_EQ(CuePoint(60, -1, true), 0);
-
-  // Half a step in a 120-frame run is also half a step in a 168-frame walk.
-  CHECK_EQ(FadingStridePoint({168, 0, true}, 60.0 / 120, 1), 84);
-  CHECK_EQ(FadingStridePoint({120, 0, true}, 84.0 / 168, 4), 240);
-  CHECK_EQ(FadingStridePoint({168, 0, true}, 0, 1), 1);
-  CHECK_EQ(FadingStridePoint({120, 0, false}, 0.5, 1), 0);
-  CHECK_EQ(FadingStridePoint({0, 0, true}, 0.5, 1), 0);
-  CHECK_EQ(FadingStridePoint({120, 0, true}, -0.1, 1), 0);
-}
-
-void ClocksThatHoldAndRunOn() {
-  CHECK(HeldAt(60) == (CueClock{60, 60, false}));
-  const CueClock once{100, 0, false};
-  CHECK(RunningFrom(once, 60, 0) == (CueClock{100, 60, false}));
-  CHECK(RunningFrom(once, 60, 4) == (CueClock{100, 64, false}));   // set ahead by what the request took
-  CHECK(RunningFrom(once, 60, -3) == (CueClock{100, 60, false}));  // never set back
-  const CueClock loop{190, 0, true};
-  CHECK(RunningFrom(loop, 60, 2) == (CueClock{190, 62, true}));
-}
-
-void WhichCopyOfACue() {
-  CHECK_EQ(ChooseCopy({}, -1), -1);
-  CHECK_EQ(ChooseCopy({0, 0, 0}, -1), 0);
-  CHECK_EQ(ChooseCopy({1, 0, 0}, -1), 1);   // the first nobody else is at
-  CHECK_EQ(ChooseCopy({1, 0, 0}, 0), 0);    // he keeps his own, shared or not
-  CHECK_EQ(ChooseCopy({2, 1, 3}, -1), 1);   // all taken: the one with the fewest
-  CHECK_EQ(ChooseCopy({1, 0}, 5), 1);       // one he has that is not among these counts for nothing
 }
 
 // The soldiers of ShotWith's two actors.
@@ -433,7 +351,7 @@ void TheTimeMovedWhileItRuns() {
 
 // Regression: a film that played through a frozen world asked nothing of its actors, and every one stood as
 // he was until the world ran. Now each is posed at the moment the film reaches, in parts of a 60th as
-// fine as the film's speed asks (FrozenPoseSubsteps), as a slowed world has them; past his clip he ends
+// fine as the film's speed asks, as a slowed world has them; past his clip he ends
 // it, as in a film that runs.
 void ThroughAFrozenWorldEveryActorIsPosed() {
   const Shot shot = ShotWith({Make(10, 48, "Kneel")});
@@ -529,32 +447,6 @@ void LeavingEndsWhatWasAsked() {
   CHECK(!orders.empty() && Is(orders[0], 2, ClipOrder::What::Pose, "Kneel", 30));
 }
 
-// Regression: the game moves a cue on by whole 60ths at each of its 30 ticks a second,
-// so a world slower than 0.5 does not move it at all, and 0.75 plays it at 0.5 (measured live).
-void TheGameCountsCuesInWholeSixtieths() {
-  CHECK_EQ(CueSixtiethsPerTick(1.0f), 2);
-  CHECK_EQ(CueSixtiethsPerTick(2.0f), 4);
-  CHECK_EQ(CueSixtiethsPerTick(1.5f), 3);
-  CHECK_EQ(CueSixtiethsPerTick(0.5f), 1);
-  CHECK_EQ(CueSixtiethsPerTick(0.75f), 1);
-  CHECK_EQ(CueSixtiethsPerTick(0.25f), 0);
-  CHECK_EQ(CueSixtiethsPerTick(0.1f), 0);
-  CHECK_EQ(CueSixtiethsPerTick(0.0f), 0);
-  CHECK_EQ(CueSixtiethsPerTick(-1.0f), 0);
-  CHECK_EQ(CueSixtiethsPerTick(std::numeric_limits<float>::quiet_NaN()), 0);
-  CHECK(GamePlaysCuesTrue(1.0f));
-  CHECK(GamePlaysCuesTrue(0.5f));
-  CHECK(GamePlaysCuesTrue(2.0f));
-  CHECK(GamePlaysCuesTrue(1.5f));
-  CHECK(GamePlaysCuesTrue(0.5f * 0.9999f));   // a float a hair off is the same speed
-  CHECK(!GamePlaysCuesTrue(0.75f));
-  CHECK(!GamePlaysCuesTrue(0.25f));
-  CHECK(!GamePlaysCuesTrue(0.1f));
-  CHECK(!GamePlaysCuesTrue(0.2778f));   // a video's world at 30 frames a second
-  CHECK(!GamePlaysCuesTrue(0.0f));
-  CHECK(!GamePlaysCuesTrue(std::numeric_limits<float>::quiet_NaN()));
-}
-
 // A film that plays through a world too slow for the game's cues: every actor is posed at the
 // moment the playhead is at, anew at each 60th, and played again once the world can keep up.
 void ASlowWorldPosesEachMoment() {
@@ -619,24 +511,6 @@ void AHandCueSlowedHalfway() {
   CHECK(Step(driver.Over(), HandStep::What::End));
 }
 
-// Regression: posed a 60th
-// at a time, a slowed actor's body moved 15 times a second at 0.25x and 6 at 0.1x, while the game
-// ticks 30 times. A clip's own time scale (its asset's float at +0x50) cuts a 60th finer: at 0.5 a
-// pose at 41 stood between 20 and 21 at 1 (measured live). So a slowed film is posed in parts of
-// a 60th, enough for two new parts at each tick.
-void ASlowWorldIsPosedAtEachOfTheGamesTicks() {
-  CHECK_EQ(PoseSubsteps(1.0f), 1);    // the game plays it
-  CHECK_EQ(PoseSubsteps(0.5f), 1);
-  CHECK_EQ(PoseSubsteps(2.0f), 1);
-  CHECK_EQ(PoseSubsteps(0.75f), 2);   // posed: 1.5 60ths a tick, three parts
-  CHECK_EQ(PoseSubsteps(0.25f), 4);   // half a 60th a tick: two parts
-  CHECK_EQ(PoseSubsteps(0.1f), 10);
-  CHECK_EQ(PoseSubsteps(0.05f), kMostPoseSubsteps);
-  CHECK_EQ(PoseSubsteps(0.001f), kMostPoseSubsteps);
-  CHECK_EQ(PoseSubsteps(0.0f), 1);    // a world that stands: whole 60ths, as the playhead has them
-  CHECK_EQ(PoseSubsteps(std::numeric_limits<float>::quiet_NaN()), 1);
-}
-
 void ASlowWorldPosesBetweenSixtieths() {
   const Shot shot = ShotWith({Make(10, 48, "Kneel")});
   ClipFollower follower;
@@ -657,20 +531,6 @@ void ASlowWorldPosesBetweenSixtieths() {
   orders = follower.Tick(shot, 22.5, 24, FilmPace::Standing, OneEach, 4);
   CHECK(orders.size() == 1 && Is(orders[0], 2, ClipOrder::What::Pose, "Kneel", 31) && orders[0].substeps == 1 &&
         orders[0].units == 31);
-}
-
-// Through a frozen world the director poses every actor himself (ThroughAFrozenWorldEveryActorIsPosed):
-// at the film's own speed a pose each 60th, as the game plays a cue; slower, a 60th is cut into as many
-// parts as keep that many still poses a second (at a quarter speed: four, 60 a second again).
-void AFrozenWorldIsPosedAsFinelyAsTheGamePlays() {
-  CHECK_EQ(FrozenPoseSubsteps(1.0f), 1);
-  CHECK_EQ(FrozenPoseSubsteps(2.0f), 1);
-  CHECK_EQ(FrozenPoseSubsteps(0.5f), 2);   // where the game would play it itself, it is posed here
-  CHECK_EQ(FrozenPoseSubsteps(0.25f), 4);
-  CHECK_EQ(FrozenPoseSubsteps(0.1f), 10);
-  CHECK_EQ(FrozenPoseSubsteps(0.05f), kMostPoseSubsteps);
-  CHECK_EQ(FrozenPoseSubsteps(0.0f), 1);
-  CHECK_EQ(FrozenPoseSubsteps(std::numeric_limits<float>::quiet_NaN()), 1);
 }
 
 // Regression. A cue played on
@@ -705,16 +565,6 @@ void AnActorTheFilmForgetsIsAskedAgain() {
 // the playhead moved, and a film played from inside a clip never had him play it at all. Once a reading
 // is done, each actor whose last order was refused is asked again, from where the playhead is.
 void AnOrderRefusedBeforeTheLevelWasReadIsAskedAgainAfter() {
-  AskAgain again;
-  const std::vector<int> actors = {2, 3};
-  const auto refused_two = [](int item) { return item == 2; };
-  CHECK(again.Due(0, actors, refused_two).empty());   // no reading done yet: no answer to give
-  const std::vector<int> due = again.Due(1, actors, refused_two);
-  CHECK(due.size() == 1 && due[0] == 2);              // one refused, one that took
-  CHECK(again.Due(1, actors, refused_two).empty());   // once a reading
-  CHECK(again.Due(2, actors, [](int) { return false; }).empty());
-  CHECK(again.Due(3, actors, refused_two).size() == 1);
-
   // A film playing from inside his clip: the Play is refused, the film goes on in step, and the follower
   // would never ask it again. Forgotten, he plays it from where the playhead is.
   const Shot shot = ShotWith({Make(10, 48, "Kneel")});
@@ -722,7 +572,7 @@ void AnOrderRefusedBeforeTheLevelWasReadIsAskedAgainAfter() {
   std::vector<ClipOrder> orders = follower.Tick(shot, 22, 24, FilmPace::Running, OneEach);
   CHECK(orders.size() == 1 && Is(orders[0], 2, ClipOrder::What::Play, "Kneel", 30));
   CHECK(follower.Tick(shot, 22.5, 24, FilmPace::Running, OneEach).empty());   // in step: asked once
-  for (const int item : again.Due(4, actors, refused_two)) follower.Forget(item);
+  follower.Forget(2);
   orders = follower.Tick(shot, 23, 24, FilmPace::Running, OneEach);
   CHECK(orders.size() == 1 && Is(orders[0], 2, ClipOrder::What::Play, "Kneel", 32));
 }
@@ -1043,12 +893,7 @@ int main() {
   PlacingIsRefusedWithoutRoomOrLabel();
   MovingAndResizing();
   ClipAtTime();
-  EventsAsTimeGoesOn();
-  UnderwayWhenPlayingStarts();
   SixtiethsIntoAClip();
-  TheMomentOfACueToShow();
-  ClocksThatHoldAndRunOn();
-  WhichCopyOfACue();
   StandingPosesAtThePlayhead();
   ScrubbingOverAClipsEdge();
   RunningPlaysTheCues();
@@ -1058,15 +903,12 @@ int main() {
   OnlyActorsWithClipsAndSoldiers();
   ClipsChangedUnderThePlayhead();
   LeavingEndsWhatWasAsked();
-  TheGameCountsCuesInWholeSixtieths();
   ASlowWorldPosesEachMoment();
   AHandCueTheGameKeepsUpWith();
   AHandCueInASlowWorld();
   AHandCueSlowedHalfway();
-  ASlowWorldIsPosedAtEachOfTheGamesTicks();
   ASlowWorldPosesBetweenSixtieths();
   AHandCueInASlowWorldIsPosedBetweenSixtieths();
-  AFrozenWorldIsPosedAsFinelyAsTheGamePlays();
   AnActorTheFilmForgetsIsAskedAgain();
   AnOrderRefusedBeforeTheLevelWasReadIsAskedAgainAfter();
   ActorsInOneClipArePosedInOneCut();

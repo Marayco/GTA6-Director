@@ -43,7 +43,6 @@ struct StillSettings {
 void ApplyStillPreset(StillPreset preset, StillSettings* settings);
 // The preset these settings are, or false when they are one's own.
 bool StillPresetOf(const StillSettings& settings, StillPreset* out);
-const char* StillPresetName(StillPreset preset);   // "Quick", "Best"
 const char* StillFormatName(StillFormat format);   // "png", "png16": as commands and the file say
 
 inline constexpr int kStillSampleChoices[] = {1, 8, 16, 32};

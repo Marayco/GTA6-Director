@@ -20,6 +20,7 @@
 
 namespace gta6d {
 
+// At 0.1 the ped did not set off; above 2.0 a ped goes no faster (2.5 and 3.0 as 2.0).
 struct MoveRatio {
   float ratio;
   float speed;   // metres a second
@@ -27,8 +28,6 @@ struct MoveRatio {
 inline constexpr MoveRatio kMoveRatios[] = {
     {0.25f, 0.81f}, {0.35f, 0.93f}, {0.5f, 1.13f}, {0.75f, 1.38f}, {1.0f, 1.68f}, {1.25f, 2.05f}, {1.5f, 2.29f}, {1.6f, 3.0f}, {1.7f, 4.0f}, {2.0f, 5.3f},
 };
-inline constexpr float kSlowestMoveRatio = 0.25f;  // at 0.1 the ped did not set off
-inline constexpr float kFastestMoveRatio = 2.0f;   // above it a ped goes no faster (2.5 and 3.0 as 2.0)
 
 // The ratio that gives a speed: between two measured ones evenly, never outside what was measured.
 inline float MoveRatioForSpeed(float speed) {

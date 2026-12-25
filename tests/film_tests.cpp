@@ -1,6 +1,5 @@
 #include <cmath>
 #include <limits>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -39,29 +38,6 @@ Film TwoShots() {
   return film;
 }
 
-void TestSample() {
-  const Film film = SampleFilm();
-  CHECK(film.fps > 0 && !film.title.empty() && film.shots.size() >= 3);
-  std::set<int> ids;
-  size_t count = 0;
-  bool has_camera = false;
-  for (const Shot& shot : film.shots) {
-    CHECK(shot.length > 0 && !shot.name.empty());
-    ids.insert(shot.id);
-    ++count;
-    for (const Item& item : shot.items) {
-      ids.insert(item.id);
-      ++count;
-      has_camera = has_camera || item.kind == ItemKind::Camera;
-      for (const Clip& clip : item.clips) CHECK(clip.start >= 0 && clip.start + clip.length <= shot.length);
-      for (size_t i = 1; i < item.keys.size(); ++i) CHECK(item.keys[i - 1] < item.keys[i]);
-    }
-  }
-  CHECK(ids.size() == count);       // every shot and item has its own id
-  CHECK(ids.count(0) == 0);         // 0 means "nothing selected"
-  CHECK(has_camera);
-}
-
 void TestSelectionAndPlayhead() {
   Document doc(TwoShots());
   CHECK(doc.shot_index() == 0 && doc.selected_id() == 0 && doc.playhead() == 0);
@@ -93,7 +69,7 @@ void TestSelectionAndPlayhead() {
 void TestEditUndoRedo() {
   Document doc(TwoShots());
   doc.Select(2);
-  Item* item = doc.EditSelected("Rename actor");
+  Item* item = doc.EditItem(doc.selected_id(), "Rename actor");
   CHECK(item != nullptr);
   item->name = "Point man";
   CHECK(doc.dirty() && doc.CanUndo() && doc.UndoLabel() == "Rename actor");
@@ -107,13 +83,13 @@ void TestEditUndoRedo() {
   CHECK(doc.shot().items[0].name == "Point man" && doc.dirty() && !doc.CanRedo());
 
   CHECK(doc.Undo());
-  doc.EditSelected("Move actor")->position[0] = 4.0f;
+  doc.EditItem(doc.selected_id(), "Move actor")->position[0] = 4.0f;
   CHECK(!doc.CanRedo());                             // a new edit ends the redo history
   CHECK(doc.Undo());                                 // one step back,
   CHECK(!doc.Undo());                                // then nothing left
 
   doc.Select(0);
-  CHECK(doc.EditSelected("Nothing") == nullptr);     // nothing selected: no edit, no undo step
+  CHECK(doc.EditItem(doc.selected_id(), "Nothing") == nullptr);     // nothing selected: no edit, no undo step
   CHECK(!doc.CanUndo());
 }
 
@@ -121,12 +97,12 @@ void TestGesturesCoalesce() {
   Document doc(TwoShots());
   doc.Select(3);
   // Dragging a slider edits every frame; it is still one undo step.
-  for (int i = 0; i < 20; ++i) doc.EditSelected("Change focal length", "focal")->focal_mm = 35.0f + i;
+  for (int i = 0; i < 20; ++i) doc.EditItem(doc.selected_id(), "Change focal length", "focal")->focal_mm = 35.0f + i;
   doc.EndGesture();
-  for (int i = 0; i < 5; ++i) doc.EditSelected("Change focal length", "focal")->focal_mm = 85.0f + i;
+  for (int i = 0; i < 5; ++i) doc.EditItem(doc.selected_id(), "Change focal length", "focal")->focal_mm = 85.0f + i;
   doc.EndGesture();
-  doc.EditSelected("Change aperture", "aperture")->aperture = 1.4f;
-  doc.EditSelected("Change focus", "focus")->focus_m = 9.0f;   // a different field: a new step
+  doc.EditItem(doc.selected_id(), "Change aperture", "aperture")->aperture = 1.4f;
+  doc.EditItem(doc.selected_id(), "Change focus", "focus")->focus_m = 9.0f;   // a different field: a new step
 
   CHECK(doc.selected()->focal_mm == 89.0f);
   CHECK(doc.Undo() && doc.selected()->focus_m != 9.0f);
@@ -155,7 +131,7 @@ void TestUndoStaysInItsRoom() {
 
   Document doc(film);
   doc.Select(3);
-  for (int i = 0; i < 250; ++i) doc.EditSelected("Change focal length")->focal_mm = static_cast<float>(20 + i);
+  for (int i = 0; i < 250; ++i) doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = static_cast<float>(20 + i);
   size_t steps = 0;
   while (doc.Undo()) ++steps;
   CHECK(steps == kUndoSteps);
@@ -165,49 +141,13 @@ void TestUndoStaysInItsRoom() {
 void TestSavedState() {
   Document doc(TwoShots());
   doc.Select(2);
-  doc.EditSelected("Rename actor")->name = "X";
+  doc.EditItem(doc.selected_id(), "Rename actor")->name = "X";
   doc.MarkSaved();
   CHECK(!doc.dirty());
   doc.Undo();
   CHECK(doc.dirty());                                // older than the saved state
   doc.Redo();
   CHECK(!doc.dirty());                               // back at exactly what was saved
-}
-
-void TestShots() {
-  Document doc(TwoShots());
-  const int index = doc.AddShot("Three");
-  CHECK(index == 2 && doc.shot_index() == 2 && doc.film().shots.size() == 3);
-  CHECK(doc.shot().name == "Three" && doc.shot().length > 0 && doc.shot().id != 0);
-  CHECK(doc.UndoLabel() == "Add shot");
-
-  doc.SelectShot(0);
-  doc.EditShot("Focus")->dof_focus_actor = doc.shot().items.front().id;
-  CHECK(doc.DuplicateShot());
-  CHECK(doc.film().shots.size() == 4 && doc.shot_index() == 1);
-  CHECK(doc.shot().name == "One copy" && doc.shot().items.size() == 2);
-  CHECK(doc.shot().dof_focus_actor == doc.shot().items.front().id);
-  std::set<int> ids;
-  size_t count = 0;
-  for (const Shot& shot : doc.film().shots) {
-    ids.insert(shot.id);
-    ++count;
-    for (const Item& item : shot.items) {
-      ids.insert(item.id);
-      ++count;
-    }
-  }
-  CHECK(ids.size() == count);                        // the copy got ids of its own
-
-  CHECK(doc.DeleteShot());
-  CHECK(doc.film().shots.size() == 3 && doc.shot().name == "One");
-  CHECK(doc.Undo() && doc.film().shots.size() == 4);
-
-  Film single;
-  single.shots.push_back(Shot{});
-  Document last(single);
-  CHECK(!last.DeleteShot());                         // a film always has a shot
-  CHECK(!last.CanUndo());
 }
 
 void TestItems() {
@@ -231,13 +171,10 @@ void TestItems() {
 void TestKeys() {
   Document doc(TwoShots());
   doc.Select(2);                                     // keys at 10 and 40
-  doc.SetPlayhead(25);
-  CHECK(doc.ToggleKey());
-  CHECK((doc.selected()->keys == std::vector<int>{10, 25, 40}));
-  CHECK(doc.UndoLabel() == "Add key");
-  CHECK(doc.ToggleKey());                            // a second press on a key removes it
-  CHECK((doc.selected()->keys == std::vector<int>{10, 40}));
+  CHECK(doc.RemoveKey(2, 10));
+  CHECK((doc.selected()->keys == std::vector<int>{40}));
   CHECK(doc.UndoLabel() == "Remove key");
+  CHECK(doc.Undo());
 
   int frame = -1;
   doc.SetPlayhead(25);
@@ -253,7 +190,6 @@ void TestKeys() {
   CHECK(doc.NextKey(&frame) && frame == 60);
   doc.SetPlayhead(5);
   CHECK(doc.PrevKey(&frame) && frame == 0);
-  CHECK(!doc.ToggleKey());                           // a key needs something to belong to
 }
 
 void TestShotEdits() {
@@ -328,16 +264,11 @@ void TestCameraKeysCarryTheirViews() {
   // Taking a key away takes its view with it, and the others keep theirs.
   doc.SetPlayhead(60);
   CHECK(doc.KeyCamera(3, Seen(9.0f)));
-  doc.SetPlayhead(30);
-  CHECK(doc.ToggleKey());
+  CHECK(doc.RemoveKey(3, 30));
   CHECK(doc.selected()->keys == std::vector<int>({0, 60}));
   CHECK(doc.selected()->views.size() == 2 && doc.selected()->views[1].position[0] == 9.0f);
   CHECK(doc.RemoveKey(3, 60) && doc.selected()->keys == std::vector<int>({0}) && doc.selected()->views.size() == 1);
   CHECK(!doc.RemoveKey(3, 60) && !doc.RemoveKey(999, 0));
-
-  // A key toggled on without a view still has one, so the two lists never part.
-  doc.SetPlayhead(45);
-  CHECK(doc.ToggleKey() && doc.selected()->keys.size() == 2 && doc.selected()->views.size() == 2);
 }
 
 void TestSameView() {
@@ -751,7 +682,7 @@ void TestRemovingSeveralKeys() {
 void TestAStepGivenUpLeavesNoTrace() {
   Document doc(TwoShots());
   doc.Select(3);
-  doc.EditSelected("Change focal length")->focal_mm = 50.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 50.0f;
   const size_t items = doc.shot().items.size();
   const int id = doc.AddItem(ItemKind::Actor, "Actor 9", "place-actor");
   for (int i = 0; i < 4; ++i) doc.EditItem(id, "Place actor", "place-actor")->position[0] = static_cast<float>(i);
@@ -775,7 +706,7 @@ void TestAStepGivenUpLeavesNoTrace() {
 void TestAStepGivenUpKeepsTheRedo() {
   Document doc(TwoShots());
   doc.Select(3);
-  doc.EditSelected("Change focal length")->focal_mm = 50.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 50.0f;
   CHECK(doc.Undo() && doc.CanRedo() && doc.RedoLabel() == "Change focal length");
   // A drag in the picture (item 2 stands in for a vehicle): its first edit opens the step, and that
   // ends what there was to redo.
@@ -791,7 +722,7 @@ void TestAStepGivenUpKeepsTheRedo() {
   // newest step gives back only what that step found (nothing).
   CHECK(doc.Undo() && doc.CanRedo());
   doc.EditItem(2, "Turn vehicle", "turn-vehicle")->heading = 10.0f;
-  doc.EditSelected("Change focal length")->focal_mm = 35.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 35.0f;
   doc.EditItem(2, "Turn vehicle", "turn-vehicle")->heading = 20.0f;
   CHECK(doc.AbandonGesture("turn-vehicle"));
   CHECK(!doc.CanRedo());
@@ -815,7 +746,7 @@ void TestAGestureCutByAnUndoGivesNoneOfItBack() {
   const auto vehicle = [&doc]() -> const Item& { return doc.shot().items[0]; };   // item 2
   const float heading = vehicle().heading;
   doc.Select(3);
-  doc.EditSelected("Change focal length")->focal_mm = 50.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 50.0f;
   CHECK(doc.Undo() && doc.RedoLabel() == "Change focal length");
   doc.EditItem(2, "Turn vehicle", "turn-vehicle")->heading = 10.0f;
   CHECK(doc.Undo() && doc.RedoLabel() == "Turn vehicle");               // Ctrl+Z while it turns
@@ -829,7 +760,7 @@ void TestAGestureCutByAnUndoGivesNoneOfItBack() {
   // More undone than the gesture's step, and some of it redone, before the drag goes on: the drag's
   // step is still not given back.
   const float x = vehicle().position[0];
-  doc.EditSelected("Change focal length")->focal_mm = 35.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 35.0f;
   doc.EditItem(2, "Move vehicle", "drag-vehicle")->position[0] = 5.0f;
   CHECK(doc.Undo() && doc.Undo() && doc.Redo() && doc.RedoLabel() == "Move vehicle");
   doc.EditItem(2, "Move vehicle", "drag-vehicle")->position[0] = 6.0f;
@@ -860,7 +791,7 @@ void TestAGestureCutByAnUndoGivesNoneOfItBack() {
 void TestAGestureGivenUpAfterItsCutStartsAfresh() {
   Document doc(TwoShots());
   doc.Select(3);
-  doc.EditSelected("Change focal length")->focal_mm = 50.0f;
+  doc.EditItem(doc.selected_id(), "Change focal length")->focal_mm = 50.0f;
   doc.EditItem(2, "Turn vehicle", "turn-vehicle")->heading = 10.0f;
   CHECK(doc.Undo() && doc.RedoLabel() == "Turn vehicle");             // Ctrl+Z while it turns
   CHECK(!doc.AbandonGesture("turn-vehicle"));                       // Esc: nothing of it left to give up
@@ -936,7 +867,6 @@ void TestAnItemAddedBesideTheSelection() {
 void TestWorkspaceAutoLoop() {
   Document doc(TwoShots());  // 100 frames at 24 fps
   doc.SetLoopRange(20, 50);
-  CHECK(doc.loop_in() == 20 && doc.loop_out() == 50);
   doc.SetPlayhead(40);
   doc.Play();
   // Advance 12 frames (0.5 s at 24 fps): 40 + 12 = 52 -> wraps past 50 to 22 (span 30).
@@ -958,7 +888,6 @@ void TestWorkspaceAutoLoop() {
   CHECK(!doc.playing() && doc.playhead() == 99);
   // Clearing loop restores normal stop-at-end behavior.
   doc.ClearLoopRange();
-  CHECK(doc.loop_in() == -1 && doc.loop_out() == -1);
   doc.SetPlayhead(40);
   doc.Play();
   doc.Advance(1.0f);
@@ -973,7 +902,7 @@ void TestAStepRetractedLeavesNothingToRedo() {
   CHECK(doc.last_step() == 0);
   CHECK(!doc.Retract(0));
   doc.Select(2);
-  doc.EditSelected("Rename actor")->name = "Before";
+  doc.EditItem(doc.selected_id(), "Rename actor")->name = "Before";
   const uint64_t before = doc.last_step();
   doc.EditShot("Record", "record");   // as core/recording.cpp: the step is named for the recording
   const int added = doc.AddItem(ItemKind::Actor, "Take", "record", false);
@@ -1058,13 +987,11 @@ int main() {
   TestAStepRetractedLeavesNothingToRedo();
   TestAnItemAddedBesideTheSelection();
   TestSettingTheTime();
-  TestSample();
   TestSelectionAndPlayhead();
   TestEditUndoRedo();
   TestGesturesCoalesce();
   TestUndoStaysInItsRoom();
   TestSavedState();
-  TestShots();
   TestItems();
   TestKeys();
   TestShotEdits();

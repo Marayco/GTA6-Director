@@ -50,12 +50,10 @@ void TestAnActorIsSeatedInAVehicleOfTheFilm() {
   const Stage stage = Set(&doc);
   const Item* ann = Find(doc, stage.ann);
   CHECK(ann && !RidesAt(doc.shot(), *ann, 0));
-  CHECK(RideLabel(doc.shot(), *ann) == "On foot");
   CHECK(SeatActor(&doc, stage.ann, stage.car, 0));
   ann = Find(doc, stage.ann);
   Riding riding;
   CHECK(ann && RidesAt(doc.shot(), *ann, 0, &riding) && riding.vehicle == stage.car && riding.seat == 0);
-  CHECK(RideLabel(doc.shot(), *ann) == "Banshee, driver's seat");
   CHECK(RiderOn(doc.shot(), stage.car, 0) == stage.ann && RiderOn(doc.shot(), stage.car, 0, stage.ann) == 0);
   CHECK(RiderOn(doc.shot(), stage.car, 1) == 0);
   // The same seat again is no step; no seat of what is no vehicle, and none past the last.
@@ -97,7 +95,6 @@ void TestHeRidesFromAFrame() {
   CHECK(SeatActor(&doc, stage.ann, stage.van, 2));
   ann = Find(doc, stage.ann);
   CHECK(ann->rides == stage.van && ann->seat == 2 && ann->rides_from == 90);
-  CHECK(RideLabel(doc.shot(), *ann) == "Speedo, back seat, left");
   // Past the film's end it is the last frame; out and in again he rides from the start.
   CHECK(SetRideStart(&doc, stage.ann, 1000000) && Find(doc, stage.ann)->rides_from == doc.shot().length - 1);
   CHECK(SeatActor(&doc, stage.ann, 0, 0) && SeatActor(&doc, stage.ann, stage.car, 1));
@@ -113,7 +110,6 @@ void TestARemovedVehicleLeavesItsRidersOnFoot() {
   CHECK(doc.RemoveSelected());
   const Item* ann = Find(doc, stage.ann);
   CHECK(ann && !RidesAt(doc.shot(), *ann, 0) && VehicleRidden(doc.shot(), *ann) == nullptr);
-  CHECK(RideLabel(doc.shot(), *ann) == "On foot");
   doc.Undo();
   CHECK(RidesAt(doc.shot(), *Find(doc, stage.ann), 0));
 }

@@ -392,60 +392,6 @@ std::vector<VehicleModel> ModelsOf(const std::vector<VehicleKind>& kinds, Vehicl
   return models;
 }
 
-namespace {
-
-std::string Lower(std::string text) {
-  for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return text;
-}
-
-std::string Trimmed(const std::string& text) {
-  const size_t first = text.find_first_not_of(" \t");
-  if (first == std::string::npos) return {};
-  return text.substr(first, text.find_last_not_of(" \t") - first + 1);
-}
-
-}  // namespace
-
-int FindVehicleKind(const std::vector<VehicleKind>& kinds, const std::string& words) {
-  if (Trimmed(words).empty()) return -1;
-  for (size_t i = 0; i < kinds.size(); ++i) {
-    if (kinds[i].path == words) return static_cast<int>(i);
-  }
-  if (words.size() > 2 && words[0] == '0' && (words[1] == 'x' || words[1] == 'X')) {
-    char* end = nullptr;
-    const unsigned long long key = std::strtoull(words.c_str() + 2, &end, 16);
-    if (end && *end == 0) {
-      for (size_t i = 0; i < kinds.size(); ++i) {
-        if (kinds[i].id == key) return static_cast<int>(i);
-      }
-      return -1;
-    }
-  }
-  std::vector<std::string> wanted;
-  for (const std::string& word : Split(words, ':')) {
-    const std::string trimmed = Lower(Trimmed(word));
-    if (!trimmed.empty()) wanted.push_back(trimmed);
-  }
-  if (wanted.empty()) return -1;
-  int best = -1;
-  for (size_t i = 0; i < kinds.size(); ++i) {
-    const VehicleKind& kind = kinds[i];
-    const std::string text = Lower(kind.model + " " + kind.title + " " + kind.version + " " + LastPart(kind.path));
-    const bool all = std::all_of(wanted.begin(), wanted.end(),
-                                 [&](const std::string& word) { return text.find(word) != std::string::npos; });
-    if (!all) continue;
-    if (best < 0) {
-      best = static_cast<int>(i);
-      continue;
-    }
-    const VehicleKind& other = kinds[static_cast<size_t>(best)];
-    const bool plain = kind.version == "Standard", other_plain = other.version == "Standard";
-    if (plain != other_plain ? plain : kind.version.size() < other.version.size()) best = static_cast<int>(i);
-  }
-  return best;
-}
-
 std::string NewVehicleName(const std::vector<std::string>& taken, const std::string& title) {
   const std::string base = title.empty() ? std::string("Vehicle") : title;
   const auto used = [&](const std::string& name) { return std::find(taken.begin(), taken.end(), name) != taken.end(); };
@@ -477,26 +423,7 @@ float DistanceToUpright(const float origin[3], const float direction[3], const f
   return std::sqrt(gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]);
 }
 
-void VehiclePlace(const float position[3], float heading, float out[16]) {
-  const float s = std::sin(heading), c = std::cos(heading);
-  const float rows[16] = {-c, 0, s, 0,   // left
-                          0, 1, 0, 0,    // up
-                          -s, 0, -c, 0,  // forward
-                          position[0], position[1], position[2], 1};
-  std::memcpy(out, rows, sizeof(rows));
-}
-
 void VehicleTurn(float heading, float out[4]) { HeadingRotation(heading, out); }
-
-const char* VehicleMoverName(VehicleMover mover) {
-  switch (mover) {
-    case VehicleMover::Ground: return "ground";
-    case VehicleMover::Water: return "water";
-    case VehicleMover::Air: return "air";
-    case VehicleMover::Fixed: return "fixed";
-  }
-  return "ground";
-}
 
 VehicleMover MoverOf(const VehicleKind& kind) {
   if (IsCityPath(kind.path)) {
@@ -581,19 +508,6 @@ float HeadingOfAttitude(const float q[4]) {
   // Straight up or down: the way its left side gives (left is (-cos h, 0, sin h) for an upright turn).
   const double lx = w * w + x * x - y * y - z * z, lz = 2 * (x * z - w * y);
   return static_cast<float>(std::atan2(lz, -lx));
-}
-
-bool VehicleStrayed(const float wanted[3], float heading, const float place[3], const float turn[4]) {
-  for (int i = 0; i < 3; ++i) {
-    if (!std::isfinite(place[i])) return true;
-  }
-  const float dx = place[0] - wanted[0], dz = place[2] - wanted[2];
-  if (dx * dx + dz * dz > kVehicleAlong * kVehicleAlong) return true;
-  const float up = place[1] - wanted[1];
-  if (up < -kVehicleHeight || up > kVehicleThrown) return true;
-  const float length = turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3];
-  if (!std::isfinite(length) || std::fabs(length - 1) > 0.05f) return true;
-  return HeadingApart(HeadingOfAttitude(turn), heading) > kVehicleTurned;
 }
 
 VehicleSize VehicleSizeOf(const std::string& path) {
@@ -731,66 +645,6 @@ std::vector<VehicleSpot> ClearVehicleSpots(const std::vector<VehicleSpot>& wante
     if (waiting) waiting->push_back(wait);
   }
   return out;
-}
-
-bool VehicleWithinGiveWay(const float wanted[3], float heading, const float place[3], const float turn[4]) {
-  for (int i = 0; i < 3; ++i) {
-    if (!std::isfinite(place[i])) return false;
-  }
-  const float dx = place[0] - wanted[0], dz = place[2] - wanted[2];
-  if (dx * dx + dz * dz > kVehicleGiveWay * kVehicleGiveWay) return false;
-  const float up = place[1] - wanted[1];
-  if (up < -kVehicleHeight || up > kVehicleThrown) return false;
-  const float length = turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3];
-  if (!std::isfinite(length) || std::fabs(length - 1) > 0.05f) return false;
-  return HeadingApart(HeadingOfRotation(turn), heading) <= kVehicleGiveWayTurn;
-}
-
-std::string VehicleHoldNote(bool strayed, bool gave_way, unsigned unsettled, float off) {
-  if (!strayed) return {};
-  if (gave_way) {
-    const long cm = std::isfinite(off) ? std::lround(std::fabs(off) * 100) : 0;
-    return "the game keeps it " + std::to_string(cm) + " cm off its place: something there is in its way";
-  }
-  if (unsettled >= kVehicleUnsettledPuts) return "the game keeps moving it off its place; it is put back once a second";
-  return {};
-}
-
-bool FollowerToPause(uint32_t state) { return state == kFollowerRunning; }
-
-unsigned VehicleUnsettledAfter(unsigned unsettled, bool strayed, double placed_for) {
-  if (strayed) return unsettled;
-  return placed_for >= kVehicleSettledSeconds ? 0 : unsettled;
-}
-
-bool VehicleAirborne(float wish_height, float ground_height) {
-  if (!std::isfinite(wish_height) || !std::isfinite(ground_height)) return false;
-  return wish_height - ground_height > kVehicleRest + kVehicleAirborne;
-}
-
-bool VehicleStuck(unsigned unsettled) { return unsettled >= kVehicleStuckPuts; }
-
-bool VehicleMayGo(double age) { return std::isfinite(age) && age >= kVehicleMatureSeconds; }
-
-double VehiclePutPause(unsigned unsettled) {
-  return unsettled < kVehicleUnsettledPuts ? kVehiclePutEvery : 1.0;
-}
-
-bool SameVehicleWishes(const std::vector<VehicleWish>& a, const std::vector<VehicleWish>& b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (a[i].item != b[i].item || a[i].kind != b[i].kind || a[i].heading != b[i].heading || a[i].take != b[i].take ||
-        a[i].track.get() != b[i].track.get() || a[i].wrecked != b[i].wrecked ||
-        a[i].burst_frame != b[i].burst_frame || a[i].playing != b[i].playing ||
-        a[i].hold_live != b[i].hold_live || a[i].settling_walk != b[i].settling_walk ||
-        (!a[i].playing && a[i].wreck_age != b[i].wreck_age) || a[i].engine != b[i].engine) {
-      return false;
-    }
-    for (int k = 0; k < 3; ++k) {
-      if (a[i].position[k] != b[i].position[k]) return false;
-    }
-  }
-  return true;
 }
 
 }  // namespace gta6d

@@ -15,11 +15,6 @@ struct TireCloud {
   float ground;
 };
 
-// Sample emissions at fixed instants in scene time. Seeking straight to a frame
-// produces the same trail as playing through it, including the tail after a stop.
-void EmitTireSmoke(const DriveTrack& track, double frame, VehicleSize size, int percent, float linger,
-                   std::vector<TireCloud>* clouds, int burnout_start = -1, float burnout_seconds = 0);
-
 struct DriftTrail {
   VehiclePose pose;
   VehicleSize size;

@@ -14,10 +14,9 @@
 namespace gta6d::keys {
 namespace {
 
-std::mutex g_mutex;                    // g_settings, g_path, g_problem
+std::mutex g_mutex;                    // g_settings, g_path
 Settings g_settings;
 std::string g_path;
-std::string g_problem;
 bool g_unreadable = false;             // the file was there and could not be read
 std::atomic<uint64_t> g_revision{1};
 std::atomic<float> g_interface_size{kInterfaceSizeDefault};   // g_settings.interface_size, for a reader on every frame
@@ -58,7 +57,6 @@ void Load() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_settings = settings;
     g_path = path;
-    g_problem = problem;
     g_unreadable = unreadable;
     g_interface_size.store(settings.interface_size);
   }
@@ -110,16 +108,6 @@ bool Set(const Settings& settings, std::string* error) {
     if (CopyFileW(from.c_str(), to.c_str(), FALSE)) log::Line("keys: the old settings are kept as %s.unreadable", path.c_str());
   }
   return ui::WriteText(path, SettingsToText(now), error);
-}
-
-std::string Path() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return g_path;
-}
-
-std::string LoadProblem() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return g_problem;
 }
 
 bool WatcherTakes(const Chord& pressed) {

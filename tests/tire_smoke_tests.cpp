@@ -9,60 +9,19 @@
 using namespace gta6d;
 
 int main() {
-  DriveTrack track;
-  track.fps = 60;
-  track.poses.resize(121);
-  for (int i = 0; i <= 120; ++i) track.poses[i].position[2] = -10.0f - i * 0.10f;
   const VehicleSize size{4.6f, 1.9f};
-  const auto at = [&](double frame, int amount = 100, float seconds = 1.8f) {
-    std::vector<TireCloud> out;
-    EmitTireSmoke(track, frame, size, amount, seconds, &out);
-    return out;
-  };
-  CHECK(at(60).empty());  // driving straight
+  VehiclePose pose;
+  pose.position[0] = 3.6f;
+  pose.position[2] = -16;
+  // Two puffs behind the rear wheels, as they come off the road, and two older ones.
+  const std::vector<TireCloud> drift = {{{2.8f, 0.05f, -14.58f}, 0.34f, 0.2f, 0, 1, -0.08f},
+                                        {{4.4f, 0.05f, -14.58f}, 0.34f, 0.2f, 0, 2, -0.08f},
+                                        {{2.7f, 0.30f, -14.49f}, 1.03f, 0.1f, 0.5f, 3, -0.08f},
+                                        {{4.5f, 0.30f, -14.49f}, 1.03f, 0.1f, 0.5f, 4, -0.08f}};
   {
-    DriveTrack still = track;
-    for (auto& pose : still.poses) pose.position[2] = -10;
-    still.burnout_frames = {12, 72};
-    std::vector<TireCloud> clouds;
-    EmitTireSmoke(still, 10, size, 100, 1, &clouds);
-    CHECK(clouds.empty());
-    EmitTireSmoke(still, 60, size, 100, 1, &clouds);
-    CHECK(clouds.empty());
-    clouds.clear();
-    EmitTireSmoke(still, 140, size, 100, 1, &clouds);
-    CHECK(clouds.empty());
-  }
-  for (int i = 0; i <= 120; ++i) track.poses[i].position[0] = i * 0.06f;
-  CHECK(at(60, 0).empty());
-  {
-    std::vector<TireCloud> clouds;
-    EmitTireSmoke(track, 60, size, 100, 1, &clouds, 0, 2);
-    CHECK(clouds.empty());
-    track.burnout_frames = {0, 120};
-    CHECK(at(60).empty());
-    track.burnout_frames.clear();
-  }
-  const auto drift = at(60.25);
-  CHECK(drift.size() >= 2 && drift.size() % 2 == 0);
-  if (drift.size() >= 2) {
-    CHECK(drift[0].center[0] < drift[1].center[0]);
-    CHECK(drift[0].center[2] > track.poses[60].position[2]);
-    CHECK(!at(165).empty());
-    CHECK(at(165, 100, 0.5f).empty());
-    CHECK(at(240).empty());
-    const auto back = at(60.25, 200);
-    CHECK(back.size() == drift.size());
-    if (back.size() == drift.size()) {
-      for (size_t i = 0; i < drift.size(); ++i) {
-        CHECK(back[i].seed == drift[i].seed);
-        CHECK(back[i].center[0] == drift[i].center[0]);
-        CHECK(back[i].density == 2 * drift[i].density);
-      }
-    }
     std::vector<SmokeSprite> sprites;
     CameraView view;
-    ProjectTireSmoke(view, track.poses[60], size, drift, &sprites);
+    ProjectTireSmoke(view, pose, size, drift, &sprites);
     CHECK(sprites.size() == drift.size());
     if (!sprites.empty()) CHECK(sprites.front().radius > 0 && std::isfinite(sprites.front().x));
     if (!sprites.empty()) {
@@ -74,12 +33,12 @@ int main() {
       const float before = body.low[0];
       view.position[0] = 2;
       sprites.clear();
-      ProjectTireSmoke(view, track.poses[60], size, drift, &sprites);
+      ProjectTireSmoke(view, pose, size, drift, &sprites);
       CHECK(!sprites.empty() && sprites.front().low[0] < before);
     }
     sprites.clear();
     view.yaw = 3.14159265f;
-    ProjectTireSmoke(view, track.poses[60], size, drift, &sprites);
+    ProjectTireSmoke(view, pose, size, drift, &sprites);
     CHECK(sprites.empty());
   }
 

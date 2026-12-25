@@ -44,12 +44,9 @@ void TestAnAccentIsReadAsHexOrByName() {
 
 void TestEveryChoiceHasItsName() {
   for (int i = 0; i < kAccentChoiceCount; ++i) {
-    const char* name = AccentName(kAccentChoices[i].rgb);
-    CHECK(name != nullptr && std::string(name) == kAccentChoices[i].name);
     uint32_t rgb = 0;
     CHECK(ParseAccent(kAccentChoices[i].name, &rgb) && rgb == kAccentChoices[i].rgb);
   }
-  CHECK(AccentName(0x123456) == nullptr);   // a colour of the person's own
 }
 
 // The contrast of two colours as WCAG 2 measures it, 1 to 21.

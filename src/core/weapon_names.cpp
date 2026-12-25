@@ -110,26 +110,6 @@ const char* WeaponGroupTitle(WeaponGroup group) {
   return "Other";
 }
 
-const char* WeaponGroupTab(WeaponGroup group) {
-  switch (group) {
-    case WeaponGroup::AssaultRifles: return "Rifles";
-    case WeaponGroup::Carbines: return "Carbines";
-    case WeaponGroup::Smgs: return "SMGs";
-    case WeaponGroup::MachineGuns: return "MGs";
-    case WeaponGroup::Marksman: return "DMRs";
-    case WeaponGroup::Snipers: return "Snipers";
-    case WeaponGroup::Shotguns: return "Shotguns";
-    case WeaponGroup::Pistols: return "Pistols";
-    case WeaponGroup::Melee: return "Melee";
-    case WeaponGroup::Other: return "Other";
-    case WeaponGroup::Revolvers: return "Revolvers";
-    case WeaponGroup::Rifles: return "Rifles";
-    case WeaponGroup::Heavy: return "Heavy";
-    case WeaponGroup::Thrown: return "Thrown";
-  }
-  return "Other";
-}
-
 std::vector<std::string> ParseWeaponList(std::string_view text) {
   std::vector<std::string> paths;
   size_t from = 0;
@@ -276,29 +256,6 @@ int FindWeapon(const std::vector<std::string>& paths, const std::string& words) 
   return best;
 }
 
-bool StepNow(WeaponWant* want, const std::string& wish, bool settled, double now) {
-  if (!SameWeapon(want->wish, wish)) {
-    want->wish = wish;
-    want->tries = 0;
-    want->asked_at = -1;
-  }
-  if (wish.empty()) return false;
-  if (settled) {
-    want->tries = 0;
-    want->asked_at = -1;
-    return false;
-  }
-  if (want->tries >= kWeaponTries) return false;
-  if (want->asked_at >= 0 && now - want->asked_at < kWeaponRetrySeconds) return false;
-  ++want->tries;
-  want->asked_at = now;
-  return true;
-}
-
-bool GiveNow(WeaponWant* want, const std::string& wish, const std::string& held, double now) {
-  return StepNow(want, wish, SameWeapon(wish, held), now);
-}
-
 bool IsWeaponChoice(const std::string& choice) {
   WeaponName name;
   return choice.empty() || choice == kUnarmed || ParseWeapon(choice, &name);
@@ -308,74 +265,6 @@ std::string WeaponChoiceLabel(const std::string& choice) {
   if (choice.empty()) return "Kit's own";
   if (choice == kUnarmed) return "Unarmed";
   return WeaponLabel(choice);
-}
-
-WeaponSlot SlotOfWeapon(const std::string& path) {
-  WeaponName name;
-  if (!ParseWeapon(path, &name)) return WeaponSlot::Primary;
-  if (name.group == WeaponGroup::Pistols) return WeaponSlot::Secondary;
-  if (name.group == WeaponGroup::Melee) return WeaponSlot::Melee;
-  return WeaponSlot::Primary;
-}
-
-namespace {
-
-bool Carries(const std::vector<std::string>& carried, const std::string& path) {
-  return std::any_of(carried.begin(), carried.end(), [&](const std::string& one) { return SameWeapon(one, path); });
-}
-
-}  // namespace
-
-WeaponStep NextWeaponStep(const std::string& wish, const std::vector<std::string>& carried) {
-  WeaponStep step;
-  if (wish.empty()) return step;
-  if (wish == kUnarmed) {
-    if (!carried.empty()) {
-      step.what = WeaponStep::What::Take;
-      step.path = carried.front();
-    }
-    return step;
-  }
-  if (!Carries(carried, wish)) {
-    step.what = WeaponStep::What::Give;
-    step.path = wish;
-    return step;
-  }
-  const WeaponSlot slot = SlotOfWeapon(wish);
-  for (const std::string& one : carried) {
-    if (static_cast<int>(SlotOfWeapon(one)) < static_cast<int>(slot)) {
-      step.what = WeaponStep::What::Take;
-      step.path = one;
-      return step;
-    }
-  }
-  return step;
-}
-
-WeaponStep NextKitStep(const std::vector<std::string>& own, const std::vector<std::string>& carried) {
-  WeaponStep step;
-  for (const std::string& one : own) {
-    if (!Carries(carried, one)) {
-      step.what = WeaponStep::What::Give;
-      step.path = one;
-      return step;
-    }
-  }
-  for (const std::string& one : carried) {
-    if (!Carries(own, one)) {
-      step.what = WeaponStep::What::Take;
-      step.path = one;
-      return step;
-    }
-  }
-  return step;
-}
-std::vector<uint64_t> ChangedAndUnwished(const std::vector<uint64_t>& changed, const std::vector<uint64_t>& wished) {
-  std::vector<uint64_t> out;
-  for (uint64_t one : changed) {
-    if (one != 0 && std::find(wished.begin(), wished.end(), one) == wished.end()) out.push_back(one);
-  }
-  return out;
 }
 
 }  // namespace gta6d

@@ -12,7 +12,6 @@
 namespace gta6d {
 namespace {
 
-constexpr size_t kLongestName = 255;
 constexpr char kRoot[] = "Animations/";
 constexpr float kLongestClip = 1.0e6f;   // frames: more is a misread, not a clip
 
@@ -52,17 +51,6 @@ std::vector<std::string> Split(const std::string& path) {
 }
 
 }  // namespace
-
-bool PlausibleClipName(const char* text, size_t length) {
-  if (!text || length == 0 || length > kLongestName) return false;
-  bool visible = false;
-  for (size_t i = 0; i < length; ++i) {
-    const unsigned char c = static_cast<unsigned char>(text[i]);
-    if (c < 0x20 || c > 0x7E) return false;
-    if (c != ' ') visible = true;
-  }
-  return visible;
-}
 
 std::string ClipShortName(const std::string& name) {
   const size_t slash = name.rfind('/');
@@ -651,11 +639,6 @@ std::string TitleAndNumber(const std::string& name, int* number) {
 }
 
 }  // namespace
-
-std::string ClipTitle(const std::string& name) {
-  int number = -1;
-  return TitleAndNumber(name, &number);
-}
 
 std::string ClipTitleAlone(const std::string& name) {
   int number = -1;

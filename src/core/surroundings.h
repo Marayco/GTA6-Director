@@ -15,7 +15,6 @@
 namespace gta6d {
 
 enum class SurroundKind : uint8_t { Wall, Vehicle, Railing, Table, Ledge, Curb, Post };
-inline constexpr int kSurroundKinds = 7;
 inline constexpr uint8_t SurroundBit(SurroundKind kind) { return static_cast<uint8_t>(1u << static_cast<int>(kind)); }
 // As the picture's chip names it: "Wall", "Car", "Railing", "Table", "Ledge", "Curb", "Post".
 const char* SurroundName(SurroundKind kind);

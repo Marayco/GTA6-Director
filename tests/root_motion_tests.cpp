@@ -53,19 +53,6 @@ void TravelIsCountedFromTheFirstKey() {
   CHECK(Near(on.ahead, 1) && Near(on.side, 0) && Near(on.turn, 0));
 }
 
-void OnlyTravelAlongTheGroundIsCarried() {
-  Trajectory flat;
-  flat.keys = {Key(0, 0, 0, 0, 0), Key(30, 180, 0.2f, 0.02f, 1.7f)};
-  CHECK(Grounded(flat));
-  Trajectory climbs;
-  climbs.keys = {Key(0, 0, 0, 0, 0), Key(30, 0, 0, 1.5f, 0)};
-  CHECK(!Grounded(climbs));
-  Trajectory tilts = flat;
-  tilts.keys[1].rotation[0] = 0.3f;
-  CHECK(!Grounded(tilts));
-  CHECK(!Grounded(Trajectory{}));
-}
-
 void TravelsFollowOneAnother() {
   Travel quarter{0, 0, Deg(90)};
   Travel ahead{0, 1, 0};
@@ -109,7 +96,7 @@ void PlacedInTheWorldByHisHeading() {
   CHECK(Near(turned.heading, Deg(120)));
   // And back: where he stood before a travel that ended there.
   const Travel some{0.4f, -1.2f, Deg(-75)};
-  const Placement back = Before(Moved(mark, some), some);
+  const Placement back = Moved(Moved(mark, some), Undone(some));
   CHECK(Near(back.position[0], mark.position[0]) && Near(back.position[2], mark.position[2]) &&
         Near(back.heading, mark.heading) && Near(back.position[1], 2));
 }
@@ -139,17 +126,18 @@ void TheFilmsClipsTakeHimAlong() {
   // At 30 frames a second: Stumble from 30 to 60, About from 60 to 90, Idle (no travel) after.
   const std::vector<Clip> clips = {MakeClip(30, 30, "Stumble"), MakeClip(60, 30, "About"), MakeClip(90, 30, "Idle")};
   Placement mark;   // heading 0: ahead is -z, his left -x
-  Placement before = PlacementAt(clips, 10, 30, mark, travel_of);
+  const auto at = [&](const std::vector<Clip>& of, double time) { return Moved(mark, TravelAlong(of, time, 30, travel_of)); };
+  Placement before = at(clips, 10);
   CHECK(Near(before.position[2], 0) && Near(before.heading, 0));
-  Placement halfway = PlacementAt(clips, 45, 30, mark, travel_of);
+  Placement halfway = at(clips, 45);
   CHECK(Near(halfway.position[2], -0.5));
-  Placement turning = PlacementAt(clips, 75, 30, mark, travel_of);
+  Placement turning = at(clips, 75);
   CHECK(Near(turning.position[2], -1) && Near(turning.heading, Deg(45)));
-  Placement after = PlacementAt(clips, 200, 30, mark, travel_of);
+  Placement after = at(clips, 200);
   CHECK(Near(after.position[2], -1) && Near(after.position[0], 0) && Near(after.heading, Deg(90)));
   // A clip cut short ends its cue where it ends: half the stumble.
   const std::vector<Clip> cut = {MakeClip(30, 15, "Stumble")};
-  CHECK(Near(PlacementAt(cut, 100, 30, mark, travel_of).position[2], -0.5));
+  CHECK(Near(at(cut, 100).position[2], -0.5));
 }
 
 // The travel that takes him back where it began, and the travel between two moments of a cue.
@@ -257,10 +245,8 @@ void FallFollowsSourceAtEveryFrame() {
     auto& k = t.keys.emplace_back();
     k.frame = static_cast<float>(frame);
     k.position[0] = 3;
-    k.position[1] = 1 + 0.01f * std::max(0, 25 - std::abs(frame - 25));
+    k.position[1] = 1 + 0.003f * std::max(0, 25 - std::abs(frame - 25));
   }
-  CHECK(!Grounded(t));
-  CHECK(KeepFallHeight(&t));
   Clip clip;
   clip.start = 595;
   clip.length = 100;
@@ -291,8 +277,6 @@ void FallFollowsSourceAtEveryFrame() {
   clip.in = 19;
   clip.hold = true;
   CHECK(Near(height(0), height(70)) && height(0) > 0.48f);
-  t.keys[21].position[1] = NAN;
-  CHECK(!KeepFallHeight(&t));
 }
 
 }  // namespace
@@ -302,7 +286,6 @@ int main() {
   TravelUndoneAndBetweenTwoMoments();
   AClipsSettingsTakeHimAlongWhatItShows();
   TravelIsCountedFromTheFirstKey();
-  OnlyTravelAlongTheGroundIsCarried();
   TravelsFollowOneAnother();
   CuesThatLoopTravelOnEachRound();
   PlacedInTheWorldByHisHeading();

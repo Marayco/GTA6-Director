@@ -103,13 +103,6 @@ bool ParseAccent(std::string_view text, uint32_t* rgb) {
   return true;
 }
 
-const char* AccentName(uint32_t rgb) {
-  for (const AccentChoice& choice : kAccentChoices) {
-    if (choice.rgb == (rgb & 0xFFFFFFu)) return choice.name;
-  }
-  return nullptr;
-}
-
 double Contrast(uint32_t a, uint32_t b) {
   const double la = Luminance(a);
   const double lb = Luminance(b);

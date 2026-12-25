@@ -1,4 +1,3 @@
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -9,21 +8,14 @@ using namespace gta6d;
 
 namespace {
 
-bool Plausible(const char* text) { return PlausibleClipName(text, std::strlen(text)); }
-
-void TestAPathOfPrintableTextIsAName() {
-  CHECK(Plausible("Animations/Soldier/Idle/Stand_Idle_01"));
-  CHECK(Plausible("Idle"));
-}
-
-void TestEmptyOrUnprintableTextIsNotAName() {
-  CHECK(!Plausible(""));
-  CHECK(!Plausible("   "));
-  CHECK(!Plausible("Idle\x01Run"));
-  CHECK(!Plausible("Idle\nRun"));
-  CHECK(!Plausible("Caf\xC3\xA9"));   // the game's names are plain ASCII
-  const std::string long_name(300, 'a');
-  CHECK(!PlausibleClipName(long_name.c_str(), long_name.size()));
+// A clip's title without the game's own number (its name's last part, when all digits).
+std::string Title(const std::string& name) {
+  std::string title = ClipTitleAlone(name);
+  const size_t part = name.rfind('_');
+  if (part != std::string::npos && part + 1 < name.size() && name.find_first_not_of("0123456789", part + 1) == std::string::npos) {
+    title.resize(title.rfind(' '));
+  }
+  return title;
 }
 
 void TestTheShortNameIsWhatFollowsTheLastSlash() {
@@ -258,28 +250,28 @@ void TestACycleStartsOver() {
 // A clip's title says what the body does
 // and how, in plain words, from the words of its name.
 void TestAClipsTitleSaysWhatTheBodyDoes() {
-  CHECK(ClipTitle("AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01") == "Stumble from front");
-  CHECK(ClipTitle("Animations/Glacier/Assets/3P/Weapons/Shotguns/KSG/A_3P_KSG_Stand_ReloadEmpty_01") == "Reload empty");
-  CHECK(ClipTitle("A_3P_SVDM_Prone_Reload_Tactical_01") == "Prone reload tactical");
-  CHECK(ClipTitle("Adtv_3P_Rifle_Prone_HitReact_FullBody_Left_01") == "Prone damaged from left layer");
-  CHECK(ClipTitle("A_3P_Rifle_Stand_Run_Fwd_Death_Front_03") == "Running death from front");
-  CHECK(ClipTitle("A_3P_Crouch_Death_Front_08") == "Crouched death from front");
-  CHECK(ClipTitle("Animations/Glacier/Assets/3P/Common/LMG/Loco/C_3P_LMG_Stand_Walk_FwdLeft_01") == "Walk forward-left");
-  CHECK(ClipTitle("T_3P_LMG_Stand_Start_Walk_Bwd_01") == "Start walk back");
-  CHECK(ClipTitle("T_3P_Rifle_Stand_DrasticTurn_Bwd_To_Fwd_Run_RF_01") == "Sharp turn back to forward running right foot");
-  CHECK(ClipTitle("C_3P_Rifle_Crouch_Sneak_FwdLeft_01") == "Crouched sneak forward-left");
-  CHECK(ClipTitle("AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_R090_02") == "Stumble from 90\xC2\xB0 right");
-  CHECK(ClipTitle("A_3P_GrenadeSmoke_Stand_Throw_01") == "Throw");
-  CHECK(ClipTitle("A_OMa_Rifle_Prone_Emote_CoverMe_01") == "Prone gesture cover me");
+  CHECK(Title("AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01") == "Stumble from front");
+  CHECK(Title("Animations/Glacier/Assets/3P/Weapons/Shotguns/KSG/A_3P_KSG_Stand_ReloadEmpty_01") == "Reload empty");
+  CHECK(Title("A_3P_SVDM_Prone_Reload_Tactical_01") == "Prone reload tactical");
+  CHECK(Title("Adtv_3P_Rifle_Prone_HitReact_FullBody_Left_01") == "Prone damaged from left layer");
+  CHECK(Title("A_3P_Rifle_Stand_Run_Fwd_Death_Front_03") == "Running death from front");
+  CHECK(Title("A_3P_Crouch_Death_Front_08") == "Crouched death from front");
+  CHECK(Title("Animations/Glacier/Assets/3P/Common/LMG/Loco/C_3P_LMG_Stand_Walk_FwdLeft_01") == "Walk forward-left");
+  CHECK(Title("T_3P_LMG_Stand_Start_Walk_Bwd_01") == "Start walk back");
+  CHECK(Title("T_3P_Rifle_Stand_DrasticTurn_Bwd_To_Fwd_Run_RF_01") == "Sharp turn back to forward running right foot");
+  CHECK(Title("C_3P_Rifle_Crouch_Sneak_FwdLeft_01") == "Crouched sneak forward-left");
+  CHECK(Title("AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_R090_02") == "Stumble from 90\xC2\xB0 right");
+  CHECK(Title("A_3P_GrenadeSmoke_Stand_Throw_01") == "Throw");
+  CHECK(Title("A_OMa_Rifle_Prone_Emote_CoverMe_01") == "Prone gesture cover me");
 }
 
 // A name with none of those words keeps its own, cleaned: no prefixes, no model names, spaces.
 void TestAClipWithNoKnownWordKeepsItsOwnWords() {
-  CHECK(ClipTitle("AS_Stand_Patrol_CheckWatch_01") == "Patrol check watch");
-  const std::string cue = ClipTitle("MM.ActionStationIdleSitting.WarpClip");
+  CHECK(Title("AS_Stand_Patrol_CheckWatch_01") == "Patrol check watch");
+  const std::string cue = Title("MM.ActionStationIdleSitting.WarpClip");
   CHECK(!cue.empty());
   CHECK(cue.find('_') == std::string::npos && cue.find('.') == std::string::npos);
-  CHECK(ClipTitle("") == "Clip");
+  CHECK(Title("") == "Clip");
 }
 
 // In a list, a clip keeps the game's own number, so that it reads the same in the browser and on the
@@ -352,8 +344,6 @@ int main() {
   TestClipsOfOneTitleAreNumberedInTheirFolder();
   TestAClipAloneHasTheGamesNumber();
   TestCuratedBrowserHidesSlopAndKeepsFullPerformances();
-  TestAPathOfPrintableTextIsAName();
-  TestEmptyOrUnprintableTextIsNotAName();
   TestTheShortNameIsWhatFollowsTheLastSlash();
   TestTheFolderLeavesTheCommonRootOut();
   TestTheFolderLeavesTheProjectsAssetsFolderOut();

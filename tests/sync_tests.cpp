@@ -35,6 +35,19 @@
 namespace gta6d {
 namespace {
 
+// A frame passes, as the game counts it.
+void PassFrame(GameTimer* timer, float step) {
+  const float part = timer->part + step * 1000.0f;
+  const float whole = std::trunc(part);
+  timer->before_ms = timer->ms;
+  timer->ms += static_cast<uint32_t>(whole);
+  timer->part = part - whole;
+  timer->step = step;
+  timer->step_ms = static_cast<uint32_t>(step * 1000.0f);
+  timer->rate = step > 0 ? 1.0f / step : 0.0f;
+  timer->frames += 1;
+}
+
 constexpr double kMostMetres = 0.05;
 constexpr double kMostDegrees = 1.0;
 constexpr double kMostClipSeconds = 1.0 / 60;

@@ -34,7 +34,7 @@ struct PackedPortrait {
 bool ReadPortraitPack(const uint8_t* data, size_t size, std::vector<PackedPortrait>* out);
 bool ReadPortraitPackSized(const uint8_t* data, size_t size, int width, int height, std::vector<PackedPortrait>* out);
 
-// A picture as a cell of the sheet takes it (core/portrait.h MakePortrait): red, green, blue and
+// A picture as a cell of the sheet takes it: red, green, blue and
 // an opaque alpha. Empty without a picture.
 std::vector<uint8_t> PortraitPixels(const PackedPortrait& portrait);
 std::vector<uint8_t> PortraitPixelsSized(const PackedPortrait& portrait, int width, int height);

@@ -322,13 +322,6 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
   return true;
 }
 
-bool CameraHasView(const Item& camera, int fps, const SubjectPlan& subject) {
-  (void)fps;
-  if (camera.kind != ItemKind::Camera) return false;
-  if ((!camera.keys.empty() && !camera.views.empty()) || IsPlayerView(camera)) return true;
-  return camera.rig == CameraRig::Eyes && RigsSubject(camera) && subject && subject(0).known;
-}
-
 CameraView AnchoredView(const Item& camera, const CameraView& seen, double time, const SubjectPlan& subject) {
   CameraView view = seen;
   view.anchored = false;

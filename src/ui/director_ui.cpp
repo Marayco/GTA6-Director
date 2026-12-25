@@ -15,7 +15,6 @@
 #include "core/command_palette.h"
 #include "core/file_names.h"
 #include "core/motion.h"
-#include "core/time_control.h"
 #include "core/timecode.h"
 #include "core/vehicle_cue.h"
 #include "core/trim.h"

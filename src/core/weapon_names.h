@@ -4,9 +4,6 @@
 // ("Common/Hardware/Weapons/MG/M250/M250_Ability" is the M250 machine gun). In this game a weapon a
 // soldier carries is one of his "abilities" (plugin/weapons.h), and every one the game has loaded is
 // listed with its path; the folder after "Weapons" says what kind of weapon it is.
-//
-// And when the keeper hands a weapon over: an actor's weapon is asked for again whenever his soldier
-// is found with another (a soldier made anew comes with his kit's), but not for ever.
 
 #include <cstdint>
 #include <string>
@@ -28,7 +25,6 @@ inline constexpr WeaponGroup kWeaponGroupOrder[kWeaponGroups] = {
     WeaponGroup::Heavy,       WeaponGroup::Thrown,    WeaponGroup::Melee,    WeaponGroup::Other,
 };
 const char* WeaponGroupTitle(WeaponGroup group);   // "Machine guns"
-const char* WeaponGroupTab(WeaponGroup group);     // "MGs": short enough for a tab
 
 struct WeaponName {
   WeaponGroup group = WeaponGroup::Other;
@@ -67,47 +63,10 @@ std::vector<std::string> WeaponsOf(const std::vector<std::string>& paths, Weapon
 // all. The index into `paths`; -1 for none.
 int FindWeapon(const std::vector<std::string>& paths, const std::string& words);
 
-// The keeper's memory of one soldier's weapon.
-struct WeaponWant {
-  std::string wish;       // what was asked for last
-  int tries = 0;          // how often it was handed over without his being found with it
-  double asked_at = -1;   // when it was handed over last, in seconds; negative: never
-};
-inline constexpr int kWeaponTries = 6;
-inline constexpr double kWeaponRetrySeconds = 2.0;
-// True when the next step towards `wish` is to be taken now (`now` in seconds): not once all is well
-// (`settled`), not within kWeaponRetrySeconds of the last step, and after kWeaponTries steps without
-// all being well not again until something else is wished for. An empty wish asks for nothing.
-bool StepNow(WeaponWant* want, const std::string& wish, bool settled, double now);
-// The same for a weapon that is only to be handed over: all is well once he is found with it (`held`:
-// what he has of its kind, empty for none).
-bool GiveNow(WeaponWant* want, const std::string& wish, const std::string& held, double now);
-
 // What an actor is to hold (core/film.h Item::weapon): empty for what his kit gave him, kUnarmed
 // for empty hands, else a weapon's path.
 inline constexpr const char* kUnarmed = "none";
 bool IsWeaponChoice(const std::string& choice);
 std::string WeaponChoiceLabel(const std::string& choice);   // "Kit's own", "Unarmed", "M250"
 
-// Which of his weapons a soldier holds, seen live 2026-12-14: his primary weapon; without one his
-// pistol; without that his knife; with none of them his hands are empty. So a pistol is held once his
-// primary weapon is taken from him, and a knife once the pistol is gone too.
-enum class WeaponSlot { Primary, Secondary, Melee };
-WeaponSlot SlotOfWeapon(const std::string& path);   // by its kind: a pistol Secondary, a knife Melee, all else Primary
-struct WeaponStep {
-  enum class What { Nothing, Give, Take };
-  What what = What::Nothing;
-  std::string path;
-};
-// The next thing to do so that he holds `wish` (a weapon's path or kUnarmed), carrying the weapons
-// `carried`: hand it over when he has not got it, else take from him the first weapon he would hold
-// before it. Nothing once he holds it, and for an empty wish.
-WeaponStep NextWeaponStep(const std::string& wish, const std::vector<std::string>& carried);
-// The next thing to do so that he carries the weapons `own` again (what he had before the director
-// handed him anything): the first of them he lacks is handed back, then what he never had is taken.
-WeaponStep NextKitStep(const std::vector<std::string>& own, const std::vector<std::string>& carried);
-
-// The soldiers the director changed (changed) that nobody wishes anything for any more (wished):
-// their actors were removed, undone or recast, and they get their kit's own back. In changed's order.
-std::vector<uint64_t> ChangedAndUnwished(const std::vector<uint64_t>& changed, const std::vector<uint64_t>& wished);
 }  // namespace gta6d

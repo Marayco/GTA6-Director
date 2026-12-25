@@ -117,120 +117,6 @@ void WordsFindAWeapon() {
   CHECK(FindWeapon(loaded, "") == -1);
 }
 
-void AWeaponIsHandedOverUntilHeHasIt() {
-  const std::string m250 = "Common/Hardware/Weapons/MG/M250/M250_Ability";
-  const std::string xm7 = "Common/Hardware/weapons/Carbine/XM7/XM7_Ability";
-  WeaponWant want;
-  CHECK(!GiveNow(&want, "", xm7, 0.0));                    // nothing wished: he keeps his kit's
-  CHECK(GiveNow(&want, m250, xm7, 1.0));
-  CHECK(!GiveNow(&want, m250, xm7, 1.5));                  // just handed over: wait for it to show
-  CHECK(!GiveNow(&want, m250, "common/hardware/weapons/mg/m250/m250_ability", 2.0));   // he has it
-  CHECK(want.tries == 0);
-  CHECK(!GiveNow(&want, m250, m250, 60.0));
-  // His soldier is made anew and comes with his kit's weapon: it is handed over again.
-  CHECK(GiveNow(&want, m250, xm7, 61.0));
-  CHECK(!GiveNow(&want, m250, m250, 62.0));
-}
-
-void AWeaponThatNeverArrivesIsGivenUp() {
-  const std::string m250 = "Common/Hardware/Weapons/MG/M250/M250_Ability";
-  const std::string xm7 = "Common/Hardware/weapons/Carbine/XM7/XM7_Ability";
-  WeaponWant want;
-  int given = 0;
-  for (int i = 0; i < 100; ++i) {
-    if (GiveNow(&want, m250, xm7, i * 1.0)) ++given;
-  }
-  CHECK(given == kWeaponTries);
-  // Another wish is a new start.
-  CHECK(GiveNow(&want, xm7, "", 200.0));
-  CHECK(want.tries == 1);
-  // And the first again, once more.
-  CHECK(GiveNow(&want, m250, xm7, 300.0));
-}
-
-// What the soldier was seen to do live (2026-12-14): without a primary weapon he draws his pistol,
-// without that his knife, and with none of the three his hands are empty.
-void AWeaponIsHeldOnceNothingComesBeforeIt() {
-  const std::string l85 = "Common/Hardware/weapons/AssaultRifle/L85A3/L85A3_Ability";
-  const std::string m250 = "Common/Hardware/Weapons/MG/M250/M250_Ability";
-  const std::string m18 = "Common/Hardware/Weapons/Secondary/M18/M18_Ability";
-  const std::string g22 = "Common/Hardware/weapons/Secondary/G22/G22_Ability";
-  const std::string knife = "Common/Hardware/Weapons/Melee/CombatKnife/Ability_Melee_CombatKnife";
-  CHECK(SlotOfWeapon(l85) == WeaponSlot::Primary);
-  CHECK(SlotOfWeapon(m18) == WeaponSlot::Secondary);
-  CHECK(SlotOfWeapon(knife) == WeaponSlot::Melee);
-  using What = WeaponStep::What;
-  // Nothing wished: nothing is done.
-  CHECK(NextWeaponStep("", {l85, m18, knife}).what == What::Nothing);
-  // A rifle: handed over (it takes the place of the one he has), and then all is well.
-  WeaponStep step = NextWeaponStep(m250, {l85, m18, knife});
-  CHECK(step.what == What::Give && step.path == m250);
-  CHECK(NextWeaponStep(m250, {m250, m18, knife}).what == What::Nothing);
-  CHECK(NextWeaponStep("common/hardware/weapons/mg/m250/m250_ability", {m250, m18, knife}).what == What::Nothing);
-  // The pistol he has: his rifle goes, so that he draws it.
-  step = NextWeaponStep(m18, {l85, m18, knife});
-  CHECK(step.what == What::Take && step.path == l85);
-  CHECK(NextWeaponStep(m18, {m18, knife}).what == What::Nothing);
-  // Another pistol: handed over first, then the rifle goes.
-  step = NextWeaponStep(g22, {l85, m18, knife});
-  CHECK(step.what == What::Give && step.path == g22);
-  step = NextWeaponStep(g22, {l85, g22, knife});
-  CHECK(step.what == What::Take && step.path == l85);
-  // The knife: rifle and pistol go, one at a time.
-  step = NextWeaponStep(knife, {l85, m18, knife});
-  CHECK(step.what == What::Take && step.path == l85);
-  step = NextWeaponStep(knife, {m18, knife});
-  CHECK(step.what == What::Take && step.path == m18);
-  CHECK(NextWeaponStep(knife, {knife}).what == What::Nothing);
-  // A knife for one who has none.
-  step = NextWeaponStep(knife, {l85});
-  CHECK(step.what == What::Give && step.path == knife);
-  // Unarmed: everything goes.
-  step = NextWeaponStep(kUnarmed, {l85, m18, knife});
-  CHECK(step.what == What::Take && step.path == l85);
-  step = NextWeaponStep(kUnarmed, {knife});
-  CHECK(step.what == What::Take && step.path == knife);
-  CHECK(NextWeaponStep(kUnarmed, {}).what == What::Nothing);
-  // A rifle again after the knife: handed over, and he is left with what he has.
-  step = NextWeaponStep(m250, {knife});
-  CHECK(step.what == What::Give && step.path == m250);
-  CHECK(NextWeaponStep(m250, {knife, m250}).what == What::Nothing);
-}
-
-void HisKitsOwnComesBack() {
-  const std::string l85 = "Common/Hardware/weapons/AssaultRifle/L85A3/L85A3_Ability";
-  const std::string m250 = "Common/Hardware/Weapons/MG/M250/M250_Ability";
-  const std::string m18 = "Common/Hardware/Weapons/Secondary/M18/M18_Ability";
-  const std::string g22 = "Common/Hardware/weapons/Secondary/G22/G22_Ability";
-  const std::string knife = "Common/Hardware/Weapons/Melee/CombatKnife/Ability_Melee_CombatKnife";
-  using What = WeaponStep::What;
-  const std::vector<std::string> own = {l85, m18, knife};
-  CHECK(NextKitStep(own, {l85, m18, knife}).what == What::Nothing);
-  // After another rifle: his own is handed back (it takes the other's place).
-  WeaponStep step = NextKitStep(own, {m250, m18, knife});
-  CHECK(step.what == What::Give && step.path == l85);
-  // After unarmed: one at a time.
-  step = NextKitStep(own, {});
-  CHECK(step.what == What::Give && step.path == l85);
-  step = NextKitStep(own, {l85});
-  CHECK(step.what == What::Give && step.path == m18);
-  step = NextKitStep(own, {l85, m18});
-  CHECK(step.what == What::Give && step.path == knife);
-  // What he was given and never had goes: a pistol for one whose kit has none.
-  step = NextKitStep({l85}, {l85, g22});
-  CHECK(step.what == What::Take && step.path == g22);
-  CHECK(NextKitStep({}, {}).what == What::Nothing);
-}
-
-// A soldier whose actor is gone is in no wish: he is the one who gets his own back.
-void ASoldierWithoutAnActorGetsHisOwnBack() {
-  CHECK(ChangedAndUnwished({}, {}).empty());
-  CHECK(ChangedAndUnwished({0x10, 0x20}, {0x10, 0x20}).empty());
-  CHECK(ChangedAndUnwished({0x10, 0x20, 0x30}, {0x20}) == (std::vector<uint64_t>{0x10, 0x30}));
-  CHECK(ChangedAndUnwished({0x10}, {}) == (std::vector<uint64_t>{0x10}));
-  CHECK(ChangedAndUnwished({0, 0x10}, {0x10}).empty());   // no soldier is nobody
-}
-
 void TheChoiceIsNamedForThePerson() {
   CHECK(WeaponChoiceLabel("") == "Kit's own");
   CHECK(WeaponChoiceLabel(kUnarmed) == "Unarmed");
@@ -239,17 +125,6 @@ void TheChoiceIsNamedForThePerson() {
   CHECK(IsWeaponChoice(kUnarmed));
   CHECK(IsWeaponChoice("Common/Hardware/Weapons/MG/M250/M250_Ability"));
   CHECK(!IsWeaponChoice("Common/Hardware/Gadgets/Misc/Defibrillator/Ability_Defibrillator_Equipped_SP"));
-}
-
-void AStepIsTakenUntilAllIsWell() {
-  WeaponWant want;
-  CHECK(!StepNow(&want, "", false, 0.0));          // nothing wished
-  CHECK(StepNow(&want, "a", false, 1.0));
-  CHECK(!StepNow(&want, "a", false, 1.5));         // just asked: wait
-  CHECK(StepNow(&want, "a", false, 3.5));          // the next step of the same wish
-  CHECK(want.tries == 2);
-  CHECK(!StepNow(&want, "a", true, 4.0));          // all is well
-  CHECK(want.tries == 0);
 }
 
 // The city's weapons (GTA VI, 2026-12-15): the editor's own list, each a path that says its kind, its
@@ -311,7 +186,6 @@ void EveryGroupHasATitle() {
   for (int i = 0; i < kWeaponGroups; ++i) {
     const auto group = static_cast<WeaponGroup>(i);
     CHECK(WeaponGroupTitle(group) != nullptr && WeaponGroupTitle(group)[0] != 0);
-    CHECK(WeaponGroupTab(group) != nullptr && WeaponGroupTab(group)[0] != 0);
   }
 }
 
@@ -325,13 +199,7 @@ int main() {
   PathsAreTheSameWhateverTheirCase();
   AGroupListsItsPlainWeaponsByTitle();
   WordsFindAWeapon();
-  AWeaponIsHandedOverUntilHeHasIt();
-  AWeaponThatNeverArrivesIsGivenUp();
-  AWeaponIsHeldOnceNothingComesBeforeIt();
-  HisKitsOwnComesBack();
-  ASoldierWithoutAnActorGetsHisOwnBack();
   TheChoiceIsNamedForThePerson();
-  AStepIsTakenUntilAllIsWell();
   TheCitysListGivesPaths();
   ACityWeaponIsKnownByItsHash();
   TheOrderHasEveryKindOnce();
