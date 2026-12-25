@@ -447,6 +447,8 @@ std::shared_ptr<const ui::QueueNow> Queue();
 bool QueueOpenFilm(const ExportSettings& settings, std::string* said);
 bool QueueFilms(const std::vector<std::string>& names, const ExportSettings& settings, std::string* said);
 bool QueueDo(ui::QueueAct act, int id, std::string* error);
+bool QueueOneVideo(bool on, const std::string& name);
+bool QueueCrossfade(int id, double seconds);
 ui::VideoNow VideoState();
 void CancelVideo();
 // `video steps on|off`: whether the world makes one exact step to each of a video's pictures (core/exact_step.h), or runs

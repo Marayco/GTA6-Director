@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/joined_video.h"
 #include "core/render_queue.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
@@ -97,7 +98,8 @@ void DirectorUi::RunQueue() {
 
 // One scene of the list, `width` wide from `min`: its name, what it is or how it went, and under the pointer what can be
 // done with it.
-void DirectorUi::DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float width, float height) {
+// `first`: in one video, the scene whose size and rate it has too.
+void DirectorUi::DrawQueueRow(const RenderJob& job, const RenderJob* first, int place, ImVec2 min, float width, float height) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   const ImVec2 max(min.x + width, min.y + height - Pixel());
   const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(min, max);
@@ -136,7 +138,7 @@ void DirectorUi::DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float
   DrawTextFit(list, fonts_.body, ImVec2(min.x + number, min.y + px(6)), right - min.x - number, color::kText, job.name);
   std::string line = job.note;
   if (job.state == RenderState::Waiting) {
-    const ExportSettings& s = job.settings;
+    const ExportSettings s = first ? SettingsInOneVideo(first->settings, first->settings.fps, job.settings) : job.settings;
     const std::string what = std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
                              (s.fps > 0 ? std::to_string(s.fps) + " fps" : std::string("the film's rate")) + ", " +
                              (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + ", into " + FolderEnd(s.folder);
@@ -147,6 +149,81 @@ void DirectorUi::DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float
   DrawTextFit(list, fonts_.caption, ImVec2(min.x + number, min.y + px(27)), max.x - px(10) - min.x - number,
               job.state == RenderState::Failed ? color::kRecord : color::kTextFaint, line);
   ImGui::PopID();
+}
+
+// In one video, how a scene comes in after the one above it: a strip between their two rows.
+void DirectorUi::DrawQueueJoin(const RenderJob& job, ImVec2 min, float width) {
+  constexpr Choice kJoins[] = {{0, "Straight cut", "The scene begins where the one above ends"},
+                               {1, "Crossfade", "The two scenes pass over into each other, their sound too"}};
+  const float page_width = row_width_, page_share = label_share_;
+  ImGui::PushID(job.id);
+  const bool dragged = queue_fade_ == job.id;
+  float seconds = dragged ? queue_fade_seconds_ : static_cast<float>(job.crossfade);
+  ImGui::SetCursorScreenPos(ImVec2(min.x + px(30), min.y + px(3)));
+  row_width_ = std::round((width - px(38)) * 0.56f);
+  label_share_ = 0;
+  const int join = ChoiceField("", kJoins, 2, seconds > 0 ? 1.0f : 0.0f);
+  if (join >= 0 && (join == 1) != (seconds > 0)) host_->QueueCrossfade(job.id, join == 1 ? 1.0 : 0.0);
+  if (seconds > 0) {
+    const float left = min.x + px(30) + row_width_ + px(8);
+    ImGui::SetCursorScreenPos(ImVec2(left, min.y + px(3)));
+    row_width_ = min.x + width - px(8) - left;
+    if (SliderField("", &seconds, static_cast<float>(kLeastCrossfade), static_cast<float>(kMostCrossfade), Format("%.1f s", seconds))) {
+      queue_fade_ = job.id;
+      queue_fade_seconds_ = std::max(static_cast<float>(kLeastCrossfade), std::round(seconds * 10.0f) / 10.0f);
+    }
+    if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
+      Tooltip("How long the crossfade takes: at most half of the shorter scene", {});
+    }
+    if (dragged && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {   // written once, when it is let go
+      host_->QueueCrossfade(job.id, queue_fade_seconds_);
+      queue_fade_ = 0;
+    }
+  }
+  ImGui::PopID();
+  row_width_ = page_width;
+  label_share_ = page_share;
+}
+
+// Under the list: whether all that wait become one video, and what that is called.
+void DirectorUi::DrawOneVideo(const RenderQueue& queue, const Rect& row) {
+  const float page_width = row_width_, page_share = label_share_;
+  row_width_ = px(190);
+  label_share_ = 0.42f;
+  ImGui::SetCursorScreenPos(ImVec2(row.x, row.y));
+  bool on = queue.one_video().on;
+  if (ToggleField("One video", &on)) host_->QueueOneVideo(on, queue.one_video().name);
+  if (ImGui::IsMouseHoveringRect(ImVec2(row.x, row.y), ImVec2(row.x + row_width_, row.bottom())) && ImGui::IsWindowHovered()) {
+    Tooltip("All that wait are joined into one finished video, in the list's order. Its size, rate and quality are the first scene's", {});
+  }
+  row_width_ = page_width;
+  label_share_ = page_share;
+  if (!on || !queue.one_video().on) {
+    queue_naming_ = false;
+    return;
+  }
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const char* label = "Name";
+  const float text_y = row.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f);
+  const float name_x = row.x + px(200);
+  list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(name_x, text_y), color::kTextDim, label);
+  const ImVec2 well_min(name_x + TextWidth(fonts_.body, label) + px(10), row.y), well_max(row.right(), row.y + px(28));
+  if (!queue_naming_) queue_name_ = OneVideoName(queue);
+  Recessed(list, well_min, well_max, px(5), color::kInset);
+  ImGui::SetCursorScreenPos(well_min);
+  ImGui::SetNextItemWidth(well_max.x - well_min.x);
+  PushWellStyle(px(8), px(28));
+  InputString("##one-video-name", &queue_name_);
+  PopWellStyle();
+  if (ImGui::IsItemActive()) {
+    queue_naming_ = true;
+    FocusRim(list, well_min, well_max, px(5));
+  }
+  if (ImGui::IsItemHovered()) Tooltip("What the video is called. Empty: after its first and last scene", {});
+  if (queue_naming_ && ImGui::IsItemDeactivated()) {
+    queue_naming_ = false;
+    host_->QueueOneVideo(true, queue_name_);
+  }
 }
 
 void DirectorUi::DrawRenderQueue() {
@@ -188,14 +265,16 @@ void DirectorUi::DrawRenderQueue() {
     }
 
     const ImVec2 box_min(content.x, content.y + caption + px(12));
-    const ImVec2 box_max(content.right(), button_y - px(14));
+    const float one_y = button_y - px(12) - px(28);
+    const ImVec2 box_max(content.right(), queue_picking_ ? button_y - px(14) : one_y - px(10));
+    if (!queue_picking_) DrawOneVideo(queue, Rect{content.x, one_y, content.w, px(28)});
     Recessed(list, box_min, box_max, px(6), color::kInset);
     const bool nothing = queue_picking_ ? saved_films_.empty() : queue.jobs().empty();
     if (nothing) {
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(box_min.x + px(14), box_min.y + px(14)), color::kTextDim,
                     queue_picking_ ? "No films saved yet."
                                    : "Add each scene here once you are happy with it, then render them all in one go: they are made "
-                                     "one after another, each into its own video with the scene's name.",
+                                     "one after another, each into its own video with the scene's name, or all into one.",
                     nullptr, box_max.x - box_min.x - px(28));
     } else {
       ImGui::SetCursorScreenPos(ImVec2(box_min.x + px(4), box_min.y + px(4)));
@@ -207,10 +286,17 @@ void DirectorUi::DrawRenderQueue() {
       const float row_h = queue_picking_ ? px(32) : px(48);
       const ImVec2 origin = ImGui::GetCursorScreenPos();
       const size_t count = queue_picking_ ? saved_films_.size() : queue.jobs().size();
+      float joins = 0;   // the strips between the rows so far
       for (size_t i = 0; i < count; ++i) {
-        const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i));
+        const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i) + joins);
         if (!queue_picking_) {
-          DrawQueueRow(queue.jobs()[i], static_cast<int>(i) + 1, min, row_w, row_h);
+          const RenderJob& job = queue.jobs()[i];
+          if (queue.one_video().on && job.state == RenderState::Waiting && job.id != queue.Next()) {
+            DrawQueueJoin(job, min, row_w);
+            joins += px(34);
+          }
+          DrawQueueRow(job, queue.one_video().on ? queue.Find(queue.Next()) : nullptr, static_cast<int>(i) + 1,
+                       ImVec2(min.x, origin.y + row_h * static_cast<float>(i) + joins), row_w, row_h);
           continue;
         }
         const SavedFilm& film = saved_films_[i];
@@ -237,7 +323,7 @@ void DirectorUi::DrawRenderQueue() {
         rows->AddText(fonts_.caption, caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)),
                       color::kTextFaint, when.c_str());
       }
-      ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + row_h * static_cast<float>(count)));
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + row_h * static_cast<float>(count) + joins));
       ImGui::Dummy(ImVec2(row_w, 0));
       ImGui::EndChild();
     }
@@ -264,7 +350,8 @@ void DirectorUi::DrawRenderQueue() {
         queue_picks_.clear();
         queue_picking_ = true;
       }
-      const std::string label = waiting ? "Render the queue (" + std::to_string(waiting) + ")##run" : std::string("Render the queue##run");
+      const std::string what = queue.one_video().on ? "Render one video" : "Render the queue";
+      const std::string label = waiting ? what + " (" + std::to_string(waiting) + ")##run" : what + "##run";
       const float run_w = DialogButtonWidth(label.c_str());
       run = DialogButton(label.c_str(), ImVec2(content.right() - run_w, button_y), run_w, 1, waiting > 0);
     }
@@ -297,7 +384,8 @@ bool DirectorUi::DrawQueueProgress() {
     }
   }
   if (job) line = job->name + ": " + line;
-  const std::string title = "Rendering the queue: " + std::to_string(std::max(1, now->number)) + " of " + std::to_string(std::max(1, now->of));
+  const std::string title = (now->queue.one_video().on ? "Rendering one video: scene " : "Rendering the queue: ") +
+                            std::to_string(std::max(1, now->number)) + " of " + std::to_string(std::max(1, now->of));
   const float whole = (static_cast<float>(std::max(0, now->number - 1)) + share) / static_cast<float>(std::max(1, now->of));
   if (ProgressCard("##queue-progress", title.c_str(), line, whole, "Stop")) {
     std::string ignored;

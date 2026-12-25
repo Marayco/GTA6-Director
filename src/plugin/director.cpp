@@ -58,6 +58,7 @@
 #include "core/handheld.h"
 #include "core/image_file.h"
 #include "core/left_behind.h"
+#include "core/joined_video.h"
 #include "core/json.h"
 #include "core/lens.h"
 #include "core/light_place.h"
@@ -2219,12 +2220,24 @@ std::mutex g_video_mutex;
 ui::VideoNow g_video;
 std::thread g_video_thread;
 bool StartStill(const std::string& path, const StillSettings& settings);
+// Where a video goes.
+struct VideoGoes {
+  std::string path;                // as it is written
+  std::string target;              // what it is called once it is whole (PutRendered); empty: who asked for it sees to that
+  std::string name;                // the frames' in a folder, before their number
+  JoinedVideo* joined = nullptr;   // a scene of one video: its frames go there, and no file of its own is made
+  int scene = 0;                   // its place in that
+  double fade_out = 0;             // seconds of crossfade into the scene after it
+};
+bool StartVideo(const VideoGoes& goes, const ExportSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 std::string PeopleNotMade();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
 bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
 bool QueueDoNow(ui::QueueAct act, int id, std::string* error);
+bool QueueOneVideoNow(bool on, const std::string& name);
+bool QueueCrossfadeNow(int id, double seconds);
 std::shared_ptr<const ui::QueueNow> QueueShown();
 void KeepPreview(const std::string& path, const std::string& before);
 ui::PreviewNow PreviewShown(const std::string& film, double since);
@@ -3644,6 +3657,8 @@ class GtaHost : public ui::Host {
     return QueueFilmFiles(paths, settings, said);
   }
   bool QueueDo(ui::QueueAct act, int id, std::string* error) override { return QueueDoNow(act, id, error); }
+  bool QueueOneVideo(bool on, const std::string& name) override { return QueueOneVideoNow(on, name); }
+  bool QueueCrossfade(int id, double seconds) override { return QueueCrossfadeNow(id, seconds); }
   void BeforeSaving() override { NoteTheFilmsLook(); }
   void FilmSaved(const std::string& path, const std::string& before) override { KeepPreview(path, before); }
   ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
@@ -9246,13 +9261,40 @@ struct VideoOut {
   bool opened = false;
   uint32_t width = 0, height = 0;   // as written
   std::string stem;                 // png: the frames' name before their number
+  std::string name;                 // ... without their folder
+  JoinedVideo* joined = nullptr;    // the one video this is a scene of (VideoGoes)
+  int scene = 0;
+  double fade_out = 0;
   std::unique_ptr<PreviewTaker> preview;   // what the scene's preview is made of
 };
+
+bool HardwareOf(const VideoOut& out) { return out.joined ? out.joined->hardware() : !out.png && out.mp4.hardware(); }
+
+// "2026-12-25 21-55-10": the time now, for a file's name.
+std::string TimeInAName() {
+  const std::time_t seconds = std::time(nullptr);
+  std::tm now = {};
+  localtime_s(&now, &seconds);
+  char stamp[32];
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
+  return stamp;
+}
 
 bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPlan& plan, const ExportSettings& settings,
                   std::string* error) {
   out->width = width;
   out->height = height;
+  if (out->joined) {
+    JoinScene scene;
+    scene.number = out->scene;
+    scene.width = width;
+    scene.height = height;
+    scene.fps = out->fps = plan.fps;
+    scene.frames = plan.frames;
+    scene.fade_out = out->fade_out;
+    out->opened = out->joined->Begin(scene, error);
+    return out->opened;
+  }
   std::error_code made;
   const std::filesystem::path file = std::filesystem::u8path(out->path);
   if (out->png) {
@@ -9261,7 +9303,7 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
       *error = "the folder could not be made (" + made.message() + ")";
       return false;
     }
-    out->stem = out->path + "\\" + file.filename().u8string() + " ";
+    out->stem = out->path + "\\" + out->name + " ";
   } else {
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
     VideoOptions options;
@@ -9280,11 +9322,11 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
 bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int index, std::string* error) {
   if (out->preview && out->preview->Wants(index)) out->preview->Take(rgb, nullptr, out->width, out->height, stride);
   if (!out->png) {
-    if (!out->mp4.Write(rgb, stride, error)) return false;
-    if (out->audio.empty()) return true;
+    if (!out->joined && !out->mp4.Write(rgb, stride, error)) return false;
+    if (out->audio.empty()) return !out->joined || out->joined->Write(rgb, stride, nullptr, error);
     // Round absolute sample boundaries so non-divisor frame rates never drift.
-    const auto sample = [&](int i) { return 48000LL * i / out->fps; };
-    const auto count = static_cast<uint32_t>(sample(index + 1) - sample(index));
+    const uint32_t count = out->joined ? out->joined->SamplesAt(index)
+                                       : static_cast<uint32_t>(SoundBefore(index + 1, out->fps) - SoundBefore(index, out->fps));
     std::vector<int16_t> pcm(count * 2);
     const double start = out->boundaries[index];
     const double step = (out->boundaries[index + 1] - start) / count;
@@ -9303,7 +9345,7 @@ bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int ind
       for (int v : pcm) peak = std::max(peak, std::abs(v));
       log::Line("game sound: at %.1f step %.3f peak %d", start, step, peak);
     }
-    return out->mp4.WriteAudio(pcm.data(), count, error);
+    return out->joined ? out->joined->Write(rgb, stride, pcm.data(), error) : out->mp4.WriteAudio(pcm.data(), count, error);
   }
   char number[16];
   std::snprintf(number, sizeof(number), "%06d", index + 1);
@@ -9320,7 +9362,7 @@ bool WriteVideoFrame16(VideoOut* out, const uint16_t* rgb, uint32_t stride, int 
 }
 
 bool CloseVideoOut(VideoOut* out, const ExportPlan& plan, int written, double film_fps, double speed, std::string* error) {
-  if (!out->opened) return true;
+  if (!out->opened || out->joined) return true;   // the video goes on with the next scene
   if (!out->png) return out->mp4.Close(error);
   // timing.json beside the frames, for an editing program.
   json::Value timing = json::Value::Object();
@@ -9475,8 +9517,9 @@ ui::PreviewNow PreviewShown(const std::string& film, double since) {
 // File > Export video (core/export_settings.h): the film from its first frame to its last, a frame
 // at a time. The camera is put where its path has it at each frame, the game draws that, and the
 // frame is read without the editor and written. On its own thread.
-void WriteVideo(const std::string& path, ExportSettings settings) {
+void WriteVideo(const VideoGoes& into, ExportSettings settings) {
   using Clock = std::chrono::steady_clock;
+  const std::string& path = into.path;
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   ExportPlan plan;
   int film_fps = 60;
@@ -9675,6 +9718,10 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   out.png = settings.format != ExportFormat::Mp4;
   out.deep = settings.format == ExportFormat::Png16Sequence;
   out.path = path;
+  out.name = into.name;
+  out.joined = into.joined;
+  out.scene = into.scene;
+  out.fade_out = into.fade_out;
   uint32_t picture_width = 0, picture_height = 0;
   int written = 0;
   bool cancelled = false;
@@ -9917,11 +9964,14 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       uint32_t w = 0, h = 0;
       if (settings.width > 0 || portrait) { w = plan.width; h = plan.height; }
       else ExportSize(stats.width, stats.height, settings.height, !out.png, &w, &h);
+      // What a game that closed in the middle of one of this name left.
+      std::error_code left;
+      if (!into.target.empty()) std::filesystem::remove_all(std::filesystem::u8path(path), left);
       if (!OpenVideoOut(&out, w, h, plan, settings, &why)) {
         error = "the file could not be started (" + why + ")";
       } else {
         std::lock_guard<std::mutex> lock(g_video_mutex);
-        g_video.hardware = !out.png && out.mp4.hardware();
+        g_video.hardware = HardwareOf(out);
       }
     }
   }
@@ -10102,7 +10152,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         g_video.ms_read = sum_read / written;
         g_video.ms_resize = sum_resize / written;
         g_video.ms_write = sum_write / written;
-        g_video.hardware = !out.png && out.mp4.hardware();   // the card's encoder may have given up at the first
+        g_video.hardware = HardwareOf(out);   // the card's encoder may have given up at the first
         const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
         g_video.seconds_left = each * (plan.frames - written);
       }
@@ -10249,7 +10299,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       g_video.ms_read = sum_read / written;
       g_video.ms_resize = sum_resize / written;
       g_video.ms_write = sum_write / written;
-      g_video.hardware = !out.png && out.mp4.hardware();
+      g_video.hardware = HardwareOf(out);
       const double each = std::chrono::duration<double>(wrote - frames_began).count() / written;
       g_video.seconds_left = each * (plan.frames - written);
     }
@@ -10274,7 +10324,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   if (sampled) log::Line("video: %u of the game's frames passed over, their light unsteady", g_frames_passed.load(std::memory_order_relaxed) - passed_before);
   std::string closing;
   bool finished = false;   // the file plays
-  if (out.opened && written == 0) {
+  if (out.opened && written == 0 && !out.joined) {
     // Stopped (or failed) before the first frame: a file with nothing in it cannot be finished, and opens nowhere.
     if (!out.png) out.mp4.Close(&closing);
     std::error_code ignored;
@@ -10288,8 +10338,16 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     }
   }
   at_end.Now();
-  const std::string file = FileNameOf(path);
-  const std::string where = SavedWhere(path, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos");
+  // Whole, it gets its name; the first part of one that was stopped gets another, so that nothing called like the
+  // video is ever half of one.
+  std::string placed = path, unnamed;
+  if (!into.target.empty() && out.opened && written > 0 && (finished || out.png)) {
+    const bool whole = error.empty() && !cancelled;
+    PutRendered(path, whole ? into.target : StoppedPath(into.target, out.png), TimeInAName(), &placed, &unnamed);
+    if (!unnamed.empty()) log::Line("video: %s: %s", placed.c_str(), unnamed.c_str());
+  }
+  const std::string file = FileNameOf(placed);
+  const std::string where = SavedWhere(placed, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos");
   const double took = std::chrono::duration<double>(Clock::now() - began).count();
   if (!error.empty()) {
     VideoDone(false, FailedVideoNote(out.png, written, plan.frames, error, g_queue_runs.load() ? std::string() : file, finished));
@@ -10303,6 +10361,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     std::snprintf(text, sizeof(text), " (%d frames, %ux%u, %d fps, %.1f s%s; it took %.0f s)", written, out.width, out.height,
                   plan.fps, static_cast<double>(written) / plan.fps, out.deep ? ", 16 bits a channel" : "", took);
     VideoDone(true, (out.png ? "Saved the frames in " : "Saved the video ") + file + " " + where + text + "." +
+                        (unnamed.empty() ? std::string() : " It has not its own name yet: " + unnamed + ".") +
                         (no_sound.empty() ? std::string() : " It has no sound: " + no_sound + "."));
   }
 }
@@ -10319,7 +10378,7 @@ void VideoBrokeLocked(const char* why) {
 }
 
 // Starts a video on its thread; false when one is being written.
-bool StartVideo(const std::string& path, const ExportSettings& settings) {
+bool StartVideo(const VideoGoes& goes, const ExportSettings& settings) {
   std::lock_guard<std::mutex> lock(g_video_mutex);
   if (g_video.busy) return false;
   if (g_video_thread.joinable()) g_video_thread.join();
@@ -10332,15 +10391,25 @@ bool StartVideo(const std::string& path, const ExportSettings& settings) {
   g_video_cancel.store(false);
   char none[kWhyRoom] = "";
   const bool runs = RunWork([&] {
-    g_video_thread = std::thread([path, settings]() {
+    g_video_thread = std::thread([goes, settings]() {
       char why[kWhyRoom] = "";
-      if (RunWork([&] { WriteVideo(path, settings); }, why)) return;
+      if (RunWork([&] { WriteVideo(goes, settings); }, why)) return;
       std::lock_guard<std::mutex> done(g_video_mutex);
       VideoBrokeLocked(why);
     });
   }, none);
   if (!runs) VideoBrokeLocked(none);
   return true;
+}
+
+// A video of the open film to that file, or folder of frames: written beside it, and called so once it is whole.
+bool StartVideo(const std::string& path, const ExportSettings& settings) {
+  const bool folder = settings.format != ExportFormat::Mp4;
+  VideoGoes goes;
+  goes.path = BeingMadePath(path, folder);
+  goes.target = path;
+  goes.name = FileNameOf(path);
+  return StartVideo(goes, settings);
 }
 
 // The plugin leaves: a video under way stops at its next frame, and both threads are waited for.
@@ -11547,9 +11616,20 @@ bool SameSceneAsFile(const Film& film, const std::string& path) {
   return FilmToText(saved) == FilmToText(film);
 }
 
+// The one video its scenes are being made into, and what they all have of the first of them.
+struct OneMade {
+  JoinedVideo* video = nullptr;
+  int scene = 0;
+  double fade_out = 0;        // into the scene after this one
+  ExportSettings first;
+  int fps = 0;                // 0 before the first is planned
+  bool portrait = false;
+};
+
 // Makes one scene of the queue: false with a reason, or `stopped` when the person ended it or the camera went off.
 // `begun`: its video was begun and is not whole, so it may be tried again.
-bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bool* stopped, bool* begun) {
+// With `one`, into that video, and no file of its own.
+bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bool* stopped, bool* begun, OneMade* one = nullptr) {
   const std::string kept = QueuedFilmPath(job.id);
   const bool saved_since = !job.source.empty() && SavedSince(job, ui::FileWritten(job.source));
   std::string text, error;
@@ -11567,9 +11647,19 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   }
   // What is made shows what the film's own file has too, if that is this scene.
   const bool as_saved = SameSceneAsFile(film, job.source);
-  const ExportPlan plan = PlanExport(settings, SourceOf(film, job.shot, job.camera));
+  if (one) settings = SettingsInOneVideo(one->first, one->fps ? one->fps : one->first.fps, settings);
+  const ExportSource source = SourceOf(film, job.shot, job.camera);
+  const ExportPlan plan = PlanExport(settings, source);
   if (!plan.ok) {
     *note = plan.problem;
+    return false;
+  }
+  if (one && one->fps == 0) {
+    one->fps = plan.fps;
+    one->portrait = source.portrait;
+  } else if (one && one->portrait != source.portrait) {
+    *note = source.portrait ? "it is upright, and the scenes before it are wide: one video has one shape"
+                            : "it is wide, and the scenes before it are upright: one video has one shape";
     return false;
   }
   {
@@ -11621,12 +11711,20 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   // Written beside its place, so that an earlier one is there until this one is whole.
   const std::string target = RenderTarget(job);
   const bool mp4 = settings.format == ExportFormat::Mp4;
-  const std::string making = settings.folder + "\\" + job.name + " (being made)" + (mp4 ? ".mp4" : "");
+  const std::string making = BeingMadePath(target, !mp4);
   std::error_code code;
   std::filesystem::create_directories(std::filesystem::u8path(settings.folder), code);
-  std::filesystem::remove_all(std::filesystem::u8path(making), code);
+  if (!one) std::filesystem::remove_all(std::filesystem::u8path(making), code);
   QueueStep(std::string());
-  if (!StartVideo(making, settings)) {
+  VideoGoes goes;
+  goes.path = making;
+  goes.name = job.name;
+  if (one) {
+    goes.joined = one->video;
+    goes.scene = one->scene;
+    goes.fade_out = one->fade_out;
+  }
+  if (!StartVideo(goes, settings)) {
     *note = "another video is being made";
     return false;
   }
@@ -11644,19 +11742,14 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
     g_video_preview = {};
   }
   if (g_video_cancel.load() || !fly::Get().flying) *stopped = true;
-  if (*stopped || made.failed) {
-    std::filesystem::remove_all(std::filesystem::u8path(making), code);
-    *note = *stopped ? std::string() : made.note;
+  if (*stopped || made.failed || (one && !one->video->SceneWhole())) {
+    if (!one) std::filesystem::remove_all(std::filesystem::u8path(making), code);
+    *note = *stopped ? std::string() : made.failed ? made.note : "its video ended before its last frame";
     return false;
   }
-  const std::time_t seconds = std::time(nullptr);
-  std::tm now = {};
-  localtime_s(&now, &seconds);
-  char stamp[32];
-  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &now);
   *begun = false;   // whole: whatever becomes of its name, it is not made again over this one
   std::string unnamed;
-  if (!PutRendered(making, target, stamp, output, &unnamed)) {
+  if (!one && !PutRendered(making, target, TimeInAName(), output, &unnamed)) {
     *note = unnamed;
     return false;
   }
@@ -11665,7 +11758,8 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   char what[160];
   std::snprintf(what, sizeof(what), "%d frames, %.1f s of video", made.frames, static_cast<double>(made.frames) / std::max(1, plan.fps));
   *note = what;
-  if (!unnamed.empty()) *note += "; it is in " + FileNameOf(*output) + ": " + unnamed;
+  if (one) *note = std::to_string(made.frames) + " frames";
+  else if (!unnamed.empty()) *note += "; it is in " + FileNameOf(*output) + ": " + unnamed;
   else if (!SamePath(*output, target)) *note += "; the earlier one is open in another program, so this is " + FileNameOf(*output);
   if (!waits.empty()) *note += "; made without " + waits;
   return true;
@@ -11676,7 +11770,26 @@ struct QueueRun {
   int made = 0, failed = 0;
   bool stopped = false;
   std::string why;
+  std::string one;   // what is said of the one video its scenes were to be
 };
+
+// One scene of a run, tried once more where its video broke off: what went wrong while it was made may not again, and
+// nobody is there to try.
+bool MakeAScene(const RenderJob& job, std::string* note, std::string* output, bool* stopped, OneMade* one = nullptr) {
+  bool begun = false, ok = false;
+  const auto make = [&] {
+    char broke[kWhyRoom] = "";
+    if (RunWork([&] { ok = MakeQueued(job, note, output, stopped, &begun, one); }, broke)) return;
+    ok = false;
+    *note = broke;
+  };
+  make();
+  if (!ok && begun && !*stopped && !(one && one->video->broken())) {
+    log::Line("queue: %s is tried again: %s", job.name.c_str(), note->c_str());
+    make();
+  }
+  return ok;
+}
 
 void MakeTheScenes(QueueRun* run) {
   using Clock = std::chrono::steady_clock;
@@ -11699,18 +11812,7 @@ void MakeTheScenes(QueueRun* run) {
     }
     const auto began = Clock::now();
     std::string note, output;
-    bool begun = false, ok = false;
-    const auto make = [&] {
-      char broke[kWhyRoom] = "";
-      if (RunWork([&] { ok = MakeQueued(job, &note, &output, &stopped, &begun); }, broke)) return;
-      ok = false;
-      note = broke;
-    };
-    make();
-    if (!ok && begun && !stopped) {   // what went wrong while it was made may not again, and nobody is there to try
-      log::Line("queue: %s is tried again: %s", job.name.c_str(), note.c_str());
-      make();
-    }
+    const bool ok = MakeAScene(job, &note, &output, &stopped);
     const double took = std::chrono::duration<double>(Clock::now() - began).count();
     {
       std::lock_guard<std::mutex> lock(g_queue_mutex);
@@ -11725,6 +11827,106 @@ void MakeTheScenes(QueueRun* run) {
     }
     log::Line("queue: %s: %s (%s; %.0f s)", job.name.c_str(), stopped ? "stopped" : ok ? "made" : "not made", note.c_str(), took);
   }
+}
+
+// All that wait as one video (core/joined_video.h). It has its name once it is whole, and until then every scene of it
+// waits: stopped, or without one of its scenes, there is no video, and the next run makes it from the start.
+void MakeOneVideo(QueueRun* run) {
+  using Clock = std::chrono::steady_clock;
+  std::vector<RenderJob> jobs;
+  std::string target;
+  {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    target = OneVideoTarget(g_queue);
+    for (const int id : g_queue.Waiting()) jobs.push_back(*g_queue.Find(id));
+  }
+  if (jobs.empty()) return;
+  const ExportSettings first = jobs.front().settings;
+  const bool sound = std::any_of(jobs.begin(), jobs.end(), [](const RenderJob& job) { return job.settings.game_audio; });
+  const int quality = first.quality == ExportQuality::Good ? 0 : first.quality == ExportQuality::Best ? 2 : 1;
+  const std::string making = BeingMadePath(target, false), name = FileNameOf(target);
+  const auto began = Clock::now();
+  std::vector<std::string> notes(jobs.size());
+  std::string why, output;
+  size_t failed_at = jobs.size();
+  int64_t frames = 0;
+  int fps = 0;
+  bool whole = false;
+  std::error_code code;
+  // Twice at the most: an encoder of the graphics card may give up in the middle, and the processor's is used from then on.
+  for (int go = 0; go < 2 && !whole && !run->stopped && !g_queue_stop.load(); ++go) {
+    std::filesystem::remove(std::filesystem::u8path(making), code);
+    JoinedVideo video(JoinIntoFile(making, quality, sound), sound, first.folder);
+    OneMade one;
+    one.video = &video;
+    one.first = first;
+    failed_at = jobs.size();
+    for (size_t i = 0; i < jobs.size() && !run->stopped && !g_queue_stop.load(); ++i) {
+      const RenderJob& job = jobs[i];
+      {
+        std::lock_guard<std::mutex> lock(g_queue_mutex);
+        g_queue.Start(job.id);
+        g_queue_now.id = job.id;
+        g_queue_now.number = static_cast<int>(i) + 1;
+        g_queue_now.of = static_cast<int>(jobs.size());
+        g_queue_now.step = "Opening the scene";
+        QueueChangedLocked();
+      }
+      one.scene = static_cast<int>(i);
+      one.fade_out = i + 1 < jobs.size() ? jobs[i + 1].crossfade : 0;
+      const bool ok = MakeAScene(job, &notes[i], &output, &run->stopped, &one);
+      {
+        std::lock_guard<std::mutex> lock(g_queue_mutex);
+        g_queue.Wait(job.id, std::string());
+        QueueChangedLocked();
+      }
+      log::Line("queue: %s: %s of %s (%s)", job.name.c_str(), ok ? "in the one video" : "not", name.c_str(), notes[i].c_str());
+      if (ok) continue;
+      failed_at = i;
+      why = notes[i];
+      break;
+    }
+    if (failed_at == jobs.size() && !run->stopped && !g_queue_stop.load()) {
+      QueueStep("Finishing the video");
+      whole = video.Finish(&why);
+      frames = video.frames();
+      fps = one.fps;
+    }
+    if (whole || !video.broken() || why.find("the disk") != std::string::npos) break;
+    if (go == 0) log::Line("queue: %s is begun again: %s", name.c_str(), why.c_str());
+  }
+  if (g_queue_stop.load()) run->stopped = true;
+  if (whole) {
+    std::string unnamed;
+    whole = PutRendered(making, target, TimeInAName(), &output, &unnamed);
+    if (!whole) why = unnamed;
+    else if (!unnamed.empty()) log::Line("queue: %s: %s", output.c_str(), unnamed.c_str());
+  }
+  if (!whole) std::filesystem::remove(std::filesystem::u8path(making), code);
+  while (!why.empty() && why.back() == '.') why.pop_back();
+  const double took = std::chrono::duration<double>(Clock::now() - began).count();
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    if (whole) {
+      g_queue.Finish(jobs[i].id, true, "Scene " + std::to_string(i + 1) + " of " + FileNameOf(output) + ", " + notes[i], output,
+                     took / static_cast<double>(jobs.size()));
+    } else if (i == failed_at && !run->stopped) {
+      g_queue.Finish(jobs[i].id, false, why + ".", std::string(), 0);
+    } else {
+      g_queue.Wait(jobs[i].id, run->stopped ? "Stopped before the video was whole." : std::string());
+    }
+  }
+  QueueChangedLocked();
+  if (whole) {
+    char text[160];
+    std::snprintf(text, sizeof(text), " (%zu scenes, %.1f s; it took %.0f s)", jobs.size(), static_cast<double>(frames) / std::max(1, fps), took);
+    run->made = 1;
+    run->one = "Saved the video " + FileNameOf(output) + " " + SavedWhere(output, ui::VideosFolder(), "Documents\\GTA6 Director\\Videos") + text;
+  } else if (!run->stopped) {
+    run->failed = 1;
+    run->one = "The video was not made: " + (failed_at < jobs.size() ? jobs[failed_at].name + ": " : std::string()) + why;
+  }
+  log::Line("queue: %s", run->one.empty() ? "the one video was stopped" : run->one.c_str());
 }
 
 // The person's film is the film again, with the world it had. With g_mutex held.
@@ -11747,7 +11949,8 @@ void FilmBackLocked() {
 void RunQueue() {
   QueueRun run;
   char broke[kWhyRoom] = "";
-  if (!RunWork([&] { MakeTheScenes(&run); }, broke)) {
+  const bool one_video = QueueShown()->queue.one_video().on;
+  if (!RunWork([&] { one_video ? MakeOneVideo(&run) : MakeTheScenes(&run); }, broke)) {
     run.stopped = true;
     RunWork([&] { run.why = broke; });
   }
@@ -11771,6 +11974,7 @@ void RunQueue() {
     const int waiting = g_queue.Count(RenderState::Waiting);
     std::string note = run.made == 1 ? "1 video made" : std::to_string(run.made) + " videos made";
     if (run.failed) note += ", " + std::to_string(run.failed) + " not: the render queue says why";
+    if (!run.one.empty()) note = run.one;
     if (run.stopped || g_queue_stop.load()) {
       note = "The render queue stopped" + (run.why.empty() ? std::string() : " (" + run.why + ")") + ": " + note + ", " +
              std::to_string(waiting) + " still waiting";
@@ -11859,6 +12063,10 @@ bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
   }
   std::lock_guard<std::mutex> lock(g_queue_mutex);
   ReadQueueLocked();
+  if (g_queue_runs.load() && g_queue.one_video().on) {
+    if (error) *error = "one video is being made of the queue's films";
+    return false;
+  }
   std::vector<int> before;
   for (const RenderJob& job : g_queue.jobs()) before.push_back(job.id);
   bool done = false;
@@ -11880,6 +12088,23 @@ bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
     std::filesystem::remove(std::filesystem::u8path(QueuedFilmPath(one)), code);
     g_previews.Remove(QueuedFilmPath(one));
   }
+  QueueChangedLocked();
+  return true;
+}
+
+// How the queue's films become one video. False while it is at work, or when nothing changes.
+bool QueueOneVideoNow(bool on, const std::string& name) {
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  ReadQueueLocked();
+  if (g_queue_runs.load()) return false;
+  g_queue.SetOneVideo(on, name);
+  QueueChangedLocked();
+  return true;
+}
+bool QueueCrossfadeNow(int id, double seconds) {
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  ReadQueueLocked();
+  if (g_queue_runs.load() || !g_queue.SetCrossfade(id, seconds)) return false;
   QueueChangedLocked();
   return true;
 }
@@ -12126,6 +12351,8 @@ bool QueueDo(ui::QueueAct act, int id, std::string* error) {
   Ensure();
   return StartQueueLocked(error);
 }
+bool QueueOneVideo(bool on, const std::string& name) { return QueueOneVideoNow(on, name); }
+bool QueueCrossfade(int id, double seconds) { return QueueCrossfadeNow(id, seconds); }
 void VideoBySteps(bool on) { g_video_steps.store(on); }
 bool VideoBySteps() { return g_video_steps.load(); }
 

@@ -1811,6 +1811,11 @@ class LabHost : public ui::Host {
     }
     return false;
   }
+  bool QueueOneVideo(bool on, const std::string& name) override {
+    queue_.queue.SetOneVideo(on, name);
+    return true;
+  }
+  bool QueueCrossfade(int id, double seconds) override { return queue_.queue.SetCrossfade(id, seconds); }
   ui::StillNow still_;
   ui::StillNow StillState() const override { return still_; }
   void CancelStill() override {
@@ -3014,7 +3019,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->RunAction("add-actor");
     if (state == "catalog-second") editor->RunAction("catalog-next");
   }
-  if (state == "queue" || state == "queue-running") {
+  if (state == "queue" || state == "queue-running" || state == "queue-one" || state == "queue-one-running") {
     // Five scenes: one made, one that could not be, three to come.
     host->video_.can = true;
     ExportSettings settings;
@@ -3029,7 +3034,11 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     RenderQueue& queue = host->queue_.queue;
     queue.Finish(queue.jobs()[0].id, true, "87 frames, 3.6 s of video", "x", 74);
     queue.Finish(queue.jobs()[1].id, false, "A video needs a camera path: two keys at least, or choose Whole film.", "", 0);
-    if (state == "queue") {
+    if (state.rfind("queue-one", 0) == 0) {
+      queue.SetOneVideo(true, {});
+      queue.SetCrossfade(queue.jobs()[3].id, 1.0);
+    }
+    if (state == "queue" || state == "queue-one") {
       editor->RunAction("render-queue");
     } else {
       host->QueueDo(ui::QueueAct::Run, 0, &said);

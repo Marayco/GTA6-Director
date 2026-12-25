@@ -3088,12 +3088,15 @@ std::string VideoCommand(const Tokens& t) {
       .Done();
 }
 
-// queue | queue add [key=value ...] [<film> ...] | queue remove|up|down|again <id> | queue clear | queue render | queue stop:
+// queue | queue add [key=value ...] [<film> ...] | queue remove|up|down|again <id> | queue clear | queue render | queue stop
+// | queue one on|off [name] | queue crossfade <id> <seconds>:
 // the render queue (core/render_queue.h). `add` without a film adds the open one; the key=value are `video export`'s, and
-// folder=<path>.
+// folder=<path>. `one on`: all that wait become one video, each coming in over the one before it for its crossfade's
+// seconds (0: a straight cut).
 std::string QueueCommand(const Tokens& t) {
   const std::string usage = "usage: queue | queue add [<video export's key>=<value> ...] [folder=<path>] [<film> ...] | "
-                            "queue remove|up|down|again <id> | queue clear | queue render | queue stop";
+                            "queue remove|up|down|again <id> | queue clear | queue render | queue stop | "
+                            "queue one on|off [<name>] | queue crossfade <id> <seconds>";
   std::string error, said;
   if (t.size() >= 2 && t[1] == "add") {
     ExportSettings settings;
@@ -3116,6 +3119,15 @@ std::string QueueCommand(const Tokens& t) {
     const ui::QueueAct act = t[1] == "clear" ? ui::QueueAct::ClearDone : t[1] == "render" ? ui::QueueAct::Run : ui::QueueAct::Stop;
     error = "the render queue does not run";
     if (!director::QueueDo(act, 0, &error)) return protocol::Error(error);
+  } else if ((t.size() == 3 || t.size() == 4) && t[1] == "one" && (t[2] == "on" || t[2] == "off")) {
+    if (!director::QueueOneVideo(t[2] == "on", t.size() == 4 ? t[3] : director::Queue()->queue.one_video().name)) {
+      return protocol::Error("the render queue is at work");
+    }
+  } else if (t.size() == 4 && t[1] == "crossfade") {
+    uint64_t id = 0;
+    float seconds = 0;
+    if (!protocol::ParseU64(t[2], &id) || id > 1000000000 || !ParseNumber(t[3], &seconds)) return protocol::Error(usage);
+    if (!director::QueueCrossfade(static_cast<int>(id), seconds)) return protocol::Error("nothing of the render queue changed");
   } else if (t.size() != 1) {
     return protocol::Error(usage);
   }
@@ -3124,7 +3136,8 @@ std::string QueueCommand(const Tokens& t) {
   for (const RenderJob& job : now->queue.jobs()) {
     if (jobs.size() > 1) jobs.push_back(',');
     jobs += Reply().U64("id", static_cast<uint64_t>(job.id)).Str("name", job.name).Str("state", RenderStateName(job.state)).Str("note", job.note)
-                .Str("video", job.state == RenderState::Done ? job.output : RenderTarget(job)).Raw("seconds", Number(static_cast<float>(job.seconds))).Done();
+                .Str("video", job.state == RenderState::Done ? job.output : RenderTarget(job)).Raw("seconds", Number(static_cast<float>(job.seconds)))
+                .Raw("crossfade", Number(static_cast<float>(job.crossfade))).Done();
   }
   jobs.push_back(']');
   return Reply()
@@ -3139,6 +3152,8 @@ std::string QueueCommand(const Tokens& t) {
       .Bool("failed", now->failed)
       .Str("note", now->note)
       .Str("summary", RenderQueueSummary(now->queue))
+      .Bool("one_video", now->queue.one_video().on)
+      .Str("one_video_file", OneVideoTarget(now->queue))
       .Raw("jobs", jobs)
       .Done();
 }

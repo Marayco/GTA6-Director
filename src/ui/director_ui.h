@@ -869,6 +869,10 @@ class Host {
   virtual bool QueueOpenFilm(const ExportSettings& settings, std::string* said) { return false; }
   virtual bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) { return false; }
   virtual bool QueueDo(QueueAct act, int id, std::string* error) { return false; }
+  // All that wait as one video (core/render_queue.h OneVideo), and how a scene of it comes in after the one before it:
+  // over so many seconds, 0 for a straight cut.
+  virtual bool QueueOneVideo(bool on, const std::string& name) { return false; }
+  virtual bool QueueCrossfade(int id, double seconds) { return false; }
   // The open film is about to be written to its file: what of it only the host knows goes into it (FilmLook).
   virtual void BeforeSaving() {}
   // It was written to `path`; `before` is the file it was before (another when it was saved as, empty for none).
@@ -1383,7 +1387,9 @@ class DirectorUi {
   // scene_hover.cpp: the pointer is over a scene of a list, in that row of that window.
   void HoverScene(const std::string& name, const std::string& film, const std::string& film_else, const Rect& row, const Rect& panel);
   void DrawScenePreview();
-  void DrawQueueRow(const RenderJob& job, int place, ImVec2 min, float width, float height);
+  void DrawQueueRow(const RenderJob& job, const RenderJob* first, int place, ImVec2 min, float width, float height);
+  void DrawQueueJoin(const RenderJob& job, ImVec2 min, float width);
+  void DrawOneVideo(const RenderQueue& queue, const Rect& row);
   bool DrawQueueProgress();
   ExportSource ExportSourceNow() const;
   uint64_t video_serial_ = 0;          // the last video whose outcome has been shown
@@ -2287,6 +2293,10 @@ class DirectorUi {
   bool queue_focus_ = false;
   bool queue_picking_ = false;         // it shows the saved films, to be ticked
   std::set<std::string> queue_picks_;  // the ticked ones' files
+  std::string queue_name_;             // the one video's name while it is typed
+  bool queue_naming_ = false;
+  int queue_fade_ = 0;                 // the scene whose crossfade's length is being dragged
+  float queue_fade_seconds_ = 0;
   uint64_t queue_runs_seen_ = 0;       // the last run whose outcome has been told
   bool export_focus_ = false;          // brought to the front on its next frame
   bool still_open_ = false;            // File > Export still's window
