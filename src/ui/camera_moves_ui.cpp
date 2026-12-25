@@ -326,7 +326,7 @@ void DirectorUi::DrawMovePanel() {
     panel.asked = false;
     StartMovePanel(panel.asked_kind);
   }
-  if (!panel.open) return;
+  if (!panel.open || in_->recording) return;   // a take is the player's: the window waits for its end
   const Shot& shot = doc_->shot();
   const int fps = std::max(1, doc_->film().fps);
   const ReadyMoveKind kind = panel.move.kind;
