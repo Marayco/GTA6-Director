@@ -1,0 +1,143 @@
+#pragma once
+
+// How a body moved in a recording: where it was in the world, and the turns, places and sizes of its skeleton's bones,
+// sample by sample, kept small. A skeleton comes in groups of bones (the body, a head of hair, a jacket), each known by a
+// key made of its own bones; two samples with the same groups can be mixed, two with others never are. What a bone does
+// within a block of samples is kept as few keys as its movement needs. Where a body is at a moment follows from the moment
+// alone, so a frame exported twice shows the same pose, and a film played backwards, slowed or cut works by asking for
+// other moments.
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace gta6d {
+
+inline constexpr size_t kBodyMostBones = 2048;    // of one skeleton, all its groups together
+inline constexpr size_t kBodyMostGroups = 48;
+inline constexpr size_t kBodyMostLayouts = 64;    // of one person in one recording
+inline constexpr uint32_t kBodyBlock = 32;        // samples
+// Two samples further apart than this have nothing between them: the game did not move the body then.
+inline constexpr double kBodyGap = 0.5;           // seconds
+// A stretch shorter than this is not played: the body would be the recording's for a blink.
+inline constexpr double kBodyShortest = 0.6;      // seconds
+
+struct BodyGroup {
+  uint32_t key = 0;
+  uint16_t bones = 0;
+  bool operator==(const BodyGroup& other) const { return key == other.key && bones == other.bones; }
+};
+struct BodyLayout {
+  std::vector<BodyGroup> groups;
+  size_t bones() const;
+  bool operator==(const BodyLayout& other) const { return groups == other.groups; }
+};
+
+// What one of a bone's three values is: as the skeleton rests, a value of its own, or the game's to say.
+enum class BodyIs : uint8_t { Rest, Value, Live };
+
+struct BodyBone {
+  float turn[4] = {0, 0, 0, 1};   // x, y, z, w, within the bone it hangs on
+  float place[3] = {0, 0, 0};     // metres
+  float size[3] = {1, 1, 1};
+  BodyIs turn_is = BodyIs::Rest;
+  BodyIs place_is = BodyIs::Rest;
+  BodyIs size_is = BodyIs::Rest;
+  uint8_t unused = 0;             // nothing between two bones: they are compared byte by byte
+};
+
+// A stretch of samples. Its first bone is none of the skeleton's: it is the body's own place in the world.
+struct BodyBlock {
+  uint16_t layout = 0;
+  std::vector<uint32_t> times;    // ten thousandths of a second from the track's start, growing
+  uint32_t low = 0;               // the samples the game made with few of the bones, one bit each
+  std::vector<uint8_t> data;      // bone by bone
+};
+
+// A stretch of time, in seconds, in which the body really was seen moving.
+struct BodyStretch {
+  double from = 0;
+  double until = 0;
+};
+
+struct BodyTrack {
+  uint64_t model = 0;             // whose body it is: the model's key
+  float feet_below = 0;           // how far the body's middle is above its feet
+  std::vector<BodyLayout> layouts;
+  std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
+  std::vector<BodyStretch> seen;  // SeenStretches, worked out when the track is made or read
+
+  bool empty() const { return blocks.empty(); }
+  double first() const;           // seconds
+  double last() const;
+  size_t bytes() const;           // about as many as it takes in memory and in a file
+};
+
+inline constexpr double kBodyTicks = 10000.0;     // BodyBlock::times in a second
+
+// The key of a group: from the first words of its bones as the game keeps them, `words` of `stride` 32-bit words a bone.
+uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride);
+
+// Whether a sample was made with few of the bones, as the game does with someone far away or unseen.
+bool FewBones(const BodyBone* bones, size_t count);
+
+// Makes a track out of samples in the order of time.
+class BodyWriter {
+ public:
+  explicit BodyWriter(BodyTrack* track) : track_(track) {}
+  // False, and nothing kept, for a sample that is not later than the last one or that no track can hold. A value whose
+  // numbers are none is taken as at rest. `body`: where the body was, its middle in the world and the way it faced; at
+  // rest when it had none of its own (in a vehicle).
+  bool Add(double seconds, const BodyLayout& layout, const BodyBone& body, const BodyBone* bones, size_t count);
+  void Finish();   // writes what is held, and works out `seen`
+  size_t samples() const { return samples_; }
+
+ private:
+  void Flush(bool goes_on);
+  BodyTrack* track_;
+  int layout_ = -1;
+  size_t bones_ = 0;
+  size_t samples_ = 0;
+  bool carried_ = false;          // the block's first sample is the last one of the block before
+  std::vector<uint32_t> times_;
+  uint32_t low_ = 0;
+  std::vector<BodyBone> held_;    // the block's samples, one after the other
+};
+
+struct BodyPose {
+  int layout = -1;
+  BodyBone body;                // where it was in the world (BodyWriter::Add)
+  std::vector<BodyBone> bones;
+};
+
+// Reads poses out of one track. Keeps memory between two calls, and nothing else.
+class BodyReader {
+ public:
+  // The pose at a moment; before the first sample and after the last one those hold. False for an empty track.
+  bool At(const BodyTrack& track, double seconds, BodyPose* pose);
+
+  struct Moment;
+
+ private:
+  void FillIn(const BodyTrack& track, size_t block, const Moment& moment);
+  std::vector<BodyBone> now_, before_, after_;
+  std::vector<uint8_t> missing_, unused_;
+};
+
+// The times at which the body really was seen moving, joined over gaps of up to kBodyGap; none shorter than kBodyShortest.
+std::vector<BodyStretch> SeenStretches(const BodyTrack& track);
+
+// Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is
+// trusted.
+bool BlockHolds(const BodyBlock& block, size_t bones);
+
+// The shortest way from one turn to another, `part` 0 to 1.
+void MixTurns(const float a[4], const float b[4], float part, float out[4]);
+// How far two turns are apart, in degrees.
+float DegreesApart(const float a[4], const float b[4]);
+
+// Turns packed into six bytes (exported for their test).
+void PackTurn(const float turn[4], uint8_t out[6]);
+void UnpackTurn(const uint8_t in[6], float turn[4]);
+
+}  // namespace gta6d

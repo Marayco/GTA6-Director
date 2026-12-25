@@ -1,0 +1,437 @@
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+#include "check.h"
+#include "core/body_track.h"
+
+using namespace gta6d;
+
+namespace {
+
+void AboutY(float degrees, float turn[4]) {
+  const float half = degrees * 0.00872664626f;
+  turn[0] = 0;
+  turn[1] = std::sin(half);
+  turn[2] = 0;
+  turn[3] = std::cos(half);
+}
+
+BodyLayout LayoutOf(std::vector<BodyGroup> groups) {
+  BodyLayout layout;
+  layout.groups = std::move(groups);
+  return layout;
+}
+
+BodyBone Turned(float degrees) {
+  BodyBone bone;
+  AboutY(degrees, bone.turn);
+  bone.turn_is = BodyIs::Value;
+  return bone;
+}
+
+BodyBone Nowhere() { return BodyBone{}; }
+
+float AngleOf(const BodyBone& bone) { return 2.0f * std::atan2(bone.turn[1], bone.turn[3]) * 57.2957795f; }
+
+void TestTurnsPackSmall() {
+  float most = 0;
+  for (int i = 0; i < 4000; ++i) {
+    float turn[4];
+    float length = 0;
+    for (int k = 0; k < 4; ++k) {
+      turn[k] = std::sin(static_cast<float>(i) * (0.37f + 0.61f * static_cast<float>(k)) + static_cast<float>(k));
+      length += turn[k] * turn[k];
+    }
+    for (float& v : turn) v /= std::sqrt(length);
+    uint8_t packed[6];
+    float back[4];
+    PackTurn(turn, packed);
+    UnpackTurn(packed, back);
+    most = std::max(most, DegreesApart(turn, back));
+  }
+  CHECK(most < 0.01f);
+  const float none[4] = {0, 0, 0, 1};
+  uint8_t packed[6];
+  float back[4];
+  PackTurn(none, packed);
+  UnpackTurn(packed, back);
+  CHECK(std::memcmp(none, back, sizeof none) == 0);
+  // Bytes no writer makes are still a turn.
+  const uint8_t odd[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  UnpackTurn(odd, back);
+  CHECK(std::fabs(back[0] * back[0] + back[1] * back[1] + back[2] * back[2] + back[3] * back[3] - 1.0f) < 1e-4f);
+}
+
+void TestMixGoesTheShortWay() {
+  float a[4], b[4], out[4];
+  AboutY(170, a);
+  AboutY(-170, b);   // twenty degrees further on
+  MixTurns(a, b, 0.5f, out);
+  float half[4];
+  AboutY(180, half);
+  CHECK(DegreesApart(out, half) < 0.01f);
+  for (float& v : b) v = -v;   // the same turn with the other sign
+  MixTurns(a, b, 0.5f, out);
+  CHECK(DegreesApart(out, half) < 0.01f);
+  CHECK(DegreesApart(a, a) == 0.0f);
+  AboutY(10, a);
+  AboutY(11, b);
+  CHECK(std::fabs(DegreesApart(a, b) - 1.0f) < 0.001f);
+}
+
+// Three bones: one swings, one never leaves its rest, one stands still at a value of its own.
+void TestWhatGoesInComesOut() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 2}, {9, 1}});
+  const auto swing = [](double t) { return static_cast<float>(40.0 * std::sin(t * 5.0)); };
+  for (int i = 0; i < 200; ++i) {
+    const double t = 0.25 + i / 45.0;
+    BodyBone bones[3];
+    bones[0] = Turned(swing(t));
+    bones[0].place[0] = static_cast<float>(t) * 2.0f;   // leaves the small form at 3.27 m
+    bones[0].place_is = BodyIs::Value;
+    bones[2] = Turned(12.5f);
+    bones[2].size[1] = 1.25f;
+    bones[2].size_is = BodyIs::Value;
+    CHECK(writer.Add(t, layout, Nowhere(), bones, 3));
+  }
+  writer.Finish();
+  CHECK(writer.samples() == 200);
+  CHECK(track.layouts.size() == 1);
+  CHECK(std::fabs(track.first() - 0.25) < 1e-9);
+  CHECK(track.blocks.size() == 7);   // 32 samples each, one of them shared with the next
+  for (const BodyBlock& block : track.blocks) CHECK(BlockHolds(block, 3));
+  for (size_t i = 1; i < track.blocks.size(); ++i) CHECK(track.blocks[i].times.front() == track.blocks[i - 1].times.back());
+  BodyReader reader;
+  BodyPose pose;
+  float turn_off = 0, place_off = 0;
+  for (int i = 0; i < 1000; ++i) {
+    const double t = 0.25 + i * (199.0 / 45.0) / 999.0;
+    CHECK(reader.At(track, t, &pose));
+    CHECK(pose.bones.size() == 3 && pose.layout == 0);
+    float right[4];
+    AboutY(swing(t), right);
+    turn_off = std::max(turn_off, DegreesApart(right, pose.bones[0].turn));
+    place_off = std::max(place_off, std::fabs(pose.bones[0].place[0] - static_cast<float>(t) * 2.0f));
+    CHECK(pose.bones[1].turn_is == BodyIs::Rest && pose.bones[1].place_is == BodyIs::Rest && pose.bones[1].size_is == BodyIs::Rest);
+    CHECK(pose.bones[2].turn_is == BodyIs::Value && std::fabs(AngleOf(pose.bones[2]) - 12.5f) < 0.05f);
+    CHECK(pose.bones[2].size_is == BodyIs::Value && std::fabs(pose.bones[2].size[1] - 1.25f) < 0.001f);
+  }
+  CHECK(turn_off < 0.12f);   // the way between two samples is straight, the swing is not
+  CHECK(place_off < 0.0005f);
+  // Before and after it the first and the last pose hold.
+  CHECK(reader.At(track, -5, &pose) && std::fabs(AngleOf(pose.bones[0]) - swing(0.25)) < 0.05f);
+  CHECK(reader.At(track, 100, &pose) && std::fabs(AngleOf(pose.bones[0]) - swing(0.25 + 199 / 45.0)) < 0.05f);
+}
+
+// Where the body was in the world goes with every pose, far from the world's middle too.
+void TestWhereTheBodyWas() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 1}});
+  const auto way = [](double t, int i) { return static_cast<float>(i == 0 ? -1850.0 + 3.0 * t : i == 1 ? 4.0 + 0.2 * std::sin(t * 9) : 1921.0 - t * t); };
+  for (int i = 0; i < 90; ++i) {
+    const double t = i / 30.0;
+    BodyBone body = Turned(static_cast<float>(90 * t));
+    for (int k = 0; k < 3; ++k) body.place[k] = way(t, k);
+    if (i < 45) body.place_is = BodyIs::Value;
+    const BodyBone bone = Turned(3);
+    writer.Add(t, layout, body, &bone, 1);
+  }
+  writer.Finish();
+  BodyReader reader;
+  BodyPose pose;
+  float off = 0;
+  for (int i = 0; i < 45; ++i) {
+    CHECK(reader.At(track, i / 30.0, &pose) && pose.body.place_is == BodyIs::Value && pose.bones.size() == 1);
+    for (int k = 0; k < 3; ++k) off = std::max(off, std::fabs(pose.body.place[k] - way(i / 30.0, k)));
+    CHECK(std::fabs(AngleOf(pose.body) - static_cast<float>(3 * i)) < 0.06f);
+  }
+  CHECK(off < 0.0006f);
+  CHECK(reader.At(track, 2.5, &pose) && pose.body.place_is == BodyIs::Rest);   // it sat in something
+}
+
+// A moment has one pose, whatever was asked before it and in which direction the asking goes.
+void TestAMomentHasOnePose() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 4}});
+  for (int i = 0; i < 120; ++i) {
+    BodyBone bones[4];
+    for (int b = 0; b < 4; ++b) bones[b] = Turned(static_cast<float>(30.0 * std::sin(i * 0.1 * (b + 1))));
+    writer.Add(i / 30.0, layout, Nowhere(), bones, 4);
+  }
+  writer.Finish();
+  std::vector<std::vector<BodyBone>> forward;
+  BodyPose pose;
+  BodyReader reader;
+  for (int i = 0; i <= 240; ++i) {
+    reader.At(track, i / 60.0, &pose);
+    forward.push_back(pose.bones);
+  }
+  for (int i = 240; i >= 0; --i) {
+    reader.At(track, i / 60.0, &pose);
+    CHECK(std::memcmp(pose.bones.data(), forward[static_cast<size_t>(i)].data(), pose.bones.size() * sizeof(BodyBone)) == 0);
+  }
+  BodyReader other;
+  BodyPose fresh;
+  other.At(track, 1.7, &fresh);
+  reader.At(track, 1.7, &pose);
+  CHECK(std::memcmp(pose.bones.data(), fresh.bones.data(), fresh.bones.size() * sizeof(BodyBone)) == 0);
+}
+
+void TestRestAndValueAreNeverMixed() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 1}});
+  for (int i = 0; i < 10; ++i) {
+    BodyBone bone = Turned(20);
+    if (i >= 4 && i < 6) bone.turn_is = BodyIs::Rest;
+    writer.Add(i * 0.1, layout, Nowhere(), &bone, 1);
+  }
+  writer.Finish();
+  CHECK(track.blocks.size() == 1 && BlockHolds(track.blocks[0], 1));
+  BodyReader reader;
+  BodyPose pose;
+  reader.At(track, 0.34, &pose);
+  CHECK(pose.bones[0].turn_is == BodyIs::Value && std::fabs(AngleOf(pose.bones[0]) - 20) < 0.05f);
+  reader.At(track, 0.36, &pose);
+  CHECK(pose.bones[0].turn_is == BodyIs::Rest);
+  reader.At(track, 0.45, &pose);
+  CHECK(pose.bones[0].turn_is == BodyIs::Rest);
+  reader.At(track, 0.56, &pose);
+  CHECK(pose.bones[0].turn_is == BodyIs::Value && std::fabs(AngleOf(pose.bones[0]) - 20) < 0.05f);
+}
+
+void TestLayoutsAreNeverMixed() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout one = LayoutOf({{7, 1}}), other = LayoutOf({{7, 1}, {8, 1}});
+  for (int i = 0; i < 20; ++i) {
+    BodyBone bones[2] = {Turned(10), Turned(50)};
+    if (i >= 10) bones[0] = Turned(30);
+    writer.Add(i * 0.1, i < 10 ? one : other, Nowhere(), bones, i < 10 ? 1 : 2);
+  }
+  writer.Finish();
+  CHECK(track.layouts.size() == 2 && track.blocks.size() == 2);
+  BodyReader reader;
+  BodyPose pose;
+  reader.At(track, 0.94, &pose);
+  CHECK(pose.layout == 0 && pose.bones.size() == 1 && std::fabs(AngleOf(pose.bones[0]) - 10) < 0.05f);
+  reader.At(track, 0.96, &pose);
+  CHECK(pose.layout == 1 && pose.bones.size() == 2 && std::fabs(AngleOf(pose.bones[0]) - 30) < 0.05f);
+  // The change takes one sample: it is one stretch.
+  const std::vector<BodyStretch> seen = SeenStretches(track);
+  CHECK(seen.size() == 1 && std::fabs(seen[0].until - 1.9) < 1e-6);
+}
+
+// Someone far away: the game moves the big bones and leaves the small ones. Those come from the samples around.
+void TestFewBonesAreFilled() {
+  constexpr int kBones = 400;
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, kBones}});
+  const auto sample = [&](int i, bool few, float small) {
+    std::vector<BodyBone> bones(kBones);
+    for (int b = 0; b < kBones; ++b) {
+      if (b < 100) bones[static_cast<size_t>(b)] = Turned(static_cast<float>(i));
+      else if (!few && b < 300) bones[static_cast<size_t>(b)] = Turned(small);
+    }
+    CHECK(FewBones(bones.data(), bones.size()) == few);
+    CHECK(writer.Add(i * 0.05, layout, Nowhere(), bones.data(), bones.size()));
+  };
+  for (int i = 0; i < 50; ++i) sample(i, i >= 10 && i < 45, i < 10 ? 10.0f : 30.0f);
+  writer.Finish();
+  BodyReader reader;
+  BodyPose pose;
+  reader.At(track, 1.35, &pose);   // half way between 0.45 and 2.25, two blocks apart from one of them
+  CHECK(std::fabs(AngleOf(pose.bones[50]) - 27) < 0.05f);
+  CHECK(pose.bones[200].turn_is == BodyIs::Value && std::fabs(AngleOf(pose.bones[200]) - 20) < 0.1f);
+  CHECK(pose.bones[350].turn_is == BodyIs::Rest);   // at rest in the whole samples too
+  reader.At(track, 0.2, &pose);
+  CHECK(std::fabs(AngleOf(pose.bones[200]) - 10) < 0.05f);
+  // No jump where the few begin.
+  reader.At(track, 0.4501, &pose);
+  CHECK(std::fabs(AngleOf(pose.bones[200]) - 10) < 0.1f);
+
+  // Never seen with all of them: the small ones are the game's.
+  BodyTrack far_away;
+  BodyWriter other(&far_away);
+  for (int i = 0; i < 40; ++i) {
+    std::vector<BodyBone> bones(kBones);
+    for (size_t b = 0; b < 100; ++b) bones[b] = Turned(5);
+    other.Add(i * 0.05, layout, Nowhere(), bones.data(), bones.size());
+  }
+  other.Finish();
+  reader.At(far_away, 1.0, &pose);
+  CHECK(pose.bones[50].turn_is == BodyIs::Value);
+  CHECK(pose.bones[200].turn_is == BodyIs::Live);
+}
+
+void TestGapsAreNotCovered() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 1}});
+  const auto run = [&](double from, double until, float degrees) {
+    for (double t = from; t < until; t += 0.1) {
+      const BodyBone bone = Turned(degrees);
+      writer.Add(t, layout, Nowhere(), &bone, 1);
+    }
+  };
+  run(0, 2.05, 5);
+  run(2.45, 4.05, 15);    // 0.45 s without one: joined
+  run(6, 6.35, 25);       // too short to be played
+  run(8, 10.05, 35);
+  writer.Finish();
+  const std::vector<BodyStretch> seen = SeenStretches(track);
+  CHECK(seen.size() == 2);
+  if (seen.size() == 2) {
+    CHECK(std::fabs(seen[0].from) < 1e-6 && std::fabs(seen[0].until - 3.95) < 0.11);
+    CHECK(std::fabs(seen[1].from - 8) < 1e-6);
+  }
+  BodyReader reader;
+  BodyPose pose;
+  reader.At(track, 4.5, &pose);
+  CHECK(std::fabs(AngleOf(pose.bones[0]) - 15) < 0.05f);
+  reader.At(track, 7.9, &pose);
+  CHECK(std::fabs(AngleOf(pose.bones[0]) - 35) < 0.05f);
+}
+
+void TestQuietBonesTakeNoRoom() {
+  constexpr int kBones = 600;
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, kBones}});
+  for (int i = 0; i < 450; ++i) {   // ten seconds
+    std::vector<BodyBone> bones(kBones);
+    for (int b = 0; b < kBones; ++b) {
+      bones[static_cast<size_t>(b)] = Turned(b < 80 ? static_cast<float>(30 * std::sin(i * 0.05 + b)) : static_cast<float>(b % 90));
+    }
+    writer.Add(i / 45.0, layout, Nowhere(), bones.data(), bones.size());
+  }
+  writer.Finish();
+  CHECK(track.bytes() < 10 * 30 * 1024);   // thirty kilobytes a second
+}
+
+void TestWhatIsNotTaken() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 1}});
+  BodyBone bone = Turned(5);
+  CHECK(writer.Add(1.0, layout, Nowhere(), &bone, 1));
+  CHECK(!writer.Add(1.0, layout, Nowhere(), &bone, 1));    // the same moment
+  CHECK(!writer.Add(0.5, layout, Nowhere(), &bone, 1));    // an earlier one
+  CHECK(!writer.Add(-1.0, layout, Nowhere(), &bone, 1));
+  CHECK(!writer.Add(std::numeric_limits<double>::quiet_NaN(), layout, Nowhere(), &bone, 1));
+  CHECK(!writer.Add(2.0, layout, Nowhere(), &bone, 0));
+  const BodyBone two[2] = {bone, bone};
+  CHECK(!writer.Add(2.0, layout, Nowhere(), two, 2));      // not as many as its groups say
+  bone.turn[0] = std::numeric_limits<float>::quiet_NaN();
+  bone.place[1] = std::numeric_limits<float>::infinity();
+  bone.place_is = BodyIs::Value;
+  CHECK(writer.Add(1.1, layout, Nowhere(), &bone, 1));
+  writer.Finish();
+  BodyReader reader;
+  BodyPose pose;
+  CHECK(reader.At(track, 1.1, &pose) && pose.bones[0].turn_is == BodyIs::Rest && pose.bones[0].place_is == BodyIs::Rest);
+  BodyTrack nothing;
+  CHECK(!reader.At(nothing, 0, &pose));
+  CHECK(SeenStretches(nothing).empty());
+  // One sample is a track too, and closing twice adds nothing.
+  BodyTrack one;
+  BodyWriter single(&one);
+  bone = Turned(5);
+  single.Add(0.5, layout, Nowhere(), &bone, 1);
+  single.Finish();
+  single.Finish();
+  CHECK(one.blocks.size() == 1 && reader.At(one, 3, &pose));
+  // Thirty-two samples fill a block, and the next one's first sample alone is none of its own.
+  BodyTrack full;
+  BodyWriter thirty_two(&full);
+  for (int i = 0; i < 32; ++i) thirty_two.Add(i * 0.02, layout, Nowhere(), &bone, 1);
+  thirty_two.Finish();
+  CHECK(full.blocks.size() == 1);
+}
+
+void TestDamagedBlocks() {
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, 3}});
+  for (int i = 0; i < 20; ++i) {
+    BodyBone bones[3] = {Turned(static_cast<float>(i * i)), Turned(4), Turned(static_cast<float>(-i))};
+    bones[1].place[0] = 20.0f + static_cast<float>(i % 3);
+    bones[1].place_is = BodyIs::Value;
+    writer.Add(i * 0.02, layout, Nowhere(), bones, 3);
+  }
+  writer.Finish();
+  const BodyBlock& good = track.blocks[0];
+  CHECK(BlockHolds(good, 3));
+  CHECK(!BlockHolds(good, 2) && !BlockHolds(good, 4) && !BlockHolds(good, 0));
+  BodyBlock bad = good;
+  bad.data.pop_back();
+  CHECK(!BlockHolds(bad, 3));
+  bad = good;
+  bad.data.push_back(0);
+  CHECK(!BlockHolds(bad, 3));
+  bad = good;
+  bad.times[3] = bad.times[2];
+  CHECK(!BlockHolds(bad, 3));
+  bad = good;
+  bad.low = 1u << 20;
+  CHECK(!BlockHolds(bad, 3));
+  bad = good;
+  bad.data[2] &= 0xFE;   // the first sample's key of the first bone, after where the body was
+  CHECK(!BlockHolds(bad, 3));
+  // Whatever one byte is changed to, what holds can be read without leaving the block.
+  BodyReader reader;
+  BodyPose pose;
+  int held = 0;
+  for (size_t at = 0; at < good.data.size(); ++at) {
+    for (const uint8_t change : {uint8_t{0x01}, uint8_t{0x10}, uint8_t{0x80}, uint8_t{0xFF}}) {
+      BodyTrack changed = track;
+      changed.blocks[0].data[at] ^= change;
+      if (!BlockHolds(changed.blocks[0], 3)) continue;
+      ++held;
+      for (int i = 0; i < 40; ++i) {
+        if (!reader.At(changed, i * 0.01, &pose)) CHECK(false);
+      }
+    }
+  }
+  CHECK(held > 0);
+}
+
+void TestGroupKeys() {
+  // Two bones of twenty words; the fourth of the turn and of the place do not count, nor what comes after.
+  uint32_t bones[40] = {};
+  for (uint32_t i = 0; i < 40; ++i) bones[i] = i * 2654435761u;
+  const uint32_t key = BodyGroupKey(bones, 2, 20);
+  bones[3] = 5;
+  bones[7] = 5;
+  bones[12] = 5;
+  CHECK(BodyGroupKey(bones, 2, 20) == key);
+  bones[20] ^= 1;
+  CHECK(BodyGroupKey(bones, 2, 20) != key);
+  CHECK(BodyGroupKey(bones, 1, 20) != key);
+}
+
+}  // namespace
+
+int main() {
+  TestTurnsPackSmall();
+  TestMixGoesTheShortWay();
+  TestWhatGoesInComesOut();
+  TestWhereTheBodyWas();
+  TestAMomentHasOnePose();
+  TestRestAndValueAreNeverMixed();
+  TestLayoutsAreNeverMixed();
+  TestFewBonesAreFilled();
+  TestGapsAreNotCovered();
+  TestQuietBonesTakeNoRoom();
+  TestWhatIsNotTaken();
+  TestDamagedBlocks();
+  TestGroupKeys();
+  return test::Finish("body_track_tests");
+}
