@@ -189,38 +189,6 @@ void TestALineOfSightGoesThroughThePointClicked() {
   }
 }
 
-// The ring under an actor lies on the ground: seen from above at a slant it is wider than tall,
-// and with the camera rolled a quarter turn it is taller than wide by as much. (It was drawn as
-// an upright oval whatever the roll.)
-void TestTheRingLiesOnTheGroundWhateverTheRoll() {
-  CameraView view;
-  view.position[0] = 0, view.position[1] = 3, view.position[2] = 0;
-  view.pitch = -0.5404195f;   // looks at the ground 5 m ahead
-  const float centre[3] = {0, 0, -5};
-  const auto extent = [&](float roll, float* wide, float* tall) {
-    view.roll = roll;
-    float uv[2 * 24];
-    if (!RingInPicture(view, kAspect, centre, 0.45f, 24, uv)) return false;
-    float least_u = 9, most_u = -9, least_v = 9, most_v = -9;
-    for (int i = 0; i < 24; ++i) {
-      least_u = std::min(least_u, uv[2 * i]), most_u = std::max(most_u, uv[2 * i]);
-      least_v = std::min(least_v, uv[2 * i + 1]), most_v = std::max(most_v, uv[2 * i + 1]);
-    }
-    *wide = (most_u - least_u) * kAspect;   // in picture heights, as *tall is
-    *tall = most_v - least_v;
-    return true;
-  };
-  float wide = 0, tall = 0, rolled_wide = 0, rolled_tall = 0;
-  CHECK(extent(0.0f, &wide, &tall));
-  CHECK(wide > tall * 1.5f);
-  CHECK(extent(1.5707963f, &rolled_wide, &rolled_tall));
-  CHECK_NEAR(rolled_wide, tall, 0.003f);
-  CHECK_NEAR(rolled_tall, wide, 0.003f);
-  const float behind[3] = {0, 0, 5};
-  float uv[2 * 24];
-  CHECK(!RingInPicture(view, kAspect, behind, 0.45f, 24, uv));
-}
-
 // The figure shown where a new actor will stand: its feet on the spot, its head above them, and
 // with the camera upside down, below them in the picture.
 void TestAFigureStandsOnItsSpot() {
@@ -325,7 +293,6 @@ int main() {
   TestAPersonNotMadeIsAskedForAgain();
   TestAnActorRecastLetsGoOfASoldierOfAnotherKind();
   TestALineOfSightGoesThroughThePointClicked();
-  TestTheRingLiesOnTheGroundWhateverTheRoll();
   TestAFigureStandsOnItsSpot();
   TestAHeadingIsTheRotationTheGameKeeps();
   TestAnActorCanBeTurnedTowardAPoint();

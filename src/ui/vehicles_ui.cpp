@@ -2,7 +2,7 @@
 // a small picker beside it with a tab for each kind of vehicle: the tab's models,
 // the chosen one's versions as chips, and Place. The vehicle placed is in the film at once, made by the
 // game, and goes where the pointer is on the ground until a click, as a new actor does. In the picture
-// each vehicle has a ring and a tick the way it faces; a drag moves it along the ground, or turns it
+// each vehicle has its outline on the ground and an arrow the way it faces; a drag moves it, or turns it
 // while R turns things, and R turns the one taken last with the mouse. A vehicle with drives (drive_tool.cpp)
 // is drawn where its track has it at the playhead, its mark dim where it sets off; a drag moves the mark and
 // its drives together, or with Alt held the mark alone.
@@ -28,7 +28,6 @@
 namespace gta6d::ui {
 namespace {
 
-constexpr float kTickMetres = 1.6f;       // its front's tick reaches this far out the way it faces
 constexpr float kReachMetres = 2.4f;      // a press this near its upright middle takes it
 constexpr float kGroundMargin = 0.3f;     // or one on its ground, this far around it
 constexpr float kUprightMetres = 2.6f;    // how high that middle reaches
@@ -41,6 +40,16 @@ constexpr char kPlaceVehicleGesture[] = "place-vehicle";
 constexpr char kTurnVehicleGesture[] = "turn-vehicle";   // R: turned with the mouse
 constexpr char kDragVehicleGesture[] = "drag-vehicle";   // moved or turned by a drag in the picture
 constexpr float kPi = 3.14159265f;
+
+// How the ground under one that drives rises to its right and ahead of it: it stands on its wheels.
+void SlopeOf(const VehiclePose& pose, float out[2]) {
+  const float x = pose.rotation[0], y = pose.rotation[1], z = pose.rotation[2], w = pose.rotation[3];
+  const float up[3] = {2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)};
+  if (up[1] < 0.6f) return;   // on its side
+  const float s = std::sin(pose.heading), c = std::cos(pose.heading);
+  out[0] = -(up[0] * c - up[2] * s) / up[1];
+  out[1] = (up[0] * s + up[2] * c) / up[1];
+}
 
 std::string Metres(float metres) {
   if (metres < 0) return {};
@@ -1221,7 +1230,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
   // in the air the height it flies), else on its mark. `held`: it stopped where it would run into something.
   const std::shared_ptr<const DriveTracks> tracks = host_->DriveTracksNow(*doc_);
   // The film's moment is the one of the picture on the screen (ReadPicture), and for one the pointer has, now.
-  const auto pose_of = [&](const Item& item, float place[3], float* radians, bool* held) {
+  const auto pose_of = [&](const Item& item, float place[3], float* radians, bool* held, float slope[2]) {
     const bool in_hand = item.id == placing_vehicle_ || item.id == vehicle_dragged_ || (vehicle_following_ && item.id == vehicle_follow_id_);
     const double time = in_hand ? doc_->scene_time() : seen_film_.time;
     for (int i = 0; i < 3; ++i) place[i] = item.position[i];
@@ -1235,6 +1244,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     place[1] = pose.position[1] - kVehicleRest;
     place[2] = pose.position[2];
     *radians = pose.heading;
+    if (!track->flies) SlopeOf(pose, slope);
     *held = track->clash.frame >= 0 && time >= track->clash.frame;
     return true;
   };
@@ -1242,36 +1252,18 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     ImVec2 middle;
     if (at(world, &middle)) boxes_[name] = Rect{middle.x - px(3), middle.y - px(3), px(6), px(6)};
   };
-  // The ground a vehicle covers at `place` turned `h` (its real size, core/vehicle_kinds VehicleSize), with a
-  // tick out of its front.
-  const auto footprint = [&](const Item& item, const float place[3], float h, ImU32 colour, float width, float edge) {
+  // The ground a vehicle covers at `place` turned `h` (its real size, core/vehicle_kinds VehicleSize). `key`: it stands
+  // there, on the ground under it; where that is known to be somewhere else, at its own height. 0: it drives.
+  const auto lay = [&](const Item& item, int key, const float place[3], float h, const float slope[2], MarkState state, bool red) {
     const VehicleSize size = VehicleSizeOf(item.kit);
-    float corners[8];
-    VehicleFootprint(place, h, size, corners);
-    // Each side in short pieces, so that a side partly behind the camera is drawn where it can be.
-    constexpr int kPieces = 10;
-    for (int side = 0; side < 4; ++side) {
-      const float* a = corners + side * 2;
-      const float* b = corners + ((side + 1) % 4) * 2;
-      for (int i = 0; i < kPieces; ++i) {
-        const float t0 = static_cast<float>(i) / kPieces, t1 = static_cast<float>(i + 1) / kPieces;
-        const float p0[3] = {a[0] + (b[0] - a[0]) * t0, place[1], a[1] + (b[1] - a[1]) * t0};
-        const float p1[3] = {a[0] + (b[0] - a[0]) * t1, place[1], a[1] + (b[1] - a[1]) * t1};
-        ImVec2 s0, s1;
-        if (!at(p0, &s0) || !at(p1, &s1)) continue;
-        if (edge > 0) list->AddLine(s0, s1, IM_COL32(0, 0, 0, 110), edge);
-        list->AddLine(s0, s1, colour, width);
-      }
-    }
-    const float fx = -std::sin(h), fz = -std::cos(h);
-    const float front = size.length * 0.5f;
-    const float inner[3] = {place[0] + fx * front, place[1], place[2] + fz * front};
-    const float outer[3] = {place[0] + fx * (front + kTickMetres), place[1], place[2] + fz * (front + kTickMetres)};
-    ImVec2 from, to;
-    if (at(inner, &from) && at(outer, &to)) {
-      if (edge > 0) list->AddLine(from, to, IM_COL32(0, 0, 0, 110), edge);
-      list->AddLine(from, to, colour, width);
-    }
+    GroundMark* mark = LayMark(item.id, BoxMark(place, size.width, size.length, h), state);
+    std::copy(slope, slope + 2, mark->slope);
+    mark->open = true;
+    mark->red = red;
+    if (key == 0) return;
+    constexpr float kOn = 0.5f;   // metres
+    GroundMark on = *mark;
+    if (std::fabs(LayOnGround(key, &on).height - place[1]) <= kOn) *mark = on;
   };
   // Whether the pointer is on a vehicle at `place` turned `h`: on its ground or near its upright middle, and
   // how far along the line of sight.
@@ -1299,18 +1291,18 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     float place[3];
     float h = 0;
     bool held = false;
-    const bool tracked = pose_of(item, place, &h, &held);
+    float slope[2] = {0, 0};
+    const bool tracked = pose_of(item, place, &h, &held, slope);
     const float off = std::hypot(place[0] - item.position[0], place[2] - item.position[2]);
     const bool away = tracked && (off > 0.05f || std::fabs(place[1] - item.position[1]) > 0.05f ||
                                   std::fabs(std::remainder(h - Radians(item.heading), 2.0f * kPi)) > 0.01f);
     const bool red = blocked || held;
-    const ImU32 colour = red ? color::kRecord : lit ? color::Accent() : WithAlpha(Tape(item.tape), 170);
     if (away) {
-      // Its mark, where it sets off: a thin faint outline.
-      footprint(item, item.position, Radians(item.heading), blocked ? WithAlpha(color::kRecord, 150) : IM_COL32(255, 255, 255, lit ? 90 : 55),
-                std::max(1.0f, px(1.0f)), 0.0f);
+      // Its mark, where it sets off: faint.
+      constexpr float kFlat[2] = {0, 0};
+      lay(item, -item.id, item.position, Radians(item.heading), kFlat, MarkState::Faint, blocked);
     }
-    footprint(item, place, h, colour, px(lit || red ? 2.0f : 1.25f), px(lit || red ? 4.0f : 3.0f));
+    lay(item, away ? 0 : item.id, place, h, slope, lit ? MarkState::Picked : MarkState::Quiet, red);
     note("vehicle:" + std::to_string(item.id), place);
     if (tracked) note("vehicle-mark:" + std::to_string(item.id), item.position);
     if (lit) {
@@ -1403,6 +1395,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
   // and drive_tool.cpp drag it), or the ground anywhere while one is drawn (each click is a point of it).
   const bool walks_click =
       over_walk_point || walk_actor_ != 0 || drive_vehicle_ != 0 || (hovered && !flying && DrivePointUnder(view, aspect, u, v));
+  if (under && !over_actor && !walks_click) mark_under_ = under;
   // A press on a vehicle takes it: shown on its page, and dragged along the ground (or turned, while R
   // turns things).
   if (ImGui::IsItemActivated() && !flying && under && !over_actor && !walks_click) {

@@ -54,7 +54,8 @@
 // vehicle-drive-lanes (a tank with one drive and a car with two, as bars on the timeline),
 // vehicle-drive-clash (a tank whose drive runs into a helicopter standing in its way, past an actor
 // on his mark), props (a table, two chairs and a street light in the scene, the Prop page on the table), props-missing
-// (and one the game does not know), prop-picker (the Props' picker open; `--script "wait; type street light"` searches),
+// (and one the game does not know), marks (twenty actors, ten vehicles, two of them inside each other, and twenty props, large
+// and small, for the marks under them), prop-picker (the Props' picker open; `--script "wait; type street light"` searches),
 // vehicle-gun (an M2 gun on its page: it has no drives), vehicle-placing (the M1 Abrams
 // chosen: with
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
@@ -2987,6 +2988,46 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->EndGesture();
     doc->Select(selected);
     editor->RunAction("page-prop");
+  }
+  if (state == "marks") {
+    host->city_ = host->vehicles_ = host->props_ = host->makes_ = true;
+    host->view_.position[0] = -963.0f;
+    host->view_.position[1] = 202.4f;
+    host->view_.position[2] = 177.0f;
+    host->view_.yaw = 0.0f;
+    host->view_.pitch = -0.24f;
+    host->view_.roll = 0.0f;
+    const int selected = doc->selected_id();
+    const auto put = [&](ItemKind kind, const std::string& name, const char* kit, float x, float z, float heading) {
+      const int id = doc->AddItem(kind, name, "lab-marks", false);
+      Item* item = doc->EditItem(id, "Add", "lab-marks");
+      item->kit = kit;
+      item->position[0] = -963.0f + x;
+      item->position[1] = 199.1f;
+      item->position[2] = 170.0f - z;
+      item->heading = heading;
+      item->marked = kind == ItemKind::Actor;
+      return id;
+    };
+    for (int i = 0; i < 20; ++i) {
+      const float x = -4.2f + 1.7f * static_cast<float>(i % 6) + 0.35f * static_cast<float>(i % 3);
+      const float z = -0.6f + 2.3f * static_cast<float>(i / 6) + 0.3f * static_cast<float>(i % 4);
+      const int id = put(ItemKind::Actor, "Actor " + std::to_string(i + 1), "", x, z, static_cast<float>(i * 77 % 360));
+      host->GiveSoldier(id, 0x1001 + static_cast<uint64_t>(i));
+    }
+    for (int i = 0; i < 10; ++i) {
+      const float side = i % 2 ? 7.5f : -7.5f, z = 1.0f + 6.5f * static_cast<float>(i / 2);
+      put(ItemKind::Vehicle, "Car " + std::to_string(i + 1), i % 3 ? "Vehicles/Coupes & Sedans/asterope2/Asterope GZ" : "Vehicles/Sports/banshee/Banshee",
+          i == 9 ? 6.0f : side, i == 9 ? 22.0f : z, i % 2 ? 8.0f : 175.0f);
+    }
+    const char* models[] = {"prop_am_table_wood_01a", "prop_am_chair_wood_02a", "prop_am_streetlight_02b", "prop_lab_microphone"};
+    for (int i = 0; i < 20; ++i) {
+      put(ItemKind::Prop, "Prop " + std::to_string(i + 1), i == 19 ? "prop_lab_container" : models[i % 4], -3.6f + 1.45f * static_cast<float>(i % 7), -3.2f + 0.85f * static_cast<float>(i / 7) + (i > 13 ? 11.0f : 0.0f),
+          static_cast<float>(i * 47 % 360));
+    }
+    doc->EndGesture();
+    doc->Select(selected);
+    host->MarksChanged();
   }
   if (state == "prop-picker") {
     host->still_.can = true;

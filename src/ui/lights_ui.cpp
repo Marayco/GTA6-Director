@@ -660,7 +660,7 @@ void DirectorUi::DrawLightPage() {
 }
 
 // The level's lights as dots while the Lights' + picks one (lit ones in the accent, dark ones grey,
-// those of the film ringed in their tape colour), and a ring at the light the Light page shows.
+// those of the film ringed), and a ring at the light the Light page shows.
 bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying) {
   if (host_->MakesLights()) return OwnLightsInPicture(list, view, aspect, hovered, flying);
   const auto at = [&](const float world[3], ImVec2* out) {
@@ -670,15 +670,13 @@ bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float
     *out = ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h);
     return true;
   };
-  // The light the Light page shows: a ring around where it is, in its tape colour.
+  // The light the Light page shows: a ring around where it is.
   if (page_ == Page::Light && panels_.right && !picking_light_) {
     for (const Item& item : doc_->shot().items) {
       if (item.id != ShownLight()) continue;
       ImVec2 centre;
       if (!at(item.position, &centre)) break;
-      const float r = px(11);
-      list->AddCircle(centre, r + px(1.5f), IM_COL32(0, 0, 0, 130), 32, px(3.5f));
-      list->AddCircle(centre, r, Tape(item.tape), 32, px(2.0f));
+      RoundMark(list, centre, px(11), MarkState::Picked);
       const FilmLightNow now = host_->FilmLight(item.id);
       DrawIcon(list, Icon::Light, centre, px(13), now.found && now.on ? color::Accent() : color::kTextDim);
       break;
@@ -716,16 +714,9 @@ bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float
     if (!at(light->position, &centre)) continue;
     const bool lit = light == under;
     const float r = lit ? px(9) : px(6.5f);
-    list->AddCircleFilled(centre, r + px(2), IM_COL32(0, 0, 0, 150), 24);
-    list->AddCircleFilled(centre, r, light->on ? color::Accent() : Hex(0x5A5A5A), 24);
-    list->AddCircle(centre, r, light->on ? Shade(color::Accent(), 1.3f) : Hex(0x9A9A9A), 24, std::max(1.0f, px(1.2f)));
-    if (light->item != 0) {
-      // Already the film's: ringed in its tape colour.
-      for (const Item& item : doc_->shot().items) {
-        if (item.id == light->item) list->AddCircle(centre, r + px(4), Tape(item.tape), 24, px(2));
-      }
-    }
-    if (lit) list->AddCircle(centre, r + px(7), color::kText, 24, px(1.5f));
+    MarkDot(list, centre, r, light->on ? color::Accent() : Hex(0x7A7A7A));
+    if (light->item != 0) RoundMark(list, centre, r + px(4), MarkState::Quiet);   // already the film's
+    if (lit) RoundMark(list, centre, r + px(light->item != 0 ? 8.0f : 5.0f), MarkState::Hovered);
   }
   // What a click does, in a chip at the foot of the picture.
   std::string text;
@@ -838,7 +829,7 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     *out = ImVec2(monitor_.x + pu * monitor_.w, monitor_.y + pv * monitor_.h);
     return true;
   };
-  // Every light of the film's own has a marker; the one the page shows is ringed in its tape colour.
+  // Every light of the film's own has a marker; the one the page shows is lit.
   const int shown_id = ShownLight();
   const Item* under = nullptr;
   ImVec2 under_at;
@@ -852,8 +843,8 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     const bool on = OwnLightOn(item, doc_->playhead());
     const bool chosen = item.id == shown_id;
     const float r = chosen ? px(11) : px(8);
-    list->AddCircleFilled(centre, r + px(1.5f), IM_COL32(0, 0, 0, 150), 32);
-    list->AddCircle(centre, r, chosen ? Tape(item.tape) : Hex(0x9A9A9A), 32, px(chosen ? 2.0f : 1.2f));
+    MarkDot(list, centre, r, IM_COL32(0, 0, 0, 120));
+    RoundMark(list, centre, r, chosen ? MarkState::Picked : MarkState::Quiet);
     DrawIcon(list, Icon::Light, centre, chosen ? px(13) : px(10), on ? LightTint(LightColourAt(item, doc_->time())) : color::kTextDim);
     boxes_["light-marker:" + std::to_string(item.id)] = Rect{centre.x - r, centre.y - r, r * 2.0f, r * 2.0f};
     const float dx = centre.x - io.MousePos.x, dy = centre.y - io.MousePos.y;

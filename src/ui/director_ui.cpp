@@ -1729,14 +1729,13 @@ bool DirectorUi::PerchSpotUnder(ImDrawList* list, const CameraView& view, float 
   for (size_t i = 0; i < shown.size(); ++i) {
     const ImVec2 at = shown[i].at;
     if (static_cast<int>(i) == lit) continue;
-    list->AddCircleFilled(at, px(5), IM_COL32(0, 0, 0, 120));
-    list->AddCircle(at, px(5), IM_COL32(255, 255, 255, 190), 0, px(1.5f));
+    RoundMark(list, at, px(5), MarkState::Hovered);
   }
   if (lit < 0) return false;
   // The one it would go to: lit, with what the actor would do there.
   const Shown& one = shown[static_cast<size_t>(lit)];
-  list->AddCircleFilled(one.at, px(8), color::Accent());
-  list->AddCircle(one.at, px(8), IM_COL32(255, 255, 255, 230), 0, px(2));
+  RoundMark(list, one.at, px(8), MarkState::Picked);
+  list->AddCircleFilled(one.at, px(4), color::Accent());
   const float width = TextWidth(fonts_.caption, one.label) + px(14);
   const ImVec2 chip_min(std::round(one.at.x - width * 0.5f), std::round(one.at.y - fonts_.caption->FontSize - px(22)));
   const ImVec2 chip_max(chip_min.x + width, chip_min.y + fonts_.caption->FontSize + px(8));
@@ -1770,6 +1769,7 @@ void DirectorUi::DrawActorsInPicture() {
     return;
   }
   ReadPicture();
+  marks_.view = view;
   const float aspect = monitor_.w / monitor_.h;
   constexpr float kFarthest = 400.0f;    // metres: a click nearer the horizon is not taken
   constexpr float kReach = 0.012f;       // of the picture's height, around a soldier's figure
@@ -1807,40 +1807,18 @@ void DirectorUi::DrawActorsInPicture() {
     // Taken along by a cue: under him, where the picture has him, not on the mark he left.
     const PictureStand stand = StandInPicture(item);
     if (!stand.there) continue;
-    const float heading = stand.heading;
     float feet[3] = {stand.place[0], stand.place[1], stand.place[2]};
     const bool picked = picks_.count(item.id) > 0 || item.id == carrying_;   // the one carried is lit as a picked one is
     // On the floor he stands on, whatever height his mark was given. On a vehicle's hood or roof
     // (core/car_perch.h), on it.
-    if (!(stand.taken && item.perch != 0)) feet[1] = GroundOf(item.id, feet, 0.45f).height;
+    GroundMark ring = RingMark(feet, kActorRing, stand.heading);
+    ring.arrow = stand.faces;
+    if (!(stand.taken && item.perch != 0)) feet[1] = LayOnGround(item.id, &ring).height;
     if (picked && picks_.size() == 1 && picks_.count(item.id) > 0 && item.perch == 0) {
       fit_actor = &item;
       for (int i = 0; i < 3; ++i) fit_feet[i] = feet[i];
     }
-    const ImU32 colour = picked ? color::Accent() : IM_COL32(255, 255, 255, 120);
-    // A circle lying on the ground, 0.45 m around his feet, as the camera sees it: it keeps to
-    // the ground when the camera rolls (an ellipse drawn upright in the picture did not).
-    constexpr int kSegments = 40;
-    float ring[kSegments * 2];
-    if (RingInPicture(view, aspect, feet, 0.45f, kSegments, ring)) {
-      ImVec2 points[kSegments];
-      for (int i = 0; i < kSegments; ++i) {
-        points[i] = ImVec2(monitor_.x + ring[i * 2] * monitor_.w, monitor_.y + ring[i * 2 + 1] * monitor_.h);
-      }
-      list->AddPolyline(points, kSegments, IM_COL32(0, 0, 0, 110), ImDrawFlags_Closed, px(picked ? 4.0f : 3.0f));
-      list->AddPolyline(points, kSegments, colour, ImDrawFlags_Closed, px(picked ? 2.0f : 1.25f));
-    }
-    // The way the actor faces: a tick from the ring outwards (forward is (-sin h, 0, -cos h)).
-    if (stand.faces) {
-      const float fx = -std::sin(heading), fz = -std::cos(heading);
-      const float inner[3] = {feet[0] + fx * 0.45f, feet[1], feet[2] + fz * 0.45f};
-      const float outer[3] = {feet[0] + fx * 0.85f, feet[1], feet[2] + fz * 0.85f};
-      ImVec2 from, to;
-      if (at(inner, &from) && at(outer, &to)) {
-        list->AddLine(from, to, IM_COL32(0, 0, 0, 110), px(picked ? 4.0f : 3.0f));
-        list->AddLine(from, to, colour, px(picked ? 2.0f : 1.25f));
-      }
-    }
+    LayMark(item.id, ring, picked ? MarkState::Picked : MarkState::Quiet);
     if (picked) {
       const float head[3] = {feet[0], feet[1] + 2.0f, feet[2]};
       ImVec2 top;
@@ -1889,9 +1867,8 @@ void DirectorUi::DrawActorsInPicture() {
       }
     }
     if (ImGui::IsItemDeactivated()) doc_->EndGesture();
-    list->AddCircle(pin, px(9), IM_COL32(0, 0, 0, 180), 32, px(4));
-    list->AddCircle(pin, px(9), IM_COL32(125, 255, 195, 255), 32, px(2));
-    list->AddCircleFilled(pin, px(2), IM_COL32(255, 255, 255, 255));
+    RoundMark(list, pin, px(9), MarkState::Picked);
+    MarkDot(list, pin, px(2), color::Accent());
   }
   // The input: one button over the whole picture, submitted last so that the chips on it win.
   ImGui::SetCursorScreenPos(Min(monitor_));
@@ -1918,10 +1895,12 @@ void DirectorUi::DrawActorsInPicture() {
   if (lights_took) click_taken = true;
   // vehicles_ui.cpp: the film's vehicles, a new one carried by the pointer, and their drags. An actor
   // under the pointer keeps the click, and so does a point of a walk (WalkInput, below).
-  const bool over_actor = hovered && !candidates.empty() && SoldierAt(view, aspect, u, v, candidates, kReach) != 0;
+  const int soldier = hovered && !candidates.empty() ? static_cast<int>(SoldierAt(view, aspect, u, v, candidates, kReach)) : 0;
+  const bool over_actor = soldier != 0;
   const bool over_walk_point = hovered && WalkPointUnder(view, aspect, u, v);
-  const bool vehicles_took = !placing_ && !following_ && !lights_took && !picking_light_ &&
-                             VehiclesInPicture(list, view, aspect, u, v, hovered, flying, over_actor, over_walk_point);
+  const bool vehicles_free = !placing_ && !following_ && !lights_took && !picking_light_;
+  const bool vehicles_took = VehiclesInPicture(list, view, aspect, u, v, hovered && vehicles_free, flying || !vehicles_free,
+                                               over_actor, over_walk_point) && vehicles_free;
   if (vehicles_took) click_taken = true;
   // props_ui.cpp: the scene's props, after everybody else's.
   const bool drawing = over_walk_point || walk_actor_ != 0 || drive_vehicle_ != 0 || placing_vehicle_ || vehicle_following_ ||
@@ -1929,6 +1908,8 @@ void DirectorUi::DrawActorsInPicture() {
   const bool props_took = PropsInPicture(list, view, aspect, u, v, hovered, flying,
                                          placing_ || following_ || lights_took || picking_light_ || vehicles_took || over_actor || drawing);
   if (props_took) click_taken = true;
+  if (over_actor && !drawing && !flying && !placing_ && !following_ && !lights_took && !picking_light_) mark_under_ = soldier;
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) mark_under_ = 0;
   // walk_tool.cpp and drive_tool.cpp: the points of walks and drives, and the clicks of the tool that is
   // on (the drive tool's first: while it draws, a click on a walk's point is a point of the drive).
   if (!placing_ && !following_ && !lights_took && !vehicles_took && !placing_vehicle_ && !vehicle_following_ && !props_took) {
@@ -1941,7 +1922,7 @@ void DirectorUi::DrawActorsInPicture() {
   // on the ground, facing the camera, and a click puts him down; before that his outline shows the
   // place, and a click is where he comes to. One put down before he came is shown where until he
   // is there.
-  if ((making_soldier_ || ask_when_free_) && !placing_ && !given_up_) DrawGhost(list, view, aspect, new_place_, true);
+  if ((making_soldier_ || ask_when_free_) && !placing_ && !given_up_) DrawGhost(list, view, aspect, new_place_, new_degrees_ * 3.14159265f / 180.0f);
   if (placing_ && carrying_ != 0 &&
       std::none_of(doc_->shot().items.begin(), doc_->shot().items.end(),
                    [&](const Item& item) { return item.id == carrying_ && item.kind == ItemKind::Actor; })) {
@@ -1976,7 +1957,7 @@ void DirectorUi::DrawActorsInPicture() {
         if (turns) FaceActor(carrying_, degrees, "Add actor", kPlaceGesture);
         if (ImGui::IsItemActivated()) EndPlacing(true);
       } else {
-        DrawGhost(list, view, aspect, place, true);
+        DrawGhost(list, view, aspect, place, FacingToward(place, view.position));
         if (ImGui::IsItemActivated()) {
           // Put down before he is there: this is where he comes to (FollowNewSoldier).
           for (int i = 0; i < 3; ++i) new_place_[i] = place[i];
@@ -2171,30 +2152,9 @@ void DirectorUi::DrawActorsInPicture() {
   list->PopClipRect();
 }
 
-void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspect, const float feet[3], bool waiting) {
-  const auto point = [&](float u, float v) { return ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h); };
-  const ImU32 line = waiting ? WithAlpha(color::Accent(), 150) : color::Accent();
-  // His shadow: a dark disc on the ground where he will stand, ringed.
-  constexpr int kSegments = 40;
-  float ring[kSegments * 2];
-  if (RingInPicture(view, aspect, feet, 0.45f, kSegments, ring)) {
-    ImVec2 points[kSegments];
-    for (int i = 0; i < kSegments; ++i) points[i] = point(ring[i * 2], ring[i * 2 + 1]);
-    list->AddConvexPolyFilled(points, kSegments, IM_COL32(0, 0, 0, waiting ? 70 : 110));
-    list->AddPolyline(points, kSegments, line, ImDrawFlags_Closed, px(1.5f));
-  }
-  // His outline, standing on it.
-  Figure figure;
-  if (!FigureInPicture(view, aspect, feet, &figure) || figure.body.size() < 6) return;
-  std::vector<ImVec2> body;
-  body.reserve(figure.body.size() / 2);
-  for (size_t i = 0; i + 1 < figure.body.size(); i += 2) body.push_back(point(figure.body[i], figure.body[i + 1]));
-  const ImVec2 head = point(figure.head[0], figure.head[1]);
-  const float radius = std::max(px(2), figure.head_radius * monitor_.h);
-  list->AddPolyline(body.data(), static_cast<int>(body.size()), IM_COL32(0, 0, 0, 120), ImDrawFlags_Closed, px(4.0f));
-  list->AddCircle(head, radius, IM_COL32(0, 0, 0, 120), 24, px(4.0f));
-  list->AddPolyline(body.data(), static_cast<int>(body.size()), line, ImDrawFlags_Closed, px(2.0f));
-  list->AddCircle(head, radius, line, 24, px(2.0f));
+void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspect, const float feet[3], float heading) {
+  LayMark(0, RingMark(feet, kActorRing, heading), MarkState::Picked);
+  DrawFigure(list, view, aspect, feet);
 }
 
 // What an export's card says while its first view settles (the game's light and its finest meshes come late; a frozen
@@ -2893,6 +2853,14 @@ void DirectorUi::DrawPicture() {
                          monitor_.y + monitor_.h * 0.5f - fonts_.body->FontSize * 0.5f),
                   color::kTextFaint, text.c_str());
   }
+
+  // The marks go here, under all that is drawn over the picture from now on.
+  BeginMarks(list);
+  struct Marks {
+    DirectorUi* ui;
+    ImDrawList* list;
+    ~Marks() { ui->DrawMarks(list); }
+  } const marks{this, list};
 
   if (!in_->ram_preview && in_->effects_pending && !panels_.clean) {
     const std::string label = seek_preview_ >= 0

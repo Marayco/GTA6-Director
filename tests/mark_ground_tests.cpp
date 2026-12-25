@@ -40,12 +40,13 @@ struct Level {
   }
 };
 
-GroundThere Watch(MarkGround* ground, Level* level, int key, const float place[3], float reach, int frames, bool own = false) {
+GroundThere Watch(MarkGround* ground, Level* level, int key, const float place[3], float reach, int frames, bool own = false,
+                  float heading = 0) {
   GroundThere under;
   for (int i = 0; i < frames; ++i) {
     ++level->frame;
     ground->Next(level->frame / 60.0);
-    under = ground->Under(key, place, reach, level->Ask(), own);
+    under = ground->Under(key, place, heading, reach, reach, level->Ask(), own);
   }
   return under;
 }
@@ -58,12 +59,21 @@ void TestASlopeAStepAndNothing() {
   const float place[3] = {10, 4.1f, 20};   // the ground there is at 3
   CHECK(Watch(&ground, &level, 1, place, 0.5f, 1).height == 4.1f);   // its own until it is known
   GroundThere under = Watch(&ground, &level, 1, place, 0.5f, 90);
-  CHECK(std::fabs(under.height - 3) < 0.01f && std::fabs(under.slope[0] - 0.2f) < 0.01f && std::fabs(under.slope[1] + 0.1f) < 0.01f);
+  CHECK(std::fabs(under.height - 3) < 0.01f && std::fabs(under.slope[0] - 0.2f) < 0.01f && std::fabs(under.slope[1] - 0.1f) < 0.01f);
+  // Turned to the left it has the rise at its back, and at once: not only when it is asked again.
+  under = Watch(&ground, &level, 1, place, 0.5f, 12, false, 1.5707963f);
+  CHECK(std::fabs(under.slope[0] - 0.1f) < 0.02f && std::fabs(under.slope[1] + 0.2f) < 0.02f);
   // A kerb beside the feet: the mark lies flat, at the feet.
   level.height = [](float x, float) { return x > 0.2f ? 0.15f : 0.0f; };
   const float kerb[3] = {0, 0, 0};
   under = Watch(&ground, &level, 2, kerb, 0.5f, 90);
   CHECK(std::fabs(under.height) < 0.005f && std::fabs(under.slope[0]) < 0.005f);
+  // Over a hump that lies across: it falls ahead and behind, and not to its sides.
+  level.height = [](float x, float z) { return 0.05f * x - 0.03f * z * z; };
+  const float hump[3] = {0, 0, 0};
+  under = Watch(&ground, &level, 4, hump, 2.0f, 90);
+  CHECK(std::fabs(under.height) < 0.005f && std::fabs(under.slope[0] - 0.05f) < 0.005f && std::fabs(under.slope[1]) < 0.005f);
+  CHECK(std::fabs(under.bend[0]) < 0.002f && std::fabs(under.bend[1] + 0.03f) < 0.002f);
   // Nothing under it: at its own height.
   level.height = [](float, float) { return NAN; };
   const float out[3] = {50, 7, 0};
@@ -98,7 +108,7 @@ void TestOneThatGoesKeepsItsGround() {
     ground.Next(level.frame / 60.0);
     const float x = i * 1.4f / 60;
     const float place[3] = {x, 0.12f * x, 0};
-    const float height = ground.Under(9, place, 0.5f, level.Ask()).height;
+    const float height = ground.Under(9, place, 0, 0.5f, 0.5f, level.Ask()).height;
     if (i > 0) most_step = std::max(most_step, static_cast<double>(std::fabs(height - before)));
     if (i > 60) most_off = std::max(most_off, static_cast<double>(std::fabs(height - level.height(x, 0))));
     before = height;
@@ -121,7 +131,7 @@ void TestManyMarksAskForFewLines() {
       ground.Next(level.frame / 60.0);
       for (int k = 0; k < kThings; ++k) {
         const float place[3] = {k * 3.0f, 0.35f * k + 0.2f, k * 1.0f};
-        under[static_cast<size_t>(k)] = ground.Under(k + 1, place, 1.0f, level.Ask());
+        under[static_cast<size_t>(k)] = ground.Under(k + 1, place, 0, 1.0f, 1.0f, level.Ask());
       }
     }
   };

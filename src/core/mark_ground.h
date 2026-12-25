@@ -13,7 +13,8 @@ namespace gta6d {
 
 struct GroundThere {
   float height = 0;            // of the ground's plane at the place
-  float slope[2] = {0, 0};     // how much it rises for each metre along x and along z
+  float slope[2] = {0, 0};     // how much it rises for each metre to the thing's right and ahead of it
+  float bend[2] = {0, 0};      // ... and for each metre times itself (GroundMark::bend)
   bool known = false;          // it was looked for
   bool found = false;          // ... and there is some at the thing's height or under it
 };
@@ -25,20 +26,20 @@ class MarkGround {
 
   // The next picture, at `now` seconds: the one that waits longest is asked for.
   void Next(double now);
-  // Under the thing `key` at `place`, its mark reaching `reach` metres around it. Asked again once it has gone on, and
-  // every so often while it stands. One thing at a time, five places each: so many marks never put more in the game's way.
+  // Under the thing `key` at `place`, which faces `heading` and whose mark reaches so many metres to its sides and ahead of
+  // it. Asked again once it has gone on or turned, and every so often while it stands. One thing at a time, five places each: so many marks never put more in the game's way.
   // `own`: a line down through the thing meets the thing itself, so it is looked for beside it only, near its foot.
-  GroundThere Under(int key, const float place[3], float reach, const Ask& ask, bool own = false);
+  GroundThere Under(int key, const float place[3], float heading, float side, float ahead, const Ask& ask, bool own = false);
   int asked() const { return asked_; }   // places asked for so far
   void Clear();
 
  private:
-  static constexpr int kPlaces = 5;   // the middle, and to each side along x and z
+  static constexpr int kPlaces = 5;   // the middle, to its right and left, ahead and behind
   struct One {
     bool known = false, found = false;
-    float over = 0, slope[2] = {0, 0};               // the last answer
-    float shown_over = 0, shown_slope[2] = {0, 0};   // what is drawn
-    float place[3] = {0, 0, 0};                      // where it was asked for
+    float over = 0, slope[2] = {0, 0}, bend[2] = {0, 0};                     // the last answer
+    float shown_over = 0, shown_slope[2] = {0, 0}, shown_bend[2] = {0, 0};   // what is drawn
+    float place[3] = {0, 0, 0}, heading = 0;                                 // where it was asked for
     double told = -1e9, used = 0;                    // seconds
   };
   void Solve(One* one);
@@ -49,8 +50,8 @@ class MarkGround {
   // Asked for now: for which thing, where, and what is known of it.
   int asking_ = 0;
   double asking_since_ = 0;
-  float place_[3] = {0, 0, 0};
-  float reach_ = 0;
+  float place_[3] = {0, 0, 0}, heading_ = 0;
+  float reach_[2] = {0, 0};
   bool own_ = false;
   bool known_[kPlaces] = {}, met_[kPlaces] = {};
   float height_[kPlaces] = {};

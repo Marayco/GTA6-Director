@@ -157,33 +157,13 @@ void DirectorUi::DrawBoothInPicture() {
   CameraView view;
   if (!booth.can || !booth.open || !host_->View(&view)) return;
   const SoldierKind& chosen = kinds_[static_cast<size_t>(std::max(0, std::min(catalog_index_, static_cast<int>(kinds_.size()) - 1)))];
-  const float aspect = monitor_.w / monitor_.h;
   const bool standing = booth.standing && booth.kind == chosen.id;
+  marks_.view = view;
+  LayMark(0, RingMark(booth.feet, 0.62f, 0), MarkState::Picked)->arrow = false;
+  if (standing) return;
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->PushClipRect(Min(monitor_), Max(monitor_), true);
-  const auto on_monitor = [&](float u, float v) { return ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h); };
-  constexpr int kSegments = 48;
-  float ring[kSegments * 2];
-  ImVec2 points[kSegments];
-  if (RingInPicture(view, aspect, booth.feet, 0.62f, kSegments, ring)) {
-    for (int i = 0; i < kSegments; ++i) points[i] = on_monitor(ring[i * 2], ring[i * 2 + 1]);
-    list->AddConvexPolyFilled(points, kSegments, WithAlpha(color::Accent(), standing ? 34u : 18u));
-    list->AddPolyline(points, kSegments, WithAlpha(color::Accent(), standing ? 230u : 120u), ImDrawFlags_Closed, px(2));
-  }
-  if (RingInPicture(view, aspect, booth.feet, 0.86f, kSegments, ring)) {
-    for (int i = 0; i < kSegments; ++i) points[i] = on_monitor(ring[i * 2], ring[i * 2 + 1]);
-    list->AddPolyline(points, kSegments, WithAlpha(color::Accent(), standing ? 80u : 40u), ImDrawFlags_Closed, Pixel());
-  }
-  if (!standing) {
-    Figure figure;
-    if (FigureInPicture(view, aspect, booth.feet, &figure) && figure.body.size() >= 6) {
-      std::vector<ImVec2> body;
-      for (size_t i = 0; i + 1 < figure.body.size(); i += 2) body.push_back(on_monitor(figure.body[i], figure.body[i + 1]));
-      const ImU32 line = WithAlpha(color::Accent(), 150);
-      list->AddPolyline(body.data(), static_cast<int>(body.size()), line, ImDrawFlags_Closed, px(2));
-      list->AddCircle(on_monitor(figure.head[0], figure.head[1]), std::max(px(2), figure.head_radius * monitor_.h), line, 24, px(2));
-    }
-  }
+  DrawFigure(list, view, monitor_.w / monitor_.h, booth.feet);
   list->PopClipRect();
 }
 

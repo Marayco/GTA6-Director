@@ -204,20 +204,6 @@ void RayThrough(const CameraView& view, float aspect, float u, float v, float or
   for (int i = 0; i < 3; ++i) direction[i] /= length;
 }
 
-bool RingInPicture(const CameraView& view, float aspect, const float centre[3], float radius, int count, float* uv) {
-  const Axes axes = AxesOf(view);
-  for (int i = 0; i < count; ++i) {
-    const float angle = 6.28318531f * static_cast<float>(i) / static_cast<float>(count);
-    const float world[3] = {centre[0] + std::cos(angle) * radius, centre[1], centre[2] + std::sin(angle) * radius};
-    float x = 0, y = 0, depth = 0;
-    if (!Project(view, axes, aspect, world, &x, &y, &depth)) return false;
-    uv[2 * i] = x / Wide(aspect);
-    uv[2 * i + 1] = y;
-    BendInPicture(view, aspect, &uv[2 * i], &uv[2 * i + 1]);
-  }
-  return true;
-}
-
 bool FigureInPicture(const CameraView& view, float aspect, const float feet[3], Figure* out) {
   // A standing soldier's outline, metres across and up from between his feet: up one side to the
   // shoulder, across the neck, down the other, and the gap between his legs.

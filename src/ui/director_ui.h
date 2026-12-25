@@ -43,6 +43,7 @@
 #include "core/film.h"
 #include "core/game_performances.h"
 #include "core/graph_track.h"
+#include "core/ground_marks.h"
 #include "core/phone_take.h"
 #include "core/pose_track.h"
 #include "core/key_picks.h"
@@ -1435,8 +1436,8 @@ class DirectorUi {
   bool PlaceAt(const CameraView& view, float aspect, float u, float v, float guess, float out[3], bool* grounded) const;
   // The height the editor guesses the ground at without the host's word: the nearest actor's feet.
   float GuessedGround(const CameraView& view) const;
-  // The figure of a new actor at `feet`, with its shadow on the ground.
-  void DrawGhost(ImDrawList* list, const CameraView& view, float aspect, const float feet[3], bool waiting);
+  // The figure of a new actor at `feet`, and his ring.
+  void DrawGhost(ImDrawList* list, const CameraView& view, float aspect, const float feet[3], float heading);
   void TakeSoldier(int item_id);
   void RemoveActor(int item_id);
   // What the host has of the actor `item_id` now: null when it has no soldier here.
@@ -1462,8 +1463,9 @@ class DirectorUi {
     float heading = 0;
   };
   PictureStand StandInPicture(const Item& item);
-  // The ground under what lies around the thing `item` at `place`, `reach` metres to each side.
-  GroundThere GroundOf(int item, const float place[3], float reach);
+  // Lays a mark on the ground under it, as far as that is known; `key`: the thing's (MarkGround).
+  // `own`: a line down through it meets the thing itself (MarkGround::Under).
+  GroundThere LayOnGround(int key, GroundMark* mark, bool own = false);
   // How big the film's shown vehicles are, and which of them stand inside another on their marks: made anew when the
   // film changes, not for every pair in every frame.
   struct VehicleGround {
@@ -1474,6 +1476,17 @@ class DirectorUi {
     std::set<int> inside;
   };
   const VehicleGround& GroundsOfVehicles();
+  // The marks on the ground (core/ground_marks.h): laid down by whatever is in the picture between BeginMarks and
+  // DrawMarks, and drawn on the picture under everything that was drawn in between.
+  void BeginMarks(ImDrawList* list);
+  GroundMark* LayMark(int item, GroundMark mark, MarkState state);
+  void DrawMarks(ImDrawList* list);
+  void PutMarkMesh(ImDrawList* list, ImVec2 from);   // mark_mesh_
+  // What does not stand on the ground: the same line around a point of the picture, and a dot with the same shade.
+  void RoundMark(ImDrawList* list, ImVec2 at, float radius, MarkState state, bool red = false);
+  void MarkDot(ImDrawList* list, ImVec2 at, float radius, ImU32 colour);
+  // Somebody who is not there yet, standing at `feet`.
+  void DrawFigure(ImDrawList* list, const CameraView& view, float aspect, const float feet[3]);
   // The name of the thing `item`, its middle and its foot at `over`.
   Rect NameChip(ImDrawList* list, int item, ImVec2 over, const std::string& name);
   // Gives the actor a mark there (one undo step, or part of the gesture's).
@@ -1815,6 +1828,10 @@ class DirectorUi {
   SeenFilm seen_film_;
   std::map<int, double> in_hand_;      // the actors the pointer has or just let go of, and when it had them last
   MarkGround mark_ground_;
+  MarksFrame marks_;
+  MarkMesh mark_mesh_;
+  ImDrawListSplitter marks_split_;     // the marks, and what goes over them
+  int mark_under_ = 0;                 // whose a click would take
   VehicleGround vehicle_ground_;
   struct ChipPlace {
     ImVec2 at, whole;                  // where it belongs, and the whole points nearest to that
@@ -2068,8 +2085,10 @@ class DirectorUi {
   void DrawPropPage();
   bool PropField(const char* id, const char* name, ImU32 colour, float* value, float step, const char* format, ImVec2 min,
                  float width, const char* tip, bool* done);
-  // Boxes at the props, the one carried, and the drags that move and turn them. True when it took the click. `blocked`: the
-  // pointer is somebody else's; they are only drawn.
+  // Marks the ground a prop covers, and how high the lit one hangs over it.
+  void MarkProp(ImDrawList* list, const CameraView& view, const Item& item, const float corners[8][3], bool lit);
+  // The marks of the props, the one carried, and the drags that move and turn them. True when it took the click. `blocked`:
+  // the pointer is somebody else's; they are only drawn.
   bool PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying,
                       bool blocked);
   void MoveProp(int item_id, const float position[3], const char* label, const char* gesture);

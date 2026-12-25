@@ -1,11 +1,13 @@
-// What the marks over the picture share: where everybody is in the picture on the screen, the
-// ground under a mark, and the names.
+// The marks over the picture (core/ground_marks.h): where everybody is in the picture on the screen, the ground under a
+// mark, how they are drawn, and the names.
 
 #include <algorithm>
 #include <cmath>
 #include <string>
 
+#include "core/cast.h"
 #include "ui/director_ui.h"
+#include "ui/ui_parts.h"
 
 namespace gta6d::ui {
 namespace {
@@ -13,6 +15,9 @@ namespace {
 constexpr double kLetGo = 0.3;     // seconds: one the pointer let go of is in the picture where it was put by then
 constexpr float kArrived = 0.02f;  // metres
 constexpr double kSizesAnew = 0.5; // seconds: a vehicle's size is known once the game told it
+
+ImVec2 Min(const Rect& r) { return ImVec2(r.x, r.y); }
+ImVec2 Max(const Rect& r) { return ImVec2(r.right(), r.bottom()); }
 
 }  // namespace
 
@@ -58,15 +63,21 @@ DirectorUi::PictureStand DirectorUi::StandInPicture(const Item& item) {
   return OnItsMark(item) || item.perch != 0 ? mark : stands;
 }
 
-GroundThere DirectorUi::GroundOf(int item, const float place[3], float reach) {
-  return mark_ground_.Under(item, place, reach, [this](const float from[3], const float to[3], float* height, bool* met) {
+GroundThere DirectorUi::LayOnGround(int key, GroundMark* mark, bool own) {
+  const auto ask = [this](const float from[3], const float to[3], float* height, bool* met) {
     constexpr double kFreshMs = 1000;
     float hit[3];
     bool known = false;
     *met = host_->GroundSoon(from, to, kFreshMs, hit, &known);
     if (*met) *height = hit[1];
     return known;
-  });
+  };
+  constexpr float kBeside = 0.05f;   // metres: what the mark goes around does not reach there
+  const GroundThere ground = mark_ground_.Under(key, mark->middle, mark->heading, mark->half[0] + kBeside, mark->half[1] + kBeside, ask, own);
+  mark->middle[1] = ground.height;
+  std::copy(ground.slope, ground.slope + 2, mark->slope);
+  std::copy(ground.bend, ground.bend + 2, mark->bend);
+  return ground;
 }
 
 const DirectorUi::VehicleGround& DirectorUi::GroundsOfVehicles() {
@@ -98,6 +109,94 @@ const DirectorUi::VehicleGround& DirectorUi::GroundsOfVehicles() {
     }
   }
   return vehicle_ground_;
+}
+
+void DirectorUi::BeginMarks(ImDrawList* list) {
+  marks_.marks.clear();
+  mark_under_ = 0;
+  marks_split_.Split(list, 2);
+  marks_split_.SetCurrentChannel(list, 1);
+}
+
+GroundMark* DirectorUi::LayMark(int item, GroundMark mark, MarkState state) {
+  mark.item = item;
+  mark.state = state;
+  marks_.marks.push_back(mark);
+  return &marks_.marks.back();
+}
+
+void DirectorUi::DrawMarks(ImDrawList* list) {
+  marks_split_.SetCurrentChannel(list, 0);
+  if (!marks_.marks.empty()) {
+    marks_.picture[0] = monitor_.x;
+    marks_.picture[1] = monitor_.y;
+    marks_.picture[2] = monitor_.w;
+    marks_.picture[3] = monitor_.h;
+    const ImU32 accent = color::Accent();
+    marks_.accent = (accent >> IM_COL32_R_SHIFT & 255u) << 16 | (accent >> IM_COL32_G_SHIFT & 255u) << 8 | (accent >> IM_COL32_B_SHIFT & 255u);
+    marks_.point = s_;
+    for (GroundMark& mark : marks_.marks) {
+      if (mark.item == mark_under_ && mark.state == MarkState::Quiet) mark.state = MarkState::Hovered;
+    }
+    // The ones that matter most over the others.
+    const auto weight = [](const GroundMark& mark) {
+      return mark.state == MarkState::Picked ? 4 : mark.state == MarkState::Faint ? 0 : mark.red ? 3 : mark.state == MarkState::Hovered ? 2 : 1;
+    };
+    std::stable_sort(marks_.marks.begin(), marks_.marks.end(), [&](const GroundMark& a, const GroundMark& b) { return weight(a) < weight(b); });
+    list->PushClipRect(Min(monitor_), Max(monitor_), true);
+    const MarkCamera camera(marks_.view, monitor_.w, monitor_.h);
+    for (const GroundMark& mark : marks_.marks) {
+      mark_mesh_.Clear();
+      AddMark(camera, mark, LookOfMark(mark, marks_.accent, marks_.point), &mark_mesh_);
+      PutMarkMesh(list, Min(monitor_));
+    }
+    list->PopClipRect();
+  }
+  marks_split_.Merge(list);
+}
+
+void DirectorUi::PutMarkMesh(ImDrawList* list, ImVec2 from) {
+  if (mark_mesh_.indices.empty()) return;
+  list->PrimReserve(static_cast<int>(mark_mesh_.indices.size()), static_cast<int>(mark_mesh_.vertices.size()));
+  const uint32_t first = list->_VtxCurrentIdx;
+  for (const uint32_t index : mark_mesh_.indices) list->PrimWriteIdx(static_cast<ImDrawIdx>(first + index));
+  const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+  for (const MarkVertex& vertex : mark_mesh_.vertices) list->PrimWriteVtx(ImVec2(from.x + vertex.x, from.y + vertex.y), white, vertex.rgba);
+}
+
+void DirectorUi::RoundMark(ImDrawList* list, ImVec2 at, float radius, MarkState state, bool red) {
+  static constexpr float kNowhere[3] = {0, 0, 0};
+  GroundMark ring = RingMark(kNowhere, kActorRing, 0);
+  ring.state = state;
+  ring.red = red;
+  const ImU32 accent = color::Accent();
+  const uint32_t rgb = (accent >> IM_COL32_R_SHIFT & 255u) << 16 | (accent >> IM_COL32_G_SHIFT & 255u) << 8 | (accent >> IM_COL32_B_SHIFT & 255u);
+  mark_mesh_.Clear();
+  AddRoundMark(at.x, at.y, radius, LookOfMark(ring, rgb, s_), &mark_mesh_);
+  PutMarkMesh(list, ImVec2(0, 0));
+}
+
+void DirectorUi::MarkDot(ImDrawList* list, ImVec2 at, float radius, ImU32 colour) {
+  for (const float more : {3.0f, 2.0f, 1.0f}) list->AddCircleFilled(at, radius + more * s_, IM_COL32(0, 0, 0, 34), 20);
+  list->AddCircleFilled(at, radius, colour, 20);
+}
+
+void DirectorUi::DrawFigure(ImDrawList* list, const CameraView& view, float aspect, const float feet[3]) {
+  Figure figure;
+  if (!FigureInPicture(view, aspect, feet, &figure) || figure.body.size() < 6) return;
+  std::vector<ImVec2> body;
+  body.reserve(figure.body.size() / 2);
+  const auto point = [&](float u, float v) { return ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h); };
+  for (size_t i = 0; i + 1 < figure.body.size(); i += 2) body.push_back(point(figure.body[i], figure.body[i + 1]));
+  const ImVec2 head = point(figure.head[0], figure.head[1]);
+  const float radius = std::max(2.0f * s_, figure.head_radius * monitor_.h);
+  // A soft edge under an even line, as the marks have.
+  static constexpr float kLines[][2] = {{7.0f, 14}, {4.0f, 26}, {1.6f, 200}};
+  for (const auto& line : kLines) {
+    const ImU32 colour = WithAlpha(color::Accent(), static_cast<uint32_t>(line[1]));
+    list->AddPolyline(body.data(), static_cast<int>(body.size()), colour, ImDrawFlags_Closed, line[0] * s_);
+    list->AddCircle(head, radius, colour, 32, line[0] * s_);
+  }
 }
 
 Rect DirectorUi::NameChip(ImDrawList* list, int item, ImVec2 over, const std::string& name) {

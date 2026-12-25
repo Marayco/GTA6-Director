@@ -270,8 +270,7 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
         const float r = px(end ? 5.0f : 3.5f) + (chosen ? px(1.5f) : 0.0f);
         boxes_["walk-point:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(p)] =
             Rect{here.x - r, here.y - r, 2 * r, 2 * r};
-        list->AddCircleFilled(here, r + px(1.5f), IM_COL32(0, 0, 0, 140), 16);
-        list->AddCircleFilled(here, r, chosen ? IM_COL32(255, 255, 255, 255) : line, 16);
+        MarkDot(list, here, r, chosen ? IM_COL32(255, 255, 255, 255) : line);
       }
     }
     if (mode == PathOverlayMode::Transparent && !selected) FadePathVertices(list, first_vertex);
@@ -387,7 +386,7 @@ bool DirectorUi::WalkInput(ImDrawList* list, const CameraView& view, float aspec
           const ImVec2 a(monitor_.x + fu * monitor_.w, monitor_.y + fv * monitor_.h);
           const ImVec2 b(monitor_.x + tu * monitor_.w, monitor_.y + tv * monitor_.h);
           list->AddLine(a, b, WithAlpha(color::Accent(), 110), px(1.5f));
-          list->AddCircle(b, px(5), color::Accent(), 16, px(1.5f));
+          RoundMark(list, b, px(5), MarkState::Picked);
         }
       }
     }

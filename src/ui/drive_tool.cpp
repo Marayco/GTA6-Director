@@ -572,21 +572,13 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
           const float ground[3] = {point[0], shadow_height(item, point), point[2]};
           ImVec2 foot;
           if (at(ground, &foot)) {
-            list->AddLine(here, foot, IM_COL32(0, 0, 0, 110), px(3.0f));
             list->AddLine(here, foot, WithAlpha(tint, 150), px(1.25f));
-            // Its shadow: a dark disc lying on the ground.
-            constexpr int kSegments = 20;
-            float ring[kSegments * 2];
-            if (RingInPicture(view, aspect, ground, 0.6f, kSegments, ring)) {
-              ImVec2 disc[kSegments];
-              for (int i = 0; i < kSegments; ++i) disc[i] = ImVec2(monitor_.x + ring[i * 2] * monitor_.w, monitor_.y + ring[i * 2 + 1] * monitor_.h);
-              list->AddConvexPolyFilled(disc, kSegments, IM_COL32(0, 0, 0, 120));
-            }
+            // Where it is over the ground.
+            LayMark(0, RingMark(ground, 0.3f, 0), picked ? MarkState::Picked : selected ? MarkState::Quiet : MarkState::Faint)->arrow = false;
             note("drive-shadow:" + std::to_string(item.id) + ":" + std::to_string(d) + ":" + std::to_string(p), foot, px(4));
           }
         }
-        list->AddCircleFilled(here, r + px(1.5f), IM_COL32(0, 0, 0, 140), 16);
-        list->AddCircleFilled(here, r, chosen ? IM_COL32(255, 255, 255, 255) : line, 16);
+        MarkDot(list, here, r, chosen ? IM_COL32(255, 255, 255, 255) : line);
         note("drive-point:" + std::to_string(item.id) + ":" + std::to_string(d) + ":" + std::to_string(p), here, r);
       }
     }
@@ -595,11 +587,10 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
       ImVec2 mark;
       if (at(held, &mark)) {
         const float r = px(9);
-        list->AddCircle(mark, r + px(1), IM_COL32(0, 0, 0, 140), 24, px(4));
-        list->AddCircle(mark, r, color::kRecord, 24, px(2));
-        const float c = r * 0.55f;
-        list->AddLine(ImVec2(mark.x - c, mark.y - c), ImVec2(mark.x + c, mark.y + c), color::kRecord, px(2));
-        list->AddLine(ImVec2(mark.x - c, mark.y + c), ImVec2(mark.x + c, mark.y - c), color::kRecord, px(2));
+        RoundMark(list, mark, r, MarkState::Hovered, true);
+        const float c = r * 0.45f, thin = 1.6f * s_;
+        list->AddLine(ImVec2(mark.x - c, mark.y - c), ImVec2(mark.x + c, mark.y + c), color::kRecord, thin);
+        list->AddLine(ImVec2(mark.x - c, mark.y + c), ImVec2(mark.x + c, mark.y - c), color::kRecord, thin);
         note("clash:" + std::to_string(item.id), mark, r);
       }
     }
@@ -749,14 +740,14 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
           const ImVec2 a(monitor_.x + fu * monitor_.w, monitor_.y + fv * monitor_.h);
           const ImVec2 b(monitor_.x + tu * monitor_.w, monitor_.y + tv * monitor_.h);
           list->AddLine(a, b, WithAlpha(color::Accent(), 110), px(1.5f));
-          list->AddCircle(b, px(5), color::Accent(), 16, px(1.5f));
+          RoundMark(list, b, px(5), MarkState::Picked);
           // A flight's: on its stalk over the ground the pointer is on.
           const float foot[3] = {place[0], ground, place[2]};
           float gu = 0, gv = 0;
           if (air && PictureOf(view, aspect, foot, &gu, &gv)) {
             const ImVec2 g(monitor_.x + gu * monitor_.w, monitor_.y + gv * monitor_.h);
             list->AddLine(b, g, WithAlpha(color::Accent(), 90), px(1.25f));
-            list->AddCircleFilled(g, px(3), IM_COL32(0, 0, 0, 110), 12);
+            MarkDot(list, g, px(2), color::Accent());
           }
         }
       }

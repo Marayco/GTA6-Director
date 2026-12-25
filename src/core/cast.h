@@ -69,11 +69,6 @@ constexpr float kFloorDepth = 60.0f;   // and this far under it
 // `direction`, a unit vector. The game's ray cast follows it to what the pointer is on.
 void RayThrough(const CameraView& view, float aspect, float u, float v, float origin[3], float direction[3]);
 
-// A circle lying level around `centre`, `radius` metres, as `count` points of the picture ((u, v)
-// pairs in `uv`, 2 * count floats): the ring under an actor, as the camera sees it, roll and all.
-// False when a point of it is not in front of the camera.
-bool RingInPicture(const CameraView& view, float aspect, const float centre[3], float radius, int count, float* uv);
-
 // The outline of a soldier standing at `feet`, flat towards the camera: where a new actor will be.
 struct Figure {
   std::vector<float> body;      // (u, v) pairs, a closed outline from his feet to his shoulders

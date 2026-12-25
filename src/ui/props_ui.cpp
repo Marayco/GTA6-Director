@@ -1,5 +1,5 @@
 // The scene's props in the editor (core/scene_props.h, plugin/scene_props.h): the picker beside the outliner, the
-// outliner's list, the Prop page, and the boxes in the picture that a prop is moved and turned by.
+// outliner's list, the Prop page, and the marks in the picture that a prop is moved and turned by.
 
 #include <algorithm>
 #include <cmath>
@@ -881,6 +881,40 @@ void DirectorUi::DrawPropPage() {
 
 // --- the picture ---------------------------------------------------------------------------------------
 
+void DirectorUi::MarkProp(ImDrawList* list, const CameraView& view, const Item& item, const float corners[8][3], bool lit) {
+  constexpr float kLong = 1.2f, kHangs = 0.15f;   // metres
+  // The ground it covers in its own axes, however it is tipped, under its lowest corner.
+  const float h = item.heading * kPi / 180.0f, s = std::sin(h), c = std::cos(h);
+  float low[2] = {1e9f, 1e9f}, high[2] = {-1e9f, -1e9f}, foot = 1e9f;
+  for (int i = 0; i < 8; ++i) {
+    const float x = corners[i][0] - item.position[0], z = corners[i][2] - item.position[2];
+    const float at[2] = {c * x - s * z, -s * x - c * z};
+    for (int k = 0; k < 2; ++k) {
+      low[k] = std::min(low[k], at[k]);
+      high[k] = std::max(high[k], at[k]);
+    }
+    foot = std::min(foot, corners[i][1]);
+  }
+  const float x = (low[0] + high[0]) / 2, y = (low[1] + high[1]) / 2, wide = high[0] - low[0], deep = high[1] - low[1];
+  const float middle[3] = {item.position[0] + c * x - s * y, foot, item.position[2] - s * x - c * y};
+  GroundMark* mark = LayMark(item.id, BoxMark(middle, wide, deep, h), lit ? MarkState::Picked : MarkState::Quiet);
+  mark->open = std::max(wide, deep) > kLong;
+  mark->arrow = lit;
+  const GroundThere ground = LayOnGround(item.id, mark, true);
+  if (!lit || !ground.known || ground.found) return;
+  // In the air: a thin line down to where it is over the ground. Looked for from under it.
+  constexpr float kUnderFoot = 0.65f;
+  const float below[3] = {middle[0], foot - kUnderFoot, middle[2]};
+  GroundMark spot = RingMark(below, std::clamp(std::min(wide, deep) * 0.3f, 0.06f, 0.3f), h);
+  spot.arrow = false;
+  if (!LayOnGround(-item.id, &spot).found || foot - spot.middle[1] < kHangs) return;
+  LayMark(0, spot, MarkState::Hovered);
+  float uv[4];
+  if (!PictureSegment(view, monitor_.w / monitor_.h, middle, spot.middle, uv)) return;
+  list->AddLine(ImVec2(monitor_.x + uv[0] * monitor_.w, monitor_.y + uv[1] * monitor_.h),
+                ImVec2(monitor_.x + uv[2] * monitor_.w, monitor_.y + uv[3] * monitor_.h), WithAlpha(color::Accent(), 130), 1.25f * s_);
+}
+
 bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered,
                                 bool flying, bool blocked) {
   // One that an undo took out of the film is no longer carried, dragged or turned.
@@ -901,24 +935,6 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     *out = ImVec2(monitor_.x + pu * monitor_.w, monitor_.y + pv * monitor_.h);
     return true;
   };
-  // In short pieces: an edge partly behind the camera is drawn where it can be.
-  const auto edge = [&](const float a[3], const float b[3], ImU32 colour, float width, float dark) {
-    constexpr int kPieces = 8;
-    ImVec2 last;
-    bool had = false;
-    for (int i = 0; i <= kPieces; ++i) {
-      const float t = static_cast<float>(i) / kPieces;
-      const float p[3] = {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
-      ImVec2 now;
-      const bool seen = at(p, &now);
-      if (seen && had) {
-        if (dark > 0) list->AddLine(last, now, IM_COL32(0, 0, 0, 110), dark);
-        list->AddLine(last, now, colour, width);
-      }
-      last = now;
-      had = seen;
-    }
-  };
   float origin[3], direction[3];
   RayThrough(view, aspect, u, v, origin, direction);
   const bool on_page = page_ == Page::Prop && panels_.right;
@@ -931,14 +947,7 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     float corners[8][3];
     PropCorners(box, item.position, item.heading, item.tilt, corners);
     const bool lit = item.id == shown || item.id == props_.placing || item.id == props_.dragged;
-    const ImU32 colour = lit ? color::Accent() : WithAlpha(Tape(item.tape), 150);
-    for (int i = 0; i < 4; ++i) {
-      const int next = (i + 1) % 4;
-      edge(corners[i], corners[next], colour, px(lit ? 1.75f : 1.0f), lit ? px(3.5f) : 0);
-      if (!lit) continue;
-      edge(corners[i + 4], corners[next + 4], WithAlpha(colour, 150), px(1.0f), 0);
-      edge(corners[i], corners[i + 4], WithAlpha(colour, 150), px(1.0f), 0);
-    }
+    MarkProp(list, view, item, corners, lit);
     float middle[3] = {}, top[3] = {};
     for (int axis = 0; axis < 3; ++axis) {
       for (int i = 0; i < 4; ++i) {
@@ -950,14 +959,6 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
       boxes_["prop:" + std::to_string(item.id)] = Rect{point.x - px(3), point.y - px(3), px(6), px(6)};
     }
     if (lit) {
-      // A tick the way it faces, and its name over it.
-      const float h = item.heading * kPi / 180.0f;
-      const float out = std::clamp(LongestSide(box) * 0.3f, 0.15f, 1.5f);
-      const float front = (box.high[1] - box.low[1]) * 0.5f;
-      const float foot[3] = {(corners[0][0] + corners[2][0]) / 2, item.position[1], (corners[0][2] + corners[2][2]) / 2};
-      const float from[3] = {foot[0] - std::sin(h) * front, foot[1], foot[2] - std::cos(h) * front};
-      const float to[3] = {from[0] - std::sin(h) * out, from[1], from[2] - std::cos(h) * out};
-      edge(from, to, colour, px(1.75f), px(3.5f));
       if (ImVec2 point; at(top, &point)) NameChip(list, item.id, ImVec2(point.x, point.y - px(8)), item.name);
     }
     if (!hovered || flying || item.id == props_.placing || (!on_page && LongestSide(box) > kLarge)) continue;
@@ -969,6 +970,8 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
       under_along = along;
     }
   }
+
+  if (under && !blocked && !props_.placing && !props_.following && mark_under_ == 0) mark_under_ = under;
 
   const auto chip = [&](const std::string& text) {
     const float width = TextWidth(fonts_.caption, text) + px(14);
