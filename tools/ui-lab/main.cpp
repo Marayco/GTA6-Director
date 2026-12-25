@@ -2410,6 +2410,35 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     if (rig != CameraRig::Own) SetCameraRig(doc, camera, rig, first, source);
   }
   if (state.rfind("camera-", 0) == 0) editor->ShowPage(ui::DirectorUi::Page::Camera);
+  // "camera-move", "camera-move-orbit" and so on: the window of the ready-made moves, about Actor 1 in the picture;
+  // "camera-move-follow": who walks meanwhile; "camera-move-alone": without anybody.
+  if (state.rfind("camera-move", 0) == 0) {
+    host->view_.position[0] = 6.0f;
+    host->view_.position[1] = 1.6f;
+    host->view_.position[2] = -6.0f;
+    host->view_.yaw = 0;
+    host->view_.pitch = -0.05f;
+    host->view_.roll = 0;
+    for (const Item& item : doc->shot().items) {
+      if (item.kind != ItemKind::Actor || !item.marked) continue;
+      if (state == "camera-move-alone") {
+        doc->EditItem(item.id, "Hide actor")->hidden = true;
+      } else if (state == "camera-move-follow") {
+        Walk walk;
+        walk.start = 150;
+        walk.points = {{9.0f, 0.0f, -13.0f}, {14.0f, 0.0f, -14.0f}};
+        doc->EditItem(item.id, "Add walk")->walks.push_back(walk);
+      }
+      break;
+    }
+    doc->EndGesture();
+    doc->SetPlayhead(150);
+    editor->RunAction(state == "camera-move-orbit" || state == "camera-move-alone" ? "move-orbit"
+                      : state == "camera-move-dolly-zoom"                          ? "move-dolly-zoom"
+                      : state == "camera-move-follow"                              ? "move-slide"
+                      : state == "camera-move-roll"                                ? "move-roll"
+                                                                                   : "move-push");
+  }
   // "lights": two of the stand-in's lights in the film, the first keyed off and on again, the Light page
   // on it with the playhead where it is off. "light-picking": the Lights' + clicked, the level's lights
   // shown in the picture to pick from.
@@ -3053,6 +3082,17 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Keys);
     if (state == "settings-capture") editor->CaptureKey("pause", 0);
   }
+  // "settings-flight": how the camera flies, no controller there; "-pad": with one; "-drone": in the other layout.
+  if (state.rfind("settings-flight", 0) == 0) {
+    host->pad_.connected = state != "settings-flight";
+    if (state == "settings-flight-drone") {
+      Settings settings = host->GetSettings();
+      settings.flight.pad.layout = PadLayout::Drone;
+      std::string ignored;
+      host->SetSettings(settings, &ignored);
+    }
+    editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Flight);
+  }
   if (state == "settings-editor") editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Editor);
   if (state == "save-as") editor->RunAction("save-film-as");   // its Save button is in the accent
   // The camera's label switched off from the View menu before the editor's first frame, as an
@@ -3082,17 +3122,6 @@ void ApplyLater(const std::string& state, ui::DirectorUi* editor) {
 bool OpenLate(const std::string& state, LabHost* host, ui::DirectorUi* editor) {
   if (state == "look-dof-opening") {
     editor->OpenSettings(ui::Knob::LookDof);
-  // "settings-flight": how the camera flies, no controller there; "-pad": with one; "-drone": in the other layout.
-  if (state.rfind("settings-flight", 0) == 0) {
-    host->pad_.connected = state != "settings-flight";
-    if (state == "settings-flight-drone") {
-      Settings settings = host->GetSettings();
-      settings.flight.pad.layout = PadLayout::Drone;
-      std::string ignored;
-      host->SetSettings(settings, &ignored);
-    }
-    editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Flight);
-  }
   } else if (state == "browser-opening") {
     editor->OpenBrowser("3P/Traversal", host->ClipEndingIn("A_3P_Vault_High_01"));
   } else if (state == "settings-opening") {
@@ -3199,7 +3228,9 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        browser-shelf browser-poses\n"
                  "        look-dof-opening browser-opening settings-opening\n"
-                 "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n");
+                 "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
+                 "        camera-move camera-move-orbit camera-move-dolly-zoom camera-move-roll camera-move-follow\n"
+                 "        camera-move-alone settings-flight settings-flight-pad settings-flight-drone shortcuts-pad pad\n");
     return 2;
   }
   const bool offscreen = !options.shot.empty();
@@ -3714,6 +3745,29 @@ int wmain(int argc, wchar_t** argv) {
                       "\"queue_open\":%s,\"sheet\":{%s},",
                       flag(editor.panels().clean), flag(editor.shortcuts_open()), flag(editor.settings_window_open()),
                       flag(editor.export_open()), flag(editor.still_open()), flag(editor.queue_open()), sheet.c_str());
+          // The cameras' keys as they are, the ready-made move's window and how the camera flies.
+          std::string paths;
+          for (const Item& one : document.shot().items) {
+            if (one.kind != ItemKind::Camera) continue;
+            paths += std::string(paths.empty() ? "" : ",") + "{\"id\":" + std::to_string(one.id) + ",\"name\":\"" +
+                       protocol::Escape(one.name) + "\",\"keys\":[";
+            for (size_t k = 0; k < one.keys.size() && k < one.views.size(); ++k) {
+              const CameraView& v = one.views[k];
+              char text[200];
+              std::snprintf(text, sizeof(text), "%s[%d,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.3f]", k ? "," : "", one.keys[k],
+                            v.position[0], v.position[1], v.position[2], v.yaw, v.pitch, v.roll, v.fov);
+              paths += text;
+            }
+            paths += "]}";
+          }
+          const FlightSettings& flight = kept.flight;
+          std::printf("\"paths\":[%s],\"move_open\":%s,\"move_camera\":%d,\"jumped\":\"%s\","
+                      "\"flight\":{\"mouse\":%.2f,\"invert_mouse\":%s,\"gentle\":%s,\"pad\":%s,\"drone\":%s,\"dead_zone\":%.2f,"
+                      "\"response\":%.2f,\"look_speed\":%.0f,\"invert_look\":%s},",
+                      paths.c_str(), flag(editor.move_panel_open()), editor.move_panel_camera(), host.jumped_.c_str(),
+                      flight.mouse, flag(flight.invert_mouse), flag(flight.gentle), flag(flight.pad.on),
+                      flag(flight.pad.layout == PadLayout::Drone), flight.pad.dead_zone, flight.pad.response,
+                      flight.pad.look_speed, flag(flight.pad.invert_look));
           std::printf("\"drive_tool\":%d,\"drive_picked\":[%d,%d],%s,", editor.DriveToolItem(), picked_drive_item, picked_drive,
                       host.DriveNotesJson().c_str());
           std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"

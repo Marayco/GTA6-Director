@@ -35,6 +35,7 @@
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
 #include "core/path_preview.h"
+#include "core/camera_moves.h"
 #include "core/camera_rig.h"
 #include "core/clip_fit.h"
 #include "core/drive_plan.h"
@@ -435,7 +436,6 @@ struct StillNow {
   std::string note;           // the outcome, as a sentence
   std::string path;           // the file the last one went to, when it was saved
 };
-struct AnimListing {
 // The controller, for the settings, the hints and F1 (Host::Pad).
 struct PadNow {
   bool can = false;           // this host flies the camera with one at all
@@ -443,6 +443,7 @@ struct PadNow {
   bool other = false;         // one is there that Windows does not offer as an Xbox controller: it does not fly
   std::string problem;        // why it cannot, as a sentence; empty when it can
 };
+struct AnimListing {
   bool can_read = false;      // the host can find the level's clips at all
   bool reading = false;       // it is finding them now
   float progress = 0;         // 0..1 while reading
@@ -905,9 +906,9 @@ class Host {
   virtual uint64_t SettingsRevision() const { return 0; }   // changes whenever GetSettings would
   // False, with a reason, when they could not be kept for the next time; they are used anyway.
   virtual bool SetSettings(const Settings& settings, std::string* error) { return true; }
-  // While Settings waits for a new key, polled every frame: the key pressed since the last
   // The controller that flies the free camera (core/gamepad.h).
   virtual PadNow Pad() const { return {}; }
+  // While Settings waits for a new key, polled every frame: the key pressed since the last
   // call, with the modifiers held then (core/chord_reader.h). False while there is none.
   virtual bool PressedChord(Chord* chord) { return false; }
 };
@@ -1026,6 +1027,10 @@ class DirectorUi {
   bool export_open() const { return export_open_; }
   bool queue_open() const { return queue_open_; }
   bool still_open() const { return still_open_; }
+  // camera_moves_ui.cpp: the window that makes a ready-made camera move of a kind (ReadyMoveKind; -1: the last one).
+  void OpenMovePanel(int kind);
+  bool move_panel_open() const { return move_panel_.open; }
+  int move_panel_camera() const { return move_panel_.camera; }   // the camera its move is in; 0 while there is none
   // How far, in pixels, what each window of its own drew the last time it was drawn reached past
   // its content's left, right or bottom edge (0: nothing did), by the window's id without "##"
   // (regression, 2026-12-08: the export window's rows under the first fell off its left edge).
@@ -1513,7 +1518,42 @@ class DirectorUi {
   bool camera_monitor_ = false;
   bool focus_monitor_ = false;
   void DrawCameraMonitor();
-  void CameraMove(bool orbit, int subject);
+  // camera_moves_ui.cpp: two metres in or out along the lens on a camera of its own, at once.
+  void QuickMove(bool out);
+  // And the window of the ready-made moves. The move is in the film while the window is open (`step`).
+  struct MovePanel {
+    bool open = false;
+    bool focus = false;
+    bool asked = false;        // OpenMovePanel: it opens in the next frame, with `asked_kind`
+    int asked_kind = -1;
+    ReadyMove move;
+    float amounts[kReadyMoveKinds] = {};   // the last amount chosen of each kind; 0: its usual one
+    float seconds = 3.0f;      // the last length chosen
+    int subject = 0;           // the actor or vehicle it is about; 0 none
+    bool moves = false;        // who moves meanwhile
+    std::vector<DropdownOption> subjects;   // those that have a place in the film at `first`, as of the film's
+    uint64_t subjects_of = 0;               // revision
+    int first = 0, length = 0; // frames
+    int offered = 0, into = 0; // the camera in use, when it takes the keys; and whether it is to
+    CameraView start;          // the view the move begins on
+    // The film: whose document, its newest step before the window opened, the move's own step (0: no move can be
+    // made), and the camera it is in.
+    uint64_t document = 0, before = 0, step = 0;
+    int camera = 0;
+    float made = 0;
+    std::string error;         // why there is no move
+    int playhead = 0;          // the view before: the playhead, whether it was the film's camera's, and for what
+    bool through = false, for_player_view = false;
+  };
+  MovePanel move_panel_;
+  void StartMovePanel(int kind);
+  void ChooseMoveKind(ReadyMoveKind kind);
+  void ShowMove();
+  void TakeMoveOut();
+  void PutMoveViewBack();
+  void EndMovePanel(bool apply);
+  void FollowMovePanel();
+  void DrawMovePanel();
   void ExportMotion(bool blender);
   char look_filter_[80] = {};
   void DrawMultiView();
@@ -1915,6 +1955,10 @@ class DirectorUi {
   void DrawSettingsWindow();
   void DrawKeysPage(const Rect& area);
   void DrawEditorPage(const Rect& area);
+  void DrawFlightPage(const Rect& area);   // flight_page.cpp
+  bool PadFlies() const;                   // a controller is there and flies the camera
+  bool flight_held_ = false;               // one of its sliders is being dragged: what it has so far
+  FlightSettings flight_live_;
   // One binding's row on the Keys page: its title and its two keys, each a button. True when
   // one of its keys was clicked.
   bool DrawKeyRow(const KeyBinding& binding, float width);
@@ -1955,10 +1999,6 @@ class DirectorUi {
   void DrawAnimations();   // the Actor page's part: how many clips, and the way to the browser
   void DrawProperties();
   void DrawTimeline();
-  void DrawFlightPage(const Rect& area);   // flight_page.cpp
-  bool PadFlies() const;                   // a controller is there and flies the camera
-  bool flight_held_ = false;               // one of its sliders is being dragged: what it has so far
-  FlightSettings flight_live_;
   // graph_ui.cpp: the stretch of the film the timeline shows, and its graph of the curves between the keys.
   bool TimeZoomed() const { return time_to_ > time_from_; }
   void ShowTime(double from, double to);             // frames; the whole film when it is that wide
@@ -2018,6 +2058,9 @@ class DirectorUi {
   // popup menu on click so long or variable-length item lists (Aim at, Auto-focus) never clip.
   bool DropdownField(const char* id, const char* label, const std::vector<DropdownOption>& options, int current,
                      const std::string& tip, int* out_value);
+  // camera_moves_ui.cpp: a number in a well, dragged sideways or typed.
+  bool NumberField(const char* label, const char* id, float* value, float a_pixel, float least, float most,
+                   const char* format, const std::string& tip);
   void PushWellField();   // a drag field over a well drawn first (Mark, Facing)
   void PopWellField();
   // settings_window.cpp: the accent (core/accent.h). A swatch for each colour offered, set in one

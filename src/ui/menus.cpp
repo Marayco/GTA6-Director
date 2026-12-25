@@ -158,16 +158,12 @@ void DirectorUi::DrawMenu(int menu) {
       ImGui::Separator();
       MenuAction("add-camera");
       if (BeginMenuRow("Create camera move")) {
-        MenuAction("dolly-in");
-        MenuAction("dolly-out");
-        ImGui::Separator();
-        int subject = 0;
-        for (const auto& item : doc_->shot().items) {
-          if (item.hidden || (item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle)) continue;
-          const std::string title = "Orbit " + item.name + "##" + std::to_string(item.id);
-          if (ImGui::MenuItem(title.c_str())) subject = item.id;
-        }
-        if (subject) CameraMove(true, subject);
+        MenuAction("move-push", "Push in or pull out...");
+        MenuAction("move-slide", "Slide...");
+        MenuAction("move-crane", "Crane...");
+        MenuAction("move-orbit", "Orbit...");
+        MenuAction("move-dolly-zoom", "Dolly zoom...");
+        MenuAction("move-roll", "Roll...");
         ImGui::EndMenu();
       }
       MenuAction("remove-camera");
@@ -291,11 +287,11 @@ void DirectorUi::DrawMenu(int menu) {
         if (has_canvas) MenuAction("canvas", "Blank canvas", host_->Get(Knob::WorldCanvas) > 0.5f, true);
         if (has_interface) MenuAction("interface", "The game's interface", host_->Get(Knob::WorldInterface) > 0.5f, true);
       }
-      MenuAction("settings-flight", "Flying...");
       break;
     }
     case 5: {   // Settings
       MenuAction("settings-keys", "Keys...");
+      MenuAction("settings-flight", "Flying...");
       MenuAction("settings", "Settings...");
       break;
     }

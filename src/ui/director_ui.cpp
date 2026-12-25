@@ -642,8 +642,24 @@ void DirectorUi::BuildActions() {
       through_for_player_view_ = false;
     }
   });
-  add("dolly-in", "Dolly in from this view", "Camera", ImGuiKey_None, 0, false, [this] { CameraMove(false, 0); });
-  add("dolly-out", "Dolly out from this view", "Camera", ImGuiKey_None, 0, false, [this] { CameraMove(false, -1); });
+  add("dolly-in", "Dolly in from this view", "Camera", ImGuiKey_None, 0, false, [this] { QuickMove(false); });
+  add("dolly-out", "Dolly out from this view", "Camera", ImGuiKey_None, 0, false, [this] { QuickMove(true); });
+  // The ready-made moves, each opening the window it is chosen in (camera_moves_ui.cpp).
+  static constexpr struct {
+    const char* id;
+    const char* title;
+    ReadyMoveKind kind;
+  } kMoves[] = {
+      {"move-push", "Camera move: push in or pull out", ReadyMoveKind::Push},
+      {"move-slide", "Camera move: slide", ReadyMoveKind::Slide},
+      {"move-crane", "Camera move: crane", ReadyMoveKind::Crane},
+      {"move-orbit", "Camera move: orbit", ReadyMoveKind::Orbit},
+      {"move-dolly-zoom", "Camera move: dolly zoom", ReadyMoveKind::DollyZoom},
+      {"move-roll", "Camera move: roll", ReadyMoveKind::Roll}};
+  for (const auto& move : kMoves) {
+    add(move.id, move.title, "Camera", ImGuiKey_None, 0, false,
+        [this, kind = move.kind] { OpenMovePanel(static_cast<int>(kind)); });
+  }
   add("camera-monitor", "Pop out the camera monitor", "View", ImGuiKey_None, 0, false, [this] {
     camera_monitor_ = !camera_monitor_;
     focus_monitor_ = camera_monitor_;
@@ -693,6 +709,8 @@ void DirectorUi::BuildActions() {
   });
   add("settings", "Settings", "Settings", ImGuiKey_Comma, 1, false, [this] { OpenSettingsWindow(SettingsPage::Editor); });
   add("settings-keys", "Keys", "Settings", ImGuiKey_None, 0, false, [this] { OpenSettingsWindow(SettingsPage::Keys); });
+  add("settings-flight", "Flying: speed, mouse and controller", "Settings", ImGuiKey_None, 0, false,
+      [this] { OpenSettingsWindow(SettingsPage::Flight); });
 
   add("minimise", "Minimise the game's window", "Window", ImGuiKey_None, 0, false, [this] {
     if (!host_->HasWindow()) {
@@ -709,8 +727,6 @@ void DirectorUi::BuildActions() {
     host_->Window(WindowAct::FullScreen);
   });
   add("close-game", "Close the game", "Window", ImGuiKey_None, 0, false, [this] {
-  add("settings-flight", "Flying: speed, mouse and controller", "Settings", ImGuiKey_None, 0, false,
-      [this] { OpenSettingsWindow(SettingsPage::Flight); });
     if (!host_->HasWindow()) {
       Notify("There is no game to close here.");
       return;
@@ -894,63 +910,6 @@ int DirectorUi::KeyState() const {
   CameraView now;
   if (host_->KeyView(&now) && !SameView(now, *key)) return 2;
   return 3;
-}
-
-// Bake a move to editable keys on its own camera. The original lens is untouched.
-void DirectorUi::CameraMove(bool orbit, int subject) {
-  CameraView start;
-  if (!host_->KeyView(&start)) { Notify("Turn on the free camera first."); return; }
-  const Shot& shot = doc_->shot();
-  const int fps = std::max(1, doc_->film().fps);
-  const int first = shot.capture_in >= 0 ? shot.capture_in : doc_->playhead();
-  const int last = shot.capture_out >= 0 ? shot.capture_out : std::min(shot.length-1, first + fps * (orbit ? 4 : 2));
-  // Without a range the move has what is left of the film: less than half a second of it is a jump, not a move.
-  const int least = shot.capture_out >= 0 ? 1 : std::max(1, fps / 2);
-  if (last - first < least) {
-    Notify("There is no room for the move here: put the playhead earlier, or make the film longer.", 2);
-    return;
-  }
-  Item move;
-  move.name = orbit ? "Orbit" : (subject < 0 ? "Dolly out" : "Dolly in");
-  move.kind = ItemKind::Camera;
-  const int steps = orbit ? std::min(16, last-first) : 1;
-  PlanSource source = host_->CameraRigSource();
-  source.fps = fps;
-  const auto plan = PlanOf(shot, subject, source);
-  const SubjectAt anchor = plan ? plan(first) : SubjectAt{};
-  if (orbit && !anchor.known) { Notify("Place this subject in the scene first."); return; }
-  const float dx = start.position[0] - anchor.place.position[0];
-  const float dz = start.position[2] - anchor.place.position[2];
-  const float radius = std::hypot(dx,dz);
-  if (orbit && radius < .25f) { Notify("Move the camera farther from the subject."); return; }
-  float matrix[16] = {};
-  WriteFlyMatrix(PoseOf(start), matrix);
-  for (int i = 0; i <= steps; ++i) {
-    const int frame = first + (last-first)*i/steps;
-    const float t = static_cast<float>(frame-first)/(last-first);
-    CameraView key = start;
-    if (orbit) {
-      const auto at = plan(frame);
-      if (!at.known) { Notify("Subject unavailable during this move."); return; }
-      key.yaw = std::atan2(dx,dz) + t * 1.57079633f;
-      key.position[0] = at.place.position[0] + radius * std::sin(key.yaw);
-      key.position[2] = at.place.position[2] + radius * std::cos(key.yaw);
-      key.position[1] += at.place.position[1] - anchor.place.position[1];
-      key.pitch = std::atan2(at.place.position[1] + 1.1f - key.position[1], radius);
-      key.ease = KeyEase::Smooth;
-    } else {
-      for (int j = 0; j < 3; ++j) key.position[j] += (subject < 0 ? 2.f : -2.f) * t * matrix[8+j];
-      key.ease = KeyEase::Ease;
-    }
-    move.keys.push_back(frame);
-    move.views.push_back(key);
-  }
-  StopPlayback();
-  doc_->AddCopy(std::move(move), "Add camera move");
-  doc_->SetPlayhead(first);
-  doc_->SetLookingThrough(true);
-  through_for_player_view_ = false;
-  Notify("New camera ready. F3 previews the move.");
 }
 
 void DirectorUi::KeyCamera() {
@@ -2299,6 +2258,8 @@ void DirectorUi::HandleShortcuts() {
     } else if (export_open_ || still_open_ || queue_open_) {
       // While one of its fields has the keyboard, Esc only lets go of it.
       if (!io.WantTextInput) export_open_ = still_open_ = queue_open_ = false;
+    } else if (move_panel_.open) {
+      if (!io.WantTextInput) EndMovePanel(false);   // camera_moves_ui.cpp: the move is taken out again
     } else if (panels_.clean) {
       ShowOnlyPicture(false);   // before the windows that are away with the panels
     } else if (keep_pose_open_) {
@@ -2751,6 +2712,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawExportDialog();
   DrawRenderQueue();   // render_queue_ui.cpp
   DrawStillDialog();
+  DrawMovePanel();   // camera_moves_ui.cpp
   if (!panels_.clean) {
     DrawActorTime();   // actor_menu.cpp
     DrawKeepPose();
@@ -3689,8 +3651,6 @@ void DirectorUi::DrawSplitters() {
     } else {
       const float x = EdgeOf(layout_, which) - Pixel();
       list->AddRectFilled(ImVec2(x, band.y), ImVec2(x + line, band.bottom()), colour);
-bool DirectorUi::PadFlies() const { return settings_.flight.pad.on && host_->Pad().connected; }
-
     }
   }
 }
@@ -3728,6 +3688,8 @@ bool DirectorUi::WindowButton(const char* action_id, Icon icon, ImVec2 pos, ImVe
 }
 
 // --- status bar ------------------------------------------------------------------------------
+
+bool DirectorUi::PadFlies() const { return settings_.flight.pad.on && host_->Pad().connected; }
 
 void DirectorUi::DrawStatus() {
   ImDrawList* list = ImGui::GetWindowDrawList();
@@ -3989,21 +3951,6 @@ std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
   const Keymap& keys = settings_.keys;
   std::vector<SheetGroup> groups = {{"Flying", {}}};
   // One row for the first key of each binding, in the order its title names them; a dash for one
-  // And the controller's, while one flies the camera.
-  if (PadFlies()) {
-    SheetGroup pad{"Controller", {}};
-    for (const PadRow& one : PadRows(settings_.flight.pad.layout)) {
-      SheetRow row{one.does, {}};
-      const std::string control = one.control;
-      for (size_t from = 0; from < control.size();) {   // "RT, LT": a cap for each
-        const size_t comma = std::min(control.find(", ", from), control.size());
-        row.keys.push_back(control.substr(from, comma - from));
-        from = comma + 2;
-      }
-      pad.rows.push_back(std::move(row));
-    }
-    groups.push_back(std::move(pad));
-  }
   // without, and no row when none has a key.
   const auto first_keys = [&keys](const char* title, std::initializer_list<const char*> ids) {
     SheetRow row{title, {}};
@@ -4041,6 +3988,21 @@ std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
            first_keys("Take the last camera key away", {"remove-key"}),
        }) {
     if (!row.keys.empty()) groups.front().rows.push_back(row);
+  }
+  // And the controller's, while one flies the camera.
+  if (PadFlies()) {
+    SheetGroup pad{"Controller", {}};
+    for (const PadRow& one : PadRows(settings_.flight.pad.layout)) {
+      SheetRow row{one.does, {}};
+      const std::string control = one.control;
+      for (size_t from = 0; from < control.size();) {   // "RT, LT": a cap for each
+        const size_t comma = std::min(control.find(", ", from), control.size());
+        row.keys.push_back(control.substr(from, comma - from));
+        from = comma + 2;
+      }
+      pad.rows.push_back(std::move(row));
+    }
+    groups.push_back(std::move(pad));
   }
   // The actions that have a key, their groups in the order they first appear in the registry.
   const auto list = [&groups](const std::string& title, SheetRow row) {

@@ -3722,6 +3722,7 @@ def test_windows_over_the_picture_alone() -> None:
     for name, action, flag, state in (("Export video", "export-video", "export_open", "export-video-finer"),
                                       ("Export still", "export-still", "still_open", "export-still-finer"),
                                       ("the render queue", "render-queue", "queue_open", "camera"),
+                                      ("the camera moves", "move-push", "move_open", "camera"),
                                       ("Settings", "settings", "settings_open", "camera"),
                                       ("the shortcuts sheet", "shortcuts", "shortcuts_open", "camera"),
                                       ("Go to a place", "places-open", "places_open", "world-places")):
