@@ -144,6 +144,13 @@ void TheyAreKeptBesideTheFilms() {
     previews.Stop();
   }
   CHECK(!fs::exists(folder / "Previews" / "Two.preview"));
+  // The project of a film that is still open was removed in Explorer: its picture does not make one of that name again.
+  {
+    ScenePreviews previews;
+    previews.Put((folder / "Gone" / "Three.gta6film").u8string(), Of(6, 1));
+    previews.Stop();
+  }
+  CHECK(!fs::exists(folder / "Gone"));
   fs::remove_all(folder, ignored);
 }
 

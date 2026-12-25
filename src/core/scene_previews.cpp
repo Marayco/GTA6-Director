@@ -222,7 +222,7 @@ void ScenePreviews::Write(const std::string& film, std::shared_ptr<const ScenePr
   std::filesystem::path beside = path;
   beside += ".saving";
   std::error_code ignored;
-  std::filesystem::create_directories(path.parent_path(), ignored);
+  std::filesystem::create_directory(path.parent_path(), ignored);   // not the film's own folder: that can be gone meanwhile
   const std::string bytes = PreviewBytes(*preview);
   bool whole = false;
   {
