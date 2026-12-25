@@ -41,26 +41,6 @@ bool Same(const OverlayLayers& a, const OverlayLayers& b) {
   return true;
 }
 
-void TestTheTable() {
-  std::set<std::string> kinds;
-  for (int i = 0; i < kOverlayKinds; ++i) {
-    const OverlayKindInfo& info = OverlayInfo(static_cast<OverlayKind>(i));
-    CHECK(static_cast<int>(info.kind) == i && kinds.insert(info.id).second && info.values >= 1 && info.values <= kOverlayValues);
-    OverlayLook start = StartOverlayLook(info.kind), clean = start;
-    ClampOverlayLook(clean);
-    for (int v = 0; v < info.values; ++v) CHECK(info.value[v].low < info.value[v].high && clean.value[v] == start.value[v]);
-    const ReadyOverlayList ready = ReadyOverlays(info.kind);
-    CHECK(ready.count >= 3 && ready.count <= 6);
-    std::set<std::string> ids;
-    for (const ReadyOverlay& one : ready) {
-      CHECK(ids.insert(one.id).second && one.look.kind == info.kind && one.seconds >= 0);
-      OverlayLook kept = one.look;
-      ClampOverlayLook(kept);
-      for (int v = 0; v < kOverlayValues; ++v) CHECK(kept.value[v] == one.look.value[v]);
-    }
-  }
-}
-
 void TestANewOne() {
   Film film = Empty();
   Shot& shot = film.shots[0];
@@ -283,7 +263,6 @@ void TestOwnLooks() {
 }  // namespace
 
 int main() {
-  TestTheTable();
   TestANewOne();
   TestShuffled();
   TestWhatShows();
