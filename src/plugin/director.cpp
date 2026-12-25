@@ -9256,8 +9256,9 @@ std::set<int> CutOutNow(const LayerChoice& layers) {
 
 // Why the game has no depth to make layers of, "" when it has one.
 std::string NoDepthHere() {
-  const overlay::State picture = overlay::Get();
-  return WideAsAFilm(picture.width, picture.height) ? "" : "they need a game window of 16:9, as 1920 x 1080";
+  uint32_t width = 0, height = 0;
+  overlay::PictureSize(&width, &height);   // the editor asks as it is drawn, with the film's lock held
+  return WideAsAFilm(width, height) ? "" : "they need a game window of 16:9, as 1920 x 1080";
 }
 
 // A still's views as the game drew them, before they are joined: its picture's, and what its layers are made of.

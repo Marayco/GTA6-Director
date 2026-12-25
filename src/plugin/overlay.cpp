@@ -3442,6 +3442,11 @@ GradeNow GetGrade() {
   return now;
 }
 
+void PictureSize(uint32_t* width, uint32_t* height) {
+  *width = g_width.load();
+  *height = g_height.load();
+}
+
 State Get() {
   State state;
   state.hooked = g_hooked.load();

@@ -128,7 +128,9 @@ struct GradeNow {
   std::string problem;       // why it is not done, when it should be
 };
 GradeNow GetGrade();
-State Get();
+State Get();   // takes the film's lock for a moment (director::Monitor): never with it held, as the editor is drawn
+// The size of the game's picture alone, from any thread and under any lock.
+void PictureSize(uint32_t* width, uint32_t* height);
 
 // The editor's hands (core/hands.h): a script of pointer and key steps carried out a frame at a
 // time, in place of the machine's mouse and keyboard, which are not read while the hands are on.
