@@ -4187,7 +4187,7 @@ class GtaHost : public ui::Host {
     now.can = pad.can;
     now.connected = pad.connected;
     now.other = pad.other;
-    now.problem = pad.problem;
+    now.problem = Sentence(pad.problem);
     return now;
   }
 };

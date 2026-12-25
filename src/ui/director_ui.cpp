@@ -3760,13 +3760,13 @@ void DirectorUi::DrawStatus() {
   } else if (key == 3) {
     hint = "On a key of " + camera->name + ". Drag it on the timeline to retime it, Del removes it.";
   } else if (camera->keys.empty()) {
-    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). A or K sets your first camera key."
+    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). K, or A on the controller, sets your first camera key."
                       : "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
   } else if (camera->keys.size() == 1) {
-    hint = "1 key set. Scrub the timeline, move the camera, and press K" + std::string(PadFlies() ? " or A" : "") +
+    hint = "1 key set. Scrub the timeline, move the camera, and press K" + std::string(PadFlies() ? ", or A on the controller," : "") +
            " for a second key to make a path.";
   } else {
-    hint = std::string(PadFlies() ? "K or A" : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
+    hint = std::string(PadFlies() ? "K, or A on the controller," : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
   DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), right - px(24) - bar.x, color::kTextDim, hint);
 }
