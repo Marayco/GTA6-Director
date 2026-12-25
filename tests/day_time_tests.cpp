@@ -66,6 +66,18 @@ void TimeGoesForward() {
   CHECK(!SampleHour({}, 3, &none) && none == 7);
 }
 
+// A key at the hour of the one before stands still, also where counting past midnight rounds the hours.
+void TheSameHourStandsStill() {
+  for (int minutes = 0; minutes < 24 * 60; ++minutes) {
+    const float hour = static_cast<float>(minutes) / 60.0f;
+    const std::vector<LookKey> keys = {Key(0, 23), Key(10, 5), Key(20, 4.9f), Key(30, hour), Key(40, hour), Key(50, hour)};
+    const std::vector<LookKey> counted = HoursUnwound(keys);
+    CHECK(counted[4].value == counted[3].value && counted[5].value == counted[3].value);
+  }
+  std::vector<LookKey> keys = {Key(0, 23), Key(100, 5.1f), Key(200, 5.1f)};
+  CHECK(InsertHourKey(&keys, 150) && Near(HourAt(keys, 125), 5.1) && Near(HourAt(keys, 175), 5.1));
+}
+
 void HoursComeBackOnTheClock() {
   std::vector<LookKey> keys = {Key(0, 18), Key(10, 24), Key(20, 6), Key(30, 6), Key(40, 1)};
   std::vector<LookKey> there = HoursUnwound(keys);
@@ -184,6 +196,7 @@ void TheWorldRunsWhenTheLightIsFarOff() {
 int main() {
   AClockHasItsHours();
   TimeGoesForward();
+  TheSameHourStandsStill();
   HoursComeBackOnTheClock();
   AKeyIsPutWhereTheTimeIs();
   TheGraphRunsOnPastMidnight();
