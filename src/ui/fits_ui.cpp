@@ -321,7 +321,8 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   // Sitting or leaning it is brought onto the thing itself, once the scene has its pose; arms that rest on a top stay there.
   const std::string words = Lowered(path.c_str());
   const auto has = [&](const char* word) { return words.find(std::string("/") + word) != std::string::npos || words.find(std::string(" ") + word) != std::string::npos; };
-  if (moves && !use.rests && (has("sit") || has("lean"))) host_->FitActor(item_id, {}, doc_->last_step());
+  const bool sits = has("sit");
+  if (moves && !use.rests && (sits || has("lean"))) host_->FitActor(item_id, {}, doc_->last_step());
   NoteRecentClip(path);
   clip_item_ = item_id;
   clip_index_ = index;
@@ -332,7 +333,7 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   panels_.timeline = true;
   std::string group;
   const std::string scene = SceneName(path, &group);
-  Notify(name + (moves ? std::string(" stands ") + SideWords(use.side) + " and plays " : std::string(" plays ")) + scene + " from " +
+  Notify(name + (!moves ? std::string(" plays ") : sits ? " sits on it and plays " : std::string(" stands ") + SideWords(use.side) + " and plays ") + scene + " from " +
              FormatTimecode(placed, fps) + ".",
          1);
 }
