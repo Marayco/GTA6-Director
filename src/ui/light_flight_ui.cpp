@@ -177,7 +177,7 @@ void DirectorUi::RestoreLight() {
   } else if (light->locked) {
     Notify("Unlock the light first.", 2);
   } else if (Item* to = doc_->EditItem(light->id, "Restore default")) {
-    RestorePreset(to);
+    RestorePreset(to, doc_->playhead());
   }
 }
 
@@ -196,7 +196,7 @@ void DirectorUi::DrawLightButtons(const Item& item) {
   }
   if (restore) {
     if (TextButton("##light-restore", "Restore default", ImVec2(middle + px(2), top), ImVec2(at.x + row_width_, bottom),
-                   "Every row above as the preset begins. The light stays where it is")) {
+                   "Its values as the preset begins. The light stays where it is")) {
       RestoreLight();
     }
     NoteBox("light:restore");

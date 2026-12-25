@@ -49,8 +49,9 @@ bool HasDirection(const Item& light);
 // The light becomes the preset, its place and its direction as they were. What was changed on it stays; what is still as it
 // began becomes what the new one begins with.
 void TakePreset(Item* light, LightPreset preset);
-// Every value of a new light of its preset. Its place, its direction, what it goes with and its keys stay.
-void RestorePreset(Item* light);
+// Every value of a new light of its preset. Its place, its direction, what it goes with and its keys stay; one whose
+// intensity, range or colour is keyed has it at `frame`, as a key there.
+void RestorePreset(Item* light, int frame);
 // An older kind of light, which is none of the presets.
 void TakeShape(Item* light, LightShape shape);
 

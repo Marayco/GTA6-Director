@@ -74,8 +74,15 @@ void AnotherPresetKeepsWhatWasChanged() {
   TakePreset(&light, LightPreset::Flash);
   CHECK(light.light_bright == 0.8f && Near(InnerAngle(light), 5) && light.light_cone == 80 && light.light_pitch == -12);
   CHECK(light.light_hue == 300 && LightHueSat(light, light.light_colour).saturation == 0.7f);
-  RestorePreset(&light);
+  RestorePreset(&light, 0);
   CHECK(light.light_bright == 0.5f && Near(InnerAngle(light), 10) && light.light_hue == 196 && light.light_pitch == -12);
+  CHECK(light.light_bright_keys.empty() && light.light_reach_keys.empty() && light.light_colour_keys.empty());
+  // One that changes over the film has them at the frame asked for, and what is keyed elsewhere stays.
+  SetLookKey(&light.light_bright_keys, 10, 0.9f);
+  SetLookKey(&light.light_colour_keys, 40, static_cast<float>(0xFF0000));
+  RestorePreset(&light, 40);
+  CHECK(LightBrightAt(light, 40) == 0.5f && LightBrightAt(light, 10) == 0.9f && light.light_bright_keys.size() == 2);
+  CHECK(LightColourAt(light, 40) == NewLight(LightPreset::Flash).light_colour && light.light_colour_keys.size() == 1 && light.light_reach_keys.empty());
   // An older light becomes one: a new light's own values where it had those of a new light then.
   Item old;
   old.kind = ItemKind::Light;

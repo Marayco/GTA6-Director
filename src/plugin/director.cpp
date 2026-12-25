@@ -17285,7 +17285,7 @@ bool SetLightRow(const Item& light, const std::string& what, const std::vector<s
       *error = "a light without a preset has no default: give it one first";
       return false;
     }
-    if (Item* edit = g_doc->EditItem(id, "Restore default")) RestorePreset(edit);
+    if (Item* edit = g_doc->EditItem(id, "Restore default")) RestorePreset(edit, g_doc->playhead());
     return true;
   }
   if (values.size() != 1) return false;

@@ -104,7 +104,7 @@ void TakePreset(Item* light, LightPreset preset) {
   light->light_shape = info->shape;
 }
 
-void RestorePreset(Item* light) {
+void RestorePreset(Item* light, int frame) {
   const Start start = StartOf(light->light_preset);
   light->light_bright = start.bright;
   light->light_reach = start.reach;
@@ -115,6 +115,12 @@ void RestorePreset(Item* light) {
   light->light_hue = start.hue;
   light->light_saturation = start.saturation;
   light->light_shadows = true;
+  light->light_mode = LightMode::Everything;
+  const float values[kLightValueCount] = {light->light_bright, light->light_reach, static_cast<float>(light->light_colour)};
+  for (int i = 0; i < kLightValueCount; ++i) {
+    std::vector<LookKey>& keys = LightKeysOf(*light, static_cast<LightValue>(i));
+    if (!keys.empty()) SetLookKey(&keys, frame, values[i]);
+  }
 }
 
 void TakeShape(Item* light, LightShape shape) {

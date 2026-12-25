@@ -1615,6 +1615,8 @@ def test_a_light_flown() -> None:
     restored = run(f"{changed}; move {middle_of(named(start, 'light:restore'))}; down; up; wait")
     check("Restore default is the preset as it begins, where the light stands", one(run(changed)).get("bright", 0) > 0.7 and one(restored) == one(start)
           and restored.get("undo") == "Restore default")
+    keyed = run(f"move {middle_of(named(start, 'light:key:bright'))}; down; up; wait; {changed}; move {middle_of(named(start, 'light:restore'))}; down; up; wait")
+    check("of a keyed intensity too", abs(one(keyed).get("now", {}).get("bright", 0) - 0.5) < 0.01 and len(one(keyed).get("bright_keys", [])) == 1)
     old = run("wait", "lighting-old")
     check("a light without a preset has no default", named(old, "light:snap")[2] > 0 and named(old, "light:restore")[2] == 0)
     # The search knows the photo mode's words.
