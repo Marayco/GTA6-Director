@@ -14,6 +14,7 @@
 #include "core/handheld.h"
 #include "core/flight_keys.h"
 #include "core/guarded_work.h"
+#include "core/key_taps.h"
 #include "core/keymap.h"
 #include "core/seen_pose.h"
 #include "plugin/director.h"
@@ -204,6 +205,32 @@ constexpr ButtonKey kButtonKeys[] = {
 
 bool InFront() { return game_window::HasInputFocus(); }
 
+// The presses the editor may have missed (TakeTaps). Not those made while the right button steers: they are the flight's.
+std::mutex g_taps_mutex;
+KeyTaps g_taps;
+
+void TapDown(const Session& session, int key) {
+  if (g_button[1].load()) return;
+  KeyTap tap;
+  tap.key = key;
+  tap.down_ms = static_cast<uint32_t>(GetMessageTime());
+  tap.ctrl = session.keys[VK_CONTROL];
+  tap.shift = session.keys[VK_SHIFT];
+  tap.alt = session.keys[VK_MENU];
+  POINT at{};
+  if (GetCursorPos(&at)) {
+    tap.x = at.x;
+    tap.y = at.y;
+  }
+  std::lock_guard<std::mutex> lock(g_taps_mutex);
+  g_taps.Down(tap);
+}
+
+void TapUp(int key) {
+  std::lock_guard<std::mutex> lock(g_taps_mutex);
+  g_taps.Up(key);
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   if (message == WM_INPUT) {
     auto* session = reinterpret_cast<Session*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -220,6 +247,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
       std::fill(std::begin(session->keys), std::end(session->keys), false);
       session->press_count = 0;
       session->wheel = session->mouse_x = session->mouse_y = 0;
+      std::lock_guard<std::mutex> lock(g_taps_mutex);
+      g_taps.Clear();
     } else if (session && read) {
       if (input.header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE& mouse = input.data.mouse;
@@ -230,6 +259,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         const USHORT b = mouse.usButtonFlags;
         if (b & RI_MOUSE_LEFT_BUTTON_DOWN) g_button[0].store(true);
         if (b & RI_MOUSE_LEFT_BUTTON_UP) g_button[0].store(false);
+        if (b & RI_MOUSE_LEFT_BUTTON_DOWN) TapDown(*session, VK_LBUTTON);
+        if (b & RI_MOUSE_LEFT_BUTTON_UP) TapUp(VK_LBUTTON);
         if (b & RI_MOUSE_RIGHT_BUTTON_DOWN) g_button[1].store(true);
         if (b & RI_MOUSE_RIGHT_BUTTON_UP) g_button[1].store(false);
         if (b & RI_MOUSE_MIDDLE_BUTTON_DOWN) g_button[2].store(true);
@@ -247,8 +278,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if (key.VKey < 256) {
           if (key.Flags & RI_KEY_BREAK) {
             session->keys[key.VKey] = false;
+            TapUp(key.VKey);
           } else {
             KeyDown(session, key.VKey);
+            TapDown(*session, key.VKey);
           }
         }
         ++session->key_events;
@@ -1145,5 +1178,10 @@ void SetTick(Tick tick) { g_tick.store(tick, std::memory_order_release); }
 void GoesWithTheFilm(bool on) { g_with_the_film.store(on, std::memory_order_release); }
 
 float TakeWheel() { return g_held_wheel.exchange(0.0f); }
+
+std::vector<KeyTap> TakeTaps() {
+  std::lock_guard<std::mutex> lock(g_taps_mutex);
+  return g_taps.Take();
+}
 
 }  // namespace gta6d::fly

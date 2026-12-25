@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 
+#include "core/key_taps.h"
+
 namespace gta6d::fly {
 
 struct State {
@@ -154,5 +156,8 @@ void GoesWithTheFilm(bool on);
 
 // The wheel turned while the editor has it, in notches, since the last call.
 float TakeWheel();
+// The keys and left clicks that went down and up while the flight has the raw input, since the last call: a frame that
+// took longer than the press never saw it.
+std::vector<KeyTap> TakeTaps();
 
 }  // namespace gta6d::fly

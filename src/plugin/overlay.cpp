@@ -28,6 +28,7 @@
 #include "core/guarded_work.h"
 #include "core/image_cell.h"
 #include "core/hands.h"
+#include "core/key_taps.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/ram_preview.h"
@@ -238,6 +239,7 @@ struct Renderer {
   ULONGLONG sized_at = 0;
   // The keyboard, as last read: for edges, and to repeat a held key's character.
   bool down[256] = {};
+  SeenKeys seen_keys;   // when a frame last found each key down (GiveTaps)
   double repeat_at[256] = {};
   // Whether the editor hears the pointer and the keys this frame (core/screen_pointer.h).
   PointerGate gate;
@@ -1878,10 +1880,17 @@ double Seconds() {
 
 // The character a key gives with the modifiers held now, in the keyboard layout of the
 // game's window.
-void TypeKey(const Renderer& r, ImGuiIO& io, int vk) {
+void TypeKey(const Renderer& r, ImGuiIO& io, int vk, const KeyTap* tap = nullptr) {
   BYTE state[256] = {};
-  for (const int modifier : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
-    if (Down(modifier)) state[modifier] = 0x80;
+  if (tap) {
+    // Over already: with what was held as it went down.
+    if (tap->shift) state[VK_SHIFT] = 0x80;
+    if (tap->ctrl) state[VK_CONTROL] = 0x80;
+    if (tap->alt) state[VK_MENU] = 0x80;
+  } else {
+    for (const int modifier : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
+      if (Down(modifier)) state[modifier] = 0x80;
+    }
   }
   if (GetKeyState(VK_CAPITAL) & 1) state[VK_CAPITAL] = 0x01;
   state[vk] = 0x80;
@@ -1974,6 +1983,18 @@ const std::string& StopKey() {
   return text;
 }
 
+// A point of the screen as one of the picture. False when the window has no size.
+bool PictureAt(const Renderer& r, POINT screen, ImVec2* at) {
+  RECT client{};
+  PicturePoint picture;
+  if (!ScreenToClient(r.window, &screen) || !GetClientRect(r.window, &client) ||
+      !ClientToPicture(screen.x, screen.y, client.right, client.bottom, r.layout_width, r.height, &picture)) {
+    return false;
+  }
+  *at = ImVec2(picture.x, picture.y);
+  return true;
+}
+
 PointerMode PointerAt(Renderer& r, bool taking, const fly::State& flight, uint32_t buttons, ImVec2* at,
                       PointerGate::Heard* heard) {
   PointerGate::Moment now;
@@ -1992,15 +2013,7 @@ PointerMode PointerAt(Renderer& r, bool taking, const fly::State& flight, uint32
   *heard = r.gate.Hear(now);
   if (now.steering) return PointerMode::Flying;
   if (!heard->pointer) return PointerMode::Away;
-  POINT point = screen;
-  RECT client{};
-  PicturePoint picture;
-  if (!ScreenToClient(r.window, &point) || !GetClientRect(r.window, &client) ||
-      !ClientToPicture(point.x, point.y, client.right, client.bottom, r.layout_width, r.height, &picture)) {
-    return PointerMode::Away;
-  }
-  *at = ImVec2(picture.x, picture.y);
-  return PointerMode::Cursor;
+  return PictureAt(r, screen, at) ? PointerMode::Cursor : PointerMode::Away;
 }
 
 // A mouse button (0 left, 1 right, 2 middle). While the flight holds the raw input it is read
@@ -2031,6 +2044,34 @@ void LetGo(Renderer& r, ImGuiIO& io) {
   for (int b = 0; b < 5; ++b) io.AddMouseButtonEvent(b, false);
   LetGoOfKeys(r, io);
   fly::TakeWheel();
+  fly::TakeTaps();
+}
+
+// The presses that were over before a frame looked (core/key_taps.h). Dear ImGui takes the events one frame at a time, so
+// a press and its release are two frames of the editor's.
+void GiveTaps(Renderer& r, ImGuiIO& io, bool text_field) {
+  for (const KeyTap& tap : fly::TakeTaps()) {
+    if (!r.seen_keys.Missed(tap)) continue;
+    if (tap.key == VK_LBUTTON) {
+      const POINT screen{tap.x, tap.y};
+      ImVec2 at;
+      if (!OverGameWindow(r.window, screen) || !PictureAt(r, screen, &at)) continue;
+      io.AddMousePosEvent(at.x, at.y);
+      io.AddMouseButtonEvent(0, true);
+      io.AddMouseButtonEvent(0, false);
+      continue;
+    }
+    if (!Watched(tap.key)) continue;
+    const ImGuiKey key = ui::ImGuiKeyOfVk(tap.key);
+    io.AddKeyEvent(ImGuiKey_ModCtrl, tap.ctrl);
+    io.AddKeyEvent(ImGuiKey_ModShift, tap.shift);
+    io.AddKeyEvent(ImGuiKey_ModAlt, tap.alt);
+    if (key != ImGuiKey_None && !KeptFromEditor(tap.key, tap.ctrl, tap.shift, tap.alt, text_field)) {
+      io.AddKeyEvent(key, true);
+      io.AddKeyEvent(key, false);
+    }
+    if (Types(tap.key) && (!tap.ctrl || tap.alt)) TypeKey(r, io, tap.key, &tap);
+  }
 }
 
 // The buttons as the system has them, a bit each: left, right, middle, then the side buttons, which
@@ -2162,6 +2203,19 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
     LetGo(r, io);
     return;
   }
+  if (heard.buttons & 1u) r.seen_keys.Saw(VK_LBUTTON, GetTickCount());
+  // One reading of the keyboard, so every key's edge is seen against the same moment.
+  bool now[256] = {};
+  if (heard.keys) {
+    for (int vk = 0; vk < 256; ++vk) {
+      if (Watched(vk)) now[vk] = Down(vk);
+    }
+    const uint32_t looked = GetTickCount();
+    for (int vk = 0; vk < 256; ++vk) {
+      if (now[vk]) r.seen_keys.Saw(vk, looked);
+    }
+    GiveTaps(r, io, io.WantTextInput);
+  }
   io.AddMousePosEvent(at.x, at.y);
   for (int b = 0; b < 5; ++b) io.AddMouseButtonEvent(b, (heard.buttons & (1u << b)) != 0);
   const float wheel = fly::TakeWheel();
@@ -2169,14 +2223,10 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
   if (!heard.keys) {
     // Behind another window: the pointer is the editor's, the keyboard that window's.
     LetGoOfKeys(r, io);
+    fly::TakeTaps();
     return;
   }
 
-  // One reading of the keyboard, so every key's edge is seen against the same moment.
-  bool now[256] = {};
-  for (int vk = 0; vk < 256; ++vk) {
-    if (Watched(vk)) now[vk] = Down(vk);
-  }
   const bool ctrl = now[VK_LCONTROL] || now[VK_RCONTROL];
   const bool shift = now[VK_LSHIFT] || now[VK_RSHIFT];
   const bool alt = now[VK_LMENU] || now[VK_RMENU];
