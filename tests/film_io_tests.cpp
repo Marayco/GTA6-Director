@@ -1348,6 +1348,25 @@ void TestClipUpperBodyRoundTrip() {
   }
 }
 
+// Numbers past what a float holds: a player view's moment goes, a joint keeps what it had.
+void TestNumbersPastAFloatAreLeftOut() {
+  const Film film = Opened(OneShot("{\"id\": 2, \"kind\": \"camera\", \"played\": [[0, 1, 2, 3, 0, 0, 0, 50], [1, 1, 2, 3, 1e300, 0, 0, 50], "
+                                   "[2, 1, 2, 3, 0, 0, 0, 50]]}, {\"id\": 3, \"kind\": \"actor\", \"pose\": [{\"joint\": \"head\", \"keys\": "
+                                   "[{\"frame\": 0, \"turn\": [1e300, 5, 0]}]}]}"));
+  const Shot& shot = ShotOf(film, 0);
+  CHECK(shot.items.size() >= 2 && shot.items[0].played.size() == 2);
+  int joints = 0;
+  for (const Item& item : shot.items) {
+    for (const PoseTrack& track : item.pose) {
+      for (const PoseKey& key : track.keys) {
+        ++joints;
+        CHECK(key.turn[0] == 0.0f && key.turn[1] == 5.0f);
+      }
+    }
+  }
+  CHECK(joints == 1);
+}
+
 void TestOpeningViewOf() {
   CameraView view;
   float focus[3] = {};
@@ -1459,5 +1478,6 @@ int main() {
   TestActorAimTargetRoundTrip();
   TestClipUpperBodyRoundTrip();
   TestOpeningViewOf();
+  TestNumbersPastAFloatAreLeftOut();
   return test::Finish("film_io_tests");
 }

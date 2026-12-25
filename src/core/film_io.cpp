@@ -892,7 +892,7 @@ void ReadPose(const Value& object, Item* item) {
     const Value* list = entry.Find(name);
     if (!list || !list->is_array() || list->items().size() != 3) return;
     for (int i = 0; i < 3; ++i) {
-      if (list->items()[static_cast<size_t>(i)].is_number()) out[i] = static_cast<float>(list->items()[static_cast<size_t>(i)].as_number());
+      out[i] = ToFloat(&list->items()[static_cast<size_t>(i)], out[i]);
     }
   };
   for (const Value& entry : ListField(object, "pose")) {
@@ -1001,7 +1001,7 @@ void ReadPlayed(const Value& object, Item* item) {
     bool good = true;
     for (size_t i = 0; i < 8 && good; ++i) {
       const Value& number = entry.items()[i];
-      good = number.is_number() && std::isfinite(number.as_number());
+      good = number.is_number() && std::isfinite(static_cast<float>(number.as_number()));
       if (good) numbers[i] = number.as_number();
     }
     if (!good || numbers[0] < 0 || numbers[0] > kMostFilmFrames || !(numbers[7] >= 1 && numbers[7] <= 179)) continue;
@@ -1293,7 +1293,8 @@ FilmLook ReadLook(const Value& object) {
   FilmLook look;
   look.kept = true;
   for (const auto& [name, value] : object.members()) {
-    if (value.is_number() && !name.empty() && look.set.size() < 64) look.set[name] = static_cast<float>(value.as_number());
+    if (!value.is_number() || name.empty() || look.set.size() >= 64) continue;
+    if (const float set = static_cast<float>(value.as_number()); std::isfinite(set)) look.set[name] = set;
   }
   return look;
 }
