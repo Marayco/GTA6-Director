@@ -127,6 +127,9 @@ void DirectorUi::OpenVehiclePicker() {
   if (placing_vehicle_) EndPlacingVehicle(false);
   if (picking_light_) EndPickingLight();
   if (vehicle_following_) EndVehicleFollowing(true);
+  ClosePropPicker();   // props_ui.cpp: one picker beside the outliner at a time
+  EndPlacingProp(true);
+  EndPropFollowing(true);
   palette_open_ = false;
   menu_open_ = -1;
   // The tab shown last, unless it has nothing: then the first that has something.
@@ -617,6 +620,7 @@ void DirectorUi::PlaceVehicle(const VehicleKind& kind) {
   }
   if (vehicle_following_) EndVehicleFollowing(true);   // before the step that adds this one begins
   if (placing_vehicle_) EndPlacingVehicle(false);
+  props_.focus = false;
   if (drive_vehicle_ != 0) EndDriveTool(true);   // drive_tool.cpp: the drive drawn so far stays
   StopPlayback();
   std::vector<std::string> taken;

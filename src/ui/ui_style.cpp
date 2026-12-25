@@ -655,6 +655,18 @@ void DrawIcon(ImDrawList* list, Icon icon, ImVec2 center, float size, ImU32 colo
       }
       break;
     }
+    case Icon::Prop:
+      // A box seen from a corner: its top, and the edge between its two sides.
+      list->AddLine(p(8, 1.8f), p(13.8f, 5), colour, stroke);
+      list->AddLine(p(13.8f, 5), p(13.8f, 11), colour, stroke);
+      list->AddLine(p(13.8f, 11), p(8, 14.2f), colour, stroke);
+      list->AddLine(p(8, 14.2f), p(2.2f, 11), colour, stroke);
+      list->AddLine(p(2.2f, 11), p(2.2f, 5), colour, stroke);
+      list->AddLine(p(2.2f, 5), p(8, 1.8f), colour, stroke);
+      list->AddLine(p(2.2f, 5), p(8, 8.2f), colour, stroke);
+      list->AddLine(p(13.8f, 5), p(8, 8.2f), colour, stroke);
+      list->AddLine(p(8, 8.2f), p(8, 14.2f), colour, stroke);
+      break;
     case Icon::Star:
     case Icon::StarOutline: {
       // Five points round the middle, a little low so it sits on the line as a letter does.

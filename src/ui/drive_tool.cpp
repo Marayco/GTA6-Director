@@ -232,6 +232,8 @@ void DirectorUi::StartDriveTool(int item_id) {
   EndWalkTool();
   EndDriveTool(true);
   if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
   if (picking_light_) EndPickingLight();
   StopPlayback();
   drive_vehicle_ = item_id;
@@ -265,6 +267,8 @@ void DirectorUi::ExtendDrive(int item_id, int drive_index) {
   EndWalkTool();
   EndDriveTool(true);
   if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
   if (picking_light_) EndPickingLight();
   StopPlayback();
   drive_vehicle_ = item_id;

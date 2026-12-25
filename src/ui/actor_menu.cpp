@@ -168,7 +168,7 @@ void DirectorUi::DrawActorMenu() {
   {
     if (MenuRow("Copy the performances", nullptr, false, !actor.clips.empty())) CopyPerformances(id, true);
     NoteBox("menu:copy");
-    const Action* paste = actors_copied_last_ ? nullptr : FindAction("paste-performances");
+    const Action* paste = actors_copied_last_ || props_.copied_last ? nullptr : FindAction("paste-performances");
     const std::string paste_keys = paste ? ShortcutText(*paste) : std::string();
     const std::string label = copied_clips_.empty() ? std::string("Paste performances")
                                                     : "Paste " + Count(copied_clips_.size(), "performance", "performances") + " here";
@@ -318,6 +318,7 @@ void DirectorUi::CopyActors() {
   const std::string who = sources.size() == 1 ? sources.front().name : std::to_string(sources.size()) + " actors";
   copied_actors_ = CopyActorsOut(doc_->shot(), std::move(sources), std::max(1, doc_->film().fps));
   actors_copied_last_ = true;
+  props_.copied_last = false;
   const Action* paste = FindAction("paste-performances");
   const std::string keys = paste ? ShortcutText(*paste) : std::string();
   Notify("Copied " + who + ". " + (keys.empty() ? std::string("Paste") : keys) + " puts " +
@@ -364,6 +365,10 @@ void DirectorUi::PasteActors() {
 }
 
 void DirectorUi::CopyPicked() {
+  if (props_.focus && ShownProp() != 0) {
+    CopyProp();   // props_ui.cpp: the last click took a prop
+    return;
+  }
   if (clip_focus_ && clip_item_ != 0) {
     CopyPerformances(0, false);
   } else {
@@ -372,7 +377,9 @@ void DirectorUi::CopyPicked() {
 }
 
 void DirectorUi::PasteCopied() {
-  if (actors_copied_last_) {
+  if (props_.copied_last) {
+    PasteProp();
+  } else if (actors_copied_last_) {
     PasteActors();
   } else if (!copied_clips_.empty()) {
     PastePerformances(0);
@@ -388,7 +395,7 @@ void DirectorUi::ActorCopyRows() {
     return action ? ShortcutText(*action) : std::string();
   };
   const std::string copy_keys = clip_focus_ && clip_item_ != 0 ? std::string() : keys("copy-performances");
-  const std::string paste_keys = actors_copied_last_ ? keys("paste-performances") : std::string();
+  const std::string paste_keys = actors_copied_last_ && !props_.copied_last ? keys("paste-performances") : std::string();
   const bool any = !picks_.empty() || ShownActor() != 0;
   if (MenuRow(picks_.size() > 1 ? "Copy the picked actors" : "Copy actor", copy_keys.empty() ? nullptr : copy_keys.c_str(), false, any)) {
     CopyActors();
@@ -440,6 +447,7 @@ void DirectorUi::CopyPerformances(int item_id, bool all) {
   copied_clips_ = std::move(copied);
   copied_from_ = actor->name;
   actors_copied_last_ = false;
+  props_.copied_last = false;
   Notify("Copied " + Count(copied_clips_.size(), "performance", "performances") + " of " + actor->name +
              ": Ctrl+V puts them on the picked actor at the playhead.",
          1);

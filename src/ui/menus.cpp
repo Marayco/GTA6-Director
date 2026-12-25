@@ -177,6 +177,7 @@ void DirectorUi::DrawMenu(int menu) {
       if (host_->CanVehicle()) {
         MenuAction("add-vehicle", vehicle_picker_open_ ? "Close the vehicle picker" : "Add a vehicle...", vehicle_picker_open_);
       }
+      if (host_->CanProp()) MenuAction("add-prop", props_.picker_open ? "Close the prop picker" : "Add a prop...", props_.picker_open);
       break;
     }
     case 2: {   // View
@@ -199,6 +200,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("page-light", "Light page", panels_.right && page_ == Page::Light);
       MenuAction("page-actor", "Actor page", panels_.right && page_ == Page::Actor);
       MenuAction("page-vehicle", "Vehicle page", panels_.right && page_ == Page::Vehicle);
+      if (host_->CanProp()) MenuAction("page-prop", "Prop page", panels_.right && page_ == Page::Prop);
       if (host_->HasWindow()) {
         ImGui::Separator();
         MenuAction("full-screen", "Full screen", window_.full_screen);

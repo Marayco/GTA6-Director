@@ -1793,6 +1793,56 @@ def on_screen(one: dict, dx: float = 0.0, dy: float = 0.0) -> str:
     return f"{x + dx:.0f},{y + dy:.0f}"
 
 
+def props(result: dict) -> list:
+    return result.get("props") or []
+
+
+def test_props() -> None:
+    # "props": a table, two chairs and a street light. A search, one placed with a click, given up with Esc.
+    found = lab("wait; type streetlight 02b; wait; wait", state="prop-picker")
+    check("the search finds the object by its words", found.get("props_found") == 1)
+    enter = "wait; type streetlight 02b; wait; wait; enter; enter up; wait"
+    carried = lab(f"{enter}; move {GROUND_A}; wait; wait", state="prop-picker")
+    check("Enter has the pointer carry it",
+          carried.get("placing_prop", 0) > 0 and [one["model"] for one in props(carried)] == ["prop_am_streetlight_02b"])
+    placed = lab(f"{enter}; move {GROUND_A}; wait; down; up; wait; wait", state="prop-picker")
+    check("a click puts it down there",
+          placed.get("placing_prop") == 0 and len(props(placed)) == 1 and same_place(props(placed)[0], props(carried)[0]))
+    undone = lab(f"{enter}; move {GROUND_A}; wait; down; up; wait; run undo; wait", state="prop-picker")
+    check("which is one step to undo", props(undone) == [])
+    given_up = lab(f"{enter}; move {GROUND_A}; wait; esc; esc up; wait; wait", state="prop-picker")
+    check("Esc gives it up and leaves nothing to redo", props(given_up) == [] and given_up.get("can_redo") is False)
+    own = lab("wait; type my_own_model; wait; wait; enter; enter up; wait", state="prop-picker")
+    check("a model the list does not have can be typed", [one["model"] for one in props(own)] == ["my_own_model"])
+
+    start = lab("wait; wait", state="props")
+    table = props(start)[0]
+    on_table = middle_of(named(start, f"prop:{table['id']}"))
+    x, y = (float(part) for part in on_table.split(","))
+    beside = f"{x + 120:.0f},{y + 10:.0f}"
+    dragged = lab(f"wait; move {on_table}; wait; down; wait; move {beside}; wait; up; wait; wait", state="props")
+    moved = props(dragged)[0]
+    check("a drag moves it along the ground",
+          moved["x"] > table["x"] + 0.3 and abs(moved["y"] - table["y"]) < 0.25 and dragged.get("undo") == "Move prop")
+    check("and nothing else", props(dragged)[1:] == props(start)[1:])
+    turned = lab(f"wait; move {on_table}; wait; down; up; wait; key r; key r up; wait; move {beside}; wait; key r; key r up; wait; wait",
+                 state="props")
+    check("R turns the one taken last with the mouse",
+          props(turned)[0]["heading"] != table["heading"] and same_place(props(turned)[0], table) and turned.get("undo") == "Turn prop")
+    copied = lab(f"wait; move {on_table}; wait; down; up; wait; ctrl on; key d; key d up; ctrl off; wait; wait", state="props")
+    check("Ctrl+D puts a copy beside it",
+          len(props(copied)) == len(props(start)) + 1 and props(copied)[-1]["model"] == table["model"]
+          and apart(where(props(copied)[-1]), where(table)) > 1.0)
+    pasted = lab(f"wait; move {on_table}; wait; down; up; wait; ctrl on; key c; key c up; wait; key v; key v up; ctrl off; wait; wait",
+                 state="props")
+    check("Ctrl+C and Ctrl+V put one in the picture", len(props(pasted)) == len(props(start)) + 1 and pasted.get("undo") == "Paste prop")
+    removed = lab(f"wait; move {on_table}; wait; down; up; wait; key delete; key delete up; wait; wait", state="props")
+    check("Delete removes it", [one["id"] for one in props(removed)] == [one["id"] for one in props(start)[1:]])
+    off = lab(f"wait; move {middle_of(named(start, 'prop:collision'))}; down; up; wait; "
+              f"move {middle_of(named(start, 'prop:visible'))}; down; up; wait; wait", state="props")
+    check("its page hides it and takes its collision away", props(off)[0]["solid"] is False and props(off)[0]["hidden"] is True)
+
+
 def row_of(one: dict) -> str:
     x, y, w, h = one.get("row") or [0, 0, 0, 0]
     return f"{x + w / 2:.0f},{y + h / 2:.0f}"
@@ -3987,7 +4037,7 @@ def main() -> int:
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,
-             test_favourite_and_recent_clips, test_vehicles_and_walks, test_turning_a_vehicle,
+             test_favourite_and_recent_clips, test_props, test_vehicles_and_walks, test_turning_a_vehicle,
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,

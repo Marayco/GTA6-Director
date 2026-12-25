@@ -437,6 +437,7 @@ void DirectorUi::DrawOutliner() {
   DrawActorList(list, width);
   DrawLightList(list, width);   // lights_ui.cpp
   DrawVehicleList(list, width);   // vehicles_ui.cpp
+  DrawPropList(list, width);   // props_ui.cpp
   ImGui::Dummy(ImVec2(width, px(12)));
   ImGui::EndChild();
   ImGui::PopStyleVar();
@@ -704,28 +705,34 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
     const char* label;
   };
   static const Tab tabs[] = {{Page::Camera, "Camera"}, {Page::Look, "Look"},   {Page::World, "World"},
-                             {Page::Light, "Light"},   {Page::Actor, "Actor"}, {Page::Vehicle, "Vehicle"}};
-  constexpr int kTabs = static_cast<int>(sizeof(tabs) / sizeof(tabs[0]));
+                             {Page::Light, "Light"},   {Page::Actor, "Actor"}, {Page::Vehicle, "Vehicle"},
+                             {Page::Prop, "Prop"}};
+  constexpr int kMost = static_cast<int>(sizeof(tabs) / sizeof(tabs[0]));
+  // The last one is there only with a prop in the scene, or while its page shows.
+  const int kTabs = page_ == Page::Prop || PropsIn(doc_->shot()) > 0 ? kMost : kMost - 1;
   const float height = px(32);
   // Words only, the page shown in amber. Each tab is as wide as its word needs with room
   // either side inside its box, and the strip's width is shared out so the tabs are even when
   // it is wide; narrower, every tab shrinks alike (TabCells, core/ui_layout.h). No word
   // touches the edge of the box around it.
-  float words[kTabs] = {};
+  float words[kMost] = {};
   ImFont* font = fonts_.body;
   for (int i = 0; i < kTabs; ++i) words[i] = TextWidth(font, tabs[i].label);
   if (CellsNeed(words, kTabs, px(kCellRoomLeast)) > width) {   // a small window: the smaller letters, whole words
     font = fonts_.caption;
     for (int i = 0; i < kTabs; ++i) words[i] = TextWidth(font, tabs[i].label);
   }
+  // Seven words do not fit the narrowest strip: the last is its icon there.
+  const bool tight = kTabs == kMost && CellsNeed(words, kTabs, px(4)) > width;
+  if (tight) words[kMost - 1] = px(14);
   const std::vector<float> cells = TabCells(words, kTabs, width, px(kCellRoomMost), px(kCellRoomLeast));
   ImDrawList* list = ImGui::GetWindowDrawList();
   Recessed(list, pos, ImVec2(pos.x + width, pos.y + height), px(7), color::kInset);
   // The face of the page shown sits this far inside its cell: the box's inset and its seam.
   const float inset = px(2) + Pixel();
   // The buttons first, so that a click moves the raised face from this frame on.
-  float lefts[kTabs] = {};
-  float hover[kTabs] = {};
+  float lefts[kMost] = {};
+  float hover[kMost] = {};
   float x0 = pos.x;
   for (int i = 0; i < kTabs; ++i) {
     lefts[i] = x0;
@@ -768,7 +775,12 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
     }
     // Centred in its cell. A strip narrower than its words cuts them short rather than letting
     // them out of the box.
-    const float room = std::max(0.0f, cell - inset * 2);
+    if (tight && i == kMost - 1) {
+      DrawIcon(list, Icon::Prop, ImVec2(std::round(lefts[i] + cell * 0.5f), pos.y + height * 0.5f), px(14), colour);
+      if (hover[i] > 0) Tooltip(tabs[i].label, {});
+      continue;
+    }
+    const float room = std::max(0.0f, cell - (tight ? px(1) : inset * 2));
     const float shown = std::min(words[i], room);
     DrawTextFit(list, font, ImVec2(std::round(lefts[i] + (cell - shown) * 0.5f), pos.y + std::round((height - font->FontSize) * 0.5f)),
                 room, colour, tabs[i].label);
@@ -1135,6 +1147,10 @@ void DirectorUi::DrawPage(Page page) {
   }
   if (page == Page::Vehicle) {
     DrawVehiclePage();   // vehicles_ui.cpp
+    return;
+  }
+  if (page == Page::Prop) {
+    DrawPropPage();   // props_ui.cpp
     return;
   }
   if (page == Page::Look && host_->Has(Knob::LookVignette)) PresetRow();
@@ -3665,6 +3681,7 @@ void DirectorUi::DrawTimeline() {
     if (over) {
       if (item.kind == ItemKind::Light && item.light == LightKind::Own) Tooltip(item.hidden ? "Light the film with it again" : "Switch the light off for the whole film", {});
       else if (item.kind == ItemKind::Light) Tooltip(item.hidden ? "Enable light keys" : "Return light to level control", {});
+      else if (item.kind == ItemKind::Prop) Tooltip(item.hidden ? "Show the prop" : "Take the prop out of the picture", {});
       else if (item.kind == ItemKind::Vehicle) Tooltip(item.hidden ? "Show vehicle and its explosions" : "Hide vehicle and its explosions", {});
       else Tooltip(item.hidden ? "Show track" : "Hide track", {});
     }

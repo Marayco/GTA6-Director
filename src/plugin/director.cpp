@@ -76,6 +76,7 @@
 #include "core/pose_track.h"
 #include "core/ram_preview.h"
 #include "core/way_ground.h"
+#include "core/prop_list.h"
 #include "core/scene_ease.h"
 #include "core/scene_preview.h"
 #include "core/scene_previews.h"
@@ -119,6 +120,7 @@
 #include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/mod_shop.h"
+#include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
@@ -238,8 +240,8 @@ void KeepRay(const Ray& ray, bool soon = false) {
 // On the script thread.
 void CastNow(Ray* ray) {
   // The player's own ped is no ground: the camera often starts inside him. Nor is a vehicle of the
-  // film's: the one carried by the pointer stood on its own bonnet, a metre up (2026-12-15). The line
-  // goes on through it.
+  // film's: the one carried by the pointer stood on its own bonnet, a metre up (2026-12-15), nor the prop the
+  // editor has in hand. The line goes on through it.
   float from[3] = {ray->from[0], ray->from[1], ray->from[2]};
   natives::Entity ignore = game::Player();
   for (int pass = 0; pass < 4; ++pass) {
@@ -248,7 +250,7 @@ void CastNow(Ray* ray) {
     natives::Entity met;
     met.a = struck[0];
     met.b = struck[1];
-    if (!ray->found || !met.valid() || !vehicles::Owns(met)) break;
+    if (!ray->found || !met.valid() || !(vehicles::Owns(met) || scene_props::InHand(met))) break;
     ray->found = false;
     float along[3] = {ray->to[0] - from[0], ray->to[1] - from[1], ray->to[2] - from[2]};
     const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
@@ -3942,6 +3944,17 @@ class GtaHost : public ui::Host {
     return {now.reading, now.problem, now.title, now.size};
   }
 
+  // The scene's props: objects of the game, made where the film puts them (KeepSceneProps).
+  bool CanProp() const override { return !scene_props::Offered()->props.empty(); }
+  PropListPtr PropModels() const override { return scene_props::Offered(); }
+  bool PropBoxOf(const std::string& model, PropBox* box) const override { return scene_props::BoxOf(ModelKey(model), box); }
+  ui::FilmPropNow FilmProp(int item) const override {
+    const scene_props::Status status = scene_props::Of(item);
+    return {status.there, status.making, status.why};
+  }
+  void AskForPropAgain(int item) override { scene_props::AskAgain(item); }
+  void PropInHand(int item) override { scene_props::SetInHand(item); }
+
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
   // there, or driven along their drives. They do not blow up yet.
   bool CanVehicle() const override { return !vehicles::Kinds().empty(); }
@@ -6598,6 +6611,25 @@ void KeepProps() {
   props::EndTick();
 }
 
+// The scene's props where the film has them (core/scene_props.h); a hidden one is not in the game.
+void KeepSceneProps() {
+  std::vector<scene_props::Want> wants;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Prop || item.hidden || item.kit.empty()) continue;
+    if (static_cast<int>(wants.size()) >= kMostSceneProps) break;
+    scene_props::Want want;
+    want.item = item.id;
+    want.name = item.kit;
+    want.model = ModelKey(item.kit);
+    for (int i = 0; i < 3; ++i) want.position[i] = item.position[i];
+    want.heading = item.heading;
+    for (int i = 0; i < 2; ++i) want.tilt[i] = item.tilt[i];
+    want.solid = item.solid;
+    wants.push_back(std::move(want));
+  }
+  scene_props::Keep(wants);
+}
+
 // Keep existing film labels. Only Aim needs an aiming task. The other two are filmed poses.
 const GamePerformance* PerformanceOf(const Item& item, const std::string& path) {
   const WeaponMove move = WeaponMoveOf(path);
@@ -8195,6 +8227,7 @@ bool SomeoneToCome() {
   if (g_wreck_goes || std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return !make.ui; })) return true;
   if (std::any_of(g_parked.begin(), g_parked.end(), [](const auto& one) { return one.second.vehicle == 0; })) return true;
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
+  if (scene_props::AnyToCome()) return true;
   const auto& items = g_doc->shot().items;
   return std::any_of(items.begin(), items.end(), [](const Item& item) {
     if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
@@ -8574,6 +8607,7 @@ void Tick(float seconds) {
   g_clips_late = !g_clip_missing ? 0 : g_clips_late ? g_clips_late : GetTickCount64();
   g_clip_missing = false;
   timed("director: props", [] { KeepProps(); });
+  timed("director: the scene's props", [] { KeepSceneProps(); });
   timed("director: vehicles", [] { KeepVehicles(); });
   timed("director: shops", [] { KeepShops(); });
   timed("director: wrecks", [] { KeepWrecks(); });
@@ -10650,9 +10684,9 @@ void WatchThePass(const FrameArgs& args) {
   }
   const int page = static_cast<int>(g_ui->page());
   if (page != w.page) {
-    static const char* const kPages[] = {"Camera", "Look", "World", "Light", "Actor", "Vehicle"};
+    static const char* const kPages[] = {"Camera", "Look", "World", "Light", "Actor", "Vehicle", "Prop"};
     w.page = page;
-    log::Pass("page %s", page >= 0 && page < 6 ? kPages[page] : "?");
+    log::Pass("page %s", page >= 0 && page < 7 ? kPages[page] : "?");
   }
   const std::string& notice = g_ui->last_notice();
   if (notice != w.notice) {
@@ -12177,6 +12211,7 @@ constexpr std::pair<ui::DirectorUi::Page, const char*> kPages[] = {
     {ui::DirectorUi::Page::Camera, "camera"}, {ui::DirectorUi::Page::Look, "look"},
     {ui::DirectorUi::Page::World, "world"},   {ui::DirectorUi::Page::Actor, "actor"},
     {ui::DirectorUi::Page::Light, "light"},   {ui::DirectorUi::Page::Vehicle, "vehicle"},
+    {ui::DirectorUi::Page::Prop, "prop"},
 };
 
 }  // namespace
@@ -14675,6 +14710,52 @@ bool RemoveVehicle(int item, std::string* error) {
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& one) { return one.id == item && one.kind == ItemKind::Vehicle; }),
                     shot->items.end());
+  return true;
+}
+
+int AddProp(const std::string& model, const float place[3], float degrees, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  std::string kit;
+  if (!PropModelFromText(model, &kit, error)) return 0;
+  if (PropsIn(g_doc->shot()) >= kMostSceneProps) {
+    *error = "a scene holds " + std::to_string(kMostSceneProps) + " props at most";
+    return 0;
+  }
+  const int id = g_doc->AddItem(ItemKind::Prop, FreePropName(g_doc->shot(), PropTitle(kit)), "command-prop", false);
+  if (Item* item = g_doc->EditItem(id, "Add prop", "command-prop")) {
+    item->kit = kit;
+    for (int i = 0; i < 3; ++i) item->position[i] = place[i];
+    item->marked = true;
+    item->heading = degrees;
+  }
+  g_doc->EndGesture();
+  return id;
+}
+
+bool ChangeProp(int item, const char* label, const std::function<void(Item*)>& change, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  for (const Item& one : g_doc->shot().items) {
+    if (one.id != item || one.kind != ItemKind::Prop) continue;
+    if (Item* edit = g_doc->EditItem(item, label)) change(edit);
+    return true;
+  }
+  *error = "the scene has no prop " + std::to_string(item);
+  return false;
+}
+
+bool RemoveProp(int item, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  const auto is_it = [&](const Item& one) { return one.id == item && one.kind == ItemKind::Prop; };
+  const std::vector<Item>& items = g_doc->shot().items;
+  if (std::none_of(items.begin(), items.end(), is_it)) {
+    *error = "the scene has no prop " + std::to_string(item);
+    return false;
+  }
+  Shot* shot = g_doc->EditShot("Remove prop");
+  shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(), is_it), shot->items.end());
   return true;
 }
 

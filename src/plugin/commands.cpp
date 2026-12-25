@@ -32,6 +32,7 @@
 #include "plugin/arms.h"
 #include "plugin/around.h"
 #include "plugin/bones.h"
+#include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
@@ -2865,10 +2866,59 @@ std::string TapCommand(const Tokens& t) {
       .Done();
 }
 
+// The scene's props (plugin/scene_props.h): what there is and where the game has it, one put down (its foot at the place,
+// in the director's space; degrees), moved, made solid or not, asked for again, taken out of the film.
+std::string ScenePropCommand(const Tokens& t, const std::string& usage) {
+  std::string error;
+  float numbers[6] = {};
+  uint64_t item = 0;
+  if (t[1] == "scene") {
+    if (t.size() != 2) return protocol::Error(usage);
+  } else if (t[1] == "add") {
+    if ((t.size() != 6 && t.size() != 7) || !ParseFloats(t, 3, numbers, t.size() - 3)) return protocol::Error(usage);
+    const int made = director::AddProp(t[2], numbers, numbers[3], &error);
+    if (!made) return protocol::Error(error);
+    return Reply().Bool("ok", true).U64("item", static_cast<uint64_t>(made)).Done();
+  } else {
+    if (t.size() < 3 || !protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
+    const int id = static_cast<int>(item);
+    bool done = true;
+    if (t[1] == "move") {
+      const size_t given = t.size() - 3;
+      if ((given != 3 && given != 4 && given != 6) || !ParseFloats(t, 3, numbers, given)) return protocol::Error(usage);
+      done = director::ChangeProp(id, "Move prop", [&](Item* prop) {
+        for (int i = 0; i < 3; ++i) prop->position[i] = numbers[i];
+        if (given > 3) prop->heading = numbers[3];
+        for (int i = 0; i < 2 && given > 4; ++i) prop->tilt[i] = ClampTilt(numbers[4 + i]);
+      }, &error);
+    } else if (t[1] == "solid") {
+      if (t.size() != 4 || (t[3] != "on" && t[3] != "off")) return protocol::Error(usage);
+      done = director::ChangeProp(id, "Prop collision", [&](Item* prop) { prop->solid = t[3] == "on"; }, &error);
+    } else if (t.size() != 3) {
+      return protocol::Error(usage);
+    } else if (t[1] == "remove") {
+      done = director::RemoveProp(id, &error);
+    } else {
+      scene_props::AskAgain(id);
+    }
+    if (!done) return protocol::Error(error);
+    return Reply().Bool("ok", true).Done();
+  }
+  std::string out;
+  if (!script_tick::Run([&] { out = scene_props::State(true); }, kTickWaitMs, &error)) return scene_props::State(false);
+  return out;
+}
+
 // prop state | list | fit <prop> right|left <bone> ox oy oz rx ry rz | fit <prop> right|left off: the film's props in
 // the game (plugin/props.h), the props a hand can hold, and a hand's fit tried until the plugin goes.
 std::string PropCommand(const Tokens& t) {
-  const std::string usage = "usage: prop state | places | list | fit <prop> right|left <bone> <ox> <oy> <oz> <rx> <ry> <rz> | fit <prop> right|left off";
+  const std::string usage = "usage: prop state | places | list | fit <prop> right|left <bone> <ox> <oy> <oz> <rx> <ry> <rz> | fit <prop> right|left off | "
+                            "scene | add <model> <x> <y> <z> [<heading>] | move <item> <x> <y> <z> [<heading> [<tilt> <lean>]] | "
+                            "solid <item> on|off | again <item> | remove <item>";
+  const std::string verb = t.size() > 1 ? t[1] : std::string();
+  if (verb == "scene" || verb == "add" || verb == "move" || verb == "solid" || verb == "again" || verb == "remove") {
+    return ScenePropCommand(t, usage);
+  }
   if (t.size() == 2 && t[1] == "state") return props::State();
   if (t.size() == 2 && t[1] == "places") {
     std::string out, error;

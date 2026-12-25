@@ -219,6 +219,8 @@ void DirectorUi::LetGoForATake() {
   if (placing_) EndPlacing(false);
   if (placing_vehicle_) EndPlacingVehicle(false);
   if (vehicle_following_) EndVehicleFollowing(false);
+  if (props_.placing) EndPlacingProp(false);
+  if (props_.following) EndPropFollowing(false);
   if (picking_light_) EndPickingLight();
   if (following_) EndFollowing(false);
   if (drive_vehicle_ != 0) EndDriveTool(false);
@@ -226,6 +228,7 @@ void DirectorUi::LetGoForATake() {
   if (!capturing_key_.empty()) StopCapture();
   catalog_open_ = false;
   vehicle_picker_open_ = false;
+  ClosePropPicker();
   palette_open_ = false;
   ImGui::ClearActiveID();
 }

@@ -15,6 +15,7 @@
 // Every function here may be called from any thread.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -310,6 +311,11 @@ bool CashBy(int actor, int count, std::string* error);
 // A hand's fit for a prop tried in the game until the plugin goes (an empty bone: the list's own again).
 void TryFit(const std::string& key, bool left, const std::string& bone, const float offset[3], const float rotation[3]);
 std::string PerchState(int vehicle);
+// By command: a prop of the scene (core/scene_props.h), any object of the game by its model's name, its foot at `place`;
+// its item, 0 with the reason. One changed, and one removed, each one undo step.
+int AddProp(const std::string& model, const float place[3], float degrees, std::string* error);
+bool ChangeProp(int item, const char* label, const std::function<void(Item*)>& change, std::string* error);
+bool RemoveProp(int item, std::string* error);
 struct FilmRide {
   int actor = 0;
   int vehicle = 0;        // the vehicle's item

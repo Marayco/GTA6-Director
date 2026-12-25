@@ -44,6 +44,7 @@
 #include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/wardrobe.h"
+#include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
@@ -327,6 +328,7 @@ DWORD WINAPI Worker(LPVOID) {
     actors::RemoveAllNow(&left);
     vehicles::RemoveAllNow(&left);
     props::RemoveAllNow(&left);
+    scene_props::RemoveAllNow(&left);
     spawn::LeaveNow(&left, kLastOnesWaitMs);
     director::LeaveBehind(left);
   }

@@ -284,6 +284,8 @@ void DirectorUi::BuildActions() {
       RemovePickedWalk();   // walk_tool.cpp: the picked point, else the picked walk
     } else if (drive_focus_ && drive_item_ != 0) {
       RemovePickedDrive();   // drive_tool.cpp: the picked point, else the picked drive
+    } else if (props_.focus && ShownProp() != 0) {
+      RemoveProp(ShownProp());   // props_ui.cpp
     } else if (vehicle_focus_ && ShownVehicle() != 0) {
       RemoveVehicle(ShownVehicle());   // vehicles_ui.cpp
     } else if (clip_focus_ && clip_item_ != 0) {
@@ -386,7 +388,13 @@ void DirectorUi::BuildActions() {
         if (walk_gait_ == Gait::Crouch && !host_->CanCrouchWalk()) walk_gait_ = NextGait(walk_gait_);
       });
   // actor_menu.cpp: copies of actors and of what they do.
-  add("duplicate-actor", "Duplicate the picked actor: the copy stands beside the original", "Actor", ImGuiKey_D, 1, false, [this] { DuplicateActors(); });
+  add("duplicate-actor", "Duplicate the picked actor: the copy stands beside the original", "Actor", ImGuiKey_D, 1, false, [this] {
+    if (props_.focus && ShownProp() != 0) {
+      DuplicateProp();   // props_ui.cpp: the last click took a prop
+    } else {
+      DuplicateActors();
+    }
+  });
   add("copy-performances", "Copy the picked performances, or the picked actor", "Actor", ImGuiKey_C, 1, false, [this] { CopyPicked(); });
   add("paste-performances", "Paste the performances on the picked actor, or the copied actor", "Actor", ImGuiKey_V, 1, false,
       [this] { PasteCopied(); });
@@ -493,6 +501,30 @@ void DirectorUi::BuildActions() {
   add("page-vehicle", "Show the vehicle page", "View", ImGuiKey_None, 0, false, [this] {
     page_ = Page::Vehicle;
     panels_.right = true;
+  });
+  // props_ui.cpp: the scene's props.
+  add("page-prop", "Show the prop page", "View", ImGuiKey_None, 0, false, [this] {
+    page_ = Page::Prop;
+    panels_.right = true;
+  });
+  add("add-prop", "Add a prop: any object of the game", "Prop", ImGuiKey_None, 0, false, [this] {
+    if (props_.picker_open) {
+      ClosePropPicker();
+    } else {
+      OpenPropPicker();
+    }
+  });
+  add("put-prop-down", "Put the prop carried down where it is", "Prop", ImGuiKey_None, 0, false, [this] { EndPlacingProp(true); });
+  add("duplicate-prop", "Duplicate this prop: the copy stands beside it", "Prop", ImGuiKey_None, 0, false, [this] { DuplicateProp(); });
+  add("copy-prop", "Copy this prop", "Prop", ImGuiKey_None, 0, false, [this] { CopyProp(); });
+  add("paste-prop", "Paste the copied prop in the middle of the picture", "Prop", ImGuiKey_None, 0, false, [this] { PasteProp(); });
+  add("prop-on-ground", "Stand this prop on what is under it", "Prop", ImGuiKey_None, 0, false, [this] { PutPropOnTheGround(ShownProp()); });
+  add("remove-prop", "Remove this prop", "Prop", ImGuiKey_None, 0, false, [this] {
+    if (ShownProp() == 0) {
+      Notify("No prop to remove.");
+      return;
+    }
+    RemoveProp(ShownProp());
   });
   // vehicles_ui.cpp: the film's vehicles.
   add("add-vehicle", "Add a vehicle: cars, bikes, helicopters, boats...", "Vehicle", ImGuiKey_None, 0, false, [this] {
@@ -828,7 +860,8 @@ constexpr char kPictureOnlyNote[] = "picture-only";
 
 bool DirectorUi::ToolInPicture() const {
   return placing_ || placing_vehicle_ || vehicle_following_ || following_ || picking_light_ || drive_vehicle_ != 0 ||
-         walk_actor_ != 0 || catalog_open_ || vehicle_picker_open_;
+         walk_actor_ != 0 || catalog_open_ || vehicle_picker_open_ || props_.placing != 0 || props_.following != 0 ||
+         props_.picker_open;
 }
 
 int DirectorUi::WindowsOfThePanels() const {
@@ -1470,7 +1503,12 @@ void DirectorUi::RemovePickedActors() {
 
 void DirectorUi::ToggleTurning() {
   if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;   // flying: R levels the camera
-  if (dragging_ || vehicle_dragged_) return;                  // not halfway through a drag
+  if (dragging_ || vehicle_dragged_ || props_.dragged) return;   // not halfway through a drag
+  // A prop taken last turns instead (props_ui.cpp).
+  if ((props_.focus || props_.following) && ShownProp() != 0 && !following_) {
+    TogglePropTurning();
+    return;
+  }
   // A vehicle taken last turns instead (vehicles_ui.cpp).
   if ((vehicle_focus_ || vehicle_following_) && ShownVehicle() != 0 && !following_) {
     ToggleVehicleTurning();
@@ -1678,7 +1716,11 @@ void DirectorUi::DrawActorsInPicture() {
     EndPlacing(true);   // with no picture to point in, one carried stays where he stands
     EndPlacingVehicle(true);
     EndVehicleFollowing(true);
-    if (dragging_ || walk_dragging_ || drive_dragging_ || vehicle_dragged_) doc_->EndGesture();
+    EndPlacingProp(true);
+    EndPropFollowing(true);
+    if (dragging_ || walk_dragging_ || drive_dragging_ || vehicle_dragged_ || props_.dragged) doc_->EndGesture();
+    props_.dragged = 0;
+    host_->PropInHand(0);
     dragging_ = false;
     walk_dragging_ = false;
     drive_dragging_ = false;
@@ -1832,6 +1874,7 @@ void DirectorUi::DrawActorsInPicture() {
   if (placing_) EndDriveTool(true);
   if (placing_ && picking_light_) EndPickingLight();
   if (placing_ && placing_vehicle_) EndPlacingVehicle(true);
+  if (placing_ && props_.placing) EndPlacingProp(true);
   // lights_ui.cpp: the level's lights while one is picked, and the one the Light page shows.
   // pose_ui.cpp: the joints of the shown actor before anything under them.
   const bool lights_took = !placing_ && !following_ && (PoseInPicture(list, view, aspect, hovered, flying) ||
@@ -1844,9 +1887,15 @@ void DirectorUi::DrawActorsInPicture() {
   const bool vehicles_took = !placing_ && !following_ && !lights_took && !picking_light_ &&
                              VehiclesInPicture(list, view, aspect, u, v, hovered, flying, over_actor, over_walk_point);
   if (vehicles_took) click_taken = true;
+  // props_ui.cpp: the scene's props, after everybody else's.
+  const bool drawing = over_walk_point || walk_actor_ != 0 || drive_vehicle_ != 0 || placing_vehicle_ || vehicle_following_ ||
+                       (hovered && !flying && DrivePointUnder(view, aspect, u, v));
+  const bool props_took = PropsInPicture(list, view, aspect, u, v, hovered, flying,
+                                         placing_ || following_ || lights_took || picking_light_ || vehicles_took || over_actor || drawing);
+  if (props_took) click_taken = true;
   // walk_tool.cpp and drive_tool.cpp: the points of walks and drives, and the clicks of the tool that is
   // on (the drive tool's first: while it draws, a click on a walk's point is a point of the drive).
-  if (!placing_ && !following_ && !lights_took && !vehicles_took && !placing_vehicle_ && !vehicle_following_) {
+  if (!placing_ && !following_ && !lights_took && !vehicles_took && !placing_vehicle_ && !vehicle_following_ && !props_took) {
     const bool took = drive_vehicle_ != 0
                           ? DriveInput(list, view, aspect, u, v, hovered, flying) || WalkInput(list, view, aspect, u, v, hovered, flying)
                           : WalkInput(list, view, aspect, u, v, hovered, flying) || DriveInput(list, view, aspect, u, v, hovered, flying);
@@ -2206,7 +2255,7 @@ void DirectorUi::HandleShortcuts() {
   // A take recorded with the editor shown: the keys are the game's (the host gives the editor none then).
   if (in_->recording) return;
   // So has the catalog, whose keys are its own (DrawCatalog), and the vehicle picker.
-  if (catalog_open_ || vehicle_picker_open_) return;
+  if (catalog_open_ || vehicle_picker_open_ || props_.picker_open) return;
   // Record's question: Esc records nothing (Enter is its Hide director, DrawRecordQuestion).
   if (record_question_.open) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) record_question_ = RecordQuestion{};
@@ -2227,6 +2276,10 @@ void DirectorUi::HandleShortcuts() {
       EndPlacingVehicle(false);   // vehicles_ui.cpp
     } else if (vehicle_following_) {
       EndVehicleFollowing(false);
+    } else if (props_.placing) {
+      EndPlacingProp(false);   // props_ui.cpp
+    } else if (props_.following) {
+      EndPropFollowing(false);
     } else if (picking_light_) {
       EndPickingLight();   // lights_ui.cpp
     } else if (following_) {
@@ -2278,7 +2331,7 @@ void DirectorUi::HandleShortcuts() {
         settings_open_[static_cast<size_t>(front)] = false;
       }
       NotePopOut(front, false);
-    } else if (turning_ && !dragging_ && !vehicle_dragged_) {
+    } else if (turning_ && !dragging_ && !vehicle_dragged_ && !props_.dragged) {
       // Not halfway through a drag that turns: it would go on as one that moves.
       turning_ = false;
       Notify("Moving: drag an actor to move the picked ones.");
@@ -2660,6 +2713,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     if (!(on_page && page_ == Page::Vehicle)) vehicle_focus_ = false;   // a click on one takes it again below
     if (!(on_page && page_ == Page::Vehicle)) drive_focus_ = false;     // so does a click on a drive's point or bar
     if (!(on_page && page_ == Page::Vehicle)) cue_focus_ = false;
+    if (!(on_page && page_ == Page::Prop)) props_.focus = false;
     if (!(on_page && page_ == Page::Camera)) key_focus_ = false;
     // The graph's ease buttons, its names and a key's own menu are about its picked keys.
     const Rect& foot = layout_.timeline;
@@ -2707,6 +2761,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   }
   DrawCatalog();
   DrawVehiclePicker();   // vehicles_ui.cpp
+  DrawPropPicker();      // props_ui.cpp
   DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
   TakeChosenLut();
@@ -3744,6 +3799,8 @@ void DirectorUi::DrawStatus() {
     hint = "Placing actor. Click the ground in the picture to drop them (Esc cancels).";
   } else if (placing_vehicle_) {
     hint = "Placing vehicle. Click clear ground in the picture to put it down (Esc cancels).";
+  } else if (props_.placing) {
+    hint = "Placing prop. Click in the picture where it is to stand (Esc cancels).";
   } else if (picking_light_) {
     hint = "Picking a light. Click a light dot in the picture to add it (Esc cancels).";
   } else if (walk_actor_ != 0) {

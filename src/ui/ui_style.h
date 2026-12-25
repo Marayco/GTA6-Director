@@ -76,6 +76,7 @@ enum class Icon {
   Vehicle, Tank, Helicopter, Jet, Car, Boat, Drone, Stationary,
   World, Close, Shot, Look, Minimise, Sliders, FullScreen, LeaveFullScreen, Light,
   Star, StarOutline,   // a starred clip of the animation browser, and one that is not
+  Prop,                // a box, for the scene's props
 };
 
 Icon VehicleIcon(const std::string& kit);

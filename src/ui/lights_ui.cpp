@@ -100,6 +100,8 @@ void DirectorUi::StartPickingLight() {
   // carried is put down, as Select your actor puts it down, and one turned with the mouse keeps its turn.
   if (placing_vehicle_) EndPlacingVehicle(true);
   if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
   picking_light_ = true;
   light_under_ = 0;
   level_lights_at_ = -1;   // read in the next frame

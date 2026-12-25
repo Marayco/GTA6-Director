@@ -50,8 +50,10 @@
 #include "core/light_place.h"
 #include "core/motion.h"
 #include "core/places.h"
+#include "core/prop_list.h"
 #include "core/ram_preview.h"
 #include "core/render_queue.h"
+#include "core/scene_props.h"
 #include "core/settings_io.h"
 #include "core/surroundings.h"
 #include "core/ui_layout.h"
@@ -240,6 +242,13 @@ struct FilmVehicleNow {
   bool kit_known = false;
   uint8_t doors_had = 0x3F;
   bool convertible = false;
+};
+
+// A prop of the scene as the host holds it (Host::FilmProp).
+struct FilmPropNow {
+  bool there = false;    // it stands in the game
+  bool making = false;   // it is being made
+  std::string why;       // why the game made none
 };
 
 // A spot on one of the film's vehicles an actor can be put on (core/car_perch.h): its kind's key ("hood"), its
@@ -755,6 +764,16 @@ class Host {
   virtual FilmLightNow FilmLight(int item) const { return {}; }
   virtual StudioLightsNow StudioLights() const { return {}; }
   virtual LutNow Lut() const { return {}; }
+  // The scene's props (core/scene_props.h): objects of the game, made where the film has them for as long as they are in
+  // it and shown. PropModels: what the picker offers; any other model can be asked for by its name. PropBoxOf: how big a
+  // model is; false while the host does not know. PropInHand, every frame: the prop the pointer has (0: none), which is
+  // no ground for what it is set down on.
+  virtual bool CanProp() const { return false; }
+  virtual PropListPtr PropModels() const { return nullptr; }
+  virtual bool PropBoxOf(const std::string& model, PropBox* box) const { return false; }
+  virtual FilmPropNow FilmProp(int item) const { return {}; }
+  virtual void AskForPropAgain(int item) {}
+  virtual void PropInHand(int item) {}
   // The film's vehicles (plugin/vehicles.h): a vehicle item (ItemKind::Vehicle) whose kit is a kind's path is
   // made by the game and held at its position, turned to its heading, for as long as the film has it
   // and it is not hidden. CanVehicle: the host makes them at all. VehicleKinds: what it can make.
@@ -991,7 +1010,7 @@ struct ClipTimingBoxes {
 class DirectorUi {
  public:
   // In the order of the page tabs. Actor and Vehicle sit together at the right.
-  enum class Page { Camera, Look, World, Light, Actor, Vehicle };
+  enum class Page { Camera, Look, World, Light, Actor, Vehicle, Prop };
 
   DirectorUi(Document* document, Host* host);
 
@@ -1137,6 +1156,9 @@ class DirectorUi {
   bool vehicle_picker_open() const { return vehicle_picker_open_; }
   int placing_vehicle() const { return placing_vehicle_; }
   const Rect& vehicle_picker() const { return vehicle_picker_rect_; }
+  void SearchProps(const std::string& text);   // as typed in the open Props picker
+  int placing_prop() const { return props_.placing; }
+  int props_found() const { return props_.picker_open ? static_cast<int>(props_.found.size()) : 0; }
   // For the lab and commands: the picker shows `tab` (a VehicleGroup), its `model` and `version`.
   void ChooseVehicle(int tab, int model, int version);
   // The model chosen in the picker (of its tab's), and its list of models as it stood in the last
@@ -1910,6 +1932,76 @@ class DirectorUi {
   float vehicle_follow_last_x_ = 0;
   void ToggleVehicleTurning();
   void EndVehicleFollowing(bool keep);
+
+  // props_ui.cpp: the scene's props (core/scene_props.h), any object of the game. The Props' + opens a picker beside the
+  // outliner: a search through the game's objects, or one of their categories; a model's name typed whole is offered too.
+  // The prop placed is in the film at once and goes where the pointer is until a click, as a vehicle does. In the picture
+  // each has a box: a drag moves it along the ground, or turns it while R turns things. A large one (a wall) is taken there
+  // only while the Prop page shows, so that a click past an actor does not move the set.
+  void OpenPropPicker(int swap = 0);     // `swap`: the prop that gets the model chosen; 0: a new one
+  void ClosePropPicker();
+  void DrawPropPicker();
+  void FindPropsAgain();                 // the picker's rows for its search and category
+  void PlaceProp(const std::string& model);
+  void EndPlacingProp(bool keep);
+  void DrawPropList(ImDrawList* list, float width);
+  void DrawPropPage();
+  bool PropField(const char* id, const char* name, ImU32 colour, float* value, float step, const char* format, ImVec2 min,
+                 float width, const char* tip, bool* done);
+  // Boxes at the props, the one carried, and the drags that move and turn them. True when it took the click. `blocked`: the
+  // pointer is somebody else's; they are only drawn.
+  bool PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying,
+                      bool blocked);
+  void MoveProp(int item_id, const float position[3], const char* label, const char* gesture);
+  void TurnProp(int item_id, float degrees, const char* label, const char* gesture);
+  void RemoveProp(int item_id);
+  void DuplicateProp();
+  void CopyProp();
+  void PasteProp();
+  bool PutPropOnTheGround(int item_id);
+  void TogglePropTurning();
+  void EndPropFollowing(bool keep);
+  // How far a prop is over the ground under it, with the ground's height; false with none under it.
+  bool PropOverGround(const float position[3], float* over) const;
+  PropBox BoxOfProp(const Item& item) const;   // the host's, else a small one
+  const Item* PropItem(int item_id) const;
+  int ShownProp() const;                 // the prop the Prop page shows: the chosen one, else the first; 0 none
+  void TakeProp(int item_id);            // it is the one Delete, R, Ctrl+C and Ctrl+D are about
+  struct PropsUi {
+    bool list_open = true;               // the outliner lists them
+    int shown = 0;
+    bool focus = false;                  // the last click took a prop
+    std::map<int, Rect> rows;            // the outliner's rows in the last frame, by item
+    // The picker.
+    bool picker_open = false;
+    int swap = 0;
+    float picker_age = 0;
+    Rect picker_rect;
+    char search[72] = {};
+    int category = 0;
+    std::string found_for = "\n";        // what `found` was looked for
+    std::vector<int> found;              // of the host's list; -1: the model named in the search itself
+    int chosen = 0;                      // of `found`
+    bool scroll_to = false;
+    bool categories_open = false;
+    // In the picture.
+    int placing = 0;                     // the prop carried by the pointer; 0 while none
+    int dragged = 0;
+    float drag_origin[3] = {};           // where on the ground the drag took it, where it stood and the way it faced
+    float drag_from[3] = {};
+    float drag_degrees = 0;
+    bool drag_floor = false;             // whether there was ground under it, and how far over it it was
+    float drag_over = 0;
+    bool drag_low = false;               // taken near its foot; else at `drag_height`, which the pointer keeps to
+    float drag_height = 0;
+    float drag_x = 0;
+    bool moved = false;
+    int following = 0;                   // the prop that turns with the pointer (R with turn_follows_mouse)
+    float follow_last_x = 0;
+    // Copied, to be pasted in this film or another.
+    std::vector<Item> copied;
+    bool copied_last = false;            // Ctrl+V puts it down, not an actor or a performance
+  } props_;
 
   // The World page's last row: the level's soldiers taken away, asked twice.
   void DrawLookCurves();

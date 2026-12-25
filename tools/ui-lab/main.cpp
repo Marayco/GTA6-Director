@@ -50,7 +50,9 @@
 // drive tool drawing it another), vehicle-flight (a helicopter with a flight of three points 20 m up),
 // vehicle-drive-lanes (a tank with one drive and a car with two, as bars on the timeline),
 // vehicle-drive-clash (a tank whose drive runs into a helicopter standing in its way, past an actor
-// on his mark), vehicle-gun (an M2 gun on its page: it has no drives), vehicle-placing (the M1 Abrams
+// on his mark), props (a table, two chairs and a street light in the scene, the Prop page on the table), props-missing
+// (and one the game does not know), prop-picker (the Props' picker open; `--script "wait; type street light"` searches),
+// vehicle-gun (an M2 gun on its page: it has no drives), vehicle-placing (the M1 Abrams
 // chosen: with
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
 // of a kind on a mark, with two performances, and one of the level's soldiers), actor-city (the same
@@ -817,6 +819,40 @@ class LabHost : public ui::Host {
   // (data/vehicles.txt), hundreds of models in eight tabs, and they neither drive nor blow up.
   bool city_ = false;
   bool CanVehicle() const override { return vehicles_; }
+  // The props' picker with the game's own list; a few sizes stand in for the game's.
+  bool props_ = false;
+  bool CanProp() const override { return props_; }
+  PropListPtr PropModels() const override {
+    static const PropListPtr kList = std::make_shared<const PropList>(ReadPropList(Packed(L"PROPS")));
+    return kList;
+  }
+  bool PropBoxOf(const std::string& model, PropBox* box) const override {
+    struct Known { const char* has; float across, along, up; };
+    static const Known kKnown[] = {{"chair", 0.55f, 0.6f, 0.95f},   {"table", 1.8f, 0.9f, 0.75f},     {"streetlight", 0.5f, 2.4f, 7.5f},
+                                   {"container", 2.4f, 6.1f, 2.6f}, {"softbox", 0.9f, 0.9f, 2.1f},    {"backdrop", 5.0f, 0.4f, 3.0f},
+                                   {"barrier", 1.2f, 0.5f, 1.0f},   {"microphone", 0.4f, 0.4f, 1.5f}};
+    for (const Known& known : kKnown) {
+      if (model.find(known.has) == std::string::npos) continue;
+      box->low[0] = -known.across / 2;
+      box->high[0] = known.across / 2;
+      box->low[1] = -known.along / 2;
+      box->high[1] = known.along / 2;
+      box->low[2] = 0;
+      box->high[2] = known.up;
+      return true;
+    }
+    return false;
+  }
+  ui::FilmPropNow FilmProp(int item_id) const override {
+    ui::FilmPropNow out;
+    if (!film_) return out;
+    for (const Item& item : film_->shot().items) {
+      if (item.id != item_id || item.kind != ItemKind::Prop) continue;
+      out.there = !item.hidden && item.kit.compare(0, 5, "prop_") == 0;
+      if (!out.there && !item.hidden) out.why = "the game refused it (is the model's name right?)";
+    }
+    return out;
+  }
   // Customise ("vehicle-shop"): a stand-in for what the game's mod shop offers, the same for every vehicle.
   bool shop_ = false;
   bool CanCustomise() const override { return shop_; }
@@ -1055,8 +1091,9 @@ class LabHost : public ui::Host {
     return kit.find("/Sports/") != std::string::npos || kit.find("/Motorcycles/") != std::string::npos ? 2 : 4;
   }
   std::string SeatProblem(int) const override { return seat_problem_; }
-  static std::string_view CityList() {
-    const HRSRC found = FindResourceW(nullptr, L"VEHICLES", MAKEINTRESOURCEW(10));   // RT_RCDATA
+  static std::string_view CityList() { return Packed(L"VEHICLES"); }
+  static std::string_view Packed(const wchar_t* name) {
+    const HRSRC found = FindResourceW(nullptr, name, MAKEINTRESOURCEW(10));   // RT_RCDATA
     const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
     const void* bytes = loaded ? LockResource(loaded) : nullptr;
     if (!bytes) return {};
@@ -2652,6 +2689,40 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->Select(selected);
     editor->RunAction("page-vehicle");
   }
+  // "props": a table, two chairs and a street light in the scene, the Prop page on the table. "props-missing": on one the
+  // game does not know. "prop-picker": the Props' + clicked.
+  if (state.rfind("prop", 0) == 0) {
+    host->props_ = true;
+    host->view_.position[0] = -963.0f;
+    host->view_.position[1] = 201.0f;
+    host->view_.position[2] = 177.0f;
+    host->view_.yaw = 0.0f;
+    host->view_.pitch = -0.18f;
+    host->view_.roll = 0.0f;
+  }
+  if (state == "props" || state == "props-missing") {
+    const int selected = doc->selected_id();
+    struct Placed { const char* model; float x, z, heading; };
+    const Placed placed[] = {{"prop_am_table_wood_01a", -963.0f, 170.5f, 20.0f},
+                             {"prop_am_chair_wood_02a", -964.6f, 170.0f, 80.0f},
+                             {"prop_am_chair_wood_02a", -961.2f, 170.9f, 260.0f},
+                             {"prop_am_streetlight_02b", -958.0f, 162.0f, 180.0f},
+                             {"no_such_model", -966.5f, 168.0f, 0.0f}};
+    for (const Placed& one : placed) {
+      if (state == "props" && std::string_view(one.model) == "no_such_model") continue;
+      const std::string name = FreePropName(doc->shot(), PropTitle(one.model));
+      Item* item = doc->EditItem(doc->AddItem(ItemKind::Prop, name, "lab-props", false), "Add prop", "lab-props");
+      item->kit = one.model;
+      item->position[0] = one.x;
+      item->position[1] = 199.1f;
+      item->position[2] = one.z;
+      item->heading = one.heading;
+    }
+    doc->EndGesture();
+    doc->Select(selected);
+    editor->RunAction("page-prop");
+  }
+  if (state == "prop-picker") editor->RunAction("add-prop");
   if (state == "vehicles-drag-turn") {
     Settings settings = host->GetSettings();
     settings.turn_follows_mouse = false;
@@ -3339,6 +3410,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        browser-shelf browser-poses\n"
+                 "        props props-missing prop-picker\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
                  "        camera-move camera-move-orbit camera-move-dolly-zoom camera-move-roll camera-move-follow\n"
@@ -3770,6 +3842,17 @@ int wmain(int argc, wchar_t** argv) {
             poses += std::string(poses.empty() ? "" : ",") + "{\"name\":\"" + protocol::Escape(pose.name) + "\",\"clip\":\"" +
                      protocol::Escape(pose.clip) + "\",\"moment\":" + std::to_string(pose.moment) + "}";
           }
+          std::string props;
+          for (const Item& item : document.shot().items) {
+            if (item.kind != ItemKind::Prop) continue;
+            char one[256];
+            std::snprintf(one, sizeof one, "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.2f,\"tilt\":%.2f,\"lean\":%.2f,\"hidden\":%s,\"solid\":%s}",
+                          static_cast<double>(item.position[0]), static_cast<double>(item.position[1]), static_cast<double>(item.position[2]),
+                          static_cast<double>(item.heading), static_cast<double>(item.tilt[0]), static_cast<double>(item.tilt[1]),
+                          flag(item.hidden), flag(item.solid));
+            props += std::string(props.empty() ? "" : ",") + "{\"id\":" + std::to_string(item.id) + ",\"name\":\"" +
+                     protocol::Escape(item.name) + "\",\"model\":\"" + protocol::Escape(item.kit) + "\"," + one;
+          }
           std::string boxes;
           for (const auto& [name, rect] : editor.boxes()) {
             boxes += (boxes.empty() ? "\"" : ",\"") + protocol::Escape(name) + "\":" + place(rect);
@@ -3890,13 +3973,14 @@ int wmain(int argc, wchar_t** argv) {
                       host.DriveNotesJson().c_str());
           std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"
                       "\"keep_pose_open\":%s,\"keep_pose_at\":%s,\"shelf\":{\"poses\":[%s],\"favourites\":%s,\"recent\":%s},"
-                      "\"shelf_at\":%s,\"first_pose_at\":%s,\"typing\":%s,\"browser_open\":%s,\"boxes\":{%s}}\n",
+                      "\"shelf_at\":%s,\"first_pose_at\":%s,\"typing\":%s,\"browser_open\":%s,\"props\":[%s],\"placing_prop\":%d,\"props_found\":%d,\"boxes\":{%s}}\n",
                       editor.actor_menu_item(), place(editor.actor_menu_rect()).c_str(),
                       static_cast<int>(editor.copied_performances()), static_cast<int>(editor.copied_actors()), editor.picked_clip_item(), editor.picked_clip_first(),
                       editor.picked_clip_last(), flag(editor.actor_time_open()), flag(editor.keep_pose_open()),
                       place(editor.clip_timing().keep_pose).c_str(), poses.c_str(), strings(kept.shelf.favourites).c_str(),
                       strings(kept.shelf.recent).c_str(), place(editor.shelf_rows()).c_str(),
-                      place(editor.first_pose_row()).c_str(), flag(editor.typing()), flag(editor.browser_open()), boxes.c_str());
+                      place(editor.first_pose_row()).c_str(), flag(editor.typing()), flag(editor.browser_open()), props.c_str(), editor.placing_prop(),
+                      editor.props_found(), boxes.c_str());
           result = 0;
         } else {
           std::printf("{\"ok\":false,\"error\":\"cannot write the PNG\"}\n");
