@@ -8,8 +8,10 @@
 // (core/surroundings.h), which may answer a few at a time (LineBook). Sizes go by the length of the body's own thigh.
 
 #include <array>
+#include <cmath>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/pose_track.h"
@@ -26,6 +28,9 @@ class LineBook {
   bool Turn(const RayFn& ray, int lines, Work&& work) {
     bool whole = true;
     const RayFn known = [&](const float from[3], const float to[3]) {
+      for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(from[i]) || !std::isfinite(to[i])) return RayHit{};
+      }
       const std::array<float, 6> key = {from[0], from[1], from[2], to[0], to[1], to[2]};
       const auto it = known_.find(key);
       if (it != known_.end()) return it->second;
@@ -54,8 +59,10 @@ struct LimbIn {
 };
 // All of them, the deepest first.
 std::vector<LimbIn> LimbsThrough(const PosedBody& body, const RayFn& ray);
-// The same as a sentence: "Right shin goes into the crate", "Both shins go into the crate". Empty for none.
+// The same as a sentence, of what the deepest goes into: "Right shin goes into the crate", "Both shins go into the crate".
+// Empty for none.
 std::string LimbsSaid(const std::vector<LimbIn>& limbs, const std::string& into);
+bool IsLimb(std::string_view name);   // one of LimbIn::name
 
 enum class FitKind : uint8_t {
   None,

@@ -69,26 +69,28 @@ Solid Log(V3 middle, float w, float radius, uint64_t entity) {
 const Solid kGround = Box({0, -2, 0}, 60, 2, 60, 0, 0);
 
 int g_lines = 0;
-RayFn Rays(World world) {
+// `within`: a line that begins inside a thing meets the face it goes out by.
+RayFn Rays(World world, bool within = false) {
   world.push_back(kGround);
-  return [world](const float from[3], const float to[3]) {
+  return [world, within](const float from[3], const float to[3]) {
     ++g_lines;
     RayHit best;
     float nearest = 2;
     const V3 a = {from[0], from[1], from[2]}, way = V3{to[0], to[1], to[2]} - a;
     for (const Solid& solid : world) {
       float enter = 0, leave = 1;
-      const Face* by = nullptr;
+      const Face *by = nullptr, *last = nullptr;
       for (const Face& face : solid.faces) {
         const float over = Dot(face.n, a) - face.d, along = Dot(face.n, way);
         if (std::fabs(along) < 1e-9f) {
           if (over > 0) leave = -1;
         } else if (along < 0) {
           if (-over / along > enter) enter = -over / along, by = &face;
-        } else {
-          leave = std::min(leave, -over / along);
+        } else if (-over / along < leave) {
+          leave = -over / along, last = &face;
         }
       }
+      if (within && !by && last && leave >= 0) by = last, enter = leave;
       if (!by || enter > leave || enter >= nearest) continue;   // one that begins inside meets no face
       nearest = enter;
       best.hit = true;
@@ -453,6 +455,32 @@ void TestALimbAlone() {
   }
 }
 
+void TestLinesFromWithin() {
+  // A game that tells of the face a line leaves a thing by is told the same limbs, and the same fit.
+  const World world = {Box({0, 0, 0}, 1.2f, 0.6f, 0.9f, 0, 7), Box({0.9f, 0, -0.2f}, 0.3f, 1.2f, 0.3f, 0, 8)};
+  const PosedBody body = Body({0, 0.6f + 0.11f, 0.1f}, 0, kMan, kChair);
+  const std::vector<LimbIn> outside = LimbsThrough(body, Rays(world)), within = LimbsThrough(body, Rays(world, true));
+  CHECK(!outside.empty() && within.size() == outside.size());
+  for (size_t i = 0; i < std::min(outside.size(), within.size()); ++i) {
+    CHECK(std::string(outside[i].name) == within[i].name && std::fabs(outside[i].depth - within[i].depth) < 0.01f);
+  }
+  const BodyFit one = FitToSeat(body, {}, 0, true, Rays(world)), other = FitToSeat(body, {}, 0, true, Rays(world, true));
+  CHECK(one.kind == other.kind && std::fabs(one.move[2] - other.move[2]) < 0.005f && std::fabs(one.move[1] - other.move[1]) < 0.005f);
+}
+
+void TestTwoThingsAtOnce() {
+  // Only what goes into the same thing is told with it.
+  std::vector<LimbIn> limbs(3);
+  limbs[0].name = "Right shin", limbs[1].name = "Left hand", limbs[2].name = "Left shin";
+  limbs[0].into.entity = limbs[2].into.entity = 7;
+  limbs[1].into.entity = 8;
+  CHECK(LimbsSaid(limbs, "the crate") == "Both shins go into the crate");
+}
+
+void TestLimbNames() {
+  CHECK(IsLimb("Right shin") && IsLimb("Body") && !IsLimb("Right leg") && !IsLimb(""));
+}
+
 void TestLinesAFewAtATime() {
   // Asked twenty a turn, the answer is the one of all at once.
   const World world = {Box({0, 0, 0}, 0.9f, 0.6f, 0.8f, 0, 7)};
@@ -486,6 +514,9 @@ int main() {
   TestAHighWall();
   TestPerchedAndLying();
   TestALimbAlone();
+  TestLinesFromWithin();
+  TestTwoThingsAtOnce();
+  TestLimbNames();
   TestLinesAFewAtATime();
   return test::Finish("seat_fit");
 }

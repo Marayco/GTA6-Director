@@ -30,9 +30,17 @@ constexpr V3 kUp = {0, 1, 0};
 V3 RightOf(V3 ahead) { return {-ahead.z, 0, ahead.x}; }
 float HeadingOf(V3 ahead) { return std::atan2(-ahead.x, -ahead.z) * kDegrees; }
 
+// The first face a line meets from outside. One it meets from within, where it leaves a thing it began in, is passed.
 RayHit Line(const RayFn& ray, V3 from, V3 to) {
-  const float a[3] = {from.x, from.y, from.z}, b[3] = {to.x, to.y, to.z};
-  return ray(a, b);
+  const V3 way = Unit(to - from);
+  const float b[3] = {to.x, to.y, to.z};
+  for (int pass = 0; pass < 4 && Dot(to - from, way) > 0; ++pass) {
+    const float a[3] = {from.x, from.y, from.z};
+    const RayHit hit = ray(a, b);
+    if (!hit.hit || Dot(At(hit.normal), way) <= 0) return hit;
+    from = At(hit.point) + way * 0.005f;
+  }
+  return {};
 }
 RayHit Down(const RayFn& ray, V3 at, float above, float below) {
   return Line(ray, {at.x, at.y + above, at.z}, {at.x, at.y - below, at.z});
@@ -550,6 +558,7 @@ std::string LimbsSaid(const std::vector<LimbIn>& limbs, const std::string& into)
   };
   std::vector<std::string> names;
   for (const LimbIn& one : limbs) {
+    if (one.into.entity != limbs.front().into.entity) continue;   // another thing
     const std::string name = one.name;
     const std::string side = name.substr(0, name.find(' ') + 1), part = name.substr(side.size());
     // A foot or a hand says nothing more beside the limb it is on.
@@ -565,6 +574,10 @@ std::string LimbsSaid(const std::vector<LimbIn>& limbs, const std::string& into)
     text = part != other ? names[0] + " and " + names[1] : "Both " + (part == "foot" ? "feet" : part + "s");
   }
   return text + " go into " + into;
+}
+
+bool IsLimb(std::string_view name) {
+  return std::any_of(Bones().begin(), Bones().end(), [&](const Bone& bone) { return name == bone.name; });
 }
 
 BodyFit FitToSeat(const PosedBody& was, const std::vector<PoseTrack>& pose, double frame, bool may_turn, const RayFn& ray) {
@@ -829,6 +842,7 @@ BodyFit BringOut(const PosedBody& body, const std::vector<PoseTrack>& pose, doub
   }
   if (std::string_view(limb.name) == "Body" || std::string_view(limb.name) == "Head") first = -1;
   if (first < 0 && !may_move) return No(body, "The whole actor would have to move");
+  if (first >= 0 && (!There(body, first) || !There(body, second) || !There(body, last))) return No(body, "The actor's body is not known yet");
   struct Try {
     V3 by;
     float far;
