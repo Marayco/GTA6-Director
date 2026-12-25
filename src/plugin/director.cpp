@@ -13438,6 +13438,8 @@ bool SaveSceneCopy(const std::string& name, std::string* path, std::string* erro
   if (ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
   Film film = g_doc->film();
   film.title = name;
+  // The copy's LUT lies beside it, as a saved film's does.
+  if (const std::string lut = ui::FindLut(g_doc->file_path(), film.look.lut); !lut.empty() && !ui::PutLut(lut, *path, &film.look.lut, error)) return false;
   if (!ui::WriteText(*path, FilmToText(film), error)) return false;
   KeepPreview(*path, g_doc->file_path());
   g_copied_serial = g_doc->serial();
