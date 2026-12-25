@@ -8338,8 +8338,8 @@ bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* 
 // any other.
 std::string WithoutOverlays(bool sampled) {
   FilmLock lock(g_mutex);
-  if (!FilmHasOverlays()) return {};
-  const std::string why = sampled ? g_overlays_missing : overlay::OverlaysProblem();
+  if (!g_doc || g_doc->shot().overlays.empty()) return {};
+  const std::string why = sampled && FilmHasOverlays() ? g_overlays_missing : g_host.OverlayProblem();
   return why.empty() ? why : " Its overlays are missing: " + why + ".";
 }
 
