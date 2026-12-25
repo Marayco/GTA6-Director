@@ -112,6 +112,8 @@ int main() {
   CHECK(LookPatternOf(0, 1).turn == 0 && LookPatternOf(5, 1).inside == .5f && LookPatternOf(3, 0).turn == 0);
   for (int i = 0; i < 8; ++i) CHECK(Near(LookPatternOf(i, 8).turn, i * 0.7853982f) && Near(LookPatternOf(i, 8).inside, (i + .5f) / 8));
   CHECK(LookPatternOf(9, 8).turn == LookPatternOf(1, 8).turn && LookPatternOf(-1, 8).inside == LookPatternOf(7, 8).inside);
+  // An export is made pixel by pixel wherever its frames have the looks for it: a video of 8 always.
+  CHECK(!TooFewLooks(256, 12) && TooFewLooks(256, 24) && !TooFewLooks(2 * 256, 24) && !TooFewLooks(8 * 256, 58) && TooFewLooks(4 * 256, 58));
   // The amounts the page and the film use, as apertures.
   CHECK(Near(FNumberOfBlur(1.0f), 1.4f));
   CHECK(Near(FNumberOfBlur(0.5f), 2.8f));

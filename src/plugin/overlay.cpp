@@ -1224,13 +1224,15 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
                 const std::vector<SmokeSprite>& smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key) {
   if (!EnsureGrade(r, buffer)) return false;
   ReadStamps(r, slot, index);
+  // A still taken while the film plays is read before the director has said that one is taken: it is made as one all the same.
+  const bool finest = g_measure_wanted.load(std::memory_order_acquire) && g_measure_deep.load(std::memory_order_acquire);
   bool small_passes = false;
   if (scene_depth::requested.load()) {
     std::unique_lock<std::mutex> lock(scene_depth::mutex);
     const EditorLens lens = scene_depth::lens;
     lock.unlock();
     small_passes = lens.passes && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
-                   EnsureBlur(r);
+                   (!finest || TooFewLooks(EditorLens::kFinest, lens.seen.most)) && EnsureBlur(r);
   }
   // Another LUT: the card is done with the one before it first.
   const CubeLut* lut = LutShows(grade) > 0 ? grade.lut.get() : nullptr;
@@ -1345,7 +1347,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       // The pattern of the looks changes from frame to frame only where frames are averaged: a still pattern
       // does not crawl in a picture that is watched.
       const LookPattern pattern = LookPatternOf(lens.sample, lens.samples);
-      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : lens.looks);
+      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : finest ? EditorLens::kFinest : lens.looks);
       blurred = looks > 0;
       alone = lens.alone;
       in_passes = small_passes && lens.passes && blurred;

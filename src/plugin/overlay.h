@@ -114,10 +114,10 @@ struct EditorLens {
   int looks = 128;        // the most samples of the picture for a pixel
   int sample = 0;         // several frames make one picture: which of them this one is, and of how many. Each looks
   int samples = 1;        // in other places (core/lens.h LookPatternOf)
-  // Made in small passes, for a quarter of the card's time: what is watched, and a still or a video of fewer frames a
-  // picture than this. One frame of the passes shows a light's disc as evenly as sixteen made pixel by pixel.
+  // Made in small passes, for a quarter of the card's time: what is watched, and a still or a video whose frames have too
+  // few looks for its largest discs (core/lens.h TooFewLooks). The passes show a light's disc evenly in one frame, but
+  // its edge and a blurred outline are softer.
   bool passes = false;
-  static constexpr int kPassesBelow = 16;
   bool alone = false;     // the game's own lens has been told to be sharp: until then both blur, and no frame is read
 };
 bool DepthLens(const EditorLens& lens);

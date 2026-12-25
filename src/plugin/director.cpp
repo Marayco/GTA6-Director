@@ -8008,7 +8008,7 @@ void KeepLens() {
   own.samples = g_still_taking.load() || video ? g_samples.load() : 1;
   own.sample = g_sample.load();
   own.looks = still || video ? overlay::EditorLens::kFinest : 160;
-  own.passes = (!still && !video) || own.samples < overlay::EditorLens::kPassesBelow;
+  own.passes = (!still && !video) || TooFewLooks(own.samples * overlay::EditorLens::kFinest, own.seen.most);
   own.alone = g_lens_told.camera == camera && g_lens_told.lens && g_lens_told.f_number == kSharpFNumber;   // by an earlier tick
   const bool custom = overlay::DepthLens(own);
   if (camera < 0) {

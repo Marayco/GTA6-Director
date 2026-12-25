@@ -85,6 +85,10 @@ inline LookPattern LookPatternOf(int sample, int samples) {
   return {share * 6.283185307f, share + 0.5f / static_cast<float>(samples)};
 }
 
+// Whether so many looks in all are too few to show a disc of the radius `most` pixel by pixel: fewer than one for each six
+// pixels of it or so, and a light of two or three pixels is found by some of its places and not by others.
+inline bool TooFewLooks(int looks, float most) { return static_cast<float>(looks) * 2 < most * most; }
+
 // The signed radius of the disc of a surface `power` (1 / its metres along the view's axis), seen at `x`, `y`
 // (-1 to 1, up); in front of the focus it is below 0. The pass's own sum (disk() in its shader): a change here is
 // a change there. Turning a view stretches its picture by the shot's metres to the power 1.5.
