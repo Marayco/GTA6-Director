@@ -1877,6 +1877,16 @@ class LabHost : public ui::Host {
     view->fov = values_[Index(ui::Knob::CameraFov)];
     return true;
   }
+  // The controller of the free camera, and where the editor put the camera back to last.
+  ui::PadNow pad_ = {true, false, false, {}};
+  ui::PadNow Pad() const override { return pad_; }
+  std::string jumped_;
+  bool JumpCamera(const CameraView& view, const float[3]) override {
+    char text[96];
+    std::snprintf(text, sizeof(text), "%.3f,%.3f,%.3f", view.position[0], view.position[1], view.position[2]);
+    jumped_ = text;
+    return false;
+  }
   // "actor-fits": what the game's lines found around an actor (core/surroundings.h), the same wherever he stands.
   std::vector<Surround> around_;
   bool SurroundingsAt(int, const float[3], std::vector<Surround>* out) override {
@@ -3006,7 +3016,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->Play();
   }
   if (state == "palette") editor->OpenPalette("key");
-  if (state == "shortcuts") editor->ShowShortcuts(true);
+  if (state == "shortcuts" || state == "shortcuts-pad") editor->ShowShortcuts(true);
+  if (state == "shortcuts-pad" || state == "pad") host->pad_.connected = true;   // "pad": the status line's hints
   if (state == "shortcuts-changed") {
     // F12 opens the editor, the arrows fly, the roll to the left has no key, and U hides the panels.
     Settings settings = host->GetSettings();
@@ -3071,6 +3082,17 @@ void ApplyLater(const std::string& state, ui::DirectorUi* editor) {
 bool OpenLate(const std::string& state, LabHost* host, ui::DirectorUi* editor) {
   if (state == "look-dof-opening") {
     editor->OpenSettings(ui::Knob::LookDof);
+  // "settings-flight": how the camera flies, no controller there; "-pad": with one; "-drone": in the other layout.
+  if (state.rfind("settings-flight", 0) == 0) {
+    host->pad_.connected = state != "settings-flight";
+    if (state == "settings-flight-drone") {
+      Settings settings = host->GetSettings();
+      settings.flight.pad.layout = PadLayout::Drone;
+      std::string ignored;
+      host->SetSettings(settings, &ignored);
+    }
+    editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Flight);
+  }
   } else if (state == "browser-opening") {
     editor->OpenBrowser("3P/Traversal", host->ClipEndingIn("A_3P_Vault_High_01"));
   } else if (state == "settings-opening") {

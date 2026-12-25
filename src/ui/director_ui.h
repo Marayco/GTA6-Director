@@ -1131,7 +1131,7 @@ class DirectorUi {
   // A vehicle's row in the outliner as it was laid out in the last frame; empty when it was not.
   Rect vehicle_row(int item_id) const;
   // The Settings window, a window of its own: the keys, each one changeable, and the editor.
-  enum class SettingsPage { Keys, Editor };
+  enum class SettingsPage { Keys, Flight, Editor };
   void OpenSettingsWindow(SettingsPage page);
   bool settings_window_open() const { return settings_window_open_; }
   // The binding Settings is waiting for a new key for; empty while none.
@@ -1955,6 +1955,10 @@ class DirectorUi {
   void DrawAnimations();   // the Actor page's part: how many clips, and the way to the browser
   void DrawProperties();
   void DrawTimeline();
+  void DrawFlightPage(const Rect& area);   // flight_page.cpp
+  bool PadFlies() const;                   // a controller is there and flies the camera
+  bool flight_held_ = false;               // one of its sliders is being dragged: what it has so far
+  FlightSettings flight_live_;
   // graph_ui.cpp: the stretch of the film the timeline shows, and its graph of the curves between the keys.
   bool TimeZoomed() const { return time_to_ > time_from_; }
   void ShowTime(double from, double to);             // frames; the whole film when it is that wide

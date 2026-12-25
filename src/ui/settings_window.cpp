@@ -73,6 +73,7 @@ void DirectorUi::OpenSettingsWindow(SettingsPage page) {
   settings_window_open_ = true;
   settings_window_focus_ = true;
   settings_page_ = page;
+  flight_held_ = false;
   palette_open_ = false;
   shortcuts_open_ = false;
 }
@@ -190,7 +191,8 @@ void DirectorUi::DrawSettingsWindow() {
     SettingsPage page;
     const char* name;
   };
-  static const PageText kPages[] = {{SettingsPage::Keys, "Keys"}, {SettingsPage::Editor, "Editor"}};
+  static const PageText kPages[] = {
+      {SettingsPage::Keys, "Keys"}, {SettingsPage::Flight, "Flying"}, {SettingsPage::Editor, "Editor"}};
   const float pages = std::round(std::min(px(160), area.w * 0.26f));
   const float row = px(32);
   float y = area.y;
@@ -217,6 +219,8 @@ void DirectorUi::DrawSettingsWindow() {
   const Rect page_area{page_x, area.y, area.right() - page_x, area.h};
   if (settings_page_ == SettingsPage::Keys) {
     DrawKeysPage(page_area);
+  } else if (settings_page_ == SettingsPage::Flight) {
+    DrawFlightPage(page_area);
   } else {
     DrawEditorPage(page_area);
   }

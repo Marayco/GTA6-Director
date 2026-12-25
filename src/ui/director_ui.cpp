@@ -709,6 +709,8 @@ void DirectorUi::BuildActions() {
     host_->Window(WindowAct::FullScreen);
   });
   add("close-game", "Close the game", "Window", ImGuiKey_None, 0, false, [this] {
+  add("settings-flight", "Flying: speed, mouse and controller", "Settings", ImGuiKey_None, 0, false,
+      [this] { OpenSettingsWindow(SettingsPage::Flight); });
     if (!host_->HasWindow()) {
       Notify("There is no game to close here.");
       return;
@@ -3687,6 +3689,8 @@ void DirectorUi::DrawSplitters() {
     } else {
       const float x = EdgeOf(layout_, which) - Pixel();
       list->AddRectFilled(ImVec2(x, band.y), ImVec2(x + line, band.bottom()), colour);
+bool DirectorUi::PadFlies() const { return settings_.flight.pad.on && host_->Pad().connected; }
+
     }
   }
 }
@@ -3794,11 +3798,13 @@ void DirectorUi::DrawStatus() {
   } else if (key == 3) {
     hint = "On a key of " + camera->name + ". Drag it on the timeline to retime it, Del removes it.";
   } else if (camera->keys.empty()) {
-    hint = "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
+    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). A or K sets your first camera key."
+                      : "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
   } else if (camera->keys.size() == 1) {
-    hint = "1 key set. Scrub the timeline, move the camera, and press K for a second key to make a path.";
+    hint = "1 key set. Scrub the timeline, move the camera, and press K" + std::string(PadFlies() ? " or A" : "") +
+           " for a second key to make a path.";
   } else {
-    hint = "K keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
+    hint = std::string(PadFlies() ? "K or A" : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
   DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), right - px(24) - bar.x, color::kTextDim, hint);
 }
@@ -3983,6 +3989,21 @@ std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
   const Keymap& keys = settings_.keys;
   std::vector<SheetGroup> groups = {{"Flying", {}}};
   // One row for the first key of each binding, in the order its title names them; a dash for one
+  // And the controller's, while one flies the camera.
+  if (PadFlies()) {
+    SheetGroup pad{"Controller", {}};
+    for (const PadRow& one : PadRows(settings_.flight.pad.layout)) {
+      SheetRow row{one.does, {}};
+      const std::string control = one.control;
+      for (size_t from = 0; from < control.size();) {   // "RT, LT": a cap for each
+        const size_t comma = std::min(control.find(", ", from), control.size());
+        row.keys.push_back(control.substr(from, comma - from));
+        from = comma + 2;
+      }
+      pad.rows.push_back(std::move(row));
+    }
+    groups.push_back(std::move(pad));
+  }
   // without, and no row when none has a key.
   const auto first_keys = [&keys](const char* title, std::initializer_list<const char*> ids) {
     SheetRow row{title, {}};

@@ -291,6 +291,7 @@ void DirectorUi::DrawMenu(int menu) {
         if (has_canvas) MenuAction("canvas", "Blank canvas", host_->Get(Knob::WorldCanvas) > 0.5f, true);
         if (has_interface) MenuAction("interface", "The game's interface", host_->Get(Knob::WorldInterface) > 0.5f, true);
       }
+      MenuAction("settings-flight", "Flying...");
       break;
     }
     case 5: {   // Settings
