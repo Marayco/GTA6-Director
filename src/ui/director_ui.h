@@ -1045,6 +1045,9 @@ struct FrameInput {
   ImTextureID vehicle_previews = nullptr;
   // Non-null when the current monitor frame should be drawn from the cached RAM Preview GPU texture.
   ImTextureID ram_preview = nullptr;
+  // Draws the marks on the ground over the picture where it is called (its data: a MarksFrame); null: they are drawn
+  // as triangles, and nothing in the picture hides them.
+  ImDrawCallback marks_pass = nullptr;
   bool connected = false;             // true when the picture comes from the game
   std::string link;                    // one line for the status bar
   bool own_clock = true;               // the editor moves a playing film on; false: the host does

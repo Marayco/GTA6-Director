@@ -12613,6 +12613,7 @@ void EditorFrame(void* context) {
   input.picture_aspect = args.picture_aspect;
   input.portraits = args.portraits;
   input.vehicle_previews = args.vehicle_previews;
+  input.marks_pass = args.marks_pass;
   g_preview_texture = args.ram_preview;
   g_stills_texture = args.stills;
   if (std::isfinite(args.picture_aspect) && args.picture_aspect > 0.1f) g_picture_aspect = args.picture_aspect;

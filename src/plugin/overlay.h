@@ -60,6 +60,7 @@ struct State {
   std::string pointer = "away";
   float pointer_at[2] = {};  // pixels of the picture
   std::string problem;       // why nothing is drawn, when something is in the way
+  std::string marks;         // how many of the marks on the ground the card drew last, and whether by the game's depth
   // What the editor's work costs on the game's threads, part by part (Cost, below).
   Timing frame;              // director::Frame: one frame of the editor
   Timing reads;              // of that, reading the game's values for the frame

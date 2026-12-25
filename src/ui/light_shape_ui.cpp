@@ -208,8 +208,8 @@ void DirectorUi::DrawLightCone(ImDrawList* list, const CameraView& view, float a
   };
   const ImU32 line = WithAlpha(color::Accent(), OwnLightOn(item, doc_->playhead()) ? 200 : 100);
   const auto stroke = [&](const ImVec2& a, const ImVec2& b) {
-    list->AddLine(a, b, IM_COL32(0, 0, 0, 26), px(6.0f));
-    list->AddLine(a, b, IM_COL32(0, 0, 0, 34), px(3.5f));
+    list->AddLine(a, b, IM_COL32(0, 0, 0, 14), px(6.0f));
+    list->AddLine(a, b, IM_COL32(0, 0, 0, 24), px(3.5f));
     list->AddLine(a, b, line, 1.25f * s_);
   };
   const float length = std::min(kDrawnMetres, light.reach);

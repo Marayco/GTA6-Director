@@ -21,11 +21,12 @@ enum class SwitchedPart {
   PadHold,        // the game's controls held while a controller flies the camera (plugin/gamepad.h)
   ScenePictures,  // the small pictures in the list of saved scenes (plugin/overlay.h SetStillSheet)
   Overlays,       // the film's overlays laid over the picture (plugin/overlay_pass.h)
+  MarksDepth,     // the marks on the ground hidden by what stands in front of them (plugin/marks_pass.h)
 };
-inline constexpr size_t kSwitchedParts = 8;
+inline constexpr size_t kSwitchedParts = 9;
 
 // As the file names it: "hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold", "scene-pictures",
-// "overlays".
+// "overlays", "marks-depth".
 const char* SwitchedPartName(SwitchedPart part);
 
 struct SwitchedOff {

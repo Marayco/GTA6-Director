@@ -39,8 +39,18 @@ std::string WhyNone() {
   return text;
 }
 
+// The present the editor's marks were drawn at last (marks_overlay.inl): what stands in front of them is told by the
+// depth, and it is copied for them no longer than some are in the picture.
+std::atomic<uint64_t> marks_at{0};
+bool MarksWant() {
+  constexpr uint64_t kAfter = 8;   // presents
+  const uint64_t at = marks_at.load();
+  return at && PresentCount() - at <= kAfter;
+}
+
 bool Wanted() {
-  return enabled.load() && !g_broken.load() && ((requested.load() && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
+  return enabled.load() && !g_broken.load() &&
+         (((requested.load() || MarksWant()) && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
 }
 
 using BarriersFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList7*, UINT, const D3D12_BARRIER_GROUP*);
@@ -117,5 +127,22 @@ void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
   snapshot.inverted = 1;
   snapshot.frame = static_cast<UINT>(++recorded);
   last_copy.store(PresentCount());
+}
+
+// Where the copy is in the renderer's heap, described there when it is a new one. Under `mutex`, with a `texture`.
+UINT View(Renderer& r) {
+  const UINT index = 12 + generation % 2;   // the last one's may still be in use
+  if (r.depth_bound != generation) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    auto cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    cpu.ptr += static_cast<SIZE_T>(index) * r.texture_size;
+    r.device->CreateShaderResourceView(texture, &srv, cpu);
+    r.depth_bound = generation;
+  }
+  return index;
 }
 }  // namespace scene_depth

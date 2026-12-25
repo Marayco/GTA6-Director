@@ -143,12 +143,19 @@ void DirectorUi::DrawMarks(ImDrawList* list) {
       return mark.state == MarkState::Picked ? 4 : mark.state == MarkState::Faint ? 0 : mark.red ? 3 : mark.state == MarkState::Hovered ? 2 : 1;
     };
     std::stable_sort(marks_.marks.begin(), marks_.marks.end(), [&](const GroundMark& a, const GroundMark& b) { return weight(a) < weight(b); });
+    // Not over a picture that was kept from another moment.
+    marks_.depth = seek_preview_ < 0 && !(in_->retain_picture && *in_->retain_picture);
     list->PushClipRect(Min(monitor_), Max(monitor_), true);
-    const MarkCamera camera(marks_.view, monitor_.w, monitor_.h);
-    for (const GroundMark& mark : marks_.marks) {
-      mark_mesh_.Clear();
-      AddMark(camera, mark, LookOfMark(mark, marks_.accent, marks_.point), &mark_mesh_);
-      PutMarkMesh(list, Min(monitor_));
+    if (in_->marks_pass) {
+      list->AddCallback(in_->marks_pass, &marks_);
+      list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    } else {
+      const MarkCamera camera(marks_.view, monitor_.w, monitor_.h);
+      for (const GroundMark& mark : marks_.marks) {
+        mark_mesh_.Clear();
+        AddMark(camera, mark, LookOfMark(mark, marks_.accent, marks_.point), &mark_mesh_);
+        PutMarkMesh(list, Min(monitor_));
+      }
     }
     list->PopClipRect();
   }

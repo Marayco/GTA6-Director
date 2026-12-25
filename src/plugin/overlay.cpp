@@ -55,6 +55,7 @@
 #include "core/scene_depth.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/marks_pass.h"
 #include "plugin/overlay_pass.h"
 #include "plugin/native_cursor.h"
 #include "plugin/record.h"
@@ -202,6 +203,7 @@ struct Renderer {
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
   uint32_t depth_bound = 0;   // the generation of the depth copy the heap describes
+  MarksPass marks;
   GradePipelines pipelines;   // the grade's, the smoke's and the small passes'
   // Three raw frames. The descriptor table wraps so t0 is always current.
   ID3D12Resource* grade_source[3] = {};
@@ -626,6 +628,7 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12
 }
 
 #include "plugin/scene_depth.inl"
+#include "plugin/marks_overlay.inl"
 
 // The soldiers' portraits as they were given (SetPortrait), and which of them the sheet on the
 // graphics card does not have yet. Under a lock of its own, taken last.
@@ -753,6 +756,7 @@ void ReleaseRenderer() {
   Release(r.readback);
   r.readback_size = 0;
   r.depth_bound = 0;
+  r.marks.Release();
   Release(r.portraits);
   Release(r.portrait_upload);
   ForgetPortraitUploads();   // a renderer made later starts with an empty sheet
@@ -1358,18 +1362,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     const auto& z = scene_depth::snapshot;
     if (scene_depth::texture && scene_depth::Available()) {
-      depth_index = 12 + scene_depth::generation % 2;   // the last one's may still be in use
-      if (r.depth_bound != scene_depth::generation) {
-        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-        srv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        srv.Texture2D.MipLevels = 1;
-        auto cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-        cpu.ptr += static_cast<SIZE_T>(depth_index) * r.texture_size;
-        r.device->CreateShaderResourceView(scene_depth::texture, &srv, cpu);
-        r.depth_bound = scene_depth::generation;
-      }
+      depth_index = scene_depth::View(r);
       float* values = k + kGradeFloats + 12;
       values[0] = 1.f / (z.inverted ? z.far_plane : z.near_plane);
       values[1] = 1.f / (z.inverted ? z.near_plane : z.far_plane) - values[0];
@@ -2812,6 +2805,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.vehicle_previews = r.vehicle_previews ? VehiclePreviewsId(r) : nullptr;
   args.ram_preview = r.texture_heap ? BlocksId(r, kPreviewBlocks) : nullptr;
   args.stills = r.texture_heap ? BlocksId(r, kStillsBlocks) : nullptr;
+  args.marks_pass = picture && MarksReady(r) ? DrawMarks : nullptr;
   if (taking && !shown) {
     // The take's timer and the key that ends it, over the game's frame.
     ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop,
@@ -3612,6 +3606,7 @@ State Get() {
   state.height = g_height.load();
   state.buffers = g_buffers.load();
   state.format = g_format.load();
+  state.marks = MarksOnTheCard();
   state.thread = g_thread.load();
   state.dpi = g_dpi.load();
   state.ui_scale = g_ui_scale.load();

@@ -1964,6 +1964,7 @@ std::string UiCommand(const Tokens& t) {
       .Raw("render", TimingJson(s.render))
       .Raw("card", TimingJson(s.card))
       .Str("blur", overlay::SmallPassesOn() ? "passes" : "pixels")
+      .Str("marks", s.marks)
       .U64("ticks_skipped", s.ticks_skipped)
       .Str("problem", s.problem)
       .Done();

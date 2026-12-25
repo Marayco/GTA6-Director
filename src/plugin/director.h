@@ -112,6 +112,7 @@ struct FrameArgs {
   ImTextureID vehicle_previews = nullptr;
   ImTextureID ram_preview = nullptr;
   ImTextureID stills = nullptr;             // overlay::SetStillSheet
+  ImDrawCallback marks_pass = nullptr;   // draws the MarksFrame it is given over the picture; null: the editor does
   ScrubCaptureRequest* scrub_capture = nullptr;
   // A take recorded with the editor shown (Show director): the editor is drawn over the game the person
   // plays, listens to nothing and changes nothing until the take ends.
