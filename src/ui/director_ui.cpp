@@ -3848,10 +3848,13 @@ void DirectorUi::DrawToasts() {
     const Toast& toast = toasts_[i];
     const float fade = std::min(1.0f, std::min(toast.age / 0.12f, (ToastSeconds(toast.text) - toast.age) / 0.5f));
     if (fade <= 0) continue;
+    // One wider than the picture goes on in lines below: a still's says at its end which of its files are missing and why.
     const float width = std::min(TextWidth(fonts_.body, toast.text) + px(36), area.w - px(36));
-    const float height = fonts_.body->FontSize + px(18);
+    const float wrap = width - px(34);
+    const float height = fonts_.body->CalcTextSizeA(fonts_.body->FontSize, FLT_MAX, wrap, toast.text.c_str()).y + px(18);
     const ImVec2 box_min(area.right() - px(18) - width, y - height);
     const ImVec2 box_max(area.right() - px(18), y);
+    if (i + 1 == toasts_.size()) boxes_["toast"] = Rect{box_min.x, box_min.y, width, height};
     const ImU32 bar = toast.level == 1 ? color::kGo : toast.level == 2 ? color::kRecord : color::Accent();
     const int first = list->VtxBuffer.Size;
     SoftShadow(list, box_min, box_max, px(7), px(12), 190);
@@ -3861,7 +3864,7 @@ void DirectorUi::DrawToasts() {
     list->AddRectFilled(bar_min, bar_max, bar, px(1.5f));
     list->PushClipRect(box_min, ImVec2(box_max.x - px(10), box_max.y), true);
     list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(box_min.x + px(22), box_min.y + px(9)), color::kText,
-                  toast.text.c_str());
+                  toast.text.c_str(), nullptr, wrap);
     list->PopClipRect();
     Fade(list, first, fade);
     y -= height + px(9);

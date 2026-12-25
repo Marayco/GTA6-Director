@@ -3217,6 +3217,15 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->SetSettings(settings, &ignored);
     editor->RunAction("export-still");
   }
+  if (state == "still-partly") {
+    // What the host says of a still that has not all of its layers.
+    host->still_.can = host->still_.finer = host->still_.can_layer = host->still_.partly = true;
+    host->still_.path = "Night street 2026-12-20 21-14-05.png";
+    host->still_.note = "Saved the still " + host->still_.path + " in Documents\\GTA6 Director\\Stills (3840 x 2160, 16 bits a channel; it took "
+                        "31.2 s), and beside it its clean plate. Not all its layers: no depth, green screen and matte: they need a game "
+                        "window of 16:9, as 1920 x 1080.";
+    ++host->still_.serial;
+  }
   if (state == "export-still-finer") {
     // The Export still window of a host that joins a still from parts: Detail and Smoothing.
     host->still_.can = true;

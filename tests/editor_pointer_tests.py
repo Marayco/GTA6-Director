@@ -3956,6 +3956,10 @@ def test_the_layers_of_a_still() -> None:
         out = lab(f"wait; wait; {click(flat['cell:Layers:Depth'])}; {click(flat['cell:Layers:Matte'])}; {click(flat['still:start'])}",
                   state="export-still-no-depth")
         check("and those can be put out there", (out.get("still_asked") or {}).get("layers") == "none")
+    # Its answer is longer than the picture is wide: it goes on below, as far as the reason that ends it.
+    answer = (lab("wait; wait", state="still-partly", size="1280x720").get("boxes") or {}).get("toast") or [0, 0, 0, 0]
+    short = (lab("wait; run unkey; wait", state="toast", size="1280x720").get("boxes") or {}).get("toast") or [0, 0, 0, 0]
+    check("a long answer of a still goes on in lines below", 0 < short[3] < answer[3])
 
 
 def test_windows_over_the_picture_alone() -> None:
