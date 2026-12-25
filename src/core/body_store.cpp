@@ -1,0 +1,348 @@
+#include "core/body_store.h"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <set>
+#include <system_error>
+
+namespace gta6d {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr char kMovement[] = " movement";
+constexpr uintmax_t kMostText = 256u * 1024 * 1024;   // of a film searched for names
+constexpr size_t kMostTexts = 4000;
+
+std::string Text(const fs::path& path) { return path.u8string(); }
+
+bool There(const fs::path& path) {
+  std::error_code code;
+  return !path.empty() && fs::is_regular_file(path, code);
+}
+
+// The movement files in a folder, by their names.
+std::vector<std::string> IdsIn(const fs::path& folder) {
+  std::vector<std::string> ids;
+  std::error_code code;
+  for (fs::directory_iterator it(folder, code), end; !code && it != end; it.increment(code)) {
+    const std::string id = Text(it->path().stem());
+    if (Text(it->path().extension()) == kBodyExtension && IsBodyId(id)) ids.push_back(id);
+  }
+  return ids;
+}
+
+bool EndsWith(const std::string& text, const std::string& end) {
+  return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+}
+
+// Takes out of `ids` those a text names.
+void Drop(const fs::path& path, std::set<std::string>* ids) {
+  std::error_code code;
+  const uintmax_t size = fs::file_size(path, code);
+  if (code || size > kMostText) return;
+  std::ifstream in(path, std::ios::binary);
+  std::string text(static_cast<size_t>(size), '\0');
+  if (!in.read(text.data(), static_cast<std::streamsize>(text.size()))) return;
+  for (auto id = ids->begin(); id != ids->end();) {
+    id = text.find(*id) != std::string::npos ? ids->erase(id) : std::next(id);
+  }
+}
+
+}  // namespace
+
+fs::path MovementBeside(const fs::path& film) {
+  fs::path name = film.stem();
+  name += kMovement;
+  return film.parent_path() / name;
+}
+
+bool ShareFile(const fs::path& from, const fs::path& to, std::string* error) {
+  std::error_code code;
+  if (There(to)) {
+    if (fs::file_size(to, code) == fs::file_size(from, code)) return true;
+    fs::remove(to, code);
+  }
+  fs::create_directories(to.parent_path(), code);
+  code.clear();
+  fs::create_hard_link(from, to, code);
+  if (!code) return true;
+  fs::path beside = to;
+  beside += ".saving";
+  code.clear();
+  fs::copy_file(from, beside, fs::copy_options::overwrite_existing, code);
+  if (!code) fs::rename(beside, to, code);
+  if (!code) return true;
+  if (error) *error = "Windows did not copy it";
+  std::error_code ignored;
+  fs::remove(beside, ignored);
+  return false;
+}
+
+void BodyStore::SetWorkFolder(std::function<fs::path()> folder) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  work_from_ = std::move(folder);
+  work_known_ = false;
+}
+
+fs::path BodyStore::Work() {
+  std::function<fs::path()> from;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (work_known_) return work_;
+    from = work_from_;
+  }
+  const fs::path folder = from ? from() : fs::path();
+  std::lock_guard<std::mutex> lock(mutex_);
+  // Asked again as long as there is none: Windows may let the game into the folder later.
+  work_ = folder;
+  work_known_ = !folder.empty();
+  return work_;
+}
+
+void BodyStore::Do(std::function<void()> job) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (closing_) return;
+  jobs_.push_back(std::move(job));
+  if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+  wake_.notify_one();
+}
+
+void BodyStore::Run() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  for (;;) {
+    wake_.wait(lock, [this] { return closing_ || !jobs_.empty(); });
+    if (jobs_.empty()) return;
+    const std::function<void()> job = std::move(jobs_.front());
+    jobs_.pop_front();
+    running_ = true;
+    lock.unlock();
+    job();
+    lock.lock();
+    running_ = false;
+    done_.notify_all();
+  }
+}
+
+bool BodyStore::Busy() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return running_ || !jobs_.empty();
+}
+
+void BodyStore::WaitUntilDone() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  done_.wait(lock, [this] { return !running_ && jobs_.empty(); });
+}
+
+void BodyStore::Close() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    closing_ = true;
+    wake_.notify_all();
+  }
+  if (thread_.joinable()) thread_.join();
+}
+
+std::string BodyStore::Keep(std::shared_ptr<const BodyFile> file) {
+  const std::string id = BodyIdOf(*file);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    One& one = files_[id];
+    one.state = State::There;
+    one.file = file;
+    one.wanted = true;
+    one.why.clear();
+  }
+  Do([this, id, file] { Write(id, file); });
+  return id;
+}
+
+void BodyStore::Write(const std::string& id, std::shared_ptr<const BodyFile> file) {
+  const fs::path folder = Work();
+  std::string error = "Windows does not let the game write there", written;
+  const bool done = !folder.empty() && WriteBodyFile(folder, *file, &written, &error);
+  if (done) {
+    std::error_code code;
+    Say("movement: " + id + " is written, " + std::to_string(fs::file_size(BodyPathIn(folder, id), code) / 1024) + " KB");
+  } else {
+    Say("movement: " + id + " was not written: " + error);
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  One& one = files_[id];
+  if (done) one.path = BodyPathIn(folder, id);
+  else one.why = "it could not be written: " + error;
+}
+
+void BodyStore::Load(const std::string& id, const fs::path& film) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    One& one = files_[id];
+    if (one.file) return;
+    if (!one.wanted) {
+      one.state = State::Unknown;
+      return;
+    }
+  }
+  const fs::path work = Work();
+  std::vector<fs::path> places;
+  if (!film.empty()) places.push_back(BodyPathIn(MovementBeside(film), id));
+  if (!work.empty()) places.push_back(BodyPathIn(work, id));
+  if (!film.empty()) {
+    // A film that was given another name still lies beside its movement.
+    std::error_code code;
+    for (fs::directory_iterator it(film.parent_path(), code), end; !code && it != end; it.increment(code)) {
+      std::error_code no_folder;
+      if (it->is_directory(no_folder) && EndsWith(Text(it->path().filename()), kMovement)) places.push_back(BodyPathIn(it->path(), id));
+    }
+  }
+  const auto file = std::make_shared<BodyFile>();
+  std::string error = "its file is not beside the film, nor in the movement folder";
+  fs::path from;
+  for (const fs::path& path : places) {
+    if (!There(path)) continue;
+    std::string why;
+    if (ReadBodyFile(path, file.get(), &why)) {
+      from = path;
+      break;
+    }
+    error = "its file did not open: " + why;
+    Say("movement: " + Text(path) + ": " + why);
+  }
+  if (!from.empty() && !work.empty()) ShareFile(from, BodyPathIn(work, id), nullptr);
+  std::lock_guard<std::mutex> lock(mutex_);
+  One& one = files_[id];
+  if (one.file) return;
+  one.state = from.empty() ? State::Missing : State::There;
+  one.why = from.empty() ? error : std::string();
+  if (from.empty()) return;
+  one.path = from;
+  one.file = file;
+}
+
+void BodyStore::Want(const std::vector<std::string>& ids, const std::string& film) {
+  std::vector<std::string> load;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& [id, one] : files_) {
+      one.wanted = std::find(ids.begin(), ids.end(), id) != ids.end();
+      if (one.wanted || !one.file || one.path.empty()) continue;
+      one.file.reset();
+      one.state = State::Unknown;
+    }
+    for (const std::string& id : ids) {
+      if (!IsBodyId(id)) continue;
+      One& one = files_[id];
+      one.wanted = true;
+      if (one.file || one.state == State::Loading) continue;
+      one.state = State::Loading;
+      load.push_back(id);
+    }
+  }
+  for (const std::string& id : load) Do([this, id, film] { Load(id, film.empty() ? fs::path() : fs::u8path(film)); });
+}
+
+std::shared_ptr<const BodyFile> BodyStore::Get(const std::string& id) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = files_.find(id);
+  return found == files_.end() ? nullptr : found->second.file;
+}
+
+BodyStore::State BodyStore::StateOf(const std::string& id, std::string* why) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = files_.find(id);
+  if (found == files_.end()) return State::Unknown;
+  if (why) *why = found->second.why;
+  return found->second.state;
+}
+
+bool BodyStore::SaveBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error) {
+  const fs::path beside = MovementBeside(fs::u8path(film));
+  std::error_code code;
+  const bool had = fs::is_directory(beside, code);
+  if (ids.empty() && !had) return true;
+  if (!ids.empty()) WaitUntilDone();   // a recording that was just made is on its way to the disk
+  const fs::path work = Work();
+  int failed = 0;
+  std::string why;
+  for (const std::string& id : ids) {
+    const fs::path to = BodyPathIn(beside, id);
+    std::shared_ptr<const BodyFile> file;
+    fs::path known;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto found = files_.find(id);
+      if (found != files_.end()) {
+        file = found->second.file;
+        known = found->second.path;
+      }
+    }
+    const fs::path in_work = work.empty() ? fs::path() : BodyPathIn(work, id);
+    std::string own;
+    if (There(in_work) && ShareFile(in_work, to, &own)) continue;
+    if (There(known) && known != to && ShareFile(known, to, &own)) continue;
+    if (There(to)) continue;
+    std::string written;
+    if (file && WriteBodyFile(beside, *file, &written, &own)) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      files_[id].path = to;
+      continue;
+    }
+    ++failed;
+    why = own.empty() ? "its file is not there" : own;
+  }
+  for (const std::string& id : IdsIn(beside)) {
+    if (std::find(ids.begin(), ids.end(), id) != ids.end()) continue;
+    const fs::path here = BodyPathIn(beside, id);
+    const fs::path there = work.empty() ? fs::path() : BodyPathIn(work, id);
+    if (there.empty() || (!There(there) && !ShareFile(here, there, nullptr))) continue;
+    // It may be used again: a film goes back a step, or another one was saved over.
+    fs::last_write_time(there, fs::file_time_type::clock::now(), code);
+    fs::remove(here, code);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto known = files_.find(id);
+    if (known != files_.end() && known->second.path == here) known->second.path = there;
+  }
+  if (fs::is_empty(beside, code) && !code) fs::remove(beside, code);
+  if (failed == 0) return true;
+  *error = "the real movement of " + std::to_string(failed) + (failed == 1 ? " recording" : " recordings") + " could not be put beside it: " + why;
+  return false;
+}
+
+void BodyStore::Tidy(const fs::path& home, int days) {
+  Do([this, home, days] {
+    const fs::path work = Work();
+    if (work.empty()) return;
+    std::error_code code;
+    const auto before = fs::file_time_type::clock::now() - std::chrono::hours(24) * days;
+    std::set<std::string> old;
+    for (const std::string& id : IdsIn(work)) {
+      const auto written = fs::last_write_time(BodyPathIn(work, id), code);
+      if (!code && written < before) old.insert(id);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (const auto& [id, one] : files_) {
+        if (one.wanted) old.erase(id);
+      }
+    }
+    if (old.empty()) return;
+    size_t texts = 0;
+    for (fs::recursive_directory_iterator it(home, fs::directory_options::skip_permission_denied, code), end; !code && it != end; it.increment(code)) {
+      if (it.depth() > 3) it.disable_recursion_pending();
+      std::error_code no_file;
+      if (!it->is_regular_file(no_file)) continue;
+      const std::string kind = Text(it->path().extension());
+      if (kind == kBodyExtension || kind == ".mp4" || kind == ".mov" || kind == ".png" || kind == ".exr") continue;
+      if (++texts > kMostTexts) return;   // not all of them can be read: nothing is removed
+      Drop(it->path(), &old);
+      if (old.empty()) return;
+    }
+    if (code) return;
+    for (const std::string& id : old) {
+      if (fs::remove(BodyPathIn(work, id), code)) Say("movement: " + id + " is removed: no film has used it for " + std::to_string(days) + " days");
+    }
+  });
+}
+
+}  // namespace gta6d
