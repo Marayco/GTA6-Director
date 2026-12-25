@@ -2235,7 +2235,7 @@ struct Forced {
   float position[3] = {};
   float angles[3] = {};
   float fov = 0;
-  bool part = false;    // it is one part of a large still, whose own view is:
+  bool part = false;    // it is one part of a large still, or taken from one point of the glass, and the shot's own view is:
   FlyPose whole;
   float whole_fov = 0;
 };
@@ -7983,6 +7983,27 @@ void KeepCameraBone() {
   if (video) {
     std::lock_guard<std::mutex> lock(g_force_mutex);
     if (!g_forced.on) return;
+    if (g_forced.part) {   // from a point of the glass: the shot's own view goes to the bone, and the point with it
+      FlyPose whole = g_forced.whole;
+      float turned[3] = {whole.yaw, whole.pitch, whole.roll};
+      if (!FromTheBone(*cam, whole.position, turned)) return;
+      whole.yaw = turned[0];
+      whole.pitch = turned[1];
+      whole.roll = turned[2];
+      FlyPose taken;
+      std::copy_n(g_forced.position, 3, taken.position);
+      taken.yaw = g_forced.angles[0];
+      taken.pitch = g_forced.angles[1];
+      taken.roll = g_forced.angles[2];
+      taken = CarriedTo(taken, g_forced.whole, whole);
+      std::copy_n(taken.position, 3, g_forced.position);
+      g_forced.angles[0] = taken.yaw;
+      g_forced.angles[1] = taken.pitch;
+      g_forced.angles[2] = taken.roll;
+      g_forced.whole = whole;   // what the lens focuses for (StillWhole)
+      fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
+      return;
+    }
     std::copy_n(g_forced.position, 3, position);
     std::copy_n(g_forced.angles, 3, angles);
     fov = g_forced.fov;

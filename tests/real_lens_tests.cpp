@@ -255,6 +255,38 @@ void ABrightPlaceCountsForMore() {
   CHECK(!shining.AddShining(dark.data(), 4, 4, 1.0f));
 }
 
+// A camera on someone's face: the plan has it here, the face is there, and the point of the glass goes along.
+void APointGoesWithItsView() {
+  LensView plan;
+  plan.pose.position[0] = 10;
+  plan.pose.position[1] = 2;
+  plan.pose.position[2] = -30;
+  plan.pose.yaw = 0.4f;
+  plan.pose.pitch = -0.2f;
+  plan.pose.roll = 0.1f;
+  plan.fov = 25;
+  LensView bone = plan;
+  bone.pose.position[0] = 14.5f;
+  bone.pose.position[2] = -28;
+  bone.pose.yaw = -2.1f;
+  bone.pose.pitch = 0.3f;
+  Glass glass;
+  glass.radius = 0.02f;
+  glass.focus = 2;
+  for (const int index : {0, 7, 40, 63}) {
+    const GlassPoint point = GlassPointOf(index, 64);
+    const GlassLook planned = LookThroughGlass(plan, plan, glass, point, 16.0f / 9, 1080);
+    const GlassLook wanted = LookThroughGlass(bone, bone, glass, point, 16.0f / 9, 1080);
+    const FlyPose carried = CarriedTo(planned.pose, plan.pose, bone.pose);
+    for (int i = 0; i < 3; ++i) CHECK_NEAR(carried.position[i], wanted.pose.position[i], 1e-4);
+    CHECK_NEAR(carried.yaw, wanted.pose.yaw, 1e-4);
+    CHECK_NEAR(carried.pitch, wanted.pose.pitch, 1e-4);
+    CHECK_NEAR(carried.roll, wanted.pose.roll, 1e-4);
+    CHECK_NEAR(planned.fov, wanted.fov, 1e-4);
+    for (int i = 0; i < 9; ++i) CHECK_NEAR(planned.back[i], wanted.back[i], 1e-4);
+  }
+}
+
 void TheChoiceIsRead() {
   int frames = 7;
   CHECK(ParseGlassFrames("off", &frames) && frames == 0);
@@ -274,6 +306,7 @@ int main() {
   PartsFocusAsTheWhole();
   AFrameIsPutStraight();
   ABrightPlaceCountsForMore();
+  APointGoesWithItsView();
   TheChoiceIsRead();
   return test::Finish("real_lens_tests");
 }

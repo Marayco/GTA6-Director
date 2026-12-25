@@ -68,6 +68,9 @@ struct GlassLook {
 // `aspect` is the picture's width over its height, `height` its pixels.
 GlassLook LookThroughGlass(const LensView& shot, const LensView& view, const Glass& glass, GlassPoint point, float aspect, uint32_t height);
 
+// `pose` as it stands to `from`, standing so to `to`: a view taken aside of one, taken aside of the other.
+FlyPose CarriedTo(const FlyPose& pose, const FlyPose& from, const FlyPose& to);
+
 // The frame taken for `look`, as the picture wanted: `view_fov` is the view's own. 16 bits a channel, `width` pixels to a row.
 void PutStraight(const GlassLook& look, float view_fov, const uint16_t* rgb, uint32_t width, uint32_t height, std::vector<uint16_t>* out);
 

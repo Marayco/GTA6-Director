@@ -92,6 +92,25 @@ GlassPoint GlassPointOf(int index, int count, int blades) {
 
 float GlassGap(int count) { return count <= 1 ? 1.0f : static_cast<float>(std::min(1.0, 1.3 / std::sqrt(static_cast<double>(count)))); }
 
+FlyPose CarriedTo(const FlyPose& pose, const FlyPose& from, const FlyPose& to) {
+  const Axes was = AxesOf(from), now = AxesOf(to), it = AxesOf(pose);
+  const auto carried = [&](Vec v) { return now.right * Dot(v, was.right) + now.up * Dot(v, was.up) + now.ahead * Dot(v, was.ahead); };
+  const Vec aside = carried(Vec{static_cast<double>(pose.position[0]) - from.position[0], static_cast<double>(pose.position[1]) - from.position[1],
+                                static_cast<double>(pose.position[2]) - from.position[2]});
+  const Vec rows[3] = {carried(it.right), carried(it.up), carried(it.ahead) * -1.0};
+  float m[16] = {};
+  for (int i = 0; i < 3; ++i) {
+    m[i * 4] = static_cast<float>(rows[i].x);
+    m[i * 4 + 1] = static_cast<float>(rows[i].y);
+    m[i * 4 + 2] = static_cast<float>(rows[i].z);
+  }
+  m[12] = static_cast<float>(to.position[0] + aside.x);
+  m[13] = static_cast<float>(to.position[1] + aside.y);
+  m[14] = static_cast<float>(to.position[2] + aside.z);
+  m[15] = 1;
+  return ReadFlyMatrix(m);
+}
+
 GlassLook LookThroughGlass(const LensView& shot, const LensView& view, const Glass& glass, GlassPoint point, float aspect, uint32_t height) {
   GlassLook look;
   look.pose = view.pose;
