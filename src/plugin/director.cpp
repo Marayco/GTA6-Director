@@ -3789,6 +3789,7 @@ class GtaHost : public ui::Host {
   ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
   ui::SmallPicture FilmPicture(const std::string& film) override { return SmallPictureShown(film); }
   bool InBackground(std::function<void()> work) override { return InTheBackground(std::move(work)); }
+  void FilmsSettle() override { film_movement::Settle(); }
   void FilmsMoved(const std::vector<FilmChange>& changes) override { FilmFilesMoved(changes); }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
@@ -15621,7 +15622,7 @@ bool MoveScene(const std::string& name, const std::string& project, std::string*
   ScenesAt at;
   at.folders = ui::FilmsFolders();
   if (!FindFilm(ListFilms(at.folders), name, &film, said) || (!project.empty() && !ProjectName(project, &folder, said))) return false;
-  static const auto own = std::make_shared<FilmFiles>();   // until the editor was drawn once
+  static const auto own = std::make_shared<FilmFiles>(&film_movement::Settle);   // until the editor was drawn once
   std::shared_ptr<FilmFiles> files = own;
   {
     FilmLock lock(g_mutex);

@@ -4,10 +4,12 @@
 // is chosen in it.
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/scene_work.h"
@@ -23,6 +25,8 @@ struct SmallPicture {
 
 // Shared with the thread that reads the folders and does the work.
 struct ScenesOnDisk {
+  explicit ScenesOnDisk(std::function<void()> first = {}) : files(std::move(first)) {}
+
   FilmFiles files;
   std::mutex mutex;                   // the rest
   std::atomic<bool> news{false};

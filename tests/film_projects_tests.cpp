@@ -364,6 +364,17 @@ void TheThreadsShareTheFiles() {
   } catch (const std::exception&) {
   }
   CHECK(files.Take().size() == 1);
+  // What a film saved a moment ago still gets beside it is waited for before each piece of work, and others can save meanwhile.
+  std::string order;
+  FilmFiles* asked = nullptr;
+  FilmFiles later([&] {
+    std::unique_lock<std::mutex> free;
+    asked->Take(&free);
+    order += free.owns_lock() ? "saved " : "held ";
+  });
+  asked = &later;
+  for (int i = 0; i < 2; ++i) later.Do([&](std::vector<FilmChange>*) { order += "moved "; });
+  CHECK(order == "saved moved saved moved ");
 }
 
 void NothingIsWrittenOver() {

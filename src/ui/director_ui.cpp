@@ -67,7 +67,10 @@ float DegreesOf(float radians) {
 
 }  // namespace
 
-DirectorUi::DirectorUi(Document* document, Host* host) : doc_(document), host_(host) { BuildActions(); }
+DirectorUi::DirectorUi(Document* document, Host* host) : doc_(document), host_(host) {
+  scenes_.disk = std::make_shared<ScenesOnDisk>([host] { host->FilmsSettle(); });
+  BuildActions();
+}
 
 float DirectorUi::px(float units) const { return std::round(units * s_); }
 

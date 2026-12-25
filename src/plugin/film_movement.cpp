@@ -84,6 +84,8 @@ void Saved(const std::string& path, const Film& film) {
   });
 }
 
+void Settle() { Store().WaitUntilDone(); }
+
 std::vector<std::string> ToSay() {
   for (const std::string& id : g_uses) {
     std::string why;

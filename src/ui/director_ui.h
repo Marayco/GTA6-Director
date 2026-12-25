@@ -947,6 +947,8 @@ class Host {
     work();
     return true;
   }
+  // Waits until all that the films saved so far have beside them is there. Called on the thread that moves them, before it does.
+  virtual void FilmsSettle() {}
   // These films' files are somewhere else now, or deleted. The open film follows them already.
   virtual void FilmsMoved(const std::vector<FilmChange>& changes) {}
   // How a film is deleted: always so that the person can have it back. Called on that thread.

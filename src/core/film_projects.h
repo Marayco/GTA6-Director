@@ -110,12 +110,16 @@ bool KeepLut(const std::string& text, const std::string& folder, const std::stri
 // taken by the thread that has a film open. A film is saved with the lock held, so none is saved to where it was before.
 class FilmFiles {
  public:
+  // `first` is done before each piece of work, while others may still save: what a film saved a moment ago is to have beside it
+  // is waited for there, and goes along.
+  explicit FilmFiles(std::function<void()> first = {}) : first_(std::move(first)) {}
   void Do(const std::function<void(std::vector<FilmChange>*)>& work);
   // What changed since it was last taken. With `lock` it waits for what is being done and nothing more is begun until that goes;
   // without, it gives nothing while something is.
   std::vector<FilmChange> Take(std::unique_lock<std::mutex>* lock = nullptr);
 
  private:
+  const std::function<void()> first_;
   std::mutex mutex_;
   std::vector<FilmChange> changes_;
   std::atomic<bool> changed_{false};

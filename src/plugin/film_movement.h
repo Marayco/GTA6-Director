@@ -19,6 +19,8 @@ std::string Keep(std::shared_ptr<const BodyFile> file);
 // With every frame: what the open film uses is read, and what it no longer uses leaves the memory.
 void Follow(const Document& doc);
 void Saved(const std::string& path, const Film& film);
+// Waits until that is done, and all else the store was given. From any thread but the ones that draw or run the game's scripts.
+void Settle();
 // What is to be said to the person since the last call.
 std::vector<std::string> ToSay();
 
