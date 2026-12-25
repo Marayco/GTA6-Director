@@ -394,7 +394,7 @@ OvTape ovTapeAt(float y, OvLayer l) {
     float4 h = ovChance(i, turnOf, l.seed + 12u), h2 = ovChance(i, turnOf, l.seed + 13u);
     if (h.x > tracking * (0.25 + 0.85 * o.trouble)) continue;
     float middle = h.y + (turnTime - turnOf - 0.5) * (h.z - 0.5) * 1.5, tall = 0.010 + 0.055 * h.w * h.w * (0.5 + tracking);
-    float within = 1 - smoothstep(tall * 0.4, tall, abs(y - middle) + tall * 0.35 * (r.y - 0.5));
+    float within = 1 - smoothstep(tall * 0.35, tall, abs(y - middle) + tall * 1.1 * (r.y - 0.5) * r.w);
     o.shift += within * (0.010 + 0.045 * h2.x) * (h2.y < 0.5 ? -1 : 1) * (0.7 + 0.6 * ovSway(y * 60 + field * 1.7, l.seed + 14u));
     o.snow = max(o.snow, within * (0.35 + 0.65 * tracking));
   }
@@ -421,6 +421,8 @@ float3 ovTape(float3 below, OvLayer l, OvPlace at) {
   uint now = l.seed + (uint)field * 0x35A7u;
   OvTape o = ovTapeAt(at.uv.y, l);
   float grey = dot(below, float3(0.30, 0.59, 0.11));
+  // A bar of lost tracking is denser in some places along its lines than in others.
+  o.snow *= saturate(0.62 + 0.95 * ovNoise(float2(at.uv.x * 2.3 + ovChance((int)floor(at.uv.y * 160), field, l.seed + 24u).x * 1.6 + field * 3.7, at.uv.y * 21), l.seed + 28u));
   // A worn copy: paler, its darks lifted, its lights soft; no colour at all where the tracking is lost.
   float3 c = lerp(below, grey, saturate(0.30 * worn + 0.8 * o.snow));
   c = lerp(c, 0.86 * c + float3(0.059, 0.055, 0.067) * l.light, worn);
@@ -429,7 +431,7 @@ float3 ovTape(float3 below, OvLayer l, OvPlace at) {
   float along = frac(fine.x);
   float4 r = ovChance((int)fine.x, (int)fine.y, now), r2 = ovChance((int)fine.x + 1, (int)fine.y, now);
   float speckle = lerp(r.x, r2.x, along * along * (3 - 2 * along)) - 0.5;
-  float2 stain = float2(ovNoise(at.p * float2(5, 34) + r.y * 0 + field * 5.3, l.seed + 21u), ovNoise(at.p * float2(6, 41) - field * 3.7, l.seed + 22u));
+  float2 stain = float2(ovNoise(at.p * float2(5, 34) + field * 5.3, l.seed + 21u), ovNoise(at.p * float2(6, 41) - field * 3.7, l.seed + 22u));
   c += noise * l.light * (speckle * 0.20 * (1.15 - 0.6 * grey) + float3(1, -0.45, 0.1) * stain.x * 0.030 + float3(-0.1, -0.35, 1) * stain.y * 0.035);
   // Snow in the bars, and dashes where the tape's coat has gone.
   float snow = ovDashes(at.uv, 240, 9, 0.75 * o.snow, field, l.seed + 23u) + ovDashes(at.uv, 480, 26, 0.55 * o.snow, field, l.seed + 25u);
@@ -437,7 +439,7 @@ float3 ovTape(float3 below, OvLayer l, OvPlace at) {
   float gone = ovDashes(at.uv, 240, 3, dropouts * (0.006 + 0.030 * o.trouble), field, l.seed + 27u);
   c = saturate(c);
   float light = saturate(max(snow, gone * (0.65 + 0.7 * r.w)));
-  c = lerp(c, lerp(c, 0.08 * l.light, 0.35), o.snow);
+  c = lerp(c, 0.10 * l.light, 0.22 * o.snow);
   float3 white = float3(0.88, 0.90, 0.92) * l.light;
   c = ovLaid(c, white, light * 0.85, l.blend);
   // The lines of the screen, as long as the picture has room for them.
