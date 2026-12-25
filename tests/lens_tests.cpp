@@ -104,6 +104,10 @@ int main() {
   // The depth behind the picture is 16:9, to the pixel an upscaler rounds. Shadow maps are not.
   CHECK(WideAsAFilm(1280, 720) && WideAsAFilm(1706, 960) && WideAsAFilm(1707, 960) && WideAsAFilm(1129, 635) && WideAsAFilm(853, 480));
   CHECK(!WideAsAFilm(1024, 1024) && !WideAsAFilm(1720, 720) && !WideAsAFilm(1280, 800) && !WideAsAFilm(1280, 724));
+  // The camera's depth behind a picture, whatever the upscaler's quality, and none of the other depth targets.
+  CHECK(RenderedFor(1280, 720, 1920, 1080) && RenderedFor(2560, 1440, 3840, 2160) && RenderedFor(1712, 960, 2560, 1440) && RenderedFor(1707, 960, 2560, 1440));
+  CHECK(RenderedFor(1488, 848, 2560, 1440) && RenderedFor(1280, 720, 2560, 1440) && RenderedFor(864, 480, 2560, 1440) && RenderedFor(2560, 1440, 2560, 1440));
+  CHECK(!RenderedFor(1024, 1024, 2560, 1440) && !RenderedFor(1720, 720, 2560, 1440) && !RenderedFor(2048, 1024, 2560, 1440) && !RenderedFor(3840, 2160, 2560, 1440) && !RenderedFor(0, 0, 2560, 1440));
   // The amounts the page and the film use, as apertures.
   CHECK(Near(FNumberOfBlur(1.0f), 1.4f));
   CHECK(Near(FNumberOfBlur(0.5f), 2.8f));

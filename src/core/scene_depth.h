@@ -12,6 +12,14 @@ inline bool WideAsAFilm(uint64_t width, uint32_t height) {
   return off >= -16 && off <= 16;
 }
 
+// Whether a target of that size is the camera's behind a picture of the other: both sides at one share of the picture's,
+// each rounded up to the sixteen pixels the game renders in (two thirds of 2560 x 1440 are 1712 x 960).
+inline bool RenderedFor(uint64_t width, uint32_t height, uint64_t picture_width, uint32_t picture_height) {
+  if (!width || !height || width > picture_width || height > picture_height) return false;
+  const int64_t off = static_cast<int64_t>(width) * picture_height - static_cast<int64_t>(picture_width) * height;
+  return off > -16 * static_cast<int64_t>(picture_width) && off < 16 * static_cast<int64_t>(picture_height);
+}
+
 struct DepthRange {
   float near_plane = 0, far_plane = 0;
   int inverted = 2;
