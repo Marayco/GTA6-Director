@@ -1481,6 +1481,35 @@ def test_a_films_lut() -> None:
     check("a film whose LUT is not there says so under it", gap(missing) > gap(start) + 10)
 
 
+def test_a_luts_copy_beside_the_film() -> None:
+    def put(file: str, film: str) -> dict:
+        done = subprocess.run([LAB, "--put-lut", file, film], capture_output=True, text=True, timeout=60)
+        return json.loads(done.stdout) if done.returncode == 0 else {}
+
+    points = "".join(f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1))
+    with tempfile.TemporaryDirectory() as folder:
+        def cube(name: str, text: str) -> str:
+            path = os.path.join(folder, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="ascii", newline="") as out:
+                out.write(text)
+            return path
+        film = os.path.join(folder, "films", "one.gta6film")
+        os.makedirs(os.path.dirname(film))
+        mine = cube("a/Dusk.cube", "LUT_3D_SIZE 2\n" + points)
+        first = put(mine, film)
+        copy = os.path.join(folder, "films", "LUTs", "Dusk.cube")
+        with open(mine, "rb") as a:
+            same = os.path.exists(copy) and open(copy, "rb").read() == a.read()
+        check("a LUT is copied into a LUTs folder beside the film", first.get("ok") is True and first.get("name") == "Dusk.cube" and same)
+        check("the same file again is the same copy", put(mine, film).get("name") == "Dusk.cube" and len(os.listdir(os.path.dirname(copy))) == 1)
+        other = cube("b/Dusk.cube", "LUT_3D_SIZE 2\nDOMAIN_MAX 2 2 2\n" + points)
+        check("another one of that name gets a number", put(other, film).get("name") == "Dusk 2.cube" and len(os.listdir(os.path.dirname(copy))) == 2)
+        flat, cut = put(cube("c/Flat.cube", "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"), film), put(cube("c/Cut.cube", "LUT_3D_SIZE 3\n" + points), film)
+        check("a 1D LUT and one cut short are refused in words and not copied", flat.get("ok") is False and "1D" in flat.get("error", "")
+              and cut.get("ok") is False and len(cut.get("error", "")) > 10 and len(os.listdir(os.path.dirname(copy))) == 2)
+
+
 def test_lights_with_a_shape() -> None:
     # "lights-spot": Light 2, a spot, goes with Actor 1 and turns with him. "lights-city": the same light, a point, and nobody
     # to go with.
@@ -3951,7 +3980,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

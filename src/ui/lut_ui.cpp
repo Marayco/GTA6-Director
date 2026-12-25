@@ -12,7 +12,7 @@
 namespace gta6d::ui {
 
 void DirectorUi::ChooseLut() {
-  if (lut_pick_.valid()) return;   // its window is open
+  if (lut_pick_.valid() || export_folder_.valid()) return;   // one such window at a time
   lut_pick_film_ = doc_->serial();
   lut_pick_ = std::async(std::launch::async, PickLut, doc_->file_path());
 }

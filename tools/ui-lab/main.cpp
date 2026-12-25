@@ -116,6 +116,7 @@
 #include "imgui.h"
 #include "core/scene_previews.h"
 #include "ui/director_ui.h"
+#include "ui/luts.h"
 #include "ui/record_badge.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -3294,9 +3295,20 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
   return options->width >= 320 && options->height >= 240 && options->width <= 8192 && options->height <= 8192;
 }
 
+// `--put-lut <a .cube file> <a film's path>`: the file checked and copied beside that film as the editor does it, and
+// nothing drawn (ui/luts.h).
+int PutLutFor(const std::filesystem::path& file, const std::filesystem::path& film) {
+  std::string name, error;
+  const bool ok = ui::PutLut(file.u8string(), film.u8string(), &name, &error);
+  std::printf("{\"ok\":%s,\"name\":\"%s\",\"error\":\"%s\"}\n", ok ? "true" : "false", protocol::Escape(name).c_str(),
+              protocol::Escape(error).c_str());
+  return 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 4 && std::wstring_view(argv[1]) == L"--put-lut") return PutLutFor(argv[2], argv[3]);
   Options options;
   if (!ParseOptions(argc, argv, &options)) {
     std::fprintf(stderr,

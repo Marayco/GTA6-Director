@@ -25,6 +25,11 @@ std::string FindLut(const std::string& film_path, const std::string& name) {
 bool PutLut(const std::string& from, const std::string& film_path, std::string* name, std::string* error) {
   std::string text, there;
   CubeLut lut;
+  std::error_code unread;
+  if (const auto bytes = std::filesystem::file_size(std::filesystem::u8path(from), unread); !unread && bytes > kMostLutBytes) {
+    *error = "it is too large to be a LUT";
+    return false;
+  }
   if (!ReadText(from, &text, error) || !ReadCubeLut(text, &lut, error)) return false;
   const std::string folder = LutsFolder(film_path);
   if (folder.empty()) {
