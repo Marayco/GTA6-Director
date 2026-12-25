@@ -57,8 +57,9 @@ ImU32 Tape(int index, uint32_t alpha) {
 }
 
 Fonts LoadFonts(ImGuiIO& io, float scale) {
-  // Latin, plus the dashes, the ellipsis and the multiplication sign the interface uses.
-  static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2013, 0x2014, 0x2026, 0x2026, 0};
+  // The interface is written in Latin with dashes and an ellipsis. Names a person types, and the folders of a Windows
+  // user, may be in any alphabet: the rest of Latin, Greek and Cyrillic, and Vietnamese, which Windows' own faces have.
+  static const ImWchar ranges[] = {0x0020, 0x024F, 0x0370, 0x052F, 0x1E00, 0x1EFF, 0x2013, 0x2014, 0x2018, 0x201E, 0x2026, 0x2026, 0};
   std::string path = FontPath("bahnschrift.ttf");
   if (path.empty()) path = FontPath("segoeui.ttf");
   // The names at the head of a page or a window in a condensed grotesque, as Rockstar's own editor set
