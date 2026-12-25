@@ -26,6 +26,7 @@ constexpr ULONGLONG kLookEveryMs = 500; // one slot at a time: a read of an empt
 constexpr ULONGLONG kDevicesEveryMs = 3000;
 constexpr DWORD kDrainMs = 3000;
 constexpr DWORD kGraceMs = 50;
+constexpr ULONGLONG kHeldForMs = 250;   // after the last frame that held the game's controls, the host has its own again
 
 std::atomic<bool> g_can{false};
 std::atomic<ReadFn> g_read{nullptr};    // Windows's own XInputGetState
@@ -34,7 +35,7 @@ bool g_tried = false;
 std::atomic<int> g_slot{-1};
 std::atomic<bool> g_other{false};
 std::atomic<bool> g_present{false};     // a controller of any kind is there, and controllers are on
-std::atomic<bool> g_held_back{false};
+std::atomic<ULONGLONG> g_held_at{0};    // when the game's controls were last held; 0 while they are not
 std::atomic<uint64_t> g_held_frames{0};
 
 std::mutex g_text;
@@ -66,12 +67,21 @@ void Problem(const std::string& text) {
   g_problem = text;
 }
 
+// The game's controls are held frame by frame. When no frame comes, as while a notice of the game stops its scripts, they
+// are not held any more, and then nothing else is kept from the game either.
+bool HeldBack() {
+  const ULONGLONG at = g_held_at.load(std::memory_order_acquire);
+  return at != 0 && GetTickCount64() - at < kHeldForMs;
+}
+
 DWORD WINAPI OnHostRead(DWORD slot, XINPUT_STATE* state) {
   g_inside.fetch_add(1, std::memory_order_acq_rel);
   g_host_reads.fetch_add(1, std::memory_order_relaxed);
-  const ReadFn read = g_read.load(std::memory_order_acquire);
+  // What the host called before, which need not be Windows's.
+  ReadFn read = g_host_read.Original<ReadFn>();
+  if (!read) read = g_read.load(std::memory_order_acquire);
   const DWORD result = read ? read(slot, state) : ERROR_DEVICE_NOT_CONNECTED;
-  if (result == ERROR_SUCCESS && state && g_held_back.load(std::memory_order_acquire)) {
+  if (result == ERROR_SUCCESS && state && HeldBack()) {
     state->Gamepad = {};
     g_host_reads_kept.fetch_add(1, std::memory_order_relaxed);
   }
@@ -159,7 +169,7 @@ void LetGo() {
   g_slot.store(-1, std::memory_order_release);
   g_other.store(false);
   g_present.store(false, std::memory_order_release);
-  g_held_back.store(false, std::memory_order_release);
+  g_held_at.store(0, std::memory_order_release);
   g_next_look = g_next_devices = 0;
   g_look_at = 0;
 }
@@ -259,10 +269,10 @@ bool Read(bool in_front, PadState* pad) {
 
 void HoldTheGames() {
   // A key pressed for the game by the director is for the game to hear.
-  const bool pretend = g_pretend_until.load(std::memory_order_relaxed) != 0 && g_can.load() &&
+  const bool pretend = g_pretend_until.load(std::memory_order_relaxed) != 0 &&
                        GetTickCount64() < g_pretend_until.load(std::memory_order_acquire);
-  if ((!pretend && !g_present.load(std::memory_order_acquire)) || game_input::PressingNow()) {
-    if (g_held_back.load(std::memory_order_relaxed)) g_held_back.store(false, std::memory_order_release);
+  if ((!pretend && !g_present.load(std::memory_order_acquire)) || !g_can.load() || game_input::PressingNow()) {
+    if (g_held_at.load(std::memory_order_relaxed)) g_held_at.store(0, std::memory_order_release);
     return;
   }
   for (const PadControl& control : PadControls()) {
@@ -270,11 +280,11 @@ void HoldTheGames() {
     // It is there and did not work: never asked again.
     g_can.store(false);
     g_present.store(false);
-    g_held_back.store(false);
+    g_held_at.store(0);
     Problem("the game's controls could not be held: a controller stays the game's");
     return;
   }
-  g_held_back.store(true, std::memory_order_release);
+  g_held_at.store(GetTickCount64(), std::memory_order_release);
   g_held_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -291,7 +301,7 @@ State Get() {
   state.slot = g_slot.load();
   state.connected = state.slot >= 0 || Pretending(&ignored);
   state.other = g_other.load();
-  state.held_back = g_held_back.load();
+  state.held_back = HeldBack();
   state.held_frames = g_held_frames.load();
   state.host_reads = g_host_reads.load();
   state.host_reads_kept = g_host_reads_kept.load();

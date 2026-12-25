@@ -23,7 +23,7 @@ struct State {
   bool connected = false;   // one is read
   int slot = -1;            // XInput's number for it
   bool other = false;       // one is there that Windows does not offer as an Xbox controller: it cannot be read
-  bool held_back = false;   // the game's controls were held in the last frame
+  bool held_back = false;   // the game's controls were held in the last quarter of a second
   uint64_t held_frames = 0;
   uint64_t host_reads = 0;        // the host's own XInput reads, seen since they go through the plugin
   uint64_t host_reads_kept = 0;   // ... answered with a controller at rest
