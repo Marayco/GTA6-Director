@@ -590,6 +590,22 @@ void TestWhatIsNotSettingsIsRefused() {
   CHECK(SameKeys(settings.keys, before.keys));
 }
 
+// The list of saved scenes opens on the project looked at last, in the order chosen; a file from before it on all of them.
+void TestTheScenesListComesBack() {
+  Settings settings, read;
+  std::string error;
+  CHECK(SettingsFromText(SettingsToText(settings), &read, &error) && read.scenes_project == kAllProjects && !read.scenes_by_name);
+  settings.scenes_project = "Military";
+  settings.scenes_by_name = true;
+  CHECK(SettingsFromText(SettingsToText(settings), &read, &error) && read.scenes_project == "Military" && read.scenes_by_name);
+  settings.scenes_project.clear();   // those without a project
+  CHECK(SettingsFromText(SettingsToText(settings), &read, &error) && read.scenes_project.empty());
+  // One from before it, and one with something else there: as it was.
+  CHECK(SettingsFromText("{\"format\":\"gta6-director-settings\"}", &read, &error) && read.scenes_project.empty());
+  CHECK(SettingsFromText("{\"format\":\"gta6-director-settings\",\"scenes\":{\"project\":3,\"order\":null}}", &read, &error) &&
+        read.scenes_project.empty() && !read.scenes_by_name);
+}
+
 }  // namespace
 
 int main() {
@@ -623,5 +639,6 @@ int main() {
   TestTheShelfComesBack();
   TestTheStarsComeBack();
   TestStarsPutTheStarredFirst();
+  TestTheScenesListComesBack();
   return test::Finish("settings_io_tests");
 }

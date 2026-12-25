@@ -11,6 +11,7 @@
 
 #include "core/accent.h"
 #include "core/export_settings.h"
+#include "core/film_projects.h"
 #include "core/flight_settings.h"
 #include "core/keymap.h"
 #include "core/pose_shelf.h"
@@ -83,6 +84,10 @@ struct Settings {
   bool cast_stars_set = false;
   // Go to a place's starred places (their names), first in its list after the director's own; "place_stars".
   std::vector<std::string> place_stars;
+  // The list of saved scenes: the project looked at last (kAllProjects; empty: those without one), and its order: by name, or the
+  // one saved last first. "scenes".
+  std::string scenes_project = kAllProjects;
+  bool scenes_by_name = false;
 };
 
 // The editor's scale: `base` (the window's DPI's, core/ui_layout.h DpiScale) times the person's

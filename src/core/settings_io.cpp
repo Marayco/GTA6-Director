@@ -88,6 +88,10 @@ std::string SettingsToText(const Settings& settings) {
   };
   if (settings.cast_stars_set) root.Set("cast_stars", names(settings.cast_stars));
   root.Set("place_stars", names(settings.place_stars));
+  json::Value scenes = json::Value::Object();
+  if (settings.scenes_project != kAllProjects) scenes.Set("project", json::Value::String(settings.scenes_project));
+  scenes.Set("order", json::Value::String(settings.scenes_by_name ? "name" : "saved"));
+  root.Set("scenes", std::move(scenes));
   json::Value keys = json::Value::Object();
   for (const KeyBinding& binding : settings.keys.bindings()) {
     json::Value chords = json::Value::Array();
@@ -176,6 +180,10 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     read.cast_stars_set = true;
   }
   if (const json::Value* stars = root.Find("place_stars"); stars && stars->is_array()) read.place_stars = names(*stars);
+  if (const json::Value* scenes = root.Find("scenes")) {
+    if (const json::Value* project = scenes->Find("project"); project && project->is_string()) read.scenes_project = project->as_string();
+    if (const json::Value* order = scenes->Find("order")) read.scenes_by_name = order->as_string() == "name";
+  }
   if (const json::Value* accent = root.Find("accent"); accent && accent->is_string()) {
     uint32_t rgb = 0;
     if (ParseAccent(accent->as_string(), &rgb)) read.accent = rgb;

@@ -33,7 +33,9 @@
 // for), frozen, playing, palette, shortcuts,
 // shortcuts-changed (the sheet with keys of the person's own),
 // clean, collapsed, empty, toast, settings, settings-editor (Settings on its Editor page),
-// save-as (the Save as dialog), recording (record mode: the picture and the take's timer), makes
+// save-as (the Save as dialog), scenes-5 (the list of saved scenes with five of them; any number goes: they are files in a
+// home folder of the lab's own, see sample_scenes.h, or in the one GTA6D_HOME names), scenes-5-save (Save as over them),
+// scenes-5-queue (the render queue's list of them), scenes-5-late (what is done with the files takes three frames), recording (record mode: the picture and the take's timer), makes
 // (the stand-in makes soldiers, as the game does), makes-busy (and is busy with soldiers of its
 // own for its first frames), catalog (Select your actor, open), catalog-cast
 // (with actors in the film and a kind that cannot be made), catalog-preview (the one chosen shown
@@ -84,6 +86,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -119,9 +122,11 @@
 #include "core/weapon_names.h"
 #include "imgui.h"
 #include "core/scene_previews.h"
+#include "core/text_file.h"
 #include "ui/director_ui.h"
 #include "ui/luts.h"
 #include "ui/record_badge.h"
+#include "sample_scenes.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
@@ -1569,6 +1574,12 @@ class LabHost : public ui::Host {
   }
   // Once a frame: the soldier asked for is a frame nearer, and there on the last.
   void Tick() {
+    for (size_t i = 0; i < waiting_.size(); ++i) {
+      if (--waiting_[i].first > 0) continue;
+      const std::function<void()> work = std::move(waiting_[i].second);
+      waiting_.erase(waiting_.begin() + static_cast<ptrdiff_t>(i--));
+      work();
+    }
     if (busy_other_ > 0) --busy_other_;
     if (clearing_ > 0 && --clearing_ == 0) {
       const int stay = std::min(level_stays_, level_soldiers_);
@@ -1808,6 +1819,79 @@ class LabHost : public ui::Host {
     now.aspect = static_cast<float>(preview->width) / static_cast<float>(preview->height);
     now.seconds = preview->seconds;
     return now;
+  }
+  // The saved scenes. Off screen the lab waits for what the game's thread would do meanwhile, so that every run is the same.
+  bool offscreen_ = false;
+  int late_ = 0;                                                     // frames until work on the files is done
+  std::string bin_;                                                  // where deleted scenes go; empty: the recycle bin
+  std::vector<std::pair<int, std::function<void()>>> waiting_;
+  ID3D11ShaderResourceView* stills_view_ = nullptr;
+  uint64_t stills_id_ = 0;
+  ui::SmallPicture FilmPicture(const std::string& film) override {
+    int place = 0;
+    ScenePreviews::State state = previews_.Still(film, &place);
+    for (int i = 0; offscreen_ && state == ScenePreviews::State::Reading && i < 2000; ++i) {
+      Sleep(1);
+      state = previews_.Still(film, &place);
+    }
+    uint64_t id = 0;
+    const Bc1Frame sheet = previews_.StillSheet(&id);
+    if (state != ScenePreviews::State::Ready || !sheet) return {};
+    if (id != stills_id_) {
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width = kStillSheetWidth;
+      desc.Height = kStillSheetHeight;
+      desc.MipLevels = desc.ArraySize = 1;
+      desc.Format = DXGI_FORMAT_BC1_UNORM;
+      desc.SampleDesc.Count = 1;
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      if (!stills_view_) {
+        ID3D11Texture2D* texture = nullptr;
+        if (FAILED(g_gpu.device->CreateTexture2D(&desc, nullptr, &texture))) return {};
+        g_gpu.device->CreateShaderResourceView(texture, nullptr, &stills_view_);
+        texture->Release();
+        if (!stills_view_) return {};
+      }
+      ID3D11Resource* texture = nullptr;
+      stills_view_->GetResource(&texture);
+      g_gpu.context->UpdateSubresource(texture, 0, nullptr, sheet->data(), kStillSheetWidth * 2, 0);
+      texture->Release();
+      stills_id_ = id;
+    }
+    ui::SmallPicture picture;
+    picture.texture = stills_view_;
+    float from[2], to[2];
+    StillUv(place, from, to);
+    picture.uv0 = ImVec2(from[0], from[1]);
+    picture.uv1 = ImVec2(to[0], to[1]);
+    return picture;
+  }
+  bool InBackground(std::function<void()> work) override {
+    if (!offscreen_) return previews_.Work(std::move(work));
+    if (late_) waiting_.emplace_back(late_, std::move(work));
+    else work();
+    return true;
+  }
+  void FilmsMoved(const std::vector<FilmChange>& changes) override {
+    for (const FilmChange& change : changes) {
+      previews_.Forget(change.from);
+      if (!change.to.empty()) previews_.Forget(change.to);
+    }
+  }
+  ToBin RecycleBin() const override {
+    if (bin_.empty()) return &ui::ToRecycleBin;
+    return [bin = bin_](const std::vector<std::string>& paths, std::string* error) {
+      std::error_code failed;
+      std::filesystem::create_directory(std::filesystem::u8path(bin), failed);
+      for (const std::string& path : paths) {
+        const std::filesystem::path from = std::filesystem::u8path(path);
+        std::filesystem::rename(from, std::filesystem::u8path(bin) / from.filename(), failed);
+        if (failed) *error = "it could not be moved";
+        if (failed) return false;
+      }
+      return true;
+    };
   }
   // The render queue, whose scenes are never made here: "queue-running" pretends one is.
   ui::QueueNow queue_;
@@ -3492,6 +3576,13 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "settings-editor") editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Editor);
   if (state == "save-as") editor->RunAction("save-film-as");   // its Save button is in the accent
+  if (state.rfind("scenes-", 0) == 0) {
+    const auto ends = [&state](std::string_view end) { return state.size() > end.size() && state.compare(state.size() - end.size(), end.size(), end) == 0; };
+    host->late_ = ends("-late") ? 3 : 0;
+    host->video_.can = true;
+    doc->MarkSaved();
+    editor->RunAction(ends("-save") ? "save-film-as" : ends("-queue") ? "render-queue" : "open-film");
+  }
   // The camera's label switched off from the View menu before the editor's first frame, as an
   // action asked for by command runs: the settings it changes start from the host's, so an
   // accent given with --accent stays.
@@ -3700,6 +3791,24 @@ int wmain(int argc, wchar_t** argv) {
     std::string ignored;
     host.SetSettings(settings, &ignored);
   }
+  host.offscreen_ = offscreen;
+  std::unique_ptr<SampleScenes> scenes;
+  if (int count = 0; sscanf_s(options.state.c_str(), "scenes-%d", &count) == 1) {
+    int width = 960, height = 540;
+    std::vector<uint8_t> pixels;
+    if (options.backdrop.empty() || !LoadImageFile(options.backdrop, &pixels, &width, &height)) pixels = DrawStandIn(width, height);
+    scenes = std::make_unique<SampleScenes>(count, document.film(), pixels, width, height);
+    host.bin_ = scenes->home() + "\\Bin";
+    // The second of them is open, or the one the test left there.
+    const std::string open = scenes->film_path("Military/Night watch");
+    if (FileExists(open)) {
+      Film film = document.film();
+      film.title = "Night watch";
+      document = Document(film);
+      document.SetFilePath(open);
+      document.MarkSaved();
+    }
+  }
   ui::DirectorUi editor(&document, &host);
 
   float scale = 0;
@@ -3847,6 +3956,10 @@ int wmain(int argc, wchar_t** argv) {
           if (int f = 0; sscanf_s(name.c_str(), "f%d", &f) == 1 && f >= 1 && f <= 12) key = static_cast<ImGuiKey>(ImGuiKey_F1 + (f - 1));
           if (name == "tab") key = ImGuiKey_Tab;
           if (name == "delete") key = ImGuiKey_Delete;
+          if (name == "home") key = ImGuiKey_Home;
+          if (name == "end") key = ImGuiKey_End;
+          if (name == "page-down") key = ImGuiKey_PageDown;
+          if (name == "page-up") key = ImGuiKey_PageUp;
           if (name == "backspace") key = ImGuiKey_Backspace;
           if (key == ImGuiKey_None) {
             std::fprintf(stderr, "not a key of a script: %s\n", step.c_str());
@@ -4176,6 +4289,22 @@ int wmain(int argc, wchar_t** argv) {
                       "\"queue_open\":%s,\"sheet\":{%s},",
                       flag(editor.panels().clean), flag(editor.shortcuts_open()), flag(editor.settings_window_open()),
                       flag(editor.export_open()), flag(editor.still_open()), flag(editor.queue_open()), sheet.c_str());
+          // The list of the saved scenes: which are shown and which are chosen, in its order, and what it says.
+          {
+            const ui::ScenesWindow& w = editor.scenes_window();
+            std::vector<std::string> shown, chosen;
+            for (const int i : w.view.films) {
+              const SavedFilm& film = w.list.films[static_cast<size_t>(i)];
+              shown.push_back(SceneName(film.project, film.name));
+              if (w.chosen.count(film.path)) chosen.push_back(shown.back());
+            }
+            std::printf("\"scenes\":{\"open\":%s,\"project\":\"%s\",\"projects\":%s,\"shown\":%s,\"chosen\":%s,\"search\":\"%s\","
+                        "\"said\":\"%s\",\"asks\":%d},\"film_path\":\"%s\",\"film_title\":\"%s\",\"film_changed\":%s,\"queued\":%d,",
+                        flag(editor.films_open()), protocol::Escape(w.shown).c_str(), strings(w.list.projects).c_str(), strings(shown).c_str(),
+                        strings(chosen).c_str(), protocol::Escape(w.search).c_str(), protocol::Escape(w.said).c_str(), static_cast<int>(w.ask),
+                        protocol::Escape(document.file_path()).c_str(), protocol::Escape(document.film().title).c_str(), flag(document.dirty()),
+                        static_cast<int>(host.queue_.queue.jobs().size()));
+          }
           // The cameras' keys as they are, the ready-made move's window and how the camera flies.
           std::string paths;
           for (const Item& one : document.shot().items) {

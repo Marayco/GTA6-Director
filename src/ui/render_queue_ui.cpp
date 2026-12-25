@@ -253,6 +253,13 @@ void DirectorUi::DrawRenderQueue() {
   Rect content;
   const bool focus = queue_focus_;
   queue_focus_ = false;
+  if (queue_picking_ && queue_films_read_ != scenes_.read) {
+    queue_films_read_ = scenes_.read;
+    queue_films_ = scenes_.list.films;
+    std::sort(queue_films_.begin(), queue_films_.end(), [](const SavedFilm& a, const SavedFilm& b) {
+      return SameName(a.project, b.project) ? NameBefore(a.name, b.name) : NameBefore(a.project, b.project);
+    });
+  }
   bool run = false;
   if (BeginPopOut("##render-queue", queue_picking_ ? "Add saved films to the queue" : "Render queue", ImVec2(width, height),
                   ImVec2(width, height), &queue_open_, focus, &content, &anchor)) {
@@ -261,15 +268,15 @@ void DirectorUi::DrawRenderQueue() {
     const float button_y = ImGui::GetWindowPos().y + height - px(18) - px(32);
     const int waiting = queue.Count(RenderState::Waiting);
     // What the list has, or how many films are ticked.
-    std::string summary = queue_picking_ ? std::to_string(queue_picks_.size()) + " of " + std::to_string(saved_films_.size()) + " ticked"
+    std::string summary = queue_picking_ ? std::to_string(queue_picks_.size()) + " of " + std::to_string(queue_films_.size()) + " ticked"
                                          : RenderQueueSummary(queue);
     if (summary.empty()) summary = "Empty";
     list->AddText(fonts_.caption, caption, ImVec2(content.x, content.y + px(2)), color::kTextDim, summary.c_str());
     if (queue_picking_) {
-      const bool all = !saved_films_.empty() && queue_picks_.size() == saved_films_.size();
+      const bool all = !queue_films_.empty() && queue_picks_.size() == queue_films_.size();
       if (CaptionButton("##all", all ? "Tick none" : "Tick all", ImVec2(content.right(), content.y - px(2)), {})) {
         queue_picks_.clear();
-        if (!all) for (const SavedFilm& film : saved_films_) queue_picks_.insert(film.path);
+        if (!all) for (const SavedFilm& film : queue_films_) queue_picks_.insert(film.path);
       }
     } else if (queue.Count(RenderState::Done) > 0 &&
                CaptionButton("##clear-done", "Clear done", ImVec2(content.right(), content.y - px(2)), "Their videos stay where they are")) {
@@ -282,10 +289,10 @@ void DirectorUi::DrawRenderQueue() {
     const ImVec2 box_max(content.right(), queue_picking_ ? button_y - px(14) : one_y - px(10));
     if (!queue_picking_) DrawOneVideo(queue, Rect{content.x, one_y, content.w, px(28)});
     Recessed(list, box_min, box_max, px(6), color::kInset);
-    const bool nothing = queue_picking_ ? saved_films_.empty() : queue.jobs().empty();
+    const bool nothing = queue_picking_ ? queue_films_.empty() : queue.jobs().empty();
     if (nothing) {
       list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(box_min.x + px(14), box_min.y + px(14)), color::kTextDim,
-                    queue_picking_ ? "No films saved yet."
+                    queue_picking_ ? scenes_.working ? "Reading the folder..." : "No films saved yet."
                                    : "Add each scene here once you are happy with it, then render them all in one go: they are made "
                                      "one after another, each into its own video with the scene's name, or all into one.",
                     nullptr, box_max.x - box_min.x - px(28));
@@ -298,7 +305,7 @@ void DirectorUi::DrawRenderQueue() {
       const float row_w = ImGui::GetContentRegionAvail().x;
       const float row_h = queue_picking_ ? px(32) : px(48);
       const ImVec2 origin = ImGui::GetCursorScreenPos();
-      const size_t count = queue_picking_ ? saved_films_.size() : queue.jobs().size();
+      const size_t count = queue_picking_ ? queue_films_.size() : queue.jobs().size();
       float joins = 0;   // the strips between the rows so far
       for (size_t i = 0; i < count; ++i) {
         const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i) + joins);
@@ -312,12 +319,13 @@ void DirectorUi::DrawRenderQueue() {
                        ImVec2(min.x, origin.y + row_h * static_cast<float>(i) + joins), row_w, row_h);
           continue;
         }
-        const SavedFilm& film = saved_films_[i];
+        const SavedFilm& film = queue_films_[i];
         const ImVec2 max(min.x + row_w, min.y + row_h - Pixel());
         ImGui::SetCursorScreenPos(min);
         ImGui::PushID(static_cast<int>(i));
         const bool clicked = ImGui::InvisibleButton("##film", ImVec2(row_w, row_h));
         const bool hovered = ImGui::IsItemHovered();
+        NoteBox("queue:pick:" + SceneName(film.project, film.name));
         ImGui::PopID();
         if (clicked && !queue_picks_.erase(film.path)) queue_picks_.insert(film.path);
         const bool ticked = queue_picks_.count(film.path) > 0;
@@ -329,12 +337,12 @@ void DirectorUi::DrawRenderQueue() {
           const ImVec2 tick[] = {{mark.x + px(3), mark.y + px(7)}, {mark.x + px(6), mark.y + px(10)}, {mark.x + px(11), mark.y + px(4)}};
           rows->AddPolyline(tick, 3, color::kText, 0, px(1.8f));
         }
-        const std::string when = WhenText(film.modified);
-        const float when_w = TextWidth(fonts_.caption, when);
+        const std::string when = (film.project.empty() ? std::string() : film.project + "    ") + WhenText(film.modified);
+        const float when_w = std::min(TextWidth(fonts_.caption, when), row_w * 0.5f);
         DrawTextFit(rows, fonts_.body, ImVec2(min.x + px(36), min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
                     row_w - when_w - px(60), color::kText, film.name);
-        rows->AddText(fonts_.caption, caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)),
-                      color::kTextFaint, when.c_str());
+        DrawTextFit(rows, fonts_.caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)), when_w + Pixel(),
+                    color::kTextFaint, when);
       }
       ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + row_h * static_cast<float>(count) + joins));
       ImGui::Dummy(ImVec2(row_w, 0));
@@ -346,22 +354,25 @@ void DirectorUi::DrawRenderQueue() {
       const float add_w = DialogButtonWidth(add.c_str()), back_w = DialogButtonWidth("Back");
       const ImVec2 at(content.right() - add_w, button_y);
       if (DialogButton("Back", ImVec2(at.x - px(10) - back_w, button_y), back_w, 0)) queue_picking_ = false;
-      if (DialogButton(add.c_str(), at, add_w, 1, !queue_picks_.empty())) {
+      const bool added = DialogButton(add.c_str(), at, add_w, 1, !queue_picks_.empty());
+      NoteBox("queue:add");
+      if (added) {
         std::vector<std::string> paths;   // in the order of their names: SC_01 before SC_02
-        for (const std::string& path : queue_picks_) paths.push_back(path);
-        std::string said;
-        ExportSettings asked = ExportAsked();
-        asked.layers.who.clear();   // people of the open film
-        const bool added = host_->QueueFilms(paths, asked, &said);
-        Notify(said, added ? 1 : 2);
+        for (const SavedFilm& film : queue_films_) {
+          if (queue_picks_.count(film.path)) paths.push_back(film.path);
+        }
+        QueueScenes(std::move(paths));
         queue_picking_ = false;
       }
     } else {
       const float this_w = DialogButtonWidth("Add this film"), saved_w = DialogButtonWidth("Add saved films...");
       if (DialogButton("Add this film", ImVec2(content.x, button_y), this_w, 0)) AddToQueue();
-      if (DialogButton("Add saved films...", ImVec2(content.x + this_w + px(10), button_y), saved_w, 0)) {
-        saved_films_ = SavedFilms();
-        std::sort(saved_films_.begin(), saved_films_.end(), [](const SavedFilm& a, const SavedFilm& b) { return a.path < b.path; });
+      const bool saved = DialogButton("Add saved films...", ImVec2(content.x + this_w + px(10), button_y), saved_w, 0);
+      NoteBox("queue:add-saved");
+      if (saved) {
+        queue_films_.clear();
+        queue_films_read_ = 0;
+        ReadScenes();
         queue_picks_.clear();
         queue_picking_ = true;
       }

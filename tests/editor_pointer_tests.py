@@ -104,13 +104,13 @@ def frame_at(x: float) -> int:
     return round((x - LANE_X) / LANE_FRAME)
 
 
-def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE) -> dict:
-    """Runs the lab through a script and returns what it printed."""
+def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE, home: str | None = None) -> dict:
+    """Runs the lab through a script and returns what it printed. `home`: the editor's home folder, for what is kept in files."""
     with tempfile.TemporaryDirectory() as folder:
         shot = os.path.join(folder, "shot.png")
         done = subprocess.run(
             [LAB, "--size", size, "--scale", scale, "--state", state, "--shot", shot, "--script", script],
-            capture_output=True, text=True, timeout=300)
+            capture_output=True, text=True, timeout=300, encoding="utf-8", env={**os.environ, "GTA6D_HOME": home} if home else None)
     if done.returncode != 0:
         say(f"FAIL the lab ended with {done.returncode} for: {script}\n{done.stderr.strip()}")
         return {}
@@ -4256,6 +4256,254 @@ def test_the_shortcuts_sheet() -> None:
           lab("wait; key f1; key f1 up; wait").get("shortcuts_open") is True)
 
 
+# --- the saved scenes: files in a folder of the test's own (tools/ui-lab/sample_scenes.cpp says which) -------------------
+
+NEWEST = ["Test drive", "Military/Night watch", "Miami street/Night watch"]
+SCENES = "1280x720"
+
+
+def scenes(result: dict) -> dict:
+    return result.get("scenes", {})
+
+
+def spot(result: dict, name: str) -> str:
+    """The middle of a named box, as a script moves to it."""
+    return middle_of(named(result, name))
+
+
+def click(where: str) -> str:
+    return f"move {where}; down; up"
+
+
+def press(key: str) -> str:
+    return f"key {key}; key {key} up"
+
+
+def files_in(home: str) -> list:
+    """The films there, as Military/Night watch."""
+    found = []
+    films = os.path.join(home, "Films")
+    for folder, _, names in os.walk(films):
+        for name in names:
+            if name.endswith(".gta6film"):
+                found.append(os.path.relpath(os.path.join(folder, name), films).replace("\\", "/")[:-len(".gta6film")])
+    return sorted(found)
+
+
+def in_films(home: str, path: str) -> bool:
+    return os.path.exists(os.path.join(home, "Films", *path.split("/")))
+
+
+def test_the_saved_scenes() -> None:
+    start = lab("wait", state="scenes-5", size=SCENES)
+    listed = scenes(start)
+    check("the list shows all scenes, the one saved last first", listed.get("open") is True and listed.get("project") == "*"
+          and listed.get("shown", [])[:3] == NEWEST and len(listed.get("shown", [])) == 5)
+    check("every folder is a project, one without scenes too", len(listed.get("projects", [])) == 5 and "Music video" in listed["projects"])
+    check("the first is chosen", listed.get("chosen") == NEWEST[:1])
+    military = click(spot(start, "scenes:project:Military"))
+    one = scenes(lab(f"{military}; wait", state="scenes-5", size=SCENES))
+    check("a project shows its own scenes", one.get("project") == "Military" and one.get("shown") == ["Military/Night watch", "Military/Dawn patrol"])
+    loose = scenes(lab(f"{click(spot(start, 'scenes:none'))}; wait", state="scenes-5", size=SCENES))
+    check("those without a project are together", loose.get("shown", [""])[0] == "Test drive" and len(loose.get("shown", [])) == 2)
+    named_order = scenes(lab(f"{click(spot(start, 'scenes:by-name'))}; {military}; wait", state="scenes-5", size=SCENES))
+    check("by name", named_order.get("shown") == ["Military/Dawn patrol", "Military/Night watch"])
+
+    search = f"{click(spot(start, 'scenes:search'))}; type night; wait"
+    found = scenes(lab(search, state="scenes-5", size=SCENES))
+    check("the search finds a part of a name in every project", found.get("shown") == NEWEST[1:] and found.get("chosen") == NEWEST[1:2])
+    keyed = scenes(lab("ctrl on; key f; key f up; ctrl off; type drive night; wait", state="scenes-5", size=SCENES))
+    check("Ctrl+F goes to it", keyed.get("search") == "drive night" and keyed.get("shown") == [])
+    cleared = scenes(lab(f"{search}; esc; esc up; wait", state="scenes-5", size=SCENES))
+    check("Esc clears it", cleared.get("open") is True and cleared.get("search") == "" and len(cleared.get("shown", [])) == 5)
+    check("and then closes the list", scenes(lab(f"{search}; esc; esc up; wait; esc; esc up; wait", state="scenes-5", size=SCENES)).get("open") is False)
+
+    keys = scenes(lab("arrow-down; arrow-down up; shift on; arrow-down; arrow-down up; shift off; wait", state="scenes-5", size=SCENES))
+    check("the arrow keys walk the list, with Shift they choose on", keys.get("chosen") == NEWEST[1:])
+    check("End is the last one", scenes(lab(f"{press('end')}; wait", state="scenes-5", size=SCENES)).get("chosen") == ["Military/Dawn patrol"])
+    projects = scenes(lab("left; left up; arrow-down; arrow-down up; arrow-down; arrow-down up; wait", state="scenes-5", size=SCENES))
+    check("Left goes to the projects", projects.get("project") == "Car commercials")
+    both = f"{click(spot(start, 'scene:Test drive'))}; ctrl on; {click(spot(start, 'scene:Miami street/Night watch'))}; ctrl off"
+    check("Ctrl chooses several", scenes(lab(f"{both}; wait", state="scenes-5", size=SCENES)).get("chosen") == [NEWEST[0], NEWEST[2]])
+    check("and Enter opens none of them", scenes(lab(f"{both}; enter; enter up; wait", state="scenes-5", size=SCENES)).get("open") is True)
+    through = f"{click(spot(start, 'scene:Test drive'))}; shift on; {click(spot(start, 'scene:Miami street/Night watch'))}; shift off"
+    check("Shift chooses up to there", scenes(lab(f"{through}; wait", state="scenes-5", size=SCENES)).get("chosen") == NEWEST)
+
+    opened = lab(f"{click(spot(start, 'scene:Miami street/Night watch'))}; enter; enter up; wait", state="scenes-5", size=SCENES)
+    check("Enter opens the chosen one", scenes(opened).get("open") is False and opened.get("film_path", "").endswith("Miami street\\Night watch.gta6film")
+          and opened.get("lut") == "Dusk.cube")
+    twice = lab(f"{click(spot(start, 'scene:Miami street/Night watch'))}; down; up; wait", state="scenes-5", size=SCENES)
+    check("a double click does too", twice.get("film_path", "").endswith("Miami street\\Night watch.gta6film"))
+    change = f"seek 150; run unkey; {click(spot(start, 'scene:Test drive'))}; enter; enter up; wait"
+    asked = lab(change, state="scenes-5", size=SCENES)
+    check("changes that are not saved are asked about first", asked.get("film_path", "").endswith("Military\\Night watch.gta6film")
+          and asked.get("film_changed") is True and scenes(asked).get("open") is False)
+    check("another Enter saves them and opens it", lab(f"{change}; enter; enter up; wait", state="scenes-5", size=SCENES).get("film_path", "").endswith("Films\\Test drive.gta6film"))
+    none = lab("wait; arrow-down; arrow-down up; enter; enter up; key delete; key delete up; key f2; key f2 up; wait", state="scenes-0", size=SCENES)
+    check("without any scenes the keys do nothing", scenes(none).get("open") is True and scenes(none).get("asks") == 0 and scenes(none).get("shown") == [])
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"{military}; {click(spot(start, 'scenes:by-name'))}; esc; esc up; wait; run open-film; wait", state="scenes-5", size=SCENES, home=home)
+        again = scenes(lab(f"{military}; esc; esc up; wait; run open-film; wait", state="scenes-5", size=SCENES, home=home))
+        check("the project looked at last is shown again", again.get("project") == "Military" and len(again.get("shown", [])) == 2)
+
+
+def test_moving_saved_scenes() -> None:
+    for state in ("scenes-5", "scenes-5-late"):   # done at once, and three frames later, as the thread in the game does it
+        rest = "; wait; wait; wait; wait; wait"
+        start = lab(rest[2:], state=state, size=SCENES)
+        x, y = (float(v) for v in spot(start, "scene:Military/Night watch").split(","))
+        target = spot(start, "scenes:project:Music video")
+        with tempfile.TemporaryDirectory() as home:
+            chosen = f"{click(spot(start, 'scene:Miami street/Night watch'))}; ctrl on; {click(spot(start, 'scene:Test drive'))}; ctrl off"
+            moved = lab(f"wait; wait; wait; wait; {chosen}; down; move {x},{y + 8}; move {target}; wait; up{rest}", state=state, size=SCENES, home=home)
+            check(f"{state}: chosen scenes are dragged onto a project", files_in(home) == sorted(
+                ["Music video/Night watch", "Music video/Test drive", "Military/Night watch", "Military/Dawn patrol"] + [f for f in files_in(home) if f.startswith("Two ")])
+                and len(files_in(home)) == 5)
+            check(f"{state}: and it says so", scenes(moved).get("said") == "2 scenes are in Music video now." and len(scenes(moved).get("chosen", [])) == 2)
+            check(f"{state}: preview and LUT went along", in_films(home, "Music video/Previews/Night watch.preview") and in_films(home, "Music video/LUTs/Dusk.cube")
+                  and in_films(home, "Miami street/LUTs/Dusk.cube") and not in_films(home, "Miami street/Previews/Night watch.preview"))
+        with tempfile.TemporaryDirectory() as home:
+            # The film that is open, changed and not saved: it follows, and is saved to where it is now.
+            drag = f"wait; wait; wait; seek 150; run unkey; move {x},{y}; down; move {x},{y + 8}; move {target}; wait; up{rest}"
+            follows = lab(drag, state=state, size=SCENES, home=home)
+            check(f"{state}: the open film follows its file and stays changed", follows.get("film_path", "").endswith("Music video\\Night watch.gta6film")
+                  and follows.get("film_changed") is True)
+        with tempfile.TemporaryDirectory() as home:
+            before = lab(f"{drag}; run save-film; wait", state=state, size=SCENES, home=home)
+            check(f"{state}: Save writes to the new place only", before.get("film_changed") is False and "Music video/Night watch" in files_in(home)
+                  and "Military/Night watch" not in files_in(home))
+    start = lab("wait", state="scenes-5", size=SCENES)
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"move {x},{y}; down; move {x},{y + 8}; move {spot(start, 'scenes:all')}; wait; up; wait", state="scenes-5", size=SCENES, home=home)
+        check("dropped where no project is, it stays", "Military/Night watch" in files_in(home))
+        # By the menu, into a project named there.
+        menu = f"move {x},{y}; rdown; rup; wait; wait"
+        opened = lab(menu, state="scenes-5", size=SCENES, home=home)
+        sub = f"{menu}; move {spot(opened, 'scenes:menu:move')}; wait; wait; wait; wait; wait; wait; wait"
+        opened = lab(sub, state="scenes-5", size=SCENES, home=home)
+        there = named(opened, "scenes:move-new")
+        beside = named(opened, "scenes:menu:move")
+        # Along the row first, as a hand goes: the menu beside stays open.
+        level = (beside[1] + beside[3]) / 2
+        way = f"move {beside[2] - 6:.0f},{level:.0f}; move {there[0] + 12:.0f},{level:.0f}; move {middle_of(there)}"
+        lab(f"{sub}; {way}; down; up; wait; wait; type Heist: day 1; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        made = [f for f in files_in(home) if f.startswith("Heist") and f.endswith("/Night watch")]
+        check("the menu moves it into a new project", len(made) == 1 and "Military/Night watch" not in files_in(home))
+
+
+def test_renaming_and_deleting_saved_scenes() -> None:
+    start = lab("wait", state="scenes-5", size=SCENES)
+    second = click(spot(start, "scene:Military/Night watch"))
+    asked = lab(f"{second}; {press('f2')}; wait", state="scenes-5", size=SCENES)
+    check("F2 asks for the new name", scenes(asked).get("asks") == 1 and asked.get("typing") is True)
+    with tempfile.TemporaryDirectory() as home:
+        renamed = lab(f"{second}; {press('f2')}; wait; type Harbour at night; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("the scene, its file and its preview are called that", "Military/Harbour at night" in files_in(home) and "Military/Night watch" not in files_in(home)
+              and in_films(home, "Military/Previews/Harbour at night.preview") and scenes(renamed).get("asks") == 0)
+        check("the open film too, and nothing is there to save", renamed.get("film_title") == "Harbour at night" and renamed.get("film_changed") is False
+              and renamed.get("film_path", "").endswith("Harbour at night.gta6film"))
+    with tempfile.TemporaryDirectory() as home:
+        taken = lab(f"{second}; {press('f2')}; wait; type Dawn patrol; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("a name that is taken is not taken again", scenes(taken).get("asks") == 1 and "Military/Night watch" in files_in(home))
+        copied = lab(f"{second}; ctrl on; key d; key d up; ctrl off; wait", state="scenes-5", size=SCENES, home=home)
+        check("Ctrl+D makes a copy with the next number", "Military/Night watch 2" in files_in(home) and scenes(copied).get("chosen") == ["Military/Night watch 2"]
+              and in_films(home, "Military/Previews/Night watch 2.preview") and copied.get("film_title") == "Night watch")
+    with tempfile.TemporaryDirectory() as home:
+        question = lab(f"{second}; {press('delete')}; wait", state="scenes-5", size=SCENES, home=home)
+        check("Delete asks first", scenes(question).get("asks") == 2 and "Military/Night watch" in files_in(home))
+        lab(f"{second}; {press('delete')}; wait; esc; esc up; wait", state="scenes-5", size=SCENES, home=home)
+        lab(f"{second}; {press('delete')}; wait; {click(spot(question, 'scenes:no'))}; wait", state="scenes-5", size=SCENES, home=home)
+        check("Esc and Cancel leave it", "Military/Night watch" in files_in(home))
+        gone = lab(f"{second}; {press('delete')}; wait; {click(spot(question, 'scenes:yes'))}; wait", state="scenes-5", size=SCENES, home=home)
+        check("then it is in the bin with its preview", "Military/Night watch" not in files_in(home) and len(files_in(home)) == 4
+              and sorted(os.listdir(os.path.join(home, "Bin"))) == ["Night watch.gta6film", "Night watch.preview"])
+        check("the one that was open stays open, in no file", gone.get("film_path") == "" and gone.get("film_changed") is True
+              and scenes(gone).get("said") == "Night watch is in the recycle bin.")
+    with tempfile.TemporaryDirectory() as home:
+        several = f"ctrl on; key a; key a up; ctrl off; {press('delete')}; wait"
+        check("all of them at once", scenes(lab(several, state="scenes-5", size=SCENES, home=home)).get("asks") == 2)
+        lab(f"{several}; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("go together", files_in(home) == [] and in_films(home, "Military"))
+
+    closed = lab(f"move {spot(start, 'scene:Test drive')}; rdown; rup; wait; wait; esc; esc up; wait; wait", state="scenes-5", size=SCENES)
+    check("Esc closes a menu and leaves the window", scenes(closed).get("open") is True and "scenes:menu:open" not in closed.get("boxes", {}))
+
+    # A project: its menu has its name, its place in the queue and its end.
+    menu = f"move {spot(start, 'scenes:project:Military')}; rdown; rup; wait; wait"
+    shown = lab(menu, state="scenes-5", size=SCENES)
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"{menu}; {click(spot(shown, 'scenes:menu:rename-project'))}; wait; wait; type Navy; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("a project is renamed with its scenes", {"Navy/Night watch", "Navy/Dawn patrol"} <= set(files_in(home)) and not in_films(home, "Military"))
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"{menu}; {click(spot(shown, 'scenes:menu:delete-project'))}; wait; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("a project goes, its scenes stay", {"Night watch", "Dawn patrol"} <= set(files_in(home)) and not in_films(home, "Military")
+              and in_films(home, "Previews/Night watch.preview"))
+    queued = lab(f"{menu}; {click(spot(shown, 'scenes:menu:queue-project'))}; wait", state="scenes-5", size=SCENES)
+    check("its scenes go to the render queue", queued.get("queued") == 2)
+    with tempfile.TemporaryDirectory() as home:
+        made = lab(f"{click(spot(start, 'scenes:new-project'))}; wait; wait; type Night shoots; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("a new project is made and shown", in_films(home, "Night shoots") and scenes(made).get("project") == "Night shoots")
+        taken = lab(f"{click(spot(start, 'scenes:new-project'))}; wait; wait; type previews; enter; enter up; wait", state="scenes-5", size=SCENES, home=home)
+        check("not one in a name the editor needs", scenes(taken).get("asks") == 3
+              and "previews" not in [name.lower() for name in scenes(taken).get("projects", [])])
+
+
+def test_saving_into_a_project() -> None:
+    state, size = "scenes-5-save", SCENES
+    start = lab("wait", state=state, size=size)
+    with tempfile.TemporaryDirectory() as home:
+        lab("wait; type Second take; enter; enter up; wait", state=state, size=size, home=home)
+        check("Save as is set to the open film's project", "Military/Second take" in files_in(home) and "Military/Night watch" in files_in(home))
+    listed = lab(f"{click(spot(start, 'save-project'))}; wait; wait", state=state, size=size)
+    check("the projects are to choose from", all(f"save-project:{i}" in listed.get("boxes", {}) for i in range(6)))
+    with tempfile.TemporaryDirectory() as home:
+        lab(f"{click(spot(start, 'save-project'))}; wait; wait; {click(spot(listed, 'save-project:0'))}; wait; {click(spot(start, 'save-as:save'))}; wait",
+            state=state, size=size, home=home)
+        check("without one it is saved beside the others", "Night watch" in files_in(home) and "Military/Night watch" in files_in(home))
+        taken = lab(f"{click(spot(start, 'save-project'))}; wait; wait; {click(spot(listed, 'save-project:0'))}; wait; {click(spot(start, 'save-as:save'))}; wait",
+                    state=state, size=size, home=home)
+        check("one that is there is not written over at the first press", taken.get("film_path", "").endswith("Military\\Night watch.gta6film"))
+    last = f"save-project:{len(scenes(listed).get('projects', [])) + 1}"
+    with tempfile.TemporaryDirectory() as home:
+        new = f"{click(spot(start, 'save-project'))}; wait; wait; {click(spot(listed, last))}; wait; wait"
+        asked = lab(new, state=state, size=size, home=home)
+        check("a new project is named there", "save-new-project" in asked.get("boxes", {}) and asked.get("typing") is True)
+        saved = lab(f"{new}; type Night shoots; enter; enter up; wait", state=state, size=size, home=home)
+        check("and made with the film in it", "Night shoots/Night watch" in files_in(home) and saved.get("film_path", "").endswith("Night shoots\\Night watch.gta6film"))
+
+
+def test_the_queues_list_of_scenes() -> None:
+    start = lab("wait", state="scenes-5-queue", size=SCENES)
+    add = f"{click(spot(start, 'queue:add-saved'))}; wait; wait"
+    listed = lab(add, state="scenes-5-queue", size=SCENES)
+    rows = [name[len("queue:pick:"):] for name in listed.get("boxes", {}) if name.startswith("queue:pick:")]
+    check("the queue's list has the projects' scenes", len(rows) == 5 and "Military/Dawn patrol" in rows)
+    both = f"{click(spot(listed, 'queue:pick:Military/Dawn patrol'))}; {click(spot(listed, 'queue:pick:Miami street/Night watch'))}; wait"
+    picked = lab(f"{add}; {both}", state="scenes-5-queue", size=SCENES)
+    check("those picked are added", lab(f"{add}; {both}; {click(spot(picked, 'queue:add'))}; wait", state="scenes-5-queue", size=SCENES).get("queued") == 2)
+
+
+def test_many_scenes_and_a_small_window() -> None:
+    for size, scale in ((SCENES, "1"), ("1920x1080", "1"), ("900x600", "1"), ("1920x1080", "2")):
+        width, height = (float(v) for v in size.split("x"))
+        whole = (0, 0, width, height)
+        start = lab("wait", state="scenes-150", size=size, scale=scale)
+        boxes = start.get("boxes", {})
+        rows = [name for name in boxes if name.startswith("scene:")]
+        check(f"{size} at {scale}: 150 scenes, and only those in sight are drawn", len(scenes(start).get("shown", [])) == 150 and 2 < len(rows) < 20)
+        check(f"{size} at {scale}: the window is whole", all(within(named(start, name), whole) for name in
+                                                          ("scenes:search", "scenes:by-saved", "scenes:projects", "scenes:list", "scenes:open", "scenes:new-project")))
+        search, order = named(start, "scenes:search"), named(start, "scenes:by-saved")
+        check(f"{size} at {scale}: nothing lies on another", order[2] < search[0] and
+              named(start, "scenes:projects")[2] <= named(start, "scenes:list")[0] and named(start, "scenes:list")[3] < named(start, "scenes:open")[1])
+        end = lab(f"{press('end')}; wait; wait", state="scenes-150", size=size, scale=scale)
+        last = scenes(end).get("shown", [""])[-1]
+        check(f"{size} at {scale}: End goes to the last of them", scenes(end).get("chosen") == [last]
+              and within(named(end, f"scene:{last}"), named(end, "scenes:list"), 2))
+    wheel = lab(f"move {spot(start, 'scenes:list')}; wheel -3; wait; wait; wait; wait; wait; wait", state="scenes-150", size=size, scale=scale)
+    check("the wheel scrolls", "scene:Test drive" in start.get("boxes", {}) and "scene:Test drive" not in wheel.get("boxes", {}))
+
+
 def main() -> int:
     if not os.path.exists(LAB):
         print("SKIP editor_pointer_tests: the UI lab is not built (gta6 build, or scripts/build.ps1 -Target ui)")
@@ -4278,7 +4526,9 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
+             test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project,
+             test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

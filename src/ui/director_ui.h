@@ -67,6 +67,7 @@
 #include "imgui.h"
 #include "ui/files.h"
 #include "ui/luts.h"
+#include "ui/scenes_ui.h"
 #include "ui/ui_style.h"
 
 namespace gta6d::ui {
@@ -938,6 +939,18 @@ class Host {
   virtual void FilmSaved(const std::string& path, const std::string& before) {}
   // The moving preview of the film in that file (core/scene_preview.h), `since` seconds after the pointer came to it.
   virtual PreviewNow Preview(const std::string& film, double since) { return {}; }
+  // The film's picture for a list, small (core/scene_preview.h): asked for each frame that it is in sight.
+  virtual SmallPicture FilmPicture(const std::string& film) { return {}; }
+  // Does what no frame may wait for (the films' folders read, films moved) on a thread of its own, one after another. False when
+  // it is not done any more: the host is closing. Here it is done at once.
+  virtual bool InBackground(std::function<void()> work) {
+    work();
+    return true;
+  }
+  // These films' files are somewhere else now, or deleted. The open film follows them already.
+  virtual void FilmsMoved(const std::vector<FilmChange>& changes) {}
+  // How a film is deleted: always so that the person can have it back. Called on that thread.
+  virtual ToBin RecycleBin() const { return &ToRecycleBin; }
   // Silent passive BC1 scrub cache: captures clean rendered frames while playing for instant scrubbing.
   virtual RamPreviewNow RamPreviewState() const { return {}; }
   virtual void ClearRamPreview() {}
@@ -1089,6 +1102,13 @@ class DirectorUi {
   bool RunAction(const std::string& id);
   // Opens a film without the dialog, as `film open` does. It replaces the one that is open: the caller asks first.
   bool OpenFilmFile(const std::string& path) { return ReadFilm(path); }
+  // The films' files, for the commands that move them: the window waits its turn, and is told when they have.
+  std::shared_ptr<FilmFiles> film_files() { return std::shared_ptr<FilmFiles>(scenes_.disk, &scenes_.disk->files); }
+  void FilesMoved() {
+    if (film_dialog_ == FilmDialog::Open) ReadScenes();
+  }
+  const ScenesWindow& scenes_window() const { return scenes_; }
+  bool films_open() const { return film_dialog_ == FilmDialog::Open; }
   // `film` is the open film, `path` its file, the camera at its scene.
   void ShowFilm(Film film, const std::string& path);
   // "add-actor-here:<n>" is one too: a new actor of the n-th kind in the middle of the picture. And
@@ -2127,11 +2147,40 @@ class DirectorUi {
   bool ReadFilm(const std::string& path);
   bool JumpToScene(bool notify = false);
   void ShowFilmsFolder();
+  void ShowProjectFolder(const std::string& project);
+  std::string FilmsWhere() const;      // where the films are kept, in words
+  void DrawSaveAs();
   void DrawFilmDialog();
   void DrawUnsavedQuestion();
   Rect BeginDialog(const char* id, float width, float height);
   bool DialogButton(const char* label, ImVec2 min, float width, int kind, bool enabled = true);
   float DialogButtonWidth(const char* label) const;
+  bool ClickedBeside(const Rect& panel) const;   // the click that closes a dialog
+
+  // scenes_ui.cpp: the saved scenes and their projects.
+  void ReadScenes();
+  // The open film follows what was moved. With `hold` nothing more is moved until that goes (FilmFiles::Take).
+  void FollowFilms(std::unique_lock<std::mutex>* hold = nullptr);
+  void DoScenes(std::function<ScenesDone(FilmFiles*)> work);
+  void TakeScenes();                             // every frame: what the thread has read and done
+  ScenesAt ScenesNow() const;
+  void FindScenes();
+  void ChooseScene(int row, bool add, bool through);
+  void ShowScenesOf(const std::string& project);
+  std::vector<std::string> ChosenScenes() const;   // in the order shown
+  void AskScenes(ScenesWindow::Ask ask, std::vector<std::string> about, const std::string& project);
+  void QueueScenes(std::vector<std::string> films);
+  void OpenChosenScene();
+  void DrawScenes();
+  void DrawSceneProjects();
+  void DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open);
+  void DrawSceneMenus();
+  void SceneMenuRows();
+  void SceneProjectMenuRows();
+  void DrawSceneQuestion();
+  void AnswerScenes(const std::string& name);
+  void SceneKeys(bool* open);
+  bool ScenesEscape();                           // Esc closed its question or let go of the search, and not the window
 
   // settings_window.cpp: the Settings window.
   void DrawSettingsWindow();
@@ -2408,12 +2457,15 @@ class DirectorUi {
 
   FilmDialog film_dialog_ = FilmDialog::None;
   bool film_dialog_focus_ = false;     // the dialog takes the keyboard in its next frame
-  std::vector<SavedFilm> saved_films_; // as the Open dialog lists them
-  int saved_chosen_ = -1;
+  ScenesWindow scenes_;
   char save_name_[128] = {};
+  std::string save_project_;           // Save as: the project it goes to, empty for none
+  bool save_new_project_ = false;      // one that is not there yet, called:
+  std::string save_project_name_;
   bool replace_armed_ = false;         // Save as: the name is taken, and the next press replaces it
   AfterSave after_save_ = AfterSave::Nothing;
   bool unsaved_question_ = false;      // "Save the changes to ...?" is up
+  int unsaved_frame_ = 0;              // since this frame of ImGui's
   AfterSave unsaved_then_ = AfterSave::Nothing;
   std::string open_path_;              // the film to open once the question is answered
 
@@ -2443,6 +2495,8 @@ class DirectorUi {
   bool queue_open_ = false;            // File > Render queue's window
   bool queue_focus_ = false;
   bool queue_picking_ = false;         // it shows the saved films, to be ticked
+  std::vector<SavedFilm> queue_films_; // they are, by project and name
+  uint64_t queue_films_read_ = 0;
   std::set<std::string> queue_picks_;  // the ticked ones' files
   std::string queue_name_;             // the one video's name while it is typed
   bool queue_naming_ = false;

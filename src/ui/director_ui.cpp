@@ -2323,6 +2323,7 @@ void DirectorUi::HandleShortcuts() {
     } else if (unsaved_question_) {
       unsaved_question_ = false;
       open_path_.clear();
+    } else if (ScenesEscape()) {   // scenes_ui.cpp: its question, or what is searched for
     } else if (film_dialog_ != FilmDialog::None) {
       after_save_ = AfterSave::Nothing;
       open_path_.clear();
@@ -2795,6 +2796,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
   TakeChosenLut();
+  TakeScenes();   // scenes_ui.cpp
   DrawExportDialog();
   DrawRenderQueue();   // render_queue_ui.cpp
   DrawStillDialog();
