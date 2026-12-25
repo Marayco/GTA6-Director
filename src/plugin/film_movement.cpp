@@ -19,7 +19,7 @@ BodyStore& Store() {
   static BodyStore* const store = new BodyStore([](const std::string& line) { log::Line("%s", line.c_str()); });
   return *store;
 }
-bool g_ready = false;
+bool g_ready = false, g_tidied = false;
 uint64_t g_serial = 0, g_revision = 0;
 std::string g_path;
 std::vector<std::string> g_uses;
@@ -27,20 +27,32 @@ std::set<std::string> g_told;   // whose trouble was said
 std::mutex g_said_lock;
 std::vector<std::string> g_said;
 
+std::filesystem::path MovementIn(const std::string& home) {
+  return home.empty() ? std::filesystem::path() : std::filesystem::u8path(home) / "Movement";
+}
+
 void Ready() {
   if (std::exchange(g_ready, true)) return;
-  Store().SetWorkFolder([] {
-    const std::string home = ui::HomeFolder();
-    return home.empty() ? std::filesystem::path() : std::filesystem::u8path(home) / "Movement";
-  });
-  if (const std::string home = ui::HomeFolder(); !home.empty()) Store().Tidy(std::filesystem::u8path(home), kKeptDays);
+  Store().SetWorkFolder([] { return MovementIn(ui::HomeFolder()); });
+}
+
+// Once, and after the store knows what the open film uses.
+void Tidy() {
+  if (std::exchange(g_tidied, true)) return;
+  std::vector<std::filesystem::path> homes;
+  for (const std::string& home : {ui::HomeFolder(), ui::OtherHomeFolder()}) {
+    if (!home.empty()) homes.push_back(std::filesystem::u8path(home));
+  }
+  if (!homes.empty()) Store().Tidy(homes, kKeptDays);
 }
 
 }  // namespace
 
 std::string Keep(std::shared_ptr<const BodyFile> file) {
   Ready();
-  return Store().Keep(std::move(file));
+  const std::string id = Store().Keep(std::move(file));
+  Tidy();
+  return id;
 }
 
 void Follow(const Document& doc) {
@@ -55,6 +67,7 @@ void Follow(const Document& doc) {
   g_uses = std::move(uses);
   Ready();
   Store().Want(g_uses, g_path);
+  Tidy();
 }
 
 void Saved(const std::string& path, const Film& film) {

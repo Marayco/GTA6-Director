@@ -12,6 +12,8 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr char kMovement[] = " movement";
+constexpr char kSaved[] = ".saved";       // a film was saved with the file of this name
+constexpr char kSaving[] = ".saving";     // half of a file, while it is written
 constexpr uintmax_t kMostText = 256u * 1024 * 1024;   // of a film searched for names
 constexpr size_t kMostTexts = 4000;
 
@@ -37,17 +39,26 @@ bool EndsWith(const std::string& text, const std::string& end) {
   return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
 }
 
-// Takes out of `ids` those a text names.
-void Drop(const fs::path& path, std::set<std::string>* ids) {
+// Takes out of `ids` those a text names. False when it cannot be read.
+bool Drop(const fs::path& path, std::set<std::string>* ids) {
   std::error_code code;
   const uintmax_t size = fs::file_size(path, code);
-  if (code || size > kMostText) return;
+  if (code || size > kMostText) return false;
   std::ifstream in(path, std::ios::binary);
   std::string text(static_cast<size_t>(size), '\0');
-  if (!in.read(text.data(), static_cast<std::streamsize>(text.size()))) return;
+  if (!in || (size > 0 && !in.read(text.data(), static_cast<std::streamsize>(text.size())))) return false;
   for (auto id = ids->begin(); id != ids->end();) {
     id = text.find(*id) != std::string::npos ? ids->erase(id) : std::next(id);
   }
+  return true;
+}
+
+// Whether what a crash left while a file was written may go.
+bool OldHalf(const fs::path& path) {
+  std::error_code code;
+  const auto written = fs::last_write_time(path, code);
+  return !code && Text(path.extension()) == kSaving && Text(path.stem().extension()) == kBodyExtension &&
+         written < fs::file_time_type::clock::now() - std::chrono::hours(24);
 }
 
 }  // namespace
@@ -69,7 +80,7 @@ bool ShareFile(const fs::path& from, const fs::path& to, std::string* error) {
   fs::create_hard_link(from, to, code);
   if (!code) return true;
   fs::path beside = to;
-  beside += ".saving";
+  beside += kSaving;
   code.clear();
   fs::copy_file(from, beside, fs::copy_options::overwrite_existing, code);
   if (!code) fs::rename(beside, to, code);
@@ -99,6 +110,13 @@ fs::path BodyStore::Work() {
   work_ = folder;
   work_known_ = !folder.empty();
   return work_;
+}
+
+void BodyStore::MarkSaved(const std::string& id) {
+  const fs::path work = Work();
+  std::error_code code;
+  if (work.empty() || !fs::is_directory(work, code)) return;
+  if (const fs::path mark = work / (id + kSaved); !There(mark)) std::ofstream(mark, std::ios::binary);
 }
 
 void BodyStore::Do(std::function<void()> job) {
@@ -210,6 +228,7 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
     Say("movement: " + Text(path) + ": " + why);
   }
   if (!from.empty() && !work.empty()) ShareFile(from, BodyPathIn(work, id), nullptr);
+  if (!from.empty() && !film.empty()) MarkSaved(id);
   std::lock_guard<std::mutex> lock(mutex_);
   One& one = files_[id];
   if (one.file) return;
@@ -291,10 +310,12 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
       }
     }
     const fs::path in_work = work.empty() ? fs::path() : BodyPathIn(work, id);
+    MarkSaved(id);
+    // The one that was read or written is whole. What only has its name may be half of it.
     std::string own;
-    if (There(in_work) && ShareFile(in_work, to, &own)) continue;
-    if (There(known) && known != to && ShareFile(known, to, &own)) continue;
+    if (There(known) && (known == to || ShareFile(known, to, &own))) continue;
     if (There(to)) continue;
+    if (There(in_work) && ShareFile(in_work, to, &own)) continue;
     std::string written;
     if (file && WriteBodyFile(beside, *file, &written, &own)) {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -308,8 +329,9 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
     if (std::find(ids.begin(), ids.end(), id) != ids.end()) continue;
     const fs::path here = BodyPathIn(beside, id);
     const fs::path there = work.empty() ? fs::path() : BodyPathIn(work, id);
-    if (there.empty() || (!There(there) && !ShareFile(here, there, nullptr))) continue;
-    // It may be used again: a film goes back a step, or another one was saved over.
+    if (there.empty() || !ShareFile(here, there, nullptr)) continue;
+    // It may be used again: a film goes back a step, another one was saved over, or an older copy of this one has it.
+    MarkSaved(id);
     fs::last_write_time(there, fs::file_time_type::clock::now(), code);
     fs::remove(here, code);
     std::lock_guard<std::mutex> lock(mutex_);
@@ -322,16 +344,21 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
   return false;
 }
 
-void BodyStore::Tidy(const fs::path& home, int days) {
-  Do([this, home, days] {
+void BodyStore::Tidy(const std::vector<fs::path>& homes, int days) {
+  Do([this, homes, days] {
     const fs::path work = Work();
     if (work.empty()) return;
     std::error_code code;
+    std::vector<fs::path> halves;
+    for (fs::directory_iterator it(work, code), end; !code && it != end; it.increment(code)) {
+      if (OldHalf(it->path())) halves.push_back(it->path());
+    }
+    for (const fs::path& half : halves) fs::remove(half, code);
     const auto before = fs::file_time_type::clock::now() - std::chrono::hours(24) * days;
     std::set<std::string> old;
     for (const std::string& id : IdsIn(work)) {
       const auto written = fs::last_write_time(BodyPathIn(work, id), code);
-      if (!code && written < before) old.insert(id);
+      if (!code && written < before && !There(work / (id + kSaved))) old.insert(id);
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -341,17 +368,20 @@ void BodyStore::Tidy(const fs::path& home, int days) {
     }
     if (old.empty()) return;
     size_t texts = 0;
-    for (fs::recursive_directory_iterator it(home, fs::directory_options::skip_permission_denied, code), end; !code && it != end; it.increment(code)) {
-      if (it.depth() > 3) it.disable_recursion_pending();
-      std::error_code no_file;
-      if (!it->is_regular_file(no_file)) continue;
-      const std::string kind = Text(it->path().extension());
-      if (kind == kBodyExtension || kind == ".mp4" || kind == ".mov" || kind == ".png" || kind == ".exr") continue;
-      if (++texts > kMostTexts) return;   // not all of them can be read: nothing is removed
-      Drop(it->path(), &old);
-      if (old.empty()) return;
+    for (const fs::path& home : homes) {
+      if (!fs::exists(home, code) && !code) continue;
+      for (fs::recursive_directory_iterator it(home, fs::directory_options::skip_permission_denied, code), end; !code && it != end; it.increment(code)) {
+        if (it.depth() > 3) it.disable_recursion_pending();
+        std::error_code no_file;
+        if (!it->is_regular_file(no_file)) continue;
+        const std::string kind = Text(it->path().extension());
+        if (kind == kBodyExtension || kind == kSaved || kind == ".mp4" || kind == ".mov" || kind == ".png" || kind == ".exr") continue;
+        // A film that cannot be read, or too many of them: any may be named there, and nothing is removed.
+        if (++texts > kMostTexts || (!Drop(it->path(), &old) && (kind == ".gta6film" || kind == ".json"))) return;
+        if (old.empty()) return;
+      }
+      if (code) return;
     }
-    if (code) return;
     for (const std::string& id : old) {
       if (fs::remove(BodyPathIn(work, id), code)) Say("movement: " + id + " is removed: no film has used it for " + std::to_string(days) + " days");
     }

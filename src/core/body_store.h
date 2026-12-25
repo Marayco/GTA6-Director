@@ -53,9 +53,10 @@ class BodyStore {
   // The same on the store's thread, after all it was given before; `failed` is called there when it could not be done.
   void SaveBesideLater(const std::string& film, const std::vector<std::string>& ids, std::function<void(const std::string&)> failed);
 
-  // Removes files of the movement folder that nobody has written to for `days` and no film or carried film under `home`
-  // names. A saved film has its own beside it.
-  void Tidy(const std::filesystem::path& home, int days);
+  // Removes files of the movement folder that nobody has written to for `days`, that no saved film ever had and that no
+  // film or carried film under `homes` names: recordings that were thrown away. A file a film was saved with, or opened
+  // with, has an empty "<name>.saved" beside it there and stays, for that film may be in any folder.
+  void Tidy(const std::vector<std::filesystem::path>& homes, int days);
 
   void Close();               // ends the thread, with what it was given done
 
@@ -73,6 +74,7 @@ class BodyStore {
   void Load(const std::string& id, const std::filesystem::path& film);
   void Write(const std::string& id, std::shared_ptr<const BodyFile> file);
   std::filesystem::path Work();
+  void MarkSaved(const std::string& id);
   void Say(const std::string& line) const { if (say_) say_(line); }
 
   std::function<void(const std::string&)> say_;

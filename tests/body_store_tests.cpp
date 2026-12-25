@@ -1,3 +1,5 @@
+#include <windows.h>
+
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -229,10 +231,102 @@ void TestTidy() {
   std::string said;
   BodyStore store([&](const std::string& line) { said += line; });
   store.SetWorkFolder([&] { return work; });
-  store.Tidy(home, 30);
+  store.Tidy({home}, 30);
   store.WaitUntilDone();
   CHECK(fs::exists(BodyPathIn(work, old_used)) && !fs::exists(BodyPathIn(work, old_unused)) && fs::exists(BodyPathIn(work, young)));
   CHECK(said.find(old_unused) != std::string::npos);
+}
+
+const auto kLongAgo = std::chrono::hours(24 * 40);
+
+// Nothing is removed that a film may name: not that of a saved film, wherever it is now, nor while a film cannot be read.
+void TestTidyIsCareful() {
+  const fs::path home = Fresh("careful"), work = home / "Movement", away = Fresh("away");
+  std::string error;
+  const auto age = [&](const std::string& id) { fs::last_write_time(BodyPathIn(work, id), fs::file_time_type::clock::now() - kLongAgo); };
+  // Saved outside the home folder, and the film then carried off without the folder beside it.
+  {
+    BodyStore store;
+    store.SetWorkFolder([&] { return work; });
+    const std::string id = store.Keep(Made(1)), taken_out = store.Keep(Made(2));
+    CHECK(store.SaveBeside((away / "Film.gta6film").u8string(), {id, taken_out}, &error));
+    fs::copy_file(BodyPathIn(work, id), BodyPathIn(work, "0123456789abcdef"));   // what no film was ever saved with
+    CHECK(store.SaveBeside((away / "Film.gta6film").u8string(), {id}, &error));   // an older copy of the film may have it still
+    age(id);
+    age(taken_out);
+    age("0123456789abcdef");
+    fs::remove_all(away);
+    store.Want({}, std::string());
+    store.Tidy({home, home / "none"}, 30);
+    store.WaitUntilDone();
+    CHECK(fs::exists(BodyPathIn(work, id)) && fs::exists(BodyPathIn(work, taken_out)) && !fs::exists(BodyPathIn(work, "0123456789abcdef")));
+  }
+  // Opened from elsewhere.
+  fs::remove_all(work);
+  {
+    BodyStore store;
+    store.SetWorkFolder([&] { return work; });
+    std::string id;
+    CHECK(WriteBodyFile(away / "Film movement", *Made(3), &id, &error));
+    store.Want({id}, (away / "Film.gta6film").u8string());
+    store.WaitUntilDone();
+    CHECK(store.Get(id));
+    age(id);
+    store.Want({}, std::string());
+    store.Tidy({home}, 30);
+    store.WaitUntilDone();
+    CHECK(fs::exists(BodyPathIn(work, id)));
+  }
+  // A film that is there and does not let itself be read may name any of them; a kept film in the second folder counts too.
+  std::string kept, other;
+  CHECK(WriteBodyFile(work, *Made(4), &kept, &error) && WriteBodyFile(work, *Made(5), &other, &error));
+  age(kept);
+  age(other);
+  Write(away / "kept-film.json", "{\"movement\":\"" + kept + "\"}");
+  const fs::path locked = home / "locked.gta6film";
+  Write(locked, "{\"movement\":\"" + other + "\"}");
+  BodyStore store;
+  store.SetWorkFolder([&] { return work; });
+  {
+    const HANDLE held = CreateFileW(locked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(held != INVALID_HANDLE_VALUE);
+    store.Tidy({home, away}, 30);
+    store.WaitUntilDone();
+    CloseHandle(held);
+  }
+  CHECK(fs::exists(BodyPathIn(work, kept)) && fs::exists(BodyPathIn(work, other)));
+  fs::remove(locked);
+  // Half a file that a crash left goes; one that is being written stays.
+  Write(work / "0123456789abcdef.g6move.saving", "half");
+  Write(work / "1123456789abcdef.g6move.saving", "half");
+  fs::last_write_time(work / "0123456789abcdef.g6move.saving", fs::file_time_type::clock::now() - kLongAgo);
+  store.Tidy({home, away}, 30);
+  store.WaitUntilDone();
+  CHECK(fs::exists(BodyPathIn(work, kept)) && !fs::exists(BodyPathIn(work, other)));
+  CHECK(!fs::exists(work / "0123456789abcdef.g6move.saving") && fs::exists(work / "1123456789abcdef.g6move.saving"));
+}
+
+// The movement folder has half of it: that never takes the place of the film's own.
+void TestAHalfCopy() {
+  const fs::path home = Fresh("half"), work = home / "Movement";
+  const std::string film = (home / "Film.gta6film").u8string(), second = (home / "Second.gta6film").u8string();
+  std::string id, error;
+  const auto file = Made(1);
+  CHECK(WriteBodyFile(home / "Film movement", *file, &id, &error));
+  const std::string whole = Read(BodyPathIn(home / "Film movement", id)), half = whole.substr(0, whole.size() / 2);
+  fs::create_directories(work);
+  BodyStore store;
+  store.SetWorkFolder([&] { return work; });
+  store.Want({id}, film);
+  store.WaitUntilDone();
+  Write(BodyPathIn(work, id) += ".new", half);
+  fs::rename(BodyPathIn(work, id) += ".new", BodyPathIn(work, id));
+  CHECK(store.SaveBeside(film, {id}, &error) && Read(BodyPathIn(home / "Film movement", id)) == whole);
+  CHECK(store.SaveBeside(second, {id}, &error) && Read(BodyPathIn(home / "Second movement", id)) == whole);
+  Write(BodyPathIn(work, id) += ".new", half);
+  fs::rename(BodyPathIn(work, id) += ".new", BodyPathIn(work, id));
+  CHECK(store.SaveBeside(second, {}, &error) && store.SaveBeside(film, {}, &error));
+  CHECK(Read(BodyPathIn(work, id)) == whole);
 }
 
 }  // namespace
@@ -245,6 +339,8 @@ int main() {
   TestSavingInTheBackground();
   TestNoFolderToWriteIn();
   TestTidy();
+  TestTidyIsCareful();
+  TestAHalfCopy();
   std::error_code code;
   fs::remove_all(fs::temp_directory_path() / "gta6d-body-store", code);
   return test::Finish("body_store_tests");
