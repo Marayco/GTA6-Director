@@ -184,6 +184,7 @@ void DirectorUi::QueueScenes(std::vector<std::string> films) {
   Host* const host = host_;
   ExportSettings settings = ExportAsked();
   settings.layers.who.clear();   // people of the open film
+  settings.layers.overlays = settings_.video.layers.overlays;   // and whether it has overlays
   DoScenes([host, films = std::move(films), settings](FilmFiles*) {
     ScenesDone done;
     done.well = host->QueueFilms(films, settings, &done.said);

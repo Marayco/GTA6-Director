@@ -21,6 +21,7 @@
 
 #include "check.h"
 #include "core/film.h"
+#include "core/overlay_tracks.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -296,6 +297,58 @@ void EveryWayRound(OverlaysOnPictures* laid) {
   }
 }
 
+// Each ready-made look as a layer of its own, laid over the picture as its name says, is the picture with that overlay.
+void AloneAndLaidAgain(OverlaysOnPictures* laid) {
+  constexpr UINT kWide = 480, kHigh = 270;
+  const Picture street = Street(kWide, kHigh);
+  std::string why;
+  for (int k = 0; k < kOverlayKinds; ++k) {
+    for (const ReadyOverlay& ready : ReadyOverlays(static_cast<OverlayKind>(k))) {
+      Shot shot;
+      shot.length = 600;
+      AddOverlay(&shot, NewOverlay(shot, 60, ready.look, ready.seconds, 100));
+      const std::vector<OverlayTrack> tracks = OverlayTracksOf(shot, 0, 599);
+      CHECK(tracks.size() == 1);
+      if (tracks.size() != 1 || tracks[0].ground == OverlayGround::None) {
+        std::printf("%-10s %-18s no layer: %s\n", OverlayInfo(ready.look.kind).id, ready.id, tracks.empty() ? "" : tracks[0].says.c_str());
+        continue;
+      }
+      double apart = 0, changed = 0;
+      for (int i = 1; i < 6; ++i) {
+        const double frame = 100 + std::min(shot.overlays[0].length, 240) * i / 6.0;
+        OverlayPicture what;
+        what.layers = OverlayTrackAt(shot, tracks[0], frame, 60, 0);
+        Picture over = street;
+        Picture16 black, white;
+        black.width = white.width = kWide;
+        black.height = white.height = kHigh;
+        black.rgb.assign(street.size(), 0);
+        white.rgb.assign(street.size(), 65535);
+        CHECK(laid->Lay(what, over.data(), kWide, kHigh, &why) && laid->Lay(what, black.rgb.data(), kWide, kHigh, &why) &&
+              laid->Lay(what, white.rgb.data(), kWide, kHigh, &why));
+        const std::string blend = BlendOf(tracks[0]);
+        Plane cover;
+        if (tracks[0].ground == OverlayGround::Cut) CHECK(CutOfOverlay(&black, white, &cover));
+        Picture again(street.size());
+        for (size_t at = 0; at < street.size(); ++at) {
+          const double under = street[at] / 65535.0, lies = black.rgb[at] / 65535.0;
+          const double both = blend == "ADD" ? under + lies
+                              : blend == "SCREEN" ? 1 - (1 - under) * (1 - lies)
+                              : blend == "MULTIPLY" ? under * white.rgb[at] / 65535.0
+                                                    : lies * cover.value[at / 3] + under * (1 - cover.value[at / 3]);
+          again[at] = static_cast<uint16_t>(std::lround(std::clamp(both, 0.0, 1.0) * 65535));
+        }
+        apart = std::max(apart, Apart(over, again));
+        changed = std::max(changed, Apart(street, over));
+      }
+      std::printf("%-10s %-18s %-8s %.4f from the overlay itself, which changes %.4f%s%s\n", OverlayInfo(ready.look.kind).id, ready.id,
+                  *BlendOf(tracks[0]) ? BlendOf(tracks[0]) : "cut", apart, changed, tracks[0].says.empty() ? "" : "; without ", tracks[0].says.c_str());
+      if (tracks[0].says.empty()) CHECK(apart < .002);
+      if (ready.look.kind == OverlayKind::Paper) CHECK(apart < .012);
+    }
+  }
+}
+
 // Each value of a kind's own does something: from its low end on, half way to its high one or there, the picture changes.
 void EachValue(OverlaysOnPictures* laid) {
   std::string why;
@@ -394,6 +447,7 @@ int main() {
     Bands(card, &laid, &pass);
     EveryWayRound(&laid);
     EachValue(&laid);
+    AloneAndLaidAgain(&laid);
     TooLarge(&laid);
     UprightAndViewfinder(&laid);
   }

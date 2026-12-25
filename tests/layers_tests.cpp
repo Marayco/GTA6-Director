@@ -179,10 +179,11 @@ void TheirNames() {
   for (const char* wrong : {"", "matt", "depth,", ",depth", "depth,,matte", "depth,all", "all,depth", "Depth", "depth, matte"}) {
     CHECK(!ParseLayers(wrong, &c) && c == before);
   }
-  CHECK(ParseLayers("all", &c) && c.depth && c.green && c.matte && c.clean);
-  CHECK_EQ(LayersWords(c), "depth, green screen, matte and clean plate");
+  CHECK(ParseLayers("all", &c) && c.depth && c.green && c.matte && c.clean && c.overlays);
+  CHECK_EQ(LayersWords(c), "depth, green screen, matte, clean plate and overlays");
   LayerChoice back;
-  CHECK(ParseLayers(LayersText(c), &back) && back.depth && back.green && back.matte && back.clean);
+  CHECK(ParseLayers(LayersText(c), &back) && back.depth && back.green && back.matte && back.clean && back.overlays);
+  CHECK(ParseLayers("overlays", &back) && back.Any() && !back.Hides() && !back.Plate() && !back.depth);
   CHECK(ParseLayers("none", &c) && !c.Any());
   CHECK(ParseLayers("depth", &c) && !c.Hides());
   CHECK(ParseLayers("clean", &c) && c.Hides() && !c.Cuts() && c.Plate());

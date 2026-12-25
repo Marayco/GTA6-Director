@@ -43,6 +43,8 @@ constexpr Choice kVideoLayers[] = {
                  "hair are not in it. The film is gone through once more for it"},
     {3, "Clean plate", "The video without the people and vehicles, and without their shadows. Smoke stays. The film is gone through "
                        "once more for it"},
+    {4, "Overlays", "Each of the film's overlays alone, and the video without them. One that ends in (Screen), (Add) or (Multiply) is laid "
+                    "over that video in this way; any other is a folder of PNGs that are see-through where it covers nothing."},
 };
 static_assert(std::size(kVideoLayers) == std::size(kLayers));
 constexpr Choice kLensFrames[] = {
@@ -86,13 +88,14 @@ float ValueOf(ExportRange range) {
   return range == ExportRange::Custom ? 2.0f : range == ExportRange::WholeFilm ? 1.0f : 0.0f;
 }
 
-// The layers `settings` asks for that can be made here now: the others stay chosen, and the video's own answer says what is
-// missing.
-LayerChoice LayersOf(const VideoNow& video, const ExportSource& source, ExportSettings settings) {
+// The layers `settings` asks for that can be made here now, `overlays`: the film has some. The others stay chosen, and the
+// video's own answer says what is missing.
+LayerChoice LayersOf(const VideoNow& video, const ExportSource& source, bool overlays, ExportSettings settings) {
   if (source.viewfinder) settings.lens = 0;
   if (!Separate(settings) || !video.can_layer || !video.finer) return {};
   LayerChoice layers = settings.layers;
   if (!video.no_depth.empty()) layers.depth = layers.green = layers.matte = false;
+  if (!overlays) layers.overlays = false;
   return layers;
 }
 
@@ -222,6 +225,7 @@ void DirectorUi::DrawExportDialog() {
   const bool can_separate = video.can_layer && video.finer;
   const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? (through_glass ? 3 : 4) : 1) : 0);
   LayerChoice& layers = chosen.layers;
+  const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
   const bool layers_row = can_separate && chosen.separate && !through_glass;
   const bool depth_row = layers_row && layers.depth && !no_depth;
@@ -348,7 +352,7 @@ void DirectorUi::DrawExportDialog() {
       int samples = -1;
       if (!through_glass) {
         row();
-        const int fewest = LayersOf(video, source, chosen).Any() ? kFewSamples : 0;
+        const int fewest = LayersOf(video, source, overlays, chosen).Any() ? kFewSamples : 0;
         samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
         if (samples >= 0) samples += fewest;
         if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
@@ -390,7 +394,7 @@ void DirectorUi::DrawExportDialog() {
     if (can_separate) {
       row();
       bool none = false;   // the tick stays as it was chosen, for when the lens is off again
-      if (ToggleField("Separate layers", through_glass ? &none : &chosen.separate, through_glass) && chosen.separate && !LayersOf(video, source, chosen).Any()) layers.clean = true;
+      if (ToggleField("Separate layers", through_glass ? &none : &chosen.separate, through_glass) && chosen.separate && !LayersOf(video, source, overlays, chosen).Any()) layers.clean = true;
       boxes_["video:separate"] = field_box_;
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.y + field_box_.h))) {
         Tooltip(through_glass ? "A video through the real lens has no layers: they are cut out along one frame's edges. Put the lens off first, under Advanced"
@@ -404,9 +408,11 @@ void DirectorUi::DrawExportDialog() {
       uint32_t shown_lit = 0, off = 0;
       for (size_t i = 0; i < std::size(kLayers); ++i) {
         if (layers.Has(kLayers[i])) shown_lit |= 1u << i;
-        if (no_depth && kLayers[i] != Layer::Clean) off |= 1u << i;
+        if (no_depth && kLayers[i] != Layer::Clean && kLayers[i] != Layer::Overlays) off |= 1u << i;
       }
-      const int layer = SeveralField("Layers", kVideoLayers, static_cast<int>(std::size(kVideoLayers)), shown_lit, off,
+      std::string tip;
+      const std::vector<Choice> choices = LayerCells(kVideoLayers, overlays, &tip);
+      const int layer = SeveralField("Layers", choices.data(), static_cast<int>(choices.size()), shown_lit, off,
                                      "Depth, green screen and matte: " + video.no_depth);
       if (depth_row) {
         row();
@@ -419,7 +425,9 @@ void DirectorUi::DrawExportDialog() {
       export_below_ = std::max(0.0f, ImGui::GetCursorScreenPos().y - line - px(34) * static_cast<float>(layer_rows));
       if (layer >= 0) {
         layers.Set(kLayers[layer], !layers.Has(kLayers[layer]));
-        if (!layers.Any()) {   // the last one out: a tick for nothing is none
+        LayerChoice seen = layers;
+        seen.overlays = layers.overlays && overlays;
+        if (!seen.Any()) {   // the last one out: a tick for nothing is none
           chosen.separate = false;
           for (const Layer each : kLayers) layers.Set(each, true);
         }
@@ -448,7 +456,7 @@ void DirectorUi::DrawExportDialog() {
     ImGui::Dummy(ImVec2(content.w, 0));
     ImGui::EndChild();
     ExportSettings shown = chosen;
-    shown.layers = LayersOf(video, source, chosen);
+    shown.layers = LayersOf(video, source, overlays, chosen);
     const ExportPlan plan = PlanExport(shown, source);
     row_width_ = page_width;
     label_share_ = page_share;

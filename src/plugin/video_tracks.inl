@@ -16,7 +16,8 @@ class VideoTracks {
     picture_height_ = picture_height;
   }
 
-  bool Begin(const std::string& word, TrackKind kind, std::string* why) {
+  // `blend`: how it is laid over what is under it (TrackFile).
+  bool Begin(const std::string& word, TrackKind kind, std::string* why, const std::string& blend = {}) {
     auto out = std::make_unique<VideoOut>();
     const bool values = kind == TrackKind::Values || kind == TrackKind::FineValues;
     out->png = kind == TrackKind::FineValues || kind == TrackKind::Cut || settings_.format != ExportFormat::Mp4;
@@ -26,7 +27,7 @@ class VideoTracks {
     std::error_code ignored;   // an earlier one of this name may have had more frames
     std::filesystem::remove_all(std::filesystem::u8path(out->path), ignored);
     if (!OpenVideoOut(out.get(), width_, height_, plan_, settings_, why)) return false;
-    tracks_.push_back({word, std::move(out)});
+    tracks_.push_back({word, std::move(out), blend});
     return true;
   }
   // A script beside them that puts the video and each of those that are over on a layer of its own (LayersScript), if
@@ -40,10 +41,13 @@ class VideoTracks {
     if (over_.empty() || frames <= 0) return true;
     const auto file_of = [](const std::string& word, const std::string& path, const std::string& frames_name, bool png) {
       const std::string file = FileNameOf(path);
-      return TrackFile{word, png ? file + "/" + FramesName(path, frames_name) + " 000001.png" : file, png};
+      return TrackFile{word, png ? file + "/" + FramesName(path, frames_name) + " 000001.png" : file, png, {}};
     };
     std::vector<TrackFile> files = {file_of("video", video_, name, settings_.format != ExportFormat::Mp4)};
-    for (const Over& one : over_) files.push_back(file_of(one.word, one.path, one.word, one.png));
+    for (const Over& one : over_) {
+      files.push_back(file_of(one.word, one.path, one.word, one.png));
+      files.back().blend = one.blend;
+    }
     return ui::WriteText(script.u8string(), LayersScript(name, width_, height_, plan_.fps, frames, files), why);
   }
   // The folder of frames, or the file, of one that was begun.
@@ -128,7 +132,7 @@ class VideoTracks {
       return false;
     }
     why->clear();
-    over_.push_back({word, at->out->path, at->out->png});
+    over_.push_back({word, at->out->path, at->out->png, at->blend});
     tracks_.erase(at);
     return true;
   }
@@ -137,10 +141,12 @@ class VideoTracks {
   struct Track {
     std::string word;
     std::unique_ptr<VideoOut> out;
+    std::string blend;
   };
   struct Over {
     std::string word, path;
     bool png = false;
+    std::string blend;
   };
   std::vector<Track>::iterator Find(const std::string& word) {
     return std::find_if(tracks_.begin(), tracks_.end(), [&](const Track& one) { return one.word == word; });
@@ -151,6 +157,7 @@ class VideoTracks {
   }
   bool Fits(const Picture16& picture, std::string* why) const {
     if (picture.width == picture_width_ && picture.height == picture_height_) return true;
+    if (picture.width == width_ && picture.height == height_) return true;   // made smaller already
     *why = "the picture changed its size";
     return false;
   }

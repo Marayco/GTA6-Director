@@ -508,7 +508,7 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
   }
   if (key == "layers") {
     LayerChoice layers = settings->layers;
-    if (!ParseLayers(value, &layers)) return wrong("none, all, or some of depth,green,matte,clean");
+    if (!ParseLayers(value, &layers)) return wrong("none, all, or some of depth,green,matte,clean,overlays");
     settings->separate = layers.Any();
     if (settings->separate) settings->layers = std::move(layers);   // without them those chosen are kept for the next time
     return true;
@@ -548,6 +548,7 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
   value.Set("separate", json::Value::Bool(settings.separate));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));
+  value.Set("overlay-layers", json::Value::Bool(settings.layers.overlays));
   value.Set("depth-far", json::Value::Number(settings.layers.far_metres));
   return value;
 }
@@ -562,6 +563,7 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
       if (member.is_bool()) settings->separate = member.as_bool();
       continue;
     }
+    if (key == "overlay-layers") continue;   // below
     if (key == "layers") {   // which, whether they are made or not
       LayerChoice layers = settings->layers;
       if (member.is_string() && ParseLayers(member.as_string(), &layers) && layers.Any()) settings->layers = std::move(layers);
@@ -593,6 +595,10 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
       ApplyExportOption(key, std::to_string(static_cast<int>(n)), settings, &ignored);
     }
   }
+  // Written before an overlay could be a layer: with the others then, as it is for one who never chose.
+  const json::Value* overlays = value.Find("overlay-layers");
+  if (overlays && overlays->is_bool()) settings->layers.overlays = overlays->as_bool();
+  else if (value.Find("layers")) settings->layers.overlays = true;
   // Written before there were layers: a depth, and what was called the clean plate and kept as "matte".
   const auto on = [&](const char* key) {
     const json::Value* pass = value.Find(key);

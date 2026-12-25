@@ -194,7 +194,7 @@ bool ApplyStillOption(std::string_view key, std::string_view value, StillSetting
     return true;
   }
   if (key == "layers") {
-    if (!ParseLayers(value, &settings->layers)) return wrong("none, all, or some of depth,green,matte,clean");
+    if (!ParseLayers(value, &settings->layers)) return wrong("none, all, or some of depth,green,matte,clean,overlays");
     return true;
   }
   if (key == "depth-far") {
@@ -225,6 +225,7 @@ json::Value StillSettingsValue(const StillSettings& settings) {
   value.Set("parts", json::Value::Number(settings.parts));
   value.Set("lens", json::Value::Number(settings.lens));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));
+  value.Set("overlay-layers", json::Value::Bool(settings.layers.overlays));
   value.Set("depth-far", json::Value::Number(settings.layers.far_metres));
   return value;
 }
@@ -248,6 +249,10 @@ void ReadStillSettings(const json::Value& value, StillSettings* settings) {
       ApplyStillOption(key, text, settings, &ignored);
     }
   }
+  // Written before an overlay could be a layer: with the others, where there are any.
+  const json::Value* overlays = value.Find("overlay-layers");
+  if (overlays && overlays->is_bool()) settings->layers.overlays = overlays->as_bool();
+  else if (value.Find("layers")) settings->layers.overlays = settings->layers.Any();
 }
 
 }  // namespace gta6d

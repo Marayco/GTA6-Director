@@ -54,19 +54,19 @@ constexpr int kBeyondTheEdge = 3;                  // pixels: a sharpened pictur
 }  // namespace
 
 bool LayerChoice::Has(Layer layer) const {
-  return layer == Layer::Depth ? depth : layer == Layer::Green ? green : layer == Layer::Matte ? matte : clean;
+  return layer == Layer::Depth ? depth : layer == Layer::Green ? green : layer == Layer::Matte ? matte : layer == Layer::Clean ? clean : overlays;
 }
 
 void LayerChoice::Set(Layer layer, bool on) {
-  (layer == Layer::Depth ? depth : layer == Layer::Green ? green : layer == Layer::Matte ? matte : clean) = on;
+  (layer == Layer::Depth ? depth : layer == Layer::Green ? green : layer == Layer::Matte ? matte : layer == Layer::Clean ? clean : overlays) = on;
 }
 
 const char* LayerName(Layer layer) {
-  return layer == Layer::Depth ? "depth" : layer == Layer::Green ? "green" : layer == Layer::Matte ? "matte" : "clean";
+  return layer == Layer::Depth ? "depth" : layer == Layer::Green ? "green" : layer == Layer::Matte ? "matte" : layer == Layer::Clean ? "clean" : "overlays";
 }
 
 const char* LayerFileWord(Layer layer) {
-  return layer == Layer::Depth ? "depth" : layer == Layer::Green ? "green screen" : layer == Layer::Matte ? "matte" : "clean plate";
+  return layer == Layer::Depth ? "depth" : layer == Layer::Green ? "green screen" : layer == Layer::Matte ? "matte" : layer == Layer::Clean ? "clean plate" : "overlays";
 }
 
 bool ParseLayers(std::string_view text, LayerChoice* out) {

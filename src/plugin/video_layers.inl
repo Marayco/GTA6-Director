@@ -1,6 +1,7 @@
 // The layers of the video being made (core/video_layers.h). WriteVideo goes through the film twice with one of these: the
 // first time makes the video and its depth and keeps what the others need of each frame, the second time the people and
-// vehicles cut out are not in the picture and the others are made. What goes wrong here costs a layer, never the video.
+// vehicles cut out are not in the picture and the others are made. The film's overlays are made the first time too. What
+// goes wrong here costs a layer, never the video.
 // Files of other things the video is put together from go the same way: a Begin in Open, a Write in Picture, which has each
 // frame as the first time through made it, before the look. Included by director.cpp, on the export's thread.
 
@@ -45,6 +46,8 @@ class VideoLayers {
   bool Open(const ExportPlan& plan, uint32_t width, uint32_t height, uint32_t picture_width, uint32_t picture_height, bool portrait,
             bool by_steps, std::string* why) {
     plan_ = plan;
+    width_ = width;
+    height_ = height;
     picture_width_ = picture_width;
     picture_height_ = picture_height;
     portrait_ = portrait;
@@ -78,6 +81,7 @@ class VideoLayers {
         if (!note.flush()) Say("the note beside its depth could not be written");
       }
     }
+    if (left_.overlays && !BeginOverlays(why)) Drop(Only(Layer::Overlays), *why);
     if (left_.Hides()) {
       const std::filesystem::path folder = std::filesystem::u8path(KeptLayersFolder(video_));
       std::error_code code;
@@ -155,6 +159,18 @@ class VideoLayers {
     frames_ = frame + 1;
   }
 
+  // And graded, before the film's overlays are laid over it, at the film's `at`.
+  void Graded(int frame, double at, const Picture16& picture, const Grade& grade) {
+    if (!left_.overlays) return;
+    char broke[kWhyRoom] = "";
+    if (!RunWork([&] {
+          std::string why;
+          if (!WriteOverlays(frame, at, picture, grade, &why)) Drop(Only(Layer::Overlays), why);
+        }, broke)) {
+      Drop(Only(Layer::Overlays), broke);
+    }
+  }
+
   // The second time, while the world stands there again without them.
   bool SampleWithout(int sample, std::string* why) {
     if (!g_layer_hides.load(std::memory_order_acquire)) {
@@ -168,7 +184,7 @@ class VideoLayers {
       return true;
     }
     LayerChoice cut = left_;
-    cut.depth = cut.clean = false;
+    cut.depth = cut.clean = cut.overlays = false;
     if (ExportStopped() || !GoesOnWithout(cut, "the game's depth could not be read (" + *why + ")")) return false;
     depths_.clear();
     return true;
@@ -235,8 +251,9 @@ class VideoLayers {
   // This time through is over, `written` of the frames made: `why` it ended before the last, "" when it did not. The files
   // are closed, those without a frame taken away.
   void Close(int written, const std::string& why, double film_fps, double speed) {
+    if (!second_ && left_.overlays) CloseOverlays(written, film_fps, speed);
     for (const Layer layer : kLayers) {
-      if (!left_.Has(layer) || (layer != Layer::Depth) != second_) continue;
+      if (!left_.Has(layer) || layer == Layer::Overlays || (layer != Layer::Depth) != second_) continue;
       std::string error;
       if (tracks_.Close(LayerFileWord(layer), written, film_fps, speed, &error)) made_.Set(layer, true);
       else if (!error.empty()) Drop(Only(layer), "it could not be finished (" + error + ")");
@@ -276,6 +293,7 @@ class VideoLayers {
   std::string Words() const {
     std::string out;
     if (made_.Any()) out = " Beside it: its " + LayersWords(made_) + ".";
+    if (const std::string less = OverlayTracksNote(overlays_, false); made_.overlays && !less.empty()) out += " " + less;
     if (!why_.empty()) out += " Not all its layers: " + why_ + ".";
     if (made_.Cuts() && disc_ > kSoftDisc) {
       out += " Depth of field blurs some of those cut out, and a matte's edges are sharp: turn it off, or focus on them, for a clean cut.";
@@ -304,6 +322,63 @@ class VideoLayers {
     if (code || static_cast<double>(space.available) >= frames * each_ + spare) return true;
     *why = frames ? "the disk has only room for the video" : "the disk is nearly full";
     return false;
+  }
+
+  // The film's overlays, each a file of its own where its look can be one (core/overlay_tracks.h), and the video without them.
+  bool BeginOverlays(std::string* why) {
+    overlays_ = OverlayTracksNow(plan_.first, plan_.last, why);
+    if (!why->empty()) return false;
+    if (overlays_.empty()) {
+      left_.overlays = false;
+      if (!left_.Any()) Say("the film shows no overlays");
+      return true;
+    }
+    if (!tracks_.Begin(kBareWord, TrackKind::Picture, why)) {
+      *why = "they could not be started (" + *why + ")";
+      return false;
+    }
+    int number = 0;
+    for (OverlayTrack& one : overlays_) {
+      if (one.ground == OverlayGround::None) continue;
+      ++number;
+      // A long title gives way to what Windows takes.
+      if (!FitsWindows(TrackPath(video_, one.word, KindOf(one.ground)) + "\\timing.json.saving")) one.word = "overlay " + std::to_string(number);
+      if (tracks_.Begin(one.word, KindOf(one.ground), why, BlendOf(one))) continue;
+      one.ground = OverlayGround::None;
+      one.says = "it could not be started (" + *why + ")";
+      why->clear();
+    }
+    return true;
+  }
+
+  bool WriteOverlays(int frame, double at, const Picture16& picture, const Grade& grade, std::string* why) {
+    if (!g_overlays_later.load()) {   // they could not be drawn over a frame before, and the video goes on without
+      FilmLock lock(g_mutex);
+      *why = g_overlays_missing.empty() ? "they could not be drawn" : g_overlays_missing;
+      return false;
+    }
+    bare_ = picture;
+    if (!LayViewfinder(at, portrait_, &bare_, why) || !tracks_.Write(kBareWord, frame, bare_, why)) return false;
+    for (const OverlayTrack& one : overlays_) {
+      if (one.ground == OverlayGround::None) continue;
+      if (!DrawOverlayAlone(one, OverlayTrackNow(one, at, grade), portrait_, picture_width_, picture_height_, width_, height_, &alone_, &cover_, why)) return false;
+      if (one.ground == OverlayGround::Cut ? !tracks_.Write(one.word, frame, alone_, cover_, why) : !tracks_.Write(one.word, frame, alone_, why)) return false;
+    }
+    return true;
+  }
+
+  // The upper ones first, as they lie in an editing program; the video without them is under them all.
+  void CloseOverlays(int written, double film_fps, double speed) {
+    std::string error;
+    const auto close = [&](const std::string& word) {
+      if (tracks_.Close(word, written, film_fps, speed, &error)) made_.overlays = true;
+      else if (!error.empty()) Say("no " + word + ", it could not be finished (" + error + ")");
+    };
+    for (auto one = overlays_.rbegin(); one != overlays_.rend(); ++one) {
+      if (one->ground != OverlayGround::None) close(one->word);
+    }
+    close(kBareWord);
+    if (const std::string none = OverlayTracksNote(overlays_, true); made_.overlays && !none.empty()) Say(none);
   }
 
   bool WriteDepth(int frame, const Grade& grade, std::string* why) {
@@ -341,12 +416,12 @@ class VideoLayers {
   // Of those that can still be made: what needs the game's depth, and what needs the film once more.
   LayerChoice OfDepths() const {
     LayerChoice some = left_;
-    some.clean = false;
+    some.clean = some.overlays = false;
     return some;
   }
   LayerChoice OfTheSecond() const {
     LayerChoice some = left_;
-    some.depth = false;
+    some.depth = some.overlays = false;
     return some;
   }
   void Drop(LayerChoice which, const std::string& why) {
@@ -354,7 +429,12 @@ class VideoLayers {
       if (!left_.Has(layer)) which.Set(layer, false);
       if (!which.Has(layer)) continue;
       left_.Set(layer, false);
-      tracks_.Drop(LayerFileWord(layer));
+      if (layer != Layer::Overlays) {
+        tracks_.Drop(LayerFileWord(layer));
+        continue;
+      }
+      for (const OverlayTrack& one : overlays_) tracks_.Drop(one.word);
+      tracks_.Drop(kBareWord);
     }
     if (which.Any()) Say("no " + LayersWords(which) + ", " + why);
     if (!left_.Hides()) Forget();
@@ -393,11 +473,15 @@ class VideoLayers {
   FreePose own_;
   float hour_ = 12;
   ExportPlan plan_;
+  uint32_t width_ = 0, height_ = 0;   // as written
   uint32_t picture_width_ = 0, picture_height_ = 0;
   double each_ = 0;                // bytes of one of the video's frames, no fewer
   VideoTracks tracks_;
   std::vector<LensView> views_;    // the camera's of each sample of each frame
   std::vector<DepthFrame> depths_; // this frame's
   KeptFrame kept_;
+  std::vector<OverlayTrack> overlays_;
+  Picture16 bare_, alone_;         // the frame without the overlays, and one of them
+  Plane cover_;
   std::vector<CutPlace> pelvises_; // of those cut out, as the frame opened: within it they go no farther than their reach
 };

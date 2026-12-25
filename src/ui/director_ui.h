@@ -1522,6 +1522,8 @@ class DirectorUi {
   // `window`: "still" or "video", whose boxes (Box) it names after it.
   void WhoField(const char* window, std::vector<int>* who);
   void DepthEndField(LayerChoice* layers);
+  bool OverlaysToExport() const;
+  std::vector<Choice> LayerCells(const Choice (&all)[std::size(kLayers)], bool overlays, std::string* tip) const;
   void ForgetWhoOfAnotherFilm();
   void StartStill();                   // as the window's choices (settings_.still) say
   void PutDownForAnExport();

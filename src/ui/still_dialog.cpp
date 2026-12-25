@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/file_names.h"
+#include "core/overlay_tracks.h"
 #include "core/still_settings.h"
 #include "ui/director_ui.h"
 #include "ui/files.h"
@@ -62,6 +63,8 @@ constexpr Choice kStillLayers[] = {
     {2, "Matte", "White where the people and vehicles are, black elsewhere. Its edges are sharp, and glass, smoke, rain and fine "
                  "hair are not in it"},
     {3, "Clean plate", "The picture without the people and vehicles, and without their shadows. Props, lights and smoke stay"},
+    {4, "Overlays", "Each of the film's overlays alone, and the picture without them. One that ends in (Screen), (Add) or (Multiply) is "
+                    "laid over that picture in this way; any other is a PNG that is see-through where it covers nothing."},
 };
 static_assert(std::size(kStillLayers) == std::size(kLayers));
 constexpr Choice kDepthEnds[] = {
@@ -72,12 +75,13 @@ constexpr Choice kDepthEnds[] = {
     {1000, "1 km", "White at 1 km and beyond: a view over the city"},
 };
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
-// What this still cannot have, left out of what the window says it will be: it stays chosen, and the still's own answer
+// What this still cannot have (`overlays`: the film has some), left out of what the window says it will be: it stays chosen, and the still's own answer
 // says what is missing.
-void LeaveOut(const StillNow& still, bool viewfinder, StillSettings* settings) {
+void LeaveOut(const StillNow& still, bool viewfinder, bool overlays, StillSettings* settings) {
   if (!still.finer || viewfinder) settings->lens = 0;
   if (!still.can_layer || settings->lens > 0) settings->layers = {};
   if (!still.no_depth.empty()) settings->layers.depth = settings->layers.green = settings->layers.matte = false;
+  if (!overlays) settings->layers.overlays = false;
 }
 constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p", "2160p"};
 static_assert(std::size(kStillHeightNames) == std::size(kStillHeights));
@@ -158,6 +162,25 @@ void DirectorUi::WhoField(const char* window, std::vector<int>* who) {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
+// Whether a still or a video of the open film has overlays.
+bool DirectorUi::OverlaysToExport() const { return !doc_->shot().overlays.empty() && host_->OverlayProblem().empty(); }
+
+// The cells of a Layers row, `all` in core/layers.h kLayers' order. That of the overlays, the last, is there while there are
+// some, and says which of them have no layer; `tip` holds its words.
+std::vector<Choice> DirectorUi::LayerCells(const Choice (&all)[std::size(kLayers)], bool overlays, std::string* tip) const {
+  std::vector<Choice> cells(std::begin(all), std::end(all));
+  if (!overlays) {
+    cells.pop_back();
+    return cells;
+  }
+  *tip = cells.back().tip;
+  const std::vector<OverlayTrack> tracks = OverlayTracksOf(doc_->shot(), 0, doc_->shot().length - 1);
+  if (const std::string none = OverlayTracksNote(tracks, true); !none.empty()) *tip += " " + none + ".";
+  if (const std::string less = OverlayTracksNote(tracks, false); !less.empty()) *tip += " " + less;
+  cells.back().tip = tip->c_str();
+  return cells;
+}
+
 // The distance a depth has as white.
 void DirectorUi::DepthEndField(LayerChoice* layers) {
   const int end = ChoiceField("Depth to", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers->far_metres);
@@ -201,6 +224,7 @@ void DirectorUi::DrawStillDialog() {
   const uint32_t picture_width = static_cast<uint32_t>(std::max(0.0f, std::round(in_->height * in_->picture_aspect)));
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   LayerChoice& layers = chosen.layers;
+  const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !still.no_depth.empty();   // those that need it stay chosen, for when there is one again
   const bool viewfinder = camera && camera->phone_overlay;     // a part of every frame, which the lens's frames would smear
   const bool through_glass = still.finer && chosen.lens > 0 && !viewfinder;   // it has no layers, and its frames are the smoothing too
@@ -282,9 +306,11 @@ void DirectorUi::DrawStillDialog() {
       uint32_t shown_lit = 0, off = 0;
       for (size_t i = 0; i < std::size(kLayers); ++i) {
         if (layers.Has(kLayers[i]) && !through_glass) shown_lit |= 1u << i;
-        if (through_glass || (no_depth && kLayers[i] != Layer::Clean)) off |= 1u << i;
+        if (through_glass || (no_depth && kLayers[i] != Layer::Clean && kLayers[i] != Layer::Overlays)) off |= 1u << i;
       }
-      const int layer = SeveralField("Layers", kStillLayers, static_cast<int>(std::size(kStillLayers)), shown_lit, off,
+      std::string tip;
+      const std::vector<Choice> choices = LayerCells(kStillLayers, overlays, &tip);
+      const int layer = SeveralField("Layers", choices.data(), static_cast<int>(choices.size()), shown_lit, off,
                                      through_glass ? std::string("A still through the real lens has no layers: they are cut out along one frame's edges")
                                                    : "Depth, green screen and matte: " + still.no_depth);
       if (depth_row) {
@@ -308,7 +334,7 @@ void DirectorUi::DrawStillDialog() {
     if (!still.supersample) shown.supersample = 1.0f;
     if (!still.finer) shown.samples = shown.parts = 1;
     if (single) shown.parts = 1;
-    LeaveOut(still, viewfinder, &shown);
+    LeaveOut(still, viewfinder, overlays, &shown);
     const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait, ImGui::GetIO().Framerate));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
@@ -375,7 +401,7 @@ void DirectorUi::StartStill() {
   }
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
-  LeaveOut(still, viewfinder, &settings);
+  LeaveOut(still, viewfinder, OverlaysToExport(), &settings);
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
                                    static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait, ImGui::GetIO().Framerate);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +

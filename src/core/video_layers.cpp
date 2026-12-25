@@ -8,6 +8,7 @@
 #include <fstream>
 
 #include "core/over_rows.h"
+#include "core/overlay_tracks.h"
 #include "core/still_settings.h"
 
 namespace gta6d {
@@ -142,7 +143,7 @@ std::string LayersScript(const std::string& name, uint32_t width, uint32_t heigh
                     ", width = " + std::to_string(width) + ", height = " + std::to_string(height) + ", fps = " + std::to_string(fps) +
                     ", frames = " + std::to_string(frames) + ";\n  var files = [";
   for (size_t i = 0; i < files.size(); ++i) {
-    out += std::string(i ? "," : "") + "\n    [" + Quoted(files[i].name) + ", " + Quoted(files[i].file) + ", " + (files[i].frames ? "true" : "false") + "]";
+    out += std::string(i ? "," : "") + "\n    [" + Quoted(files[i].name) + ", " + Quoted(files[i].file) + ", " + (files[i].frames ? "true" : "false") + ", " + Quoted(files[i].blend) + "]";
   }
   return out + R"(
   ];
@@ -165,7 +166,10 @@ std::string LayersScript(const std::string& name, uint32_t width, uint32_t heigh
       item.name = files[i][0];
       item.parentFolder = folder;
       if (files[i][2]) item.mainSource.conformFrameRate = fps;
-      comp.layers.add(item).name = files[i][0];
+      if (item.mainSource.hasAlpha) item.mainSource.alphaMode = AlphaMode.STRAIGHT;
+      var layer = comp.layers.add(item);
+      layer.name = files[i][0];
+      if (files[i][3]) layer.blendingMode = BlendingMode[files[i][3]];
     }
     comp.openInViewer();
   } finally {
@@ -197,7 +201,7 @@ bool MadeWith(const std::string& name, const std::string& file) {
     const std::string word = low(std::string(" - ") + LayerFileWord(layer));
     if (rest == word || rest == word + ".mp4") return true;
   }
-  return false;
+  return rest.rfind(" - ", 0) == 0 && IsOverlayWord(WithoutEnd(rest.substr(3)));
 }
 
 bool FitsWindows(const std::string& path) { return std::filesystem::u8path(path).wstring().size() < 260; }   // its own limit, with the end

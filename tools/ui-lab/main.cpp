@@ -3628,7 +3628,18 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     }
     editor->RunAction("export-video");
   }
-  if (state == "export-video-layers" || state == "export-video-no-depth") {
+  // "export-video-overlays", "export-still-overlays": the two below in a film with an overlay that can be a layer and one that cannot.
+  if (state == "export-video-overlays" || state == "export-still-overlays") {
+    Shot* shot = doc->EditShot("Add overlay", "lab-overlays");
+    for (const OverlayKind kind : {OverlayKind::LightLeak, OverlayKind::Glitch}) {
+      const ReadyOverlay& ready = *ReadyOverlays(kind).first;
+      Overlay overlay = NewOverlay(*shot, doc->film().fps, ready.look, ready.seconds, 0);
+      overlay.ready = ready.id;
+      AddOverlay(shot, overlay);
+    }
+    doc->EndGesture();
+  }
+  if (state == "export-video-layers" || state == "export-video-no-depth" || state == "export-video-overlays") {
     // The same, of a host that writes layers beside it, in a scene of two actors and a car.
     host->video_.can = host->video_.finer = host->video_.can_layer = true;
     if (state == "export-video-no-depth") host->video_.no_depth = "they need a game window of 16:9, as 1920 x 1080";
@@ -3645,7 +3656,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->SetSettings(settings, &ignored);
     editor->RunAction("export-video");
   }
-  if (state == "export-still-layers" || state == "export-still-no-depth") {
+  if (state == "export-still-layers" || state == "export-still-no-depth" || state == "export-still-overlays") {
     // The same, of a host that writes layers beside it, in a scene of two actors and a car; there may be no depth to make
     // them of.
     host->still_.can = host->still_.finer = host->still_.can_layer = true;
@@ -3956,6 +3967,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        browser-shelf browser-poses\n"
                  "        props props-missing prop-picker marks marks-late marks-late-slow\n"
                  "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"
+                 "        export-video-overlays export-still-overlays\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
                  "        camera-move camera-move-orbit camera-move-dolly-zoom camera-move-roll camera-move-follow\n"

@@ -173,6 +173,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 - Focus: search for **DOF** on the Look page and pick a face, a vehicle or **Follow pin**. Lower the f-number for more blur. Key **Focus distance** twice for a focus pull.
 - **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export.
 - **Look > Overlays** lays film burns, light leaks, dust, tape and other looks over the picture. Move and stretch one on the timeline, and pull its upper corners to fade it. At most four show at a time. A look you keep under your own name is in `overlays.json`, beside `settings.json`.
+- With **Overlays** lit under **Layers**, a still or a video has each overlay as a file of its own beside it, and the picture without them. A name ending in (Screen), (Add) or (Multiply) says how to lay it over that; the others are PNGs with transparency. Glitches, a photocopy and waves that follow the picture change the picture itself and get no file.
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
 - **Timeline > Time effects** freezes the scene between In and Out while the camera keeps moving.
 - **File > Open a film** lists the saved scenes by project. Drag scenes onto a project to move them, or right-click one to rename, duplicate or delete it (`F2`, `Ctrl+D`, `Delete`). Deleted scenes go to the recycle bin. Folders you make in `Films` yourself are projects too.
@@ -223,7 +224,7 @@ In the zip download, read `program` where it says `build`. `build`, `test`, `pac
 | `gta6d cmd film list [<project>]` | List the projects and the saved scenes |
 | `gta6d cmd film project <name> <project>\|none` | Move a saved scene to a project (made when there is none of that name), or out of its project |
 | `gta6d cmd still export [samples=8] [parts=2] [path]`, `still state`, `still cancel` | Take a still, see how far it is, or stop it |
-| `gta6d cmd still export layers=depth,green,matte,clean [depth-far=50] [who=3,7] [path]` | Take a still with files of its own for the depth (white at `depth-far` metres), a green screen, a matte and a clean plate. `layers=all` is all four, and `who` names the actors and vehicles cut out (everyone without it) |
+| `gta6d cmd still export layers=depth,green,matte,clean,overlays [depth-far=50] [who=3,7] [path]` | Take a still with files of its own for the depth (white at `depth-far` metres), a green screen, a matte, a clean plate and the film's overlays. `layers=all` is all of them, and `who` names the actors and vehicles cut out (everyone without it) |
 | `gta6d cmd overlay`, `overlay kinds`, `overlay add <kind or look> [<first frame> [<frames>]]`, `overlay set <item> amount 60`, `overlay remove <item>` | List the film's overlays or the kinds there are, add one, change it, or take it out. `overlay key`, `unkey` and `shuffle` too |
 | `gta6d cmd film bokeh [radius highlights blades]` | Check the live depth status or set radius (0–24, 0 disables), highlights (0–1) and blades (0 for round or 3–9) |
 | `gta6d cmd film light add [x y z] [stage\|reflector\|flash\|ring\|softbox\|bulb]` | Add a light: one of the six, or a plain point light |

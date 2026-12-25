@@ -8,6 +8,7 @@
 // - Matte: white where the film's people and vehicles are, black elsewhere.
 // - Clean plate: the picture without them, their shadows and the light they throw back.
 // - Green screen: them alone on an even green, the street behind their edges taken off first.
+// - Overlays: each of the film's overlays alone, and the picture without them (core/overlay_tracks.h).
 //
 // The matte is made from two depths of one view, with them and without: what lies nearer with them there is them. The
 // game's depth is coarser than its picture (two thirds of it across), so one frame's edge is a staircase; the mean of
@@ -25,31 +26,32 @@
 
 namespace gta6d {
 
-enum class Layer { Depth, Green, Matte, Clean };
-inline constexpr Layer kLayers[] = {Layer::Depth, Layer::Green, Layer::Matte, Layer::Clean};
+enum class Layer { Depth, Green, Matte, Clean, Overlays };   // the last is several files
+inline constexpr Layer kLayers[] = {Layer::Depth, Layer::Green, Layer::Matte, Layer::Clean, Layer::Overlays};
 
 inline constexpr float kDepthFar = 50.0f;                                  // metres, unless the person says
 inline constexpr float kLeastDepthFar = 1.0f, kMostDepthFar = 10000.0f;
 
 struct LayerChoice {
-  bool depth = false, green = false, matte = false, clean = false;
+  bool depth = false, green = false, matte = false, clean = false, overlays = false;
   float far_metres = kDepthFar;   // what the depth has as white
   std::vector<int> who;           // the people and vehicles cut out, by item; none: all of the film's
 
   bool Has(Layer layer) const;
   void Set(Layer layer, bool on);
-  bool Any() const { return depth || green || matte || clean; }
+  bool Any() const { return depth || green || matte || clean || overlays; }
   bool Hides() const { return green || matte || clean; }     // the people and vehicles are taken away for it
   bool Cuts() const { return green || matte; }               // needs the two depths
   bool Plate() const { return green || clean; }              // needs the picture without them
   bool operator==(const LayerChoice& o) const {
-    return depth == o.depth && green == o.green && matte == o.matte && clean == o.clean && far_metres == o.far_metres && who == o.who;
+    return depth == o.depth && green == o.green && matte == o.matte && clean == o.clean && overlays == o.overlays &&
+           far_metres == o.far_metres && who == o.who;
   }
   bool operator!=(const LayerChoice& o) const { return !(*this == o); }
 };
 
-// "depth", "green", "matte", "clean": as commands and settings say; and a file's word: "depth", "green screen",
-// "matte", "clean plate".
+// "depth", "green", "matte", "clean", "overlays": as commands and settings say; and a file's word: "depth", "green screen",
+// "matte", "clean plate" ("overlays" is in no file's name).
 const char* LayerName(Layer layer);
 const char* LayerFileWord(Layer layer);
 // "depth,matte", "all" or "none": which layers, the rest of the choice as it was. False, and nothing changed, at a word

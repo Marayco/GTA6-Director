@@ -66,6 +66,7 @@ ExportSettings DirectorUi::ExportAsked() const {
   }
   if (const Item* camera = Camera(); camera && camera->phone_overlay) settings.lens = 0;   // the viewfinder is in every frame
   if (!video.finer || !video.can_layer) settings.separate = false;
+  if (!OverlaysToExport()) settings.layers.overlays = false;
   // Those of another scene are no one in this one.
   auto& who = settings.layers.who;
   const auto& items = doc_->shot().items;

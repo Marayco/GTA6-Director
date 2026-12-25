@@ -40,12 +40,13 @@ std::string TrackPath(const std::string& video, const std::string& word, TrackKi
 struct TrackFile {
   std::string name, file;
   bool frames = false;
+  std::string blend;   // how it is laid over what is under it, as After Effects calls it: "SCREEN"; "" as it is
 };
 // A script for After Effects, to lie beside them: it makes a composition with each on a layer of its own, the first on top.
 std::string LayersScript(const std::string& name, uint32_t width, uint32_t height, int fps, int frames, const std::vector<TrackFile>& files);
 inline constexpr char kScriptsEnd[] = " - open in After Effects.jsx";   // its name, after the video's
 // Whether something in the folder of the video (or frames) called `name` is what a video of that name is made of: itself,
-// its frames, one of its layers, the script. Whatever else is there is the person's.
+// its frames, one of its layers (an overlay too, core/overlay_tracks.h), the script. Whatever else is there is the person's.
 bool MadeWith(const std::string& name, const std::string& file);
 // The folder what is kept between the two times through is in: "C:\x\Shot\Shot (for its layers)".
 std::string KeptLayersFolder(const std::string& video);

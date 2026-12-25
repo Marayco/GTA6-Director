@@ -481,7 +481,7 @@ void ItsLayers() {
   CHECK(bare.ok && bare.layers.empty() && ExportSummary(bare).find("with") == std::string::npos);
   CHECK(!settings.separate && !Separate(settings) && !Sampled(settings) && VideoSamples(settings) == 1);
   settings.separate = true;
-  CHECK_EQ(PlanExport(settings, source).layers, "depth, green screen, matte and clean plate");
+  CHECK_EQ(PlanExport(settings, source).layers, "depth, green screen, matte, clean plate and overlays");
   settings = ExportSettings();
 
   CHECK(ApplyExportOption("layers", "depth", &settings, &error) && Sampled(settings) && VideoSamples(settings) == 8 && settings.samples == 1);
@@ -524,6 +524,17 @@ void ItsLayers() {
   phone.viewfinder = true;   // which is not taken through it
   CHECK_EQ(PlanExport(settings, phone).layers, "depth and matte");
   CHECK(ApplyExportOption("lens", "off", &settings, &error) && Separate(settings));
+
+  // A choice kept from before an overlay could be a layer has them with the others; one made since is as it was made.
+  json::Value kept;
+  std::string bad;
+  ExportSettings since;
+  CHECK(json::Parse("{\"separate\":true,\"layers\":\"depth\"}", &kept, &bad));
+  ReadExportSettings(kept, &since);
+  CHECK(LayersText(since.layers) == "depth,overlays");
+  CHECK(json::Parse("{\"separate\":true,\"layers\":\"depth\",\"overlay-layers\":false}", &kept, &bad));
+  ReadExportSettings(kept, &since);
+  CHECK(LayersText(since.layers) == "depth");
 
   // A video that waits from before there were layers.
   json::Value old;

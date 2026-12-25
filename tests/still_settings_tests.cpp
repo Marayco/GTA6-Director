@@ -181,6 +181,15 @@ void LayersBesideTheStill() {
   ReadStillSettings(StillSettingsValue(settings), &back);
   CHECK(back.layers.depth && back.layers.matte && !back.layers.green && back.layers.who.empty());
   CHECK_NEAR(back.layers.far_metres, 120.5, 1e-3);
+  CHECK(!back.layers.overlays);
+  // Kept from before an overlay could be a layer: with the others, where there were any.
+  for (const char* layers : {"depth", "none"}) {
+    json::Value kept = json::Value::Object();
+    kept.Set("layers", json::Value::String(layers));
+    StillSettings since;
+    ReadStillSettings(kept, &since);
+    CHECK(since.layers.overlays == since.layers.depth && since.layers.depth == (std::string(layers) == "depth"));
+  }
   json::Value theirs = StillSettingsValue(settings);
   theirs.Set("who", json::Value::String("3,7"));
   ReadStillSettings(theirs, &back);

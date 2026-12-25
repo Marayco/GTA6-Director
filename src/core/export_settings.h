@@ -184,7 +184,7 @@ std::string ExportSummary(const ExportPlan& plan);
 // fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
 // interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>, lens=off|<32-256>,
 // blur=off|<degrees of a film camera's shutter, 0-360>,
-// layers=none|all|<some of depth,green,matte,clean> (none: `separate` off), depth-far=<metres>, who=all|<items>,
+// layers=none|all|<some of depth,green,matte,clean,overlays> (none: `separate` off), depth-far=<metres>, who=all|<items>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.
 bool ApplyExportOption(std::string_view key, std::string_view value, ExportSettings* settings, std::string* error);

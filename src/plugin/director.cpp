@@ -92,6 +92,7 @@
 #include "core/weapon_moves.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
+#include "core/overlay_tracks.h"
 #include "core/video_layers.h"
 #include "core/video_writer.h"
 #include "plugin/game_audio.h"
@@ -8385,6 +8386,60 @@ bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* 
   return !spoiled;
 }
 
+// One of the film's overlays alone (core/overlay_tracks.h), as it is at a moment (`shown`) over a picture of `width` x
+// `height`, made as small as the export's file: its colour in `picture`, and for a Cut how much it covers. While an export
+// lays them itself (OverlaysLater).
+bool DrawOverlayAlone(const OverlayTrack& track, const OverlayLayers& shown, bool portrait, uint32_t width, uint32_t height,
+                      uint32_t out_width, uint32_t out_height, Picture16* picture, Plane* cover, std::string* why) {
+  const auto over = [&](uint16_t ground, Picture16* out) {
+    const bool shrinks = shown.count > 0 && (out_width != width || out_height != height);
+    out->width = shown.count > 0 ? width : out_width;
+    out->height = shown.count > 0 ? height : out_height;
+    out->rgb.assign(static_cast<size_t>(out->width) * out->height * 3, ground);
+    bool spoiled = false;
+    if (shown.count > 0 && !overlay::LayOver(shown, -1, portrait, 0, out, why, &spoiled)) return false;
+    if (!shrinks) return true;
+    std::vector<uint16_t> smaller;
+    ShrinkRgb16(out->rgb.data(), width, height, width, out_width, out_height, &smaller);
+    out->rgb = std::move(smaller);
+    out->width = out_width;
+    out->height = out_height;
+    return true;
+  };
+  if (!over(track.ground == OverlayGround::White ? 65535 : 0, picture)) return false;
+  if (track.ground != OverlayGround::Cut) return true;
+  Picture16 white;
+  if (!over(65535, &white)) return false;
+  if (CutOfOverlay(picture, white, cover)) return true;
+  *why = "the picture changed its size";
+  return false;
+}
+
+// The phone's viewfinder over a finished picture that the film's overlays are left out of.
+bool LayViewfinder(double frame, bool portrait, Picture16* picture, std::string* why) {
+  int phone_seconds = -1;
+  {
+    FilmLock lock(g_mutex);
+    if (const Item* camera = CameraInUse(); camera && camera->phone_overlay) phone_seconds = PhoneClock(camera, frame / std::max(1, g_doc->film().fps));
+  }
+  bool spoiled = false;
+  return phone_seconds < 0 || overlay::LayOver({}, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why, &spoiled);
+}
+
+// Those a still or a video of the film's frames `first` to `last` has, for its layers. `why`: there are none to be had, though
+// the film has some.
+std::vector<OverlayTrack> OverlayTracksNow(int first, int last, std::string* why) {
+  FilmLock lock(g_mutex);
+  if (!g_doc || g_doc->shot().overlays.empty()) return {};
+  if (!FilmHasOverlays()) *why = g_host.OverlayProblem();
+  else if (!g_overlays_later.load()) *why = g_overlays_missing.empty() ? "they could not be drawn" : g_overlays_missing;
+  return why->empty() ? OverlayTracksOf(g_doc->shot(), first, last) : std::vector<OverlayTrack>();
+}
+OverlayLayers OverlayTrackNow(const OverlayTrack& track, double frame, const Grade& grade) {
+  FilmLock lock(g_mutex);
+  return OverlayTrackAt(g_doc->shot(), track, frame, std::max(1, g_doc->film().fps), grade.fade);
+}
+
 // For the note of a still or a video that was made without its film's overlays, `sampled` of several frames each; empty for
 // any other.
 std::string WithoutOverlays(bool sampled) {
@@ -10655,12 +10710,68 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
   }
 }
 
+// And its overlays, each alone and the picture without them (`bare`, graded, empty where there was no memory for it), at the
+// film's moment `at`. The pictures they lie on are `full_width` x `full_height`. `files`: what was written.
+void WriteOverlayStills(const std::string& path, StillFormat format, double at, const Grade& grade, bool portrait, uint32_t full_width,
+                        uint32_t full_height, uint32_t width, uint32_t height, Picture16* bare, std::vector<std::string>* files,
+                        std::string* why, std::string* less) {
+  std::string error;
+  const auto missing = [&](const std::string& reason) {
+    *why += (why->empty() ? "" : "; ") + reason;
+    log::Line("still: its overlays: %s", reason.c_str());
+  };
+  const int frame = static_cast<int>(std::floor(at));
+  const std::vector<OverlayTrack> tracks = OverlayTracksNow(frame, frame, &error);
+  if (!error.empty()) missing("no overlays: " + error);
+  if (tracks.empty()) return;
+  const auto written = [&](const std::string& word, const std::string& file, bool ok) {
+    if (ok) files->push_back(file);
+    else missing("no " + word + ": it could not be written (" + error + ")");
+  };
+  if (bare->rgb.empty()) {
+    missing(std::string("no picture without overlays: ") + kNoMemory);
+  } else {
+    if (width < full_width || height < full_height) {
+      std::vector<uint16_t> smaller;
+      ShrinkRgb16(bare->rgb.data(), full_width, full_height, full_width, width, height, &smaller);
+      bare->rgb = std::move(smaller);
+    }
+    const std::string file = OverlayStillPath(path, kBareWord);
+    written(std::string("picture ") + kBareWord, file, WriteStillPicture(file, format, bare->rgb.data(), width, height, width, &error));
+  }
+  *bare = {};
+  for (const OverlayTrack& track : tracks) {
+    if (track.ground == OverlayGround::None) continue;
+    Picture16 picture;
+    Plane cover;
+    if (!DrawOverlayAlone(track, OverlayTrackNow(track, at, grade), portrait, full_width, full_height, width, height, &picture, &cover, &error)) {
+      missing("no layer of " + track.title + ": " + error);
+      continue;
+    }
+    const std::string file = OverlayStillPath(path, track.word);
+    if (track.ground != OverlayGround::Cut) {
+      written(track.word, file, WriteStillPicture(file, format, picture.rgb.data(), width, height, width, &error));
+      continue;
+    }
+    Plane16 covers;
+    CodePlane(cover, 1.0f, &covers);
+    std::vector<uint16_t> rgba(covers.value.size() * 4);
+    for (size_t i = 0; i < covers.value.size(); ++i) {
+      std::copy_n(picture.rgb.data() + i * 3, 3, rgba.data() + i * 4);
+      rgba[i * 4 + 3] = covers.value[i];
+    }
+    written(track.word, file, WriteCutPng16File(std::filesystem::u8path(file).wstring(), rgba.data(), width, height, width, &error));
+  }
+  if (const std::string none = OverlayTracksNote(tracks, true); !none.empty()) missing(none);
+  *less = OverlayTracksNote(tracks, false);
+}
+
 // File > Export still (core/still_settings.h): the game's next frame, without the editor, at 16 bits
 // a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill), its layers beside it. On its own
 // thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
-  bool portrait = false;
+  bool portrait = false, no_overlays_there = false;
   {
     FilmLock lock(g_mutex);
     if (const Item* camera = CameraInUse()) {
@@ -10672,6 +10783,10 @@ void TakeStill(const std::string& path, StillSettings settings) {
         settings.lens = 0;
         log::Line("still: with the phone's viewfinder it is not taken through the real lens");
       }
+    }
+    if (settings.layers.overlays && g_doc && g_doc->shot().overlays.empty()) {
+      settings.layers.overlays = false;
+      no_overlays_there = !settings.layers.Any();   // said where nothing else was asked for
     }
   }
   const Clock::time_point began = Clock::now();
@@ -10685,6 +10800,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   uint32_t picture_width = 0, picture_height = 0;
   LayerChoice& layers = settings.layers;
   std::string no_layers;       // why one asked for is missing
+  if (no_overlays_there) no_layers = "the film has no overlays";
   LayerChoice layers_made;
   if (layers.depth || layers.Cuts()) {
     no_layers = NoDepthHere();
@@ -10697,6 +10813,10 @@ void TakeStill(const std::string& path, StillSettings settings) {
   }
   StillViews views;
   Picture16 plain;   // the picture before its grade, for the green screen
+  Picture16 bare;    // and before its overlays
+  double at = 0;     // of the film
+  std::vector<std::string> overlay_files;
+  std::string overlays_less;
   Grade grade;
   unsigned frame = 0;
   // The still goes before its layers: what there is no memory for is done once more without what they are made of.
@@ -10704,16 +10824,15 @@ void TakeStill(const std::string& path, StillSettings settings) {
     char broke[kWhyRoom] = "";
     if (RunWork(work, broke)) return;
     if (layers.Any()) {
-      plain = {};
+      plain = bare = {};
       views.DropLayers(broke);
       if (RunWork(work, broke)) return;
     }
     error = broke;
   };
+  AtEnd no_overlays(NoOverlaysLater);
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
-    double at = 0;
-    const AtEnd no_overlays(NoOverlaysLater);
     OverlaysLater();
     if (!TakeFinerStill(settings, &views, &grade, &at, &frame, &why)) {
       error = why;
@@ -10725,6 +10844,8 @@ void TakeStill(const std::string& path, StillSettings settings) {
     if (error.empty()) {
       if (layers.green && views.no_cut.empty() && views.no_depth.empty() && !RunWork([&] { plain = picture; })) plain = {};
       with_room([&] { GradePicture(grade, frame, &picture, portrait); });
+      if (error.empty() && layers.overlays && !RunWork([&] { bare = picture; })) bare = {};
+      if (error.empty() && !bare.rgb.empty() && !LayViewfinder(at, portrait, &bare, &why)) bare = {};
       if (error.empty() && !LayOverPicture(at, grade, portrait, &picture, &why)) error = "its overlays could not be drawn (" + why + ")";
       deep = std::move(picture.rgb);
       picture_width = picture.width;
@@ -10767,6 +10888,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
       g_still_held.store(false, std::memory_order_release);
     }
   }
+  if (!error.empty() || !layers.overlays) no_overlays.Now();
   uint32_t width = 0, height = 0;
   if (error.empty()) {
     StillSettings finished = settings;
@@ -10802,6 +10924,14 @@ void TakeStill(const std::string& path, StillSettings settings) {
     // The still is safe: what goes wrong from here on costs a layer.
     char broke[kWhyRoom] = "";
     std::string missing;
+    if (layers.overlays && !RunWork([&] {
+          WriteOverlayStills(path, settings.format, at, grade, portrait, picture_width, picture_height, width, height, &bare, &overlay_files, &missing, &overlays_less);
+        }, broke)) {
+      missing += (missing.empty() ? "" : "; ") + std::string(broke);
+    }
+    layers_made.overlays = !overlay_files.empty();
+    bare = {};
+    no_overlays.Now();   // the graphics card has the room again
     if (!RunWork([&] {
           WriteLayers(path, layers, settings.format, grade, frame, portrait, width, height, &views, &plain, &layers_made, &missing);
         }, broke)) {
@@ -10837,13 +10967,15 @@ void TakeStill(const std::string& path, StillSettings settings) {
                                        (soft ? " Depth of field blurs some of those cut out, and a matte's edges are sharp: turn it "
                                                "off, or focus on them, for a clean cut." : "") +
                                        (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
-                                       (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "") + without
+                                       (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "") +
+                                       (overlays_less.empty() ? "" : " " + overlays_less) + without
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   g_still.layers.clear();
   for (const Layer layer : kLayers) {
-    if (error.empty() && layers_made.Has(layer)) g_still.layers.push_back(LayerPath(path, layer));
+    if (error.empty() && layer != Layer::Overlays && layers_made.Has(layer)) g_still.layers.push_back(LayerPath(path, layer));
   }
+  if (error.empty()) g_still.layers.insert(g_still.layers.end(), overlay_files.begin(), overlay_files.end());
   g_still.partly = error.empty() && (!no_layers.empty() || moved);
   ++g_still.serial;
   log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
@@ -11914,6 +12046,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       }
       if (layers) layers->Picture(i, picture, grade);
       GradePicture(grade, static_cast<unsigned>(i), &picture, portrait);
+      if (layers) layers->Graded(i, frame, picture, grade);
       if (std::string why; !LayOverPicture(frame, grade, portrait, &picture, &why)) {
         error = "the overlays could not be drawn (" + why + ")";
         break;
@@ -13300,6 +13433,7 @@ int AddToQueue(const Film& film, const std::string& source, uint64_t document, i
     *error = "Windows did not say where Documents is";
     return 0;
   }
+  if (film.shots[static_cast<size_t>(shot)].overlays.empty()) settings.layers.overlays = false;   // the queue says which layers there will be
   const ExportPlan plan = PlanExport(settings, SourceOf(film, shot, camera));
   if (!plan.ok) {
     *error = plan.problem;

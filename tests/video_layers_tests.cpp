@@ -126,8 +126,11 @@ void TheScriptBesideThem() {
   const std::vector<TrackFile> files = {{"video", "K\xC3\xBCste \"1\".mp4", false}, {"depth", "K\xC3\xBCste \"1\" - depth/K\xC3\xBCste \"1\" - depth 000001.png", true}};
   const std::string script = LayersScript("K\xC3\xBCste \"1\"", 1920, 1080, 24, 60, files);
   CHECK(script.find("name = \"K\\u00FCste \\u00221\\u0022\", width = 1920, height = 1080, fps = 24, frames = 60;") != std::string::npos);
-  CHECK(script.find("[\"depth\", \"K\\u00FCste \\u00221\\u0022 - depth/K\\u00FCste \\u00221\\u0022 - depth 000001.png\", true]") != std::string::npos);
+  CHECK(script.find("[\"depth\", \"K\\u00FCste \\u00221\\u0022 - depth/K\\u00FCste \\u00221\\u0022 - depth 000001.png\", true, \"\"]") != std::string::npos);
   CHECK(std::all_of(script.begin(), script.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }));
+  // One that is laid over the others in a way of its own says so.
+  const std::string laid = LayersScript("a", 1920, 1080, 24, 60, {{"overlay 1 Low sun (Screen)", "a.mp4", false, "SCREEN"}});
+  CHECK(laid.find("[\"overlay 1 Low sun (Screen)\", \"a.mp4\", false, \"SCREEN\"]") != std::string::npos && laid.find("BlendingMode[files[i][3]]") != std::string::npos);
   CHECK(LayersScript("a", 0, 1080, 24, 60, files).empty() && LayersScript("a", 1920, 1080, 24, 0, files).empty() && LayersScript("a", 1920, 1080, 24, 60, {}).empty());
 }
 

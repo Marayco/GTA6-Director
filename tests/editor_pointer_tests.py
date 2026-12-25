@@ -4342,6 +4342,33 @@ def test_the_layers_of_a_video() -> None:
         check("and those chosen before can be put out there", asked.get("layers") == "clean")
 
 
+def test_overlays_as_layers() -> None:
+    def click(box: list[float]) -> str:
+        x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
+        return f"move {x:.0f},{y:.0f}; wait; down; wait; up; wait; wait"
+
+    for what, asked in (("video", "video_asked"), ("still", "still_asked")):
+        state, on = f"export-{what}-overlays", "wait; wait"
+        boxes = lab(on, state=state).get("boxes") or {}
+        if what == "video" and "video:separate" in boxes:
+            on += f"; {click(boxes['video:separate'])}"
+            boxes = lab(on, state=state).get("boxes") or {}
+        there = "cell:Layers:Overlays" in boxes and f"{what}:start" in boxes
+        check(f"a {what} of a film with overlays can have them as layers", there)
+        if not there:
+            continue
+        other = lab(on, state=f"export-{what}-layers").get("boxes") or {}
+        check(f"a {what} of a film without them is not offered any", "cell:Layers:Depth" in other and "cell:Layers:Overlays" not in other)
+        cells = [box for name, box in boxes.items() if name.startswith("cell:Layers:")]
+        start = boxes[f"{what}:start"]
+        check(f"the {what}'s five layers are beside each other, over the button", len(cells) == 5 and len({box[1] for box in cells}) == 1
+              and all(box[1] + box[3] < start[1] for box in cells))
+        first = lab(f"{on}; {click(start)}", state=state).get(asked) or {}
+        turned = lab(f"{on}; {click(boxes['cell:Layers:Overlays'])}; {click(start)}", state=state).get(asked) or {}
+        check(f"a click turns the {what}'s over", isinstance(first.get("overlay-layers"), bool)
+              and turned.get("overlay-layers") is (not first["overlay-layers"]) and turned.get("layers", "").startswith("depth,matte"))
+
+
 def test_a_still_through_the_real_lens() -> None:
     def click(box) -> str:
         x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
@@ -4868,7 +4895,7 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
              test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
              test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the

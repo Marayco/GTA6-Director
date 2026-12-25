@@ -97,7 +97,7 @@ std::string StillTime(const StillPlan& plan);
 
 // One option of `still export key=value ...`: preset=quick|best (sets the file and the supersample,
 // so it comes first), format=png|png16, supersample=1|1.5|2, height=<pixels|picture>,
-// interface=hide|show, samples=<1-64>, parts=1|2|3, lens=off|<32-256>, layers=none|all|<of depth,green,matte,clean>, depth-far=<metres>,
+// interface=hide|show, samples=<1-64>, parts=1|2|3, lens=off|<32-256>, layers=none|all|<of depth,green,matte,clean,overlays>, depth-far=<metres>,
 // who=all|<items, 3,7>. False with a reason when the key or the value is not one.
 bool ApplyStillOption(std::string_view key, std::string_view value, StillSettings* settings, std::string* error);
 
