@@ -6,68 +6,117 @@
 namespace gta6d {
 namespace {
 
-struct ScalarKey {
-  int frame = 0;
-  float value = 0.0f;
-  KeyEase ease = KeyEase::Smooth;
+// What a curve through keys reads of them. `bend_scale` turns a slope of the key's own value into one of what the curve runs
+// in (a focus pulled optically runs in one over the distance).
+struct AsLook {
+  static float Value(const LookKey& k) { return k.value; }
+  static void SetValue(LookKey* k, double v) { k->value = static_cast<float>(v); }
+  static double BendScale(const LookKey&) { return 1.0; }
+};
+struct AsFocus {
+  static float Value(const LookKey& k) { return 1.0f / std::max(0.1f, k.value); }
+  static void SetValue(LookKey* k, double v) { k->value = static_cast<float>(1.0 / std::max(1.0 / 500.0, v)); }   // a handle can take it past infinity
+  static double BendScale(const LookKey& k) { return -1.0 / (std::max(0.1, static_cast<double>(k.value)) * std::max(0.1, static_cast<double>(k.value))); }
+};
+struct AsSpeed {
+  static float Value(const SpeedKey& k) { return k.speed; }
+  static void SetValue(SpeedKey* k, double v) { k->speed = ClampRampSpeed(static_cast<float>(v)); }
+  static double BendScale(const SpeedKey&) { return 1.0; }
 };
 
-template <typename Key, typename ValueOf>
-bool SampleScalar(const std::vector<Key>& keys, double frame, ValueOf value_of, float* out) {
+// The slope at a key that its neighbours give (Fritsch-Carlson monotone cubic Hermite): C1 smooth with zero overshoot.
+template <typename As, typename Key>
+double PlainSlope(const std::vector<Key>& keys, size_t idx) {
+  if (idx == 0) {
+    const double dx = keys[1].frame - keys[0].frame;
+    return dx > 0 ? (As::Value(keys[1]) - As::Value(keys[0])) / dx : 0.0;
+  }
+  if (idx + 1 >= keys.size()) {
+    const double dx = keys[idx].frame - keys[idx - 1].frame;
+    return dx > 0 ? (As::Value(keys[idx]) - As::Value(keys[idx - 1])) / dx : 0.0;
+  }
+  const double dx0 = keys[idx].frame - keys[idx - 1].frame;
+  const double dx1 = keys[idx + 1].frame - keys[idx].frame;
+  if (dx0 <= 0 || dx1 <= 0) return 0.0;
+  const double d0 = (As::Value(keys[idx]) - As::Value(keys[idx - 1])) / dx0;
+  const double d1 = (As::Value(keys[idx + 1]) - As::Value(keys[idx])) / dx1;
+  if (d0 * d1 <= 0.0) return 0.0;  // local extremum: flat tangent prevents overshoot
+  const double w0 = 2.0 * dx1 + dx0;
+  const double w1 = dx1 + 2.0 * dx0;
+  return (w0 + w1) / (w0 / d0 + w1 / d1);
+}
+
+template <typename Key>
+bool Bent(const Key& a, const Key& b) { return a.ease != KeyEase::Hold && (a.bend.out_reach > 0 || b.bend.in_reach > 0); }
+
+// The stretch from key `i` to the next, with the handles its keys have and, on a side without one, the slope the curve has
+// there anyway. In what the curve runs in.
+template <typename As, typename Key>
+BendSpan SpanOf(const std::vector<Key>& keys, size_t i) {
+  const Key& a = keys[i];
+  const Key& b = keys[i + 1];
+  BendSpan span;
+  span.from = As::Value(a);
+  span.to = As::Value(b);
+  span.length = b.frame - a.frame;
+  const bool straight = a.ease == KeyEase::Linear || b.ease == KeyEase::Linear;
+  const double chord = span.length > 0 ? (span.to - span.from) / span.length : 0.0;
+  if (a.bend.out_reach > 0) {
+    span.out_slope = a.bend.out_slope * As::BendScale(a);
+    span.out_reach = a.bend.out_reach;
+  } else {
+    span.out_slope = straight ? chord : a.ease == KeyEase::Ease || a.ease == KeyEase::EaseOut ? 0.0 : PlainSlope<As>(keys, i);
+  }
+  if (b.bend.in_reach > 0) {
+    span.in_slope = b.bend.in_slope * As::BendScale(b);
+    span.in_reach = b.bend.in_reach;
+  } else {
+    span.in_slope = straight ? chord : b.ease == KeyEase::Ease || b.ease == KeyEase::EaseIn ? 0.0 : PlainSlope<As>(keys, i + 1);
+  }
+  return span;
+}
+
+// The key a frame comes after, of keys on both sides of it.
+template <typename Key>
+size_t Before(const std::vector<Key>& keys, double frame) {
+  size_t i = 0;
+  while (i + 2 < keys.size() && frame >= keys[i + 1].frame) ++i;
+  return i;
+}
+
+template <typename As, typename Key>
+bool SampleScalar(const std::vector<Key>& keys, double frame, float* out) {
   if (keys.empty() || !out) return false;
   if (keys.size() == 1 || frame <= keys.front().frame) {
-    *out = value_of(keys.front());
+    *out = As::Value(keys.front());
     return true;
   }
   if (frame >= keys.back().frame) {
-    *out = value_of(keys.back());
+    *out = As::Value(keys.back());
     return true;
   }
-  // Find segment [i, i+1] bracketing `frame`.
-  size_t i = 0;
-  while (i + 1 < keys.size() && frame >= keys[i + 1].frame) ++i;
+  const size_t i = Before(keys, frame);
   const Key& a = keys[i];
   const Key& b = keys[i + 1];
   const double span = static_cast<double>(b.frame - a.frame);
-  if (span <= 0.0) {
-    *out = value_of(a);
+  if (span <= 0.0 || a.ease == KeyEase::Hold) {
+    *out = As::Value(a);
     return true;
   }
-  const double va = value_of(a);
-  const double vb = value_of(b);
-  if (a.ease == KeyEase::Hold) {
-    *out = static_cast<float>(va);
+  if (Bent(a, b)) {
+    *out = static_cast<float>(BendAt(SpanOf<As>(keys, i), frame - a.frame));
     return true;
   }
+  const double va = As::Value(a);
+  const double vb = As::Value(b);
   const double u = std::clamp((frame - a.frame) / span, 0.0, 1.0);
   if (a.ease == KeyEase::Linear || b.ease == KeyEase::Linear) {
     *out = static_cast<float>(va + (vb - va) * u);
     return true;
   }
-  const bool zero_out = a.ease == KeyEase::Ease || a.ease == KeyEase::EaseOut;
-  const bool zero_in = b.ease == KeyEase::Ease || b.ease == KeyEase::EaseIn;
-  // Fritsch-Carlson monotone cubic Hermite slopes: C1 smooth with zero overshoot.
-  auto slope_at = [&](size_t idx) -> double {
-    if (idx == 0) {
-      const double dx = keys[1].frame - keys[0].frame;
-      return dx > 0 ? (value_of(keys[1]) - value_of(keys[0])) / dx : 0.0;
-    }
-    if (idx + 1 >= keys.size()) {
-      const double dx = keys[idx].frame - keys[idx - 1].frame;
-      return dx > 0 ? (value_of(keys[idx]) - value_of(keys[idx - 1])) / dx : 0.0;
-    }
-    const double dx0 = keys[idx].frame - keys[idx - 1].frame;
-    const double dx1 = keys[idx + 1].frame - keys[idx].frame;
-    if (dx0 <= 0 || dx1 <= 0) return 0.0;
-    const double d0 = (value_of(keys[idx]) - value_of(keys[idx - 1])) / dx0;
-    const double d1 = (value_of(keys[idx + 1]) - value_of(keys[idx])) / dx1;
-    if (d0 * d1 <= 0.0) return 0.0;  // local extremum: flat tangent prevents overshoot
-    const double w0 = 2.0 * dx1 + dx0;
-    const double w1 = dx1 + 2.0 * dx0;
-    return (w0 + w1) / (w0 / d0 + w1 / d1);
-  };
-  const double m0 = zero_out ? 0.0 : slope_at(i) * span;
-  const double m1 = zero_in ? 0.0 : slope_at(i + 1) * span;
+  const BendSpan plain = SpanOf<As>(keys, i);
+  const double m0 = plain.out_slope * span;
+  const double m1 = plain.in_slope * span;
   const double u2 = u * u;
   const double u3 = u2 * u;
   const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
@@ -76,6 +125,63 @@ bool SampleScalar(const std::vector<Key>& keys, double frame, ValueOf value_of, 
   const double h11 = u3 - u2;
   *out = static_cast<float>(h00 * va + h10 * m0 + h01 * vb + h11 * m1);
   return true;
+}
+
+template <typename As, typename Key>
+KeyBend HandlesOf(const std::vector<Key>& keys, size_t index) {
+  KeyBend out;
+  if (index >= keys.size()) return out;
+  const double scale = As::BendScale(keys[index]);
+  if (index > 0 && keys[index - 1].ease != KeyEase::Hold) {
+    const BendSpan span = SpanOf<As>(keys, index - 1);
+    out.in_slope = static_cast<float>(span.in_slope / scale);
+    out.in_reach = static_cast<float>(span.in_reach);
+  }
+  if (index + 1 < keys.size() && keys[index].ease != KeyEase::Hold) {
+    const BendSpan span = SpanOf<As>(keys, index);
+    out.out_slope = static_cast<float>(span.out_slope / scale);
+    out.out_reach = static_cast<float>(span.out_reach);
+  }
+  return out;
+}
+
+template <typename As, typename Key>
+bool InsertOn(std::vector<Key>* keys, int frame) {
+  if (!keys || keys->size() < 2 || frame <= keys->front().frame || frame >= keys->back().frame) return false;
+  const size_t i = Before(*keys, frame);
+  if ((*keys)[i].frame == frame) return false;
+  float value = 0;
+  if (!SampleScalar<As>(*keys, frame, &value)) return false;
+  Key key;
+  key.frame = frame;
+  Key& a = (*keys)[i];
+  Key& b = (*keys)[i + 1];
+  if (a.ease == KeyEase::Hold || a.ease == KeyEase::Linear) key.ease = a.ease;   // what is cut stays straight
+  if (a.ease == KeyEase::Hold) {
+    As::SetValue(&key, value);
+  } else if (Bent(a, b)) {
+    BendSpan left, right;
+    CutBend(SpanOf<As>(*keys, i), frame - a.frame, &left, &right);
+    As::SetValue(&key, left.to);
+    const double at_a = As::BendScale(a), at_key = As::BendScale(key), at_b = As::BendScale(b);
+    a.bend.out_slope = static_cast<float>(left.out_slope / at_a);
+    a.bend.out_reach = static_cast<float>(left.out_reach);
+    key.bend = KeyBend{static_cast<float>(left.in_slope / at_key), static_cast<float>(left.in_reach),
+                       static_cast<float>(right.out_slope / at_key), static_cast<float>(right.out_reach)};
+    b.bend.in_slope = static_cast<float>(right.in_slope / at_b);
+    b.bend.in_reach = static_cast<float>(right.in_reach);
+  } else {
+    As::SetValue(&key, value);
+  }
+  keys->insert(keys->begin() + static_cast<std::ptrdiff_t>(i) + 1, key);
+  return true;
+}
+
+template <typename Key>
+bool BentBetween(const std::vector<Key>& keys, int frame) {
+  if (keys.size() < 2 || frame <= keys.front().frame || frame >= keys.back().frame) return false;
+  const size_t i = Before(keys, frame);
+  return keys[i].frame != frame && Bent(keys[i], keys[i + 1]);
 }
 
 }  // namespace
@@ -177,6 +283,15 @@ float ClampRampSpeed(float speed) {
   return std::clamp(speed, kMinRampSpeed, kMaxRampSpeed);
 }
 
+void SetLookKey(std::vector<LookKey>* keys, int frame, float value) {
+  if (!keys) return;
+  KeyEase ease = KeyEase::Smooth;
+  for (const LookKey& k : *keys) {
+    if (k.frame == std::max(0, frame)) ease = k.ease;
+  }
+  SetLookKey(keys, frame, value, ease);
+}
+
 void SetLookKey(std::vector<LookKey>* keys, int frame, float value, KeyEase ease) {
   if (!keys) return;
   frame = std::max(0, frame);
@@ -223,22 +338,34 @@ bool RemoveSpeedKey(std::vector<SpeedKey>* keys, int frame) {
 }
 
 bool SampleLookCurve(const std::vector<LookKey>& keys, double frame, float* out) {
-  return SampleScalar(keys, frame, [](const LookKey& k) { return k.value; }, out);
+  return SampleScalar<AsLook>(keys, frame, out);
 }
 
 bool SampleFocusCurve(const std::vector<LookKey>& keys, double frame, bool optical, float* out) {
   if (!optical) return SampleLookCurve(keys, frame, out);
-  if (!out || !SampleScalar(keys, frame, [](const LookKey& k) { return 1.0f / std::max(0.1f, k.value); }, out))
-    return false;
-  *out = 1.0f / *out;
+  if (!out || !SampleScalar<AsFocus>(keys, frame, out)) return false;
+  *out = 1.0f / std::max(1e-4f, *out);   // a handle can take it past infinity
   return true;
 }
 
 float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame) {
   float value = 1.0f;
-  if (!SampleScalar(keys, frame, [](const SpeedKey& k) { return k.speed; }, &value)) return 1.0f;
+  if (!SampleScalar<AsSpeed>(keys, frame, &value)) return 1.0f;
   return ClampRampSpeed(value);
 }
+
+KeyBend LookHandles(const std::vector<LookKey>& keys, size_t index, bool optical) {
+  return optical ? HandlesOf<AsFocus>(keys, index) : HandlesOf<AsLook>(keys, index);
+}
+KeyBend SpeedHandles(const std::vector<SpeedKey>& keys, size_t index) { return HandlesOf<AsSpeed>(keys, index); }
+
+bool InsertLookKey(std::vector<LookKey>* keys, int frame, bool optical) {
+  return optical ? InsertOn<AsFocus>(keys, frame) : InsertOn<AsLook>(keys, frame);
+}
+bool InsertSpeedKey(std::vector<SpeedKey>* keys, int frame) { return InsertOn<AsSpeed>(keys, frame); }
+
+bool BentAt(const std::vector<LookKey>& keys, int frame) { return BentBetween(keys, frame); }
+bool BentAt(const std::vector<SpeedKey>& keys, int frame) { return BentBetween(keys, frame); }
 
 std::vector<double> BuildRampedFrames(int first, int last, int film_fps, int out_fps, double base_speed,
                                       const std::vector<SpeedKey>& keys) {

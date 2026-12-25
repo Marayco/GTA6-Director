@@ -61,6 +61,25 @@ Value Numbers(const float* values, size_t count) {
   return list;
 }
 
+// A key's handles (core/key_bend.h): [slope in, reach in, slope out, reach out]. Nothing for a key without any.
+Value BendValue(const KeyBend& bend) {
+  const float numbers[4] = {bend.in_slope, bend.in_reach, bend.out_slope, bend.out_reach};
+  return Numbers(numbers, 4);
+}
+// Handles by the names of the values they are on.
+constexpr const char* kViewBends[kViewValueCount] = {"x", "y", "z", "yaw", "pitch", "roll", "fov"};
+constexpr const char* kPoseBends[6] = {"turn-x", "turn-y", "turn-z", "move-x", "move-y", "move-z"};
+void SetBends(Value* out, const KeyBend* bends, const char* const* names, int count) {
+  Value list = Value::Object();
+  bool any = false;
+  for (int i = 0; i < count; ++i) {
+    if (!bends[i].bent()) continue;
+    list.Set(names[i], BendValue(bends[i]));
+    any = true;
+  }
+  if (any) out->Set("bends", std::move(list));
+}
+
 Value ViewValue(const CameraView& view) {
   Value out = Value::Object();
   out.Set("position", Numbers(view.position, 3));
@@ -69,6 +88,7 @@ Value ViewValue(const CameraView& view) {
   out.Set("roll", Value::Number(view.roll));
   out.Set("fov", Value::Number(view.fov));
   out.Set("ease", Value::String(KeyEaseName(view.ease)));
+  SetBends(&out, view.bends, kViewBends, kViewValueCount);
   // Where its camera's actor stood when it was set (core/camera_rig.h): [x, y, z, heading]. A view
   // without one is written as views were before.
   if (view.anchored) {
@@ -219,6 +239,7 @@ Value PoseValue(const std::vector<PoseTrack>& pose) {
       one.Set("turn", three(key.turn));
       if (key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0) one.Set("move", three(key.move));
       if (key.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(key.ease)));
+      SetBends(&one, key.bends, kPoseBends, 6);
       keys.Push(std::move(one));
     }
     Value entry = Value::Object();
@@ -511,6 +532,7 @@ Value LookKeysValue(const std::vector<LookKey>& keys) {
     one.Set("frame", Value::Number(k.frame));
     one.Set("value", Value::Number(k.value));
     if (k.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(k.ease)));
+    if (k.bend.bent()) one.Set("bend", BendValue(k.bend));
     list.Push(std::move(one));
   }
   return list;
@@ -523,6 +545,7 @@ Value SpeedKeysValue(const std::vector<SpeedKey>& keys) {
     one.Set("frame", Value::Number(k.frame));
     one.Set("speed", Value::Number(k.speed));
     if (k.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(k.ease)));
+    if (k.bend.bent()) one.Set("bend", BendValue(k.bend));
     list.Push(std::move(one));
   }
   return list;
@@ -642,6 +665,22 @@ void ReadXyz(const Value& object, std::string_view key, float* xyz) {
   for (size_t i = 0; i < 3; ++i) xyz[i] = i < parts.size() ? ToFloat(&parts[i], 0.0f) : 0.0f;
 }
 
+KeyBend ReadBend(const Value& object, std::string_view key) {
+  const std::vector<Value>& numbers = ListField(object, key);
+  KeyBend bend;
+  if (numbers.size() != 4) return bend;
+  bend.in_slope = ToFloat(&numbers[0], 0.0f);
+  bend.in_reach = ToFloat(&numbers[1], 0.0f);
+  bend.out_slope = ToFloat(&numbers[2], 0.0f);
+  bend.out_reach = ToFloat(&numbers[3], 0.0f);
+  return CleanBend(bend);
+}
+void ReadBends(const Value& object, KeyBend* bends, const char* const* names, int count) {
+  const Value* list = object.Find("bends");
+  if (!list || !list->is_object()) return;
+  for (int i = 0; i < count; ++i) bends[i] = ReadBend(*list, names[i]);
+}
+
 CameraView ReadView(const Value& object) {
   const CameraView defaults{};
   CameraView view;
@@ -654,6 +693,7 @@ CameraView ReadView(const Value& object) {
   // flown as keys always were.
   const Value* ease = object.Find("ease");
   if (ease && ease->is_string()) KeyEaseFromName(ease->as_string(), &view.ease);
+  ReadBends(object, view.bends, kViewBends, kViewValueCount);
   // Where its actor stood: four numbers, or none.
   const std::vector<Value>& anchor = ListField(object, "anchor");
   if (anchor.size() == 4 && std::all_of(anchor.begin(), anchor.end(), [](const Value& v) { return v.is_number(); })) {
@@ -866,6 +906,7 @@ void ReadPose(const Value& object, Item* item) {
       three(one, "turn", key.turn);
       three(one, "move", key.move);
       if (const Value* ease = one.Find("ease"); ease && ease->is_string()) KeyEaseFromName(ease->as_string(), &key.ease);
+      ReadBends(one, key.bends, kPoseBends, 6);
       track.keys.push_back(key);
     }
     item->pose.push_back(std::move(track));
@@ -1096,7 +1137,11 @@ void ReadItem(const Value& object, Item* item) {
           if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
           const int frame = std::max(0, IntField(entry, "frame", 0));
           if (frame >= kMostFilmFrames) continue;
-          SetLookKey(&LightKeysOf(*item, value), frame, ClampLightValue(value, number), ease);
+          std::vector<LookKey>& keys = LightKeysOf(*item, value);
+          SetLookKey(&keys, frame, ClampLightValue(value, number), ease);
+          for (LookKey& key : keys) {
+            if (key.frame == frame && value != LightValue::Colour) key.bend = ReadBend(entry, "bend");
+          }
         }
       }
     }
@@ -1470,6 +1515,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
         KeyEase ease = KeyEase::Smooth;
         if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
         SetLookKey(dst, f, val, ease);
+        for (LookKey& read : *dst) {
+          if (read.frame == f) read.bend = ReadBend(entry, "bend");
+        }
         if (f >= shot.length) shot.length = f + 1;
       }
     };
@@ -1487,6 +1535,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       KeyEase ease = KeyEase::Smooth;
       if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
       SetSpeedKey(&shot.speed_keys, f, spd, ease);
+      for (SpeedKey& key : shot.speed_keys) {
+        if (key.frame == f) key.bend = ReadBend(entry, "bend");
+      }
       if (f >= shot.length) shot.length = f + 1;
     }
     shot.dof_focus_actor = std::max(-1, IntField(shot_value, "dof_focus_actor", 0));

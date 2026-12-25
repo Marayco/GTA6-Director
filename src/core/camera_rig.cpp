@@ -266,8 +266,9 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
   for (size_t i = 0; i < count; ++i) {
     Placement key_at;
     if (!KeyPlace(camera.views[i], camera.keys[i], subject, &key_at)) return own_view();
-    path.Set(static_cast<float>(camera.keys[i]) / static_cast<float>(rate),
-             InRigTerms(camera.rig, camera.views[i], key_at), camera.views[i].fov, camera.views[i].ease);
+    const float key_time = static_cast<float>(camera.keys[i]) / static_cast<float>(rate);
+    path.Set(key_time, InRigTerms(camera.rig, camera.views[i], key_at), camera.views[i].fov, camera.views[i].ease);
+    BendKey(camera.views[i], camera.rig, key_time, fps, &path);
   }
   FlyPose rig;
   float fov = 55.0f;

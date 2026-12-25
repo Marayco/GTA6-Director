@@ -17,6 +17,12 @@ const Item* ActorOf(const Document& doc, int id) {
   return nullptr;
 }
 
+// How a key is come to and left, kept by one that takes its place.
+void KeepFeel(const PoseKey& from, PoseKey* to) {
+  to->ease = from.ease;
+  std::copy(std::begin(from.bends), std::end(from.bends), std::begin(to->bends));
+}
+
 float Length(const float v[3]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 void Minus(const float a[3], const float b[3], float out[3]) {
   for (int i = 0; i < 3; ++i) out[i] = a[i] - b[i];
@@ -178,6 +184,34 @@ void NearestTurn(const float near[3], float turn[3]) {
   for (int i = 0; i < 3; ++i) turn[i] = axis[i] * best;
 }
 
+std::vector<LookKey> NumberKeys(const PoseTrack& track, int number) {
+  std::vector<LookKey> keys;
+  for (const PoseKey& key : track.keys) {
+    keys.push_back(LookKey{key.frame, number < 3 ? key.turn[number] : key.move[number - 3], key.ease, key.bends[number]});
+  }
+  return keys;
+}
+
+namespace {
+
+// Gives a key about to be put into a track the handles that keep every number with handles running as it does.
+void KeepBends(PoseTrack* track, PoseKey* key) {
+  for (int number = 0; number < 6; ++number) {
+    std::vector<LookKey> keys = NumberKeys(*track, number);
+    if (!BentAt(keys, key->frame) || !InsertLookKey(&keys, key->frame)) continue;
+    size_t k = 0;
+    for (const LookKey& one : keys) {
+      if (one.frame == key->frame) {
+        key->bends[number] = one.bend;
+      } else {
+        track->keys[k++].bends[number] = one.bend;
+      }
+    }
+  }
+}
+
+}  // namespace
+
 const PoseTrack* TrackOf(const Item& actor, std::string_view joint) {
   for (const PoseTrack& track : actor.pose) {
     if (track.joint == joint) return &track;
@@ -188,16 +222,12 @@ const PoseTrack* TrackOf(const Item& actor, std::string_view joint) {
 bool PoseAt(const PoseTrack& track, double frame, float turn[3], float move[3]) {
   for (int i = 0; i < 3; ++i) turn[i] = move[i] = 0.0f;
   if (track.keys.empty()) return false;
-  std::vector<LookKey> curve(track.keys.size());
-  const auto sample = [&](auto&& of, float* out) {
-    for (size_t k = 0; k < curve.size(); ++k) curve[k] = LookKey{track.keys[k].frame, of(track.keys[k]), track.keys[k].ease};
-    SampleLookCurve(curve, frame, out);
-  };
+  const auto sample = [&](int number, float* out) { SampleLookCurve(NumberKeys(track, number), frame, out); };
   const bool moves = std::any_of(track.keys.begin(), track.keys.end(),
                                  [](const PoseKey& key) { return key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0; });
   for (int i = 0; i < 3; ++i) {
-    sample([i](const PoseKey& key) { return key.turn[i]; }, &turn[i]);
-    if (moves) sample([i](const PoseKey& key) { return key.move[i]; }, &move[i]);
+    sample(i, &turn[i]);
+    if (moves) sample(i + 3, &move[i]);
   }
   return true;
 }
@@ -219,6 +249,7 @@ void SettlePose(std::vector<PoseTrack>* pose) {
       key.frame = std::max(0, key.frame);
       for (float& v : key.turn) v = std::isfinite(v) ? std::clamp(v, -kPoseMostTurn, kPoseMostTurn) : 0.0f;
       for (float& v : key.move) v = std::isfinite(v) ? std::clamp(v, -kPoseMostMove, kPoseMostMove) : 0.0f;
+      for (KeyBend& bend : key.bends) bend = CleanBend(bend);
     }
     std::stable_sort(track.keys.begin(), track.keys.end(), [](const PoseKey& a, const PoseKey& b) { return a.frame < b.frame; });
     std::vector<PoseKey> keys;
@@ -237,10 +268,31 @@ void SettlePose(std::vector<PoseTrack>* pose) {
   *pose = std::move(kept);
 }
 
+bool InsertPoseKey(PoseTrack* track, int frame, bool bent_only) {
+  if (track->keys.size() < 2 || frame <= track->keys.front().frame || frame >= track->keys.back().frame) return false;
+  bool bent = false;
+  for (int number = 0; number < 6; ++number) bent = bent || BentAt(NumberKeys(*track, number), frame);
+  if (bent_only && !bent) return false;
+  PoseKey key;
+  key.frame = frame;
+  auto after = track->keys.begin();
+  while (after != track->keys.end() && after->frame < frame) ++after;
+  if (after->frame == frame) return false;
+  if (const KeyEase from = (after - 1)->ease; from == KeyEase::Hold || from == KeyEase::Linear) key.ease = from;   // what is cut stays straight
+  PoseAt(*track, frame, key.turn, key.move);
+  const auto at = after - track->keys.begin();
+  KeepBends(track, &key);
+  track->keys.insert(track->keys.begin() + at, key);
+  return true;
+}
+
 void TrimPose(std::vector<PoseTrack>* pose, int first, int end) {
   for (PoseTrack& track : *pose) {
+    // A stretch with handles is cut where it runs, so that what is left of it runs as it did.
+    for (const int cut : {first, end - 1}) InsertPoseKey(&track, cut, true);
     std::vector<PoseKey> kept;
-    if (first > 0 && !track.keys.empty() && track.keys.front().frame < first) {
+    if (first > 0 && !track.keys.empty() && track.keys.front().frame < first &&
+        std::none_of(track.keys.begin(), track.keys.end(), [&](const PoseKey& key) { return key.frame == first; })) {
       PoseKey begins;
       for (const PoseKey& key : track.keys) {
         if (key.frame <= first) begins.ease = key.ease;
@@ -418,7 +470,7 @@ bool TurnJoints(Document* doc, int actor, int frame, const std::vector<JointTurn
     PoseKey key;
     key.frame = at;
     for (const PoseKey& one : track->keys) {
-      if (one.frame == at) key.ease = one.ease;
+      if (one.frame == at) KeepFeel(one, &key);
     }
     std::copy(turn.turn, turn.turn + 3, key.turn);
     std::copy(turn.move, turn.move + 3, key.move);
@@ -439,6 +491,7 @@ bool KeyPose(Document* doc, int actor, int frame) {
       if (one.frame <= frame) key.ease = one.ease;
     }
     PoseAt(track, frame, key.turn, key.move);
+    KeepBends(&track, &key);
     track.keys.push_back(key);
   }
   return Commit(doc, *who, std::move(pose), "pose keyed", {});
@@ -497,7 +550,7 @@ bool SetPose(Document* doc, int actor, std::string_view joint, int frame, const 
   PoseKey key;
   key.frame = frame;
   for (const PoseKey& one : track->keys) {
-    if (one.frame == frame) key.ease = one.ease;
+    if (one.frame == frame) KeepFeel(one, &key);
   }
   for (int i = 0; i < 3; ++i) {
     key.turn[i] = turn[i];

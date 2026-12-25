@@ -14,6 +14,7 @@
 #include "core/car_tune.h"
 #include "core/drive.h"
 #include "core/gunplay.h"
+#include "core/key_bend.h"
 #include "core/key_ease.h"
 #include "core/look_track.h"
 #include "core/vehicle_cue.h"
@@ -42,6 +43,9 @@ struct CameraView {
   float roll = 0;
   float fov = 55.0f;
   KeyEase ease = KeyEase::Smooth;
+  // As a key: the handles of each of its values (ViewValue's order), slopes a frame, in metres, radians
+  // and degrees of lens.
+  KeyBend bends[kViewValueCount];
   // As a key of a camera that watches or rides an actor (Item::rig, Item::subject): where that actor
   // stood when the key was set, his feet and the way he faced (radians, core/cast.h). The camera keeps
   // the framing it had of him then, wherever the film has him later (core/camera_rig.h). A key without
@@ -168,9 +172,13 @@ struct PoseKey {
   float turn[3] = {0, 0, 0};
   float move[3] = {0, 0, 0};
   KeyEase ease = KeyEase::Smooth;
+  KeyBend bends[6];   // the handles of the three turns, then of the three moves
   bool operator==(const PoseKey& other) const {
     for (int i = 0; i < 3; ++i) {
       if (turn[i] != other.turn[i] || move[i] != other.move[i]) return false;
+    }
+    for (int i = 0; i < 6; ++i) {
+      if (bends[i] != other.bends[i]) return false;
     }
     return frame == other.frame && ease == other.ease;
   }

@@ -13,11 +13,15 @@
 // (smooth, as above), to rest and from rest (ease, ease in, ease out: the same line through
 // space, flown slower near the key), in straight lines at a steady speed (linear), or to rest
 // and no further until the next key's time, where the view cuts to that key (hold).
+//
+// Each of the seven values of a view can have handles of its own at a key (core/key_bend.h): between two keys the value
+// then runs as its handles draw it, and the others as they did.
 
 #include <cstddef>
 #include <vector>
 
 #include "core/fly_camera.h"
+#include "core/key_bend.h"
 #include "core/key_ease.h"
 
 namespace gta6d {
@@ -27,6 +31,7 @@ struct PathKey {
   FlyPose pose;
   float fov = 55.0f;   // degrees
   KeyEase ease = KeyEase::Smooth;
+  KeyBend bends[kViewValueCount];   // slopes a second
 };
 
 class CameraPath {
@@ -36,6 +41,8 @@ class CameraPath {
   // Puts a key at `time`, in its place among the others. A key already at that time (to the
   // millisecond) is replaced.
   void Set(float time, const FlyPose& pose, float fov, KeyEase ease = KeyEase::Smooth);
+  // Gives the key at `time` its handles.
+  void Bend(float time, ViewValue value, const KeyBend& bend);
   bool RemoveLast();
   void Clear();
 
@@ -53,6 +60,14 @@ class CameraPath {
 
   // The view at `time`. False when the path has no keys.
   bool Sample(float time, FlyPose* pose, float* fov) const;
+
+  // The handles of a value at the key at `index` as the path runs now: its own, and on a side without one what its ease
+  // and its neighbours make of it. No reach on a side the path does not fly to: before the first key, after the last, out
+  // of a key that holds and into the one after it.
+  KeyBend HandlesAt(size_t index, ViewValue value) const;
+  // The stretch of a value from the key at `index` to the next; angles go the short way round from that key's own.
+  BendSpan SpanAt(size_t index, ViewValue value) const;
+  bool BentAfter(size_t index, ViewValue value) const;
 
  private:
   std::vector<PathKey> keys_;

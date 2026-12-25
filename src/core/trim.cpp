@@ -87,6 +87,10 @@ void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical 
   if (keys->empty()) return;
   const bool cut_before = keys->front().frame < first;
   const bool cut_after = keys->back().frame >= end;
+  // A stretch with handles is cut where it runs, so that what is left of it runs as it did.
+  for (const int cut : {first, end - 1}) {
+    if (BentAt(*keys, cut)) InsertLookKey(keys, cut, optical);
+  }
   float at_first = 0, at_last = 0;
   if (optical) {
     SampleFocusCurve(*keys, first, true, &at_first);
@@ -135,6 +139,9 @@ void TrimSpeedKeys(std::vector<SpeedKey>* keys, int first, int end) {
   if (keys->empty()) return;
   const bool cut_before = keys->front().frame < first;
   const bool cut_after = keys->back().frame >= end;
+  for (const int cut : {first, end - 1}) {
+    if (BentAt(*keys, cut)) InsertSpeedKey(keys, cut);
+  }
   const float at_first = SampleSpeedRamp(*keys, first);
   const float at_last = SampleSpeedRamp(*keys, end - 1);
   std::vector<SpeedKey> kept;
@@ -151,6 +158,12 @@ void TrimSpeedKeys(std::vector<SpeedKey>* keys, int first, int end) {
 
 // A camera's keys and their views; a Player view's moments.
 void TrimCamera(Item* camera, int first, int end, int fps) {
+  // Where a value with handles is cut, the camera has a key: what is left of it runs as it did.
+  if (camera->rig == CameraRig::Own && !IsPlayerView(*camera)) {
+    for (const int cut : {first, end - 1}) {
+      if (BentCameraAt(*camera, cut)) InsertCameraKey(camera, cut, fps);
+    }
+  }
   const CameraPath path = PathOf(*camera, fps);
   const float rate = static_cast<float>(std::max(1, fps));
   const auto view_at = [&](int frame, KeyEase ease, CameraView* view) {

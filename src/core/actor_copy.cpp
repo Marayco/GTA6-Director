@@ -97,8 +97,15 @@ void ToFrameRate(Item* actor, int from_fps, int to_fps) {
   }
   for (FaceKey& key : actor->faces) key.frame = now(key.frame);
   one_a_frame(&actor->faces);
+  const double slower = static_cast<double>(from_fps) / to_fps;
   for (PoseTrack& track : actor->pose) {
-    for (PoseKey& key : track.keys) key.frame = now(key.frame);
+    for (PoseKey& key : track.keys) {
+      key.frame = now(key.frame);
+      for (KeyBend& bend : key.bends) {   // told a frame, and there are more or fewer of them now
+        bend.in_slope *= static_cast<float>(slower);
+        bend.out_slope *= static_cast<float>(slower);
+      }
+    }
     one_a_frame(&track.keys);
   }
   for (GunHeld& held : actor->gun.held) held.frame = now(held.frame);

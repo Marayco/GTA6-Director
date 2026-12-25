@@ -56,6 +56,11 @@ void SettlePose(std::vector<PoseTrack>* pose);
 // Cuts the keys to the frames [first, end), counted from `first`: the pose at `first` is where it begins.
 void TrimPose(std::vector<PoseTrack>* pose, int first, int end);
 void ShiftPose(std::vector<PoseTrack>* pose, int frames);
+// A key put into a joint's track at `frame`, as it is turned there; numbers with handles run on as they did. False between
+// no two keys and where there is a key, and with `bent_only` where nothing has handles.
+bool InsertPoseKey(PoseTrack* track, int frame, bool bent_only = false);
+// The keys of one of its numbers (the three turns, then the three moves) as a curve.
+std::vector<LookKey> NumberKeys(const PoseTrack& track, int number);
 
 // One joint's turn as it is on the body's other side. `joint` is the one it was on.
 void MirrorTurn(int joint, float turn[3], float move[3]);

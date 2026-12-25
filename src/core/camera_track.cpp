@@ -93,9 +93,73 @@ CameraPath PathOf(const Item& camera, int fps) {
   }
   const size_t count = std::min(camera.keys.size(), camera.views.size());
   for (size_t i = 0; i < count; ++i) {
-    path.Set(static_cast<float>(camera.keys[i]) / rate, PoseOf(camera.views[i]), camera.views[i].fov, camera.views[i].ease);
+    const float time = static_cast<float>(camera.keys[i]) / rate;
+    path.Set(time, PoseOf(camera.views[i]), camera.views[i].fov, camera.views[i].ease);
+    BendKey(camera.views[i], CameraRig::Own, time, fps, &path);
   }
   return path;
+}
+
+bool FliesValue(CameraRig rig, ViewValue value) {
+  if (rig == CameraRig::Own || value == ViewValue::Roll || value == ViewValue::Fov) return true;
+  return rig == CameraRig::Watch && value <= ViewValue::Z;
+}
+
+void BendKey(const CameraView& view, CameraRig rig, float time, int fps, CameraPath* path) {
+  const float rate = static_cast<float>(std::max(1, fps));
+  for (int i = 0; i < kViewValueCount; ++i) {
+    const ViewValue value = static_cast<ViewValue>(i);
+    if (!view.bends[i].bent() || !FliesValue(rig, value)) continue;
+    KeyBend bend = view.bends[i];
+    bend.in_slope *= rate;
+    bend.out_slope *= rate;
+    path->Bend(time, value, bend);
+  }
+}
+
+bool BentCameraAt(const Item& camera, int frame) {
+  const auto after = std::upper_bound(camera.keys.begin(), camera.keys.end(), frame);
+  if (after == camera.keys.begin() || after == camera.keys.end() || camera.views.size() != camera.keys.size()) return false;
+  const size_t i = static_cast<size_t>(after - camera.keys.begin());
+  if (camera.keys[i - 1] == frame || camera.views[i - 1].ease == KeyEase::Hold) return false;
+  for (int k = 0; k < kViewValueCount; ++k) {
+    if (camera.views[i - 1].bends[k].out_reach > 0 || camera.views[i].bends[k].in_reach > 0) return true;
+  }
+  return false;
+}
+
+bool InsertCameraKey(Item* camera, int frame, int fps) {
+  if (camera->kind != ItemKind::Camera || IsPlayerView(*camera)) return false;
+  const size_t count = std::min(camera->keys.size(), camera->views.size());
+  if (count < 2 || frame <= camera->keys.front() || frame >= camera->keys[count - 1]) return false;
+  size_t i = 0;
+  while (i + 2 < count && frame >= camera->keys[i + 1]) ++i;
+  if (camera->keys[i] == frame) return false;
+  const float rate = static_cast<float>(std::max(1, fps));
+  const CameraPath path = PathOf(*camera, fps);
+  if (path.size() != count) return false;
+  FlyPose pose;
+  float fov = 0;
+  if (!path.Sample(static_cast<float>(frame) / rate, &pose, &fov)) return false;
+  CameraView view = ViewOf(pose, fov);
+  CameraView& before = camera->views[i];
+  CameraView& after = camera->views[i + 1];
+  if (before.ease == KeyEase::Hold || before.ease == KeyEase::Linear) view.ease = before.ease;   // what is cut stays straight
+  for (int k = 0; k < kViewValueCount; ++k) {
+    const ViewValue value = static_cast<ViewValue>(k);
+    if (!path.BentAfter(i, value)) continue;
+    BendSpan left, right;
+    CutBend(path.SpanAt(i, value), static_cast<double>(frame - camera->keys[i]) / rate, &left, &right);
+    before.bends[k].out_slope = static_cast<float>(left.out_slope / rate);
+    before.bends[k].out_reach = static_cast<float>(left.out_reach);
+    view.bends[k] = KeyBend{static_cast<float>(left.in_slope / rate), static_cast<float>(left.in_reach),
+                            static_cast<float>(right.out_slope / rate), static_cast<float>(right.out_reach)};
+    after.bends[k].in_slope = static_cast<float>(right.in_slope / rate);
+    after.bends[k].in_reach = static_cast<float>(right.in_reach);
+  }
+  camera->keys.insert(camera->keys.begin() + static_cast<std::ptrdiff_t>(i) + 1, frame);
+  camera->views.insert(camera->views.begin() + static_cast<std::ptrdiff_t>(i) + 1, view);
+  return true;
 }
 
 }  // namespace gta6d

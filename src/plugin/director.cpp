@@ -4187,7 +4187,8 @@ bool SameKeys(const CameraPath& a, const CameraPath& b) {
     const PathKey& y = b.keys()[i];
     if (x.time != y.time || x.fov != y.fov || x.ease != y.ease || x.pose.yaw != y.pose.yaw || x.pose.pitch != y.pose.pitch ||
         x.pose.roll != y.pose.roll || x.pose.position[0] != y.pose.position[0] ||
-        x.pose.position[1] != y.pose.position[1] || x.pose.position[2] != y.pose.position[2]) {
+        x.pose.position[1] != y.pose.position[1] || x.pose.position[2] != y.pose.position[2] ||
+        !std::equal(std::begin(x.bends), std::end(x.bends), std::begin(y.bends))) {
       return false;
     }
   }

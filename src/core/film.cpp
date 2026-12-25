@@ -5,6 +5,7 @@
 #include <cmath>
 #include <utility>
 
+#include "core/camera_track.h"
 #include "core/performance.h"
 
 namespace gta6d {
@@ -625,16 +626,19 @@ bool Document::KeyCamera(int item_id, const CameraView& view, std::string_view g
   const Item* current = FindItem(item_id);
   // A player view is what the game showed: it takes no keys.
   if (!current || current->kind != ItemKind::Camera || IsPlayerView(*current)) return false;
-  const bool present = std::binary_search(current->keys.begin(), current->keys.end(), playhead_);
+  bool present = std::binary_search(current->keys.begin(), current->keys.end(), playhead_);
   BeginEdit(present ? "Update key" : "Add key", gesture);
   Item* item = FindItem(item_id);
+  // On a stretch with handles the curve is cut there first, so that what lies on both sides runs on as it did.
+  if (!present && BentCameraAt(*item, playhead_)) present = InsertCameraKey(item, playhead_, state_.film.fps);
   const auto at = std::lower_bound(item->keys.begin(), item->keys.end(), playhead_);
   const auto index = at - item->keys.begin();
   if (present) {
     CameraView& seen = item->views[static_cast<size_t>(index)];
-    const KeyEase ease = seen.ease;      // the key's own: seen anew, it is come to and left as before
+    const CameraView before = seen;
     seen = view;
-    seen.ease = ease;
+    seen.ease = before.ease;             // the key's own: seen anew, it is come to and left as before
+    std::copy(std::begin(before.bends), std::end(before.bends), std::begin(seen.bends));
   } else {
     item->keys.insert(at, playhead_);
     item->views.insert(item->views.begin() + index, view);
@@ -773,13 +777,18 @@ bool Document::SetKeyEase(int item_id, const std::vector<int>& frames, KeyEase e
   if (!current || current->kind != ItemKind::Camera) return false;
   std::vector<size_t> changed;
   for (size_t i = 0; i < current->keys.size() && i < current->views.size(); ++i) {
-    if (current->views[i].ease == ease) continue;
+    const CameraView& view = current->views[i];
+    const bool bent = std::any_of(std::begin(view.bends), std::end(view.bends), [](const KeyBend& bend) { return bend.bent(); });
+    if (view.ease == ease && !bent) continue;
     if (std::find(frames.begin(), frames.end(), current->keys[i]) != frames.end()) changed.push_back(i);
   }
   if (changed.empty()) return false;
   BeginEdit(changed.size() == 1 ? "Ease key" : "Ease keys", gesture);
   Item* item = FindItem(item_id);
-  for (const size_t index : changed) item->views[index].ease = ease;
+  for (const size_t index : changed) {
+    item->views[index].ease = ease;
+    std::fill(std::begin(item->views[index].bends), std::end(item->views[index].bends), KeyBend{});
+  }
   return true;
 }
 

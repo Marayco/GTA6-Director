@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/key_bend.h"
 #include "core/key_ease.h"
 
 namespace gta6d {
@@ -34,12 +35,14 @@ struct LookKey {
   int frame = 0;
   float value = 0.0f;
   KeyEase ease = KeyEase::Smooth;
+  KeyBend bend;
 };
 
 struct SpeedKey {
   int frame = 0;
   float speed = 1.0f;  // multiplier on top of Document::speed() (0.05..4.0)
   KeyEase ease = KeyEase::Smooth;
+  KeyBend bend;
 };
 
 inline constexpr float kMinRampSpeed = 0.05f;
@@ -51,8 +54,10 @@ bool LookChannelFromName(std::string_view name, LookChannel* out);
 float ClampLookValue(LookChannel channel, float value);
 float ClampRampSpeed(float speed);
 
-// Upserts a key at `frame` (sorted ascending, unique frames) or removes the key at `frame`.
-void SetLookKey(std::vector<LookKey>* keys, int frame, float value, KeyEase ease = KeyEase::Smooth);
+// Upserts a key at `frame` (sorted ascending, unique frames) or removes the key at `frame`. A key there keeps its handles,
+// and its ease too when none is given.
+void SetLookKey(std::vector<LookKey>* keys, int frame, float value);
+void SetLookKey(std::vector<LookKey>* keys, int frame, float value, KeyEase ease);
 bool RemoveLookKey(std::vector<LookKey>* keys, int frame);
 void SetSpeedKey(std::vector<SpeedKey>* keys, int frame, float speed, KeyEase ease = KeyEase::Smooth);
 bool RemoveSpeedKey(std::vector<SpeedKey>* keys, int frame);
@@ -64,6 +69,19 @@ bool SampleLookCurve(const std::vector<LookKey>& keys, double frame, float* out)
 bool SampleFocusCurve(const std::vector<LookKey>& keys, double frame, bool optical, float* out);
 // Evaluates the timeline speed multiplier at `frame` (1.0 when `keys` is empty).
 float SampleSpeedRamp(const std::vector<SpeedKey>& keys, double frame);
+
+// The handles of the key at `index` as the curve runs now: its own, and on a side without one what its ease and its
+// neighbours make of it. No reach on a side the curve does not run to: before the first key, after the last, out of a key
+// that holds and into the one after it. `optical`: the keys are focus distances pulled as SampleFocusCurve pulls them.
+KeyBend LookHandles(const std::vector<LookKey>& keys, size_t index, bool optical = false);
+KeyBend SpeedHandles(const std::vector<SpeedKey>& keys, size_t index);
+// A key put on the curve where it runs at `frame`. In a stretch with handles the curve stays as it is on both sides of it.
+// False between no two keys, and where there is a key.
+bool InsertLookKey(std::vector<LookKey>* keys, int frame, bool optical = false);
+bool InsertSpeedKey(std::vector<SpeedKey>* keys, int frame);
+// Whether `frame` lies between two keys whose stretch has handles.
+bool BentAt(const std::vector<LookKey>& keys, int frame);
+bool BentAt(const std::vector<SpeedKey>& keys, int frame);
 
 // Integrates film-frame timestamps for every output video frame of an export that uses a speed
 // ramp (`keys` non-empty). Returns an empty vector when inputs are degenerate (`last <= first`).
