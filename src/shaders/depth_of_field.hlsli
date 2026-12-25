@@ -40,6 +40,16 @@ float ownShare(float span, int count, float area) {
   return min(1, count*area/(3.14159265*radius*radius));
 }
 
+// How much of a pixel what lies over its surface takes, `cover` of it by the looks alone. Both count by how bright they are,
+// as places on one surface do (the weights of their looks, and how many looks the surface's are): without that a light's
+// disc was darker, with a straight edge, wherever a pixel's own surface is a little farther than the light.
+float taken(float cover, float over, float under, float looks) {
+  float all = min(1, cover);
+  over *= all/max(1e-6, cover);
+  under *= (1-all)/max(1e-6, looks);
+  return cover > 0 ? over/max(1e-6, over+under) : 0;
+}
+
 // How alike two places' discs are: 1 the same surface, 0 another one. Light is never taken across an outline.
 float alike(float a, float b) { return saturate(2 - 2*abs(a-b)/(1+.2*abs(b))); }
 
@@ -59,7 +69,7 @@ float3 depthBlur(float2 uv, float3 original) {
   // As many looks as the disc has room for: too few show as dots in a small light's disc.
   int count = int(clamp(span*span, 24, lens.w));
   // Two layers: this surface with what is behind it, and what is nearer, whose discs lie over it.
-  float backWeight = shine(original) * ownShare(span, count, 1166400*k3.y*k3.y);
+  float looks = ownShare(span, count, 1166400*k3.y*k3.y), backWeight = shine(original) * looks;
   float3 back = original * original * backWeight;
   float3 front = 0;
   float frontWeight = 0, cover = 0;
@@ -95,12 +105,13 @@ float3 depthBlur(float2 uv, float3 original) {
       } else {
         back += w*light;
         backWeight += w;
+        looks += coverage;
       }
     }
   }
   // What is in focus stays as it is, also where something blurred lies over it.
   back = lerp(original, sqrt(back/backWeight), smoothstep(.5,1.5,abs(center)));
-  return sqrt(lerp(back*back, front/max(1e-6, frontWeight), saturate(cover) * smoothstep(.5,1.5,span)));
+  return sqrt(lerp(back*back, front/max(1e-6, frontWeight), taken(cover, frontWeight, backWeight, looks) * smoothstep(.5,1.5,span)));
 }
 
 // From the layers: t5 the surfaces, t6 what lies over them.

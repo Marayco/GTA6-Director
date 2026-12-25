@@ -140,6 +140,16 @@ class Card {
     Run();
     return true;
   }
+  // Other distances, in metres, in the place of the street's.
+  template <class MetresAt>
+  bool Stand(MetresAt&& metres_at) {
+    Turn(depth_.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> buffer;
+    const std::vector<float> powers = Powers(metres_at);
+    if (!Upload(depth_.Get(), powers.data(), kDepthWide, kDepthHigh, &buffer)) return false;
+    Run();
+    return true;
+  }
   UINT step() const { return step_; }
   ID3D12GraphicsCommandList* list() { return list_.Get(); }
 
@@ -197,14 +207,17 @@ class Card {
     }
     return colours;
   }
-  bool MakePictures() {
-    const std::vector<uint32_t> colours = Coded(ColourAt);
+  template <class MetresAt>
+  static std::vector<float> Powers(MetresAt&& metres_at) {
     std::vector<float> powers(kDepthWide * kDepthHigh);
     for (UINT y = 0; y < kDepthHigh; ++y) {
-      for (UINT x = 0; x < kDepthWide; ++x) {
-        powers[y * kDepthWide + x] = 1 / MetresOf(ThingAt((x + .5f) / kDepthWide, (y + .5f) / kDepthHigh));
-      }
+      for (UINT x = 0; x < kDepthWide; ++x) powers[y * kDepthWide + x] = 1 / metres_at((x + .5f) / kDepthWide, (y + .5f) / kDepthHigh);
     }
+    return powers;
+  }
+  bool MakePictures() {
+    const std::vector<uint32_t> colours = Coded(ColourAt);
+    const std::vector<float> powers = Powers([](float u, float v) { return MetresOf(ThingAt(u, v)); });
     D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 6 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&views_)))) return false;
     heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
@@ -507,9 +520,10 @@ void TheLutIsTheSameOnTheCard(Card& card, const GradePipelines& pipelines) {
 }
 
 // The disc a small light far out of focus becomes, of so many frames averaged as a still does: how uneven it is (the spread
-// of its light over its mean), its middle against the rest, and all its light together.
+// of its light over its mean), its middle against the rest, all its light together, and its quarter to the left and up
+// against the one to the right and down.
 struct DiscSeen {
-  double uneven = 0, middle = 0, light = 0;
+  double uneven = 0, middle = 0, light = 0, quarter = 0;
 };
 constexpr float kLightU = .4f, kLightV = .15f;
 constexpr float kGrown = 3;           // a part of a still, so that the disc is as large as one ever is
@@ -537,12 +551,12 @@ DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* pas
   const D3D12_RECT square = Around(kLightU, kLightV, 60);
   const std::vector<double> light = LightOf(card, pipelines, passes, samples, square, kGrown);
   DiscSeen seen;
-  double sum = 0, squares = 0, middle = 0;
+  double sum = 0, squares = 0, middle = 0, sides[2] = {};
   int count = 0, inner = 0;
   size_t i = 0;
   for (LONG y = square.top; y < square.bottom; ++y) {
     for (LONG x = square.left; x < square.right; ++x) {
-      const double far_off = std::hypot(x + .5 - double{kLightU} * kWide, y + .5 - double{kLightV} * kHigh);
+      const double across = x + .5 - double{kLightU} * kWide, down = y + .5 - double{kLightV} * kHigh, far_off = std::hypot(across, down);
       const double here = light[i++] - .0025;   // without the wall's own
       seen.light += here;
       if (far_off < 2) {
@@ -552,12 +566,15 @@ DiscSeen DiscOfLight(Card& card, const GradePipelines& pipelines, DepthBlur* pas
         sum += here;
         squares += here * here;
         ++count;
+        if (std::min(across, down) > 4) sides[1] += here;
+        if (std::max(across, down) < -4) sides[0] += here;
       }
     }
   }
   const double mean = sum / count;
   seen.uneven = std::sqrt(std::max(0.0, squares / count - mean * mean)) / mean;
   seen.middle = middle / inner / mean;
+  seen.quarter = sides[0] / sides[1];
   return seen;
 }
 // A dark picture with one white light, `radius` of its height, whose edge takes the pixels it crosses in part.
@@ -588,6 +605,21 @@ void ASmallLightsDiscIsEven(Card& card, const GradePipelines& pipelines, DepthBl
   CHECK(watched.uneven < .3 && watched.middle < 1.35);
   // However it is made, it is as bright.
   CHECK(most < least * 1.02 && std::fabs(watched.light / last.light - 1) < .05);
+}
+
+// A lamp on something small, 20 m away, before a building a metre behind it and, to the left and up, the sky behind both:
+// surfaces whose discs differ by less than a pixel. None of their edges shows in the lamp's disc.
+void ADiscHasNoEdgeInIt(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
+  CHECK(card.Show(SmallLight(.0042f)));
+  CHECK(card.Stand([](float u, float v) {
+    const float x = (u - kLightU) * kAspect, y = v - kLightV;
+    if (std::fabs(x) < .0075f && std::fabs(y) < .014f) return 20.0f;
+    return x < -.003f && y < -.003f ? 22.4f : 21.0f;
+  }));
+  const double still = DiscOfLight(card, pipelines, nullptr, 8).quarter, watched = DiscOfLight(card, pipelines, &blur, 1).quarter;
+  std::printf("before the sky a disc is %.2f as bright as before a building, %.2f as it is watched\n", still, watched);
+  CHECK(std::fabs(still - 1) < .03 && std::fabs(watched - 1) < .08);
+  CHECK(card.Stand([](float u, float v) { return MetresOf(ThingAt(u, v)); }));
 }
 
 // A small light on the wall right beside the blurred post: its disc has no bright middle there either.
@@ -673,6 +705,7 @@ int main() {
     CHECK(light / was > .9 && light / was < 1.35);
   }
   ASmallLightsDiscIsEven(card, pipelines, blur);
+  ADiscHasNoEdgeInIt(card, pipelines, blur);
   ADiscBesideAPostHasNoBrightMiddle(card, pipelines);
   TheLensFlaresFromLights(card, pipelines);
   TheLutIsTheSameOnTheCard(card, pipelines);

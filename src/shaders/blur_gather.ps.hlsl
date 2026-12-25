@@ -53,9 +53,10 @@ Layers main(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     float w = nearer ? 0 : coverage;
     back += w*there.rgb;
     backWeight += w*s;
+    looks += w;
   }
   o.back.rgb = back/backWeight;
-  cover = saturate(cover);
-  o.front = float4(frontWeight > 0 ? front/frontWeight*cover : 0, cover);
+  float over = taken(cover, frontWeight, backWeight, looks);
+  o.front = float4(front/max(1e-6, frontWeight)*over, over);
   return o;
 }
