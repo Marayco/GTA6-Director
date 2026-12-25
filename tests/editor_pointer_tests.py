@@ -1589,6 +1589,8 @@ def test_a_light_flown() -> None:
                        ("another page", "run page-camera; wait; run page-light"), ("playing", "run play; wait; run play"),
                        ("a new film", f"run new-film; wait; wait; move {middle_of(named(run('run new-film; wait; wait'), 'unsaved:drop'))}; down; up")):
         check(f"{name} gives the camera its controls back", not flown(run(f"wait; {step}; wait; wait")))
+    search = "ctrl on; key k; key k up; ctrl off; wait; esc; esc up; wait"
+    check("Esc closes the search over it first", flown(run(search)) and not flown(run(f"{search}; esc; esc up; wait")))
     left = run(f"key x; key x up; {fly}")
     check("the light stays from there on", one(left).get("at") == at)
     gone = run("run remove-light; wait; wait")

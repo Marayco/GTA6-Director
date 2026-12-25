@@ -2282,8 +2282,6 @@ void DirectorUi::HandleShortcuts() {
       EndPropFollowing(false);
     } else if (picking_light_) {
       EndPickingLight();   // lights_ui.cpp
-    } else if (flown_light_ != 0) {
-      EndLightFlight();   // light_flight_ui.cpp
     } else if (following_) {
       EndFollowing(false);
     } else if (drive_vehicle_ != 0) {
@@ -2314,6 +2312,8 @@ void DirectorUi::HandleShortcuts() {
     } else if (export_open_ || still_open_ || queue_open_) {
       // While one of its fields has the keyboard, Esc only lets go of it.
       if (!io.WantTextInput) export_open_ = still_open_ = queue_open_ = false;
+    } else if (flown_light_ != 0) {
+      EndLightFlight();   // light_flight_ui.cpp: after the windows over it
     } else if (move_panel_.open) {
       if (!io.WantTextInput) EndMovePanel(false);   // camera_moves_ui.cpp: the move is taken out again
     } else if (panels_.clean) {
