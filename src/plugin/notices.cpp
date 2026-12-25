@@ -44,6 +44,7 @@ bool May() { return keys::Get().answer_notices; }
 void Step() {
   const script_tick::State tick = script_tick::Get();
   if (!tick.hooked) return;
+  if (script_tick::GameStarts()) return;   // its first pictures are no notice, and are not to be looked at yet
   const uint64_t now = GetTickCount64();
   // No tick since the plugin came in: the scripts stand since then at least (NoticeStood).
   const double age = NoticeStood(tick.age_ms, now - g_began);

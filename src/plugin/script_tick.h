@@ -43,6 +43,9 @@ bool Install(std::string* error);
 // Takes the route out. False when it could not be taken out cleanly: the plugin must stay mapped.
 bool Remove();
 State Get();
+// Whether the game is still coming up, so that nothing may draw yet (core/game_start.h). Never where the plugin has no
+// place on the script thread: no tick could end it.
+bool GameStarts();
 // How many parts of ticks and jobs have faulted so far (State::faults), cheap enough for every frame.
 uint32_t Faults();
 // The game's scripts that called in each of the next `frames` frames, in their order: a line a frame. Waits for them.

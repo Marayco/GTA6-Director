@@ -25,6 +25,7 @@
 #include "core/export_settings.h"
 #include "core/fence_wait.h"
 #include "core/frame_pixels.h"
+#include "core/game_start.h"
 #include "core/guarded_work.h"
 #include "core/image_cell.h"
 #include "core/hands.h"
@@ -52,6 +53,7 @@
 #include "plugin/log.h"
 #include "plugin/native_cursor.h"
 #include "plugin/record.h"
+#include "plugin/script_tick.h"
 #include "ui/key_codes.h"
 #include "ui/record_badge.h"
 #include "ui/ui_style.h"
@@ -3053,6 +3055,10 @@ bool Start(std::string* error) {
 }  // namespace scene_depth
 
 bool InstallHooks(std::string* error) {
+  if (script_tick::GameStarts()) {   // FindPresentCalls makes a device
+    *error = kGameStillStarts;
+    return false;
+  }
   PresentCalls calls;
   if (!FindPresentCalls(&calls, error)) return false;
   if (g_tls == TLS_OUT_OF_INDEXES) g_tls = TlsAlloc();

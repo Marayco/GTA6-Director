@@ -13,6 +13,7 @@
 #include <mutex>
 #include <vector>
 
+#include "core/game_start.h"
 #include "core/guarded_call.h"
 #include "core/leaving_wait.h"
 #include "core/thread_choice.h"
@@ -63,6 +64,9 @@ LARGE_INTEGER g_last_count{};
 double g_counts_per_second = 0;
 int64_t g_rate_since = 0;
 uint64_t g_rate_ticks = 0;
+
+// Set in the process's environment once the game's scripts ran under any copy of the plugin (GameStarts).
+constexpr const wchar_t* kScriptsRan = L"GTA6D_SCRIPTS_RAN";
 
 std::atomic<uint32_t> g_tick_thread{0};
 std::mutex g_state_mutex;
@@ -287,6 +291,8 @@ void Tick() {
 
   ++g_rate_ticks;
   std::lock_guard<std::mutex> lock(g_state_mutex);
+  // For a copy swapped in later: the process keeps it, whatever becomes of this one.
+  if (g_state.ticks == 0) SetEnvironmentVariableW(kScriptsRan, L"1");
   g_state.ticks++;
   g_state.frame = frame;
   g_state.script_thread = g_chosen;
@@ -453,6 +459,24 @@ std::string Callers(int frames) {
   g_callers_left.store(0);
   std::lock_guard<std::mutex> lock(g_callers_mutex);
   return g_callers;
+}
+
+bool GameStarts() {
+  uint64_t ticks = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    if (!g_state.hooked) return false;
+    ticks = g_state.ticks;
+  }
+  if (ticks != 0) return false;
+  wchar_t word[4]{};
+  const bool ran_before = GetEnvironmentVariableW(kScriptsRan, word, 4) != 0;
+  FILETIME made{}, left{}, kernel{}, user{}, now{};
+  if (!GetProcessTimes(GetCurrentProcess(), &made, &left, &kernel, &user)) return false;
+  GetSystemTimeAsFileTime(&now);
+  const auto ticks_of = [](const FILETIME& t) { return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+  const uint64_t age_ms = ticks_of(now) > ticks_of(made) ? (ticks_of(now) - ticks_of(made)) / 10000 : 0;
+  return GameStillStarts(ticks, ran_before, age_ms);
 }
 
 State Get() {
