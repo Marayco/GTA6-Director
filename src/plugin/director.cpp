@@ -9050,11 +9050,15 @@ struct LimbWatch {
   int item = 0;
   DWORD asked = 0;
   uint32_t ticks = 0;
+  uint64_t film = 0;         // the document's serial
   RestingBody rest;
+  PosedBody seen;            // the body as it was looked at last, or is
   FitLines lines;
   bool looking = false;
   uint64_t revision = 0;     // the film's as it was looked at
   ULONGLONG looked = 0;      // when; 0 for not yet
+  bool again = false;        // looked at again with nothing of the film changed
+  std::vector<LimbIn> limbs;
   ui::LimbNotice notice;
 } g_limb_watch;
 constexpr ULONGLONG kLimbsAgainMs = 3000;   // what stands around may have moved
@@ -9094,27 +9098,43 @@ void KeepLimbWatch() {
   }
   if (!watch.looking) {
     if (++watch.ticks % 4 != 0) return;
-    if (!watch.rest.Look(actor.ped, 4)) {
-      if (watch.rest.looks == 0) watch.notice = {}, watch.looked = 0;   // it moves: what was seen is over
-      return;
+    const bool rests = watch.rest.Look(actor.ped, 4);
+    if (watch.looked && !watch.rest.body.joints.empty()) {
+      // Put elsewhere, or never at rest for long: what was seen is over. An arm that moves with the clip ends it not, or what
+      // is said of the actor would come and go with every breath.
+      float is[3], was[3];
+      HipsOf(watch.rest.body, is);
+      HipsOf(watch.seen, was);
+      if (std::hypot(is[0] - was[0], is[1] - was[1], is[2] - was[2]) > 0.05f || GetTickCount64() - watch.looked > 3 * kLimbsAgainMs) {
+        watch.notice = {};
+        watch.looked = 0;
+      }
     }
-    if (watch.looked && watch.revision == g_doc->revision() && GetTickCount64() - watch.looked < kLimbsAgainMs) return;
+    if (!rests || (watch.looked && watch.revision == g_doc->revision() && GetTickCount64() - watch.looked < kLimbsAgainMs)) return;
     watch.looking = true;
+    watch.again = watch.looked && watch.revision == g_doc->revision();
     watch.lines = {};
+    watch.seen = watch.rest.body;
     watch.revision = g_doc->revision();
   }
   std::vector<LimbIn> limbs;
   ui::LimbNotice notice;
-  const PosedBody body = watch.rest.body;
+  const PosedBody& body = watch.seen;
   const bool whole = StandsByItsMark(*item);
+  bool same = false;   // as it was: what puts it right, most of the lines, is known
   const bool done = watch.lines.Turn([&](const RayFn& ray) {
     notice = {};
     limbs = LimbsThrough(body, ray);
-    if (!limbs.empty()) RemedyFor(body, *item, whole, limbs, ray, &notice);
+    same = watch.again && std::equal(limbs.begin(), limbs.end(), watch.limbs.begin(), watch.limbs.end(), [](const LimbIn& a, const LimbIn& b) {
+             return std::string_view(a.name) == b.name && a.into.entity == b.into.entity;
+           });
+    if (!limbs.empty() && !same) RemedyFor(body, *item, whole, limbs, ray, &notice);
   });
   if (!done) return;
   watch.looking = false;
   watch.looked = GetTickCount64();
+  if (same) return;
+  watch.limbs = limbs;
   if (!limbs.empty()) notice.text = LimbsSaid(limbs, ThingName(limbs.front(), watch.lines.met));
   if (notice.text != watch.notice.text) log::Pass("limbs: actor %d: %s", watch.item, notice.text.empty() ? "all free" : notice.text.c_str());
   watch.notice = std::move(notice);
@@ -9122,8 +9142,9 @@ void KeepLimbWatch() {
 
 ui::LimbNotice LimbsInLocked(int item) {
   LimbWatch& watch = g_limb_watch;
-  if (watch.item != item) watch = {};
+  if (watch.item != item || watch.film != g_doc->serial()) watch = {};
   watch.item = item;
+  watch.film = g_doc->serial();
   watch.asked = GetTickCount();
   return watch.notice;
 }
