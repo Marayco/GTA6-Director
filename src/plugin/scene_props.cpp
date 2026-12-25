@@ -151,6 +151,8 @@ void TakeTicket(Made& made, ULONGLONG now) {
   natives::Call(kSetEntityAsMissionEntity, natives::Args().E(made.object).B(true).B(true));
   made.solid = made.want.solid;
   game::Collides(made.object, made.solid);
+  // Asked for before its model was loaded, the size may not have been there to give: Put asks again.
+  if (Box& box = g_boxes[made.want.model]; !box.usable) box.known = false;
 }
 
 void StepOne(Made& made, ULONGLONG now) {
