@@ -254,6 +254,34 @@ void TestUnevenKeysKeepTheirSpeedThroughAKey() {
   }
 }
 
+// Tilted up from the ground to a row of cars and on along it: it looked up to 13 degrees after the second key.
+void TestTheAimNeverSwingsPastItsKeys() {
+  const float times[] = {0.0f, 45.0f / 24, 88.0f / 24};
+  const float pitches[] = {-1.537f, 0.115f, 0.084f}, yaws[] = {-0.075f, 0.237f, 0.539f}, fovs[] = {50.0f, 30.0f, 22.0f};
+  CameraPath path;
+  for (int i = 0; i < 3; ++i) path.Set(times[i], At(0, 0, 0, yaws[i], pitches[i]), fovs[i]);
+  FlyPose pose, last;
+  float fov = 0, last_fov = 0;
+  path.Sample(0, &last, &last_fov);
+  for (int k = 1; k <= 880; ++k) {
+    const float t = static_cast<float>(k) / 240.0f;
+    path.Sample(t, &pose, &fov);
+    CHECK(pose.pitch <= 0.1151f);
+    if (t > times[1]) CHECK(pose.pitch >= 0.0839f);
+    CHECK(pose.yaw >= last.yaw - 1e-5f && fov <= last_fov + 1e-4f);   // these only go one way, and so does the aim
+    last = pose;
+    last_fov = fov;
+  }
+  // It comes to the turning point without a jump in speed.
+  const float h = 0.001f;
+  FlyPose before, at, after;
+  path.Sample(times[1] - h, &before, &fov);
+  path.Sample(times[1], &at, &fov);
+  path.Sample(times[1] + h, &after, &fov);
+  CHECK(Near((at.pitch - before.pitch) / h, (after.pitch - at.pitch) / h, 0.02f));
+  CHECK(Near((at.yaw - before.yaw) / h, (after.yaw - at.yaw) / h, 0.02f));
+}
+
 // --- how a key is come to and left ------------------------------------------------------------
 
 float X(const CameraPath& path, float time) {
@@ -463,6 +491,7 @@ int main() {
   TestUnevenKeysArePassedThroughToo();
   TestUnevenKeysInALineAreFlownAtASteadySpeed();
   TestUnevenKeysKeepTheirSpeedThroughAKey();
+  TestTheAimNeverSwingsPastItsKeys();
   TestAKeyIsSmoothUnlessToldOtherwise();
   TestAnEasedKeyIsReachedAtRest();
   TestEaseInStopsOnlyTheArrival();

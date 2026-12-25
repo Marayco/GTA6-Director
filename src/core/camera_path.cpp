@@ -23,6 +23,8 @@ struct Leg {
   Span t;
   bool straight_out = false;
   bool straight_in = false;
+  bool from_a = false;   // a and d are keys of the flight, not the ends standing in for them
+  bool on_to_d = false;
 };
 
 // The curve from b to c: it leaves b and arrives at c with the speed the neighbours give
@@ -34,6 +36,30 @@ float Curve(const Span& v, const Leg& leg, float u) {
   const float span = t.c - t.b;
   const float out_of_b = leg.straight_out ? v.c - v.b : (v.c - v.a) / (t.c - t.a) * span;
   const float into_c = leg.straight_in ? v.c - v.b : (v.d - v.b) / (t.d - t.b) * span;
+  const float u2 = u * u, u3 = u2 * u;
+  return (2.0f * u3 - 3.0f * u2 + 1.0f) * v.b + (u3 - 2.0f * u2 + u) * out_of_b + (-2.0f * u3 + 3.0f * u2) * v.c +
+         (u3 - u2) * into_c;
+}
+
+// The change over the segment that a value's speed at a key makes, held so that the curve never swings past the key:
+// none where the value turns back there, and at most three times what it changes by to either side (the bound for a
+// cubic that only rises or only falls). `before` and `after`: that change over the segment's time, to each side.
+float Within(float speed, float before, float after) {
+  if (before * after <= 0) return 0;
+  const float most = 3.0f * std::min(std::fabs(before), std::fabs(after));
+  return std::max(-most, std::min(most, speed));
+}
+
+// The curve for where the camera looks and how far it is zoomed in. Along a line through space a swing past a key makes a
+// round bend; an aim that does it looks over what was framed: tilted up from the ground to a row of cars in two seconds,
+// it went on up to 13 degrees between two keys at 7 and 5, and the cars were out of the picture.
+float AimCurve(const Span& v, const Leg& leg, float u) {
+  const Span& t = leg.t;
+  const float span = t.c - t.b, there = v.c - v.b;
+  float out_of_b = leg.straight_out ? there : (v.c - v.a) / (t.c - t.a) * span;
+  float into_c = leg.straight_in ? there : (v.d - v.b) / (t.d - t.b) * span;
+  if (leg.from_a && !leg.straight_out) out_of_b = Within(out_of_b, (v.b - v.a) / (t.b - t.a) * span, there);
+  if (leg.on_to_d && !leg.straight_in) into_c = Within(into_c, there, (v.d - v.c) / (t.d - t.c) * span);
   const float u2 = u * u, u3 = u2 * u;
   return (2.0f * u3 - 3.0f * u2 + 1.0f) * v.b + (u3 - 2.0f * u2 + u) * out_of_b + (-2.0f * u3 + 3.0f * u2) * v.c +
          (u3 - u2) * into_c;
@@ -145,6 +171,8 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   leg.t.d = flown_past_c ? std::max(d.time, leg.t.c + 1e-6f) : leg.t.c + span;
   leg.straight_out = b.ease == KeyEase::Linear;
   leg.straight_in = c.ease == KeyEase::Linear;
+  leg.from_a = flown_to_b;
+  leg.on_to_d = flown_past_c;
   const float through = std::max(0.0f, std::min(1.0f, (time - b.time) / span));
   const float u = Eased(through, RestsBeforeLeaving(b.ease), RestsOnArriving(c.ease));
 
@@ -154,13 +182,12 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   }
   // Angles: unwind the neighbours around the segment's start, so each turn is the short one.
   const float yaw_a = Beside(a.pose.yaw, b.pose.yaw), yaw_c = Beside(c.pose.yaw, b.pose.yaw);
-  out.yaw = Curve({yaw_a, b.pose.yaw, yaw_c, Beside(d.pose.yaw, yaw_c)}, leg, u);
+  out.yaw = AimCurve({yaw_a, b.pose.yaw, yaw_c, Beside(d.pose.yaw, yaw_c)}, leg, u);
   const float roll_a = Beside(a.pose.roll, b.pose.roll), roll_c = Beside(c.pose.roll, b.pose.roll);
-  out.roll = Curve({roll_a, b.pose.roll, roll_c, Beside(d.pose.roll, roll_c)}, leg, u);
-  out.pitch = Curve({a.pose.pitch, b.pose.pitch, c.pose.pitch, d.pose.pitch}, leg, u);
+  out.roll = AimCurve({roll_a, b.pose.roll, roll_c, Beside(d.pose.roll, roll_c)}, leg, u);
+  out.pitch = AimCurve({a.pose.pitch, b.pose.pitch, c.pose.pitch, d.pose.pitch}, leg, u);
   *pose = out;
-  // A curve through keys at the ends of the range swings past them: hold it inside.
-  *fov = std::max(kLongestLens, std::min(kWidestLens, Curve({a.fov, b.fov, c.fov, d.fov}, leg, u)));
+  *fov = std::max(kLongestLens, std::min(kWidestLens, AimCurve({a.fov, b.fov, c.fov, d.fov}, leg, u)));
   return true;
 }
 

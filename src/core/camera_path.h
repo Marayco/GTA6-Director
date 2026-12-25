@@ -5,7 +5,8 @@
 // A key sits at a time of its own (Set), or one segment after the last (Add). The path
 // passes through every key and keeps its speed through them (a Catmull-Rom curve, with the
 // speed at a key taken from the keys either side of it and the time between them), so a
-// flight has no kinks. Heading and roll turn the short way round between keys. Before the
+// flight has no kinks. Where it looks and its lens never go past a key: they slow down for one
+// they turn back at. Heading and roll turn the short way round between keys. Before the
 // first key and after the last the path holds its ends.
 //
 // A key's ease (core/key_ease.h) says how the camera comes to it and leaves it: at speed
