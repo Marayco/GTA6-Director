@@ -645,6 +645,20 @@ void ABlurredOutlineIsSoft(Card& card, const GradePipelines& pipelines, DepthBlu
   }
 }
 
+// An even bright wall, as a sky by day: out of focus it is as bright as it was.
+void AnEvenSkyStaysAsBright(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
+  for (const float own : {.8f, .84f, .9f, .96f}) {
+    CHECK(card.Show([=](float, float) { return Colour{own, own, own}; }));
+    for (DepthBlur* passes : {static_cast<DepthBlur*>(nullptr), &blur}) {
+      const std::vector<double> light = LightOf(card, pipelines, passes, 1, Around(kLightU, kLightV, 4), 1);
+      double off = 0;
+      for (const double one : light) off = std::max(off, std::fabs(std::sqrt(one) - own));
+      std::printf("an even wall of %.2f is off by %.4f at the most%s\n", own, off, passes ? " as it is watched" : "");
+      CHECK(off < .002);   // two steps of the picture's 10 bits
+    }
+  }
+}
+
 // A small light on the wall right beside the blurred post: its disc has no bright middle there either.
 void ADiscBesideAPostHasNoBrightMiddle(Card& card, const GradePipelines& pipelines) {
   constexpr float kU = .24f + 16.0f / kWide, kV = .75f;
@@ -730,6 +744,7 @@ int main() {
   ASmallLightsDiscIsEven(card, pipelines, blur);
   ADiscHasNoEdgeInIt(card, pipelines, blur);
   ABlurredOutlineIsSoft(card, pipelines, blur);
+  AnEvenSkyStaysAsBright(card, pipelines, blur);
   ADiscBesideAPostHasNoBrightMiddle(card, pipelines);
   TheLensFlaresFromLights(card, pipelines);
   TheLutIsTheSameOnTheCard(card, pipelines);

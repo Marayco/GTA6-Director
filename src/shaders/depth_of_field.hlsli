@@ -20,13 +20,16 @@ float disk(float2 uv) {
   return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
 }
 // How much more a bright place counts, and how much of light that is counted so already (c*c*shine(c), as the passes have
-// it) is that: the colour it came from is found by halving.
+// it) is that: the colour it came from is found by halving, and the rest of the way along the curve's slope: what
+// halving alone leaves makes an even bright sky up to a hundredth brighter out of focus than in focus.
 float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
 float shineIn(float3 light) {
   float most = max(light.r,max(light.g,light.b)), at = .75, much = 1;
   [branch] if (most > .5625) {
-    [unroll] for (float next = .125; next > .001; next *= .5) if ((at+next)*(at+next)*shine(at+next) < most) at += next;
+    [unroll] for (float next = .125; next > .003; next *= .5) if ((at+next)*(at+next)*shine(at+next) < most) at += next;
     much = shine(at);
+    float part = at*4 - 3;
+    much = shine(at + (most - at*at*much) / (at*(2*much + at*120*iris.x*part*(1-part))));
   }
   return much;
 }
