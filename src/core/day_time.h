@@ -16,6 +16,8 @@ namespace gta6d {
 float ClockHour(double hour);
 // "18:05".
 std::string HourText(double hour);
+// The second of the day the game's clock is set to for an hour, 0 to 86399: it counts whole ones.
+int ClockSecond(double hour);
 // How far two hours of the clock are apart, the short way round: 23:30 and 0:15 are three quarters of an hour.
 float HoursApart(float a, float b);
 
@@ -43,6 +45,28 @@ inline constexpr DayMoment kDayMoments[] = {
     {"Night", 23.0f, "23:00, dark, the city's lights on"},
 };
 inline constexpr int kDayMomentCount = static_cast<int>(sizeof(kDayMoments) / sizeof(kDayMoments[0]));
+
+// The game's clock at the hour of the film's keys: when it is to be set, and when a picture has to wait for the sky to be
+// that of a new hour. Once a tick while there are keys.
+class ClockOnKeys {
+ public:
+  struct Step {
+    bool set = false;         // the clock says another second than the keys
+    bool sky_comes = false;   // and it is one it was not set to before
+  };
+  void Forget() { set_to_ = -1; }
+  Step To(float hour, float clock) {
+    const int second = ClockSecond(hour);
+    Step step;
+    step.set = second != ClockSecond(clock);
+    step.sky_comes = step.set && second != set_to_;
+    set_to_ = second;
+    return step;
+  }
+
+ private:
+  int set_to_ = -1;
+};
 
 // When the world has to run a moment for the picture's exposure, which follows the hour only in the world's own time: not
 // for a picture's worth of a time-lapse, but once the hour is somewhere else than where the exposure last was.

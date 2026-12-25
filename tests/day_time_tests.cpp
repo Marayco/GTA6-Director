@@ -4,6 +4,7 @@
 
 #include "core/day_time.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -174,6 +175,60 @@ void KeysAreKeptInTheFile() {
   CHECK(FilmToText(GameFilm()).find("\"hour\"") == std::string::npos);
 }
 
+// The game's clock, which keeps whole seconds: what it is set to and what it says then.
+struct GameClock {
+  int second = 0;
+  void Set(float hour) { second = ClockSecond(hour); }
+  float Says() const {
+    return static_cast<float>(second / 3600) + static_cast<float>(second / 60 % 60) / 60.0f + static_cast<float>(second % 60) / 3600.0f;
+  }
+};
+
+void AClockCountsWholeSeconds() {
+  CHECK(ClockSecond(0) == 0 && ClockSecond(24) == 0 && ClockSecond(23.99999) == 0 && ClockSecond(18.5) == 66600);
+  CHECK(ClockSecond(-1) == 23 * 3600 && ClockSecond(25) == 3600 && ClockSecond(std::nan("")) == 0);
+  for (int second = 0; second < 24 * 3600; ++second) {
+    GameClock clock;
+    clock.second = second;
+    CHECK(ClockSecond(clock.Says()) == second);
+  }
+}
+
+// A video of a time-lapse: each picture waits for the sky of its hour, and none for ever.
+void EveryPictureOfATimeLapseComes() {
+  constexpr int kFrames = 2;
+  const std::vector<LookKey> keys = {Key(0, 17), Key(1000, 19)};
+  GameClock clock;
+  ClockOnKeys on_keys;
+  int longest = 0;
+  for (int frame = 0; frame <= 1000; ++frame) {
+    int comes = 0, ticks = 0;
+    do {
+      if (comes > 0) --comes;
+      const float hour = HourAt(keys, frame);
+      const ClockOnKeys::Step step = on_keys.To(hour, clock.Says());
+      if (step.set) clock.Set(hour);
+      if (step.sky_comes) comes = kFrames;
+      CHECK(clock.second == ClockSecond(hour));
+    } while (comes > 0 && ++ticks < 50);
+    longest = std::max(longest, ticks);
+  }
+  CHECK(longest == kFrames);
+  // A clock the game moves on by itself is set back, without a new wait each time.
+  int waits = 0;
+  for (int tick = 0; tick < 100; ++tick) {
+    clock.second += 5;
+    const ClockOnKeys::Step step = on_keys.To(12, clock.Says());
+    CHECK(step.set);
+    waits += step.sky_comes ? 1 : 0;
+    clock.Set(12);
+  }
+  CHECK(waits == 1);
+  on_keys.Forget();
+  clock.second += 5;
+  CHECK(on_keys.To(12, clock.Says()).sky_comes);
+}
+
 void TheWorldRunsWhenTheLightIsFarOff() {
   HourSettle settle;
   CHECK(settle.Step(12, false, false, HourSettle::kFar));     // the first hour of a standing world
@@ -203,6 +258,8 @@ int main() {
   ANightCutInTwoIsStillANight();
   TheHourHasItsUndo();
   KeysAreKeptInTheFile();
+  AClockCountsWholeSeconds();
+  EveryPictureOfATimeLapseComes();
   TheWorldRunsWhenTheLightIsFarOff();
   return test::Finish("day_time_tests");
 }

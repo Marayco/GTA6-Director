@@ -27,6 +27,13 @@ std::string HourText(double hour) {
   return text;
 }
 
+int ClockSecond(double hour) {
+  if (!std::isfinite(hour)) return 0;
+  constexpr int kSeconds = 24 * 3600;
+  const int second = static_cast<int>(std::lround(std::fmod(hour, kDay) * 3600.0)) % kSeconds;
+  return second < 0 ? second + kSeconds : second;
+}
+
 float HoursApart(float a, float b) {
   const float apart = std::fabs(ClockHour(a) - ClockHour(b));
   return std::min(apart, 24.0f - apart);

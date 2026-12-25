@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/day_time.h"
 #include "core/model_key.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
@@ -777,8 +778,7 @@ float ClockHours() {
 
 void SetClockHours(float hours) {
   if (!std::isfinite(hours)) return;
-  int seconds = static_cast<int>(std::lround(hours * 3600.0f)) % (24 * 3600);
-  if (seconds < 0) seconds += 24 * 3600;
+  const int seconds = ClockSecond(hours);
   Call(id::kSetClockTime, Args().I(seconds / 3600).I(seconds / 60 % 60).I(seconds % 60).B(false));
 }
 

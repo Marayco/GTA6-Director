@@ -626,6 +626,7 @@ PhoneBreathe g_phone_breathe;
 float g_hour_before = -1.0f;             // below 0 while no key has the clock
 float g_hour_of_film = -1.0f;            // FilmWorld::hour as last seen: an undo of the time of day changes it there
 HourSettle g_hour_settle;
+ClockOnKeys g_clock_on_keys;
 constexpr int kSkyComes = 2;             // frames after the clock is set until the sky and the sun's shadows are there
 int g_sky_comes = 0;                     // of those, still to come
 
@@ -4377,6 +4378,7 @@ bool KeepSky() {
     if (g_hour_before < 0) {
       g_hour_before = game::ClockHours();
       g_hour_settle.Step(g_hour_before, true, false, HourSettle::kFar);   // the light is that of the hour it has been
+      g_clock_on_keys.Forget();
     }
     g_hour_wish = -1.0f;
   } else if (g_hour_before >= 0) {
@@ -4394,10 +4396,11 @@ bool KeepSky() {
   }
   g_hour = game::ClockHours();
   if (by_keys) {
-    if (HoursApart(keyed, g_hour) > 0.4f / 3600.0f) {   // the clock counts seconds
+    const ClockOnKeys::Step step = g_clock_on_keys.To(keyed, g_hour);
+    if (step.sky_comes) g_sky_comes = kSkyComes;
+    if (step.set) {
       game::SetClockHours(keyed);
       g_hour = keyed;
-      g_sky_comes = kSkyComes;
     }
     // In a freeze of the shot that is played the world stands for good: its light follows once it is over.
     const bool waits = Scrubbing() || (FilmRuns() && !g_sky_settles);
