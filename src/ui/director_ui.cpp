@@ -346,6 +346,7 @@ void DirectorUi::BuildActions() {
   add("places-star", "Go to a place: star the one chosen, or take its star away", "World", ImGuiKey_None, 0, false,
       [this] { if (places_open_) TogglePlaceStar(places_index_); });
   add("places-back", "Go to a place: back", "World", ImGuiKey_None, 0, false, [this] { ClosePlaces(); });
+  add("hold-mission", "Hold the mission, or stop holding it", "World", ImGuiKey_None, 0, false, [this] { ToggleMissionHold(); });
   add("add-actor-here", "Add an actor in the middle of the picture", "Actor", ImGuiKey_None, 0, false,
       [this] { AddActorHere(0); });
   add("take-actor", "Add the level's person in the middle of the picture as an actor", "Actor", ImGuiKey_None, 0,
@@ -901,7 +902,12 @@ void DirectorUi::CameraMove(bool orbit, int subject) {
   const int fps = std::max(1, doc_->film().fps);
   const int first = shot.capture_in >= 0 ? shot.capture_in : doc_->playhead();
   const int last = shot.capture_out >= 0 ? shot.capture_out : std::min(shot.length-1, first + fps * (orbit ? 4 : 2));
-  if (last <= first) { Notify("Leave room for the move after the playhead."); return; }
+  // Without a range the move has what is left of the film: less than half a second of it is a jump, not a move.
+  const int least = shot.capture_out >= 0 ? 1 : std::max(1, fps / 2);
+  if (last - first < least) {
+    Notify("There is no room for the move here: put the playhead earlier, or make the film longer.", 2);
+    return;
+  }
   Item move;
   move.name = orbit ? "Orbit" : (subject < 0 ? "Dolly out" : "Dolly in");
   move.kind = ItemKind::Camera;
@@ -3906,8 +3912,6 @@ void DirectorUi::DrawPalette() {
       list->AddRectFilled(ImVec2(row_min.x + px(4), row_min.y + px(8)), ImVec2(row_min.x + px(7), row_max.y - px(8)), color::Accent(), px(1.5f));
     }
     const float text_y = y + std::round((row - fonts_.body->FontSize) * 0.5f);
-    list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(row_min.x + px(16), text_y),
-                  current ? color::kText : color::kTextDim, action.title.c_str());
     float right = row_max.x - px(10);
     const std::string shortcut = ShortcutText(action);
     if (!shortcut.empty()) {
@@ -3915,9 +3919,14 @@ void DirectorUi::DrawPalette() {
       KeyCap(list, ImVec2(right - cap, y + std::round((row - fonts_.caption->FontSize - px(5)) * 0.5f)), shortcut);
       right -= cap + px(12);
     }
+    right -= TextWidth(fonts_.caption, action.group);
     list->AddText(fonts_.caption, fonts_.caption->FontSize,
-                  ImVec2(right - TextWidth(fonts_.caption, action.group), y + std::round((row - fonts_.caption->FontSize) * 0.5f)),
+                  ImVec2(right, y + std::round((row - fonts_.caption->FontSize) * 0.5f)),
                   current ? color::kTextDim : color::kTextFaint, action.group.c_str());
+    // The title has what the group and the keys leave of the row.
+    const float text_x = row_min.x + px(16);
+    DrawTextFit(list, fonts_.body, ImVec2(text_x, text_y), right - px(12) - text_x, current ? color::kText : color::kTextDim,
+                action.title);
     y += row;
   }
   if (found.empty()) y += row;

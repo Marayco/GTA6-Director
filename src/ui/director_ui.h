@@ -1837,6 +1837,7 @@ class DirectorUi {
   void DrawSpeedRamp();
   void DrawClearLevel();
   void DrawMissionHold();
+  void ToggleMissionHold();
   void DrawNoticeSwitch();
   // The chip over the picture while a notice of the game's is up (notice_ui.cpp; boxes "notice:chip",
   // "notice:button", and "notice:switch" for the World page's); returns where the next chip under it goes.

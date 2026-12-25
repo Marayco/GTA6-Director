@@ -1733,16 +1733,24 @@ void DirectorUi::DrawMissionHold() {
                                    "no cutscene, objective or failure of it goes on while you direct. The game carries "
                                    "on in free play, at the place the mission starts from. To play the mission "
                                    "again, stop holding it and load your save";
-  if (TextButton("##mission-hold", label, min, max, tip)) {
-    Settings next = settings_;
-    next.hold_mission = !mission.wish;
-    ChangeSettings(next);
-    Notify(next.hold_mission ? "The mission is held: it ends, and the game does not start it again."
-                             : "The mission is no longer held: load your save to play it.",
-           1);
-  }
+  if (TextButton("##mission-hold", label, min, max, tip)) ToggleMissionHold();
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));
+}
+
+// The same from the search (Ctrl+K), where the button may be out of sight.
+void DirectorUi::ToggleMissionHold() {
+  const MissionNow mission = host_->MissionState();
+  if (!mission.can) {
+    Notify("There is no mission to hold here.", 2);
+    return;
+  }
+  Settings next = settings_;
+  next.hold_mission = !mission.wish;
+  ChangeSettings(next);
+  Notify(next.hold_mission ? "The mission is held: it ends, and the game does not start it again."
+                           : "The mission is no longer held: load your save to play it.",
+         1);
 }
 
 // An outfit has no name in the game, only its place among its model's: the list counts them (seen
