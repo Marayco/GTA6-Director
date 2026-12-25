@@ -244,7 +244,7 @@ Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const Body
   person.idle = 0;
   if (!RigOf(&person, ped, why)) return Fit::NotYet;
   if (person.place < 0 && g_played.load() >= static_cast<int>(kMostPlayed)) {
-    *why = "as many others move as recorded as can at once";
+    *why = std::to_string(kMostPlayed) + " others move as recorded already, and more cannot at once";
     return Fit::No;
   }
   if (Match(&person, file, track)) return Fit::Yes;
