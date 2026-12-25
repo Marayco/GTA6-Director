@@ -108,10 +108,24 @@ int main() {
   CHECK(RenderedFor(1280, 720, 1920, 1080) && RenderedFor(2560, 1440, 3840, 2160) && RenderedFor(1712, 960, 2560, 1440) && RenderedFor(1707, 960, 2560, 1440));
   CHECK(RenderedFor(1488, 848, 2560, 1440) && RenderedFor(1280, 720, 2560, 1440) && RenderedFor(864, 480, 2560, 1440) && RenderedFor(2560, 1440, 2560, 1440));
   CHECK(!RenderedFor(1024, 1024, 2560, 1440) && !RenderedFor(1720, 720, 2560, 1440) && !RenderedFor(2048, 1024, 2560, 1440) && !RenderedFor(3840, 2160, 2560, 1440) && !RenderedFor(0, 0, 2560, 1440));
-  // One frame has the pattern of looks as it is. Those of one picture share the disc, each as far from the next, and none twice.
+  // One frame has the pattern of looks as it is.
   CHECK(LookPatternOf(0, 1).turn == 0 && LookPatternOf(5, 1).inside == .5f && LookPatternOf(3, 0).turn == 0);
-  for (int i = 0; i < 8; ++i) CHECK(Near(LookPatternOf(i, 8).turn, i * 0.7853982f) && Near(LookPatternOf(i, 8).inside, (i + .5f) / 8));
+  for (int i = 0; i < 8; ++i) CHECK(Near(LookPatternOf(i, 8).inside, (i + .5f) / 8));
   CHECK(LookPatternOf(9, 8).turn == LookPatternOf(1, 8).turn && LookPatternOf(-1, 8).inside == LookPatternOf(7, 8).inside);
+  // The looks of all the frames of a picture are one spiral: after the last frame comes the first one's next look. And nowhere
+  // on a disc but near its middle do two of them lie close. A look `next` places on along it is `next` / `n` of a look's share
+  // farther out and `off` of a circle round; squared, and in the room that each has, 1 would be a square's corners.
+  for (int n = 2; n <= 64; ++n) {
+    const double step = LookPatternOf(1, n).turn / 6.283185307, all = 4 * 3.14159265 * 256 * n;
+    CHECK(std::fabs(std::remainder(n * step - 0.3819660113, 1.0)) < 1e-4);
+    double least = 1;
+    for (int next = 1; next < 1.2 * std::sqrt(all); ++next) {
+      const double off = std::fabs(std::remainder(next * step, 1.0)), at = std::clamp(next / std::max(off, 1e-9), all * .1, all);
+      least = std::min(least, next * next / at + at * off * off);
+    }
+    if (!(least > .37)) std::printf("%d frames: %.2f\n", n, least);
+    CHECK(least > .37);
+  }
   // An export is made pixel by pixel wherever its frames have the looks for it: a video of 8 always.
   CHECK(!TooFewLooks(256, 12) && TooFewLooks(256, 24) && !TooFewLooks(2 * 256, 24) && !TooFewLooks(8 * 256, 58) && TooFewLooks(4 * 256, 58));
   // The amounts the page and the film use, as apertures.

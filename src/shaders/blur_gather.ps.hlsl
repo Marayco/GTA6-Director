@@ -14,7 +14,7 @@ Layers main(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
   float center = here.a, span = abs(center);
   float2 unit = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0) * size;   // a pixel at 1080p, in this pass's
   [unroll] for (int j=0; j<16; ++j) {
-    float a = j * 2.39996323 + axis.w;
+    float a = j * 2.39996323 + 6.2831853*(iris.z-.5);
     float reach = lens.x * sqrt((j+.5)/16.);
     float over = -t4.Load(int3(clamp(int2(pos.xy + float2(cos(a),sin(a))*unit*reach), 0, int2(size)-1), 0)).a;
     if (over > reach) span = max(span, over);

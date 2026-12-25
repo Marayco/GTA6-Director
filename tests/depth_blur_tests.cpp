@@ -571,14 +571,14 @@ auto SmallLight(float radius, float at_u = kLightU, float at_v = kLightV) {
 
 void ASmallLightsDiscIsEven(Card& card, const GradePipelines& pipelines, DepthBlur& blur) {
   CHECK(card.Show(SmallLight(.002f)));
-  // Pixel by pixel, the more frames the evener; the passes in the one frame that is watched.
+  // Pixel by pixel, the more frames the evener, at every number of them; the passes in the one frame that is watched.
   DiscSeen last;
   double most = 0, least = 1e9;
-  for (const int frames : {1, 8, 32}) {
+  for (const int frames : {1, 8, 17, 21, 34}) {
     const DiscSeen seen = DiscOfLight(card, pipelines, nullptr, frames);
     std::printf("a small light's disc of %d frames is uneven by %.3f, its middle %.2f of the rest, its light %.0f\n", frames, seen.uneven, seen.middle, seen.light);
     CHECK(frames == 1 || (seen.uneven < last.uneven && seen.middle < 1.25));
-    CHECK(seen.uneven < (frames == 1 ? 1.2 : frames == 8 ? .4 : .08));
+    CHECK(seen.uneven < (frames == 1 ? 1.2 : frames == 8 ? .2 : .08));
     most = std::max(most, seen.light);
     least = std::min(least, seen.light);
     last = seen;

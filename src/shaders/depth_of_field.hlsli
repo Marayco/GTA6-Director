@@ -48,9 +48,9 @@ float3 depthBlur(float2 uv, float3 original) {
   float center = disk(uv);
   float span = abs(center);
   float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
-  // Look for foreground discs covering this pixel even when its own surface is sharp.
+  // Look for foreground discs covering this pixel even when its own surface is sharp, each frame as far round as the next.
   [unroll] for (int j=0; j<16; ++j) {
-    float a = j * 2.39996323 + axis.w;
+    float a = j * 2.39996323 + 6.2831853*(iris.z-.5);
     float reach = lens.x * sqrt((j+.5)/16.);
     float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
     if (front > reach) span = max(span, front);

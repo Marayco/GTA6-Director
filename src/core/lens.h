@@ -73,16 +73,22 @@ inline BokehLens BokehOf(float most, float blur, float focus, const LensView& sh
 }
 
 // Where a pixel looks around itself for the light spread over it: a spiral, turned by `turn` and moved out by `inside` of
-// one look's share of the disc. One frame alone has the spiral as it is. The frames averaged into one picture have to
-// share the disc evenly between them: turned by any other angle they fell on the same places again and again, and a small
-// light's disc showed rings of dots however many frames were taken.
+// one look's share of the disc. One frame alone has the spiral as it is, each look the golden angle on from the last. The
+// looks of the frames averaged into one picture are one finer spiral together: from frame to frame it turns by a share of
+// the golden angle and of some whole circles, as many of those as keep the looks farthest from each other (kLookCircles, by
+// trying them all). Turned by an even share of one circle, the frames of 17, 21 or 34 lay in line, and a small light's disc
+// was a pinwheel.
 struct LookPattern {
   float turn = 0, inside = 0.5f;
 };
+inline constexpr unsigned char kLookCircles[64] = {
+    0,  1,  0,  2, 1,  5, 2,  2,  4,  1,  6,  11, 2,  1, 14, 1, 2,  8, 13, 4,  7,  18, 16, 12, 7,  8,  14, 25, 4,  13, 4,  11,
+    21, 27, 18, 4, 28, 7, 29, 30, 23, 11, 35, 5,  15, 6, 30, 1, 33, 7, 10, 18, 12, 39, 6,  55, 33, 34, 44, 49, 42, 51, 11, 41};
 inline LookPattern LookPatternOf(int sample, int samples) {
   if (samples < 2) return LookPattern();
-  const float share = static_cast<float>(((sample % samples) + samples) % samples) / static_cast<float>(samples);
-  return {share * 6.283185307f, share + 0.5f / static_cast<float>(samples)};
+  const int frame = ((sample % samples) + samples) % samples;
+  const double circles = frame * (0.3819660113 + kLookCircles[std::min(samples, 64) - 1]) / samples;
+  return {static_cast<float>((circles - std::floor(circles)) * 6.283185307), (static_cast<float>(frame) + 0.5f) / static_cast<float>(samples)};
 }
 
 // Whether so many looks in all are too few to show a disc of the radius `most` pixel by pixel: fewer than one for each six
