@@ -8310,6 +8310,12 @@ void OverlaysLater() {
   FilmLock lock(g_mutex);
   g_overlays_missing = why;
 }
+// The film is gone through once more for its video's layers (plugin/video_layers.inl): nothing is laid over them, but the
+// phone's viewfinder is left out of the game's frames as it was the first time.
+void OverlaysNotAgain() {
+  FilmLock lock(g_mutex);
+  if (FilmHasOverlays() && g_overlays_missing.empty()) g_overlays_later.store(true);
+}
 void NoOverlaysLater() {
   if (g_overlays_later.exchange(false)) overlay::LayOverDone();
 }
@@ -11496,7 +11502,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_grade_raw.store(true, std::memory_order_release);
     log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
   }
-  if (sampled && error.empty() && !cancelled) OverlaysLater();
+  if (sampled && error.empty() && !cancelled) {
+    if (again) OverlaysNotAgain();
+    else OverlaysLater();
+  }
   // By exact steps: the film and its world go on to a moment, the camera with them, and stand there. Asked for and waited
   // for apart, so the next picture is on its way while this one is written.
   const bool by_steps = g_video_steps.load() && game_clock::Read() && game::SmallestStepNow() > 0;
