@@ -262,6 +262,10 @@ void ExportSize(uint32_t width, uint32_t height, int height_wanted, bool even, u
   *out_height = h;
 }
 
+bool FitsH264(uint32_t width, uint32_t height) {
+  return static_cast<uint64_t>((width + 15) / 16) * ((height + 15) / 16) <= 36864;
+}
+
 ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& source) {
   ExportPlan plan;
   // Keep shared export preferences unchanged when switching cameras.
@@ -333,6 +337,10 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
     }
     plan.width = static_cast<uint32_t>(settings.width);
     plan.height = static_cast<uint32_t>(settings.height);
+  }
+  if (settings.format == ExportFormat::Mp4 && !FitsH264(plan.width, plan.height)) {
+    plan.problem = "An MP4 has room for about 9.4 megapixels, as 4096 x 2304. Choose a smaller size, or PNG.";
+    return plan;
   }
   const double settle = std::clamp(settings.settle_ms, kExportSettleLeast, kExportSettleMost) / 1000.0;
   // Each frame waits for its settling and for the game to draw it a few times; drawn larger, the

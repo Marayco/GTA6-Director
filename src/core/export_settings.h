@@ -103,6 +103,9 @@ inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter
 // A preset sets the file, its quality, how long each frame settles and the interface; the stretch,
 // the rate and the size stay the person's.
 void ApplyPreset(ExportPreset preset, ExportSettings* settings);
+// Whether H.264 has room for a picture of this size: 36,864 blocks of 16 x 16 (level 5.2), as 4096 x 2304 or 5120 x 1440.
+// Windows' encoders refuse more.
+bool FitsH264(uint32_t width, uint32_t height);
 // The preset these settings are, or false when they are one's own.
 bool PresetOf(const ExportSettings& settings, ExportPreset* out);
 

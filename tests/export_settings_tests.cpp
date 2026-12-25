@@ -44,6 +44,28 @@ void TheDefaultIsTheCamerasPath() {
   CHECK(Has(summary, "1920 x 1030") && Has(summary, "60 fps") && Has(summary, "241 frames") && Has(summary, "to make"));
 }
 
+// Windows' H.264 encoders take 36,864 blocks of 16 x 16 at most; more is said before the film is played for its sound.
+void AnMp4HasRoomForSoMuch() {
+  const auto plan = [](int width, int height, ExportFormat format) {
+    ExportSettings settings;
+    settings.width = width;
+    settings.height = height;
+    settings.format = format;
+    return PlanExport(settings, Source());
+  };
+  CHECK(plan(3840, 2160, ExportFormat::Mp4).ok);
+  CHECK(plan(4096, 2304, ExportFormat::Mp4).ok);
+  CHECK(plan(5120, 1440, ExportFormat::Mp4).ok);
+  const ExportPlan large = plan(7680, 4320, ExportFormat::Mp4);
+  CHECK(!large.ok && Has(large.problem, "4096 x 2304"));
+  CHECK(!plan(5120, 2160, ExportFormat::Mp4).ok);
+  CHECK(plan(7680, 4320, ExportFormat::PngSequence).ok);
+  ExportSource wide = Source();
+  wide.picture_width = 5120;
+  wide.picture_height = 2880;
+  CHECK(!PlanExport(ExportSettings{}, wide).ok);
+}
+
 void TheStretchIsChosen() {
   ExportSettings whole;
   whole.range = ExportRange::WholeFilm;
@@ -586,6 +608,7 @@ int main() {
   TheBandOnTheTimeline();
   TheDefaultIsTheCamerasPath();
   TheStretchIsChosen();
+  AnMp4HasRoomForSoMuch();
   TheRateAndTheSpeed();
   TheSize();
   PresetsSetTheFileAndTheCare();
