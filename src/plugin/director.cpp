@@ -12025,6 +12025,11 @@ void FlightStarted() {
   // The camera starts where it is, not where the film was left: so it is not looking through the film's camera,
   // whatever it did before. Left on, the editor said Camera 1 and showed (and took stills of) another view.
   if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
+  // The game's clock ran while the camera was off: a film whose clock stands has its hour again.
+  if (const FilmWorld& world = g_doc->film().world; world.clock_runs == 0) {
+    g_clock_runs = false;
+    if (world.hour >= 0) g_hour_wish = world.hour;
+  }
   Apply(false);
 }
 
@@ -12041,7 +12046,9 @@ void GiveTheGameBack(bool for_a_recording) {
   // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
   if (!for_a_recording) LetThePoliceBack();
   g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
-  // The game's clock runs again; the time of day and the weather stay as they were set.
+  // The game's clock runs again; the time of day and the weather stay as they were set. Not for a recording: the light
+  // of a scene whose clock stands would move on while it is acted out.
+  if (for_a_recording) return;
   if (g_clock_stopped) game::StopClock(false);
   g_clock_stopped = false;
   g_clock_runs = true;
