@@ -22,6 +22,7 @@ enum PadButton : uint16_t {
   kPadA = 0x1000,
   kPadB = 0x2000,
   kPadX = 0x4000,
+  kPadY = 0x8000,
 };
 
 // The controller as it is read: the sticks from -1 to 1, right and up being more, the triggers from 0 to 1.
@@ -82,7 +83,7 @@ struct PadFlight {
 PadFlight FlightOf(const PadState& pad, const PadSettings& settings);
 
 // What a press of a button does, once.
-enum class PadPress : uint8_t { Faster, Slower, Level, KeyHere, PlayPause, Undo };
+enum class PadPress : uint8_t { Faster, Slower, Level, KeyHere, PlayPause, Undo, LightOrCamera };
 
 // The presses since the last look at the buttons. The buttons that change the speed go on while they are held.
 class PadPresses {

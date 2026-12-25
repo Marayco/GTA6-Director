@@ -174,7 +174,9 @@ void DirectorUi::AddOwnLight(LightPreset preset) {
   page_ = Page::Light;
   panels_.right = true;
   lights_open_ = true;
-  Notify(name + " added: a " + LightPresetOf(preset)->name + ". Drag it in the picture to move it.", 1);
+  Notify(name + " added: a " + LightPresetOf(preset)->name + ".", 1);
+  // As in the photo mode, a new light is what the controls move first.
+  if (flown_light_ == 0 && LightFlightRefused().empty()) SwitchLightOrCamera();
 }
 
 void DirectorUi::KeyShownLight(bool on) {
@@ -444,7 +446,9 @@ void DirectorUi::DrawLightPage() {
       }
     }
   } else {
+    DrawLightControls(item);   // light_flight_ui.cpp, and the buttons under the rows
     DrawLightRows(item);    // light_preset_ui.cpp: as the game's photo mode has them
+    DrawLightButtons(item);
     DrawLightShape(item);   // light_shape_ui.cpp: what there is beside those
     // A slider's drag is one step of undo: it ends when the button is let go.
     if (light_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -798,6 +802,7 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
       under_at = centre;
     }
   }
+  DrawLightFlightChip(list);   // light_flight_ui.cpp
   if (light_drag_ != 0) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     return true;

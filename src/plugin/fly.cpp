@@ -23,6 +23,7 @@
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
 #include "plugin/keys.h"
+#include "plugin/light_hands.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -600,6 +601,8 @@ void Step(Session* session, float seconds) {
   // that is placed: what its sticks ask for is then left alone, as the mouse's is.
   PadFlight pad;
   if (PadState now; gamepad::Read(front, &now)) pad = FlightOf(now, session->flight.pad);
+  // While the editor moves a light with them, nothing of all this steers the camera.
+  const bool light = light_hands::Step(&input, &pad, &wheel, seconds, session->pose, session->fov, g_speed.load(), session->flight);
   if (on_path) pad = {};
   g_by_pad.store(!pad.idle(), std::memory_order_release);
   if (!pad.idle()) {
@@ -611,7 +614,7 @@ void Step(Session* session, float seconds) {
     if (pad.fast && input.speed_scale == 1.0f) input.speed_scale = kPadFast;
     wheel += pad.zoom * kPadZoom * std::clamp(seconds, 0.0f, 0.1f);
   }
-  if (g_pad_level.exchange(false)) input.level = true;
+  if (g_pad_level.exchange(false) && !light) input.level = true;
   const int pad_steps = g_pad_steps.exchange(0);
   // Minus and plus change the speed whenever the flight is in front, over the editor too, as in MGSV
   // Director, but not while a field of the editor takes the keys. The editor says the new speed
@@ -1076,7 +1079,7 @@ State Get() {
   state.flying = g_flying.load();
   state.speed = g_speed.load();
   state.held = g_hold.load();
-  state.steering = g_steering.load();
+  state.steering = g_steering.load() && !light_hands::On();   // a light has the hands: the camera stands still
   state.by_pad = g_by_pad.load();
   uint32_t buttons = 0;
   for (int i = 0; i < 3; ++i) {

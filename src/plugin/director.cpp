@@ -128,6 +128,7 @@
 #include "plugin/interface_layer.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
+#include "plugin/light_hands.h"
 #include "plugin/looks.h"
 #include "plugin/mod_shop.h"
 #include "plugin/scene_props.h"
@@ -4130,6 +4131,9 @@ class GtaHost : public ui::Host {
     return switched_off::Is(SwitchedPart::Overlays) ? "they are switched off in switched-off.txt" : overlay::OverlaysProblem();
   }
   std::string OwnFolder() const override { return ui::HomeFolder(); }
+  bool CanFlyLight() const override { return light_hands::Allowed() && fly::Get().flying; }
+  LightMove FlyLight() override { return light_hands::Take(); }
+  void LetLight() override { light_hands::Let(); }
   ui::LutNow Lut() const override {
     const film_lut::State now = film_lut::Get();
     return {now.reading, now.problem, now.title, now.size};

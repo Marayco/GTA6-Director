@@ -1566,6 +1566,57 @@ def test_the_photo_modes_rows() -> None:
     check("Mode is there where the game can do it", named(mode, "light:outer")[1] < named(mode, "light:mode")[1] < named(mode, "light:reach")[1])
 
 
+def test_a_light_flown() -> None:
+    # The camera's controls move the shown light while the switch is on Light. The lab flies it with the right button held.
+    size, state = "1920x1080", "lighting-placing"
+    one = lambda result: (lights(result) or [{}])[0]
+    flown = lambda result: named(result, "light:flying")[2] > 0
+    run = lambda script, where=state: lab(script, state=where, size=size)
+    start = run("wait")
+    at, undo = one(start).get("at", [0, 0, 0]), start.get("undo")
+    check("the picture and the page say so", flown(start) and named(start, "light:controls")[3] < named(start, "light:preset")[1])
+    fly = "move 700,650; rdown; key w; wait; wait; key w up; rup; wait"
+    moved = run(fly)
+    there = one(moved).get("at", at)
+    check("forward takes it away from the camera", there[2] < at[2] - 0.4 and abs(there[0] - at[0]) < 0.02 and one(moved).get("turn") == one(start).get("turn"))
+    turned = run(f"{fly}; rdown; move 740,650; wait; key d; wait; key d up; rup; wait")
+    check("the mouse turns it", abs(one(turned).get("turn", 0) - one(start).get("turn", 0)) > 3 and turned.get("undo") == "Move light")
+    back = run(f"{fly}; rdown; move 740,650; wait; key d; wait; key d up; rup; wait; run undo; wait")
+    check("a flight is one step of undo", one(back) == one(start) and back.get("undo") == undo)
+    for name, step in (("its key", "key x; key x up"), ("Esc", "esc; esc up"), ("the switch", f"move {along(named(start, 'light:controls'), 0.75)}; down; up"),
+                       ("another page", "run page-camera; wait; run page-light"), ("playing", "run play; wait; run play"),
+                       ("a new film", f"run new-film; wait; wait; move {middle_of(named(run('run new-film; wait; wait'), 'unsaved:drop'))}; down; up")):
+        check(f"{name} gives the camera its controls back", not flown(run(f"wait; {step}; wait; wait")))
+    left = run(f"key x; key x up; {fly}")
+    check("the light stays from there on", one(left).get("at") == at)
+    gone = run("run remove-light; wait; wait")
+    check("a light taken away is flown no more", lights(gone) == [] and not flown(gone))
+    check("and no other one in its place", not flown(run("run light-camera; wait; run remove-light; wait; wait", "lighting-six")))
+    again = run(f"key x; key x up; wait; {fly}", "lighting-stage")
+    check("its key is the way there too", flown(again) and one(again).get("at", at)[2] < at[2] - 0.4)
+    held = run("run page-camera; wait; key x; key x up; wait", "lighting-stage")
+    check("on another page it does nothing", not flown(held) and held.get("undo") == undo)
+    before = run("wait", "lighting-six")
+    x, y = centre(named(before, f"light-marker:{lights(before)[0].get('id')}"))
+    six = run(f"run light-camera; wait; move {x:.0f},{y:.0f}; down; up; wait; {fly}", "lighting-six")
+    first, last = lights(six)[0], lights(six)[-1]
+    check("another light chosen is the one that moves", flown(six) and first.get("at") != lights(before)[0].get("at") and last.get("at") == lights(before)[-1].get("at"))
+    empty = run("wait", "lighting-empty")
+    opening = f"move {middle_of(named(empty, 'lights:add'))}; down; up; wait; wait"
+    listed = run(opening, "lighting-empty")
+    added = run(f"{opening}; move {middle_of(named(listed, 'light-preset:ring'))}; down; up; wait; wait", "lighting-empty")
+    check("a new light is moved first, as in the photo mode", one(added).get("preset") == "ring" and flown(added) and added.get("undo") == "Add light")
+    snapped = run(f"move {middle_of(named(start, 'light:snap'))}; down; up; wait")
+    check("Snap to camera puts it there, looking the same way", all(abs(a - b) < 0.01 for a, b in zip(one(snapped).get("at", at), [-963.0, 200.9, 177.0]))
+          and abs(one(snapped).get("turn", 9)) < 0.01 and snapped.get("undo") == "Snap light to camera")
+    changed = f"move {along(named(start, 'light:bright'), 0.8)}; down; up; wait; move {along(named(start, 'light:hue'), 0.5)}; down; up; wait"
+    restored = run(f"{changed}; move {middle_of(named(start, 'light:restore'))}; down; up; wait")
+    check("Restore default is the preset as it begins, where the light stands", one(run(changed)).get("bright", 0) > 0.7 and one(restored) == one(start)
+          and restored.get("undo") == "Restore default")
+    old = run("wait", "lighting-old")
+    check("a light without a preset has no default", named(old, "light:snap")[2] > 0 and named(old, "light:restore")[2] == 0)
+
+
 def test_lights_with_a_shape() -> None:
     # "lights-spot": Light 2, a spot, goes with Actor 1 and turns with him. "lights-city": the same light, a point, and nobody
     # to go with.
@@ -1606,8 +1657,8 @@ def test_lights_with_a_shape() -> None:
                 state="lights-spot", size=size)
     kept = centre(named(alone, f"light-marker:{light.get('id')}"))
     check("left alone it stays where it is", two(alone).get("follow") == 0 and screen_apart(kept, (cx, cy)) < 2)
-    camera = lab(f"move {middle_of(named(start, 'light:as-camera'))}; down; up; wait", state="lights-spot", size=size)
-    check("Put at the camera is one step", two(camera).get("follow") == light.get("follow") and camera.get("undo") == "Put light at the camera"
+    camera = lab(f"move {middle_of(named(start, 'light:snap'))}; down; up; wait", state="lights-spot", size=size)
+    check("Snap to camera is one step", two(camera).get("follow") == light.get("follow") and camera.get("undo") == "Snap light to camera"
           and all(abs(a - b) < 0.01 for a, b in zip(two(camera).get("at", [0, 0, 0]), [-963.0, 200.9, 177.0])))
     aimed = lab("wait", state="lights-softbox", size=size)
     check("a softbox that shines at him has no turn and tilt of its own", two(aimed).get("shape") == 2 and named(aimed, "light:Turn")[2] == 0
@@ -4800,7 +4851,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

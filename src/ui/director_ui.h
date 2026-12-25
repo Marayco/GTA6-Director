@@ -48,6 +48,7 @@
 #include "core/pose_track.h"
 #include "core/key_picks.h"
 #include "core/keymap.h"
+#include "core/light_flight.h"
 #include "core/light_place.h"
 #include "core/mark_ground.h"
 #include "core/own_light.h"
@@ -810,6 +811,11 @@ class Host {
   virtual std::vector<LightInfo> LevelLights(float metres, size_t most) const { return {}; }
   virtual FilmLightNow FilmLight(int item) const { return {}; }
   virtual StudioLightsNow StudioLights() const { return {}; }
+  // A light moved with the controls that fly the camera, which then stands still (core/light_flight.h). FlyLight takes them
+  // for the light, asked for in every frame, and says what they moved since the last one; LetLight gives them back.
+  virtual bool CanFlyLight() const { return false; }
+  virtual LightMove FlyLight() { return {}; }
+  virtual void LetLight() {}
   virtual LutNow Lut() const { return {}; }
   // Why the film's overlays do not show (core/overlays.h); empty while they do, or would.
   virtual std::string OverlayProblem() const { return {}; }
@@ -1958,6 +1964,22 @@ class DirectorUi {
   void StoreLight(const Item& item, LightValue which, const Item& to, const char* gesture);
   void LightKeyMark(const Item& item, LightValue which, const std::string& box);
   void DrawCameraLightSection();   // lights_ui.cpp: the light that moves with the lens
+  // light_flight_ui.cpp: the shown light flown with the camera's controls, and back: at its key, by the page's switch, and
+  // whenever it cannot be any more (gone, another page, a film opened or playing, an export).
+  void LightActions(const std::function<void(const char*, const char*, const char*, std::function<void()>)>& add);
+  const Item* OwnLightShown() const;
+  std::string LightFlightRefused() const;   // why not now; empty: it can be
+  void SwitchLightOrCamera();
+  void EndLightFlight();
+  void KeepLightFlight();
+  std::string LightFlightHint() const;
+  void DrawLightFlightChip(ImDrawList* list);
+  void DrawLightControls(const Item& item);
+  void SnapLightToCamera();
+  void RestoreLight();
+  void DrawLightButtons(const Item& item);
+  int flown_light_ = 0;
+  uint64_t flown_film_ = 0;
   // The film's own lights in the picture while the Light page shows: a click on a marker shows that
   // light, a drag moves it, as far in front of the camera as it was (core/own_light.h DragLight).
   bool OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);

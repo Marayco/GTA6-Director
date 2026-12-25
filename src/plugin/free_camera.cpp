@@ -219,6 +219,10 @@ void Press(PadPress press) {
       done = director::UndoHere(&what, &error);
       if (done) Say("undone: " + what);
       break;
+    case PadPress::LightOrCamera:   // the editor's own action, as its key runs it
+      if (!overlay::Get().visible) return;
+      done = director::RunAction("light-camera", &error);
+      break;
   }
   g_presses.fetch_add(1);
   if (!done) Say("not done: " + error);

@@ -613,6 +613,9 @@ void DirectorUi::BuildActions() {
       StartPickingLight();
     }
   });
+  LightActions([&add](const char* id, const char* title, const char* group, std::function<void()> run) {
+    add(id, title, group, ImGuiKey_None, 0, false, std::move(run));   // light_flight_ui.cpp
+  });
   add("light-on", "Key the light on at the playhead", "Light", ImGuiKey_None, 0, false, [this] { KeyShownLight(true); });
   add("light-off", "Key the light off at the playhead", "Light", ImGuiKey_None, 0, false, [this] { KeyShownLight(false); });
   add("remove-light", "Remove this light", "Light", ImGuiKey_None, 0, false, [this] {
@@ -2279,6 +2282,8 @@ void DirectorUi::HandleShortcuts() {
       EndPropFollowing(false);
     } else if (picking_light_) {
       EndPickingLight();   // lights_ui.cpp
+    } else if (flown_light_ != 0) {
+      EndLightFlight();   // light_flight_ui.cpp
     } else if (following_) {
       EndFollowing(false);
     } else if (drive_vehicle_ != 0) {
@@ -2696,6 +2701,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   SetAccent(settings_.accent);
   Advance(input.dt);
   HandleShortcuts();
+  KeepLightFlight();   // light_flight_ui.cpp
   // After the shortcuts, which rest while a key is awaited: the key read here is not also run.
   ReadCapturedKey();
   FollowOnlyPicture();
@@ -3810,6 +3816,8 @@ void DirectorUi::DrawStatus() {
     hint = "Placing prop. Click in the picture where it is to stand (Esc cancels).";
   } else if (picking_light_) {
     hint = "Picking a light. Click a light dot in the picture to add it (Esc cancels).";
+  } else if (flown_light_ != 0) {
+    hint = LightFlightHint();
   } else if (walk_actor_ != 0) {
     hint = "Drawing walk path. Click the ground for each waypoint (Enter or Esc finishes).";
   } else if (drive_vehicle_ != 0) {

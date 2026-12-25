@@ -189,7 +189,7 @@ def test_with_something_in_hand() -> None:
 def test_the_flight_page() -> None:
     page = run("wait; wait", "settings-flight-pad")
     check("the page shows the controller's rows", named(page, "settings:pad-rows")[2] > 0)
-    check("as F1 does", len(page.get("sheet", {}).get("Controller", [])) == 11)
+    check("as F1 does", len(page.get("sheet", {}).get("Controller", [])) == 12)
     without = run("wait; wait", "settings-flight")
     check("F1 has none without a controller", "Controller" not in without.get("sheet", {}))
     for box, value in (("gentle", "gentle"), ("invert-mouse", "invert_mouse"), ("pad", "pad"), ("pad-invert", "invert_look")):

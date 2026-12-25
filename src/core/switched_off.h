@@ -22,11 +22,12 @@ enum class SwitchedPart {
   ScenePictures,  // the small pictures in the list of saved scenes (plugin/overlay.h SetStillSheet)
   Overlays,       // the film's overlays laid over the picture (plugin/overlay_pass.h)
   MarksDepth,     // the marks on the ground hidden by what stands in front of them (plugin/marks_pass.h)
+  LightFlight,    // a light moved with the camera's controls while the camera stands still (plugin/light_hands.h)
 };
-inline constexpr size_t kSwitchedParts = 9;
+inline constexpr size_t kSwitchedParts = 10;
 
 // As the file names it: "hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold", "scene-pictures",
-// "overlays", "marks-depth".
+// "overlays", "marks-depth", "light-flight".
 const char* SwitchedPartName(SwitchedPart part);
 
 struct SwitchedOff {

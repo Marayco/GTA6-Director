@@ -770,6 +770,23 @@ class LabHost : public ui::Host {
   std::string studio_why_;
   ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, light_modes_, studio_why_}; }
   bool light_modes_ = false;   // "lighting-mode": they can shine on people alone
+  // A light flown: while the right button is held, W, A, S, D, E and Q and the wheel move it and the pointer turns it.
+  bool CanFlyLight() const override { return city_lights_; }
+  LightMove FlyLight() override {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) return {};
+    const auto held = [](ImGuiKey more, ImGuiKey less) { return (ImGui::IsKeyDown(more) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(less) ? 1.0f : 0.0f); };
+    FlyInput input;
+    input.forward = held(ImGuiKey_W, ImGuiKey_S);
+    input.right = held(ImGuiKey_D, ImGuiKey_A);
+    input.up = held(ImGuiKey_E, ImGuiKey_Q);
+    input.turn = io.MouseDelta.x;
+    input.look_up = -io.MouseDelta.y;
+    FlyPose camera;
+    camera.yaw = view_.yaw;
+    camera.pitch = view_.pitch;
+    return LightMoveOf(input, {}, false, io.MouseWheel, io.DeltaTime, camera, FlyTuning{});
+  }
   const Item* FilmLightItem(const LabLight& light) const {
     if (!film_) return nullptr;
     for (const Item& item : film_->shot().items) {
@@ -2919,7 +2936,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // page shown. "lighting-page": a stage light in a colour of its own. "lighting-six": six lights, the sixth shown.
   // "lighting-old": a spot and a point light as films had them before the presets. "lighting-behind", "lighting-near" and
   // "lighting-close": a stage light behind the camera, half a metre and a metre in front of it. "lighting-mode": a game whose
-  // lights can shine on people alone. "lighting-empty": the actor and no light.
+  // lights can shine on people alone. "lighting-empty": the actor and no light. "lighting-placing": a stage light the camera's
+  // controls move.
   if (state.rfind("lighting-", 0) == 0) {
     const std::string kind = state.substr(9);
     const int selected = doc->selected_id();
@@ -2987,6 +3005,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->SetPlayhead(200);
     editor->RunAction("page-light");
     editor->ShowLight(shown);
+    if (kind == "placing") editor->RunAction("light-camera");
   }
   // "vehicles": a tank and a helicopter of the stand-in's in the film, the Vehicle page on the tank.
   // "vehicles-apart": the same with the helicopter farther off, the stand-in making soldiers and having
@@ -3933,6 +3952,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        lighting-page lighting-stage lighting-reflector lighting-flash lighting-ring lighting-softbox lighting-bulb\n"
                  "        lighting-six lighting-old lighting-behind lighting-near lighting-close lighting-mode lighting-empty\n"
+                 "        lighting-placing\n"
                  "        browser-shelf browser-poses\n"
                  "        props props-missing prop-picker marks marks-late marks-late-slow\n"
                  "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"

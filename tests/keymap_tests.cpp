@@ -564,12 +564,13 @@ void TestATextFieldKeepsTheKeysItEditsWith() {
 
 void TestTheDefaultsAreMgsvDirectorsBinds() {
   const std::vector<KeyBinding>& defaults = DefaultBindings();
-  CHECK(defaults.size() == 55);
+  CHECK(defaults.size() == 56);
   if (defaults.empty()) return;
   CHECK(defaults.front().id == "free-camera" && defaults.back().id == "full-screen");
   const Keymap keymap;
   CHECK(keymap.bindings().size() == defaults.size());
   CHECK(keymap.Get("camera-view") == Key('V'));   // look through the film's camera, or fly your own
+  CHECK(keymap.Get("light-camera") == Key('X'));
   CHECK(keymap.Get("pause") == Key('N') && keymap.Get("cinematic") == Key(kF3) && keymap.Get("stop") == Key(kF4));
   // No key of the director's is one the layer that runs the game has for itself (F5 to F10).
   CHECK(keymap.Get("eyes") == Chord() && keymap.Get("record") == Chord());

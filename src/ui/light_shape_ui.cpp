@@ -134,25 +134,6 @@ void DirectorUi::DrawLightShape(const Item& item) {
       slide("Tilt", item.light_pitch, -90.0f, 90.0f, Format("%.0f\xC2\xB0", item.light_pitch), "Up or down: -90\xC2\xB0 is straight down",
             "Tilt light", &Item::light_pitch, 1.0f);
     }
-    if (!item.light_camera) {
-      const ImVec2 at = ImGui::GetCursorScreenPos();
-      if (TextButton("##light-as-camera", "Put at the camera", ImVec2(at.x, at.y + px(2)), ImVec2(at.x + row_width_, at.y + px(30)),
-                     "Puts the light where the camera is now, shining the way it looks")) {
-        CameraView view;
-        const SubjectAt with = GoesWithAt(item);
-        if (item.locked) {
-          Notify("Unlock the light first.", 2);
-        } else if (!host_->View(&view)) {
-          Notify("Turn the free camera on first (" + FreeCamKey() + ").", 2);
-        } else if (Item* to = edit("Put light at the camera")) {
-          to->light_target = 0;
-          PutLight(to, view.position, view.yaw, view.pitch, with);
-        }
-      }
-      NoteBox("light:as-camera");
-      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
-      ImGui::Dummy(ImVec2(row_width_, 0));
-    }
   }
 }
 

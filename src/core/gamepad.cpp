@@ -98,6 +98,7 @@ std::vector<PadPress> PadPresses::Step(uint16_t buttons, double seconds) {
   if (pressed & kPadA) out.push_back(PadPress::KeyHere);
   if (pressed & kPadX) out.push_back(PadPress::PlayPause);
   if (pressed & kPadB) out.push_back(PadPress::Undo);
+  if (pressed & kPadY) out.push_back(PadPress::LightOrCamera);
   held_ = buttons;
   return out;
 }
@@ -120,6 +121,7 @@ const std::vector<PadRow>& PadRows(PadLayout layout) {
       {"A", "Camera key here"},
       {"X", "Play or pause"},
       {"B", "Undo"},
+      {"Y", "Move the light, or the camera"},
   };
   static const std::vector<PadRow> drone = {
       {"Left stick", "Climb, sink and turn"},
@@ -133,6 +135,7 @@ const std::vector<PadRow>& PadRows(PadLayout layout) {
       {"A", "Camera key here"},
       {"X", "Play or pause"},
       {"B", "Undo"},
+      {"Y", "Move the light, or the camera"},
   };
   return layout == PadLayout::Drone ? drone : standard;
 }

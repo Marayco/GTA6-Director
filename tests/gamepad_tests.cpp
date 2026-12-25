@@ -135,6 +135,7 @@ void TestAButtonIsPressedOnce() {
   CHECK(presses.Step(0, 9.1).empty());
   CHECK((presses.Step(kPadB | kPadX, 9.2) == std::vector<PadPress>{PadPress::PlayPause, PadPress::Undo}));
   CHECK((presses.Step(kPadRightStick | kPadB, 9.3) == std::vector<PadPress>{PadPress::Level}));
+  CHECK((presses.Step(kPadY, 9.4) == std::vector<PadPress>{PadPress::LightOrCamera}));
 }
 
 void TestTheSpeedGoesOnWhileItsButtonIsHeld() {
@@ -182,7 +183,7 @@ void TestTheRowsTellTheLayouts() {
       CHECK(controls.insert(row.control).second);
       CHECK(row.does[0] != 0);
     }
-    CHECK(controls.size() == 11);
+    CHECK(controls.size() == 12);
   }
 }
 
