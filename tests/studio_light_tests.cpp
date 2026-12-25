@@ -5,6 +5,7 @@
 #include "core/studio_light.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <string>
@@ -84,7 +85,7 @@ struct Strict : StudioGame {
   }
   void Put(int light, const StudioLight& as, const StudioPreset& preset) override {
     Need(on && lights.count(light) && lights[light] >= 0);
-    CHECK((preset.title == names[4]) == as.soft);
+    if (as.preset == LightPreset::None) CHECK((preset.title == names[4]) == as.soft);
     hidden.erase(light);
     ++puts;
   }
@@ -248,6 +249,67 @@ void OtherPresets() {
   }
 }
 
+StudioLight Preset(int key, LightPreset preset) {
+  StudioLight light;
+  light.key = key;
+  light.preset = preset;
+  light.soft = preset == LightPreset::Reflector || preset == LightPreset::Softbox;
+  return light;
+}
+
+void TheSixPresets() {
+  // By their names where the game has them, by their places where it does not.
+  for (const bool named : {true, false}) {
+    Strict game;
+    if (named) {
+      const uint32_t names[] = {kBulbTitle, kStageLightTitle, kReflectorTitle, kFlashTitle, kSoftboxTitle, kRingLightTitle};
+      std::copy(std::begin(names), std::end(names), game.names);
+    }
+    StudioRig rig;
+    const std::vector<StudioLight> lights = {Preset(1, LightPreset::Reflector), Preset(2, LightPreset::Flash), Preset(3, LightPreset::Ring),
+                                             Preset(4, LightPreset::Bulb), Preset(5, LightPreset::Stage)};
+    CHECK(Run(&rig, &game, lights).size() == 5 && !game.wrong);
+    const int want[2][5] = {{1, 2, 3, 5, 0}, {2, 3, 5, 0, 1}};
+    for (int i = 0; i < 5; ++i) CHECK(game.lights[i] == want[named][i]);
+    // Another preset is begun afresh, and so are its own shadows once they are wanted again.
+    const int begins = game.begins;
+    std::vector<StudioLight> one = {Preset(1, LightPreset::Softbox)};
+    rig.Step(&game, one, 0.02);
+    CHECK(game.lights.size() == 1 && game.lights[0] == 4 && game.begins == begins + 1);
+    one[0].shadows = false;
+    rig.Step(&game, one, 0.02);
+    CHECK(game.begins == begins + 1);
+    one[0].shadows = true;
+    rig.Step(&game, one, 0.02);
+    rig.Step(&game, one, 0.02);
+    CHECK(game.begins == begins + 2 && !game.wrong);
+  }
+  // A game with the two it was first known by alone: the others are left to shine as plain lights, and take no place.
+  Strict five;
+  five.presets = 5;
+  StudioRig rig;
+  std::vector<int> shine;
+  for (int i = 0; i < 40; ++i) {
+    five.Tick();
+    shine = rig.Step(&five, {Preset(1, LightPreset::Bulb), Preset(2, LightPreset::Softbox)}, 0.02);
+  }
+  CHECK(shine == std::vector<int>{2} && five.lights.size() == 1 && !rig.Has(LightPreset::Bulb) && !five.wrong);
+}
+
+void ASheetTurnsAboutItsAim() {
+  Item light;
+  light.kind = ItemKind::Light;
+  light.light = LightKind::Own;
+  light.light_shape = LightShape::Soft;
+  LightAim aim;   // along -z
+  light.light_roll = 90;
+  const StudioLight as = StudioLightOf(light, aim, 0);
+  CHECK(std::abs(as.across[0]) < 1e-5f && std::abs(as.across[1]) > 0.999f && std::abs(as.across[2]) < 1e-5f);
+  light.light_preset = LightPreset::Bulb;
+  light.light_shape = LightShape::Point;
+  CHECK(StudioLightOf(light, aim, 0).outer == 0 && StudioLightOf(light, aim, 0).Kind() == LightPreset::Bulb);
+}
+
 void TheFilmsLightAsTheGameHasIt() {
   Item light;
   light.id = 5;
@@ -402,6 +464,8 @@ int main() {
   NoMoreThanTheGameKeeps();
   AGameWithoutThem();
   OtherPresets();
+  TheSixPresets();
+  ASheetTurnsAboutItsAim();
   TheGameSwitchesThemOff();
   ComingUntilTheyShine();
   APauseIsNotAWait();

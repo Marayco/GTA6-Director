@@ -17,6 +17,7 @@
 #include "core/pose_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
+#include "core/light_preset.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/prop_list.h"
@@ -391,6 +392,10 @@ Value ItemValue(const Item& item) {
       out.Set("colour", Value::String(colour));
       out.Set("bright", Value::Number(item.light_bright));
       out.Set("reach", Value::Number(item.light_reach));
+      if (item.light_hue >= 0) {
+        out.Set("hue", Value::Number(item.light_hue));
+        out.Set("saturation", Value::Number(item.light_saturation));
+      }
       if (item.light_camera) out.Set("camera_light", Value::Bool(true));
       if (item.light_follow != 0) {
         out.Set("follows", Value::Number(item.light_follow));
@@ -399,10 +404,11 @@ Value ItemValue(const Item& item) {
         for (const float part : item.light_offset) offset.Push(Value::Number(part));
         out.Set("offset", std::move(offset));
       }
-      // One with a direction: what a point light does not have.
-      if (item.light_shape != LightShape::Point) {
-        const bool spot = item.light_shape == LightShape::Spot;
-        out.Set("shape", Value::String(spot ? "spot" : "softbox"));
+      const LightPresetInfo* preset = LightPresetOf(item.light_preset);
+      if (preset) out.Set("preset", Value::String(preset->word));
+      // One with a direction, or one that can become one: what a point light does not have.
+      if (item.light_shape != LightShape::Point || preset) {
+        if (item.light_shape != LightShape::Point) out.Set("shape", Value::String(item.light_shape == LightShape::Spot ? "spot" : "softbox"));
         if (item.light_target != 0) out.Set("shines_at", Value::Number(item.light_target));
         out.Set("yaw", Value::Number(item.light_yaw));
         out.Set("pitch", Value::Number(item.light_pitch));
@@ -410,6 +416,7 @@ Value ItemValue(const Item& item) {
         out.Set("edge", Value::Number(item.light_edge));
         out.Set("width", Value::Number(item.light_width));
         out.Set("height", Value::Number(item.light_height));
+        if (item.light_roll != 0) out.Set("rotate", Value::Number(item.light_roll));
         if (!item.light_shadows) out.Set("shadows", Value::Bool(false));
       }
       // Its keys, where it has any: how bright, how far and what colour over the film.
@@ -1215,27 +1222,36 @@ void ReadItem(const Value& object, Item* item) {
       LightKindFromName(light->as_string(), &item->light);
     }
     if (item->light == LightKind::Own) {
+      // A preset this version does not know leaves the light the shape it says. What a file leaves out is the preset's.
+      const std::string shape = TextField(object, "shape");
+      if (LightPreset preset; LightPresetFromWord(TextField(object, "preset"), &preset)) {
+        TakePreset(item, preset);
+      } else if (shape == "spot" || shape == "softbox") {
+        item->light_shape = shape == "spot" ? LightShape::Spot : LightShape::Soft;
+      }
       if (const Value* colour = object.Find("colour"); colour && colour->is_string()) {
         LightColourFromText(colour->as_string(), &item->light_colour);
       }
+      item->light_hue = std::clamp(FloatField(object, "hue", item->light_hue), -1.0f, 360.0f);
+      item->light_saturation = std::clamp(FloatField(object, "saturation", item->light_saturation), 0.0f, 1.0f);
       item->light_camera = BoolField(object, "camera_light", false);
-      item->light_bright = std::clamp(FloatField(object, "bright", defaults.light_bright), 0.0f, 1.0f);
-      item->light_reach = std::clamp(FloatField(object, "reach", defaults.light_reach), kLightReachLeast, kLightReachMost);
+      item->light_bright = std::clamp(FloatField(object, "bright", item->light_bright), 0.0f, 1.0f);
+      item->light_reach = std::clamp(FloatField(object, "reach", item->light_reach), kLightReachLeast, kLightReachMost);
       // Whom it goes with and shines at is seen to once every item has its id (Rigs).
       item->light_follow = std::max(0, IntField(object, "follows", 0));
       item->light_turns = BoolField(object, "turns_with", true);
       if (const std::vector<Value>& offset = ListField(object, "offset"); offset.size() == 3) {
         for (size_t i = 0; i < 3; ++i) item->light_offset[i] = std::clamp(ToFloat(&offset[i], 0.0f), -kFarthestOffset, kFarthestOffset);
       }
-      if (const std::string shape = TextField(object, "shape"); shape == "spot" || shape == "softbox") {
-        item->light_shape = shape == "spot" ? LightShape::Spot : LightShape::Soft;
+      if (item->light_shape != LightShape::Point || item->light_preset != LightPreset::None) {
         item->light_target = std::max(0, IntField(object, "shines_at", 0));
         item->light_yaw = static_cast<float>(std::remainder(static_cast<double>(FloatField(object, "yaw", defaults.light_yaw)), 360.0));
         item->light_pitch = std::clamp(FloatField(object, "pitch", defaults.light_pitch), -90.0f, 90.0f);
-        item->light_cone = std::clamp(FloatField(object, "cone", defaults.light_cone), kConeLeast, kConeMost);
-        item->light_edge = std::clamp(FloatField(object, "edge", defaults.light_edge), 0.0f, 1.0f);
-        item->light_width = std::clamp(FloatField(object, "width", defaults.light_width), kSheetLeast, kSheetMost);
-        item->light_height = std::clamp(FloatField(object, "height", defaults.light_height), kSheetLeast, kSheetMost);
+        item->light_cone = std::clamp(FloatField(object, "cone", item->light_cone), kConeLeast, kConeMost);
+        item->light_edge = std::clamp(FloatField(object, "edge", item->light_edge), 0.0f, 1.0f);
+        item->light_width = std::clamp(FloatField(object, "width", item->light_width), kSheetLeast, kSheetMost);
+        item->light_height = std::clamp(FloatField(object, "height", item->light_height), kSheetLeast, kSheetMost);
+        item->light_roll = static_cast<float>(std::remainder(static_cast<double>(FloatField(object, "rotate", 0.0f)), 360.0));
         item->light_shadows = BoolField(object, "shadows", true);
       }
       for (int i = 0; i < kLightValueCount; ++i) {

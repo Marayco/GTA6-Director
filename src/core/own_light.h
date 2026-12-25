@@ -127,7 +127,7 @@ inline const char* LightValueName(LightValue value) {
   return value == LightValue::Bright ? "bright" : value == LightValue::Reach ? "reach" : "colour";
 }
 inline const char* LightValueTitle(LightValue value) {
-  return value == LightValue::Bright ? "Brightness" : value == LightValue::Reach ? "Reach" : "Colour";
+  return value == LightValue::Bright ? "Intensity" : value == LightValue::Reach ? "Range" : "Colour";
 }
 inline bool LightValueFromName(std::string_view name, LightValue* out) {
   for (int i = 0; i < kLightValueCount; ++i) {

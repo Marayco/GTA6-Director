@@ -4,12 +4,14 @@
 #include <cmath>
 #include <set>
 
+#include "core/light_preset.h"
 #include "core/own_light.h"
 
 namespace gta6d {
 
 bool IsStudioLight(const Item& light) {
-  return light.kind == ItemKind::Light && light.light == LightKind::Own && light.light_shape != LightShape::Point;
+  return light.kind == ItemKind::Light && light.light == LightKind::Own &&
+         (light.light_shape != LightShape::Point || light.light_preset != LightPreset::None);
 }
 
 std::vector<int> StudioLightsOf(const Shot& shot) {
@@ -31,14 +33,24 @@ bool OverTheStudio(const Shot& shot, int light) {
 StudioLight StudioLightOf(const Item& light, const LightAim& aim, double time) {
   StudioLight out;
   out.key = light.id;
+  out.preset = light.light_preset;
   out.soft = light.light_shape == LightShape::Soft;
   for (int i = 0; i < 3; ++i) out.position[i] = aim.position[i];
   DirectionOf(aim.yaw, aim.pitch, out.forward);
   out.across[0] = std::cos(aim.yaw);
   out.across[1] = 0;
   out.across[2] = -std::sin(aim.yaw);
-  out.outer = std::clamp(light.light_cone, kConeLeast, kConeMost) / 57.2957795f;
-  out.inner = out.outer * (1.0f - std::clamp(light.light_edge, 0.0f, 1.0f));
+  if (light.light_roll != 0) {   // towards the sheet's own up, which is square to both
+    const float up[3] = {out.across[1] * out.forward[2] - out.across[2] * out.forward[1],
+                         out.across[2] * out.forward[0] - out.across[0] * out.forward[2],
+                         out.across[0] * out.forward[1] - out.across[1] * out.forward[0]};
+    const float c = std::cos(light.light_roll / 57.2957795f), s = std::sin(light.light_roll / 57.2957795f);
+    for (int i = 0; i < 3; ++i) out.across[i] = out.across[i] * c + up[i] * s;
+  }
+  if (light.light_shape != LightShape::Point) {
+    out.outer = std::clamp(light.light_cone, kConeLeast, kConeMost) / 57.2957795f;
+    out.inner = out.outer * (1.0f - std::clamp(light.light_edge, 0.0f, 1.0f));
+  }
   out.width = std::clamp(light.light_width, kSheetLeast, kSheetMost);
   out.height = std::clamp(light.light_height, kSheetLeast, kSheetMost);
   const uint32_t colour = LightColourAt(light, time);
@@ -50,33 +62,30 @@ StudioLight StudioLightOf(const Item& light, const LightAim& aim, double time) {
 }
 
 bool StudioRig::ReadPresets(StudioGame* game) {
-  spot_ = soft_ = -1;
   presets_.clear();
-  const int count = game->Presets();
-  if (count <= 0) return false;
-  StudioPreset read;
-  for (int i = 0; i < std::min(count, 64); ++i) {
-    if (!game->ReadPreset(i, &read)) continue;
-    if (read.title == kStageLightTitle && spot_ < 0) {
-      spot_ = i;
-      presets_[i] = read;
-    } else if (read.title == kSoftboxTitle && soft_ < 0) {
-      soft_ = i;
-      presets_[i] = read;
+  const int count = std::min(game->Presets(), 64);
+  std::map<int, StudioPreset> read;
+  std::set<int> named;
+  for (int i = 0; i < count; ++i) {
+    StudioPreset preset;
+    if (game->ReadPreset(i, &preset)) read[i] = preset;
+  }
+  const auto good = [](const StudioPreset& preset) { return std::isfinite(preset.most) && preset.most > 0; };
+  for (int p = 0; p < kLightPresets; ++p) {
+    const LightPresetInfo& info = LightPresetAt(p);
+    for (const auto& [index, preset] : read) {
+      if (preset.title != info.title || presets_.count(info.preset)) continue;
+      named.insert(index);
+      if (good(preset)) presets_[info.preset] = {index, preset};
     }
   }
-  // Renamed in another build: the places they had, as far as the list goes.
-  const auto by_place = [&](int* preset, int index) {
-    if (*preset >= 0 || index >= count || !game->ReadPreset(index, &read)) return;
-    *preset = index;
-    presets_[index] = read;
-  };
-  by_place(&spot_, kStageLightIndex);
-  by_place(&soft_, kSoftboxIndex);
-  for (const auto& [index, preset] : presets_) {
-    if (!std::isfinite(preset.most) || !(preset.most > 0)) return false;
+  // Those with a name that is not known: the place they have in the photo mode's own order, unless another one has it.
+  for (int p = 0; p < kLightPresets; ++p) {
+    const LightPreset kind = LightPresetAt(p).preset;
+    const auto at = read.find(p);
+    if (!presets_.count(kind) && at != read.end() && !named.count(p) && good(at->second)) presets_[kind] = {p, at->second};
   }
-  return spot_ >= 0 && soft_ >= 0;
+  return presets_.count(LightPreset::Stage) && presets_.count(LightPreset::Softbox);
 }
 
 void StudioRig::RemoveAll(StudioGame* game) {
@@ -116,7 +125,6 @@ void StudioRig::Forget() {
   held_.clear();
   for_player_ = switched_ = begun_ = false;
   presets_.clear();
-  spot_ = soft_ = -1;
   state_ = State::Off;
   why_.clear();
   since_ = idle_ = 0;
@@ -198,7 +206,7 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
   begun_ = true;
   std::set<int> keys;
   for (const StudioLight& light : wanted) {
-    if (static_cast<int>(keys.size()) < kMostStudioLights) keys.insert(light.key);
+    if (static_cast<int>(keys.size()) < kMostStudioLights && Has(light.Kind())) keys.insert(light.key);
   }
   for (auto held = held_.begin(); held != held_.end();) {
     if (keys.count(held->first) == 0) {
@@ -210,23 +218,26 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
   }
   for (const StudioLight& light : wanted) {
     if (keys.count(light.key) == 0) continue;
-    const int preset = light.soft ? soft_ : spot_;
+    const LightPreset kind = light.Kind();
+    const Found& preset = presets_.at(kind);
     auto held = held_.find(light.key);
     if (held == held_.end()) {
       const int added = game->Add();
       if (added < 0) continue;
-      held = held_.emplace(light.key, Held{added, light.soft}).first;
-      if (!game->Begin(added, preset)) {
+      held = held_.emplace(light.key, Held{added, kind, light.shadows}).first;
+      if (!game->Begin(added, preset.index)) {
         game->Remove(added);
         held_.erase(held);
         continue;
       }
-    } else if (held->second.soft != light.soft) {
-      if (!game->Begin(held->second.light, preset)) continue;
-      held->second.soft = light.soft;
+    } else if (held->second.kind != kind || (light.preset != LightPreset::None && light.shadows && !held->second.shadows)) {
+      // Another preset, or the shadows it has of itself again.
+      if (!game->Begin(held->second.light, preset.index)) continue;
+      held->second.kind = kind;
     }
+    held->second.shadows = light.shadows;
     if (light.on) {
-      game->Put(held->second.light, light, presets_.at(preset));
+      game->Put(held->second.light, light, preset.preset);
     } else {
       game->Hide(held->second.light);
     }

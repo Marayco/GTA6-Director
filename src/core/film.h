@@ -35,6 +35,9 @@ enum class LightKind : uint8_t { Lamp, Spot, Sphere, Panel, Tube, Own };
 // What one of the film's own lights shines as: every way from its place and through everything, or, by the game's own studio
 // lights (core/studio_light.h), as a spot's cone or a softbox's soft sheet of light, both with shadows.
 enum class LightShape : uint8_t { Point, Spot, Soft };
+// Which of the six lights of the game's own photo mode it was made as (core/light_preset.h); None is one of an older film,
+// which is only its shape.
+enum class LightPreset : uint8_t { None, Stage, Reflector, Flash, Ring, Softbox, Bulb };
 
 // What a camera sees from: where it is, the way it faces, and its lens. The angles are the
 // fly camera's (core/fly_camera.h), in radians; the field of view is in degrees. As a key of a
@@ -353,11 +356,16 @@ struct Item {
   // key. Its colour (0xRRGGBB), how bright it is (0, a glow at night, to 1, which shows by day) and
   // how far it reaches, metres.
   uint32_t light_colour = 0xFFD6A5;
+  // The hue (degrees) and saturation (0 to 1) its colour was chosen as, below 0 for none: they count as long as they make
+  // the colour it has (core/light_preset.h LightHueSat).
+  float light_hue = -1;
+  float light_saturation = 0;
   float light_bright = 0.3f;
   float light_reach = 10.0f;
   bool light_camera = false;   // Follows the filming lens. Off until its first switch.
   // What it shines as: every way, or in one direction with shadows (core/studio_light.h).
   LightShape light_shape = LightShape::Point;
+  LightPreset light_preset = LightPreset::None;
   // An actor or a vehicle of the shot it goes with (core/light_place.h), 0 for none; whether it turns with it; and how far
   // from it it is, metres: to its right, above it and ahead of it when it turns with it, else along the world's axes.
   int light_follow = 0;
@@ -372,6 +380,7 @@ struct Item {
   float light_edge = 0.5f;     // how much of the cone is its soft edge, 0 to 1
   float light_width = 1.0f;    // a softbox's sides, metres
   float light_height = 1.0f;
+  float light_roll = 0;        // the sheet turned about the way it shines, degrees
   bool light_shadows = true;
   // What of it changes over the film (core/own_light.h, LightKeysOf): with keys, the value above is only
   // what it was before them. A colour key's value is 0xRRGGBB as a number.

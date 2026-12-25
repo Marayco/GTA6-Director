@@ -1,6 +1,6 @@
 #pragma once
 
-// The game's own studio lights: spots and softboxes that cast shadows, of which it keeps at most five. They are switched on
+// The game's own studio lights: the six kinds its photo mode offers, of which it keeps at most five. They are switched on
 // as a whole, and that takes the game some frames; its presets may be read only once it says they are on, and only as many
 // as it says there are. StudioRig keeps that order whatever the film does meanwhile, puts the film's lights on them and
 // takes everything away again; what it asks of the game goes through StudioGame (plugin/studio_lights.cpp), so the order is
@@ -16,6 +16,15 @@
 
 namespace gta6d {
 
+// The names the presets go by in the game ("photomode_lightpreset_stagelight" and so on), hashed. The first two are
+// read from the game; the others follow the same pattern.
+inline constexpr uint32_t kStageLightTitle = 0xE86B776Bu;
+inline constexpr uint32_t kSoftboxTitle = 0x05FCF8DEu;
+inline constexpr uint32_t kReflectorTitle = 0x8B228D7Fu;
+inline constexpr uint32_t kFlashTitle = 0x88C6A4A7u;
+inline constexpr uint32_t kRingLightTitle = 0xE3A00975u;
+inline constexpr uint32_t kBulbTitle = 0x1FA6C67Du;
+
 inline constexpr int kMostStudioLights = 5;
 inline constexpr float kStudioReachMost = 50.0f;   // metres
 inline constexpr float kConeLeast = 5.0f, kConeMost = 150.0f;   // degrees, the whole cone
@@ -26,13 +35,15 @@ bool IsStudioLight(const Item& light);
 // The lights of the shot that have one: the first five in the film's order that are not hidden, on or off.
 std::vector<int> StudioLightsOf(const Shot& shot);
 // Whether `light` is one too many: it shines every way then, without shadows.
+// (A bulb shines every way either way.)
 bool OverTheStudio(const Shot& shot, int light);
 
 // One light as the film has it at a moment. The directions are the game's own axes.
 struct StudioLight {
   int key = 0;                 // the film's item
   bool on = true;
-  bool soft = false;           // a softbox; else a spot
+  LightPreset preset = LightPreset::None;   // None: one of an older film, on the stage light or the softbox as it always was
+  bool soft = false;           // a sheet of light; else a beam, or with no angle neither
   float position[3] = {};
   float forward[3] = {0, 1, 0};   // unit
   float across[3] = {1, 0, 0};    // unit, square to it: along a softbox's width
@@ -42,6 +53,8 @@ struct StudioLight {
   float reach = 10;            // metres
   float bright = 0.3f;         // 0 to 1
   bool shadows = true;
+  // Which of the game's presets it is put on.
+  LightPreset Kind() const { return preset != LightPreset::None ? preset : soft ? LightPreset::Softbox : LightPreset::Stage; }
 };
 
 // The film's light as its keys have it at `time`, at a place and shining as LightAimAt says.
@@ -88,7 +101,7 @@ class StudioRig {
   static constexpr double kSteady = 60.0;       // seconds on, after which those times are forgotten
 
   // Each tick, on the script thread. The keys of the lights that shine this way now; the others are the caller's to show
-  // otherwise.
+  // otherwise: those over the five, and those of a preset this game does not have.
   std::vector<int> Step(StudioGame* game, const std::vector<StudioLight>& lights, double seconds);
   // Everything of ours away at once, and tried afresh when lights are wanted again.
   void Release(StudioGame* game);
@@ -103,11 +116,18 @@ class StudioRig {
   // Whether they are on because of this rig, and the numbers of its lights.
   bool switched() const { return switched_; }
   std::vector<int> Lights() const;
+  // Whether the game has the preset, once they are on.
+  bool Has(LightPreset preset) const { return presets_.count(preset) != 0; }
 
  private:
   struct Held {
     int light = -1;
-    bool soft = false;
+    LightPreset kind = LightPreset::None;
+    bool shadows = true;
+  };
+  struct Found {
+    int index = 0;
+    StudioPreset preset;
   };
   void Refuse(StudioGame* game, const std::string& why);
   void Forget();   // as it began, without a word to the game
@@ -123,15 +143,8 @@ class StudioRig {
   bool switched_ = false;   // by us
   bool for_player_ = false;
   bool begun_ = false;      // on, and the film's lights put there
-  int spot_ = -1, soft_ = -1;
-  std::map<int, StudioPreset> presets_;   // the two that are used
-  std::map<int, Held> held_;              // by the film's item
+  std::map<LightPreset, Found> presets_;   // those this game has
+  std::map<int, Held> held_;               // by the film's item
 };
-
-// The names the two presets go by in the game, hashed, and where they stand in its list when no name is found.
-inline constexpr uint32_t kStageLightTitle = 0xE86B776Bu;
-inline constexpr uint32_t kSoftboxTitle = 0x05FCF8DEu;
-inline constexpr int kStageLightIndex = 0;
-inline constexpr int kSoftboxIndex = 4;
 
 }  // namespace gta6d
