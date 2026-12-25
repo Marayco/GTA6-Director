@@ -412,6 +412,11 @@ bool LayOnGreen(const Plane& matte, Picture16* alone) {
   return true;
 }
 
+double MovedApart(double seconds, uint64_t frames, double step) {
+  const double moved = seconds - static_cast<double>(frames) * step;
+  return moved > 0.004 ? moved : 0;
+}
+
 void BendPlane(float fisheye, bool portrait, bool nearest, Plane* plane) {
   fisheye = std::clamp(fisheye, 0.0f, 1.0f);
   if (fisheye <= 0.001f || !Fits(*plane)) return;

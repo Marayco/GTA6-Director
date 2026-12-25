@@ -13,6 +13,7 @@
 #include "core/grade.h"
 #include "core/layers.h"
 #include "core/render_samples.h"
+#include "core/still_settings.h"
 
 #define CHECK_NEAR(a, b, eps) CHECK(std::fabs((a) - (b)) <= (eps))
 #define CHECK_EQ(a, b) CHECK((a) == std::string(b))
@@ -564,10 +565,20 @@ void TheGreenScreen() {
   CHECK(!OffThePlate(picture, clean, small, &alone));
 }
 
+// A still of 3 x 3 views and 64 frames a view takes some 7000 of the game's frames, in each of which a standing world moves by
+// a millionth of a second: of one moment all the same. One frame of a world that runs is not.
+void OfOneMoment() {
+  const uint64_t frames = 2 * 10 * (kStillPartSettleFrames + 64 * (kStillSampleFrames + 2));
+  CHECK(frames > 6000 && MovedApart(static_cast<double>(frames) * 1e-6, frames, 1e-6) == 0);
+  CHECK(MovedApart(0, 100, 1e-6) == 0 && MovedApart(0.003, 100, 1e-6) == 0);
+  CHECK_NEAR(MovedApart(static_cast<double>(frames) * 1e-6 + 1.0 / 30, frames, 1e-6), 1.0 / 30, 1e-9);
+}
+
 }  // namespace
 
 int main() {
   TheirNames();
+  OfOneMoment();
   TheSizesItIsReadAt();
   ThePackedDepth();
   TheMatte();

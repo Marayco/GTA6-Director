@@ -9341,10 +9341,6 @@ float DiscOnThem(const std::vector<CutPlace>& places, const FlyPose& pose, float
 }
 constexpr float kSoftDisc = 2.0f;   // from here on a matte's sharp edge shows: a tenth of the street is left in theirs
 
-// From here on a still says that the world moved between its picture and its layers: seconds, of which a standing world
-// makes none.
-constexpr double kLayersMoved = 0.004;
-
 // A still's views as the game drew them, before they are joined: its picture's, and what its layers are made of.
 struct StillViews {
   FlyPose pose;
@@ -9357,7 +9353,7 @@ struct StillViews {
   std::vector<Picture16> cleans;
   std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
   std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
-  double moved = 0;                   // seconds of the world between the views with the people and those without
+  double moved = 0;                   // seconds of the world between the views with the people and without (MovedApart)
   float disc = 0;                     // of the lens on those cut out (DiscOnThem)
   uint64_t film = 0;                  // the film (its serial) and the scene of it that the picture is of
   int scene = 0;
@@ -9613,6 +9609,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
   if (follows) WaitForTicks(1);
   else SettleBeforeExport();
   const double world_before = game_clock::WorldSeconds();
+  const uint64_t frames_before = overlay::PresentCount();
   LinearMean mean;
   std::vector<std::vector<DepthFrame>> depths(static_cast<size_t>(tiles));
   out->pose = pose;
@@ -9681,8 +9678,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     char broke[kWhyRoom] = "";
     if (!RunWork([&] { ViewsWithoutThem(out, left, samples, &depths, &out->no_cut); }, broke)) out->no_cut = broke;
     if (!out->no_cut.empty()) out->DropCuts();
-    out->moved = game_clock::WorldSeconds() - world_before;
-    if (out->moved > kLayersMoved) log::Line("still: the world went on by %.3f s between the views with the people and without", out->moved);
+    out->moved = MovedApart(game_clock::WorldSeconds() - world_before, overlay::PresentCount() - frames_before, g_still_step.load());
+    if (out->moved > 0) log::Line("still: the world went on by %.3f s between the views with the people and without", out->moved);
     if (ExportStopped()) {
       ok = false;
       *error = "it was stopped";
@@ -9951,7 +9948,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     }
     if (!missing.empty()) no_layers += (no_layers.empty() ? "" : "; ") + missing;
   }
-  const bool moved = layers_made.Hides() && views.moved > kLayersMoved;   // of another moment than the picture then
+  const bool moved = layers_made.Hides() && views.moved > 0;   // of another moment than the picture then
   char apart[128] = "";
   if (moved) {
     std::snprintf(apart, sizeof(apart), " The world moved on by %.2f s between the picture and its views without the people.",

@@ -142,6 +142,11 @@ bool OffThePlate(const Picture16& picture, const Picture16& clean, const Plane& 
 // Them on the green, which nothing of the grade has touched: exactly kGreenScreen where the matte is black.
 bool LayOnGreen(const Plane& matte, Picture16* alone);
 
+// How far the world moved between a still's picture and its layers: `seconds` by its own clock over `frames` of the game,
+// without the `step` that a standing world makes in each of them (thousands of frames of it are some milliseconds). 0 when
+// the two are of one moment.
+double MovedApart(double seconds, uint64_t frames, double step);
+
 // The bend of the Look page's fisheye, as GradePicture bends the picture. `nearest`: for a depth, whose distances are
 // taken as they are and not mixed.
 void BendPlane(float fisheye, bool portrait, bool nearest, Plane* plane);
