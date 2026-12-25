@@ -8971,6 +8971,8 @@ bool ReadDepth(DepthFrame* out, std::string* why) {
     return false;
   };
   if (!ReadThroughAStall(read, why)) return false;
+  // One distance all over is the sky, or a depth nothing was drawn in yet: the next frame's says which.
+  if (!(depth.max > depth.min) && !ReadThroughAStall(read, why)) return false;
   if (PackDepth(raw, depth.width, depth.height, DepthRange{depth.near_plane, depth.far_plane, depth.inverted}, out)) return true;
   *why = "the game's depth is not one that can be read";
   return false;
