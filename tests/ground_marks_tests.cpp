@@ -358,6 +358,34 @@ void TestBothDrawingsLookAlike(Card& card) {
   }
 }
 
+// The camera rolled, or low: a mark's part of the picture reaches over the horizon, where nothing of it is.
+void TestNothingIsDrawnAtTheHorizon(Card& card) {
+  constexpr int kWide = 1280, kHigh = 720;
+  const float aside[3] = {-4.2f, 0, -9}, near_by[3] = {1.5f, 0, -3};
+  const Pixels ground(kWide * kHigh, 0xFF707880u);
+  for (const CameraView& view : {ViewFrom(0, 1.65f, 0, 0, -0.2f, 0.6f, 50), ViewFrom(0, 0.4f, 0, 0, 0.02f, -0.9f, 60), ViewFrom(0, 1.65f, 0, 0, 0, 1.5707963f, 50)}) {
+    const MarksFrame frame = FrameOf(view, kWide, kHigh, {BoxMark(aside, 1.95f, 4.5f, 0.3f), Picked(RingMark(near_by, kActorRing, 2))});
+    const Pixels by_card = card.Draw(ground, kWide, kHigh, frame, {}, 0, 0), by_mesh = Fill(MeshOf(frame), ground, kWide, kHigh, 0, 0);
+    int alone = 0;
+    for (int y = 3; y < kHigh - 3; ++y) {
+      for (int x = 3; x < kWide - 3; ++x) {
+        const size_t i = static_cast<size_t>(y) * kWide + static_cast<size_t>(x);
+        if (Apart(by_card[i], ground[i]) <= 12) continue;
+        bool drawn = false;
+        for (int dy = -3; dy <= 3 && !drawn; ++dy) {
+          for (int dx = -3; dx <= 3 && !drawn; ++dx) {
+            const size_t k = i + static_cast<size_t>(dy * kWide + dx);
+            drawn = by_mesh[k] != ground[k];
+          }
+        }
+        alone += drawn ? 0 : 1;
+      }
+    }
+    std::printf("  rolled by %.1f: %d pixels away from the marks\n", static_cast<double>(view.roll), alone);
+    CHECK(alone == 0);
+  }
+}
+
 // The window's picture is wider or narrower than the card's: the marks lie where the editor has their things all the same.
 void TestAPictureOfAnotherShapeThanItsPixels(Card& card) {
   constexpr int kWide = 960, kHigh = 540;
@@ -707,6 +735,7 @@ int main(int count, char** given) {
   if (there) {
     TestBothDrawingsLookAlike(card);
     TestAPictureOfAnotherShapeThanItsPixels(card);
+    TestNothingIsDrawnAtTheHorizon(card);
     TestWhatStandsInFrontHidesAMark(card);
     CHECK(card.Complaints() == 0);
   }

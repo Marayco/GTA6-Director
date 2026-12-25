@@ -74,6 +74,8 @@ float4 main(float4 pos : SV_Position) : SV_Target {
   if (!placeAt(pos.xy + float2(1, 0), level, px)) px = p;
   if (!placeAt(pos.xy + float2(0, 1), level, py)) py = p;
   float d = outside(p);
+  // At the horizon the next pixel is as far again, as if its line were there.
+  if (d > 4 * (halves.x + halves.y) + length(middle.xyz)) discard;
   float metres = max(length(float2(outside(px), outside(py)) - d), 1e-5);   // a pixel's, across the line
 
   float2 share = abs(p) / halves.xy;
@@ -87,6 +89,7 @@ float4 main(float4 pos : SV_Position) : SV_Target {
     float to = arrow(p);
     float pixel = max(length(float2(arrow(px), arrow(py)) - to), 1e-5);
     a = max(a, shade.z * (1 - smoothstep(-0.5, 0.5, to / pixel)));
+    dark = max(dark, shade.x * (1 - smoothstep(0, shade.w * 0.6, max(to, 0))));
   }
   [branch] if (depth.x > 0 && a + dark > 0.002) {
     float seen = shown(uv, level);

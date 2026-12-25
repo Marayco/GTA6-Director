@@ -199,6 +199,7 @@ void Outline(const GroundMark& mark, float pixels, std::vector<OnLine>* out) {
 // A small arrowhead with round corners, its foot at y = 0 and its point ahead; `grow` metres larger on every side.
 constexpr int kArrowCorner = 4;
 constexpr int kArrowPoints = 3 * kArrowCorner;
+constexpr float kArrowShade = 0.6f;   // the ground around it is darkened as far as this share of its size
 void Arrow(float size, OnLine out[kArrowPoints]) {
   const float r = size * 0.16f, w = size * 0.80f - r, h = size * 0.95f - 2 * r;
   const float middle[3][2] = {{w, r}, {0, r + h}, {-w, r}};
@@ -327,7 +328,8 @@ void MarkCamera::Pixel(float to_right, float above, float depth, float* x, float
 bool MarkBounds(const MarkCamera& camera, const GroundMark& mark, const MarkLook& look, float out[4]) {
   const Plane plane(camera, mark);
   const float reach = std::max(ReachOut(look), look.line_metres);
-  const float ahead = look.arrow > 0 ? std::max(mark.half[1] + reach, look.arrow_at + look.arrow_size) : mark.half[1] + reach;
+  const float arrow = look.arrow_at + look.arrow_size * (look.shade > 0 ? 1 + kArrowShade : 1);
+  const float ahead = look.arrow > 0 ? std::max(mark.half[1] + reach, arrow) : mark.half[1] + reach;
   const float corners[4][2] = {{-mark.half[0] - reach, -mark.half[1] - reach},
                                {mark.half[0] + reach, -mark.half[1] - reach},
                                {mark.half[0] + reach, ahead},
@@ -455,7 +457,7 @@ void AddMark(const MarkCamera& camera, const GroundMark& mark, const MarkLook& l
   if (look.arrow > 0) {
     OnLine points[kArrowPoints];
     Arrow(look.arrow_size, points);
-    Corner inner[kArrowPoints], outer[kArrowPoints];
+    Corner inner[kArrowPoints], outer[kArrowPoints], dark[kArrowPoints], clear[kArrowPoints];
     for (int i = 0; i < kArrowPoints; ++i) {
       const OnLine& on = points[i];
       const float x = on.x, y = on.y + look.arrow_at;
@@ -465,6 +467,15 @@ void AddMark(const MarkCamera& camera, const GroundMark& mark, const MarkLook& l
       outer[i] = {x + on.nx * edge, y + on.ny * edge, 0, 0};
       inner[i].depth = plane.Depth(inner[i].x, inner[i].y);
       outer[i].depth = plane.Depth(outer[i].x, outer[i].y);
+      const float far_out = look.arrow_size * kArrowShade;
+      dark[i] = {x, y, plane.Depth(x, y), look.shade * fade};
+      clear[i] = {x + on.nx * far_out, y + on.ny * far_out, plane.Depth(x + on.nx * far_out, y + on.ny * far_out), 0};
+    }
+    for (int i = 0; look.shade > 0 && i < kArrowPoints; ++i) {
+      const int next = (i + 1) % kArrowPoints;
+      if (i > 0 && next > i) mesher.Triangle(dark[0], dark[i], dark[next], kBlack);
+      mesher.Triangle(dark[i], clear[i], clear[next], kBlack);
+      mesher.Triangle(dark[i], clear[next], dark[next], kBlack);
     }
     for (int i = 0; i < kArrowPoints; ++i) {
       const int next = (i + 1) % kArrowPoints;
