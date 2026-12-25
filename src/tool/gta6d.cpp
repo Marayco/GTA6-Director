@@ -254,6 +254,11 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
              tag.empty() ? L"" : L"-", tag.c_str());
   const std::wstring copy = live_dir + L"\\" + name;
   if (!CopyFileW(dll.c_str(), copy.c_str(), FALSE)) {
+    // Most of Windows takes no path of this length, the game's own loader among it.
+    if (copy.size() >= MAX_PATH) {
+      *error = "the folder's path is too long. Move Director into a shorter one, like C:\\GTA6-Director, and try again";
+      return false;
+    }
     *error = "cannot copy the plugin to " + Narrow(copy) + " (error " + std::to_string(GetLastError()) + ")";
     return false;
   }

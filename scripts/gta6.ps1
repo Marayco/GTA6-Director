@@ -100,23 +100,38 @@ function Invoke-DirectorCommand {
 # that waiting does not mend (another build, a game run as administrator) is said, and that is the end.
 function Wait-Game {
   $told = $null
+  $long = [DateTime]::UtcNow.AddMinutes(2)
   while ($true) {
     $status = Get-Status
-    $loading = $status.running -and $status.access -and -not $status.game
-    if (($status.running -and -not $loading) -or ($status.why -and $status.why -notmatch 'not running|not loaded yet')) { return }
+    $several = $status.why -match 'More than one Vodka'   # its launcher and the game, until the game is in one of them
+    $loading = $several -or ($status.running -and $status.access -and -not $status.game)
+    if (($status.running -and -not $loading) -or ($status.why -and -not $several -and $status.why -notmatch 'not running|not loaded yet')) { return }
     $now = if ($loading) { 'The game is still loading.' } else { 'The game is not running yet. Start it now.' }
     if ($now -ne $told) { Write-Host "$now Director opens by itself when you can move. Close this window to stop waiting."; $told = $now }
+    if ($long -and [DateTime]::UtcNow -ge $long) {
+      Write-Host 'Still waiting. Director only finds the game when it runs under Vodka.'
+      $long = $null
+    }
     Start-Sleep -Seconds 2
   }
 }
 
-# Director goes in while the game still loads, but nothing can be asked of the game before its world runs.
+# Director goes in while the game still loads, but nothing can be asked of the game before its world runs. Its scripts
+# then run for half a minute behind the loading picture: the editor waits for the picture too, though not for ever, as a
+# mission held at the start leaves the screen black until the editor lifts it.
 function Wait-World {
   $until = [DateTime]::UtcNow.AddMinutes(20)
+  $picture = $null
   $told = $false
   while ($true) {
     $reply = Read-Tool cmd game
-    if ($reply.ok -or $reply.error -notmatch 'did not run in time' -or [DateTime]::UtcNow -ge $until) { return }
+    if ([DateTime]::UtcNow -ge $until) { return }
+    if ($reply.ok) {
+      $fade = Read-Tool cmd game fade
+      if ($fade.ok -and -not $fade.out -and -not $fade.loading) { return }
+      if (-not $picture) { $picture = [DateTime]::UtcNow.AddMinutes(2) }
+      if ([DateTime]::UtcNow -ge $picture) { return }
+    } elseif ($reply.error -notmatch 'did not run in time') { return }
     if (-not $told) { Write-Host 'The game is still loading, or in a menu. The editor opens by itself when you can move.'; $told = $true }
     Start-Sleep -Seconds 1
   }

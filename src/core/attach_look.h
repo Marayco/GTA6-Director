@@ -33,7 +33,7 @@ inline std::string WhyNotAttach(const AttachLook& look) {
     return "The game is not loaded yet. Wait until you can move, then try again. If you can move already, this way of running "
            "the game is not one Director knows.";
   }
-  return "This version of the game is not one Director knows. Nothing was loaded.";
+  return "This version of the game is not one Director knows. It needs Xbox Series build 1.0.2.1. Nothing was loaded.";
 }
 
 }  // namespace gta6d

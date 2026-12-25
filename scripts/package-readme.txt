@@ -27,8 +27,8 @@ WHERE THINGS ARE
 IF IT DOES NOT START
 - Windows may say that it protected your PC, because the files are not signed. Choose
   "More info", then "Run anyway".
-- It keeps waiting although you can move: if you run Vodka as administrator, run the .cmd
-  as administrator too.
+- It keeps waiting although you can move: Director only finds the game when it runs under
+  Vodka.
 - An antivirus may stop gta6d.exe, because it loads a library into another program.
   That is how the editor gets into the game. The source is public if you want to check
   or build it yourself.

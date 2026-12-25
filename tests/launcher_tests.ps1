@@ -28,9 +28,11 @@ using System.IO;
 public static class StandIn {
   public static int Main(string[] args) {
     string here = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-    string first = Path.Combine(here, "answers", args[0] + ".first.json");   // said once, before the other
+    string whole = Path.Combine(here, "answers", string.Join("-", args));   // for these very words, or for the verb
+    string verb = Path.Combine(here, "answers", args[0]);
+    string first = (File.Exists(whole + ".first.json") ? whole : verb) + ".first.json";   // said once, before the other
     bool once = File.Exists(first);
-    byte[] said = File.ReadAllBytes(once ? first : Path.Combine(here, "answers", args[0] + ".json"));
+    byte[] said = File.ReadAllBytes(once ? first : (File.Exists(whole + ".json") ? whole : verb) + ".json");
     if (once) File.Delete(first);
     using (Stream to = Console.OpenStandardOutput()) { to.Write(said, 0, said.Length); }
     return System.Text.Encoding.UTF8.GetString(said).StartsWith("{\"ok\":true") ? 0 : 1;
@@ -87,6 +89,14 @@ public static class StandIn {
   $r = Play 'launcher'
   Check "the menu waits for the game: $($r.said)" ($r.code -eq 0 -and (Says $r 'The game is not running yet. Start it now.') -and
     (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
+
+  # Vodka's launcher has the game's name too, and the scripts run for a while behind the loading picture.
+  Answer 'status.first' '{"ok":true,"running":false,"why":"More than one Vodka is open, and it is not clear which one has the game."}'
+  Answer 'cmd-game-fade.first' '{"ok":true,"known":true,"out":true,"loading":true}'
+  Answer 'cmd-game-fade' '{"ok":true,"known":true,"out":false,"loading":false}'
+  $r = Play 'launcher'
+  Check "the menu waits for the one of two that gets the game, and for the picture: $($r.said)" ($r.code -eq 0 -and
+    -not (Says $r 'More than one Vodka') -and (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
 
   # What waiting does not mend is not waited for.
   Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":false,"build":"unknown","why":"This version of the game is not one Director knows."}'
