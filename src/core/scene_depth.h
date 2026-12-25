@@ -6,6 +6,12 @@
 
 namespace gta6d {
 
+// 16:9 to the pixel an upscaler rounds: two thirds of 2560 x 1440 are 1706 or 1707 x 960.
+inline bool WideAsAFilm(uint64_t width, uint32_t height) {
+  const int64_t off = static_cast<int64_t>(width) * 9 - static_cast<int64_t>(height) * 16;
+  return off >= -16 && off <= 16;
+}
+
 struct DepthRange {
   float near_plane = 0, far_plane = 0;
   int inverted = 2;

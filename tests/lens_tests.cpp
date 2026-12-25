@@ -101,6 +101,9 @@ void StillPartsKeepTheShotsLens() {
 }  // namespace
 
 int main() {
+  // The depth behind the picture is 16:9, to the pixel an upscaler rounds. Shadow maps are not.
+  CHECK(WideAsAFilm(1280, 720) && WideAsAFilm(1706, 960) && WideAsAFilm(1707, 960) && WideAsAFilm(1129, 635) && WideAsAFilm(853, 480));
+  CHECK(!WideAsAFilm(1024, 1024) && !WideAsAFilm(1720, 720) && !WideAsAFilm(1280, 800) && !WideAsAFilm(1280, 724));
   // The amounts the page and the film use, as apertures.
   CHECK(Near(FNumberOfBlur(1.0f), 1.4f));
   CHECK(Near(FNumberOfBlur(0.5f), 2.8f));

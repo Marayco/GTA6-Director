@@ -3035,7 +3035,7 @@ void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, 
       if (d.Format != DXGI_FORMAT_R32G8X24_TYPELESS || d.MipLevels != 1 || d.DepthOrArraySize != 1 ||
           d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
           d.Width < 800 || d.Width > 4096 || d.Height < 450 || d.Height > 2160 ||
-          d.Width * 9 != d.Height * 16 || d.Width > g_width.load() || d.Height > g_height.load()) continue;
+          !WideAsAFilm(d.Width, d.Height) || d.Width > g_width.load() || d.Height > g_height.load()) continue;
       Capture(list, b, d, call);
       return;
     }
