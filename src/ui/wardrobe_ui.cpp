@@ -980,6 +980,9 @@ void DirectorUi::DrawGarmentRows(const WardrobeData& data, const Item& actor, co
                 {});
       }
       ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+      if (hovered && on == 0 && !none_go_on && !garment.pieces.empty()) {
+        RestOnPiece(actor.id, data.pieces[static_cast<size_t>(garment.pieces.front())]);
+      }
       if (clicked) wardrobe_garment_ = g;
       if (twice) put_on = g;
     }
@@ -997,6 +1000,24 @@ void DirectorUi::DrawGarmentRows(const WardrobeData& data, const Item& actor, co
     PutOnPiece(actor.id, data, piece);
     return;
   }
+}
+
+// The mouse is on a piece that may go on next: once it stays there for a moment the host is told, so its files are in
+// when it is clicked. Not each one it passes over.
+void DirectorUi::RestOnPiece(int item_id, const WardrobePiece& piece) {
+  constexpr double kRest = 0.12, kAgain = 10.0;   // told again while it stays: the host holds it for a time only
+  const DressPiece it{piece.item, piece.pack};
+  const double now = ImGui::GetTime();
+  if (rested_on_ != it || rested_for_ != item_id || now - rested_last_ > 0.5 || (rest_told_ && now - rested_since_ > kAgain)) {
+    rested_on_ = it;
+    rested_for_ = item_id;
+    rested_since_ = now;
+    rest_told_ = false;
+  }
+  rested_last_ = now;
+  if (rest_told_ || now - rested_since_ < kRest) return;
+  rest_told_ = true;
+  host_->BringPiece(item_id, it);
 }
 
 // Under the list: the chosen garment's colours or styles as chips; one clicked goes on the actor at once.
@@ -1054,6 +1075,7 @@ void DirectorUi::DrawGarmentChips(const WardrobeData& data, const Item& actor, c
                       : "Put it on " + actor.name,
               {});
     }
+    if (hovered && !on && !refused) RestOnPiece(actor.id, piece);
     if (clicked && !on) chosen = static_cast<int>(i);
     x += w + gap;
   }

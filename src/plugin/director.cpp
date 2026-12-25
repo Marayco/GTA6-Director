@@ -798,6 +798,7 @@ struct DressKeep {
   enum class Job : uint8_t { None, Wear, TakeOff, Remove, Bake } job = Job::None;   // asked of plugin/wardrobe.h, not ended
   ULONGLONG job_at = 0;                // GetTickCount64 when it was asked
   DressPiece piece;                    // what a Wear or a TakeOff was asked for
+  bool brought = false;                // the files of the list's other pieces were asked for
   uint32_t item = 0;                   // what a Remove was asked for
   uint64_t serial = 0;                 // wardrobe::JobNow::serial last seen
   std::map<uint64_t, int> tries;       // Wear asks, by PieceKey
@@ -1055,6 +1056,8 @@ constexpr char kStoreName[] = "A1 Fashions, Southside";
 constexpr float kStoreFeet[3] = {-1681.3f, 4.09f, 2076.0f};
 constexpr float kStoreHeading = 4.019f;                        // radians: faces (0.77, 0.64), out of the shop
 constexpr float kStoreCameraSide = 0.25f;                      // core/dress.h DressCameraFor: to the actor's right
+// The piece the mouse rests on in the dressing window, and whose it would be: its files are asked for (DressOne).
+std::pair<int, DressPiece> g_bring{0, {}};
 float g_dress_across = 0;   // where across the picture the dressing window last had the actor framed (Host::FrameDress)
 constexpr float kStoreFloorAbove = 1.5f;                       // the floor is looked for from this far over kStoreFeet
 constexpr float kStoreFloorBelow = 6.0f;                       // ... down to this far under it
@@ -2423,6 +2426,7 @@ void SeeLists(const Item& item, DressKeep* keep) {
   }
   keep->dress_seen = item.dress;
   keep->undress_seen = item.undress;
+  keep->brought = false;
   keep->done = false;
   keep->gave_up = false;
   keep->note.clear();
@@ -2435,6 +2439,7 @@ void ResetDress(DressKeep* keep) {
   keep->state.applied.clear();
   keep->state.alone.clear();
   keep->state.removed.clear();
+  keep->brought = false;
   keep->state.covering_since_bake = false;
   keep->tries.clear();
   keep->on_since.clear();
@@ -2467,6 +2472,29 @@ void RetryGivenUp(DressKeep* keep) {
   keep->done = false;
   keep->note.clear();
   keep->fresh = true;
+}
+
+// What the wardrobe needs to put a listed piece on.
+wardrobe::PieceAsk AskOf(const WardrobeData& book, const DressPiece& piece, const WardrobePiece& found, bool body) {
+  wardrobe::PieceAsk ask;
+  ask.piece = piece;
+  ask.catalog = found.source == PieceSource::Catalog;
+  ask.alts = found.alts;
+  // A story or kit-table piece's alts hold its record: they go first (data/wardrobe.txt, Kerosene's wearOnPed).
+  ask.alts_first = found.source == PieceSource::Story || found.source == PieceSource::KitTable;
+  // Each item it may go on by is pinned by its own kits' models (Kerosene's loadBest: ensureKit per key).
+  const auto pins_of = [&](uint32_t one) {
+    std::vector<uint64_t> keys;
+    for (const std::string& model : PinModelsOf(book, one)) keys.push_back(ModelKey(model));
+    return keys;
+  };
+  ask.pins.emplace_back(piece.item, pins_of(piece.item));
+  for (const uint32_t alt : found.alts) ask.pins.emplace_back(alt, pins_of(alt));
+  ask.covers = CoveredCategories(book, found);
+  const WardrobeCategory* category = CategoryOf(book, found);
+  ask.stacks = category && StacksInCategory(*category);
+  ask.body = body;
+  return ask;
 }
 
 // A job of the wardrobe's ended: what it did goes into what the ped wears, and into the film when the game took a
@@ -2784,6 +2812,11 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     keep.serial = wardrobe::Of(actor.ped).serial;
     keep.fresh = true;
   }
+  if (g_bring.first == item_id) {
+    const DressPiece piece = g_bring.second;
+    g_bring = {0, {}};
+    if (const WardrobePiece* found = FindPiece(book, piece)) wardrobe::Bring(actor.ped, AskOf(book, piece, *found, keep.body));
+  }
   // A job under way: its outcome first.
   if (keep.job != DressKeep::Job::None) {
     const wardrobe::JobNow job = wardrobe::Of(actor.ped);
@@ -2999,24 +3032,15 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
                   step.piece.pack);
         break;
       }
-      wardrobe::PieceAsk ask;
-      ask.piece = step.piece;
-      ask.catalog = found->source == PieceSource::Catalog;
-      ask.alts = found->alts;
-      // A story or kit-table piece's alts hold its record: they go first (data/wardrobe.txt, Kerosene's wearOnPed).
-      ask.alts_first = found->source == PieceSource::Story || found->source == PieceSource::KitTable;
-      // Each item it may go on by is pinned by its own kits' models (Kerosene's loadBest: ensureKit per key).
-      const auto pins_of = [&](uint32_t one) {
-        std::vector<uint64_t> keys;
-        for (const std::string& model : PinModelsOf(book, one)) keys.push_back(ModelKey(model));
-        return keys;
-      };
-      ask.pins.emplace_back(step.piece.item, pins_of(step.piece.item));
-      for (const uint32_t alt : found->alts) ask.pins.emplace_back(alt, pins_of(alt));
-      ask.covers = CoveredCategories(book, *found);
-      const WardrobeCategory* category = CategoryOf(book, *found);
-      ask.stacks = category && StacksInCategory(*category);
-      ask.body = keep.body;
+      wardrobe::PieceAsk ask = AskOf(book, step.piece, *found, keep.body);
+      // The others of the list load while this one goes on.
+      if (!keep.brought) {
+        keep.brought = true;
+        for (const DressPiece& other : item->dress) {
+          if (other == step.piece) continue;
+          if (const WardrobePiece* one = FindPiece(book, other)) wardrobe::Bring(actor.ped, AskOf(book, other, *one, keep.body));
+        }
+      }
       ask.afresh = keep.afresh.erase(key) > 0;
       std::string error;
       if (!wardrobe::Wear(actor.ped, ask, &error)) {
@@ -4060,6 +4084,7 @@ class GtaHost : public ui::Host {
   WardrobePtr Wardrobe() const override { return g_wardrobe; }
   ui::WardrobeNowPtr WardrobeOf(int item) const override { return WardrobeOfLocked(item); }
   bool FrameDress(int item, DressView view, float across) override { return FrameDressLocked(item, view, across); }
+  void BringPiece(int item, const DressPiece& piece) override { g_bring = {item, piece}; }
   bool GoToStore(int item, bool go, std::string* error) override { return GoToStoreLocked(item, go, error); }
   ui::StoreNow StoreState() const override { return StoreStateLocked(); }
   bool DressLikeLead(int item, std::string* error) override { return DressLikeLeadLocked(item, error); }

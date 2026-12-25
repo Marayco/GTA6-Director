@@ -841,6 +841,8 @@ class Host {
   virtual bool CanDress() const { return false; }
   virtual WardrobePtr Wardrobe() const { return nullptr; }
   virtual WardrobeNowPtr WardrobeOf(int item) const { return nullptr; }
+  // The mouse rests on a piece the actor `item` may be given next: the host may load it now, so that it goes on at once.
+  virtual void BringPiece(int item, const DressPiece& piece) {}
   // Brings the camera to show a part of the actor `item` as a store does (core/dress.h DressCameraFor), where its ped
   // stands now. False when there is no camera to move or no ped.
   virtual bool FrameDress(int item, DressView view, float across) { return false; }
@@ -2717,6 +2719,11 @@ class DirectorUi {
   void DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max, bool lead_row);
   // The store's edits of the film's actor `item_id`, each one undo step named for it.
   void PutOnPiece(int item_id, const WardrobeData& data, const WardrobePiece& piece);
+  void RestOnPiece(int item_id, const WardrobePiece& piece);
+  DressPiece rested_on_;           // the piece under the mouse in the dressing window, whose it would be, since when
+  int rested_for_ = 0;             // and when it was last seen there
+  double rested_since_ = 0, rested_last_ = 0;
+  bool rest_told_ = false;
   void TakeOffPiece(int item_id, const WardrobeData& data, const DressPiece& piece);
   void TakeOffOwn(int item_id, const WardrobeData& data, uint32_t item);
   void PutBackOwn(int item_id, const WardrobeData& data, uint32_t item);

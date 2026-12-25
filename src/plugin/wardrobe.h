@@ -82,6 +82,10 @@ struct PieceAsk {
 // Jobs, one a ped at a time (a new one for the same ped waits for the one under way). Each returns at once, false
 // with why when it cannot even be asked; the job goes on over the next frames, and Of says how it went.
 bool Wear(const natives::Entity& ped, const PieceAsk& ask, std::string* error);
+// Asks for a piece's files (and its kit) before it is put on, so that Wear finds them in: the other pieces of a list
+// while the first goes on, or the one the mouse rests on in the store. Held for a while, then let go. Nothing is said
+// when it cannot be done: Wear asks again and says why. The same piece again keeps it longer.
+void Bring(const natives::Entity& ped, const PieceAsk& ask);
 // Takes the item off (every component of it); a piece that will not come off by item comes off by its category,
 // when no other piece is in that category.
 bool Remove(const natives::Entity& ped, uint32_t item, std::string* error);

@@ -158,6 +158,8 @@ constexpr double kPinIdle = 120.0;        // a pin none of whose pieces was seen
 constexpr double kPinCheck = 10.0;
 constexpr double kKitRetry = 60.0;        // a kit that did not come in is not waited for again for this long
 constexpr size_t kPinMost = 24, kPinItems = 64;
+constexpr double kBringFor = 20.0;        // a piece brought in ahead is held this long
+constexpr size_t kBringMost = 24;
 
 const char kFaultNote[] = "The wardrobe faulted and is off until the plugin is loaded again.";
 
@@ -718,13 +720,15 @@ void KeepPin(uint64_t model, uint32_t item, double now) {
   g_pin_count.store(static_cast<int>(g_pins.size()));
 }
 
-// A piece the game knows already because a pinned kit defines it: that pin is kept for it too.
+// A piece the game knows already: because a pinned kit defines it, and that pin is kept for it too, or because its kit
+// came in some other way (Bring), and nothing holds that yet.
 void NotePinned(const std::vector<uint64_t>& models, uint32_t item, double now) {
   for (uint64_t model : models) {
     for (const Pin& pin : g_pins) {
       if (pin.model == model) return KeepPin(model, item, now);
     }
   }
+  if (!models.empty()) KeepPin(models.front(), item, now);
 }
 
 // The models whose kit makes the item known, as the ask lists them for that item (the piece's own or one of its
@@ -844,6 +848,14 @@ struct KitMiss {
   bool late = false;
 };
 std::map<std::pair<uint32_t, int>, KitMiss> g_kit_failed;                    // (item, gender)
+
+// Pieces brought in before they are put on (Bring).
+struct Coming {
+  PieceAsk ask;
+  int gender = 0;
+  double until = 0, next = 0;
+};
+std::vector<Coming> g_coming;      // script thread only
 
 std::map<PedKey, JobNow> g_now;    // under g_mutex
 std::vector<PedKey> g_forgotten;   // under g_mutex: taken by the script thread
@@ -1851,8 +1863,46 @@ void PinsInUse(double now) {
   g_pin_count.store(static_cast<int>(g_pins.size()));
 }
 
+// One ask for each piece brought in ahead, over and over until its time is up: what nobody uses yet, the game lets go.
+void BringAhead(double now) {
+  for (size_t i = 0; i < g_coming.size() && !g_faulted.load();) {
+    Coming& one = g_coming[i];
+    if (now >= one.until) {
+      g_coming.erase(g_coming.begin() + static_cast<ptrdiff_t>(i));
+      continue;
+    }
+    ++i;
+    if (now < one.next) continue;
+    one.next = now + kAskEvery;
+    const DressPiece& piece = one.ask.piece;
+    // The item it will go on by, as BeginWear puts them.
+    uint32_t item = one.ask.alts_first && !one.ask.alts.empty() ? one.ask.alts.front() : piece.item;
+    const auto worked = g_kit_worked.find(std::make_pair(piece.item, piece.pack));
+    if (worked != g_kit_worked.end()) item = worked->second;
+    ItemKey key;
+    if (one.ask.catalog) {
+      if (BuildKey(item, one.gender, piece.pack == kDefaultPack ? 0 : piece.pack, &key) != 1) continue;
+    } else {
+      const int fits = ItemFits(item, one.gender);
+      if (fits < 0) return;
+      if (fits == 0) {   // its kit first
+        const std::vector<uint64_t>& pins = PinsOf(one.ask, item);
+        if (pins.empty()) continue;
+        if (AskForKit(pins.front(), nullptr) < 0) return;
+        one.next = now + kPinPoll * 3;
+        continue;
+      }
+      key.lo = item | (static_cast<uint64_t>(piece.pack ? piece.pack : kDefaultPack) << 32);
+      key.hi = static_cast<uint32_t>((one.gender << 4) | 1) | kHandKeyTail;
+    }
+    key.hi = AllLods(key.hi);
+    if (Request(key) < 0) return;
+  }
+}
+
 void Step(float) {
   if (g_down.load()) {
+    g_coming.clear();
     g_jobs.clear();
     g_pins.clear();
     g_dressed.clear();
@@ -1884,6 +1934,7 @@ void Step(float) {
     g_pin_count.store(0);
     return;
   }
+  BringAhead(now);
   KeepPins(now);
   PinsInUse(now);
 }
@@ -1994,6 +2045,24 @@ bool Wear(const natives::Entity& ped, const PieceAsk& ask, std::string* error) {
   job.ped = ped;
   job.ask = ask;
   return Queue(std::move(job), error);
+}
+
+void Bring(const natives::Entity& ped, const PieceAsk& ask) {
+  if (!ask.piece.item || !Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return;
+  const int gender = GenderOf(GuardedResolve(ped.a, ped.b));
+  if (gender < 0) return;
+  const double until = Now() + kBringFor;
+  for (Coming& one : g_coming) {
+    if (one.gender != gender || !(one.ask.piece == ask.piece)) continue;
+    one.until = until;
+    return;
+  }
+  if (g_coming.size() >= kBringMost) g_coming.erase(g_coming.begin());
+  Coming one;
+  one.ask = ask;
+  one.gender = gender;
+  one.until = until;
+  g_coming.push_back(std::move(one));
 }
 
 bool Remove(const natives::Entity& ped, uint32_t item, std::string* error) {
