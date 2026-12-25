@@ -269,6 +269,14 @@ bool InHand(const natives::Entity& object) {
   return found != g_made.end() && object.valid() && found->second.object.a == object.a && found->second.object.b == object.b;
 }
 
+int ItemOf(const natives::Entity& object) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& [item, made] : g_made) {
+    if (object.valid() && made.object.a == object.a && made.object.b == object.b) return item;
+  }
+  return 0;
+}
+
 PropListPtr Offered() {
   static const PropListPtr list = std::make_shared<const PropList>(ReadPropList(PackedList()));
   return list;

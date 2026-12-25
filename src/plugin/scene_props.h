@@ -45,6 +45,8 @@ void AskAgain(int item);
 // The prop the editor has in hand (0: none): it goes where the pointer is on the ground, and is no ground itself.
 void SetInHand(int item);
 bool InHand(const natives::Entity& object);
+// Which prop of the film an object of the game is; 0 for none.
+int ItemOf(const natives::Entity& object);
 
 // The objects the picker offers (data/props.txt, packed in the plugin's file), read once.
 PropListPtr Offered();

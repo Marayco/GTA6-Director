@@ -2173,6 +2173,34 @@ std::string AroundCommand(const Tokens& t) {
   return reply.Done();
 }
 
+// limbs [<actor>]: the limbs of the film's actor, or of all of the shot's, that go through something at the playhead
+// (core/seat_fit.h): which, into what, how many centimetres it has to go to be out, and where. A limb that only touches or
+// rests on a thing is none. `film fit` puts one right.
+std::string LimbsCommand(const Tokens& t) {
+  const std::string usage = "usage: limbs [<actor>]: the limbs that go through something, with their depth in centimetres";
+  uint64_t only = 0;
+  if (t.size() > 2 || (t.size() == 2 && !protocol::ParseU64(t[1], &only))) return protocol::Error(usage);
+  const std::vector<int> actors = t.size() == 2 ? std::vector<int>{static_cast<int>(only)} : director::ActorsInShot();
+  std::string list = "[";
+  for (int actor : actors) {
+    std::vector<director::LimbSeen> limbs;
+    std::string error;
+    const bool looked = director::LimbsBy(actor, &limbs, &error);
+    if (!looked && t.size() == 2) return protocol::Error(error);
+    std::string through = "[";
+    for (const director::LimbSeen& one : limbs) {
+      if (through.size() > 1) through += ",";
+      through += Reply().Str("limb", one.limb).Str("into", one.into).Raw("cm", Number(std::round(one.depth * 1000.0f) / 10.0f)).Raw("at", Floats(one.at, 3)).Done();
+    }
+    if (list.size() > 1) list += ",";
+    Reply who;
+    who.U64("actor", static_cast<uint64_t>(actor)).Bool("looked", looked);
+    if (!looked) who.Str("why", error);
+    list += who.Raw("through", through + "]").Done();
+  }
+  return Reply().Bool("ok", true).Raw("actors", list + "]").Done();
+}
+
 // Two metres in front of the camera, on the floor under that spot, facing the camera: where `film actor` and `cactor`
 // put a new actor they were given no place for.
 bool PlaceInFront(float place[3], float* degrees, std::string* error) {
@@ -2210,6 +2238,8 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 // `walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...]`
 // gives an actor a walk from that frame through the points, as the walk tool draws one, with the gait
 // keyed along it; `walk <item> off` takes its walks away.
+// `fit <actor>` brings an actor onto what it sits or leans on (core/seat_fit.h), the knees past the edge and the legs clear,
+// as one undo step; `fit <actor> right shin` brings one limb alone out of what it goes through. It answers once it is done.
 // `light add [<x> <y> <z>]` gives the film a light of its own (core/own_light.h), in front of the camera
 // without a place; `light <item> ...` keys it on or off at the playhead, moves it, and says what it is like.
 // `light state` (the command of that name) lists the film's lights with their items.
@@ -2218,7 +2248,7 @@ std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
-      "pose <actor> joints|key|unkey|mirror|off [<joint>] | pose <actor> [drag] <joint> <x> <y> <z> [<x> <y> <z>] | "
+      "pose <actor> joints|key|unkey|mirror|off [<joint>] | pose <actor> [drag] <joint> <x> <y> <z> [<x> <y> <z>] | fit <actor> [<limb>] | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
@@ -2612,6 +2642,15 @@ std::string FilmCommand(const Tokens& t) {
       if ((count != 3 && (dragged || count != 6)) || !ParseFloats(t, first, v, static_cast<int>(count))) return protocol::Error(usage);
       if (!director::PoseBy(static_cast<int>(number), dragged ? "drag" : "turn", t[first - 1], v, static_cast<int>(count), &error)) return protocol::Error(error);
     }
+  } else if (verb == "fit" && t.size() >= 3 && t.size() <= 5 && protocol::ParseU64(t[2], &number)) {
+    // film fit <actor> [<limb>]: "right shin", as `limbs` names it
+    std::string limb, said = "no answer yet";
+    for (size_t i = 3; i < t.size(); ++i) limb += (limb.empty() ? "" : " ") + t[i];
+    uint64_t fit = 0;
+    bool good = false;
+    if (!director::FitBy(static_cast<int>(number), limb, &fit, &error)) return protocol::Error(error);
+    for (int waited = 0; waited < 20000 && !director::FitAnswer(fit, &said, &good); waited += 50) Sleep(50);
+    return good ? Reply().Bool("ok", true).Str("said", said).Done() : protocol::Error(said);
   } else if (verb == "aim" && t.size() == 4 && protocol::ParseU64(t[2], &number)) {
     // film aim <actor> <target item>|off: what its weapon moves aim at (and whom it faces)
     uint64_t target = 0;
@@ -4431,6 +4470,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "film") return FilmCommand(t);
   if (name == "ray") return RayCommand(t);
   if (name == "around") return AroundCommand(t);
+  if (name == "limbs") return LimbsCommand(t);
   if (name == "fly") return FlyCommand(t);
   if (name == "input") return InputCommand(t);
   if (name == "pad") return PadCommand(t);

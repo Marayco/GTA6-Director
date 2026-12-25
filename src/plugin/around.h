@@ -8,10 +8,15 @@
 #include <vector>
 
 #include "core/surroundings.h"
+#include "plugin/natives.h"
 
 namespace gta6d::around {
 
 inline constexpr unsigned kAroundFreshMs = 4000;
+
+// What one line meets of the map, the vehicles and the props; never a person, nor what one holds. `thing`: the game's own.
+// On the script thread.
+RayHit Line(const float from[3], const float to[3], natives::Entity* thing = nullptr);
 
 // The things around `feet` for the film's item `item`: true with them once the game has answered for this place
 // (within a few frames of the first ask); false meanwhile. Called from any thread.

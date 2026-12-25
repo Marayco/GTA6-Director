@@ -306,6 +306,18 @@ bool ClipOverBy(int actor, int start, bool upper_body, std::string* error);
 bool PoseBy(int actor, const std::string& what, const std::string& joint, const float* numbers, int count, std::string* error);
 // Where its joints are now; asked for the first time, they are read in the next tick.
 bool JointsBy(int actor, PosedBody* body, std::string* error);
+// An actor at the playhead brought onto what it sits or leans on (core/seat_fit.h), or one limb of it out of what it goes
+// through ("right shin"). Begun here; FitAnswer says so once it is done, with what the editor says of it.
+bool FitBy(int actor, const std::string& limb, uint64_t* fit, std::string* error);
+bool FitAnswer(uint64_t fit, std::string* said, bool* good);
+// The limbs of an actor that go through something now. Waits for the game's lines, a few a tick.
+struct LimbSeen {
+  std::string limb, into;
+  float depth = 0;   // metres
+  float at[3] = {};
+};
+bool LimbsBy(int actor, std::vector<LimbSeen>* limbs, std::string* error);
+std::vector<int> ActorsInShot();
 // A prop in an actor's hand (core/hand_props.h; an empty key: nothing), and cash on the floor around it.
 bool HoldBy(int actor, bool left, const std::string& key, std::string* error);
 bool CashBy(int actor, int count, std::string* error);

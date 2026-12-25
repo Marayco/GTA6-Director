@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -82,6 +83,7 @@
 #include "core/scene_preview.h"
 #include "core/scene_previews.h"
 #include "core/scene_start.h"
+#include "core/seat_fit.h"
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
 #include "core/still_settings.h"
@@ -859,6 +861,7 @@ struct Lease {
   // Told at a seat, the ped is off its mark (its middle is at the seat): where the mark was then,
   // and for how many frames the mark has stood where it is now.
   bool scene_seated = false;
+  float scene_place[3] = {};   // the seat it was told at
   float scene_mark[3] = {};
   float scene_heading = 0;
   float scene_seen[3] = {};
@@ -2280,6 +2283,9 @@ bool AnswerTakeLocked(bool keep, std::string* said);
 
 // A scene's way in and out in the film's seconds at its own speed, for the editor (KeepScenes keeps the book).
 ui::SceneEaseSeconds SceneEaseOf(const std::string& label);
+ui::LimbNotice LimbsInLocked(int item);
+bool CanFitLocked(int item, std::string* why);
+uint64_t BeginFit(int item, const std::string& limb, uint64_t step);
 
 // --- C Actors: dressed piece by piece (core/dress.h, plugin/wardrobe.h) ------------------------------------
 
@@ -4100,6 +4106,9 @@ class GtaHost : public ui::Host {
   bool SurroundingsAt(int item, const float feet[3], std::vector<Surround>* out) override {
     return around::At(item, feet, out);
   }
+  bool CanFitActor(int item, std::string* why) const override { return CanFitLocked(item, why); }
+  void FitActor(int item, const std::string& limb, uint64_t step) override { BeginFit(item, limb, step); }
+  ui::LimbNotice LimbsIn(int item) override { return LimbsInLocked(item); }
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end()) return false;
@@ -7318,18 +7327,24 @@ float FlatApart(const float a[3], const float b[3]) {
 
 std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
 
-// The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
-// or the mark itself where that is on a seat already (the floor in front of it is lower).
-void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
-  const float* mark = lease->scene_anchored ? lease->scene_anchor : lease->mark;
-  float place[3] = {mark[0], mark[1], mark[2]};
+// Whether a mark is on a seat itself: the floor in front of it is lower.
+bool MarkOnTheSeat(const float place[3], float heading, const natives::Entity& ped) {
   const float ahead = 0.55f;
-  const float from[3] = {place[0] - std::sin(lease->heading) * ahead, place[1] + 0.3f, place[2] - std::cos(lease->heading) * ahead};
+  const float from[3] = {place[0] - std::sin(heading) * ahead, place[1] + 0.3f, place[2] - std::cos(heading) * ahead};
   const float to[3] = {from[0], place[1] - 1.5f, from[2]};
   float hit[3] = {};
   const bool found = game::Probe(from, to, hit, ped, game::kProbeStanding);
-  if (!MarkIsOnASeat(place[1], found, hit[1])) place[1] += SceneSeatHeight(scenes::NameOf(scene));
+  return MarkIsOnASeat(place[1], found, hit[1]);
+}
+
+// The seat of a scene for an actor: over its mark by the height of the seat the scene is made for,
+// or the mark itself where that is on a seat already.
+void TellAtSeat(Lease* lease, const natives::Entity& ped, uint32_t scene) {
+  const float* mark = lease->scene_anchored ? lease->scene_anchor : lease->mark;
+  float place[3] = {mark[0], mark[1], mark[2]};
+  if (!MarkOnTheSeat(place, lease->heading, ped)) place[1] += SceneSeatHeight(scenes::NameOf(scene));
   scenes::PlayAt(ped, scene, place, lease->heading);
+  std::memcpy(lease->scene_place, place, sizeof(lease->scene_place));
   lease->scene_timed = false;   // at a seat the game has no time to leave it: a cut at the clip's end
   lease->scene_seated = true;
   std::memcpy(lease->scene_mark, lease->mark, sizeof(lease->scene_mark));
@@ -8654,6 +8669,431 @@ void WatchSync(bool picture) {
   }
 }
 
+// ---- An actor on its seat, and limbs that go through something (core/seat_fit.h) --------------------------------------
+
+constexpr int kFitLinesATick = 24;
+constexpr ULONGLONG kFitTakesMs = 14000;   // a scene told anew at a seat takes a few seconds to be in its pose
+constexpr float kFitWithin = 0.015f;       // metres
+void Say(std::string text, int level);
+
+// A body once it has come to rest: the same, but for the breath, in a few looks after one another.
+struct RestingBody {
+  PosedBody body;
+  int looks = 0;
+  bool Look(const natives::Entity& ped, int enough) {
+    PosedBody now;
+    if (!poser::Stand(ped, &now)) {
+      looks = 0;
+      return false;
+    }
+    bool same = body.joints.size() == now.joints.size();
+    for (size_t j = 0; same && j < now.joints.size() && j < static_cast<size_t>(PoseJointOf("l-thumb")); ++j) {
+      const float *a = now.joints[j].at, *b = body.joints[j].at;
+      same = now.joints[j].there == body.joints[j].there && std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.025f;
+    }
+    looks = same ? looks + 1 : 0;
+    if (!same) body = std::move(now);
+    return looks >= enough;
+  }
+};
+
+// The game's lines, with the things they met kept for their names.
+struct FitLines {
+  LineBook book;
+  std::map<uint64_t, natives::Entity> met;
+  template <class Work>
+  bool Turn(Work&& work) {
+    return book.Turn(
+        [this](const float from[3], const float to[3]) {
+          natives::Entity thing;
+          const RayHit hit = around::Line(from, to, &thing);
+          if (hit.hit && thing.valid()) met[hit.entity] = thing;
+          return hit;
+        },
+        kFitLinesATick, work);
+  }
+};
+
+// Why an actor is not fitted, nor its limbs looked at, as its name goes on with it; empty when it can be.
+std::string WhyNoFit(const Item& item, const Lease& lease) {
+  if (lease.at_store || lease.put_away) return "is not on the set now";
+  if (lease.dead) return "lies where it fell";
+  if (lease.ride != Lease::Ride::None) return "is in a vehicle";
+  if (lease.perched || item.perch != 0) return "is on a vehicle's spot, which places it";
+  if (lease.climbing) return "climbs";
+  if (lease.real.place) return "moves as it was recorded";
+  if (!lease.act.empty()) return "is in an act with another actor";
+  return {};
+}
+
+// Its mark says where it is: no walk or ride has taken it on from there.
+bool StandsByItsMark(const Item& item) {
+  const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
+  return item.walks.empty() && !(plan->restart.frame >= 0 && plan->restart.frame <= g_doc->playhead());
+}
+
+// The thing a line met, as a sentence has it; `map` for the level itself, which is not told apart.
+std::string ThingName(const RayHit& hit, const std::map<uint64_t, natives::Entity>& met, const char* map) {
+  const auto it = met.find(hit.entity);
+  if (it == met.end() || !it->second.valid()) return map;
+  const natives::Entity& thing = it->second;
+  int item = scene_props::ItemOf(thing);
+  for (const auto& [id, parked] : g_parked) {
+    vehicles::Vehicle vehicle;
+    if (hit.vehicle && vehicles::Find(parked.vehicle, &vehicle) && vehicle.entity.a == thing.a && vehicle.entity.b == thing.b) item = id;
+  }
+  for (const Item& one : g_doc->shot().items) {
+    if (one.id == item) return one.name;
+  }
+  if (hit.vehicle) return "the vehicle";
+  const uint64_t model = game::ModelOf(thing);
+  for (const PropModel& prop : scene_props::Offered()->props) {
+    if (ModelKey(prop.model) != model) continue;
+    std::string title = prop.title;
+    while (!title.empty() && (std::isdigit(static_cast<unsigned char>(title.back())) || title.back() == ' ')) title.pop_back();
+    if (title.empty()) break;
+    title[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(title[0])));
+    return "the " + title;
+  }
+  return "the object";
+}
+
+std::string LowerFirst(std::string text) {
+  if (!text.empty()) text[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(text[0])));
+  return text;
+}
+
+// What a limb goes into.
+std::string ThingName(const LimbIn& limb, const std::map<uint64_t, natives::Entity>& met) {
+  const bool stands = std::string_view(limb.name).find("foot") != std::string_view::npos && limb.into.normal[1] > 0.64f;
+  return ThingName(limb.into, met, stands ? "the ground" : "the scenery");
+}
+
+// A prop of the film at the hips that no line can meet, by its name; empty for none.
+std::string PropWithoutCollision(const PosedBody& body, const std::map<uint64_t, natives::Entity>& met) {
+  const float* hips = body.joints.front().at;
+  const float down[3] = {0, -1, 0};
+  for (const Item& item : g_doc->shot().items) {
+    PropBox box;
+    if (item.kind != ItemKind::Prop || item.hidden || !scene_props::BoxOf(ModelKey(item.kit), &box)) continue;
+    const float away = PropHit(box, item.position, item.heading, item.tilt, hips, down, 0.2f);
+    if (away < 0 || away > 1) continue;
+    if (std::none_of(met.begin(), met.end(), [&](const auto& one) { return scene_props::ItemOf(one.second) == item.id; })) return item.name;
+  }
+  return {};
+}
+
+struct FitJob {
+  uint64_t id = 0;
+  int item = 0;
+  std::string limb;          // the one to bring out; empty: the whole actor
+  uint64_t step = 0;         // the undo step it is part of; 0 until it has made its own
+  uint64_t newest = 0;       // the newest one as it was asked for: with another the actor may have been moved by hand
+  bool quiet = false;        // part of something else that says what it did
+  ULONGLONG began = 0, since = 0;   // GetTickCount64 when it was asked for, and when it last changed the film
+  RestingBody rest;
+  FitLines lines;
+  bool looking = false;      // lines are being asked for `rest.body`
+  BodyFit fit;
+  std::string thing;
+  bool put = false;          // the film has it: the game's body is looked at again
+  uint64_t revision = 0;     // the film's then, and as the lines were begun
+  double time = 0;
+  int mended = 0;
+  float mend[3] = {};        // what the mark was last moved by for it
+};
+std::optional<FitJob> g_fit;
+struct FitSaid {
+  uint64_t id = 0;
+  std::string text;
+  bool good = false;
+} g_fit_said;
+uint64_t g_fits = 0;
+
+uint64_t BeginFit(int item, const std::string& limb, uint64_t step) {
+  FitJob job;
+  job.id = ++g_fits;
+  job.item = item;
+  job.limb = limb;
+  job.step = step;
+  job.newest = g_doc->last_step();
+  job.quiet = step != 0;
+  job.began = job.since = GetTickCount64();
+  g_fit = std::move(job);
+  return g_fits;
+}
+
+// The item changed for the fit: in the step it belongs to while that is the newest, or in one of its own.
+Item* EditForFit(FitJob* job, const Item& item) {
+  Item* edit = job->step ? g_doc->EditInStep(job->step, item.id) : nullptr;
+  if (!edit) {
+    edit = g_doc->EditItem(item.id, item.name + ": " + (job->limb.empty() ? "fitted to what is there" : LowerFirst(job->limb) + " brought out"));
+    g_doc->EndGesture();
+    job->step = g_doc->last_step();
+  }
+  return edit;
+}
+
+void PutTheFit(FitJob* job, const Item& item, const Lease& lease, const natives::Entity& ped) {
+  // A scene at a seat is played over its mark, or on it: the seat it is told at is what goes with the body.
+  const float* at = lease.scene_seated ? lease.scene_place : item.marked ? item.position : lease.mark;
+  const float mark[3] = {at[0], at[1], at[2]}, heading = item.faced ? item.heading : lease.heading / 0.0174532925f;
+  const uint32_t seated = lease.scene_seated ? lease.scene_told : 0;
+  Item* edit = EditForFit(job, item);
+  if (!edit) return;
+  const float was = edit->position[1];
+  PutFit(job->fit, g_doc->playhead(), mark, heading, edit);
+  if (seated && edit->position[1] != was && !MarkOnTheSeat(edit->position, (heading + job->fit.turn) * 0.0174532925f, ped)) {
+    edit->position[1] -= SceneSeatHeight(scenes::NameOf(seated));
+  }
+}
+
+// The game put the body off from where the fit has it by `off`: ground under a mark draws it down, or a seat's own height
+// lifts it. The mark makes up for it, and where that changes nothing the hips are moved by hand.
+void MendTheFit(FitJob* job, const Item& item, const float off[3]) {
+  const float was = std::hypot(job->mend[0], job->mend[1], job->mend[2]);
+  const bool by_mark = job->mended == 0 || (job->mended == 1 && std::hypot(off[0], off[1], off[2]) < was / 2);
+  Item* edit = EditForFit(job, item);
+  if (!edit) return;
+  if (by_mark) {
+    for (int i = 0; i < 3; ++i) edit->position[i] -= job->mend[i] = off[i];
+  } else {
+    for (int i = 0; i < 3; ++i) edit->position[i] += job->mend[i];
+    float by[3];
+    const float back[3] = {-job->mend[0], -job->mend[1], -job->mend[2]};
+    Turned(Back(job->rest.body.root), back, by);
+    JointTurn hips;
+    hips.joint = "hips";
+    if (const PoseTrack* track = TrackOf(*edit, hips.joint)) PoseAt(*track, g_doc->scene_time(), hips.turn, hips.move);
+    for (int i = 0; i < 3; ++i) hips.move[i] += by[i];
+    edit->pose = PoseWith(edit->pose, g_doc->playhead(), {hips});
+  }
+  ++job->mended;
+}
+
+// The middle between the joints of the hip.
+void HipsOf(const PosedBody& body, float out[3]) {
+  static const size_t left = static_cast<size_t>(PoseJointOf("l-thigh")), right = static_cast<size_t>(PoseJointOf("r-thigh"));
+  for (int i = 0; i < 3; ++i) out[i] = (body.joints[left].at[i] + body.joints[right].at[i]) / 2;
+}
+
+// An actor asked to be fitted: once its body has come to rest the fit is worked out, a few lines a tick, and put into the
+// film; the body is looked at again in the game, and what it is off by made up for.
+void KeepFit() {
+  if (!g_fit) return;
+  FitJob& job = *g_fit;
+  const Item* item = ActorItem(job.item);
+  const auto lease = g_leases.find(job.item);
+  actors::Actor actor;
+  const auto say = [&](const std::string& text, bool good) {
+    const std::string whole = (item ? item->name : "The actor") + " " + text;
+    log::Line("fit: actor %d: %s", job.item, whole.c_str());
+    g_fit_said = {job.id, whole, good};
+    if (!job.quiet) Say(whole + ".", good ? 1 : 2);
+    g_fit.reset();
+  };
+  if (!item) return say("is gone", false);
+  const bool changed = g_doc->revision() != job.revision || g_doc->scene_time() != job.time;
+  if (job.put && (changed || FilmRuns())) {   // changed by hand since, or played: it stays as it is
+    g_fit_said = {job.id, item->name + " is fitted", true};
+    g_fit.reset();
+    return;
+  }
+  if (!job.put && g_doc->last_step() != job.newest) return say("is not fitted: the film was changed meanwhile", false);
+  if (FilmRuns()) return say("is fitted only while the film stands", false);
+  const ULONGLONG now = GetTickCount64();
+  const bool late = now - job.began > kFitTakesMs;
+  if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
+    if (late) say("is not in the game yet", false);
+    return;
+  }
+  const Lease& kept = lease->second;
+  if (const std::string why = WhyNoFit(*item, kept); !why.empty()) return say(why, false);
+  if (job.looking && changed) {   // moved while the lines were asked: from the beginning
+    job.looking = false;
+    job.lines = {};
+    job.rest = {};
+  }
+  // What it was told last has to be in its pose, and the world to stand again.
+  const bool at_seat = !kept.scene_seated || (std::equal(kept.mark, kept.mark + 3, kept.scene_mark) && kept.heading == kept.scene_heading);
+  const bool told = kept.scene_film == 0 || kept.scene_refused == kept.scene_film ||
+                    (kept.scene_told == kept.scene_film && kept.scene_start.settled && at_seat);
+  const bool rests = job.rest.Look(actor.ped, 10);
+  if (!job.looking && (!rests || !told || g_reveal_left > 0 || now - job.since < 500)) {
+    if (late) say("does not come to rest: try it again in a moment", false);
+    return;
+  }
+  const bool whole = StandsByItsMark(*item);
+  if (!job.put) {
+    if (job.limb.empty() && !whole) return say("stands where its walk or ride leaves it: its mark does not move it", false);
+    if (!job.looking) {
+      job.looking = true;
+      job.fit.body = job.rest.body;   // asked for as it is now, however long the lines take
+      job.revision = g_doc->revision();
+      job.time = g_doc->scene_time();
+    }
+    const PosedBody body = job.fit.body;
+    BodyFit fit;
+    const bool may_turn = item->aim_target == 0 && !item->aim_has_point;
+    const bool done = job.lines.Turn([&](const RayFn& ray) {
+      if (job.limb.empty()) {
+        fit = FitToSeat(body, item->pose, g_doc->scene_time(), may_turn, ray);
+        return;
+      }
+      LimbIn limb;
+      limb.name = job.limb.c_str();
+      for (const LimbIn& one : LimbsThrough(body, ray)) {
+        if (job.limb == one.name) limb.joint = one.joint;
+      }
+      fit = BringOut(body, item->pose, g_doc->scene_time(), limb, whole, ray);
+    });
+    if (!done) return;
+    job.looking = false;
+    if (fit.kind == FitKind::None) {
+      if (const std::string prop = job.limb.empty() ? PropWithoutCollision(body, job.lines.met) : std::string(); !prop.empty())
+        return say("is not fitted: " + prop + " has no collision, so nothing can be found there", false);
+      return say("is not fitted: " + LowerFirst(fit.why), false);
+    }
+    if (std::hypot(fit.move[0], fit.move[1], fit.move[2]) < 0.01f && fit.turn == 0 && fit.joints.empty()) return say("is as it should be already", true);
+    job.fit = std::move(fit);
+    job.thing = ThingName(job.fit.on, job.lines.met, job.fit.kind == FitKind::Seat ? "the ledge" : job.fit.kind == FitKind::Rest ? "the ground" : job.fit.kind == FitKind::Lean ? "the wall" : "the scenery");
+    PutTheFit(&job, *item, kept, actor.ped);
+    log::Line("fit: actor %d: onto %s, moved %.3f %.3f %.3f, turned %.1f, %zu joints bent%s", job.item, job.thing.c_str(), job.fit.move[0],
+              job.fit.move[1], job.fit.move[2], job.fit.turn, job.fit.joints.size(), job.fit.floor ? ", a foot on the floor" : "");
+    job.put = true;
+  } else {
+    float is[3], wanted[3], off[3];
+    HipsOf(job.rest.body, is);
+    HipsOf(job.fit.body, wanted);
+    for (int i = 0; i < 3; ++i) off[i] = is[i] - wanted[i];
+    const float away = std::hypot(off[0], off[1], off[2]);
+    if (!job.looking && job.fit.kind != FitKind::Limb && away > kFitWithin && away < 0.9f && job.mended < 2) {
+      log::Line("fit: actor %d: the game has it off by %.3f %.3f %.3f", job.item, off[0], off[1], off[2]);
+      MendTheFit(&job, *item, off);
+    } else {
+      if (!job.looking) job.lines.book.Clear();
+      job.looking = true;
+      std::vector<LimbIn> left;
+      const PosedBody body = job.rest.body;
+      if (!job.lines.Turn([&](const RayFn& ray) { left = LimbsThrough(body, ray); })) return;
+      std::string text;
+      switch (job.fit.kind) {
+        case FitKind::Seat: text = "sits on " + job.thing; break;
+        case FitKind::Rest: text = "rests on " + job.thing; break;
+        case FitKind::Lean: text = "leans on " + job.thing; break;
+        default: text = "has the " + LowerFirst(job.limb) + " free of " + job.thing; break;
+      }
+      const auto parked = std::find_if(g_doc->shot().items.begin(), g_doc->shot().items.end(), [&](const Item& one) {
+        return one.kind == ItemKind::Vehicle && one.name == job.thing && !one.drives.empty();
+      });
+      if (!kept.pose_refused.empty() && !job.fit.joints.empty()) {
+        text += ", but its legs cannot be bent: " + kept.pose_refused;
+      } else if (!left.empty()) {
+        text += ", but its " + LowerFirst(left.front().name) + " goes into " + ThingName(left.front(), job.lines.met);
+      } else if (parked != g_doc->shot().items.end()) {
+        text += ", which drives off without it";
+      }
+      return say(text, left.empty() && (kept.pose_refused.empty() || job.fit.joints.empty()));
+    }
+  }
+  job.revision = g_doc->revision();
+  job.time = g_doc->scene_time();
+  job.since = GetTickCount64();
+  job.rest = {};
+}
+
+// The picked actor's limbs, looked at while the editor asks and the film stands.
+struct LimbWatch {
+  int item = 0;
+  DWORD asked = 0;
+  uint32_t ticks = 0;
+  RestingBody rest;
+  FitLines lines;
+  bool looking = false;
+  uint64_t revision = 0;     // the film's as it was looked at
+  ULONGLONG looked = 0;      // when; 0 for not yet
+  ui::LimbNotice notice;
+} g_limb_watch;
+constexpr ULONGLONG kLimbsAgainMs = 3000;   // what stands around may have moved
+
+// What would put it right: the fit to its seat for one that sits in it, or the worst limb alone.
+void RemedyFor(const PosedBody& body, const Item& item, bool whole, const std::vector<LimbIn>& limbs, const RayFn& ray, ui::LimbNotice* notice) {
+  const double frame = g_doc->scene_time();
+  const auto any = [&](std::initializer_list<const char*> names) {
+    return std::any_of(limbs.begin(), limbs.end(), [&](const LimbIn& limb) {
+      return std::any_of(names.begin(), names.end(), [&](const char* name) { return std::string_view(limb.name).find(name) != std::string_view::npos; });
+    });
+  };
+  if (whole && any({"Body", "Head", "thigh", "shin", "foot"})) {
+    const BodyFit fit = FitToSeat(body, item.pose, frame, item.aim_target == 0 && !item.aim_has_point, ray);
+    const bool leans = fit.kind == FitKind::Lean;
+    if (fit.kind != FitKind::None && std::hypot(fit.move[0], fit.move[1], fit.move[2]) < 0.8f && (!leans || any({"Body", "Head"})) &&
+        LimbsThrough(fit.body, ray).size() < limbs.size()) {
+      notice->button = leans ? "Fit to the wall" : "Fit to the seat";
+      return;
+    }
+  }
+  if (BringOut(body, item.pose, frame, limbs.front(), whole, ray).kind == FitKind::None) return;
+  notice->button = "Bring it out";
+  notice->limb = limbs.front().name;
+}
+
+void KeepLimbWatch() {
+  LimbWatch& watch = g_limb_watch;
+  if (watch.item == 0) return;
+  const Item* item = ActorItem(watch.item);
+  const auto lease = g_leases.find(watch.item);
+  actors::Actor actor;
+  if (GetTickCount() - watch.asked >= kJointsAsked || g_fit || !item || FilmRuns() || Scrubbing() || lease == g_leases.end() ||
+      !actors::Find(lease->second.actor, &actor) || !actor.there || !WhyNoFit(*item, lease->second).empty()) {
+    watch = {};
+    return;
+  }
+  if (!watch.looking) {
+    if (++watch.ticks % 4 != 0) return;
+    if (!watch.rest.Look(actor.ped, 4)) {
+      if (watch.rest.looks == 0) watch.notice = {}, watch.looked = 0;   // it moves: what was seen is over
+      return;
+    }
+    if (watch.looked && watch.revision == g_doc->revision() && GetTickCount64() - watch.looked < kLimbsAgainMs) return;
+    watch.looking = true;
+    watch.lines = {};
+    watch.revision = g_doc->revision();
+  }
+  std::vector<LimbIn> limbs;
+  ui::LimbNotice notice;
+  const PosedBody body = watch.rest.body;
+  const bool whole = StandsByItsMark(*item);
+  const bool done = watch.lines.Turn([&](const RayFn& ray) {
+    notice = {};
+    limbs = LimbsThrough(body, ray);
+    if (!limbs.empty()) RemedyFor(body, *item, whole, limbs, ray, &notice);
+  });
+  if (!done) return;
+  watch.looking = false;
+  watch.looked = GetTickCount64();
+  if (!limbs.empty()) notice.text = LimbsSaid(limbs, ThingName(limbs.front(), watch.lines.met));
+  if (notice.text != watch.notice.text) log::Pass("limbs: actor %d: %s", watch.item, notice.text.empty() ? "all free" : notice.text.c_str());
+  watch.notice = std::move(notice);
+}
+
+ui::LimbNotice LimbsInLocked(int item) {
+  LimbWatch& watch = g_limb_watch;
+  if (watch.item != item) watch = {};
+  watch.item = item;
+  watch.asked = GetTickCount();
+  return watch.notice;
+}
+
+bool CanFitLocked(int item_id, std::string* why) {
+  const Item* item = ActorItem(item_id);
+  const auto lease = g_leases.find(item_id);
+  if (!item || lease == g_leases.end()) return false;
+  *why = WhyNoFit(*item, lease->second);
+  if (why->empty() && !StandsByItsMark(*item)) *why = "stands where its walk or ride leaves it";
+  return why->empty();
+}
+
 void ForcePose(const FlyPose& pose, float fov);
 
 // Of the script thread's alone, for a tick that cannot have the film: whether it ran in the last one that had it (not
@@ -8840,6 +9280,8 @@ void Tick(float seconds) {
   g_clip_missing = false;
   timed("director: props", [] { KeepProps(); });
   timed("director: the scene's props", [] { KeepSceneProps(); });
+  timed("director: a fit to a seat", [] { KeepFit(); });
+  timed("director: limbs through things", [] { KeepLimbWatch(); });
   timed("director: vehicles", [] { KeepVehicles(); });
   timed("director: shops", [] { KeepShops(); });
   timed("director: wrecks", [] { KeepWrecks(); });
@@ -15363,6 +15805,90 @@ bool JointsBy(int actor, PosedBody* body, std::string* error) {
     return false;
   }
   *body = seen.body;
+  return true;
+}
+
+bool FitBy(int actor, const std::string& limb, uint64_t* fit, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  const Item* item = ActorItem(actor);
+  if (!item) {
+    *error = "the film has no actor " + std::to_string(actor);
+    return false;
+  }
+  std::string name = limb;
+  if (!name.empty()) name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  *fit = BeginFit(actor, name, 0);
+  return true;
+}
+
+bool FitAnswer(uint64_t fit, std::string* said, bool* good) {
+  FilmLock lock(g_mutex);
+  if (g_fit_said.id == fit) {
+    *said = g_fit_said.text;
+    *good = g_fit_said.good;
+    return true;
+  }
+  if (g_fit && g_fit->id == fit) return false;
+  *said = "another fit was asked for meanwhile";
+  *good = false;
+  return true;
+}
+
+std::vector<int> ActorsInShot() {
+  FilmLock lock(g_mutex);
+  Ensure();
+  std::vector<int> actors;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind == ItemKind::Actor) actors.push_back(item.id);
+  }
+  return actors;
+}
+
+bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* error) {
+  uint64_t ped = 0;
+  {
+    FilmLock lock(g_mutex);
+    Ensure();
+    const Item* item = ActorItem(actor_item);
+    const auto lease = g_leases.find(actor_item);
+    if (!item || lease == g_leases.end()) {
+      *error = "the film has no actor " + std::to_string(actor_item) + " in the game";
+      return false;
+    }
+    if (*error = WhyNoFit(*item, lease->second); !error->empty()) return false;
+    ped = lease->second.actor;
+  }
+  PosedBody body;
+  FitLines lines;
+  std::vector<LimbIn> limbs;
+  bool there = false, done = false;
+  while (!done) {
+    const auto look = [&] {
+      actors::Actor actor;
+      if (!there) there = actors::Find(ped, &actor) && actor.there && poser::Stand(actor.ped, &body);
+      done = !there || lines.Turn([&](const RayFn& ray) { limbs = LimbsThrough(body, ray); });
+    };
+    if (!script_tick::Run(look, 3000, error)) return false;
+  }
+  if (!there) {
+    *error = "the game has no body of it yet";
+    return false;
+  }
+  std::vector<std::string> into(limbs.size());
+  const auto name = [&] {
+    FilmLock lock(g_mutex);
+    for (size_t i = 0; g_doc && i < limbs.size(); ++i) into[i] = ThingName(limbs[i], lines.met);
+  };
+  if (!script_tick::Run(name, 3000, error)) return false;
+  for (size_t i = 0; i < limbs.size(); ++i) {
+    LimbSeen one;
+    one.limb = limbs[i].name;
+    one.into = into[i];
+    one.depth = limbs[i].depth;
+    std::copy(limbs[i].at, limbs[i].at + 3, one.at);
+    seen->push_back(std::move(one));
+  }
   return true;
 }
 
