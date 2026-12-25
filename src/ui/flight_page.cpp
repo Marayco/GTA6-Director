@@ -100,6 +100,7 @@ void DirectorUi::DrawFlightPage(const Rect& area) {
       ToggleField("Fly with a controller", &chosen.on);
       told("pad", "While the free camera is on, a controller flies it and does not move the player");
       note(!chosen.on      ? "Off: a controller stays the game's."
+           : !pad.problem.empty() ? pad.problem.c_str()   // none can be read
            : pad.connected ? "Connected. While you record a take or the editor is closed it plays the game as always."
            : pad.other     ? "The controller that is connected is not offered to games as an Xbox controller: it does not fly the "
                              "camera. Steam Input or the controller's own program can offer it as one."
