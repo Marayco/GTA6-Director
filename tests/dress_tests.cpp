@@ -239,6 +239,40 @@ void TestTheNextStepToDressAPed() {
   CHECK(Next({0x500}, {}, {0x501}, state).kind == DressStep::Kind::Done);
 }
 
+// A piece that took nothing off as it went on comes off by itself; one that may have taken a place of the look's own does
+// not, nor one of two when the other needs the look.
+void TestAPieceThatTookNothingComesOffAlone() {
+  DressState state;
+  state.applied = {kWhiteHoodie, kChainA};
+  state.alone = {PieceKey(kWhiteHoodie.item, kWhiteHoodie.pack), PieceKey(kChainA.item, kChainA.pack)};
+  DressStep step = Next({0x500, 0x11, 0x101}, {kWhiteHoodie}, {}, state);
+  CHECK(step.kind == DressStep::Kind::TakeOff && step.piece == kChainA && step.item == 0x101);
+  // Before a new piece goes on.
+  step = Next({0x500, 0x11, 0x101}, {kWhiteHoodie, kSlides}, {}, state);
+  CHECK(step.kind == DressStep::Kind::TakeOff && step.piece == kChainA);
+  // Another colour takes its place: that goes on.
+  step = Next({0x500, 0x11, 0x101}, {kBlackHoodie, kChainA}, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kBlackHoodie);
+  // Worn as one of its alts: that item comes off.
+  DressState kit;
+  kit.applied = {kKitPiece};
+  kit.alone = {PieceKey(kKitPiece.item, kKitPiece.pack)};
+  step = Next({0x500, 0xA2}, {}, {}, kit);
+  CHECK(step.kind == DressStep::Kind::TakeOff && step.item == 0xA2);
+  // The other has to be put right by the look: that takes both off.
+  DressState one = state;
+  one.alone.erase(PieceKey(kWhiteHoodie.item, kWhiteHoodie.pack));
+  CHECK(Next({0x500, 0x11, 0x101}, {}, {}, one).kind == DressStep::Kind::Redress);
+  // Listed in another style: what is on is that one, and nothing comes off.
+  DressState style;
+  style.applied = {kWhiteHoodie};
+  style.alone = {PieceKey(kWhiteHoodie.item, kWhiteHoodie.pack)};
+  CHECK(Next({0x500, 0x11}, {DressPiece{kWhiteHoodie.item, 0x77}}, {}, style).kind == DressStep::Kind::Done);
+  // The look lost a piece of its own to one of them: a hoodie may have taken it, a chain takes no place.
+  TookOwnPiece(Data(), &state);
+  CHECK(state.alone.size() == 1 && state.alone.count(PieceKey(kChainA.item, kChainA.pack)) == 1);
+}
+
 // A piece of a category worn many at once covers none of the game's MetaPed categories: the wardrobe takes a piece's
 // covered categories off before it goes on, so a second chain would take the first off, and the first the second,
 // again and again. Both stay on the list, and each is asked for once.
@@ -524,6 +558,7 @@ int main() {
   TestAPieceTakesThePlaceOfWhatItCovers();
   TestTheListsEdits();
   TestTheNextStepToDressAPed();
+  TestAPieceThatTookNothingComesOffAlone();
   TestStackingPiecesCoverNothing();
   TestAPieceSwappedGoesOnInItsPlace();
   TestTheLooksOwnPiecesMakeWay();

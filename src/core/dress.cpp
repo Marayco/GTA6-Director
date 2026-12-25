@@ -199,10 +199,17 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
   // Nor does one that a listed piece not on yet takes the place of (another colour of the hoodie): that piece goes on
   // and the wardrobe takes the old one off with it, rather than the whole look and every piece again. Should the old
   // one stay on after all, it is a piece no longer wanted with nothing to take its place: the look.
+  // And one that took nothing off as it went on leaves nothing missing: it comes off by itself.
   const DressPiece* instead = nullptr;
+  const DressPiece* off = nullptr;
   for (const DressPiece& applied : state.applied) {
-    if (Listed(dress, applied) || !Wears(data, worn, applied)) continue;
+    // The game wears an item once: listed in another style, what is on is that one.
+    if (ListedItem(dress, applied.item) || !Wears(data, worn, applied)) continue;
     const DressPiece* coming = ComingInstead(data, worn, dress, state, applied);
+    if (!coming && state.alone.count(PieceKey(applied.item, applied.pack)) != 0) {
+      if (!off) off = &applied;
+      continue;
+    }
     if (!coming) {
       step.kind = DressStep::Kind::Redress;
       return step;
@@ -214,6 +221,19 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
       step.kind = DressStep::Kind::Redress;
       return step;
     }
+  }
+  if (off) {
+    step.kind = DressStep::Kind::TakeOff;
+    step.piece = *off;
+    step.item = off->item;
+    if (const WardrobePiece* found = FindPiece(data, *off); found && !HasItem(worn, off->item)) {
+      for (const uint32_t alt : found->alts) {
+        if (!HasItem(worn, alt)) continue;
+        step.item = alt;
+        break;
+      }
+    }
+    return step;
   }
   // A piece of the look to be taken off, unless the list wears the same item (the list wins: a piece put on later).
   for (const uint32_t item : undress) {
@@ -243,6 +263,13 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
   }
   if (state.covering_since_bake) step.kind = DressStep::Kind::Bake;
   return step;
+}
+
+void TookOwnPiece(const WardrobeData& data, DressState* state) {
+  for (const DressPiece& piece : state->applied) {
+    const WardrobeCategory* category = PlacedCategory(data, piece);
+    if (category && category->replaces != 0) state->alone.erase(PieceKey(piece.item, piece.pack));
+  }
 }
 
 std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, const std::vector<uint32_t>& replaced_items,

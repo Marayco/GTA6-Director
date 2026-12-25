@@ -789,6 +789,7 @@ struct Job {
   int frames = 0;              // frames to let pass first
   Watch watch;
   std::vector<Component> before;
+  std::vector<Component> at_first;   // Wear: the look before anything came off for it
   JobNow result;
   // Wear
   PieceAsk ask;
@@ -1013,6 +1014,7 @@ bool BeginWear(Job& job, double now) {
   // piece, as before.
   std::vector<Component> look;
   if (LookOf(job.object, &look, nullptr)) {
+    job.at_first = look;
     for (const Try& attempt : job.tries) {
       const uint32_t item = ItemOf(attempt.key);
       bool on = false, keyed = false, same_pack = false;
@@ -1485,6 +1487,18 @@ bool FinishWorn(Job& job, double now) {
   }
   job.result.into = job.into;
   job.result.replaced = job.replaced;
+  const std::vector<Worn> now_on = PiecesOf(job.watch.last);
+  for (const Worn& was : PiecesOf(job.at_first)) {
+    if (!was.item || In(kBodyItems, was.item) ||
+        std::all_of(was.categories.begin(), was.categories.end(), [](uint32_t c) { return IsBodyCategory(c); })) {
+      continue;
+    }
+    const uint32_t pack = was.keyed ? static_cast<uint32_t>(was.key_lo >> 32) : kDefaultPack;
+    const bool still = std::any_of(now_on.begin(), now_on.end(), [&](const Worn& on) {
+      return on.item == was.item && (!was.keyed || !on.keyed || static_cast<uint32_t>(on.key_lo >> 32) == pack);
+    });
+    if (!still) job.result.gone.push_back(DressPiece{was.item, pack});
+  }
   // What this ped wears of this wardrobe's doing, for the kit pins.
   Dressed& dressed = g_dressed[KeyOf(job.ped)];
   dressed.ped = job.ped;

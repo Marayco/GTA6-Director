@@ -35,6 +35,7 @@ bool StacksInCategory(const WardrobeCategory& category);
 // film's `dress` over its look, without `undress`, having put on `applied` since its look was last put on whole.
 //   Redress: a piece put on before is no longer wanted and no listed piece takes its place, or one taken off is
 //            wanted again: the look goes on whole again (it takes every piece off), and the list after it.
+//   TakeOff: the same, where that piece took nothing off as it went on (a hat on a bare head): it alone comes off.
 //   Remove:  an item of `undress` is still worn: it comes off. Or, once every piece is on, a piece of the look that
 //            one of them takes the place of though the game left it on (the look's jeans under shorts; a covering
 //            one only off a ped with a body).
@@ -44,13 +45,14 @@ bool StacksInCategory(const WardrobeCategory& category);
 //            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake).
 //   Done:    nothing to do.
 struct DressStep {
-  enum class Kind : uint8_t { Done, Redress, Remove, Wear, Bake } kind = Kind::Done;
-  DressPiece piece;     // Wear: which
-  uint32_t item = 0;    // Remove: which
+  enum class Kind : uint8_t { Done, Redress, TakeOff, Remove, Wear, Bake } kind = Kind::Done;
+  DressPiece piece;     // Wear, TakeOff: which
+  uint32_t item = 0;    // Remove: which; TakeOff: the item it is worn as
 };
 struct DressState {
   std::vector<DressPiece> applied;          // put on since the look was put on whole, in order
   std::vector<uint32_t> removed;            // taken off since then (undress)
+  std::unordered_set<uint64_t> alone;       // of `applied` (PieceKey): nothing came off for it, so it can come off alone
   std::unordered_set<uint64_t> given_up;    // pieces (PieceKey) the game would not put on this ped; tried no more
   bool covering_since_bake = false;         // a covering piece went on since the last bake (or the look)
   bool body = false;                        // the ped has a body under its clothes: a covering piece of its own look
@@ -58,6 +60,9 @@ struct DressState {
 };
 DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                         const std::vector<uint32_t>& undress, const DressState& state);
+// The game's look lost `item`, a piece of its own, to a piece of the list (Remove above): those that may have taken its
+// place no longer come off alone, as it would be missing then.
+void TookOwnPiece(const WardrobeData& data, DressState* state);
 // A piece the game took off when another went on (they share a MetaPed category the film's list could not know):
 // it is taken off the film's list too, so the ped is never asked to wear both.
 std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, const std::vector<uint32_t>& replaced_items,

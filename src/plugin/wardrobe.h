@@ -97,6 +97,8 @@ struct JobNow {
   DressPiece worn;                     // Wear: the item that showed (one of the alts, maybe)
   std::vector<uint32_t> into;          // Wear: the MetaPed categories it went into
   std::vector<uint32_t> replaced;      // Wear: other items the game, or the job, took off for it
+  std::vector<DressPiece> gone;        // Wear: every piece worn before it that is not now, those its categories were
+                                       // emptied of and its own item in another pack too; the body is never one
   bool covering = false;               // Wear: it went into a covering category (a bake is due)
   bool never = false;                  // Wear: the game has no such piece for this body, or it never shows: give up
   bool unloaded = false;               // Wear: the game did not load it in time (streaming, far from the camera): it
