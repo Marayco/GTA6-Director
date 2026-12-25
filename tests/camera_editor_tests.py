@@ -156,6 +156,13 @@ def test_with_something_in_hand() -> None:
     still = lab(f"{carry}; run take-still; wait; wait; move {editor.GROUND_B}; wait; wait", state="prop-picker")
     check("a still puts down what is in the hand", still.get("still_asked") is not None and still.get("placing_prop") == 0 and
           still.get("props") == carried.get("props"))
+    # A C Actor put down by hand goes into the store, and the camera to it: the still is of the view as it was.
+    carry = f"wait; esc; esc up; wait; run add-actor; wait; wait; enter; enter up; {editor.ARRIVE}; move {editor.GROUND_A}; wait; wait"
+    carried = lab(carry, state="actor-wardrobe")
+    still = lab(f"{carry}; run take-still; wait; wait; move {editor.GROUND_B}; wait; wait", state="actor-wardrobe")
+    check("a C Actor too, without the store", carried.get("placing") is True and still.get("still_asked") is not None and
+          still.get("placing") is False and still.get("wardrobe_open") is False and
+          still.get("frame_view") == carried.get("frame_view") and still.get("actors") == carried.get("actors"))
     # A prop dragged while the window is open is a change of the film as any other: a step of its own, over the move.
     start = lab("wait; wait", state="props")
     table = middle_of(named(start, f"prop:{start['props'][0]['id']}"))

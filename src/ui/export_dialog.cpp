@@ -419,8 +419,8 @@ void DirectorUi::StartExport() {
   const std::string name = SafeFileName(FilmName());
   StopPlayback();
   if (catalog_open_) CloseCatalog();
-  EndPlacing(true);   // one not there yet is not added
   PutDownForAnExport();
+  EndPlacing(true);   // one not there yet is not added
   const bool mp4 = settings.format == ExportFormat::Mp4;
   host_->ExportVideo(folder + "\\" + (name.empty() ? std::string("Video") : name) + " " + stamp + (mp4 ? ".mp4" : ""),
                      settings);

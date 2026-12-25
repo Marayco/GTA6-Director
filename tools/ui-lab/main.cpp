@@ -3089,6 +3089,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "actor-wardrobe" || state == "actor-wardrobe-wearing" || state == "actor-wardrobe-person" || unmade) {
     host->makes_ = !unmade;
     host->dress_ = true;
+    host->still_.can = true;
     host->outfits_ = 8;
     const int id = doc->AddItem(ItemKind::Actor, "C Actor 1");   // chosen: the Actor page shows it
     Item* placed = doc->EditItem(id, "Place actor");

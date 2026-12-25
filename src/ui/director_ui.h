@@ -1344,7 +1344,7 @@ class DirectorUi {
   void DefaultPlace(const CameraView& view, float place[3], bool* grounded) const;
   // Ends the placing. With `keep` the actor carried stays where he stands; without, the film is as
   // it was before him. One who is not there yet is not added when he comes.
-  void EndPlacing(bool keep);
+  void EndPlacing(bool keep, bool dress = true);
   void TakeActorFromLevel();
   // place and degrees: where the actor was asked to stand and face, when it was made for it; kit:
   // the kind it was made of. A carried one is left in the step that adds it, for the pointer to

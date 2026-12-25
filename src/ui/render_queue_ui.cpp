@@ -77,8 +77,8 @@ void DirectorUi::AddToQueue() {
     return;
   }
   StopPlayback();
-  EndPlacing(true);   // one not there yet is not in the scene
   PutDownForAnExport();
+  EndPlacing(true);   // one not there yet is not in the scene
   std::string said;
   const bool added = host_->QueueOpenFilm(ExportAsked(), &said);
   Notify(said, added ? 1 : 2);
@@ -88,8 +88,8 @@ void DirectorUi::RunQueue() {
   std::string error;
   StopPlayback();
   if (catalog_open_) CloseCatalog();
-  EndPlacing(true);
   PutDownForAnExport();
+  EndPlacing(true);
   if (!host_->QueueDo(QueueAct::Run, 0, &error)) {
     if (!error.empty()) error[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(error[0])));
     Notify(error + ".", 2);

@@ -1189,9 +1189,9 @@ bool DirectorUi::RequestSoldier(const float place[3], bool grounded, const Camer
 }
 
 // What the pointer has in hand stays where it is, and what it turns as it faces now: the pictures an export is made of are
-// all of one scene.
+// all of one scene. A C Actor does not go into the store, which has the camera look at him.
 void DirectorUi::PutDownForAnExport() {
-  if (carrying_) EndPlacing(true);
+  if (carrying_) EndPlacing(true, false);
   if (following_) EndFollowing(true);
   if (placing_vehicle_) EndPlacingVehicle(true);
   if (vehicle_following_) EndVehicleFollowing(true);
@@ -1199,7 +1199,7 @@ void DirectorUi::PutDownForAnExport() {
   if (props_.following) EndPropFollowing(true);
 }
 
-void DirectorUi::EndPlacing(bool keep) {
+void DirectorUi::EndPlacing(bool keep, bool dress) {
   if (!placing_) return;
   placing_ = false;
   const int item_id = carrying_;
@@ -1227,7 +1227,7 @@ void DirectorUi::EndPlacing(bool keep) {
       custom = item.custom;
     }
     PickActor(item_id, false);
-    if (custom && host_->CanDress()) {
+    if (custom && dress && host_->CanDress()) {
       // A C Actor put down goes into the store, to be dressed (wardrobe_ui.cpp).
       Notify(name + " is placed: dress it in the store. Drag it in the picture to move it, R turns it.", 1);
       OpenWardrobe(item_id);
