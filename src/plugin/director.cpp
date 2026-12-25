@@ -11488,6 +11488,15 @@ std::string PeopleNotMade() {
   return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
 }
 
+// What a video of the open scene is made without, in words; empty for nothing. With g_mutex held.
+std::string MadeWithout() {
+  std::string out = PeopleNotMade();
+  const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
+  if (!film_lut::Get().problem.empty()) add("its LUT");
+  if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
+  return out;
+}
+
 // Something of the open scene is still on its way, in words; empty when everything is there. With g_mutex held.
 std::string SceneWaitsFor() {
   if (g_scene_serial != g_doc->serial()) return "the scene";
@@ -11504,6 +11513,7 @@ std::string SceneWaitsFor() {
   }
   if (missing) return missing == 1 ? "1 person" : std::to_string(missing) + " people";
   if (film_lut::Get().reading) return "its LUT";
+  if (!StudioLightsOf(g_doc->shot()).empty() && studio_lights::Get().coming) return "its studio lights";
   if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
   return SomeoneToCome() ? "its vehicles and clips" : "";
 }
@@ -11602,7 +11612,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   }
   if (waits.empty()) {
     FilmLock lock(g_mutex);
-    waits = PeopleNotMade();
+    waits = MadeWithout();
   }
   log::Line("queue: %s is there after %.1f s%s%s", job.name.c_str(), std::chrono::duration<double>(Clock::now() - began).count(),
             waits.empty() ? "" : " but for ", waits.c_str());
