@@ -9348,7 +9348,9 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     return false;
   }
   LinearMean mean;
-  const auto view = [&](const FlyPose& pose, float fov, size_t part, bool depth, Picture16* clean) {
+  // `picture`: the same view with them.
+  const auto view = [&](const FlyPose& pose, float fov, const Picture16& picture, std::vector<DepthFrame>* theirs, Picture16* clean) {
+    const bool depth = theirs != nullptr;
     mean.Clear();
     std::vector<DepthFrame> without;
     std::string no_depth;
@@ -9368,16 +9370,18 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
       if (!mean.Mean(&clean->rgb)) return false;
       clean->width = mean.width();
       clean->height = mean.height();
+      if (clean->width != picture.width || clean->height != picture.height) {   // the window's, since
+        *error = "the picture changed its size";
+        return false;
+      }
     }
     if (!depth) return true;
-    const Picture16& picture = views->parts > 1 ? views->pictures[part] : views->whole;
     CoverMean cover;
     std::vector<uint8_t> covers;
-    std::vector<DepthFrame>& theirs = (*with)[part];
-    for (size_t i = 0; i < std::min(theirs.size(), without.size()); ++i) {
-      if (CutOut(theirs[i], without[i], &covers)) cover.Add(covers, without[i].width, without[i].height, picture.width, picture.height);
+    for (size_t i = 0; i < std::min(theirs->size(), without.size()); ++i) {
+      if (CutOut((*theirs)[i], without[i], &covers)) cover.Add(covers, without[i].width, without[i].height, picture.width, picture.height);
     }
-    theirs = {};
+    *theirs = {};
     Plane matte;
     if (!cover.Mean(&matte)) {
       *error = "the depths with them and without are not of one size";
@@ -9387,11 +9391,11 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
     views->mattes.push_back(std::move(matte));
     return true;
   };
-  if (views->parts <= 1) return view(views->pose, views->fov, 0, cuts, &views->clean_whole);
-  if (plate && !view(views->pose, views->fov, 0, false, &views->clean_whole)) return false;
+  if (views->parts <= 1) return view(views->pose, views->fov, views->whole, cuts ? &with->front() : nullptr, &views->clean_whole);
+  if (plate && !view(views->pose, views->fov, views->whole, nullptr, &views->clean_whole)) return false;
   for (size_t i = 0; i < views->plan.size(); ++i) {
     Picture16 clean;
-    if (!view(views->plan[i].pose, views->plan[i].fov, i, cuts, &clean)) return false;
+    if (!view(views->plan[i].pose, views->plan[i].fov, views->pictures[i], cuts ? &(*with)[i] : nullptr, &clean)) return false;
     if (plate) views->cleans.push_back(std::move(clean));
   }
   return true;
@@ -9563,6 +9567,11 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
     log::Line("still: no %s: %s", LayerFileWord(layer), reason.c_str());
   };
   const auto write_picture = [&](Layer layer, const Picture16& full) {
+    // Never read past its end: every layer is as large as the still.
+    if (full.width < width || full.height < height || full.rgb.size() != static_cast<size_t>(full.width) * full.height * 3) {
+      missing(layer, "the picture changed its size");
+      return;
+    }
     std::vector<uint16_t> smaller;
     const bool shrinks = width < full.width || height < full.height;
     if (shrinks) ShrinkRgb16(full.rgb.data(), full.width, full.height, full.width, width, height, &smaller);
