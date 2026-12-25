@@ -352,12 +352,12 @@ float3 ovDust(float3 below, OvLayer l, OvPlace at) {
       int turnOf = (int)floor(l.time / stay + g.y);
       float4 h = ovChance(i, turnOf, l.seed + 42u), h2 = ovChance(i, turnOf, l.seed + 43u);
       if (h.x > scratches * 0.8) continue;
-      float x = (h.y - 0.5) * 2 * at.halfSize.x + (0.0012 + 0.004 * weave) * ovSway(t * 7, l.seed + 45u + i) + 0.006 * ovSway(t * 0.8 + at.p.y * 0.35, l.seed + 55u + i);
+      float x = (h.y - 0.5) * 2 * at.halfSize.x + (0.0012 + 0.004 * weave) * ovSway(t * 7, l.seed + 45u + i) + 0.007 * ovSway(t * 0.8 + at.p.y * (0.4 + 1.6 * h2.z), l.seed + 55u + i);
       if (abs(at.p.x - x) > 0.02) continue;
-      float whole = ovSway(at.p.y * (0.7 + 1.5 * h2.x) + picture * (1.7 + h2.y), l.seed + 65u + i);
+      float whole = ovSway(at.p.y * (1.2 + 5 * h2.x * h2.x) + picture * (1.7 + h2.y), l.seed + 65u + i) + 0.35 * ovSway(at.p.y * 23 + picture * 5.1, l.seed + 85u + i);
       float thin = 0.0006 * size * (0.6 + 1.6 * h.w * h.w), blur = max(at.pixel * 0.7, thin * (0.4 + 1.8 * soft));
-      float mark = ovMark(abs(at.p.x - x), thin, blur) * smoothstep(h2.z * 1.5 - 1.2, h2.z * 1.5 - 0.7, whole) * min(thin / (at.pixel * 0.5), 1);
-      mark *= (0.15 + 0.6 * h2.w * h2.w) * (0.75 + 0.5 * ovChance(picture, l.seed + 75u + i).x);
+      float mark = ovMark(abs(at.p.x - x), thin, blur) * smoothstep(h2.z * 1.2 - 0.8, h2.z * 1.2 - 0.1, whole) * min(thin / (at.pixel * 0.5), 1);
+      mark *= (0.18 + 0.6 * h2.w * h2.w) * (0.75 + 0.5 * ovChance(picture, l.seed + 75u + i).x);
       marks += h.z < dark ? float2(0, mark) : float2(mark, 0);
     }
   }
