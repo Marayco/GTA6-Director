@@ -390,7 +390,8 @@ bool VideoWriter::Close(std::string* error) {
   if (FAILED(hr)) {
     *error = Failure("the file could not be finished", hr);
     // An encoder that takes pictures late may only say here that it cannot: the next video is not given to it again.
-    if (impl_->hardware && !DiskFull(hr)) {
+    // A file without a picture cannot be finished by any encoder.
+    if (impl_->hardware && impl_->frames > 0 && !DiskFull(hr)) {
       g_card_gave_up.store(true);
       *error += "; exported again, the processor does it";
     }

@@ -759,6 +759,11 @@ void Run(HANDLE ready, bool* started, std::string* error) {
   cls.lpfnWndProc = WindowProc;
   cls.hInstance = GetModuleHandleW(nullptr);
   cls.lpszClassName = class_name;
+  {
+    // What the last flight heard and no frame took is not this one's.
+    std::lock_guard<std::mutex> lock(g_taps_mutex);
+    g_taps.Clear();
+  }
   char why[kWhyRoom] = "";
   const bool tried = RunWork([&] {
   if (!RegisterClassW(&cls)) {

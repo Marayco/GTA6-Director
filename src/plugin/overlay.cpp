@@ -2054,6 +2054,9 @@ void LetGo(Renderer& r, ImGuiIO& io) {
 void GiveTaps(Renderer& r, ImGuiIO& io, bool text_field) {
   for (const KeyTap& tap : fly::TakeTaps()) {
     if (!r.seen_keys.Missed(tap)) continue;
+    io.AddKeyEvent(ImGuiKey_ModCtrl, tap.ctrl);
+    io.AddKeyEvent(ImGuiKey_ModShift, tap.shift);
+    io.AddKeyEvent(ImGuiKey_ModAlt, tap.alt);
     if (tap.key == VK_LBUTTON) {
       const POINT screen{tap.x, tap.y};
       ImVec2 at;
@@ -2065,9 +2068,6 @@ void GiveTaps(Renderer& r, ImGuiIO& io, bool text_field) {
     }
     if (!Watched(tap.key)) continue;
     const ImGuiKey key = ui::ImGuiKeyOfVk(tap.key);
-    io.AddKeyEvent(ImGuiKey_ModCtrl, tap.ctrl);
-    io.AddKeyEvent(ImGuiKey_ModShift, tap.shift);
-    io.AddKeyEvent(ImGuiKey_ModAlt, tap.alt);
     if (key != ImGuiKey_None && !KeptFromEditor(tap.key, tap.ctrl, tap.shift, tap.alt, text_field)) {
       io.AddKeyEvent(key, true);
       io.AddKeyEvent(key, false);
@@ -3099,7 +3099,10 @@ bool Show(bool visible, std::string* error) {
     if (!scene_depth::Start(&problem)) log::Line("depth: %s", problem.c_str());
   }
   if (visible != g_visible.load()) log::Line(visible ? "interface: shown" : "interface: hidden");
-  if (visible && !g_visible.load()) g_showings.fetch_add(1, std::memory_order_acq_rel);
+  if (visible && !g_visible.load()) {
+    g_showings.fetch_add(1, std::memory_order_acq_rel);
+    fly::TakeTaps();   // pressed while it was hidden: not the editor's
+  }
   if (!visible) g_pointer_mode.store(static_cast<int>(PointerMode::Away));
   g_visible.store(visible, std::memory_order_release);
   return true;

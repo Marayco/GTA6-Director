@@ -169,6 +169,10 @@ void DirectorUi::DrawStillDialog() {
 
 // A still as the window says, into Documents\GTA6 Director\Stills: "<film> <time>.png".
 void DirectorUi::StartStill() {
+  if (phone_take_.active()) {   // a still pauses the film, which ends the take
+    Notify("End the phone take first, then take the still.");
+    return;
+  }
   const StillNow still = host_->StillState();
   if (!still.can) {
     Notify("A still cannot be taken here yet.", 2);

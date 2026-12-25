@@ -109,7 +109,8 @@ function Wait-Game {
     $now = if ($loading) { 'The game is still loading.' } else { 'The game is not running yet. Start it now.' }
     if ($now -ne $told) { Write-Host "$now Director opens by itself when you can move. Close this window to stop waiting."; $told = $now }
     if ($long -and [DateTime]::UtcNow -ge $long) {
-      Write-Host 'Still waiting. Director only finds the game when it runs under Vodka.'
+      # Two games open at once never settle by themselves: gta6d says to close one.
+      Write-Host $(if ($several) { $status.why } else { 'Still waiting. Director only finds the game when it runs under Vodka.' })
       $long = $null
     }
     Start-Sleep -Seconds 2

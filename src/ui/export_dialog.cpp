@@ -113,7 +113,12 @@ void DirectorUi::ExportMotion(bool blender) {
     return;
   }
   const ExportSource source = ExportSourceNow();
-  const ExportPlan plan = PlanExport(settings_.video, source);
+  ExportPlan plan = PlanExport(settings_.video, source);
+  if (!plan.ok) {   // what an MP4 has no room for is no matter here: no picture is made
+    ExportSettings any_size = settings_.video;
+    any_size.format = ExportFormat::PngSequence;
+    plan = PlanExport(any_size, source);
+  }
   if (!plan.ok) { Notify(plan.problem, 2); return; }
   if (!blender && plan.fps > 99) { Notify("Set the video rate below 100 fps for After Effects."); return; }
   const Shot& shot = doc_->shot();

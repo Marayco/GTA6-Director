@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/camera_rig.h"
+#include "core/car_paint.h"
 #include "core/face_track.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
@@ -17,6 +18,7 @@
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/ride.h"
+#include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
 
@@ -1051,6 +1053,12 @@ void ReadParts(const Value& object, Item* item) {
     } else {
       item->parts.push_back(part);
     }
+  }
+  // Films up to 2026-12-25 kept a chosen factory paint beside the paints it took the place of (WithChosenPart), and the
+  // factory paint was the one on show.
+  if (PartIn(item->parts, kFactoryPaintSlot) && PartIn(item->parts, kFirstPaintSlot)) {
+    item->parts.erase(std::remove_if(item->parts.begin(), item->parts.end(), [](const VehiclePart& part) { return SetByCoat(part.slot); }),
+                      item->parts.end());
   }
 }
 

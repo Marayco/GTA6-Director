@@ -623,7 +623,7 @@ void DirectorUi::BuildActions() {
     multi_view_ = !multi_view_;
     focus_multi_ = multi_view_;
   });
-  add("cycle-camera", "Switch camera", "View", ImGuiKey_Tab, 0, false, [this] {
+  add("cycle-camera", "Switch camera", "View", ImGuiKey_None, 0, false, [this] {   // Tab never reaches the editor (overlay.cpp)
     if (doc_->cinematic() || in_->recording) return;
     const Item* active = Camera();
     const Item* next = nullptr;
@@ -3143,7 +3143,7 @@ void DirectorUi::DrawMultiView() {
       }
     } else {
       DrawTextFit(list, fonts_.caption, ImVec2(box.x, y + px(5)), box.w-px(76), color::kTextDim,
-                  "Tab switches angles. Pause on a camera to refresh.");
+                  "Click an angle to use it. Pause on a camera to refresh.");
     }
     if (count > 4 && !busy && TextButton("##more-angles", "Next  >", ImVec2(box.right()-px(70),y), Max(box),
                                          "Next group of cameras")) multi_page_ = last == count ? 0 : multi_page_ + 1;
