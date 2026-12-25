@@ -623,6 +623,14 @@ class Host {
   virtual bool Ground(const float from[3], const float to[3], float hit[3]) const { return false; }
   // The same for what is only drawn, asked every frame: what is known of it now, no longer ago than fresh_ms, without
   // waiting for the level. While `known` is false it was asked for, and is known a frame or two later.
+  // The same for a line of sight whose foot (core/floor_guess.h LineToFoot) is asked for next: the host may look it up along
+  // with it, so that both come in one of the game's frames.
+  virtual bool GroundInSight(const float from[3], const float to[3], const float direction[3], float hit[3]) const {
+    return Ground(from, to, hit);
+  }
+  // For how long the game itself has stood still, its picture with it, while the editor goes on: it loads a place, or its own
+  // menu is open. In seconds, 0 while it runs.
+  virtual double GameStandsFor() const { return 0; }
   virtual bool GroundSoon(const float from[3], const float to[3], double fresh_ms, float hit[3], bool* known) const {
     *known = true;
     return Ground(from, to, hit);

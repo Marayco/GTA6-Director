@@ -53,5 +53,11 @@ int main() {
   CHECK(!MeetsWater(diver, bottom, 3.8f, hit));
   const float short_line[3] = {-1840.0f, 10.0f, 1870.0f};
   CHECK(!MeetsWater(bank_camera, short_line, 3.8f, hit));
+  // The foot of a wall met by a line of sight going down and forward: from a little before the wall, straight down.
+  const float wall[3] = {5.0f, 3.0f, -10.0f}, sight[3] = {0.0f, -0.6f, -0.8f};
+  float from[3] = {}, to[3] = {};
+  LineToFoot(wall, sight, from, to);
+  CHECK(Near(from[0], 5.0f) && Near(from[2], -9.88f) && Near(from[1], 3.34f));
+  CHECK(Near(to[0], from[0]) && Near(to[2], from[2]) && Near(to[1], -56.91f));
   return test::Finish("floor_guess_tests");
 }

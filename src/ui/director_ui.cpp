@@ -14,6 +14,7 @@
 #include "core/camera_track.h"
 #include "core/command_palette.h"
 #include "core/file_names.h"
+#include "core/floor_guess.h"
 #include "core/motion.h"
 #include "core/timecode.h"
 #include "core/vehicle_cue.h"
@@ -1221,13 +1222,9 @@ bool DirectorUi::PlaceAt(const CameraView& view, float aspect, float u, float v,
   const float to[3] = {origin[0] + direction[0] * kFarthest, origin[1] + direction[1] * kFarthest,
                        origin[2] + direction[2] * kFarthest};
   float hit[3];
-  if (host_->Ground(origin, to, hit)) {
-    // A little back along the line of sight, then straight down: on a floor this is the floor
-    // itself, on a wall the floor at its foot.
-    const float back[3] = {hit[0] - direction[0] * 0.15f, hit[1] - direction[1] * 0.15f, hit[2] - direction[2] * 0.15f};
-    const float from[3] = {back[0], back[1] + 0.25f, back[2]};
-    const float under[3] = {back[0], back[1] - 60.0f, back[2]};
-    float floor[3];
+  if (host_->GroundInSight(origin, to, direction, hit)) {
+    float from[3], under[3], floor[3];
+    LineToFoot(hit, direction, from, under);
     if (host_->Ground(from, under, floor)) {
       out[0] = back[0];
       out[1] = floor[1];

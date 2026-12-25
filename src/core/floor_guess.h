@@ -33,4 +33,13 @@ inline bool MeetsWater(const float from[3], const float end[3], float surface, f
   return CrossesFloor(from, end, surface, hit);
 }
 
+// From where a line of sight met something (`hit`, its direction of length one), a little back along it and straight down: on
+// a floor that is the floor itself, on a wall the floor at its foot.
+inline constexpr float kFootBack = 0.15f, kFootFromAbove = 0.25f, kFootDepth = 60.0f;
+inline void LineToFoot(const float hit[3], const float direction[3], float from[3], float to[3]) {
+  for (int i = 0; i < 3; ++i) from[i] = to[i] = hit[i] - direction[i] * kFootBack;
+  from[1] += kFootFromAbove;
+  to[1] -= kFootDepth;
+}
+
 }  // namespace gta6d

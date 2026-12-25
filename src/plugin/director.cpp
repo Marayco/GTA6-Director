@@ -175,6 +175,8 @@ struct AskedRay {
   bool done = false;
   bool soon = false;   // nobody waits for it (RaySoon)
 };
+  bool foot = false;   // the line down from where it meets something is asked for next (LineToFoot, `direction`)
+  float direction[3] = {};
 constexpr size_t kRaysKept = 96;
 constexpr size_t kRaysAsked = 8;           // lines waiting for the script thread at once
 constexpr size_t kRaysAskedSoon = 6;       // ... of which nobody waits for so many at most (RaySoon)
@@ -265,12 +267,21 @@ void AnswerRays(float) {
     asked.swap(g_rays_asked);
   }
   if (asked.empty()) return;
-  for (const std::shared_ptr<AskedRay>& one : asked) CastNow(&one->ray);
+  std::vector<Ray> feet(asked.size());
+  for (size_t i = 0; i < asked.size(); ++i) {
+    AskedRay& one = *asked[i];
+    CastNow(&one.ray);
+    if (!one.foot || !one.ray.found) continue;
+    LineToFoot(one.ray.hit, one.direction, feet[i].from, feet[i].to);
+    CastNow(&feet[i]);
+  }
   {
     std::lock_guard<std::mutex> lock(g_ray_mutex);
-    for (const std::shared_ptr<AskedRay>& one : asked) {
+    for (size_t i = 0; i < asked.size(); ++i) {
+      const std::shared_ptr<AskedRay>& one = asked[i];
       KeepRay(one->ray, one->soon);
       one->done = true;
+      if (one->foot && one->ray.found) KeepRay(feet[i]);
     }
   }
   g_ray_answered.notify_all();
@@ -315,7 +326,8 @@ bool RaySoon(const float from[3], const float to[3], double fresh_ms, float hit[
   return false;
 }
 
-bool CastRay(const float from[3], const float to[3], float hit[3]) {
+// `direction` (of length one) for a line of sight: its foot is looked up with it (AskedRay::foot).
+bool CastRay(const float from[3], const float to[3], float hit[3], const float* direction = nullptr) {
   for (int i = 0; i < 3; ++i) {
     if (!std::isfinite(from[i]) || !std::isfinite(to[i])) return false;
   }
@@ -350,6 +362,10 @@ bool CastRay(const float from[3], const float to[3], float hit[3]) {
     g_rays_asked.push_back(mine);
   }
   if (mine && awake &&
+  if (mine && direction) {
+    std::memcpy(mine->direction, direction, sizeof(mine->direction));
+    mine->foot = true;
+  }
       g_ray_answered.wait_for(lock, std::chrono::milliseconds(kRayWaitMs), [&] { return mine->done; })) {
     if (mine->ray.found) std::memcpy(hit, mine->ray.hit, sizeof(float) * 3);
     return mine->ray.found;
@@ -4030,6 +4046,13 @@ class GtaHost : public ui::Host {
         }
       }
       out.push_back(std::move(one));
+  double GameStandsFor() const override {
+    const script_tick::State tick = script_tick::Get();
+    return tick.hooked && tick.age_ms > 0 ? tick.age_ms / 1000.0 : 0;
+  }
+  bool GroundInSight(const float from[3], const float to[3], const float direction[3], float hit[3]) const override {
+    return CastRay(from, to, hit, direction);
+  }
     }
     return out;
   }
