@@ -293,7 +293,8 @@ MarkLook LookOfMark(const GroundMark& mark, uint32_t accent, float point) {
   return look;
 }
 
-MarkCamera::MarkCamera(const CameraView& seen, float w, float h) : view(seen), width(w), height(h) {
+MarkCamera::MarkCamera(const CameraView& seen, float w, float h, float shown) : view(seen), width(w), height(h) {
+  aspect = shown > 0 ? shown : h > 0 ? w / h : 1.0f;
   FlyPose pose;
   pose.yaw = seen.yaw;
   pose.pitch = seen.pitch;
@@ -307,7 +308,7 @@ MarkCamera::MarkCamera(const CameraView& seen, float w, float h) : view(seen), w
   }
   const float fov = seen.fov > 1.0f && seen.fov < 179.0f ? seen.fov : 55.0f;
   tall = std::tan(fov * kPi / 360);
-  wide = tall * (h > 0 ? w / h : 1.0f);
+  wide = tall * aspect;
 }
 
 void MarkCamera::Relative(const float world[3], float out[3]) const {
@@ -318,7 +319,7 @@ float MarkCamera::Depth(const float relative[3]) const { return Dot(relative, ah
 
 void MarkCamera::Pixel(float to_right, float above, float depth, float* x, float* y) const {
   float u = 0.5f + 0.5f * to_right / (depth * wide), v = 0.5f - 0.5f * above / (depth * tall);
-  if (view.fisheye > 0.001f) BendInPicture(view, width / height, &u, &v);
+  if (view.fisheye > 0.001f) BendInPicture(view, aspect, &u, &v);
   *x = u * width;
   *y = v * height;
 }
@@ -510,7 +511,7 @@ MarkPass PassOf(const MarkCamera& camera, float left, float top) {
     pass.up[i] = camera.up[i] * camera.tall;
     pass.ahead[i] = camera.ahead[i];
   }
-  const float aspect = std::max(0.1f, camera.width / std::max(1.0f, camera.height));
+  const float aspect = std::max(0.1f, camera.aspect);
   pass.right[3] = camera.view.fisheye > 0.001f ? camera.view.fisheye : 0.0f;
   pass.up[3] = camera.view.upright ? 9.0f / 16.0f : aspect;
   pass.ahead[3] = camera.view.upright ? aspect * 16.0f / 9.0f : 1.0f;

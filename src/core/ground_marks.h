@@ -56,7 +56,8 @@ MarkLook LookOfMark(const GroundMark& mark, uint32_t accent, float point);
 
 // The picture a mark is seen in, its axes taken once for all marks.
 struct MarkCamera {
-  MarkCamera(const CameraView& view, float width, float height);
+  // `aspect`: the shape it is shown in, where its pixels are not square; 0: they are.
+  MarkCamera(const CameraView& view, float width, float height, float aspect = 0);
   // A place relative to the camera, and its depth along the view; the pixel of the picture that shows what is so far to
   // the right, above and ahead.
   void Relative(const float world[3], float out[3]) const;
@@ -64,6 +65,7 @@ struct MarkCamera {
   void Pixel(float to_right, float above, float depth, float* x, float* y) const;
   CameraView view;
   float width = 0, height = 0;              // of the picture, in pixels
+  float aspect = 1;                         // its width to its height as it is shown
   float right[3] = {}, up[3] = {}, ahead[3] = {};   // of length 1
   float tall = 1, wide = 1;                 // tangents of half the lens
 };

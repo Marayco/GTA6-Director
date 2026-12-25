@@ -18,8 +18,9 @@ class MarksPass {
   // Whether it can draw on pictures of this format. The first time it is asked it begins to be made.
   bool Ready(ID3D12Device* device, DXGI_FORMAT format);
   // Draws the frame's marks on the target that is set, whose size is `width` x `height`, within `clip`. The frame's
-  // picture lies on it as `picture` says (left, top, width, height). `depth`: the game's depth in the heap that is set,
-  // as wide and high as `size`, whose distance is 1 / (value * near_less_far + far_share); with no width there is none.
+  // picture lies on it as `picture` says (left, top, width, height), whether that has the picture's shape or not.
+  // `depth`: the game's depth in the heap that is set, as wide and high as `size`, whose distance is
+  // 1 / (value * near_less_far + far_share); with no width there is none.
   struct Depth {
     D3D12_GPU_DESCRIPTOR_HANDLE view{};
     UINT width = 0, height = 0;

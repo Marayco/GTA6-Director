@@ -1,5 +1,6 @@
 #include "plugin/marks_pass.h"
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <thread>
@@ -101,7 +102,7 @@ void MarksPass::Take() {
 int MarksPass::Draw(ID3D12GraphicsCommandList* list, const MarksFrame& frame, const float picture[4], const Depth& depth,
                     float width, float height, const D3D12_RECT& clip) const {
   if (!pipeline_ || picture[2] < 1 || picture[3] < 1) return 0;
-  const MarkCamera camera(frame.view, picture[2], picture[3]);
+  const MarkCamera camera(frame.view, picture[2], picture[3], frame.picture[2] / std::max(1.0f, frame.picture[3]));
   MarkPass pass = PassOf(camera, picture[0], picture[1]);
   if (depth.width) {
     pass.depth[0] = static_cast<float>(depth.width);

@@ -82,8 +82,9 @@ class Card {
   ~Card() { pass_.Release(); }
 
   // The marks over a picture of so many pixels, hidden by `depth` (the game's own values, reversed; none: nothing hides).
+  // `squeezed`: how much narrower the target has the frame's picture than it is shown.
   Pixels Draw(const Pixels& under, UINT width, UINT height, const MarksFrame& frame, const std::vector<float>& depth, UINT depth_width,
-              UINT depth_height, int* drawn = nullptr) {
+              UINT depth_height, int* drawn = nullptr, float squeezed = 1) {
     ComPtr<ID3D12Resource> target, values, one, two, read;
     if (!Texture(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, true, &target) || !Upload(target.Get(), under.data(), width, height, &one)) return {};
     Turn(target.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -108,9 +109,10 @@ class Card {
     ID3D12DescriptorHeap* heaps[] = {views_.Get()};
     list_->SetDescriptorHeaps(1, heaps);
     list_->OMSetRenderTargets(1, &to, FALSE, nullptr);
-    const D3D12_RECT clip{static_cast<LONG>(frame.picture[0]), static_cast<LONG>(frame.picture[1]),
-                          static_cast<LONG>(frame.picture[0] + frame.picture[2]), static_cast<LONG>(frame.picture[1] + frame.picture[3])};
-    const int count = pass_.Draw(list_.Get(), frame, frame.picture, seen, static_cast<float>(width), static_cast<float>(height), clip);
+    const float picture[4] = {frame.picture[0] * squeezed, frame.picture[1], frame.picture[2] * squeezed, frame.picture[3]};
+    const D3D12_RECT clip{static_cast<LONG>(picture[0]), static_cast<LONG>(picture[1]),
+                          static_cast<LONG>(picture[0] + picture[2]), static_cast<LONG>(picture[1] + picture[3])};
+    const int count = pass_.Draw(list_.Get(), frame, picture, seen, static_cast<float>(width), static_cast<float>(height), clip);
     if (drawn) *drawn = count;
     Turn(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     if (!Buffer(static_cast<UINT64>(PitchOf(width)) * height, D3D12_HEAP_TYPE_READBACK, &read)) return {};
@@ -353,6 +355,46 @@ void TestBothDrawingsLookAlike(Card& card) {
     CHECK(marked > 150);
     CHECK(static_cast<double>(apart) < 0.06 * static_cast<double>(marked) + 20);
     CHECK(sum / static_cast<double>(std::max<size_t>(1, marked)) < 14);
+  }
+}
+
+// The window's picture is wider or narrower than the card's: the marks lie where the editor has their things all the same.
+void TestAPictureOfAnotherShapeThanItsPixels(Card& card) {
+  constexpr int kWide = 960, kHigh = 540;
+  const float aside[3] = {-2.4f, 0, -6};
+  CameraView bent = ViewFrom(0, 1.6f, 0.5f, 0, -0.3f, 0, 60);
+  bent.fisheye = 0.6f;
+  // The middle and the ends of what is marked, in shares of the picture's width.
+  const auto reach = [](const Pixels& drawn, int width, double out[3]) {
+    out[0] = 0;
+    out[1] = 1;
+    out[2] = 0;
+    int count = 0;
+    for (size_t i = 0; i < drawn.size(); ++i) {
+      if (Channel(drawn[i], 0) < 90) continue;
+      const double x = (static_cast<double>(i % static_cast<size_t>(width)) + 0.5) / width;
+      out[0] += x;
+      out[1] = std::min(out[1], x);
+      out[2] = std::max(out[2], x);
+      ++count;
+    }
+    if (count) out[0] /= count;
+    return count;
+  };
+  for (const CameraView& view : {ViewFrom(0, 1.6f, 0, 0, -0.25f, 0, 50), bent}) {
+    for (const float squeezed : {0.75f, 1.25f}) {
+      const int width = static_cast<int>(kWide * squeezed);
+      const MarksFrame frame = FrameOf(view, kWide, kHigh, {Picked(RingMark(aside, kActorRing, 0.4f))});
+      const Pixels black(static_cast<size_t>(width) * kHigh, 0xFF000000u);
+      const Pixels by_card = card.Draw(black, static_cast<UINT>(width), kHigh, frame, {}, 0, 0, nullptr, squeezed);
+      const Pixels by_mesh = Fill(MeshOf(frame), Pixels(kWide * kHigh, 0xFF000000u), kWide, kHigh, 0, 0);
+      double shown[3], wanted[3];
+      const bool any = reach(by_card, width, shown) > 40 && reach(by_mesh, kWide, wanted) > 40;
+      CHECK(any);
+      const double off = std::max({std::fabs(shown[0] - wanted[0]), std::fabs(shown[1] - wanted[1]), std::fabs(shown[2] - wanted[2])}) * kWide;
+      std::printf("  %.2f times as wide: the card's ring is %.1f pixels of %d off\n", static_cast<double>(squeezed), off, kWide);
+      CHECK(off < 3);
+    }
   }
 }
 
@@ -664,6 +706,7 @@ int main(int count, char** given) {
   CHECK(there);
   if (there) {
     TestBothDrawingsLookAlike(card);
+    TestAPictureOfAnotherShapeThanItsPixels(card);
     TestWhatStandsInFrontHidesAMark(card);
     CHECK(card.Complaints() == 0);
   }
