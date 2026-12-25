@@ -345,10 +345,12 @@ void ASceneInOneVideoHasTheFirstOnesFile() {
   own.in = 5;
   own.out = 50;
   own.samples = 8;
+  own.separate = true;
   const ExportSettings used = SettingsInOneVideo(first, 60, own);
   CHECK(used.width == 1920 && used.height == 1080 && used.fps == 60 && used.format == ExportFormat::Mp4);
   CHECK(used.quality == ExportQuality::Best && used.folder == "D:\\Out");
   CHECK(used.range == ExportRange::Custom && used.in == 5 && used.out == 50 && used.samples == 8);
+  CHECK(Separate(own) && !Separate(used));   // layers are of one scene
 }
 
 // A video that is not whole never has the name of one.

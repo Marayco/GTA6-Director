@@ -153,7 +153,8 @@ void DirectorUi::DrawQueueRow(const RenderJob& job, const RenderJob* first, int 
     const ExportSettings s = first ? SettingsInOneVideo(first->settings, first->settings.fps, job.settings) : job.settings;
     const std::string what = std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
                              (s.fps > 0 ? std::to_string(s.fps) + " fps" : std::string("the film's rate")) + ", " +
-                             (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + ", into " + FolderEnd(s.folder);
+                             (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + (Separate(s) ? " with " + LayersWords(s.layers) : std::string()) +
+                             ", into " + FolderEnd(s.folder);
     line = line.empty() ? what : line + " " + what;
   } else if (job.state == RenderState::Done && job.seconds > 0) {
     line += Format(", made in %.0f s", job.seconds);
@@ -206,7 +207,7 @@ void DirectorUi::DrawOneVideo(const RenderQueue& queue, const Rect& row) {
   bool on = queue.one_video().on;
   if (ToggleField("One video", &on)) host_->QueueOneVideo(on, queue.one_video().name);
   if (ImGui::IsMouseHoveringRect(ImVec2(row.x, row.y), ImVec2(row.x + row_width_, row.bottom())) && ImGui::IsWindowHovered()) {
-    Tooltip("All that wait are joined into one finished video, in the list's order. Its size, rate and quality are the first scene's", {});
+    Tooltip("All that wait are joined into one finished video, in the list's order. Its size, rate and quality are the first scene's, and it has no layers beside it", {});
   }
   row_width_ = page_width;
   label_share_ = page_share;
