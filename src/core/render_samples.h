@@ -78,6 +78,9 @@ class LinearMean {
  public:
   // False when the picture is not the size of those before it.
   bool Add(const uint16_t* rgb, uint32_t width, uint32_t height);
+  // The same, a bright place counting for more, as the editor's blur has it at a film's `highlights` (its shader's shine).
+  // The game's picture ends at white however strong a light is: a plain mean spreads such a light too thin to see.
+  bool AddShining(const uint16_t* rgb, uint32_t width, uint32_t height, float highlights);
   int count() const { return count_; }
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
@@ -87,6 +90,7 @@ class LinearMean {
 
  private:
   std::vector<float> sum_;
+  std::vector<float> weight_;   // of each pixel; empty while every frame counts the same
   uint32_t width_ = 0, height_ = 0;
   int count_ = 0;
 };

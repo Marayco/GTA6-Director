@@ -362,6 +362,31 @@ bool LinearMean::Add(const uint16_t* rgb, uint32_t width, uint32_t height) {
   return true;
 }
 
+bool LinearMean::AddShining(const uint16_t* rgb, uint32_t width, uint32_t height, float highlights) {
+  if (!rgb || width == 0 || height == 0) return false;
+  const size_t pixels = static_cast<size_t>(width) * height;
+  if (count_ > 0 && (width != width_ || height != height_ || weight_.size() != pixels)) return false;
+  if (count_ == 0) {
+    width_ = width;
+    height_ = height;
+    sum_.assign(pixels * 3, 0.0f);
+    weight_.assign(pixels, 0.0f);
+  }
+  const std::vector<float>& linear = LinearTable();
+  const float most = 5.0f * std::max(0.0f, highlights);
+  OverRows(height, [&](uint32_t first, uint32_t last) {
+    for (size_t i = static_cast<size_t>(first) * width; i < static_cast<size_t>(last) * width; ++i) {
+      const uint16_t* c = rgb + i * 3;
+      const float t = std::clamp((static_cast<float>(std::max({c[0], c[1], c[2]})) / 65535.0f - 0.75f) * 4.0f, 0.0f, 1.0f);
+      const float w = 1.0f + most * t * t * (3.0f - 2.0f * t);
+      weight_[i] += w;
+      for (int k = 0; k < 3; ++k) sum_[i * 3 + k] += w * linear[c[k]];
+    }
+  });
+  ++count_;
+  return true;
+}
+
 bool LinearMean::Mean(std::vector<uint16_t>* out) const {
   if (count_ == 0 || !out) return false;
   out->resize(sum_.size());
@@ -375,7 +400,7 @@ bool LinearMean::Mean(std::vector<uint16_t>* out) const {
   OverRows(height_, [&](uint32_t first, uint32_t last) {
     const size_t row = static_cast<size_t>(width_) * 3;
     for (size_t i = first * row; i < last * row; ++i) {
-      const float at = std::clamp(sum_[i] * scale, 0.0f, 65535.0f);
+      const float at = std::clamp(weight_.empty() ? sum_[i] * scale : sum_[i] * 65535.0f / weight_[i / 3], 0.0f, 65535.0f);
       // Between two of the table's steps the curve is steep near black: interpolated there.
       const uint32_t lo = static_cast<uint32_t>(at);
       const uint32_t hi = std::min(lo + 1u, 65535u);
@@ -388,6 +413,7 @@ bool LinearMean::Mean(std::vector<uint16_t>* out) const {
 
 void LinearMean::Clear() {
   sum_.clear();
+  weight_.clear();
   width_ = height_ = 0;
   count_ = 0;
 }
