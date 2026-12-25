@@ -1418,6 +1418,29 @@ void TestOpeningViewOf() {
 
 int main() {
   {
+    // Another title and another LUT in a film's text: all else stays letter for letter.
+    gta6d::Film film = gta6d::GameFilm();
+    film.title = "The \"night\" \\ watch";
+    std::string title = "x", lut = "x", named;
+    CHECK(gta6d::ReadFilmNames(gta6d::FilmToText(film), &title, &lut) && title == film.title && lut.empty());
+    film.look.lut = "Dusk.cube";
+    const std::string text = gta6d::FilmToText(film);
+    CHECK(gta6d::ReadFilmNames("\xEF\xBB\xBF" + text, &title, &lut) && title == film.title && lut == "Dusk.cube");
+    CHECK(gta6d::WithFilmNames(text, "", "", &named) && named == text);
+    film.title = "Caf\xC3\xA9 \t1";
+    film.look.lut = "Dusk 2.cube";
+    CHECK(gta6d::WithFilmNames(text, film.title, film.look.lut, &named) && named == gta6d::FilmToText(film));
+    // As another program, or a newer director, may write it: the names inside other things are not the film's.
+    const std::string odd = "{ \"look\":{\"x\":[{\"lut_file\":\"no\"}],\"lut_file\":\"a.cube\"},\"later\":{\"title\":\"}\\\"\"},\"format\":\"gta6-director-film\",\"title\":\"One\"}";
+    CHECK(gta6d::ReadFilmNames(odd, &title, &lut) == true && title == "One" && lut == "a.cube");
+    CHECK(gta6d::WithFilmNames(odd, "Two", "b.cube", &named) &&
+          named == "{ \"look\":{\"x\":[{\"lut_file\":\"no\"}],\"lut_file\":\"b.cube\"},\"later\":{\"title\":\"}\\\"\"},\"format\":\"gta6-director-film\",\"title\":\"Two\"}");
+    named = "kept";
+    for (const std::string& bad : {std::string(), std::string("no film"), std::string("{"), std::string("{\"title\":\"a\"}"), text.substr(0, 12)}) {
+      CHECK(!gta6d::ReadFilmNames(bad, &title, &lut) && !gta6d::WithFilmNames(bad, "a", "b", &named) && named == "kept");
+    }
+  }
+  {
     gta6d::Document doc(gta6d::GameFilm());
     doc.SetFilePath("scene.gta6film");
     doc.MarkRecovered();

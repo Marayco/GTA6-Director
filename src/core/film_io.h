@@ -49,4 +49,12 @@ std::string FilmToText(const Film& film, const std::string* recovery_file = null
 bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file = nullptr,
                   bool* newer = nullptr);
 
+// What a saved film is called and the name of its LUT, without reading the rest of it. False when the text is no film.
+bool ReadFilmNames(std::string_view text, std::string* title, std::string* lut);
+// The name the film's file had when it was kept for after a crash (FilmToText recovery_file); empty when the text has none.
+std::string ReadRecoveryFile(std::string_view text);
+// The same film with another title or another LUT (empty: as it is). Everything else stays letter for letter, also what a newer
+// director wrote. False, and `out` as it was, when the text is no film.
+bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out);
+
 }  // namespace gta6d

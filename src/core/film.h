@@ -563,6 +563,8 @@ class Document {
   // brings back a film without it, and no undo step is made. The film counts as changed (it is saved with
   // it). False for no such item.
   bool AmendItem(int item_id, const std::function<void(Item*)>& amend);
+  // What became of the film's file (it is called something else, its LUT is), in the same way.
+  void AmendFilm(const std::function<void(Film*)>& amend);
   // The world the film is set up in, as it is now: the World page's own controls have no undo, so this is no undo step
   // either, and no undo brings back what it changes; what it leaves (the hour, which has its undo) each step keeps. The
   // film counts as changed. False when it is so already.

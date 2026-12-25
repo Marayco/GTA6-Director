@@ -80,6 +80,8 @@ class RenderQueue {
   bool Move(int id, int by);        // up (below 0) or down the list, as far as it goes; false when it does not move
   bool Again(int id);               // a done or failed one waits again
   int ClearDone();                  // takes the done ones out; how many
+  // A film's file is somewhere else now: the scenes added from it are still that film's. False when none is.
+  bool FilmMoved(const std::string& from, const std::string& to);
   int Count(RenderState state) const;
   std::vector<int> Waiting() const;      // in their order
 

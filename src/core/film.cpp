@@ -498,6 +498,14 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
   return true;
 }
 
+void Document::AmendFilm(const std::function<void(Film*)>& amend) {
+  amend(&state_.film);
+  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+    for (Step& step : *steps) amend(&step.state.film);
+  }
+  state_.revision = ++next_revision_;
+}
+
 bool Document::SetWorld(const FilmWorld& world) {
   const FilmWorld before = state_.film.world;
   if (before == world) return false;

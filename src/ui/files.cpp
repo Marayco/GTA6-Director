@@ -2,6 +2,7 @@
 #include "ui/files.h"
 
 #include <windows.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -15,47 +16,9 @@
 namespace gta6d::ui {
 namespace {
 
-std::wstring Wide(const std::string& text) {
-  if (text.empty()) return {};
-  const int count = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<size_t>(std::max(0, count)), L'\0');
-  if (count > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), count);
-  return out;
-}
-
-std::string Narrow(const std::wstring& text) {
-  if (text.empty()) return {};
-  const int count =
-      WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-  std::string out(static_cast<size_t>(std::max(0, count)), '\0');
-  if (count > 0) {
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), count, nullptr, nullptr);
-  }
-  return out;
-}
-
-std::string SystemMessage(DWORD code) {
-  wchar_t* text = nullptr;
-  const DWORD length = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                                          FORMAT_MESSAGE_IGNORE_INSERTS,
-                                      nullptr, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-  std::wstring message = length && text ? std::wstring(text, length) : std::wstring();
-  if (text) LocalFree(text);
-  while (!message.empty() && (message.back() == L'\n' || message.back() == L'\r' || message.back() == L'.')) {
-    message.pop_back();
-  }
-  return message.empty() ? "Windows error " + std::to_string(code) : Narrow(message);
-}
-
 bool MakeFolder(const std::wstring& folder) {
   if (CreateDirectoryW(folder.c_str(), nullptr)) return true;
   return GetLastError() == ERROR_ALREADY_EXISTS;
-}
-
-// Seconds since 1970 from a FILETIME (100 ns steps since 1601).
-int64_t UnixSeconds(const FILETIME& time) {
-  const uint64_t ticks = (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-  return static_cast<int64_t>(ticks / 10000000ull) - 11644473600ll;
 }
 
 // "GTA6 Director" in one of Windows' own folders; empty when Windows does not say where that is.
@@ -66,7 +29,7 @@ std::string OursIn(REFKNOWNFOLDERID id) {
     folder = std::wstring(where) + L"\\GTA6 Director";
   }
   if (where) CoTaskMemFree(where);
-  return folder.empty() ? std::string() : Narrow(folder);
+  return folder.empty() ? std::string() : NarrowText(folder);
 }
 
 // The folder a process names for itself in its environment; empty when it names none. The offline loop test gives its
@@ -74,18 +37,13 @@ std::string OursIn(REFKNOWNFOLDERID id) {
 std::string OwnFolder() {
   wchar_t value[MAX_PATH]{};
   const DWORD n = GetEnvironmentVariableW(L"GTA6D_HOME", value, MAX_PATH);
-  return n > 0 && n < MAX_PATH ? Narrow(value) : std::string();
-}
-
-bool FolderThere(const std::string& folder) {
-  const DWORD attributes = folder.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(Wide(folder).c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  return n > 0 && n < MAX_PATH ? NarrowText(value) : std::string();
 }
 
 // Whether a file can be made in it, by making one: a folder Windows keeps the game out of is there all the same.
 // Asked again before the answer is no, for that sends everything elsewhere until the game closes.
 bool CanWriteIn(const std::string& folder) {
-  const std::wstring wide = Wide(folder);
+  const std::wstring wide = WideText(folder);
   const std::wstring probe = wide + L"\\writing-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
   for (int again = 0; again < 3; ++again) {
     if (again) Sleep(50);
@@ -121,7 +79,7 @@ void FindHome() {
   }
   home_documents = home_folder == documents;
   const std::string& other = home_documents ? local : documents;
-  if (FolderThere(other)) home_other = other;
+  if (FolderExists(other)) home_other = other;
 }
 
 }  // namespace
@@ -148,21 +106,21 @@ std::string FilmsFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string films = home + "\\Films";
-  return MakeFolder(Wide(films)) ? films : std::string();
+  return MakeFolder(WideText(films)) ? films : std::string();
 }
 
 std::string StillsFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string stills = home + "\\Stills";
-  return MakeFolder(Wide(stills)) ? stills : std::string();
+  return MakeFolder(WideText(stills)) ? stills : std::string();
 }
 
 std::string QueueFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string queue = home + "\\Render Queue";
-  return MakeFolder(Wide(queue)) ? queue : std::string();
+  return MakeFolder(WideText(queue)) ? queue : std::string();
 }
 
 // Called on a dedicated STA so the editor continues to draw during selection.
@@ -195,7 +153,7 @@ static std::string PickPath(const wchar_t* title, bool cube) {
     if (SUCCEEDED(picker->Show(owner)) && SUCCEEDED(picker->GetResult(&selected))) {
       PWSTR path = nullptr;
       if (SUCCEEDED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-        result = Narrow(path);
+        result = NarrowText(path);
         CoTaskMemFree(path);
       }
       selected->Release();
@@ -233,112 +191,89 @@ std::string VideosFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string videos = home + "\\Videos";
-  return MakeFolder(Wide(videos)) ? videos : std::string();
+  return MakeFolder(WideText(videos)) ? videos : std::string();
 }
 
-bool ReadText(const std::string& path, std::string* text, std::string* error) {
-  // Beside another that reads it, or holds it to move it (a cloud drive).
-  const HANDLE file = CreateFileW(Wide(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) {
-    *error = SystemMessage(GetLastError());
-    return false;
-  }
-  LARGE_INTEGER size{};
-  bool ok = GetFileSizeEx(file, &size) != FALSE;
-  if (ok && size.QuadPart > static_cast<LONGLONG>(kMostFilmBytes)) {
-    CloseHandle(file);
-    *error = "The file is too large to be a film";
-    return false;
-  }
-  std::string out(ok ? static_cast<size_t>(size.QuadPart) : 0, '\0');
-  DWORD read = 0;
-  if (ok && !out.empty()) ok = ReadFile(file, out.data(), static_cast<DWORD>(out.size()), &read, nullptr) != FALSE;
-  const DWORD code = GetLastError();
-  CloseHandle(file);
-  if (!ok || read != out.size()) {
-    *error = ok ? "The file changed while it was read" : SystemMessage(code);
-    return false;
-  }
-  *text = std::move(out);
-  return true;
+std::vector<std::string> FilmsFolders() {
+  std::vector<std::string> folders{FilmsFolder()};
+  if (const std::string other = OtherHomeFolder(); !other.empty()) folders.push_back(other + "\\Films");
+  return folders;
 }
 
-bool WriteText(const std::string& path, const std::string& text, std::string* error) {
-  if (text.size() > kMostFilmBytes) {
-    *error = "it has more recorded in it than one file can hold";   // it would be saved, and never opened again
-    return false;
-  }
-  const std::wstring target = Wide(path);
-  const std::wstring temporary = target + L".saving";
-  const HANDLE file =
-      CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) {
-    *error = SystemMessage(GetLastError());
-    return false;
-  }
-  DWORD written = 0;
-  bool ok = text.empty() || WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
-  ok = ok && written == text.size() && FlushFileBuffers(file) != FALSE;
-  DWORD code = GetLastError();
-  CloseHandle(file);
-  if (ok) {
-    ok = MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-    code = GetLastError();
-  }
-  if (!ok) {
-    *error = code != 0 ? SystemMessage(code) : "Windows did not write all of it";
-    DeleteFileW(temporary.c_str());
-    return false;
-  }
-  return true;
-}
-
-bool RenameFile(const std::string& from, const std::string& to, std::string* error) {
-  if (MoveFileExW(Wide(from).c_str(), Wide(to).c_str(), MOVEFILE_WRITE_THROUGH)) return true;
-  *error = SystemMessage(GetLastError());
-  return false;
-}
-
-bool FileExists(const std::string& path) {
-  const DWORD attributes = GetFileAttributesW(Wide(path).c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
-}
-
-int64_t FileWritten(const std::string& path) {
-  WIN32_FILE_ATTRIBUTE_DATA found = {};
-  return GetFileAttributesExW(Wide(path).c_str(), GetFileExInfoStandard, &found) ? UnixSeconds(found.ftLastWriteTime) : 0;
-}
+std::vector<SavedFilm> SavedFilms() { return ListFilms(FilmsFolders()).films; }
 
 namespace {
 
-void AddFilmsIn(const std::string& folder, std::vector<SavedFilm>* films) {
-  WIN32_FIND_DATAW found{};
-  const std::wstring pattern = Wide(folder) + L"\\*" + Wide(kFilmExtension);
-  const HANDLE search = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, 0);
-  if (search == INVALID_HANDLE_VALUE) return;
-  const size_t extension = sizeof(kFilmExtension) - 1;
-  do {
-    if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-    const std::string name = Narrow(found.cFileName);
-    if (name.size() <= extension) continue;
-    SavedFilm film;
-    film.name = name.substr(0, name.size() - extension);
-    film.path = folder + "\\" + name;
-    film.modified = UnixSeconds(found.ftLastWriteTime);
-    films->push_back(std::move(film));
-  } while (FindNextFileW(search, &found));
-  FindClose(search);
+// Asked before each file goes: stopped when Windows would delete it for good, as it does with one too large for the bin and on
+// a drive without one.
+class OnlyToTheBin final : public IFileOperationProgressSink {
+ public:
+  bool kept = false;   // one was stopped
+
+  IFACEMETHODIMP QueryInterface(REFIID id, void** out) override {
+    const bool known = id == __uuidof(IUnknown) || id == __uuidof(IFileOperationProgressSink);
+    *out = known ? static_cast<IFileOperationProgressSink*>(this) : nullptr;
+    return known ? S_OK : E_NOINTERFACE;
+  }
+  IFACEMETHODIMP_(ULONG) AddRef() override { return 2; }   // it lives on the stack, longer than the operation
+  IFACEMETHODIMP_(ULONG) Release() override { return 1; }
+  IFACEMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
+    if (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) return S_OK;
+    kept = true;
+    return E_ABORT;
+  }
+  IFACEMETHODIMP StartOperations() override { return S_OK; }
+  IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+  IFACEMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+  IFACEMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  IFACEMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+  IFACEMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  IFACEMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+  IFACEMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT, IShellItem*) override { return S_OK; }
+  IFACEMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+  IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+  IFACEMETHODIMP UpdateProgress(UINT, UINT) override { return S_OK; }
+  IFACEMETHODIMP ResetTimer() override { return S_OK; }
+  IFACEMETHODIMP PauseTimer() override { return S_OK; }
+  IFACEMETHODIMP ResumeTimer() override { return S_OK; }
+};
+
+HRESULT Recycle(const std::vector<std::string>& paths, OnlyToTheBin* sink) {
+  IFileOperation* operation = nullptr;
+  HRESULT result = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation));
+  if (FAILED(result)) return result;
+  result = operation->SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+  for (size_t i = 0; SUCCEEDED(result) && i < paths.size(); ++i) {
+    IShellItem* item = nullptr;
+    result = SHCreateItemFromParsingName(WideText(paths[i]).c_str(), nullptr, IID_PPV_ARGS(&item));
+    if (FAILED(result)) break;
+    result = operation->DeleteItem(item, sink);
+    item->Release();
+  }
+  if (SUCCEEDED(result)) result = operation->PerformOperations();
+  BOOL stopped = FALSE;
+  if (SUCCEEDED(result) && SUCCEEDED(operation->GetAnyOperationsAborted(&stopped)) && stopped) result = E_ABORT;
+  operation->Release();
+  return result;
 }
 
 }  // namespace
 
-std::vector<SavedFilm> SavedFilms() {
-  std::vector<SavedFilm> films;
-  if (const std::string folder = FilmsFolder(); !folder.empty()) AddFilmsIn(folder, &films);
-  if (const std::string other = OtherHomeFolder(); !other.empty()) AddFilmsIn(other + "\\Films", &films);
-  std::sort(films.begin(), films.end(), [](const SavedFilm& a, const SavedFilm& b) { return a.modified > b.modified; });
-  return films;
+bool ToRecycleBin(const std::vector<std::string>& paths, std::string* error) {
+  if (const HRESULT started = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); FAILED(started)) {
+    *error = WindowsMessage(static_cast<uint32_t>(started));
+    return false;
+  }
+  OnlyToTheBin sink;
+  const HRESULT result = Recycle(paths, &sink);
+  CoUninitialize();
+  // What counts is whether the first of them is gone: the rest is only what belongs to it.
+  if (!paths.empty() && !FileExists(paths[0]) && !FolderExists(paths[0])) return true;
+  *error = sink.kept || SUCCEEDED(result) ? "Windows cannot put it into the recycle bin"
+           : result == E_ABORT           ? "another program has it open"
+                                         : WindowsMessage(static_cast<uint32_t>(result));
+  return false;
 }
 
 std::string WhenText(int64_t seconds) {
@@ -364,19 +299,20 @@ std::string WhenText(int64_t seconds) {
   return text;
 }
 
-bool ShowFolder(const std::string& folder, std::string* error) {
+// Starts Explorer with what follows its name on the command line.
+static bool Explorer(const std::wstring& what, std::string* error) {
   wchar_t windows[MAX_PATH] = {};
   if (!GetWindowsDirectoryW(windows, MAX_PATH)) {
-    *error = SystemMessage(GetLastError());
+    *error = WindowsMessage(GetLastError());
     return false;
   }
   const std::wstring program = std::wstring(windows) + L"\\explorer.exe";
-  std::wstring line = L"\"" + program + L"\" \"" + Wide(folder) + L"\"";
+  std::wstring line = L"\"" + program + L"\" " + what;
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
   if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
-    *error = SystemMessage(GetLastError());
+    *error = WindowsMessage(GetLastError());
     return false;
   }
   CloseHandle(process.hThread);
@@ -384,13 +320,16 @@ bool ShowFolder(const std::string& folder, std::string* error) {
   return true;
 }
 
+bool ShowFolder(const std::string& folder, std::string* error) { return Explorer(L"\"" + WideText(folder) + L"\"", error); }
+bool ShowFile(const std::string& path, std::string* error) { return Explorer(L"/select,\"" + WideText(path) + L"\"", error); }
+
 int64_t ProcessStarted(uint32_t pid) {
   const HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!process) return 0;
   FILETIME made{}, ended{}, kernel{}, user{};
   const bool runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT && GetProcessTimes(process, &made, &ended, &kernel, &user);
   CloseHandle(process);
-  return runs ? UnixSeconds(made) : 0;
+  return runs ? UnixSeconds((static_cast<uint64_t>(made.dwHighDateTime) << 32) | made.dwLowDateTime) : 0;
 }
 
 }  // namespace gta6d::ui

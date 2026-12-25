@@ -23,7 +23,7 @@ std::string FindLut(const std::string& film_path, const std::string& name) {
 }
 
 bool PutLut(const std::string& from, const std::string& film_path, std::string* name, std::string* error) {
-  std::string text, there;
+  std::string text;
   CubeLut lut;
   std::error_code unread;
   if (const auto bytes = std::filesystem::file_size(std::filesystem::u8path(from), unread); !unread && bytes > kMostLutBytes) {
@@ -36,29 +36,8 @@ bool PutLut(const std::string& from, const std::string& film_path, std::string* 
     *error = "Windows gives no folder to keep it in";
     return false;
   }
-  std::error_code code;
-  std::filesystem::create_directories(std::filesystem::u8path(folder), code);   // what fails here, the writing says
-  const std::filesystem::path file = std::filesystem::u8path(from);
-  const std::string stem = file.stem().u8string();
-  for (int number = 1; number < 1000; ++number) {
-    const std::string own = (number == 1 ? stem : stem + " " + std::to_string(number)) + ".cube";
-    if (!IsLutName(own)) {
-      *error = "its name is too long, or not one a film can keep";
-      return false;
-    }
-    const std::string path = folder + "\\" + own;
-    std::string ignored;
-    if (FileExists(path) && ReadText(path, &there, &ignored) && there == text) {
-      *name = own;
-      return true;
-    }
-    if (FileExists(path)) continue;
-    if (!WriteText(path, text, error)) return false;
-    *name = own;
-    return true;
-  }
-  *error = "there are too many LUTs of that name in the film's folder";
-  return false;
+  bool made = false;
+  return KeepLut(text, folder, std::filesystem::u8path(from).filename().u8string(), name, &made, error);
 }
 
 LutPicked PickLut(const std::string& film_path) {

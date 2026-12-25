@@ -1675,4 +1675,105 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
   return true;
 }
 
+namespace {
+
+// Past the string that begins at `at`; npos when it does not end.
+size_t PastString(std::string_view text, size_t at) {
+  for (++at; at < text.size(); ++at) {
+    if (text[at] == '\\') {
+      ++at;
+    } else if (text[at] == '"') {
+      return at + 1;
+    }
+  }
+  return std::string_view::npos;
+}
+
+// Past the value that begins at `at`.
+size_t PastValue(std::string_view text, size_t at) {
+  for (int depth = 0; at < text.size();) {
+    const char c = text[at];
+    if (c == '"') {
+      at = PastString(text, at);
+      if (at == std::string_view::npos || depth == 0) return at;
+      continue;
+    }
+    if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      if (depth == 0) return at;
+      if (--depth == 0) return at + 1;
+    } else if (depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n')) {
+      return at;
+    }
+    ++at;
+  }
+  return std::string_view::npos;
+}
+
+// The value of a member of the object `text` begins with, as it is written there; empty when it has none of that name.
+std::string_view MemberIn(std::string_view text, std::string_view name) {
+  const auto after_space = [&](size_t at) { return std::min(text.size(), text.find_first_not_of(" \t\r\n", at)); };
+  size_t at = after_space(0);
+  if (at >= text.size() || text[at] != '{') return {};
+  for (;;) {
+    at = after_space(at + 1);   // past the brace, or the comma
+    if (at >= text.size() || text[at] != '"') return {};
+    const size_t end = PastString(text, at);
+    if (end == std::string_view::npos) return {};
+    const std::string_view key = text.substr(at + 1, end - at - 2);
+    at = after_space(end);
+    if (at >= text.size() || text[at] != ':') return {};
+    at = after_space(at + 1);
+    const size_t past = PastValue(text, at);
+    if (past == std::string_view::npos) return {};
+    if (key == name) return text.substr(at, past - at);
+    at = after_space(past);
+    if (at >= text.size() || text[at] != ',') return {};
+  }
+}
+
+std::string StringOf(std::string_view written) {
+  Value value;
+  return !written.empty() && json::Parse(written, &value, nullptr) ? value.as_string() : std::string();
+}
+
+}  // namespace
+
+bool ReadFilmNames(std::string_view text, std::string* title, std::string* lut) {
+  if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
+  *title = StringOf(MemberIn(text, "title"));
+  *lut = StringOf(MemberIn(MemberIn(text, "look"), "lut_file"));
+  return true;
+}
+
+std::string ReadRecoveryFile(std::string_view text) { return StringOf(MemberIn(text, "recovery_file")); }
+
+bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out) {
+  const std::string_view all = text;
+  if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
+  std::string_view at[2] = {MemberIn(text, "title"), MemberIn(MemberIn(text, "look"), "lut_file")};
+  const std::string* to[2] = {&title, &lut};
+  if (at[0].data() > at[1].data()) {   // the first in the file first
+    std::swap(at[0], at[1]);
+    std::swap(to[0], to[1]);
+  }
+  std::string named;
+  named.reserve(all.size() + title.size() + lut.size() + 16);
+  const char* from = all.data();
+  for (int i = 0; i < 2; ++i) {
+    if (at[i].empty() || to[i]->empty()) continue;
+    std::string written = json::Write(Value::String(*to[i]));
+    while (!written.empty() && written.back() == '\n') written.pop_back();
+    named.append(from, at[i].data());
+    named += written;
+    from = at[i].data() + at[i].size();
+  }
+  named.append(from, all.data() + all.size());
+  *out = std::move(named);
+  return true;
+}
+
 }  // namespace gta6d

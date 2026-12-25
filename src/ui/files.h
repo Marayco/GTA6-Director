@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "core/film_projects.h"
+#include "core/text_file.h"
+
 namespace gta6d::ui {
 
 // Documents\GTA6 Director, made when missing; AppData\Local\GTA6 Director when that cannot be written in.
@@ -33,28 +36,21 @@ std::string PickCubeFile();
 // The plugin goes: the picker is closed as its cross would, and none opens after it. False when it is still open after
 // `wait_ms`: its thread runs in this code, which has to stay then.
 bool CloseFolderPicker(uint32_t wait_ms);
-// The extension of a film's file.
-constexpr char kFilmExtension[] = ".gta6film";
+// Films and other text files: core/text_file.h and core/film_projects.h, which need no window and no game.
+using gta6d::FileExists;
+using gta6d::FileWritten;
+using gta6d::kFilmExtension;
+using gta6d::ReadText;
+using gta6d::RenameFile;
+using gta6d::SavedFilm;
+using gta6d::WriteText;
 
-// The whole of a file as text. False with a reason a person can act on. None larger than a film may be
-// (core/film_io.h kMostFilmBytes) is read, nor written.
-bool ReadText(const std::string& path, std::string* text, std::string* error);
-// Writes a file whole: to a file beside it first, then into its place, so that a crash
-// halfway never leaves half a film. False with a reason, and the file there before is as it was.
-bool WriteText(const std::string& path, const std::string& text, std::string* error);
-// Gives a file another name, one that is not taken. False with a reason.
-bool RenameFile(const std::string& from, const std::string& to, std::string* error);
-bool FileExists(const std::string& path);
-// When it was last written, in seconds since 1970 (UTC); 0 when it is not there.
-int64_t FileWritten(const std::string& path);
-
-struct SavedFilm {
-  std::string name;        // the file's name without its extension
-  std::string path;
-  int64_t modified = 0;    // seconds since 1970 (UTC)
-};
-// The films in the Films folder, and in that of the other home folder, the one saved last first.
+// The folders films are in: the Films folder, then that of the other home folder when there is one.
+std::vector<std::string> FilmsFolders();
+// All of them, the one saved last first.
 std::vector<SavedFilm> SavedFilms();
+// Takes files and folders to the recycle bin. One that does not fit in there stays where it is: nothing is ever deleted for good.
+bool ToRecycleBin(const std::vector<std::string>& paths, std::string* error);
 
 // When a film was saved, as a person reads it: "Today 14:05", "Yesterday 09:12", "3 Dec 2026".
 std::string WhenText(int64_t seconds);
@@ -62,6 +58,8 @@ std::string WhenText(int64_t seconds);
 // Opens a folder in Explorer. Explorer is started as a program of its own, so nothing here
 // waits on it.
 bool ShowFolder(const std::string& folder, std::string* error);
+// The folder a file is in, with the file chosen in it.
+bool ShowFile(const std::string& path, std::string* error);
 
 // When the process `pid` was started, seconds since 1970 (UTC); 0 when nothing runs with that number.
 int64_t ProcessStarted(uint32_t pid);

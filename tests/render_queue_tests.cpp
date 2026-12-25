@@ -457,6 +457,19 @@ void ALongNameCanStillBeMade() {
   fs::remove_all(folder);
 }
 
+// The film's file is moved or renamed: its scenes are still that film's, added again or not.
+void AMovedFilmIsStillTheSameFilm() {
+  RenderQueue queue;
+  const int one = queue.Add(Scene("Scene 1")), other = queue.Add(Scene("Scene 2"));
+  CHECK(queue.FilmMoved("c:\\films\\scene 1.gta6film", "C:\\Films\\Military\\Night.gta6film"));
+  CHECK(queue.Find(one)->source == "C:\\Films\\Military\\Night.gta6film" && queue.Find(other)->source == Scene("Scene 2").source);
+  CHECK(!queue.FilmMoved("C:\\Films\\Scene 1.gta6film", "C:\\Films\\x.gta6film") && !queue.FilmMoved("", "C:\\x.gta6film"));
+  RenderJob again = Scene("Night");
+  again.source = "C:\\Films\\Military\\Night.gta6film";
+  bool there = false;
+  CHECK(queue.Add(again, &there) == one && there);
+}
+
 }  // namespace
 
 int main() {
@@ -474,5 +487,6 @@ int main() {
   ASceneInOneVideoHasTheFirstOnesFile();
   AHalfVideoHasAnotherName();
   ALongNameCanStillBeMade();
+  AMovedFilmIsStillTheSameFilm();
   return test::Finish("render_queue_tests");
 }

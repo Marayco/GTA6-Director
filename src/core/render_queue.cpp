@@ -211,6 +211,16 @@ int RenderQueue::ClearDone() {
   return static_cast<int>(before - jobs_.size());
 }
 
+bool RenderQueue::FilmMoved(const std::string& from, const std::string& to) {
+  bool any = false;
+  for (RenderJob& job : jobs_) {
+    if (from.empty() || !SamePath(job.source, from)) continue;
+    job.source = to;
+    any = true;
+  }
+  return any;
+}
+
 int RenderQueue::Count(RenderState state) const {
   return static_cast<int>(std::count_if(jobs_.begin(), jobs_.end(), [state](const RenderJob& job) { return job.state == state; }));
 }
