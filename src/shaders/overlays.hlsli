@@ -549,13 +549,12 @@ float3 ovGlitch(float3 below, OvLayer l, OvPlace at) {
       float dy = abs(at.uv.y - y - (h2.x - 0.5) * 0.01 * age) * at.halfSize.y * 2, thin = 0.0011 + 0.0042 * h2.y * h2.y * h2.y;
       if (dy > 0.18) continue;
       float head = h2.z + (h2.w - 0.5) * 0.35 * age, along = (h2.w < 0.5 ? 1 : -1) * (at.uv.x - head), lasting = 0.08 + 0.8 * h.w;
-      float tail = along < 0 ? exp(along * 60) : exp(-along / lasting * 3.2);
+      float tail = (along < 0 ? exp(along * 45) : exp(-along / lasting * 3.2)) * (0.65 + 0.9 * ovNoise(float2(at.uv.x * 7 + 13 * i, turnOf), l.seed + 77u));
       float lit = exp(-dy * dy / (thin * thin)) + 0.16 * exp(-dy / (thin * 6)) + 0.035 * exp(-dy / 0.035) * (1 - dy / 0.18);
       float flick = 0.55 + 0.45 * ovChance(ovPicture(l.time), i, l.seed + 76u).x;
-      float knot = exp(-abs(along) * 90) * exp(-dy / 0.012) * (h2.y < 0.35 ? 1 : 0);
-      light += (lerp(l.first, l.second, h.z) * lit * tail + knot * 0.8 * lerp(l.first, 1, 0.6)) * flick * sin(3.14159 * saturate(age)) ;
+      light += lerp(l.first, l.second, h.z) * lit * tail * flick * sin(3.14159 * saturate(age));
     }
-    light *= 0.8 + 0.6 * streaks;
+    light *= 0.9 + 0.8 * streaks;
     light += dot(light, 0.33) * dot(light, 0.33) * 0.5;   // the brightest go white
   }
   c = lerp(below, c, l.amount);
