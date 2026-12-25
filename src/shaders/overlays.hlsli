@@ -580,18 +580,21 @@ float3 ovWaves(float3 below, OvLayer l, OvPlace at) {
   // Here and there a second set crosses them and breaks them into dashes.
   float crossed = 0.5 + 0.5 * cos(6.2831853 * (p.x * lines * 0.45 + shape * bend * 3 + drift.y * 2 - t * 0.2));
   width = lerp(width, width * (0.15 + 1.5 * crossed), (0.8 - 0.6 * large) * smoothstep(0.05, 0.45, ovTurning(q * 0.9 + 31, t * 0.5, l.seed + 7u)));
+  // They gather in places and leave others calm; the thicker they are the less.
+  float there = smoothstep(-0.42, 0.22, ovTurning(q * 0.6 + 47, t * 0.4, l.seed + 8u) + 1.7 * (thick - 0.45));
+  width *= 0.35 + 0.65 * there;
   float edge = max(0.18, lines * at.pixel * (1.6 + 2.5 * bend));
   float line1 = 1 - smoothstep(width - edge, width + edge, across);
   line1 = lerp(line1, width, saturate(edge - 0.8));   // finer than the picture can show: an even tone
   float hue = 0.35 * shape + 0.30 * p.x + 0.22 * p.y + 0.5 * drift.x + turn * t * 0.35 + ovChance(5, l.seed).x + 0.12 * (frac(phase) - 0.5);
   float3 many = 0.5 + 0.5 * cos(6.2831853 * (hue + float3(0, 0.36, 0.67)));
-  many = lerp(many, many * many * (3 - 2 * many), 0.6);
-  many = lerp(many, 1, 0.14);
+  many = lerp(many, many * many * (3 - 2 * many), 0.35);
+  many = lerp(many, 1, 0.16) * 0.92;
   float3 pair = lerp(l.first, l.second, 0.5 - 0.5 * cos(6.2831853 * hue));
   float3 colour = lerp(pair, many, rainbow);
   float middle = dot(colour, 0.3333);   // halfway between the two would be grey
   colour = saturate(middle + (colour - middle) * (1 + 3 * rainbow * (1 - rainbow)));
-  float lit = line1 * (0.75 + 0.35 * ovTurning(q * 0.8 - 4, t * 0.5, l.seed + 6u));
+  float lit = line1 * there * (0.75 + 0.35 * ovTurning(q * 0.8 - 4, t * 0.5, l.seed + 6u));
   colour = colour + 0.25 * pow(saturate(line1), 6) * (1 - across) * rainbow;
   return ovLaid(below, saturate(colour) * l.light, saturate(lit) * l.amount, l.blend);
 }

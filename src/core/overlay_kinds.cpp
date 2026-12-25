@@ -142,7 +142,7 @@ const ReadyOverlay kGlitch[] = {
 const ReadyOverlay kWaves[] = {
     {"rainbow-lines", "Rainbow lines", {K::Waves, B::Screen, {54, 55, 50, 50, 100, 30, 0, 0}, {{0.10f, 0.85f, 0.95f}, {0.95f, 0.25f, 0.65f}}, 1}, 4.0f},
     {"slow-ripple", "Slow ripple", {K::Waves, B::Screen, {40, 30, 80, 35, 60, 15, 0, 0}, {{0.15f, 0.45f, 0.95f}, {0.60f, 0.25f, 0.85f}}, 0.5f}, 6.0f},
-    {"along-the-picture", "Along the picture", {K::Waves, B::Screen, {90, 20, 60, 35, 100, 25, 0, 80}, {{0.10f, 0.85f, 0.95f}, {0.95f, 0.25f, 0.65f}}, 1}, 4.0f},
+    {"along-the-picture", "Along the picture", {K::Waves, B::Screen, {70, 20, 60, 35, 100, 25, 0, 55}, {{0.10f, 0.85f, 0.95f}, {0.95f, 0.25f, 0.65f}}, 1}, 4.0f},
     {"white-lines", "White lines", {K::Waves, B::Screen, {70, 45, 65, 25, 0, 0, 0, 25}, {{0.95f, 0.95f, 0.92f}, {0.62f, 0.66f, 0.70f}}, 0.7f}, 5.0f},
 };
 const ReadyOverlay kInk[] = {
