@@ -104,7 +104,7 @@ void DirectorUi::DrawLightShape(const Item& item) {
     boxes_["light:shadows"] = field_box_;
     std::string note;
     if (!studio.why.empty()) {
-      note = studio.why + ". It shines every way, without shadows.";
+      note = studio.why + ". This light shines every way, without shadows.";
     } else if (OverTheStudio(doc_->shot(), item.id)) {
       note = "The game has " + std::to_string(kMostStudioLights) + " spots and softboxes at once, and the film uses them. This one shines "
              "every way, without shadows.";
