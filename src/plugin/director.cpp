@@ -9729,7 +9729,7 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
       if (write_plane(Layer::Depth, metres, true, layers.far_metres)) {
         // Its far end in words: the picture alone does not say it.
         const std::string file = LayerPath(path, Layer::Depth);
-        std::ofstream note(std::filesystem::u8path(file.substr(0, file.size() - 4) + ".txt"), std::ios::binary | std::ios::trunc);
+        std::ofstream note(std::filesystem::u8path(LayerNotePath(file)), std::ios::binary | std::ios::trunc);
         note << DepthNote(FileNameOf(file), layers.far_metres);
         if (!note.flush()) missing(Layer::Depth, "the note beside it could not be written");
       }
@@ -9900,9 +9900,14 @@ void TakeStill(const std::string& path, StillSettings settings) {
     });
     if (error.empty() && !written) error = "it could not be written (" + why + ")";
   }
+  LayerChoice there_before;   // the layers of an earlier still of that name
   if (error.empty() && layers.Any()) {
     deep = {};
     spare = {};
+    for (const Layer layer : kLayers) {
+      std::error_code ignored;
+      there_before.Set(layer, std::filesystem::exists(std::filesystem::u8path(LayerPath(path, layer)), ignored));
+    }
     // The still is safe: what goes wrong from here on costs a layer.
     char broke[kWhyRoom] = "";
     std::string missing;
@@ -9919,6 +9924,10 @@ void TakeStill(const std::string& path, StillSettings settings) {
     std::snprintf(apart, sizeof(apart), " The world moved on by %.2f s between the picture and its views without the people.",
                   std::max(0.01, views.moved));
   }
+  LayerChoice replaced, stale;
+  for (const Layer layer : kLayers) {
+    if (there_before.Has(layer)) (layers_made.Has(layer) ? replaced : stale).Set(layer, true);
+  }
   char detail[160];
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
@@ -9931,7 +9940,9 @@ void TakeStill(const std::string& path, StillSettings settings) {
   g_still.note = stopped         ? std::string("Stopped: no still was saved.")
                  : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail +
                                        (layers_made.Any() ? ", and beside it its " + LayersWords(layers_made) : "") + "." +
-                                       (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".") + apart
+                                       (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".") + apart +
+                                       (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
+                                       (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "")
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   g_still.layers.clear();
@@ -13234,6 +13245,7 @@ bool ExportStill(const std::string& path, const StillSettings& settings, std::st
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
     to = folder + "\\Still " + std::to_string(now.count()) + ".png";
   }
+  if (settings.layers.Any()) to = WithPng(to);
   // One of its layers that cannot be made: said before anything is taken.
   if (settings.layers.depth || settings.layers.Cuts()) {
     *error = NoDepthHere();

@@ -193,6 +193,12 @@ void TheirNames() {
   CHECK_EQ(LayerPath("C:\\x\\Shot 1.5.PNG", Layer::Clean), "C:\\x\\Shot 1.5 clean plate.PNG");
   CHECK_EQ(LayerPath("C:\\x\\Shot.mp4", Layer::Green), "C:\\x\\Shot green screen.mp4");
   CHECK_EQ(LayerPath("C:\\x.y\\Shot", Layer::Matte), "C:\\x.y\\Shot matte");
+  CHECK_EQ(LayerNotePath("C:\\x\\Shot depth.png"), "C:\\x\\Shot depth.txt");
+  CHECK_EQ(LayerNotePath("C:\\x\\Shot depth.PNG"), "C:\\x\\Shot depth.txt");
+  CHECK_EQ(LayerNotePath("C:\\x\\Shot depth"), "C:\\x\\Shot depth.txt");
+  CHECK_EQ(WithPng("C:\\x\\Shot"), "C:\\x\\Shot.png");
+  CHECK_EQ(WithPng("C:\\x\\Shot 1.5"), "C:\\x\\Shot 1.5.png");
+  CHECK_EQ(WithPng("C:\\x\\Shot.PNG"), "C:\\x\\Shot.PNG");
   const std::string note = DepthNote("Shot depth.png", 50);
   CHECK(note.find("Shot depth.png") == 0 && note.find("50 m") != std::string::npos && note.find("65535 x 50") != std::string::npos);
 }

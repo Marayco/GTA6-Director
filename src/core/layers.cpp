@@ -42,6 +42,12 @@ bool Fits(const Picture16& picture, const Plane& plane) {
          picture.rgb.size() == static_cast<size_t>(plane.width) * plane.height * 3;
 }
 
+// `end` with small letters; a name is more than its end.
+bool EndsWith(const std::string& path, std::string_view end) {
+  return path.size() > end.size() && std::equal(end.begin(), end.end(), path.end() - static_cast<ptrdiff_t>(end.size()),
+                                                [](char a, char b) { return a == (b >= 'A' && b <= 'Z' ? static_cast<char>(b + 32) : b); });
+}
+
 constexpr float kNone = 0.004f, kWhole = 0.996f;   // of the matte: a 255th from its ends is at them
 constexpr int kBeyondTheEdge = 3;                  // pixels: a sharpened picture reads one, a bent one two
 
@@ -123,13 +129,17 @@ bool ParseLayerWho(std::string_view text, LayerChoice* out) {
 
 std::string LayerPath(const std::string& picture, Layer layer) {
   const std::string word = std::string(" ") + LayerFileWord(layer);
-  if (picture.size() > 4) {
-    std::string end = picture.substr(picture.size() - 4);
-    for (char& c : end) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-    if (end == ".png" || end == ".mp4") return picture.substr(0, picture.size() - 4) + word + picture.substr(picture.size() - 4);
+  if (EndsWith(picture, ".png") || EndsWith(picture, ".mp4")) {
+    return picture.substr(0, picture.size() - 4) + word + picture.substr(picture.size() - 4);
   }
   return picture + word;
 }
+
+std::string LayerNotePath(const std::string& file) {
+  return (EndsWith(file, ".png") ? file.substr(0, file.size() - 4) : file) + ".txt";
+}
+
+std::string WithPng(const std::string& path) { return EndsWith(path, ".png") ? path : path + ".png"; }
 
 std::string DepthNote(const std::string& file, float far_metres) {
   char text[500];

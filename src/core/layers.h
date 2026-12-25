@@ -61,6 +61,10 @@ std::string LayersWords(const LayerChoice& layers);   // "depth, matte and clean
 bool ParseLayerWho(std::string_view text, LayerChoice* out);
 // "C:\x\Shot depth.png" for "C:\x\Shot.png"; a path without .png or .mp4 at its end (a folder) gets the word alone.
 std::string LayerPath(const std::string& picture, Layer layer);
+// "C:\x\Shot depth.txt", the note beside a depth's picture.
+std::string LayerNotePath(const std::string& file);
+// The path of a still that has layers: with .png at its end when it has none, so that they are pictures by their names too.
+std::string WithPng(const std::string& path);
 
 // What is written beside a depth picture, so that another program can make metres of it again.
 std::string DepthNote(const std::string& file, float far_metres);
