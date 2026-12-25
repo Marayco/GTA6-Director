@@ -337,14 +337,17 @@ bool LinearMean::Mean(std::vector<uint16_t>* out) const {
     return table;
   }();
   const float scale = 65535.0f / static_cast<float>(count_);
-  for (size_t i = 0; i < sum_.size(); ++i) {
-    const float at = std::clamp(sum_[i] * scale, 0.0f, 65535.0f);
-    // Between two of the table's steps the curve is steep near black: interpolated there.
-    const uint32_t lo = static_cast<uint32_t>(at);
-    const uint32_t hi = std::min(lo + 1u, 65535u);
-    const float f = at - static_cast<float>(lo);
-    (*out)[i] = static_cast<uint16_t>(std::lround(coded[lo] + (static_cast<float>(coded[hi]) - coded[lo]) * f));
-  }
+  OverRows(height_, [&](uint32_t first, uint32_t last) {
+    const size_t row = static_cast<size_t>(width_) * 3;
+    for (size_t i = first * row; i < last * row; ++i) {
+      const float at = std::clamp(sum_[i] * scale, 0.0f, 65535.0f);
+      // Between two of the table's steps the curve is steep near black: interpolated there.
+      const uint32_t lo = static_cast<uint32_t>(at);
+      const uint32_t hi = std::min(lo + 1u, 65535u);
+      const float f = at - static_cast<float>(lo);
+      (*out)[i] = static_cast<uint16_t>(std::lround(coded[lo] + (static_cast<float>(coded[hi]) - coded[lo]) * f));
+    }
+  });
   return true;
 }
 

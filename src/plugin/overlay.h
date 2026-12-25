@@ -75,7 +75,7 @@ struct Stats {
   uint32_t format = 0;       // DXGI_FORMAT
   float mean[3] = {};        // red, green, blue, 0 to 1, over every other pixel of every other row
   uint64_t samples = 0;
-  // How much the picture differs from one pixel to the next to its right (brightness, 0 to
+  // Only where Measure is asked to compare. How much the picture differs from one pixel to the next to its right (brightness, 0 to
   // 1, averaged): film grain raises it, a blur lowers it.
   float detail = 0;
   // How much it differs, pixel by pixel, from the picture measured before (same scale), or
@@ -167,8 +167,10 @@ inline constexpr char kCardStood[] = "the graphics card did not copy the picture
 // to 3 s for a frame. Not to be called on the presenting thread. With `pixels`, the frame's
 // pixels come back too (8 bits a channel: red, green, blue, rows top to bottom); with
 // `with_editor`, the frame is taken after the editor has been drawn into it (when it is up).
-// `plain`: the frame as the game drew it, that one without the film's look.
-bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr, bool with_editor = false, bool plain = false);
+// `plain`: the frame as the game drew it, that one without the film's look. `compare`: Stats' detail and change too, which
+// take their time. The memory `pixels` brings is used again.
+bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels = nullptr, bool with_editor = false, bool plain = false,
+             bool compare = false);
 // The same with the game's frame at 16 bits a channel (red, green, blue, rows top to bottom): its
 // own 10 bits each, widened (core/export_settings.h Widen10), none rounded away. For a still or a
 // video's frames at their best.

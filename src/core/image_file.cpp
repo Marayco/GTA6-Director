@@ -9,7 +9,6 @@
 
 #include <cstdio>
 #include <cstring>
-#include <utility>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -96,41 +95,6 @@ bool WritePng(const std::wstring& path, uint32_t width, uint32_t height, const W
   return SUCCEEDED(hr);
 }
 
-// Any picture Windows can read, converted to `wanted`, `channel` bytes a channel, three channels.
-bool ReadImage(const std::wstring& path, const WICPixelFormatGUID& wanted, UINT channel, uint32_t* width, uint32_t* height,
-               std::vector<uint8_t>* bytes, std::string* error) {
-  Com com;
-  IWICImagingFactory* factory = Factory(error);
-  if (!factory) return false;
-  IWICBitmapDecoder* decoder = nullptr;
-  IWICBitmapFrameDecode* frame = nullptr;
-  IWICFormatConverter* converter = nullptr;
-  HRESULT hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                  &decoder);
-  if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
-  if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
-  if (SUCCEEDED(hr)) {
-    hr = converter->Initialize(frame, wanted, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
-  }
-  UINT w = 0, h = 0;
-  if (SUCCEEDED(hr)) hr = converter->GetSize(&w, &h);
-  if (SUCCEEDED(hr)) {
-    bytes->resize(static_cast<size_t>(w) * h * 3 * channel);
-    hr = converter->CopyPixels(nullptr, w * 3 * channel, static_cast<UINT>(bytes->size()), bytes->data());
-  }
-  if (SUCCEEDED(hr)) {
-    *width = w;
-    *height = h;
-  } else {
-    *error = Failure("the picture could not be read", hr);
-  }
-  Release(converter);
-  Release(frame);
-  Release(decoder);
-  Release(factory);
-  return SUCCEEDED(hr);
-}
-
 }  // namespace
 
 bool WritePngFile(const std::wstring& path, const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t stride,
@@ -167,22 +131,6 @@ bool WritePng16File(const std::wstring& path, const uint16_t* rgb, uint32_t widt
         std::memcpy(row, rgb + static_cast<size_t>(y) * stride * 3, static_cast<size_t>(width) * 6);
       },
       error);
-}
-
-bool ReadImageFile(const std::wstring& path, uint32_t* width, uint32_t* height, std::vector<uint8_t>* rgb,
-                   std::string* error) {
-  if (!ReadImage(path, GUID_WICPixelFormat24bppBGR, 1, width, height, rgb, error)) return false;
-  for (size_t i = 0; i + 2 < rgb->size(); i += 3) std::swap((*rgb)[i], (*rgb)[i + 2]);
-  return true;
-}
-
-bool ReadImageFile16(const std::wstring& path, uint32_t* width, uint32_t* height, std::vector<uint16_t>* rgb,
-                     std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!ReadImage(path, GUID_WICPixelFormat48bppRGB, 2, width, height, &bytes, error)) return false;
-  rgb->resize(bytes.size() / 2);
-  std::memcpy(rgb->data(), bytes.data(), rgb->size() * 2);
-  return true;
 }
 
 }  // namespace gta6d

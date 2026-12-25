@@ -546,6 +546,7 @@ natives::Entity g_hidden_ped;
 // loading the whole while (2026-12-16). As Kerosene's Never Wanted (src/player.cpp): the game's cap of stars at 0
 // and any stars cleared; the cap the game had goes back when the camera goes off, so a recording is played with
 // the police as the game has them. Below 0: not held.
+std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
 constexpr uint64_t kGetPlayerWantedLevel = 0xF6740262543ACD06ull;       // (player ped)
 constexpr uint64_t kClearPlayerWantedLevel = 0x6D738559B1B46693ull;     // (player ped)
 constexpr uint64_t kGetMaxWantedLevel = 0x1D4867B52FB3052Eull;          // ()
@@ -8379,7 +8380,7 @@ void Unforce() {
 // (overlay::State::presents), at most `most` seconds. False when it drew fewer.
 bool WaitForPresents(uint64_t since, uint64_t count, double most) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
-  while (overlay::Get().presents < since + count) {
+  while (overlay::PresentCount() < since + count) {
     if (ExportStopped()) return false;
     if (std::chrono::steady_clock::now() >= end) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -8391,13 +8392,13 @@ bool WaitForPresents(uint64_t since, uint64_t count, double most) {
 double PresentRate() {
   // From one frame's arrival to the eighth after it: counted from any other moment, the part of a
   // frame before the first one makes the rate look higher than it is (34 for 30, seen live).
-  const uint64_t first = overlay::Get().presents;
+  const uint64_t first = overlay::PresentCount();
   if (!WaitForPresents(first, 1, 2.0)) return 0.0;
   const auto started = std::chrono::steady_clock::now();
-  const uint64_t counted = overlay::Get().presents;
+  const uint64_t counted = overlay::PresentCount();
   WaitForPresents(counted, 8, 2.0);
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-  const uint64_t drawn = overlay::Get().presents - counted;
+  const uint64_t drawn = overlay::PresentCount() - counted;
   return seconds > 0 && drawn > 0 ? drawn / seconds : 0.0;
 }
 
@@ -8426,7 +8427,7 @@ constexpr double kStallSeconds = 45.0;
 template <typename Read>
 bool ReadThroughAStall(Read&& read, std::string* why) {
   const auto again = [&](double left) {
-    if ((*why != overlay::kNoFrameCame && *why != overlay::kCardStood) || !WaitForPresents(overlay::Get().presents, 1, left)) return false;
+    if ((*why != overlay::kNoFrameCame && *why != overlay::kCardStood) || !WaitForPresents(overlay::PresentCount(), 1, left)) return false;
     log::Line("export: %s; it is read again", why->c_str());
     return true;
   };
@@ -8444,11 +8445,13 @@ bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t
 // without its bounced light, and the frames that take it back, are not taken (core/render_samples.h SteadyLight).
 // g_frames_passed counts the frames passed over, for the log.
 std::atomic<uint32_t> g_frames_passed{0};
-bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::string* why) {
+// `spare`: memory for the frame after it, the same again for every sample.
+bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::vector<uint16_t>* spare, std::string* why) {
   if (!ReadFrameDeep(stats, why, deep)) return false;
   double level = FrameLevel(deep->data(), deep->size());
   overlay::Stats next_stats;
-  std::vector<uint16_t> next;
+  std::vector<uint16_t>& next = *spare;
+    g_step_presents.store(overlay::PresentCount(), std::memory_order_relaxed);
   for (int tries = 0; tries < kSteadyTries; ++tries) {
     if (!ReadFrameDeep(&next_stats, why, &next)) return false;
     const double next_level = FrameLevel(next.data(), next.size());
@@ -8524,7 +8527,7 @@ bool WaitForCalm(uint64_t detail) {
 void SettleBeforeExport() {
   g_settle_asked.store(true, std::memory_order_release);
   g_export_settles.store(true);
-  WaitForPresents(overlay::Get().presents, 3, kStallSeconds);
+  WaitForPresents(overlay::PresentCount(), 3, kStallSeconds);
   WaitForTicks(2);   // the camera has been seen where it is
   const auto began = std::chrono::steady_clock::now();
   bool waited = WaitForCalm(DetailMs());
@@ -8546,7 +8549,7 @@ void SettleBeforeExport() {
 // reason.
 bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int each, LinearMean* mean, std::string* error) {
   ForcePose(pose, fov);
-  if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, settle)), kStallSeconds)) {
+  if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, settle)), kStallSeconds)) {
     *error = "the game drew no new frames";
     return false;
   }
@@ -8556,7 +8559,7 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
       float across = 0, down = 0;
       SampleOffset(j, &across, &down);
       ForcePose(NudgedByPixels(pose, fov, height, across, down), fov);
-      if (!WaitForPresents(overlay::Get().presents, static_cast<uint64_t>(std::max(1, each)), kStallSeconds)) {
+      if (!WaitForPresents(overlay::PresentCount(), static_cast<uint64_t>(std::max(1, each)), kStallSeconds)) {
         *error = "the game drew no new frames";
         return false;
       }
@@ -8566,9 +8569,8 @@ bool ViewSamples(const FlyPose& pose, float fov, int samples, int settle, int ea
       return false;
     }
     overlay::Stats stats;
-    std::vector<uint16_t> deep;
     std::string why;
-    if (!ReadSteadyFrame(&stats, &deep, &why)) {
+    if (!ReadSteadyFrame(&stats, &deep, &spare, &why)) {
       *error = "the frame could not be read (" + why + ")";
       return false;
     }
@@ -8705,7 +8707,7 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
   }
   // The camera back where it was, and the world and the grade to the film.
   ForcePose(pose, fov);
-  WaitForPresents(overlay::Get().presents, 2, 2.0);
+  WaitForPresents(overlay::PresentCount(), 2, 2.0);
   Unforce();
   {
     FilmLock lock(g_mutex);
@@ -8723,6 +8725,7 @@ bool TakeFinerStill(const StillSettings& settings, Picture16* out, Grade* grade,
 // File > Export still (core/still_settings.h): the game's next frame, without the editor, at 16 bits
 // a channel or 8, made smaller when asked; or made finer of several (TakeFinerStill). On its own thread.
 void TakeStill(const std::string& path, StillSettings settings) {
+  std::vector<uint16_t> deep, spare;
   using Clock = std::chrono::steady_clock;
   bool portrait = false;
   {
@@ -8738,7 +8741,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   if (g_exporting.load()) error = "a video is being made";
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
-  std::vector<uint16_t> deep;
+  std::vector<uint16_t> deep, spare;
   std::string why;
   uint32_t picture_width = 0, picture_height = 0;
   if (error.empty() && Sampled(settings)) {
@@ -8775,7 +8778,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
       error = "it was stopped";
     } else if (!error.empty()) {
       // said below
-    } else if (ReadSteadyFrame(&stats, &deep, &why)) {
+    } else if (ReadSteadyFrame(&stats, &deep, &spare, &why)) {
       picture_width = stats.width;
       picture_height = stats.height;
       // It may have waited for the picture's look (plugin/grade_pipelines.h).
@@ -9515,6 +9518,11 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       while (g_steps_done.load(std::memory_order_acquire) == steps_before) {
         // Something the world runs for (a thing just made fades in) holds the step back: that is no stall.
         const double now = game_clock::WorldSeconds();
+  // The pictures' memory, the same for all of them: 25 to 50 MB each in 4K, which Windows would have to give anew.
+  std::vector<uint8_t> pixels;
+  std::vector<uint16_t> deep, spare;
+  LinearMean mean;
+  Picture16 picture;
         if (now > world + 0.001) {
           world = now;
           until = Clock::now() + std::chrono::duration<double>(kStallSeconds);
@@ -9618,7 +9626,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       if (clock_now >= 0) clock_last = clock_now;
       FlyPose pose;
       float fov = 0;
-      LinearMean mean;
+      mean.Clear();
       // The first of the way: the others are set out on as soon as the one before is read.
       const auto to_sample = [&](int of, int j) {
         const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
@@ -9630,7 +9638,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       for (int j = 0; j < samples && error.empty(); ++j) {
         const double at = frame + ShutterOffset(j, samples, shutter) * span;
         if (by_steps) {
-          const bool there = arrive() && WaitForPresents(overlay::Get().presents,
+          // Counted from when the world stood, not from when this thread came to look.
+          const bool there = arrive() && WaitForPresents(g_step_presents.load(std::memory_order_relaxed),
                                                          static_cast<uint64_t>(j > 0 ? kSampleFrames : i == 0 ? kOpeningFrames * 3 : kOpeningFrames), kStallSeconds);
           if (cancelled || (!there && g_video_cancel.load())) {
             cancelled = true;
@@ -9638,9 +9647,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
           }
           if (!there && error.empty()) error = "no fresh picture for frame " + std::to_string(i + 1);
           overlay::Stats stats;
-          std::vector<uint16_t> deep;
           std::string why;
-          if (error.empty() && !ReadSteadyFrame(&stats, &deep, &why)) error = "the game's frame could not be read (" + why + ")";
+          if (error.empty() && !ReadSteadyFrame(&stats, &deep, &spare, &why)) error = "the game's frame could not be read (" + why + ")";
           if (error.empty() && (j + 1 < samples || i + 1 < plan.frames)) {
             if (j + 1 < samples) to_sample(i, j + 1);
             else to_sample(i + 1, 0);
@@ -9680,7 +9688,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
           const double wait = std::max(j == 0 ? opening_seconds : sample_seconds, run);
           g_export_scale.store(owed > 1e-4 ? static_cast<float>(owed / wait) : 0.0f);
         }
-        const uint64_t since = overlay::Get().presents;
+        const uint64_t since = overlay::PresentCount();
         const uint64_t least = j > 0 ? kSampleFrames : static_cast<uint64_t>(i == 0 ? kOpeningFrames * 3 : kOpeningFrames);
         const uint64_t frames = std::max(least, static_cast<uint64_t>(std::ceil(run * game_rate)));
         const bool drawn = WaitForPresents(since, frames, kStallSeconds);
@@ -9694,9 +9702,8 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
           break;
         }
         overlay::Stats stats;
-        std::vector<uint16_t> deep;
         std::string why;
-        if (!ReadSteadyFrame(&stats, &deep, &why)) {
+        if (!ReadSteadyFrame(&stats, &deep, &spare, &why)) {
           error = "the game's frame could not be read (" + why + ")";
           break;
         }
@@ -9808,7 +9815,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     world_wanted += step;
     if (clock_began >= 0) shares += frame_share;
     if (!by_steps) g_export_scale.store(scale);
-    const uint64_t placed_presents = overlay::Get().presents;
+    const uint64_t placed_presents = by_steps ? g_step_presents.load(std::memory_order_relaxed) : overlay::PresentCount();
     // A frame that took longer than its share starts the clock again from here.
     if (!by_steps) {
       if (Clock::now() > due + std::chrono::milliseconds(40)) {
@@ -9830,8 +9837,6 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     }
     const Clock::time_point settled = Clock::now();
     overlay::Stats stats;
-    std::vector<uint8_t> pixels;
-    std::vector<uint16_t> deep;
     std::string why;
     if (!(out.deep ? ReadFrameDeep(&stats, &why, &deep) : ReadFrame(&stats, &why, &pixels))) {
       error = "the game's frame could not be read (" + why + ")";
@@ -9845,7 +9850,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     const bool lit = !out.deep && !lights::Shown().empty();
     if (lit && (last_light == 0 || brightness(stats) < last_light * 0.72f)) {
       for (int retry = 0; retry < 2 && !g_video_cancel.load(); ++retry) {
-        if (!WaitForPresents(overlay::Get().presents, 1, 1.0)) break;
+        if (!WaitForPresents(overlay::PresentCount(), 1, 1.0)) break;
         overlay::Stats next;
         std::vector<uint8_t> fresh;
         if (!overlay::Measure(&next, &why, &fresh, false) ||

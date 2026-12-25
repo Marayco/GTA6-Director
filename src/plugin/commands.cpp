@@ -2851,7 +2851,7 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
   overlay::Stats stats;
   std::string error;
   if (t.size() == 2 && t[1] == "stats") {
-    if (!overlay::Measure(&stats, &error)) return protocol::Error(error);
+    if (!overlay::Measure(&stats, &error, nullptr, false, false, true)) return protocol::Error(error);
     return Reply()
         .Bool("ok", true)
         .U64("width", stats.width)
@@ -2885,7 +2885,7 @@ std::string FrameCommand(const Context& context, const Tokens& t) {
     if (!overlay::MeasureDepth(&depth, &error, &pixels)) return protocol::Error(error);
     stats.width = depth.width;
     stats.height = depth.height;
-  } else if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4)) return protocol::Error(error);
+  } else if (!overlay::Measure(&stats, &error, &pixels, t.size() == 4, false, true)) return protocol::Error(error);
   const std::vector<uint8_t> png = EncodePng(stats.width, stats.height, pixels);
   if (png.empty()) return protocol::Error("the frame came back without its pixels");
   const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

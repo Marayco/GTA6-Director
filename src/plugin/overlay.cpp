@@ -24,6 +24,7 @@
 #include "core/director_keys.h"
 #include "core/export_settings.h"
 #include "core/fence_wait.h"
+#include "core/frame_pixels.h"
 #include "core/guarded_work.h"
 #include "core/hands.h"
 #include "core/portrait.h"
@@ -185,6 +186,10 @@ struct Renderer {
   // When the card began and ended each slot's grade, two moments a slot, and where they are read.
   ID3D12QueryHeap* stamps = nullptr;
   ID3D12Resource* stamps_read = nullptr;
+  // What a picture is copied back into (MeasureBuffer). The card is always done with it between two reads.
+  ID3D12Resource* readback = nullptr;
+  UINT64 readback_size = 0;
+  ULONGLONG readback_used = 0;
   double stamps_per_ms = 0;
   bool grade_failed = false;             // its pipeline could not be made: not tried again
   PhoneZoomUi zoom_ui;
@@ -278,6 +283,7 @@ std::atomic<bool> g_measure_depth{false};
 DepthStats g_depth_stats;
 // The brightness of the picture measured last, every fourth pixel of every fourth row, for
 // the next measurement's `change`. Touched on the presenting thread only.
+std::atomic<bool> g_measure_compare{false};   // its detail and its change are wanted too
 std::vector<float> g_last_grid;
 uint32_t g_last_width = 0;
 uint32_t g_last_height = 0;
@@ -294,6 +300,7 @@ std::mutex g_draw;    // the renderer, while a frame is drawn or it is taken apa
 std::mutex g_text;    // g_problem
 std::string g_problem;
 Renderer g_renderer;
+std::atomic<bool> g_readback_kept{false};   // Renderer::readback is there: it is let go after a while
 ULONGLONG g_retry_at = 0;
 
 kinhook::hooks::InlineHook g_present_hook;
@@ -617,7 +624,7 @@ void ForgetVehiclePreviewUploads() {
   g_vehicle_previews_waiting.store(waiting);
 }
 
-// Staged BC1 scrub frame shared zero-copy from director's RamPreviewStore.
+// Staged BC1 scrub frame shared, not copied.
 struct PendingRamPreview {
   std::shared_ptr<const std::vector<uint8_t>> pixels;
   uint32_t width = 0;
@@ -709,6 +716,8 @@ void ReleaseRenderer() {
   r.flare.Release();
   Release(r.stamps);
   Release(r.stamps_read);
+  Release(r.readback);
+  r.readback_size = 0;
   r.depth_bound = 0;
   Release(r.portraits);
   Release(r.portrait_upload);
@@ -2222,59 +2231,37 @@ bool Pixel(const uint8_t* row, UINT x, DXGI_FORMAT format, double c[3]) {
   }
 }
 
-// One pixel as 16 bits a channel, from the picture's own values: nothing rounded away.
-void Pixel16(const uint8_t* row, UINT x, DXGI_FORMAT format, uint16_t c[3]) {
+double Luma(const double c[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+
+bool CodingOf(DXGI_FORMAT format, FrameCoding* coding) {
   switch (format) {
-    case DXGI_FORMAT_R10G10B10A2_UNORM: {
-      uint32_t v = 0;
-      std::memcpy(&v, row + static_cast<size_t>(x) * 4, 4);
-      c[0] = Widen10(v & 1023);
-      c[1] = Widen10((v >> 10) & 1023);
-      c[2] = Widen10((v >> 20) & 1023);
-      return;
-    }
+    case DXGI_FORMAT_R10G10B10A2_UNORM: *coding = FrameCoding::kRgb10; return true;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: *coding = FrameCoding::kRgba8; return true;
     case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-      for (int i = 0; i < 3; ++i) c[i] = Widen8(row[static_cast<size_t>(x) * 4 + 2 - i]);
-      return;
-    default:   // R8G8B8A8, the only other read (Pixel answered for the format before)
-      for (int i = 0; i < 3; ++i) c[i] = Widen8(row[static_cast<size_t>(x) * 4 + i]);
-      return;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: *coding = FrameCoding::kBgra8; return true;
+    default: return false;
   }
 }
 
-double Luma(const double c[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
-
-// Reads a copy of the frame: its mean colour, its detail, and how it changed since the last
-// one measured.
-bool Average(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint, DXGI_FORMAT format, Stats* out,
-             std::vector<uint8_t>* pixels, std::vector<uint16_t>* deep, std::string* error) {
+// How much a copy of the frame differs from one pixel to the next and from the frame compared before: only for who asks
+// (Measure's `compare`), for it goes pixel by pixel.
+void Compare(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint, DXGI_FORMAT format, Stats* out) {
   const UINT width = footprint.Footprint.Width;
   const UINT height = footprint.Footprint.Height;
-  double probe[3] = {};
-  if (!Pixel(data, 0, format, probe)) {
-    *error = "the picture's format " + std::to_string(static_cast<int>(format)) + " is not read";
-    return false;
-  }
-  double sum[3] = {};
   double detail = 0;
   uint64_t count = 0;
   for (UINT y = 0; y < height; y += 2) {
     const uint8_t* row = data + static_cast<size_t>(y) * footprint.Footprint.RowPitch;
-    for (UINT x = 0; x + 1 < width; x += 2) {
+    for (UINT x = 0; x + 1 < width; x += 2, ++count) {
       double c[3] = {};
       double next[3] = {};
       Pixel(row, x, format, c);
       Pixel(row, x + 1, format, next);
-      for (int i = 0; i < 3; ++i) sum[i] += c[i];
       detail += std::fabs(Luma(c) - Luma(next));
-      ++count;
     }
   }
-  if (!count) {
-    *error = "the picture is empty";
-    return false;
-  }
+  out->detail = count ? static_cast<float>(detail / static_cast<double>(count)) : 0.0f;
   const uint32_t grid_width = width / 4;
   const uint32_t grid_height = height / 4;
   std::vector<float> grid(static_cast<size_t>(grid_width) * grid_height);
@@ -2286,7 +2273,6 @@ bool Average(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foot
       grid[static_cast<size_t>(gy) * grid_width + gx] = static_cast<float>(Luma(c));
     }
   }
-  out->change = -1;
   if (!grid.empty() && g_last_width == width && g_last_height == height && g_last_grid.size() == grid.size()) {
     double change = 0;
     for (size_t i = 0; i < grid.size(); ++i) change += std::fabs(grid[i] - g_last_grid[i]);
@@ -2295,35 +2281,38 @@ bool Average(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foot
   g_last_grid = std::move(grid);
   g_last_width = width;
   g_last_height = height;
-  out->width = width;
-  out->height = height;
+}
+
+// Reads a copy of the frame: its mean colour and, where wanted, its pixels and how it compares.
+bool ReadCopy(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint, DXGI_FORMAT format, Stats* out,
+              std::vector<uint8_t>* pixels, std::vector<uint16_t>* deep, std::string* error) {
+  FrameBytes frame;
+  frame.data = data;
+  frame.row_pitch = footprint.Footprint.RowPitch;
+  frame.width = footprint.Footprint.Width;
+  frame.height = footprint.Footprint.Height;
+  if (!CodingOf(format, &frame.coding)) {
+    *error = "the picture's format " + std::to_string(static_cast<int>(format)) + " is not read";
+    return false;
+  }
+  out->samples = MeanOf(frame, out->mean);
+  if (!out->samples) {
+    *error = "the picture is empty";
+    return false;
+  }
+  out->width = frame.width;
+  out->height = frame.height;
   out->format = static_cast<uint32_t>(format);
-  for (int i = 0; i < 3; ++i) out->mean[i] = static_cast<float>(sum[i] / static_cast<double>(count));
-  out->detail = static_cast<float>(detail / static_cast<double>(count));
-  out->samples = count;
+  out->change = -1;
+  if (g_measure_compare.load(std::memory_order_acquire)) Compare(data, footprint, format, out);
+  const size_t values = static_cast<size_t>(frame.width) * frame.height * 3;
   if (pixels) {
-    // Every pixel, as the picture's own values: no colour space is converted.
-    pixels->resize(static_cast<size_t>(width) * height * 3);
-    for (UINT y = 0; y < height; ++y) {
-      const uint8_t* row = data + static_cast<size_t>(y) * footprint.Footprint.RowPitch;
-      uint8_t* to = pixels->data() + static_cast<size_t>(y) * width * 3;
-      for (UINT x = 0; x < width; ++x) {
-        double c[3] = {};
-        Pixel(row, x, format, c);
-        for (int i = 0; i < 3; ++i) {
-          const double v = c[i] < 0 ? 0 : (c[i] > 1 ? 1 : c[i]);
-          to[static_cast<size_t>(x) * 3 + i] = static_cast<uint8_t>(v * 255.0 + 0.5);
-        }
-      }
-    }
+    pixels->resize(values);
+    Rgb8Of(frame, pixels->data());
   }
   if (deep) {
-    deep->resize(static_cast<size_t>(width) * height * 3);
-    for (UINT y = 0; y < height; ++y) {
-      const uint8_t* row = data + static_cast<size_t>(y) * footprint.Footprint.RowPitch;
-      uint16_t* to = deep->data() + static_cast<size_t>(y) * width * 3;
-      for (UINT x = 0; x < width; ++x) Pixel16(row, x, format, to + static_cast<size_t>(x) * 3);
-    }
+    deep->resize(values);
+    Rgb16Of(frame, deep->data());
   }
   return true;
 }
@@ -2341,22 +2330,31 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
   UINT64 total = 0;
   r.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-  D3D12_HEAP_PROPERTIES heap{};
-  heap.Type = D3D12_HEAP_TYPE_READBACK;
-  D3D12_RESOURCE_DESC bytes{};
-  bytes.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-  bytes.Width = total;
-  bytes.Height = 1;
-  bytes.DepthOrArraySize = 1;
-  bytes.MipLevels = 1;
-  bytes.SampleDesc.Count = 1;
-  bytes.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-  ID3D12Resource* readback = nullptr;
-  if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bytes, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                               IID_PPV_ARGS(&readback)))) {
-    *error = "Direct3D 12 gives no memory to read the picture back into";
-    return false;
+  // The last read's memory again: a video reads thousands of pictures of one size.
+  if (r.readback_size < total) {
+    Release(r.readback);
+    r.readback_size = 0;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bytes{};
+    bytes.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bytes.Width = total;
+    bytes.Height = 1;
+    bytes.DepthOrArraySize = 1;
+    bytes.MipLevels = 1;
+    bytes.SampleDesc.Count = 1;
+    bytes.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bytes, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                 IID_PPV_ARGS(&r.readback)))) {
+      r.readback = nullptr;
+      *error = "Direct3D 12 gives no memory to read the picture back into";
+      return false;
+    }
+    r.readback_size = total;
+    g_readback_kept.store(true, std::memory_order_relaxed);
   }
+  r.readback_used = GetTickCount64();
+  ID3D12Resource* const readback = r.readback;
   bool ok = false, given = false;
   if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(r.list->Reset(slot.allocator, nullptr))) {
     Transition(r.list, buffer, rest, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -2382,6 +2380,8 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
     // The card still copies into it, with the commands of this slot.
     slot.busy_until = r.fence_value;
     ReleaseLater(r, readback);
+    r.readback = nullptr;
+    r.readback_size = 0;
     *error = kCardStood;
     return false;
   }
@@ -2422,7 +2422,7 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
         ok = valid == count && depth->max > depth->min;
         if (!ok) *error = "Empty or invalid depth frame.";
       } else if (!RunWork([&] {
-                   ok = Average(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
+                   ok = ReadCopy(static_cast<const uint8_t*>(mapped), footprint, desc.Format, out, pixels, deep, error);
                  })) {
         ok = false;
         *error = kNoMemory;
@@ -2431,8 +2431,16 @@ bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* 
       readback->Unmap(0, &none);
     }
   }
-  readback->Release();
   return ok;
+}
+
+// The memory of the reads, tens of megabytes in 4K, is let go once nothing has been read for a while.
+void ReleaseIdleReadback(Renderer& r) {
+  constexpr ULONGLONG kIdleMs = 5000;
+  if (!r.readback || GetTickCount64() - r.readback_used < kIdleMs) return;
+  Release(r.readback);
+  r.readback_size = 0;
+  g_readback_kept.store(false, std::memory_order_relaxed);
 }
 
 void FinishMeasure(bool ok, const Stats& stats, std::vector<uint8_t> pixels, const std::string& error,
@@ -2454,6 +2462,12 @@ void TakeMeasure(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
   std::string error;
   std::vector<uint8_t> pixels;
   std::vector<uint16_t> deep;
+  {
+    // The asker's own memory, of the last picture's size most of the time.
+    std::lock_guard<std::mutex> lock(g_measure_mutex);
+    pixels.swap(g_measure_pixels);
+    deep.swap(g_measure_deep_pixels);
+  }
   const bool keep = g_measure_keep.load(std::memory_order_acquire);
   const bool want_deep = g_measure_deep.load(std::memory_order_acquire);
   const bool ok = MeasureBuffer(r, buffer, slot, &stats, keep ? &pixels : nullptr, want_deep ? &deep : nullptr, &error);
@@ -2493,6 +2507,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   FrameSlot& slot = r.slots[index];
   if (!WaitForFence(r, slot.fence_value, 500)) return false;
   ReleaseLate(r);
+  ReleaseIdleReadback(r);
   HarvestScrubCapture(r, slot);
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&r.back_buffer)))) return false;
   ID3D12Resource* const buffer = r.back_buffer;
@@ -2831,6 +2846,11 @@ void OnFrame(IDXGISwapChain* swap) {
                                           static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
                         std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
+  if (!g_visible.load(std::memory_order_acquire) && g_readback_kept.load(std::memory_order_relaxed)) {
+    std::unique_lock<std::mutex> idle(g_draw, std::try_to_lock);
+    if (idle.owns_lock() && !g_closing.load(std::memory_order_acquire) && !g_broken.load(std::memory_order_acquire)) ReleaseIdleReadback(g_renderer);
+  }
   // Hidden, a frame costs the few lines above, unless the picture is to be measured.
   if ((!g_visible.load(std::memory_order_acquire) && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted()) ||
       g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) {
@@ -3056,7 +3076,7 @@ bool AwaitMeasure(std::unique_lock<std::mutex>& lock, Done done) {
 }
 
 bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool depth,
-                 std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr, bool plain = false) {
+                 std::vector<uint16_t>* deep = nullptr, DepthStats* result = nullptr, bool plain = false, bool compare = false) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_hooked.load()) {
@@ -3083,8 +3103,9 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
     return false;
   }
   g_measure_phase = 1;
-  g_measure_pixels.clear();
-  g_measure_deep_pixels.clear();
+  g_measure_pixels = pixels ? std::move(*pixels) : std::vector<uint8_t>{};
+  g_measure_deep_pixels = deep ? std::move(*deep) : std::vector<uint16_t>{};
+  g_measure_compare.store(compare, std::memory_order_release);
   g_measure_keep.store(pixels != nullptr, std::memory_order_release);
   g_measure_deep.store(deep != nullptr, std::memory_order_release);
   g_measure_editor.store(with_editor, std::memory_order_release);
@@ -3109,8 +3130,8 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
     if (deep) *deep = std::move(g_measure_deep_pixels);
     ok = true;
   }
-  g_measure_pixels.clear();
-  g_measure_deep_pixels.clear();
+  g_measure_pixels = {};
+  g_measure_deep_pixels = {};
   // The next reader waiting for its turn takes it once this lock is let go.
   g_measure_done.notify_all();
   return ok;
@@ -3118,8 +3139,8 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
 
 }  // namespace
 
-bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool plain) {
-  return MeasureNext(out, error, pixels, with_editor, false, nullptr, nullptr, plain);
+bool Measure(Stats* out, std::string* error, std::vector<uint8_t>* pixels, bool with_editor, bool plain, bool compare) {
+  return MeasureNext(out, error, pixels, with_editor, false, nullptr, nullptr, plain, compare);
 }
 
 bool MeasureDeep(Stats* out, std::string* error, std::vector<uint16_t>* rgb16) {

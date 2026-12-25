@@ -2,16 +2,79 @@
 
 #include <windows.h>
 
+#include <wincodec.h>
+
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
 
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
+
 using namespace gta6d;
 
 namespace {
+
+template <typename T>
+void Release(T* object) {
+  if (object) object->Release();
+}
+
+// Any picture Windows can read, converted to `wanted`, `channel` bytes a channel, three channels.
+bool ReadImage(const std::wstring& path, const WICPixelFormatGUID& wanted, UINT channel, uint32_t* width, uint32_t* height,
+               std::vector<uint8_t>* bytes) {
+  const bool started = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+  IWICImagingFactory* factory = nullptr;
+  IWICBitmapDecoder* decoder = nullptr;
+  IWICBitmapFrameDecode* frame = nullptr;
+  IWICFormatConverter* converter = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+  if (SUCCEEDED(hr)) {
+    hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+  }
+  if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+  if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
+  if (SUCCEEDED(hr)) {
+    hr = converter->Initialize(frame, wanted, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+  }
+  UINT w = 0, h = 0;
+  if (SUCCEEDED(hr)) hr = converter->GetSize(&w, &h);
+  if (SUCCEEDED(hr)) {
+    bytes->resize(static_cast<size_t>(w) * h * 3 * channel);
+    hr = converter->CopyPixels(nullptr, w * 3 * channel, static_cast<UINT>(bytes->size()), bytes->data());
+  }
+  if (SUCCEEDED(hr)) {
+    *width = w;
+    *height = h;
+  }
+  Release(converter);
+  Release(frame);
+  Release(decoder);
+  Release(factory);
+  if (started) CoUninitialize();
+  return SUCCEEDED(hr);
+}
+
+// A picture as red, green, blue, 8 bits each.
+bool ReadImageFile(const std::wstring& path, uint32_t* width, uint32_t* height, std::vector<uint8_t>* rgb) {
+  if (!ReadImage(path, GUID_WICPixelFormat24bppBGR, 1, width, height, rgb)) return false;
+  for (size_t i = 0; i + 2 < rgb->size(); i += 3) std::swap((*rgb)[i], (*rgb)[i + 2]);
+  return true;
+}
+
+// And at 16 bits each: an 8-bit picture comes as 257 times its values.
+bool ReadImageFile16(const std::wstring& path, uint32_t* width, uint32_t* height, std::vector<uint16_t>* rgb) {
+  std::vector<uint8_t> bytes;
+  if (!ReadImage(path, GUID_WICPixelFormat48bppRGB, 2, width, height, &bytes)) return false;
+  rgb->resize(bytes.size() / 2);
+  std::memcpy(rgb->data(), bytes.data(), rgb->size() * 2);
+  return true;
+}
 
 std::wstring TempFile(const wchar_t* name) {
   wchar_t folder[MAX_PATH];
@@ -46,7 +109,7 @@ void AFrameReadsBackExactly() {
   if (!wrote) std::printf("  %s\n", error.c_str());
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> back;
-  const bool read = ReadImageFile(path, &w, &h, &back, &error);
+  const bool read = ReadImageFile(path, &w, &h, &back);
   CHECK(read);
   CHECK(w == width && h == height);
   bool same = read && back.size() == static_cast<size_t>(width) * height * 3;
@@ -107,7 +170,7 @@ void ADeepPictureReadsBackExactly() {
   CHECK(BitDepthOf(path) == 16);
   uint32_t w = 0, h = 0;
   std::vector<uint16_t> back;
-  const bool read = ReadImageFile16(path, &w, &h, &back, &error);
+  const bool read = ReadImageFile16(path, &w, &h, &back);
   CHECK(read);
   CHECK(w == width && h == height);
   bool same = read && back.size() == static_cast<size_t>(width) * height * 3;
@@ -120,12 +183,12 @@ void ADeepPictureReadsBackExactly() {
   DeleteFileW(path.c_str());
 
   // An 8-bit picture read at 16 bits: each value 257 times itself.
-  const uint8_t small[6] = {0, 1, 128, 200, 254, 255};
-  CHECK(WritePngFile(path, small, 2, 1, 2, &error));
+  const uint8_t few[6] = {0, 1, 128, 200, 254, 255};
+  CHECK(WritePngFile(path, few, 2, 1, 2, &error));
   CHECK(BitDepthOf(path) == 8);
-  CHECK(ReadImageFile16(path, &w, &h, &back, &error) && back.size() == 6);
+  CHECK(ReadImageFile16(path, &w, &h, &back) && back.size() == 6);
   bool widened = back.size() == 6;
-  for (size_t i = 0; widened && i < 6; ++i) widened = back[i] == small[i] * 257;
+  for (size_t i = 0; widened && i < 6; ++i) widened = back[i] == few[i] * 257;
   CHECK(widened);
   DeleteFileW(path.c_str());
   CHECK(!WritePng16File(path, nullptr, 1, 1, 1, &error));
@@ -139,7 +202,7 @@ void BadRequestsAreRefused() {
   CHECK(!WritePngFile(L"Z:\\there\\is\\no\\such\\folder\\a.png", pixel, 1, 1, 1, &error) && !error.empty());
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> rgb;
-  CHECK(!ReadImageFile(TempFile(L"gta6d-image-there-is-no-such-file.png"), &w, &h, &rgb, &error));
+  CHECK(!ReadImageFile(TempFile(L"gta6d-image-there-is-no-such-file.png"), &w, &h, &rgb));
 }
 
 }  // namespace

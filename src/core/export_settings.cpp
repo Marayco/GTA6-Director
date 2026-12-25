@@ -645,13 +645,15 @@ void ShrinkRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t 
 void NarrowRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride, std::vector<uint8_t>* out) {
   out->assign(static_cast<size_t>(width) * height * 3, 0);
   if (!rgb || stride < width) return;
-  for (uint32_t y = 0; y < height; ++y) {
-    const uint16_t* from = rgb + static_cast<size_t>(y) * stride * 3;
-    uint8_t* to = out->data() + static_cast<size_t>(y) * width * 3;
-    for (size_t i = 0; i < static_cast<size_t>(width) * 3; ++i) {
-      to[i] = static_cast<uint8_t>((from[i] * 255u + 32767u) / 65535u);
+  OverRows(height, [&](uint32_t first, uint32_t last) {
+    for (uint32_t y = first; y < last; ++y) {
+      const uint16_t* from = rgb + static_cast<size_t>(y) * stride * 3;
+      uint8_t* to = out->data() + static_cast<size_t>(y) * width * 3;
+      for (size_t i = 0; i < static_cast<size_t>(width) * 3; ++i) {
+        to[i] = static_cast<uint8_t>((from[i] * 255u + 32767u) / 65535u);
+      }
     }
-  }
+  });
 }
 
 std::string SavedWhere(const std::string& path, const std::string& folder, const std::string& shown) {

@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/over_rows.h"
+
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -108,27 +110,31 @@ void RgbToNv12(const uint8_t* rgb, uint32_t width, uint32_t height, std::vector<
   out->resize(luma + luma / 2);
   uint8_t* y_plane = out->data();
   uint8_t* uv_plane = out->data() + luma;
-  for (uint32_t y = 0; y < height; ++y) {
-    const uint8_t* from = rgb + static_cast<size_t>(y) * width * 3;
-    uint8_t* to = y_plane + static_cast<size_t>(y) * width;
-    for (uint32_t x = 0; x < width; ++x, from += 3) {
-      to[x] = Byte(16.0f + 0.1826f * from[0] + 0.6142f * from[1] + 0.0620f * from[2]);
+  OverRows(height, [&](uint32_t first, uint32_t last) {
+    for (uint32_t y = first; y < last; ++y) {
+      const uint8_t* from = rgb + static_cast<size_t>(y) * width * 3;
+      uint8_t* to = y_plane + static_cast<size_t>(y) * width;
+      for (uint32_t x = 0; x < width; ++x, from += 3) {
+        to[x] = Byte(16.0f + 0.1826f * from[0] + 0.6142f * from[1] + 0.0620f * from[2]);
+      }
     }
-  }
-  for (uint32_t y = 0; y + 1 < height; y += 2) {
-    const uint8_t* upper = rgb + static_cast<size_t>(y) * width * 3;
-    const uint8_t* lower = upper + static_cast<size_t>(width) * 3;
-    uint8_t* to = uv_plane + static_cast<size_t>(y / 2) * width;
-    for (uint32_t x = 0; x + 1 < width; x += 2) {
-      const uint8_t* a = upper + static_cast<size_t>(x) * 3;
-      const uint8_t* b = lower + static_cast<size_t>(x) * 3;
-      const float r = (a[0] + a[3] + b[0] + b[3]) * 0.25f;
-      const float g = (a[1] + a[4] + b[1] + b[4]) * 0.25f;
-      const float blue = (a[2] + a[5] + b[2] + b[5]) * 0.25f;
-      to[x] = Byte(128.0f - 0.1006f * r - 0.3386f * g + 0.4392f * blue);
-      to[x + 1] = Byte(128.0f + 0.4392f * r - 0.3989f * g - 0.0403f * blue);
+  });
+  OverRows(height / 2, [&](uint32_t first, uint32_t last) {
+    for (uint32_t pair = first; pair < last; ++pair) {
+      const uint8_t* upper = rgb + static_cast<size_t>(pair) * 2 * width * 3;
+      const uint8_t* lower = upper + static_cast<size_t>(width) * 3;
+      uint8_t* to = uv_plane + static_cast<size_t>(pair) * width;
+      for (uint32_t x = 0; x + 1 < width; x += 2) {
+        const uint8_t* a = upper + static_cast<size_t>(x) * 3;
+        const uint8_t* b = lower + static_cast<size_t>(x) * 3;
+        const float r = (a[0] + a[3] + b[0] + b[3]) * 0.25f;
+        const float g = (a[1] + a[4] + b[1] + b[4]) * 0.25f;
+        const float blue = (a[2] + a[5] + b[2] + b[5]) * 0.25f;
+        to[x] = Byte(128.0f - 0.1006f * r - 0.3386f * g + 0.4392f * blue);
+        to[x + 1] = Byte(128.0f + 0.4392f * r - 0.3989f * g - 0.0403f * blue);
+      }
     }
-  }
+  });
 }
 
 uint32_t VideoBitrate(uint32_t width, uint32_t height, uint32_t fps, int quality) {
