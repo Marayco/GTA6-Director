@@ -315,6 +315,10 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
     }
   }
   host_->MarksChanged();
+  // Sitting or leaning it is brought onto the thing itself, once the scene has its pose; arms that rest on a top stay there.
+  const std::string words = Lowered(path.c_str());
+  const auto has = [&](const char* word) { return words.find(std::string("/") + word) != std::string::npos || words.find(std::string(" ") + word) != std::string::npos; };
+  if (moves && !use.rests && (has("sit") || has("lean"))) host_->FitActor(item_id, {}, doc_->last_step());
   NoteRecentClip(path);
   clip_item_ = item_id;
   clip_index_ = index;
@@ -328,6 +332,76 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   Notify(name + (moves ? std::string(" stands ") + SideWords(use.side) + " and plays " : std::string(" plays ")) + scene + " from " +
              FormatTimecode(placed, fps) + ".",
          1);
+}
+
+void DirectorUi::FitShownActor() {
+  const Item* actor = ActorById(doc_->shot(), ShownActor());
+  if (!actor) {
+    Notify("There is no actor to fit.");
+    return;
+  }
+  std::string why;
+  if (!host_->CanFitActor(actor->id, &why)) {
+    Notify(why.empty() ? actor->name + " is not in the game." : actor->name + " " + why + ".", 2);
+    return;
+  }
+  limbs_away_.erase(actor->id);
+  host_->FitActor(actor->id, {}, 0);
+}
+
+void DirectorUi::DrawLimbNotice(ImDrawList* list, const Item& actor, ImVec2 name_min, ImVec2 name_max) {
+  if (limbs_film_ != doc_->serial()) {
+    limbs_film_ = doc_->serial();
+    limbs_away_.clear();
+  }
+  if (limbs_away_.count(actor.id)) return;
+  const float middle = (name_min.x + name_max.x) * 0.5f;
+  if (middle < monitor_.x || middle > monitor_.x + monitor_.w || name_min.y > monitor_.y + monitor_.h) return;   // out of the picture
+  const LimbNotice notice = host_->LimbsIn(actor.id);
+  if (notice.text.empty()) return;
+  const float size = fonts_.caption->FontSize, height = size + px(9), pad = px(9);
+  const float button_w = notice.button.empty() ? 0.0f : TextWidth(fonts_.caption, notice.button) + pad * 2;
+  std::string text = notice.text;
+  const float room = monitor_.w - px(16) - pad * 2 - button_w - height;
+  for (size_t keep = text.size(); keep > 8 && TextWidth(fonts_.caption, text) > room;) {
+    --keep;
+    if ((static_cast<unsigned char>(notice.text[keep]) & 0xC0) != 0x80) text = notice.text.substr(0, keep) + "...";
+  }
+  const float text_w = TextWidth(fonts_.caption, text);
+  if (text_w > room) return;
+  const float width = pad * 2 + text_w + button_w + height;
+  // Over the name, or under it where the picture ends, and always wholly in the picture.
+  const float over = name_min.y - px(6) - height, least = monitor_.y + px(8);
+  const ImVec2 min(std::round(std::clamp(middle - width * 0.5f, monitor_.x + px(8), monitor_.x + monitor_.w - px(8) - width)),
+                   std::round(std::clamp(over >= least ? over : name_max.y + px(6), least, std::max(least, monitor_.y + monitor_.h - px(8) - height))));
+  const ImVec2 max(min.x + width, min.y + height);
+  Glass(list, min, max, px(4), 200);
+  const float text_y = min.y + std::round((height - size) * 0.5f);
+  list->AddText(fonts_.caption, size, ImVec2(min.x + pad, text_y), color::kText, text.c_str());
+  ImGui::PushID("limb-notice");
+  if (!notice.button.empty()) {
+    const ImVec2 at(min.x + pad * 2 + text_w, min.y);
+    ImGui::SetCursorScreenPos(at);
+    const bool clicked = ImGui::InvisibleButton("##fit", ImVec2(button_w, height));
+    const bool hovered = ImGui::IsItemHovered();
+    NoteBox("limb-fit");
+    list->AddLine(ImVec2(at.x, min.y + px(4)), ImVec2(at.x, max.y - px(4)), IM_COL32(255, 255, 255, 40), Pixel());
+    if (hovered) list->AddRectFilled(ImVec2(at.x + px(2), min.y + px(2)), ImVec2(at.x + button_w - px(2), max.y - px(2)), IM_COL32(255, 255, 255, 26), px(3));
+    list->AddText(fonts_.caption, size, ImVec2(at.x + pad, text_y), color::Accent(), notice.button.c_str());
+    if (hovered) {
+      Tooltip(notice.limb.empty() ? "Brings " + actor.name + " onto it and bends the legs clear. One undo takes it back."
+                                  : "Brings that limb alone to the nearest free side. One undo takes it back.",
+              {});
+    }
+    if (clicked) host_->FitActor(actor.id, notice.limb, 0);
+  }
+  if (IconButton("away", Icon::Close, ImVec2(max.x - height, min.y), height, "Say no more about " + actor.name, {})) limbs_away_.insert(actor.id);
+  NoteBox("limb-away");
+  // The rest of the chip lets no click through to what is under it.
+  ImGui::SetCursorScreenPos(min);
+  ImGui::InvisibleButton("##chip", ImVec2(width, height));
+  NoteBox("limb-notice");
+  ImGui::PopID();
 }
 
 }  // namespace gta6d::ui

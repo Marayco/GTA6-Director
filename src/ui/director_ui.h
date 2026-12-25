@@ -260,6 +260,13 @@ struct PerchSpotNow {
   float position[3] = {};
 };
 
+// What the picture's chip says of an actor whose limb goes through something (core/seat_fit.h).
+struct LimbNotice {
+  std::string text;     // "Right shin goes into the crate"; empty: nothing to say
+  std::string button;   // what can be done: "Fit to the seat"; empty: nothing
+  std::string limb;     // the limb the button brings out; empty: the whole actor is fitted
+};
+
 // An animation clip of the level, as the animation browser lists it.
 struct AnimInfo {
   uint64_t id = 0;            // the same for as long as the level is loaded
@@ -653,6 +660,13 @@ class Host {
   // What stands around `feet` that a scene can be played against (core/surroundings.h), for the film's actor
   // `item`: the editor's arrows to them in the picture. False while the game has not answered for this place.
   virtual bool SurroundingsAt(int item, const float feet[3], std::vector<Surround>* out) { return false; }
+  // Whether the film's actor `item` can be brought onto what it sits or leans on (core/seat_fit.h), or the reason why not.
+  // FitActor begins it, a `limb` alone or, with none, the whole actor: it changes the film within a second or two, as part
+  // of the step `step` while that is still the newest (0: a step of its own), and says how it went.
+  virtual bool CanFitActor(int item, std::string* why) const { return false; }
+  virtual void FitActor(int item, const std::string& limb, uint64_t step) {}
+  // A limb of the actor that goes through something. Asked for each frame while the film stands: looked for meanwhile.
+  virtual LimbNotice LimbsIn(int item) { return {}; }
   // What the film's plan of an actor is read with (core/camera_rig.h PlanSource), for a camera that
   // watches, rides or sees through the eyes of one: how far his clips' cues carry him, and what the
   // film does not say (where an actor without a mark is, the way one without a facing of his own
@@ -1522,6 +1536,10 @@ class DirectorUi {
   // against the thing and puts the scene on its track at the playhead, in one undo step.
   void DrawFitsInPicture(ImDrawList* list, const CameraView& view, float aspect, const Item& actor, const float feet[3]);
   void DrawFitsList();
+  // A limb of that actor that goes through something (Host::LimbsIn): a chip by the name, `name_min` to `name_max`, says
+  // which, with a button that puts it right and a cross that puts the chip away for this actor.
+  void DrawLimbNotice(ImDrawList* list, const Item& actor, ImVec2 name_min, ImVec2 name_max);
+  void FitShownActor();   // the action: the actor shown onto what it sits or leans on
   void FitScene(int item_id, const Surround& thing, const float feet[3], const std::string& path);
   // The spots of the film's vehicle at `thing` that an actor leans on (core/car_perch.h), the nearest first.
   struct LeanSpot {
@@ -1570,6 +1588,8 @@ class DirectorUi {
   Surround fits_thing_;                // the thing it is for
   float fits_feet_[3] = {};            // where the actor stood when it was opened
   ImVec2 fits_at_;                     // the list's top left
+  std::set<int> limbs_away_;           // the actors whose limbs the picture says nothing of, in the film limbs_film_
+  uint64_t limbs_film_ = 0;
   int walk_drawn_ = -1;                // the walk it draws, once its first point is down
   Walk drawn_walk_;                    // that walk as the tool last saw it
   uint64_t walk_revision_ = 0;         // the film's revision when the tool last wrote it

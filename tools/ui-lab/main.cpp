@@ -110,6 +110,7 @@
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
 #include "core/recording.h"
+#include "core/seat_fit.h"
 #include "core/settings_io.h"
 #include "core/take.h"
 #include "core/ui_layout.h"
@@ -1968,6 +1969,73 @@ class LabHost : public ui::Host {
     *out = around_;
     return true;
   }
+  // "actor-sit": Actor 1 sits on a crate, too far back on it: his shins go down through it. The fit is the plugin's own
+  // (core/seat_fit.h), with the crate and the ground for the game's lines, and there at once.
+  bool sits_ = false;
+  float crate_[3] = {};          // the middle of its foot
+  static constexpr float kCrate[3] = {0.6f, 0.6f, 0.45f};   // half its width, its height, half its depth
+  RayHit CrateLine(const float from[3], const float to[3]) const {
+    RayHit best;
+    float nearest = 2;
+    const float boxes[2][6] = {{crate_[0] - kCrate[0], crate_[1], crate_[2] - kCrate[2], crate_[0] + kCrate[0], crate_[1] + kCrate[1], crate_[2] + kCrate[2]},
+                               {crate_[0] - 50, crate_[1] - 1, crate_[2] - 50, crate_[0] + 50, crate_[1], crate_[2] + 50}};
+    for (int b = 0; b < 2; ++b) {
+      float enter = 0, leave = 1;
+      int axis = -1;
+      for (int k = 0; k < 3; ++k) {
+        const float way = to[k] - from[k], low = boxes[b][k] - from[k], high = boxes[b][k + 3] - from[k];
+        if (std::fabs(way) < 1e-6f) {
+          if (low > 0 || high < 0) leave = -1;
+          continue;
+        }
+        if (std::min(low / way, high / way) > enter) enter = std::min(low / way, high / way), axis = k;
+        leave = std::min(leave, std::max(low / way, high / way));
+      }
+      if (axis < 0 || enter > leave || enter >= nearest) continue;
+      nearest = enter;
+      best = {};
+      best.hit = true;
+      best.entity = b == 0 ? 1 : 0;
+      for (int k = 0; k < 3; ++k) best.point[k] = from[k] + (to[k] - from[k]) * enter;
+      best.normal[axis] = to[axis] > from[axis] ? -1.0f : 1.0f;
+    }
+    return best;
+  }
+  const Item* Sitter(int item_id) const {
+    for (const Item& one : film_->shot().items) {
+      if (sits_ && one.id == item_id && one.kind == ItemKind::Actor) return &one;
+    }
+    return nullptr;
+  }
+  bool CanFitActor(int item_id, std::string*) const override { return Sitter(item_id) != nullptr; }
+  void FitActor(int item_id, const std::string& limb, uint64_t step) override {
+    const Item* item = Sitter(item_id);
+    PosedBody body;
+    if (!item || !Joints(item_id, &body)) return;
+    const RayFn ray = [this](const float from[3], const float to[3]) { return CrateLine(from, to); };
+    BodyFit fit;
+    if (limb.empty()) {
+      fit = FitToSeat(body, item->pose, film_->scene_time(), true, ray);
+    } else {
+      for (const LimbIn& one : LimbsThrough(body, ray)) {
+        if (limb == one.name) fit = BringOut(body, item->pose, film_->scene_time(), one, true, ray);
+      }
+    }
+    if (fit.kind == FitKind::None) return;
+    Item* edit = step ? film_->EditInStep(step, item_id) : film_->EditItem(item_id, item->name + ": fitted to what is there");
+    if (edit) PutFit(fit, film_->playhead(), edit->position, edit->heading, edit);
+    film_->EndGesture();
+  }
+  ui::LimbNotice LimbsIn(int item_id) override {
+    ui::LimbNotice notice;
+    PosedBody body;
+    if (!Sitter(item_id) || !Joints(item_id, &body)) return notice;
+    const std::vector<LimbIn> limbs = LimbsThrough(body, [this](const float from[3], const float to[3]) { return CrateLine(from, to); });
+    if (limbs.empty()) return notice;
+    notice.text = LimbsSaid(limbs, "the crate");
+    notice.button = "Fit to the seat";
+    return notice;
+  }
   // "actor-fits-car": the spots of every vehicle of the film, their hood's here.
   bool perches_ = false;
   float hood_[3] = {};
@@ -2006,7 +2074,7 @@ class LabHost : public ui::Host {
     for (const Item& one : film_->shot().items) {
       if (one.id == item_id) item = &one;
     }
-    if (!poses_ || !item) return false;
+    if ((!poses_ && !sits_) || !item) return false;
     static const float stands[][3] = {
         {0, .95f, 0}, {0, 1.05f, 0}, {0, 1.25f, 0}, {0, 1.5f, 0}, {0, 1.62f, 0},                              // hips to head
         {-.05f, 1.45f, 0}, {-.2f, 1.43f, 0}, {-.3f, 1.17f, 0}, {-.38f, .93f, -.05f},                          // left arm
@@ -2017,7 +2085,17 @@ class LabHost : public ui::Host {
         {.37f, .89f, -.1f}, {.4f, .84f, -.1f}, {.41f, .84f, -.07f}, {.42f, .84f, -.04f}, {.42f, .85f, -.01f},
         {0, 1.6f, -.06f}};
     const std::vector<PoseJointKind>& kinds = PoseJoints();
-    if (std::size(stands) != kinds.size()) return false;
+    static const float sits[][3] = {
+        {0, .74f, .02f}, {0, .84f, .02f}, {0, 1.04f, .03f}, {0, 1.29f, .03f}, {0, 1.41f, .01f},
+        {-.05f, 1.24f, .03f}, {-.2f, 1.22f, .03f}, {-.26f, .97f, .02f}, {-.2f, .86f, -.2f},
+        {.05f, 1.24f, .03f}, {.2f, 1.22f, .03f}, {.26f, .97f, .02f}, {.2f, .86f, -.2f},
+        {-.1f, .71f, 0}, {-.17f, .7f, -.43f}, {-.18f, .28f, -.46f}, {-.18f, .22f, -.62f},
+        {.1f, .71f, 0}, {.17f, .7f, -.43f}, {.18f, .28f, -.46f}, {.18f, .22f, -.62f},
+        {-.17f, .84f, -.22f}, {-.18f, .82f, -.29f}, {-.2f, .82f, -.3f}, {-.22f, .82f, -.29f}, {-.24f, .82f, -.27f},
+        {.17f, .84f, -.22f}, {.18f, .82f, -.29f}, {.2f, .82f, -.3f}, {.22f, .82f, -.29f}, {.24f, .82f, -.27f},
+        {0, 1.39f, -.05f}};
+    if (std::size(stands) != kinds.size() || std::size(sits) != kinds.size()) return false;
+    const auto& table = sits_ ? sits : stands;
     const float facing[3] = {0, item->heading, 0};
     body->root = QuatOfTurn(facing);
     body->joints.assign(kinds.size(), JointPlace{});
@@ -2026,7 +2104,7 @@ class LabHost : public ui::Host {
       const Quat within = above < 0 ? body->root : body->joints[static_cast<size_t>(above)].turn;
       float turn[3] = {}, move[3] = {}, from[3], out[3];
       if (const PoseTrack* track = TrackOf(*item, kinds[j].key)) PoseAt(*track, film_->scene_time(), turn, move);
-      for (int i = 0; i < 3; ++i) from[i] = stands[j][i] - (above < 0 ? 0.0f : stands[above][i]) + move[i];
+      for (int i = 0; i < 3; ++i) from[i] = table[j][i] - (above < 0 ? 0.0f : table[above][i]) + move[i];
       Turned(within, from, out);
       JointPlace& place = body->joints[j];
       for (int i = 0; i < 3; ++i) place.at[i] = out[i] + (above < 0 ? item->position[i] : body->joints[static_cast<size_t>(above)].at[i]);
@@ -2293,6 +2371,24 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     car.point[2] = 172.0f;
     car.facing = 270.0f;
     host->around_ = {wall, car};
+    return;
+  }
+  // "actor-sit": Actor 1 sits on a crate his shins go through, with the ledge scenes for it ("actor-fits").
+  if (state == "actor-sit") {
+    ApplyState("actor-fits", doc, host, editor);
+    host->AddScenes({"Scenes/Sit/Ledge (Female, Male) #1"});
+    // Its front, where he looks, is 0.6 m before him.
+    Surround crate = host->around_[0];
+    crate.kind = SurroundKind::Ledge;
+    crate.top = LabHost::kCrate[1];
+    crate.distance = 0.6f;
+    crate.facing = 0;
+    crate.point[2] = 170.4f;
+    host->crate_[0] = crate.point[0];
+    host->crate_[1] = crate.point[1];
+    host->crate_[2] = crate.point[2] + LabHost::kCrate[2];
+    host->around_ = {crate};
+    host->sits_ = true;
     return;
   }
   // "actor-fits-car": a sedan of the film's behind him instead, and a gesture on his track from the start.

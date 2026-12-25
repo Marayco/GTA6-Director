@@ -382,6 +382,8 @@ void DirectorUi::BuildActions() {
       StartWalkTool(actor_);
     }
   });
+  add("fit-seat", "Fit the actor to the seat: onto what is under the hips, or against the wall", "Actor", ImGuiKey_None, 0, false,
+      [this] { FitShownActor(); });
   add("toggle-walk-gait", "Walk, run or crouch: the walk being drawn, and the next one", "Actor", ImGuiKey_None, 0, false,
       [this] {
         walk_gait_ = NextGait(walk_gait_);
@@ -1774,6 +1776,7 @@ void DirectorUi::DrawActorsInPicture() {
   DrawDrivesInPicture(list, view, aspect);  // drive_tool.cpp: the vehicles' drives and flights
   const Item* fit_actor = nullptr;   // fits_ui.cpp: the one picked actor, and where he stands
   float fit_feet[3] = {};
+  ImVec2 fit_name_min, fit_name_max;   // the chip with that actor's name
   // A ring on the ground under each actor (its mark when it has one), lit when picked, and its name
   // over the picked ones.
   for (const Item& item : doc_->shot().items) {
@@ -1836,15 +1839,22 @@ void DirectorUi::DrawActorsInPicture() {
         Glass(list, chip_min, chip_max, px(4), 200);
         list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(7), chip_min.y + px(4)), color::kText,
                       item.name.c_str());
+        if (fit_actor == &item) fit_name_min = chip_min, fit_name_max = chip_max;
       }
     }
   }
 
   // fits_ui.cpp: what stands around the picked actor that his scenes can use, while the film stands and nothing
   // is being drawn, placed or dragged.
-  if (fit_arrows_ && fit_actor && !doc_->playing() && !dragging_ && !placing_ && !following_ && carrying_ == 0 &&
+  if (fit_actor && !doc_->playing() && !dragging_ && !placing_ && !following_ && carrying_ == 0 &&
       walk_actor_ == 0 && drive_vehicle_ == 0 && !walk_dragging_ && !drive_dragging_ && vehicle_dragged_ == 0) {
-    DrawFitsInPicture(list, view, aspect, *fit_actor, fit_feet);
+    // The notice over the others' chips, and its buttons before theirs.
+    list->ChannelsSplit(2);
+    list->ChannelsSetCurrent(1);
+    if (fit_name_max.x > fit_name_min.x) DrawLimbNotice(list, *fit_actor, fit_name_min, fit_name_max);
+    list->ChannelsSetCurrent(0);
+    if (fit_arrows_) DrawFitsInPicture(list, view, aspect, *fit_actor, fit_feet);
+    list->ChannelsMerge();
   }
   DrawFitsList();
   DrawWalkTool(list);   // walk_tool.cpp: a chip with buttons, while a walk is drawn
@@ -1879,7 +1889,7 @@ void DirectorUi::DrawActorsInPicture() {
   // The input: one button over the whole picture, submitted last so that the chips on it win.
   ImGui::SetCursorScreenPos(Min(monitor_));
   ImGui::InvisibleButton("##picture-input", ImVec2(monitor_.w, monitor_.h));
-  const bool hovered = ImGui::IsItemHovered();
+  const bool hovered = ImGui::IsItemHovered() && ImGui::GetHoveredID() == ImGui::GetItemID();   // and none of those chips
   const ImGuiIO& io = ImGui::GetIO();
   const float u = (io.MousePos.x - monitor_.x) / monitor_.w;
   const float v = (io.MousePos.y - monitor_.y) / monitor_.h;

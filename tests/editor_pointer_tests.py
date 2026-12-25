@@ -3538,6 +3538,64 @@ def test_scenes_that_fit_around_an_actor() -> None:
           abs(actors(undone)[0].get("z", 0) - him.get("z", 0)) < 0.01)
 
 
+def test_an_actor_through_its_seat() -> None:
+    # "actor-sit": Actor 1 sits on a crate with both shins going down through it (core/seat_fit.h). Picked, a chip says so
+    # over his name, with a button that fits him to it and a cross that puts the chip away.
+    state = "actor-sit"
+    for size, scale in (("1280x720", "1"), ("1920x1080", "1")):
+        start = lab("wait", state=state, size=size, scale=scale)
+        him = actors(start)[0]
+        row = named(start, f"outliner:{him['id']}")
+        check(f"{size}: nothing is said before he is picked", named(start, "limb-notice")[2] == 0)
+        pick = f"move {middle_of(row)}; down; up; wait; wait"
+
+        def run(steps: str) -> dict:
+            return lab(f"{pick}; {steps}", state=state, size=size, scale=scale)
+
+        picked = lab(pick, state=state, size=size, scale=scale)
+        chip, button, away = (named(picked, name) for name in ("limb-notice", "limb-fit", "limb-away"))
+        check(f"{size}: picked, a chip in the picture says what goes through the crate", chip[2] > chip[0] and within(chip, box(picked, "monitor_at")))
+        check(f"{size}: its button and its cross are on it", within(button, chip) and within(away, chip) and button[2] <= away[0] + 1)
+        where = (him.get("x"), him.get("y"), him.get("z"), him.get("heading"))
+
+        def place(result: dict) -> tuple:
+            one = actors(result)[0]
+            return (one.get("x"), one.get("y"), one.get("z"), one.get("heading"))
+
+        check(f"{size}: which changes nothing by itself", place(picked) == where)
+        fit = f"move {middle_of(button)}; down; up; wait; wait"
+        fitted = run(fit)
+        moved = place(fitted)
+        check(f"{size}: the button brings him forward to the crate's edge", 0.15 < abs(moved[2] - where[2]) + abs(moved[0] - where[0]) < 0.8)
+        check(f"{size}: facing the way he did", moved[3] == where[3])
+        check(f"{size}: and the chip is gone", named(fitted, "limb-notice")[2] == 0)
+        check(f"{size}: one undo takes it back", place(run(f"{fit}; run undo; wait")) == where)
+        put_away = f"move {middle_of(away)}; down; up; wait; wait"
+        gone = run(put_away)
+        check(f"{size}: the cross puts the chip away and changes nothing", named(gone, "limb-notice")[2] == 0 and place(gone) == where)
+        check(f"{size}: the action fits him all the same", place(run(f"{put_away}; run fit-seat; wait; wait")) == moved)
+        opened = lab(f"{pick}; move {middle_of(row)}; rdown; rup; wait; wait; wait; wait", state=state, size=size, scale=scale)
+        menu = box(opened, "actor_menu_at")
+        entry = named(opened, "menu:fit")
+        check(f"{size}: his menu has it too, and is wholly in the window", 0 <= menu[1] <= entry[1] < entry[3] <= menu[3] <= int(size.split("x")[1]))
+        # A click on the chip beside its button is not one in the picture: he stays picked.
+        beside = run(f"move {chip[0] + 5:.0f},{(chip[1] + chip[3]) / 2:.0f}; down; up; wait; wait")
+        check(f"{size}: a click on its words does nothing", named(beside, "limb-notice")[2] > 0 and place(beside) == where)
+    # A sitting scene chosen from the ledge's chip has the fit in the same step.
+    start = lab("wait", state=state)
+    him = actors(start)[0]
+    pick = f"move {middle_of(named(start, 'outliner:' + str(him['id'])))}; down; up; wait; wait"
+    ledge = named(lab(pick, state=state), "fit-chip:0")
+    listing = f"{pick}; move {middle_of(ledge)}; down; up; wait; wait"
+    scene = named(lab(listing, state=state), "fit-scene:0")
+    choose = f"{listing}; move {middle_of(scene)}; down; up; wait; wait"
+    sits = lab(choose, state=state)
+    check("a scene for the ledge goes on his track", [clip.get("label") for clip in actors(sits)[0].get("clips", [])] == ["Scenes/Sit/Ledge (Female, Male) #1"])
+    check("and no shin goes through it", named(sits, "limb-notice")[2] == 0)
+    back = actors(lab(f"{choose}; run undo; wait", state=state))[0]
+    check("one undo takes the scene, the place and the pose", back.get("clips") == [] and abs(back.get("z", 0) - him.get("z", 0)) < 0.002)
+
+
 def test_leaning_on_a_car_under_gestures() -> None:
     # "actor-fits-car": a sedan of the film's behind Actor 1, whose track is full of a gesture. The sedan's own spots are in
     # the list, and a scene that leans on it takes the nearest: the gesture plays over it.
@@ -4093,7 +4151,7 @@ def main() -> int:
              test_dragging_a_vehicle, test_the_vehicle_pickers_list, test_the_citys_vehicles, test_vehicles_give_way, test_drawing_a_drive,
              test_drawing_a_flight, test_a_vehicle_on_its_drive, test_a_vehicles_explosions, test_drive_lanes, test_a_drive_running_into_something,
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
-             test_leaning_on_a_car_under_gestures,
+             test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
              test_only_the_picture, test_the_layers_of_a_still, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the

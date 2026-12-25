@@ -152,6 +152,12 @@ void DirectorUi::DrawActorMenu() {
   NoteBox("menu:perform");
   MenuAction("draw-walk", walk_actor_ == id ? "Stop drawing the walk" : "Draw a walk", walk_actor_ == id);
   NoteBox("menu:walk");
+  {
+    std::string why;
+    MenuAction("fit-seat", "Fit to the seat", false, host_->CanFitActor(id, &why));
+    if (!why.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) Tooltip(actor.name + " " + why + ".", {});
+  }
+  NoteBox("menu:fit");
   MenuAction("record-take", "Record a take", false, host_->CanRecord());
   NoteBox("menu:take");
   // A recording's actor: the film cut round where the playhead stands (core/trim.h), for all of the recording.
@@ -220,8 +226,13 @@ void DirectorUi::DrawActorMenu() {
   ImGui::PopFont();
   ImGui::PopStyleVar();
   {
-    const ImVec2 pos = ImGui::GetWindowPos();
+    ImVec2 pos = ImGui::GetWindowPos();
     const ImVec2 size = ImGui::GetWindowSize();
+    // Opened from the middle of a low window it is longer than the room on either side.
+    if (const float y = std::clamp(pos.y, 0.0f, std::max(0.0f, in_->height - size.y)); y != pos.y) {
+      pos.y = y;
+      ImGui::SetWindowPos(pos);
+    }
     actor_menu_rect_ = Rect{pos.x, pos.y, size.x, size.y};
   }
   if (actor_menu_in_ < 1.0f) Fade(ImGui::GetWindowDrawList(), 0, EaseOut(actor_menu_in_));
