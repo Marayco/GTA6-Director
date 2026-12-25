@@ -45,6 +45,13 @@ constexpr Choice kVideoLayers[] = {
                        "once more for it"},
 };
 static_assert(std::size(kVideoLayers) == std::size(kLayers));
+constexpr Choice kLensFrames[] = {
+    {0, "Off", "The editor's own blur, made of each picture and its depth"},
+    {32, "32", "The blur of a real lens: each frame of the video is made of 32 of the game's, taken from as many points of its "
+               "glass. What is behind a blurred edge shows through it, as in a camera. For a light blur"},
+    {64, "64", "Of 64 of the game's frames: smoother, twice as slow"},
+    {128, "128", "Of 128 of the game's frames: for a very wide blur"},
+};
 constexpr Choice kRanges[] = {
     {0, "Camera keys", "The camera's path, from its first key to its last"},
     {1, "Whole film", "From the film's first frame to its last"},
@@ -128,6 +135,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   }
   source.picture_width = static_cast<uint32_t>(std::round(in_->height * in_->picture_aspect));
   source.picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
+  source.rate = ImGui::GetIO().Framerate;   // the editor is drawn once with each of the game's frames
   return source;
 }
 
@@ -206,12 +214,13 @@ void DirectorUi::DrawExportDialog() {
   const bool mp4 = chosen.format == ExportFormat::Mp4;
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
-  static bool advanced = false;
+  static bool advanced = chosen.lens > 0;   // kept from the last time: what makes an export many times as long is in sight
+  const bool through_glass = video.finer && chosen.lens > 0;   // it has no layers, and its frames are the smoothing too
   const bool can_separate = video.can_layer && video.finer;
-  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
+  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? (through_glass ? 3 : 4) : 1) : 0);
   LayerChoice& layers = chosen.layers;
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
-  const bool layers_row = can_separate && chosen.separate;
+  const bool layers_row = can_separate && chosen.separate && !through_glass;
   const bool depth_row = layers_row && layers.depth && !no_depth;
   const bool who_row = layers_row && (layers.clean || (layers.Cuts() && !no_depth));
   const int layer_rows = (layers_row ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
@@ -328,11 +337,18 @@ void DirectorUi::DrawExportDialog() {
       boxes_["video:advanced"] = field_box_;
     }
     if (video.finer && advanced) {
+      // The frames through the glass smooth the picture too: they stand in for the samples.
       row();
-      const int fewest = LayersOf(video, chosen).Any() ? kFewSamples : 0;
-      int samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
-      if (samples >= 0) samples += fewest;
-      if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
+      const int lens = ChoiceField("Real lens", kLensFrames, 4, static_cast<float>(chosen.lens));
+      if (lens >= 0) chosen.lens = static_cast<int>(kLensFrames[lens].value);
+      int samples = -1;
+      if (!through_glass) {
+        row();
+        const int fewest = LayersOf(video, chosen).Any() ? kFewSamples : 0;
+        samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
+        if (samples >= 0) samples += fewest;
+        if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
+      }
       row();
       float angle = static_cast<float>(DegreesOfShutter(chosen.shutter));
       const int shutter_rate = chosen.fps > 0 ? chosen.fps : source.film_fps;
@@ -344,7 +360,7 @@ void DirectorUi::DrawExportDialog() {
           if (std::abs(degrees - stop) <= 2) degrees = stop;
         }
         chosen.shutter = ShutterOfDegrees(degrees);
-        if (degrees && chosen.samples == 1) chosen.samples = 4;
+        if (degrees && chosen.samples == 1 && !through_glass) chosen.samples = 4;
       }
       if (samples == 0) chosen.shutter = 0;
     }
@@ -369,11 +385,13 @@ void DirectorUi::DrawExportDialog() {
     // the window's size is.
     if (can_separate) {
       row();
-      if (ToggleField("Separate layers", &chosen.separate) && chosen.separate && !LayersOf(video, chosen).Any()) layers.clean = true;
+      bool none = false;   // the tick stays as it was chosen, for when the lens is off again
+      if (ToggleField("Separate layers", through_glass ? &none : &chosen.separate, through_glass) && chosen.separate && !LayersOf(video, chosen).Any()) layers.clean = true;
       boxes_["video:separate"] = field_box_;
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.y + field_box_.h))) {
-        Tooltip("The video as ever, and each layer as a file of its own beside it: the same size, frame rate and length, to lie on "
-                "tracks of their own in an editing program. All of them in one folder, with a script that puts them so in After Effects", {});
+        Tooltip(through_glass ? "A video through the real lens has no layers: they are cut out along one frame's edges. Put the lens off first, under Advanced"
+                              : "The video as ever, and each layer as a file of its own beside it: the same size, frame rate and length, to lie on "
+                                "tracks of their own in an editing program. All of them in one folder, with a script that puts them so in After Effects", {});
       }
     }
     if (layers_row) {

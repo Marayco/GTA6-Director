@@ -4103,6 +4103,48 @@ def test_the_layers_of_a_video() -> None:
         check("and those chosen before can be put out there", asked.get("layers") == "clean")
 
 
+def test_a_still_through_the_real_lens() -> None:
+    def click(box) -> str:
+        x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
+        return f"move {x:.0f},{y:.0f}; wait; down; wait; up; wait; wait"
+
+    boxes = lab("wait; wait", state="export-still-layers").get("boxes") or {}
+    if "cell:Real lens:64" not in boxes:
+        check("Export still has the real lens", False)
+        return
+    lit = f"wait; wait; {click(boxes['cell:Real lens:64'])}"
+    after = lab(lit, state="export-still-layers").get("boxes") or {}
+    check("its frames stand in for the smoothing", "cell:Smoothing:16" in boxes and "cell:Smoothing:16" not in after)
+    check("and it has no layers, so nobody to cut out", "still:who" not in after)
+    tried = f"{lit}; {click(after['cell:Layers:Clean plate'])}; {click(after['still:start'])}"
+    taken = lab(tried, state="export-still-layers").get("still_asked") or {}
+    check("a still is asked for through the lens and without layers", taken.get("lens") == 64 and taken.get("layers") == "none")
+    back = f"{lit}; {click(after['cell:Real lens:Off'])}"
+    again = lab(back, state="export-still-layers").get("boxes") or {}
+    check("off again, the layers chosen before are back", "still:who" in again and "cell:Smoothing:16" in again)
+    video = lab("wait; wait", state="export-video-lens").get("boxes") or {}
+    check("a video through the lens shows it, and no samples beside it",
+          "cell:Real lens:64" in video and "cell:Samples/frame:8" not in video)
+
+    state = "export-video-layers"
+    start = lab("wait; wait", state=state).get("boxes") or {}
+    if "video:separate" not in start or "video:advanced" not in start:
+        check("Export video has the tick for its layers and its advanced rows", False)
+        return
+    both = f"wait; wait; {click(start['video:separate'])}; {click(start['video:advanced'])}"
+    boxes = lab(both, state=state).get("boxes") or {}
+    check("a video can have layers or the lens", "cell:Layers:Depth" in boxes and "cell:Real lens:64" in boxes)
+    if "cell:Real lens:64" in boxes:
+        both += f"; {click(boxes['cell:Real lens:64'])}"
+        lens = lab(both, state=state).get("boxes") or {}
+        check("through the lens it has no list of layers", "video:separate" in lens and "cell:Layers:Depth" not in lens)
+        if "video:separate" in lens and "cell:Real lens:Off" in lens:
+            still_off = lab(f"{both}; {click(lens['video:separate'])}", state=state).get("boxes") or {}
+            check("and a click on the tick brings none", "cell:Layers:Depth" not in still_off)
+            back = lab(f"{both}; {click(lens['video:separate'])}; {click(lens['cell:Real lens:Off'])}", state=state).get("boxes") or {}
+            check("with the lens off the layers are back as they were", "cell:Layers:Depth" in back)
+
+
 def test_windows_over_the_picture_alone() -> None:
     # A window that is drawn over the picture stays there, and Esc closes it before it brings the panels back.
     # (The two export states start with theirs open: the first Esc closes it, and is the first check of that.)
@@ -4236,7 +4278,7 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

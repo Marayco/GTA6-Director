@@ -61,6 +61,7 @@ ExportSettings DirectorUi::ExportAsked() const {
   if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
   if (!video.finer) {
     settings.samples = 1;
+    settings.lens = 0;
     settings.shutter = 0.0f;
   }
   if (!video.finer || !video.can_layer) settings.separate = false;

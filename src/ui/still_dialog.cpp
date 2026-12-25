@@ -45,6 +45,13 @@ constexpr Choice kStillSamples[] = {
     {16.0f, "16", "16 frames: smoother"},
     {32.0f, "32", "32 frames: the smoothest, slower"},
 };
+constexpr Choice kLensFrames[] = {
+    {0, "Off", "The editor's own blur, made of the picture and its depth"},
+    {64, "64", "The blur of a real lens: 64 frames, each taken from another point of its glass. What is behind a blurred edge "
+               "shows through it, as in a camera"},
+    {128, "128", "128 frames: smoother where the blur is wide, twice as slow"},
+    {256, "256", "256 frames: for something very near in front of the lens"},
+};
 // In core/layers.h kLayers' order.
 constexpr Choice kStillLayers[] = {
     {0, "Depth", "How far everything is: a 16-bit PNG, black at the camera and white at the distance chosen below, which a text "
@@ -66,9 +73,10 @@ constexpr Choice kDepthEnds[] = {
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
 // What this still cannot have, left out of what the window says it will be: it stays chosen, and the still's own answer
 // says what is missing.
-void LeaveOut(const StillNow& still, LayerChoice* layers) {
-  if (!still.can_layer) *layers = {};
-  if (!still.no_depth.empty()) layers->depth = layers->green = layers->matte = false;
+void LeaveOut(const StillNow& still, StillSettings* settings) {
+  if (!still.finer) settings->lens = 0;
+  if (!still.can_layer || settings->lens > 0) settings->layers = {};
+  if (!still.no_depth.empty()) settings->layers.depth = settings->layers.green = settings->layers.matte = false;
 }
 constexpr const char* kStillHeightNames[] = {"720p", "1080p", "1440p", "2160p"};
 static_assert(std::size(kStillHeightNames) == std::size(kStillHeights));
@@ -193,9 +201,10 @@ void DirectorUi::DrawStillDialog() {
   const uint32_t picture_height = static_cast<uint32_t>(std::max(0.0f, in_->height));
   LayerChoice& layers = chosen.layers;
   const bool no_depth = !still.no_depth.empty();   // those that need it stay chosen, for when there is one again
-  const bool depth_row = still.can_layer && layers.depth && !no_depth;
-  const bool who_row = still.can_layer && (layers.clean || (layers.Cuts() && !no_depth));
-  const int rows = (still.finer ? 5 : 4) + (still.hides_interface ? 1 : 0) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
+  const bool through_glass = still.finer && chosen.lens > 0;   // it has no layers, and its frames are the smoothing too
+  const bool depth_row = still.can_layer && !through_glass && layers.depth && !no_depth;
+  const bool who_row = still.can_layer && !through_glass && (layers.clean || (layers.Cuts() && !no_depth));
+  const int rows = (still.finer ? (through_glass ? 5 : 6) : 4) + (still.hides_interface ? 1 : 0) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
   const float strip = px(46);
   const float width = px(440);
   const float height = strip + px(10) + px(34) * static_cast<float>(rows) + still_below_ + px(12) + px(40) + px(32) + px(18);
@@ -230,9 +239,14 @@ void DirectorUi::DrawStillDialog() {
     if (still.finer) {
       const int parts = ChoiceField("Detail", kStillParts, single ? 1 : 3, single ? 1.0f : static_cast<float>(chosen.parts));
       if (parts >= 0) chosen.parts = static_cast<int>(kStillParts[parts].value);
+      if (!through_glass) {
+        row();
+        const int samples = ChoiceField("Smoothing", kStillSamples, 4, static_cast<float>(chosen.samples));
+        if (samples >= 0) chosen.samples = static_cast<int>(kStillSamples[samples].value);
+      }
       row();
-      const int samples = ChoiceField("Smoothing", kStillSamples, 4, static_cast<float>(chosen.samples));
-      if (samples >= 0) chosen.samples = static_cast<int>(kStillSamples[samples].value);
+      const int lens = ChoiceField("Real lens", kLensFrames, 4, static_cast<float>(chosen.lens));
+      if (lens >= 0) chosen.lens = static_cast<int>(kLensFrames[lens].value);
     } else {
       const int detail_count = still.supersample ? 3 : 1;
       const int detail = ChoiceField("Detail", kStillDetail, detail_count, NearestSupersample(chosen.supersample));
@@ -265,11 +279,12 @@ void DirectorUi::DrawStillDialog() {
       row();
       uint32_t shown_lit = 0, off = 0;
       for (size_t i = 0; i < std::size(kLayers); ++i) {
-        if (layers.Has(kLayers[i])) shown_lit |= 1u << i;
-        if (no_depth && kLayers[i] != Layer::Clean) off |= 1u << i;
+        if (layers.Has(kLayers[i]) && !through_glass) shown_lit |= 1u << i;
+        if (through_glass || (no_depth && kLayers[i] != Layer::Clean)) off |= 1u << i;
       }
       const int layer = SeveralField("Layers", kStillLayers, static_cast<int>(std::size(kStillLayers)), shown_lit, off,
-                                     "Depth, green screen and matte: " + still.no_depth);
+                                     through_glass ? std::string("A still through the real lens has no layers: they are cut out along one frame's edges")
+                                                   : "Depth, green screen and matte: " + still.no_depth);
       if (depth_row) {
         row();
         DepthEndField(&layers);
@@ -291,8 +306,8 @@ void DirectorUi::DrawStillDialog() {
     if (!still.supersample) shown.supersample = 1.0f;
     if (!still.finer) shown.samples = shown.parts = 1;
     if (single) shown.parts = 1;
-    LeaveOut(still, &shown.layers);
-    const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait));
+    LeaveOut(still, &shown);
+    const std::string line = StillSummary(PlanStill(shown, picture_width, picture_height, portrait, ImGui::GetIO().Framerate));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::kTextDim, line.c_str(), nullptr,
                   content.w);
     const char* label = still.busy ? "Taking..." : "Take still";
@@ -345,7 +360,8 @@ void DirectorUi::StartStill() {
   const bool portrait = camera && camera->phone_portrait;
   if (portrait && camera->phone_overlay) settings.parts = 1;
   if (!still.supersample) settings.supersample = 1.0f;
-  if (!still.can_layer) settings.layers = {};
+  if (!still.finer) settings.lens = 0;
+  if (!still.can_layer || settings.lens > 0) settings.layers = {};
   if (settings.layers.Hides()) {
     // Those of another scene are no one in this one.
     auto& who = settings.layers.who;
@@ -356,12 +372,12 @@ void DirectorUi::StartStill() {
   }
   host_->ExportStill(folder + "\\" + (name.empty() ? std::string("Still") : name) + " " + stamp + ".png", settings);
   if (!still.finer) settings.samples = settings.parts = 1;
-  LeaveOut(still, &settings.layers);
+  LeaveOut(still, &settings);
   const StillPlan plan = PlanStill(settings, static_cast<uint32_t>(std::max(0.0f, in_->width)),
-                                   static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait);
+                                   static_cast<uint32_t>(std::max(0.0f, in_->height)), portrait, ImGui::GetIO().Framerate);
   Notify(Sampled(settings) ? "Taking a still of " + std::to_string(plan.samples) + " frames" +
                                  (plan.parts > 1 ? " in " + std::to_string(plan.parts * plan.parts) + " views" : std::string()) +
-                                 ": about " + std::to_string(static_cast<int>(std::lround(plan.estimate))) + " s."
+                                 ": about " + StillTime(plan) + "."
          : settings.supersample > 1.0f ? "Taking a still, drawn larger: a few seconds..."
                                        : "Taking a still...");
 }

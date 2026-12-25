@@ -3310,10 +3310,17 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->still_.done = 30;
     host->still_.steps = 40;
   }
-  if (state == "export-video-finer") {
-    // The Export video window of a host that averages several views a frame: Smoothing and Motion blur.
+  if (state == "export-video-finer" || state == "export-video-lens") {
+    // The Export video window of a host that averages several views a frame: Smoothing and Motion blur. Or with the
+    // frames taken through a real lens, kept from the last export.
     host->video_.can = true;
     host->video_.finer = true;
+    if (state == "export-video-lens") {
+      Settings settings = host->GetSettings();
+      settings.video.lens = 64;
+      std::string ignored;
+      host->SetSettings(settings, &ignored);
+    }
     editor->RunAction("export-video");
   }
   if (state == "export-video-layers" || state == "export-video-no-depth") {

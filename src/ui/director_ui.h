@@ -2232,7 +2232,7 @@ class DirectorUi {
   bool FoldSection(const char* title, bool open, const std::string& aside, Rect* at);
   void RowLabel(const char* label);
   bool SliderField(const char* label, float* value, float low, float high, const std::string& text);
-  bool ToggleField(const char* label, bool* value);
+  bool ToggleField(const char* label, bool* value, bool closed = false);   // closed: cannot be had now, no click changes it
   // A row of buttons, one lit: the choice whose value `value` is. The choice clicked, or -1.
   // `well`, when given, is where its buttons were drawn.
   int ChoiceField(const char* label, const Choice* choices, int count, float value, Rect* well = nullptr);

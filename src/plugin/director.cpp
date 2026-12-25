@@ -13937,6 +13937,10 @@ bool ThoseCutOutAreHere(const LayerChoice& layers, std::string* error) {
 }
 
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error) {
+  if (settings.lens > 0 && settings.separate && settings.layers.Any()) {
+    *error = "a video through the real lens has no layers: leave out lens= or layers=";
+    return false;
+  }
   std::string to = path;
   if (to.empty()) {
     const std::string folder = ui::VideosFolder();

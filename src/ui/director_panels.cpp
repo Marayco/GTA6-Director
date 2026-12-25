@@ -932,7 +932,7 @@ bool DirectorUi::SliderField(const char* label, float* value, float low, float h
   return changed;
 }
 
-bool DirectorUi::ToggleField(const char* label, bool* value) {
+bool DirectorUi::ToggleField(const char* label, bool* value, bool closed) {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   RowLabel(label);
   const ImVec2 box_min = ImGui::GetCursorScreenPos();
@@ -942,7 +942,7 @@ bool DirectorUi::ToggleField(const char* label, bool* value) {
   const ImVec2 sw_min(box_min.x, box_min.y + px(3));
   const ImVec2 sw_max(sw_min.x + width, sw_min.y + height);
   ImGui::SetCursorScreenPos(sw_min);
-  const bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, height));
+  const bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, height)) && !closed;
   field_box_ = Rect{sw_min.x, sw_min.y, width, height};
   const bool hovered = ImGui::IsItemHovered();
   if (clicked) *value = !*value;
@@ -955,9 +955,9 @@ bool DirectorUi::ToggleField(const char* label, bool* value) {
   const float radius = height * 0.5f - px(3);
   const ImVec2 knob(sw_min.x + height * 0.5f + (sw_max.x - sw_min.x - height) * on, sw_min.y + height * 0.5f);
   list->AddCircleFilled(knob, radius + Pixel(), Hex(0x000000, 90), 24);
-  list->AddCircleFilled(knob, radius, Blend(hovered ? Hex(0xC4C4C4) : Hex(0xA6A6A6), Hex(0xF4F4F4), on), 24);
+  list->AddCircleFilled(knob, radius, closed ? Hex(0x5C5C5C) : Blend(hovered ? Hex(0xC4C4C4) : Hex(0xA6A6A6), Hex(0xF4F4F4), on), 24);
   list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(sw_max.x + px(10), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
-                color::kTextDim, *value ? "On" : "Off");
+                closed ? color::kTextFaint : color::kTextDim, *value ? "On" : "Off");
   ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
   ImGui::Dummy(ImVec2(row_width_, 0));
   return clicked;
