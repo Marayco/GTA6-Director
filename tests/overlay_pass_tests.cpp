@@ -297,6 +297,37 @@ void EveryWayRound(OverlaysOnPictures* laid) {
   }
 }
 
+// A dark sheet is dark where it is seen, at the torn edge, and the picture on it about as bright as on a light one.
+void DarkPaper(OverlaysOnPictures* laid) {
+  constexpr UINT kWide = 480, kHigh = 270;
+  std::string why;
+  double middle[2] = {}, edge[2] = {};
+  for (int dark = 0; dark < 2; ++dark) {
+    Shot shot;
+    shot.length = 600;
+    OverlayLook look = StartOverlayLook(OverlayKind::Paper);
+    for (const ReadyOverlay& ready : ReadyOverlays(OverlayKind::Paper)) {
+      if (std::string(ready.id) == "torn-edges") look = ready.look;
+    }
+    if (dark) look.colour[0][0] = look.colour[0][1] = look.colour[0][2] = 0.09f;
+    AddOverlay(&shot, NewOverlay(shot, 60, look, 0, 0));
+    Picture picture(static_cast<size_t>(kWide) * kHigh * 3, 32768);
+    CHECK(laid->Lay(With(shot, 100), picture.data(), kWide, kHigh, &why));
+    size_t inside = 0, outside = 0;
+    for (UINT y = 0; y < kHigh; ++y) {
+      for (UINT x = 0; x < kWide; ++x) {
+        const double value = picture[(static_cast<size_t>(y) * kWide + x) * 3 + 1] / 65535.0;
+        if (x > kWide / 3 && x < kWide * 2 / 3 && y > kHigh / 3 && y < kHigh * 2 / 3) middle[dark] += value, ++inside;
+        if (y < 3 || y >= kHigh - 3) edge[dark] += value, ++outside;
+      }
+    }
+    middle[dark] /= static_cast<double>(inside);
+    edge[dark] /= static_cast<double>(outside);
+  }
+  std::printf("the picture on light paper %.3f and on dark %.3f, the paper itself %.3f and %.3f\n", middle[0], middle[1], edge[0], edge[1]);
+  CHECK(std::fabs(middle[0] - middle[1]) < .06 && edge[1] < edge[0] - .4);
+}
+
 // Each ready-made look as a layer of its own, laid over the picture as its name says, is the picture with that overlay.
 void AloneAndLaidAgain(OverlaysOnPictures* laid) {
   constexpr UINT kWide = 480, kHigh = 270;
@@ -447,6 +478,7 @@ int main() {
     Bands(card, &laid, &pass);
     EveryWayRound(&laid);
     EachValue(&laid);
+    DarkPaper(&laid);
     AloneAndLaidAgain(&laid);
     TooLarge(&laid);
     UprightAndViewfinder(&laid);

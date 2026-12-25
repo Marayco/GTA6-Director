@@ -758,7 +758,9 @@ float3 ovPaper(float3 below, OvLayer l, OvPlace at) {
   } else if (l.blend == 2) {
     float grey = dot(below, float3(0.30, 0.59, 0.11));   // a copy has only greys, and hard ones
     c = lerp(below, smoothstep(0.10, 0.88, grey), saturate(copy * 1.5) * 0.85 * l.amount);
-    c *= lerp(1, l.first * shade, l.amount);
+    // The picture is printed on the sheet: a dark one gives it its tint and leaves it about as bright.
+    float3 sheetOf = l.first + max(0, 0.90 - max(l.first.r, max(l.first.g, l.first.b)));
+    c *= lerp(1, sheetOf * shade, l.amount);
     c = lerp(c, black, saturate(ink) * l.amount);
     c = 1 - (1 - c) * (1 - saturate(white * glow * 0.55) * l.amount);
     c = lerp(c, saturate(white * (shade - 0.03 + 0.3 * glow)), saturate(bare) * l.amount);
