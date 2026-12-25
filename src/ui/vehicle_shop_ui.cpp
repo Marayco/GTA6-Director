@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/vehicle_parts.h"
+#include "core/car_paint.h"
 #include "core/vehicle_shop.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
@@ -257,7 +258,7 @@ void DirectorUi::ChooseShopPart(const Item& item, const ShopSlot& slot, uint32_t
   const LookSlot* one = FindLookSlot(slot.slot);
   const std::string label = std::string("Customise ") + (one ? one->name : "vehicle");
   if (Item* edit = doc_->EditItem(item.id, label, gesture ? std::string_view(gesture) : std::string_view())) {
-    edit->parts = WithPart(edit->parts, slot.slot, part);
+    edit->parts = WithChosenPart(edit->parts, slot.slot, part);
   }
 }
 

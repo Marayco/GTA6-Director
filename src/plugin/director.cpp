@@ -29,6 +29,7 @@
 #include "core/camera_path.h"
 #include "core/camera_rig.h"
 #include "core/camera_track.h"
+#include "core/car_paint.h"
 #include "core/car_perch.h"
 #include "core/cast.h"
 #include "core/climbs.h"
@@ -1741,7 +1742,10 @@ void KeepVehicles() {
       const bool out = !InSceneNow(item);
       std::string error;
       uint64_t ask = 0;
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask)) {
+      // One the film has no look of yet is new: it gets a paint the film can keep (core/car_paint.h).
+      const uint32_t roll = static_cast<uint32_t>((GetTickCount64() * 2654435761ull) >> 16) + static_cast<uint32_t>(item.id);
+      const std::vector<VehiclePart> paint = item.parts.empty() ? FirstPaint(item.kit, roll) : std::vector<VehiclePart>{};
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(item.kit))) {
         g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
@@ -13876,7 +13880,7 @@ bool CustomiseVehicle(int item, uint32_t slot, uint32_t part, std::string* error
     return false;
   }
   if (PartIn(found->parts, slot) == part) return true;
-  if (Item* edit = g_doc->EditItem(item, std::string("Customise ") + one->name)) edit->parts = WithPart(edit->parts, slot, part);
+  if (Item* edit = g_doc->EditItem(item, std::string("Customise ") + one->name)) edit->parts = WithChosenPart(edit->parts, slot, part);
   g_doc->EndGesture();
   return true;
 }

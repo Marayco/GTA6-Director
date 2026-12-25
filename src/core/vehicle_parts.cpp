@@ -188,6 +188,10 @@ const char* LookGroupName(LookGroup group) {
   return "";
 }
 
+bool SlotReadsBack(uint32_t slot) {
+  return slot != 0x45080836u && slot != 0x7E462AECu && slot != 0xE3BFB1ACu && slot != 0x9377C44Bu;
+}
+
 const LookSlot* FindLookSlot(uint32_t slot) {
   for (const LookSlot& one : LookSlots()) {
     if (one.slot == slot) return &one;

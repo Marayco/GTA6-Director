@@ -33,6 +33,9 @@ const std::vector<LookSlot>& LookSlots();
 const char* LookSlotName(uint32_t slot);
 // The slot of a look with that hash, or null.
 const LookSlot* FindLookSlot(uint32_t slot);
+// Whether the game says what is in the slot when asked. The factory paint, the interior's colours and the rims' colours
+// always read back empty, whatever was put on: what was fitted there has to be remembered.
+bool SlotReadsBack(uint32_t slot);
 
 // What the game answers for a slot: the item in it, 0 for none, and the slot's own hash back when it cannot
 // say (Kerosene). Whether that is an item.

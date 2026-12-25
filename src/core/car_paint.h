@@ -1,0 +1,49 @@
+#pragma once
+
+// The colours of a film's cars, so that a car comes back in the colours it had. The game gives every car it makes a
+// factory paint and an interior of its own pick and never says which: both slots read back empty. The factory paint
+// is a coat under the others (measured on build 1.0.2.1): it sets the first, second and third paint, which do read
+// back, and it shines through whatever goes on over it - a green first paint over a red coat is bronze, over a white
+// one a pale grey, and over a black one the green of its swatch. So a car whose look says its first paint gets a
+// black coat under it, and a new one gets a paint of ours, which the film keeps with the rest of its look. Nothing
+// here knows the game.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/vehicle_parts.h"
+
+namespace gta6d {
+
+constexpr uint32_t kFactoryPaintSlot = 0x45080836u;
+constexpr uint32_t kInteriorSlot = 0x7E462AECu;
+constexpr uint32_t kFirstPaintSlot = 0xFDB508CBu;
+constexpr uint32_t kBlackCoat = 0x44B6C2AFu;       // Onyx: a first paint over it is the colour of its swatch
+constexpr uint32_t kPlainInterior = 0x642DBB9Eu;   // Phantom, black: for a look that says no interior
+
+// The slots a factory paint sets when it goes on: the first, the second and the third paint.
+bool SetByCoat(uint32_t slot);
+
+// The factory paint to go on before the rest of `look`: the black coat under a first paint, or the look's own where it
+// says no first paint. `plain`: a kit whose colours are its paints' alone (TakesFirstPaint); the others are left as
+// the game made them, but for a factory paint chosen for them. 0: none.
+uint32_t CoatOf(const std::vector<VehiclePart>& look, bool plain);
+
+// The look with `item` in `slot` as somebody chose it (0: none): WithPart, but a factory paint takes the place of the
+// paints it sets, and a first paint that of the factory paint.
+std::vector<VehiclePart> WithChosenPart(const std::vector<VehiclePart>& look, uint32_t slot, uint32_t item);
+
+// Whether a new vehicle of this kit is given a paint: a car, a pickup or a motorcycle as the model comes. A version
+// of one (a police car, a taxi, a wrapped one) has colours of its own, and so has what works for a living, flies,
+// floats or is towed: those stay the game's.
+bool TakesFirstPaint(const std::string& kit);
+
+// The first paint and the interior for a new vehicle of this kit; `roll` says which, any number. Empty for a kit
+// that takes none.
+std::vector<VehiclePart> FirstPaint(const std::string& kit, uint32_t roll);
+
+// How many paints there are to roll.
+size_t FirstPaints();
+
+}  // namespace gta6d

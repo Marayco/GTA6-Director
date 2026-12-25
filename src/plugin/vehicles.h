@@ -68,9 +68,12 @@ const std::vector<VehicleKind>& Kinds();
 // asks are made in turn, one at a time. `tag` comes back with it (List, State). A `ghost` is made out of the
 // scene (SetGhost): stood on its mark and held, hidden and hitting nothing, with no drop.
 // `look`: the parts it is to have (core/vehicle_parts.h), fitted once it is made; none: the game's own pick,
-// which LookOf has once it is read. `asked`: the ask's own number, for Failed.
+// which LookOf has once it is read. `asked`: the ask's own number, for Failed. `paint`, with no look asked for: parts
+// put on over the game's own pick, which are in what LookOf has. `plain`: its colours are its paints' alone, so they
+// go on over a black coat and look the same each time it is made (core/car_paint.h).
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error,
-          bool ghost = false, const std::vector<VehiclePart>& look = {}, uint64_t* asked = nullptr);
+          bool ghost = false, const std::vector<VehiclePart>& look = {}, uint64_t* asked = nullptr,
+          const std::vector<VehiclePart>& paint = {}, bool plain = false);
 Making State();
 // Whether one near the camera was let go to fall onto its mark and is not down yet: with the world standing, a film has to
 // run it until then.

@@ -8,10 +8,12 @@
 #include <map>
 #include <mutex>
 
+#include "core/car_paint.h"
 #include "core/drive_hold.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "core/vehicle_fall.h"
+#include "core/vehicle_shop.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -96,6 +98,7 @@ constexpr uint32_t kLayerSlot = 0x46268FEEu;    // Livery Layer 2, a mask over t
 constexpr int kLayerRounds = 2;                 // times it goes on again, and how long after each other (ms)
 constexpr ULONGLONG kLayerEveryMs = 40000;
 constexpr int kLookTries = 3;
+constexpr int kCoatFrames = 40;   // from a coat to the paints over it (core/car_paint.h): half a second was enough
 // The film's look is fitted this many frames after the vehicle came, not in the frame it came: fitted then, the
 // vehicle never lit its headlights afterwards, whatever it was told (seen 2026-12-17 on two Carbonizzares of the
 // film, each remade after a plugin swap; the same model made without its look, or given it a moment later, lit).
@@ -110,6 +113,8 @@ struct Ask {
   uint64_t number = 0;  // its own: a film's item may ask for another vehicle while this one is made
   bool ghost = false;   // made out of the scene (Make)
   std::vector<VehiclePart> look;
+  std::vector<VehiclePart> paint;   // for one with no look asked for
+  bool plain = false;               // Make
 };
 
 struct SmokePuff {
@@ -168,6 +173,13 @@ struct Kept {
   // Its look: the one asked for (none: the game's pick), the frame its slots are next read at (-1: not again),
   // how often it has been fitted, and what was read.
   std::vector<VehiclePart> want_look;
+  std::vector<VehiclePart> paint;   // to go on over the game's pick; `painted` once it has
+  bool painted = false;
+  bool plain = false;
+  uint32_t coat = 0;                // the factory paint put on under the others, 0 for none, and the paints it set
+  bool coat_read = false;
+  std::vector<VehiclePart> coat_sets;
+  std::vector<VehiclePart> unsaid;  // what was fitted in the slots the game never reads back (SlotReadsBack)
   int look_at = -1;
   int look_tries = 0;
   bool look_known = false;
@@ -907,8 +919,63 @@ void KeepLook(Kept* kept) {
   }
   if (kept->look_at < 0 || g_frame < kept->look_at) return;
   const natives::Entity entity = kept->vehicle.entity;
-  const std::vector<VehiclePart> now = Read(entity);
-  const std::vector<PartChange> changes = kept->want_look.empty() ? std::vector<PartChange>{} : PartChanges(kept->want_look, now);
+  const bool own_pick = kept->want_look.empty();
+  // The coat first, and by itself: it shows a moment after it went on, over whatever went on in between.
+  const std::vector<VehiclePart>& asked = own_pick ? kept->paint : kept->want_look;
+  if (const uint32_t coat = CoatOf(asked, kept->plain); coat && coat != kept->coat) {
+    Call(kFitPart, Args().E(entity).U(coat).U(0));
+    if (kept->plain && !PartIn(asked, kInteriorSlot)) Call(kFitPart, Args().E(entity).U(kPlainInterior).U(0));
+    kept->coat = coat;
+    kept->coat_read = false;
+    kept->look_at = g_frame + kCoatFrames;
+    return;
+  }
+  std::vector<VehiclePart> now = Read(entity);
+  if (kept->coat && !kept->coat_read) {
+    kept->coat_sets.clear();
+    for (const VehiclePart& part : now) {
+      if (SetByCoat(part.slot)) kept->coat_sets.push_back(part);
+    }
+    kept->coat_read = true;
+  }
+  if (own_pick && !kept->paint.empty() && !kept->painted) {
+    // A layer of the game's pick is not drawn on the car it came with, only on one made for the film later: off.
+    if (const uint32_t layer = LayerOf(now)) Call(kRemovePart, Args().E(entity).U(layer));
+    for (const VehiclePart& part : kept->paint) {
+      Call(kFitPart, Args().E(entity).U(part.item).U(0));
+      if (!SlotReadsBack(part.slot)) kept->unsaid = WithPart(kept->unsaid, part.slot, part.item);
+    }
+    kept->painted = true;
+    kept->look_at = g_frame + kLookCheckFrames;
+    return;
+  }
+  // A slot that never reads back has what was last put there.
+  for (const VehiclePart& part : kept->unsaid) now = WithPart(now, part.slot, part.item);
+  if (const uint32_t own = PartIn(kept->want_look, kFactoryPaintSlot)) now = WithPart(now, kFactoryPaintSlot, own);
+  if (own_pick && kept->painted) {
+    kept->want_look = now;   // what it is asked for from here on, as the film keeps it
+    log::Line("vehicles: vehicle %llu has a first paint", static_cast<unsigned long long>(kept->vehicle.id));
+    kept->look = now;
+    kept->look_known = true;
+    kept->look_at = -1;
+    return;
+  }
+  std::vector<PartChange> changes = own_pick ? std::vector<PartChange>{} : PartChanges(kept->want_look, now);
+  if (kept->coat) {
+    // A paint the look says nothing of is the coat's. One that was chosen and is not any more only goes with a new coat.
+    const auto coats = [&](const PartChange& one) { return one.fit == 0 && SetByCoat(one.slot); };
+    const bool chosen = std::any_of(changes.begin(), changes.end(), [&](const PartChange& one) {
+      return coats(one) && one.remove != PartIn(kept->coat_sets, one.slot);
+    });
+    if (chosen && kept->look_tries < kLookTries) {
+      ++kept->look_tries;
+      Call(kRemovePart, Args().E(entity).U(kept->coat));   // it goes on again on the next tick
+      kept->coat = 0;
+      kept->look_at = g_frame + 1;
+      return;
+    }
+    changes.erase(std::remove_if(changes.begin(), changes.end(), coats), changes.end());
+  }
   if (changes.empty() || kept->look_tries >= kLookTries) {
     if (!changes.empty()) {
       log::Line("vehicles: vehicle %llu has %zu of its look's %zu parts otherwise after %d fittings",
@@ -929,6 +996,7 @@ void KeepLook(Kept* kept) {
   for (const PartChange& change : changes) {
     if (change.remove) Call(kRemovePart, Args().E(entity).U(change.remove));
     if (change.fit) Call(kFitPart, Args().E(entity).U(change.fit).U(0));
+    if (!SlotReadsBack(change.slot)) kept->unsaid = WithPart(kept->unsaid, change.slot, change.fit);
   }
   ++kept->look_tries;
   kept->look_at = g_frame + kLookCheckFrames;
@@ -1046,7 +1114,9 @@ void Step(float) {
         // The look asked for is fitted a moment after it came (kLookFitAfterFrames), while it still fades in; the
         // game's own is read once its version is on.
         kept.want_look = ask.look;
-        kept.look_at = g_frame + (ask.look.empty() ? kLookCheckFrames : kLookFitAfterFrames);
+        kept.paint = ask.paint;
+        kept.plain = ask.plain;
+        kept.look_at = g_frame + (ask.look.empty() && ask.paint.empty() ? kLookCheckFrames : kLookFitAfterFrames);
         float length = 0, width = 0, floor = 0;
         if (Dimensions(ModelKey(ask.model), &length, &width, &floor)) {
           kept.vehicle.length = length;
@@ -1202,7 +1272,7 @@ void Init() {
 const std::vector<VehicleKind>& Kinds() { return g_kinds; }
 
 bool Make(const std::string& model, uint32_t preset, const float mark[3], float heading, uint64_t tag, std::string* error, bool ghost,
-          const std::vector<VehiclePart>& look, uint64_t* asked) {
+          const std::vector<VehiclePart>& look, uint64_t* asked, const std::vector<VehiclePart>& paint, bool plain) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -1221,6 +1291,8 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   ask.number = ++g_asked;
   ask.ghost = ghost;
   ask.look = look;
+  if (look.empty()) ask.paint = paint;
+  ask.plain = plain;
   g_asks.push_back(ask);
   if (asked) *asked = ask.number;
   g_making.waiting = g_asks.size();
