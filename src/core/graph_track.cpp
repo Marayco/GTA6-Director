@@ -60,6 +60,9 @@ const std::vector<LookKey>* LookKeysIn(const Shot& shot, const GraphTrack& track
     const Item* item = ItemOf(shot, track.item);
     if (item && item->kind == ItemKind::Light) return &LightKeysOf(*item, static_cast<LightValue>(track.value));
   }
+  if (track.kind == GraphKind::Overlay) {
+    if (const Overlay* overlay = OverlayOf(shot, track.item)) return &overlay->amount_keys;
+  }
   return nullptr;
 }
 const PoseTrack* JointIn(const Shot& shot, const GraphTrack& track) {
@@ -74,8 +77,9 @@ bool Optical(const Shot& shot, const GraphTrack& track) {
 bool IsHour(const GraphTrack& track) { return track.kind == GraphKind::Look && track.value == static_cast<int>(LookChannel::Hour); }
 constexpr double kNearlyADay = 23.98;   // hours from a key to the next, past which it would be on the day before
 
-// The shot to change, once there is something to change: its look and speed are its own, the rest is on an item.
+// The shot to change, once there is something to change: its look, speed and overlays are its own, the rest is on an item.
 Shot* Edited(Document* doc, const GraphTrack& track, const char* label, std::string_view gesture) {
+  if (track.kind == GraphKind::Overlay) return doc->EditShot(label, gesture);
   if (track.item != 0 && !doc->EditItem(track.item, label, gesture)) return nullptr;
   if (track.item != 0) return const_cast<Shot*>(&doc->shot());
   return doc->EditShot(label, gesture);
@@ -147,6 +151,9 @@ std::vector<GraphTrack> GraphTracks(const Shot& shot, int camera) {
     if (!LookKeysOf(shot, static_cast<LookChannel>(i)).empty()) tracks.push_back({GraphKind::Look, 0, i, {}});
   }
   if (!shot.speed_keys.empty()) tracks.push_back({GraphKind::Speed, 0, 0, {}});
+  for (const Overlay& overlay : shot.overlays) {
+    if (!overlay.amount_keys.empty()) tracks.push_back({GraphKind::Overlay, overlay.id, 0, {}});
+  }
   for (const Item& item : shot.items) {
     if (item.kind != ItemKind::Actor) continue;
     for (const PoseTrack& joint : item.pose) {
@@ -198,6 +205,7 @@ GraphLimits LimitsOf(const GraphTrack& track) {
     case GraphKind::Pose:
       if (track.value >= 3) return {-kPoseMostMove, kPoseMostMove, 0.05, "%.2f m"};
       return {-kPoseMostTurn, kPoseMostTurn, 4.0, "%.0f\xC2\xB0"};
+    case GraphKind::Overlay: return {0.0, 100.0, 5.0, "%.0f"};
   }
   return {};
 }
@@ -211,6 +219,7 @@ const char* GraphValueName(const GraphTrack& track) {
     case GraphKind::Speed: return "Speed ramp";
     case GraphKind::Light: return LightValueTitle(static_cast<LightValue>(track.value));
     case GraphKind::Pose: return kPose[std::clamp(track.value, 0, 5)];
+    case GraphKind::Overlay: return "Amount";
   }
   return "";
 }

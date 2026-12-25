@@ -13,11 +13,11 @@
 
 namespace gta6d {
 
-enum class GraphKind : uint8_t { Camera, Look, Speed, Light, Pose };
+enum class GraphKind : uint8_t { Camera, Look, Speed, Light, Pose, Overlay };
 
 struct GraphTrack {
   GraphKind kind = GraphKind::Camera;
-  int item = 0;        // the camera, light or actor; 0 for the look and the speed
+  int item = 0;        // the camera, light, actor or overlay; 0 for the look and the speed
   int value = 0;       // ViewValue, LookChannel, LightValue, or one of a joint's six numbers
   std::string joint;   // of a pose
   bool operator==(const GraphTrack& other) const {
@@ -43,7 +43,7 @@ struct GraphLimits {
 };
 
 // Every value with keys, in the timeline's order: camera `camera`'s seven (those its rig follows), the look's, the speed's,
-// each light's, and each posed joint's. A light's colour is none: it is no one number.
+// each overlay's amount, each light's, and each posed joint's. A light's colour is none: it is no one number.
 std::vector<GraphTrack> GraphTracks(const Shot& shot, int camera);
 GraphLimits LimitsOf(const GraphTrack& track);
 // "Tilt", "Reach", "Turn X". A look's value is named by the page it is on.

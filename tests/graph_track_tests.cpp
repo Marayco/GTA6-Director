@@ -29,13 +29,14 @@ constexpr int kFps = 24;
 // One of each thing with keys: a camera, the look, the speed, an actor's forearm and a light.
 struct Sample {
   Document doc;
-  static constexpr int camera = 1, actor = 2, light = 3;
+  static constexpr int camera = 1, actor = 2, light = 3, overlay = 2;
   GraphTrack View(ViewValue value) const { return {GraphKind::Camera, camera, static_cast<int>(value), {}}; }
   GraphTrack Contrast() const { return {GraphKind::Look, 0, static_cast<int>(LookChannel::Contrast), {}}; }
   GraphTrack Speed() const { return {GraphKind::Speed, 0, 0, {}}; }
   GraphTrack Arm(int number = 0) const { return {GraphKind::Pose, actor, number, "l-forearm"}; }
   GraphTrack Bright() const { return {GraphKind::Light, light, static_cast<int>(LightValue::Bright), {}}; }
-  std::vector<GraphTrack> Each() const { return {View(ViewValue::Pitch), View(ViewValue::Yaw), View(ViewValue::X), Contrast(), Speed(), Arm(), Bright()}; }
+  GraphTrack Laid() const { return {GraphKind::Overlay, overlay, 0, {}}; }
+  std::vector<GraphTrack> Each() const { return {View(ViewValue::Pitch), View(ViewValue::Yaw), View(ViewValue::X), Contrast(), Speed(), Arm(), Bright(), Laid()}; }
   std::vector<GraphKey> Keys(const GraphTrack& track) const { return GraphKeys(doc.shot(), track, kFps); }
   double At(const GraphTrack& track, double frame) const { return GraphCurve(doc.shot(), track, kFps)(frame); }
 };
@@ -88,6 +89,13 @@ Sample Make() {
   SetLookKey(&contrast, 0, 0.0f);
   SetLookKey(&contrast, 60, 40.0f);
   SetLookKey(&contrast, 120, 10.0f);
+  Overlay burn;
+  burn.id = Sample::overlay;
+  burn.length = 200;
+  SetLookKey(&burn.amount_keys, 20, 10.0f);
+  SetLookKey(&burn.amount_keys, 70, 90.0f);
+  SetLookKey(&burn.amount_keys, 130, 40.0f);
+  shot.overlays = {burn};
   SetSpeedKey(&shot.speed_keys, 0, 1.0f);
   SetSpeedKey(&shot.speed_keys, 60, 0.3f);
   SetSpeedKey(&shot.speed_keys, 120, 1.0f);
@@ -142,9 +150,9 @@ void AStretchIsWhatItsHandlesDraw() {
 void EveryKindOfKeyHasItsCurve() {
   const Sample sample = Make();
   const std::vector<GraphTrack> tracks = GraphTracks(sample.doc.shot(), sample.camera);
-  // Seven of the camera, contrast, the speed, the arm's three turns (it is moved nowhere), the light's brightness. A
-  // colour is no curve.
-  CHECK(tracks.size() == 13);
+  // Seven of the camera, contrast, the speed, the arm's three turns (it is moved nowhere), the light's brightness,
+  // the overlay's amount. A colour is no curve.
+  CHECK(tracks.size() == 14);
   for (const GraphTrack& track : tracks) {
     const std::vector<GraphKey> keys = sample.Keys(track);
     CHECK(keys.size() >= 2);

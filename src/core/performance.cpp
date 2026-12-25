@@ -93,7 +93,7 @@ bool ClipsToTheEnd(std::vector<Clip>* clips, int shot_length) {
 
 bool KeepClipsToTheEnd(Shot* shot) {
   if (!shot) return false;
-  bool changed = false;
+  bool changed = OverlaysToTheEnd(shot);
   for (Item& item : shot->items) changed = ClipsToTheEnd(&item.clips, shot->length) || changed;
   return changed;
 }

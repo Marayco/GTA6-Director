@@ -9,7 +9,7 @@ bool FilmWorthCarrying(const Film& film) {
   if (film.shots.size() > 1) return true;
   for (const Shot& shot : film.shots) {
     // A place lit and graded before anyone stands in it is work too.
-    if (!shot.speed_keys.empty() || !shot.markers.empty() || !shot.freezes.empty()) return true;
+    if (!shot.speed_keys.empty() || !shot.markers.empty() || !shot.freezes.empty() || !shot.overlays.empty()) return true;
     for (int i = 0; i < kLookChannelCount; ++i) {
       if (!LookKeysOf(shot, static_cast<LookChannel>(i)).empty()) return true;
     }

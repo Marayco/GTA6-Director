@@ -12,6 +12,7 @@
 #include "core/film_io.h"
 #include "core/layer_people.h"
 #include "core/light_place.h"
+#include "core/performance.h"
 #include "core/scene_props.h"
 #include "core/trim.h"
 #include "core/walk_plan.h"
@@ -57,7 +58,7 @@ LookKey At(int frame, float value) {
 }
 
 // Something of everything a film can have: a camera, recorded people on foot and in a car, a passer-by, lights that go with
-// them, props, keys of the time of day and of the LUT.
+// them, props, overlays, keys of the time of day and of the LUT.
 Film Everything() {
   Film film;
   film.title = "Everything";
@@ -148,8 +149,24 @@ Film Everything() {
   lamp.hidden = true;
   shot.items.push_back(lamp);
 
+  Overlay burn = NewOverlay(shot, kFps, ReadyOverlays(OverlayKind::FilmBurn).first[1].look, 2.5f, 150);
+  burn.ready = ReadyOverlays(OverlayKind::FilmBurn).first[1].id;
+  burn.amount_keys = {At(150, 0.0f), At(200, 100.0f), At(299, 30.0f)};
+  burn.mirror_y = true;
+  AddOverlay(&shot, burn);
+  AddOverlay(&shot, NewOverlay(shot, kFps, ReadyOverlays(OverlayKind::Dust).first->look, 0, 0));
   film.shots.push_back(shot);
   return film;
+}
+
+bool SameLayers(const OverlayLayers& a, const OverlayLayers& b) {
+  if (a.count != b.count) return false;
+  for (int i = 0; i < a.count; ++i) {
+    for (int f = 0; f < 32; ++f) {
+      if (std::fabs(a.layer[i][f] - b.layer[i][f]) > 1e-4f) return false;
+    }
+  }
+  return true;
 }
 
 const Item* Find(const Shot& shot, int id) {
@@ -180,6 +197,10 @@ void TestSavedOpenedAndSavedAgain() {
   CHECK(Find(shot, kPoints)->light_shape == LightShape::Soft && !Find(shot, kPoints)->light_turns);
   CHECK(Find(shot, kTable)->tilt[0] == 10 && !Find(shot, kTable)->solid && Find(shot, kLamp)->hidden);
   CHECK(MovementFilesOf(read).size() == 2);
+  CHECK(shot.overlays.size() == 2 && shot.overlays[0].amount_keys.size() == 3 && shot.overlays[0].mirror_y && shot.overlays[1].to_end);
+  for (const double frame : {0.0, 160.25, 250.0, 599.0}) {
+    CHECK(SameLayers(OverlayLayersAt(shot, frame, kFps, 0), OverlayLayersAt(Everything().shots[0], frame, kFps, 0)));
+  }
 }
 
 void TestTrimmed() {
@@ -194,6 +215,14 @@ void TestTrimmed() {
     float was = 0, is = 0;
     CHECK(SampleHour(before.hour_keys, frame + 180, &was) && SampleHour(shot.hour_keys, frame, &is));
     CHECK(HoursApart(was, is) < 0.01f);
+  }
+  // Of an overlay cut in two by the trim the rest goes on as it was, and one to the end still ends there.
+  CHECK(shot.overlays.size() == 2 && shot.overlays[0].first == 0 && shot.overlays[0].length == 120 && shot.overlays[0].skip == 30);
+  CHECK(shot.overlays[1].to_end && shot.overlays[1].length == 300 && !KeepClipsToTheEnd(&film.shots[0]));
+  for (const int key : {200, 299}) {
+    OverlayLayers now = OverlayLayersAt(shot, key - 180, kFps, 0), then = OverlayLayersAt(before, key, kFps, 0);
+    now.layer[1][3] = then.layer[1][3] = 0;   // how far through it is: the one to the end has a nearer end
+    CHECK(SameLayers(now, then));
   }
   // The recorded movement goes on where the takes do.
   const Item* walker = Find(shot, kWalker);
@@ -260,6 +289,12 @@ void TestUndoAcrossEverything() {
     std::vector<LookKey>& hours = doc.EditShot("Hour key")->hour_keys;
     hours.insert(hours.end() - 1, At(450, 3.0f));
   });
+  edits.push_back([&] {   // an overlay dragged, one split and one taken away
+    for (int i = 0; i < 5; ++i) MoveOverlay(OverlayOf(doc.EditShot("Move overlay", "drag-overlay"), 1), 150 + i);
+    doc.EndGesture();
+  });
+  edits.push_back([&] { CHECK(SplitOverlay(doc.EditShot("Split overlay"), 1, 220) == 3); });
+  edits.push_back([&] { CHECK(RemoveOverlay(doc.EditShot("Remove overlay"), 2)); });
   edits.push_back([&] { CHECK(TrimShot(doc.EditShot("Trim"), 60, 500, kFps, MeasuredGaits())); });
   for (const auto& edit : edits) {
     edit();
@@ -312,6 +347,7 @@ void TestAFilmFromBefore() {
   Shot& shot = film.shots[0];
   shot.hour_keys.clear();
   shot.lut_keys.clear();
+  shot.overlays.clear();
   std::vector<Item> items;
   for (Item item : shot.items) {
     if (item.kind == ItemKind::Prop) continue;
@@ -324,7 +360,7 @@ void TestAFilmFromBefore() {
   }
   shot.items = items;
   std::string text = FilmToText(film);
-  for (const char* later : {"hour", "lut", "movement", "follows", "shape", "shines", "tilt", "solid", "offset", "prop"}) {
+  for (const char* later : {"hour", "lut", "movement", "follows", "shape", "shines", "tilt", "solid", "offset", "prop", "overlay"}) {
     const bool world_hour = std::string(later) == "hour";   // the World page's, as 0.1.0 has it
     CHECK(world_hour || text.find(later) == std::string::npos);
   }

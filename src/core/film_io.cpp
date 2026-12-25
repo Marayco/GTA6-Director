@@ -650,6 +650,15 @@ Value ShotValue(const Shot& shot) {
     out.Set("look_keys", std::move(look));
   }
   if (!shot.speed_keys.empty()) out.Set("speed_keys", SpeedKeysValue(shot.speed_keys));
+  if (!shot.overlays.empty()) {
+    Value overlays = Value::Array();
+    for (const Overlay& overlay : shot.overlays) {
+      Value one = OverlayToJson(overlay);
+      if (!overlay.amount_keys.empty()) one.Set("amount_keys", LookKeysValue(overlay.amount_keys));
+      overlays.Push(std::move(one));
+    }
+    out.Set("overlays", std::move(overlays));
+  }
   if (shot.dof_focus_actor != 0) out.Set("dof_focus_actor", Value::Number(shot.dof_focus_actor));
   if (shot.focus_seconds != 0.32f) out.Set("focus_seconds", Value::Number(shot.focus_seconds));
   if (shot.focus_offset != 0) out.Set("focus_offset", Value::Number(shot.focus_offset));
@@ -728,6 +737,23 @@ KeyBend ReadBend(const Value& object, std::string_view key) {
   bend.out_reach = ToFloat(&numbers[3], 0.0f);
   return CleanBend(bend);
 }
+
+// The keys of a value; `clamp` keeps each between the value's ends.
+template <typename Clamp>
+void ReadLookKeys(const Value& object, std::string_view key, const Clamp& clamp, std::vector<LookKey>* keys) {
+  for (const Value& entry : ListField(object, key)) {
+    if (!entry.is_object()) continue;
+    const int frame = std::max(0, IntField(entry, "frame", 0));
+    if (frame >= kMostFilmFrames) continue;
+    KeyEase ease = KeyEase::Smooth;
+    if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
+    SetLookKey(keys, frame, clamp(FloatField(entry, "value", 0.0f)), ease);
+    for (LookKey& read : *keys) {
+      if (read.frame == frame) read.bend = ReadBend(entry, "bend");
+    }
+  }
+}
+
 void ReadBends(const Value& object, KeyBend* bends, const char* const* names, int count) {
   const Value* list = object.Find("bends");
   if (!list || !list->is_object()) return;
@@ -1618,25 +1644,12 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     for (const auto& span : ListField(shot_value, "freezes"))
       shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));
     // Optional keyframeable Look & Speed-Ramp curves (backward-compatible).
-    const auto read_look_list = [&](const Value& obj, std::string_view key, LookChannel ch, std::vector<LookKey>* dst) {
-      for (const Value& entry : ListField(obj, key)) {
-        if (!entry.is_object()) continue;
-        const int f = std::max(0, IntField(entry, "frame", 0));
-        if (f >= kMostFilmFrames) continue;
-        const float val = ClampLookValue(ch, FloatField(entry, "value", 0.0f));
-        KeyEase ease = KeyEase::Smooth;
-        if (const Value* e = entry.Find("ease"); e && e->is_string()) KeyEaseFromName(e->as_string(), &ease);
-        SetLookKey(dst, f, val, ease);
-        for (LookKey& read : *dst) {
-          if (read.frame == f) read.bend = ReadBend(entry, "bend");
-        }
-        if (f >= shot.length) shot.length = f + 1;
-      }
-    };
     if (const Value* look = shot_value.Find("look_keys"); look && look->is_object()) {
       for (int i = 0; i < kLookChannelCount; ++i) {
         const LookChannel channel = static_cast<LookChannel>(i);
-        read_look_list(*look, LookChannelName(channel), channel, &LookKeysOf(shot, channel));
+        std::vector<LookKey>& keys = LookKeysOf(shot, channel);
+        ReadLookKeys(*look, LookChannelName(channel), [&](float value) { return ClampLookValue(channel, value); }, &keys);
+        if (!keys.empty() && keys.back().frame >= shot.length) shot.length = keys.back().frame + 1;
       }
     }
     for (const Value& entry : ListField(shot_value, "speed_keys")) {
@@ -1651,6 +1664,15 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
         if (key.frame == f) key.bend = ReadBend(entry, "bend");
       }
       if (f >= shot.length) shot.length = f + 1;
+    }
+    for (const Value& entry : ListField(shot_value, "overlays")) {
+      Overlay overlay;
+      if (shot.overlays.size() >= kMostOverlays || !OverlayFromJson(entry, &overlay)) continue;
+      ReadLookKeys(entry, "amount_keys", [](float value) { return std::clamp(value, 0.0f, 100.0f); }, &overlay.amount_keys);
+      const int id = overlay.id;
+      const bool own = id > 0 && !OverlayOf(shot, id);
+      AddOverlay(&shot, std::move(overlay));
+      if (own) shot.overlays.back().id = id;
     }
     shot.dof_focus_actor = std::max(-1, IntField(shot_value, "dof_focus_actor", 0));
     shot.focus_seconds = std::clamp(FloatField(shot_value, "focus_seconds", 0.32f), 0.0f, 3.0f);

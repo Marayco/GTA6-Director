@@ -21,4 +21,8 @@ bool CanTrimShot(const Shot& shot, int first, int last);
 // has them: someone whom a performance or a vehicle has taken somewhere by `first` stands there.
 bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, const PlanFor& plan_for = {});
 
+// Keys of a value (a look channel, a light's brightness or reach, how much of an overlay shows): those in [first, end)
+// moved to the trimmed clock; a side cut away leaves a key at the cut with what the curve made there.
+void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical = false);
+
 }  // namespace gta6d

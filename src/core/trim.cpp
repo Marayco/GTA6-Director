@@ -82,9 +82,9 @@ std::vector<WalkPoint> PointsAhead(const std::vector<WalkPoint>& points, const W
   return std::vector<WalkPoint>(points.begin() + static_cast<std::ptrdiff_t>(first), points.end());
 }
 
-// Keys of a value (a look channel, a light's brightness or reach): those in [first, end) moved to the trimmed
-// clock; a side cut away leaves a key at the cut with what the curve made there.
-void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical = false) {
+}  // namespace
+
+void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical) {
   if (keys->empty()) return;
   const bool cut_before = keys->front().frame < first;
   const bool cut_after = keys->back().frame >= end;
@@ -115,6 +115,8 @@ void TrimValueKeys(std::vector<LookKey>* keys, int first, int end, bool optical 
   if (cut_after && (kept.empty() || kept.back().frame != end - 1 - first)) kept.push_back(LookKey{end - 1 - first, at_last, KeyEase::Smooth});
   *keys = kept;
 }
+
+namespace {
 
 // A light's colour keys: as values, but what lies between two colours is mixed channel by channel.
 void TrimColourKeys(Item* item, int first, int end) {
@@ -593,6 +595,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   WindHours(&hours);
   shot->hour_keys = std::move(hours);
   TrimSpeedKeys(&shot->speed_keys, first, end);
+  TrimOverlays(shot, first, end);
   shot->length = end - first;
   return true;
 }

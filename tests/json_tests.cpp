@@ -272,6 +272,16 @@ void TestIntsAreRoundedAndClamped() {
   CHECK(Value().as_int(7) == 7 && Value::String("3").as_int(7) == 7 && Value::Bool(true).as_int(7) == 7);
 }
 
+void TestOnOneLine() {
+  Value value;
+  const std::string text = "{\"a\": [1, 2], \"b\": {\"c\": \"two\\n  lines\", \"d\": [{\"e\": null}, \" x \"]}}";
+  CHECK(Reads(text, &value));
+  const std::string line = WriteLine(value);
+  CHECK(line.find('\n') == std::string::npos);
+  Value again;
+  CHECK(Reads(line, &again) && Write(again) == Write(value));
+}
+
 }  // namespace
 
 int main() {
@@ -287,5 +297,6 @@ int main() {
   TestObjectsAndArrays();
   TestTheWrongTypeGivesTheFallback();
   TestIntsAreRoundedAndClamped();
+  TestOnOneLine();
   return test::Finish("json_tests");
 }

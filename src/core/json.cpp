@@ -535,6 +535,20 @@ std::string Write(const Value& value) {
   return out;
 }
 
+std::string WriteLine(const Value& value) {
+  // A newline within a text is written escaped, so each one here stands between two values, with the next one's indent.
+  std::string line;
+  bool indent = false;
+  for (const char c : Write(value)) {
+    if (c == '\n') indent = true;
+    else if (c != ' ' || !indent) {
+      line.push_back(c);
+      indent = false;
+    }
+  }
+  return line;
+}
+
 bool Parse(std::string_view text, Value* out, std::string* error) {
   Reader reader(text);
   Value value;

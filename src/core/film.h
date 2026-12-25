@@ -17,6 +17,7 @@
 #include "core/key_bend.h"
 #include "core/key_ease.h"
 #include "core/look_track.h"
+#include "core/overlays.h"
 #include "core/vehicle_cue.h"
 #include "core/vehicle_switches.h"
 #include "core/walk.h"
@@ -404,6 +405,7 @@ struct Shot {
   std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys, lut_keys;
   std::vector<LookKey> hour_keys;   // the time of day (core/day_time.h)
   std::vector<SpeedKey> speed_keys;
+  std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;
@@ -575,7 +577,7 @@ class Document {
   // The Look page's values as they are now: the same way as SetWorld. The film's LUT is an edit of its own (EditFilm), and
   // stays as each step has it.
   bool SetLook(const FilmLook& look);
-  // Clips lasting to the end (Clip::to_end) made as long as the film has room for, in the film as it is now: no
+  // Clips and overlays lasting to the end (Clip::to_end, Overlay::to_end) made as long as the film has room for, in the film as it is now: no
   // undo step (each step was kept so when it was the film). True when one changed.
   bool KeepClipsToTheEnd();
   // Gives up the step the gesture `gesture` is making: the film is as it was before the step, and

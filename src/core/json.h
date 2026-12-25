@@ -73,6 +73,8 @@ class Value {
 // finite is written as null. Strings are escaped as JSON needs, and UTF-8 goes through as it is.
 // The text ends with a newline.
 std::string Write(const Value& value);
+// The same on one line, without the newline at its end.
+std::string WriteLine(const Value& value);
 
 // Reads a text that is one JSON value with nothing but whitespace around it; a UTF-8 byte order
 // mark at the start is skipped. \u escapes become UTF-8, a surrogate pair one character. Refused:
