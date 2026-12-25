@@ -184,7 +184,7 @@ void DirectorUi::DrawStillDialog() {
   const bool no_depth = !still.no_depth.empty();   // those that need it stay chosen, for when there is one again
   const bool depth_row = still.can_layer && layers.depth && !no_depth;
   const bool who_row = still.can_layer && (layers.clean || (layers.Cuts() && !no_depth));
-  const int rows = (still.finer ? 6 : 5) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
+  const int rows = (still.finer ? 5 : 4) + (still.hides_interface ? 1 : 0) + (still.can_layer ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
   const float strip = px(46);
   const float width = px(440);
   const float height = strip + px(10) + px(34) * static_cast<float>(rows) + still_below_ + px(12) + px(40) + px(32) + px(18);
