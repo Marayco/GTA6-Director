@@ -243,6 +243,10 @@ Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const Body
   Person& person = g_people[item];
   person.idle = 0;
   if (!RigOf(&person, ped, why)) return Fit::NotYet;
+  if (person.place < 0 && g_played.load() >= static_cast<int>(kMostPlayed)) {
+    *why = "as many others move as recorded as can at once";
+    return Fit::No;
+  }
   if (Match(&person, file, track)) return Fit::Yes;
   *why = "this actor's body has other bones than the one that was recorded";
   return Fit::No;
