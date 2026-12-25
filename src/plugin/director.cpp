@@ -1575,6 +1575,8 @@ constexpr uint64_t kShopAgainTicks = 120;
 // with the map's heights along its path (ReadDriveGround).
 std::atomic<double> g_phone_export_seconds{-1};
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
+std::atomic<bool> g_still_running{false};   // from a still's start until it is saved
+std::atomic<bool> g_export_dresses{false};  // a video or a still waits for its people's clothes and its cars' paint (WaitForDressed)
 bool VideoTakesPictures() { return g_exporting.load(std::memory_order_acquire); }
 // And it is not at its frames yet: its file is started, its first view settles (SettleBeforeExport runs the world for
 // up to two seconds). The film stands meanwhile as a paused one does: taken as playing, a runner was metres ahead of
@@ -1672,8 +1674,9 @@ void KeepLook(const Item& item, uint64_t vehicle) {
 // it was (core/vehicle_kinds.h ClearVehicleSpots), as the Vehicle page says.
 void KeepVehicles() {
   if (!g_doc) return;
-  // Not while a video's pictures are taken: no car changes its colour in the middle of one.
-  if ((!g_exporting.load() || g_video_waits.load()) && PlaceIsLoaded()) vehicles::FitLayersAgain();
+  // It is off for half a second, so not while anything looks at it: a video or a still has it done before its pictures.
+  const bool looked_at = g_exporting.load() || g_still_running.load() || g_doc->playing() || Scrubbing();
+  if ((g_export_dresses.load() || !looked_at) && PlaceIsLoaded()) vehicles::FitLayersAgain();
   std::vector<VehicleSpot> wanted;
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr)) continue;
@@ -2141,7 +2144,7 @@ std::vector<ui::ActorInfo> ActorsLocked() {
 // --- stills and videos (made further down, where the camera's path is) ----------------------------
 
 std::atomic<bool> g_video_cancel{false};
-std::atomic<bool> g_still_running{false};   // from a still's start until it is saved
+std::atomic<ULONGLONG> g_pictures_from{0};  // a video's pictures are taken since then (GetTickCount64), 0 for none
 std::atomic<bool> g_still_cancel{false};
 std::atomic<int> g_still_done{0}, g_still_steps{0};   // the game's frames of it read, of all
 std::atomic<bool> g_export_settles{false};  // an export waits for its view (SettleBeforeExport)
@@ -2687,11 +2690,14 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
       keep.dress_seen = item->dress;
     }
   }
+  // While a video's pictures are taken nobody who was there before them changes, dressed whole or not.
+  if (const ULONGLONG from = g_pictures_from.load(); from && keep.seen_at < from) return;
   // Pieces given up a while ago are asked for again (a few times): the game may take them now. The first time as soon as
   // the place is loaded, which is what most of them were given up for. Not while a video is made, which asks for them once
   // itself before its pictures (WaitForDressed): one began in the model's own trousers, and the film's came on in its
-  // fourth picture (seen 2026-12-24).
-  const bool may_retry = keep.retry_at != 0 && keep.job == DressKeep::Job::None && !g_exporting.load();
+  // fourth picture (seen 2026-12-24). Nor between the pictures a still is made of.
+  const bool may_retry = keep.retry_at != 0 && keep.job == DressKeep::Job::None && !g_exporting.load() &&
+                         (!g_still_running.load() || g_export_settles.load());
   const bool loaded_now = keep.done && keep.retries == 0 && !keep.not_loaded.empty() && PlaceCalmFor() >= kPlaceCalm;
   if (may_retry && (now >= keep.retry_at || loaded_now)) {
     if (keep.retries < kMostDressRetries) {
@@ -4423,12 +4429,14 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
   // The cars and people of the city that are cleared away are found by the game's own lists of who is near whom, which it
   // makes only as its time runs. A place loaded while the world stood kept its parked cars until the film ran, and one was
   // gone from a video's eighth picture on (seen 2026-12-24): so it runs once more when the place is there.
-  static uint64_t cleared_for = 0;
-  const uint64_t landed = g_view_landed.load(std::memory_order_acquire);
+  static ULONGLONG to_clear_from = 0;   // 0: nothing new to clear
+  if (run > 0 || g_view_settle.landed()) to_clear_from = GetTickCount64() + static_cast<ULONGLONG>(kPlaceCalm * 1000);   // its reads begin a moment later
+  const bool there = to_clear_from && GetTickCount64() >= to_clear_from && PlaceCalmFor() >= kPlaceCalm;
+  if (!stands && there) to_clear_from = 0;   // the time that runs anyway does it
   const population::State city = population::Get();
   if (!stands || !may || g_view_owes || !(city.held || city.parked_cleared)) return;
-  if (!g_city_asked.exchange(false) && (busy || cleared_for == landed || PlaceCalmFor() < kPlaceCalm)) return;
-  cleared_for = landed;
+  if (!g_city_asked.exchange(false) && (!there || busy)) return;
+  to_clear_from = 0;
   RunTheWorldFor(kCityListed, "the city's cars around are found, to be cleared away");
 }
 
@@ -8614,14 +8622,32 @@ constexpr uint64_t kPlaceMostStillMs = 25000;
 std::atomic<bool> g_place_given_up{false};
 bool PlaceIsLoaded() { return g_place_given_up.load() || PlaceCalmFor() >= kPlaceCalm; }
 
+// How long something is waited for, by the time the game goes on in: its scripts stood for 142 s after a film was opened
+// (seen 2026-12-24), and an export's patience was over before anyone was there. One that stands for good ends it too.
+class Patience {
+ public:
+  explicit Patience(uint64_t ms) : left_(ms), seen_(GetTickCount64()) {}
+  bool Over() {
+    const uint64_t now = GetTickCount64(), passed = now - seen_;
+    seen_ = now;
+    uint64_t& of = script_tick::Get().age_ms > kStands ? stands_ : left_;
+    of -= std::min(of, passed);
+    return left_ == 0 || stands_ == 0;
+  }
+
+ private:
+  static constexpr double kStands = 1000.0;
+  uint64_t left_, stands_ = 300000, seen_;
+};
+
 // Until the place the camera was just put in is loaded.
 void WaitForPlace() {
   WaitForTicks(2);   // the camera has been seen where it is
-  const uint64_t end = std::max(GetTickCount64() + kPlaceMostMs, g_view_landed.load(std::memory_order_acquire) + kPlaceNewMs);
+  Patience patience(kPlaceMostMs);
   while (!ExportStopped() && fly::Get().flying) {
     // Its reads begin a moment after the landing: what was calm before that was the place it came from.
     if (GetTickCount64() - g_view_landed.load(std::memory_order_acquire) >= static_cast<uint64_t>(kPlaceCalm * 1000) && PlaceIsLoaded()) return;
-    if (GetTickCount64() >= end) {
+    if (patience.Over() && GetTickCount64() >= g_view_landed.load(std::memory_order_acquire) + kPlaceNewMs) {
       g_place_given_up.store(true);
       return;
     }
@@ -8630,17 +8656,20 @@ void WaitForPlace() {
 }
 
 // Until everyone is there and has their look and clothes, and every vehicle its paint, the place being loaded. The pieces the
-// game had not loaded for them before are asked for once more. False when not all are on after a time.
+// game had not loaded for them before are asked for once more, by a video and once in it. False when not all are on after a time.
+std::atomic<bool> g_asked_again{false};
 bool WaitForDressed() {
+  const bool video = g_exporting.load();
+  g_export_dresses.store(true);
+  AtEnd over([] { g_export_dresses.store(false); });
   // The queue has waited for them already (SceneWaitsFor).
-  const uint64_t end = GetTickCount64() + (g_queue_runs.load() ? 60000 : static_cast<uint64_t>(kLookAskedForUpTo * 1000) + 10000);
-  bool asked_again = false;
-  while (!ExportStopped() && fly::Get().flying && GetTickCount64() < end) {
+  Patience patience(!video ? kPlaceMostStillMs : g_queue_runs.load() ? 60000 : static_cast<uint64_t>(kLookAskedForUpTo * 1000) + 10000);
+  while (!ExportStopped() && fly::Get().flying && !patience.Over()) {
     {
       FilmLock lock(g_mutex);
       if (!SomeoneToCome() && !SomeoneToDress() && !vehicles::LooksToCome()) {
-        if (asked_again || !AskNotLoadedAgain()) return true;
-        asked_again = true;
+        if (!video || g_asked_again.load() || !AskNotLoadedAgain()) return true;
+        g_asked_again.store(true);   // someone made anew in the pass for the sound may still need it
       }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -8679,14 +8708,17 @@ void WaitForTheCityToGo() {
     if (!(city.held || city.parked_cleared) || StoodByHand()) return;
   }
   for (int i = 0; i < kRounds && !ExportStopped(); ++i) {
+    const auto gone = [] {
+      const population::State now = population::Get();
+      return now.people_gone + now.vehicles_gone;
+    };
+    const uint64_t before = gone();   // the sweep of each second may take them in the middle of this
     g_city_asked.store(true);
     WaitForTicks(1);
     WaitForCalm(0);
-    const uint64_t sweeps = population::Get().sweeps;
     population::SweepSoon();
     WaitForTicks(2);
-    const population::State now = population::Get();
-    if (now.sweeps == sweeps || now.last_people + now.last_vehicles == 0) break;
+    if (gone() == before) break;
   }
   g_city_asked.store(false);
 }
@@ -8707,6 +8739,9 @@ void SettleBeforeExport() {
     g_video_opens.store(true);   // until its frames begin (WriteVideo)
     WaitForTicks(1);
     waited = WaitForCalm(0) || waited;
+  } else if (!ExportStopped()) {
+    WaitForDressed();
+    WaitForCalm(0);
   }
   g_export_settles.store(false);
   g_settle_asked.store(false, std::memory_order_release);
@@ -9351,6 +9386,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
     g_video_waits.store(false);
     g_video_opens.store(false);
     g_place_given_up.store(false);
+    g_pictures_from.store(0);
     Unforce();
     if (g_doc) {
       g_doc->SetTime(time_before);
@@ -9457,6 +9493,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
   // Its place and its people as the film has them before its sound, which a game that loads plays too slowly: right after
   // the game started their looks and clothes can take a minute or two. (The queue has waited for more: SceneWaitsFor.)
   g_place_given_up.store(false);
+  g_asked_again.store(false);
   if (at_first()) {
     const auto began = std::chrono::steady_clock::now();
     g_export_settles.store(true);
@@ -9762,6 +9799,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       g_step = VideoStep{};
       g_step.on = by_steps;
       g_video_waits.store(false);
+      g_pictures_from.store(GetTickCount64());
       g_video_opens.store(false);
     }
     WaitForTicks(1);

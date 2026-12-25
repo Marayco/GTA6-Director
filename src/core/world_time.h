@@ -67,26 +67,30 @@ class ViewSettle {
     if (!known_) {
       Put(home_, at);
       Put(last_, at);
+      Put(landed_at_, at);
       known_ = true;
     }
     const float step = Apart(at, last_);
     Put(last_, at);
     landed_ = step > kCut;
+    if (landed_) Put(landed_at_, at);
     rest_ = step > 0.02f ? 0 : rest_ + real_seconds;
     if (runs) {
       if (owed_) left_ = kSeconds;   // what it waited for begins now
       owed_ = false;
       left_ = step > kCut ? kSeconds : std::max(0.0f, left_ - static_cast<float>(world_seconds));
       Put(home_, at);
+      Put(landed_at_, at);   // from wherever it was taken meanwhile, a flight back to its last landing is one too
       return 0;
     }
     const float wanted = Apart(at, home_) > kElsewhere ? kSeconds : left_;
     owed_ = wanted > 0.05f;
     if (!owed_ || !may || rest_ < kRest) return 0;
+    landed_ = Apart(at, landed_at_) > kElsewhere;   // a cut there was told already, and what is left of a run is no arrival
+    if (landed_) Put(landed_at_, at);
     Put(home_, at);
     left_ = 0;
     owed_ = false;
-    landed_ = true;
     return wanted;
   }
   // The last Step found the camera somewhere else: a cut, or a flight that came to rest.
@@ -103,6 +107,7 @@ class ViewSettle {
     return std::sqrt(x * x + y * y + z * z);
   }
   float home_[3] = {}, last_[3] = {};
+  float landed_at_[3] = {};   // where it was last told to have landed
   float left_ = 0;
   double rest_ = 0;
   bool known_ = false, owed_ = false, landed_ = false;

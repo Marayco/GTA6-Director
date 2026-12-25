@@ -887,6 +887,10 @@ std::vector<VehiclePart> Read(const natives::Entity& entity) {
   return gta6d::LookOf(answers);
 }
 
+// The layers that went on for good in this run of the game: a car given one of them later has it drawn at once.
+std::vector<uint32_t> g_layers_in;   // under g_mutex
+bool LayerIsIn(uint32_t layer) { return std::find(g_layers_in.begin(), g_layers_in.end(), layer) != g_layers_in.end(); }
+
 uint32_t LayerOf(const std::vector<VehiclePart>& look) {
   for (const VehiclePart& part : look) {
     if (part.slot == kLayerSlot) return part.item;
@@ -919,7 +923,7 @@ void KeepLook(Kept* kept) {
     return;
   }
   if (std::any_of(changes.begin(), changes.end(), [](const PartChange& one) { return one.slot == kLayerSlot && one.fit; })) {
-    kept->layer_rounds = kLayerRounds;
+    kept->layer_rounds = LayerIsIn(LayerOf(kept->want_look)) ? 0 : kLayerRounds;
     kept->layer_next = 0;
   }
   for (const PartChange& change : changes) {
@@ -1520,9 +1524,11 @@ void FitLayersAgain() {
   for (Kept& kept : g_fleet) {
     if (kept.layer_rounds <= 0 || now < kept.layer_next || kept.look_at >= 0 || !kept.vehicle.there || kept.leave || kept.vehicle.wrecked) continue;
     --kept.layer_rounds;
+    const bool waited = kept.layer_next != 0;   // not one a video asked for at once: the layer's picture may still be on its way
     kept.layer_next = now + kLayerEveryMs;
     const uint32_t layer = LayerOf(kept.want_look);
     if (!layer) continue;
+    if (waited && kept.layer_rounds == 0 && !LayerIsIn(layer)) g_layers_in.push_back(layer);
     Call(kRemovePart, Args().E(kept.vehicle.entity).U(layer));
     kept.layer_at = g_frame + kLookCheckFrames;
     log::Line("vehicles: vehicle %llu: its second livery layer goes on again", static_cast<unsigned long long>(kept.vehicle.id));

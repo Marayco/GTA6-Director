@@ -55,6 +55,43 @@ void TestAViewSettlesWhereTheCameraLands() {
   view.Step(kTick, 0, there, false, false);
   CHECK(view.landed());
   CHECK(!view.owed());
+  // A cut whose light may only settle later has landed once: an export held that view for a minute already.
+  {
+    ViewSettle held;
+    stay(held, here, false, true, 60);
+    held.Step(kTick, 0, there, false, false);
+    CHECK(held.landed());
+    stay(held, there, false, false, 60);
+    CHECK(held.owed());
+    int landings = 0;
+    float ran = 0;
+    for (int i = 0; i < 60; ++i) {
+      ran += held.Step(kTick, 0, there, false, true);
+      landings += held.landed() ? 1 : 0;
+    }
+    CHECK_NEAR(ran, ViewSettle::kSeconds, 1e-6);
+    CHECK(landings == 0);
+  }
+  // A shot that ran moved it away from its cut, slowly: flown back there by hand it lands again.
+  {
+    ViewSettle back;
+    stay(back, here, false, true, 60);
+    back.Step(kTick, kTick, there, true, true);
+    CHECK(back.landed());
+    float pose[3] = {there[0], there[1], there[2]};
+    for (int i = 0; i < 120; ++i) {
+      pose[0] += 0.5f;
+      back.Step(kTick, kTick, pose, true, true);
+      CHECK(!back.landed());
+    }
+    int landings = 0;
+    for (int i = 0; i < 240; ++i) {
+      if (i < 120) pose[0] -= 0.5f;
+      back.Step(kTick, 0, pose, false, true);
+      landings += back.landed() ? 1 : 0;
+    }
+    CHECK(landings == 1);
+  }
   // Flying on, nothing is asked until it rests.
   float at[3] = {100, 2, 10};
   float asked = 0;
