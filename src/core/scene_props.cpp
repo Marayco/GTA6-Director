@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace gta6d {
 namespace {
 
 constexpr float kDegree = 3.14159265358979f / 180.0f;
+constexpr char kUntitled[] = "Prop";   // the name of one whose model has none
 
 // A point of the box from the prop's origin, turned as the game turns an entity: about its length, about its side, then
 // to its heading (the game's axes).
@@ -102,7 +104,7 @@ float PropHit(const PropBox& box, const float position[3], float heading, const 
 float ClampTilt(float degrees) { return std::isfinite(degrees) ? std::clamp(degrees, -180.0f, 180.0f) : 0.0f; }
 
 std::string FreePropName(const Shot& shot, const std::string& title) {
-  const std::string base = title.empty() ? std::string("Prop") : title;
+  const std::string base = title.empty() ? std::string(kUntitled) : title;
   const auto used = [&](const std::string& name) {
     return std::any_of(shot.items.begin(), shot.items.end(),
                        [&](const Item& item) { return item.kind == ItemKind::Prop && item.name == name; });
@@ -112,6 +114,23 @@ std::string FreePropName(const Shot& shot, const std::string& title) {
     const std::string name = base + " (" + std::to_string(number) + ")";
     if (!used(name)) return name;
   }
+}
+
+bool IsGivenPropName(const std::string& name, const std::string& title) {
+  const std::string base = title.empty() ? std::string(kUntitled) : title;
+  if (name == base) return true;
+  const std::string open = base + " (";
+  if (name.size() < open.size() + 2 || name.compare(0, open.size(), open) != 0 || name.back() != ')') return false;
+  return std::all_of(name.begin() + static_cast<std::ptrdiff_t>(open.size()), name.end() - 1, [](char c) { return c >= '0' && c <= '9'; });
+}
+
+std::string PropSizeText(const PropBox& box) {
+  const auto metres = [](float size) {
+    char text[32];
+    std::snprintf(text, sizeof(text), size < 0.1f ? "%.2f" : size < 99.0f ? "%.2g" : "%.0f", static_cast<double>(size));
+    return std::string(text);
+  };
+  return metres(box.high[0] - box.low[0]) + " x " + metres(box.high[1] - box.low[1]) + " m, " + metres(box.high[2] - box.low[2]) + " m high";
 }
 
 Item CopyOfProp(const Item& prop, const float offset[3]) {

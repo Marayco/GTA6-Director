@@ -86,6 +86,8 @@ void TestTheBox() {
   CHECK(UsableBox(box));
   CHECK(!UsableBox(PropBox{}));
   CHECK(!UsableBox(PropBox{{0, 0, 0}, {1, -1, 1}}) && !UsableBox(PropBox{{0, 0, 0}, {1, NAN, 1}}));
+  CHECK(PropSizeText(PropBox{{0, 0, 0}, {0.95f, 2.4f, 12.3f}}) == "0.95 x 2.4 m, 12 m high");
+  CHECK(PropSizeText(PropBox{{-70, 0, 0}, {70, 99.6f, 0.004f}}) == "140 x 100 m, 0.00 m high");
   const float none[2] = {0, 0}, back[2] = {90, 0}, side[2] = {0, 90};
   CHECK(Near(FootBelowOrigin(box, none), 0));
   CHECK(Near(FootBelowOrigin(box, back), 1.0f));   // on its back: its front stands up, its length is its height
@@ -136,6 +138,9 @@ void TestAPropInAFilm() {
   Item copy = CopyOfProp(*ById(doc.film(), chair), beside);
   copy.name = FreePropName(doc.shot(), "Chair");
   CHECK(copy.name == "Chair (2)" && FreePropName(doc.shot(), "Table") == "Table");
+  CHECK(IsGivenPropName("Chair", "Chair") && IsGivenPropName(copy.name, "Chair") && IsGivenPropName("Prop (12)", ""));
+  for (const char* own : {"Chair left", "Chair (left)", "Chair ()", "Chair (2) b", "Chairs", "My chair", ""}) CHECK(!IsGivenPropName(own, "Chair"));
+  CHECK(!IsGivenPropName("Anything", ""));
   const int second = doc.AddCopy(copy, "Duplicate prop", "duplicate");
   doc.EndGesture();
   CHECK(PropsIn(doc.shot()) == 2 && ById(doc.film(), second)->position[0] == 13.5f && ById(doc.film(), second)->tilt[0] == -12);

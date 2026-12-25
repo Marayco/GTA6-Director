@@ -39,13 +39,6 @@ float LongestSide(const PropBox& box) {
   return std::max({box.high[0] - box.low[0], box.high[1] - box.low[1], box.high[2] - box.low[2]});
 }
 
-std::string SizeText(const PropBox& box) {
-  char text[64];
-  std::snprintf(text, sizeof(text), "%.2g x %.2g m, %.2g m high", box.high[0] - box.low[0], box.high[1] - box.low[1],
-                box.high[2] - box.low[2]);
-  return text;
-}
-
 }  // namespace
 
 const Item* DirectorUi::PropItem(int item_id) const {
@@ -364,7 +357,7 @@ void DirectorUi::DrawPropPicker() {
     // --- the chosen one's size, then Back and Place ---
     const std::string chosen = model_at(props_.chosen);
     PropBox box;
-    const std::string about = chosen.empty() ? std::string() : host_->PropBoxOf(chosen, &box) ? SizeText(box) : "Size not known";
+    const std::string about = chosen.empty() ? std::string() : host_->PropBoxOf(chosen, &box) ? PropSizeText(box) : "Size not known";
     DrawTextFit(list, fonts_.caption, ImVec2(content.x, rows_y + rows_h + px(10)), inner, color::kTextFaint, about);
     const float button_y = rows_y + rows_h + px(10) + caption_h + px(12);
     const float back = DialogButtonWidth("Back");
@@ -382,10 +375,8 @@ void DirectorUi::DrawPropPicker() {
         PlaceProp(taken);
       } else if (Item* item = doc_->EditItem(swap, "Change the prop's model")) {
         // A name of one's own stays.
-        if (item->name.compare(0, PropTitle(item->kit).size(), PropTitle(item->kit)) == 0) {
-          const std::string title = PropTitle(taken);
-          item->name = FreePropName(doc_->shot(), title);
-        }
+        const std::string title = PropTitle(taken), before = PropTitle(item->kit);
+        if (title != before && IsGivenPropName(item->name, before)) item->name = FreePropName(doc_->shot(), title);
         item->kit = taken;
       }
       return;

@@ -41,6 +41,11 @@ float ClampTilt(float degrees);
 
 // "Chair wood 2", then "Chair wood 2 (2)"...: the first such name no prop of the shot has.
 std::string FreePropName(const Shot& shot, const std::string& title);
+// Whether a name is one of those, not one somebody typed.
+bool IsGivenPropName(const std::string& name, const std::string& title);
+
+// "0.95 x 1.2 m, 2.1 m high".
+std::string PropSizeText(const PropBox& box);
 
 // A copy of a prop, moved by `offset`: shown even when the first is hidden, and free to be moved. The caller gives the
 // name (Document::AddCopy the rest).
