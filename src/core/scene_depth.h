@@ -29,6 +29,12 @@ inline bool DepthSizeTaken(uint64_t width, uint32_t height) {
   return !DepthTooSmall(width, height) && width <= kMostDepthWidth && height <= kMostDepthHeight;
 }
 
+// Whether a depth of another size takes the place of the one in use, whose size last came so many presents ago. A wider
+// one does at once, so of two sizes in one frame the finer is kept. A narrower one waits until the other stays away.
+inline bool TakesOver(uint64_t width, uint64_t width_in_use, uint64_t presents_ago) {
+  return width > width_in_use || presents_ago > 30;
+}
+
 struct DepthRange {
   float near_plane = 0, far_plane = 0;
   int inverted = 2;

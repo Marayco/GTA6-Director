@@ -56,9 +56,9 @@ void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
     retired = nullptr;
   }
   if (texture && (snapshot.width != d.Width || snapshot.height != d.Height)) {
-    // The game renders at another size now (its quality, its window): a new copy, once nothing of the old size has
-    // come for a while, so two sizes in one frame do not take turns. The old one may still be read by the card.
-    if (retired || PresentCount() - last_copy.load() <= kDepthRest) return;
+    // The game renders at another size now (its quality, its window), or shows two sizes in one frame, which must not
+    // take turns: a new copy. The old one may still be read by the card.
+    if (retired || !TakesOver(d.Width, snapshot.width, PresentCount() - last_copy.load())) return;
     retired = texture;
     retired_at = PresentCount();
     texture = nullptr;
