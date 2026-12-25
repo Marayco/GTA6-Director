@@ -75,6 +75,8 @@ struct PieceAsk {
                                        // piercings, rings, bracelets, chains): nothing is cleared before it goes on,
                                        // and nothing in the categories it goes into is taken off for it
   bool body = false;                   // the ped has a body under its clothes: covering categories may come off
+  bool afresh = false;                 // that its kit or files did not come in before counts for nothing: the place was
+                                       // still loading then
 };
 
 // Jobs, one a ped at a time (a new one for the same ped waits for the one under way). Each returns at once, false

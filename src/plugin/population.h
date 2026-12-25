@@ -41,6 +41,8 @@ State Get();
 // On the script thread, each tick the director's camera is on (director::Tick): the natives that hold
 // the game's own back for this frame, and a sweep each second.
 void Step(double now_seconds);
+// The next Step sweeps, however long ago the last was. Any thread.
+void SweepSoon();
 // When the director's camera goes off the game makes its people and traffic again: nothing to call, the
 // natives hold only for the frame they are called in.
 }  // namespace gta6d::population

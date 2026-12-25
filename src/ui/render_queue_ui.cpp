@@ -289,7 +289,7 @@ bool DirectorUi::DrawQueueProgress() {
   float share = 0;
   if (now->step.empty() && video.busy) {
     if (video.settling) {
-      line = "Waiting for the view to settle...";
+      line = video.loading ? "Waiting for the game to load this place..." : "Waiting for the view to settle...";
     } else if (video.frames > 0) {
       share = static_cast<float>(video.frame) / static_cast<float>(video.frames);
       line = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames);

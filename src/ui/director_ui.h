@@ -322,6 +322,7 @@ struct VideoNow {
   bool finer = false;            // it can make each frame of several, and blur them (ExportSettings::samples, shutter)
   bool busy = false;
   bool settling = false;      // while busy: it waits for the first view's light and detail
+  bool loading = false;       // ... which the game still loads
   int frame = 0;              // while busy: frames written, of `frames`
   int frames = 0;
   uint64_t serial = 0;        // counts finished videos, so the editor sees a new outcome
@@ -426,6 +427,7 @@ struct StillNow {
   bool hides_interface = true;   // and take the game's interface out of it
   bool busy = false;
   bool settling = false;      // while busy: it waits for the view's light and detail
+  bool loading = false;       // ... which the game still loads
   int done = 0, steps = 0;    // while busy: the game's frames read, of all it is made of (0: of one)
   uint64_t serial = 0;        // counts finished stills, so the editor sees a new outcome
   bool failed = false;
@@ -621,8 +623,6 @@ class Host {
   // soldiers): how the editor knows where the floor is. False when it meets nothing or the host
   // cannot tell; the editor then guesses from where the soldiers stand.
   virtual bool Ground(const float from[3], const float to[3], float hit[3]) const { return false; }
-  // The same for what is only drawn, asked every frame: what is known of it now, no longer ago than fresh_ms, without
-  // waiting for the level. While `known` is false it was asked for, and is known a frame or two later.
   // The same for a line of sight whose foot (core/floor_guess.h LineToFoot) is asked for next: the host may look it up along
   // with it, so that both come in one of the game's frames.
   virtual bool GroundInSight(const float from[3], const float to[3], const float direction[3], float hit[3]) const {
@@ -631,6 +631,8 @@ class Host {
   // For how long the game itself has stood still, its picture with it, while the editor goes on: it loads a place, or its own
   // menu is open. In seconds, 0 while it runs.
   virtual double GameStandsFor() const { return 0; }
+  // The same for what is only drawn, asked every frame: what is known of it now, no longer ago than fresh_ms, without
+  // waiting for the level. While `known` is false it was asked for, and is known a frame or two later.
   virtual bool GroundSoon(const float from[3], const float to[3], double fresh_ms, float hit[3], bool* known) const {
     *known = true;
     return Ground(from, to, hit);

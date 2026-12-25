@@ -92,6 +92,9 @@ constexpr int kDropAfter = 10;
 // this many frames after a fit, and what did not take is fitted again, this many times at most. A vehicle
 // made with the game's own pick is read this long after it came, its version (a preset) on by then.
 constexpr int kLookCheckFrames = 15;
+constexpr uint32_t kLayerSlot = 0x46268FEEu;    // Livery Layer 2, a mask over the livery
+constexpr int kLayerRounds = 2;                 // times it goes on again, and how long after each other (ms)
+constexpr ULONGLONG kLayerEveryMs = 40000;
 constexpr int kLookTries = 3;
 // The film's look is fitted this many frames after the vehicle came, not in the frame it came: fitted then, the
 // vehicle never lit its headlights afterwards, whatever it was told (seen 2026-12-17 on two Carbonizzares of the
@@ -168,6 +171,11 @@ struct Kept {
   int look_at = -1;
   int look_tries = 0;
   bool look_known = false;
+  // Its second livery layer goes on again (FitLayersAgain): so many times yet, next from this GetTickCount64 on; and while
+  // it is off for that, the frame it goes back on at (-1: it is not off).
+  int layer_rounds = 0;
+  ULONGLONG layer_next = 0;
+  int layer_at = -1;
   std::vector<VehiclePart> look;
   // Its switches (core/vehicle_switches.h): the ones asked for, the ones the game was last told (none yet: told
   // false), and the frame they are next told at (-1: nothing to tell).
@@ -879,9 +887,20 @@ std::vector<VehiclePart> Read(const natives::Entity& entity) {
   return gta6d::LookOf(answers);
 }
 
+uint32_t LayerOf(const std::vector<VehiclePart>& look) {
+  for (const VehiclePart& part : look) {
+    if (part.slot == kLayerSlot) return part.item;
+  }
+  return 0;
+}
+
 // The look's step for one vehicle that is there: its slots read when it is time, and what differs from the look
 // asked for taken off and put on, to be read again a moment later.
 void KeepLook(Kept* kept) {
+  if (kept->layer_at >= 0 && g_frame >= kept->layer_at) {
+    kept->layer_at = -1;
+    if (const uint32_t layer = LayerOf(kept->want_look)) Call(kFitPart, Args().E(kept->vehicle.entity).U(layer).U(0));
+  }
   if (kept->look_at < 0 || g_frame < kept->look_at) return;
   const natives::Entity entity = kept->vehicle.entity;
   const std::vector<VehiclePart> now = Read(entity);
@@ -898,6 +917,10 @@ void KeepLook(Kept* kept) {
     kept->look_known = true;
     kept->look_at = -1;
     return;
+  }
+  if (std::any_of(changes.begin(), changes.end(), [](const PartChange& one) { return one.slot == kLayerSlot && one.fit; })) {
+    kept->layer_rounds = kLayerRounds;
+    kept->layer_next = 0;
   }
   for (const PartChange& change : changes) {
     if (change.remove) Call(kRemovePart, Args().E(entity).U(change.remove));
@@ -1428,16 +1451,6 @@ uint64_t IdOf(const natives::Entity& entity) {
   return 0;
 }
 
-bool SetTag(uint64_t id, uint64_t tag) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  for (Kept& kept : g_fleet) {
-    if (kept.vehicle.id != id || kept.leave) continue;
-    kept.vehicle.tag = tag;
-    return true;
-  }
-  return false;
-}
-
 int LogTheTrace() {
   std::lock_guard<std::mutex> lock(g_mutex);
   int last = -10;
@@ -1499,6 +1512,38 @@ bool SetLook(uint64_t id, const std::vector<VehiclePart>& look) {
     return true;
   }
   return false;
+}
+
+void FitLayersAgain() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const ULONGLONG now = GetTickCount64();
+  for (Kept& kept : g_fleet) {
+    if (kept.layer_rounds <= 0 || now < kept.layer_next || kept.look_at >= 0 || !kept.vehicle.there || kept.leave || kept.vehicle.wrecked) continue;
+    --kept.layer_rounds;
+    kept.layer_next = now + kLayerEveryMs;
+    const uint32_t layer = LayerOf(kept.want_look);
+    if (!layer) continue;
+    Call(kRemovePart, Args().E(kept.vehicle.entity).U(layer));
+    kept.layer_at = g_frame + kLookCheckFrames;
+    log::Line("vehicles: vehicle %llu: its second livery layer goes on again", static_cast<unsigned long long>(kept.vehicle.id));
+  }
+}
+
+void AskLayersAgain() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (!LayerOf(kept.want_look)) continue;
+    kept.layer_rounds = std::max(kept.layer_rounds, 1);
+    kept.layer_next = 0;
+  }
+}
+
+bool LooksToCome() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const ULONGLONG now = GetTickCount64();
+  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) {
+    return kept.vehicle.there && !kept.leave && !kept.vehicle.wrecked && ((kept.layer_rounds > 0 && now >= kept.layer_next) || kept.layer_at >= 0 || kept.look_at >= 0);
+  });
 }
 
 bool SetSwitches(uint64_t id, const VehicleSwitches& switches) {

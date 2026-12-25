@@ -1226,9 +1226,9 @@ bool DirectorUi::PlaceAt(const CameraView& view, float aspect, float u, float v,
     float from[3], under[3], floor[3];
     LineToFoot(hit, direction, from, under);
     if (host_->Ground(from, under, floor)) {
-      out[0] = back[0];
+      out[0] = from[0];
       out[1] = floor[1];
-      out[2] = back[2];
+      out[2] = from[2];
     } else {
       for (int i = 0; i < 3; ++i) out[i] = hit[i];
     }
@@ -2081,6 +2081,7 @@ void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspec
 // What an export's card says while its first view settles (the game's light and its finest meshes come late; a frozen
 // moment keeps its light, and only the meshes come).
 constexpr char kSettlingText[] = "Waiting for the view to settle...";
+constexpr char kLoadingText[] = "Waiting for the game to load this place...";
 
 // While a video is written the editor waits behind a panel that says how far it is: the camera is
 // the exporter's, frame after frame.
@@ -2095,7 +2096,7 @@ void DirectorUi::DrawVideoProgress() {
   const int fps = std::max(1, video.fps > 0 ? video.fps : doc_->film().fps);
   std::string count = std::string("Getting ready...");
   if (video.settling) {
-    count = kSettlingText;
+    count = video.loading ? kLoadingText : kSettlingText;
   } else if (video.frames > 0) {
     count = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames) + ", " +
             Format("%.1f s", static_cast<double>(video.frames) / fps) + " of video";
@@ -2111,7 +2112,7 @@ void DirectorUi::DrawStillProgress() {
   const StillNow still = host_->StillState();
   still_busy_ = still.busy ? still_busy_ + ImGui::GetIO().DeltaTime : 0;
   if (still_busy_ < 0.4f) return;   // most of one frame are done by then
-  std::string count = still.settling ? std::string(kSettlingText) : std::string("Reading the picture...");
+  std::string count = still.settling ? std::string(still.loading ? kLoadingText : kSettlingText) : std::string("Reading the picture...");
   float share = 0;
   if (!still.settling && still.steps > 1) {
     const int done = std::min(still.done, still.steps);
@@ -3679,6 +3680,8 @@ void DirectorUi::DrawStatus() {
   const TravelNow travel = host_->TravelState();
   if (travel.going) {
     hint = "Moving camera to " + travel.to + " \xE2\x80\x94 waiting for ground to stream in\xE2\x80\xA6";
+  } else if (host_->GameStandsFor() > 3.0) {
+    hint = "The game is busy loading or in its own menu. The picture goes on when it does.";
   } else if (phone_take_.active()) {
     hint = "Recording phone take. WASD walks, right mouse steers, Space finishes and opens export.";
   } else if (phone_take_.armed()) {

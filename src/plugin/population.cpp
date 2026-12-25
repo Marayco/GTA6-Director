@@ -246,6 +246,9 @@ State Get() {
   return state;
 }
 
+std::atomic<bool> g_sweep_soon{false};
+void SweepSoon() { g_sweep_soon.store(true); }
+
 void Step(double now_seconds) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.
   if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
@@ -255,7 +258,7 @@ void Step(double now_seconds) {
   if (!g_held.load() && !g_parked.load()) return;
   g_stepped.store(GetTickCount64());
   if (g_held.load()) game::PopulationThisFrame(0.0f, 0.0f);
-  if (now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
+  if (!g_sweep_soon.exchange(false) && now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
   g_next = now_seconds + kEverySeconds;
   Sweep(now_seconds);
 }

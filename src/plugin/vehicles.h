@@ -98,6 +98,14 @@ bool LookOf(uint64_t id, std::vector<VehiclePart>* look);
 // Fits the parts of `look` on it, as the game's mod shop does: what is in a slot off, the part on, checked some
 // frames later and tried again where it did not take. Nothing for the look it was last asked for.
 bool SetLook(uint64_t id, const std::vector<VehiclePart>& look);
+// On the script thread, each tick the place is loaded: a second livery layer lately put on is taken off and put on again, some
+// times. The first in a run of the game goes on before its picture is in memory: the game says it is on and never draws it, and
+// a two-tone sedan, tan with a black top, was all black (seen 2026-12-24). Nothing the game says tells the two apart.
+void FitLayersAgain();
+// ... and once more now, before a video's pictures.
+void AskLayersAgain();
+// One that is there is still to be fitted, or fitted again.
+bool LooksToCome();
 // Its switches (headlights, doors, cabin light, siren, roof; core/vehicle_switches.h): told to the game on the next
 // tick, what changed only; open doors are opened again now and then, as the game lets them swing. Nothing for the
 // switches it has already been told. A wreck is not switched.
@@ -172,8 +180,6 @@ float DriveSpeed(uint64_t id);
 uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift);
 // The director's vehicle this entity is; 0 for none.
 uint64_t IdOf(const natives::Entity& entity);
-// Another asker's from now on (a recording's vehicle becomes the film's item).
-bool SetTag(uint64_t id, uint64_t tag);
 // How a drive goes, for the commands' state.
 struct Driven {
   bool on = false;

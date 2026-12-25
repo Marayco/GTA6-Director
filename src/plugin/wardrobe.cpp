@@ -1001,7 +1001,7 @@ bool BeginWear(Job& job, double now) {
       attempt.key.hi = key.hi;
     }
     attempt.key.hi = AllLods(attempt.key.hi);
-    if (!job.ask.catalog && g_never_loaded.count(std::make_pair(attempt.key.lo, attempt.key.hi))) {
+    if (!job.ask.catalog && !job.ask.afresh && g_never_loaded.count(std::make_pair(attempt.key.lo, attempt.key.hi))) {
       attempt.mode = 1;
       ++job.remembered;
     }
@@ -1101,7 +1101,7 @@ bool Kits(Job& job, double now) {
         continue;
       }
       const auto failed = g_kit_failed.find(std::make_pair(item, gender));
-      if (failed != g_kit_failed.end() && now - failed->second.when < kKitRetry) {
+      if (!job.ask.afresh && failed != g_kit_failed.end() && now - failed->second.when < kKitRetry) {
         job.kit_note = failed->second.why;
         attempt.mode = 0;
         attempt.refused = attempt.no_kit = true;
