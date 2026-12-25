@@ -17,8 +17,6 @@
 namespace gta6d::ui {
 namespace {
 
-constexpr float kDrawnMetres = 2.0f;   // how long a light's cone is drawn at the most
-
 bool Followable(const Item& item) { return item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle; }
 
 }  // namespace
@@ -155,55 +153,6 @@ void DirectorUi::DrawLightShape(const Item& item) {
       ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
       ImGui::Dummy(ImVec2(row_width_, 0));
     }
-  }
-}
-
-// The cone or the sheet of the light the page shows, in the picture.
-void DirectorUi::DrawLightCone(ImDrawList* list, const CameraView& view, float aspect, const Item& item, const LightAim& aim) {
-  if (item.light_shape == LightShape::Point) return;
-  const StudioLight light = StudioLightOf(item, aim, doc_->scene_time());
-  const float up[3] = {light.across[1] * light.forward[2] - light.across[2] * light.forward[1],
-                       light.across[2] * light.forward[0] - light.across[0] * light.forward[2],
-                       light.across[0] * light.forward[1] - light.across[1] * light.forward[0]};
-  const auto place = [&](float along, float x, float y, ImVec2* out) {
-    float world[3];
-    for (int i = 0; i < 3; ++i) world[i] = light.position[i] + light.forward[i] * along + light.across[i] * x + up[i] * y;
-    float u = 0, v = 0;
-    if (!PictureOf(view, aspect, world, &u, &v) || std::fabs(u) > 8.0f || std::fabs(v) > 8.0f) return false;
-    *out = ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h);
-    return true;
-  };
-  const ImU32 line = WithAlpha(color::Accent(), OwnLightOn(item, doc_->playhead()) ? 200 : 100);
-  const auto stroke = [&](const ImVec2& a, const ImVec2& b) {
-    list->AddLine(a, b, IM_COL32(0, 0, 0, 14), px(6.0f));
-    list->AddLine(a, b, IM_COL32(0, 0, 0, 24), px(3.5f));
-    list->AddLine(a, b, line, 1.25f * s_);
-  };
-  const float length = std::min(kDrawnMetres, light.reach);
-  ImVec2 from, to;
-  if (light.soft) {
-    ImVec2 corner[4];
-    const float w = light.width * 0.5f, h = light.height * 0.5f;
-    if (place(0, -w, -h, &corner[0]) && place(0, w, -h, &corner[1]) && place(0, w, h, &corner[2]) && place(0, -w, h, &corner[3])) {
-      for (int i = 0; i < 4; ++i) stroke(corner[i], corner[(i + 1) % 4]);
-    }
-    if (place(0, 0, 0, &from) && place(length * 0.5f, 0, 0, &to)) stroke(from, to);
-    return;
-  }
-  // As far along as its circle stays at the length: a wide cone is drawn short.
-  const float half = std::min(light.outer * 0.5f, 1.4f);
-  const float along = length * std::cos(half), radius = length * std::sin(half);
-  constexpr int kPoints = 28;
-  ImVec2 before;
-  bool had = false;
-  for (int i = 0; i <= kPoints; ++i) {
-    const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(kPoints);
-    ImVec2 now;
-    const bool has = place(along, radius * std::cos(angle), radius * std::sin(angle), &now);
-    if (has && had) stroke(before, now);
-    if (has && i < kPoints && i % (kPoints / 4) == 0 && place(0, 0, 0, &from)) stroke(from, now);
-    before = now;
-    had = has;
   }
 }
 

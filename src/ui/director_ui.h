@@ -1965,7 +1965,6 @@ class DirectorUi {
   void DrawLightPage();
   // light_shape_ui.cpp: what the editor has beyond the photo mode's rows: whom a light goes with, where it points, and more.
   void DrawLightShape(const Item& item);
-  void DrawLightCone(ImDrawList* list, const CameraView& view, float aspect, const Item& item, const LightAim& aim);
   PlanSource LightPlans() const;
   LightAim LightAimOf(const Item& light) const;      // at the moment the film's people are at
   SubjectAt GoesWithAt(const Item& light) const;     // where the one it goes with is then

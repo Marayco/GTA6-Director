@@ -758,26 +758,40 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     *out = ImVec2(monitor_.x + pu * monitor_.w, monitor_.y + pv * monitor_.h);
     return true;
   };
-  // Every light of the film's own has a marker; the one the page shows is lit.
+  // Every light of the film's own has a small round marker; the one the page shows is a lamp with its beam (light_lamp_ui.cpp).
   const int shown_id = ShownLight();
   const Item* under = nullptr;
   ImVec2 under_at;
-  float best = px(16);
+  float best = 1.0f;   // of the reach of the light under the pointer
   for (const Item& item : doc_->shot().items) {
     if (!Own(item) || item.light_camera) continue;
     ImVec2 centre;
     const LightAim aim = LightAimOf(item);
-    if (item.id == shown_id) DrawLightCone(list, view, aspect, item, aim);
-    if (!at(aim.position, &centre)) continue;
     const bool on = OwnLightOn(item, doc_->playhead());
     const bool chosen = item.id == shown_id;
-    const float r = chosen ? px(11) : px(8);
-    MarkDot(list, centre, r, IM_COL32(0, 0, 0, 120));
-    RoundMark(list, centre, r, chosen ? MarkState::Picked : MarkState::Quiet);
-    DrawIcon(list, Icon::Light, centre, chosen ? px(13) : px(10), on ? LightTint(LightColourAt(item, doc_->time())) : color::kTextDim);
+    const uint32_t colour = LightColourAt(item, doc_->time());
+    float r = px(8), reach = px(16);
+    if (chosen) {
+      // The lamp is taken hold of anywhere: as far from its middle as its plates go.
+      const LampPicture lamp = LampInPicture(view, aspect, item, aim, doc_->scene_time());
+      DrawLamp(list, lamp, ImVec2(monitor_.x, monitor_.y), ImVec2(monitor_.w, monitor_.h), colour, on, s_);
+      if (!at(aim.position, &centre)) continue;
+      for (const LampPlate& plate : lamp.plates) {
+        for (size_t i = 0; i + 1 < plate.uv.size(); i += 2) {
+          r = std::max(r, std::hypot(monitor_.x + plate.uv[i] * monitor_.w - centre.x, monitor_.y + plate.uv[i + 1] * monitor_.h - centre.y));
+        }
+      }
+      r = std::min(r, px(70));
+      reach = std::max(reach, r);
+    } else {
+      if (!at(aim.position, &centre)) continue;
+      MarkDot(list, centre, r, IM_COL32(0, 0, 0, 120));
+      RoundMark(list, centre, r, MarkState::Quiet);
+      DrawLightIcon(list, item.light_preset, item.light_shape, centre, px(10), on ? LightTint(colour) : color::kTextDim);
+    }
     boxes_["light-marker:" + std::to_string(item.id)] = Rect{centre.x - r, centre.y - r, r * 2.0f, r * 2.0f};
     const float dx = centre.x - io.MousePos.x, dy = centre.y - io.MousePos.y;
-    const float d = std::sqrt(dx * dx + dy * dy);
+    const float d = std::sqrt(dx * dx + dy * dy) / reach;
     if (hovered && !flying && light_drag_ == 0 && d < best) {
       best = d;
       under = &item;
