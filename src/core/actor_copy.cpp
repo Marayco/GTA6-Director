@@ -178,7 +178,7 @@ std::vector<int> PasteActors(Document* doc, const CopiedActors& copied, const Wa
     Item copy = CopyOfActor(actor, offset);
     ToFrameRate(&copy, copied.fps, fps);
     copy.name = name(doc->shot(), copy);
-    made.push_back(doc->AddCopy(std::move(copy), label, gesture));
+    made.push_back(doc->AddCopy(std::move(copy), label, gesture, false));
   }
   // Those pasted with it by their new ids; an item of the shot it was copied in as long as it is that one still: another
   // film has other items under the same ids.

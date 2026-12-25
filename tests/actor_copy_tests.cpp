@@ -166,6 +166,13 @@ void TestACopyIsAddedInOneStep() {
   // Another copy has an id of its own.
   const int again = doc.AddCopy(copy, "Duplicate actor");
   CHECK(again != id && again != 0);
+  // One that is not to be picked leaves the camera in use, the second of the film, the one it was.
+  const int second = doc.AddItem(ItemKind::Camera, "Camera 2");
+  CHECK(doc.selected_id() == second);
+  const int quiet = doc.AddCopy(copy, "Duplicate actor", "duplicate-actors", false);
+  CHECK(quiet != 0 && quiet != second && doc.selected_id() == second);
+  const Item* seen = ViewCamera(doc.shot(), doc.selected_id());
+  CHECK(seen && seen->id == second);
 }
 
 std::string NameOf(const Shot& shot, const Item&) { return FreeActorName(shot); }
@@ -187,8 +194,10 @@ void TestActorsArePastedWithWhatTheyDoTogether() {
   CHECK(both.size() == 2);
   const CopiedActors copied = CopyActorsOut(doc.shot(), both, doc.film().fps);
   const int length = doc.shot().length;
+  doc.Select(3);   // the camera
   const std::vector<int> made = PasteActors(&doc, copied, {5.0f, 0.0f, 0.0f}, NameOf, "Paste actors", "paste");
   doc.EndGesture();
+  CHECK(doc.selected_id() == 3);   // still the one in use
   CHECK(made.size() == 2 && doc.shot().length == length && doc.UndoLabel() == "Paste actors");
   for (const Item& item : doc.shot().items) {
     if (made.size() == 2 && item.id == made[0]) CHECK(item.aim_target == made[1] && Near(item.position[0], 15.0f));   // the copy, not the original

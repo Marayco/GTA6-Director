@@ -552,9 +552,10 @@ class Document {
   // item that is to be placed in the same step as it is added is added so).
   int AddItem(ItemKind kind, std::string name, std::string_view gesture = {}, bool select = true);
   // Adds `item` as it is but for an id of its own and a tape colour no other item of the shot has,
-  // before the world entry, and picks it: one undo step called `label` (an actor duplicated, core/
-  // actor_copy.h). Returns its id.
-  int AddCopy(Item item, std::string_view label, std::string_view gesture = {});
+  // before the world entry, and picks it: one undo step called `label`. Returns its id. Without `select`
+  // the selection stays where it was: an actor duplicated or pasted (core/actor_copy.h) leaves the camera
+  // in use the one it was.
+  int AddCopy(Item item, std::string_view label, std::string_view gesture = {}, bool select = true);
   bool RemoveSelected();
   // Keys a camera at the playhead with what it sees: a new key, or the key there seen anew.
   bool KeyCamera(int item_id, const CameraView& view, std::string_view gesture = {});

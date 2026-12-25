@@ -279,7 +279,7 @@ void DirectorUi::DuplicateActors() {
     if (FloorUnder(copy.position, &floor)) copy.position[1] = floor;   // beside him, on the floor there
     // A copy of a C Actor is one too, in the same clothes (its lists come with it): named as one.
     copy.name = copy.custom ? FreeCustomActorName(doc_->shot()) : FreeActorName(doc_->shot());
-    made.push_back(doc_->AddCopy(copy, label, "duplicate-actors"));
+    made.push_back(doc_->AddCopy(copy, label, "duplicate-actors", false));
   }
   doc_->EndGesture();
   ShowMadeActors(made);

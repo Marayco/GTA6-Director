@@ -575,7 +575,7 @@ int Document::AddItem(ItemKind kind, std::string name, std::string_view gesture,
   return id;
 }
 
-int Document::AddCopy(Item item, std::string_view label, std::string_view gesture) {
+int Document::AddCopy(Item item, std::string_view label, std::string_view gesture, bool select) {
   BeginEdit(label, gesture);
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
   item.id = next_id_++;
@@ -585,7 +585,7 @@ int Document::AddCopy(Item item, std::string_view label, std::string_view gestur
   if (item.kind == ItemKind::World) where = current.items.end();
   const int id = item.id;
   current.items.insert(where, std::move(item));
-  state_.selected = id;
+  if (select) state_.selected = id;
   return id;
 }
 
