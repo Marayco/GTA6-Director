@@ -9150,6 +9150,16 @@ void WaitForTheCityToGo() {
   g_city_asked.store(false);
 }
 
+// Before what an export reads its look from: the LUT of a film opened since the last tick is not even asked for yet.
+// Not on the script thread, without the locks.
+void WaitForTheLut() {
+  {
+    FilmLock lock(g_mutex);
+    if (g_doc) film_lut::Want(g_doc->file_path(), g_doc->film().look.lut);
+  }
+  for (int i = 0; i < 150 && film_lut::Get().reading && !ExportStopped(); ++i) film_lut::WaitFor(0.1);
+}
+
 // Before an export's first picture: the light of the view settled, its people in full detail, and what was just made
 // drawn whole. Not on the script thread, without the locks.
 void SettleBeforeExport() {
@@ -9809,7 +9819,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
-  else film_lut::WaitFor(15);   // of a film just opened
+  else WaitForTheLut();
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep, spare;
@@ -10740,7 +10750,7 @@ void WriteVideo(const VideoGoes& into, ExportSettings settings) {
         ForcePose(pose, fov);
       }
     }
-    film_lut::WaitFor(15);
+    WaitForTheLut();
     SettleBeforeExport();
     cancelled = g_video_cancel.load();
     if (!cancelled && !fly::Get().flying) error = "the free camera was left";
