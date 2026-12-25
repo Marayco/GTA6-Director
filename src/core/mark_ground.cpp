@@ -15,6 +15,7 @@ constexpr float kEase = 0.06f;
 constexpr float kOver = 0.6f;         // looked for from this far over it, as an actor's feet are (core/cast.h kFloorReach)
 constexpr float kUnder = 60.0f;
 constexpr float kSteep = 0.7f;        // steeper it is a wall, a step or a table
+constexpr float kOff = 0.35f;         // so far over the ground it does not stand on it
 constexpr float kFoot = 0.1f;         // what stands is no farther than this from the ground beside it
 constexpr float kStep = 0.04f;        // it rises to one side as it falls to the other, or it is a step, and a mark lies flat
 
@@ -121,7 +122,13 @@ GroundThere MarkGround::Under(int key, const float place[3], float heading, floa
   const float turned = one.known ? heading - one.heading : 0, s = std::sin(turned), c = std::cos(turned);
   const float slope[2] = {(c * one.slope[0] + s * one.slope[1]) * holds, (c * one.slope[1] - s * one.slope[0]) * holds};
   const float ease = 1.0f - std::exp(-passed_ / kEase);
-  one.shown_over += (one.over - one.shown_over) * ease;
+  float over = one.over;
+  if (one.over < -kOff) {
+    over += one.place[1] - place[1];
+    one.shown_over -= place[1] - one.last;
+  }
+  one.last = place[1];
+  one.shown_over += (over - one.shown_over) * ease;
   for (int i = 0; i < 2; ++i) {
     one.shown_slope[i] += (slope[i] - one.shown_slope[i]) * ease;
     one.shown_bend[i] += (one.bend[i] * holds * std::max(0.0f, 2 * c * c - 1) - one.shown_bend[i]) * ease;

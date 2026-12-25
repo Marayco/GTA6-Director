@@ -4,7 +4,8 @@
 // number. The answers come frames after they were asked for, and what is marked goes on meanwhile: a height kept by the
 // place it was asked for was never known for anything that moved, and a mark jumped between the ground and the thing's own
 // height. So what is kept is how far the ground is from the thing's own height, which goes along with it, and what is
-// drawn eases over to a new answer.
+// drawn eases over to a new answer. Under one that is off the ground, falling or in the air, the ground stays where it was
+// found.
 
 #include <functional>
 #include <map>
@@ -40,6 +41,7 @@ class MarkGround {
     float over = 0, slope[2] = {0, 0}, bend[2] = {0, 0};                     // the last answer
     float shown_over = 0, shown_slope[2] = {0, 0}, shown_bend[2] = {0, 0};   // what is drawn
     float place[3] = {0, 0, 0}, heading = 0;                                 // where it was asked for
+    float last = 0;                                  // the thing's own height in the last picture
     double told = -1e9, used = 0;                    // seconds
   };
   void Solve(One* one);

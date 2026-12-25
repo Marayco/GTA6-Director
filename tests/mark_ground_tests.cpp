@@ -118,6 +118,26 @@ void TestOneThatGoesKeepsItsGround() {
   CHECK(level.cast < 160);    // in ten seconds: not one a frame for each
 }
 
+void TestOneThatFallsLeavesItsMarkOnTheGround() {
+  // Off a roof of 6 m, and up from the ground in a jump: once the ground is known, the mark stays on it.
+  MarkGround ground;
+  Level level;
+  level.height = [](float x, float) { return x < 0 ? 6.0f : 0.0f; };
+  Watch(&ground, &level, 1, std::vector<float>{-0.5f, 6, 0}.data(), 0.5f, 60);
+  float below = 0, above = 0, rest = 0;
+  for (int i = 0; i < 120; ++i) {
+    ++level.frame;
+    ground.Next(level.frame / 60.0);
+    const float t = i / 60.0f, place[3] = {0.6f + t, std::max(0.0f, 6 - 4.9f * t * t), 0};
+    const float height = ground.Under(1, place, 0, 0.5f, 0.5f, level.Ask()).height;
+    below = std::min(below, height);
+    if (t > 0.8f) above = std::max(above, height);
+    rest = height;
+  }
+  CHECK(below > -0.05f && std::fabs(rest) < 0.01f);
+  CHECK(above < 0.15f);   // he is 2.9 m up then
+}
+
 void TestManyMarksAskForFewLines() {
   MarkGround ground;
   Level level;
@@ -148,6 +168,7 @@ int main() {
   gta6d::TestASlopeAStepAndNothing();
   gta6d::TestWhatStandsInItsOwnWay();
   gta6d::TestOneThatGoesKeepsItsGround();
+  gta6d::TestOneThatFallsLeavesItsMarkOnTheGround();
   gta6d::TestManyMarksAskForFewLines();
   return test::Finish("mark_ground_tests");
 }
