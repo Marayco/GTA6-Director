@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/model_key.h"
+#include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 
@@ -181,15 +182,8 @@ void Facing(const Vec3& rotation, bool degrees, float out[3]) {
 
 // Whether `bytes` from `address` can be read: committed, readable, no guard page.
 bool Readable(uint64_t address, size_t bytes) {
-  if (address < 0x10000 || address + bytes < address) return false;
-  for (uint64_t page = address & ~0xFFFull; page < address + bytes; page += 0x1000) {
-    MEMORY_BASIC_INFORMATION info{};
-    if (!VirtualQuery(reinterpret_cast<const void*>(page), &info, sizeof(info)) || info.State != MEM_COMMIT ||
-        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(info.Protect & 0xEE)) {
-      return false;
-    }
-  }
-  return true;
+  // (Not by VirtualQuery: it goes over the whole region, milliseconds in the game's heaps.)
+  return address >= 0x10000 && kinhook::memory::IsReadableAddress(address, bytes);
 }
 
 }  // namespace

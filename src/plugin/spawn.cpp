@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/made_ask.h"
+#include "kinhook/core/memory.hpp"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -64,19 +65,18 @@ std::vector<Pending> g_late;
 std::atomic<bool> g_leaving{false};
 uint32_t g_numbers = 0;
 
-bool Readable(uint64_t address, size_t size) {
-  if (address < 0x10000 || address + size < address) return false;
-  MEMORY_BASIC_INFORMATION info;
-  for (uint64_t page = address & ~0xFFFull; page < address + size; page += 0x1000) {
-    if (!VirtualQuery(reinterpret_cast<void*>(page), &info, sizeof(info)) || info.State != MEM_COMMIT ||
-        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(info.Protect & 0xEE)) {
-      return false;
-    }
-  }
-  return true;
+// Never by VirtualQuery here: it goes over the whole of a region to say how long it is, and the game's heaps are gigabytes
+// long. Watching three peds being made took 34 ms of every tick with it, which halved the frame rate and with it how fast
+// they came.
+bool Readable(uint64_t address, size_t size) { return address >= 0x10000 && kinhook::memory::IsReadableAddress(address, size); }
+uint64_t Read64(uint64_t address) {
+  uint64_t value = 0;
+  return address >= 0x10000 && kinhook::memory::ReadSafe(address, &value, sizeof(value)) ? value : 0;
 }
-uint64_t Read64(uint64_t address) { return Readable(address, 8) ? *reinterpret_cast<uint64_t*>(address) : 0; }
-uint32_t Read32(uint64_t address) { return Readable(address, 4) ? *reinterpret_cast<uint32_t*>(address) : 0; }
+uint32_t Read32(uint64_t address) {
+  uint32_t value = 0;
+  return address >= 0x10000 && kinhook::memory::ReadSafe(address, &value, sizeof(value)) ? value : 0;
+}
 
 // The game's block for this thread, through one of the thread's TLS slots.
 uint64_t BlockAt(int slot) { return Read64(__readgsqword(0x58) + static_cast<uint64_t>(slot) * 8); }
@@ -115,25 +115,69 @@ uint64_t CurrentProgram() {
   return 0;
 }
 
+constexpr uint64_t kTypeRecord = 136;   // bytes of a task type's record; its hash is at +0x10
+
+// The first of `count` type records from `records` with this hash; -1 for none, or where they cannot be read.
+int64_t FindType(uint64_t records, uint32_t count, uint64_t type) {
+  __try {
+    for (uint32_t t = 0; t < count; ++t) {
+      if (*reinterpret_cast<const volatile uint64_t*>(records + t * kTypeRecord + 0x10) == type) return t;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return -1;
+}
+
+// One range of a program's task types.
+struct TypeRange {
+  uint64_t records = 0;
+  uint32_t base = 0, end = 0;
+  bool operator==(const TypeRange& other) const { return records == other.records && base == other.base && end == other.end; }
+};
+bool RangeAt(uint64_t table, uint32_t i, TypeRange* out) {
+  uint8_t entry[24];
+  if (table < 0x10000 || !kinhook::memory::ReadSafe(table + i * 24ull, entry, sizeof(entry))) return false;
+  uint64_t owner = 0;
+  std::memcpy(&owner, entry, 8);
+  std::memcpy(&out->base, entry + 0x10, 4);
+  std::memcpy(&out->end, entry + 0x14, 4);
+  out->records = owner ? Read64(owner + 0x30) : 0;
+  return true;
+}
+
+// Where a program's type was found last. Tens of thousands of records are gone over for one; found once, that one is
+// looked at again, and all of them only when it is not there any more. On the script thread only.
+struct KnownType {
+  uint64_t program = 0, type = 0;
+  uint32_t range = 0, token = 0;
+  TypeRange at;
+};
+std::vector<KnownType> g_known_types;
+
 // The number of the task type with this hash in the program's own ranges of types.
 uint32_t TokenFor(uint64_t program, uint64_t type) {
   const uint64_t table = Read64(program + 0x148);
   const uint32_t count = Read32(program + 0x144);
-  for (uint32_t i = 0; i < count && i < 64; ++i) {
-    const uint64_t entry = table + i * 24ull;
-    if (!Readable(entry, 24)) break;
-    const uint64_t records = Read64(Read64(entry) + 0x30);
-    const uint32_t base = Read32(entry + 0x10);
-    const uint32_t end = Read32(entry + 0x14);
-    if (!records || end <= base || end - base > 200000) continue;
-    for (uint32_t first = base; first < end; first += 1024) {
-      const uint32_t n = std::min<uint32_t>(1024, end - first);
-      const uint64_t block = records + static_cast<uint64_t>(first - base) * 136;
-      if (!Readable(block, static_cast<size_t>(n) * 136)) break;
-      for (uint32_t t = 0; t < n; ++t) {
-        if (*reinterpret_cast<uint64_t*>(block + static_cast<uint64_t>(t) * 136 + 0x10) == type) return first + t;
-      }
+  const auto known = std::find_if(g_known_types.begin(), g_known_types.end(),
+                                  [&](const KnownType& one) { return one.program == program && one.type == type; });
+  if (known != g_known_types.end()) {
+    TypeRange now;
+    if (known->range < count && RangeAt(table, known->range, &now) && now == known->at &&
+        Read64(now.records + (known->token - now.base) * kTypeRecord + 0x10) == type) {
+      return known->token;
     }
+    g_known_types.erase(known);
+  }
+  for (uint32_t i = 0; i < count && i < 64; ++i) {
+    TypeRange range;
+    if (!RangeAt(table, i, &range)) break;
+    if (!range.records || range.end <= range.base || range.end - range.base > 200000) continue;
+    const int64_t found = FindType(range.records, range.end - range.base, type);
+    if (found < 0) continue;
+    const uint32_t token = range.base + static_cast<uint32_t>(found);
+    if (g_known_types.size() >= 32) g_known_types.erase(g_known_types.begin());
+    g_known_types.push_back({program, type, i, token, range});
+    return token;
   }
   return 0;
 }
@@ -324,8 +368,8 @@ void StepOne(Pending& pending) {
   }
   ++pending.ticket.frames;
   const uint64_t at = Resolve(pending.handle);
-  if (at && Readable(at, 0x40)) {
-    const uint64_t* q = reinterpret_cast<const uint64_t*>(at);
+  uint64_t q[8] = {};
+  if (at >= 0x10000 && kinhook::memory::ReadSafe(at, q, sizeof(q))) {
     const uint32_t state = static_cast<uint32_t>((q[2] >> 16) & 0xFF);
     if (state >= 5 && !pending.makes) {
       Guarded2(game_image::Get().base + kUnpinRva, pending.holder, nullptr);

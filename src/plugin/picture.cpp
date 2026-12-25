@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
@@ -24,12 +25,7 @@ constexpr int kLoadPlace = 2;
 constexpr uintptr_t kFadeInRva = 0x1D87EB0;
 
 bool Readable(uintptr_t address, size_t size) {
-  MEMORY_BASIC_INFORMATION info;
-  if (!VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) || info.State != MEM_COMMIT ||
-      (info.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
-    return false;
-  }
-  return address + size <= reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+  return kinhook::memory::IsReadableAddress(address, size);
 }
 
 uintptr_t Base() {
