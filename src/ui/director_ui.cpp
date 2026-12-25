@@ -618,7 +618,7 @@ void DirectorUi::BuildActions() {
   });
   add("light-on", "Key the light on at the playhead", "Light", ImGuiKey_None, 0, false, [this] { KeyShownLight(true); });
   add("light-off", "Key the light off at the playhead", "Light", ImGuiKey_None, 0, false, [this] { KeyShownLight(false); });
-  add("remove-light", "Remove this light", "Light", ImGuiKey_None, 0, false, [this] {
+  add("remove-light", "Remove or delete this light", "Light", ImGuiKey_None, 0, false, [this] {
     const int shown = ShownLight();
     if (shown == 0) {
       Notify("There is no light to remove.");

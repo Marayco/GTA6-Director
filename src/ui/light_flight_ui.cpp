@@ -30,10 +30,12 @@ void DirectorUi::LightActions(const std::function<void(const char*, const char*,
       else StartPickingLight();
     });
   }
-  add("lighting", "Lighting: preset, intensity, beam angle, size, range, hue, saturation", "Light", [this] {
+  const auto page = [this] {
     page_ = Page::Light;
     panels_.right = true;
-  });
+  };
+  add("lighting", "Lighting: preset, intensity, beam angle, size, range, hue, saturation", "Light", page);
+  add("lighting-more", "Lighting: visibility, rotate, inner and outer beam angle", "Light", page);
   add("light-camera", "Move the light, or the camera", "Light", [this] { SwitchLightOrCamera(); });
   add("light-snap", "Snap the light to the camera", "Light", [this] { SnapLightToCamera(); });
   add("light-restore", "Restore default: the light as its preset begins", "Light", [this] { RestoreLight(); });

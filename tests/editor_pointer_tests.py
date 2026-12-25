@@ -1625,7 +1625,8 @@ def test_a_light_flown() -> None:
     search = lambda words: run(f"ctrl on; key k; key k up; ctrl off; wait; type {words}; wait; enter; enter up; wait; wait", "lighting-stage")
     check("snap to camera", search("snap to camera").get("undo") == "Snap light to camera")
     check("ring light", [light.get("preset") for light in lights(search("ring light"))] == ["stage", "ring"])
-    for words in ("lighting", "beam angle", "intensity", "saturation"):
+    check("delete light", lights(search("delete light")) == [])
+    for words in ("lighting", "beam angle", "intensity", "saturation", "visibility", "rotate", "inner beam angle", "outer beam angle"):
         found = run(f"run page-camera; wait; ctrl on; key k; key k up; ctrl off; wait; type {words}; wait; enter; enter up; wait; wait", "lighting-stage")
         check(words, named(found, "light:preset")[2] > 0)
 
