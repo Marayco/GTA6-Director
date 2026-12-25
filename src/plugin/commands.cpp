@@ -3019,6 +3019,145 @@ std::string PropCommand(const Tokens& t) {
   return protocol::Error(usage);
 }
 
+json::Value OverlayKindsList() {
+  using json::Value;
+  Value kinds = Value::Array();
+  for (int k = 0; k < kOverlayKinds; ++k) {
+    const OverlayKindInfo& info = OverlayInfo(static_cast<OverlayKind>(k));
+    Value kind = Value::Object();
+    kind.Set("kind", Value::String(info.id));
+    kind.Set("called", Value::String(info.label));
+    Value looks = Value::Array();
+    for (const ReadyOverlay& ready : ReadyOverlays(info.kind)) {
+      Value look = Value::Object();
+      look.Set("look", Value::String(ready.id));
+      look.Set("called", Value::String(ready.label));
+      look.Set("seconds", Value::Number(ready.seconds));
+      looks.Push(std::move(look));
+    }
+    kind.Set("looks", std::move(looks));
+    Value values = Value::Object();
+    for (int v = 0; v < info.values; ++v) {
+      Value ends = Value::Array();
+      for (const float end : {info.value[v].low, info.value[v].high}) ends.Push(Value::Number(end));
+      values.Set(info.value[v].id, std::move(ends));
+    }
+    kind.Set("values", std::move(values));
+    kinds.Push(std::move(kind));
+  }
+  return kinds;
+}
+
+// One value of an overlay from a command's words. False when it has none of that name, or it is not to be that.
+bool SetOverlayPart(Overlay* overlay, const std::string& name, const std::string& text) {
+  if (name == "blend") return OverlayBlendFromId(text.c_str(), overlay->look.blend);
+  if (name == "mirror" || name == "upside-down" || name == "to-end") {
+    if (text != "on" && text != "off") return false;
+    (name == "mirror" ? overlay->mirror_x : name == "upside-down" ? overlay->mirror_y : overlay->to_end) = text == "on";
+    return true;
+  }
+  const OverlayKindInfo& info = OverlayInfo(overlay->look.kind);
+  if (name == "colour" || name == "colour2") {
+    const int which = name == "colour2";
+    std::vector<uint8_t> rgb;
+    if (!info.colour_label[which] || !protocol::ParseHexBytes(text, &rgb) || rgb.size() != 3) return false;
+    for (int i = 0; i < 3; ++i) overlay->look.colour[which][i] = static_cast<float>(rgb[i]) / 255.0f;
+    return true;
+  }
+  float number = 0;
+  if (!ParseNumber(text, &number) || !std::isfinite(number)) return false;
+  const int whole = static_cast<int>(std::clamp(number, -1e6f, 1e6f));
+  const int end = overlay->first + overlay->length;
+  if (name == "amount") overlay->amount = std::clamp(number, 0.0f, 100.0f);
+  else if (name == "speed") overlay->look.speed = number;
+  else if (name == "variation") overlay->variation = std::clamp(whole, 0, 65535);
+  else if (name == "first") MoveOverlay(overlay, std::max(0, whole));
+  else if (name == "frames") SetOverlaySpan(overlay, overlay->first, overlay->first + std::max(1, whole));
+  else if (name == "start") SetOverlaySpan(overlay, std::clamp(whole, 0, end - 1), end);
+  else if (name == "fade-in") SetOverlayFades(overlay, std::max(0, whole), overlay->fade_out);
+  else if (name == "fade-out") SetOverlayFades(overlay, overlay->fade_in, std::max(0, whole));
+  else {
+    const auto* value = std::find_if(info.value, info.value + info.values, [&](const OverlayValue& one) { return name == one.id; });
+    if (value == info.value + info.values) return false;
+    overlay->look.value[value - info.value] = number;
+  }
+  ClampOverlayLook(overlay->look);
+  return true;
+}
+
+// overlay: the film's overlays (core/overlays.h) with what each is set to | kinds | add <kind or ready-made look> [<first
+// frame> [<frames>]] | set <item> <value> <number, on|off, blend or RRGGBB> | key <item> <frame> <amount> | unkey <item>
+// <frame> | shuffle <item> | remove <item>.
+std::string OverlayCommand(const Tokens& t) {
+  const std::string usage =
+      "usage: overlay | overlay kinds | overlay add <kind or look> [<first frame> [<frames>]] | overlay set <item> "
+      "amount|speed|first|start|frames|to-end|fade-in|fade-out|blend|mirror|upside-down|variation|colour|colour2|<a value of its kind> <value> | "
+      "overlay key <item> <frame> <amount> | overlay unkey <item> <frame> | overlay shuffle <item> | overlay remove <item>";
+  const std::string verb = t.size() > 1 ? t[1] : std::string("list");
+  std::string error;
+  uint64_t item = 0, frame = 0, frames = 0;
+  if (verb == "kinds" && t.size() == 2) return Reply().Bool("ok", true).Raw("kinds", json::WriteLine(OverlayKindsList())).Done();
+  if (verb == "add") {
+    if (t.size() < 3 || t.size() > 5 || (t.size() > 3 && (!protocol::ParseU64(t[3], &frame) || frame > 100000000)) ||
+        (t.size() > 4 && (!protocol::ParseU64(t[4], &frames) || frames > 100000000))) {
+      return protocol::Error(usage);
+    }
+    for (int k = 0; k < kOverlayKinds; ++k) {
+      const OverlayKind kind = static_cast<OverlayKind>(k);
+      for (const ReadyOverlay& ready : ReadyOverlays(kind)) {
+        if (t[2] != ready.id && t[2] != OverlayInfo(kind).id) continue;
+        const int made = director::AddOverlay(ready, t.size() > 3 ? static_cast<int>(frame) : -1, static_cast<int>(frames), &error);
+        return made ? Reply().Bool("ok", true).U64("item", static_cast<uint64_t>(made)).Done() : protocol::Error(error);
+      }
+    }
+    return protocol::Error("no overlay \"" + t[2] + "\": overlay kinds");
+  }
+  if (verb != "list" && (t.size() < 3 || !protocol::ParseU64(t[2], &item))) return protocol::Error(usage);
+  const int id = static_cast<int>(item);
+  director::FilmOverlays now = director::Overlays();
+  const auto one = std::find_if(now.overlays.begin(), now.overlays.end(), [&](const Overlay& overlay) { return overlay.id == id; });
+  if (verb != "list" && one == now.overlays.end()) return protocol::Error("the scene has no overlay " + t[2]);
+  bool done = true;
+  if (verb == "set" && t.size() == 5) {
+    if (!SetOverlayPart(&*one, t[3], t[4])) return protocol::Error("overlay " + t[2] + " has no " + t[3] + " that can be " + t[4]);
+    done = director::PutOverlay("Overlay", *one, &error);
+  } else if (verb == "key" && t.size() == 5) {
+    float amount = 0;
+    if (!protocol::ParseU64(t[3], &frame) || frame > 100000000 || !ParseNumber(t[4], &amount) || !std::isfinite(amount)) return protocol::Error(usage);
+    SetLookKey(&one->amount_keys, static_cast<int>(frame), std::clamp(amount, 0.0f, 100.0f));
+    done = director::PutOverlay("Key overlay", *one, &error);
+  } else if (verb == "unkey" && t.size() == 4 && protocol::ParseU64(t[3], &frame) && frame <= 100000000) {
+    if (!RemoveLookKey(&one->amount_keys, static_cast<int>(frame))) return protocol::Error("no key at that frame");
+    done = director::PutOverlay("Remove overlay key", *one, &error);
+  } else if (verb == "shuffle" && t.size() == 3) {
+    one->variation = NextVariation(one->variation);
+    done = director::PutOverlay("Shuffle overlay", *one, &error);
+  } else if (verb == "remove" && t.size() == 3) {
+    done = director::RemoveOverlay(id, &error);
+  } else if (verb != "list" || t.size() > 2) {
+    return protocol::Error(usage);
+  }
+  if (!done) return protocol::Error(error);
+  if (verb != "list") now = director::Overlays();
+  json::Value all = json::Value::Array();
+  for (const Overlay& overlay : now.overlays) {
+    json::Value row = OverlayToJson(overlay);
+    row.Set("called", json::Value::String(OverlayTitle(overlay)));
+    row.Set("shows", json::Value::Number(OverlayStrengthAt(overlay, now.frame)));
+    json::Value keys = json::Value::Array();
+    for (const LookKey& key : overlay.amount_keys) {
+      json::Value pair = json::Value::Array();
+      pair.Push(json::Value::Number(key.frame));
+      pair.Push(json::Value::Number(key.value));
+      keys.Push(std::move(pair));
+    }
+    if (!keys.items().empty()) row.Set("amount_keys", std::move(keys));
+    all.Push(std::move(row));
+  }
+  return Reply().Bool("ok", true).Raw("frame", Number(static_cast<float>(now.frame))).U64("drawn", static_cast<uint64_t>(now.drawn))
+      .Str("problem", now.problem).Raw("overlays", json::WriteLine(all)).Done();
+}
+
 // frame burst <name> <pictures> <x> <y> <width> <height>: that part of so many of the game's pictures one after another, each
 // with its present, clock and tick (frame_burst.h), in the "shots" folder as <name>.burst.
 // frame stats | frame save <name> [editor]: the next frame the game presents, measured, or as a PNG
@@ -4511,6 +4650,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "pad") return PadCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "prop") return PropCommand(t);
+  if (name == "overlay") return OverlayCommand(t);
   if (name == "hud") {   // the game's own interface in the picture (plugin/interface_layer.h)
     if (t.size() == 2 && (t[1] == "hide" || t[1] == "show")) interface_layer::HideInView(t[1] == "hide");
     else if (t.size() != 1) return protocol::Error("usage: hud | hud hide | hud show");
