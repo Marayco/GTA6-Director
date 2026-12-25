@@ -13,8 +13,9 @@ namespace gta6d::ui {
 namespace {
 
 constexpr double kLetGo = 0.3;     // seconds: one the pointer let go of is in the picture where it was put by then
-constexpr float kArrived = 0.02f;  // metres
+constexpr float kArrived = 0.02f, kTurnedThere = 0.01f;   // metres, radians
 constexpr double kSizesAnew = 0.5; // seconds: a vehicle's size is known once the game told it
+constexpr float kRadians = 3.14159265f / 180.0f;
 
 ImVec2 Min(const Rect& r) { return ImVec2(r.x, r.y); }
 ImVec2 Max(const Rect& r) { return ImVec2(r.right(), r.bottom()); }
@@ -45,22 +46,68 @@ DirectorUi::PictureStand DirectorUi::StandInPicture(const Item& item) {
   }
   if (!stands.taken) return mark;
   stands.faces = true;
-  // One the pointer has is under it at once; let go, it stays there until the picture shows it there too.
-  const double now = ImGui::GetTime();
   const bool turns = turning_ || following_;
-  const bool dragged = (dragging_ || following_) && drag_moved_ && !(item.perch != 0 && turns) &&
-                       std::any_of(drag_from_.begin(), drag_from_.end(), [&](const DragFrom& from) { return from.id == item.id; });
-  const auto had = in_hand_.find(item.id);
-  if (item.id == carrying_ || dragged) {
-    in_hand_[item.id] = now;
-  } else if (had == in_hand_.end()) {
-    return stands;
-  } else if (now - had->second > kLetGo || now < had->second || item.perch != 0 ||
-             std::hypot(stands.place[0] - mark.place[0], stands.place[2] - mark.place[2]) < kArrived) {
-    in_hand_.erase(had);
-    return stands;
+  const bool taken = (dragging_ || following_) && !(item.perch != 0 && turns) &&
+                     std::any_of(drag_from_.begin(), drag_from_.end(), [&](const DragFrom& from) { return from.id == item.id; });
+  const bool held = item.id == carrying_ || (taken && drag_moved_);
+  if (!held && item.perch != 0) in_hand_.erase(item.id);
+  const bool on_mark = InHand(item, held, stands, mark) && (OnItsMark(item) || item.perch != 0);
+  if (taken && !held) HaveInHand(item);   // the pointer's first step comes later in this frame
+  return on_mark ? mark : stands;
+}
+
+DirectorUi::PictureStand DirectorUi::ThingInPicture(const Item& item, bool held) {
+  PictureStand mark;
+  mark.there = mark.faces = true;
+  std::copy(item.position, item.position + 3, mark.place);
+  std::copy(item.tilt, item.tilt + 2, mark.tilt);
+  mark.heading = item.heading * kRadians;
+  PictureStand stands = mark;
+  if (const SeenStand* seen = seen_film_.Find(item.id)) {
+    std::copy(seen->place, seen->place + 3, stands.place);
+    std::copy(seen->tilt, seen->tilt + 2, stands.tilt);
+    stands.heading = seen->heading;
+    stands.taken = true;
   }
-  return OnItsMark(item) || item.perch != 0 ? mark : stands;
+  return InHand(item, held, stands, mark) ? mark : stands;
+}
+
+// One the pointer has is under it at once; let go, it stays there until the picture shows it there too.
+bool DirectorUi::InHand(const Item& item, bool held, const PictureStand& stands, const PictureStand& mark) {
+  if (held) {
+    HaveInHand(item);
+    return true;
+  }
+  const double now = ImGui::GetTime();
+  const auto had = in_hand_.find(item.id);
+  if (had == in_hand_.end()) return false;
+  const bool arrived = std::hypot(stands.place[0] - mark.place[0], stands.place[2] - mark.place[2]) < kArrived &&
+                       (!mark.faces || std::fabs(std::remainder(stands.heading - mark.heading, 360 * kRadians)) < kTurnedThere);
+  if (!arrived && now >= had->second.at && now - had->second.at <= kLetGo) return true;
+  in_hand_.erase(had);
+  return false;
+}
+
+void DirectorUi::HaveInHand(const Item& item) {
+  Held& hand = in_hand_[item.id];
+  hand.at = ImGui::GetTime();
+  std::copy(item.position, item.position + 3, hand.from);
+}
+
+// What the pointer moved after its mark was laid in this frame: the mark goes with it at once.
+void DirectorUi::CarryMarks() {
+  const double now = ImGui::GetTime();
+  for (const Item& item : doc_->shot().items) {
+    const auto held = in_hand_.find(item.id);
+    if (held == in_hand_.end() || held->second.at != now) continue;
+    const float* from = held->second.from;
+    for (GroundMark& mark : marks_.marks) {
+      if (mark.item != item.id) continue;
+      // One somewhere else than its mark in the film (a vehicle on its drive) is not what is moved.
+      if (item.kind != ItemKind::Prop && std::hypot(mark.middle[0] - from[0], mark.middle[2] - from[2]) > kArrived) continue;
+      for (int i = 0; i < 3; ++i) mark.middle[i] += item.position[i] - from[i];
+    }
+  }
 }
 
 GroundThere DirectorUi::LayOnGround(int key, GroundMark* mark, bool own) {
@@ -98,7 +145,6 @@ const DirectorUi::VehicleGround& DirectorUi::GroundsOfVehicles() {
     shown.push_back(&item);
     vehicle_ground_.sizes[item.id] = VehicleSizeOf(item.kit);
   }
-  constexpr float kRadians = 3.14159265f / 180.0f;
   for (size_t i = 0; i < shown.size(); ++i) {
     for (size_t j = i + 1; j < shown.size(); ++j) {
       const Item &a = *shown[i], &b = *shown[j];
@@ -135,6 +181,7 @@ void DirectorUi::DrawMarks(ImDrawList* list) {
     const ImU32 accent = color::Accent();
     marks_.accent = (accent >> IM_COL32_R_SHIFT & 255u) << 16 | (accent >> IM_COL32_G_SHIFT & 255u) << 8 | (accent >> IM_COL32_B_SHIFT & 255u);
     marks_.point = s_;
+    CarryMarks();
     for (GroundMark& mark : marks_.marks) {
       if (mark.item == mark_under_ && mark.state == MarkState::Quiet) mark.state = MarkState::Hovered;
     }

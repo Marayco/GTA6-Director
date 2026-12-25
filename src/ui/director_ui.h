@@ -1319,6 +1319,7 @@ class DirectorUi {
   // ("star"), an actor's row of the outliner and the head of his track ("outliner:4", "track:4", by
   // his item's id). For the lab's checks, which click them.
   const std::map<std::string, Rect>& boxes() const { return boxes_; }
+  const MarksFrame& marks() const { return marks_; }   // of the last frame
 
  private:
   struct Action {
@@ -1464,8 +1465,15 @@ class DirectorUi {
     bool there = false, taken = false, faces = false;
     float place[3] = {0, 0, 0};
     float heading = 0;
+    float tilt[2] = {0, 0};   // a prop's, degrees
   };
   PictureStand StandInPicture(const Item& item);
+  // The same for a vehicle on its mark and for a prop. `held`: the pointer has it.
+  PictureStand ThingInPicture(const Item& item, bool held);
+  // Whether the pointer has the thing, or let go of it where the picture does not show it yet: it is drawn at its `mark` in
+  // the film then, not where it `stands` in the picture.
+  bool InHand(const Item& item, bool held, const PictureStand& stands, const PictureStand& mark);
+  void HaveInHand(const Item& item);
   // Lays a mark on the ground under it, as far as that is known; `key`: the thing's (MarkGround).
   // `own`: a line down through it meets the thing itself (MarkGround::Under).
   GroundThere LayOnGround(int key, GroundMark* mark, bool own = false);
@@ -1484,6 +1492,7 @@ class DirectorUi {
   void BeginMarks(ImDrawList* list);
   GroundMark* LayMark(int item, GroundMark mark, MarkState state);
   void DrawMarks(ImDrawList* list);
+  void CarryMarks();
   void PutMarkMesh(ImDrawList* list, ImVec2 from);   // mark_mesh_
   // What does not stand on the ground: the same line around a point of the picture, and a dot with the same shade.
   void RoundMark(ImDrawList* list, ImVec2 at, float radius, MarkState state, bool red = false);
@@ -1829,7 +1838,11 @@ class DirectorUi {
   uint64_t drive_revision_ = 0;        // the film's revision when the tool last wrote it
   float drive_height_ = 30.0f;         // a flight's new points are this far over the ground
   SeenFilm seen_film_;
-  std::map<int, double> in_hand_;      // the actors the pointer has or just let go of, and when it had them last
+  struct Held {
+    double at = 0;                     // when the pointer had it last
+    float from[3] = {0, 0, 0};         // where the film had it then as its mark was laid
+  };
+  std::map<int, Held> in_hand_;        // what the pointer has or just let go of
   MarkGround mark_ground_;
   MarksFrame marks_;
   MarkMesh mark_mesh_;
@@ -2089,7 +2102,8 @@ class DirectorUi {
   bool PropField(const char* id, const char* name, ImU32 colour, float* value, float step, const char* format, ImVec2 min,
                  float width, const char* tip, bool* done);
   // Marks the ground a prop covers, and how high the lit one hangs over it.
-  void MarkProp(ImDrawList* list, const CameraView& view, const Item& item, const float corners[8][3], bool lit);
+  void MarkProp(ImDrawList* list, const CameraView& view, int item, const PictureStand& stand, const float corners[8][3],
+                bool lit);
   // The marks of the props, the one carried, and the drags that move and turn them. True when it took the click. `blocked`:
   // the pointer is somebody else's; they are only drawn.
   bool PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying,

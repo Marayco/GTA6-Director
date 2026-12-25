@@ -1233,8 +1233,9 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
   const auto pose_of = [&](const Item& item, float place[3], float* radians, bool* held, float slope[2]) {
     const bool in_hand = item.id == placing_vehicle_ || item.id == vehicle_dragged_ || (vehicle_following_ && item.id == vehicle_follow_id_);
     const double time = in_hand ? doc_->scene_time() : seen_film_.time;
-    for (int i = 0; i < 3; ++i) place[i] = item.position[i];
-    *radians = Radians(item.heading);
+    const PictureStand mark = ThingInPicture(item, in_hand);
+    for (int i = 0; i < 3; ++i) place[i] = mark.place[i];
+    *radians = mark.heading;
     *held = false;
     if (!tracks || item.drives.empty()) return false;
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);

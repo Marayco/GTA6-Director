@@ -4678,6 +4678,60 @@ def test_many_scenes_and_a_small_window() -> None:
     check("the wheel scrolls", "scene:Test drive" in start.get("boxes", {}) and "scene:Test drive" not in wheel.get("boxes", {}))
 
 
+def test_the_marks_in_a_late_picture() -> None:
+    # The picture is three frames older than the film: each mark is where its thing is in the picture, not where it is now.
+    def late(script: str, state: str = "marks-late") -> dict:
+        return lab(script, state).get("late", {})
+
+    def most(kept: dict, name: str, what: str, first: int = 0, last: int | None = None) -> float:
+        values = kept.get(name, {}).get(what, [])[first:last]
+        return max(values) if values and min(values) >= 0 else 99.0
+
+    everybody = ["M1 Abrams", "Parked", "Walker", "Driver", "Rider", "Stander", "Table"]
+    going = ["M1 Abrams", "Walker", "Driver", "Rider"]
+    waits, told = "; wait" * 7, "wait; wait; wait; "   # told: the picture is of a frame the editor knows of
+    for name, script, state in [
+            ("while the film plays", told + "run play" + waits * 2, "marks-late"),
+            ("when it is paused and goes on", told + "run play" + waits + "; run play" + waits + "; run play" + waits, "marks-late"),
+            ("at a jump on the timeline", told + "run play" + waits + "; seek 480" + waits + "; seek 90" + waits, "marks-late"),
+            ("in slow motion", told + "run play" + waits * 2, "marks-late-slow"),
+            ("with nothing of the film told yet", "wait", "marks-late")]:
+        kept = late(script, state)
+        for one in everybody:
+            check(f"{name} {one}'s mark is where the picture has it", most(kept, one, "off") < 0.02)
+            check(f"{name} {one}'s mark is turned as it is there", most(kept, one, "turned") < 0.02)
+        if "play" in script:
+            for one in going:
+                check(f"{name} {one} has gone on since the picture", most(kept, one, "went") > 0.1)
+
+    # What the pointer has is under it at once, lies there when it is let go of, and an undo takes the mark back with the thing.
+    start = lab("wait; wait", "marks-late").get("boxes", {})
+
+    def last_of(kind: str) -> tuple[float, float]:
+        """The middle of the vehicle or prop put there last."""
+        numbers = [int(key[len(kind):]) for key in start if key.startswith(kind) and key[len(kind):].isdigit()]
+        check(f"there is a {kind[:-1]} in the picture", bool(numbers))
+        x, y, w, h = start[f"{kind}{max(numbers)}"] if numbers else (0, 0, 0, 0)
+        return x + w / 2, y + h / 2
+
+    table = last_of("prop:")
+    for one, (px, py) in {"Table": table, "Parked": last_of("vehicle:"), "Stander": (720, 420)}.items():
+        drag = f"wait; wait; move {px:.0f},{py:.0f}; wait; down; move {px + 30:.0f},{py:.0f}; move {px + 60:.0f},{py + 4:.0f}; move {px + 90:.0f},{py + 8:.0f}; up"
+        kept = late(drag + waits + "; run undo" + waits)
+        after = 1 + 7 + 3   # the frames from the undo on: its own, the waits' and the three at the end
+        check(f"{one} was dragged and put back", most(kept, one, "went", -after) > 0.3)
+        check(f"{one}'s mark is with the pointer that drags it, and stays where it is let go", most(kept, one, "hand", 0, -after) < 0.02)
+        check(f"and goes back with {one} in the picture", most(kept, one, "off", -after) < 0.02)
+    # One just added has nothing in the picture yet: where the film has it.
+    for what, script in [("a copy", f"wait; wait; move {table[0]:.0f},{table[1]:.0f}; wait; down; up; run duplicate-prop" + waits),
+                         ("a vehicle carried by the pointer", "wait; run place-vehicle; move 500,480; move 560,470; move 620,480; move 660,490")]:
+        kept = late(script)
+        added = [name for name in kept if name not in everybody]
+        check(f"{what} is added", len(added) == 1)
+        for one in added:
+            check(f"{what} is marked where it is put", most(kept, one, "hand") < 0.02)
+
+
 def main() -> int:
     if not os.path.exists(LAB):
         print("SKIP editor_pointer_tests: the UI lab is not built (gta6 build, or scripts/build.ps1 -Target ui)")
@@ -4702,7 +4756,7 @@ def main() -> int:
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
              test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
              test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
-             test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window]
+             test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

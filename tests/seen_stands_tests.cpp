@@ -60,6 +60,34 @@ void TestNothingIsBetweenTwoEndsOfAJump() {
   CHECK(films.Seen(21, &seen) && std::fabs(std::fabs(seen.Find(7)->heading) - kPi) < 1e-3f);
 }
 
+void TestVehiclesAndPropsAreKeptAsTheyWerePut() {
+  Shot shot;
+  Item car, prop, camera;
+  car.id = 3;
+  car.kind = ItemKind::Vehicle;
+  car.position[0] = 5;
+  car.heading = 90;
+  prop.id = 4;
+  prop.kind = ItemKind::Prop;
+  prop.position[2] = -2;
+  prop.tilt[1] = 30;
+  camera.id = 5;
+  camera.kind = ItemKind::Camera;
+  shot.items = {car, prop, camera};
+  SeenFilms films;
+  SeenFilm film, seen;
+  AddThings(shot, &film);
+  films.Push(20, film);
+  shot.items[1].position[2] = 8;   // an undo
+  shot.items[0].hidden = true;
+  film = SeenFilm();
+  AddThings(shot, &film);
+  films.Push(21, film);
+  CHECK(films.Seen(20, &seen) && seen.stands.size() == 2);
+  CHECK(seen.Find(4)->place[2] == -2 && seen.Find(4)->tilt[1] == 30 && std::fabs(seen.Find(3)->heading - kPi / 2) < 1e-5f);
+  CHECK(films.Seen(21, &seen) && seen.stands.size() == 1 && seen.Find(4)->place[2] == 8 && !seen.Find(5));
+}
+
 // A picture a few frames behind: how far, in points of a picture 1080 high, the mark is from what it marks.
 struct Apart {
   double most = 0, sum = 0;
@@ -160,6 +188,7 @@ void TestADriveAndAWalkInAPictureBehindThem() {
 int main() {
   gta6d::TestAFrameIsFoundAndOneLeftOutIsBetween();
   gta6d::TestNothingIsBetweenTwoEndsOfAJump();
+  gta6d::TestVehiclesAndPropsAreKeptAsTheyWerePut();
   gta6d::TestADriveAndAWalkInAPictureBehindThem();
   return test::Finish("seen_stands_tests");
 }

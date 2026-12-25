@@ -881,13 +881,14 @@ void DirectorUi::DrawPropPage() {
 
 // --- the picture ---------------------------------------------------------------------------------------
 
-void DirectorUi::MarkProp(ImDrawList* list, const CameraView& view, const Item& item, const float corners[8][3], bool lit) {
+void DirectorUi::MarkProp(ImDrawList* list, const CameraView& view, int item, const PictureStand& stand,
+                          const float corners[8][3], bool lit) {
   constexpr float kLong = 1.2f, kHangs = 0.15f;   // metres
   // The ground it covers in its own axes, however it is tipped, under its lowest corner.
-  const float h = item.heading * kPi / 180.0f, s = std::sin(h), c = std::cos(h);
+  const float h = stand.heading, s = std::sin(h), c = std::cos(h);
   float low[2] = {1e9f, 1e9f}, high[2] = {-1e9f, -1e9f}, foot = 1e9f;
   for (int i = 0; i < 8; ++i) {
-    const float x = corners[i][0] - item.position[0], z = corners[i][2] - item.position[2];
+    const float x = corners[i][0] - stand.place[0], z = corners[i][2] - stand.place[2];
     const float at[2] = {c * x - s * z, -s * x - c * z};
     for (int k = 0; k < 2; ++k) {
       low[k] = std::min(low[k], at[k]);
@@ -896,18 +897,18 @@ void DirectorUi::MarkProp(ImDrawList* list, const CameraView& view, const Item& 
     foot = std::min(foot, corners[i][1]);
   }
   const float x = (low[0] + high[0]) / 2, y = (low[1] + high[1]) / 2, wide = high[0] - low[0], deep = high[1] - low[1];
-  const float middle[3] = {item.position[0] + c * x - s * y, foot, item.position[2] - s * x - c * y};
-  GroundMark* mark = LayMark(item.id, BoxMark(middle, wide, deep, h), lit ? MarkState::Picked : MarkState::Quiet);
+  const float middle[3] = {stand.place[0] + c * x - s * y, foot, stand.place[2] - s * x - c * y};
+  GroundMark* mark = LayMark(item, BoxMark(middle, wide, deep, h), lit ? MarkState::Picked : MarkState::Quiet);
   mark->open = std::max(wide, deep) > kLong;
   mark->arrow = lit;
-  const GroundThere ground = LayOnGround(item.id, mark, true);
+  const GroundThere ground = LayOnGround(item, mark, true);
   if (!lit || !ground.known || ground.found) return;
   // In the air: a thin line down to where it is over the ground. Looked for from under it.
   constexpr float kUnderFoot = 0.65f;
   const float below[3] = {middle[0], foot - kUnderFoot, middle[2]};
   GroundMark spot = RingMark(below, std::clamp(std::min(wide, deep) * 0.3f, 0.06f, 0.3f), h);
   spot.arrow = false;
-  if (!LayOnGround(-item.id, &spot).found || foot - spot.middle[1] < kHangs) return;
+  if (!LayOnGround(-item, &spot).found || foot - spot.middle[1] < kHangs) return;
   LayMark(0, spot, MarkState::Hovered);
   float uv[4];
   if (!PictureSegment(view, monitor_.w / monitor_.h, middle, spot.middle, uv)) return;
@@ -945,9 +946,12 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     if (item.kind != ItemKind::Prop || item.hidden) continue;
     const PropBox box = BoxOfProp(item);
     float corners[8][3];
-    PropCorners(box, item.position, item.heading, item.tilt, corners);
+    // Where it is in the picture on the screen; one the pointer has, where that puts it.
+    const PictureStand stand = ThingInPicture(item, item.id == props_.placing || item.id == props_.dragged || item.id == props_.following);
+    const float degrees = stand.heading * 180.0f / kPi;
+    PropCorners(box, stand.place, degrees, stand.tilt, corners);
     const bool lit = item.id == shown || item.id == props_.placing || item.id == props_.dragged;
-    MarkProp(list, view, item, corners, lit);
+    MarkProp(list, view, item.id, stand, corners, lit);
     float middle[3] = {}, top[3] = {};
     for (int axis = 0; axis < 3; ++axis) {
       for (int i = 0; i < 4; ++i) {
@@ -964,7 +968,7 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     if (!hovered || flying || item.id == props_.placing || (!on_page && LongestSide(box) > kLarge)) continue;
     const float away = std::hypot(middle[0] - origin[0], middle[1] - origin[1], middle[2] - origin[2]);
     // Zero: the camera is inside it, and every click would take it.
-    const float along = PropHit(box, item.position, item.heading, item.tilt, origin, direction, std::max(0.03f, away * 0.008f));
+    const float along = PropHit(box, stand.place, degrees, stand.tilt, origin, direction, std::max(0.03f, away * 0.008f));
     if (along > 0 && along < under_along) {
       under = item.id;
       under_along = along;

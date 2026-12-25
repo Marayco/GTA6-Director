@@ -55,7 +55,8 @@
 // vehicle-drive-clash (a tank whose drive runs into a helicopter standing in its way, past an actor
 // on his mark), props (a table, two chairs and a street light in the scene, the Prop page on the table), props-missing
 // (and one the game does not know), marks (twenty actors, ten vehicles, two of them inside each other, and twenty props, large
-// and small, for the marks under them), prop-picker (the Props' picker open; `--script "wait; type street light"` searches),
+// and small, for the marks under them), marks-late and marks-late-slow (a tank on its drive, with people in and on it, somebody
+// who walks and things that stand, in a picture three frames older than the film: "late" says where each mark was), prop-picker (the Props' picker open; `--script "wait; type street light"` searches),
 // vehicle-gun (an M2 gun on its page: it has no drives), vehicle-placing (the M1 Abrams
 // chosen: with
 // `--script "wait; run place-vehicle; move x,y"` one is carried by the pointer), actor-cast (an actor
@@ -131,6 +132,7 @@
 #include "ui/director_ui.h"
 #include "ui/luts.h"
 #include "ui/record_badge.h"
+#include "late_picture.h"
 #include "overlay_preview.h"
 #include "sample_scenes.h"
 
@@ -2372,6 +2374,10 @@ class LabHost : public ui::Host {
     return fly;
   }
   CameraView view_;
+  // "marks-late": the picture is some frames older than the film.
+  lab::LatePicture late_;
+  bool FilmInPicture(SeenFilm* out) const override { return late_.Seen(out); }
+  bool StandsAt(int item, float out[3], float* heading) const override { return late_.Where(item, out, heading); }
 
  private:
   static constexpr size_t kCount = static_cast<size_t>(ui::Knob::Count);
@@ -3028,6 +3034,49 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     doc->EndGesture();
     doc->Select(selected);
     host->MarksChanged();
+  }
+  // "marks-late": "vehicle-drive" in a picture three frames late, with somebody who walks, one in the tank and one on its
+  // roof, one who stands, a car that stands and a table. "marks-late-slow": and the film slows down to half its speed.
+  if (state == "marks-late" || state == "marks-late-slow") {
+    ApplyState("vehicle-drive", doc, host, editor);
+    host->late_.frames = 3;
+    host->props_ = host->perches_ = true;
+    const float camera[3] = {-963.0f, 203.4f, 177.0f};
+    std::copy(camera, camera + 3, host->view_.position);
+    host->view_.yaw = host->view_.roll = 0;
+    host->view_.pitch = -0.24f;
+    const int selected = doc->selected_id();
+    int tank = 0;
+    for (const Item& item : doc->shot().items) tank = item.kind == ItemKind::Vehicle ? item.id : tank;
+    const auto put = [&](ItemKind kind, const char* name, const char* kit, float x, float z) {
+      const int id = doc->AddItem(kind, name, "lab-late", false);
+      Item* item = doc->EditItem(id, "Add", "lab-late");
+      item->kit = kit;
+      item->position[0] = x;
+      item->position[1] = 199.1f;
+      item->position[2] = z;
+      item->marked = kind == ItemKind::Actor;
+      if (kind == ItemKind::Actor) host->GiveSoldier(id, 0x1001 + host->late_.goers.size());
+      return id;
+    };
+    host->late_.goers[put(ItemKind::Actor, "Walker", "", -967.0f, 166.0f)] = {0, {-972.0f, 199.1f, 166.0f}, {0.024f, 0, -0.004f}};
+    host->late_.goers[put(ItemKind::Actor, "Driver", "", -961.0f, 160.0f)] = {tank, {-0.4f, 0.5f, 0.3f}, {}};
+    const int roof = put(ItemKind::Actor, "Rider", "", -961.0f, 160.0f);
+    doc->EditItem(roof, "Add", "lab-late")->perch = tank;
+    host->late_.goers[roof] = {tank, {0.2f, 2.3f, 0.6f}, {}};
+    put(ItemKind::Actor, "Stander", "", -963.5f, 168.0f);
+    put(ItemKind::Vehicle, "Parked", "Game/GlacierSP/Gameplay/Hardware/Vehicles/CustomazationAssets/TransportGround/Vehicle_Marauder_Enemy_SP_LightsOn",
+        -969.0f, 160.0f);
+    put(ItemKind::Prop, "Table", "prop_am_table_wood_01a", -961.0f, 169.0f);
+    if (state == "marks-late-slow") {
+      Shot* shot = doc->EditShot("Add", "lab-late");
+      SetSpeedKey(&shot->speed_keys, 200, 1.0f, KeyEase::Ease);
+      SetSpeedKey(&shot->speed_keys, 330, 0.5f, KeyEase::Ease);
+    }
+    doc->EndGesture();
+    doc->Select(selected);
+    host->MarksChanged();
+    if (host->late_.frames > 0) editor->ChooseVehicle(0, 4, 0);
   }
   if (state == "prop-picker") {
     host->still_.can = true;
@@ -3808,7 +3857,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        browser-shelf browser-poses\n"
-                 "        props props-missing prop-picker\n"
+                 "        props props-missing prop-picker marks marks-late marks-late-slow\n"
                  "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"
                  "        look-dof-opening browser-opening settings-opening\n"
                  "        camera-watch camera-follow camera-eyes camera-rig-own camera-rig-empty\n"
@@ -3937,6 +3986,12 @@ int wmain(int argc, wchar_t** argv) {
     input.connected = false;
     input.link = "Stand-in picture, not the game";
     host.Tick();
+    if (host.late_.frames > 0) {
+      // As in the game: its tick moves the film on and puts everything there.
+      input.own_clock = false;
+      document.Advance(io.DeltaTime);
+      host.late_.Keep(document, host.DriveTracksNow(document).get());
+    }
     // "recording-room", "recording-shown-room": and the room for the bodies' movement runs out.
     const bool room = options.state == "recording-room" || options.state == "recording-shown-room";
     const std::string note = room ? "Body movement: about 40 s left" : "";
@@ -3960,6 +4015,7 @@ int wmain(int argc, wchar_t** argv) {
         input.link = "Recording: " + input.recording_stop + " ends it";
       }
       editor.Frame(input);
+      host.late_.Hold(document, editor.marks());
     }
     if (host.TakeFly()) editor.ShowOnlyPicture(!editor.panels().clean);
     ImGui::Render();
@@ -4438,6 +4494,7 @@ int wmain(int argc, wchar_t** argv) {
                       flight.mouse, flag(flight.invert_mouse), flag(flight.gentle), flag(flight.pad.on),
                       flag(flight.pad.layout == PadLayout::Drone), flight.pad.dead_zone, flight.pad.response,
                       flight.pad.look_speed, flag(flight.pad.invert_look));
+          std::printf("\"late\":%s,", host.late_.Json(document).c_str());
           std::printf("\"drive_tool\":%d,\"drive_picked\":[%d,%d],%s,", editor.DriveToolItem(), picked_drive_item, picked_drive,
                       host.DriveNotesJson().c_str());
           std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"

@@ -2270,6 +2270,7 @@ void KeepStands() {
     }
     film.stands.push_back(one);
   }
+  AddThings(g_doc->shot(), &film);
   g_seen_films.Push(game_clock::FrameOfTick(), std::move(film));
 }
 

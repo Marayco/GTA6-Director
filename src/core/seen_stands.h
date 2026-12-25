@@ -14,12 +14,16 @@
 
 namespace gta6d {
 
+struct Shot;
+
+// An actor, a vehicle or a prop.
 struct SeenStand {
   int item = 0;
   bool marked = false;     // its ring belongs at `place`; else at its mark in the film
   float place[3] = {};     // at the feet, where its ring is drawn
   float heading = 0;       // radians
-  float body[3] = {};      // at the feet, where its figure is
+  float body[3] = {};      // at the feet, where an actor's figure is
+  float tilt[2] = {};      // degrees, a prop's (Item::tilt)
 };
 
 struct SeenFilm {
@@ -27,6 +31,8 @@ struct SeenFilm {
   std::vector<SeenStand> stands;
   const SeenStand* Find(int item) const;
 };
+// Adds the shot's vehicles and props where the film has them, a vehicle on its mark: they are put there in the same tick.
+void AddThings(const Shot& shot, SeenFilm* film);
 
 class SeenFilms {
  public:

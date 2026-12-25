@@ -1,7 +1,10 @@
 #include "core/seen_stands.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
+
+#include "core/film.h"
 
 namespace gta6d {
 namespace {
@@ -23,6 +26,20 @@ const SeenStand* SeenFilm::Find(int item) const {
     if (one.item == item) return &one;
   }
   return nullptr;
+}
+
+void AddThings(const Shot& shot, SeenFilm* film) {
+  for (const Item& item : shot.items) {
+    if ((item.kind != ItemKind::Vehicle && item.kind != ItemKind::Prop) || item.hidden) continue;
+    SeenStand one;
+    one.item = item.id;
+    one.marked = true;
+    std::copy(item.position, item.position + 3, one.place);
+    std::copy(item.position, item.position + 3, one.body);
+    one.heading = item.heading * static_cast<float>(kTurn / 360);
+    std::copy(item.tilt, item.tilt + 2, one.tilt);
+    film->stands.push_back(one);
+  }
 }
 
 void SeenFilms::Push(uint64_t frame, SeenFilm film) { kept_.Push(frame, std::make_shared<const SeenFilm>(std::move(film))); }
