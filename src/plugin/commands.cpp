@@ -3286,9 +3286,9 @@ std::string QueueCommand(const Tokens& t) {
 // still export [key=value ...] [path] | still state: a still of the game's picture (director.h
 // ExportStill; core/still_settings.h ApplyStillOption), and how the last one went.
 std::string LayerFiles(const std::vector<std::string>& files) {
-  json::Value out = json::Value::Array();
-  for (const std::string& file : files) out.Push(json::Value::String(file));
-  return json::Write(out);
+  std::string out = "[";   // on one line: an answer ends at its first line break
+  for (const std::string& file : files) out += (out.size() > 1 ? ",\"" : "\"") + protocol::Escape(file) + "\"";
+  return out + "]";
 }
 
 std::string StillCommand(const Tokens& t) {
