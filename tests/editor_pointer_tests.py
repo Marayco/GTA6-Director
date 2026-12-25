@@ -1525,6 +1525,9 @@ def test_lights_with_a_shape() -> None:
     check("a click makes it a spot that shines the way the camera looks", lights(spot)[0].get("shape") == 1 and spot.get("undo") == "Light shape"
           and abs(lights(spot)[0].get("turn", 9)) < 0.01 and abs(lights(spot)[0].get("tilt", 0) - 4.58) < 0.05 and named(spot, "light:Cone")[2] > 0)
 
+    same = lab(f"move {along(shape, 0.15)}; down; up; wait; wait", state="lights-city", size=size)
+    check("a click on the shape it has changes nothing", lights(same) == lights(plain) and same.get("undo") == plain.get("undo"))
+
     start = lab("wait", state="lights-spot", size=size)
     light = two(start)
     check("the lab's spot goes with the actor", light.get("shape") == 1 and light.get("follow", 0) > 0 and light.get("turns") is True)

@@ -71,7 +71,7 @@ void DirectorUi::DrawLightShape(const Item& item) {
     Rect well;
     const int chosen = ChoiceField("Shape", kShapes, 3, static_cast<float>(static_cast<int>(item.light_shape)), &well);
     boxes_["light:shape"] = well;
-    if (chosen >= 0) {
+    if (chosen >= 0 && chosen != static_cast<int>(item.light_shape)) {
       const LightAim now = LightAimOf(item);
       const SubjectAt with = GoesWithAt(item);
       const Item fresh;
