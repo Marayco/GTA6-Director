@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <fstream>
+#include <new>
 #include <set>
 #include <system_error>
 
@@ -17,7 +19,14 @@ constexpr char kSaving[] = ".saving";     // half of a file, while it is written
 constexpr uintmax_t kMostText = 256u * 1024 * 1024;   // of a film searched for names
 constexpr size_t kMostTexts = 4000;
 
-std::string Text(const fs::path& path) { return path.u8string(); }
+// Empty for a name that no text can hold: Windows takes any characters.
+std::string Text(const fs::path& path) {
+  try {
+    return path.u8string();
+  } catch (const std::system_error&) {
+    return {};
+  }
+}
 
 bool There(const fs::path& path) {
   std::error_code code;
@@ -91,10 +100,16 @@ bool ShareFile(const fs::path& from, const fs::path& to, std::string* error) {
   return false;
 }
 
-void BodyStore::SetWorkFolder(std::function<fs::path()> folder) {
+void BodyStore::SetWorkFolder(std::function<fs::path()> folder, std::function<fs::path()> other) {
   std::lock_guard<std::mutex> lock(mutex_);
   work_from_ = std::move(folder);
+  other_from_ = std::move(other);
   work_known_ = false;
+}
+
+void BodyStore::SetRoom(std::function<uint64_t()> room) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  room_ = std::move(room);
 }
 
 fs::path BodyStore::Work() {
@@ -136,7 +151,11 @@ void BodyStore::Run() {
     jobs_.pop_front();
     running_ = true;
     lock.unlock();
-    job();
+    try {
+      job();
+    } catch (const std::exception& error) {
+      Say(std::string("movement: ") + error.what());
+    }
     lock.lock();
     running_ = false;
     done_.notify_all();
@@ -203,9 +222,18 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
     }
   }
   const fs::path work = Work();
+  std::function<fs::path()> other_from;
+  std::function<uint64_t()> room;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    other_from = other_from_;
+    room = room_;
+  }
+  const fs::path other = other_from ? other_from() : fs::path();
   std::vector<fs::path> places;
   if (!film.empty()) places.push_back(BodyPathIn(MovementBeside(film), id));
   if (!work.empty()) places.push_back(BodyPathIn(work, id));
+  if (!other.empty()) places.push_back(BodyPathIn(other, id));
   if (!film.empty()) {
     // A film that was given another name still lies beside its movement.
     std::error_code code;
@@ -219,10 +247,16 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
   fs::path from;
   for (const fs::path& path : places) {
     if (!There(path)) continue;
-    std::string why;
-    if (ReadBodyFile(path, file.get(), &why)) {
-      from = path;
-      break;
+    std::string why = "there is not enough memory for it";
+    std::error_code code;
+    const uintmax_t size = fs::file_size(path, code);
+    try {
+      if ((code || !room || size <= room()) && ReadBodyFile(path, file.get(), &why)) {
+        from = path;
+        break;
+      }
+    } catch (const std::bad_alloc&) {
+      file->tracks = {};
     }
     error = "its file did not open: " + why;
     Say("movement: " + Text(path) + ": " + why);
@@ -258,7 +292,18 @@ void BodyStore::Want(const std::vector<std::string>& ids, const std::string& fil
       load.push_back(id);
     }
   }
-  for (const std::string& id : load) Do([this, id, film] { Load(id, film.empty() ? fs::path() : fs::u8path(film)); });
+  for (const std::string& id : load) {
+    Do([this, id, film] {
+      try {
+        Load(id, film.empty() ? fs::path() : fs::u8path(film));
+      } catch (const std::exception& error) {
+        // Nobody waits for it for ever.
+        std::lock_guard<std::mutex> lock(mutex_);
+        files_[id].state = State::Missing;
+        files_[id].why = std::string("its file did not open: ") + error.what();
+      }
+    });
+  }
 }
 
 std::shared_ptr<const BodyFile> BodyStore::Get(const std::string& id) const {

@@ -306,6 +306,51 @@ void TestTidyIsCareful() {
   CHECK(!fs::exists(work / "0123456789abcdef.g6move.saving") && fs::exists(work / "1123456789abcdef.g6move.saving"));
 }
 
+// The game could not write to Documents the last time: what it recorded then is in the other home folder.
+void TestTheOtherFolder() {
+  const fs::path work = Fresh("home") / "Movement", other = Fresh("other home") / "Movement";
+  std::string id, error;
+  CHECK(WriteBodyFile(other, *Made(1), &id, &error));
+  BodyStore store;
+  store.SetWorkFolder([&] { return work; }, [&] { return other; });
+  store.Want({id}, std::string());
+  store.WaitUntilDone();
+  CHECK(store.StateOf(id) == BodyStore::State::There && store.Get(id));
+  CHECK(fs::exists(BodyPathIn(work, id)) && fs::exists(BodyPathIn(other, id)));
+}
+
+// A folder whose name Windows takes and no text can hold, beside the film.
+void TestAStrangeName() {
+  const fs::path films = Fresh("strange"), work = films / "Movement";
+  fs::create_directories(films / L"a\xD800" L"b movement");
+  std::string id, error;
+  CHECK(WriteBodyFile(films / "Other movement", *Made(1), &id, &error));
+  Write(films / L"\xD800.g6move", "x");
+  BodyStore store;
+  store.SetWorkFolder([&] { return work; });
+  store.Want({id}, (films / "Film.gta6film").u8string());
+  store.Tidy({films}, 30);
+  store.WaitUntilDone();
+  CHECK(store.StateOf(id) == BodyStore::State::There);
+}
+
+void TestNoRoomInTheMemory() {
+  const fs::path work = Fresh("room");
+  std::string id, error, why;
+  CHECK(WriteBodyFile(work, *Made(1), &id, &error));
+  uint64_t room = fs::file_size(BodyPathIn(work, id)) - 1;
+  BodyStore store;
+  store.SetWorkFolder([&] { return work; });
+  store.SetRoom([&] { return room; });
+  store.Want({id}, std::string());
+  store.WaitUntilDone();
+  CHECK(store.StateOf(id, &why) == BodyStore::State::Missing && !store.Get(id) && why.find("memory") != std::string::npos);
+  room += 1;
+  store.Want({id}, std::string());
+  store.WaitUntilDone();
+  CHECK(store.StateOf(id) == BodyStore::State::There && store.Get(id));
+}
+
 // The movement folder has half of it: that never takes the place of the film's own.
 void TestAHalfCopy() {
   const fs::path home = Fresh("half"), work = home / "Movement";
@@ -340,6 +385,9 @@ int main() {
   TestNoFolderToWriteIn();
   TestTidy();
   TestTidyIsCareful();
+  TestTheOtherFolder();
+  TestAStrangeName();
+  TestNoRoomInTheMemory();
   TestAHalfCopy();
   std::error_code code;
   fs::remove_all(fs::temp_directory_path() / "gta6d-body-store", code);

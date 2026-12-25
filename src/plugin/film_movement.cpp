@@ -1,5 +1,7 @@
 #include "plugin/film_movement.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <mutex>
@@ -33,7 +35,11 @@ std::filesystem::path MovementIn(const std::string& home) {
 
 void Ready() {
   if (std::exchange(g_ready, true)) return;
-  Store().SetWorkFolder([] { return MovementIn(ui::HomeFolder()); });
+  Store().SetWorkFolder([] { return MovementIn(ui::HomeFolder()); }, [] { return MovementIn(ui::OtherHomeFolder()); });
+  Store().SetRoom([] {
+    MEMORYSTATUSEX memory{sizeof memory};
+    return GlobalMemoryStatusEx(&memory) ? memory.ullAvailPhys / 2 : ~0ull;
+  });
 }
 
 // Once, and after the store knows what the open film uses.

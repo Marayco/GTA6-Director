@@ -33,8 +33,11 @@ class BodyStore {
   BodyStore(const BodyStore&) = delete;
   BodyStore& operator=(const BodyStore&) = delete;
 
-  // Asked for on the store's thread, once, before anything is written or looked for there.
-  void SetWorkFolder(std::function<std::filesystem::path()> folder);
+  // Asked for on the store's thread, once, before anything is written or looked for there. `other` is a second movement
+  // folder that is only read: where the files went when the game could not write to the first.
+  void SetWorkFolder(std::function<std::filesystem::path()> folder, std::function<std::filesystem::path()> other = {});
+  // How many bytes a file may have to be read into the memory, asked on the store's thread before each.
+  void SetRoom(std::function<uint64_t()> room);
 
   // A new recording: in memory from now on, and written into the movement folder meanwhile. Its name for the film.
   std::string Keep(std::shared_ptr<const BodyFile> file);
@@ -87,6 +90,8 @@ class BodyStore {
   std::thread thread_;
   std::map<std::string, One> files_;
   std::function<std::filesystem::path()> work_from_;
+  std::function<std::filesystem::path()> other_from_;
+  std::function<uint64_t()> room_;
   std::filesystem::path work_;
   bool work_known_ = false;
 };
