@@ -55,26 +55,21 @@ float DirectorUi::DrawNoticeChip(ImDrawList* list, float y, float chip_height) {
 void DirectorUi::DrawNoticeSwitch() {
   const NoticeNow notice = host_->NoticeState();
   if (!notice.can) return;
-  const ImVec2 at = ImGui::GetCursorScreenPos();
-  const ImVec2 min(at.x, at.y + px(2));
-  const ImVec2 max(at.x + row_width_, at.y + px(30));
-  boxes_["notice:switch"] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
-  const char* label = notice.wish ? "Notices are answered: click to stop" : "Answer the game's notices";
-  const char* tip = notice.wish ? "A full-screen notice of the game's (its autosave) stops the game's scripts, and a film that "
-                                  "plays, until its key is pressed. The director presses it, with the editor up or not. Click to "
-                                  "leave notices alone: a chip over the picture then offers to answer each"
-                                : "A full-screen notice of the game's (its autosave) stops the game's scripts, and a film that "
-                                  "plays, until its key is pressed. Click and the director presses it, with the editor up or not";
-  if (TextButton("##notice-switch", label, min, max, tip)) {
+  bool wish = notice.wish;
+  const bool set = ToggleField("Close notices", &wish);
+  boxes_["notice:switch"] = field_box_;
+  if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
+    Tooltip("A full-screen notice of the game's (its autosave) stops the game, and a film that plays, until its key is "
+            "pressed. On: that is done for you. Off: a button over the picture offers it each time", {});
+  }
+  if (set) {
     Settings next = settings_;
-    next.answer_notices = !notice.wish;
+    next.answer_notices = wish;
     ChangeSettings(next);
     Notify(next.answer_notices ? "The game's notices are answered by the director."
                                : "The game's notices are left alone: answer one from the chip over the picture.",
            1);
   }
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
 }  // namespace gta6d::ui

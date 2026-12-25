@@ -711,7 +711,7 @@ def test_a_notice_of_the_games() -> None:
     reach = "move 1400,400; wheel -12; wait; wait"
     page = lab(reach, state="world-notice-answered")
     switch = rect(page, "notice:switch")
-    check("the World page has the notices' switch", within(switch, box(page, "properties_at")) and switch[2] - switch[0] > 150)
+    check("the World page has the notices' switch", within(switch, box(page, "properties_at")) and switch[2] - switch[0] > 24)
     off = lab(f"{reach}; move {(switch[0] + switch[2]) / 2:.0f},{(switch[1] + switch[3]) / 2:.0f}; down; up; wait; wait",
               state="world-notice-answered")
     check("a click on it switches answering off, and says so",
