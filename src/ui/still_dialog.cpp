@@ -68,11 +68,11 @@ constexpr Choice kStillLayers[] = {
 };
 static_assert(std::size(kStillLayers) == std::size(kLayers));
 constexpr Choice kDepthEnds[] = {
-    {10, "10 m", "White at 10 m and beyond: the finest steps, for a face or a room"},
-    {25, "25 m", "White at 25 m and beyond"},
-    {50, "50 m", "White at 50 m and beyond: a street"},
-    {200, "200 m", "White at 200 m and beyond"},
-    {1000, "1 km", "White at 1 km and beyond: a view over the city"},
+    {10, "10 m", "Black at the camera, white from 10 m on: the finest steps, for a face or a room"},
+    {25, "25 m", "Black at the camera, white from 25 m on"},
+    {50, "50 m", "Black at the camera, white from 50 m on: a street"},
+    {200, "200 m", "Black at the camera, white from 200 m on"},
+    {1000, "1 km", "Black at the camera, white from 1 km on: a view over the city"},
 };
 constexpr int kStillHeights[] = {720, 1080, 1440, 2160};
 // What this still cannot have (`overlays`: the film has some), left out of what the window says it will be: it stays chosen, and the still's own answer
@@ -183,8 +183,18 @@ std::vector<Choice> DirectorUi::LayerCells(const Choice (&all)[std::size(kLayers
 
 // The distance a depth has as white.
 void DirectorUi::DepthEndField(LayerChoice* layers) {
-  const int end = ChoiceField("Depth to", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers->far_metres);
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const int end = ChoiceField("Depth distance", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers->far_metres);
   if (end >= 0) layers->far_metres = kDepthEnds[end].value;
+  const ImVec2 below = ImGui::GetCursorScreenPos(), label(std::round(row_width_ * label_share_) - px(4), px(28));
+  ImGui::SetCursorScreenPos(at);
+  ImGui::InvisibleButton("##depth-distance", label);
+  boxes_["depth-distance"] = Rect{at.x, at.y, label.x, label.y};
+  if (ImGui::IsItemHovered()) {
+    Tooltip("Black at the camera, white from this far on. Choose a little more than the farthest thing you want to work with.", {});
+  }
+  ImGui::SetCursorScreenPos(below);
+  ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
 // Those ticked are items of the film they were ticked in: the same numbers in another film are other people.

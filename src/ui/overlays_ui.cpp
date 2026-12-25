@@ -340,8 +340,17 @@ bool DirectorUi::DrawOverlayPage() {
 
   // --- which one it is ---
   const ImVec2 at = ImGui::GetCursorScreenPos();
-  if (TextButton("##overlays", "All overlays", at, ImVec2(at.x + px(96), at.y + px(26)), "Back to the picture's values and the other overlays")) overlays_.shown = 0;
+  constexpr char kBack[] = "    Back to Look";   // the arrow is drawn before the words
+  const ImVec2 back_end(at.x + TextWidth(fonts_.body, kBack) + px(20), at.y + px(26));
+  if (TextButton("##overlays", kBack, at, back_end, "To the picture's values and the other overlays")) overlays_.shown = 0;
   NoteBox("overlay:back");
+  {
+    const float x = at.x + px(10), y = std::round((at.y + back_end.y) * 0.5f);
+    const ImU32 ink = ImGui::IsMouseHoveringRect(at, back_end) ? color::kText : color::kTextDim;
+    list->AddLine(ImVec2(x, y), ImVec2(x + px(9), y), ink, px(1.4f));
+    const ImVec2 head[] = {ImVec2(x + px(4), y - px(4)), ImVec2(x, y), ImVec2(x + px(4), y + px(4))};
+    list->AddPolyline(head, 3, ink, 0, px(1.4f));
+  }
   if (IconButton("##remove-overlay", Icon::Close, ImVec2(at.x + row_width_ - px(26), at.y), px(26), "Take it out of the film", ShortcutText(*FindAction("unkey")))) {
     RemoveShownOverlay();
     return true;
