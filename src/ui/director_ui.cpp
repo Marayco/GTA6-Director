@@ -2856,12 +2856,11 @@ void DirectorUi::DrawPicture() {
 
   // The marks go here, under all that is drawn over the picture from now on.
   BeginMarks(list);
-  struct Marks {
-    DirectorUi* ui;
-    ImDrawList* list;
-    ~Marks() { ui->DrawMarks(list); }
-  } const marks{this, list};
+  DrawOverPicture(list);
+  DrawMarks(list);
+}
 
+void DirectorUi::DrawOverPicture(ImDrawList* list) {
   if (!in_->ram_preview && in_->effects_pending && !panels_.clean) {
     const std::string label = seek_preview_ >= 0
         ? "Preview   " + FormatTimecode(in_->path_frames->samples[seek_preview_].frame, doc_->film().fps)

@@ -2319,6 +2319,7 @@ class DirectorUi {
 
   // director_ui.cpp
   void DrawPicture();
+  void DrawOverPicture(ImDrawList* list);
   void DrawTopBar();
   void DrawStatus();
   void DrawToasts();
