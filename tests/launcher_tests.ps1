@@ -28,7 +28,10 @@ using System.IO;
 public static class StandIn {
   public static int Main(string[] args) {
     string here = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-    byte[] said = File.ReadAllBytes(Path.Combine(here, "answers", args[0] + ".json"));
+    string first = Path.Combine(here, "answers", args[0] + ".first.json");   // said once, before the other
+    bool once = File.Exists(first);
+    byte[] said = File.ReadAllBytes(once ? first : Path.Combine(here, "answers", args[0] + ".json"));
+    if (once) File.Delete(first);
     using (Stream to = Console.OpenStandardOutput()) { to.Write(said, 0, said.Length); }
     return System.Text.Encoding.UTF8.GetString(said).StartsWith("{\"ok\":true") ? 0 : 1;
   }
@@ -37,11 +40,11 @@ public static class StandIn {
   [IO.File]::Copy($exe, (Join-Path $place 'program\tool\gta6d.exe'))
 
   function Answer([string]$verb, [string]$json) { [IO.File]::WriteAllText((Join-Path $answers "$verb.json"), "$json`n", (New-Object Text.UTF8Encoding $false)) }
-  # What `play` says, and how it ends.
-  function Play {
+  # What `play` (or another word) says, and how it ends. In the menu, Enter is pressed.
+  function Play([string]$verb = 'play') {
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $said = (& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') play 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+    try { $said = ('' | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') $verb 2>&1 | ForEach-Object { "$_" }) -join ' ' }
     finally { $ErrorActionPreference = $old }
     [pscustomobject]@{ code = $LASTEXITCODE; said = ($said -replace '\s+', ' ') }
   }
@@ -74,6 +77,21 @@ public static class StandIn {
   Answer 'status' '{"ok":true,"running":true,"supported":true,"build":"1.0","loaded":true,"pipe":true,"problem":"Another script mod holds it."}'
   $r = Play
   Check "in already, and it can do nothing: $($r.said)" ($r.code -ne 0 -and (Says $r 'Another script mod holds it.'))
+  Check "an error is said in words alone: $($r.said)" (-not (Says $r 'CategoryInfo'))
+
+  # The menu opened before the game: it waits for it, and then for its world.
+  Answer 'status.first' '{"ok":true,"running":false,"why":"The game is not running. Start the game."}'
+  Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":true,"build":"1.0","loaded":false,"pipe":false}'
+  Answer 'cmd.first' '{"ok":false,"error":"the game''s scripts did not run in time (loading, paused, or in a menu)"}'
+  Answer 'cmd' '{"ok":true,"on":true,"visible":true,"bound":true,"frames":5}'
+  $r = Play 'launcher'
+  Check "the menu waits for the game: $($r.said)" ($r.code -eq 0 -and (Says $r 'The game is not running yet. Start it now.') -and
+    (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
+
+  # What waiting does not mend is not waited for.
+  Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":false,"build":"unknown","why":"This version of the game is not one Director knows."}'
+  $r = Play 'launcher'
+  Check "the menu does not wait for another build: $($r.said)" ($r.code -ne 0 -and (Says $r 'This version of the game is not one Director knows.') -and -not (Says $r 'when you can move'))
 } finally {
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

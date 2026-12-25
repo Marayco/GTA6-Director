@@ -24,6 +24,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# A person reads what went wrong, not where in this file it did.
+trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $root = $script:Gta6Root
@@ -92,6 +94,32 @@ function Invoke-DirectorCommand {
   $reply = Read-Tool cmd @args
   if (!$reply.ok) { throw "Director could not run '$args'. $($reply.error)" }
   return $reply
+}
+
+# The menu was opened before the game: its window stays and looks again, so nothing has to be started twice. Anything
+# that waiting does not mend (another build, a game run as administrator) is said, and that is the end.
+function Wait-Game {
+  $told = $null
+  while ($true) {
+    $status = Get-Status
+    $loading = $status.running -and $status.access -and -not $status.game
+    if (($status.running -and -not $loading) -or ($status.why -and $status.why -notmatch 'not running|not loaded yet')) { return }
+    $now = if ($loading) { 'The game is still loading.' } else { 'The game is not running yet. Start it now.' }
+    if ($now -ne $told) { Write-Host "$now Director opens by itself when you can move. Close this window to stop waiting."; $told = $now }
+    Start-Sleep -Seconds 2
+  }
+}
+
+# Director goes in while the game still loads, but nothing can be asked of the game before its world runs.
+function Wait-World {
+  $until = [DateTime]::UtcNow.AddMinutes(20)
+  $told = $false
+  while ($true) {
+    $reply = Read-Tool cmd game
+    if ($reply.ok -or $reply.error -notmatch 'did not run in time' -or [DateTime]::UtcNow -ge $until) { return }
+    if (-not $told) { Write-Host 'The game is still loading, or in a menu. The editor opens by itself when you can move.'; $told = $true }
+    Start-Sleep -Seconds 1
+  }
 }
 
 # Loads the plugin (inject, or reload: the one that is in goes out first), and says why it cannot when it cannot.
@@ -171,11 +199,20 @@ if ($Verb -eq 'launcher') {
   if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; exit 0 }
   if ($choice -eq 'q') { exit 0 }
   $Verb = if ($choice -eq 's') { 'scenes' } else { 'editor' }
+  Need-Tool
+  Wait-Game
 }
 
 switch ($Verb) {
   'help' {
-    Get-Content -LiteralPath $PSCommandPath -TotalCount 18 | ForEach-Object { $_ -replace '^# ?', '' }
+    $lines = Get-Content -LiteralPath $PSCommandPath -TotalCount 18 | ForEach-Object { $_ -replace '^# ?', '' }
+    # The ready-made download builds nothing: it does not offer to.
+    if ($packaged) {
+      $lines = $lines | Where-Object { $_ -notmatch '^  (build \||package |reload )|was never built' } |
+        ForEach-Object { $_ -replace ', building it first if it$', '' -replace '^ever written into.*$', 'ever written into the game''s folder: the plugin is loaded from program\live.' } |
+        Where-Object { $_ -notmatch '^program\\live in the ready-made' }
+    }
+    $lines
   }
   'check-update' { Show-DirectorVersion }
   'update' { Update-DirectorSource }
@@ -209,6 +246,7 @@ switch ($Verb) {
       Write-Host "The director is in the game ($($status.build))."
     }
     if ($Verb -in 'editor', 'scenes') {
+      Wait-World
       $camera = Invoke-DirectorCommand freecam state
       if ($camera.recording) { throw 'Finish your recording with F2 before opening the editor.' }
       if (!$camera.on) { Invoke-DirectorCommand freecam on | Out-Null }

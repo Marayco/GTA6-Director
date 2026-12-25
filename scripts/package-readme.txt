@@ -9,9 +9,9 @@ WHAT YOU NEED
 
 START
 1. Unpack the whole zip into any folder.
-2. Start the game and wait until you can move.
-3. Double-click "GTA6 Director.cmd" and press Enter.
-   F2 shows and hides the editor. Hold the right mouse button to fly.
+2. Start the game.
+3. Double-click "GTA6 Director.cmd" and press Enter. It waits until the game is loaded.
+4. Go back to the game. F2 shows and hides the editor. Hold the right mouse button to fly.
    K sets a camera key, F3 plays it, Ctrl+K finds everything else.
 
 TAKE IT OUT AGAIN
@@ -27,8 +27,8 @@ WHERE THINGS ARE
 IF IT DOES NOT START
 - Windows may say that it protected your PC, because the files are not signed. Choose
   "More info", then "Run anyway".
-- "The game is not running": start the game and wait until you can move. If you run
-  Vodka as administrator, run the .cmd as administrator too.
+- It keeps waiting although you can move: if you run Vodka as administrator, run the .cmd
+  as administrator too.
 - An antivirus may stop gta6d.exe, because it loads a library into another program.
   That is how the editor gets into the game. The source is public if you want to check
   or build it yourself.
