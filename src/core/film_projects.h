@@ -65,7 +65,7 @@ bool FindFilm(const FilmList& list, const std::string& named, SavedFilm* film, s
 // What a film kept for after a crash says of its file: "Military/Night watch.gta6film", or the name alone for one without a
 // project, as it always was. Never a path: what the text says is only ever looked for among the films there are.
 std::string RecoveryName(const std::string& path, const std::vector<std::string>& folders);
-// The film of exactly that name and project; null for none.
+// The film of that name and project; null for none.
 const SavedFilm* FindRecovered(const FilmList& list, const std::string& recovery_name);
 // Its project, when that is still there: where such a film is put when it is not opened.
 std::string RecoveryProject(const FilmList& list, const std::string& recovery_name);

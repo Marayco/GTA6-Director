@@ -432,6 +432,8 @@ void AKeptFilmKnowsItsProject() {
   CHECK(found && found->path == military);
   found = FindRecovered(list, "Night watch.gta6film");
   CHECK(found && found->path == loose);
+  found = FindRecovered(list, "MILITARY/night watch.gta6film");   // a project can be typed with other letters large
+  CHECK(found && found->path == military);
   CHECK(!FindRecovered(list, "Dawn.gta6film") && !FindRecovered(list, "") && !FindRecovered(list, "../Night watch.gta6film"));
   CHECK(RecoveryProject(list, "Military/Gone.gta6film") == "Military" && RecoveryProject(list, "Military.gta6film").empty());
   CHECK(RecoveryProject(list, "Gone/Night watch.gta6film").empty() && RecoveryProject(list, "").empty());

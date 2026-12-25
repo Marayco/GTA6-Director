@@ -12662,7 +12662,7 @@ std::string PutAmongFilms(std::string_view film_text, int64_t written, std::stri
   for (int nth = 1; nth < 1000; ++nth) {
     const std::string name = RecoveredFilmName(day, nth);
     const std::string path = FilmPath(folder, project, name);
-    if (!ui::FileExists(path)) return ui::WriteText(path, text, error) ? SceneName(project, name) : std::string();
+    if (!ui::FileExists(path)) return ui::WriteText(path, text, error, false) ? SceneName(project, name) : std::string();
     std::string there, ignored;
     if (ui::ReadText(path, &there, &ignored) && there == text) return SceneName(project, name);   // put there before: the file it is from could not go
   }
@@ -14047,7 +14047,7 @@ void Shutdown() {
   // The game may close without a next plugin, and the carried film is this game's only: the kept one has the last changes too.
   RunWork([] {
     if (!g_doc || g_kept_in_the_way.load()) return;
-    if (g_doc->serial() == g_kept_serial && g_doc->revision() == g_kept_revision && g_kept_failures.load() == 0) return;
+    if (g_doc->serial() == g_kept_serial && g_doc->revision() == g_kept_revision && g_doc->file_path() == g_kept_file && g_kept_failures.load() == 0) return;
     const std::string path = KeptPath();
     std::string error = "Windows does not let the game write to Documents";
     if (path.empty() || !ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), RecoveryText(*g_doc)), &error)) {

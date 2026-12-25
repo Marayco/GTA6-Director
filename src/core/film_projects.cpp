@@ -322,7 +322,7 @@ std::string RecoveryName(const std::string& path, const std::vector<std::string>
 
 const SavedFilm* FindRecovered(const FilmList& list, const std::string& recovery_name) {
   for (const SavedFilm& film : list.films) {
-    if (SceneName(film.project, film.name) + kFilmExtension == recovery_name) return &film;
+    if (SameName(SceneName(film.project, film.name) + kFilmExtension, recovery_name)) return &film;
   }
   return nullptr;
 }
