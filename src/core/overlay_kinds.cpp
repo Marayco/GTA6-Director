@@ -152,7 +152,7 @@ const ReadyOverlay kInk[] = {
     {"splatter", "Splatter", {K::Ink, B::Cover, {0, 55, 50, 50, 8, 55, 70, 16}, {{0.02f, 0.02f, 0.03f}, {0.02f, 0.02f, 0.03f}}, 1}, 2.0f},
 };
 const ReadyOverlay kPaper[] = {
-    {"folded-print", "Folded print", {K::Paper, B::Multiply, {3, 15, 55, 55, 0, 0, 40, 0}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
+    {"folded-print", "Folded print", {K::Paper, B::Multiply, {3, 15, 55, 40, 0, 0, 40, 0}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
     {"torn-edges", "Torn edges", {K::Paper, B::Multiply, {0, 35, 45, 15, 55, 0, 45, 0}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
     {"photocopy", "Photocopy", {K::Paper, B::Multiply, {0, 10, 25, 15, 0, 60, 50, 0}, {{0.94f, 0.94f, 0.93f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
     {"crumpled", "Crumpled", {K::Paper, B::Multiply, {0, 85, 70, 45, 0, 0, 45, 0}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},

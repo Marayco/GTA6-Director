@@ -657,6 +657,26 @@ float3 ovInk(float3 below, OvLayer l, OvPlace at) {
 // --- Paper --------------------------------------------------------------------------------------
 // a: folds, creases, light, wear   b: torn edge, photocopy, fibres, new sheets a second
 
+// A crumpled sheet: one crease after another is folded into it, so each breaks where it meets an earlier one. x: how it
+// lies to the light beside them, one side of a crease bright and the other dark; y: the creases themselves.
+float2 ovCrumpled(float2 p, float2 from, uint seed) {
+  float2 o = 0, q = p, middle = 0;
+  [loop] for (int i = 0; i < 11; ++i) {
+    float4 r = ovChance(i, seed);
+    float size = 0.62 * exp2(-0.30 * i), side;
+    float2 way;
+    sincos(r.x * 3.14159 + 1.9 * i, way.y, way.x);
+    float d = dot(q - middle, way) - (r.y - 0.5) * size;
+    float strong = smoothstep(-0.25, 0.45, ovNoise(p * (1.6 + 0.35 * i) + 5.1 * i, seed + 20u + i)) * (0.35 + 0.65 * r.z);
+    side = d < 0 ? -1 : 1;
+    o.x += 0.17 * strong * dot(from, way) * side * exp(-abs(d) / (size * (0.08 + 0.35 * r.w)));
+    o.y = max(o.y, strong * exp(-d * d / 0.0000016));
+    if (d < 0) { q -= 2 * d * way; from -= 2 * dot(from, way) * way; }
+    middle += way * size * 0.45;
+  }
+  return o;
+}
+
 float3 ovPaper(float3 below, OvLayer l, OvPlace at) {
   int folds = (int)(l.a.x + 0.5);
   float creases = l.a.y * 0.01, shine = l.a.z * 0.01, wear = l.a.w * 0.01;
@@ -679,23 +699,29 @@ float3 ovPaper(float3 below, OvLayer l, OvPlace at) {
     light += 0.22 * (0.8 + 1.2 * rough) * exp(-d * d / 0.0000040) - 0.18 * exp(-(d - 0.0035) * (d - 0.0035) / 0.0000060);
     bare = max(bare, wear * (0.55 + 0.45 * r.w) * exp(-abs(d) / (0.0016 + 0.0075 * wear)) * (1 + 1.4 * rough));
   }
-  // Crumpled: creases of every length that cross each other, one side of each in the light and one in the shade.
-  int many = creases > 0 ? 6 + (int)(30 * creases) : 0;
+  // Crumpled: creases that meet, and some long ones across them.
+  int many = 0;
+  [branch] if (creases > 0) {
+    float2 lies = ovCrumpled(p, from, seed + 61u);
+    light += sqrt(creases) * (lies.x + 0.10 * lies.y * (0.5 + 1.5 * rough));
+    bare = max(bare, creases * wear * lies.y * (0.7 + 1.5 * rough));
+    many = 2 + (int)(5 * creases);
+  }
   [loop] for (int k = 0; k < many; ++k) {
     float4 r = ovChance(k, seed + 21u);
     float2 to = p - (r.xy - 0.5) * at.halfSize * 2.2, way;
-    float reach = k < 9 ? 0.30 + 0.80 * r.w : 0.05 + 0.32 * r.w * r.w, along;
+    float reach = k < 4 ? 0.30 + 0.70 * r.w : 0.06 + 0.34 * r.w * r.w, along;
     if (dot(to, to) >= reach * reach) continue;
     float4 r2 = ovChance(k, seed + 22u);
     sincos(r.z * 3.14159, way.y, way.x);
     along = dot(to, way) / reach;
     float ends = (1 - along * along) * (1 - along * along);
-    float d = dot(to, float2(-way.y, way.x)) + (r2.x - 0.5) * 0.35 * reach * along * along;
+    float d = dot(to, float2(-way.y, way.x)) + reach * ((r2.x - 0.5) * 0.35 * along * along + 0.05 * ovSway(along * 3.1 + r2.y * 9, seed + 23u + k));
     float lit = dot(from, float2(-way.y, way.x)) * (r2.y < 0.5 ? -1 : 1), strong = sqrt(creases) * (0.45 + 0.85 * r2.z);
-    light += strong * 0.20 * lit * clamp(d / at.pixel, -1, 1) * exp(-abs(d) / (reach * (0.05 + 0.22 * r2.w))) * ends;
+    light += strong * 0.13 * lit * clamp(d / (at.pixel + 0.004), -1, 1) * exp(-abs(d) / (reach * (0.05 + 0.22 * r2.w))) * ends;
     float thin = 0.0010 + 0.0012 * r2.w, ridge = exp(-d * d / (thin * thin));
-    light += strong * ends * (0.17 * ridge * (0.7 + 1.5 * rough) - 0.09 * exp(-(d - 2 * thin) * (d - 2 * thin) / (thin * thin)));
-    bare = max(bare, strong * wear * ends * exp(-abs(d) / (0.0012 + 0.0050 * wear)) * (0.9 + 1.4 * rough));
+    light += strong * ends * (0.12 * ridge * (0.7 + 1.5 * rough) - 0.07 * exp(-(d - 2 * thin) * (d - 2 * thin) / (thin * thin)));
+    bare = max(bare, strong * wear * ends * exp(-abs(d) / (0.0012 + 0.0040 * wear)) * (0.7 + 1.5 * rough));
   }
   light *= 2 * shine;
   float fine = ovNoise(at.p * float2(210, 330), seed + 31u) * 0.5 + ovNoise(at.p * 700, seed + 32u) * 0.4;
