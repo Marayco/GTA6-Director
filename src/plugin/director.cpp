@@ -8417,7 +8417,8 @@ void KeepBodies() {
         lease.faces = NAN;
       }
     }
-    const double late = body_player::Late(item_id);
+    // One out of the picture, for a still's layers or by the film, needs no new pose: a still's world stands for all its views.
+    const double late = lease.visible ? body_player::Late(item_id) : 0;
     if (late <= kBodySame) continue;
     if (SeenByTheCamera(actor.position)) g_bodies_late = true;
     // While the world stands the game poses nobody: it runs a moment for a new pose. Not without end, should it leave
