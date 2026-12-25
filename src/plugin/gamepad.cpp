@@ -13,6 +13,7 @@
 #include "plugin/game.h"
 #include "plugin/game_input.h"
 #include "plugin/game_window.h"
+#include "plugin/import_hooks.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/switched_off.h"
@@ -100,7 +101,7 @@ void RouteTheHost() {
   config.import_function = "XInputGetState";
   config.detour = reinterpret_cast<uintptr_t>(&OnHostRead);
   // Without it the game's own native is what keeps the controller still.
-  if (const kinhook::Status status = g_host_read.Install(config); !status) {
+  if (const kinhook::Status status = import_hooks::Install(&g_host_read, config); !status) {
     log::Line("controller: the host's own XInput read is left as it is: %s", status.detail.c_str());
     return;
   }
@@ -220,7 +221,7 @@ bool Shutdown() {
       log::Line("controller: the host's XInput read was routed again by someone else: leaving the way in");
       return false;
     }
-    if (const kinhook::Status status = g_host_read.Remove(); !status) {
+    if (const kinhook::Status status = import_hooks::Remove(&g_host_read); !status) {
       log::Line("controller: the host's XInput read could not be given back: %s", status.detail.c_str());
       return false;
     }

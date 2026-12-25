@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "imgui.h"
+#include "plugin/import_hooks.h"
 #include "plugin/log.h"
 #include "kinhook/core/types.hpp"
 #include "kinhook/hooks/iat_hook.hpp"
@@ -304,7 +305,7 @@ void InstallHooksLocked() {
     config.import_function = kHookFunctions[i];
     config.detour = detours[i];
     g_hook_detour[i] = detours[i];
-    const kinhook::Status status = g_hook[i].Install(config);
+    const kinhook::Status status = import_hooks::Install(&g_hook[i], config);
     if (!status) {
       Problem(std::string("cannot route ") + kHookNames[i] + " through the plugin: " + StatusText(status));
       continue;
@@ -327,7 +328,7 @@ bool RemoveHookLocked(int index) {
     log::Line("cursor: %s was patched again by someone else: leaving the detour in", kHookNames[index]);
     return false;
   }
-  const kinhook::Status status = hook.Remove();
+  const kinhook::Status status = import_hooks::Remove(&hook);
   if (status) return true;
   log::Line("cursor: %s could not be given back: %s", kHookNames[index], StatusText(status).c_str());
   return false;

@@ -13,6 +13,7 @@
 
 #include "core/key_reads.h"
 #include "plugin/fly.h"
+#include "plugin/import_hooks.h"
 #include "plugin/log.h"
 #include "kinhook/core/types.hpp"
 #include "kinhook/hooks/iat_hook.hpp"
@@ -333,7 +334,7 @@ void InstallImport(int index, HMODULE module, const char* function, uintptr_t de
   config.import_function = function;
   config.detour = detour;
   g_import_detour[index] = detour;
-  const kinhook::Status status = g_import[index].Install(config);
+  const kinhook::Status status = import_hooks::Install(&g_import[index], config);
   if (!status) {
     Note(problems, std::string("cannot route ") + kImportNames[index] + " through the plugin: " + StatusText(status));
     return;
@@ -372,7 +373,7 @@ bool RemoveImport(int index) {
     log::Line("game input: %s was patched again by someone else: leaving the detour in", kImportNames[index]);
     return false;
   }
-  const kinhook::Status status = hook.Remove();
+  const kinhook::Status status = import_hooks::Remove(&hook);
   if (status) return true;
   log::Line("game input: %s could not be given back: %s", kImportNames[index], StatusText(status).c_str());
   return false;
