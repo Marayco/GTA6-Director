@@ -10053,24 +10053,25 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
       break;
     }
     // A one-frame game light can miss a render tick. Re-read the same
-    // pose on a sharp drop, never blend adjacent timeline frames.
+    // pose on a drop, never blend adjacent timeline frames. The lights may be a small part of the picture: without
+    // them it was 7 to 24 % darker (measured on a night street), so a small drop is looked at again too.
     const auto brightness = [](const overlay::Stats& s) {
       return 0.21f * s.mean[0] + 0.72f * s.mean[1] + 0.07f * s.mean[2];
     };
     const bool lit = !out.deep && !lights::Shown().empty();
-    if (lit && (last_light == 0 || brightness(stats) < last_light * 0.72f)) {
+    if (lit && (last_light == 0 || brightness(stats) < last_light * 0.95f)) {
       for (int retry = 0; retry < 2 && !g_video_cancel.load(); ++retry) {
         if (!WaitForPresents(overlay::PresentCount(), 1, 1.0)) break;
         overlay::Stats next;
         std::vector<uint8_t> fresh;
         if (!overlay::Measure(&next, &why, &fresh, false) ||
             next.width != stats.width || next.height != stats.height) break;
-        if (brightness(next) > brightness(stats) * 1.15f) {
+        if (brightness(next) > brightness(stats) * 1.04f) {
           log::Line("video: recovered light at frame %d (%.3f to %.3f)", i, brightness(stats), brightness(next));
           pixels.swap(fresh);
           stats = next;
         }
-        if (brightness(stats) >= last_light * 0.85f) break;
+        if (brightness(stats) >= last_light * 0.95f) break;
       }
     }
     last_light = lit ? brightness(stats) : 0;
