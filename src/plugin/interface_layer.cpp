@@ -1,0 +1,463 @@
+#include "plugin/interface_layer.h"
+
+#include <windows.h>
+
+#include <d3d12.h>
+#include <dxgi1_4.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <iterator>
+#include <mutex>
+
+#include "core/interface_layer.h"
+#include "kinhook/core/target.hpp"
+#include "kinhook/hooks/hook_engine.hpp"
+#include "kinhook/hooks/vtable_hook.hpp"
+#include "plugin/log.h"
+#include "plugin/overlay.h"
+#include "plugin/script_tick.h"
+
+namespace gta6d::interface_layer {
+namespace {
+
+// Where the calls are in the table of a graphics command list (d3d12.h).
+constexpr size_t kClose = 9;
+constexpr size_t kReset = 10;
+constexpr size_t kDrawInstanced = 12;
+constexpr size_t kSetPipelineState = 25;
+constexpr size_t kSetGraphicsRootSignature = 30;
+constexpr size_t kSetGraphicsRoot32BitConstant = 34;
+constexpr size_t kSetGraphicsRoot32BitConstants = 36;
+// The whole table with room to spare: calls newer than d3d12.h knows go through the copy too.
+constexpr size_t kTableCalls = 256;
+
+constexpr size_t kMostPictures = 8;
+constexpr size_t kMostLists = 4;
+constexpr double kScriptsStandMs = 1000;   // the pause menu, or a notice, which are drawn in the same layer
+constexpr ULONGLONG kProveMs = 2500;       // it may be drawn otherwise since it was known: learned again in this time
+constexpr uint32_t kDrainMs = 1000;
+constexpr int kMostFaults = 3;
+constexpr uint64_t kSaidAfter = 600;       // presents without a frame seen: it is said once
+
+using BarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
+
+// One command list between the transition that makes a picture its target and the one that ends that.
+struct Followed {
+  std::atomic<ID3D12GraphicsCommandList*> list{nullptr};
+  kinhook::hooks::ShadowVTableHook table;
+  uint64_t pipeline = 0;
+  int numbers = -1;
+};
+
+std::atomic<bool> g_running{false};
+std::atomic<bool> g_watching{false};       // the transitions are looked at
+std::atomic<bool> g_hiding{false};         // the interface's draw is left out
+std::atomic<bool> g_known{false};
+std::atomic<bool> g_refused{false};        // without it the picture was gone: not again in this session
+std::atomic<bool> g_proven{false};
+std::atomic<bool> g_in_view{false};
+std::atomic<int> g_exports{0};
+std::atomic<int> g_faults{0};
+std::atomic<int> g_inside{0};
+std::atomic<uint64_t> g_presents{0};
+std::atomic<uint64_t> g_seen_frames{0}, g_left_out{0}, g_more{0};
+std::atomic<const ID3D12Resource*> g_pictures[kMostPictures]{};   // compared, never used
+Followed g_followed[kMostLists];
+std::atomic<int> g_follows{0};
+std::atomic<void**> g_table{nullptr};      // the runtime's own table, as the last list followed had it
+std::mutex g_mutex;                        // the finder, and which of g_followed are taken
+LayerFinder g_finder;
+bool g_said_nothing = false;
+
+kinhook::hooks::InlineHook g_barrier_hook;
+uintptr_t g_barrier_target = 0;
+
+struct Inside {
+  Inside() { g_inside.fetch_add(1, std::memory_order_acq_rel); }
+  ~Inside() { g_inside.fetch_sub(1, std::memory_order_acq_rel); }
+};
+
+Followed* Of(ID3D12GraphicsCommandList* list) {
+  for (Followed& one : g_followed) {
+    if (one.list.load(std::memory_order_acquire) == list) return &one;
+  }
+  return nullptr;
+}
+
+// The runtime's own call behind one of ours. A list that is no longer followed can come only through a copy somebody else
+// made of our table meanwhile: its calls go on all the same.
+template <typename Fn>
+Fn Own(const Followed* one, size_t call) {
+  void** const table = one ? one->table.original_vtable() : g_table.load(std::memory_order_acquire);
+  return reinterpret_cast<Fn>(table[call]);
+}
+
+void LetGo(Followed* one) {
+  one->table.Detach();
+  one->list.store(nullptr, std::memory_order_release);
+  g_follows.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+HRESULT STDMETHODCALLTYPE OnClose(ID3D12GraphicsCommandList* list) {
+  Inside inside;
+  Followed* one = Of(list);
+  const auto own = Own<HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*)>(one, kClose);
+  if (one) LetGo(one);
+  return own(list);
+}
+
+HRESULT STDMETHODCALLTYPE OnReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator,
+                                  ID3D12PipelineState* pipeline) {
+  Inside inside;
+  Followed* one = Of(list);
+  const auto own = Own<HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandAllocator*, ID3D12PipelineState*)>(one, kReset);
+  if (one) LetGo(one);
+  return own(list, allocator, pipeline);
+}
+
+void STDMETHODCALLTYPE OnPipeline(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pipeline) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (one) one->pipeline = reinterpret_cast<uint64_t>(pipeline);
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12PipelineState*)>(one, kSetPipelineState)(list, pipeline);
+}
+
+void STDMETHODCALLTYPE OnRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* signature) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (one) one->numbers = -1;
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*)>(one, kSetGraphicsRootSignature)(list, signature);
+}
+
+void STDMETHODCALLTYPE OnNumber(ID3D12GraphicsCommandList* list, UINT parameter, UINT value, UINT offset) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (one) one->numbers = std::max(one->numbers, static_cast<int>(offset) + 1);
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT)>(one, kSetGraphicsRoot32BitConstant)(
+      list, parameter, value, offset);
+}
+
+void STDMETHODCALLTYPE OnNumbers(ID3D12GraphicsCommandList* list, UINT parameter, UINT count, const void* values, UINT offset) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (one) one->numbers = static_cast<int>(offset + count);
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT)>(one, kSetGraphicsRoot32BitConstants)(
+      list, parameter, count, values, offset);
+}
+
+void STDMETHODCALLTYPE OnDraw(ID3D12GraphicsCommandList* list, UINT vertices, UINT instances, UINT first, UINT first_instance) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (one && vertices == 3 && instances == 1) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_finder.Draw(one->pipeline, one->numbers, g_hiding.load(std::memory_order_acquire))) return;
+  }
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT)>(one, kDrawInstanced)(
+      list, vertices, instances, first, first_instance);
+}
+
+void Follow(ID3D12GraphicsCommandList* list) {
+  if (Of(list) || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+  Followed* free = nullptr;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Followed& one : g_followed) {
+    if (!one.list.load(std::memory_order_acquire)) free = &one;
+  }
+  if (!free) return;
+  const kinhook::Status attached = free->table.Attach(list, kTableCalls, 1, "command list");
+  if (!attached) {
+    if (g_faults.fetch_add(1) + 1 == kMostFaults) {
+      log::Line("interface layer: a command list's calls cannot be followed (%s): the interface stays", attached.detail.c_str());
+    }
+    return;
+  }
+  free->pipeline = 0;
+  free->numbers = -1;
+  g_table.store(free->table.original_vtable(), std::memory_order_release);
+  const auto hook = [&](size_t call, auto* detour) { free->table.HookSlot(call, reinterpret_cast<void*>(detour), nullptr); };
+  hook(kClose, &OnClose);
+  hook(kReset, &OnReset);
+  hook(kDrawInstanced, &OnDraw);
+  hook(kSetPipelineState, &OnPipeline);
+  hook(kSetGraphicsRootSignature, &OnRootSignature);
+  hook(kSetGraphicsRoot32BitConstant, &OnNumber);
+  hook(kSetGraphicsRoot32BitConstants, &OnNumbers);
+  g_follows.fetch_add(1, std::memory_order_acq_rel);
+  free->list.store(list, std::memory_order_release);
+}
+
+bool IsPicture(const ID3D12Resource* resource) {
+  if (!resource) return false;
+  for (const std::atomic<const ID3D12Resource*>& one : g_pictures) {
+    if (one.load(std::memory_order_relaxed) == resource) return true;
+  }
+  return false;
+}
+
+enum class Becomes { Target, Copied, Presented, Other };
+
+// One transition of one of the window's pictures, on the list that has it.
+void Turn(ID3D12GraphicsCommandList* list, Becomes to) {
+  if (to == Becomes::Target) {
+    if (g_watching.load(std::memory_order_acquire)) Follow(list);
+    return;
+  }
+  if (Followed* one = Of(list)) LetGo(one);
+  if (to == Becomes::Other) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (to == Becomes::Copied) {
+    g_finder.Copied();
+    return;
+  }
+  const bool knew = g_finder.knows();
+  g_finder.FrameDone();
+  const LayerFinder::Counts& counts = g_finder.counts();
+  g_seen_frames.store(counts.frames, std::memory_order_release);
+  g_left_out.store(counts.left_out, std::memory_order_release);
+  g_more.store(counts.more, std::memory_order_release);
+  if (g_finder.knows() == knew) return;
+  g_known.store(g_finder.knows(), std::memory_order_release);
+  if (g_finder.knows()) {
+    log::Line("interface layer: known after %llu frames (the scene is %s; %llu frames with one draw over it, %llu with none, "
+              "%llu with more)",
+              static_cast<unsigned long long>(counts.frames), counts.copied ? "copied" : "drawn",
+              static_cast<unsigned long long>(counts.one), static_cast<unsigned long long>(counts.none),
+              static_cast<unsigned long long>(counts.more));
+  } else {
+    log::Line("interface layer: its draw came twice in a frame: looked for again");
+  }
+}
+
+// The transitions of the runner's own lists only: what is drawn within a present call is the editor's or an overlay's.
+bool Looks() {
+  return (g_watching.load(std::memory_order_relaxed) || g_follows.load(std::memory_order_relaxed) > 0) && !overlay::InPresent();
+}
+
+void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
+  Inside inside;
+  const auto admitted = g_barrier_hook.Rundown().TryEnter();
+  if (!admitted) {
+    // It is being taken out: its own bytes are back in a moment.
+    for (int i = 0; i < 2000 && g_barrier_hook.installed(); ++i) Sleep(1);
+    reinterpret_cast<BarrierFn>(g_barrier_target)(list, count, barriers);
+    return;
+  }
+  g_barrier_hook.Original<BarrierFn>()(list, count, barriers);
+  if (!barriers || !Looks()) return;
+  for (UINT i = 0; i < count; ++i) {
+    const D3D12_RESOURCE_BARRIER& one = barriers[i];
+    if (one.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || (one.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) ||
+        !IsPicture(one.Transition.pResource)) {
+      continue;
+    }
+    const D3D12_RESOURCE_STATES after = one.Transition.StateAfter;
+    Turn(list, after == D3D12_RESOURCE_STATE_RENDER_TARGET ? Becomes::Target
+               : after == D3D12_RESOURCE_STATE_COPY_DEST   ? Becomes::Copied
+               : after == D3D12_RESOURCE_STATE_PRESENT     ? Becomes::Presented
+                                                           : Becomes::Other);
+  }
+}
+
+// What is wanted now, looked at once a frame.
+void Decide(bool editor_shown) {
+  const bool usable = g_running.load() && g_faults.load() < kMostFaults;
+  const bool can = usable && g_known.load() && !g_refused.load();
+  // The pause menu and the game's notices are in the same layer: while the scripts stand it is shown.
+  const bool wanted = g_exports.load() > 0 || (g_in_view.load() && editor_shown);
+  const bool hide = can && wanted && script_tick::Get().age_ms < kScriptsStandMs;
+  g_hiding.store(hide, std::memory_order_release);
+  g_watching.store(usable && !g_refused.load() && (hide || wanted || (editor_shown && !g_known.load())), std::memory_order_release);
+}
+
+// The window's pictures, asked for anew when they are others.
+void NotePictures(IDXGISwapChain* swap) {
+  IDXGISwapChain3* swap3 = nullptr;
+  DXGI_SWAP_CHAIN_DESC1 desc{};
+  if (FAILED(swap->QueryInterface(IID_PPV_ARGS(&swap3)))) return;
+  ID3D12Resource* now = nullptr;
+  if (SUCCEEDED(swap3->GetBuffer(swap3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&now)))) {
+    const bool noted = IsPicture(now);
+    now->Release();
+    if (!noted && SUCCEEDED(swap3->GetDesc1(&desc))) {
+      for (UINT i = 0; i < kMostPictures; ++i) {
+        ID3D12Resource* one = nullptr;
+        if (i < desc.BufferCount && SUCCEEDED(swap3->GetBuffer(i, IID_PPV_ARGS(&one)))) one->Release();
+        g_pictures[i].store(one, std::memory_order_relaxed);
+      }
+    }
+  }
+  swap3->Release();
+}
+
+// Waits until the interface has been left out of `frames` more frames of the runner's.
+bool WaitForLeftOut(uint64_t from, uint64_t frames, ULONGLONG most_ms) {
+  const ULONGLONG until = GetTickCount64() + most_ms;
+  while (g_left_out.load(std::memory_order_acquire) < from + frames) {
+    if (GetTickCount64() > until || !g_running.load()) return false;
+    Sleep(5);
+  }
+  return true;
+}
+
+float Brightness(const overlay::Stats& stats) { return 0.21f * stats.mean[0] + 0.72f * stats.mean[1] + 0.07f * stats.mean[2]; }
+
+}  // namespace
+
+bool Known() { return g_known.load(std::memory_order_acquire) && !g_refused.load() && g_running.load(); }
+
+void HideInView(bool hide) {
+  if (g_in_view.exchange(hide) != hide) log::Line("interface layer: %s in the picture", hide ? "hidden" : "shown");
+}
+
+bool HiddenInView() { return g_in_view.load(); }
+
+std::string State() {
+  LayerFinder::Counts counts;
+  uint64_t pipeline = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    counts = g_finder.counts();
+    pipeline = g_finder.pipeline();
+  }
+  char text[640];
+  std::snprintf(text, sizeof text,
+                "{\"ok\":true,\"known\":%s,\"refused\":%s,\"proven\":%s,\"hiding\":%s,\"in_view\":%s,\"exports\":%d,\"watching\":%s,"
+                "\"faults\":%d,\"older_barriers\":%s,\"presents\":%llu,\"frames\":%llu,\"with_one\":%llu,\"with_none\":%llu,"
+                "\"with_more\":%llu,\"left_out\":%llu,\"forgot\":%llu,\"in_a_row\":%d,\"scene\":\"%s\",\"pipeline\":\"0x%llX\"}",
+                Known() ? "true" : "false", g_refused.load() ? "true" : "false", g_proven.load() ? "true" : "false",
+                g_hiding.load() ? "true" : "false", g_in_view.load() ? "true" : "false", g_exports.load(),
+                g_watching.load() ? "true" : "false", g_faults.load(), g_barrier_hook.installed() ? "true" : "false",
+                static_cast<unsigned long long>(g_presents.load()), static_cast<unsigned long long>(counts.frames),
+                static_cast<unsigned long long>(counts.one), static_cast<unsigned long long>(counts.none),
+                static_cast<unsigned long long>(counts.more), static_cast<unsigned long long>(counts.left_out),
+                static_cast<unsigned long long>(counts.forgot), counts.in_a_row, counts.copied ? "copied" : "drawn",
+                static_cast<unsigned long long>(pipeline));
+  return text;
+}
+
+LeftOut::LeftOut(bool wanted) {
+  if (!wanted || !Known()) return;
+  overlay::Stats with, without;
+  std::string why;
+  const bool prove = !g_proven.load() && !g_hiding.load();   // hidden in the view: there is nothing to compare
+  if (prove && !overlay::Measure(&with, &why, nullptr, false, true)) {
+    log::Line("interface layer: not left out: the picture could not be read (%s)", why.c_str());
+    return;
+  }
+  frames_ = g_seen_frames.load();
+  left_out_ = g_left_out.load();
+  more_ = g_more.load();
+  on_ = true;
+  g_exports.fetch_add(1);
+  if (!WaitForLeftOut(left_out_, 3, kProveMs)) {
+    // Nothing of it is in the picture just now, or its draw is another: that is learned again meanwhile.
+    log::Line("interface layer: no draw of it to leave out");
+    return;
+  }
+  if (!prove) return;
+  if (!overlay::Measure(&without, &why, nullptr, false, true)) {
+    log::Line("interface layer: the picture without it could not be read (%s)", why.c_str());
+    return;
+  }
+  const float before = Brightness(with), after = Brightness(without);
+  const bool whole = StillThePicture(before, after);
+  log::Line("interface layer: the picture's brightness %.3f with it, %.3f without it%s", static_cast<double>(before),
+            static_cast<double>(after), whole ? "" : ": it is the picture itself, and stays");
+  if (whole) {
+    g_proven.store(true);
+    return;
+  }
+  g_refused.store(true);
+  g_hiding.store(false);
+  const uint64_t shown = overlay::PresentCount();
+  for (int i = 0; i < 100 && overlay::PresentCount() < shown + 3; ++i) Sleep(10);
+}
+
+LeftOut::~LeftOut() {
+  if (!on_) return;
+  g_exports.fetch_sub(1);
+  log::Line("interface layer: left out of %llu of %llu frames of the game (%llu had more than one draw over the scene)",
+            static_cast<unsigned long long>(g_left_out.load() - left_out_), static_cast<unsigned long long>(g_seen_frames.load() - frames_),
+            static_cast<unsigned long long>(g_more.load() - more_));
+}
+
+void Start(uintptr_t resource_barrier) {
+  if (g_running.exchange(true)) return;
+  g_barrier_target = resource_barrier;
+  if (!resource_barrier) return;
+  // Only the graphics runtime's own code is patched.
+  kinhook::target::ModuleInfo module;
+  if (!kinhook::target::QueryModuleByAddress(resource_barrier, &module) ||
+      (_stricmp(module.name.c_str(), "D3D12Core.dll") != 0 && _stricmp(module.name.c_str(), "d3d12.dll") != 0)) {
+    log::Line("interface layer: ResourceBarrier is not the graphics runtime's (%s): not followed", module.name.c_str());
+    return;
+  }
+  kinhook::hooks::InlineHookConfig config;
+  config.name = "ID3D12GraphicsCommandList::ResourceBarrier";
+  config.target = resource_barrier;
+  config.detour = reinterpret_cast<uintptr_t>(&OnResourceBarriers);
+  config.foreign_policy = kinhook::ForeignHookPolicy::ChainOver;
+  if (const kinhook::Status status = g_barrier_hook.Install(config); !status) {
+    log::Line("interface layer: ResourceBarrier cannot be followed: %s", status.detail.c_str());
+  }
+}
+
+void Barriers(ID3D12GraphicsCommandList7* list, uint32_t count, const D3D12_BARRIER_GROUP* groups) {
+  if (!groups || !Looks()) return;
+  Inside inside;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (groups[i].Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
+    for (UINT j = 0; j < groups[i].NumBarriers; ++j) {
+      const D3D12_TEXTURE_BARRIER& one = groups[i].pTextureBarriers[j];
+      if (one.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || !IsPicture(one.pResource)) continue;
+      switch (one.LayoutAfter) {
+        case D3D12_BARRIER_LAYOUT_RENDER_TARGET: Turn(list, Becomes::Target); break;
+        case D3D12_BARRIER_LAYOUT_COPY_DEST:
+        case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_DEST: Turn(list, Becomes::Copied); break;
+        case D3D12_BARRIER_LAYOUT_PRESENT: Turn(list, Becomes::Presented); break;   // COMMON is the same number
+        default: Turn(list, Becomes::Other); break;
+      }
+    }
+  }
+}
+
+void Presents(IDXGISwapChain* swap, bool editor_shown) {
+  if (!g_running.load(std::memory_order_acquire)) return;
+  Decide(editor_shown);
+  if (!g_watching.load(std::memory_order_relaxed)) return;
+  NotePictures(swap);
+  const uint64_t presents = g_presents.fetch_add(1) + 1;
+  if (presents == kSaidAfter && g_seen_frames.load() == 0 && !g_said_nothing) {
+    g_said_nothing = true;
+    log::Line("interface layer: none of %llu frames was seen being put into the window's picture: the interface stays",
+              static_cast<unsigned long long>(presents));
+  }
+}
+
+bool Stop() {
+  g_running.store(false);
+  g_hiding.store(false);
+  g_watching.store(false);
+  // A list that is followed is let go of when its picture goes to the window: a frame at most.
+  const ULONGLONG until = GetTickCount64() + kDrainMs;
+  const auto busy = [] {
+    if (g_inside.load(std::memory_order_acquire)) return true;
+    return std::any_of(std::begin(g_followed), std::end(g_followed), [](const Followed& one) { return one.list.load() != nullptr; });
+  };
+  while (busy() && GetTickCount64() < until) Sleep(2);
+  bool clean = !busy();
+  if (!clean) log::Line("interface layer: a command list is still followed");
+  if (g_barrier_hook.installed()) {
+    const kinhook::Status removed = g_barrier_hook.VerifyIntegrity() ? g_barrier_hook.Remove(kDrainMs) : g_barrier_hook.VerifyIntegrity();
+    if (!removed) {
+      log::Line("interface layer: ResourceBarrier could not be given back: %s", removed.detail.c_str());
+      if (g_barrier_hook.installed()) g_barrier_hook.Rundown().Reset();
+      clean = false;
+    }
+  }
+  return clean;
+}
+
+}  // namespace gta6d::interface_layer

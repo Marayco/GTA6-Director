@@ -502,6 +502,14 @@ void DirectorUi::BuildActions() {
     page_ = Page::Vehicle;
     panels_.right = true;
   });
+  add("hide-hud", "Hide or show the game's HUD: map, messages, ammo, subtitles", "View", ImGuiKey_None, 0, false, [this] {
+    if (!host_->CanHideHud() && !host_->HudHidden()) {
+      Notify("The game's HUD cannot be told from its picture here, so it stays.", 2);
+      return;
+    }
+    host_->HideHud(!host_->HudHidden());
+    Notify(host_->HudHidden() ? "The game's HUD is hidden while the editor is open." : "The game's HUD is shown.");
+  });
   // props_ui.cpp: the scene's props.
   add("page-prop", "Show the prop page", "View", ImGuiKey_None, 0, false, [this] {
     page_ = Page::Prop;

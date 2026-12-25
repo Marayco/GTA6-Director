@@ -323,6 +323,9 @@ void DirectorUi::DrawExportDialog() {
     if (video.hides_interface) {
       row();
       ToggleField("Hide the HUD", &chosen.hide_interface);
+      if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
+        Tooltip("Leaves out what the game draws over its picture: map, messages, ammo, crosshair, subtitles", {});
+      }
     }
     if (video.passes) {
       row();

@@ -32,6 +32,7 @@
 #include "plugin/arms.h"
 #include "plugin/around.h"
 #include "plugin/bones.h"
+#include "plugin/interface_layer.h"
 #include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
@@ -4351,6 +4352,11 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "pad") return PadCommand(t);
   if (name == "frame") return FrameCommand(context, t);
   if (name == "prop") return PropCommand(t);
+  if (name == "hud") {   // the game's own interface in the picture (plugin/interface_layer.h)
+    if (t.size() == 2 && (t[1] == "hide" || t[1] == "show")) interface_layer::HideInView(t[1] == "hide");
+    else if (t.size() != 1) return protocol::Error("usage: hud | hud hide | hud show");
+    return interface_layer::State();
+  }
   if (name == "tap") return TapCommand(t);
   if (name == "cast") return CastCommand(t);
   if (name == "dress") return DressCommand(t);

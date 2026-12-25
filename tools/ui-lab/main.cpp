@@ -819,6 +819,10 @@ class LabHost : public ui::Host {
   // (data/vehicles.txt), hundreds of models in eight tabs, and they neither drive nor blow up.
   bool city_ = false;
   bool CanVehicle() const override { return vehicles_; }
+  bool hud_hidden_ = false;
+  bool CanHideHud() const override { return true; }
+  bool HudHidden() const override { return hud_hidden_; }
+  void HideHud(bool hide) override { hud_hidden_ = hide; }
   // The props' picker with the game's own list; a few sizes stand in for the game's.
   bool props_ = false;
   bool CanProp() const override { return props_; }

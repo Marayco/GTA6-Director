@@ -116,6 +116,7 @@
 #include "plugin/game_window.h"
 #include "plugin/gamepad.h"
 #include "plugin/heat.h"
+#include "plugin/interface_layer.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -3619,16 +3620,19 @@ class GtaHost : public ui::Host {
   bool CanShowFocus() const override { return true; }
   bool FocusShown() const override { return g_focus_shown.load(); }
   void ShowFocus(bool shown) override { g_focus_shown.store(shown); }
-  // A still or a video is the game's own frames, read before the editor is drawn into them. The
-  // game's interface cannot be taken out of them and it draws at one size only: the dialogs leave
-  // those choices out.
+  // A still or a video is the game's own frames, read before the editor is drawn into them. The game's interface is
+  // left out of them once it was recognised (plugin/interface_layer.h). The game draws at one size only: the dialogs
+  // leave that choice out, and the HUD's until then.
+  bool CanHideHud() const override { return interface_layer::Known(); }
+  bool HudHidden() const override { return interface_layer::HiddenInView(); }
+  void HideHud(bool hide) override { interface_layer::HideInView(hide); }
   ui::StillNow StillState() const override {
     std::lock_guard<std::mutex> lock(g_still_mutex);
     ui::StillNow out = g_still;
     out.can = true;
     out.supersample = false;
     out.finer = true;
-    out.hides_interface = false;
+    out.hides_interface = interface_layer::Known();
     out.settling = g_export_settles.load();
     out.loading = PlaceLoads();
     out.done = g_still_done.load();
@@ -3641,7 +3645,7 @@ class GtaHost : public ui::Host {
     std::lock_guard<std::mutex> lock(g_video_mutex);
     ui::VideoNow out = g_video;
     out.can = true;
-    out.hides_interface = false;
+    out.hides_interface = interface_layer::Known();
     out.passes = false;
     out.finer = true;
     out.settling = g_export_settles.load();
@@ -9120,6 +9124,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const Clock::time_point began = Clock::now();
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
+  const interface_layer::LeftOut no_hud(error.empty() && settings.hide_interface);
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep, spare;
@@ -9656,6 +9661,7 @@ void WriteVideo(const VideoGoes& into, ExportSettings settings) {
     VideoDone(false, "No video: " + error + ".");
     return;
   }
+  const interface_layer::LeftOut no_hud(settings.hide_interface);
   const FlyPose held_view = [] {
     const fly::State view = fly::Get();
     FlyPose p;

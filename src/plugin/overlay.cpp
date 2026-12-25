@@ -46,6 +46,7 @@
 #include "plugin/frame_burst.h"
 #include "plugin/game_clock.h"
 #include "plugin/grade_pipelines.h"
+#include "plugin/interface_layer.h"
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
 #include "core/seen_pose.h"
@@ -442,6 +443,7 @@ struct PresentCalls {
   uintptr_t present = 0;
   uintptr_t present1 = 0;
   uintptr_t queue_table = 0;
+  uintptr_t older_barrier = 0;   // ID3D12GraphicsCommandList::ResourceBarrier, for plugin/interface_layer.h
   bool wrapped = false;   // found behind Streamline's wrappers
 };
 
@@ -556,6 +558,7 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
         ID3D12GraphicsCommandList7* list7 = nullptr;
         if (SUCCEEDED((native.object ? native.object : commands)->QueryInterface(IID_PPV_ARGS(&list7)))) {
           calls->barrier = (*reinterpret_cast<uintptr_t**>(list7))[80]; // ID3D12GraphicsCommandList7::Barrier
+          calls->older_barrier = (*reinterpret_cast<uintptr_t**>(list7))[26];
           list7->Release();
         }
         GiveBack(&native);
@@ -2934,6 +2937,7 @@ void OnFrame(IDXGISwapChain* swap) {
                                           static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
                         std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire));
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
   if (!g_visible.load(std::memory_order_acquire) && g_readback_kept.load(std::memory_order_relaxed)) {
     std::unique_lock<std::mutex> idle(g_draw, std::try_to_lock);
@@ -3055,6 +3059,7 @@ void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, 
   }
   const auto call = barriers_hook.Original<BarriersFn>();
   call(list, count, barriers);
+  interface_layer::Barriers(list, count, barriers);
   if (!Wanted() || !barriers) return;
   for (UINT i = 0; i < count; ++i) {
     const auto& group = barriers[i];
@@ -3111,11 +3116,14 @@ bool InstallHooks(std::string* error) {
     g_gone.store(true);
     return false;
   }
+  interface_layer::Start(calls.older_barrier);
   g_hooked.store(true);
   return true;
 }
 
 }  // namespace
+
+bool InPresent() { return g_tls != TLS_OUT_OF_INDEXES && TlsGetValue(g_tls) != nullptr; }
 
 bool Show(bool visible, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -3493,10 +3501,11 @@ bool Shutdown() {
   bool clean = true;
   if (g_hooked.load()) {
     scene_depth::enabled.store(false);
+    const bool layer = interface_layer::Stop();
     const bool barriers = RemoveOne(&scene_depth::barriers_hook, "ID3D12GraphicsCommandList7::Barrier");
     const bool first = RemoveOne(&g_present_hook, "IDXGISwapChain::Present");
     const bool second = RemoveOne(&g_present1_hook, "IDXGISwapChain1::Present1");
-    clean = first && second && barriers;
+    clean = first && second && barriers && layer;
     g_gone.store(true, std::memory_order_release);
     if (clean) g_hooked.store(false);
   }

@@ -558,6 +558,11 @@ class Host {
   virtual bool CanShowFocus() const { return false; }
   virtual bool FocusShown() const { return false; }
   virtual void ShowFocus(bool shown) {}
+  // The game's own interface (map, messages, ammo, subtitles) left out of the picture on the screen. False from
+  // CanHideHud: the host has not made out yet how it is drawn, or cannot.
+  virtual bool CanHideHud() const { return false; }
+  virtual bool HudHidden() const { return false; }
+  virtual void HideHud(bool hide) {}
   virtual void Fly() = 0;                            // the editor goes down and the camera is flown
   // Record mode: the person plays while the host records, and what was recorded comes back into the
   // film as the host has it (in GTA one bar as long as the recording, a vehicle's drive or a walk, and

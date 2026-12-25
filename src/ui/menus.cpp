@@ -193,6 +193,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("guides", "Framing guides", guides_);
       MenuAction("camera-label", "Camera label", settings_.camera_label);
       MenuAction("aspect");
+      if (host_->CanHideHud()) MenuAction("hide-hud", "Hide the game's HUD", host_->HudHidden());
       ImGui::Separator();
       MenuAction("page-camera", "Camera page", panels_.right && page_ == Page::Camera);
       MenuAction("page-look", "Look page", panels_.right && page_ == Page::Look);
