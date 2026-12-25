@@ -740,7 +740,10 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
     x0 += cell;
     ImGui::SetCursorScreenPos(ImVec2(lefts[i], pos.y));
     ImGui::PushID(i);
-    if (ImGui::InvisibleButton("##page", ImVec2(std::max(1.0f, cell), height))) page_ = tabs[i].page;
+    if (ImGui::InvisibleButton("##page", ImVec2(std::max(1.0f, cell), height))) {
+      page_ = tabs[i].page;
+      if (page_ == Page::Look) overlays_.shown = 0;   // back from an overlay to the page itself
+    }
     hover[i] = Eased(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.0f : 0.0f, 0.1f);
     ImGui::PopID();
   }
@@ -1178,6 +1181,7 @@ void DirectorUi::DrawPage(Page page) {
     DrawPropPage();   // props_ui.cpp
     return;
   }
+  if (page == Page::Look && overlays_.shown && DrawOverlayPage()) return;   // overlays_ui.cpp: the one picked
   if (page == Page::Look && host_->Has(Knob::LookVignette)) PresetRow();
   if (page == Page::World && host_->TravelState().can) {
     Section("Location", false);
@@ -1231,11 +1235,15 @@ void DirectorUi::DrawPage(Page page) {
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
+  bool any = false;
   if (page == Page::Look) {
     ImGui::SetNextItemWidth(row_width_);
     ImGui::InputTextWithHint("##find-look", "Search effects", look_filter_, sizeof(look_filter_));
+    bool overlays = !look_filter_[0] || ImStristr("Overlays", nullptr, look_filter_, nullptr);
+    for (int i = 0; i < kOverlayKinds; ++i) overlays = overlays || ImStristr(OverlayInfo(static_cast<OverlayKind>(i)).label, nullptr, look_filter_, nullptr);
+    if (overlays) DrawOverlayList();
+    any = overlays;
   }
-  bool any = false;
   const char* section = nullptr;
   for (size_t i = 0; i < kRowCount; ++i) {
     const KnobRow& row = kRows[i];
@@ -1587,6 +1595,7 @@ void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float w
                                       label, frames, {}, left, header, width, row, lane_x, lane_w, span);
     if (did.head) {
       page_ = channel == LookChannel::Hour ? Page::World : Page::Look;
+      overlays_.shown = 0;
       panels_.right = true;
     }
     if (did.to >= 0) MoveKey(&LookKeysOf(*doc_->EditShot(std::string("Move key of ") + label, "drag-value-key"), channel), did.from, did.to);
@@ -3947,7 +3956,8 @@ void DirectorUi::DrawTimeline() {
   // The actors' tracks: what each performs, and when (core/performance.h). A clip is a cue of the
   // level, or a clip of the animation browser; it plays when the film's time reaches it while the
   // film plays.
-  snap_line_ = -1;         // the edge a dragged clip or walk lands on, drawn as a guide below
+  snap_line_ = -1;         // the edge a dragged clip, walk or overlay lands on, drawn as a guide below
+  OverlayTrackRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);   // overlays_ui.cpp
   int dropped_clip = -1;   // a clip of the browser let go on a row: its index in anims_.shown
   int dropped_on = 0;      // that row's actor
   int dropped_at = 0;      // the frame under the pointer

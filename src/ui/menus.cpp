@@ -259,6 +259,12 @@ void DirectorUi::DrawMenu(int menu) {
       break;
     }
     case 4: {   // Effects
+      if (BeginMenuRow("Add an overlay")) {
+        OverlayAddRows();   // overlays_ui.cpp
+        ImGui::EndMenu();
+      }
+      NoteBox("effects:add-overlay");
+      ImGui::Separator();
       MenuAction("look-game", "Look: the game's own");
       MenuAction("look-natural", "Look: natural");
       MenuAction("look-film", "Look: film");

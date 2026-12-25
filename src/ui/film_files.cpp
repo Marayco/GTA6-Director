@@ -211,6 +211,8 @@ void DirectorUi::ShowFilm(Film film, const std::string& path) {
   // The prop in the hand is the other film's: one of this film can have its number.
   props_.placing = props_.dragged = props_.following = 0;
   props_.focus = false;
+  overlays_.shown = overlays_.drag = 0;
+  overlays_.focus = false;
   ClosePropPicker();
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);

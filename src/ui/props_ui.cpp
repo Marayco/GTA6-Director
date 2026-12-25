@@ -524,6 +524,7 @@ void DirectorUi::CopyProp() {
   }
   props_.copied.assign(1, *item);
   props_.copied_last = true;
+  overlays_.copied_last = false;
   Notify(item->name + " is copied. Ctrl+V puts a copy in the middle of the picture.", 1);
 }
 

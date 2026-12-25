@@ -279,6 +279,8 @@ void DirectorUi::BuildActions() {
       false, [this] {
     if (graph_open_ && graph_focus_ && !graph_picks_.empty()) {
       RemoveGraphPicks();      // graph_ui.cpp: the picked keys of the curve
+    } else if (overlays_.focus && ShownOverlay()) {
+      RemoveShownOverlay();   // overlays_ui.cpp
     } else if (gait_key_focus_ && gait_key_item_ != 0) {
       RemovePickedGaitKey();   // walk_tool.cpp: the picked gait key of a walk
     } else if (cue_focus_ && cue_item_ != 0 && cue_index_ >= 0) {
@@ -394,7 +396,9 @@ void DirectorUi::BuildActions() {
       });
   // actor_menu.cpp: copies of actors and of what they do.
   add("duplicate-actor", "Duplicate the picked actor: the copy stands beside the original", "Actor", ImGuiKey_D, 1, false, [this] {
-    if (props_.focus && ShownProp() != 0) {
+    if (overlays_.focus && ShownOverlay()) {
+      DuplicateOverlay();   // overlays_ui.cpp: the last click took an overlay
+    } else if (props_.focus && ShownProp() != 0) {
       DuplicateProp();   // props_ui.cpp: the last click took a prop
     } else {
       DuplicateActors();
@@ -489,6 +493,7 @@ void DirectorUi::BuildActions() {
   });
   add("page-look", "Show the look page", "View", ImGuiKey_None, 0, false, [this] {
     page_ = Page::Look;
+    overlays_.shown = 0;
     panels_.right = true;
   });
   add("page-world", "Show the world page", "View", ImGuiKey_None, 0, false, [this] {
@@ -514,6 +519,19 @@ void DirectorUi::BuildActions() {
     }
     host_->HideHud(!host_->HudHidden());
     Notify(host_->HudHidden() ? "The game's HUD is hidden while the editor is open." : "The game's HUD is shown.");
+  });
+  // overlays_ui.cpp: what is laid over the picture.
+  add("add-overlay", "Add an overlay: a film burn, a light leak, dust, a glitch...", "Look", ImGuiKey_None, 0, false, [this] {
+    page_ = Page::Look;
+    panels_.right = true;
+    overlays_.shown = 0;
+    overlays_.ask_add = true;
+    look_filter_[0] = 0;
+  });
+  add("split-overlay", "Split the picked overlay at the playhead", "Look", ImGuiKey_None, 0, false, [this] { SplitShownOverlay(); });
+  add("shuffle-overlay", "Shuffle the picked overlay: the same look, drawn anew", "Look", ImGuiKey_None, 0, false, [this] {
+    if (ShownOverlay()) ShuffleOverlay();
+    else Notify("Pick an overlay on the timeline first.");
   });
   // props_ui.cpp: the scene's props.
   add("page-prop", "Show the prop page", "View", ImGuiKey_None, 0, false, [this] {
@@ -2748,6 +2766,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     if (!(on_page && page_ == Page::Vehicle)) drive_focus_ = false;     // so does a click on a drive's point or bar
     if (!(on_page && page_ == Page::Vehicle)) cue_focus_ = false;
     if (!(on_page && page_ == Page::Prop)) props_.focus = false;
+    if (!(on_page && page_ == Page::Look)) overlays_.focus = false;
     if (!(on_page && page_ == Page::Camera)) key_focus_ = false;
     // The graph's ease buttons, its names and a key's own menu are about its picked keys.
     const Rect& foot = layout_.timeline;

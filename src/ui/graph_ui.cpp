@@ -240,6 +240,10 @@ void DirectorUi::DrawGraphNames(const Rect& area, const std::vector<GraphTrack>&
     switch (track.kind) {
       case GraphKind::Look: return std::string("Look");
       case GraphKind::Speed: return std::string("Film");
+      case GraphKind::Overlay: {
+        const Overlay* overlay = OverlayOf(shot, track.item);
+        return overlay ? OverlayTitle(*overlay) : std::string();
+      }
       case GraphKind::Pose: {
         const int joint = PoseJointOf(track.joint);
         return (item ? item->name + ", " : std::string()) + (joint >= 0 ? PoseJoints()[static_cast<size_t>(joint)].label : track.joint.c_str());

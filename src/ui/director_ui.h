@@ -803,6 +803,10 @@ class Host {
   virtual FilmLightNow FilmLight(int item) const { return {}; }
   virtual StudioLightsNow StudioLights() const { return {}; }
   virtual LutNow Lut() const { return {}; }
+  // Why the film's overlays do not show (core/overlays.h); empty while they do, or would.
+  virtual std::string OverlayProblem() const { return {}; }
+  // The folder settings.json lies in, where the person's own overlays are kept too; empty: only until the editor goes.
+  virtual std::string OwnFolder() const { return {}; }
   // The scene's props (core/scene_props.h): objects of the game, made where the film has them for as long as they are in
   // it and shown. PropModels: what the picker offers; any other model can be asked for by its name. PropBoxOf: how big a
   // model is; false while the host does not know. PropInHand, every frame: the prop the pointer has (0: none), which is
@@ -1077,6 +1081,8 @@ class DirectorUi {
   PanelState& panels() { return panels_; }
   void ShowPage(Page page) { page_ = page; }
   void ShowLight(int item) { light_ = item; }   // on the Light page
+  void ShowOverlay(int id) { TakeOverlay(id); }   // on the Look page
+  int shown_overlay() const { return overlays_.shown; }
   void ShowPoseDots(bool on) { pose_dots_ = on; }   // the shown actor's joints in the picture
   Page page() const { return page_; }
   // The keys picked in the outliner or on the timeline: one camera's, by frame.
@@ -2077,6 +2083,48 @@ class DirectorUi {
     std::vector<Item> copied;
     bool copied_last = false;            // Ctrl+V puts it down, not an actor or a performance
   } props_;
+
+  // overlays_ui.cpp: the film's overlays, on the Look page and in rows of their own on the timeline.
+  struct OverlaysUi {
+    int shown = 0;                       // the one the Look page shows; 0: the page's own values
+    bool focus = false;                  // the last click took it: Delete, Ctrl+C and Ctrl+D are its
+    bool open = true;                    // the page's list of them is unfolded
+    bool ask_add = false;                // the + is to open with the next frame
+    bool sliding = false;                // one of its values is dragged
+    // Its bar held: which part of it (Drag, in the file), as it was then, and where.
+    int drag = 0;
+    Overlay grabbed;
+    float press_x = 0;
+    bool moved = false;
+    std::vector<Overlay> copied;
+    bool copied_last = false;            // Ctrl+V puts it down
+    // The person's own looks, read when they are first asked for.
+    std::vector<OwnOverlay> own;
+    bool own_read = false;
+    bool own_broken = false;             // the file is there and cannot be read
+    bool keeping = false, keep_focus = false;   // the field for a look's name is up; it takes the keyboard
+    char name[61] = {};
+  } overlays_;
+  const std::vector<OwnOverlay>& OwnOverlays();
+  bool SaveOwnOverlays(std::vector<OwnOverlay> own);
+  const Overlay* ShownOverlay() const;
+  void TakeOverlay(int id);
+  Overlay* EditOverlay(int id, const std::string& label, std::string_view gesture = {});
+  void AddOverlayLook(const OverlayLook& look, float seconds, const std::string& ready, bool own);
+  void RemoveShownOverlay();
+  void CopyOverlay();
+  void PutOverlayCopy(Overlay copy, int first, const char* label);
+  void PasteOverlay();
+  void DuplicateOverlay();
+  void SplitShownOverlay();
+  void ShuffleOverlay();
+  void OverlayAddRows();
+  bool BeginOverlayPopup(const char* id);
+  void EndOverlayPopup();
+  void DrawOverlayList();
+  bool DrawOverlayPage();
+  void DragOverlay(float lane_w, float span);
+  void OverlayTrackRows(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w, float span);
 
   // The World page's last row: the level's soldiers taken away, asked twice.
   void DrawLookCurves();
