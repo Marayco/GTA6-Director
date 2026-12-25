@@ -58,6 +58,8 @@ void SetOverlayFades(Overlay* overlay, int in, int out);
 // In two at `frame`, which the second begins with. Its id, or 0 when the overlay does not run there.
 int SplitOverlay(Shot* shot, int id, int frame);
 int NextVariation(int variation);
+// A key of its amount away. After the last one it keeps what that had.
+bool RemoveOverlayKey(Overlay* overlay, int frame);
 
 // What a shot made longer or shorter, or trimmed to [first, end), makes of them.
 bool OverlaysToTheEnd(Shot* shot);

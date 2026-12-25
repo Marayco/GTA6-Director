@@ -438,6 +438,9 @@ int RemoveGraphKeys(Document* doc, const GraphTrack& track, const std::vector<in
   if (std::none_of(keys.begin(), keys.end(), [&](const GraphKey& key) { return Asked(frames, key.frame); })) return 0;
   Shot* shot = Edited(doc, track, frames.size() == 1 ? "Remove key" : "Remove keys", {});
   if (!shot) return 0;
+  if (track.kind == GraphKind::Overlay) {
+    return static_cast<int>(std::count_if(frames.begin(), frames.end(), [&](int frame) { return RemoveOverlayKey(OverlayOf(shot, track.item), frame); }));
+  }
   const int taken = OnKeys(shot, track, [&](auto* list) { return Take(list, frames); });
   if (track.kind == GraphKind::Pose) SettlePose(&const_cast<Item*>(ItemOf(*shot, track.item))->pose);   // a joint without keys goes
   return taken;

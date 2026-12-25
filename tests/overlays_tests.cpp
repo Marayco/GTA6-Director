@@ -113,6 +113,16 @@ void TestInkGrowsAsFastAsAsked() {
   CHECK(Near(grown(0.5f, last), 0.5f) && Near(grown(0, last), 0));
 }
 
+// The last key taken away leaves the amount as it was there.
+void TestTheLastKeyLeavesItsAmount() {
+  Overlay one;
+  one.length = 100;
+  SetLookKey(&one.amount_keys, 10, 30);
+  SetLookKey(&one.amount_keys, 50, 70);
+  CHECK(!RemoveOverlayKey(&one, 11) && RemoveOverlayKey(&one, 10) && one.amount == 100 && OverlayAmountAt(one, 10) == 70);
+  CHECK(RemoveOverlayKey(&one, 50) && one.amount_keys.empty() && one.amount == 70);
+}
+
 void TestFourAtOnce() {
   Film film = Empty();
   Shot& shot = film.shots[0];
@@ -283,6 +293,7 @@ int main() {
   TestWhatShows();
   TestFourAtOnce();
   TestInkGrowsAsFastAsAsked();
+  TestTheLastKeyLeavesItsAmount();
   TestMovedAndPulled();
   TestSplit();
   TestToTheEnd();

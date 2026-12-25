@@ -228,6 +228,13 @@ int SplitOverlay(Shot* shot, int id, int frame) {
   return made;
 }
 
+bool RemoveOverlayKey(Overlay* overlay, int frame) {
+  const float held = OverlayAmountAt(*overlay, frame);
+  if (!RemoveLookKey(&overlay->amount_keys, frame)) return false;
+  if (overlay->amount_keys.empty()) overlay->amount = held;
+  return true;
+}
+
 bool OverlaysToTheEnd(Shot* shot) {
   bool changed = false;
   for (Overlay& overlay : shot->overlays) {

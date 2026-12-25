@@ -402,7 +402,7 @@ bool DirectorUi::DrawOverlayPage() {
     } else if (mark) {
       if (Overlay* change = edit(here ? "Remove key of overlay's amount" : "Key overlay's amount")) {
         if (here) {
-          RemoveLookKey(&change->amount_keys, frame);
+          RemoveOverlayKey(change, frame);
         } else {
           if (BentAt(change->amount_keys, frame)) InsertLookKey(&change->amount_keys, frame);   // its curve runs on as it did
           SetLookKey(&change->amount_keys, frame, amount);
@@ -801,7 +801,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
     }
     if (did.ended) doc_->EndGesture();
     if (did.removed >= 0) {
-      if (Overlay* change = EditOverlay(id, "Remove key of overlay's amount")) RemoveLookKey(&change->amount_keys, did.removed);
+      if (Overlay* change = EditOverlay(id, "Remove key of overlay's amount")) RemoveOverlayKey(change, did.removed);
       Notify("Key removed. Ctrl+Z brings it back.", 1);
     }
   }

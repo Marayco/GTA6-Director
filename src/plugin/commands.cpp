@@ -3127,7 +3127,7 @@ std::string OverlayCommand(const Tokens& t) {
     SetLookKey(&one->amount_keys, static_cast<int>(frame), std::clamp(amount, 0.0f, 100.0f));
     done = director::PutOverlay("Key overlay", *one, &error);
   } else if (verb == "unkey" && t.size() == 4 && protocol::ParseU64(t[3], &frame) && frame <= 100000000) {
-    if (!RemoveLookKey(&one->amount_keys, static_cast<int>(frame))) return protocol::Error("no key at that frame");
+    if (!RemoveOverlayKey(&*one, static_cast<int>(frame))) return protocol::Error("no key at that frame");
     done = director::PutOverlay("Remove overlay key", *one, &error);
   } else if (verb == "shuffle" && t.size() == 3) {
     one->variation = NextVariation(one->variation);

@@ -248,6 +248,11 @@ void KeysAreMovedChangedAndTaken() {
     while (sample.doc.CanUndo()) sample.doc.Undo();
     CHECK(sample.Keys(track).size() == keys.size());
   }
+  // An overlay without keys keeps the amount of its last one.
+  const GraphTrack amount{GraphKind::Overlay, Sample::overlay, 0, {}};
+  CHECK(RemoveGraphKeys(&sample.doc, amount, {20, 70, 130}) == 3 && sample.Keys(amount).empty() && sample.doc.shot().overlays[0].amount == 40);
+  sample.doc.Undo();
+  CHECK(sample.Keys(amount).size() == 3 && sample.doc.shot().overlays[0].amount == 100);
   // Kept to what it can be.
   CHECK(SetGraphValues(&sample.doc, sample.View(ViewValue::Pitch), {{40, 500}}));
   CHECK(sample.Keys(sample.View(ViewValue::Pitch))[1].value < 89);
