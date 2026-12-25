@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, mod-loader-plugin]
+    branches: [main, next]
   pull_request:
   workflow_dispatch:
 

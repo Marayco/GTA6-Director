@@ -4,9 +4,16 @@
 
 A filmmaking editor drawn inside the running game: fly a free camera, key camera paths on a timeline, stage actors and vehicles, record live takes, and export stills or video.
 
-This is a work in progress. It already makes finished shots, but expect bugs, and expect some of it to change. I maintain it and I'm fixing bugs as they come up. If something breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues) and say what you did, what happened and what is in `build\live\gta6director.log`.
+This is a work in progress. It already makes finished shots, but expect bugs, and expect some of it to change. I maintain it and I'm fixing bugs as they come up. If something breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 It is for story mode only and does nothing online. No game files are included, and you need your own copy of the game.
+
+[Download the newest version](https://github.com/Marayco/GTA6-Director/releases/latest) and follow [Install](#install).
+
+<p align="center">
+  <img src="assets/showcase.gif" width="100%" alt="Five shots: a man sitting beside a red convertible, two people on a dock, a man running on the beach, a white supercar doing a burnout, and two cars parked on a neon street at night"><br>
+  <sub>Shots filmed with Director and cut together afterwards.</sub>
+</p>
 
 <p align="center">
   <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
@@ -39,26 +46,32 @@ It is for story mode only and does nothing online. No game files are included, a
 
 ## Features
 
-- Free camera and camera paths, keyed on a timeline
+- Free camera and camera paths, keyed on a timeline, with curves you can bend
+- Cameras that follow somebody, keep them in frame or ride on a car
 - Handheld and vertical phone cameras
-- Actors with their own clothes, props, weapons, walks and animations
+- Actors with their own clothes, faces, poses, props, walks and animations
 - Cars, boats, planes and helicopters that follow a path you draw
 - Record yourself playing and use it as a take
-- Lights, weather, time of day, slow motion and freeze frame
-- Colour, film grain and depth of field
-- Stills, video and a render queue
+- Lights, weather, time of day, speed ramps, colour and depth of field
+- Stills, video with sound and a render queue
 
-## Quick start
+## Install
 
-You need:
+You need 64-bit Windows 10 or 11, 16 GB of memory, and your own copy of Grand Theft Auto VI, already running on the PC. Only the Xbox Series build `1.0.2.1` works, and I have only tested it under Vodka. Getting the game to run is not something this project does or helps with.
 
-- Windows x64
-- Visual Studio 2022 or newer (Community or Build Tools) with "Desktop development with C++" and a Windows SDK
-- Git
-- Your own copy of Grand Theft Auto VI, already running on the PC. Only the Xbox Series build `1.0.2.1` works, and I have only tested it under Vodka. Getting the game to run is not something this project does or helps with.
-- Python 3.9 or newer, only if you want to run the tests
+Get `GTA6-Director-<version>-win-x64.zip` from the [releases page](https://github.com/Marayco/GTA6-Director/releases/latest), then:
 
-There is no download yet, so it has to be built from source:
+1. Unpack the whole zip into a folder with a short path, like `C:\GTA6-Director`. It does not run from inside the zip.
+2. Start the game and wait until you can move.
+3. Double-click **GTA6 Director.cmd**. Press **Enter** to open Director, or **S** then **Enter** to pick a saved scene.
+4. Go back to the game window. The editor is open.
+
+Inside the game, `F2` opens and closes the editor.
+
+<details>
+<summary>Build it from source</summary>
+
+You need Git, and Visual Studio 2022 or newer (Community or Build Tools) with "Desktop development with C++" and a Windows SDK. Python 3.9 or newer is only needed for the tests.
 
 ```powershell
 git clone https://github.com/Marayco/KinHook
@@ -69,20 +82,46 @@ copy local.example.json local.json
 
 1. Open `local.json` and set `kinhookRoot` to your KinHook folder. Write the path with forward slashes, like `C:/Tools/KinHook`.
 2. Run `& ".\GTA6 Director.cmd" build`. The first build also builds KinHook and takes a few minutes.
-3. Start the game and wait until you can move.
-4. Double-click **GTA6 Director.cmd**. Press **Enter** to open Director, or **S** then **Enter** to pick a saved scene. Inside the game, `F2` opens and closes the editor.
+3. Start it as above.
 
 Press **U** in the launcher to update from GitHub and rebuild. It stops if you have changed files yourself. KinHook is not updated with it.
 
+</details>
+
+## Your first shot
+
+1. Stand somewhere you like in story mode, with no mission running. In a mission the game can cut to a scene somewhere else; **World > Hold the mission** ends that. `F2` opens the editor if it is not open yet. A new film has one camera and is 10 seconds long.
+2. Hold the right mouse button and fly with `W` `A` `S` `D`, `E` for up and `Q` for down. The wheel zooms.
+3. Press `K`. That is your first camera key.
+4. Click the ruler above the timeline a few seconds further on, fly somewhere else and press `K` again.
+5. Press `F3` to watch it.
+6. `Ctrl+S` saves the film. The first time it asks for a name.
+7. **File > Export video** makes an MP4 in `Documents\GTA6 Director\Videos`. 720p at 24 fps is quick for a first test, and `Esc` stops it.
+
+`F1` lists the keys and `Ctrl+K` searches everything the editor can do.
+
+## If something goes wrong
+
+- It keeps waiting although you can move: the launcher only finds the game when it runs under Vodka.
+- It says Windows does not let it see into the game: the game runs as administrator. Start **GTA6 Director.cmd** as administrator too.
+- Windows says it protected your PC: the files are not signed. Choose "More info", then "Run anyway". Smart App Control has no such button and blocks every unsigned program.
+- An antivirus program blocks `gta6d.exe`: it loads a DLL into the game, which is what cheats do too. The source is here if you want to check it or build it yourself.
+- The editor stands still: the game is in its own menu, loading or showing a message. It goes on when that is gone.
+- After **Hold the mission** the game can load for up to two minutes and put you somewhere else. It goes on by itself.
+- `F3` does nothing: the camera needs two keys.
+- You opened a film and see nothing of it: **View > Jump camera to scene**.
+
+For anything else, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) with the end of `gta6director.log`. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says where it is and how to take your Windows user name out of it.
+
 ## Before you run it
 
-Director loads its own DLL into the running game and hooks functions in memory. It does not change any of the game's files. The DLL is unsigned and cheats load the same way, so an antivirus program may warn about it or block it. If you are not sure, read the source and build it yourself.
+Director loads its own DLL into the running game and hooks functions in memory. It does not change any of the game's files. The DLL is unsigned and cheats load the same way, so Windows or an antivirus program may warn about it or block it. If you are not sure, read the source and build it yourself.
 
 Use it in story mode only. It has no online features, and nothing in the code stops you from loading it in an online session, so don't.
 
-While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. The game may autosave during that, so use a spare save.
+While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before do not come back. The game may autosave during that, so use a spare save.
 
-It writes to `build` in its own folder and to `Documents\GTA6 Director` (films, stills, videos and settings). To remove it, close the game and delete both folders. It leaves nothing in the registry.
+It writes films, stills, videos and settings to `Documents\GTA6 Director`, and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
 
 ## Controls
 
@@ -105,7 +144,6 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `Ctrl+Space` | Preview between selected camera keys or the current segment |
 | `N` or `Space` | Play and pause the timeline (or start/stop a phone take) |
 | `V` | Look through the active camera |
-| `Tab` | Switch to the next visible camera with keys |
 | `M` / `Alt+M` | Add or remove a marker |
 | `Ctrl+Left` / `Ctrl+Right` | Jump to the previous or next marker |
 | `Shift+Left` / `Shift+Right` | Step one second |
@@ -113,7 +151,13 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `I` / `O` | Mark In and Out |
 | `[` / `]` | Step between keys on the selected track |
 | `Alt+[` / `Alt+]` | Trim film start / end to the playhead |
-| `Ctrl+K` / `Ctrl+O` | Search actions / open saved films |
+| `Ctrl+K` / `Ctrl+O` / `Ctrl+S` | Search actions / open saved films / save |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+D` | Duplicate the picked actor |
+| `G` | Framing guides |
+| `H` | Show only the picture (`Esc` brings the panels back) |
+| `P` | Take a still |
+| `F1` | List of all keys |
 | `F11` | Maximize within the desktop work area (keeps taskbar visible) |
 
 Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor in the picture for its context menu.
@@ -145,10 +189,12 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 <details>
 <summary>Build, session and headless commands</summary>
 
+In the zip download, read `program` where it says `build`. `build`, `test`, `package` and `scripts\save-study.ps1` need the source.
+
 ```powershell
 & ".\GTA6 Director.cmd" build                  # compile everything
 & ".\GTA6 Director.cmd" test                   # compile and run offline tests (no game needed)
-& ".\GTA6 Director.cmd" package                # build and pack a zip that runs without build tools
+& ".\GTA6 Director.cmd" package                # build and pack the download
 & ".\GTA6 Director.cmd" play                   # attach to the running game
 & ".\GTA6 Director.cmd" editor                 # attach and open the editor
 & ".\GTA6 Director.cmd" scenes                 # attach and open the saved film picker
@@ -192,11 +238,11 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 | `src/shaders` | The editor's own look, depth of field and tire smoke, compiled by the build |
 | `src/tool` | `gta6d`: inject, eject, commands, screenshots, input |
 | `tools/ui-lab` | Standalone editor UI runner without the game |
-| `data` | Ped, scenario, duo, performance, vehicle, vehicle-part, weapon, wardrobe and place lists |
+| `data` | Ped, face, scenario, duo, performance, vehicle, vehicle-part, weapon, wardrobe and place lists |
 | `tests` | Offline test programs |
 | `scripts` | Build and live-session PowerShell scripts |
 | `assets/screenshots` | In-game screenshots used in this README |
-| `third_party` | Dear ImGui under its own licence ([notices](THIRD_PARTY_NOTICES.md)) |
+| `third_party` | Dear ImGui and VISE's plugin header, each under its own licence ([notices](THIRD_PARTY_NOTICES.md)) |
 
 </details>
 
@@ -204,24 +250,30 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 
 - Only game build `1.0.2.1` works. After a game update, Director will not load until I port it.
 - It has been tested on one PC so far.
-- The game's own messages, like the autosave notice, can end up in a still or a video. Director answers them, but check your exports.
+- The game's own messages, like the autosave notice, can end up in a still or a video, or make its brightness jump. Director answers them, but check your exports.
 - After a few hours the game can refuse to start scenes for actors. Restart it and the film comes back.
-- Exports are slow. 30 seconds at 60 fps takes about 8 to 10 minutes at 720p.
-- Walking actors slide while you scrub or pause.
+- Exports are slow. 30 seconds at 60 fps takes about 8 to 10 minutes at 720p. Before the first frame an export can wait up to two minutes for the game to load the place. It goes on by itself.
+- Walking actors slide while you drag the playhead, and when World speed is not 1.
+- A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before.
+- A dark film can come out brighter or darker after the game was started again. I don't know why yet, so export the shots of one scene in one session.
+- In an exported video the wreck of an exploded car flies out of the picture. In the editor it plays right.
 - Aircraft can't take off or land, and helicopters fly into poles and wires.
+- Keyboard and mouse only. A controller still plays the game but does not fly the camera.
 - The log has your Windows user name in it. Look through it before you attach it to an issue.
 
 <details>
 <summary>More limits</summary>
 
 - Another mod that hooks the game's script function can't run at the same time. The launcher says so.
-- A crash can cost the last two seconds of work, and a recording still being made is lost.
+- A crash can cost the last few seconds of work, and a recording still being made is lost.
 - An MP4 is finished only at its end. If the game closes during an export, that file does not play. PNG frames are kept.
 - With less than about 1 GB of memory free, an export is slow or stops with a message. Free disk space is not checked.
 - Windows N and KN need the Media Feature Pack for MP4. Game audio needs Windows 10 version 2004 or later.
-- A film is at most four hours long and 256 MB.
+- A film is at most one hour long.
+- An MP4 can be up to 4096 x 2304. Larger pictures have to be PNG.
+- The default keys are for a QWERTY keyboard. On others you may want to change a few in Settings > Keys.
 - Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
-- Film lights cast no shadows and can't move over time.
+- Film lights cast no shadows. They stay where you put them or follow the camera.
 - Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
 - The free camera passes through walls, and the world can't run faster than normal speed.
 

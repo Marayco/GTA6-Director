@@ -1,0 +1,81 @@
+name: Bug report
+description: Something does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One bug per issue, please. Only game build `1.0.2.1` works, in story mode. I can't help with getting the game or getting it to run.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead? If Director showed a message, copy its text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Add an actor and give him a walk
+        2. Press F3
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run Director
+      options:
+        - Zip download
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Director version
+      description: The launcher shows it at the top, as "Version" or "Build". It is also in the name of the zip.
+      placeholder: 0.1.0, or 9e543f4
+    validations:
+      required: true
+  - type: textarea
+    id: pc
+    attributes:
+      label: Your PC
+      description: Windows version, graphics card, memory, screen size and Windows scaling. Add other mods or overlays you have running.
+      placeholder: Windows 11, RTX 4070, 32 GB, 2560x1440 at 125%
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: End of the log
+      description: |
+        The log is `gta6director.log` in `program\live` (zip) or `build\live` (source). It has your Windows user name in it. [This command](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug) takes the name out and keeps the last 300 lines.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Picture, video or film file
+      description: Drag files in here. To add a `.gta6film` file, put it in a zip first. Please no game files, saves or crash dumps.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I read through the log and the files I added, and took out what I don't want public.
+          required: true
+        - label: It happened in story mode.
+          required: true
