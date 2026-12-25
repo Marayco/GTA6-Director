@@ -36,6 +36,7 @@
 #include "core/hand_props.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
+#include "core/day_time.h"
 #include "core/dress.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
@@ -59,6 +60,7 @@
 #include "core/left_behind.h"
 #include "core/json.h"
 #include "core/lens.h"
+#include "core/light_place.h"
 #include "core/lock_within.h"
 #include "core/look_track.h"
 #include "core/model_key.h"
@@ -106,6 +108,7 @@
 #include "plugin/clip_player.h"
 #include "plugin/commands.h"
 #include "plugin/faces.h"
+#include "plugin/film_lut.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -130,9 +133,11 @@
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/studio_lights.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
 #include "ui/files.h"
+#include "ui/luts.h"
 
 namespace gta6d::director {
 namespace {
@@ -573,10 +578,14 @@ bool g_world_frozen = false;             // the World page's Frozen: the game's 
 // The person stood the world (the World page's Frozen, the timeline's Freeze), not a freeze of the shot, which the
 // film runs through. Under g_mutex.
 bool StoodByHand() { return g_world_frozen || (g_doc && g_doc->frozen()); }
+// A video's next picture has another time of day than the last, further on than a lapse goes: its world waits as in a
+// freeze of the shot, and runs a moment for the light (KeepSky). Under g_mutex.
+bool g_sky_settles = false;
+bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
 bool WorldStands() {
-  return g_world_frozen || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
+  return g_world_frozen || g_sky_settles || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
 }
 // The moment a paused or frozen film stands at, as the game played it to (core/held_moment.h): while it is held,
 // the world's time stands and nobody of the film is put anywhere. Under g_mutex.
@@ -612,6 +621,16 @@ uint32_t g_weather_seen = 0;             // the game's weather as last read, its
 float g_wetness = 0.0f;                  // 0..1: road puddles/wetness (MISC::SET_RAIN)
 float g_wetness_told = -1.0f;
 PhoneBreathe g_phone_breathe;
+// The film's keys of the time of day (core/day_time.h): with them the clock stands and is set to the playhead's hour every
+// tick. The hour the game had before goes back when there are none any more, or the camera goes off.
+float g_hour_before = -1.0f;             // below 0 while no key has the clock
+float g_hour_of_film = -1.0f;            // FilmWorld::hour as last seen: an undo of the time of day changes it there
+HourSettle g_hour_settle;
+constexpr int kSkyComes = 2;             // frames after the clock is set until the sky and the sun's shadows are there
+int g_sky_comes = 0;                     // of those, still to come
+
+// The hour the clock has without the film's keys.
+float PlainHour() { return g_hour_wish >= 0 ? g_hour_wish : g_hour_before >= 0 ? g_hour_before : g_hour; }
 
 // What the person sets on the World page is the open film's own from then on (core/film.h FilmWorld), and is there
 // again when it is opened (BringTheFilmsWorld). With g_mutex held.
@@ -638,6 +657,7 @@ constexpr std::pair<ui::Knob, const char*> kLookPage[] = {
     {ui::Knob::LookGrainSoft, "grain-soft"},     {ui::Knob::LookHalation, "halation"},
     {ui::Knob::LookChromatic, "chromatic"},      {ui::Knob::LookFisheye, "fisheye"},
     {ui::Knob::LookFlare, "flare"},              {ui::Knob::LookStreak, "streak"},
+    {ui::Knob::LookLut, "lut"},
 };
 
 float LookOf(const Grade& grade, ui::Knob knob) {
@@ -667,6 +687,7 @@ float LookOf(const Grade& grade, ui::Knob knob) {
     case Knob::LookFisheye: return grade.fisheye * 100.0f;
     case Knob::LookFlare: return grade.flare * 100.0f;
     case Knob::LookStreak: return grade.streak * 100.0f;
+    case Knob::LookLut: return grade.lut_strength * 100.0f;
     default: return 0.0f;
   }
 }
@@ -698,6 +719,7 @@ void SetLookOf(Grade* grade, ui::Knob knob, float value) {
     case Knob::LookFisheye: grade->fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookFlare: grade->flare = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookStreak: grade->streak = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookLut: grade->lut_strength = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     default: return;
   }
 }
@@ -720,6 +742,7 @@ Grade g_grade_now;                       // with the film's keys of exposure and
 FilmLook LookPageNow() {
   FilmLook look;
   look.kept = true;
+  if (g_doc) look.lut = g_doc->film().look.lut;   // chosen by an edit of the film, not a value of the page
   for (const auto& [knob, name] : kLookPage) {
     const float value = LookOf(g_grade, knob);
     if (value != LookOf(Grade(), knob)) look.set[name] = value;
@@ -3412,6 +3435,7 @@ class GtaHost : public ui::Host {
       case Knob::LookFisheye:
       case Knob::LookFlare:
       case Knob::LookStreak:
+      case Knob::LookLut:
         // The grade is the editor's own pass over the game's frames (core/grade.h, KeepGrade): the
         // director's picture has it, the game played without its camera has not.
         return fly::Get().flying;
@@ -3475,7 +3499,7 @@ class GtaHost : public ui::Host {
         g_clock_runs = value > 0.5f;
         NoteTheFilmsWorld([this](FilmWorld* world) {
           world->clock_runs = g_clock_runs ? 1 : 0;
-          if (!g_clock_runs) world->hour = Get(Knob::WorldHour);   // the hour it stands at
+          if (!g_clock_runs && g_hour_before < 0) world->hour = Get(Knob::WorldHour);   // the hour it stands at
         });
         return;
       case Knob::WorldWeather: {
@@ -3892,6 +3916,14 @@ class GtaHost : public ui::Host {
   bool EasesScenes() const override { return true; }
   ui::SceneEaseSeconds SceneEase(const std::string& label) const override { return SceneEaseOf(label); }
   ui::FilmLightNow FilmLight(int item) const override { return FilmLightOf(item); }
+  ui::StudioLightsNow StudioLights() const override {
+    const studio_lights::State now = studio_lights::Get();
+    return {now.offered, now.coming, now.why};
+  }
+  ui::LutNow Lut() const override {
+    const film_lut::State now = film_lut::Get();
+    return {now.reading, now.problem, now.title, now.size};
+  }
 
   // The film's vehicles: the game's own models and their versions, made on their marks and kept
   // there, or driven along their drives. They do not blow up yet.
@@ -4334,16 +4366,43 @@ void Ensure() {
 // was changed now.
 bool KeepSky() {
   bool changed = false;
+  if (g_sky_comes > 0) --g_sky_comes;
+  if (const float own = g_doc->film().world.hour; own != g_hour_of_film) {
+    g_hour_of_film = own;
+    if (own >= 0) g_hour_wish = own;
+  }
+  float keyed = 0;
+  const bool by_keys = SampleHour(g_doc->shot().hour_keys, g_doc->hour_time(), &keyed);
+  if (by_keys) {
+    if (g_hour_before < 0) {
+      g_hour_before = game::ClockHours();
+      g_hour_settle.Step(g_hour_before, true, false, HourSettle::kFar);   // the light is that of the hour it has been
+    }
+    g_hour_wish = -1.0f;
+  } else if (g_hour_before >= 0) {
+    if (g_hour_wish < 0) g_hour_wish = g_hour_of_film >= 0 ? g_hour_of_film : g_hour_before;
+    g_hour_before = -1.0f;
+  }
   if (g_hour_wish >= 0) {
     game::SetClockHours(g_hour_wish);
     g_hour_wish = -1.0f;
     changed = true;
   }
-  if (g_clock_runs == g_clock_stopped) {
-    game::StopClock(!g_clock_runs);
-    g_clock_stopped = !g_clock_runs;
+  if (const bool stop = by_keys || !g_clock_runs; stop != g_clock_stopped) {
+    game::StopClock(stop);
+    g_clock_stopped = stop;
   }
   g_hour = game::ClockHours();
+  if (by_keys) {
+    if (HoursApart(keyed, g_hour) > 0.4f / 3600.0f) {   // the clock counts seconds
+      game::SetClockHours(keyed);
+      g_hour = keyed;
+      g_sky_comes = kSkyComes;
+    }
+    // In a freeze of the shot that is played the world stands for good: its light follows once it is over.
+    const bool waits = Scrubbing() || (FilmRuns() && !g_sky_settles);
+    if (g_hour_settle.Step(keyed, !g_world_stood, waits, HourSettle::kFar)) changed = true;
+  }
   if (std::fabs(g_wetness - g_wetness_told) > 0.001f) {
     game::SetWetness(g_wetness);
     g_wetness_told = g_wetness;
@@ -4392,7 +4451,6 @@ bool g_heights_known = false;
 constexpr float kSettleSeconds = 0.5f;   // of the world's time for a ped put at another height
 // `film idle run`: the world runs while the film stands, as it did before 2026-12-17 (core/world_time.h).
 std::atomic<bool> g_idle_world_runs{false};
-bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
 std::atomic<uint64_t> g_player_model{0};   // the model of the person's character, read each tick (KeepWorld)
 WorldClock g_world_clock;      // the world's own time the director has let run (core/world_time.h)
 
@@ -7580,20 +7638,46 @@ void KeepLights() {
   g_lens_light = 0;
   std::vector<lights::Light> shown;
   const int frame = g_doc->scene_frame();
-  for (const Item& item : g_doc->shot().items) {
+  const double time = g_doc->scene_time();
+  const std::vector<Item>& items = g_doc->shot().items;
+  const bool goes = std::any_of(items.begin(), items.end(), [](const Item& item) { return item.light_follow != 0 || item.light_target != 0; });
+  const PlanSource source = goes ? RigSourceLocked(std::max(1, g_doc->film().fps)) : PlanSource{};
+  const auto aim_of = [&](const Item& item) {
+    const auto lens = fly::Get();
+    if (!item.light_camera || !lens.flying) return LightAimAt(g_doc->shot(), item, time, source);
+    Item at_lens = item;
+    std::memcpy(at_lens.position, lens.position, sizeof(at_lens.position));
+    at_lens.light_yaw = Degrees(lens.yaw);
+    at_lens.light_pitch = Degrees(lens.pitch);
+    return LightAimAt(g_doc->shot(), at_lens, time, source);
+  };
+  // Spots and softboxes on the game's studio lights, which keep a light that is off for when it comes on. What does not
+  // get one shines every way.
+  std::vector<StudioLight> studio;
+  const std::vector<int> theirs = StudioLightsOf(g_doc->shot());
+  for (const Item& item : items) {
+    if (std::find(theirs.begin(), theirs.end(), item.id) == theirs.end() || (item.light_camera && !fly::Get().flying)) continue;
+    studio.push_back(StudioLightOf(item, aim_of(item), time));
+    studio.back().on = OwnLightOn(item, frame);
+  }
+  static ULONGLONG at = GetTickCount64();
+  const ULONGLONG now = GetTickCount64();
+  const std::vector<int> on_studio = studio_lights::Show(studio, static_cast<double>(now - at) / 1000.0);
+  at = now;
+  const bool studio_comes = studio_lights::Get().coming;
+  for (const Item& item : items) {
     if (!OwnLightOn(item, frame)) continue;
     lights::Light light;
     light.key = item.id;
     if (item.light_camera) {
-      const auto lens = fly::Get();
-      if (!lens.flying) continue;
+      if (!fly::Get().flying) continue;
       g_lens_light = item.id;
-      std::memcpy(light.position, lens.position, sizeof(light.position));
-    } else {
-      std::memcpy(light.position, item.position, sizeof(light.position));
     }
+    const bool wanted = std::any_of(studio.begin(), studio.end(), [&](const StudioLight& one) { return one.key == item.id; });
+    if (wanted && (studio_comes || std::find(on_studio.begin(), on_studio.end(), item.id) != on_studio.end())) continue;
+    const LightAim aim = aim_of(item);
+    std::memcpy(light.position, aim.position, sizeof(light.position));
     // What its keys make of it at this moment of the film, or what it is without keys.
-    const double time = g_doc->scene_time();
     const uint32_t colour = LightColourAt(item, time);
     light.colour[0] = static_cast<uint8_t>((colour >> 16) & 0xFF);
     light.colour[1] = static_cast<uint8_t>((colour >> 8) & 0xFF);
@@ -7639,9 +7723,11 @@ ui::FilmLightNow FilmLightOf(int item_id) {
     now.held = now.found;
     const fly::State camera = fly::Get();
     if (camera.flying && !item.light_camera) {
-      const float dx = item.position[0] - camera.position[0];
-      const float dy = item.position[1] - camera.position[1];
-      const float dz = item.position[2] - camera.position[2];
+      const LightAim aim = item.light_follow == 0 ? LightAimAt(g_doc->shot(), item, 0, PlanSource{})
+                                                  : LightAimAt(g_doc->shot(), item, g_doc->scene_time(), RigSourceLocked(g_doc->film().fps));
+      const float dx = aim.position[0] - camera.position[0];
+      const float dy = aim.position[1] - camera.position[1];
+      const float dz = aim.position[2] - camera.position[2];
       now.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
     }
   }
@@ -7884,8 +7970,12 @@ Grade GradeAt(double frame) {
   if (SampleLookCurve(shot.flare_keys, frame, &keyed)) grade.flare = ClampLookValue(LookChannel::Flare, keyed) / 100.f;
   if (SampleLookCurve(shot.streak_keys, frame, &keyed)) grade.streak = ClampLookValue(LookChannel::Streak, keyed) / 100.f;
   if (SampleLookCurve(shot.grain_keys, frame, &keyed)) grade.grain_amount = ClampLookValue(LookChannel::Grain, keyed);
+  if (SampleLookCurve(shot.lut_keys, frame, &keyed)) grade.lut_strength = ClampLookValue(LookChannel::Lut, keyed) / 100.f;
+  grade.lut = film_lut::Now();
   return grade;
 }
+
+std::string g_lut_said;   // the LUT the person was told of that it could not be read
 
 void KeepGrade(std::vector<DriftTrail> trails) {
   const Item* camera = CameraInUse();
@@ -7898,6 +7988,13 @@ void KeepGrade(std::vector<DriftTrail> trails) {
                  path ? PhoneStride(g_path, seconds, pace) : -1.f,
                  camera && (camera->phone_walk || camera->phone_overlay || camera->phone_portrait),
                  camera ? camera->rattle : 0.0f);
+  film_lut::Want(g_doc->file_path(), g_doc->film().look.lut);
+  if (const film_lut::State lut = film_lut::Get(); lut.problem.empty()) {
+    if (!lut.reading) g_lut_said.clear();
+  } else if (lut.name != g_lut_said) {
+    g_lut_said = lut.name;
+    if (g_ui) g_ui->Notify("The film's LUT is not shown: " + lut.problem + ".", 2);
+  }
   Grade grade = GradeAt(g_doc->time());
   if (flying && camera && camera->af_breathe) {
     float flash_stim = 0.0f, smoke_stim = 0.0f;
@@ -7946,6 +8043,7 @@ uint64_t g_scene_serial = 0;
 // FilmWorld). What it does not say stays as it is.
 void BringTheFilmsWorld() {
   const FilmWorld& world = g_doc->film().world;
+  g_hour_of_film = world.hour;
   population::ClearParked(world.parked == 0);   // a film that says nothing of them has them, one without a world too
   if (world.empty()) return;
   if (world.hour >= 0) g_hour_wish = world.hour;
@@ -8326,6 +8424,7 @@ void Tick(float seconds) {
   double video_ran = 0;
   bool video_there = false, video_picture = false;
   g_step.coming = g_step.stands = false;
+  if (!g_step.on || g_reveal_left <= 0) g_sky_settles = false;
   if (g_step.on) {
     const StepOrder::Now now = g_step.order.Tick(game_clock::Total().world, g_reveal_left > 0 || g_stride.warming);
     video_picture = g_step.put && now != StepOrder::Now::Make;
@@ -8334,6 +8433,11 @@ void Tick(float seconds) {
     video_there = now == StepOrder::Now::Stand;
     if (now == StepOrder::Now::Make) {
       video_ran = std::max(0.0, g_step.to - g_doc->time());
+      float was = 0, comes = 0;
+      const std::vector<LookKey>& hours = g_doc->shot().hour_keys;
+      if (SampleHour(hours, g_doc->hour_time(), &was) && SampleHour(hours, g_step.to, &comes)) {
+        g_sky_settles = HoursApart(was, comes) > HourSettle::kFarInAVideo && !StoodByHand();
+      }
       g_doc->SetTime(g_step.to);   // the editor's playhead shows how far it is
       Apply(false);
       ForcePose(g_step.pose, g_step.fov);
@@ -8366,7 +8470,7 @@ void Tick(float seconds) {
   const auto holds = [](bool plays, double ran) {
     // One that runs into a freeze of its shot is held where that begins: everyone stopped there, stood on their marks,
     // and set off anew after it. `ran`: how far it ran on, in frames.
-    const bool freeze = g_doc->shot().FrozenAt(g_doc->time());
+    const bool freeze = g_sky_settles || g_doc->shot().FrozenAt(g_doc->time());
     return g_held.Holds(plays, g_doc->scene_time(), g_doc->paused() || g_doc->frozen() || freeze, g_doc->serial(),
                         freeze && FilmRuns() && !StoodByHand() ? ran : 0);
   };
@@ -8471,9 +8575,9 @@ void Tick(float seconds) {
   g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone,
                          std::memory_order_release);
   if (g_sync.on()) SyncTickEnds();
-  if (video_there && g_reveal_left > 0) {
-    g_step.holds = true;   // what is posed for a freeze is drawn once the world has run a moment
-  } else if (video_there || (g_step.on && g_step.holds && g_reveal_left <= 0)) {
+  if (video_there && (g_reveal_left > 0 || g_sky_comes > 0)) {
+    g_step.holds = true;   // what is posed for a freeze is drawn once the world has run a moment, a new hour's sky frames later
+  } else if (video_there || (g_step.on && g_step.holds && g_reveal_left <= 0 && g_sky_comes <= 0)) {
     g_step.holds = false;
     g_step_presents.store(overlay::PresentCount(), std::memory_order_relaxed);
     g_steps_done.fetch_add(1, std::memory_order_release);
@@ -9790,6 +9894,7 @@ void WriteVideo(const std::string& path, ExportSettings settings) {
         ForcePose(pose, fov);
       }
     }
+    film_lut::WaitFor(15);
     SettleBeforeExport();
     cancelled = g_video_cancel.load();
     if (!cancelled && !fly::Get().flying) error = "the free camera was left";
@@ -11283,7 +11388,7 @@ int AddToQueue(const Film& film, const std::string& source, uint64_t document, i
 
 // The world as it is now, where the film does not say: the queue makes it later, after others that change it.
 void FillTheFilmsWorld(FilmWorld* world) {
-  if (world->hour < 0) world->hour = g_hour_wish >= 0 ? g_hour_wish : g_hour;
+  if (world->hour < 0) world->hour = PlainHour();
   if (world->clock_runs < 0) world->clock_runs = g_clock_runs ? 1 : 0;
   if (world->wetness < 0) world->wetness = g_wetness;
   if (world->people < 0) world->people = population::Get().held ? 0 : 1;
@@ -11348,7 +11453,7 @@ struct OwnSession {
   Grade grade;
 };
 OwnSession SessionNow() {
-  return {g_hour_wish >= 0 ? g_hour_wish : g_hour, g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
+  return {PlainHour(), g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
 }
 void SessionBack(const OwnSession& own) {
   g_hour_wish = own.hour;
@@ -11393,6 +11498,7 @@ std::string SceneWaitsFor() {
     if (StillDresses(item, lease->second, actor)) ++dressing;
   }
   if (missing) return missing == 1 ? "1 person" : std::to_string(missing) + " people";
+  if (film_lut::Get().reading) return "its LUT";
   if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
   return SomeoneToCome() ? "its vehicles and clips" : "";
 }
@@ -11418,7 +11524,9 @@ bool SameSceneAsFile(const Film& film, const std::string& path) {
   Film saved;
   if (path.empty() || !ui::ReadText(path, &text, &error) || !FilmFromText(text, &saved, &error)) return false;
   saved.world = film.world;
+  const std::string lut = saved.look.lut;
   saved.look = film.look;
+  saved.look.lut = lut;
   return FilmToText(saved) == FilmToText(film);
 }
 
@@ -11903,6 +12011,7 @@ LeftGame StillHeld() {
 void Shutdown() {
   StopQueue();
   StopExports();
+  film_lut::Shutdown();
   overlay::SetScrubCaptureCallback(nullptr);
   g_previews.Stop();
   // The game gets its clock, its weather and the world's speed back: the plugin leaves nothing held. Waited for
@@ -11918,6 +12027,9 @@ void Shutdown() {
     LetThePoliceBack();
     if (g_clock_stopped) game::StopClock(false);
     g_clock_stopped = false;
+    if (g_hour_before >= 0) game::SetClockHours(g_hour_before);
+    g_hour_before = -1.0f;
+    studio_lights::Release();
     if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
     g_weather_told = g_weather = -1;
     if (g_wetness_told > 0.0f) game::SetWetness(-1.0f);
@@ -12074,7 +12186,10 @@ void GiveTheGameBack(bool for_a_recording) {
   g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
   // The game's clock runs again; the time of day and the weather stay as they were set. Not for a recording: the light
   // of a scene whose clock stands would move on while it is acted out.
+  studio_lights::Release();
   if (for_a_recording) return;
+  if (g_hour_before >= 0) game::SetClockHours(g_hour_before);   // the film's keys had it
+  g_hour_before = -1.0f;
   if (g_clock_stopped) game::StopClock(false);
   g_clock_stopped = false;
   g_clock_runs = true;
@@ -13106,6 +13221,7 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"shadow-tint", Knob::LookShadowTint}, {"highlight-tint", Knob::LookHighlightTint}, {"matte", Knob::LookMatte},
     {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
     {"fisheye", Knob::LookFisheye},     {"flare", Knob::LookFlare},         {"streak", Knob::LookStreak},
+    {"lut", Knob::LookLut},
 };
 
 }  // namespace
@@ -14345,6 +14461,84 @@ int AddLight(const float* place, std::string* error) {
   return id;
 }
 
+namespace {
+
+// What of a light has to do with its direction, its shape and the one it goes with. False with an empty `error`: `what` is
+// nothing of these, or its values are not.
+bool SetLightAim(const Item& light, const std::string& what, const std::vector<std::string>& values, std::string* error) {
+  error->clear();
+  float v[2] = {};
+  bool numbers = !values.empty() && values.size() <= 2;
+  for (size_t i = 0; i < values.size() && numbers; ++i) {
+    char* end = nullptr;
+    v[i] = std::strtof(values[i].c_str(), &end);
+    numbers = end != values[i].c_str() && *end == 0 && std::isfinite(v[i]);
+  }
+  const auto someone = [&](float id) {
+    for (const Item& item : g_doc->shot().items) {
+      if (static_cast<float>(item.id) == id && (item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle)) return item.id;
+    }
+    return 0;
+  };
+  const int id = light.id;
+  if (what == "follow" && (values.size() == 1 || values.size() == 2)) {
+    const bool none = values[0] == "none";
+    const int subject = none ? 0 : someone(std::strtof(values[0].c_str(), nullptr));
+    if ((!none && !subject) || (values.size() == 2 && values[1] != "turn" && values[1] != "still")) return false;
+    const bool turns = values.size() == 2 ? values[1] == "turn" : light.light_turns;
+    Item changed = light;
+    if (!FollowWith(&changed, g_doc->shot(), subject, turns, g_doc->scene_time(), RigSourceLocked(g_doc->film().fps))) {
+      if (light.light_follow == subject && (!subject || light.light_turns == turns)) return true;
+      *error = "the film has no place for " + values[0] + " now";
+      return false;
+    }
+    if (Item* edit = g_doc->EditItem(id, "Light goes with")) *edit = changed;
+    return true;
+  }
+  if (what == "shape" && values.size() == 1) {
+    const LightShape shape = values[0] == "spot" ? LightShape::Spot : values[0] == "softbox" ? LightShape::Soft : LightShape::Point;
+    if (shape == LightShape::Point && values[0] != "point") return false;
+    if (Item* edit = g_doc->EditItem(id, "Light shape")) edit->light_shape = shape;
+    return true;
+  }
+  if (what == "aim" && numbers && values.size() == 1) {
+    const int target = v[0] == 0 ? 0 : someone(v[0]);
+    if (v[0] != 0 && !target) return false;
+    if (Item* edit = g_doc->EditItem(id, "Aim light")) edit->light_target = target;
+    return true;
+  }
+  if (what == "aim" && numbers && std::fabs(v[0]) <= 360 && std::fabs(v[1]) <= 90) {
+    if (Item* edit = g_doc->EditItem(id, "Aim light")) {
+      edit->light_target = 0;
+      edit->light_yaw = v[0];
+      edit->light_pitch = v[1];
+    }
+    return true;
+  }
+  if (what == "cone" && numbers && values.size() == 1 && v[0] >= kConeLeast && v[0] <= kConeMost) {
+    if (Item* edit = g_doc->EditItem(id, "Light cone")) edit->light_cone = v[0];
+    return true;
+  }
+  if (what == "edge" && numbers && values.size() == 1 && v[0] >= 0 && v[0] <= 100) {
+    if (Item* edit = g_doc->EditItem(id, "Light edge")) edit->light_edge = v[0] / 100.0f;
+    return true;
+  }
+  if (what == "size" && numbers && values.size() == 2 && std::min(v[0], v[1]) >= kSheetLeast && std::max(v[0], v[1]) <= kSheetMost) {
+    if (Item* edit = g_doc->EditItem(id, "Light size")) {
+      edit->light_width = v[0];
+      edit->light_height = v[1];
+    }
+    return true;
+  }
+  if (what == "shadows" && values.size() == 1 && (values[0] == "on" || values[0] == "off")) {
+    if (Item* edit = g_doc->EditItem(id, "Light shadows")) edit->light_shadows = values[0] == "on";
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 bool SetLight(int item_id, const std::string& what, const std::vector<std::string>& values, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
@@ -14377,9 +14571,13 @@ bool SetLight(int item_id, const std::string& what, const std::vector<std::strin
   }
   float v[3] = {};
   if (what == "move" && values.size() == 3 && number(0, &v[0]) && number(1, &v[1]) && number(2, &v[2])) {
-    if (Item* edit = g_doc->EditItem(item_id, "Move light")) std::memcpy(edit->position, v, sizeof(v));
+    const SubjectPlan plan = light->light_follow ? PlanOf(g_doc->shot(), light->light_follow, RigSourceLocked(g_doc->film().fps)) : SubjectPlan{};
+    const SubjectAt with = plan ? plan(g_doc->scene_time()) : SubjectAt{};
+    if (Item* edit = g_doc->EditItem(item_id, "Move light")) MoveLight(edit, v, with);
     return true;
   }
+  if (SetLightAim(*light, what, values, error)) return true;
+  if (!error->empty()) return false;
   uint32_t colour = 0;
   if (what == "colour" && values.size() == 1 && LightColourFromText(values[0], &colour)) {
     if (Item* edit = g_doc->EditItem(item_id, "Light colour")) edit->light_colour = colour;
@@ -14427,8 +14625,19 @@ bool SetLight(int item_id, const std::string& what, const std::vector<std::strin
   }
   *error = "a light takes: on | off | move <x> <y> <z> | colour <name or RRGGBB> | bright <0..100> | reach <" +
            std::to_string(static_cast<int>(kLightReachLeast)) + ".." + std::to_string(static_cast<int>(kLightReachMost)) +
-           " m> | key bright|reach|colour <frame> [<value>] | remove";
+           " m> | key bright|reach|colour <frame> [<value>] | follow none|<item> [turn|still] | shape point|spot|softbox | "
+           "aim <item>|<turn> <tilt> | cone <degrees> | edge <0..100> | size <width> <height> | shadows on|off | remove";
   return false;
+}
+
+bool SetLut(const std::string& file, std::string* error) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  std::string name;
+  if (!file.empty() && !ui::PutLut(file, g_doc->file_path(), &name, error)) return false;
+  if (g_doc->film().look.lut == name) return true;
+  if (Film* film = g_doc->EditFilm(name.empty() ? "Remove LUT" : "LUT")) film->look.lut = name;
+  return true;
 }
 
 bool RemoveActor(int item, std::string* error) {

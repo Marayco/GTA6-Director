@@ -68,6 +68,7 @@
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/steering.h"
+#include "plugin/studio_lights.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
 #include "ui/files.h"
@@ -2219,7 +2220,10 @@ std::string FilmCommand(const Tokens& t) {
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
       "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
-      "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>]";
+      "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>] | "
+      "light <item> follow none|<actor or vehicle> [turn|still] | light <item> shape point|spot|softbox | light <item> aim <actor or vehicle>|0 | "
+      "light <item> aim <turn> <tilt> | light <item> cone <degrees> | light <item> edge <0..100> | light <item> size <width> <height> | "
+      "light <item> shadows on|off";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
   if (t.size() == 3 && (t[1] == "copy" || t[1] == "open")) {
     if (t[2].empty() || t[2].size() > 80 || t[2].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
@@ -3187,7 +3191,22 @@ std::string StillCommand(const Tokens& t) {
 // Lights by hand (plugin/lights.h): `light at` adds one, `light off` takes those away. The film's own
 // lights are the director's (`film light ...`); the state lists both.
 std::string LightCommand(const Tokens& t) {
-  const std::string usage = "usage: light [state] | at <x> <y> <z> [<red> <green> <blue> of 255] [<range m>] [<power>] | off";
+  const std::string usage = "usage: light [state] | at <x> <y> <z> [<red> <green> <blue> of 255] [<range m>] [<power>] | off | "
+                            "studio [state|on|off|cone half|full|width across|up]";
+  if (t.size() >= 2 && t[1] == "studio") {
+    // The game's studio lights (plugin/studio_lights.h): whether they may be used, and how two of their numbers are told.
+    if (t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+      studio_lights::Allow(t[2] == "on");
+    } else if (t.size() == 4 && t[2] == "cone" && (t[3] == "half" || t[3] == "full")) {
+      studio_lights::HalfCone(t[3] == "half");
+    } else if (t.size() == 4 && t[2] == "width" && (t[3] == "across" || t[3] == "up")) {
+      studio_lights::WidthUp(t[3] == "up");
+    } else if (!(t.size() == 2 || (t.size() == 3 && t[2] == "state"))) {
+      return protocol::Error(usage);
+    }
+    const studio_lights::State now = studio_lights::Get();
+    return Reply().Bool("ok", true).Bool("offered", now.offered).Bool("on", now.on).U64("held", static_cast<uint64_t>(now.held)).Str("studio", studio_lights::Describe()).Done();
+  }
   if (t.size() >= 5 && t[1] == "at") {
     const size_t more = t.size() - 5;
     if (more != 0 && more != 1 && more != 2 && more != 3 && more != 4 && more != 5) return protocol::Error(usage);
@@ -3703,7 +3722,7 @@ std::string MissionCommand(const Tokens& t) {
 // frame (dof-focus, dof-blur, exposure, fade, brightness, sharpness, vignette, grain), or takes that
 // key away.
 std::string KnobCommand(const Tokens& t) {
-  const std::string usage = "usage: knob | knob <name> <value> | knob key <channel> <frame> [value]";
+  const std::string usage = "usage: knob | knob <name> <value> | knob key <channel> <frame> [value] | knob lut-file none|<path of a .cube file>";
   std::string error;
   if ((t.size() == 4 || t.size() == 5) && t[1] == "key") {
     uint64_t frame = 0;
@@ -3711,6 +3730,10 @@ std::string KnobCommand(const Tokens& t) {
     if (!protocol::ParseU64(t[3], &frame) || frame > 1000000) return protocol::Error(usage);
     if (t.size() == 5 && !ParseNumber(t[4], &value)) return protocol::Error(usage);
     if (!director::SetLookKey(t[2], static_cast<int>(frame), t.size() == 5 ? &value : nullptr, &error)) return protocol::Error(error);
+  } else if (t.size() >= 3 && t[1] == "lut-file") {
+    std::string file;
+    for (size_t i = 2; i < t.size(); ++i) file += (i > 2 ? " " : "") + t[i];
+    if (!director::SetLut(file == "none" ? "" : file, &error)) return protocol::Error(error);
   } else if (t.size() == 3) {
     float value = 0;
     if (!ParseNumber(t[2], &value)) return protocol::Error(usage);
