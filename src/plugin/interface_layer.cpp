@@ -26,6 +26,8 @@ namespace {
 constexpr size_t kClose = 9;
 constexpr size_t kReset = 10;
 constexpr size_t kDrawInstanced = 12;
+constexpr size_t kCopyTextureRegion = 16;
+constexpr size_t kCopyResource = 17;
 constexpr size_t kSetPipelineState = 25;
 constexpr size_t kSetGraphicsRootSignature = 30;
 constexpr size_t kSetGraphicsRoot32BitConstant = 34;
@@ -48,6 +50,7 @@ struct Followed {
   kinhook::hooks::ShadowVTableHook table;
   uint64_t pipeline = 0;
   int numbers = -1;
+  bool copies = false;   // followed for what is copied into the window's picture, not for what is drawn
 };
 
 std::atomic<bool> g_running{false};
@@ -66,8 +69,16 @@ std::atomic<const ID3D12Resource*> g_pictures[kMostPictures]{};   // compared, n
 Followed g_followed[kMostLists];
 std::atomic<int> g_follows{0};
 std::atomic<void**> g_table{nullptr};      // the runtime's own table, as the last list followed had it
-std::mutex g_mutex;                        // the finder, and which of g_followed are taken
+std::mutex g_mutex;                        // the finder, the pictures behind, and which of g_followed are taken
 LayerFinder g_finder;
+PicturesBehind g_behind;
+std::atomic<const void*> g_behind_now[PicturesBehind::kMost]{};   // g_behind's, for the barrier calls to compare
+std::atomic<bool> g_behind_found{false};
+std::atomic<bool> g_behind_looks{true};
+// The last draw over the scene that is not counted, for the log and the commands.
+std::atomic<uint64_t> g_other_draws{0};
+std::atomic<uint32_t> g_other_vertices{0};
+std::atomic<int> g_other_numbers{0};
 bool g_said_nothing = false;
 ScriptsStand g_scripts;                    // the presenting thread's
 
@@ -150,15 +161,71 @@ void STDMETHODCALLTYPE OnNumbers(ID3D12GraphicsCommandList* list, UINT parameter
 void STDMETHODCALLTYPE OnDraw(ID3D12GraphicsCommandList* list, UINT vertices, UINT instances, UINT first, UINT first_instance) {
   Inside inside;
   Followed* one = Of(list);
-  if (one && vertices == 3 && instances == 1) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_finder.Draw(one->pipeline, one->numbers, g_hiding.load(std::memory_order_acquire))) return;
+  if (one && !one->copies) {
+    if (vertices != 3 || instances != 1 || one->numbers > LayerFinder::kMostNumbers) {
+      g_other_draws.fetch_add(1, std::memory_order_relaxed);
+      g_other_vertices.store(vertices, std::memory_order_relaxed);
+      g_other_numbers.store(one->numbers, std::memory_order_relaxed);
+    }
+    if (vertices == 3 && instances == 1) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_finder.Draw(one->pipeline, one->numbers, g_hiding.load(std::memory_order_acquire))) return;
+    }
   }
   Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT)>(one, kDrawInstanced)(
       list, vertices, instances, first, first_instance);
 }
 
-void Follow(ID3D12GraphicsCommandList* list) {
+bool IsWindows(const ID3D12Resource* resource) {
+  if (!resource) return false;
+  for (const std::atomic<const ID3D12Resource*>& one : g_pictures) {
+    if (one.load(std::memory_order_relaxed) == resource) return true;
+  }
+  return false;
+}
+
+bool IsBehind(const ID3D12Resource* resource) {
+  if (!resource) return false;
+  for (const std::atomic<const void*>& one : g_behind_now) {
+    if (one.load(std::memory_order_relaxed) == resource) return true;
+  }
+  return false;
+}
+
+// Under g_mutex, after g_behind has changed.
+void TellBehind() {
+  int at = 0;
+  g_behind.Each([&](const void* one) { g_behind_now[at++].store(one, std::memory_order_relaxed); });
+  g_behind_looks.store(g_behind.looks(), std::memory_order_release);
+  if (g_behind_found.exchange(g_behind.found()) != g_behind.found() && g_behind.found()) {
+    log::Line("interface layer: the frames are put together in pictures behind the window's");
+  }
+}
+
+void NoteCopy(const Followed* one, const ID3D12Resource* to, const ID3D12Resource* from) {
+  if (!one || !one->copies || !IsWindows(to)) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_behind.CopiedToWindow(from);
+  TellBehind();
+}
+
+void STDMETHODCALLTYPE OnCopyTextureRegion(ID3D12GraphicsCommandList* list, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y,
+                                           UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
+  Inside inside;
+  Followed* one = Of(list);
+  if (to && from) NoteCopy(one, to->pResource, from->pResource);
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, const D3D12_TEXTURE_COPY_LOCATION*, UINT, UINT, UINT,
+                               const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*)>(one, kCopyTextureRegion)(list, to, x, y, z, from, box);
+}
+
+void STDMETHODCALLTYPE OnCopyResource(ID3D12GraphicsCommandList* list, ID3D12Resource* to, ID3D12Resource* from) {
+  Inside inside;
+  Followed* one = Of(list);
+  NoteCopy(one, to, from);
+  Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*)>(one, kCopyResource)(list, to, from);
+}
+
+void Follow(ID3D12GraphicsCommandList* list, bool copies) {
   if (Of(list) || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
   Followed* free = nullptr;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -175,42 +242,60 @@ void Follow(ID3D12GraphicsCommandList* list) {
   }
   free->pipeline = 0;
   free->numbers = -1;
+  free->copies = copies;
   g_table.store(free->table.original_vtable(), std::memory_order_release);
   const auto hook = [&](size_t call, auto* detour) { free->table.HookSlot(call, reinterpret_cast<void*>(detour), nullptr); };
   hook(kClose, &OnClose);
   hook(kReset, &OnReset);
-  hook(kDrawInstanced, &OnDraw);
-  hook(kSetPipelineState, &OnPipeline);
-  hook(kSetGraphicsRootSignature, &OnRootSignature);
-  hook(kSetGraphicsRoot32BitConstant, &OnNumber);
-  hook(kSetGraphicsRoot32BitConstants, &OnNumbers);
+  if (copies) {
+    hook(kCopyTextureRegion, &OnCopyTextureRegion);
+    hook(kCopyResource, &OnCopyResource);
+  } else {
+    hook(kDrawInstanced, &OnDraw);
+    hook(kSetPipelineState, &OnPipeline);
+    hook(kSetGraphicsRootSignature, &OnRootSignature);
+    hook(kSetGraphicsRoot32BitConstant, &OnNumber);
+    hook(kSetGraphicsRoot32BitConstants, &OnNumbers);
+  }
   g_follows.fetch_add(1, std::memory_order_acq_rel);
   free->list.store(list, std::memory_order_release);
 }
 
-bool IsPicture(const ID3D12Resource* resource) {
-  if (!resource) return false;
-  for (const std::atomic<const ID3D12Resource*>& one : g_pictures) {
-    if (one.load(std::memory_order_relaxed) == resource) return true;
+// Written: by a pass of the computing kind, which puts the scene there as a copy does.
+enum class Becomes { Target, Copied, Written, Presented, Other };
+
+// One transition of a picture, on the list that has it: one of the window's, or one behind them.
+void Turn(ID3D12GraphicsCommandList* list, const ID3D12Resource* picture, Becomes to) {
+  const bool windows = IsWindows(picture);
+  if (!windows && to == Becomes::Presented) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_behind.HandedOver(picture);
+    TellBehind();
   }
-  return false;
-}
-
-enum class Becomes { Target, Copied, Presented, Other };
-
-// One transition of one of the window's pictures, on the list that has it.
-void Turn(ID3D12GraphicsCommandList* list, Becomes to) {
+  const bool found = g_behind_found.load(std::memory_order_acquire);
+  // Once the frames are known to be put together behind the window's pictures, those only show what was copied.
+  const bool counts_here = windows != found;
   if (to == Becomes::Target) {
-    if (g_watching.load(std::memory_order_acquire)) Follow(list);
+    if (counts_here && g_watching.load(std::memory_order_acquire)) Follow(list, false);
     return;
   }
   if (Followed* one = Of(list)) LetGo(one);
-  if (to == Becomes::Other) return;
+  if (windows && to == Becomes::Copied && g_watching.load(std::memory_order_acquire)) {
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      g_behind.WindowFilled();
+      TellBehind();
+    }
+    if (g_behind_looks.load(std::memory_order_acquire)) Follow(list, true);
+  }
+  if (to == Becomes::Other || !counts_here) return;
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (to == Becomes::Copied) {
+  if (to == Becomes::Copied || to == Becomes::Written) {
     g_finder.Copied();
     return;
   }
+  // The layer in between hands a picture over again after it has copied it.
+  if (!windows && !g_finder.begun()) return;
   const bool knew = g_finder.knows();
   g_finder.FrameDone();
   const LayerFinder::Counts& counts = g_finder.counts();
@@ -249,14 +334,16 @@ void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT 
   for (UINT i = 0; i < count; ++i) {
     const D3D12_RESOURCE_BARRIER& one = barriers[i];
     if (one.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || (one.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) ||
-        !IsPicture(one.Transition.pResource)) {
+        !(IsWindows(one.Transition.pResource) || IsBehind(one.Transition.pResource))) {
       continue;
     }
     const D3D12_RESOURCE_STATES after = one.Transition.StateAfter;
-    Turn(list, after == D3D12_RESOURCE_STATE_RENDER_TARGET ? Becomes::Target
-               : after == D3D12_RESOURCE_STATE_COPY_DEST   ? Becomes::Copied
-               : after == D3D12_RESOURCE_STATE_PRESENT     ? Becomes::Presented
-                                                           : Becomes::Other);
+    Turn(list, one.Transition.pResource,
+         after == D3D12_RESOURCE_STATE_RENDER_TARGET      ? Becomes::Target
+         : after == D3D12_RESOURCE_STATE_COPY_DEST        ? Becomes::Copied
+         : after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS ? Becomes::Written
+         : after == D3D12_RESOURCE_STATE_PRESENT          ? Becomes::Presented
+                                                          : Becomes::Other);
   }
 }
 
@@ -282,7 +369,7 @@ void NotePictures(IDXGISwapChain* swap) {
   if (FAILED(swap->QueryInterface(IID_PPV_ARGS(&swap3)))) return;
   ID3D12Resource* now = nullptr;
   if (SUCCEEDED(swap3->GetBuffer(swap3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&now)))) {
-    const bool noted = IsPicture(now);
+    const bool noted = IsWindows(now);
     now->Release();
     if (!noted && SUCCEEDED(swap3->GetDesc1(&desc))) {
       for (UINT i = 0; i < kMostPictures; ++i) {
@@ -290,6 +377,9 @@ void NotePictures(IDXGISwapChain* swap) {
         if (i < desc.BufferCount && SUCCEEDED(swap3->GetBuffer(i, IID_PPV_ARGS(&one)))) one->Release();
         g_pictures[i].store(one, std::memory_order_relaxed);
       }
+      std::lock_guard<std::mutex> lock(g_mutex);
+      g_behind.Forget();
+      TellBehind();
     }
   }
   swap3->Release();
@@ -320,16 +410,19 @@ bool HiddenInView() { return g_in_view.load(); }
 std::string State() {
   LayerFinder::Counts counts;
   uint64_t pipeline = 0;
+  int behind = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     counts = g_finder.counts();
     pipeline = g_finder.pipeline();
+    behind = g_behind.count();
   }
-  char text[640];
+  char text[800];
   std::snprintf(text, sizeof text,
                 "{\"ok\":true,\"known\":%s,\"refused\":%s,\"proven\":%s,\"hiding\":%s,\"in_view\":%s,\"exports\":%d,\"watching\":%s,"
                 "\"faults\":%d,\"older_barriers\":%s,\"presents\":%llu,\"frames\":%llu,\"with_one\":%llu,\"with_none\":%llu,"
-                "\"with_more\":%llu,\"left_out\":%llu,\"forgot\":%llu,\"in_a_row\":%d,\"scene\":\"%s\",\"pipeline\":\"0x%llX\"}",
+                "\"with_more\":%llu,\"left_out\":%llu,\"forgot\":%llu,\"in_a_row\":%d,\"scene\":\"%s\",\"pipeline\":\"0x%llX\",\"behind\":%d,\"in_those\":%s,\"other_draws\":%llu,"
+                "\"other_vertices\":%u,\"other_numbers\":%d}",
                 Known() ? "true" : "false", g_refused.load() ? "true" : "false", g_proven.load() ? "true" : "false",
                 g_hiding.load() ? "true" : "false", g_in_view.load() ? "true" : "false", g_exports.load(),
                 g_watching.load() ? "true" : "false", g_faults.load(), g_barrier_hook.installed() ? "true" : "false",
@@ -337,7 +430,8 @@ std::string State() {
                 static_cast<unsigned long long>(counts.one), static_cast<unsigned long long>(counts.none),
                 static_cast<unsigned long long>(counts.more), static_cast<unsigned long long>(counts.left_out),
                 static_cast<unsigned long long>(counts.forgot), counts.in_a_row, counts.copied ? "copied" : "drawn",
-                static_cast<unsigned long long>(pipeline));
+                static_cast<unsigned long long>(pipeline), behind, g_behind_found.load() ? "true" : "false",
+                static_cast<unsigned long long>(g_other_draws.load()), g_other_vertices.load(), g_other_numbers.load());
   return text;
 }
 
@@ -419,13 +513,15 @@ void Barriers(ID3D12GraphicsCommandList7* list, uint32_t count, const D3D12_BARR
     if (groups[i].Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
     for (UINT j = 0; j < groups[i].NumBarriers; ++j) {
       const D3D12_TEXTURE_BARRIER& one = groups[i].pTextureBarriers[j];
-      if (one.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || !IsPicture(one.pResource)) continue;
+      if (one.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || !(IsWindows(one.pResource) || IsBehind(one.pResource))) continue;
       switch (one.LayoutAfter) {
-        case D3D12_BARRIER_LAYOUT_RENDER_TARGET: Turn(list, Becomes::Target); break;
+        case D3D12_BARRIER_LAYOUT_RENDER_TARGET: Turn(list, one.pResource, Becomes::Target); break;
         case D3D12_BARRIER_LAYOUT_COPY_DEST:
-        case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_DEST: Turn(list, Becomes::Copied); break;
-        case D3D12_BARRIER_LAYOUT_PRESENT: Turn(list, Becomes::Presented); break;   // COMMON is the same number
-        default: Turn(list, Becomes::Other); break;
+        case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_DEST: Turn(list, one.pResource, Becomes::Copied); break;
+        case D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS:
+        case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS: Turn(list, one.pResource, Becomes::Written); break;
+        case D3D12_BARRIER_LAYOUT_PRESENT: Turn(list, one.pResource, Becomes::Presented); break;   // COMMON is the same number
+        default: Turn(list, one.pResource, Becomes::Other); break;
       }
     }
   }

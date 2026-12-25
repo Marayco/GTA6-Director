@@ -29,6 +29,9 @@ class LayerFinder {
   // Begins again, as after the window's pictures were made anew.
   void Forget();
 
+  // Whether anything of this frame came since the last one was done.
+  bool begun() const { return filled_ || draws_ > 0; }
+
   bool knows() const { return known_; }
   uint64_t pipeline() const { return known_ ? pipeline_ : 0; }
 
@@ -64,6 +67,48 @@ class LayerFinder {
 // nothing: it is let through, and another has to show it (BrightEnough).
 bool StillThePicture(float before, float after);
 bool BrightEnough(float before);
+
+// The pictures behind the window's. A runner that presents through a layer in between (as for frame generation) is given
+// that layer's pictures and draws its frames into those; only copies of them reach the window, with the interface already
+// in them. Told what is copied into the window's pictures and what is handed over to be presented, this says which
+// pictures the frames are put together in. Pictures are compared, never used.
+class PicturesBehind {
+ public:
+  static constexpr int kMost = 8;
+  // So many copies into the window of pictures that are all noted: none is looked for any more.
+  static constexpr int kEnough = 64;
+  // So many without one of them handed over in between: they are others by now.
+  static constexpr int kLost = 30;
+
+  // Something is copied into one of the window's pictures now; and what it was, while that is looked at.
+  void WindowFilled();
+  void CopiedToWindow(const void* picture);
+  // `picture` was handed over to be presented: one that is copied to the window and handed over is the runner's own.
+  void HandedOver(const void* picture);
+  // Begins again, as after the window's pictures were made anew.
+  void Forget();
+
+  // Whether `picture` may be one of them, and whether the frames are put together in such pictures.
+  bool Has(const void* picture) const { return Find(picture) >= 0; }
+  bool found() const { return found_; }
+  // Whether the copies into the window are still to be looked at.
+  bool looks() const { return in_a_row_ < kEnough; }
+  int count() const;
+  // Every place for one, an empty one as null.
+  template <typename Fn>
+  void Each(Fn&& fn) const {
+    for (const void* one : pictures_) fn(one);
+  }
+
+ private:
+  int Find(const void* picture) const;
+
+  const void* pictures_[kMost]{};
+  int next_ = 0;
+  int in_a_row_ = 0;   // copies of noted pictures
+  int since_ = 0;      // times the window's were filled since one was handed over
+  bool found_ = false;
+};
 
 // Whether the game's scripts stand, as in its pause menu, looked at once a frame. One long frame is not that: the
 // scripts and the pictures then wait for each other, while in the menu pictures go on coming.

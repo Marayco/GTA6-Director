@@ -162,6 +162,50 @@ void TestTheScriptsStand() {
   for (int i = 0; i < 20; ++i) CHECK(!early.Frame(0, -1));
 }
 
+// A layer between the runner and the window: the frames are put together in its pictures, and only copies reach the window.
+void TestThePicturesBehind() {
+  const int own[3] = {}, scene = 0;
+  PicturesBehind behind;
+  CHECK(!behind.found() && behind.looks() && behind.count() == 0 && !behind.Has(nullptr));
+  // What is copied alone is not one of them: a scene of the runner's own is copied into the window's picture too.
+  for (int i = 0; i < 10; ++i) {
+    behind.WindowFilled();
+    behind.CopiedToWindow(&scene);
+  }
+  CHECK(behind.Has(&scene) && !behind.found());
+  behind.HandedOver(&own[0]);   // never copied to the window: another window's, say
+  CHECK(!behind.found());
+  int copies = 0;
+  while (behind.looks() && copies < 1000) {
+    const int* one = &own[copies++ % 3];
+    behind.HandedOver(one);
+    behind.WindowFilled();
+    behind.CopiedToWindow(one);
+  }
+  CHECK(behind.found() && copies >= PicturesBehind::kEnough && copies < 1000);
+  CHECK(behind.Has(&own[0]) && behind.Has(&own[1]) && behind.Has(&own[2]) && behind.count() == 4);
+  int told = 0;
+  behind.Each([&](const void* one) { told += one ? 1 : 0; });
+  CHECK(told == 4);
+  // Made anew by that layer without a change of the window's: none is handed over any more, and they are looked for again.
+  for (int i = 0; i + 1 < PicturesBehind::kLost; ++i) behind.WindowFilled();
+  CHECK(behind.found());
+  behind.WindowFilled();
+  CHECK(!behind.found() && behind.looks() && behind.count() == 0);
+  // Several of the window's for each of the runner's, as with frames made in between: they are not lost.
+  behind.CopiedToWindow(&own[0]);
+  for (int i = 0; i < 500; ++i) {
+    if (i % 4 == 0) behind.HandedOver(&own[0]);
+    behind.WindowFilled();
+  }
+  CHECK(behind.found());
+  // More than are kept: the oldest go.
+  int many[PicturesBehind::kMost + 1] = {};
+  PicturesBehind full;
+  for (const int& one : many) full.CopiedToWindow(&one);
+  CHECK(!full.Has(&many[0]) && full.Has(&many[PicturesBehind::kMost]) && full.count() == PicturesBehind::kMost);
+}
+
 }  // namespace
 
 int main() {
@@ -174,5 +218,6 @@ int main() {
   TestFramesWithoutIt();
   TestThePictureStays();
   TestTheScriptsStand();
+  TestThePicturesBehind();
   return test::Finish("interface_layer_tests");
 }

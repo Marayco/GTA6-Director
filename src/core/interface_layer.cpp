@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace gta6d {
 
@@ -57,6 +58,41 @@ void LayerFinder::Forget() {
   counts_.in_a_row = 0;
   filled_ = copied_ = left_out_ = false;
   draws_ = matches_ = 0;
+}
+
+int PicturesBehind::Find(const void* picture) const {
+  if (!picture) return -1;
+  for (int i = 0; i < kMost; ++i) {
+    if (pictures_[i] == picture) return i;
+  }
+  return -1;
+}
+
+void PicturesBehind::WindowFilled() {
+  if (found_ && ++since_ > kLost) Forget();
+}
+
+void PicturesBehind::CopiedToWindow(const void* picture) {
+  if (!picture) return;
+  if (Find(picture) >= 0) {
+    in_a_row_ = std::min(in_a_row_ + 1, kEnough);
+    return;
+  }
+  in_a_row_ = 0;
+  pictures_[next_] = picture;
+  next_ = (next_ + 1) % kMost;
+}
+
+void PicturesBehind::HandedOver(const void* picture) {
+  if (Find(picture) < 0) return;
+  found_ = true;
+  since_ = 0;
+}
+
+void PicturesBehind::Forget() { *this = PicturesBehind(); }
+
+int PicturesBehind::count() const {
+  return static_cast<int>(std::count_if(std::begin(pictures_), std::end(pictures_), [](const void* one) { return one != nullptr; }));
 }
 
 bool StillThePicture(float before, float after) {
