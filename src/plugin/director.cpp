@@ -9312,6 +9312,35 @@ std::string NoDepthHere() {
   return DepthTooSmall(width, height) ? "they need a larger game window, as 1920 x 1080" : "";
 }
 
+// The disc the lens makes of whoever is cut out and in the picture, the widest of them: its radius in pixels of a picture
+// 1080 lines high.
+float DiscOnThem(const std::vector<CutPlace>& places, const FlyPose& pose, float fov) {
+  Lens lens;
+  {
+    FilmLock lock(g_mutex);
+    lens = g_lens_now;
+  }
+  if (!lens.on || !(lens.blur > 0.02f) || !(lens.focus > 0)) return 0;
+  constexpr float kAspect = 16.0f / 9, kAround = 1.0f;   // metres of them about their middle, which may be out of the picture
+  const LensView view{pose, fov};
+  const BokehLens seen = BokehOf(24.0f, lens.blur, lens.focus, view, view, kAspect);
+  const float tall = std::tan(fov * 0.00872664626f);
+  float axes[16];
+  WriteFlyMatrix(pose, axes);
+  float most = 0;
+  for (const CutPlace& place : places) {
+    float on[3] = {};   // the view's right, up and back
+    for (int row = 0; row < 3; ++row) {
+      for (int i = 0; i < 3; ++i) on[row] += axes[row * 4 + i] * (place.at[i] - pose.position[i]);
+    }
+    const float ahead = -on[2];
+    if (ahead < 0.15f || std::fabs(on[0]) > ahead * tall * kAspect + kAround || std::fabs(on[1]) > ahead * tall + kAround) continue;
+    most = std::max(most, std::fabs(DiscOf(seen, 1 / ahead, 0, 0)));
+  }
+  return most;
+}
+constexpr float kSoftDisc = 2.0f;   // from here on a matte's sharp edge shows: a tenth of the street is left in theirs
+
 // From here on a still says that the world moved between its picture and its layers: seconds, of which a standing world
 // makes none.
 constexpr double kLayersMoved = 0.004;
@@ -9329,6 +9358,7 @@ struct StillViews {
   std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
   std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
   double moved = 0;                   // seconds of the world between the views with the people and those without
+  float disc = 0;                     // of the lens on those cut out (DiscOnThem)
   uint64_t film = 0;                  // the film (its serial) and the scene of it that the picture is of
   int scene = 0;
 
@@ -9424,7 +9454,10 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
   });
   const bool plate = layers.Plate(), cuts = layers.Cuts();
   CutView cut;
-  if (cuts) cut.places = PlacesOf(hidden);
+  if (cuts) {
+    cut.places = PlacesOf(hidden);
+    views->disc = DiscOnThem(cut.places, views->pose, views->fov);
+  }
   if (!WaitForTicks(2) || !WaitForPresents(overlay::PresentCount(), plate ? kGoneFrames : kShapeGoneFrames, kStallSeconds)) {
     *error = "the game drew no new frames";
     return false;
@@ -9924,6 +9957,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     std::snprintf(apart, sizeof(apart), " The world moved on by %.2f s between the picture and its views without the people.",
                   std::max(0.01, views.moved));
   }
+  const bool soft = layers_made.Cuts() && views.disc > kSoftDisc;
   LayerChoice replaced, stale;
   for (const Layer layer : kLayers) {
     if (there_before.Has(layer)) (layers_made.Has(layer) ? replaced : stale).Set(layer, true);
@@ -9941,6 +9975,8 @@ void TakeStill(const std::string& path, StillSettings settings) {
                  : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail +
                                        (layers_made.Any() ? ", and beside it its " + LayersWords(layers_made) : "") + "." +
                                        (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".") + apart +
+                                       (soft ? " Depth of field blurs some of those cut out, and a matte's edges are sharp: turn it "
+                                               "off, or focus on them, for a clean cut." : "") +
                                        (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
                                        (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "")
                                  : "The still could not be saved: " + error + ".";
