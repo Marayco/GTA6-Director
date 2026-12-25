@@ -5,6 +5,8 @@
 #include <limits>
 #include <string_view>
 
+#include "core/underneath.h"
+
 namespace gta6d {
 
 namespace {
@@ -882,7 +884,54 @@ BodyFit BringOut(const PosedBody& body, const std::vector<PoseTrack>& pose, doub
   return No(body, "There is no free side near enough to bring it to");
 }
 
-void PutFit(const BodyFit& fit, int frame, const float mark[3], float heading, Item* actor) {
+void BendAt(Item* actor, int frame, int length, const std::vector<JointTurn>& turns) {
+  int first = 0, end = length;
+  for (const Clip& clip : actor->clips) {
+    if (clip.upper_body || PlaysOver(clip.label)) continue;   // what the legs do goes on under it
+    const int over = clip.start + clip.length;
+    if (over <= frame) {
+      first = std::max(first, over);
+    } else if (clip.start > frame) {
+      end = std::min(end, clip.start);
+    } else {
+      first = std::max(first, clip.start), end = std::min(end, over);
+    }
+  }
+  std::vector<int> rests;   // the keys where the joints are as the clips have them
+  if (first > 0) rests.push_back(0);
+  if (end < length) rests.push_back(end);
+  const auto one_of_these = [&](const PoseTrack& track) {
+    return track.keys.size() == rests.size() + 1 && std::all_of(track.keys.begin(), track.keys.end(), [&](const PoseKey& key) {
+             if (std::find(rests.begin(), rests.end(), key.frame) == rests.end()) return key.frame == first;
+             const auto none = [](float v) { return v == 0; };
+             return key.ease == KeyEase::Hold && std::all_of(key.turn, key.turn + 3, none) && std::all_of(key.move, key.move + 3, none);
+           });
+  };
+  if (rests.empty() || !std::all_of(actor->pose.begin(), actor->pose.end(), one_of_these)) {
+    actor->pose = PoseWith(actor->pose, frame, turns);
+    return;
+  }
+  for (const JointTurn& turn : turns) {
+    PoseTrack track;
+    track.joint = turn.joint;
+    for (int rest : rests) {
+      PoseKey key;
+      key.frame = rest;
+      key.ease = KeyEase::Hold;
+      track.keys.push_back(key);
+    }
+    PoseKey key;
+    key.frame = first;
+    if (end < length) key.ease = KeyEase::Hold;
+    std::copy(turn.turn, turn.turn + 3, key.turn);
+    std::copy(turn.move, turn.move + 3, key.move);
+    track.keys.push_back(key);
+    actor->pose.push_back(std::move(track));   // the later of two for a joint stays
+  }
+  SettlePose(&actor->pose);
+}
+
+void PutFit(const BodyFit& fit, int frame, int length, const float mark[3], float heading, Item* actor) {
   if (fit.kind == FitKind::None) return;
   if (fit.turn != 0 || fit.move[0] != 0 || fit.move[1] != 0 || fit.move[2] != 0) {
     // The mark goes with the body as if the two were one piece.
@@ -893,10 +942,10 @@ void PutFit(const BodyFit& fit, int frame, const float mark[3], float heading, I
     actor->marked = true;
   }
   if (fit.turn != 0) {
-    actor->heading = heading + fit.turn;
+    actor->heading = std::fmod(std::fmod(heading + fit.turn, 360.0f) + 360.0f, 360.0f);
     actor->faced = true;
   }
-  if (!fit.joints.empty()) actor->pose = PoseWith(actor->pose, frame, fit.joints);
+  if (!fit.joints.empty()) BendAt(actor, frame, length, fit.joints);
 }
 
 }  // namespace gta6d

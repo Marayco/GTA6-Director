@@ -2022,9 +2022,22 @@ class LabHost : public ui::Host {
       }
     }
     if (fit.kind == FitKind::None) return;
+    // A scene with the legs up bends none: it is only laid on the top.
+    if (!item->clips.empty() && item->clips.back().label.find("Feetup") != std::string::npos) fit.joints.clear();
     Item* edit = step ? film_->EditInStep(step, item_id) : film_->EditItem(item_id, item->name + ": fitted to what is there");
-    if (edit) PutFit(fit, film_->playhead(), edit->position, edit->heading, edit);
+    if (edit) {
+      unfitted_ = edit->pose;
+      PutFit(fit, film_->playhead(), film_->shot().length, edit->position, edit->heading, edit);
+      fitted_ = edit->pose;
+    }
     film_->EndGesture();
+  }
+  std::vector<PoseTrack> unfitted_, fitted_;   // the pose before the last fit, and after it
+  bool PoseBeforeFit(int item_id, std::vector<PoseTrack>* pose) const override {
+    const Item* item = Sitter(item_id);
+    if (!item || fitted_.empty() || !(item->pose == fitted_)) return false;
+    *pose = unfitted_;
+    return true;
   }
   ui::LimbNotice LimbsIn(int item_id) override {
     ui::LimbNotice notice;
@@ -2376,7 +2389,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // "actor-sit": Actor 1 sits on a crate his shins go through, with the ledge scenes for it ("actor-fits").
   if (state == "actor-sit") {
     ApplyState("actor-fits", doc, host, editor);
-    host->AddScenes({"Scenes/Sit/Ledge (Female, Male) #1"});
+    host->AddScenes({"Scenes/Sit/Ledge (Female, Male) #1", "Scenes/Sit/Ledge Feetup (Female, Male) #1"});
     // Its front, where he looks, is 0.6 m before him.
     Surround crate = host->around_[0];
     crate.kind = SurroundKind::Ledge;

@@ -91,8 +91,12 @@ BodyFit FitToSeat(const PosedBody& body, const std::vector<PoseTrack>& pose, dou
 BodyFit BringOut(const PosedBody& body, const std::vector<PoseTrack>& pose, double frame, const LimbIn& limb, bool may_move,
                  const RayFn& ray);
 
-// The fit put into an actor of the film: its mark, which is `mark` now, the way it faces, `heading` now (degrees), and its
-// pose at `frame`.
-void PutFit(const BodyFit& fit, int frame, const float mark[3], float heading, Item* actor);
+// The fit put into an actor of a shot `length` frames long: its mark, which is `mark` now, the way it faces, `heading` now
+// (degrees), and its pose at `frame` (BendAt).
+void PutFit(const BodyFit& fit, int frame, int length, const float mark[3], float heading, Item* actor);
+// Joints turned for what the actor does at `frame`: over the whole film where one clip or none lasts all through, else only
+// from where that clip begins to where it ends, so that nobody stands with the legs of one who sits. A pose with keys of the
+// person's own is changed as TurnJoints does.
+void BendAt(Item* actor, int frame, int length, const std::vector<JointTurn>& turns);
 
 }  // namespace gta6d

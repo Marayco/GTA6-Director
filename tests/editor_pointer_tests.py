@@ -3592,6 +3592,17 @@ def test_an_actor_through_its_seat() -> None:
     sits = lab(choose, state=state)
     check("a scene for the ledge goes on his track", [clip.get("label") for clip in actors(sits)[0].get("clips", [])] == ["Scenes/Sit/Ledge (Female, Male) #1"])
     check("and no shin goes through it", named(sits, "limb-notice")[2] == 0)
+    legs = actors(sits)[0].get("pose") or {}
+    start_of = actors(sits)[0]["clips"][0]["start"] if actors(sits)[0].get("clips") else 0
+    check("the legs are bent from where the scene begins, and before it as they were",
+          start_of > 0 and "l-thigh" in legs and
+          all([key[0] for key in keys] == [0, start_of] and keys[0][1:] == [0, 0, 0] for keys in legs.values()))
+    # One with the legs up, chosen in its place, does not have them bent for the one before.
+    leaning = f"{choose}; move {middle_of(named(sits, 'fit-chip:0'))}; down; up; wait; wait"
+    lean = named(lab(leaning, state=state), "fit-scene:1")
+    leans = actors(lab(f"{leaning}; move {middle_of(lean)}; down; up; wait; wait", state=state))[0]
+    check("a scene chosen in its place begins with the pose from before it",
+          [clip.get("label") for clip in leans.get("clips", [])] == ["Scenes/Sit/Ledge Feetup (Female, Male) #1"] and leans.get("pose") == {})
     back = actors(lab(f"{choose}; run undo; wait", state=state))[0]
     check("one undo takes the scene, the place and the pose", back.get("clips") == [] and abs(back.get("z", 0) - him.get("z", 0)) < 0.002)
 

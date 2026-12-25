@@ -665,6 +665,8 @@ class Host {
   // of the step `step` while that is still the newest (0: a step of its own), and says how it went.
   virtual bool CanFitActor(int item, std::string* why) const { return false; }
   virtual void FitActor(int item, const std::string& limb, uint64_t step) {}
+  // The pose an actor had before it was fitted, while it has had no other since: for another scene in the place of that one.
+  virtual bool PoseBeforeFit(int item, std::vector<PoseTrack>* pose) const { return false; }
   // A limb of the actor that goes through something. Asked for each frame while the film stands: looked for meanwhile.
   virtual LimbNotice LimbsIn(int item) { return {}; }
   // What the film's plan of an actor is read with (core/camera_rig.h PlanSource), for a camera that

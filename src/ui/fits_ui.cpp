@@ -289,8 +289,10 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   // A scene of his under the playhead is swapped for this one, where it is and as long (a scene tried after another
   // against the same wall); otherwise this one is put there.
   int index = ClipAt(clips, static_cast<double>(doc_->playhead()));
+  std::vector<PoseTrack> pose = actor->pose;
   if (index >= 0 && IsScenePath(clips[static_cast<size_t>(index)].label)) {
     clips[static_cast<size_t>(index)].label = path;
+    if (moves) host_->PoseBeforeFit(item_id, &pose);   // legs bent for the scene that goes are not for this one
   } else {
     Clip clip;
     clip.start = doc_->playhead();
@@ -307,6 +309,7 @@ void DirectorUi::FitScene(int item_id, const Surround& thing, const float feet[3
   const int placed = clips[static_cast<size_t>(index)].start;
   if (Item* edit = doc_->EditItem(item_id, "Fit scene")) {
     edit->clips = std::move(clips);
+    edit->pose = std::move(pose);
     if (moves) {
       for (int k = 0; k < 3; ++k) edit->position[k] = place[k];
       edit->marked = true;

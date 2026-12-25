@@ -2286,6 +2286,7 @@ ui::SceneEaseSeconds SceneEaseOf(const std::string& label);
 ui::LimbNotice LimbsInLocked(int item);
 bool CanFitLocked(int item, std::string* why);
 uint64_t BeginFit(int item, const std::string& limb, uint64_t step);
+bool PoseBeforeFitLocked(int item, std::vector<PoseTrack>* pose);
 
 // --- C Actors: dressed piece by piece (core/dress.h, plugin/wardrobe.h) ------------------------------------
 
@@ -4109,6 +4110,7 @@ class GtaHost : public ui::Host {
   bool CanFitActor(int item, std::string* why) const override { return CanFitLocked(item, why); }
   void FitActor(int item, const std::string& limb, uint64_t step) override { BeginFit(item, limb, step); }
   ui::LimbNotice LimbsIn(int item) override { return LimbsInLocked(item); }
+  bool PoseBeforeFit(int item, std::vector<PoseTrack>* pose) const override { return PoseBeforeFitLocked(item, pose); }
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
     if (lease == g_leases.end()) return false;
@@ -8823,6 +8825,30 @@ uint64_t BeginFit(int item, const std::string& limb, uint64_t step) {
   return g_fits;
 }
 
+// What an actor's pose was before it was fitted, and what it is since: another scene in the place of the one it was fitted
+// in begins with the first (DirectorUi::FitScene).
+struct FittedPose {
+  uint64_t film = 0;
+  std::vector<PoseTrack> before, after;
+};
+std::map<int, FittedPose> g_fitted_poses;
+
+void NoteFittedPose(std::vector<PoseTrack> before, const Item& item) {
+  if (item.pose == before) return;
+  FittedPose& known = g_fitted_poses[item.id];
+  if (known.film != g_doc->serial() || known.after != before) known.before = std::move(before);
+  known.film = g_doc->serial();
+  known.after = item.pose;
+}
+
+bool PoseBeforeFitLocked(int item_id, std::vector<PoseTrack>* pose) {
+  const Item* item = ActorItem(item_id);
+  const auto known = g_fitted_poses.find(item_id);
+  if (!item || known == g_fitted_poses.end() || known->second.film != g_doc->serial() || known->second.after != item->pose) return false;
+  *pose = known->second.before;
+  return true;
+}
+
 // The item changed for the fit: in the step it belongs to while that is the newest, or in one of its own.
 Item* EditForFit(FitJob* job, const Item& item) {
   Item* edit = job->step ? g_doc->EditInStep(job->step, item.id) : nullptr;
@@ -8842,7 +8868,9 @@ void PutTheFit(FitJob* job, const Item& item, const Lease& lease, const natives:
   Item* edit = EditForFit(job, item);
   if (!edit) return;
   const float was = edit->position[1];
-  PutFit(job->fit, g_doc->playhead(), mark, heading, edit);
+  std::vector<PoseTrack> before = edit->pose;
+  PutFit(job->fit, g_doc->scene_frame(), g_doc->shot().length, mark, heading, edit);
+  NoteFittedPose(std::move(before), *edit);
   if (seated && edit->position[1] != was && !MarkOnTheSeat(edit->position, (heading + job->fit.turn) * 0.0174532925f, ped)) {
     edit->position[1] -= SceneSeatHeight(scenes::NameOf(seated));
   }
@@ -8866,7 +8894,9 @@ void MendTheFit(FitJob* job, const Item& item, const float off[3]) {
     hips.joint = "hips";
     if (const PoseTrack* track = TrackOf(*edit, hips.joint)) PoseAt(*track, g_doc->scene_time(), hips.turn, hips.move);
     for (int i = 0; i < 3; ++i) hips.move[i] += by[i];
-    edit->pose = PoseWith(edit->pose, g_doc->playhead(), {hips});
+    std::vector<PoseTrack> before = edit->pose;
+    BendAt(edit, g_doc->scene_frame(), g_doc->shot().length, {hips});
+    NoteFittedPose(std::move(before), *edit);
   }
   ++job->mended;
 }

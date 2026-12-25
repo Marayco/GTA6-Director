@@ -477,6 +477,67 @@ void TestTwoThingsAtOnce() {
   CHECK(LimbsSaid(limbs, "the crate") == "Both shins go into the crate");
 }
 
+void TestTheFacingStaysWithinATurn() {
+  Item actor;
+  BodyFit fit;
+  fit.kind = FitKind::Seat;
+  fit.turn = 30;
+  const float mark[3] = {0, 0, 0};
+  PutFit(fit, 0, 600, mark, 350, &actor);
+  CHECK(std::fabs(actor.heading - 20) < 0.01f && actor.faced && actor.marked);
+}
+
+float TurnAtFrame(const Item& actor, const char* joint, int frame) {
+  float turn[3] = {}, move[3] = {};
+  if (const PoseTrack* track = TrackOf(actor, joint)) PoseAt(*track, frame, turn, move);
+  return turn[0];
+}
+
+void TestThePoseIsForItsClip() {
+  // One who stands, sits from frame 200 to 400 and stands again has his legs bent in between alone.
+  Item actor;
+  const auto clip = [](const char* label, int start, int length) {
+    Clip one;
+    one.label = label, one.start = start, one.length = length;
+    return one;
+  };
+  actor.clips = {clip("Scenes/Sit/Ledge (Male)", 200, 200)};
+  JointTurn thigh, hips;
+  thigh.joint = "l-thigh", thigh.turn[0] = -25;
+  hips.joint = "hips", hips.move[1] = 0.1f;
+  BendAt(&actor, 250, 600, {thigh});
+  CHECK(TurnAtFrame(actor, "l-thigh", 0) == 0 && TurnAtFrame(actor, "l-thigh", 199) == 0);
+  CHECK(TurnAtFrame(actor, "l-thigh", 200) == -25 && TurnAtFrame(actor, "l-thigh", 399) == -25);
+  CHECK(TurnAtFrame(actor, "l-thigh", 400) == 0 && TurnAtFrame(actor, "l-thigh", 599) == 0);
+  // Done again elsewhere in the clip, and with a joint more, it is the same pose.
+  thigh.turn[0] = -30;
+  BendAt(&actor, 390, 600, {thigh, hips});
+  CHECK(TurnAtFrame(actor, "l-thigh", 200) == -30 && TurnAtFrame(actor, "l-thigh", 199) == 0 && TurnAtFrame(actor, "l-thigh", 400) == 0);
+  CHECK(PoseFrames(actor.pose) == (std::vector<int>{0, 200, 400}) && actor.pose.size() == 2);
+  // An arm turned by hand where it sits is turned there alone, too.
+  JointTurn arm;
+  arm.joint = "l-arm", arm.turn[0] = 40;
+  actor.pose = PoseWith(actor.pose, 200, {arm});
+  CHECK(TurnAtFrame(actor, "l-arm", 199) == 0 && TurnAtFrame(actor, "l-arm", 200) == 40);
+  // To the film's end there is no key after it; over the whole film, or without a clip, one key alone. A gesture over it
+  // is no clip of the legs.
+  Item late, whole, none;
+  late.clips = {clip("Scenes/Sit/Ledge (Male)", 240, 360)};
+  whole.clips = {clip("Scenes/Sit/Ledge (Male)", 0, 600), clip("wave", 100, 50)};
+  whole.clips.back().upper_body = true;
+  BendAt(&late, 240, 600, {thigh});
+  BendAt(&whole, 120, 600, {thigh});
+  BendAt(&none, 120, 600, {thigh});
+  CHECK(PoseFrames(late.pose) == (std::vector<int>{0, 240}) && TurnAtFrame(late, "l-thigh", 239) == 0 && TurnAtFrame(late, "l-thigh", 599) == -30);
+  CHECK(PoseFrames(whole.pose).size() == 1 && PoseFrames(none.pose).size() == 1);
+  // A pose of the person's own over the whole film stays one.
+  Item own;
+  own.clips = late.clips;
+  own.pose = PoseWith({}, 240, {arm});
+  BendAt(&own, 300, 600, {thigh});
+  CHECK(PoseFrames(own.pose) == std::vector<int>{240});
+}
+
 void TestLimbNames() {
   CHECK(IsLimb("Right shin") && IsLimb("Body") && !IsLimb("Right leg") && !IsLimb(""));
 }
@@ -516,6 +577,8 @@ int main() {
   TestALimbAlone();
   TestLinesFromWithin();
   TestTwoThingsAtOnce();
+  TestTheFacingStaysWithinATurn();
+  TestThePoseIsForItsClip();
   TestLimbNames();
   TestLinesAFewAtATime();
   return test::Finish("seat_fit");

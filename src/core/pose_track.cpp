@@ -516,6 +516,11 @@ std::vector<PoseTrack> PoseWith(std::vector<PoseTrack> pose, int frame, const st
         for (int other : frames) {
           PoseKey rest;
           rest.frame = other;
+          // Where all that is keyed there holds, it does too: a pose for one clip alone stays one.
+          const bool holds = std::none_of(pose.begin(), pose.end(), [&](const PoseTrack& one) {
+            return std::any_of(one.keys.begin(), one.keys.end(), [&](const PoseKey& key) { return key.frame == other && key.ease != KeyEase::Hold; });
+          });
+          if (holds) rest.ease = KeyEase::Hold;
           fresh.keys.push_back(rest);
         }
       }
