@@ -38,6 +38,8 @@ enum class LightShape : uint8_t { Point, Spot, Soft };
 // Which of the six lights of the game's own photo mode it was made as (core/light_preset.h); None is one of an older film,
 // which is only its shape.
 enum class LightPreset : uint8_t { None, Stage, Reflector, Flash, Ring, Softbox, Bulb };
+// What it shines on. The editor offers it only where the host can do it (StudioLightsNow::modes).
+enum class LightMode : uint8_t { Everything, Characters, Surroundings };
 
 // What a camera sees from: where it is, the way it faces, and its lens. The angles are the
 // fly camera's (core/fly_camera.h), in radians; the field of view is in degrees. As a key of a
@@ -366,6 +368,7 @@ struct Item {
   // What it shines as: every way, or in one direction with shadows (core/studio_light.h).
   LightShape light_shape = LightShape::Point;
   LightPreset light_preset = LightPreset::None;
+  LightMode light_mode = LightMode::Everything;
   // An actor or a vehicle of the shot it goes with (core/light_place.h), 0 for none; whether it turns with it; and how far
   // from it it is, metres: to its right, above it and ahead of it when it turns with it, else along the world's axes.
   int light_follow = 0;

@@ -58,6 +58,7 @@ StudioLight StudioLightOf(const Item& light, const LightAim& aim, double time) {
   out.reach = std::min(LightReachAt(light, time), kStudioReachMost);
   out.bright = std::clamp(LightBrightAt(light, time), 0.0f, 1.0f);
   out.shadows = light.light_shadows;
+  out.mode = light.light_mode;
   return out;
 }
 

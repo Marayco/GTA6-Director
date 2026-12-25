@@ -53,6 +53,7 @@ struct StudioLight {
   float reach = 10;            // metres
   float bright = 0.3f;         // 0 to 1
   bool shadows = true;
+  LightMode mode = LightMode::Everything;
   // Which of the game's presets it is put on.
   LightPreset Kind() const { return preset != LightPreset::None ? preset : soft ? LightPreset::Softbox : LightPreset::Stage; }
 };

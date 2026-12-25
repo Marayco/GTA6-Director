@@ -1,6 +1,5 @@
-// What one of the film's own lights shines as and where it points, on the Light page: every way, or as a spot or a softbox
-// with shadows (core/studio_light.h), alone or with an actor or a vehicle it goes with (core/light_place.h). And its shape in
-// the picture, beside its marker.
+// What the Light page has beside the rows of the game's photo mode: colours a click away, shadows, an actor or a vehicle the
+// light goes with or shines at (core/light_place.h), where it points in numbers, and a sheet's two sides.
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +8,7 @@
 
 #include "core/camera_rig.h"
 #include "core/light_place.h"
+#include "core/light_preset.h"
 #include "core/own_light.h"
 #include "core/studio_light.h"
 #include "ui/director_ui.h"
@@ -18,12 +18,6 @@ namespace gta6d::ui {
 namespace {
 
 constexpr float kDrawnMetres = 2.0f;   // how long a light's cone is drawn at the most
-
-const Choice kShapes[] = {
-    {0.0f, "Point", "Shines every way, without shadows"},
-    {1.0f, "Spot", "A cone of light, with shadows"},
-    {2.0f, "Softbox", "A soft sheet of light, with shadows"},
-};
 
 bool Followable(const Item& item) { return item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle; }
 
@@ -48,8 +42,7 @@ SubjectAt DirectorUi::GoesWithAt(const Item& light) const {
 
 // `item` is a copy: the edits below change the document it is from.
 void DirectorUi::DrawLightShape(const Item& item) {
-  const StudioLightsNow studio = host_->StudioLights();
-  const bool shaped = item.light_shape != LightShape::Point;
+  const bool shaped = HasDirection(item);
   const auto edit = [&](const char* label, const char* gesture = "") { return doc_->EditItem(item.id, label, gesture); };
   const auto tip = [&](const char* text) {
     if (!ImGui::IsAnyItemActive() && ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
@@ -67,54 +60,28 @@ void DirectorUi::DrawLightShape(const Item& item) {
     light_sliding_ = true;
   };
 
-  if (studio.can || shaped) {
-    Rect well;
-    const int chosen = ChoiceField("Shape", kShapes, 3, static_cast<float>(static_cast<int>(item.light_shape)), &well);
-    boxes_["light:shape"] = well;
-    if (chosen >= 0 && chosen != static_cast<int>(item.light_shape)) {
-      const LightAim now = LightAimOf(item);
-      const SubjectAt with = GoesWithAt(item);
-      const Item fresh;
-      CameraView view;
-      // One that has not been pointed anywhere yet shines the way the camera looks.
-      const bool unpointed = !shaped && item.light_yaw == fresh.light_yaw && item.light_pitch == fresh.light_pitch;
-      const bool point = unpointed && host_->View(&view);
-      if (Item* to = edit("Light shape")) {
-        to->light_shape = static_cast<LightShape>(chosen);
-        if (point) PutLight(to, now.position, view.yaw, view.pitch, with);
-      }
-    }
+  Section("Only in Director", false);
+  label_share_ = std::min(label_share_, 0.5f);   // shorter names, and lists that need the room
+  uint32_t colour = LightColourAt(item, doc_->time());
+  if (LightColourField("Colour", &colour)) {
+    Item to = item;
+    to.light_colour = colour;
+    to.light_hue = -1;
+    StoreLight(item, LightValue::Colour, to, "");
   }
-  if (item.light_shape == LightShape::Spot) {
-    slide("Cone", item.light_cone, kConeLeast, kConeMost, Format("%.0f\xC2\xB0", item.light_cone), "How wide the cone of light is",
-          "Light cone", &Item::light_cone, 1.0f);
-    slide("Soft edge", item.light_edge * 100.0f, 0.0f, 100.0f, Format("%.0f%%", item.light_edge * 100.0f),
-          "How far the light fades towards the cone's edge", "Light edge", &Item::light_edge, 100.0f);
-  } else if (item.light_shape == LightShape::Soft) {
-    slide("Width", item.light_width, kSheetLeast, kSheetMost, Format("%.1f m", item.light_width),
-          "How wide the softbox is: larger is softer", "Light width", &Item::light_width, 1.0f);
-    slide("Height", item.light_height, kSheetLeast, kSheetMost, Format("%.1f m", item.light_height),
-          "How high the softbox is: larger is softer", "Light height", &Item::light_height, 1.0f);
-  }
-  if (shaped) {
+  if (IsStudioLight(item)) {
     bool shadows = item.light_shadows;
     if (ToggleField("Shadows", &shadows)) {
       if (Item* to = edit("Light shadows")) to->light_shadows = shadows;
     }
     boxes_["light:shadows"] = field_box_;
-    std::string note;
-    if (!studio.why.empty()) {
-      note = studio.why + ". This light shines every way, without shadows.";
-    } else if (OverTheStudio(doc_->shot(), item.id)) {
-      note = "The game has " + std::to_string(kMostStudioLights) + " spots and softboxes at once, and the film uses them. This one shines "
-             "every way, without shadows.";
-    }
-    if (!note.empty()) {
-      const ImVec2 at = ImGui::GetCursorScreenPos();
-      Note(fonts_.caption, at.x, at.y, row_width_, note.c_str(), color::Accent());
-      ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
-      ImGui::Dummy(ImVec2(row_width_, 0));
-    }
+    tip("What stands in its light throws a shadow");
+  }
+  if (HasSheet(item)) {
+    slide("Width", item.light_width, kSheetLeast, kSheetMost, Format("%.2f m", item.light_width),
+          "One side alone. Size changes both", "Light width", &Item::light_width, 1.0f);
+    slide("Height", item.light_height, kSheetLeast, kSheetMost, Format("%.2f m", item.light_height),
+          "One side alone. Size changes both", "Light height", &Item::light_height, 1.0f);
   }
 
   // Whom it goes with, and at whom it shines.

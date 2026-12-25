@@ -4124,7 +4124,7 @@ class GtaHost : public ui::Host {
   ui::FilmLightNow FilmLight(int item) const override { return FilmLightOf(item); }
   ui::StudioLightsNow StudioLights() const override {
     const studio_lights::State now = studio_lights::Get();
-    return {now.offered, now.coming, now.why};
+    return {now.offered, now.coming, false, now.why};
   }
   std::string OverlayProblem() const override {
     return switched_off::Is(SwitchedPart::Overlays) ? "they are switched off in switched-off.txt" : overlay::OverlaysProblem();

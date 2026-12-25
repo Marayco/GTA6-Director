@@ -417,6 +417,9 @@ Value ItemValue(const Item& item) {
         out.Set("width", Value::Number(item.light_width));
         out.Set("height", Value::Number(item.light_height));
         if (item.light_roll != 0) out.Set("rotate", Value::Number(item.light_roll));
+        if (item.light_mode != LightMode::Everything) {
+          out.Set("mode", Value::String(item.light_mode == LightMode::Characters ? "characters" : "surroundings"));
+        }
         if (!item.light_shadows) out.Set("shadows", Value::Bool(false));
       }
       // Its keys, where it has any: how bright, how far and what colour over the film.
@@ -1252,6 +1255,8 @@ void ReadItem(const Value& object, Item* item) {
         item->light_width = std::clamp(FloatField(object, "width", item->light_width), kSheetLeast, kSheetMost);
         item->light_height = std::clamp(FloatField(object, "height", item->light_height), kSheetLeast, kSheetMost);
         item->light_roll = static_cast<float>(std::remainder(static_cast<double>(FloatField(object, "rotate", 0.0f)), 360.0));
+        const std::string mode = TextField(object, "mode");
+        item->light_mode = mode == "characters" ? LightMode::Characters : mode == "surroundings" ? LightMode::Surroundings : LightMode::Everything;
         item->light_shadows = BoolField(object, "shadows", true);
       }
       for (int i = 0; i < kLightValueCount; ++i) {

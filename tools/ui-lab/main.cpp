@@ -113,6 +113,7 @@
 #include "core/places.h"
 #include "core/keymap.h"
 #include "core/light_place.h"
+#include "core/light_preset.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/portrait.h"
@@ -767,7 +768,8 @@ class LabHost : public ui::Host {
   bool MakesLights() const override { return city_lights_; }
   // "lights-refused": the game does not offer its studio lights.
   std::string studio_why_;
-  ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, studio_why_}; }
+  ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, light_modes_, studio_why_}; }
+  bool light_modes_ = false;   // "lighting-mode": they can shine on people alone
   const Item* FilmLightItem(const LabLight& light) const {
     if (!film_) return nullptr;
     for (const Item& item : film_->shot().items) {
@@ -2913,6 +2915,79 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       if (item.name == "Light 2") editor->ShowLight(item.id);
     }
   }
+  // "lighting-stage", "-reflector", "-flash", "-ring", "-softbox" and "-bulb": a light of that preset beside an actor, its
+  // page shown. "lighting-page": a stage light in a colour of its own. "lighting-six": six lights, the sixth shown.
+  // "lighting-old": a spot and a point light as films had them before the presets. "lighting-behind", "lighting-near" and
+  // "lighting-close": a stage light behind the camera, half a metre and a metre in front of it. "lighting-mode": a game whose
+  // lights can shine on people alone. "lighting-empty": the actor and no light.
+  if (state.rfind("lighting-", 0) == 0) {
+    const std::string kind = state.substr(9);
+    const int selected = doc->selected_id();
+    host->city_lights_ = true;
+    host->light_modes_ = kind == "mode";
+    host->view_.position[0] = -963.0f;
+    host->view_.position[1] = 200.9f;
+    host->view_.position[2] = 177.0f;
+    host->view_.yaw = 0.0f;
+    host->view_.pitch = 0.02f;
+    host->view_.roll = 0.0f;
+    host->view_.fov = 45.0f;
+    float origin[3], ray[3], person[3];
+    RayThrough(host->view_, 16.0f / 9.0f, 0.66f, 0.42f, origin, ray);
+    for (int i = 0; i < 3; ++i) person[i] = origin[i] + ray[i] * 4.2f;
+    const int actor = doc->AddItem(ItemKind::Actor, "Actor 1", "lab-lights", false);
+    host->GiveSoldier(actor, 0x1001);
+    Item* placed = doc->EditItem(actor, "Place actor", "lab-lights");
+    for (int i = 0; i < 3; ++i) placed->position[i] = person[i] - (i == 1 ? 1.35f : 0.0f);
+    placed->marked = true;
+    int shown = 0;
+    // A light `metres` along the line of sight through (u, v), shining at the actor's chest.
+    const auto put = [&](LightPreset preset, float u, float v, float metres) {
+      int count = 0;
+      for (const Item& item : doc->shot().items) count += item.kind == ItemKind::Light;
+      shown = doc->AddItem(ItemKind::Light, "Light " + std::to_string(count + 1), "lab-lights", false);
+      Item* light = doc->EditItem(shown, "Add light", "lab-lights");
+      light->light = LightKind::Own;
+      TakePreset(light, preset);
+      float from[3], along[3];
+      RayThrough(host->view_, 16.0f / 9.0f, u, v, from, along);
+      for (int i = 0; i < 3; ++i) from[i] += along[i] * metres;
+      const float to[3] = {person[0] - from[0], person[1] - from[1], person[2] - from[2]};
+      PutLight(light, from, std::atan2(-to[0], -to[2]), std::atan2(to[1], std::hypot(to[0], to[2])), {});
+      return light;
+    };
+    LightPreset preset = LightPreset::Stage;
+    LightPresetFromWord(kind, &preset);
+    if (kind == "six") {
+      for (int i = 0; i < kLightPresets; ++i) put(LightPresetAt(i).preset, 0.08f + 0.16f * static_cast<float>(i), 0.2f, 3.4f);
+    } else if (kind == "old") {
+      Item* point = put(LightPreset::None, 0.25f, 0.4f, 3.4f);
+      point->light_colour = 0x3CD35A;
+      Item* spot = put(LightPreset::None, 0.42f, 0.2f, 2.8f);
+      spot->light_shape = LightShape::Spot;
+    } else if (kind != "empty") {
+      put(preset, 0.38f, 0.22f, 2.7f);
+    }
+    for (const Item& item : doc->shot().items) {
+      if (item.id != shown) continue;
+      Item* light = doc->EditItem(shown, "Add light", "lab-lights");
+      if (kind == "page") {
+        light->light_bright = 0.65f;
+        light->light_colour = ChooseHueSat(light, light->light_colour, 28, 0.62f);
+      }
+      if (kind == "behind" || kind == "near" || kind == "close") {
+        const float ahead = kind == "behind" ? -1.0f : kind == "near" ? 0.5f : 1.0f;
+        const float at[3] = {origin[0] - 0.25f, origin[1] + 0.1f, origin[2] - ahead};
+        PutLight(light, at, -0.25f, -0.05f, {});
+      }
+      break;
+    }
+    doc->EndGesture();
+    doc->Select(selected);
+    doc->SetPlayhead(200);
+    editor->RunAction("page-light");
+    editor->ShowLight(shown);
+  }
   // "vehicles": a tank and a helicopter of the stand-in's in the film, the Vehicle page on the tank.
   // "vehicles-apart": the same with the helicopter farther off, the stand-in making soldiers and having
   // its lights. "vehicles-drag-turn": as "vehicles-apart", R switching a drag from moving to turning
@@ -3856,6 +3931,8 @@ int wmain(int argc, wchar_t** argv) {
                  "        actor-wardrobe actor-wardrobe-wearing actor-wardrobe-person actor-wardrobe-unmade\n"
                  "        lights lights-empty light-picking lights-city lights-city-empty\n"
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
+                 "        lighting-page lighting-stage lighting-reflector lighting-flash lighting-ring lighting-softbox lighting-bulb\n"
+                 "        lighting-six lighting-old lighting-behind lighting-near lighting-close lighting-mode lighting-empty\n"
                  "        browser-shelf browser-poses\n"
                  "        props props-missing prop-picker marks marks-late marks-late-slow\n"
                  "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"
@@ -4364,10 +4441,16 @@ int wmain(int argc, wchar_t** argv) {
                           static_cast<double>(item.position[0]), static_cast<double>(item.position[1]),
                           static_cast<double>(item.position[2]), static_cast<unsigned>(item.light_colour & 0xFFFFFFu),
                           static_cast<double>(item.light_bright), static_cast<double>(item.light_reach));
-            char more[200];
-            std::snprintf(more, sizeof more, ",\"shape\":%d,\"follow\":%d,\"turns\":%s,\"target\":%d,\"turn\":%.2f,\"tilt\":%.2f,\"cone\":%.1f",
+            char more[400];
+            const LightPresetInfo* preset = LightPresetOf(item.light_preset);
+            const HueSat hue = LightHueSat(item, item.light_colour);
+            std::snprintf(more, sizeof more, ",\"shape\":%d,\"follow\":%d,\"turns\":%s,\"target\":%d,\"turn\":%.2f,\"tilt\":%.2f,\"cone\":%.1f"
+                          ",\"preset\":\"%s\",\"inner\":%.1f,\"size\":[%.2f,%.2f],\"rotate\":%.1f,\"hue\":%.1f,\"saturation\":%.3f",
                           static_cast<int>(item.light_shape), item.light_follow, flag(item.light_turns), item.light_target,
-                          static_cast<double>(item.light_yaw), static_cast<double>(item.light_pitch), static_cast<double>(item.light_cone));
+                          static_cast<double>(item.light_yaw), static_cast<double>(item.light_pitch), static_cast<double>(item.light_cone),
+                          preset ? preset->word : "", static_cast<double>(InnerAngle(item)), static_cast<double>(item.light_width),
+                          static_cast<double>(item.light_height), static_cast<double>(item.light_roll), static_cast<double>(hue.hue),
+                          static_cast<double>(hue.saturation));
             lights += std::string(lights.empty() ? "" : ",") + "{\"id\":" + std::to_string(item.id) + ",\"name\":\"" +
                       protocol::Escape(item.name) + "\",\"kind\":\"" + LightKindName(item.light) + "\"," + numbers + more +
                       ",\"hidden\":" + flag(item.hidden) + ",\"on\":" + flag(OwnLightOn(item, document.playhead())) +

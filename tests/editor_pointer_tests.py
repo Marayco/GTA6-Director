@@ -1287,19 +1287,25 @@ def test_a_citys_lights() -> None:
     check("undo removes the entire flash", not lights(lab(flash_click + "; run undo; wait", state="lights-city-empty")))
     add = named(empty, "light:add")
     check("the Light page offers to add a light", add[2] > add[0] and lights(empty) == [])
-    added = lab(f"move {middle_of(add)}; down; up; wait; wait", state="lights-city-empty")
+    opening = f"move {middle_of(add)}; down; up; wait; wait"
+    listed = lab(opening, state="lights-city-empty")
+    offered = [named(listed, f"light-preset:{word}") for word in PRESETS]
+    check("with the photo mode's six in its order", all(box[2] > box[0] for box in offered)
+          and [box[1] for box in offered] == sorted(box[1] for box in offered) and lights(listed) == [])
+    added = lab(f"{opening}; move {middle_of(offered[3])}; down; up; wait; wait", state="lights-city-empty")
     one = (lights(added) or [{}])[0]
-    check("a click adds one of the film's own, at once", len(lights(added)) == 1 and one.get("kind") == "own" and one.get("name") == "Light 1")
-    check("warm, on, and with no keys", one.get("colour") == "FFD6A5" and one.get("on") is True and one.get("keys") == [])
+    check("a click on one adds it", len(lights(added)) == 1 and one.get("kind") == "own" and one.get("name") == "Light 1" and one.get("preset") == "ring")
+    check("as the photo mode begins with it", (one.get("bright"), one.get("reach"), one.get("inner"), one.get("cone")) == (0.5, 12.0, 10.0, 80.0)
+          and (one.get("hue"), one.get("saturation")) == (197.0, 0.19) and one.get("on") is True and one.get("keys") == [])
     check("in one step of undo", added.get("undo") == "Add light")
     marker = named(added, f"light-marker:{one.get('id')}")
     picture = box(added, "monitor_at")
-    check("its marker is in the middle of the picture", marker[2] > marker[0]
-          and screen_apart(centre(marker), centre(picture)) < 3)
-    check("and the editor says where it went", "in front of the camera" in added.get("said", ""))
+    check("it stands in the picture, to the left above the middle", picture[0] < marker[0] and marker[2] < centre(picture)[0]
+          and picture[1] < marker[1] and marker[3] < centre(picture)[1])
+    check("and the editor says which it is", "a Ring Light" in added.get("said", ""))
     by_action = lab("run add-light; wait; wait", state="lights-city")
-    check("the Lights' + adds the next one, without picking in the picture", len(lights(by_action)) == 3
-          and lights(by_action)[-1].get("name") == "Light 3" and lights(by_action)[-1].get("kind") == "own")
+    check("the action adds a stage light at once, without picking in the picture", len(lights(by_action)) == 3
+          and lights(by_action)[-1].get("name") == "Light 3" and lights(by_action)[-1].get("preset") == "stage")
 
     start = lab("wait", state="lights-city")
     first, second = lights(start)[0], lights(start)[1]
@@ -1313,13 +1319,13 @@ def test_a_citys_lights() -> None:
     bright = named(start, "light:bright")
     drag = f"move {along(bright, 0.3)}; down; move {along(bright, 0.6)}; wait; move {along(bright, 0.8)}; wait; up; wait"
     brighter = lab(drag, state="lights-city")
-    check("the slider makes it brighter", abs(lights(brighter)[0].get("bright", 0) - 0.8) < 0.03 and brighter.get("undo") == "Light brightness")
+    check("the slider makes it brighter", abs(lights(brighter)[0].get("bright", 0) - 0.8) < 0.03 and brighter.get("undo") == "Light intensity")
     undone = lab(f"{drag}; run undo; wait", state="lights-city")
-    check("and its whole drag is one step of undo", abs(lights(undone)[0].get("bright", 0) - 0.3) < 0.001 and undone.get("redo") == "Light brightness")
+    check("and its whole drag is one step of undo", abs(lights(undone)[0].get("bright", 0) - 0.3) < 0.001 and undone.get("redo") == "Light intensity")
     reach = named(start, "light:reach")
     wider = lab(f"move {along(reach, 0.1)}; down; move {along(reach, 0.5)}; wait; up; wait", state="lights-city")
-    check("Reach is how far it lights, by half metres", 28 <= lights(wider)[0].get("reach", 0) <= 33
-          and lights(wider)[0].get("reach", 0) * 2 == round(lights(wider)[0].get("reach", 0) * 2))
+    check("Range is a share of how far it can light at the most", 28 <= lights(wider)[0].get("reach", 0) <= 32
+          and wider.get("undo") == "Light range")
 
     # On and Off at the playhead key it, as a lamp of a level's.
     switch = named(start, "light:switch")
@@ -1510,6 +1516,56 @@ def test_a_luts_copy_beside_the_film() -> None:
               and cut.get("ok") is False and len(cut.get("error", "")) > 10 and len(os.listdir(os.path.dirname(copy))) == 2)
 
 
+PRESETS = ("stage", "reflector", "flash", "ring", "softbox", "bulb")
+
+
+def test_the_photo_modes_rows() -> None:
+    # The top of the Light page is the photo mode's Lighting menu: its rows, in its order, those a preset does not have left out.
+    size = "1920x1080"
+    beam, sheet = ("inner", "outer"), ("rotate", "size")
+    rows = ("preset", "visible", "rotate", "bright", "size", "inner", "outer", "reach", "hue", "saturation")
+    for word in PRESETS:
+        shown = lab("wait", state=f"lighting-{word}", size=size)
+        left_out = sheet if word in ("stage", "flash", "ring") else beam if word in ("reflector", "softbox") else beam + sheet
+        there = [row for row in rows if named(shown, f"light:{row}")[2] > 0]
+        tops = [named(shown, f"light:{row}")[1] for row in there]
+        check(f"the rows of a {word}", there == [row for row in rows if row not in left_out] and tops == sorted(tops))
+        check("and what is the editor's own is under them", named(shown, "light:colour:White")[1] > tops[-1] and named(shown, "light:mode")[2] == 0)
+    start = lab("wait", state="lighting-stage", size=size)
+    one = lambda result: (lights(result) or [{}])[0]
+    # Through all six and round again, with one value changed on the way.
+    onward = f"move {middle_of(named(start, 'light:preset:next'))}; " + "down; up; wait; " * 6
+    check("next goes round", one(lab(onward, state="lighting-stage", size=size)) == one(start))
+    before = lab(f"move {middle_of(named(start, 'light:preset:previous'))}; down; up; wait", state="lighting-stage", size=size)
+    check("previous goes the other way", one(before).get("preset") == "bulb" and before.get("undo") == "Light preset")
+    intensity = named(start, "light:bright")
+    changed = lab(f"move {along(intensity, 0.8)}; down; up; wait; {onward}", state="lighting-stage", size=size)
+    check("a value that was changed stays", abs(one(changed).get("bright", 0) - 0.8) < 0.02 and one(changed).get("inner") == 20)
+    opening = f"move {middle_of(named(start, 'light:preset'))}; down; up; wait; wait"
+    listed = lab(opening, state="lighting-stage", size=size)
+    sheeted = lab(f"{opening}; move {middle_of(named(listed, 'light-preset:softbox'))}; down; up; wait; wait", state="lighting-stage", size=size)
+    check("the name opens the list", one(sheeted).get("preset") == "softbox" and one(sheeted).get("size") == [0.75, 0.75] and one(sheeted).get("turn") == one(start).get("turn"))
+    # Hue and saturation: one colour, neither moving the other.
+    hue, saturation = named(start, "light:hue"), named(start, "light:saturation")
+    painted = lab(f"move {along(saturation, 0.3)}; down; up; wait; move {along(hue, 0.5)}; down; up; wait; move {along(saturation, 0.01)}; down; "
+                  f"move {along(saturation, 0.0)}; wait; up; wait", state="lighting-stage", size=size)
+    check("a colour without saturation is white and keeps its hue", one(painted).get("colour") == "FFFFFF" and abs(one(painted).get("hue", 0) - 180) < 3)
+    keyed = lab(f"move {middle_of(named(start, 'light:key:saturation'))}; down; up; wait; move {along(hue, 0.5)}; down; up; wait", state="lighting-stage", size=size)
+    check("they are keyed together", [key[0] for key in one(keyed).get("colour_keys", [])] == [200] and one(keyed).get("colour") == one(start).get("colour")
+          and one(keyed).get("now", {}).get("colour") != one(start).get("colour"))
+    # Visibility: off for the whole film without keys, a key at the playhead with some.
+    switch = middle_of(named(start, "light:visible"))
+    off = lab(f"move {switch}; down; up; wait", state="lighting-stage", size=size)
+    check("Visibility switches it off", one(off).get("hidden") is True and one(off).get("on") is False and one(off).get("keys") == [])
+    again = lab(f"move {switch}; down; up; wait; down; up; wait", state="lighting-stage", size=size)
+    check("and on again", one(again).get("hidden") is False and one(again).get("on") is True and one(again).get("keys") == [])
+    city = lab("wait", state="lights-city", size=size)
+    on = lab(f"move {middle_of(named(city, 'light:visible'))}; down; up; wait", state="lights-city", size=size)
+    check("one with keys is keyed", one(on).get("keys") == [[120, 0], [200, 1], [300, 1]])
+    mode = lab("wait", state="lighting-mode", size=size)
+    check("Mode is there where the game can do it", named(mode, "light:outer")[1] < named(mode, "light:mode")[1] < named(mode, "light:reach")[1])
+
+
 def test_lights_with_a_shape() -> None:
     # "lights-spot": Light 2, a spot, goes with Actor 1 and turns with him. "lights-city": the same light, a point, and nobody
     # to go with.
@@ -1518,23 +1574,22 @@ def test_lights_with_a_shape() -> None:
 
     size = "1920x1080"
     plain = lab("wait", state="lights-city", size=size)
-    shape = named(plain, "light:shape")
-    check("a light is a point, a spot or a softbox", shape[2] > shape[0] and lights(plain)[0].get("shape") == 0
-          and named(plain, "light:Cone")[2] == 0 and named(plain, "light-with")[2] == 0)
-    spot = lab(f"move {along(shape, 0.5)}; down; up; wait; wait", state="lights-city", size=size)
-    check("a click makes it a spot that shines the way the camera looks", lights(spot)[0].get("shape") == 1 and spot.get("undo") == "Light shape"
-          and abs(lights(spot)[0].get("turn", 9)) < 0.01 and abs(lights(spot)[0].get("tilt", 0) - 4.58) < 0.05 and named(spot, "light:Cone")[2] > 0)
-
-    same = lab(f"move {along(shape, 0.15)}; down; up; wait; wait", state="lights-city", size=size)
-    check("a click on the shape it has changes nothing", lights(same) == lights(plain) and same.get("undo") == plain.get("undo"))
+    row = named(plain, "light:preset")
+    check("a point light of an older film is none of the presets, and has no angles", lights(plain)[0].get("preset") == "" and row[2] > row[0]
+          and named(plain, "light:outer")[2] == 0 and named(plain, "light:size")[2] == 0 and named(plain, "light-with")[2] == 0)
+    spot = lab(f"move {middle_of(named(plain, 'light:preset:next'))}; down; up; wait; wait", state="lights-city", size=size)
+    check("the next one is a stage light that shines the way the camera looks", lights(spot)[0].get("preset") == "stage" and spot.get("undo") == "Light preset"
+          and abs(lights(spot)[0].get("turn", 9)) < 0.01 and abs(lights(spot)[0].get("tilt", 0) - 4.58) < 0.05 and named(spot, "light:outer")[2] > 0)
+    check("where it was, with a new one's values", lights(spot)[0].get("at") == lights(plain)[0].get("at") and lights(spot)[0].get("bright") == 0.5)
 
     start = lab("wait", state="lights-spot", size=size)
     light = two(start)
     check("the lab's spot goes with the actor", light.get("shape") == 1 and light.get("follow", 0) > 0 and light.get("turns") is True)
-    cone = named(start, "light:Cone")
+    cone = named(start, "light:outer")
     drag = f"move {along(cone, 0.3)}; down; move {along(cone, 0.5)}; wait; move {along(cone, 1.0)}; wait; up; wait"
     wide = lab(drag, state="lights-spot", size=size)
-    check("Cone is how wide it is, a whole drag one step of undo", two(wide).get("cone", 0) > 145 and wide.get("undo") == "Light cone"
+    check("Outer Beam Angle is how wide it is, a whole drag one step of undo", two(wide).get("cone", 0) > 145 and wide.get("undo") == "Outer beam angle"
+          and abs(two(wide).get("inner", 0) - light.get("inner", 9)) < 0.1
           and two(lab(f"{drag}; run undo; wait", state="lights-spot", size=size)).get("cone") == light.get("cone"))
     marker = named(start, f"light-marker:{light.get('id')}")
     cx, cy = centre(marker)
@@ -1557,7 +1612,7 @@ def test_lights_with_a_shape() -> None:
     aimed = lab("wait", state="lights-softbox", size=size)
     check("a softbox that shines at him has no turn and tilt of its own", two(aimed).get("shape") == 2 and named(aimed, "light:Turn")[2] == 0
           and named(aimed, "light:Width")[2] > 0 and named(start, "light:Turn")[2] > 0)
-    room = lambda result: named(result, "light-with")[1] - named(result, "light:shadows")[3]
+    room = lambda result: named(result, "light:shadows")[1] - named(result, "light:saturation")[3]
     full, refused = lab("wait", state="lights-full", size=size), lab("wait", state="lights-refused", size=size)
     check("one more than the game has says so, and so does a game without them", room(full) > room(start) + 10 and room(refused) > room(start) + 10)
 
@@ -1633,8 +1688,9 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     # A light's switch has one too.
     lit = lab("wait", state="lights-city")
     mark = named(lit, "light:key")
-    switch = named(lit, "light:switch")
-    check("the Light page's switch has its diamond before its name", mark[2] > mark[0] and mark[2] <= switch[0])
+    switch = named(lit, "light:visible")
+    check("the Light page's Visibility has its diamond before its name", mark[2] > mark[0] and mark[2] <= switch[0]
+          and abs(mark[1] + mark[3] - switch[1] - switch[3]) < 6)
     before = lights(lit)[0] if lights(lit) else {}   # the page is on Light 1
     after_click = lab(f"move {middle_of(mark)}; down; up; wait", state="lights-city")
     after = next((light for light in lights(after_click) if light.get("name") == before.get("name")), {})
@@ -1646,15 +1702,15 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     check("and a second click takes that key away", len(back_light.get("keys") or []) == len(before.get("keys") or []))
     # What a light is like has them as well: its colour, how bright it is and how far it reaches.
     key_bright, well, key_colour, key_reach = (named(lit, name) for name in ("light:key:bright", "light:bright", "light:key:colour", "light:key:reach"))
-    check("the light's colour, brightness and reach have their diamonds before their rows",
-          all(box[2] > box[0] for box in (key_bright, key_colour, key_reach)) and key_bright[2] <= well[0]
-          and key_colour[2] <= named(lit, "light:colour:White")[0])
+    check("the light's intensity, range, hue and saturation have their diamonds before their rows",
+          all(box[2] > box[0] for box in (key_bright, key_colour, key_reach, named(lit, "light:key:saturation"))) and key_bright[2] <= well[0]
+          and key_colour[2] <= named(lit, "light:hue")[0])
     at = lit.get("playhead")
     one = lambda result: lights(result)[0] if lights(result) else {}
     keyed_light = lab(f"move {middle_of(key_bright)}; down; up; wait", state="lights-city")
     check("a click keys the brightness as it is at the playhead",
           [k[0] for k in one(keyed_light).get("bright_keys") or []] == [at] and abs(one(keyed_light)["bright_keys"][0][1] - 0.3) < 0.001
-          and keyed_light.get("undo") == "Key light brightness")
+          and keyed_light.get("undo") == "Key light intensity")
     slide = f"move {along(well, 0.2)}; down; move {along(well, 0.9)}; wait; up; wait"
     slid = lab(f"move {middle_of(key_bright)}; down; up; wait; {slide}", state="lights-city")
     check("a keyed brightness set by its slider is keyed there, and the light's own stays",
@@ -1662,7 +1718,7 @@ def test_a_key_diamond_before_a_looks_name() -> None:
           and abs(one(slid).get("bright", 0) - 0.3) < 0.001 and abs((one(slid).get("now") or {}).get("bright", 0) - 0.9) < 0.03)
     plain_slide = lab(slide, state="lights-city")
     check("without keys the slider sets the light's own, as before",
-          one(plain_slide).get("bright_keys") == [] and abs(one(plain_slide).get("bright", 0) - 0.9) < 0.03 and plain_slide.get("undo") == "Light brightness")
+          one(plain_slide).get("bright_keys") == [] and abs(one(plain_slide).get("bright", 0) - 0.9) < 0.03 and plain_slide.get("undo") == "Light intensity")
     red = named(lit, "light:colour:Red")
     coloured = lab(f"move {middle_of(key_colour)}; down; up; wait; move {middle_of(red)}; down; up; wait; move {middle_of(key_reach)}; down; up; wait",
                    state="lights-city")
@@ -4744,7 +4800,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

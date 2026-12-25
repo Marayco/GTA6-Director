@@ -50,6 +50,7 @@
 #include "core/keymap.h"
 #include "core/light_place.h"
 #include "core/mark_ground.h"
+#include "core/own_light.h"
 #include "core/motion.h"
 #include "core/places.h"
 #include "core/prop_list.h"
@@ -210,10 +211,11 @@ struct FilmLightNow {
   float distance = -1;        // metres from the camera; below 0 with none
 };
 
-// The game's own studio lights, which the film's spots and softboxes shine as (core/studio_light.h).
+// The game's own studio lights, which the film's lights shine as (core/studio_light.h).
 struct StudioLightsNow {
   bool can = false;           // the game has them
   bool coming = false;        // it is switching them on
+  bool modes = false;         // they can shine on people or on the surroundings alone
   std::string why;            // why those of the film shine as plain lights; empty while they do not
 };
 
@@ -1939,14 +1941,29 @@ class DirectorUi {
   void EndPickingLight();
   void AddLightFrom(const LightInfo& light);
   // One of the film's own (Host::MakesLights), in front of the camera.
-  void AddOwnLight();
+  void AddOwnLight(LightPreset preset);
   bool LightColourField(const char* label, uint32_t* rgb);
+  // light_preset_ui.cpp: the rows a light of the film's own has in the game's photo mode, by its names and in its order;
+  // the list of the six presets, in the menu a new light is chosen from and at the Preset row.
+  void DrawLightRows(const Item& item);
+  void LightPresetRow(const Item& item);
+  void ChooseLightPreset(const Item& item, LightPreset preset);
+  bool LightPresetList(LightPreset current, LightPreset* out);
+  bool LightPresetPopup(const char* id, ImVec2 at, bool above, LightPreset current, LightPreset* out);
+  void LightMenu(const char* id, ImVec2 at);
+  bool HueField(const char* label, float* hue);
+  void ShowLightAtPlayhead(const Item& item, bool on);
+  // A value set by its row, as `to` has it: a key at the playhead where the light has keys of it, its own value where it
+  // has none. And the diamond before the row.
+  void StoreLight(const Item& item, LightValue which, const Item& to, const char* gesture);
+  void LightKeyMark(const Item& item, LightValue which, const std::string& box);
+  void DrawCameraLightSection();   // lights_ui.cpp: the light that moves with the lens
   // The film's own lights in the picture while the Light page shows: a click on a marker shows that
   // light, a drag moves it, as far in front of the camera as it was (core/own_light.h DragLight).
   bool OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
   void DrawLightList(ImDrawList* list, float width);
   void DrawLightPage();
-  // light_shape_ui.cpp: what a light of the film's own shines as, whom it goes with and where it points.
+  // light_shape_ui.cpp: what the editor has beyond the photo mode's rows: whom a light goes with, where it points, and more.
   void DrawLightShape(const Item& item);
   void DrawLightCone(ImDrawList* list, const CameraView& view, float aspect, const Item& item, const LightAim& aim);
   PlanSource LightPlans() const;

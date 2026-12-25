@@ -155,6 +155,7 @@ void InTheFile() {
   film.shots[0].items.push_back(NewLight(LightPreset::Reflector));
   Item& light = film.shots[0].items[0];
   light.light_roll = 35;
+  light.light_mode = LightMode::Surroundings;
   light.light_colour = ChooseHueSat(&light, light.light_colour, 90, 0);
   film.shots[0].items.push_back(NewLight(LightPreset::Bulb));
   film.shots[0].items[1].id = 2;
@@ -167,6 +168,7 @@ void InTheFile() {
   if (back.shots.empty() || back.shots[0].items.size() != 2) return;
   const Item& read = back.shots[0].items[0];
   CHECK(read.light_preset == LightPreset::Reflector && HasSheet(read) && read.light_roll == 35 && read.light_hue == 90 && read.light_saturation == 0);
+  CHECK(read.light_mode == LightMode::Surroundings && back.shots[0].items[1].light_mode == LightMode::Everything);
   // A bulb keeps what it is as another preset.
   Item bulb = back.shots[0].items[1];
   TakePreset(&bulb, LightPreset::Stage);
