@@ -9,7 +9,8 @@ using namespace gta6d;
 namespace {
 
 constexpr SwitchedPart kAll[] = {SwitchedPart::Hud,          SwitchedPart::StudioLights, SwitchedPart::BodyCapture,
-                                 SwitchedPart::BodyPlayback, SwitchedPart::BodyCloth,    SwitchedPart::PadHold};
+                                 SwitchedPart::BodyPlayback, SwitchedPart::BodyCloth,    SwitchedPart::PadHold,
+                                 SwitchedPart::ScenePictures};
 
 void TestNothingIsOff() {
   for (const char* text : {"", "\n", "\r\n\r\n", "# hud\n", "   \t\n", "\xEF\xBB\xBF"}) {
@@ -22,7 +23,7 @@ void TestNothingIsOff() {
 
 void TestEachByItsName() {
   CHECK(std::size(kAll) == kSwitchedParts);
-  const char* const names[] = {"hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold"};
+  const char* const names[] = {"hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold", "scene-pictures"};
   for (size_t i = 0; i < std::size(kAll); ++i) {
     CHECK(std::string(SwitchedPartName(kAll[i])) == names[i]);
     const SwitchedOff read = ReadSwitchedOff(names[i]);

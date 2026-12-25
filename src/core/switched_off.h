@@ -19,10 +19,11 @@ enum class SwitchedPart {
   BodyPlayback,   // ... and played on the film's actors (plugin/body_player.h)
   BodyCloth,      // clothes that follow it (plugin/body_cloth.h)
   PadHold,        // the game's controls held while a controller flies the camera (plugin/gamepad.h)
+  ScenePictures,  // the small pictures in the list of saved scenes (plugin/overlay.h SetStillSheet)
 };
-inline constexpr size_t kSwitchedParts = 6;
+inline constexpr size_t kSwitchedParts = 7;
 
-// As the file names it: "hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold".
+// As the file names it: "hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold", "scene-pictures".
 const char* SwitchedPartName(SwitchedPart part);
 
 struct SwitchedOff {

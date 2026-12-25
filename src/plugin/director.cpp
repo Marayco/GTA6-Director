@@ -148,6 +148,7 @@
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
+#include "plugin/switched_off.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
 #include "ui/files.h"
@@ -11042,6 +11043,7 @@ ui::PreviewNow PreviewShown(const std::string& film, double since) {
 }
 
 ui::SmallPicture SmallPictureShown(const std::string& film) {
+  if (switched_off::Is(SwitchedPart::ScenePictures)) return {};
   int place = 0;
   if (g_previews.Still(film, &place) != ScenePreviews::State::Ready) return {};
   uint64_t id = 0;
