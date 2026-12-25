@@ -8675,6 +8675,7 @@ void WatchSync(bool picture) {
 
 constexpr int kFitLinesATick = 24;
 constexpr ULONGLONG kFitTakesMs = 14000;   // a scene told anew at a seat takes a few seconds to be in its pose
+constexpr ULONGLONG kSceneFitTakesMs = 45000;   // one just chosen may be asked for again and again before the game plays it (kMostTells)
 constexpr float kFitWithin = 0.015f;       // metres
 void Say(std::string text, int level);
 
@@ -8793,9 +8794,12 @@ struct FitJob {
   uint64_t newest = 0;       // the newest one as it was asked for: with another the actor may have been moved by hand
   bool quiet = false;        // part of something else that says what it did
   ULONGLONG began = 0, since = 0;   // GetTickCount64 when it was asked for, and when it last changed the film
+  uint64_t film = 0;         // the document's serial,
+  int clip = -1;             // and the clip at the playhead: with another there the body is not the one it was asked for
   RestingBody rest;
+  PosedBody seen;            // the body that lines are being asked for, while `looking`
   FitLines lines;
-  bool looking = false;      // lines are being asked for `rest.body`
+  bool looking = false;
   BodyFit fit;
   std::string thing;
   bool put = false;          // the film has it: the game's body is looked at again
@@ -8819,6 +8823,8 @@ uint64_t BeginFit(int item, const std::string& limb, uint64_t step) {
   job.limb = limb;
   job.step = step;
   job.newest = g_doc->last_step();
+  job.film = g_doc->serial();
+  if (const Item* actor = ActorItem(item)) job.clip = ClipAt(actor->clips, g_doc->scene_time());
   job.quiet = step != 0;
   job.began = job.since = GetTickCount64();
   g_fit = std::move(job);
@@ -8889,7 +8895,7 @@ void MendTheFit(FitJob* job, const Item& item, const float off[3]) {
     for (int i = 0; i < 3; ++i) edit->position[i] += job->mend[i];
     float by[3];
     const float back[3] = {-job->mend[0], -job->mend[1], -job->mend[2]};
-    Turned(Back(job->rest.body.root), back, by);
+    Turned(Back(job->seen.root), back, by);
     JointTurn hips;
     hips.joint = "hips";
     if (const PoseTrack* track = TrackOf(*edit, hips.joint)) PoseAt(*track, g_doc->scene_time(), hips.turn, hips.move);
@@ -8915,24 +8921,28 @@ void KeepFit() {
   const Item* item = ActorItem(job.item);
   const auto lease = g_leases.find(job.item);
   actors::Actor actor;
+  const auto over = [&](const std::string& text, bool good) {
+    g_fit_said = {job.id, text, good};
+    g_fit.reset();
+  };
+  if (job.film != g_doc->serial()) return over("Another film was opened meanwhile", false);   // its actors are others
   const auto say = [&](const std::string& text, bool good) {
     const std::string whole = (item ? item->name : "The actor") + " " + text;
     log::Line("fit: actor %d: %s", job.item, whole.c_str());
-    g_fit_said = {job.id, whole, good};
     if (!job.quiet) Say(whole + ".", good ? 1 : 2);
-    g_fit.reset();
+    over(whole, good);
   };
   if (!item) return say("is gone", false);
   const bool changed = g_doc->revision() != job.revision || g_doc->scene_time() != job.time;
-  if (job.put && (changed || FilmRuns())) {   // changed by hand since, or played: it stays as it is
-    g_fit_said = {job.id, item->name + " is fitted", true};
-    g_fit.reset();
-    return;
-  }
+  const bool taken = g_exporting.load() || StillHolds() || g_taking;   // the film stays as it was when that was asked for
+  // Changed by hand since, or played: it stays as it is.
+  if (job.put && (changed || FilmRuns() || taken)) return over(item->name + " is fitted", true);
   if (!job.put && g_doc->last_step() != job.newest) return say("is not fitted: the film was changed meanwhile", false);
+  if (taken) return say("is not fitted while a picture, a video or a take is made", false);
   if (FilmRuns()) return say("is fitted only while the film stands", false);
+  if (!job.put && ClipAt(item->clips, g_doc->scene_time()) != job.clip) return say("is not fitted: the playhead was moved", false);
   const ULONGLONG now = GetTickCount64();
-  const bool late = now - job.began > kFitTakesMs;
+  const bool late = job.quiet ? now - job.since > kSceneFitTakesMs : now - job.began > kFitTakesMs;
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
     if (late) say("is not in the game yet", false);
     return;
@@ -8948,21 +8958,25 @@ void KeepFit() {
   const bool at_seat = !kept.scene_seated || (std::equal(kept.mark, kept.mark + 3, kept.scene_mark) && kept.heading == kept.scene_heading);
   const bool told = kept.scene_film == 0 || kept.scene_refused == kept.scene_film ||
                     (kept.scene_told == kept.scene_film && kept.scene_start.settled && at_seat);
-  const bool rests = job.rest.Look(actor.ped, 10);
-  if (!job.looking && (!rests || !told || g_reveal_left > 0 || now - job.since < 500)) {
-    if (late) say("does not come to rest: try it again in a moment", false);
-    return;
+  if (job.quiet && !job.put && kept.scene_film != 0 && kept.scene_refused == kept.scene_film) return say("is not fitted: the game does not play that scene here", false);
+  if (!job.looking) {
+    const bool rests = job.rest.Look(actor.ped, 10);
+    if (!rests || !told || g_reveal_left > 0 || now - job.since < 500) {
+      if (late && job.put) return over(item->name + " is fitted", true);
+      if (late) say("does not come to rest: try it again in a moment", false);
+      return;
+    }
+    job.seen = job.rest.body;   // asked for as it is now, however long the lines take
   }
   const bool whole = StandsByItsMark(*item);
   if (!job.put) {
     if (job.limb.empty() && !whole) return say("stands where its walk or ride leaves it: its mark does not move it", false);
     if (!job.looking) {
       job.looking = true;
-      job.fit.body = job.rest.body;   // asked for as it is now, however long the lines take
       job.revision = g_doc->revision();
       job.time = g_doc->scene_time();
     }
-    const PosedBody body = job.fit.body;
+    const PosedBody& body = job.seen;
     BodyFit fit;
     const bool may_turn = item->aim_target == 0 && !item->aim_has_point;
     const bool done = job.lines.Turn([&](const RayFn& ray) {
@@ -8993,7 +9007,7 @@ void KeepFit() {
     job.put = true;
   } else {
     float is[3], wanted[3], off[3];
-    HipsOf(job.rest.body, is);
+    HipsOf(job.seen, is);
     HipsOf(job.fit.body, wanted);
     for (int i = 0; i < 3; ++i) off[i] = is[i] - wanted[i];
     const float away = std::hypot(off[0], off[1], off[2]);
@@ -9004,8 +9018,7 @@ void KeepFit() {
       if (!job.looking) job.lines.book.Clear();
       job.looking = true;
       std::vector<LimbIn> left;
-      const PosedBody body = job.rest.body;
-      if (!job.lines.Turn([&](const RayFn& ray) { left = LimbsThrough(body, ray); })) return;
+      if (!job.lines.Turn([&](const RayFn& ray) { left = LimbsThrough(job.seen, ray); })) return;
       std::string text;
       switch (job.fit.kind) {
         case FitKind::Seat: text = "sits on " + job.thing; break;
