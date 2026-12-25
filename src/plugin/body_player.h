@@ -43,6 +43,10 @@ void Clear();
 
 // From the game's threads, as the game is about to pose a skeleton from `frame`.
 void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels);
+// ... and as it is about to work out that body's cloth from it (plugin/body_cloth.h), several at once perhaps. 1 written,
+// 0 not a body that moves as recorded, -1 a fault, which is the cloth's alone.
+int AtTheCloth(uintptr_t skeleton, float* frame, size_t frame_floats, const BoneChannels* channels);
+bool Plays();   // anyone at all
 
 // How it goes, for a look in the game.
 struct Look {
@@ -52,6 +56,7 @@ struct Look {
   uint64_t written = 0;                          // poses
   uint32_t shared = 0, outside = 0;              // values of the last one that could not be written
   uint64_t changed = 0;                          // poses of a skeleton that had just changed
+  uint64_t clothed = 0;                          // its cloth's jobs
   bool before_scripts = false;                   // the game poses it before its scripts run
   // The skeleton against the recording, the most since Measure(true): the bones that go by the recording alone.
   uint64_t compared = 0;

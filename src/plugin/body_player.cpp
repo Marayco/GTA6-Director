@@ -44,6 +44,8 @@ struct Place {
   std::atomic<uint64_t> written{0}, changed{0};
   std::atomic<uint32_t> shared{0}, outside{0};
   std::atomic<uint64_t> sum{0};           // of the frame last written by less than the whole (SumOfTurns)
+  std::atomic<bool> mixing{false};        // a thread is at that
+  std::atomic<uint64_t> clothed{0};
 };
 std::array<Place, kMostPlayed> g_places;
 std::atomic<int> g_played{0};
@@ -81,6 +83,8 @@ bool Whole(const BodyShares& shares) { return shares.of[0] >= 1 && shares.of[1] 
 // 1 written, 0 the skeleton has changed, -1 a fault.
 int Write(Place* place, const Written& written, const Pose& pose, float* frame, size_t frame_floats, const BoneChannels* channels, WrittenChannels* told) {
   const bool mixes = !Whole(pose.shares);
+  // Another thread is at the same numbers for this body's cloth: it mixes them.
+  if (mixes && place->mixing.exchange(true, std::memory_order_acquire)) return 1;
   int done = 1;
   __try {
     const body_rig::Rig& rig = *written.rig;
@@ -97,6 +101,7 @@ int Write(Place* place, const Written& written, const Pose& pose, float* frame, 
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     done = -1;
   }
+  if (mixes) place->mixing.store(false, std::memory_order_release);
   return done;
 }
 
@@ -215,6 +220,7 @@ bool TakePlace(Person* person) {
     place.written = place.changed = 0;
     place.shared = place.outside = 0;
     place.sum = 0;
+    place.clothed = 0;
     person->place = static_cast<int>(i);
     g_played.fetch_add(1);
     return true;
@@ -323,6 +329,26 @@ void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels) {
   }
 }
 
+int AtTheCloth(uintptr_t skeleton, float* frame, size_t frame_floats, const BoneChannels* channels) {
+  if (!Plays() || !frame || !channels || g_faulted.load(std::memory_order_relaxed)) return 0;
+  for (Place& place : g_places) {
+    if (place.skeleton.load(std::memory_order_relaxed) != skeleton) continue;
+    Shown<Written>::Look look(&place.pose);
+    const Written* written = look.get();
+    if (!written || written->skeleton != skeleton) continue;
+    bool ahead = false;
+    const Pose* pose = PoseNow(*written, &ahead);
+    if (!pose) return 0;
+    WrittenChannels told;
+    const int done = Write(&place, *written, *pose, frame, frame_floats, channels, &told);
+    if (done > 0) place.clothed.fetch_add(1, std::memory_order_relaxed);
+    return done;
+  }
+  return 0;
+}
+
+bool Plays() { return g_played.load(std::memory_order_acquire) > 0; }
+
 std::vector<Look> Looks() {
   std::vector<Look> out;
   for (const auto& [item, person] : g_people) {
@@ -340,6 +366,7 @@ std::vector<Look> Looks() {
     look.shared = place.shared;
     look.outside = place.outside;
     look.changed = place.changed;
+    look.clothed = place.clothed;
     look.before_scripts = place.ahead;
     look.compared = person.compared.count;
     look.degrees = person.compared.degrees;

@@ -29,6 +29,7 @@
 #include "plugin/commands.h"
 #include "plugin/director.h"
 #include "plugin/body_capture.h"
+#include "plugin/body_cloth.h"
 #include "plugin/faces.h"
 #include "plugin/film_movement.h"
 #include "plugin/fly.h"
@@ -347,6 +348,7 @@ DWORD WINAPI Worker(LPVOID) {
   out(game_input::Shutdown(), "the game's input");
   out(gamepad::Shutdown(), "the controller");
   Leaving("the skeletons");
+  out(body_cloth::Remove(), "the game's cloth job");
   out(poser::Remove(), "the game's skeleton routine");
   Leaving("the upscaler's call");
   out(upscale_tap::Remove(), "the upscaler's call");

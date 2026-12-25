@@ -126,6 +126,7 @@
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
 #include "plugin/lights.h"
+#include "plugin/body_cloth.h"
 #include "plugin/body_player.h"
 #include "plugin/bones.h"
 #include "plugin/walker.h"
@@ -8317,6 +8318,9 @@ void DecideBodies() {
           real.waits = fit == body_player::Fit::NotYet;
           real.spans.clear();
           real.now = real.ahead = BodyMoment{};
+        } else {
+          std::string cloth;
+          body_cloth::HookIn(&cloth);
         }
         if (fit == body_player::Fit::No && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
         if (fit != body_player::Fit::NotYet) real.why = why;
