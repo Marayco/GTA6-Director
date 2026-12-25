@@ -1,5 +1,7 @@
 #include "plugin/studio_lights.h"
 
+#include <windows.h>
+
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -8,6 +10,7 @@
 
 #include "core/light_preset.h"
 #include "plugin/game.h"
+#include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
 #include "plugin/switched_off.h"
@@ -73,6 +76,82 @@ std::atomic<bool> g_width_up{false};
 std::atomic<bool> g_faulted{false};    // one of the calls did: none is made again while the plugin is there
 std::atomic<uint32_t> g_settings{0};   // counts those changed: every light is told all of its values again
 
+// The lights belong to the game's photo mode, and with that on its camera takes the picture a moment later: the director's is
+// not followed any more, and no native gives it back. Every picture the game asks each kind of camera it has whether it wants
+// the picture, through the table of functions that camera's object points to. The photo mode's is given a copy of its table
+// in which that one function is another of the game's own, one that only answers no. The copy names nothing of the plugin's
+// and is never let go, so nothing can go wrong with it when the plugin leaves (1.0.2.1).
+constexpr uint32_t kCameraBuild = 1794606036;
+constexpr uintptr_t kCamerasFirst = 0x98C1470, kCamerasEnd = 0x98C14D0;   // where the objects are listed, 8 bytes each
+constexpr uintptr_t kPhotoTable = 0x63D97E0;
+constexpr int kWantsThePicture = 11;       // the function's place in the table
+constexpr int kTableCopied = 24;           // it has 18
+constexpr uintptr_t kPhotoWants = 0xBE0780, kAnswersNo = 0x4810;
+constexpr uint8_t kPhotoWantsCode[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x89, 0xCE};
+constexpr uint8_t kAnswersNoCode[] = {0x31, 0xC0, 0xC3};
+
+bool PhotoCameraAsRead(uintptr_t base) {
+  __try {
+    const auto* table = reinterpret_cast<const uintptr_t*>(base + kPhotoTable);
+    return table[kWantsThePicture] == base + kPhotoWants &&
+           std::memcmp(reinterpret_cast<const void*>(base + kPhotoWants), kPhotoWantsCode, sizeof(kPhotoWantsCode)) == 0 &&
+           std::memcmp(reinterpret_cast<const void*>(base + kAnswersNo), kAnswersNoCode, sizeof(kAnswersNoCode)) == 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// The photo mode's camera gets `copy`, or its own table back with null. Whether it is there, with the one or the other.
+bool GiveTable(uintptr_t base, const uintptr_t* copy) {
+  __try {
+    const auto* own = reinterpret_cast<const uintptr_t*>(base + kPhotoTable);
+    for (uintptr_t at = base + kCamerasFirst; at < base + kCamerasEnd; at += sizeof(uintptr_t)) {
+      auto* const camera = *reinterpret_cast<uintptr_t* const*>(at);
+      if (!camera) continue;
+      const auto* const table = reinterpret_cast<const uintptr_t*>(*camera);
+      // A copy that an earlier plugin left is known by what is in it.
+      if (table != own && (table[0] != own[0] || table[1] != own[1] || table[kWantsThePicture] != base + kAnswersNo)) continue;
+      const uintptr_t* const wanted = copy ? copy : own;
+      if (table != wanted) {
+        InterlockedExchange64(reinterpret_cast<volatile LONG64*>(camera), static_cast<LONG64>(reinterpret_cast<uintptr_t>(wanted)));
+      }
+      return true;
+    }
+    return false;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+bool PhotoCameraKnown() {
+  const game_image::Image& image = game_image::Get();
+  return image.base && image.timestamp == kCameraBuild && PhotoCameraAsRead(image.base);
+}
+
+// Of the script thread's alone.
+bool g_photo_camera_out = false;
+
+// Each tick while the lights are on because of the film: the game may have made its cameras anew.
+void KeepPhotoCameraOut(bool out) {
+  if (!out && !g_photo_camera_out) return;
+  if (!PhotoCameraKnown()) return;
+  const uintptr_t base = game_image::Get().base;
+  static uintptr_t* copy = nullptr;
+  if (out && !copy) {
+    auto* const room = static_cast<uintptr_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!room) return;
+    // With the cell before the table, which is what tells a table's kind.
+    std::memcpy(room, reinterpret_cast<const uintptr_t*>(base + kPhotoTable) - 1, (kTableCopied + 1) * sizeof(uintptr_t));
+    room[1 + kWantsThePicture] = base + kAnswersNo;
+    copy = room + 1;
+  }
+  const bool there = GiveTable(base, out ? copy : nullptr);
+  if (out != g_photo_camera_out) {
+    log::Line("studio lights: the photo mode's camera %s%s", out ? "kept out of the picture" : "let in again", there ? "" : " (not found)");
+  }
+  g_photo_camera_out = out;
+}
+
 natives::Vec3 Turned(const float direction[3]) {
   natives::Vec3 out = game::ToGame(direction);
   const float length = std::sqrt(out.x * out.x + out.y * out.y + out.z * out.z);
@@ -94,7 +173,9 @@ class Game final : public StudioGame {
     if (!g_allowed.load() || Off()) return false;
     const uint64_t missing = Missing();
     if (missing) log::Line("studio lights: not offered, the game has no native %016llx", static_cast<unsigned long long>(missing));
-    return missing == 0;
+    const bool camera = PhotoCameraKnown();
+    if (!camera) log::Line("studio lights: not offered, the photo mode's camera is not the one that is known");
+    return missing == 0 && camera;
   }
   bool Faulted() override { return g_faulted.load(); }
   void SwitchOn() override {
@@ -269,6 +350,7 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
   }
   if (g_game.AnotherPlayer()) g_rig.TieAgain(&g_game);
   std::vector<int> shine = g_rig.Step(&g_game, lights, seconds);
+  KeepPhotoCameraOut(g_rig.switched());
   Tell();
   return shine;
 }
@@ -281,6 +363,7 @@ void OnFrame() {
 
 void Release() {
   g_rig.Release(&g_game);
+  KeepPhotoCameraOut(false);
   Tell();
 }
 
@@ -290,7 +373,10 @@ bool Left(std::vector<int>* lights) {
 }
 
 void TakeAway(const std::vector<int>& lights) {
-  if (!Off()) g_game.TakeAway(lights);
+  if (Off()) return;
+  g_game.TakeAway(lights);
+  g_photo_camera_out = true;   // as the plugin before this one left it
+  KeepPhotoCameraOut(false);
 }
 
 State Get() {
@@ -299,7 +385,7 @@ State Get() {
     std::lock_guard<std::mutex> lock(g_mutex);
     now = g_state;
   }
-  now.offered = now.why.empty() && g_allowed.load() && !Off() && !g_faulted.load() && Missing() == 0;
+  now.offered = now.why.empty() && g_allowed.load() && !Off() && !g_faulted.load() && Missing() == 0 && PhotoCameraKnown();
   now.modes = id::kMode != 0;
   return now;
 }
