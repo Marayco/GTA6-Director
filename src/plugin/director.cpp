@@ -8119,11 +8119,15 @@ void KeepLens() {
   }
   if (shot.dof_bypass) lens.on = false;
   const bool still = g_still_running.load(), video = g_exporting.load();
+  // Through a real lens the blur is made by the export: the editor's own only fills what is left between its points, also
+  // in a film that has the game's.
+  const bool through_glass = glass::Frames() > 0 && (still || video);
+  const float largest = shot.bokeh_radius > 0 ? shot.bokeh_radius : through_glass ? kNoLargestDisc : 24.0f;
   overlay::EditorLens own;
-  own.blurs = shot.bokeh_radius > 0;
+  own.blurs = shot.bokeh_radius > 0 || through_glass;
   own.shows_focus = g_focus_shown.load() && !still && !video;
   if (camera >= 0 && lens.on && (own.blurs || own.shows_focus) && lens.blur > 0.02f && lens.focus > 0)
-    own.seen = BokehOf(own.blurs ? shot.bokeh_radius : 24.0f, lens.blur, lens.focus, whole, seen, g_picture_aspect);
+    own.seen = BokehOf(largest, lens.blur, lens.focus, whole, seen, g_picture_aspect);
   own.highlights = shot.bokeh_highlights;
   own.blades = shot.bokeh_blades;
   own.samples = g_still_taking.load() || video ? g_samples.load() : 1;
@@ -8131,16 +8135,17 @@ void KeepLens() {
   own.looks = still || video ? overlay::EditorLens::kFinest : 160;
   own.passes = (!still && !video) || TooFewLooks(own.samples * overlay::EditorLens::kFinest, own.seen.most);
   own.alone = g_lens_told.camera == camera && g_lens_told.lens && g_lens_told.f_number == kSharpFNumber;   // by an earlier tick
-  // Through a real lens the blur is made by the export: the editor's own only fills what is left between its points.
-  const bool through_glass = glass::Frames() > 0 && (still || video);
   if (through_glass) {
     Glass now;
     if (camera >= 0 && lens.on && lens.blur > 0.02f && lens.focus > 0)
-      now = GlassOf(BokehOf(own.blurs ? shot.bokeh_radius : kNoLargestDisc, lens.blur, lens.focus, whole, whole, g_picture_aspect), whole.fov, lens.focus);
+      now = GlassOf(BokehOf(largest, lens.blur, lens.focus, whole, whole, g_picture_aspect), whole.fov, lens.focus);
     glass::Set(now);
     const float gap = GlassGap(glass::Frames());
-    own.seen.most *= gap;
+    // The glass is no wider than its largest disc needs (GlassOf): the blur between its points neither. And the pass looks
+    // around every pixel as far as the largest disc goes, so there is always an end to it.
+    if (own.seen.power > 0) own.seen.scale = std::min(own.seen.scale, own.seen.most / own.seen.power);
     own.seen.scale *= gap;
+    own.seen.most = std::min(own.seen.most * gap, 24.0f);
   }
   const bool custom = overlay::DepthLens(own) || through_glass;
   if (camera < 0) {
