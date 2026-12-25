@@ -246,6 +246,7 @@ if ($wantPlugin -or $wantUi) {
   $scenes = Join-Path $data 'scenarios.txt'
   $duos = Join-Path $data 'duos.txt'
   $vehicleList = Join-Path $data 'vehicles.txt'
+  $propList = Join-Path $data 'props.txt'
   $weaponList = Join-Path $data 'weapons.txt'
   $placeList = Join-Path $data 'places.txt'
   $partList = Join-Path $data 'vehicle_parts.txt'
@@ -253,7 +254,7 @@ if ($wantPlugin -or $wantUi) {
   $performanceList = Join-Path $data 'performances.txt'
   $performanceWays = Join-Path $data 'performance_ways.txt'
   $faceList = Join-Path $data 'faces.txt'
-  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes, $duos, $vehicleList, $weaponList, $placeList, $partList, $wardrobeList, $performanceList, $performanceWays, $faceList)
+  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes, $duos, $vehicleList, $propList, $weaponList, $placeList, $partList, $wardrobeList, $performanceList, $performanceWays, $faceList)
 }
 
 # Dear ImGui is third-party code, built with its own warning level. The plugin draws with the

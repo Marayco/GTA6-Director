@@ -18,7 +18,9 @@
 #include "core/json.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
+#include "core/prop_list.h"
 #include "core/ride.h"
+#include "core/scene_props.h"
 #include "core/studio_light.h"
 #include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
@@ -45,11 +47,13 @@ const char* KindName(ItemKind kind) {
   if (kind == ItemKind::Camera) return "camera";
   if (kind == ItemKind::World) return "world";
   if (kind == ItemKind::Light) return "light";
+  if (kind == ItemKind::Prop) return "prop";
   return "actor";
 }
 
 bool KindFromName(const std::string& name, ItemKind* kind) {
-  for (const ItemKind known : {ItemKind::Actor, ItemKind::Vehicle, ItemKind::Camera, ItemKind::World, ItemKind::Light}) {
+  for (const ItemKind known :
+       {ItemKind::Actor, ItemKind::Vehicle, ItemKind::Camera, ItemKind::World, ItemKind::Light, ItemKind::Prop}) {
     if (name == KindName(known)) {
       *kind = known;
       return true;
@@ -435,6 +439,11 @@ Value ItemValue(const Item& item) {
   out.Set("marked", Value::Bool(item.marked));
   out.Set("heading", Value::Number(item.heading));
   out.Set("faced", Value::Bool(item.faced));
+  // A prop (core/scene_props.h), only what is not as one is put down first.
+  if (item.kind == ItemKind::Prop) {
+    if (item.tilt[0] != 0 || item.tilt[1] != 0) out.Set("tilt", Numbers(item.tilt, 2));
+    if (!item.solid) out.Set("solid", Value::Bool(false));
+  }
   if (item.kind == ItemKind::Actor) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
     if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
@@ -1210,6 +1219,11 @@ void ReadItem(const Value& object, Item* item) {
   item->marked = BoolField(object, "marked", defaults.marked);
   item->heading = FloatField(object, "heading", defaults.heading);
   item->faced = BoolField(object, "faced", defaults.faced);
+  if (item->kind == ItemKind::Prop) {
+    const std::vector<Value>& tilt = ListField(object, "tilt");
+    for (size_t i = 0; i < 2 && i < tilt.size(); ++i) item->tilt[i] = ClampTilt(ToFloat(&tilt[i], 0.0f));
+    item->solid = BoolField(object, "solid", true);
+  }
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));
     item->outfit = std::max(0, IntField(object, "outfit", 0));
@@ -1256,6 +1270,8 @@ void ReadItem(const Value& object, Item* item) {
     item->killed_by = item->dies_at >= 0 ? std::max(0, IntField(object, "killed_by", 0)) : 0;
   }
   item->kit = TextField(object, "kit");
+  // What can be no model's name makes no prop: the item stays, without an object.
+  if (item->kind == ItemKind::Prop && !PropModelFromText(item->kit, &item->kit, nullptr)) item->kit.clear();
   ReadWalks(object, item);
   // Only a vehicle drives: drives on any other item are left out.
   if (item->kind == ItemKind::Vehicle) {

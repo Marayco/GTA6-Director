@@ -587,6 +587,7 @@ int Document::AddItem(ItemKind kind, std::string name, std::string_view gesture,
                                  : kind == ItemKind::Vehicle ? "vehicle"
                                  : kind == ItemKind::Camera  ? "camera"
                                  : kind == ItemKind::Light   ? "light"
+                                 : kind == ItemKind::Prop    ? "prop"
                                                              : "world"),
             gesture);
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
@@ -925,7 +926,7 @@ bool OpeningViewOf(const Shot& shot, int preferred_camera_id, CameraView* view, 
     if (preferred && item.id == preferred->id) continue;
     if (from_camera(item, false)) return true;
   }
-  // No camera has keys or recorded frames yet: frame the first placed actor, vehicle, or light.
+  // No camera has keys or recorded frames yet: frame the first placed actor, vehicle, prop, or light.
   static constexpr float kPi = 3.14159265358979323846f;
   const auto wrap = [](float a) {
     a = std::fmod(a + kPi, 2.0f * kPi);
@@ -966,6 +967,9 @@ bool OpeningViewOf(const Shot& shot, int preferred_camera_id, CameraView* view, 
     if (!item.drives.empty() && !item.drives.front().points.empty()) {
       return frame_spot(item.drives.front().points.front().data(), 0.55f, 9.0f, 2.8f, 1.0f);
     }
+  }
+  for (const Item& item : shot.items) {
+    if (item.kind == ItemKind::Prop && item.marked) return frame_spot(item.position, 0.55f, 6.0f, 2.0f, 0.8f);
   }
   for (const Item& item : shot.items) {
     if (item.kind == ItemKind::Light && item.marked) {

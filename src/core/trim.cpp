@@ -503,6 +503,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       break;
     }
     case ItemKind::World:
+    case ItemKind::Prop:
       TrimFrames(&item.keys, first, end);
       break;
   }

@@ -23,7 +23,7 @@
 
 namespace gta6d {
 
-enum class ItemKind { Actor, Vehicle, Camera, World, Light };
+enum class ItemKind { Actor, Vehicle, Camera, World, Light, Prop };
 
 // The kinds of light a level has (measured 2026-12-09): a
 // lamp (the game's light fixture: a ceiling tube, a lantern; it may fade on and off) and the four
@@ -309,6 +309,11 @@ struct Item {
   int spin_out = -1;  // Helicopter loss of control, in shot frames. Negative leaves the flight alone.
   std::string animation;
   float speed = 1.0f;
+
+  // Prop (core/scene_props.h): an object of the game, the model's name in `kit`. `position` is where its foot is, and it
+  // stays there. Tilted after its heading, in degrees: up at its front, and over to its side.
+  float tilt[2] = {0, 0};
+  bool solid = true;         // people and vehicles run into it; else they go through
 
   // Camera.
   CameraRig rig = CameraRig::Own;

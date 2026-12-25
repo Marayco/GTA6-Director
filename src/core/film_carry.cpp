@@ -17,7 +17,8 @@ bool FilmWorthCarrying(const Film& film) {
       // A film vehicle is kept as an actor is (regression, 2026-12-09: a film of vehicles alone was lost
       // with a swap).
       if (!item.keys.empty() || !item.clips.empty() || !item.walks.empty() || !item.drives.empty() || !item.played.empty() ||
-          item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle || item.kind == ItemKind::Light) {
+          item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle || item.kind == ItemKind::Light ||
+          item.kind == ItemKind::Prop) {
         return true;
       }
     }

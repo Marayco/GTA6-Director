@@ -1,0 +1,196 @@
+#include "core/scene_props.h"
+
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include "check.h"
+#include "core/film_carry.h"
+#include "core/film_io.h"
+#include "core/prop_list.h"
+#include "core/trim.h"
+
+using namespace gta6d;
+
+namespace {
+
+bool Near(float a, float b, float off = 1e-3f) { return std::fabs(a - b) <= off; }
+
+const Item* ById(const Film& film, int id) {
+  for (const Item& item : film.shots[0].items) {
+    if (item.id == id) return &item;
+  }
+  return nullptr;
+}
+
+void TestTitles() {
+  CHECK(PropTitle("prop_am_chair_wood_08a") == "Chair wood 8");
+  CHECK(PropTitle("prop_am_streetlight_02b") == "Street light 2b");
+  CHECK(PropTitle("prop_am_tv_greenscreen_01a") == "Tv green screen 1");
+  CHECK(PropTitle("prop_box_dumpster_02") == "Box dumpster 2");
+  CHECK(PropTitle("prop_am_table_10a") == "Table 10");
+  CHECK(PropTitle("something") == "Something");
+  CHECK(PropTitle("0x77cac227b9f81819") == "0x77cac227b9f81819");
+  CHECK(PropTitle("prop_am_") == "Am");
+}
+
+void TestTypedNames() {
+  std::string model, error;
+  CHECK(PropModelFromText("  Prop_AM_Chair_Wood_08a ", &model, &error) && model == "prop_am_chair_wood_08a");
+  CHECK(PropModelFromText("0x77CAC227B9F81819", &model, &error) && model == "0x77cac227b9f81819");
+  model = "kept";
+  for (const char* no : {"", "   ", "prop am chair", "prop-am", "../x", "0x12", "0x77CAC227B9F8181Z"}) {
+    error.clear();
+    CHECK(!PropModelFromText(no, &model, &error) && !error.empty() && model == "kept");
+  }
+  CHECK(!PropModelFromText(std::string(65, 'a'), &model, nullptr));
+}
+
+void TestTheListIsRead() {
+  const PropList list = ReadPropList(
+      "# a remark\r\nSeats|prop_am_chair_01a\r\nSeats|prop_am_chair_01a\r\nno bar\r\n|prop_x\r\nSeats|no model\r\n"
+      "Set|prop_am_chair_01a\nSet|prop_am_light_studio_softbox_01a");
+  CHECK(list.categories.size() == 2 && list.categories[0] == "Seats" && list.categories[1] == "Set");
+  CHECK(list.props.size() == 3);
+  CHECK(FindProps(list, "", -1).size() == 2);   // the chair is in both, and shown once
+  CHECK(FindProps(list, "", 1).size() == 2);
+  CHECK(FindProps(list, "Studio SOFT", -1) == std::vector<int>{2});
+  CHECK(FindProps(list, "seats", -1) == std::vector<int>{0});
+  CHECK(FindProps(list, "chair studio", -1).empty());
+}
+
+// The list the plugin carries (data/props.txt; the tests run in the project's folder).
+void TestTheListItCarries() {
+  std::ifstream file("data/props.txt", std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  const PropList list = ReadPropList(text);
+  CHECK(list.categories.size() >= 15 && list.categories.size() <= 24);
+  CHECK(list.props.size() > 5000 && list.props.size() < 9000);
+  CHECK(!list.categories.empty() && list.categories.front() == "Film set");
+  size_t lines = 0;
+  for (size_t at = 0; (at = text.find("|prop_", at)) != std::string::npos; ++at) ++lines;
+  CHECK(lines == list.props.size());   // none is left out in the reading
+  for (const PropModel& prop : list.props) {
+    // Neither what the game shows a "pick it up" mark by, nor a far-away version.
+    CHECK(prop.model.find("_cash_") == std::string::npos && prop.model.find("lod") == std::string::npos);
+  }
+  CHECK(FindProps(list, "chair", -1).size() > 50);
+  const std::vector<int> lights = FindProps(list, "street light", -1);
+  CHECK(!lights.empty() && list.props[static_cast<size_t>(lights.front())].model.find("streetlight") != std::string::npos);
+  CHECK(!FindProps(list, "traffic cone", -1).empty() && !FindProps(list, "backdrop", 0).empty());
+}
+
+void TestTheBox() {
+  const PropBox box{{-0.5f, -1.0f, 0.0f}, {0.5f, 1.0f, 2.0f}};
+  CHECK(UsableBox(box));
+  CHECK(!UsableBox(PropBox{}));
+  CHECK(!UsableBox(PropBox{{0, 0, 0}, {1, -1, 1}}) && !UsableBox(PropBox{{0, 0, 0}, {1, NAN, 1}}));
+  const float none[2] = {0, 0}, back[2] = {90, 0}, side[2] = {0, 90};
+  CHECK(Near(FootBelowOrigin(box, none), 0));
+  CHECK(Near(FootBelowOrigin(box, back), 1.0f));   // on its back: its front stands up, its length is its height
+  CHECK(Near(FootBelowOrigin(box, side), 0.5f));
+  const float at[3] = {10, 5, 20};
+  float corners[8][3];
+  // However it is tilted and turned, its lowest corner is at the height of its place.
+  const float tilts[4][2] = {{0, 0}, {30, 0}, {-45, 20}, {90, 90}};
+  for (const auto& tilt : tilts) {
+    PropCorners(box, at, 77, tilt, corners);
+    float lowest = 1e9f;
+    for (const auto& corner : corners) lowest = std::fmin(lowest, corner[1]);
+    CHECK(Near(lowest, 5));
+  }
+  // Turned a quarter, what was along north is along west: the game's heading goes against the clock.
+  PropCorners(box, at, 90, none, corners);
+  CHECK(Near(corners[2][0], 10 - 1.0f) && Near(corners[2][2], 20 - 0.5f));
+}
+
+void TestALineMeetsIt() {
+  const PropBox box{{-0.5f, -1.0f, 0.0f}, {0.5f, 1.0f, 2.0f}};
+  const float none[2] = {0, 0}, at[3] = {0, 0, 0};
+  const float from[3] = {-10, 1, 0}, east[3] = {1, 0, 0}, up[3] = {0, 1, 0};
+  CHECK(Near(PropHit(box, at, 0, none, from, east, 0), 9.5f));
+  CHECK(Near(PropHit(box, at, 90, none, from, east, 0), 9.0f));   // it is longer that way
+  CHECK(PropHit(box, at, 0, none, from, up, 0) < 0);
+  const float over[3] = {-10, 2.1f, 0};
+  CHECK(PropHit(box, at, 0, none, over, east, 0) < 0 && PropHit(box, at, 0, none, over, east, 0.2f) > 0);
+  const float past[3] = {10, 1, 0};
+  CHECK(PropHit(box, at, 0, none, past, east, 0) < 0);   // behind where the line begins
+}
+
+void TestAPropInAFilm() {
+  Document doc(GameFilm());
+  CHECK(PropsIn(doc.shot()) == 0 && !FilmWorthCarrying(doc.film()));
+  const int chair = doc.AddItem(ItemKind::Prop, "Chair", "place", false);
+  CHECK(doc.UndoLabel() == "Add prop" && FilmWorthCarrying(doc.film()));
+  if (Item* item = doc.EditItem(chair, "Add prop", "place")) {
+    item->kit = "prop_am_chair_wood_08a";
+    item->position[0] = 12.5f;
+    item->marked = true;
+    item->heading = 30;
+    item->tilt[0] = -12;
+    item->solid = false;
+  }
+  doc.EndGesture();
+  const float beside[3] = {1, 0, 0};
+  Item copy = CopyOfProp(*ById(doc.film(), chair), beside);
+  copy.name = FreePropName(doc.shot(), "Chair");
+  CHECK(copy.name == "Chair (2)" && FreePropName(doc.shot(), "Table") == "Table");
+  const int second = doc.AddCopy(copy, "Duplicate prop", "duplicate");
+  doc.EndGesture();
+  CHECK(PropsIn(doc.shot()) == 2 && ById(doc.film(), second)->position[0] == 13.5f && ById(doc.film(), second)->tilt[0] == -12);
+  CHECK(doc.Undo() && PropsIn(doc.shot()) == 1);
+  CHECK(doc.Undo() && PropsIn(doc.shot()) == 0);   // the add and its place are one step
+  CHECK(doc.Redo() && doc.Redo() && PropsIn(doc.shot()) == 2);
+
+  const std::string text = FilmToText(doc.film());
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(text, &read, &error));
+  const Item* again = ById(read, chair);
+  CHECK(again && again->kind == ItemKind::Prop && again->kit == "prop_am_chair_wood_08a" && again->heading == 30);
+  CHECK(again && again->tilt[0] == -12 && again->tilt[1] == 0 && !again->solid && again->marked);
+
+  // The opening view of a film with nobody in it looks at its first prop.
+  CameraView view;
+  float focus[3];
+  CHECK(OpeningViewOf(read.shots[0], 0, &view, focus) && focus[0] == 12.5f);
+
+  // Cut out of the scene, the piece keeps its props where they are.
+  Shot piece = read.shots[0];
+  piece.length = 200;
+  CHECK(TrimShot(&piece, 20, 100, 60, GaitTable{}) && PropsIn(piece) == 2 && piece.items[1].position[0] == read.shots[0].items[1].position[0]);
+}
+
+void TestWhatAFileMayNotSay() {
+  Document doc(GameFilm());
+  const int id = doc.AddItem(ItemKind::Prop, "Box");
+  if (Item* item = doc.EditItem(id, "Edit", "edit")) {
+    item->kit = "no model at all!";
+    item->tilt[0] = 9000;
+  }
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  const Item* box = ById(read, id);
+  CHECK(box && box->kit.empty() && box->tilt[0] == 180 && box->solid);
+  // One as it is put down first says nothing of its own.
+  Document plain(GameFilm());
+  plain.AddItem(ItemKind::Prop, "Box");
+  const std::string text = FilmToText(plain.film());
+  CHECK(text.find("\"tilt\"") == std::string::npos && text.find("\"solid\"") == std::string::npos);
+}
+
+}  // namespace
+
+int main() {
+  TestTitles();
+  TestTypedNames();
+  TestTheListIsRead();
+  TestTheListItCarries();
+  TestTheBox();
+  TestALineMeetsIt();
+  TestAPropInAFilm();
+  TestWhatAFileMayNotSay();
+  return test::Finish("scene_props_tests");
+}
