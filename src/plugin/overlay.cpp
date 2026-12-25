@@ -79,7 +79,8 @@ constexpr UINT kMaxBuffers = 8;
 constexpr UINT kBlurSlot = 14;            // the depth of field's layers (plugin/depth_blur.h)
 constexpr UINT kFlareSlot = kBlurSlot + DepthBlur::kViews;   // the lights the lens flares from (plugin/flare_lights.h)
 constexpr UINT kLutSlot = kFlareSlot + 1;   // the film's LUT (plugin/lut_texture.h)
-constexpr UINT kTextures = kLutSlot + 1;   // room in the texture heap; the font takes the first
+constexpr UINT kStillsSlot = kLutSlot + 1;  // the sheet of a list's small pictures (core/scene_preview.h)
+constexpr UINT kTextures = kStillsSlot + 1;   // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -126,13 +127,33 @@ float WantedScale(UINT width, UINT height, UINT dpi) {
 struct FrameSlot {
   ID3D12CommandAllocator* allocator = nullptr;
   ID3D12CommandAllocator* grade_allocator = nullptr;   // the grade's pass, given before the editor's
-  ID3D12Resource* ram_preview_upload = nullptr;
   ID3D12Resource* scrub_readback = nullptr;
   bool scrub_pending = false;
   ScrubCaptureMeta scrub_meta{};
   UINT64 fence_value = 0;
   UINT64 busy_until = 0;     // a measurement that was not waited out still runs in `allocator` until then
   bool card_timed = false;   // the card wrote the grade's two moments of this slot (Renderer::stamps)
+};
+
+// A picture of BC1 blocks that comes whole from memory: the moving preview's frame, and the sheet of a list's small pictures.
+// Each buffer of the swap chain has its own way up to the graphics card, so none is written while it is read.
+enum Blocks { kPreviewBlocks, kStillsBlocks, kBlocks };
+constexpr UINT kBlocksSlot[kBlocks] = {kRamPreviewSlot, kStillsSlot};
+struct BlockPicture {
+  ID3D12Resource* texture = nullptr;
+  ID3D12Resource* upload[kMaxBuffers] = {};
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+  UINT rows = 0;
+  UINT64 row_bytes = 0;
+  UINT width = 0;
+  UINT height = 0;
+  uint64_t tag = 0;
+
+  void Drop() {
+    Release(texture);
+    for (ID3D12Resource*& one : upload) Release(one);
+    *this = BlockPicture{};
+  }
 };
 
 // Everything the interface draws with. Made on the presenting thread when the first frame
@@ -218,13 +239,7 @@ struct Renderer {
   ID3D12Resource* vehicle_preview_upload = nullptr;
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT vehicle_preview_footprint{};
   bool vehicle_previews_failed = false;
-  ID3D12Resource* ram_preview = nullptr;
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT ram_preview_footprint{};
-  UINT ram_preview_rows = 0;
-  UINT64 ram_preview_row_bytes = 0;
-  UINT ram_preview_width = 0;
-  UINT ram_preview_height = 0;
-  uint64_t ram_preview_tag = 0;
+  BlockPicture blocks[kBlocks];
   // Passive BC1 scrub capture: downscaled render target matching the swap chain's format, copied
   // into per-backbuffer readback slots (zero GPU stalls).
   ID3D12Resource* scrub_rt = nullptr;
@@ -640,15 +655,15 @@ void ForgetVehiclePreviewUploads() {
   g_vehicle_previews_waiting.store(waiting);
 }
 
-// Staged BC1 scrub frame shared, not copied.
-struct PendingRamPreview {
+// Staged BC1 pictures, shared, not copied.
+struct PendingBlocks {
   std::shared_ptr<const std::vector<uint8_t>> pixels;
   uint32_t width = 0;
   uint32_t height = 0;
   uint64_t tag = 0;
 };
-std::mutex g_ram_preview_mutex;
-PendingRamPreview g_ram_preview_pending;
+std::mutex g_blocks_mutex;
+PendingBlocks g_blocks_pending[kBlocks];
 std::atomic<ScrubCaptureCallback> g_scrub_capture_cb{nullptr};
 
 bool WaitForFence(Renderer& r, UINT64 value, DWORD timeout_ms) {
@@ -707,7 +722,6 @@ void ReleaseRenderer() {
   for (FrameSlot& slot : r.slots) {
     Release(slot.allocator);
     Release(slot.grade_allocator);
-    Release(slot.ram_preview_upload);
     Release(slot.scrub_readback);
     slot.scrub_pending = false;
   }
@@ -716,11 +730,7 @@ void ReleaseRenderer() {
   r.scrub_format = DXGI_FORMAT_UNKNOWN;
   r.scrub_readback_bytes = 0;
   r.scrub_active_slot = nullptr;
-  Release(r.ram_preview);
-  r.ram_preview_rows = 0;
-  r.ram_preview_row_bytes = 0;
-  r.ram_preview_width = r.ram_preview_height = 0;
-  r.ram_preview_tag = 0;
+  for (BlockPicture& picture : r.blocks) picture.Drop();
   Release(r.path_sheet);
   r.path_frames = {};
   Release(r.picture);
@@ -845,9 +855,12 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
         D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0, D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1,
         D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
     null_srv.Texture2D.MipLevels = 1;
-    D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-    slot_cpu.ptr += static_cast<SIZE_T>(kRamPreviewSlot) * r.texture_size;
-    r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu{};
+    for (const UINT slot : kBlocksSlot) {
+      slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+      slot_cpu.ptr += static_cast<SIZE_T>(slot) * r.texture_size;
+      r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    }
     slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     slot_cpu.ptr += 11 * r.texture_size;
     null_srv.Format = DXGI_FORMAT_R32_FLOAT;
@@ -1748,15 +1761,16 @@ ImTextureID VehiclePreviewsId(const Renderer& r) {
   return reinterpret_cast<ImTextureID>(handle.ptr);
 }
 
-ImTextureID RamPreviewId(const Renderer& r) {
+ImTextureID BlocksId(const Renderer& r, Blocks which) {
   D3D12_GPU_DESCRIPTOR_HANDLE handle = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
-  handle.ptr += static_cast<UINT64>(kRamPreviewSlot) * r.texture_size;
+  handle.ptr += static_cast<UINT64>(kBlocksSlot[which]) * r.texture_size;
   return reinterpret_cast<ImTextureID>(handle.ptr);
 }
 
-bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
+bool EnsureBlocks(Renderer& r, Blocks which, UINT width, UINT height) {
+  BlockPicture& picture = r.blocks[which];
   if (width == 0 || height == 0 || (width & 3u) != 0 || (height & 3u) != 0) return false;
-  if (r.ram_preview && r.ram_preview_width == width && r.ram_preview_height == height) return true;
+  if (picture.texture && picture.width == width && picture.height == height) return true;
   D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
   srv.Format = DXGI_FORMAT_BC1_UNORM;
   srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -1765,18 +1779,13 @@ bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
       D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
   srv.Texture2D.MipLevels = 1;
   D3D12_CPU_DESCRIPTOR_HANDLE slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-  slot_cpu.ptr += static_cast<SIZE_T>(kRamPreviewSlot) * r.texture_size;
-  if (r.ram_preview) {
+  slot_cpu.ptr += static_cast<SIZE_T>(kBlocksSlot[which]) * r.texture_size;
+  if (picture.texture) {
     if (!Drain(r)) return false;
     // The view shows nothing until there is another texture: the editor may draw it in this very frame, and with little
     // memory left there may never be one.
     r.device->CreateShaderResourceView(nullptr, &srv, slot_cpu);
-    Release(r.ram_preview);
-    for (FrameSlot& slot : r.slots) Release(slot.ram_preview_upload);
-    r.ram_preview_rows = 0;
-    r.ram_preview_row_bytes = 0;
-    r.ram_preview_width = r.ram_preview_height = 0;
-    r.ram_preview_tag = 0;
+    picture.Drop();
   }
   D3D12_HEAP_PROPERTIES def_heap{};
   def_heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1791,13 +1800,13 @@ bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
   tex.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
   if (FAILED(r.device->CreateCommittedResource(&def_heap, D3D12_HEAP_FLAG_NONE, &tex,
                                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                               IID_PPV_ARGS(&r.ram_preview)))) {
+                                               IID_PPV_ARGS(&picture.texture)))) {
     return false;
   }
   UINT num_rows = 0;
   UINT64 row_bytes = 0;
   UINT64 upload_bytes = 0;
-  r.device->GetCopyableFootprints(&tex, 0, 1, 0, &r.ram_preview_footprint, &num_rows, &row_bytes, &upload_bytes);
+  r.device->GetCopyableFootprints(&tex, 0, 1, 0, &picture.footprint, &num_rows, &row_bytes, &upload_bytes);
   D3D12_HEAP_PROPERTIES up_heap{};
   up_heap.Type = D3D12_HEAP_TYPE_UPLOAD;
   D3D12_RESOURCE_DESC buf{};
@@ -1812,57 +1821,58 @@ bool EnsureRamPreview(Renderer& r, UINT width, UINT height) {
   for (UINT i = 0; i < r.buffers && i < kMaxBuffers; ++i) {
     if (FAILED(r.device->CreateCommittedResource(&up_heap, D3D12_HEAP_FLAG_NONE, &buf,
                                                  D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                                 IID_PPV_ARGS(&r.slots[i].ram_preview_upload)))) {
-      Release(r.ram_preview);
-      for (FrameSlot& slot : r.slots) Release(slot.ram_preview_upload);
+                                                 IID_PPV_ARGS(&picture.upload[i])))) {
+      picture.Drop();
       return false;
     }
   }
-  r.device->CreateShaderResourceView(r.ram_preview, &srv, slot_cpu);
-  r.ram_preview_rows = num_rows;
-  r.ram_preview_row_bytes = row_bytes;
-  r.ram_preview_width = width;
-  r.ram_preview_height = height;
-  r.ram_preview_tag = 0;
+  r.device->CreateShaderResourceView(picture.texture, &srv, slot_cpu);
+  picture.rows = num_rows;
+  picture.row_bytes = row_bytes;
+  picture.width = width;
+  picture.height = height;
+  picture.tag = 0;
   return true;
 }
 
-void UploadRamPreview(Renderer& r, FrameSlot& slot) {
-  PendingRamPreview pending;
+void UploadBlocks(Renderer& r, Blocks which, UINT buffer) {
+  PendingBlocks pending;
   {
-    std::lock_guard<std::mutex> lock(g_ram_preview_mutex);
-    pending = g_ram_preview_pending;
+    std::lock_guard<std::mutex> lock(g_blocks_mutex);
+    pending = g_blocks_pending[which];
   }
   if (!pending.pixels || pending.width == 0 || pending.height == 0 || pending.tag == 0) return;
   const size_t expected = Bc1ByteSize(pending.width, pending.height);
   if (expected == 0 || pending.pixels->size() < expected) return;
-  if (!EnsureRamPreview(r, pending.width, pending.height) || !slot.ram_preview_upload) return;
-  if (pending.tag == r.ram_preview_tag) return;
+  if (!EnsureBlocks(r, which, pending.width, pending.height) || buffer >= kMaxBuffers) return;
+  BlockPicture& picture = r.blocks[which];
+  ID3D12Resource* upload = picture.upload[buffer];
+  if (!upload || pending.tag == picture.tag) return;
 
   void* mapped = nullptr;
   const D3D12_RANGE none{0, 0};
-  if (FAILED(slot.ram_preview_upload->Map(0, &none, &mapped)) || !mapped) return;
-  const size_t src_row = static_cast<size_t>(r.ram_preview_row_bytes);
+  if (FAILED(upload->Map(0, &none, &mapped)) || !mapped) return;
+  const size_t src_row = static_cast<size_t>(picture.row_bytes);
   const uint8_t* from = pending.pixels->data();
-  uint8_t* to = static_cast<uint8_t*>(mapped) + r.ram_preview_footprint.Offset;
-  const size_t dst_pitch = r.ram_preview_footprint.Footprint.RowPitch;
-  for (UINT y = 0; y < r.ram_preview_rows; ++y) {
+  uint8_t* to = static_cast<uint8_t*>(mapped) + picture.footprint.Offset;
+  const size_t dst_pitch = picture.footprint.Footprint.RowPitch;
+  for (UINT y = 0; y < picture.rows; ++y) {
     std::memcpy(to + static_cast<size_t>(y) * dst_pitch, from + static_cast<size_t>(y) * src_row, src_row);
   }
-  slot.ram_preview_upload->Unmap(0, nullptr);
+  upload->Unmap(0, nullptr);
 
-  Transition(r.list, r.ram_preview, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  Transition(r.list, picture.texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   D3D12_TEXTURE_COPY_LOCATION dst_loc{};
-  dst_loc.pResource = r.ram_preview;
+  dst_loc.pResource = picture.texture;
   dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   dst_loc.SubresourceIndex = 0;
   D3D12_TEXTURE_COPY_LOCATION src_loc{};
-  src_loc.pResource = slot.ram_preview_upload;
+  src_loc.pResource = upload;
   src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-  src_loc.PlacedFootprint = r.ram_preview_footprint;
+  src_loc.PlacedFootprint = picture.footprint;
   r.list->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
-  Transition(r.list, r.ram_preview, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-  r.ram_preview_tag = pending.tag;
+  Transition(r.list, picture.texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  picture.tag = pending.tag;
 }
 
 bool UploadVehiclePreview(Renderer& r) {
@@ -2737,7 +2747,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   args.picture_aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 16.0f / 9.0f;
   args.portraits = r.portraits ? PortraitsId(r) : nullptr;
   args.vehicle_previews = r.vehicle_previews ? VehiclePreviewsId(r) : nullptr;
-  args.ram_preview = r.texture_heap ? RamPreviewId(r) : nullptr;
+  args.ram_preview = r.texture_heap ? BlocksId(r, kPreviewBlocks) : nullptr;
+  args.stills = r.texture_heap ? BlocksId(r, kStillsBlocks) : nullptr;
   if (taking && !shown) {
     // The take's timer and the key that ends it, over the game's frame.
     ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop,
@@ -2824,7 +2835,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     // A soldier's portrait or vehicle preview new to its sheet goes in first, one each per frame.
     portrait = UploadPortrait(r);
     vehicle_preview = UploadVehiclePreview(r);
-    UploadRamPreview(r, slot);
+    for (const Blocks which : {kPreviewBlocks, kStillsBlocks}) UploadBlocks(r, which, index);
     // A frame that is being presented is in the PRESENT state, and has to be again after.
     // The game's picture is copied out first, for the editor's monitor.
     if (picture && (!retain_picture || !r.picture_ready)) {
@@ -3367,13 +3378,18 @@ void SetScrubCaptureCallback(ScrubCaptureCallback cb) {
 
 void SetRamPreviewFrame(std::shared_ptr<const std::vector<uint8_t>> bc1, uint32_t width, uint32_t height,
                         uint64_t tag) {
-  std::lock_guard<std::mutex> lock(g_ram_preview_mutex);
-  g_ram_preview_pending = PendingRamPreview{std::move(bc1), width, height, tag};
+  std::lock_guard<std::mutex> lock(g_blocks_mutex);
+  g_blocks_pending[kPreviewBlocks] = PendingBlocks{std::move(bc1), width, height, tag};
 }
 
 void ClearRamPreviewFrame() {
-  std::lock_guard<std::mutex> lock(g_ram_preview_mutex);
-  g_ram_preview_pending = PendingRamPreview{};
+  std::lock_guard<std::mutex> lock(g_blocks_mutex);
+  g_blocks_pending[kPreviewBlocks] = PendingBlocks{};
+}
+
+void SetStillSheet(std::shared_ptr<const std::vector<uint8_t>> bc1, uint32_t width, uint32_t height, uint64_t tag) {
+  std::lock_guard<std::mutex> lock(g_blocks_mutex);
+  g_blocks_pending[kStillsBlocks] = PendingBlocks{std::move(bc1), width, height, tag};
 }
 
 void Portraits(size_t* kept, size_t* uploaded) {

@@ -39,6 +39,24 @@ int PreviewFrameAt(const ScenePreview& preview, double since);
 // A preview as a file, and back. False with a reason when the text is none, or is cut short.
 std::string PreviewBytes(const ScenePreview& preview);
 bool ReadPreview(std::string_view bytes, ScenePreview* preview, std::string* error);
+// The picture a list shows for the scene: where in the file its middle frame is, told from the file's first kPreviewHeader bytes.
+struct StillPlace {
+  uint64_t from = 0;
+  size_t bytes = 0;
+  uint32_t width = 0, height = 0;
+};
+inline constexpr size_t kPreviewHeader = 24;
+bool FindStill(std::string_view header, StillPlace* place);
+// Such pictures small, side by side on a sheet of BC1 blocks that the graphics card takes whole.
+inline constexpr uint32_t kStillWidth = 128, kStillHeight = 72, kStillsAcross = 4, kStillsDown = 5;
+inline constexpr int kStills = static_cast<int>(kStillsAcross * kStillsDown);
+inline constexpr uint32_t kStillSheetWidth = kStillWidth * kStillsAcross, kStillSheetHeight = kStillHeight * kStillsDown;
+// A frame made as small as one place of the sheet, its middle where it has another shape. Empty when it cannot be.
+std::vector<uint8_t> StillOf(const std::string& frame, uint32_t width, uint32_t height);
+// Puts it into its place, 0 to kStills - 1.
+void PutStill(const std::vector<uint8_t>& still, int place, std::vector<uint8_t>* sheet);
+// Where that is on the sheet, as shares of its size: half a pixel in, so that none of its neighbours shows at its edge.
+void StillUv(int place, float from[2], float to[2]);
 // Where the preview of a film's file is kept: "<its folder>\Previews\<its name>.preview".
 std::string PreviewPathOf(const std::string& film_path);
 

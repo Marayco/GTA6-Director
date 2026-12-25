@@ -20,7 +20,7 @@ struct Header {
   uint32_t frames;
   uint32_t milliseconds;
 };
-static_assert(sizeof(Header) == 24, "it is a file's");
+static_assert(sizeof(Header) == kPreviewHeader, "it is a file's");
 
 }  // namespace
 
@@ -86,6 +86,45 @@ bool ReadPreview(std::string_view bytes, ScenePreview* preview, std::string* err
   }
   *preview = std::move(read);
   return true;
+}
+
+bool FindStill(std::string_view header_bytes, StillPlace* place) {
+  Header header{};
+  if (header_bytes.size() < sizeof(header) || std::memcmp(header_bytes.data(), kMagic, sizeof(kMagic)) != 0) return false;
+  std::memcpy(&header, header_bytes.data(), sizeof(header));
+  const size_t each = header.width <= 4096 && header.height <= 4096 ? Bc1ByteSize(header.width, header.height) : 0;
+  if (!each || header.frames == 0 || header.frames > 1024) return false;
+  *place = StillPlace{sizeof(header) + static_cast<uint64_t>(each) * (header.frames / 2), each, header.width, header.height};
+  return true;
+}
+
+std::vector<uint8_t> StillOf(const std::string& frame, uint32_t width, uint32_t height) {
+  std::vector<uint8_t> rgba, rgb, still;
+  if (!DecodeBc1ToRgba(reinterpret_cast<const uint8_t*>(frame.data()), frame.size(), width, height, &rgba)) return still;
+  rgb.resize(rgba.size() / 4 * 3);
+  for (size_t i = 0, n = rgba.size() / 4; i < n; ++i) std::memcpy(&rgb[i * 3], &rgba[i * 4], 3);
+  std::vector<uint8_t> small;
+  ShrinkRgb(rgb.data(), width, height, width, kStillWidth, kStillHeight, &small);
+  rgba.assign(static_cast<size_t>(kStillWidth) * kStillHeight * 4, 255);
+  for (size_t i = 0, n = rgba.size() / 4; i < n; ++i) std::memcpy(&rgba[i * 4], &small[i * 3], 3);
+  if (!EncodeBc1FromSurface(rgba.data(), kStillWidth * 4, kStillWidth, kStillHeight, kDxgiFormatR8G8B8A8Unorm, &still)) still.clear();
+  return still;
+}
+
+void PutStill(const std::vector<uint8_t>& still, int place, std::vector<uint8_t>* sheet) {
+  constexpr size_t kBlock = 8, kRow = kStillWidth / 4 * kBlock, kSheetRow = kStillSheetWidth / 4 * kBlock, kRows = kStillHeight / 4;
+  sheet->resize(Bc1ByteSize(kStillSheetWidth, kStillSheetHeight));
+  if (place < 0 || place >= kStills || still.size() != kRow * kRows) return;
+  uint8_t* to = sheet->data() + (place / kStillsAcross) * kRows * kSheetRow + (place % kStillsAcross) * kRow;
+  for (size_t row = 0; row < kRows; ++row) std::memcpy(to + row * kSheetRow, still.data() + row * kRow, kRow);
+}
+
+void StillUv(int place, float from[2], float to[2]) {
+  const float x = static_cast<float>(place % kStillsAcross * kStillWidth), y = static_cast<float>(place / kStillsAcross * kStillHeight);
+  from[0] = (x + 0.5f) / kStillSheetWidth;
+  from[1] = (y + 0.5f) / kStillSheetHeight;
+  to[0] = (x + kStillWidth - 0.5f) / kStillSheetWidth;
+  to[1] = (y + kStillHeight - 0.5f) / kStillSheetHeight;
 }
 
 std::string PreviewPathOf(const std::string& film_path) {

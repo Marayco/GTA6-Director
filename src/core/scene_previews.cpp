@@ -83,16 +83,64 @@ void ScenePreviews::Remove(const std::string& film) {
     std::error_code ignored;
     std::filesystem::remove(std::filesystem::u8path(PreviewPathOf(film)), ignored);
     std::lock_guard<std::mutex> again(mutex_);
-    known_.remove_if([&film](const Known& known) { return known.film == film; });
+    Drop(film);
   });
 }
 
-void ScenePreviews::Do(std::function<void()> work) {
-  if (stopping_) return;
+void ScenePreviews::Forget(const std::string& film) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Drop(film);
+}
+
+void ScenePreviews::Drop(const std::string& film) {
+  known_.remove_if([&film](const Known& known) { return known.film == film; });
+  for (SmallOne& small : small_) {
+    if (small.film == film) small = SmallOne{};
+  }
+}
+
+ScenePreviews::State ScenePreviews::Still(const std::string& film, int* place) {
+  if (film.empty()) return State::None;
+  std::lock_guard<std::mutex> lock(mutex_);
+  const uint64_t now = Milliseconds();
+  SmallOne* small = nullptr;
+  SmallOne* oldest = &small_[0];
+  for (SmallOne& one : small_) {
+    if (one.film == film) small = &one;
+    if (one.looked < oldest->looked) oldest = &one;
+  }
+  if (!small) {
+    // All were asked for a moment ago: a list with more scenes in sight than there are places leaves the rest without a picture.
+    if (!oldest->film.empty() && now - oldest->looked < 100) return State::None;
+    small = oldest;
+    *small = SmallOne{};
+    small->film = film;
+  }
+  const int at = static_cast<int>(small - small_);
+  if (small->looked == 0 || now - small->looked > 1000) Do([this, film, at] { ReadStill(film, at); });
+  small->looked = now;
+  *place = at;
+  return small->state;
+}
+
+Bc1Frame ScenePreviews::StillSheet(uint64_t* id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  *id = sheet_id_;
+  return sheet_;
+}
+
+bool ScenePreviews::Work(std::function<void()> work) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return Do(std::move(work));
+}
+
+bool ScenePreviews::Do(std::function<void()> work) {
+  if (stopping_) return false;
   work_.push_back(std::move(work));
   // No thread to be had: the work waits, and the next one asked for tries again.
   if (!thread_.joinable()) RunWork([this] { thread_ = std::thread([this] { Run(); }); });
   wake_.notify_one();
+  return true;
 }
 
 void ScenePreviews::Run() {
@@ -136,6 +184,39 @@ void ScenePreviews::Read(const std::string& film) {
   known->id = next_id_++;
 }
 
+void ScenePreviews::ReadStill(const std::string& film, int place) {
+  const std::filesystem::path path = std::filesystem::u8path(PreviewPathOf(film));
+  const int64_t written = WrittenAt(path);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const SmallOne& small = small_[place];
+    if (small.film != film || (small.state != State::Reading && small.written == written)) return;
+  }
+  // Only the one frame of it: a list has many.
+  std::vector<uint8_t> still;
+  if (std::ifstream file(path, std::ios::binary); written && file) {
+    std::string header(kPreviewHeader, '\0'), frame;
+    StillPlace where;
+    if (file.read(header.data(), static_cast<std::streamsize>(header.size())) && FindStill(header, &where)) {
+      frame.resize(where.bytes);
+      file.seekg(static_cast<std::streamoff>(where.from));
+      if (file.read(frame.data(), static_cast<std::streamsize>(frame.size()))) still = StillOf(frame, where.width, where.height);
+    }
+  }
+  std::shared_ptr<std::vector<uint8_t>> sheet;
+  if (!still.empty()) sheet = std::make_shared<std::vector<uint8_t>>();
+  std::lock_guard<std::mutex> lock(mutex_);
+  SmallOne& small = small_[place];
+  if (small.film != film) return;   // the list went on meanwhile
+  small.written = written;
+  small.state = still.empty() ? State::None : State::Ready;
+  if (!sheet) return;
+  if (sheet_) *sheet = *sheet_;
+  PutStill(still, place, sheet.get());
+  sheet_ = std::move(sheet);
+  sheet_id_ = next_id_++;
+}
+
 void ScenePreviews::Write(const std::string& film, std::shared_ptr<const ScenePreview> preview) {
   const std::filesystem::path path = std::filesystem::u8path(PreviewPathOf(film));
   std::filesystem::path beside = path;
@@ -158,6 +239,9 @@ void ScenePreviews::Write(const std::string& film, std::shared_ptr<const ScenePr
   known->preview = std::move(preview);
   known->written = written;
   known->id = next_id_++;
+  for (SmallOne& small : small_) {
+    if (small.film == film) small.looked = 0;   // its picture is another now
+  }
 }
 
 }  // namespace gta6d

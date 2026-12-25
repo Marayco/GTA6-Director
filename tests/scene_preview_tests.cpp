@@ -1,5 +1,6 @@
 #include "core/scene_preview.h"
 
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -146,6 +147,83 @@ void TheyAreKeptBesideTheFilms() {
   fs::remove_all(folder, ignored);
 }
 
+// The colour in the middle of a place of the sheet.
+std::vector<int> ColourAt(const Bc1Frame& sheet, int place) {
+  std::vector<uint8_t> rgba;
+  if (!sheet || !DecodeBc1ToRgba(sheet->data(), sheet->size(), kStillSheetWidth, kStillSheetHeight, &rgba)) return {};
+  const size_t x = place % kStillsAcross * kStillWidth + kStillWidth / 2, y = place / kStillsAcross * kStillHeight + kStillHeight / 2;
+  const uint8_t* at = &rgba[(y * kStillSheetWidth + x) * 4];
+  return {at[0], at[1], at[2]};
+}
+
+// A list shows each scene's middle frame, small, on one sheet for all of them.
+void AListHasASmallPictureOfEach() {
+  namespace fs = std::filesystem;
+  using State = ScenePreviews::State;
+  const fs::path folder = fs::temp_directory_path() / "gta6d-still-tests";
+  std::error_code ignored;
+  fs::remove_all(folder, ignored);
+  fs::create_directories(folder);
+  const auto film = [&](int i) { return (folder / ("Scene " + std::to_string(i) + ".gta6film")).u8string(); };
+  const auto comes_to = [](ScenePreviews* previews, const std::string& of, State wanted, int* place) {
+    for (int i = 0; i < 300; ++i) {
+      if (previews->Still(of, place) == wanted) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  };
+  const auto plain = [](uint8_t red, uint8_t green) {
+    std::vector<uint8_t> rgba(384 * 216 * 4, 255), bc1;
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+      rgba[i] = red;
+      rgba[i + 1] = green;
+      rgba[i + 2] = 0;
+    }
+    CHECK(EncodeBc1FromSurface(rgba.data(), 384 * 4, 384, 216, kDxgiFormatR8G8B8A8Unorm, &bc1));
+    return std::make_shared<const std::vector<uint8_t>>(bc1);
+  };
+  ScenePreview one, two;
+  one.width = two.width = 384;
+  one.height = two.height = 216;
+  one.frames = {plain(255, 0), plain(0, 255), plain(255, 0)};   // green in the middle
+  two.frames = {plain(255, 0)};
+  int place = -1, other = -1;
+  uint64_t first = 0, second = 0;
+  ScenePreviews previews;
+  CHECK(!previews.StillSheet(&first) && first == 0);
+  CHECK(comes_to(&previews, film(1), State::None, &place));
+  std::atomic<bool> written{false};
+  previews.Put(film(1), one);
+  CHECK(previews.Work([&] { written = fs::exists(folder / "Previews" / "Scene 1.preview"); }));   // its turn comes after what waits
+  CHECK(comes_to(&previews, film(1), State::Ready, &place) && written);
+  std::vector<int> colour = ColourAt(previews.StillSheet(&first), place);
+  CHECK(colour.size() == 3 && colour[0] < 40 && colour[1] > 200);
+  previews.Put(film(2), two);
+  CHECK(comes_to(&previews, film(2), State::Ready, &other));
+  colour = ColourAt(previews.StillSheet(&second), other);
+  CHECK(other != place && second != first && colour.size() == 3 && colour[0] > 200 && colour[1] < 40);
+  CHECK(ColourAt(previews.StillSheet(&second), place)[1] > 200);
+  // More in sight than there is room for: the rest goes without, and those that have one keep theirs.
+  int unused = -1;
+  for (int i = 1; i <= kStills; ++i) previews.Still(film(i), &unused);
+  CHECK(previews.Still(film(kStills + 1), &unused) == State::None);
+  CHECK(previews.Still(film(1), &unused) == State::Ready && unused == place);
+  previews.Forget(film(1));
+  CHECK(previews.Still(film(1), &unused) == State::Reading);
+  previews.Stop();
+  CHECK(!previews.Work([] {}));
+  // What is no preview has no picture, and a film of another shape is cut to its middle.
+  StillPlace where;
+  CHECK(!FindStill("G6PVIEW1", &where) && !FindStill(std::string(24, 'x'), &where) && StillOf("short", 384, 216).empty());
+  const std::vector<uint8_t> wide(Bc1ByteSize(516, 216));
+  CHECK(StillOf(std::string(wide.begin(), wide.end()), 516, 216).size() == Bc1ByteSize(kStillWidth, kStillHeight));
+  std::vector<uint8_t> sheet;
+  PutStill(wide, 0, &sheet);
+  PutStill({}, 99, &sheet);
+  CHECK(sheet.size() == Bc1ByteSize(kStillSheetWidth, kStillSheetHeight));
+  fs::remove_all(folder, ignored);
+}
+
 }  // namespace
 
 int main() {
@@ -155,5 +233,6 @@ int main() {
   TheReelIsTheFilmAsLastSeen();
   AVideoGivesItsPreview();
   TheyAreKeptBesideTheFilms();
+  AListHasASmallPictureOfEach();
   return test::Finish("scene_preview_tests");
 }

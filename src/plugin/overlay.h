@@ -254,6 +254,8 @@ void SetScrubCaptureCallback(ScrubCaptureCallback cb);
 // DXGI_FORMAT_BC1_UNORM texture slot with per-backbuffer upload buffers (zero CPU decode, zero stalls).
 void SetRamPreviewFrame(std::shared_ptr<const std::vector<uint8_t>> bc1, uint32_t width, uint32_t height, uint64_t tag);
 void ClearRamPreviewFrame();
+// The sheet of a list's small pictures (core/scene_preview.h), the same way: another one has another tag.
+void SetStillSheet(std::shared_ptr<const std::vector<uint8_t>> bc1, uint32_t width, uint32_t height, uint64_t tag);
 
 // Takes the detour out and lets go of everything. False when it could not be taken out
 // cleanly: the plugin must then stay mapped.
