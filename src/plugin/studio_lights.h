@@ -1,9 +1,9 @@
 #pragma once
 
 // The game's studio lights (core/studio_light.h) through its own natives: the ones its photo mode lights a scene with. The
-// film's lights that are a spot or a softbox are put on them every tick, and everything is taken away again when no light
-// wants them, the film changes, the camera goes off or the plugin leaves. Without them, or when the game does not switch them
-// on, those lights shine every way as the film's others do.
+// film's lights that have one of its six presets, and the spots and soft panels of older films, are put on them every tick,
+// and everything is taken away again when no light wants them, the film changes, the camera goes off or the plugin leaves.
+// Without them, or when the game does not switch them on, those lights shine every way as the film's others do.
 
 #include <string>
 #include <vector>
@@ -18,6 +18,9 @@ struct State {
   bool coming = false;     // asked for, or about to be: they are there some frames later
   std::string why;         // why the film's do not shine as studio lights; empty while nothing is wrong
   int held = 0;            // how many the game keeps for the film now
+  bool modes = false;      // they can shine on people or on the surroundings alone (core/film.h LightMode)
+  std::string missing;     // the presets the game's own list turned out not to have, by name; empty for none
+  std::string lights;      // the game's numbers of those held: "0, 1"
 };
 
 // On the script thread, each tick of the director's camera, the places and directions in the director's space. The keys of

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -173,6 +174,20 @@ uintptr_t HandlerOf(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto it = g_handlers.find(id);
   return it == g_handlers.end() ? 0 : it->second;
+}
+
+std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most) {
+  std::vector<std::pair<uint64_t, uintptr_t>> all;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    all.assign(g_handlers.begin(), g_handlers.end());
+  }
+  std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+  const auto at = std::find_if(all.begin(), all.end(), [id](const auto& one) { return one.first == id; });
+  if (at == all.end()) return {};
+  const size_t index = static_cast<size_t>(at - all.begin());
+  return {all.begin() + static_cast<std::ptrdiff_t>(index - std::min(index, most)),
+          all.begin() + static_cast<std::ptrdiff_t>(std::min(all.size(), index + most + 1))};
 }
 
 void Rebind(uint64_t id, uintptr_t handler) {

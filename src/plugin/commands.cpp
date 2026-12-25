@@ -745,9 +745,18 @@ bool ParseNativeArg(const std::string& text, natives::Args* args) {
 }
 
 // native <id> [argument]...: calls a native on the game's script thread and says what came back.
-// native has <id>: whether this build has it, and where.
+// native has <id>: whether this build has it, and where. native near <id> [<how many>]: those whose handlers lie beside its.
 std::string NativeCommand(const Context& context, const Tokens& t) {
-  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b> | p:<hex bytes>]... | native has <id>";
+  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b> | p:<hex bytes>]... | native has <id> | native near <id> [<how many>]";
+  if ((t.size() == 3 || t.size() == 4) && t[1] == "near") {
+    uint64_t id = 0, most = 12;
+    if (!protocol::ParseU64(t[2], &id) || (t.size() == 4 && !protocol::ParseU64(t[3], &most))) return protocol::Error(usage);
+    std::string list;
+    for (const auto& [one, handler] : natives::Near(id, static_cast<size_t>(std::min<uint64_t>(most, 100)))) {
+      list += (list.empty() ? "" : ",") + Reply().Addr("id", one).Addr("rva", handler - context.game.base).Done();
+    }
+    return list.empty() ? protocol::Error("this build has no such native") : Reply().Bool("ok", true).Raw("natives", "[" + list + "]").Done();
+  }
   if (t.size() == 3 && t[1] == "has") {
     uint64_t id = 0;
     if (!protocol::ParseU64(t[2], &id)) return protocol::Error(usage);

@@ -15,6 +15,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 namespace gta6d::natives {
 
@@ -95,6 +97,9 @@ size_t Scan();
 size_t Count();
 // The handler bound to `id`, 0 for none.
 uintptr_t HandlerOf(uint64_t id);
+// The natives whose handlers lie nearest to that of `id`, `most` on either side, with their handlers, in the image's order:
+// those of one part of the game lie together, so an unknown one is looked for beside those that are known.
+std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most);
 // The plugin's own calls of `id` go to `handler` from now on (the tick's detour sits on one
 // handler: the plugin calls its original).
 void Rebind(uint64_t id, uintptr_t handler);

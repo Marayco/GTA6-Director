@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 
+#include "core/light_preset.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
@@ -48,6 +49,9 @@ constexpr uint64_t kReach = 0x7EB0DE33FDE2E64Eull;           // (light, metres)
 constexpr uint64_t kMovingShadows = 0x8472E3D7B337BF50ull;   // (light, bool)
 constexpr uint64_t kStillShadows = 0xFD87F42BFDE69021ull;    // (light, bool)
 constexpr uint64_t kIntensity = 0x30C8ED8D2018A988ull;       // (light, float)
+// What the light shines on: everything, people, or all but people. Its hash is not known, and while it is 0 the editor does
+// not offer the choice; the numbers are LightMode's.
+constexpr uint64_t kMode = 0;                                // (light, int)
 }  // namespace id
 
 constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kPauseGame, id::kEnableFor, id::kDisableFor, id::kPresetCount,
@@ -151,13 +155,17 @@ class Game final : public StudioGame {
     Ask(id::kTangent, Args().I(light).V(g_width_up.load() ? up : across));
     Told& told = told_[light];
     const uint32_t settings = g_settings.load();
-    const bool all = !told.known || told.settings != settings || told.as.soft != as.soft;
+    const bool all = !told.known || told.settings != settings || told.as.soft != as.soft || told.as.preset != as.preset;
+    // A light of one of the photo mode's presets is told what its page has rows for. The rest stays as the preset itself has
+    // it: the beam of one without angles, and its shadows until the film switches them off.
+    const bool own_beam = as.preset != LightPreset::None && as.outer <= 0;
+    const bool own_shadows = as.preset != LightPreset::None && as.shadows;
     if (all || told.as.width != as.width || told.as.height != as.height || told.as.inner != as.inner || told.as.outer != as.outer) {
       const float share = g_half_cone.load() ? 0.5f : 1.0f;
       if (as.soft) {
         Ask(id::kWidth, Args().I(light).F(as.width));
         Ask(id::kHeight, Args().I(light).F(as.height));
-      } else {
+      } else if (!own_beam) {
         Ask(id::kInner, Args().I(light).F(as.inner * share));
         Ask(id::kOuter, Args().I(light).F(as.outer * share));
       }
@@ -166,9 +174,12 @@ class Game final : public StudioGame {
       Ask(id::kColour, Args().I(light).V({as.colour[0], as.colour[1], as.colour[2], 0}));
     }
     if (all || told.as.reach != as.reach) Ask(id::kReach, Args().I(light).F(as.reach));
-    if (all || told.as.shadows != as.shadows) {
+    if (!own_shadows && (all || told.as.shadows != as.shadows)) {
       Ask(id::kMovingShadows, Args().I(light).B(as.shadows));
       Ask(id::kStillShadows, Args().I(light).B(as.shadows));
+    }
+    if constexpr (id::kMode != 0) {
+      if (all || told.as.mode != as.mode) Ask(id::kMode, Args().I(light).I(static_cast<int>(as.mode)));
     }
     if (all || told.as.bright != as.bright || (preset.by_area && (told.as.width != as.width || told.as.height != as.height))) {
       const natives::Result eased = Ask(id::kEasing, Args().I(preset.curve).F(as.bright).F(0.001f).F(preset.most));
@@ -237,6 +248,12 @@ void Tell() {
   now.coming = g_rig.coming();
   now.why = g_rig.why();
   now.held = static_cast<int>(g_rig.held());
+  for (const int light : g_rig.Lights()) now.lights += (now.lights.empty() ? "" : ", ") + std::to_string(light);
+  if (now.on && !now.coming) {
+    for (int i = 0; i < kLightPresets; ++i) {
+      if (!g_rig.Has(LightPresetAt(i).preset)) now.missing += (now.missing.empty() ? "" : ", ") + std::string(LightPresetAt(i).name);
+    }
+  }
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!now.why.empty() && now.why != g_state.why) log::Line("studio lights: %s", now.why.c_str());
   g_state = std::move(now);
@@ -283,6 +300,7 @@ State Get() {
     now = g_state;
   }
   now.offered = now.why.empty() && g_allowed.load() && !Off() && !g_faulted.load() && Missing() == 0;
+  now.modes = id::kMode != 0;
   return now;
 }
 
@@ -300,6 +318,8 @@ std::string Describe() {
   const State now = Get();
   std::string text = !g_allowed.load() ? "switched off" : now.on ? "on, " + std::to_string(now.held) + " of " + std::to_string(kMostStudioLights) + " used" : "off";
   if (!now.why.empty()) text += " (" + now.why + ")";
+  if (!now.lights.empty()) text += "; lights " + now.lights;
+  if (!now.missing.empty()) text += "; the game's list has no " + now.missing;
   text += std::string("; a spot's angle is told ") + (g_half_cone.load() ? "half" : "whole") + ", a softbox's width runs " + (g_width_up.load() ? "up" : "across");
   return text;
 }
