@@ -48,10 +48,12 @@ constexpr Choice kStillSamples[] = {
 // In core/layers.h kLayers' order.
 constexpr Choice kStillLayers[] = {
     {0, "Depth", "How far everything is: a 16-bit PNG, black at the camera and white at the distance chosen below, which a text "
-                 "file beside it says"},
-    {1, "Green screen", "The people and vehicles alone, cut out on green"},
-    {2, "Matte", "White where the people and vehicles are, black elsewhere"},
-    {3, "Clean plate", "The picture without the people and vehicles, and without their shadows"},
+                 "file beside it says. Glass, smoke, rain and fine hair are not in it"},
+    {1, "Green screen", "The people and vehicles alone, cut out on green. The edges are sharp: for a clean cut turn depth of field "
+                        "off, or focus on them"},
+    {2, "Matte", "White where the people and vehicles are, black elsewhere. Its edges are sharp, and glass, smoke, rain and fine "
+                 "hair are not in it"},
+    {3, "Clean plate", "The picture without the people and vehicles, and without their shadows. Smoke stays"},
 };
 static_assert(std::size(kStillLayers) == std::size(kLayers));
 constexpr Choice kDepthEnds[] = {

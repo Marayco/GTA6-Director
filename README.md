@@ -216,6 +216,7 @@ In the zip download, read `program` where it says `build`. `build`, `test`, `pac
 | `gta6d cmd film copy <name>` | Save a separate film without changing the current filename or overwriting an existing film |
 | `gta6d cmd film open <name>` | Open a film from the Films folder (refused while the open one has changes that are not saved or copied) |
 | `gta6d cmd still export [samples=8] [parts=2] [path]`, `still state`, `still cancel` | Take a still, see how far it is, or stop it |
+| `gta6d cmd still export layers=depth,green,matte,clean [depth-far=50] [who=3,7] [path]` | Take a still with files of its own for the depth (white at `depth-far` metres), a green screen, a matte and a clean plate. `layers=all` is all four, and `who` names the actors and vehicles cut out (everyone without it) |
 | `gta6d cmd film bokeh [radius highlights blades]` | Check the live depth status or set radius (0–24, 0 disables), highlights (0–1) and blades (0 for round or 3–9) |
 | `gta6d cmd game key W 1500` | Hold a game key for a duration (milliseconds) |
 | `gta6d cmd game notice [answer\|on\|off]` | Check, answer, or toggle the notice watcher |
@@ -275,6 +276,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
 - Film lights cast no shadows. They stay where you put them or follow the camera.
 - Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
+- A still's depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, and their edges are sharp even where the lens blurs.
 - The free camera passes through walls, and the world can't run faster than normal speed.
 
 </details>
