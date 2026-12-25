@@ -62,10 +62,18 @@ try {
     $start = Join-Path $home6 'GTA6 Director.cmd'
     $help = (& $start help 2>&1) -join "`n"
     Check 'help is said' ($LASTEXITCODE -eq 0 -and $help -match 'open Director or its saved film picker')
+    Check "help offers nothing the download cannot do: $help" ($help -notmatch '(?m)^  (build|package|reload)' -and $help -notmatch 'package\.ps1')
     $status = (& $start status 2>&1) -join "`n"
     Check "the state of the game is read: $status" ($LASTEXITCODE -eq 0 -and $status -match '"ok":true')
     $build = (& $start build 2>&1) -join ' '
-    Check 'a build is refused in words' ($LASTEXITCODE -ne 0 -and $build -match 'ready-made download')
+    Check 'a build is refused in words' ($LASTEXITCODE -ne 0 -and $build -match 'ready-made download' -and $build -notmatch 'CategoryInfo')
+
+    # Started from inside the zip: Windows unpacks that one file alone.
+    $alone = Join-Path $scratch 'alone'
+    [IO.Directory]::CreateDirectory($alone) | Out-Null
+    [IO.File]::Copy($start, (Join-Path $alone 'GTA6 Director.cmd'))
+    $lone = (& (Join-Path $alone 'GTA6 Director.cmd') play 2>&1) -join ' '
+    Check "the start file alone says to unpack the zip: $lone" ($LASTEXITCODE -ne 0 -and $lone -match 'Unpack the whole zip')
 
     # A program folder nothing can be written to: a file stands where its live folder would be made.
     $live = Join-Path $home6 'program\live'
