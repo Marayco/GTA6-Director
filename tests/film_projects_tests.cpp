@@ -227,6 +227,11 @@ void WhatCannotBeDoneIsNotDoneByHalf() {
   CHECK(!FileExists(at.Path("Military\\LUTs\\Dusk.cube")));
   CloseHandle(held);
   CHECK(stays());
+  // One that can be moved but not read, as a cloud drive without its program has them: nobody knows which LUT it needs.
+  held = CreateFileW(WideText(from).c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+  CHECK(!at.Move(from, FilmPath(at.films, "Military", "Later"), &done) && at.error.find("it could not be read (") == 0);
+  CloseHandle(held);
+  CHECK(stays());
   // Moved, but what it is called cannot be written into it: it goes back.
   const std::string half = FilmPath(at.films, "Military", "Half way");
   fs::create_directories(half + ".saving");

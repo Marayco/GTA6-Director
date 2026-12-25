@@ -400,7 +400,11 @@ bool MoveFilm(const FilmMove& move, FilmChange* done, std::string* error) {
   std::string film_lut, new_lut;
   if (const std::string beside = LutsBeside(move.from), there = LutsBeside(move.to); !SameName(beside, there)) {
     std::string text, unread, title;
-    if (ReadText(move.from, &text, &unread)) ReadFilmNames(text, &title, &film_lut);
+    if (!ReadText(move.from, &text, &unread)) {   // it would leave its LUT behind
+      *error = "it could not be read (" + unread + ")";
+      return false;
+    }
+    ReadFilmNames(text, &title, &film_lut);
     std::vector<std::string> luts = move.luts;
     luts.push_back(film_lut);
     for (const std::string& lut : luts) {
