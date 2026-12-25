@@ -33,11 +33,23 @@ struct RenderJob {
   std::string note;         // done: what was made; failed: why; waiting: what became of the last try
   std::string output;       // done: the file, or the folder of frames
   double seconds = 0;       // done: how long it took
+  double crossfade = 0;     // in one video: seconds it comes in over the scene before it (core/joined_video.h); 0: a straight cut
+};
+
+// All that wait made into one finished video, in the queue's order, instead of one each.
+struct OneVideo {
+  bool on = false;
+  std::string name;         // what it is called, without an extension; empty: after the scenes it has (OneVideoName)
 };
 
 // Where a job's video goes: "<folder>\<name>.mp4", or a folder of that name for frames. No time in it: a scene made
 // again takes the place of the one before in whatever uses it (PutRendered keeps the older one beside it).
 std::string RenderTarget(const RenderJob& job);
+// The name a video has while it is made, beside its own: "<name> (being made).mp4". It gets its own once it is whole
+// (PutRendered), so nothing that has the video's name is ever half of one. `folder`: frames in a folder of that name.
+std::string BeingMadePath(const std::string& target, bool folder);
+// And the first part of one that was stopped or broke off, which plays: "<name> (stopped).mp4".
+std::string StoppedPath(const std::string& target, bool folder);
 // Two paths that are one file to Windows.
 bool SamePath(std::string_view a, std::string_view b);
 
@@ -63,6 +75,11 @@ class RenderQueue {
   bool Again(int id);               // a done or failed one waits again
   int ClearDone();                  // takes the done ones out; how many
   int Count(RenderState state) const;
+  std::vector<int> Waiting() const;      // in their order
+
+  const OneVideo& one_video() const { return one_; }
+  void SetOneVideo(bool on, std::string name);
+  bool SetCrossfade(int id, double seconds);   // from the scene before into this one; false when nothing changes
 
   // The next one to make: the first that waits. 0 for none.
   int Next() const;
@@ -81,7 +98,16 @@ class RenderQueue {
 
   std::vector<RenderJob> jobs_;
   int next_ = 1;
+  OneVideo one_;
 };
+
+// The one video of all that wait: its name as typed, or "<first> to <last>".
+std::string OneVideoName(const RenderQueue& queue);
+// Its file, "" when nothing waits: in the folder of the first scene of it.
+std::string OneVideoTarget(const RenderQueue& queue);
+// A scene's settings in it: size, rate, file and quality are the first scene's for all of them, with `fps` the rate that
+// one has; its stretch, and how finely its frames are made, stay its own.
+ExportSettings SettingsInOneVideo(const ExportSettings& first, int fps, const ExportSettings& own);
 
 // Whether a job is made of the film's own file, saved again since the scene was added, instead of the film as added:
 // what the person did last counts. `modified`: when the file was last written, 0 when it is not there.

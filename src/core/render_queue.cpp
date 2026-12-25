@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "core/file_names.h"
+#include "core/joined_video.h"
 #include "core/json.h"
 
 namespace gta6d {
@@ -39,6 +40,14 @@ double NumberOf(const Value& object, const char* key) {
   return value ? value->as_number() : 0.0;
 }
 
+// "<folder>\\<name><added>.mp4", or the folder's name with it.
+std::string NamedWith(const std::string& target, bool folder, const char* added) {
+  std::filesystem::path path = std::filesystem::u8path(target);
+  if (folder) return target + added;
+  const std::string extension = path.extension().u8string();
+  return path.replace_filename(std::filesystem::u8path(path.stem().u8string() + added + extension)).u8string();
+}
+
 }  // namespace
 
 const char* RenderStateName(RenderState state) {
@@ -58,6 +67,9 @@ std::string RenderTarget(const RenderJob& job) {
   while (!folder.empty() && (folder.back() == '\\' || folder.back() == '/')) folder.pop_back();
   return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
 }
+
+std::string BeingMadePath(const std::string& target, bool folder) { return NamedWith(target, folder, " (being made)"); }
+std::string StoppedPath(const std::string& target, bool folder) { return NamedWith(target, folder, " (stopped)"); }
 
 std::string RenderNameOf(const Film& film, int shot, int camera, std::string_view file_path) {
   std::string name(file_path);
@@ -127,6 +139,7 @@ int RenderQueue::Add(RenderJob job, bool* again) {
   if (before) {
     if (again) *again = true;
     job.id = before->id;
+    job.crossfade = before->crossfade;
     *before = std::move(job);
     return before->id;
   }
@@ -171,6 +184,55 @@ int RenderQueue::Count(RenderState state) const {
   return static_cast<int>(std::count_if(jobs_.begin(), jobs_.end(), [state](const RenderJob& job) { return job.state == state; }));
 }
 
+std::vector<int> RenderQueue::Waiting() const {
+  std::vector<int> ids;
+  for (const RenderJob& job : jobs_) {
+    if (job.state == RenderState::Waiting) ids.push_back(job.id);
+  }
+  return ids;
+}
+
+void RenderQueue::SetOneVideo(bool on, std::string name) {
+  one_.on = on;
+  one_.name = name.empty() ? std::string() : SafeFileName(name);
+}
+
+bool RenderQueue::SetCrossfade(int id, double seconds) {
+  RenderJob* job = Get(id);
+  const double kept = CrossfadeSeconds(seconds);
+  if (!job || job->crossfade == kept) return false;
+  job->crossfade = kept;
+  return true;
+}
+
+std::string OneVideoName(const RenderQueue& queue) {
+  if (!queue.one_video().name.empty()) return queue.one_video().name;
+  const std::vector<int> ids = queue.Waiting();
+  if (ids.empty()) return "One video";
+  const std::string& first = queue.Find(ids.front())->name;
+  return ids.size() == 1 ? first : SafeFileName(first + " to " + queue.Find(ids.back())->name);
+}
+
+std::string OneVideoTarget(const RenderQueue& queue) {
+  const std::vector<int> ids = queue.Waiting();
+  if (ids.empty()) return {};
+  RenderJob whole = *queue.Find(ids.front());
+  whole.name = OneVideoName(queue);
+  whole.settings.format = ExportFormat::Mp4;
+  return RenderTarget(whole);
+}
+
+ExportSettings SettingsInOneVideo(const ExportSettings& first, int fps, const ExportSettings& own) {
+  ExportSettings settings = own;
+  settings.width = first.width;
+  settings.height = first.height;
+  settings.fps = fps;
+  settings.format = ExportFormat::Mp4;
+  settings.quality = first.quality;
+  settings.folder = first.folder;
+  return settings;
+}
+
 int RenderQueue::Next() const {
   for (const RenderJob& job : jobs_) {
     if (job.state == RenderState::Waiting) return job.id;
@@ -207,6 +269,12 @@ std::string RenderQueue::Text() const {
   Value root = Value::Object();
   root.Set("render_queue", Value::Number(kQueueVersion));
   root.Set("next", Value::Number(next_));
+  if (one_.on || !one_.name.empty()) {
+    Value one = Value::Object();
+    one.Set("on", Value::Bool(one_.on));
+    if (!one_.name.empty()) one.Set("name", Value::String(one_.name));
+    root.Set("one_video", std::move(one));
+  }
   Value jobs = Value::Array();
   for (const RenderJob& job : jobs_) {
     Value one = Value::Object();
@@ -220,6 +288,7 @@ std::string RenderQueue::Text() const {
     if (!job.note.empty()) one.Set("note", Value::String(job.note));
     if (!job.output.empty()) one.Set("output", Value::String(job.output));
     if (job.seconds > 0) one.Set("seconds", Value::Number(job.seconds));
+    if (job.crossfade > 0) one.Set("crossfade", Value::Number(job.crossfade));
     one.Set("export", ExportSettingsValue(job.settings));
     jobs.Push(std::move(one));
   }
@@ -254,6 +323,7 @@ bool RenderQueue::Read(std::string_view text, std::string* error) {
     job.note = TextOf(one, "note");
     job.output = TextOf(one, "output");
     job.seconds = NumberOf(one, "seconds");
+    job.crossfade = CrossfadeSeconds(NumberOf(one, "crossfade"));
     if (const Value* settings = one.Find("export")) ReadExportSettings(*settings, &job.settings);
     const std::string state = TextOf(one, "state");
     if (state == "done") job.state = RenderState::Done;
@@ -264,6 +334,11 @@ bool RenderQueue::Read(std::string_view text, std::string* error) {
   }
   jobs_ = std::move(read);
   next_ = next;
+  one_ = OneVideo{};
+  if (const Value* one = root.Find("one_video"); one && one->is_object()) {
+    const Value* on = one->Find("on");
+    SetOneVideo(on && on->as_bool(), TextOf(*one, "name"));
+  }
   return true;
 }
 

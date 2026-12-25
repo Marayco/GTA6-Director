@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "check.h"
+#include "core/joined_video.h"
 
 using namespace gta6d;
 namespace fs = std::filesystem;
@@ -256,6 +257,62 @@ void AVideoHeldForAMomentIsWaitedFor() {
   fs::remove_all(folder);
 }
 
+// All that wait as one video: named after the first and the last of them, in the first one's folder, and kept with the
+// list; an older list has none of it.
+void TheWaitingOnesAsOneVideo() {
+  RenderQueue queue;
+  CHECK(!queue.one_video().on && OneVideoTarget(queue).empty() && queue.Text().find("one_video") == std::string::npos);
+  RenderJob first = Scene("Scene 1");
+  first.settings.format = ExportFormat::PngSequence;
+  const int one = queue.Add(first), two = queue.Add(Scene("Scene 2")), three = queue.Add(Scene("Scene 3"));
+  CHECK((queue.Waiting() == std::vector<int>{one, two, three}));
+  CHECK(OneVideoName(queue) == "Scene 1 to Scene 3" && OneVideoTarget(queue) == "D:\\Out\\Scene 1 to Scene 3.mp4");
+  CHECK(queue.SetCrossfade(two, 1.5) && !queue.SetCrossfade(two, 1.5) && !queue.SetCrossfade(99, 1));
+  CHECK(queue.SetCrossfade(three, 40) && queue.Find(three)->crossfade == kMostCrossfade);
+  CHECK(queue.SetCrossfade(three, 0.01) && queue.Find(three)->crossfade == 0);
+  queue.SetOneVideo(true, "Night: out");
+  CHECK(OneVideoName(queue) == "Night out");
+  queue.Finish(one, true, "", "x", 1);
+  CHECK((queue.Waiting() == std::vector<int>{two, three}));
+  RenderQueue back;
+  std::string error;
+  CHECK(back.Read(queue.Text(), &error) && back.one_video().on && back.one_video().name == "Night out" && back.Find(two)->crossfade == 1.5);
+  // Added again, a scene keeps how it comes in.
+  CHECK(back.Add(Scene("Scene 2")) == two && back.Find(two)->crossfade == 1.5);
+  // A list from before, and one with nonsense in it.
+  CHECK(back.Read(R"({"render_queue":1,"next":2,"jobs":[{"id":1,"name":"A","crossfade":"long"}]})", &error));
+  CHECK(!back.one_video().on && back.one_video().name.empty() && back.Find(1)->crossfade == 0);
+}
+
+void ASceneInOneVideoHasTheFirstOnesFile() {
+  ExportSettings first, own;
+  first.width = 1920;
+  first.height = 1080;
+  first.quality = ExportQuality::Best;
+  first.folder = "D:\\Out";
+  own.width = 1280;
+  own.height = 720;
+  own.fps = 25;
+  own.format = ExportFormat::PngSequence;
+  own.folder = "E:\\";
+  own.range = ExportRange::Custom;
+  own.in = 5;
+  own.out = 50;
+  own.samples = 8;
+  const ExportSettings used = SettingsInOneVideo(first, 60, own);
+  CHECK(used.width == 1920 && used.height == 1080 && used.fps == 60 && used.format == ExportFormat::Mp4);
+  CHECK(used.quality == ExportQuality::Best && used.folder == "D:\\Out");
+  CHECK(used.range == ExportRange::Custom && used.in == 5 && used.out == 50 && used.samples == 8);
+}
+
+// A video that is not whole never has the name of one.
+void AHalfVideoHasAnotherName() {
+  CHECK(BeingMadePath("D:\\Out\\Scene 1.mp4", false) == "D:\\Out\\Scene 1 (being made).mp4");
+  CHECK(BeingMadePath("D:\\Out\\v1.2 frames", true) == "D:\\Out\\v1.2 frames (being made)");
+  CHECK(StoppedPath("D:\\Out\\Scene 1.mp4", false) == "D:\\Out\\Scene 1 (stopped).mp4");
+  CHECK(StoppedPath("D:\\Out\\Caf\xC3\xA9.mp4", false) == "D:\\Out\\Caf\xC3\xA9 (stopped).mp4");
+}
+
 }  // namespace
 
 int main() {
@@ -269,5 +326,8 @@ int main() {
   TheLaterOfTheFileAndTheQueuedOneCounts();
   AVideoMadeAgainKeepsTheOneBefore();
   AVideoHeldForAMomentIsWaitedFor();
+  TheWaitingOnesAsOneVideo();
+  ASceneInOneVideoHasTheFirstOnesFile();
+  AHalfVideoHasAnotherName();
   return test::Finish("render_queue_tests");
 }
