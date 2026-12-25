@@ -79,22 +79,36 @@ bool StudioRig::ReadPresets(StudioGame* game) {
   return spot_ >= 0 && soft_ >= 0;
 }
 
-void StudioRig::Release(StudioGame* game) {
-  // One light at a time, then the person, then the whole: the other way round than they came. Lights the game switched off
-  // itself are gone already.
+void StudioRig::RemoveAll(StudioGame* game) {
+  // Lights the game switched off itself are gone already.
   if (!held_.empty() && game->On()) {
     for (const auto& [key, held] : held_) game->Remove(held.light);
   }
   held_.clear();
+}
+
+void StudioRig::Release(StudioGame* game) {
+  // One light at a time, then the person, then the whole: the other way round than they came.
+  RemoveAll(game);
   if (for_player_) game->ForThePlayer(false);
   if (switched_) game->SwitchOff();
   Forget();
   lost_ = 0;
 }
 
+void StudioRig::TieAgain(StudioGame* game) {
+  if (state_ != State::On) return;
+  RemoveAll(game);
+  if (for_player_) game->ForThePlayer(false);
+  for_player_ = begun_ = false;
+  state_ = State::Coming;
+  since_ = 0;
+  calm_ = 0;
+}
+
 void StudioRig::Forget() {
   held_.clear();
-  for_player_ = switched_ = false;
+  for_player_ = switched_ = begun_ = false;
   presets_.clear();
   spot_ = soft_ = -1;
   state_ = State::Off;
@@ -111,18 +125,20 @@ void StudioRig::Refuse(StudioGame* game, const std::string& why) {
 
 std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight>& wanted, double seconds) {
   std::vector<int> shine;
-  since_ += std::max(0.0, seconds);
+  const double passed = std::clamp(seconds, 0.0, 1.0);   // a game that was paused did nothing meanwhile
+  since_ += passed;
   if (wanted.empty()) {
-    if (!held_.empty() && game->On()) {
-      for (const auto& [key, held] : held_) game->Remove(held.light);
-    }
-    held_.clear();
-    idle_ += std::max(0.0, seconds);
+    RemoveAll(game);
+    idle_ += passed;
     // Refused stands until Release: asked again and again, a game that has none would be asked every tick.
     if (idle_ >= kKeptFor && (state_ == State::Coming || state_ == State::On)) Release(game);
     return shine;
   }
   idle_ = 0;
+  if (state_ != State::Refused && game->Faulted()) {
+    Refuse(game, "The game's studio lights failed");
+    return shine;
+  }
   switch (state_) {
     case State::Refused: return shine;
     case State::Off:
@@ -142,6 +158,11 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
     case State::Coming:
       if (!game->On()) {
         calm_ = 0;
+        if (!switched_) {   // whoever had them on has switched them off
+          game->SwitchOn();
+          switched_ = true;
+          since_ = 0;
+        }
         if (since_ >= kComesWithin) Refuse(game, "The game did not switch its studio lights on");
         return shine;
       }
@@ -167,6 +188,8 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
     if (++lost_ >= kMostLost) Refuse(game, "The game keeps switching its studio lights off");
     return shine;
   }
+  if (since_ >= kSteady) lost_ = 0;
+  begun_ = true;
   std::set<int> keys;
   for (const StudioLight& light : wanted) {
     if (static_cast<int>(keys.size()) < kMostStudioLights) keys.insert(light.key);

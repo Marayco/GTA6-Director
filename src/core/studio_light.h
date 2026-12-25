@@ -59,6 +59,7 @@ class StudioGame {
  public:
   virtual ~StudioGame() = default;
   virtual bool Offers() = 0;                    // the game has every call this needs
+  virtual bool Faulted() = 0;                   // one of these calls ended in a fault
   virtual void SwitchOn() = 0;                  // asks for them; they are on some frames later
   virtual bool On() = 0;
   virtual void SwitchOff() = 0;
@@ -84,13 +85,18 @@ class StudioRig {
   static constexpr double kKeptFor = 3.0;       // seconds without a light until they are switched off
   static constexpr int kCalmTicks = 3;          // ticks they are on before anything else is asked of them
   static constexpr int kMostLost = 3;           // times the game may switch them off itself before it is left at that
+  static constexpr double kSteady = 60.0;       // seconds on, after which those times are forgotten
 
   // Each tick, on the script thread. The keys of the lights that shine this way now; the others are the caller's to show
   // otherwise.
   std::vector<int> Step(StudioGame* game, const std::vector<StudioLight>& lights, double seconds);
   // Everything of ours away at once, and tried afresh when lights are wanted again.
   void Release(StudioGame* game);
+  // The player is another character now: tied to that one, the lights begun anew.
+  void TieAgain(StudioGame* game);
 
+  // Wanted lights do not shine yet, but are on their way.
+  bool coming() const { return state_ == State::Off || state_ == State::Coming || (state_ == State::On && !begun_); }
   State state() const { return state_; }
   const std::string& why() const { return why_; }
   size_t held() const { return held_.size(); }
@@ -102,6 +108,7 @@ class StudioRig {
   };
   void Refuse(StudioGame* game, const std::string& why);
   void Forget();   // as it began, without a word to the game
+  void RemoveAll(StudioGame* game);
   bool ReadPresets(StudioGame* game);
 
   State state_ = State::Off;
@@ -112,6 +119,7 @@ class StudioRig {
   int lost_ = 0;
   bool switched_ = false;   // by us
   bool for_player_ = false;
+  bool begun_ = false;      // on, and the film's lights put there
   int spot_ = -1, soft_ = -1;
   std::map<int, StudioPreset> presets_;   // the two that are used
   std::map<int, Held> held_;              // by the film's item

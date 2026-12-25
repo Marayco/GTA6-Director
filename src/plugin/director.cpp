@@ -7668,7 +7668,7 @@ void KeepLights() {
   const ULONGLONG now = GetTickCount64();
   const std::vector<int> on_studio = studio_lights::Show(studio, static_cast<double>(now - at) / 1000.0);
   at = now;
-  const bool studio_comes = studio_lights::Get().coming;
+  const bool studio_comes = !studio.empty() && studio_lights::Get().coming;
   for (const Item& item : items) {
     if (!OwnLightOn(item, frame)) continue;
     lights::Light light;

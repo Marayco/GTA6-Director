@@ -17,7 +17,9 @@ using namespace gta6d;
 namespace {
 
 struct Strict : StudioGame {
-  bool offers = true, comes = true, takes_player = true;
+  bool offers = true, comes = true, takes_player = true, faulted = false;
+  int lingers = 0;         // ticks they stay on after they were switched off
+  int going = -1;          // of those, left
   int frames = 4;          // until they are on
   int presets = 6;
   uint32_t names[6] = {kStageLightTitle, 1, 2, 3, kSoftboxTitle, 5};
@@ -29,20 +31,24 @@ struct Strict : StudioGame {
   std::set<int> hidden;
 
   void Tick() {
+    if (going > 0 && --going == 0) on = false;
     if (asked >= 0 && comes && ++asked >= frames) on = true;
   }
   void Need(bool ok) {
     if (!ok) wrong = true;
   }
   bool Offers() override { return offers; }
+  bool Faulted() override { return faulted; }
   void SwitchOn() override {
     asked = 0;
+    going = -1;
     ++switched_on;
   }
   bool On() override { return on; }
   void SwitchOff() override {
     Need(lights.empty() && !player);
-    on = false;
+    if (lingers > 0) going = lingers;
+    else on = false;
     asked = -1;
     ++switched_off;
   }
@@ -286,6 +292,106 @@ void TheGameSwitchesThemOff() {
   CHECK(Run(&rig, &game, {Light(1)}, 60).empty() && rig.state() == StudioRig::State::Refused && !game.wrong);
   rig.Release(&game);
   CHECK(Run(&rig, &game, {Light(1)}).size() == 1 && !game.wrong);
+
+  // Now and then over a long time is not again and again.
+  Strict rarely;
+  StudioRig stays;
+  for (int i = 0; i < 6; ++i) {
+    CHECK(Run(&stays, &rarely, {Light(1)}).size() == 1);
+    for (int second = 0; second < 100; ++second) stays.Step(&rarely, {Light(1)}, 1.0);
+    rarely.on = rarely.player = false;
+    rarely.asked = -1;
+    rarely.lights.clear();
+    stays.Step(&rarely, {Light(1)}, 0.02);
+  }
+  CHECK(stays.state() != StudioRig::State::Refused && !rarely.wrong);
+}
+
+// From the first tick a light is wanted until it shines the caller is told that it comes, with no tick between.
+void ComingUntilTheyShine() {
+  Strict game;
+  StudioRig rig;
+  for (int i = 0; i < 20; ++i) {
+    game.Tick();
+    const bool shines = !rig.Step(&game, {Light(1)}, 0.02).empty();
+    CHECK(shines != rig.coming());
+  }
+  CHECK(!rig.coming());
+  Strict none;
+  none.offers = false;
+  StudioRig refused;
+  refused.Step(&none, {Light(1)}, 0.02);
+  CHECK(!refused.coming());
+}
+
+// The game stood paused for minutes right after they were asked for: the ticks after it still count.
+void APauseIsNotAWait() {
+  Strict game;
+  StudioRig rig;
+  game.Tick();
+  rig.Step(&game, {Light(1)}, 0.02);
+  game.Tick();
+  rig.Step(&game, {Light(1)}, 300.0);
+  CHECK(rig.state() == StudioRig::State::Coming);
+  CHECK(Run(&rig, &game, {Light(1)}).size() == 1 && !game.wrong);
+}
+
+// Asked for again while the game is still switching them off: on for a moment, but not to stay.
+void WantedAgainWhileTheyGo() {
+  for (int lingers = 1; lingers <= 8; ++lingers) {
+    Strict game;
+    game.lingers = lingers;
+    StudioRig rig;
+    Run(&rig, &game, {Light(1)});
+    rig.Release(&game);
+    int shines = 0;
+    for (int i = 0; i < 600; ++i) {
+      if (game.on && game.going == 1) {
+        game.lights.clear();
+        game.player = false;
+      }
+      game.Tick();
+      shines = rig.Step(&game, {Light(1)}, 0.02).empty() ? 0 : shines + 1;
+    }
+    CHECK(shines > 300 && !game.wrong && rig.state() == StudioRig::State::On);
+    rig.Release(&game);
+    CHECK(game.switched_off == 2);
+  }
+}
+
+// A call that ended in a fault: everything is put back once, and none is made again.
+void AfterAFaultTheyAreLeftAlone() {
+  for (const int ticks : {1, 3, 30}) {
+    Strict game;
+    StudioRig rig;
+    for (int i = 0; i < ticks; ++i) {
+      game.Tick();
+      rig.Step(&game, {Light(1)}, 0.02);
+    }
+    game.faulted = true;
+    CHECK(rig.Step(&game, {Light(1)}, 0.02).empty() && rig.state() == StudioRig::State::Refused && !rig.why().empty());
+    CHECK(game.switched_off == 1 && game.lights.empty() && !game.player && !game.wrong);
+    const int puts = game.puts;
+    CHECK(Run(&rig, &game, {Light(1)}, 1000).empty() && game.puts == puts && game.switched_on == 1);
+    // Nor when the camera comes on again.
+    rig.Release(&game);
+    CHECK(Run(&rig, &game, {Light(1)}, 1000).empty() && game.switched_on == 1 && rig.state() == StudioRig::State::Refused);
+  }
+}
+
+// The player is another character: tied to that one, without switching the whole off.
+void AnotherCharacter() {
+  Strict game;
+  StudioRig rig;
+  rig.TieAgain(&game);
+  CHECK(!game.wrong && rig.state() == StudioRig::State::Off);
+  Run(&rig, &game, {Light(1), Light(2, true)});
+  rig.TieAgain(&game);
+  CHECK(game.lights.empty() && !game.player && game.on && rig.coming());
+  CHECK(Run(&rig, &game, {Light(1), Light(2, true)}, 6).size() == 2);
+  CHECK(game.player && game.switched_on == 1 && game.switched_off == 0 && !game.wrong);
+  rig.Release(&game);
+  CHECK(game.switched_off == 1 && !game.wrong);
 }
 
 }  // namespace
@@ -297,6 +403,11 @@ int main() {
   AGameWithoutThem();
   OtherPresets();
   TheGameSwitchesThemOff();
+  ComingUntilTheyShine();
+  APauseIsNotAWait();
+  WantedAgainWhileTheyGo();
+  AfterAFaultTheyAreLeftAlone();
+  AnotherCharacter();
   TheFilmsLightAsTheGameHasIt();
   return test::Finish("studio_light_tests");
 }

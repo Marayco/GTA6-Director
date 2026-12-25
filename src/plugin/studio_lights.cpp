@@ -57,6 +57,7 @@ constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kE
 std::atomic<bool> g_allowed{true};
 std::atomic<bool> g_half_cone{false};
 std::atomic<bool> g_width_up{false};
+std::atomic<bool> g_faulted{false};    // one of the calls did: none is made again while the plugin is there
 std::atomic<uint32_t> g_settings{0};   // counts those changed: every light is told all of its values again
 
 natives::Vec3 Turned(const float direction[3]) {
@@ -82,37 +83,38 @@ class Game final : public StudioGame {
     if (missing) log::Line("studio lights: not offered, the game has no native %016llx", static_cast<unsigned long long>(missing));
     return missing == 0;
   }
+  bool Faulted() override { return g_faulted.load(); }
   void SwitchOn() override {
     log::Line("studio lights: switched on");
-    Call(id::kSwitchOn);
+    Ask(id::kSwitchOn);
   }
   bool On() override {
-    const natives::Result on = Call(id::kAreOn);
+    const natives::Result on = Ask(id::kAreOn);
     return on.ok && on.Bool();
   }
   void SwitchOff() override {
-    Call(id::kSwitchOff);
+    Ask(id::kSwitchOff);
     log::Line("studio lights: switched off");
   }
   bool ForThePlayer(bool on) override {
     if (!on) {
       const bool there = ped_.valid() && game::Exists(ped_);
-      const bool ok = !there || Call(id::kDisableFor, Args().E(ped_)).ok;
+      const bool ok = !there || Ask(id::kDisableFor, Args().E(ped_)).ok;
       ped_ = {};
       return ok;
     }
     ped_ = game::Player();
-    return ped_.valid() && Call(id::kEnableFor, Args().E(ped_)).ok;
+    return ped_.valid() && Ask(id::kEnableFor, Args().E(ped_)).ok;
   }
   int Presets() override {
-    const natives::Result count = Call(id::kPresetCount);
+    const natives::Result count = Ask(id::kPresetCount);
     return count.ok ? count.Int() : 0;
   }
   bool ReadPreset(int index, StudioPreset* out) override {
-    const natives::Result title = Call(id::kPresetTitle, Args().I(index));
-    const natives::Result most = title.ok ? Call(id::kPresetMost, Args().I(index)) : natives::Result{};
-    const natives::Result curve = most.ok ? Call(id::kPresetCurve, Args().I(index)) : natives::Result{};
-    const natives::Result area = curve.ok ? Call(id::kPresetByArea, Args().I(index)) : natives::Result{};
+    const natives::Result title = Ask(id::kPresetTitle, Args().I(index));
+    const natives::Result most = title.ok ? Ask(id::kPresetMost, Args().I(index)) : natives::Result{};
+    const natives::Result curve = most.ok ? Ask(id::kPresetCurve, Args().I(index)) : natives::Result{};
+    const natives::Result area = curve.ok ? Ask(id::kPresetByArea, Args().I(index)) : natives::Result{};
     if (!area.ok) return false;
     *out = {static_cast<uint32_t>(title.cells[0]), most.Float(), curve.Int(), area.Bool()};
     log::Line("studio lights: preset %d is %08x, at most %.1f, curve %d%s", index, out->title, static_cast<double>(out->most), out->curve,
@@ -120,63 +122,76 @@ class Game final : public StudioGame {
     return true;
   }
   int Add() override {
-    const natives::Result light = Call(id::kAdd);
+    const natives::Result light = Ask(id::kAdd);
     return light.ok ? light.Int() : -1;
   }
   bool Begin(int light, int preset) override {
     told_.erase(light);
-    return Call(id::kPreset, Args().I(light).I(preset)).ok;
+    return Ask(id::kPreset, Args().I(light).I(preset)).ok;
   }
   void Put(int light, const StudioLight& as, const StudioPreset& preset) override {
-    Call(id::kPosition, Args().I(light).V(game::ToGame(as.position)));
+    Ask(id::kPosition, Args().I(light).V(game::ToGame(as.position)));
     const natives::Vec3 ahead = Turned(as.forward), across = Turned(as.across);
-    Call(id::kDirection, Args().I(light).V(ahead));
+    Ask(id::kDirection, Args().I(light).V(ahead));
     // Along the width of a softbox; for trying out, along its height.
     const natives::Vec3 up{across.y * ahead.z - across.z * ahead.y, across.z * ahead.x - across.x * ahead.z, across.x * ahead.y - across.y * ahead.x, 0};
-    Call(id::kTangent, Args().I(light).V(g_width_up.load() ? up : across));
+    Ask(id::kTangent, Args().I(light).V(g_width_up.load() ? up : across));
     Told& told = told_[light];
     const uint32_t settings = g_settings.load();
     const bool all = !told.known || told.settings != settings || told.as.soft != as.soft;
     if (all || told.as.width != as.width || told.as.height != as.height || told.as.inner != as.inner || told.as.outer != as.outer) {
       const float share = g_half_cone.load() ? 0.5f : 1.0f;
       if (as.soft) {
-        Call(id::kWidth, Args().I(light).F(as.width));
-        Call(id::kHeight, Args().I(light).F(as.height));
+        Ask(id::kWidth, Args().I(light).F(as.width));
+        Ask(id::kHeight, Args().I(light).F(as.height));
       } else {
-        Call(id::kInner, Args().I(light).F(as.inner * share));
-        Call(id::kOuter, Args().I(light).F(as.outer * share));
+        Ask(id::kInner, Args().I(light).F(as.inner * share));
+        Ask(id::kOuter, Args().I(light).F(as.outer * share));
       }
     }
     if (all || std::memcmp(told.as.colour, as.colour, sizeof(as.colour)) != 0) {
-      Call(id::kColour, Args().I(light).V({as.colour[0], as.colour[1], as.colour[2], 0}));
+      Ask(id::kColour, Args().I(light).V({as.colour[0], as.colour[1], as.colour[2], 0}));
     }
-    if (all || told.as.reach != as.reach) Call(id::kReach, Args().I(light).F(as.reach));
+    if (all || told.as.reach != as.reach) Ask(id::kReach, Args().I(light).F(as.reach));
     if (all || told.as.shadows != as.shadows) {
-      Call(id::kMovingShadows, Args().I(light).B(as.shadows));
-      Call(id::kStillShadows, Args().I(light).B(as.shadows));
+      Ask(id::kMovingShadows, Args().I(light).B(as.shadows));
+      Ask(id::kStillShadows, Args().I(light).B(as.shadows));
     }
     if (all || told.as.bright != as.bright || (preset.by_area && (told.as.width != as.width || told.as.height != as.height))) {
-      const natives::Result eased = Call(id::kEasing, Args().I(preset.curve).F(as.bright).F(0.001f).F(preset.most));
+      const natives::Result eased = Ask(id::kEasing, Args().I(preset.curve).F(as.bright).F(0.001f).F(preset.most));
       float strength = eased.ok ? eased.Float() : as.bright * as.bright * preset.most;
       if (preset.by_area) strength *= as.width * as.height;
-      if (std::isfinite(strength)) Call(id::kIntensity, Args().I(light).F(as.bright > 0 ? strength : 0.0f));
+      if (std::isfinite(strength)) Ask(id::kIntensity, Args().I(light).F(as.bright > 0 ? strength : 0.0f));
     }
-    if (!told.shown) Call(id::kVisible, Args().I(light).B(true));
+    if (!told.shown) Ask(id::kVisible, Args().I(light).B(true));
     told = {as, settings, true, true, false};
   }
   void Hide(int light) override {
     Told& told = told_[light];
     if (told.hidden) return;
-    Call(id::kVisible, Args().I(light).B(false));
+    Ask(id::kVisible, Args().I(light).B(false));
     told.shown = false;
     told.hidden = true;
   }
   void Remove(int light) override {
-    Call(id::kRemove, Args().I(light));
+    Ask(id::kRemove, Args().I(light));
     told_.erase(light);
   }
 
+  // The player is another character than the one the lights are tied to.
+  bool AnotherPlayer() const {
+    if (!ped_.valid()) return false;
+    const natives::Entity now = game::Player();
+    return now.valid() && (now.a != ped_.a || now.b != ped_.b);
+  }
+
  private:
+  static natives::Result Ask(uint64_t native, const Args& args = Args()) {
+    const natives::Result result = Call(native, args);
+    if (result.fault) g_faulted.store(true);
+    return result;
+  }
+
   // What a light was last told, so that only what changed is told again.
   struct Told {
     StudioLight as;
@@ -197,7 +212,7 @@ State g_state;
 void Tell() {
   State now;
   now.on = g_rig.state() == StudioRig::State::On;
-  now.coming = g_rig.state() == StudioRig::State::Coming || g_rig.state() == StudioRig::State::Off;
+  now.coming = g_rig.coming();
   now.why = g_rig.why();
   now.held = static_cast<int>(g_rig.held());
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -213,6 +228,7 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
     allowed = now;
     g_rig.Release(&g_game);
   }
+  if (g_game.AnotherPlayer()) g_rig.TieAgain(&g_game);
   std::vector<int> shine = g_rig.Step(&g_game, lights, seconds);
   Tell();
   return shine;
@@ -229,7 +245,7 @@ State Get() {
     std::lock_guard<std::mutex> lock(g_mutex);
     now = g_state;
   }
-  now.offered = now.why.empty() && g_allowed.load() && Missing() == 0;
+  now.offered = now.why.empty() && g_allowed.load() && !g_faulted.load() && Missing() == 0;
   return now;
 }
 
