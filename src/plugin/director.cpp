@@ -527,6 +527,9 @@ struct VideoStep {
   double to = 0;          // the moment of the film to go on to, and the camera there
   FlyPose pose;
   float fov = 0;
+  bool part = false;      // that is one point of a glass, and the camera's own view is:
+  FlyPose whole;
+  float whole_fov = 0;
   bool coming = false;    // told in this tick: the next frame of the game makes the step
   bool stands = false;    // none is told: what is a little off is put where the film has it
   bool put = false;       // all was put in the last tick: this one sees what the picture will show (`sync`)
@@ -9272,6 +9275,7 @@ bool CanFitLocked(int item_id, std::string* why) {
 
 void ForcePose(const FlyPose& pose, float fov);
 std::set<int> CutOutNow(const LayerChoice& layers);
+void ForcePart(const LensView& whole, const FlyPose& pose, float fov);
 
 // Of the script thread's alone, for a tick that cannot have the film: whether it ran in the last one that had it (not
 // made into a video, whose pictures have their own order), and the ticks left out since.
@@ -9339,7 +9343,8 @@ void Tick(float seconds) {
       g_doc->SetTime(g_step.to);   // the editor's playhead shows how far it is
       if (g_layer_follows && g_layer_hides.load(std::memory_order_acquire)) g_layer_hidden = CutOutNow(*g_layer_follows);
       Apply(false);
-      ForcePose(g_step.pose, g_step.fov);
+      if (g_step.part) ForcePart({g_step.whole, g_step.whole_fov}, g_step.pose, g_step.fov);
+      else ForcePose(g_step.pose, g_step.fov);
       const float angles[3] = {g_step.pose.yaw, g_step.pose.pitch, g_step.pose.roll};
       fly::Place(g_step.pose.position, angles, g_step.fov);
     }
@@ -9510,6 +9515,19 @@ void ForceAsPartsOf(const FlyPose& whole, float fov) {
   g_forced.part = true;
   g_forced.whole = whole;
   g_forced.whole_fov = fov;
+}
+
+// Both at once: a tick between the two would carry a point of the last picture's glass over to this one's view.
+void ForcePart(const LensView& whole, const FlyPose& pose, float fov) {
+  std::lock_guard<std::mutex> lock(g_force_mutex);
+  g_forced.on = g_forced.part = true;
+  std::copy_n(pose.position, 3, g_forced.position);
+  g_forced.angles[0] = pose.yaw;
+  g_forced.angles[1] = pose.pitch;
+  g_forced.angles[2] = pose.roll;
+  g_forced.fov = fov;
+  g_forced.whole = whole.pose;
+  g_forced.whole_fov = whole.fov;
 }
 
 void Unforce() {
@@ -11369,6 +11387,9 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       error = "the camera's path could not be read";
       return false;
     }
+    g_step.part = settings.lens > 0;
+    g_step.whole = pose;
+    g_step.whole_fov = fov;
     if (legs.empty() && settings.lens > 0) {
       asked_look = glass::Look({pose, fov}, {pose, fov}, g_sample.load(), blades, g_picture_aspect, picture_height);
       asked_fov = fov;
@@ -11597,13 +11618,16 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
         g_sample.store(j);
+        const LensView own_view{pose, fov};
         if (settings.lens > 0) {
           asked_look = glass::Look({pose, fov}, {pose, fov}, j, blades, g_picture_aspect, picture_height);
           asked_fov = fov;
           pose = asked_look.pose;
           fov = asked_look.fov;
         }
-        ForcePose(NudgedByPixels(pose, fov, picture_height, across, down), fov);
+        const FlyPose nudged = NudgedByPixels(pose, fov, picture_height, across, down);
+        if (settings.lens > 0) ForcePart(own_view, nudged, fov);
+        else ForcePose(nudged, fov);
         // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
         // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over
         // there (ReadSteadyFrame) take none of its time.
