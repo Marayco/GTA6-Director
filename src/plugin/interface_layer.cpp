@@ -35,7 +35,6 @@ constexpr size_t kTableCalls = 256;
 
 constexpr size_t kMostPictures = 8;
 constexpr size_t kMostLists = 4;
-constexpr double kScriptsStandMs = 1000;   // the pause menu, or a notice, which are drawn in the same layer
 constexpr ULONGLONG kProveMs = 2500;       // it may be drawn otherwise since it was known: learned again in this time
 constexpr uint32_t kDrainMs = 1000;
 constexpr int kMostFaults = 3;
@@ -70,6 +69,7 @@ std::atomic<void**> g_table{nullptr};      // the runtime's own table, as the la
 std::mutex g_mutex;                        // the finder, and which of g_followed are taken
 LayerFinder g_finder;
 bool g_said_nothing = false;
+ScriptsStand g_scripts;                    // the presenting thread's
 
 kinhook::hooks::InlineHook g_barrier_hook;
 uintptr_t g_barrier_target = 0;
@@ -266,7 +266,11 @@ void Decide(bool editor_shown) {
   const bool can = usable && g_known.load() && !g_refused.load();
   // The pause menu and the game's notices are in the same layer: while the scripts stand it is shown.
   const bool wanted = g_exports.load() > 0 || (g_in_view.load() && editor_shown);
-  const bool hide = can && wanted && script_tick::Get().age_ms < kScriptsStandMs;
+  bool hide = can && wanted;
+  if (hide) {
+    const script_tick::State scripts = script_tick::Get();
+    hide = !g_scripts.Frame(scripts.ticks, scripts.age_ms);
+  }
   g_hiding.store(hide, std::memory_order_release);
   g_watching.store(usable && !g_refused.load() && (hide || wanted || (editor_shown && !g_known.load())), std::memory_order_release);
 }
@@ -338,7 +342,11 @@ std::string State() {
 }
 
 LeftOut::LeftOut(bool wanted) {
-  if (!wanted || !Known()) return;
+  if (!wanted) return;
+  if (!Known()) {
+    log::Line("interface layer: not left out: %s", g_refused.load() ? "without it the picture was gone" : "it was not recognised");
+    return;
+  }
   overlay::Stats with, without;
   std::string why;
   const bool prove = !g_proven.load() && !g_hiding.load();   // hidden in the view: there is nothing to compare
@@ -366,7 +374,7 @@ LeftOut::LeftOut(bool wanted) {
   log::Line("interface layer: the picture's brightness %.3f with it, %.3f without it%s", static_cast<double>(before),
             static_cast<double>(after), whole ? "" : ": it is the picture itself, and stays");
   if (whole) {
-    g_proven.store(true);
+    g_proven.store(BrightEnough(before));   // in the dark nothing is shown: the next one compares again
     return;
   }
   g_refused.store(true);

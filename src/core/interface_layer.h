@@ -60,7 +60,24 @@ class LayerFinder {
 };
 
 // Whether a picture without its interface is still the picture: `before` and `after` are its brightness, 0 to 1. The
-// interface covers little of it; without the scene it would be black.
+// interface covers little of it; without the scene it would be black. A picture that is all but black already says
+// nothing: it is let through, and another has to show it (BrightEnough).
 bool StillThePicture(float before, float after);
+bool BrightEnough(float before);
+
+// Whether the game's scripts stand, as in its pause menu, looked at once a frame. One long frame is not that: the
+// scripts and the pictures then wait for each other, while in the menu pictures go on coming.
+class ScriptsStand {
+ public:
+  static constexpr double kAfterMs = 1000;
+  static constexpr int kPictures = 5;
+
+  // `ticks`: how often the scripts have run; `age_ms`: how long ago they last did, below 0 before the first.
+  bool Frame(uint64_t ticks, double age_ms);
+
+ private:
+  uint64_t ticks_ = 0;
+  int pictures_ = 0;   // since they last ran
+};
 
 }  // namespace gta6d

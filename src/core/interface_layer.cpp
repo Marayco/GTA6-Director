@@ -1,5 +1,6 @@
 #include "core/interface_layer.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gta6d {
@@ -60,9 +61,16 @@ void LayerFinder::Forget() {
 
 bool StillThePicture(float before, float after) {
   if (!std::isfinite(before) || !std::isfinite(after)) return false;
-  // A picture that was all but black says nothing: a dark scene is let through, as it was.
-  if (before < 0.01f) return true;
-  return after > before * 0.5f;
+  return !BrightEnough(before) || after > before * 0.5f;
+}
+
+bool BrightEnough(float before) { return before >= 0.01f; }
+
+bool ScriptsStand::Frame(uint64_t ticks, double age_ms) {
+  if (ticks != ticks_) pictures_ = 0;
+  ticks_ = ticks;
+  pictures_ = std::min(pictures_ + 1, kPictures);
+  return pictures_ == kPictures && age_ms >= kAfterMs;
 }
 
 }  // namespace gta6d

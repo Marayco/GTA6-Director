@@ -136,8 +136,30 @@ void TestFramesWithoutIt() {
 void TestThePictureStays() {
   CHECK(StillThePicture(0.4f, 0.39f) && StillThePicture(0.4f, 0.45f));
   CHECK(!StillThePicture(0.4f, 0.0f) && !StillThePicture(0.4f, 0.1f));
-  CHECK(StillThePicture(0.004f, 0.0f));
+  CHECK(StillThePicture(0.004f, 0.0f) && !BrightEnough(0.004f) && BrightEnough(0.4f));   // let through, and nothing shown
   CHECK(!StillThePicture(NAN, 0.3f) && !StillThePicture(0.3f, NAN));
+}
+
+void TestTheScriptsStand() {
+  ScriptsStand scripts;
+  uint64_t ticks = 7;
+  for (int i = 0; i < 20; ++i) CHECK(!scripts.Frame(++ticks, 16));
+  // One frame that took 1.4 s: its picture comes that long after its scripts ran.
+  CHECK(!scripts.Frame(++ticks, 1400));
+  CHECK(!scripts.Frame(++ticks, 16));
+  // Several pictures between two ticks, none of them late.
+  for (int i = 0; i < 20; ++i) CHECK(!scripts.Frame(ticks, 16 * i));
+  // The pause menu, 30 pictures a second: shown at 1 s, long before a notice is looked for.
+  ++ticks;
+  double shown = -1;
+  for (int i = 0; i < 60 && shown < 0; ++i) {
+    if (scripts.Frame(ticks, i * 1000.0 / 30)) shown = i * 1000.0 / 30;
+  }
+  CHECK(shown >= 1000 && shown < 1050);
+  CHECK(scripts.Frame(ticks, 5000));
+  CHECK(!scripts.Frame(++ticks, 16));   // and hidden again with the first tick
+  ScriptsStand early;                   // before the scripts ran at all
+  for (int i = 0; i < 20; ++i) CHECK(!early.Frame(0, -1));
 }
 
 }  // namespace
@@ -151,5 +173,6 @@ int main() {
   TestAnotherTakesItsPlace();
   TestFramesWithoutIt();
   TestThePictureStays();
+  TestTheScriptsStand();
   return test::Finish("interface_layer_tests");
 }
