@@ -3563,7 +3563,8 @@ bool LayOverReady(std::string* why) {
   return ready;
 }
 
-bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why) {
+bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why,
+             bool* spoiled) {
   std::lock_guard<std::mutex> lock(g_laid_mutex);
   OverlayPicture what;
   what.layers = overlays;
@@ -3574,7 +3575,8 @@ bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, do
     what.badge = g_laid_zoom.Update(what.zoom, export_time, true);
   }
   bool laid = false;
-  if (Guarded([&] { laid = g_laid.Lay(what, picture->rgb.data(), picture->width, picture->height, why); })) {
+  *spoiled = false;
+  if (Guarded([&] { laid = g_laid.Lay(what, picture->rgb.data(), picture->width, picture->height, why, spoiled); })) {
     g_laid = OverlaysOnPictures();
     *why = "drawing them faulted";
     laid = false;

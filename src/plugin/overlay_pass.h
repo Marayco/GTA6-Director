@@ -85,7 +85,8 @@ class OverlaysOnPictures {
  public:
   // False with the reason when there are none to be had. Waits for the pipeline.
   bool Open(ID3D12Device* device, std::string* why);
-  bool Lay(const OverlayPicture& what, uint16_t* rgb, UINT width, UINT height, std::string* why);
+  // False with the reason: the picture is as it was then, unless it is `spoiled`, with some of its rows drawn on.
+  bool Lay(const OverlayPicture& what, uint16_t* rgb, UINT width, UINT height, std::string* why, bool* spoiled = nullptr);
   void Close();
 
  private:

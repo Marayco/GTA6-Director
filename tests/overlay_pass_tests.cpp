@@ -330,6 +330,18 @@ void EachValue(OverlaysOnPictures* laid) {
   }
 }
 
+// A picture larger than the card can hold stays as it was, and the next one is drawn all the same.
+void TooLarge(OverlaysOnPictures* laid) {
+  constexpr UINT kWide = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION + 1;
+  const OverlayPicture what = With(FilmOf(OverlayKind::Paper), 200);
+  Picture strip(static_cast<size_t>(kWide) * 3, 40000), square(64 * 64 * 3, 40000);
+  const Picture before = strip, plain = square;
+  std::string why;
+  bool spoiled = false;
+  CHECK(!laid->Lay(what, strip.data(), kWide, 1, &why, &spoiled) && !spoiled && !why.empty() && strip == before);
+  CHECK(laid->Lay(what, square.data(), 64, 64, &why, &spoiled) && !spoiled && square != plain);
+}
+
 void UprightAndViewfinder(OverlaysOnPictures* laid) {
   constexpr UINT kWide = 480, kHigh = 270;
   const Shot shot = FilmOf(OverlayKind::LightLeak);
@@ -382,6 +394,7 @@ int main() {
     Bands(card, &laid, &pass);
     EveryWayRound(&laid);
     EachValue(&laid);
+    TooLarge(&laid);
     UprightAndViewfinder(&laid);
   }
   laid.Close();

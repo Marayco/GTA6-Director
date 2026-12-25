@@ -140,9 +140,11 @@ GradeNow GetGrade();
 std::string OverlaysProblem();
 // The same overlays over a picture that is not on the screen: a still's or a video's of several of the game's frames, once
 // it is graded. LayOverReady first, which may wait some seconds for the graphics driver; LayOverDone at the end. The phone's
-// viewfinder goes over them. Not on the presenting thread. False with the reason; the picture is then not to be used.
+// viewfinder goes over them. Not on the presenting thread. False with the reason; the picture is as it was then, unless it
+// is `spoiled`: not to be used.
 bool LayOverReady(std::string* why);
-bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why);
+bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why,
+             bool* spoiled);
 void LayOverDone();
 State Get();   // takes the film's lock for a moment (director::Monitor): never with it held, as the editor is drawn
 // The size of the game's picture alone, from any thread and under any lock.

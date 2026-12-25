@@ -264,10 +264,15 @@ bool OverlaysOnPictures::Run(std::string* why) {
   return false;
 }
 
-bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT width, UINT height, std::string* why) {
+bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT width, UINT height, std::string* why, bool* spoiled) {
   if (what.empty() && what.phone_seconds < 0) return true;
   if (!pass_.Ready() || stands_ || !width || !height) {
     *why = "they were not made ready";
+    return false;
+  }
+  constexpr UINT kMost = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+  if (width > kMost || height > kMost) {
+    *why = "the picture is larger than the " + std::to_string(kMost) + " pixels across that they can be drawn on";
     return false;
   }
   const UINT pitch = (width * kDeepPixel + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
@@ -338,6 +343,7 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
       *why = "the picture could not be read back";
       return false;
     }
+    if (spoiled) *spoiled = true;   // until all of it is
     for (UINT y = 0; y < rows; ++y) {
       const uint16_t* from = reinterpret_cast<const uint16_t*>(at + static_cast<size_t>(y) * pitch);
       uint16_t* to = rgb + static_cast<size_t>(top + y) * width * 3;
@@ -349,9 +355,9 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
     }
     down_->Unmap(0, &wrote);
   }
-  if (SUCCEEDED(list_->Close())) return true;
-  *why = "their commands are not taken";
-  return false;
+  if (spoiled) *spoiled = false;
+  list_->Close();   // one that stays open is found out by the next picture's Reset
+  return true;
 }
 
 void OverlaysOnPictures::Close() {

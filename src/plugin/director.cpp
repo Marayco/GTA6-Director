@@ -2255,6 +2255,7 @@ std::atomic<bool> g_grade_raw{false};
 // And it lays the film's overlays over that itself, and the phone's viewfinder over them (LayOverPicture).
 std::atomic<bool> g_overlays_later{false};
 std::string g_overlays_missing;   // why it has none of them; under g_mutex
+std::atomic<bool> g_video_bare{false};   // the last video lacks its film's overlays
 // Such a still is put together of parts, each a view of its own: a flare in each would not be the whole picture's.
 std::atomic<bool> g_still_in_parts{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
@@ -8293,28 +8294,30 @@ void KeepGrade(std::vector<DriftTrail> trails) {
                     overlays ? &shown : nullptr);
 }
 
-// An export of several frames begins: it lays the film's overlays over each finished picture. False when there are none, or
-// none to be had (WithoutOverlays); the picture is then made without them. Not under g_mutex.
-bool OverlaysLater() {
+// An export of several frames begins: it lays the film's overlays over each finished picture, up to NoOverlaysLater. Where
+// they are not to be had it is made without them (WithoutOverlays). Not under g_mutex.
+void OverlaysLater() {
   {
     FilmLock lock(g_mutex);
-    if (!FilmHasOverlays()) return false;
+    g_overlays_missing.clear();
+    if (!FilmHasOverlays()) return;
   }
   std::string why;
   if (overlay::LayOverReady(&why)) {
     g_overlays_later.store(true);
-    return true;
+    return;
   }
   FilmLock lock(g_mutex);
   g_overlays_missing = why;
-  return false;
 }
 void NoOverlaysLater() {
   if (g_overlays_later.exchange(false)) overlay::LayOverDone();
 }
 
-// The film's overlays at `frame` over its finished picture, already graded with `grade`.
+// The film's overlays at `frame` over its finished picture, already graded with `grade`. Where that fails, this picture and
+// the export's later ones go without. False only for a picture that was spoiled by it.
 bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* picture, std::string* why) {
+  if (!g_overlays_later.load()) return true;
   OverlayLayers shown;
   int phone_seconds = -1;
   {
@@ -8323,15 +8326,20 @@ bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* 
     shown = OverlayLayersAt(g_doc->shot(), frame, fps, grade.fade);
     if (const Item* camera = CameraInUse(); camera && camera->phone_overlay) phone_seconds = PhoneClock(camera, frame / fps);
   }
-  return overlay::LayOver(shown, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why);
+  bool spoiled = false;
+  if (overlay::LayOver(shown, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why, &spoiled)) return true;
+  NoOverlaysLater();
+  FilmLock lock(g_mutex);
+  g_overlays_missing = *why;
+  return !spoiled;
 }
 
-// For the note of a still or a video that was made without its film's overlays; empty for any other.
-std::string WithoutOverlays() {
+// For the note of a still or a video that was made without its film's overlays, `sampled` of several frames each; empty for
+// any other.
+std::string WithoutOverlays(bool sampled) {
   FilmLock lock(g_mutex);
-  std::string why;
-  if (FilmHasOverlays()) why = g_overlays_missing.empty() ? overlay::OverlaysProblem() : g_overlays_missing;
-  g_overlays_missing.clear();
+  if (!FilmHasOverlays()) return {};
+  const std::string why = sampled ? g_overlays_missing : overlay::OverlaysProblem();
   return why.empty() ? why : " Its overlays are missing: " + why + ".";
 }
 
@@ -10625,7 +10633,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     Picture16 picture;
     double at = 0;
     const AtEnd no_overlays(NoOverlaysLater);
-    const bool overlays = OverlaysLater();
+    OverlaysLater();
     if (!TakeFinerStill(settings, &views, &grade, &at, &frame, &why)) {
       error = why;
     } else {
@@ -10636,7 +10644,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     if (error.empty()) {
       if (layers.green && views.no_cut.empty() && views.no_depth.empty() && !RunWork([&] { plain = picture; })) plain = {};
       with_room([&] { GradePicture(grade, frame, &picture, portrait); });
-      if (error.empty() && overlays && !LayOverPicture(at, grade, portrait, &picture, &why)) error = "its overlays could not be drawn (" + why + ")";
+      if (error.empty() && !LayOverPicture(at, grade, portrait, &picture, &why)) error = "its overlays could not be drawn (" + why + ")";
       deep = std::move(picture.rgb);
       picture_width = picture.width;
       picture_height = picture.height;
@@ -10735,7 +10743,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
   const bool stopped = !error.empty() && g_still_cancel.load();
-  const std::string without = WithoutOverlays();
+  const std::string without = WithoutOverlays(Sampled(settings));
   std::lock_guard<std::mutex> lock(g_still_mutex);
   g_still_running.store(false);
   g_still.busy = false;
@@ -11488,7 +11496,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_grade_raw.store(true, std::memory_order_release);
     log::Line("video: each frame of %d of the game's, a shutter of %d degrees", samples, DegreesOfShutter(shutter));
   }
-  const bool overlays = sampled && error.empty() && !cancelled && OverlaysLater();
+  if (sampled && error.empty() && !cancelled) OverlaysLater();
   // By exact steps: the film and its world go on to a moment, the camera with them, and stand there. Asked for and waited
   // for apart, so the next picture is on its way while this one is written.
   const bool by_steps = g_video_steps.load() && game_clock::Read() && game::SmallestStepNow() > 0;
@@ -11822,7 +11830,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       }
       if (layers) layers->Picture(i, picture, grade);
       GradePicture(grade, static_cast<unsigned>(i), &picture, portrait);
-      if (std::string why; overlays && !LayOverPicture(frame, grade, portrait, &picture, &why)) {
+      if (std::string why; !LayOverPicture(frame, grade, portrait, &picture, &why)) {
         error = "the overlays could not be drawn (" + why + ")";
         break;
       }
@@ -12048,7 +12056,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     }
   }
   at_end.Now();
-  const std::string without = WithoutOverlays();
+  const std::string without = WithoutOverlays(sampled);
+  g_video_bare.store(!without.empty());
   // Whole, it gets its name; the first part of one that was stopped gets another, so that nothing called like the
   // video is ever half of one.
   std::string placed = path, unnamed;
@@ -13365,7 +13374,6 @@ std::string MadeWithout() {
   std::string out = PeopleNotMade();
   const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
   if (!film_lut::Get().problem.empty()) add("its LUT");
-  if (FilmHasOverlays() && !overlay::OverlaysProblem().empty()) add("its overlays");
   if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
   int props = 0;
   bool walked = false;   // though its takes have the movement they were recorded with
@@ -13584,6 +13592,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   else if (!unnamed.empty()) *note += "; it is in " + FileNameOf(placed) + ": " + unnamed;
   else if (!SamePath(placed, target)) *note += "; what has its name stays where it is, or is open in another program, so this is " + FileNameOf(placed);
   if (!before.empty()) *note += "; the one before is in Earlier versions";
+  if (g_video_bare.load()) waits += waits.empty() ? "its overlays" : " and its overlays";
   if (!waits.empty()) *note += "; made without " + waits;
   if (made.made.Any()) *note += "; beside it its " + LayersWords(made.made);
   if (!made.no_layers.empty()) *note += "; " + made.no_layers;
