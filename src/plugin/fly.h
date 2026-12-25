@@ -82,6 +82,7 @@ State Get();
 // The pose of the picture being presented: the one given in the game's frame that is in it (the game draws a
 // frame while its scripts make the next; overlay::FrameInPicture). The editor draws its marks over the picture with it.
 State Seen(bool without_phone = false);
+uint64_t SeenFrame();   // ... and that frame
 // Called by the film tick on the flight thread before the camera step.
 // Negative stride selects live movement, including while recording a phone take.
 void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, bool phone, float rattle = 0.0f);

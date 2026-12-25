@@ -48,12 +48,14 @@
 #include "core/key_picks.h"
 #include "core/keymap.h"
 #include "core/light_place.h"
+#include "core/mark_ground.h"
 #include "core/motion.h"
 #include "core/places.h"
 #include "core/prop_list.h"
 #include "core/ram_preview.h"
 #include "core/render_queue.h"
 #include "core/scene_props.h"
+#include "core/seen_stands.h"
 #include "core/settings_io.h"
 #include "core/surroundings.h"
 #include "core/ui_layout.h"
@@ -664,6 +666,9 @@ class Host {
   // core/root_motion.h), and the way he faces there (radians): his ring is drawn there. False when he
   // stands on his mark.
   virtual bool StandsAt(int item, float out[3], float* heading) const { return false; }
+  // Where the film and its actors are in the picture on the screen, which is some frames older than the film is now
+  // (core/seen_stands.h). False where the picture shows the film as it is.
+  virtual bool FilmInPicture(SeenFilm* out) const { return false; }
   // What stands around `feet` that a scene can be played against (core/surroundings.h), for the film's actor
   // `item`: the editor's arrows to them in the picture. False while the game has not answered for this place.
   virtual bool SurroundingsAt(int item, const float feet[3], std::vector<Surround>* out) { return false; }
@@ -1447,6 +1452,30 @@ class DirectorUi {
   bool ActorFeet(const Item& item, float out[3]) const;
   // Whether the film has the actor on its mark at the playhead: no walk, ride or performance has taken it off.
   bool OnItsMark(const Item& item) const;
+  // marks_ui.cpp: what the picture on the screen shows of the film (Host::FilmInPicture), read once for a frame's marks.
+  void ReadPicture();
+  // Where the actor stands in that picture, or on his mark in the film while the pointer has him. `taken`: the host
+  // has him somewhere; `faces`: `heading` is known.
+  struct PictureStand {
+    bool there = false, taken = false, faces = false;
+    float place[3] = {0, 0, 0};
+    float heading = 0;
+  };
+  PictureStand StandInPicture(const Item& item);
+  // The ground under what lies around the thing `item` at `place`, `reach` metres to each side.
+  GroundThere GroundOf(int item, const float place[3], float reach);
+  // How big the film's shown vehicles are, and which of them stand inside another on their marks: made anew when the
+  // film changes, not for every pair in every frame.
+  struct VehicleGround {
+    uint64_t serial = 0, revision = 0;
+    int shot = -1;
+    double read = -1;
+    std::map<int, VehicleSize> sizes;
+    std::set<int> inside;
+  };
+  const VehicleGround& GroundsOfVehicles();
+  // The name of the thing `item`, its middle and its foot at `over`.
+  Rect NameChip(ImDrawList* list, int item, ImVec2 over, const std::string& name);
   // Gives the actor a mark there (one undo step, or part of the gesture's).
   void MarkActor(int item_id, const float position[3], const char* label, const char* gesture = "");
   // Sets an actor's facing (degrees, Item::heading), which the host then keeps.
@@ -1783,7 +1812,17 @@ class DirectorUi {
   Drive drawn_drive_;                  // that drive as the tool last saw it
   uint64_t drive_revision_ = 0;        // the film's revision when the tool last wrote it
   float drive_height_ = 30.0f;         // a flight's new points are this far over the ground
-  // The ground under what is drawn in the picture (an actor's ring, a flight's shadow), by its place and what it is: as last
+  SeenFilm seen_film_;
+  std::map<int, double> in_hand_;      // the actors the pointer has or just let go of, and when it had them last
+  MarkGround mark_ground_;
+  VehicleGround vehicle_ground_;
+  struct ChipPlace {
+    ImVec2 at, whole;                  // where it belongs, and the whole points nearest to that
+    float still = 0;                   // seconds it has not moved
+    double drawn = -1;
+  };
+  std::map<int, ChipPlace> name_chips_;
+  // The ground under what is drawn in the picture (a walk's line, a flight's shadow), by its place and what it is: as last
   // told, asked again every `anew` seconds while the film stands. The drawing never waits for it (Host::GroundSoon);
   // picking, dragging and baking still ask the ground themselves.
   struct DrawnGround {

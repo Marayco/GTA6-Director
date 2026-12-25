@@ -73,6 +73,7 @@
 #include "core/first_look.h"
 #include "core/look_wait.h"
 #include "core/seen_pose.h"
+#include "core/seen_stands.h"
 #include "core/game_performances.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
@@ -588,6 +589,10 @@ float g_told_speed = kSpeedNotTold;
 // What the hands added to the camera the last time the film put it (core/handheld.h, Apply); zero without a
 // shake. Guarded by g_mutex.
 PoseHistory<HandheldShift> g_shook;
+// Where everybody stood in the last pictures, for the editor's marks (KeepStands), and the tick they were asked for last:
+// kept only while marks are drawn. Guarded by g_mutex.
+SeenFilms g_seen_films;
+uint64_t g_stands_asked = 0;
 // The player's own ped is not drawn while the director's camera is on (World page, "Your character";
 // Their character stood in every picture), and what the game was last told,
 // and of which ped: a load or a switch of character gives the player another.
@@ -2217,6 +2222,55 @@ std::vector<ui::ActorInfo> ActorsLocked() {
     out.push_back(std::move(info));
   }
   return out;
+}
+
+// Where the film has put an actor: on its mark, or going with something that takes it along. Under g_mutex.
+enum class Stood { Nowhere, OnMark, Going };
+Stood StandOf(const Lease& lease, float out[3], float* heading) {
+  // On a vehicle's hood or roof it is on the spot (KeepPerches), whatever another keeper made of `placed`.
+  if (lease.perched) {
+    for (int i = 0; i < 3; ++i) out[i] = lease.perch_place[i];
+    if (heading) *heading = lease.perch_heading;
+    return Stood::OnMark;
+  }
+  if (!lease.placed) return Stood::Nowhere;
+  // Walked by the game it is where the game has it: its name and its ring go with it.
+  if (walker::Where(lease.actor, out, heading)) return Stood::Going;
+  // In a vehicle's seat it is where the vehicle has taken it, and in a clip that goes somewhere where that has.
+  actors::Actor actor;
+  if ((lease.ride != Lease::Ride::None || lease.perf_goes || lease.climbing) && actors::Find(lease.actor, &actor) && actor.there) {
+    for (int i = 0; i < 3; ++i) out[i] = actor.position[i];
+    if (heading) *heading = actor.heading;
+    return Stood::Going;
+  }
+  for (int i = 0; i < 3; ++i) out[i] = lease.mark[i];
+  if (heading) *heading = lease.heading;
+  return Stood::OnMark;
+}
+
+// Where everybody is in the picture made after this tick, for the editor's marks over it (core/seen_stands.h): read once
+// everything of the tick was put, which the steps that walk and seat them read before.
+void KeepStands() {
+  constexpr uint64_t kAskedLately = 60;   // ticks
+  if (g_ticks.load(std::memory_order_relaxed) > g_stands_asked + kAskedLately) return;
+  SeenFilm film;
+  film.time = g_doc->scene_time();
+  for (const ui::ActorInfo& info : ActorsLocked()) {
+    SeenStand one;
+    one.item = info.item;
+    for (int i = 0; i < 3; ++i) one.body[i] = info.position[i];
+    const Stood stood = StandOf(g_leases[info.item], one.place, &one.heading);
+    one.marked = stood != Stood::Nowhere;
+    actors::Actor actor;
+    float middle[3], heading = 0;
+    if (stood == Stood::Going && actors::Find(info.id, &actor) && game::Where(actor.ped, middle, &heading)) {
+      middle[1] -= actor.feet_below;
+      for (int i = 0; i < 3; ++i) one.place[i] = one.body[i] = middle[i];
+      one.heading = heading;
+    }
+    film.stands.push_back(one);
+  }
+  g_seen_films.Push(game_clock::FrameOfTick(), std::move(film));
 }
 
 // --- the editor's host ------------------------------------------------------------------------------
@@ -4209,26 +4263,11 @@ class GtaHost : public ui::Host {
   bool PoseBeforeFit(int item, std::vector<PoseTrack>* pose) const override { return PoseBeforeFitLocked(item, pose); }
   bool StandsAt(int item, float out[3], float* heading) const override {
     const auto lease = g_leases.find(item);
-    if (lease == g_leases.end()) return false;
-    // On a vehicle's hood or roof it is on the spot (KeepPerches), whatever another keeper made of `placed`.
-    if (lease->second.perched) {
-      for (int i = 0; i < 3; ++i) out[i] = lease->second.perch_place[i];
-      if (heading) *heading = lease->second.perch_heading;
-      return true;
-    }
-    if (!lease->second.placed) return false;
-    // Walked by the game it is where the game has it: its name and its ring go with it.
-    if (walker::Where(lease->second.actor, out, heading)) return true;
-    // In a vehicle's seat it is where the vehicle has taken it, and in a clip that goes somewhere where that has.
-    actors::Actor actor;
-    if ((lease->second.ride != Lease::Ride::None || lease->second.perf_goes) && actors::Find(lease->second.actor, &actor) && actor.there) {
-      for (int i = 0; i < 3; ++i) out[i] = actor.position[i];
-      if (heading) *heading = actor.heading;
-      return true;
-    }
-    for (int i = 0; i < 3; ++i) out[i] = lease->second.mark[i];
-    if (heading) *heading = lease->second.heading;
-    return true;
+    return lease != g_leases.end() && StandOf(lease->second, out, heading) != Stood::Nowhere;
+  }
+  bool FilmInPicture(SeenFilm* out) const override {
+    g_stands_asked = g_ticks.load(std::memory_order_relaxed);
+    return g_seen_films.Seen(fly::SeenFrame(), out);
   }
 
   uint64_t SoldierInView(int item, std::string* name, std::string* error) const override {
@@ -9581,6 +9620,7 @@ void Tick(float seconds) {
   });
   if (g_step.on) timed("director: wrecks", [] { KeepWrecks(); });   // told its drive's speed for the step it goes up in
   timed("director: camera", [] { Apply(true, true); KeepCameraBone(); });
+  timed("director: stands", [] { KeepStands(); });
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });
   timed("director: grade", [&] { KeepGrade(std::move(trails)); });

@@ -958,13 +958,7 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
       const float from[3] = {foot[0] - std::sin(h) * front, foot[1], foot[2] - std::cos(h) * front};
       const float to[3] = {from[0] - std::sin(h) * out, from[1], from[2] - std::cos(h) * out};
       edge(from, to, colour, px(1.75f), px(3.5f));
-      if (ImVec2 point; at(top, &point)) {
-        const float width = TextWidth(fonts_.caption, item.name) + px(14);
-        const ImVec2 min(std::round(point.x - width * 0.5f), std::round(point.y - fonts_.caption->FontSize - px(16)));
-        Glass(list, min, ImVec2(min.x + width, min.y + fonts_.caption->FontSize + px(8)), px(4), 200);
-        list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(7), min.y + px(4)), color::kText,
-                      item.name.c_str());
-      }
+      if (ImVec2 point; at(top, &point)) NameChip(list, item.id, ImVec2(point.x, point.y - px(8)), item.name);
     }
     if (!hovered || flying || item.id == props_.placing || (!on_page && LongestSide(box) > kLarge)) continue;
     const float away = std::hypot(middle[0] - origin[0], middle[1] - origin[1], middle[2] - origin[2]);

@@ -1769,6 +1769,7 @@ void DirectorUi::DrawActorsInPicture() {
     vehicle_dragged_ = 0;
     return;
   }
+  ReadPicture();
   const float aspect = monitor_.w / monitor_.h;
   constexpr float kFarthest = 400.0f;    // metres: a click nearer the horizon is not taken
   constexpr float kReach = 0.012f;       // of the picture's height, around a soldier's figure
@@ -1781,7 +1782,8 @@ void DirectorUi::DrawActorsInPicture() {
     if (!info || !info->visible) continue;
     Candidate candidate;
     candidate.id = static_cast<uint64_t>(item.id);
-    for (int i = 0; i < 3; ++i) candidate.position[i] = info->position[i];
+    const SeenStand* seen = seen_film_.Find(item.id);
+    for (int i = 0; i < 3; ++i) candidate.position[i] = seen ? seen->body[i] : info->position[i];
     candidates.push_back(candidate);
   }
 
@@ -1802,25 +1804,15 @@ void DirectorUi::DrawActorsInPicture() {
   // over the picked ones.
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Actor || item.hidden) continue;
-    float feet[3];
-    if (!ActorFeet(item, feet)) continue;
-    // Taken along by a cue: under him, where he is now, not on the mark he left.
-    float stands[3];
-    float stands_facing = 0;
-    const bool taken = host_->StandsAt(item.id, stands, &stands_facing);
-    if (taken) {
-      // His height too: his mark's, until the ground under him is known, had the ring jump between the two.
-      for (int i = 0; i < 3; ++i) feet[i] = stands[i];
-    }
+    // Taken along by a cue: under him, where the picture has him, not on the mark he left.
+    const PictureStand stand = StandInPicture(item);
+    if (!stand.there) continue;
+    const float heading = stand.heading;
+    float feet[3] = {stand.place[0], stand.place[1], stand.place[2]};
     const bool picked = picks_.count(item.id) > 0 || item.id == carrying_;   // the one carried is lit as a picked one is
-    // On the floor he stands on, whatever height his mark was given. While playing, use the
-    // already-grounded pose height: he goes on, and every place would be asked for. On a vehicle's
-    // hood or roof (core/car_perch.h), on it.
-    if (!doc_->playing() && !(taken && item.perch != 0)) {
-      const float from[3] = {feet[0], feet[1] + kFloorReach, feet[2]};
-      const float to[3] = {feet[0], feet[1] - kFloorDepth, feet[2]};
-      feet[1] = GroundDrawn({feet[0], feet[1], feet[2], 1e9f}, from, to, feet[1]);
-    }
+    // On the floor he stands on, whatever height his mark was given. On a vehicle's hood or roof
+    // (core/car_perch.h), on it.
+    if (!(stand.taken && item.perch != 0)) feet[1] = GroundOf(item.id, feet, 0.45f).height;
     if (picked && picks_.size() == 1 && picks_.count(item.id) > 0 && item.perch == 0) {
       fit_actor = &item;
       for (int i = 0; i < 3; ++i) fit_feet[i] = feet[i];
@@ -1839,8 +1831,7 @@ void DirectorUi::DrawActorsInPicture() {
       list->AddPolyline(points, kSegments, colour, ImDrawFlags_Closed, px(picked ? 2.0f : 1.25f));
     }
     // The way the actor faces: a tick from the ring outwards (forward is (-sin h, 0, -cos h)).
-    float heading = stands_facing;
-    if (taken || ActorHeading(item, &heading)) {
+    if (stand.faces) {
       const float fx = -std::sin(heading), fz = -std::cos(heading);
       const float inner[3] = {feet[0] + fx * 0.45f, feet[1], feet[2] + fz * 0.45f};
       const float outer[3] = {feet[0] + fx * 0.85f, feet[1], feet[2] + fz * 0.85f};
@@ -1854,13 +1845,8 @@ void DirectorUi::DrawActorsInPicture() {
       const float head[3] = {feet[0], feet[1] + 2.0f, feet[2]};
       ImVec2 top;
       if (at(head, &top)) {
-        const float width = TextWidth(fonts_.caption, item.name) + px(14);
-        const ImVec2 chip_min(std::round(top.x - width * 0.5f), std::round(top.y - fonts_.caption->FontSize - px(10)));
-        const ImVec2 chip_max(chip_min.x + width, chip_min.y + fonts_.caption->FontSize + px(8));
-        Glass(list, chip_min, chip_max, px(4), 200);
-        list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(7), chip_min.y + px(4)), color::kText,
-                      item.name.c_str());
-        if (fit_actor == &item) fit_name_min = chip_min, fit_name_max = chip_max;
+        const Rect chip = NameChip(list, item.id, ImVec2(top.x, top.y - px(2)), item.name);
+        if (fit_actor == &item) fit_name_min = Min(chip), fit_name_max = Max(chip);
       }
     }
   }

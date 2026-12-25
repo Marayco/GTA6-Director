@@ -1220,8 +1220,10 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
   // Where a vehicle with drives is at the playhead: on its track (core/drive_plan.h; the floor under it, or
   // in the air the height it flies), else on its mark. `held`: it stopped where it would run into something.
   const std::shared_ptr<const DriveTracks> tracks = host_->DriveTracksNow(*doc_);
-  const double time = doc_->time();
+  // The film's moment is the one of the picture on the screen (ReadPicture), and for one the pointer has, now.
   const auto pose_of = [&](const Item& item, float place[3], float* radians, bool* held) {
+    const bool in_hand = item.id == placing_vehicle_ || item.id == vehicle_dragged_ || (vehicle_following_ && item.id == vehicle_follow_id_);
+    const double time = in_hand ? doc_->scene_time() : seen_film_.time;
     for (int i = 0; i < 3; ++i) place[i] = item.position[i];
     *radians = Radians(item.heading);
     *held = false;
@@ -1289,10 +1291,11 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
   // Each vehicle where it is at the playhead: lit when it is the one shown, carried or dragged, red where
   // it would stand inside another of the film's (the game wrecks vehicles made inside each other) or where
   // its drive stopped it; its name over the lit one. One on a drive leaves its mark dim where it sets off.
+  const VehicleGround& grounds = GroundsOfVehicles();
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Vehicle || item.hidden) continue;
     const bool lit = item.id == shown || item.id == placing_vehicle_ || item.id == vehicle_dragged_ || item.id == drive_vehicle_;
-    const bool blocked = InTheWay(doc_->shot(), item, item.position, item.heading) != nullptr;
+    const bool blocked = grounds.inside.count(item.id) > 0;
     float place[3];
     float h = 0;
     bool held = false;
@@ -1313,14 +1316,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     if (lit) {
       const float roof[3] = {place[0], place[1] + 3.4f, place[2]};
       ImVec2 top;
-      if (at(roof, &top)) {
-        const float width = TextWidth(fonts_.caption, item.name) + px(14);
-        const ImVec2 chip_min(std::round(top.x - width * 0.5f), std::round(top.y - fonts_.caption->FontSize - px(10)));
-        const ImVec2 chip_max(chip_min.x + width, chip_min.y + fonts_.caption->FontSize + px(8));
-        Glass(list, chip_min, chip_max, px(4), 200);
-        list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(7), chip_min.y + px(4)), color::kText,
-                      item.name.c_str());
-      }
+      if (at(roof, &top)) NameChip(list, item.id, ImVec2(top.x, top.y - px(2)), item.name);
     }
     // The one under the pointer: the nearest to the camera of those it points at, where it is now or on its
     // mark.

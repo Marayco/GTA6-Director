@@ -1033,14 +1033,18 @@ void OpticsStimulus(float* flash_pulse, float* smoke_near) {
   if (smoke_near) *smoke_near = g_last_smoke_stimulus;
 }
 
+uint64_t SeenFrame() {
+  const int lag = g_seen_lag.load(std::memory_order_relaxed);
+  if (lag < 0) return overlay::FrameInPicture();
+  const uint64_t newest = game_clock::FrameOfTick();
+  return newest - std::min(newest, static_cast<uint64_t>(lag));
+}
+
 State Seen(bool without_phone) {
   State state = Get();
   std::lock_guard<std::mutex> lock(g_state_mutex);
   Presented given{g_state, g_shown};
-  const int lag = g_seen_lag.load(std::memory_order_relaxed);
-  const uint64_t newest = game_clock::FrameOfTick();
-  const uint64_t back = static_cast<uint64_t>(std::max(0, lag));
-  g_given.Seen(lag < 0 ? overlay::FrameInPicture() : newest - std::min(newest, back), &given);
+  g_given.Seen(SeenFrame(), &given);
   for (int i = 0; i < 3; ++i) state.position[i] = without_phone ? given.base.position[i] : given.shown.position[i];
   state.yaw = without_phone ? given.base.yaw : given.shown.yaw;
   state.pitch = without_phone ? given.base.pitch : given.shown.pitch;
