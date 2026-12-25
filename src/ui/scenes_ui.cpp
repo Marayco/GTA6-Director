@@ -692,8 +692,8 @@ void DirectorUi::DrawSceneQuestion() {
     }
     if (w.about.size() > kNamed) lines.back() = "and " + std::to_string(w.about.size() - kNamed + 1) + " more";
     lines.push_back(w.about.size() == 1 ? "It goes to the recycle bin." : "They go to the recycle bin.");
-    if (std::count(w.about.begin(), w.about.end(), doc_->file_path())) {
-      lines.push_back(w.about.size() == 1 ? "It is open now, and stays open without a file." : FilmNameOf(doc_->file_path()) + " is open now, and stays open without a file.");
+    if (std::any_of(w.about.begin(), w.about.end(), [this](const std::string& path) { return SamePath(path, doc_->file_path()); })) {
+      lines.push_back((w.about.size() == 1 ? "It" : FilmNameOf(doc_->file_path())) + " is open now. It stays open, but is no longer saved.");
     }
   }
 
