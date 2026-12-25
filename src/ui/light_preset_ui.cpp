@@ -274,13 +274,13 @@ bool DirectorUi::HueField(const char* label, float* hue) {
 }
 
 void DirectorUi::ShowLightAtPlayhead(const Item& item, bool on) {
-  if (on ? item.hidden : item.keys.empty()) {
+  Item shown = item;
+  shown.hidden = false;
+  if (on ? OwnLightOn(shown, doc_->playhead()) : item.keys.empty()) {
     if (Item* edit = doc_->EditItem(item.id, on ? "Show light" : "Hide light")) edit->hidden = !on;
+  } else {
+    KeyShownLight(on);   // with keys it is one more of them
   }
-  // With keys it is one more of them.
-  const Item* now = nullptr;
-  for (const Item& one : doc_->shot().items) now = one.id == item.id ? &one : now;
-  if (now && OwnLightOn(*now, doc_->playhead()) != on) KeyShownLight(on);
 }
 
 // `item` is a copy: the edits below change the document it is from.

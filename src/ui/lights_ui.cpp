@@ -491,8 +491,9 @@ void DirectorUi::DrawLightPage() {
         {0.0f, "Off", "Off from the playhead until the next key"},
     };
     const int here = LightAt(item, doc_->playhead());
-    // One of the film's own is on where no key says otherwise.
-    const float value = here == kLightAsTheLevelHasIt ? (own ? 1.0f : std::nanf("")) : static_cast<float>(here);
+    // One of the film's own is on where no key says otherwise, and off while its Visibility is.
+    const float value = own ? (OwnLightOn(item, doc_->playhead()) ? 1.0f : 0.0f)
+                            : here == kLightAsTheLevelHasIt ? std::nanf("") : static_cast<float>(here);
     // Its key diamond before the name, as the Look page's values have theirs: a click keys the light
     // as it is at the playhead, or takes the key there away.
     const bool keyed = std::binary_search(item.keys.begin(), item.keys.end(), doc_->playhead());
@@ -512,7 +513,8 @@ void DirectorUi::DrawLightPage() {
     }
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     const std::string note =
-        here == kLightAsTheLevelHasIt
+        own && item.hidden ? std::string("Off for the whole film. On turns it on from the playhead on.")
+        : here == kLightAsTheLevelHasIt
             ? (own ? item.keys.empty() ? "On for the whole film. Off keys it off from the playhead on."
                                        : "On until its first key."
                    : "Before its first key the light is as the level has it.")
@@ -562,6 +564,7 @@ void DirectorUi::DrawLightPage() {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y + px(2), row_width_,
          item.light_camera ? "Off until its first key. Click Flash once or On from here below." :
+         own && item.hidden ? "No keys: the light is off for the whole film." :
          own ? "No keys: the light is on for the whole film. Move the playhead and choose Off above to switch it there."
              : "No keys yet: the light is as the level has it. Move the playhead and choose On or Off above.");
     ImGui::SetCursorScreenPos(ImVec2(note_at.x, ImGui::GetCursorScreenPos().y + px(4)));

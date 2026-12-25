@@ -5,6 +5,7 @@
 #include "check.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/own_light.h"
 
 #define CHECK_EQ(a, b) CHECK((a) == (b))
 
@@ -87,6 +88,34 @@ void KeyingALightAtThePlayhead() {
   // Only a light takes them.
   const int camera = doc.AddItem(ItemKind::Camera, "Camera 2");
   CHECK(!doc.KeyLight(camera, true));
+}
+
+// On at the playhead shines there also when the light is off for the whole film, in one step of undo.
+void KeyingAHiddenLightShowsIt() {
+  Document doc(GameFilm());
+  const int id = doc.AddItem(ItemKind::Light, "Light 1");
+  Item* light = doc.EditItem(id, "Hide light");
+  light->light = LightKind::Own;
+  light->hidden = true;
+  doc.SetPlayhead(30);
+  CHECK(!OwnLightOn(*doc.selected(), 30));
+  CHECK(doc.KeyLight(id, true));
+  const Item* shown = doc.selected();
+  CHECK(OwnLightOn(*shown, 30) && OwnLightOn(*shown, 90) && !OwnLightOn(*shown, 29) && !OwnLightOn(*shown, 0));
+  CHECK(shown->keys == std::vector<int>({0, 30}) && shown->switches == std::vector<uint8_t>({0, 1}));
+  CHECK(doc.Undo() && doc.selected()->hidden && doc.selected()->keys.empty());
+  // At the start it needs no key before it; with keys of its own it follows those again.
+  doc.SetPlayhead(0);
+  CHECK(doc.KeyLight(id, true) && doc.selected()->keys == std::vector<int>({0}) && OwnLightOn(*doc.selected(), 0));
+  doc.EditItem(id, "Hide light")->hidden = true;
+  CHECK(doc.KeyLight(id, true) && !doc.selected()->hidden && doc.selected()->keys == std::vector<int>({0}));
+  CHECK(!doc.KeyLight(id, true));   // on there already
+  // Off leaves it hidden, and a light of the level's stays left to the level.
+  doc.EditItem(id, "Hide light")->hidden = true;
+  CHECK(doc.KeyLight(id, false) && doc.selected()->hidden);
+  const int lamp = doc.AddItem(ItemKind::Light, "Lamp 1");
+  doc.EditItem(lamp, "Leave light to the level")->hidden = true;
+  CHECK(doc.KeyLight(lamp, true) && doc.selected()->hidden && doc.selected()->keys == std::vector<int>({0}));
 }
 
 // Moving and removing keys keeps each key's switch with it.
@@ -173,6 +202,7 @@ int main() {
   AKeyWithoutASwitchIsOn();
   KindsHaveNamesAndTitles();
   KeyingALightAtThePlayhead();
+  KeyingAHiddenLightShowsIt();
   KeysKeepTheirSwitchesWhenMovedOrRemoved();
   ALightIsSavedWithTheFilm();
   AFileWithMissingOrUnorderedSwitchesReadsSafely();

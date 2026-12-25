@@ -1559,6 +1559,8 @@ def test_the_photo_modes_rows() -> None:
     check("Visibility switches it off", one(off).get("hidden") is True and one(off).get("on") is False and one(off).get("keys") == [])
     again = lab(f"move {switch}; down; up; wait; down; up; wait", state="lighting-stage", size=size)
     check("and on again", one(again).get("hidden") is False and one(again).get("on") is True and one(again).get("keys") == [])
+    shown = lab(f"move {switch}; down; up; wait; move {along(named(off, 'light:switch'), 0.25)}; down; up; wait", state="lighting-stage", size=size)
+    check("On at the playhead turns it on from there", one(shown).get("on") is True and one(shown).get("keys") == [[0, 0], [200, 1]] and shown.get("undo") == "Light on")
     city = lab("wait", state="lights-city", size=size)
     on = lab(f"move {middle_of(named(city, 'light:visible'))}; down; up; wait", state="lights-city", size=size)
     check("one with keys is keyed", one(on).get("keys") == [[120, 0], [200, 1], [300, 1]])

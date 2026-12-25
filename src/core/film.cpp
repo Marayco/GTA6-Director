@@ -641,13 +641,24 @@ bool Document::KeyLight(int item_id, bool on, std::string_view gesture) {
   const Item* current = FindItem(item_id);
   if (!current || current->kind != ItemKind::Light) return false;
   const auto found = std::lower_bound(current->keys.begin(), current->keys.end(), playhead_);
-  const size_t index = static_cast<size_t>(found - current->keys.begin());
+  size_t index = static_cast<size_t>(found - current->keys.begin());
   const bool present = found != current->keys.end() && *found == playhead_;
   const uint8_t value = on ? 1 : 0;
-  if (present && index < current->switches.size() && current->switches[index] == value) return false;
+  // One of the film's own that is off for the whole film is shown again.
+  const bool shows = on && current->hidden && current->light == LightKind::Own;
+  if (!shows && present && index < current->switches.size() && current->switches[index] == value) return false;
   BeginEdit(on ? "Light on" : "Light off", gesture);
   Item* item = FindItem(item_id);
   item->switches.resize(item->keys.size(), 1);
+  if (shows) {
+    item->hidden = false;
+    // Without keys it would shine from the start: it stays off until here.
+    if (item->keys.empty() && playhead_ > 0 && !item->light_camera) {
+      item->keys.push_back(0);
+      item->switches.push_back(0);
+      index = 1;
+    }
+  }
   if (present) {
     item->switches[index] = value;
   } else {

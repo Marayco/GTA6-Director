@@ -616,7 +616,7 @@ class Document {
   // The view of a camera's key at `frame`, or null when there is no such key.
   const CameraView* KeyView(int item_id, int frame) const;
   // Keys a light at the playhead on or off: a new key, or the key there switched. False, and no undo
-  // step, for an item that is no light or a key that already says so.
+  // step, for an item that is no light or a key that already says so. On shows one of the film's own that is hidden.
   bool KeyLight(int item_id, bool on, std::string_view gesture = {});
   bool RemoveKey(int item_id, int frame);
   // Moves a key to another frame of the shot; a camera's key keeps its view. False when
