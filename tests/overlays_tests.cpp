@@ -98,6 +98,21 @@ void TestWhatShows() {
   CHECK(OverlayStrengthAt(burn, 60) == 0 && OverlayLayersAt(shot, 60, kFps, 0).count == 0 && Near(OverlayStrengthAt(burn, 70), 1));
 }
 
+// Ink moves only in that it grows: its speed is how fast.
+void TestInkGrowsAsFastAsAsked() {
+  Film film = Empty();
+  Shot& shot = film.shots[0];
+  Add(&shot, OverlayKind::Ink, 0, 2);
+  const double last = shot.overlays[0].length - 1;
+  const auto grown = [&](float speed, double frame) {
+    shot.overlays[0].look.speed = speed;
+    return OverlayLayersAt(shot, frame, kFps, 0).layer[0][3];
+  };
+  SetOverlayFades(&shot.overlays[0], 0, 0);
+  CHECK(Near(grown(1, last), 1) && Near(grown(1, last / 2), 0.5f) && Near(grown(2, last / 4), 0.5f) && Near(grown(2, last), 1));
+  CHECK(Near(grown(0.5f, last), 0.5f) && Near(grown(0, last), 0));
+}
+
 void TestFourAtOnce() {
   Film film = Empty();
   Shot& shot = film.shots[0];
@@ -267,6 +282,7 @@ int main() {
   TestShuffled();
   TestWhatShows();
   TestFourAtOnce();
+  TestInkGrowsAsFastAsAsked();
   TestMovedAndPulled();
   TestSplit();
   TestToTheEnd();

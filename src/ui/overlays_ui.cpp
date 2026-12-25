@@ -471,7 +471,8 @@ bool DirectorUi::DrawOverlayPage() {
   if (slider("Fade out", "fade-out", fade_out, 0, longest, Format("%.1f s", fade_out), "How long it takes to go. The upper right corner of its bar does the same", &value)) {
     if (Overlay* change = edit("Overlay's fade out", "overlay-fade-out")) SetOverlayFades(change, change->fade_in, static_cast<int>(std::lround(value * static_cast<float>(fps))));
   }
-  if (slider("Speed", "speed", overlay.look.speed, kOverlaySpeedLow, kOverlaySpeedHigh, Format("%.2f\xC3\x97", overlay.look.speed), "How fast it moves. 0 holds it still", &value)) {
+  if (slider("Speed", "speed", overlay.look.speed, kOverlaySpeedLow, kOverlaySpeedHigh, Format("%.2f\xC3\x97", overlay.look.speed),
+             info.kind == OverlayKind::Ink ? "How fast it grows. At 1 it is done on its last frame" : "How fast it moves. 0 holds it still", &value)) {
     if (Overlay* change = edit("Overlay's speed", "overlay-speed")) change->look.speed = std::round(value * 20.0f) / 20.0f;
   }
   {

@@ -11,7 +11,7 @@
 
 struct OvLayer {
   int kind, blend, mirror;
-  float amount, time, through, light;   // light: what the picture's fade to black leaves
+  float amount, time, through, light;   // through: how far on it is, 0..1; light: what the picture's fade to black leaves
   uint seed;
   float4 a, b;                          // its eight values
   float3 first, second;                 // its colours

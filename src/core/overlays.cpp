@@ -315,7 +315,9 @@ OverlayLayers OverlayLayersAt(const Shot& shot, double frame, int fps, float dar
     f[0] = static_cast<float>(static_cast<int>(look.kind));
     f[1] = strength;
     f[2] = static_cast<float>(into / std::max(1, fps) * look.speed);
-    f[3] = static_cast<float>(std::clamp(into / std::max(1, OverlayRun(overlay) - 1), 0.0, 1.0));   // 1 on its last frame
+    // 1 on its last frame. All that moves in ink is that it grows, which is then as fast as is asked for.
+    const double pace = look.kind == OverlayKind::Ink ? look.speed : 1.0;
+    f[3] = static_cast<float>(std::clamp(into * pace / std::max(1, OverlayRun(overlay) - 1), 0.0, 1.0));
     f[4] = static_cast<float>(overlay.variation & 0xFFFF);
     f[5] = static_cast<float>(static_cast<int>(look.blend));
     f[6] = static_cast<float>((overlay.mirror_x ? 1 : 0) | (overlay.mirror_y ? 2 : 0));
