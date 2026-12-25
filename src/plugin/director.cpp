@@ -11828,6 +11828,19 @@ std::string MadeWithout() {
   const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
   if (!film_lut::Get().problem.empty()) add("its LUT");
   if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
+  int props = 0;
+  bool walked = false;   // though its takes have the movement they were recorded with
+  for (const Item& item : g_doc->shot().items) {
+    if (item.hidden) continue;
+    if (item.kind == ItemKind::Prop && !item.kit.empty() && !scene_props::Of(item.id).there) ++props;
+    if (item.kind != ItemKind::Actor || !HasRealMovement(item)) continue;
+    const auto lease = g_leases.find(item.id);
+    if (lease != g_leases.end() && !lease->second.real.why.empty()) walked = true;
+    const auto missing = [](const BodyUse& use) { return use.has() && use.on && film_movement::StateOf(use.file) == BodyStore::State::Missing; };
+    if (missing(item.seat_body) || std::any_of(item.walks.begin(), item.walks.end(), [&](const Walk& walk) { return missing(walk.body); })) walked = true;
+  }
+  if (props) add(props == 1 ? "1 prop" : (std::to_string(props) + " props").c_str());
+  if (walked) add("some of its recorded movement");
   return out;
 }
 
