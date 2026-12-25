@@ -390,6 +390,53 @@ void ALongNameCanStillBeMade() {
   const fs::path frame = fs::u8path(making) / (name + " 000001.png");
   Write(frame, "one");
   CHECK(frame.wstring().size() <= 259 && Read(frame) == "one");
+  // With layers what is in the folder beside the video is longer: whatever has room in the folder as it will be called has
+  // it while it is made, and in the one of a video that was stopped.
+  for (size_t length_of = 40; length((folder / std::string(length_of, 'g') / std::string(length_of, 'g')).u8string()) <= 259; ++length_of) {
+    const std::string own = (folder / std::string(length_of, 'g')).u8string();
+    for (const std::string& other : {BeingMadePath(own, true), StoppedPath(own, true)}) {
+      const std::string file = "\\" + std::string(length_of, 'g');
+      for (const char* rest : {" 000001.png", " - green screen\\timing.json.saving", " (for its layers)\\000001.kept"}) {
+        CHECK(other != own && (length(own + file + rest) > 259 || length(other + file + rest) <= 259));
+      }
+    }
+  }
+  // Wherever the cut falls it leaves no half of a character: each is two units here, and the end begins between two of one.
+  const auto whole = [](const std::string& path) {
+    const std::wstring text = fs::u8path(path).wstring();
+    for (size_t i = 0; i < text.size(); ++i) {
+      const bool first = text[i] >= 0xD800 && text[i] <= 0xDBFF, second = i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF;
+      if (first != second || (i == 0 && text[0] >= 0xDC00 && text[0] <= 0xDFFF)) return false;
+      if (first) ++i;
+    }
+    return true;
+  };
+  for (int before = 0; before < 2; ++before) {
+    for (int after = 0; after < 2; ++after) {
+      for (int letters = 20; letters < 120; ++letters) {
+        std::string film = std::string(static_cast<size_t>(before), 'b');
+        for (int i = 0; i < letters; ++i) film += "\xF0\x9F\x8E\xAC";
+        film += std::string(static_cast<size_t>(after), 'a');
+        for (const bool frames : {false, true}) {
+          const std::string own = "D:\\Out\\" + film + (frames ? "" : ".mp4");
+          CHECK(whole(BeingMadePath(own, frames)) && whole(StoppedPath(own, frames)));
+        }
+      }
+    }
+  }
+  // What goes out of the middle of a name, and one that is no longer than that stays as it is.
+  const std::string deep = "D:\\" + std::string(231, 'd') + "\\";   // 235 characters
+  const std::pair<const char*, const char*> cut[] = {{"1", "1"}, {"abcdefghij", "abcdefghij"}, {"abcdefghijk", "a"}, {"abcdefghijklm", "abm"}, {"abcdefghijklmnopq", "abcdopq"}};
+  for (const auto& [own, is] : cut) CHECK(StoppedPath(deep + own, true) == deep + is + " (stopped)");
+  CHECK(BeingMadePath(deep + "Scene of the night 2.mp4", false) == deep + "Scent 2 (being made).mp4");
+  // The end stays, where a second camera's name and a date are: two scenes have a file and a folder of their own.
+  for (const bool frames : {false, true}) {
+    for (size_t length_of = 40; length((folder / (std::string(length_of, 'h') + " Camera 2") / "x").u8string()) <= 250; ++length_of) {
+      const std::string one = (folder / (std::string(length_of, 'h') + " Camera ")).u8string(), end = frames ? "" : ".mp4";
+      CHECK(BeingMadePath(one + "2" + end, frames) != BeingMadePath(one + "3" + end, frames));
+      CHECK(StoppedPath(one + "2" + end, frames).find(" Camera 2 (stopped)") != std::string::npos);
+    }
+  }
   // Short ones are as they are, and so is one that was too long already.
   const std::string over = "D:\\" + std::string(300, 'x');
   CHECK(BeingMadePath(over + ".mp4", false) == over + " (being made).mp4");

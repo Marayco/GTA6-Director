@@ -41,21 +41,29 @@ double NumberOf(const Value& object, const char* key) {
   return value ? value->as_number() : 0.0;
 }
 
-// The longest path Windows opens as it is, in its own characters, and what is written into a folder of frames beside
-// their name ("\\<name> 000001.png").
+// The longest path Windows opens as it is, in its own characters, and room for what is written into a folder beside the
+// video's name: "\\<name> 000001.png", "\\<name> - green screen\\timing.json.saving".
 constexpr size_t kMostPath = 259;
-constexpr size_t kFrameTail = 12;
+constexpr size_t kInAFolder = 48;
+
+// How much of a name's end stays when it is made shorter: a camera's number or a date there tells it from the others.
+constexpr size_t kNamesEnd = 16;
 
 // "<folder>\\<name><added>.mp4", or the folder's name with it. Where only what is added makes the path too long to be
-// written to, the name loses its end.
+// written to, the name loses as much out of its middle, unless it is shorter than that. A folder needs to be no shorter
+// than it is without: whatever has room in that one then has it here.
 std::string NamedWith(const std::string& target, bool folder, const std::wstring& added) {
   const std::filesystem::path path = std::filesystem::u8path(target);
   std::wstring name = folder ? path.filename().wstring() : path.stem().wstring();
-  const size_t own = path.wstring().size() + (folder ? name.size() + kFrameTail : 0), whole = own + added.size();
-  if (own <= kMostPath && whole > kMostPath && whole - kMostPath < name.size()) {
-    size_t keep = name.size() - (whole - kMostPath);
-    if (name[keep] >= 0xDC00 && name[keep] <= 0xDFFF) --keep;   // not between the two halves of a character
-    name.resize(keep);
+  const size_t own = path.wstring().size() + (folder ? name.size() + kInAFolder : 0), whole = own + added.size();
+  const size_t less = whole <= kMostPath ? 0 : folder ? std::min(whole - kMostPath, added.size()) : own <= kMostPath ? whole - kMostPath : 0;
+  if (less > 0 && less < name.size()) {
+    const size_t keep = name.size() - less;
+    size_t end = name.size() - std::min(kNamesEnd, keep / 2), begin = end - less;
+    const auto half = [&](size_t at) { return at < name.size() && name[at] >= 0xDC00 && name[at] <= 0xDFFF; };
+    if (half(begin)) --begin;   // not between the two halves of a character
+    if (half(end)) ++end;
+    name.erase(begin, end - begin);
   }
   return (path.parent_path() / (name + added + (folder ? std::wstring() : path.extension().wstring()))).u8string();
 }
