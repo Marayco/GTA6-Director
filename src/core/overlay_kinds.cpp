@@ -93,16 +93,16 @@ const OverlayKindInfo kInfo[kOverlayKinds] = {
       {"copy", "Photocopy", "Dirt, streaks and the hard greys of a bad copy", 0, 100, 0, 0, "%"},
       {"fibres", "Fibres", "The grain of the paper", 0, 100, 40, 0, "%"},
       {"change", "New sheet", "How many times a second another sheet lies there; 0 never", 0, 12, 0, 0, "/s"}}},
-    {K::Scope, "scope", "Scope", "The view through a scope or binoculars", B::Cover, 0.0f,
-     {"Around", "Cross"}, {{0.0f, 0.0f, 0.0f}, {0.02f, 0.02f, 0.02f}}, 8,
-     {{"size", "Size", "How large the round view is", 20, 150, 86, 0, "%"},
-      {"soft", "Softness", "How soft its edge is", 0, 100, 25, 0, "%"},
+    {K::Scope, "scope", "Scope", "The view through a scope or binoculars, and the scene beside it out of focus", B::Cover, 0.0f,
+     {"Tube", "Reticle"}, {{0.045f, 0.047f, 0.052f}, {1.0f, 0.27f, 0.08f}}, 8,
+     {{"size", "Size", "How large the round view is", 20, 150, 76, 0, "%"},
+      {"soft", "Softness", "How far out of focus the tube and the scene beside it are", 0, 100, 45, 0, "%"},
       {"two", "Two lenses", "Binoculars: two round views side by side", 0, 1, 0, 0, ""},
-      {"cross", "Cross", "How thick the lines of the cross are; 0 none", 0, 100, 30, 0, "%"},
-      {"marks", "Marks", "Small marks along the cross", 0, 100, 0, 0, "%"},
+      {"reticle", "Reticle", "How large the lit marks in the middle are; 0 none", 0, 100, 40, 0, "%"},
+      {"around", "Beside it", "How much of the scene is seen beside the tube; 0 none", 0, 100, 70, 0, "%"},
       {"sway", "Sway", "How much it sways, as in a hand", 0, 100, 20, 0, "%"},
       {"glass", "Glass", "How much the glass bends and darkens the picture at its rim", 0, 100, 40, 0, "%"},
-      {"zoom", "Magnify", "How much nearer the picture looks", 1, 4, 1, 1, "x"}}},
+      {"zoom", "Magnify", "How much nearer the picture looks through it", 1, 4, 1.5f, 1, "x"}}},
 };
 
 // The ready-made looks; a look names every value in the order of the table above.
@@ -159,10 +159,10 @@ const ReadyOverlay kPaper[] = {
     {"new-sheets", "New sheets", {K::Paper, B::Multiply, {0, 70, 60, 35, 0, 18, 50, 8}, {{0.95f, 0.93f, 0.89f}, {0.06f, 0.06f, 0.06f}}, 1}, 0},
 };
 const ReadyOverlay kScope[] = {
-    {"rifle-scope", "Rifle scope", {K::Scope, B::Cover, {88, 22, 0, 28, 0, 20, 45, 1}, {{0, 0, 0}, {0.02f, 0.02f, 0.02f}}, 1}, 0},
-    {"binoculars", "Binoculars", {K::Scope, B::Cover, {84, 35, 1, 0, 0, 30, 35, 1}, {{0, 0, 0}, {0.02f, 0.02f, 0.02f}}, 1}, 0},
-    {"spyglass", "Spyglass", {K::Scope, B::Cover, {92, 60, 0, 0, 0, 35, 80, 1}, {{0.02f, 0.015f, 0.01f}, {0.02f, 0.02f, 0.02f}}, 1}, 0},
-    {"range-marks", "Range marks", {K::Scope, B::Cover, {94, 18, 0, 12, 70, 15, 40, 2}, {{0, 0, 0}, {0.02f, 0.02f, 0.02f}}, 1}, 0},
+    {"short-scope", "Short scope", {K::Scope, B::Cover, {76, 45, 0, 40, 70, 20, 40, 1.5f}, {{0.045f, 0.047f, 0.052f}, {1.0f, 0.27f, 0.08f}}, 1}, 0},
+    {"long-range", "Long range", {K::Scope, B::Cover, {98, 65, 0, 50, 35, 12, 65, 3}, {{0.030f, 0.032f, 0.036f}, {0.45f, 1.0f, 0.35f}}, 1}, 0},
+    {"binoculars", "Binoculars", {K::Scope, B::Cover, {84, 60, 1, 0, 0, 30, 35, 1.5f}, {{0.02f, 0.02f, 0.022f}, {1.0f, 0.27f, 0.08f}}, 1}, 0},
+    {"spyglass", "Spyglass", {K::Scope, B::Cover, {66, 70, 0, 0, 45, 35, 85, 2}, {{0.16f, 0.10f, 0.045f}, {1.0f, 0.27f, 0.08f}}, 1}, 0},
 };
 
 template <int N>

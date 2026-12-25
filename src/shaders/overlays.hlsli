@@ -790,7 +790,12 @@ float3 ovPaper(float3 below, OvLayer l, OvPlace at) {
 }
 
 // --- Scope --------------------------------------------------------------------------------------
-// a: size, softness, two lenses, cross   b: marks, sway, glass, magnify
+// a: size, softness, two lenses, reticle   b: around, sway, glass, magnify
+//
+// The glass sits in a tube that is out of focus, and past the tube the scene goes on, blurred and darker. The reticle is lit
+// and stands in the middle: a dot, a horseshoe open to below, and short bars for the drop under it.
+
+static const float ovTube = 1.17;   // where the tube ends, in radii of the glass
 
 // x: how far out in the glass a point is (1 at its rim), yz: from the middle of the view, w: the glass's radius.
 float4 ovScopeAt(OvPlace at, OvLayer l) {
@@ -804,42 +809,69 @@ float4 ovScopeAt(OvPlace at, OvLayer l) {
   }
   return float4(far / radius, to, radius);
 }
+// How far out of focus what lies past the tube is, as a share of the picture's smaller side.
+float ovScopeBlur(OvLayer l) { return (0.004 + 0.020 * l.a.y * 0.01) * l.amount; }
+
+// How much of a point the lit marks cover (x), and of the light about them (y). `to` in radii of the glass.
+float2 ovReticle(float2 to, float size, float blur) {
+  float2 q = to / size;
+  blur /= size;
+  float away = length(q), thin = 0.0062 / size;   // as thin however large the marks are
+  float cover = ovMark(away, 0.0135 / size, blur), nearest = away - 0.0135 / size;
+  // The horseshoe, its ends thinner.
+  float turn = atan2(q.x, -q.y) / 3.1415927;   // 0 at the top, 1 at the bottom, either way round
+  float open = smoothstep(0.70, 0.66, abs(turn)), ring = abs(away - 0.30);
+  cover = max(cover, ovMark(ring, thin * (1.25 - 0.5 * abs(turn)), blur) * open);
+  nearest = min(nearest, ring + 0.2 * (1 - open));
+  // The drop: four bars, each narrower than the one above.
+  [unroll] for (int i = 0; i < 4; ++i) {
+    float2 off = abs(q - float2(0, 0.43 + 0.135 * i + 0.012 * i * i)) - float2(0.105 - 0.021 * i, 0);
+    float bar = length(max(off, 0));
+    cover = max(cover, ovMark(bar, thin * 0.72, blur));
+    nearest = min(nearest, bar);
+  }
+  return float2(cover, exp(-max(nearest, 0) * size / 0.022));
+}
 
 float3 ovScope(float3 below, OvLayer l, OvPlace at) {
-  float soft = l.a.y * 0.01, cross1 = l.a.w * 0.01, marks = l.b.x * 0.01, glass = l.b.z * 0.01;
+  float soft = l.a.y * 0.01, reticle = l.a.w * 0.01, around = l.b.x * 0.01, glass = l.b.z * 0.01;
   float4 s = ovScopeAt(at, l);
-  float2 to = abs(s.yz);
   float3 c = below;
-  // Near its rim the glass gives less light, and its own edge catches a little.
-  float rim = smoothstep(0.50, 1.0, s.x);
-  c *= 1 - glass * 0.62 * rim * rim;
-  c = saturate(c + l.light * glass * 0.05 * smoothstep(0.90, 0.985, s.x) * float3(0.75, 0.9, 1.0) * saturate(0.5 - 1.2 * s.z));
-  [branch] if (cross1 > 0 || marks > 0) {
-    float unit = s.w, thin = 0.0007 + 0.0055 * cross1 * cross1, blur = max(at.pixel * 0.75, 0.0004 + 0.35 * thin);
-    float post = thin * 3.2 + 0.0004;
-    float lines = max(ovMark(to.y, thin, blur), ovMark(to.x, thin, blur));
-    float posts = max(ovMark(to.y, post, blur) * smoothstep(0.62 * unit, 0.62 * unit + blur, to.x), ovMark(to.x, post, blur) * smoothstep(0.62 * unit, 0.62 * unit + blur, to.y));
-    float cover = cross1 > 0 ? max(lines * 0.92, posts) : 0;
-    if (marks > 0) {
-      float gap = unit * 0.095;
-      float2 n = floor(to / gap + 0.5), off = abs(to - n * gap), tall = float2(fmod(n.x, 5) == 0 ? 2.0 : 1.0, fmod(n.y, 5) == 0 ? 2.0 : 1.0) * unit * (0.010 + 0.016 * marks);
-      float thinMark = max(thin * 0.8, 0.0006);
-      float2 mark = float2(ovMark(off.x, thinMark, blur) * ovMark(to.y, tall.x, blur) * (n.x > 0.5 && n.x < 6.5), ovMark(off.y, thinMark, blur) * ovMark(to.x, tall.y, blur) * (n.y > 0.5 && n.y < 6.5));
-      cover = max(cover, max(mark.x, mark.y) * saturate(marks * 4));
-    }
-    c = lerp(c, l.second * l.light, saturate(cover));
+  float2 up = s.yz / max(length(s.yz), 0.0001);
+  // Near its rim the glass gives less light, more on the side the eye has moved away from.
+  float2 eye = l.b.y * 0.0009 * float2(ovSway(l.time * 0.55 + 0.4, l.seed + 1u), ovSway(l.time * 0.48 + 0.4, l.seed + 3u));
+  // Two views that meet have no rim between them.
+  float rim = smoothstep(l.a.z > 0.5 ? 0.82 : 0.55, 1.02, s.x + dot(up, eye) * smoothstep(0.3, 1.0, s.x));
+  c *= 1 - (0.25 + 0.75 * glass) * rim * rim;
+  // Its coat catches a little violet above and green below.
+  float coat = l.light * glass * smoothstep(0.80, 0.97, s.x) * smoothstep(1.0, 0.97, s.x);
+  c = saturate(c + coat * (0.10 * float3(0.55, 0.30, 1.0) * pow(saturate(-up.y * 0.8 - up.x * 0.6), 4) + 0.05 * float3(0.30, 1.0, 0.55) * pow(saturate(up.y * 0.8 + up.x * 0.6), 4)));
+  [branch] if (reticle > 0 && s.x < 1) {
+    float2 lit = ovReticle(s.yz / s.w, 0.45 + 1.1 * reticle, max(at.pixel / s.w * 0.75, 0.0012));
+    c = saturate(c + l.second * l.light * lit.y * 0.22);
+    c = lerp(c, saturate(l.second * 1.05 + 0.10 * lit.x) * l.light, lit.x * 0.96);
   }
-  float blurRim = 0.004 + 0.22 * soft * soft;
-  float around = smoothstep(1 - blurRim, 1 + blurRim * 0.35, s.x);
+  // The tube: dark inside, a lit bevel where it turns outward, then away from the light.
+  float blur = 0.006 + 0.075 * soft, tube = (s.x - 1) / (ovTube - 1);
+  float face = smoothstep(0.10 - blur * 2, 0.30 + blur * 2, tube) * smoothstep(1.05 + blur * 2, 0.55 - blur, tube);
+  float edge = exp(-pow((tube - 0.36) / (0.09 + blur * 1.6), 2));
+  float above = 0.5 - 0.5 * dot(up, float2(0.42, 0.91));
+  float3 metal = l.first * (0.35 + 1.9 * face * above) + edge * (0.02 + 0.55 * above * above * above) * lerp(0.6, l.first * 6, 0.6) * around;
+  float covers = smoothstep(1 - blur * 0.35, 1 + blur * 0.35 + at.pixel / s.w, s.x);
+  // Past it the scene, or as much of it as is wanted.
+  float past = smoothstep(ovTube - blur * 0.9, ovTube + blur * 0.9 + at.pixel / s.w, s.x);
+  float shade = 0.72 + 0.28 * smoothstep(ovTube, ovTube + 0.55, s.x);
+  float3 far = lerp(l.first * 0.35 * l.light, below * shade, around);
+  float3 outside = lerp(saturate(metal) * l.light, far, past);
   c = lerp(below, c, l.amount);
-  return ovLaid(c, l.first * l.light, around * l.amount, l.blend);
+  return ovLaid(c, outside, covers * l.amount, l.blend);
 }
 
 // --- All layers ---------------------------------------------------------------------------------
 
 // The picture where it has been moved: red and blue apart by split, colour drawn out to the right by smear (to
 // the left below 0, for a mirrored layer), the whole softened along its lines; all as shares of the width.
-float3 ovPicked(float2 uv, float split, float smear, float soft) {
+float3 ovPicked(float2 uv, float split, float smear, float soft, float wide, float2 whole) {
   static const float3 weigh = float3(0.30, 0.59, 0.11);
   float3 c = beneath(saturate(uv));
   [branch] if (split != 0) c = float3(beneath(saturate(uv + float2(split, 0))).r, c.g, beneath(saturate(uv - float2(split, 0))).b);
@@ -857,6 +889,18 @@ float3 ovPicked(float2 uv, float split, float smear, float soft) {
     }
     c = saturate(blurred + 0.35 * (blurred - left) + colour / sum);
   }
+  // Far out of focus: a disc of points, turned from one pixel to the next.
+  [branch] if (wide > 0) {
+    float4 r = ovChance((int)(uv.x * 7919), (int)(uv.y * 6841), 0x51u);
+    float3 sum = c * c;
+    [loop] for (int i = 1; i < 48; ++i) {
+      float2 way;
+      sincos(i * 2.3999632 + r.x * 6.2831853, way.y, way.x);
+      float3 p = beneath(saturate(uv + way * wide * sqrt(i / 48.0) / whole));
+      sum += p * p;
+    }
+    c = sqrt(sum / 48.0);
+  }
   return c;
 }
 
@@ -865,7 +909,7 @@ float3 overlaid(float2 uv, float aspect, float2 pixel) {
   // From the highest layer down: tape, glitch and scope move what lies under them.
   float2 seen[4] = {uv, uv, uv, uv};
   float2 where = uv;
-  float split = 0, smear = 0, soft = 0;
+  float split = 0, smear = 0, soft = 0, wide = 0;
   [loop] for (i = count - 1; i >= 0; --i) {
     seen[i] = where;
     int kind = (int)(overlayLayer[i * 8].x + 0.5);
@@ -885,14 +929,20 @@ float3 overlaid(float2 uv, float aspect, float2 pixel) {
         if (l.amount < 1) to = lerp(at.uv, to, l.amount);
       } else {
         float4 s = ovScopeAt(at, l);
-        float glass = l.b.z * 0.01, far = min(s.x, 1);
-        to += s.yz * ((1 + 0.22 * glass * far * far * far) / max(l.b.w, 1) - 1) / (2 * at.halfSize);
+        float glass = l.b.z * 0.01;
+        // Only the glass makes larger and bends; what is seen past the tube lies as it is.
+        [branch] if (s.x < (1 + ovTube) * 0.5) {
+          float far = min(s.x, 1);
+          to += s.yz * ((1 + 0.22 * glass * far * far * far) / max(l.b.w, 1) - 1) / (2 * at.halfSize);
+        } else if (l.b.x > 0) {
+          wide = max(wide, ovScopeBlur(l));
+        }
       }
       to = lerp(at.uv, to, kind == 4 ? 1 : l.amount);
       where = ovMirrored(to, l.mirror);
     }
   }
-  float3 c = ovPicked(where, split, smear, soft);
+  float3 c = ovPicked(where, split, smear, soft, wide, float2(aspect, 1) / min(aspect, 1));
   float3 plain = c;
   [loop] for (i = 0; i < count; ++i) {
     OvLayer l = ovLayer(i);
