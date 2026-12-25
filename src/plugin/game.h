@@ -116,6 +116,12 @@ bool Origin(const Entity& entity, float position[3]);
 // in radians a second about the game's axes (the third is its heading's).
 void SetVelocity(const Entity& entity, const float velocity[3]);
 void SetSpin(const Entity& entity, const float spin[3]);
+// How it goes now, as SetVelocity takes it.
+bool Velocity(const Entity& entity, float velocity[3]);
+// How it turns now, about axes that need not be SetSpin's (the entity's own, or the world's). SpinAsRead has it turn as Spin
+// said it did: what Spin says of a turn about each of the world's axes is asked first, which nothing sees within a tick.
+bool Spin(const Entity& entity, float spin[3]);
+void SpinAsRead(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
 // Whether anything can run into it (SET_ENTITY_COLLISION).
 void Collides(const Entity& entity, bool solid);

@@ -1,0 +1,81 @@
+#pragma once
+
+// A wreck's own motion while the world stands (plugin/vehicles.cpp).
+//
+// Nothing holds a wreck: the game's physics have it. In a video made by exact steps, and under a film that is paused, the
+// game goes on with frames of a millionth of a second, and what its physics set right in one of those (a wreck pressed
+// into the road, the blast's push) comes out as a speed of hundreds of metres a second: the next real step threw the
+// wreck off. So what counts is how it moved after the last frame in which the world went on. It has that again, before the
+// next one, whenever a standing frame made something else of it.
+
+#include <algorithm>
+#include <cmath>
+
+namespace gta6d {
+
+struct Motion {
+  float velocity[3] = {};   // metres a second
+  float spin[3] = {};       // radians a second
+};
+
+class WreckMotion {
+ public:
+  // `had`: how it moved as it was blown up. Without it, it starts from rest.
+  void Begin(const Motion& had = {}) {
+    *this = WreckMotion();
+    if (IsOne(had)) kept_ = had;
+  }
+  // Once a tick, after the game's physics have made a frame that moved the world by `ran` seconds, the last one there was:
+  // how it moves `now`. True when it is to be given kept() again.
+  bool Tick(double ran, const Motion& now) {
+    if (ran >= kWentOn) {
+      // A step that comes after standing frames may still carry something of what they made of it.
+      kept_ = stood_ ? Within(now, kept_) : IsOne(now) ? now : kept_;
+      stood_ = false;
+      return !Same(now, kept_);
+    }
+    stood_ = true;
+    if (Same(now, kept_)) return false;
+    ++put_;
+    worst_ = std::max(worst_, Length(now.velocity));
+    return true;
+  }
+  const Motion& kept() const { return kept_; }
+  int put() const { return put_; }         // how often a standing frame had changed it
+  float worst() const { return worst_; }   // the fastest one of those had it, metres a second
+
+  static constexpr double kWentOn = 1e-5;     // seconds: a standing world's frame is a millionth, and a shorter step is none
+  static constexpr float kMostFaster = 30.0f;   // metres a second, in one step: no blast makes more of it
+  static constexpr float kMostSpin = 15.0f;     // the same of its spin
+
+ private:
+  static float Length(const float v[3]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+  static bool IsOne(const Motion& motion) { return std::isfinite(Length(motion.velocity)) && std::isfinite(Length(motion.spin)); }
+  static void Limit(float v[3], float most) {
+    const float length = Length(v);
+    if (length <= most) return;
+    for (int i = 0; i < 3; ++i) v[i] *= most / length;
+  }
+  static Motion Within(Motion now, const Motion& before) {
+    if (!IsOne(now)) return before;
+    Limit(now.velocity, Length(before.velocity) + kMostFaster);
+    Limit(now.spin, Length(before.spin) + kMostSpin);
+    return now;
+  }
+  // What the game does to it in a standing frame that is of no account: a wreck that rests is left to rest.
+  static bool Same(const Motion& a, const Motion& b) {
+    float velocity[3], spin[3];
+    for (int i = 0; i < 3; ++i) {
+      velocity[i] = a.velocity[i] - b.velocity[i];
+      spin[i] = a.spin[i] - b.spin[i];
+    }
+    return Length(velocity) < 0.02f && Length(spin) < 0.02f;   // no number at all is not the same either
+  }
+
+  Motion kept_;
+  bool stood_ = false;   // the world has stood since its last step
+  int put_ = 0;
+  float worst_ = 0;
+};
+
+}  // namespace gta6d

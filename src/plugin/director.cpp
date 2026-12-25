@@ -1982,6 +1982,12 @@ void KeepWrecks() {
       ++it;
       continue;
     }
+    if (want && plays && g_step.on && !g_step.coming) {
+      // In a video made by exact steps it goes up as the next step is told, and the blast has a whole one to throw it in:
+      // in the frames of a standing world its push is no measure of anything (core/wreck_motion.h).
+      ++it;
+      continue;
+    }
     if (want) {
       // Once it stands where the film has it: one still falling onto its mark would burn in the air.
       vehicles::Vehicle vehicle;
@@ -9357,13 +9363,14 @@ void Tick(float seconds) {
   timed("director: limbs through things", [] { KeepLimbWatch(); });
   timed("director: vehicles", [] { KeepVehicles(); });
   timed("director: shops", [] { KeepShops(); });
-  timed("director: wrecks", [] { KeepWrecks(); });
+  if (!g_step.on) timed("director: wrecks", [] { KeepWrecks(); });
   timed("director: drive ground", [] { ReadDriveGround(); });
   std::vector<DriftTrail> trails;
   timed("director: drives", [&] {
     KeepDrives();
     vehicles::DriveOnNow();
   });
+  if (g_step.on) timed("director: wrecks", [] { KeepWrecks(); });   // told its drive's speed for the step it goes up in
   timed("director: camera", [] { Apply(true, true); KeepCameraBone(); });
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });

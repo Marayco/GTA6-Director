@@ -14,6 +14,7 @@
 #include "core/parked_cars.h"
 #include "core/vehicle_fall.h"
 #include "core/vehicle_shop.h"
+#include "core/wreck_motion.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -189,6 +190,8 @@ struct Kept {
   ULONGLONG layer_next = 0;
   int layer_at = -1;
   std::vector<VehiclePart> look;
+  WreckMotion wreck;      // how it moves by the world's time, once it is blown up
+  int wreck_said = 0;
   // Its switches (core/vehicle_switches.h): the ones asked for, the ones the game was last told (none yet: told
   // false), and the frame they are next told at (-1: nothing to tell).
   VehicleSwitches want_switches;
@@ -1256,9 +1259,37 @@ void DriveOn(float) {
   }
 }
 
+bool MotionOf(const natives::Entity& entity, Motion* motion) {
+  return game::Velocity(entity, motion->velocity) && game::Spin(entity, motion->spin);
+}
+
+// In each tick, whether the film has it or not: a wreck goes on from one step of the world to the next as if none of the
+// frames between them had been (core/wreck_motion.h).
+void KeepWreckMotion(float) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const double ran = game_clock::Frame().world;   // the last frame alone: how it moves now is that one's doing
+  for (Kept& kept : g_fleet) {
+    const natives::Entity& entity = kept.vehicle.entity;
+    Motion now;
+    if (!kept.vehicle.wrecked || !kept.vehicle.there || kept.leave || kept.sunk_at >= 0 || !MotionOf(entity, &now)) continue;
+    if (!kept.wreck.Tick(ran, now)) continue;
+    game::SetVelocity(entity, kept.wreck.kept().velocity);
+    game::SpinAsRead(entity, kept.wreck.kept().spin);
+    // Told at the first time and at each that is ten times as often.
+    if (kept.wreck.put() < std::max(1, kept.wreck_said * 10)) continue;
+    kept.wreck_said = kept.wreck.put();
+    log::Pass("vehicles: the wreck of vehicle %llu got up to %.1f m/s in %d frames of a standing world, and goes on with %.1f, %.1f, %.1f",
+              static_cast<unsigned long long>(kept.vehicle.id), kept.wreck.worst(), kept.wreck.put(), kept.wreck.kept().velocity[0],
+              kept.wreck.kept().velocity[1], kept.wreck.kept().velocity[2]);
+  }
+}
+
 }  // namespace
 
-void InitDrives() { script_tick::AddFrame(&DriveOn, "vehicles on their drives"); }
+void InitDrives() {
+  script_tick::AddFrame(&DriveOn, "vehicles on their drives");
+  script_tick::AddFrame(&KeepWreckMotion, "wrecks go on by the world's time");
+}
 void DriveOnNow() { DriveOn(0); }
 
 void Init() {
@@ -1663,6 +1694,10 @@ bool Wreck(uint64_t id, bool seen) {
     if (kept.vehicle.wrecked) return true;
     kept.vehicle.wrecked = true;
     const natives::Entity entity = kept.vehicle.entity;
+    Motion had;
+    if (!script_tick::OnThread() || !MotionOf(entity, &had)) had = {};
+    kept.wreck.Begin(had);
+    kept.wreck_said = 0;
     const auto explode = [entity, seen] {
       if (!game::Exists(entity)) return;
       // The director's vehicles are made invincible, which nothing blows up.

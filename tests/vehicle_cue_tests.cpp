@@ -1,4 +1,5 @@
 #include "core/vehicle_cue.h"
+#include "core/wreck_motion.h"
 
 #include <cmath>
 #include <string>
@@ -78,9 +79,57 @@ void ExplosionAge() {
   CHECK(ExplosionAgeSeconds(cues, 150.0, 30) == 1.0);
 }
 
+Motion Going(float x, float y, float z, float turning = 0) {
+  Motion motion;
+  motion.velocity[0] = x;
+  motion.velocity[1] = y;
+  motion.velocity[2] = z;
+  motion.spin[2] = turning;
+  return motion;
+}
+
+// Between two steps of a video a wreck is thrown at hundreds of metres a second by frames of a millionth of a second: it
+// goes on as the last step left it. Fails if one of those speeds is taken for its own, or a step's is not.
+void AWreckGoesOnByTheWorldsTime() {
+  constexpr double kStands = 1e-6, kStep = 1.0 / 24;
+  WreckMotion wreck;
+  wreck.Begin(Going(12, 0, 0));
+  CHECK(!wreck.Tick(kStands, Going(12, 0, 0)));             // nothing came of it: not touched
+  CHECK(wreck.Tick(kStands, Going(12, 410, 3, 90)));        // the blast's push in a frame of no length
+  CHECK(wreck.kept().velocity[0] == 12 && wreck.kept().velocity[1] == 0 && wreck.kept().spin[2] == 0);
+  CHECK(wreck.put() == 1 && wreck.worst() > 409);
+  CHECK(!wreck.Tick(kStep, Going(9, 2.5f, 0, 1.5f)));       // a real step's own: kept, and not given back to it
+  CHECK(wreck.kept().velocity[1] == 2.5f && wreck.kept().spin[2] == 1.5f);
+  CHECK(wreck.Tick(kStands, Going(9, 0, 0, 1.5f)));         // one that takes its speed away counts as little
+  CHECK(wreck.Tick(kStands, Going(9, 2.5f, 0, 40)));        // nor does its turning
+  CHECK(!wreck.Tick(kStands, Going(9, 2.51f, 0, 1.5f)));
+
+  // The short steps of a video's motion blur are steps too.
+  CHECK(!wreck.Tick(1.0 / (240 * 64), Going(3, 1, 0)));
+  CHECK(wreck.kept().velocity[0] == 3);
+
+  // The step after them that throws it off all the same is held to what a blast can do.
+  CHECK(!wreck.Tick(kStands, Going(3, 1, 0)));
+  CHECK(wreck.Tick(kStep, Going(0, 600, 0)));
+  CHECK(wreck.kept().velocity[1] > 33 && wreck.kept().velocity[1] < 33.5f);
+
+  // Played, with one step after the other, nothing is asked of it: a jet goes up at 300 m/s, and falls on as it does.
+  wreck.Begin(Going(300, 0, 0));
+  CHECK(!wreck.Tick(kStep, Going(300, 40, 0, 30)) && !wreck.Tick(kStep, Going(200, 90, 0, 60)));
+  CHECK(wreck.kept().velocity[0] == 200 && wreck.kept().spin[2] == 60);
+  CHECK(wreck.Tick(kStep, Going(0, NAN, 0)));               // but nothing that is no number is kept
+  CHECK(wreck.kept().velocity[0] == 200);
+  CHECK(!wreck.Tick(kStep, Going(150, 90, 0)));
+
+  wreck.Begin();
+  CHECK(!wreck.Tick(kStands, Going(0, 0.01f, 0)));          // at rest it is left at rest
+  CHECK(wreck.put() == 0 && wreck.worst() == 0);
+}
+
 }  // namespace
 
 int main() {
+  AWreckGoesOnByTheWorldsTime();
   CuesAreSettled();
   NamesRoundTrip();
   AWreckFromTheCuesFrameOn();

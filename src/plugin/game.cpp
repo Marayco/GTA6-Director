@@ -83,6 +83,8 @@ constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;      // (entity, 
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, turn, order, bool)
 constexpr uint64_t kSetEntityVelocity = 0x91692E90E3664484ull;      // (entity, velocity)
 constexpr uint64_t kSetEntityAngularVelocity = 0x6C024422F1CAC1EAull;   // (entity, spin)
+constexpr uint64_t kGetEntitySpeedVector = 0x95BE623A0D24F67Eull;        // (entity, along its own axes): metres a second
+constexpr uint64_t kGetEntityRotationVelocity = 0x9749C5EA51F1FB46ull;   // (entity): radians a second
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
 constexpr uint64_t kSetEntityCollision = 0xF6BAC47309907DF6ull;
 constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
@@ -436,6 +438,39 @@ void SetSpin(const Entity& entity, const float spin[3]) {
   v.y = spin[1];
   v.z = spin[2];
   Call(id::kSetEntityAngularVelocity, Args().E(entity).V(v));
+}
+
+bool Velocity(const Entity& entity, float velocity[3]) {
+  if (!entity.valid()) return false;
+  const natives::Result result = Call(id::kGetEntitySpeedVector, Args().E(entity).B(false));
+  if (!result.ok || !Finite(result.Vector())) return false;
+  FromGame(result.Vector(), velocity);
+  return true;
+}
+
+bool Spin(const Entity& entity, float spin[3]) {
+  if (!entity.valid()) return false;
+  const natives::Result result = Call(id::kGetEntityRotationVelocity, Args().E(entity));
+  if (!result.ok || !Finite(result.Vector())) return false;
+  const Vec3 v = result.Vector();
+  spin[0] = v.x;
+  spin[1] = v.y;
+  spin[2] = v.z;
+  return true;
+}
+
+void SpinAsRead(const Entity& entity, const float spin[3]) {
+  float told[3] = {}, now[3] = {};
+  for (int i = 0; i < 3; ++i) {
+    float one[3] = {};
+    one[i] = 1;
+    SetSpin(entity, one);
+    if (!Spin(entity, now)) break;
+    told[i] = now[0] * spin[0] + now[1] * spin[1] + now[2] * spin[2];
+  }
+  SetSpin(entity, told);
+  const bool there = Spin(entity, now) && std::fabs(now[0] - spin[0]) + std::fabs(now[1] - spin[1]) + std::fabs(now[2] - spin[2]) < 0.1f;
+  if (!there) SetSpin(entity, spin);
 }
 
 void Show(const Entity& entity, bool visible) {
