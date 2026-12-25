@@ -53,6 +53,7 @@
 #include "core/face_track.h"
 #include "core/film.h"
 #include "core/film_carry.h"
+#include "core/file_names.h"
 #include "core/film_io.h"
 #include "core/game_walk.h"
 #include "core/floor_guess.h"
@@ -2284,12 +2285,15 @@ std::string PeopleNotMade();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
 bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
+void FilmFilesMoved(const std::vector<FilmChange>& changes);
 bool QueueDoNow(ui::QueueAct act, int id, std::string* error);
 bool QueueOneVideoNow(bool on, const std::string& name);
 bool QueueCrossfadeNow(int id, double seconds);
 std::shared_ptr<const ui::QueueNow> QueueShown();
 void KeepPreview(const std::string& path, const std::string& before);
 ui::PreviewNow PreviewShown(const std::string& film, double since);
+ui::SmallPicture SmallPictureShown(const std::string& film);
+bool InTheBackground(std::function<void()> work);
 std::atomic<bool> g_queue_stop{false};     // the person ended the render queue's run
 std::atomic<bool> g_queue_runs{false};     // it makes its scenes: the film open is its own
 ui::FilmLightNow FilmLightOf(int item_id);
@@ -3783,6 +3787,9 @@ class GtaHost : public ui::Host {
     film_movement::Saved(path, g_doc->film());
   }
   ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
+  ui::SmallPicture FilmPicture(const std::string& film) override { return SmallPictureShown(film); }
+  bool InBackground(std::function<void()> work) override { return InTheBackground(std::move(work)); }
+  void FilmsMoved(const std::vector<FilmChange>& changes) override { FilmFilesMoved(changes); }
   std::vector<ui::DropdownOption> Weathers() const override {
     std::vector<ui::DropdownOption> weathers;
     for (int i = 0; i < kWeatherKindCount; ++i) weathers.push_back({i, kWeatherKinds[i].label, ""});
@@ -10903,6 +10910,7 @@ ScenePreviews g_previews;            // those on disk
 std::mutex g_reel_mutex;
 PreviewReel g_reel;                      // the open film's, as it was last seen playing
 ImTextureID g_preview_texture = nullptr; // where the overlay shows the one the pointer is at
+ImTextureID g_stills_texture = nullptr;  // and the small pictures of a list
 ScenePreview g_video_preview;            // of the video made last; guarded by g_video_mutex
 std::string g_saved_unseen;              // a film saved before it ever played: one picture of it is wanted; by g_reel_mutex
 uint64_t g_saved_unseen_serial = 0;      // the open film it is of
@@ -11031,6 +11039,20 @@ ui::PreviewNow PreviewShown(const std::string& film, double since) {
   now.seconds = preview->seconds;
   return now;
 }
+
+ui::SmallPicture SmallPictureShown(const std::string& film) {
+  int place = 0;
+  if (g_previews.Still(film, &place) != ScenePreviews::State::Ready) return {};
+  uint64_t id = 0;
+  const Bc1Frame sheet = g_previews.StillSheet(&id);
+  overlay::SetStillSheet(sheet, kStillSheetWidth, kStillSheetHeight, id);
+  ui::SmallPicture picture;
+  picture.texture = g_stills_texture;
+  StillUv(place, &picture.uv0.x, &picture.uv1.x);
+  return picture;
+}
+
+bool InTheBackground(std::function<void()> work) { return g_previews.Work(std::move(work)); }
 
 // File > Export video (core/export_settings.h): the film from its first frame to its last, a frame
 // at a time. The camera is put where its path has it at each frame, the game draws that, and the
@@ -12428,6 +12450,7 @@ void EditorFrame(void* context) {
   input.portraits = args.portraits;
   input.vehicle_previews = args.vehicle_previews;
   g_preview_texture = args.ram_preview;
+  g_stills_texture = args.stills;
   if (std::isfinite(args.picture_aspect) && args.picture_aspect > 0.1f) g_picture_aspect = args.picture_aspect;
   input.connected = true;
   input.recording = args.recording;
@@ -12609,7 +12632,7 @@ std::string OtherKeptPath() {
 
 // The film as text, with the name of its file among the films. With g_mutex held.
 std::string RecoveryText(const Document& doc) {
-  const std::string name = std::filesystem::u8path(doc.file_path()).filename().u8string();
+  const std::string name = RecoveryName(doc.file_path(), ui::FilmsFolders());
   return FilmToText(doc.film(), &name);
 }
 
@@ -12623,7 +12646,8 @@ std::string DayOf(int64_t seconds) {
 }
 
 // A film that is not opened, put among the person's films by its text as it is, so that what a newer director wrote
-// in it stays. Its name there; empty, with the reason, when it could not be written.
+// in it stays: beside the others of its project, while that is there. Its name there; empty, with the reason, when it could not
+// be written.
 std::string PutAmongFilms(std::string_view film_text, int64_t written, std::string* error) {
   const std::string folder = ui::FilmsFolder();
   if (folder.empty()) {
@@ -12631,12 +12655,13 @@ std::string PutAmongFilms(std::string_view film_text, int64_t written, std::stri
     return {};
   }
   const std::string day = DayOf(written), text(film_text);
+  const std::string project = RecoveryProject(ListFilms({folder}), ReadRecoveryFile(film_text));
   for (int nth = 1; nth < 1000; ++nth) {
     const std::string name = RecoveredFilmName(day, nth);
-    const std::string path = folder + "\\" + name + ui::kFilmExtension;
-    if (!ui::FileExists(path)) return ui::WriteText(path, text, error) ? name : std::string();
+    const std::string path = FilmPath(folder, project, name);
+    if (!ui::FileExists(path)) return ui::WriteText(path, text, error) ? SceneName(project, name) : std::string();
     std::string there, ignored;
-    if (ui::ReadText(path, &there, &ignored) && there == text) return name;   // put there before: the file it is from could not go
+    if (ui::ReadText(path, &there, &ignored) && there == text) return SceneName(project, name);   // put there before: the file it is from could not go
   }
   *error = "there are too many recovered films of that day";
   return {};
@@ -12645,31 +12670,28 @@ std::string PutAmongFilms(std::string_view film_text, int64_t written, std::stri
 // The film's own file when it says the same: its name there. Empty for none.
 std::string SavedAs(const Film& film, const std::string& file) {
   if (file.empty()) return {};
-  for (const auto& saved : ui::SavedFilms()) {
-    if (saved.name + ui::kFilmExtension != file) continue;
-    std::string text, error;
-    Film other;
-    if (ui::ReadText(saved.path, &text, &error) && FilmFromText(text, &other, &error) && FilmToText(other) == FilmToText(film)) return saved.name;
-  }
-  return {};
+  const FilmList list = ListFilms(ui::FilmsFolders());
+  std::string text, error;
+  Film other;
+  const SavedFilm* saved = FindRecovered(list, file);
+  const bool same = saved && ui::ReadText(saved->path, &text, &error) && FilmFromText(text, &other, &error) && FilmToText(other) == FilmToText(film);
+  return same ? SceneName(saved->project, saved->name) : std::string();
 }
 
-// The film back as it was. Its file among the films is found again by its name only (never a path read
+// The film back as it was. Its file among the films is found again by its name and its project only (never a path read
 // from the kept text), and is the film's file when the film is still that film. With g_mutex held.
 void RestoreDocument(Film film, const std::string& name) {
   *g_doc = Document(std::move(film));
   g_doc->MarkRecovered();
   if (name.empty()) return;
-  for (const auto& saved : ui::SavedFilms()) {
-    if (saved.name + ui::kFilmExtension != name) continue;
-    std::string original, error;
-    Film previous;
-    if (!ui::ReadText(saved.path, &original, &error) || !FilmFromText(original, &previous, &error)) return;
-    if (previous.title != g_doc->film().title && saved.name != g_doc->film().title) return;
-    g_doc->SetFilePath(saved.path);
-    if (FilmToText(previous) == FilmToText(g_doc->film())) g_doc->MarkSaved();
-    return;
-  }
+  const FilmList list = ListFilms(ui::FilmsFolders());
+  const SavedFilm* saved = FindRecovered(list, name);
+  std::string original, error;
+  Film previous;
+  if (!saved || !ui::ReadText(saved->path, &original, &error) || !FilmFromText(original, &previous, &error)) return;
+  if (previous.title != g_doc->film().title && saved->name != g_doc->film().title) return;
+  g_doc->SetFilePath(saved->path);
+  if (FilmToText(previous) == FilmToText(g_doc->film())) g_doc->MarkSaved();
 }
 
 // A film that does not become the one in hand, among the person's films, and they are told. With g_mutex held.
@@ -13001,7 +13023,7 @@ void KeepFilm() {
   g_kept_busy.store(true);
   char none[kWhyRoom] = "";
   const bool runs = RunWork([&] {
-  g_kept_thread = std::thread([path, film = g_doc->film(), name = std::filesystem::u8path(g_doc->file_path()).filename().u8string()]() {
+  g_kept_thread = std::thread([path, film = g_doc->film(), name = RecoveryName(g_doc->file_path(), ui::FilmsFolders())]() {
     const double from = SteadySeconds();
     std::string error;
     bool ok = false;
@@ -13223,6 +13245,33 @@ struct PutAside {
   FreePose camera;
 };
 PutAside g_aside;
+
+// Films' files were moved, renamed or deleted: what was kept by their names follows them. With g_mutex held.
+void FilmFilesMoved(const std::vector<FilmChange>& changes) {
+  bool queued = false;
+  for (const FilmChange& change : changes) {
+    g_previews.Forget(change.from);
+    g_previews.Forget(change.to);
+    if (g_aside.doc) FollowFilm(g_aside.doc.get(), change);
+    {
+      std::lock_guard<std::mutex> lock(g_reel_mutex);
+      if (!g_saved_unseen.empty() && SamePath(g_saved_unseen, change.from)) g_saved_unseen = change.to;
+    }
+    if (change.to.empty()) continue;   // its scenes in the queue are made of the film as it was added
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    ReadQueueLocked();
+    queued |= g_queue.FilmMoved(change.from, change.to);
+  }
+  if (!queued) return;
+  {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    QueueChangedLocked(false);
+  }
+  g_previews.Work([] {   // its list on disk, away from the frame
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    QueueChangedLocked();
+  });
+}
 
 // The film's actors the game made no person for: a video is made without them. In words; empty for none. With g_mutex held.
 std::string PeopleNotMade() {
@@ -14062,9 +14111,18 @@ bool QueueOpenFilm(const ExportSettings& settings, std::string* said) {
   return QueueOpenFilmLocked(own, said);
 }
 bool QueueFilms(const std::vector<std::string>& names, const ExportSettings& settings, std::string* said) {
+  const FilmList list = ListFilms(ui::FilmsFolders());
   std::vector<std::string> paths;
-  for (const std::string& name : names) paths.push_back(ui::FilmsFolder() + "\\" + name + ui::kFilmExtension);
-  return QueueFilmFiles(paths, settings, said);
+  std::string missing, error;
+  for (const std::string& name : names) {
+    SavedFilm film;
+    if (FindFilm(list, name, &film, &error)) paths.push_back(film.path);
+    else missing += " " + name + " was not: " + error + ".";
+  }
+  const bool added = !paths.empty() && QueueFilmFiles(paths, settings, said);
+  if (paths.empty()) *said = "No film was added to the render queue.";
+  *said += missing;
+  return added;
 }
 bool QueueDo(ui::QueueAct act, int id, std::string* error) {
   if (act != ui::QueueAct::Run) return QueueDoNow(act, id, error);
@@ -15520,22 +15578,68 @@ bool Unkey(int frame, std::string* error) {
 uint64_t g_copied_serial = 0, g_copied_revision = 0;
 
 bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error) {
-  FilmLock lock(g_mutex);
-  Ensure();
   const auto folder = ui::FilmsFolder();
   if (folder.empty()) { *error = "No Films folder"; return false; }
-  *path = folder + "\\" + name + ".gta6film";
+  const SavedFilm place = PlaceOf(folder + "\\" + name + ui::kFilmExtension, {folder});
+  std::string project;
+  if (place.folder < 0 || place.name.empty() || SafeFileName(place.name) != place.name) {
+    *error = "Use a name Windows takes for a file, or <project>/<name>";
+    return false;
+  }
+  if (!place.project.empty() && (!ProjectName(place.project, &project, error) || project != place.project)) {
+    *error = "Use a project's name Windows takes for a folder";
+    return false;
+  }
+  FilmLock lock(g_mutex);
+  Ensure();
+  *path = FilmPath(folder, project, place.name);
   if (ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
+  if (!project.empty() && !FolderExists(folder + "\\" + project) && !MakeProject({folder}, project, error)) return false;
   Film film = g_doc->film();
-  film.title = name;
+  film.title = place.name;
   // The copy's LUT lies beside it, as a saved film's does.
   if (const std::string lut = ui::FindLut(g_doc->file_path(), film.look.lut); !lut.empty() && !ui::PutLut(lut, *path, &film.look.lut, error)) return false;
-  if (!ui::WriteText(*path, FilmToText(film), error)) return false;
+  if (!ui::WriteText(*path, FilmToText(film), error, false)) return false;
   film_movement::Saved(*path, film);
   KeepPreview(*path, g_doc->file_path());
   g_copied_serial = g_doc->serial();
   g_copied_revision = g_doc->revision();
   return true;
+}
+
+FilmList SavedScenes(std::string* open) {
+  {
+    FilmLock lock(g_mutex);
+    if (g_doc) *open = g_doc->file_path();
+  }
+  return ListFilms(ui::FilmsFolders());
+}
+
+bool MoveScene(const std::string& name, const std::string& project, std::string* said) {
+  std::string error, folder;
+  SavedFilm film;
+  ScenesAt at;
+  at.folders = ui::FilmsFolders();
+  if (!FindFilm(ListFilms(at.folders), name, &film, said) || (!project.empty() && !ProjectName(project, &folder, said))) return false;
+  static const auto own = std::make_shared<FilmFiles>();   // until the editor was drawn once
+  std::shared_ptr<FilmFiles> files = own;
+  {
+    FilmLock lock(g_mutex);
+    Ensure();
+    if (g_ui) files = g_ui->film_files();
+    at.open_film = g_doc->file_path();
+    at.open_lut = g_doc->film().look.lut;
+  }
+  const ScenesDone done = MoveScenes(files.get(), at, {film.path}, folder);
+  *said = done.said;
+  FilmLock lock(g_mutex);
+  std::unique_lock<std::mutex> hold;
+  const std::vector<FilmChange> changes = files->Take(&hold);
+  for (const FilmChange& change : changes) FollowFilm(g_doc.get(), change);
+  FilmFilesMoved(changes);
+  hold.unlock();
+  if (g_ui) g_ui->FilesMoved();
+  return done.well;
 }
 
 bool SetBokeh(float radius, float highlights, float blades, std::string* error) {
@@ -15579,18 +15683,18 @@ bool SetLength(int frames, std::string* error) {
 }
 
 bool OpenScene(const std::string& name, std::string* error) {
+  SavedFilm film;
+  if (!FindFilm(ListFilms(ui::FilmsFolders()), name, &film, error)) return false;
   FilmLock lock(g_mutex);
   Ensure();
   if (!g_ui) { *error = "the editor has not been drawn yet"; return false; }
   if (g_queue_runs.load()) { *error = "the render queue is at work"; return false; }
   if (g_exporting.load() || g_still_running.load()) { *error = "a still or a video is being made"; return false; }
   if (g_taking) { *error = "a take is being recorded"; return false; }   // it goes into the film that is open when it ends
-  const std::string path = ui::FilmsFolder() + "\\" + name + ".gta6film";
-  if (!ui::FileExists(path)) { *error = "no film of that name"; return false; }
   // Never over work that is not saved: `film copy <name>` keeps it, `film clear` lets it go.
   const bool copied = g_doc->serial() == g_copied_serial && g_doc->revision() == g_copied_revision;
   if (g_doc->dirty() && !copied) { *error = "the open film has changes that are not saved: film copy <name> or film clear first"; return false; }
-  if (g_ui->OpenFilmFile(path)) return true;
+  if (g_ui->OpenFilmFile(film.path)) return true;
   *error = "the film could not be read";
   return false;
 }

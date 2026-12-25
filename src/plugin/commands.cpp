@@ -2,6 +2,7 @@
 
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -2230,6 +2231,28 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
   return true;
 }
 
+// `film list`: the saved scenes, the one saved last first, each by the name the other commands take, and the projects.
+std::string SavedScenesReply(const std::string& project) {
+  std::string open, scenes = "[", projects = "[";
+  const FilmList list = director::SavedScenes(&open);
+  for (const std::string& name : list.projects) projects += (projects.size() > 1 ? ",\"" : "\"") + protocol::Escape(name) + "\"";
+  if (project != kAllProjects && std::none_of(list.projects.begin(), list.projects.end(), [&](const std::string& name) { return SameName(name, project); })) {
+    return protocol::Error("there is no project " + project);
+  }
+  for (const SavedFilm& film : list.films) {
+    if (project != kAllProjects && !SameName(film.project, project)) continue;
+    if (scenes.size() > 1) scenes += ",";
+    scenes += Reply()
+                  .Str("name", SceneName(film.project, film.name))
+                  .Str("project", film.project)
+                  .U64("saved", static_cast<uint64_t>(std::max<int64_t>(0, film.modified)))
+                  .Bool("open", SamePath(film.path, open))
+                  .Str("path", film.path)
+                  .Done();
+  }
+  return Reply().Bool("ok", true).Raw("projects", projects + "]").Raw("scenes", scenes + "]").Done();
+}
+
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
 // look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
 // remove <item> | scene <item> <words...>|off | scenes: the film, as the editor and the director's
@@ -2246,10 +2269,12 @@ bool PlaceInFront(float place[3], float* degrees, std::string* error) {
 // without a place; `light <item> ...` keys it on or off at the playhead, moves it, and says what it is like.
 // `light state` (the command of that name) lists the film's lights with their items.
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
+// `list [<project>]` has the projects and the saved films, `project <name> <project>|none` moves one, `open <name>` opens one and
+// `copy <name>` saves a copy of the open one: a film in a project is called "Military/Night watch" (core/film_projects.h FindFilm).
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
       "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
-      "length <frames> | clear | copy <new name> | open <name> | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
+      "length <frames> | clear | copy <new name> | open <name> | list [<project>] | project <name> <project>|none | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
       "pose <actor> joints|key|unkey|mirror|off [<joint>] | pose <actor> [drag] <joint> <x> <y> <z> [<x> <y> <z>] | fit <actor> [<limb>] | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
@@ -2262,9 +2287,13 @@ std::string FilmCommand(const Tokens& t) {
       "light <item> aim <turn> <tilt> | light <item> cone <degrees> | light <item> edge <0..100> | light <item> size <width> <height> | "
       "light <item> shadows on|off";
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) return FilmReply();
+  if ((t.size() == 2 || t.size() == 3) && t[1] == "list") return SavedScenesReply(t.size() == 3 ? t[2] : std::string(kAllProjects));
+  if (t.size() == 4 && t[1] == "project") {
+    std::string said;
+    if (!director::MoveScene(t[2], t[3] == "none" ? std::string() : t[3], &said)) return protocol::Error(said);
+    return Reply().Bool("ok", true).Str("said", said).Done();
+  }
   if (t.size() == 3 && (t[1] == "copy" || t[1] == "open")) {
-    if (t[2].empty() || t[2].size() > 80 || t[2].find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
-      return protocol::Error("Use a film name with letters, digits, dashes or underscores");
     std::string path, why;
     if (t[1] == "open") {
       if (!director::OpenScene(t[2], &why)) return protocol::Error(why);

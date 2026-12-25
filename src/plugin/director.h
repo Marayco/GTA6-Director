@@ -111,6 +111,7 @@ struct FrameArgs {
   ImTextureID portraits = nullptr;
   ImTextureID vehicle_previews = nullptr;
   ImTextureID ram_preview = nullptr;
+  ImTextureID stills = nullptr;             // overlay::SetStillSheet
   ScrubCaptureRequest* scrub_capture = nullptr;
   // A take recorded with the editor shown (Show director): the editor is drawn over the game the person
   // plays, listens to nothing and changes nothing until the take ends.
@@ -225,9 +226,15 @@ void Pause();
 bool Play(std::string* error);
 bool Unkey(int frame, std::string* error);
 bool SetLength(int frames, std::string* error);
+// The saved films by their names (core/film_projects.h FindFilm): "Night watch", or "Military/Night watch" for one in a project.
+// A copy of the open film under a new name. Its project is made when it is not there yet.
 bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error);
-// A film of the Films folder by its name, in place of the open one. Not over changes that are not saved.
+// One in place of the open film. Not over changes that are not saved.
 bool OpenScene(const std::string& name, std::string* error);
+// All of them, and the file of the open one.
+FilmList SavedScenes(std::string* open);
+// One to another project, which is made when it is not there yet; empty for none. `said`: what was done, or why not.
+bool MoveScene(const std::string& name, const std::string& project, std::string* said);
 bool SetBokeh(float radius, float highlights, float blades, std::string* error);
 // A new, empty film; its peds go out of the game.
 void Clear();
@@ -461,7 +468,7 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
 // file named by the clock in Documents\GTA6 Director. False, with the reason, when one is under way.
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error);
 
-// The render queue (core/render_queue.h): the open film or films of the Films folder (by name) added, the list, and what
+// The render queue (core/render_queue.h): the open film or saved films (by name, as above) added, the list, and what
 // is done with it. The stretch each is made of is its own.
 std::shared_ptr<const ui::QueueNow> Queue();
 bool QueueOpenFilm(const ExportSettings& settings, std::string* said);
