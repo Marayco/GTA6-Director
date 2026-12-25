@@ -161,13 +161,47 @@ struct Gains {
 
 constexpr float kLeastGain = 0.25f, kMostGain = 4.0f;
 
+// The cells of one channel that have no measure (below 0), as the mean of the measured ones beside them, and on from
+// there until none is left: a part's light goes on past the edge of the whole as it was up to it. 1 when nothing is known.
+void FillGains(float (*cell)[Gains::kAcross]) {
+  for (;;) {
+    float next[Gains::kDown][Gains::kAcross];
+    bool found = false, left = false;
+    for (int y = 0; y < Gains::kDown; ++y) {
+      for (int x = 0; x < Gains::kAcross; ++x) {
+        next[y][x] = cell[y][x];
+        if (cell[y][x] >= 0) continue;
+        float sum = 0;
+        int n = 0;
+        for (int j = std::max(0, y - 1); j <= std::min(Gains::kDown - 1, y + 1); ++j) {
+          for (int i = std::max(0, x - 1); i <= std::min(Gains::kAcross - 1, x + 1); ++i) {
+            if (cell[j][i] < 0) continue;
+            sum += cell[j][i];
+            ++n;
+          }
+        }
+        if (n) {
+          next[y][x] = sum / static_cast<float>(n);
+          found = true;
+        } else {
+          left = true;
+        }
+      }
+    }
+    std::copy(&next[0][0], &next[0][0] + Gains::kDown * Gains::kAcross, &cell[0][0]);
+    if (!left) return;
+    if (!found) break;
+  }
+  for (int y = 0; y < Gains::kDown; ++y) std::replace_if(cell[y], cell[y] + Gains::kAcross, [](float one) { return one < 0; }, 1.0f);
+}
+
 void MatchLight(const View& whole_view, const Picture16& whole, const View& part_view, const Picture16& part, Gains* g) {
   const Share& s = g->share;
   const double left = s.x0 - s.margin_x, top = s.y1 + s.margin_y;
   const double cell_w = ((s.x1 - s.x0) + 2.0 * s.margin_x) / Gains::kAcross;
   const double cell_h = ((s.y1 - s.y0) + 2.0 * s.margin_y) / Gains::kDown;
   constexpr int kPoints = 12;
-  float raw[Gains::kDown][Gains::kAcross][3];
+  float raw[3][Gains::kDown][Gains::kAcross];   // below 0: outside the whole, or too dark to tell
   for (int gy = 0; gy < Gains::kDown; ++gy) {
     for (int gx = 0; gx < Gains::kAcross; ++gx) {
       double from_whole[3] = {0, 0, 0}, from_part[3] = {0, 0, 0};
@@ -187,12 +221,13 @@ void MatchLight(const View& whole_view, const Picture16& whole, const View& part
         }
       }
       for (int c = 0; c < 3; ++c) {
-        raw[gy][gx][c] = from_part[c] > 1e-4 && from_whole[c] > 1e-5
+        raw[c][gy][gx] = from_part[c] > 1e-4 && from_whole[c] > 1e-5
                              ? std::clamp(static_cast<float>(from_whole[c] / from_part[c]), kLeastGain, kMostGain)
-                             : 1.0f;
+                             : -1.0f;
       }
     }
   }
+  for (auto& channel : raw) FillGains(channel);
   // Each cell with its neighbours, so that one cell's fine detail does not make a step of its own.
   for (int gy = 0; gy < Gains::kDown; ++gy) {
     for (int gx = 0; gx < Gains::kAcross; ++gx) {
@@ -203,7 +238,7 @@ void MatchLight(const View& whole_view, const Picture16& whole, const View& part
           for (int dx = -1; dx <= 1; ++dx) {
             const int y = gy + dy, x = gx + dx;
             if (y < 0 || x < 0 || y >= Gains::kDown || x >= Gains::kAcross) continue;
-            sum += raw[y][x][c];
+            sum += raw[c][y][x];
             ++n;
           }
         }

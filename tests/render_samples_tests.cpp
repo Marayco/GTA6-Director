@@ -228,6 +228,48 @@ void AStillJoinedFromParts() {
   CHECK(!JoinStillParts(pose, fov, 2, 0.1f, plan, three, three[0], &out));
 }
 
+// The light of `a` over that of `b` in the outermost `band` pixels on every side, and in all that is further in.
+void LightRatios(const Picture16& a, const Picture16& b, uint32_t band, double* edge, double* inside) {
+  double sum[2][2] = {};
+  for (uint32_t y = 0; y < a.height; ++y) {
+    for (uint32_t x = 0; x < a.width; ++x) {
+      const bool in = x >= band && y >= band && x + band < a.width && y + band < a.height;
+      for (size_t c = 0; c < 3; ++c) {
+        const size_t at = (static_cast<size_t>(y) * a.width + x) * 3 + c;
+        sum[in][0] += Linear16(a.rgb[at]);
+        sum[in][1] += Linear16(b.rgb[at]);
+      }
+    }
+  }
+  *edge = sum[0][0] / sum[0][1];
+  *inside = sum[1][0] / sum[1][1];
+}
+
+// Parts lit unlike the whole (the game exposes each view for itself) join to its light right up to the edge, where a
+// part's overlap reaches past all that the whole shows.
+void TheEdgeOfAJoinedStill() {
+  FlyPose pose;
+  pose.yaw = -0.6f;
+  const float fov = 40.0f, overlap = 0.12f;
+  const uint32_t w = 128, h = 72;
+  const Picture16 whole = Draw(pose, fov, w, h, 1.0f, 0.0f);
+  for (int parts = 2; parts <= 3; ++parts) {
+    const std::vector<StillPart> plan = PlanStillParts(pose, fov, static_cast<float>(w) / h, parts, overlap);
+    const Picture16 truth = Draw(pose, fov, w * parts, h * parts, 1.0f, 0.0f);
+    for (const float light : {0.6f, 0.9f, 1.15f, 1.5f}) {
+      std::vector<Picture16> pictures;
+      for (const StillPart& part : plan) pictures.push_back(Draw(part.pose, part.fov, w, h, light, 0.0f));
+      Picture16 joined;
+      CHECK(JoinStillParts(pose, fov, parts, overlap, plan, pictures, whole, &joined));
+      double edge = 0, inside = 0;
+      LightRatios(joined, truth, 4, &edge, &inside);
+      const bool even = std::fabs(edge - 1.0) < 0.005 && std::fabs(inside - 1.0) < 0.005;
+      CHECK(even);
+      if (!even) std::printf("  %d x %d parts of %.2f times the light: the edge %.3f, inside %.3f\n", parts, parts, light, edge, inside);
+    }
+  }
+}
+
 void TheGradeAsThePassDoesIt() {
   Picture16 p;
   p.width = 8;
@@ -417,6 +459,7 @@ int main() {
   TheMeanIsOfLight();
   PartsCoverTheWhole();
   AStillJoinedFromParts();
+  TheEdgeOfAJoinedStill();
   TheGradeAsThePassDoesIt();
   TheLutInItsPlace();
   return test::Finish("render_samples_tests");
