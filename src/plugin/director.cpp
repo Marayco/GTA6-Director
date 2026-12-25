@@ -60,6 +60,7 @@
 #include "core/left_behind.h"
 #include "core/joined_video.h"
 #include "core/json.h"
+#include "core/layer_people.h"
 #include "core/lens.h"
 #include "core/light_place.h"
 #include "core/lock_within.h"
@@ -9247,24 +9248,9 @@ void WaitForStride() {
   }
 }
 
-// Whom a still's layers cut out of the scene as it is at the playhead, by item: the chosen people and vehicles that are in
-// it to be seen (none chosen: all), and whoever rides in or stands on such a vehicle, by the scene's time as KeepSeats has
-// it: a freeze holds them in their seats. Under g_mutex.
+// Whom a still's layers cut out of the scene as it is at the playhead, by item (core/layer_people.h). Under g_mutex.
 std::set<int> CutOutNow(const LayerChoice& layers) {
-  std::set<int> out;
-  const Shot& shot = g_doc->shot();
-  const auto seen = [](const Item& item) { return item.marked && !item.hidden && InSceneNow(item); };
-  for (const Item& item : shot.items) {
-    if ((item.kind != ItemKind::Actor && item.kind != ItemKind::Vehicle) || !seen(item)) continue;
-    if (layers.who.empty() || std::find(layers.who.begin(), layers.who.end(), item.id) != layers.who.end()) out.insert(item.id);
-  }
-  const std::set<int> chosen = out;
-  for (const Item& item : shot.items) {
-    Riding riding;
-    if (item.kind != ItemKind::Actor || !seen(item)) continue;
-    if (chosen.count(item.perch) || (RidesAt(shot, item, g_doc->scene_frame(), &riding) && chosen.count(riding.vehicle))) out.insert(item.id);
-  }
-  return out;
+  return CutOutAt(g_doc->shot(), layers.who, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
 // Where those are, for the matte: each vehicle by its size, each person by the middle the game has them at and by their

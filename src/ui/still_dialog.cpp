@@ -53,7 +53,7 @@ constexpr Choice kStillLayers[] = {
                         "off, or focus on them"},
     {2, "Matte", "White where the people and vehicles are, black elsewhere. Its edges are sharp, and glass, smoke, rain and fine "
                  "hair are not in it"},
-    {3, "Clean plate", "The picture without the people and vehicles, and without their shadows. Smoke stays"},
+    {3, "Clean plate", "The picture without the people and vehicles, and without their shadows. Props, lights and smoke stay"},
 };
 static_assert(std::size(kStillLayers) == std::size(kLayers));
 constexpr Choice kDepthEnds[] = {
@@ -110,7 +110,7 @@ void DirectorUi::WhoField(std::vector<int>* who) {
   const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
-  if (hovered && !open) Tooltip("Who is on the green screen and in the matte, and gone from the clean plate. Whoever rides in a chosen vehicle goes with it", {});
+  if (hovered && !open) Tooltip("Who is on the green screen and in the matte, and gone from the clean plate. Whoever rides in a chosen vehicle goes with it. Props are part of the scene and are not cut out", {});
   if (clicked) ImGui::OpenPopup("##still-who");
   ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
   ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), px(420)));

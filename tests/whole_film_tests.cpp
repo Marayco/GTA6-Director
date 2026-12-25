@@ -1,5 +1,6 @@
 #include <cmath>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "core/day_time.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/layer_people.h"
 #include "core/light_place.h"
 #include "core/scene_props.h"
 #include "core/trim.h"
@@ -288,6 +290,21 @@ void TestUndoAcrossEverything() {
   CHECK(PropsIn(doc.shot()) == 2);
 }
 
+// Whom a still's layers cut out of all that: people and vehicles, never a prop or a light.
+void TestCutOutOfAStill() {
+  Shot shot = Everything().shots[0];
+  const auto at = [&](double frame, const std::vector<int>& who) { return CutOutAt(shot, who, frame, kFps, GaitTable{}); };
+  CHECK(at(30, {}) == (std::set<int>{kWalker, kCar, kDriver, kPasser}));
+  CHECK(at(200, {}) == (std::set<int>{kWalker, kCar, kDriver}));   // the passer-by's take is over
+  // The car takes its driver with it while he sits in it, whether he moves as recorded there or not.
+  CHECK(at(200, {kCar}) == (std::set<int>{kCar, kDriver}));
+  CHECK(at(10, {kCar}) == std::set<int>{kCar} && at(550, {kCar}) == std::set<int>{kCar});
+  CHECK(at(200, {kDriver}) == std::set<int>{kDriver});
+  CHECK(at(200, {kTable, kPoints}).empty());
+  for (Item& item : shot.items) item.hidden = item.hidden || item.id == kWalker;
+  CHECK(at(200, {}) == (std::set<int>{kCar, kDriver}));
+}
+
 // A film of version 0.1.0: read, and written with nothing of the later fields in it.
 void TestAFilmFromBefore() {
   Film film = Everything();
@@ -328,6 +345,7 @@ int main() {
   TestSavedOpenedAndSavedAgain();
   TestTrimmed();
   TestUndoAcrossEverything();
+  TestCutOutOfAStill();
   TestAFilmFromBefore();
   return test::Finish("whole_film_tests");
 }

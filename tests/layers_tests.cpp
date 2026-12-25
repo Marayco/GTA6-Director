@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -551,6 +552,11 @@ void TheGreenScreen() {
   grade.vignette = true;
   grade.grain = true;
   grade.grain_amount = 8;
+  CubeLut lut;   // a film's LUT, which would make red of it
+  lut.size = 2;
+  for (int i = 0; i < 8; ++i) lut.table.insert(lut.table.end(), {1.0f, 0.2f, i / 7.0f});
+  grade.lut = std::make_shared<const CubeLut>(lut);
+  CHECK(LutShows(grade) == 1.0f);
   GradePicture(grade, 0, &alone);
   CHECK(LayOnGreen(matte, &alone));
   int of_green = 0;
