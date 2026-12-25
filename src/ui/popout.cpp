@@ -41,6 +41,7 @@ bool DirectorUi::BeginPopOut(const char* id, const char* title, ImVec2 first_siz
   // it is open (the catalog: as big as its cards make it), and is not sized by hand.
   const bool fixed = first_size.x == smallest.x && first_size.y == smallest.y;
   ImGui::SetNextWindowSize(first, fixed ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+  bool placed = false;
   if (anchor) {
     // Each time it opens, beside what opened it, and wholly on the screen. One of a fixed size
     // goes there again when that place moves: the editor's size changed under it.
@@ -50,6 +51,7 @@ bool DirectorUi::BeginPopOut(const char* id, const char* title, ImVec2 first_siz
     const float x = std::max(0.0f, std::min(anchor->x, in_->width) - first.x);
     const float y = std::max(0.0f, std::min(anchor->y, in_->height - first.y));
     ImGui::SetNextWindowPos(ImVec2(x, y), moved ? ImGuiCond_Always : ImGuiCond_Appearing);
+    placed = moved;
   } else {
     // The first time it opens it stands over the middle of the picture, wholly on the screen
     // (2026-12-09: in a short window Settings opened with its title above the screen's top); after
@@ -59,6 +61,11 @@ bool DirectorUi::BeginPopOut(const char* id, const char* title, ImVec2 first_siz
   }
   if (!fixed) {
     ImGui::SetNextWindowSizeConstraints(smallest, ImVec2(std::max(smallest.x, in_->width), std::max(smallest.y, in_->height)));
+  }
+  // One that grows while it is open goes up as far as its lower edge would leave the screen.
+  if (const ImGuiWindow* there = fixed && !placed ? ImGui::FindWindowByName(id) : nullptr;
+      there && there->WasActive && first.y > there->SizeFull.y + 0.5f && there->Pos.y + first.y > in_->height) {
+    ImGui::SetNextWindowPos(ImVec2(there->Pos.x, std::max(0.0f, in_->height - first.y)), ImGuiCond_Always);
   }
   if (focus) ImGui::SetNextWindowFocus();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));

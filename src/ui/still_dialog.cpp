@@ -76,7 +76,7 @@ static_assert(std::size(kStillHeightNames) == std::size(kStillHeights));
 }  // namespace
 
 // Whom a layer cuts out: everyone of the film, or those ticked in a list that stays open. By item; none is everyone.
-void DirectorUi::WhoField(std::vector<int>* who) {
+void DirectorUi::WhoField(const char* window, std::vector<int>* who) {
   std::vector<const Item*> there;
   for (const Item& item : doc_->shot().items) {
     if (item.kind == ItemKind::Actor || item.kind == ItemKind::Vehicle) there.push_back(&item);
@@ -98,12 +98,13 @@ void DirectorUi::WhoField(std::vector<int>* who) {
   const ImVec2 box_min = ImGui::GetCursorScreenPos();
   const ImVec2 box_max(at.x + row_width_, box_min.y + px(28));
   ImDrawList* list = ImGui::GetWindowDrawList();
-  boxes_["still:who"] = Rect{box_min.x, box_min.y, box_max.x - box_min.x, box_max.y - box_min.y};
-  ImGui::PushID("still-who");
+  const std::string name = std::string(window) + ":who";
+  boxes_[name] = Rect{box_min.x, box_min.y, box_max.x - box_min.x, box_max.y - box_min.y};
+  ImGui::PushID(name.c_str());
   ImGui::BeginDisabled(there.empty());
   const bool clicked = ImGui::InvisibleButton("##box", ImVec2(std::max(1.0f, box_max.x - box_min.x), px(28)));
   const bool hovered = ImGui::IsItemHovered();
-  const bool open = ImGui::IsPopupOpen("##still-who");
+  const bool open = ImGui::IsPopupOpen("##who");
   Recessed(list, box_min, box_max, px(5), hovered || open ? color::kInsetHover : color::kInset);
   DrawTextFit(list, fonts_.body, ImVec2(box_min.x + px(8), box_min.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)),
               box_max.x - box_min.x - px(30), there.empty() ? color::kTextDim : color::kText, label);
@@ -111,12 +112,15 @@ void DirectorUi::WhoField(std::vector<int>* who) {
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
   if (hovered && !open) Tooltip("Who is on the green screen and in the matte, and gone from the clean plate. Whoever rides in a chosen vehicle goes with it. Props are part of the scene and are not cut out", {});
-  if (clicked) ImGui::OpenPopup("##still-who");
-  ImGui::SetNextWindowPos(ImVec2(box_min.x, box_max.y + px(4)));
-  ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), px(420)));
+  if (clicked) ImGui::OpenPopup("##who");
+  // Over the box where there is no room under it, and never longer than there is.
+  const float below = in_->height - box_max.y - px(8), over = box_min.y - px(8);
+  const bool above = below < std::min(px(420), px(12 + 24 * static_cast<float>(there.size() + 1))) && over > below;
+  ImGui::SetNextWindowPos(ImVec2(box_min.x, above ? box_min.y - px(4) : box_max.y + px(4)), ImGuiCond_Always, ImVec2(0, above ? 1.0f : 0.0f));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(box_max.x - box_min.x, 0), ImVec2(px(420), std::min(px(420), std::max(px(80), above ? over : below))));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
   ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
-  const bool shown = ImGui::BeginPopup("##still-who");
+  const bool shown = ImGui::BeginPopup("##who");
   ImGui::PopStyleVar(2);
   if (shown) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
@@ -131,7 +135,7 @@ void DirectorUi::WhoField(std::vector<int>* who) {
         else who->push_back(one->id);
       }
       const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-      boxes_["still:who:" + std::to_string(one->id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
+      boxes_[name + ":" + std::to_string(one->id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
       ImGui::PopID();
     }
     ImGui::PopItemFlag();
@@ -145,13 +149,20 @@ void DirectorUi::WhoField(std::vector<int>* who) {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
+// The distance a depth has as white.
+void DirectorUi::DepthEndField(LayerChoice* layers) {
+  const int end = ChoiceField("Depth to", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers->far_metres);
+  if (end >= 0) layers->far_metres = kDepthEnds[end].value;
+}
+
 // Those ticked are items of the film they were ticked in: the same numbers in another film are other people.
 void DirectorUi::ForgetWhoOfAnotherFilm() {
   if (still_film_ == doc_->serial()) return;
   still_film_ = doc_->serial();
-  if (settings_.still.layers.who.empty()) return;
+  if (settings_.still.layers.who.empty() && settings_.video.layers.who.empty()) return;
   Settings next = settings_;
   next.still.layers.who.clear();
+  next.video.layers.who.clear();
   ChangeSettings(next);
 }
 
@@ -261,12 +272,11 @@ void DirectorUi::DrawStillDialog() {
                                      "Depth, green screen and matte: " + still.no_depth);
       if (depth_row) {
         row();
-        const int end = ChoiceField("Depth to", kDepthEnds, static_cast<int>(std::size(kDepthEnds)), layers.far_metres);
-        if (end >= 0) layers.far_metres = kDepthEnds[end].value;
+        DepthEndField(&layers);
       }
       if (who_row) {
         row();
-        WhoField(&layers.who);
+        WhoField("still", &layers.who);
       }
       if (layer >= 0) layers.Set(kLayers[layer], !layers.Has(kLayers[layer]));
     }

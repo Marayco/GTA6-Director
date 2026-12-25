@@ -1861,15 +1861,18 @@ class LabHost : public ui::Host {
   bool QueueCrossfade(int id, double seconds) override { return queue_.queue.SetCrossfade(id, seconds); }
   ui::StillNow still_;
   ui::StillNow StillState() const override { return still_; }
-  std::string still_asked_ = "null";   // the last still's settings, and whom its layers cut out
-  void ExportStill(const std::string&, const StillSettings& settings) override {
-    json::Value asked = StillSettingsValue(settings);
+  // The last still's and the last video's settings, and whom their layers cut out.
+  std::string still_asked_ = "null", video_asked_ = "null";
+  static std::string Asked(json::Value asked, const LayerChoice& layers) {
     json::Value who = json::Value::Array();
-    for (const int one : settings.layers.who) who.Push(json::Value::Number(one));
+    for (const int one : layers.who) who.Push(json::Value::Number(one));
     asked.Set("who", who);
-    still_asked_ = json::Write(asked);
-    still_asked_.erase(std::remove(still_asked_.begin(), still_asked_.end(), '\n'), still_asked_.end());   // what the lab prints is one line
+    std::string text = json::Write(asked);
+    text.erase(std::remove(text.begin(), text.end(), '\n'), text.end());   // what the lab prints is one line
+    return text;
   }
+  void ExportStill(const std::string&, const StillSettings& settings) override { still_asked_ = Asked(StillSettingsValue(settings), settings.layers); }
+  void ExportVideo(const std::string&, const ExportSettings& settings) override { video_asked_ = Asked(ExportSettingsValue(settings), settings.layers); }
   void CancelStill() override {
     still_.busy = false;
     still_.note = "Stopped: no still was saved.";
@@ -3313,6 +3316,23 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->video_.finer = true;
     editor->RunAction("export-video");
   }
+  if (state == "export-video-layers" || state == "export-video-no-depth") {
+    // The same, of a host that writes layers beside it, in a scene of two actors and a car.
+    host->video_.can = host->video_.finer = host->video_.can_layer = true;
+    if (state == "export-video-no-depth") host->video_.no_depth = "they need a game window of 16:9, as 1920 x 1080";
+    const int selected = doc->selected_id();
+    host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Lead"), 0x1001);
+    host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Dancer in the back row"), 0x1002);
+    doc->AddItem(ItemKind::Vehicle, "Car");
+    doc->Select(selected);
+    doc->EndGesture();
+    Settings settings = host->GetSettings();
+    settings.video.layers.green = settings.video.layers.clean = false;   // for once it is on: the tick is off
+    settings.video.range = ExportRange::WholeFilm;
+    std::string ignored;
+    host->SetSettings(settings, &ignored);
+    editor->RunAction("export-video");
+  }
   if (state == "export-still-layers" || state == "export-still-no-depth") {
     // The same, of a host that writes layers beside it, in a scene of two actors and a car; there may be no depth to make
     // them of.
@@ -4176,14 +4196,14 @@ int wmain(int argc, wchar_t** argv) {
                       host.DriveNotesJson().c_str());
           std::printf("\"actor_menu\":%d,\"actor_menu_at\":%s,\"copied\":%d,\"copied_actors\":%d,\"clip_run\":[%d,%d,%d],\"time_open\":%s,"
                       "\"keep_pose_open\":%s,\"keep_pose_at\":%s,\"shelf\":{\"poses\":[%s],\"favourites\":%s,\"recent\":%s},"
-                      "\"shelf_at\":%s,\"first_pose_at\":%s,\"typing\":%s,\"browser_open\":%s,\"props\":[%s],\"placing_prop\":%d,\"props_found\":%d,\"still_asked\":%s,\"boxes\":{%s}}\n",
+                      "\"shelf_at\":%s,\"first_pose_at\":%s,\"typing\":%s,\"browser_open\":%s,\"props\":[%s],\"placing_prop\":%d,\"props_found\":%d,\"still_asked\":%s,\"video_asked\":%s,\"boxes\":{%s}}\n",
                       editor.actor_menu_item(), place(editor.actor_menu_rect()).c_str(),
                       static_cast<int>(editor.copied_performances()), static_cast<int>(editor.copied_actors()), editor.picked_clip_item(), editor.picked_clip_first(),
                       editor.picked_clip_last(), flag(editor.actor_time_open()), flag(editor.keep_pose_open()),
                       place(editor.clip_timing().keep_pose).c_str(), poses.c_str(), strings(kept.shelf.favourites).c_str(),
                       strings(kept.shelf.recent).c_str(), place(editor.shelf_rows()).c_str(),
                       place(editor.first_pose_row()).c_str(), flag(editor.typing()), flag(editor.browser_open()), props.c_str(), editor.placing_prop(),
-                      editor.props_found(), host.still_asked_.c_str(), boxes.c_str());
+                      editor.props_found(), host.still_asked_.c_str(), host.video_asked_.c_str(), boxes.c_str());
           result = 0;
         } else {
           std::printf("{\"ok\":false,\"error\":\"cannot write the PNG\"}\n");

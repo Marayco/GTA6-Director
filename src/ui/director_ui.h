@@ -373,6 +373,12 @@ struct VideoNow {
   bool level_blasted = false;       // true once a vehicle exploded in this level session
   uint64_t blast_count = 0;
   bool queued = false;              // it is one of the render queue's, which says how it went itself
+  bool can_layer = false;           // the host can write layers beside it (core/video_layers.h)
+  std::string no_depth;             // while it cannot make those of the depth: why
+  bool layers = false;              // while busy: the video is there, and its film is gone through once more for them
+  bool whole = false;               // of the last one: it was made to its end
+  LayerChoice made;                 // and its layers: those beside it, and which are not and why
+  std::string no_layers;
 };
 
 // The render queue (core/render_queue.h) as the editor shows it.
@@ -1421,7 +1427,9 @@ class DirectorUi {
   // still_dialog.cpp: File > Export still, a small window of its own (core/still_settings.h).
   void OpenStillDialog();
   void DrawStillDialog();
-  void WhoField(std::vector<int>* who);
+  // `window`: "still" or "video", whose boxes (Box) it names after it.
+  void WhoField(const char* window, std::vector<int>* who);
+  void DepthEndField(LayerChoice* layers);
   void ForgetWhoOfAnotherFilm();
   void StartStill();                   // as the window's choices (settings_.still) say
   void PutDownForAnExport();
@@ -2443,6 +2451,7 @@ class DirectorUi {
   bool still_open_ = false;            // File > Export still's window
   bool still_focus_ = false;
   float still_below_ = 0;              // how much taller its rows are than one line each: cells under their label (CellsField)
+  float export_below_ = 0;             // the same of Export video's
   uint64_t settings_revision_ = ~0ull; // the host's revision of them; ~0 before the first frame
   bool settings_window_open_ = false;
   bool settings_window_focus_ = false; // it comes to the front in its next frame
@@ -2641,7 +2650,7 @@ class DirectorUi {
   float drag_x_ = 0;                   // where the pointer was when a turning drag started
   float still_busy_ = 0;               // seconds the still being taken has taken so far
   uint64_t still_serial_ = 0;          // the last still whose outcome has been shown
-  uint64_t still_film_ = 0;            // the film whose people a still's layers were told to cut out (its serial)
+  uint64_t still_film_ = 0;            // the film whose people a still's or a video's layers were told to cut out (its serial)
 
   AnimListing anims_;                  // as the host last gave it: every clip while the browser is open
   bool anims_all_ = false;             // `anims_` holds every clip, not only how many there are

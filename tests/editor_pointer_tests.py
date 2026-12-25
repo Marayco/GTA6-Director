@@ -4031,6 +4031,78 @@ def test_the_layers_of_a_still() -> None:
     check("a long answer of a still goes on in lines below", 0 < short[3] < answer[3])
 
 
+def test_the_layers_of_a_video() -> None:
+    def click(box: list[float]) -> str:
+        x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
+        return f"move {x:.0f},{y:.0f}; wait; down; wait; up; wait; wait"
+
+    state = "export-video-layers"
+    boxes = lab("wait; wait", state=state).get("boxes") or {}
+    there = "video:separate" in boxes and "video:start" in boxes and "video:advanced" in boxes
+    check("Export video has one tick for its layers, and nothing more of them while it is off", there and "cell:Layers:Depth" not in boxes)
+    if not there:
+        return
+    plain = lab(f"wait; wait; {click(boxes['video:start'])}", state=state).get("video_asked") or {}
+    check("a video is asked for without layers at first", plain.get("separate") is False)
+    on = f"wait; wait; {click(boxes['video:separate'])}"
+    boxes = lab(on, state=state).get("boxes") or {}
+    names = ("Depth", "Green screen", "Matte", "Clean plate")
+    there = all(f"cell:Layers:{name}" in boxes for name in names) and "video:who" in boxes
+    check("with the tick there is a list of them", there)
+    if not there:
+        return
+    taken = lab(f"{on}; {click(boxes['video:start'])}", state=state).get("video_asked") or {}
+    check("a video is asked for with the layers that are lit", taken.get("separate") is True and taken.get("layers") == "depth,matte" and taken.get("who") == [])
+    more = f"{on}; {click(boxes['cell:Layers:Clean plate'])}; {click(boxes['cell:Layers:Matte'])}"
+    after = lab(more, state=state).get("boxes") or {}
+    taken = lab(f"{more}; {click(after['video:start'])}", state=state).get("video_asked") or {}
+    check("a click lights one more of a video's or puts one out", taken.get("layers") == "depth,clean")
+    listed = lab(f"{on}; {click(boxes['video:who'])}", state=state).get("boxes") or {}
+    rows = [box for name, box in sorted(listed.items()) if name.startswith("video:who:")]
+    check("a video's list has the scene's people and vehicles", len(rows) >= 3)
+    if len(rows) >= 3:
+        away = "move 4,4; wait; down; wait; up; wait; wait"
+        one = f"{on}; {click(boxes['video:who'])}; {click(rows[-1])}; {away}; {click(boxes['video:start'])}"
+        taken = lab(one, state=state).get("video_asked") or {}
+        check("the one ticked is the one a video cuts out", len(taken.get("who") or []) == 1)
+    finer = lab(f"{on}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
+    check("a video with layers is made of 8 frames or 16 each", "cell:Samples/frame:8" in finer and "cell:Samples/frame:Off" not in finer)
+    none = f"{on}; {click(boxes['cell:Layers:Matte'])}; {click(boxes['cell:Layers:Depth'])}"
+    out = lab(f"{none}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
+    check("the last one put out takes the tick away", "video:separate" in out and "cell:Layers:Depth" not in out and "cell:Samples/frame:Off" in out)
+
+    # On a low screen its rows scroll, and what starts it stays in sight: as low as the editor's size still allows.
+    low = {"state": state, "size": "1280x676", "scale": "1.0"}
+    all_rows, open_rows = "wait; wait", 0
+    for name in ("cell:Range:Custom", "video:advanced", "video:separate"):
+        box = (lab(all_rows, **low).get("boxes") or {}).get(name)
+        if box:
+            all_rows += f"; {click(box)}"
+            open_rows += 1
+    full = lab(f"{all_rows}; wait; wait", **low).get("boxes") or {}
+    check("on a low screen the window has all its rows", open_rows == 3 and "video:start" in full and "video:who" in full)
+    if open_rows == 3 and "video:start" in full and "video:who" in full:
+        start, row = full["video:start"], full["video:who"]
+        check("Export stays within it", start[1] + start[3] <= 676)
+        wheel = f"{all_rows}; wait; wait; move {row[0] + row[2] / 2:.0f},{row[1] - 60:.0f}; wheel -20" + "; wait" * 30
+        rolled = lab(wheel, **low).get("boxes") or {}
+        check("the wheel moves the rows and not the button", rolled.get("video:who", row)[1] < row[1] - 10 and rolled.get("video:start") == start)
+        cell = rolled.get("cell:Layers:Clean plate")
+        if cell:
+            asked = lab(f"{wheel}; {click(cell)}; {click(start)}", **low).get("video_asked") or {}
+            check("and one that came up is clicked where it is", asked.get("layers") == "depth,matte,clean")
+
+    flat_state = "export-video-no-depth"
+    flat = lab(on, state=flat_state).get("boxes") or {}
+    check("the list is there without a depth too", "cell:Layers:Green screen" in flat and "video:start" in flat)
+    if "cell:Layers:Green screen" in flat and "video:start" in flat:
+        asked = lab(f"{on}; {click(flat['cell:Layers:Green screen'])}; {click(flat['video:start'])}", state=flat_state).get("video_asked") or {}
+        check("where the game has no depth the tick lights the plate, and no click a green screen", asked.get("layers") == "depth,matte,clean")
+        out = f"{on}; {click(flat['cell:Layers:Depth'])}; {click(flat['cell:Layers:Matte'])}; {click(flat['video:start'])}"
+        asked = lab(out, state=flat_state).get("video_asked") or {}
+        check("and those chosen before can be put out there", asked.get("layers") == "clean")
+
+
 def test_windows_over_the_picture_alone() -> None:
     # A window that is drawn over the picture stays there, and Esc closes it before it brings the panels back.
     # (The two export states start with theirs open: the first Esc closes it, and is the first check of that.)
@@ -4164,7 +4236,7 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

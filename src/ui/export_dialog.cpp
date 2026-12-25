@@ -11,7 +11,9 @@
 #include "core/export_settings.h"
 #include "core/camera_transfer.h"
 #include "core/handheld.h"
+#include "core/layers.h"
 #include "core/file_names.h"
+#include "core/still_settings.h"
 #include "core/video_writer.h"
 #include "ui/director_ui.h"
 #include "ui/files.h"
@@ -28,6 +30,21 @@ constexpr Choice kSamples[] = {
     {8.0f, "8", "8 of the game's: smoother, about eight times as slow"},
     {16.0f, "16", "16 of the game's: the smoothest, slowest"},
 };
+// Those a video with layers can be made of: kSamples' last two (VideoSamples).
+constexpr int kFewSamples = 2;
+static_assert(kSamples[kFewSamples].value >= kLeastLayerSamples);
+// In core/layers.h kLayers' order.
+constexpr Choice kVideoLayers[] = {
+    {0, "Depth", "How far everything is, a folder of 16-bit PNGs: black at the camera and white at the distance chosen below, which a "
+                 "text file in it says. Glass, smoke, rain and fine hair are not in it"},
+    {1, "Green screen", "The people and vehicles alone, cut out on green. The edges are sharp: for a clean cut turn depth of field "
+                        "off, or focus on them. The film is gone through once more for it"},
+    {2, "Matte", "White where the people and vehicles are, black elsewhere. Its edges are sharp, and glass, smoke, rain and fine "
+                 "hair are not in it. The film is gone through once more for it"},
+    {3, "Clean plate", "The video without the people and vehicles, and without their shadows. Smoke stays. The film is gone through "
+                       "once more for it"},
+};
+static_assert(std::size(kVideoLayers) == std::size(kLayers));
 constexpr Choice kRanges[] = {
     {0, "Camera keys", "The camera's path, from its first key to its last"},
     {1, "Whole film", "From the film's first frame to its last"},
@@ -59,6 +76,15 @@ ExportRange RangeOf(float value) {
 }
 float ValueOf(ExportRange range) {
   return range == ExportRange::Custom ? 2.0f : range == ExportRange::WholeFilm ? 1.0f : 0.0f;
+}
+
+// The layers `settings` asks for that can be made here now: the others stay chosen, and the video's own answer says what is
+// missing.
+LayerChoice LayersOf(const VideoNow& video, const ExportSettings& settings) {
+  if (!Separate(settings) || !video.can_layer || !video.finer) return {};
+  LayerChoice layers = settings.layers;
+  if (!video.no_depth.empty()) layers.depth = layers.green = layers.matte = false;
+  return layers;
 }
 
 }  // namespace
@@ -165,6 +191,7 @@ void DirectorUi::DrawExportDialog() {
     export_open_ = false;
     return;
   }
+  ForgetWhoOfAnotherFilm();
   ExportSettings chosen = settings_.video;
   if (export_phone_range_) chosen.range = ExportRange::CameraKeys;
   const ExportSource source = ExportSourceNow();
@@ -180,11 +207,23 @@ void DirectorUi::DrawExportDialog() {
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
   static bool advanced = false;
-  const int rows = 6 + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
+  const bool can_separate = video.can_layer && video.finer;
+  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? 3 : 1) : 0);
+  LayerChoice& layers = chosen.layers;
+  const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
+  const bool layers_row = can_separate && chosen.separate;
+  const bool depth_row = layers_row && layers.depth && !no_depth;
+  const bool who_row = layers_row && (layers.clean || (layers.Cuts() && !no_depth));
+  const int layer_rows = (layers_row ? 1 : 0) + (depth_row ? 1 : 0) + (who_row ? 1 : 0);
   const float strip = px(46);
   const float width = px(520);
   const float blast_extra = blasted ? px(34) : 0.0f;
-  const float height = strip + px(10) + px(34) * static_cast<float>(rows) + px(12) + blast_extra + px(40) + px(32) + px(18);
+  // The rows, and under them what will be made and the buttons. On a low screen the rows scroll, and those stay.
+  const float all_rows = px(34) * static_cast<float>(rows + layer_rows) + export_below_ + px(2);
+  const float foot = px(8) + blast_extra + px(44) + px(32) + px(16);
+  const float height = std::min(strip + px(10) + all_rows + foot, in_->height);
+  const float rows_high = height - strip - px(10) - foot;
+  const bool scrolls = rows_high < all_rows - 1.0f;
   // Beside the outliner, over the top of the picture, as the other small windows are.
   const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, layout_.picture.y + px(10));
   Rect content;
@@ -197,7 +236,12 @@ void DirectorUi::DrawExportDialog() {
     const float page_share = label_share_;
     row_width_ = content.w;
     label_share_ = 0.29f;
-    ImGui::SetCursorScreenPos(ImVec2(content.x, content.y));
+    const float beside = px(8);   // what a row draws around itself is not cut off
+    ImGui::SetCursorScreenPos(ImVec2(content.x - beside, content.y));
+    ImGui::BeginChild("##rows", ImVec2(content.w + beside + px(13), rows_high), false,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse | (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
+    SmoothScrolling();
+    ImGui::SetCursorScreenPos(ImVec2(content.x, ImGui::GetCursorScreenPos().y));
     // Each row from the content's left edge: the window has no padding of its own, so a new line
     // would start at its very edge (regression, 2026-12-08: every row under the first fell off it).
     const auto row = [&] { ImGui::SetCursorScreenPos(ImVec2(content.x, ImGui::GetCursorScreenPos().y)); };
@@ -281,10 +325,13 @@ void DirectorUi::DrawExportDialog() {
     if (video.finer) {
       row();
       ToggleField("Advanced", &advanced);
+      boxes_["video:advanced"] = field_box_;
     }
     if (video.finer && advanced) {
       row();
-      const int samples = ChoiceField("Samples/frame", kSamples, 4, static_cast<float>(chosen.samples));
+      const int fewest = LayersOf(video, chosen).Any() ? kFewSamples : 0;
+      int samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
+      if (samples >= 0) samples += fewest;
       if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       row();
       float angle = static_cast<float>(DegreesOfShutter(chosen.shutter));
@@ -301,7 +348,6 @@ void DirectorUi::DrawExportDialog() {
       }
       if (samples == 0) chosen.shutter = 0;
     }
-
     row();
     const float file_lit = chosen.format == ExportFormat::Png16Sequence ? 2.0f : chosen.format == ExportFormat::PngSequence ? 1.0f : 0.0f;
     const int file = ChoiceField("Format", kFiles, 3, file_lit);
@@ -318,6 +364,46 @@ void DirectorUi::DrawExportDialog() {
                                      ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
         Tooltip("Records real-time game audio in an extra pass and muxes it into the MP4", {});
       }
+    }
+    // A file for each, in one folder with the video. A row that comes with this click is there from the next frame on, as
+    // the window's size is.
+    if (can_separate) {
+      row();
+      if (ToggleField("Separate layers", &chosen.separate) && chosen.separate && !LayersOf(video, chosen).Any()) layers.clean = true;
+      boxes_["video:separate"] = field_box_;
+      if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.y + field_box_.h))) {
+        Tooltip("The video as ever, and each layer as a file of its own beside it: the same size, frame rate and length, to lie on "
+                "tracks of their own in an editing program. All of them in one folder, with a script that puts them so in After Effects", {});
+      }
+    }
+    if (layers_row) {
+      row();
+      const float line = ImGui::GetCursorScreenPos().y;
+      uint32_t shown_lit = 0, off = 0;
+      for (size_t i = 0; i < std::size(kLayers); ++i) {
+        if (layers.Has(kLayers[i])) shown_lit |= 1u << i;
+        if (no_depth && kLayers[i] != Layer::Clean) off |= 1u << i;
+      }
+      const int layer = SeveralField("Layers", kVideoLayers, static_cast<int>(std::size(kVideoLayers)), shown_lit, off,
+                                     "Depth, green screen and matte: " + video.no_depth);
+      if (depth_row) {
+        row();
+        DepthEndField(&layers);
+      }
+      if (who_row) {
+        row();
+        WhoField("video", &layers.who);
+      }
+      export_below_ = std::max(0.0f, ImGui::GetCursorScreenPos().y - line - px(34) * static_cast<float>(layer_rows));
+      if (layer >= 0) {
+        layers.Set(kLayers[layer], !layers.Has(kLayers[layer]));
+        if (!layers.Any()) {   // the last one out: a tick for nothing is none
+          chosen.separate = false;
+          for (const Layer each : kLayers) layers.Set(each, true);
+        }
+      }
+    } else {
+      export_below_ = 0;
     }
     // What this host cannot do is not offered.
     if (video.hides_interface) {
@@ -337,13 +423,17 @@ void DirectorUi::DrawExportDialog() {
     if (DialogButton("Browse...", ImVec2(content.right() - browse, pos.y), browse, 0, !export_folder_.valid() && !lut_pick_.valid()))
       export_folder_ = std::async(std::launch::async, PickVideoFolder);
     ImGui::SetCursorScreenPos(ImVec2(content.x, pos.y + px(36)));
-    const ExportPlan plan = PlanExport(chosen, source);
+    ImGui::Dummy(ImVec2(content.w, 0));
+    ImGui::EndChild();
+    ExportSettings shown = chosen;
+    shown.layers = LayersOf(video, chosen);
+    const ExportPlan plan = PlanExport(shown, source);
     row_width_ = page_width;
     label_share_ = page_share;
 
     // What will be made, or why not; blast warning when prior explosions damaged walls; then Export.
     ImDrawList* list = ImGui::GetWindowDrawList();
-    float y = ImGui::GetCursorScreenPos().y + px(8);
+    float y = content.y + rows_high + px(8);
     if (blasted) {
       list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(content.x, y), color::Accent(),
                     "Level has blast damage: reload checkpoint for pristine walls before final export.", nullptr, content.w);
@@ -364,6 +454,7 @@ void DirectorUi::DrawExportDialog() {
     const float button = std::max(px(110), DialogButtonWidth("Export"));
     const ImVec2 at(content.right() - button, y + px(44));
     start = DialogButton("Export", at, button, 1, plan.ok && !export_folder_.valid());
+    boxes_["video:start"] = Rect{at.x, at.y, button, px(32)};
     float left = at.x - px(10);
     if (host_->Queue()) {
       const float wide = DialogButtonWidth("Add to queue");

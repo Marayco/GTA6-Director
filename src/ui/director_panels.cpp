@@ -1015,7 +1015,7 @@ int DirectorUi::CellsField(const char* label, const Choice* choices, int count, 
     ImGui::SetCursorScreenPos(mins[n]);
     ImGui::PushID(i);
     const bool closed = (off >> i & 1u) != 0;
-    if (!value) boxes_[std::string("cell:") + label + ":" + choices[i].label] = Rect{mins[n].x, mins[n].y, maxs[n].x - mins[n].x, height};
+    boxes_[std::string("cell:") + label + ":" + choices[i].label] = Rect{mins[n].x, mins[n].y, maxs[n].x - mins[n].x, height};
     if (ImGui::InvisibleButton("##choice", ImVec2(std::max(1.0f, maxs[n].x - mins[n].x), maxs[n].y - mins[n].y)) &&
         (!closed || (several >> i & 1u) != 0)) {
       clicked = i;   // one that cannot be had can still be put out

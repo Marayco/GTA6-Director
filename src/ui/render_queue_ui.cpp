@@ -63,6 +63,13 @@ ExportSettings DirectorUi::ExportAsked() const {
     settings.samples = 1;
     settings.shutter = 0.0f;
   }
+  if (!video.finer || !video.can_layer) settings.separate = false;
+  // Those of another scene are no one in this one.
+  auto& who = settings.layers.who;
+  const auto& items = doc_->shot().items;
+  who.erase(std::remove_if(who.begin(), who.end(),
+                           [&](int id) { return std::none_of(items.begin(), items.end(), [&](const Item& one) { return one.id == id; }); }),
+            who.end());
   if (settings.width == 0) {   // never chosen: what Export video's window begins with
     if (settings.height <= 0) settings.height = 1080;
     settings.width = settings.height * 16 / 9;
@@ -79,6 +86,7 @@ void DirectorUi::AddToQueue() {
   StopPlayback();
   PutDownForAnExport();
   EndPlacing(true);   // one not there yet is not in the scene
+  ForgetWhoOfAnotherFilm();
   std::string said;
   const bool added = host_->QueueOpenFilm(ExportAsked(), &said);
   Notify(said, added ? 1 : 2);
@@ -339,7 +347,9 @@ void DirectorUi::DrawRenderQueue() {
         std::vector<std::string> paths;   // in the order of their names: SC_01 before SC_02
         for (const std::string& path : queue_picks_) paths.push_back(path);
         std::string said;
-        const bool added = host_->QueueFilms(paths, ExportAsked(), &said);
+        ExportSettings asked = ExportAsked();
+        asked.layers.who.clear();   // people of the open film
+        const bool added = host_->QueueFilms(paths, asked, &said);
         Notify(said, added ? 1 : 2);
         queue_picking_ = false;
       }
@@ -381,7 +391,7 @@ bool DirectorUi::DrawQueueProgress() {
       line = video.loading ? "Waiting for the game to load this place..." : "Waiting for the view to settle...";
     } else if (video.frames > 0) {
       share = static_cast<float>(video.frame) / static_cast<float>(video.frames);
-      line = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames);
+      line = (video.layers ? "Its layers: frame " : "Frame ") + std::to_string(video.frame) + " of " + std::to_string(video.frames);
       if (video.frame > 0) line += ", about " + Format("%.0f s", std::max(1.0, video.seconds_left)) + " left of this one";
     }
   }

@@ -2202,7 +2202,7 @@ void DirectorUi::DrawVideoProgress() {
   const VideoNow video = host_->VideoState();
   if (video.serial != video_serial_) {
     video_serial_ = video.serial;
-    if (!video.note.empty() && !video.queued) Notify(video.note, video.failed ? 2 : 1);
+    if (!video.note.empty() && !video.queued) Notify(video.note, video.failed || !video.no_layers.empty() ? 2 : 1);
   }
   if (!video.busy) return;
   const int fps = std::max(1, video.fps > 0 ? video.fps : doc_->film().fps);
@@ -2215,7 +2215,8 @@ void DirectorUi::DrawVideoProgress() {
     if (video.frame > 0) count += ", about " + Format("%.0f s", std::max(1.0, video.seconds_left)) + " left";
   }
   const float share = video.frames > 0 ? static_cast<float>(video.frame) / static_cast<float>(video.frames) : 0.0f;
-  if (ProgressCard("##video-progress", video.png ? "Exporting the frames" : "Exporting the video", count, share)) host_->CancelVideo();
+  const char* title = video.layers ? "Exporting its layers" : video.png ? "Exporting the frames" : "Exporting the video";
+  if (ProgressCard("##video-progress", title, count, share)) host_->CancelVideo();
 }
 
 // A still made of many frames, or whose view has yet to settle, takes seconds to half a minute: said while it does,
