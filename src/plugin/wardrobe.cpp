@@ -141,7 +141,8 @@ constexpr double kResidentEvery = 0.1;
 // has stood still this long. Kerosene read it every 0.2 s and waited for two (four) reads alike, 0.4 s (0.6 s) at
 // least: each piece took 0.7 s, a piece taken off as long (the latency pass, 2026-12-18). Read now every 0.05 s.
 constexpr double kWatchEvery = 0.05;
-constexpr double kSettleStillFor = 0.25, kSettleLongest = 3.0;
+constexpr double kSettleStillFor = 0.12, kSettleLongest = 3.0;   // a piece lands in one go: 0.25 only made every one slower
+constexpr int kSettleStillReads = 3;      // and this many reads the same, for a game that draws few frames a second
 constexpr double kQuietStillFor = 0.25, kQuietLongest = 3.0;
 constexpr double kBuiltEvery = 0.05;      // a look built again lands 0.3 to 3 s later
 constexpr int kBuiltPolls = 80;
@@ -908,11 +909,14 @@ bool Settled(Job& job, double now) {
   if (Differs(watch.from, look)) watch.changed = true;
   if (Differs(watch.last, look)) {
     watch.moved = now;
+    watch.still = 0;
     ++watch.changes;
+  } else {
+    ++watch.still;
   }
   watch.last = look;
   ++watch.polls;
-  if ((watch.changed && now - watch.moved >= kSettleStillFor) || now - watch.began >= kSettleLongest) {
+  if ((watch.changed && watch.still >= kSettleStillReads && now - watch.moved >= kSettleStillFor) || now - watch.began >= kSettleLongest) {
     SayWatched(job, "settle", now);
     return true;
   }
