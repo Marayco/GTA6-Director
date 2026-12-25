@@ -9312,6 +9312,10 @@ std::string NoDepthHere() {
   return DepthTooSmall(width, height) ? "they need a larger game window, as 1920 x 1080" : "";
 }
 
+// From here on a still says that the world moved between its picture and its layers: seconds, of which a standing world
+// makes none.
+constexpr double kLayersMoved = 0.004;
+
 // A still's views as the game drew them, before they are joined: its picture's, and what its layers are made of.
 struct StillViews {
   FlyPose pose;
@@ -9324,6 +9328,7 @@ struct StillViews {
   std::vector<Picture16> cleans;
   std::vector<Plane> metres, mattes;  // each part's; the whole's own without parts
   std::string no_depth, no_cut;       // why the distances, or what needs a view without the people, are not there
+  double moved = 0;                   // seconds of the world between the views with the people and those without
 
   // What the layers are made of is let go, for the still's sake or because it is no use by itself.
   void DropDepths(const char* why) {
@@ -9626,8 +9631,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     char broke[kWhyRoom] = "";
     if (!RunWork([&] { ViewsWithoutThem(out, left, samples, &depths, &out->no_cut); }, broke)) out->no_cut = broke;
     if (!out->no_cut.empty()) out->DropCuts();
-    const double moved = game_clock::WorldSeconds() - world_before;
-    if (moved > 0.004) log::Line("still: the world went on by %.3f s between the views with the people and without", moved);
+    out->moved = game_clock::WorldSeconds() - world_before;
+    if (out->moved > kLayersMoved) log::Line("still: the world went on by %.3f s between the views with the people and without", out->moved);
     if (ExportStopped()) {
       ok = false;
       *error = "it was stopped";
@@ -9891,6 +9896,12 @@ void TakeStill(const std::string& path, StillSettings settings) {
     }
     if (!missing.empty()) no_layers += (no_layers.empty() ? "" : "; ") + missing;
   }
+  const bool moved = layers_made.Hides() && views.moved > kLayersMoved;   // of another moment than the picture then
+  char apart[128] = "";
+  if (moved) {
+    std::snprintf(apart, sizeof(apart), " The world moved on by %.2f s between the picture and its views without the people.",
+                  std::max(0.01, views.moved));
+  }
   char detail[160];
   std::snprintf(detail, sizeof(detail), " (%u x %u, %d bits a channel; it took %.1f s)", width, height,
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
@@ -9903,14 +9914,14 @@ void TakeStill(const std::string& path, StillSettings settings) {
   g_still.note = stopped         ? std::string("Stopped: no still was saved.")
                  : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail +
                                        (layers_made.Any() ? ", and beside it its " + LayersWords(layers_made) : "") + "." +
-                                       (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".")
+                                       (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".") + apart
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
   g_still.layers.clear();
   for (const Layer layer : kLayers) {
     if (error.empty() && layers_made.Has(layer)) g_still.layers.push_back(LayerPath(path, layer));
   }
-  g_still.partly = error.empty() && !no_layers.empty();
+  g_still.partly = error.empty() && (!no_layers.empty() || moved);
   ++g_still.serial;
   log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
             g_frames_passed.load(std::memory_order_relaxed) - passed_before);
