@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/body_use.h"
+
 namespace gta6d {
 
 // How he goes: the game's own walk or run (the path follower's DesiredMoveSpeed, see GaitMoveSpeed),
@@ -79,6 +81,8 @@ struct Walk {
   std::vector<float> jumps;
   // A take's climbs and vaults (core/climbs.h), in order and apart: the actor plays them as the film comes to them.
   std::vector<WalkClimb> climbs;
+  // A take's real movement, when it was recorded with one: the body then moves as the person's did (core/body_play.h).
+  BodyUse body;
 };
 
 }  // namespace gta6d

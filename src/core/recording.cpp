@@ -72,10 +72,21 @@ const double kFoundLate = 1.0;
 
 namespace {
 
+// The movement of the person's character from `seconds` on (the clock of Recording::body); none when it has none.
+BodyUse MovementFrom(const Recording& recording, double seconds) {
+  BodyUse use;
+  if (recording.movement.empty() || recording.movement_track < 0) return use;
+  use.file = recording.movement;
+  use.track = recording.movement_track;
+  use.from = static_cast<float>(std::max(0.0, seconds - recording.movement_from));
+  return use;
+}
+
 // What the person walked of these samples, as a take's keys: none for under kWalkedToTheVehicle (standing
-// beside a vehicle and getting in or out is no walk).
-std::vector<BodyKey> WalkedKeys(const std::vector<BodySample>& samples) {
+// beside a vehicle and getting in or out is no walk), unless it is `seen` how they moved.
+std::vector<BodyKey> WalkedKeys(const std::vector<BodySample>& samples, bool seen) {
   std::vector<BodyKey> keys = KeysOfBody(samples);
+  if (seen) return keys;
   float gone = 0;
   for (size_t i = 1; i < keys.size(); ++i) {
     gone += std::hypot(keys[i].place[0] - keys[i - 1].place[0], keys[i].place[2] - keys[i - 1].place[2]);
@@ -133,6 +144,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.name = name;
       walk.take = std::move(keys);
       walk.jumps = std::move(jumps);
+      if (!recording.movement.empty() && track.movement >= 0) {
+        walk.body.file = recording.movement;
+        walk.body.track = track.movement;
+        walk.body.from = static_cast<float>(std::max(0.0, from + track.movement_from));
+      }
       item->walks.push_back(std::move(walk));
       // One who died in the recording dies at that frame, and lies where it fell.
       if (track.died >= 0) item->dies_at = std::max(start, static_cast<int>(std::lround(track.died * fps)));
@@ -391,7 +407,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       for (size_t i = 0; i <= rides.size(); ++i) {
         if (i > 0 && rides[i - 1].until < 0) break;
         const std::vector<BodySample>& part = on_foot[i];
-        std::vector<BodyKey> walked = WalkedKeys(part);
+        const BodyUse movement = part.empty() ? BodyUse{} : MovementFrom(recording, part.front().seconds);
+        std::vector<BodyKey> walked = WalkedKeys(part, movement.has());
         if (walked.empty()) continue;
         Walk walk;
         walk.start = i == 0 ? 0 : rides[i - 1].until;
@@ -399,11 +416,14 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         walk.take = std::move(walked);
         walk.jumps = JumpsOfBody(part);
         walk.climbs = ClimbsOfBody(part);
+        walk.body = movement;
         edit->walks.push_back(std::move(walk));
       }
       edit->rides = edit->seat = edit->rides_from = 0;
       edit->rides_until = -1;
       edit->later_rides = rides;
+      edit->seat_body = MovementFrom(recording, began + (rides.empty() ? 0.0 : static_cast<double>(rides.front().from) / fps));
+      edit->seat_body_at = rides.empty() ? 0 : rides.front().from;
       SettleRides(edit);
       // It plays the recording: off a vehicle's hood or roof (core/car_perch.h), never perched and riding.
       edit->perch = 0;
@@ -443,6 +463,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   walk.take = keys;
   walk.jumps = JumpsOfBody(recording.body);   // and where they jumped
   walk.climbs = ClimbsOfBody(recording.body);   // and climbed
+  walk.body = MovementFrom(recording, recording.body.front().seconds);
   out.name = walk.name;
   if (Item* actor = doc->EditItem(item, kLabel, kGesture)) {
     for (int i = 0; i < 3; ++i) actor->position[i] = keys.front().place[static_cast<size_t>(i)];
@@ -455,6 +476,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
     actor->rides_until = -1;
+    actor->seat_body = {};
+    actor->seat_body_at = 0;
     actor->perch = 0;   // and off a vehicle's hood or roof: it walks the recording (core/car_perch.h)
     actor->perch_spot.clear();
   }

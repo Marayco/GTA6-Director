@@ -41,6 +41,10 @@ struct OtherTrack {
   // A person's: the seconds it was first seen dead or dying; below 0: it lived. Its walk ends there, and the
   // film has it die at that moment (Item::dies_at).
   double died = -1;
+  // A person's movement, when it was captured (core/recording.h Recording::movement): its track, -1 for none, and what
+  // makes a sample's seconds that track's.
+  int movement = -1;
+  double movement_from = 0;
 };
 
 // What a track has to be for the film to keep it, and how many.

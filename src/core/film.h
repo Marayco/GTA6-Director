@@ -246,6 +246,10 @@ struct Item {
   // is over and all but the last with an end: a recording where the person got out and in again, or into
   // another vehicle (core/recording.h). Only with a first ride that ends.
   std::vector<Ride> later_rides;
+  // The real movement of a recording while he sits in a vehicle (core/body_play.h): the track's second `from` is at the
+  // frame `seat_body_at`, and it goes on from there through all his rides.
+  BodyUse seat_body;
+  int seat_body_at = 0;
   // The film's vehicle an actor is on (an item of the shot; 0: none), and where on it (core/car_perch.h: "hood",
   // "roof", "roof-left"...): fastened to it there in the game's own pose for the spot, for the whole film. Not with
   // `rides`. Only a game whose people can be put on a vehicle uses it (Host::CanPerch; GTA VI).

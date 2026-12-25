@@ -282,6 +282,7 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
       cut.take = CutTake(walk.take, from, to);
       cut.jumps = CutJumps(walk.jumps, from, to);
       cut.climbs = CutClimbs(walk.climbs, from, to);
+      if (cut.body.has()) cut.body.from += static_cast<float>(from);
       if (cut.take.size() < 2) continue;
     } else if (block.start < first) {
       cut.points = PointsAhead(walk.points, stand.position);
@@ -376,8 +377,13 @@ void TrimDrives(Item* item, int first, int end, int fps) {
 }
 
 // The rides of an actor: those over before `first` go, the rest move to the trimmed clock.
-void TrimRides(Item* item, int first, int end) {
+void TrimRides(Item* item, int first, int end, int fps) {
   if (item->rides == 0) return;
+  if (item->seat_body.has()) {
+    // What was played before the cut is behind it.
+    if (first > item->seat_body_at) item->seat_body.from += static_cast<float>(static_cast<double>(first - item->seat_body_at) / std::max(1, fps));
+    item->seat_body_at = std::max(0, item->seat_body_at - first);
+  }
   std::vector<Ride> all;
   all.push_back(Ride{item->rides, item->seat, item->rides_from, item->rides_until});
   all.insert(all.end(), item->later_rides.begin(), item->later_rides.end());
@@ -395,6 +401,8 @@ void TrimRides(Item* item, int first, int end) {
     item->seat = 0;
     item->rides_from = 0;
     item->rides_until = -1;
+    item->seat_body = {};
+    item->seat_body_at = 0;
     return;
   }
   item->rides = kept.front().vehicle;
@@ -481,7 +489,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       break;
     case ItemKind::Actor:
       TrimWalks(&item, first, end, fps, gaits, restart);
-      TrimRides(&item, first, end);
+      TrimRides(&item, first, end, fps);
       TrimGun(&item.gun, first, end);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);
@@ -572,7 +580,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
                     shot->items.end());
   if (gone.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
   for (Item& item : shot->items) {
-    if (item.rides != 0 && gone.count(item.rides) != 0) TrimRides(&item, 0, 0);
+    if (item.rides != 0 && gone.count(item.rides) != 0) TrimRides(&item, 0, 0, fps);
   }
   for (int i = 0; i < kLookChannelCount; ++i) {
     const auto channel = static_cast<LookChannel>(i);

@@ -1,0 +1,89 @@
+#pragma once
+
+// When and how much an actor's body moves as it was recorded (core/body_track.h), and where the body is then. All of it
+// follows from the film's time, so the playhead can go anywhere and an export asks for the same twice.
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "core/body_track.h"
+#include "core/film.h"
+#include "core/walk_plan.h"
+
+namespace gta6d {
+
+// How long a body takes from the game's pose into the recorded one and back, at the ends of a take, in seconds.
+inline constexpr double kBodyBlend = 0.25;
+// A take whose body was first seen this much after it began, or last seen this much before it ended, holds the first or
+// the last pose for that long.
+inline constexpr double kBodyHolds = 0.3;
+
+// The track a take plays; null: its file is not there, or not read yet.
+using BodyTrackFor = std::function<const BodyTrack*(const BodyUse&)>;
+
+// A stretch of the film, in its frames, in which an actor's body moves as recorded.
+struct BodySpan {
+  double from = 0;
+  double until = 0;
+  int walk = -1;       // the walk whose take it is; -1: in a vehicle's seat
+  BodyUse use;
+  double at = 0;       // the track's second at `from`
+};
+// Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
+// recording, no stretch shorter than kBodyShortest. In the order of time.
+std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for);
+
+struct BodyMoment {
+  int span = -1;       // of BodySpansOf; -1: the body is all the game's
+  double seconds = 0;  // of its track
+  bool inside = false; // within the span: the body is where the recording has it (BodyPlace)
+  // How much of it is the recording's, 0 to 1. A performance of the whole body has it all, one of the upper body the back
+  // and the arms, a face of the film's the face; one who is shot dead falls as the game has them.
+  float body = 0;
+  float upper = 0;
+  float face = 0;
+  bool any() const { return span >= 0 && (body > 0 || upper > 0 || face > 0); }
+};
+BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps);
+
+// Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
+// of it does so in the recording.
+bool RealUpTo(const std::vector<BodySpan>& spans, double frame);
+bool RealFrom(const std::vector<BodySpan>& spans, double frame);
+
+// Where the body is in the film: the recorded place, moved and turned as the take is played from where its walk begins
+// (`block`). `reader` reads the track; false when the recording has no place there.
+bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span, const BodyBone& body,
+               WalkPoint* place, float* heading);
+
+// A take's switch: whether the actor's takes and seats of the movement file `file` play it, in one undo step. False when
+// nothing changed.
+bool PlayRealMovement(Document* doc, int actor, const std::string& file, bool on);
+// The files the film's actors use, each once, switched on or not.
+std::vector<std::string> MovementFilesOf(const Film& film);
+
+// How far the feet slide over the ground when each pose is taken for the moment `shift` ticks away from the one it is
+// noted with: which moment the game's poses belong to is told by the standing foot, which stays where it is. Fed once a
+// tick with where the body is, the way it faces and its feet within it.
+class FootSlide {
+ public:
+  void Add(double seconds, const WalkPoint& body, float heading, const float left[3], const float right[3]);
+  // The mean speed of the slower foot in metres a second, for -1, 0 and 1; below 0: too little was walked.
+  float Speed(int shift) const;
+  size_t steps() const { return steps_; }
+
+ private:
+  struct One {
+    double seconds = 0;
+    WalkPoint body{};
+    float heading = 0;
+    float feet[2][3] = {};
+  };
+  std::vector<One> last_;   // at most four
+  double slid_[3] = {};
+  double walked_ = 0;       // seconds
+  size_t steps_ = 0;
+};
+
+}  // namespace gta6d

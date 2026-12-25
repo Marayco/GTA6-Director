@@ -100,6 +100,8 @@ void SettleRides(Item* actor) {
     actor->seat = actor->rides_from = 0;
     actor->rides_until = -1;
     actor->later_rides.clear();
+    actor->seat_body = {};
+    actor->seat_body_at = 0;
     return;
   }
   if (actor->rides_until >= 0 && actor->rides_until <= actor->rides_from) actor->rides_until = -1;
@@ -136,6 +138,8 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
       edit->rides = edit->seat = edit->rides_from = 0;
       edit->rides_until = -1;
       edit->later_rides.clear();
+      edit->seat_body = {};
+      edit->seat_body_at = 0;
     }
     return true;
   }
@@ -161,6 +165,10 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
     if (edit->rides == 0) {
       edit->rides_from = 0;
       edit->rides_until = -1;
+    }
+    if (edit->rides != vehicle || edit->seat != seat) {
+      edit->seat_body = {};   // recorded in another seat
+      edit->seat_body_at = 0;
     }
     edit->rides = vehicle;
     edit->seat = seat;

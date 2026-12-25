@@ -55,6 +55,12 @@ struct Recording {
   // recording's start as `others`' are: the actor that plays the character holds, aims and fires as they did,
   // and those of `others` who died (OtherTrack::died) die at that moment in the film.
   std::vector<GunSample> gun;
+  // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character
+  // in it (-1: none), and the second on the clock of `body` that the tracks count from. Those of the others:
+  // OtherTrack::movement.
+  std::string movement;
+  int movement_track = -1;
+  double movement_from = 0;
 };
 
 // Whether it is a drive: the person was in a vehicle at some time in it. Else it is their walk.

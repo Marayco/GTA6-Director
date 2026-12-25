@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/body_file.h"
 #include "core/camera_rig.h"
 #include "core/car_paint.h"
 #include "core/cube_lut.h"
@@ -119,6 +120,16 @@ Value BodyKeysValue(const std::vector<BodyKey>& take) {
   return keys;
 }
 
+// A take's real movement (core/body_use.h): {"file": its name, "track", "from": seconds, "walk_again": true}.
+Value BodyUseValue(const BodyUse& use) {
+  Value entry = Value::Object();
+  entry.Set("file", Value::String(use.file));
+  if (use.track > 0) entry.Set("track", Value::Number(use.track));
+  if (use.from != 0.0f) entry.Set("from", Value::Number(use.from));
+  if (!use.on) entry.Set("walk_again", Value::Bool(true));
+  return entry;
+}
+
 // An actor's walks: [{"start": frame, "gait": "walk" | "run" | "crouch", "points": [[x, y, z], ...]}, ...], with
 // "curve" (0 to 1) and "pace" (a share of the gait's speed) where they are not a straight walk at the
 // gait's own pace.
@@ -146,6 +157,8 @@ Value WalksValue(const std::vector<Walk>& walks) {
         }
         entry.Set("climbs", std::move(climbs));
       }
+      // Its real movement: only a take recorded with one writes it.
+      if (walk.body.has()) entry.Set("movement", BodyUseValue(walk.body));
       list.Push(std::move(entry));
       continue;
     }
@@ -475,6 +488,12 @@ Value ItemValue(const Item& item) {
         }
         out.Set("later_rides", std::move(later));
       }
+      // The real movement of a recording in the seat: only an actor with one writes it, and the frame it begins at.
+      if (item.seat_body.has()) {
+        Value movement = BodyUseValue(item.seat_body);
+        if (item.seat_body_at > 0) movement.Set("at", Value::Number(item.seat_body_at));
+        out.Set("seat_movement", std::move(movement));
+      }
     }
     // Only an actor on a vehicle writes which and where.
     if (item.perch > 0 && !item.perch_spot.empty()) {
@@ -793,6 +812,19 @@ bool ReadTake(const Value& entry, std::vector<BodyKey>* take, std::string* name)
   return true;
 }
 
+// None for one whose file has no name a movement file can have.
+BodyUse ReadBodyUse(const Value* entry) {
+  BodyUse use;
+  if (!entry || !entry->is_object()) return use;
+  const Value* file = entry->Find("file");
+  if (!file || !file->is_string() || !IsBodyId(file->as_string())) return use;
+  use.file = file->as_string();
+  use.track = std::clamp(IntField(*entry, "track", 0), 0, static_cast<int>(kBodyMostTracks) - 1);
+  use.from = std::clamp(ToFloat(entry->Find("from"), 0.0f), 0.0f, 1000000.0f);
+  use.on = !BoolField(*entry, "walk_again", false);
+  return use;
+}
+
 // An actor's walks, by their starts (none before frame 0), each walking unless it says it runs. What
 // is not a walk is left out, and of a walk's points what is not a list; a point short of three numbers
 // is made up with 0. Walks that overlap are kept as they are: the editor settles them (walk_plan.h).
@@ -838,6 +870,7 @@ void ReadWalks(const Value& object, Item* item) {
         if (!walk.climbs.empty() && climb.from < walk.climbs.back().until) continue;
         walk.climbs.push_back(std::move(climb));
       }
+      walk.body = ReadBodyUse(entry.Find("movement"));
     }
     item->walks.push_back(std::move(walk));
   }
@@ -1244,6 +1277,10 @@ void ReadItem(const Value& object, Item* item) {
       one.until = FrameField(ride, "until", -1);
       if (one.until <= one.from) one.until = -1;
       item->later_rides.push_back(one);
+    }
+    if (const Value* movement = object.Find("seat_movement"); movement && movement->is_object()) {
+      item->seat_body = ReadBodyUse(movement);
+      item->seat_body_at = item->seat_body.has() ? std::max(0, FrameField(*movement, "at", 0)) : 0;
     }
     SettleRides(item);
     // On a vehicle only with a spot, and never while riding one.

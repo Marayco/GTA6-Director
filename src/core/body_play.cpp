@@ -1,0 +1,220 @@
+#include "core/body_play.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/face_track.h"
+#include "core/performance.h"
+#include "core/ride.h"
+
+namespace gta6d {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+float Smooth(double part) {
+  const double t = std::clamp(part, 0.0, 1.0);
+  return static_cast<float>(t * t * (3 - 2 * t));
+}
+
+// How much a stretch [from, until) of frames still has at a time beside it: 1 within, none kBodyBlend away.
+float Reach(double from, double until, double time, int fps) {
+  const double beside = time < from ? from - time : time > until ? time - until : 0.0;
+  return 1.0f - Smooth(beside / fps / kBodyBlend);
+}
+
+// The stretches of one use: from the track's second `use.from` at the frame `start`, for `frames`.
+void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double start, double frames, int fps, const BodyTrackFor& track_for) {
+  if (!use.has() || !use.on || !(frames > 0)) return;
+  const BodyTrack* track = track_for(use);
+  if (!track) return;
+  const double from = use.from, until = use.from + frames / fps;
+  for (const BodyStretch& seen : track->seen) {
+    double begins = std::max(from, seen.from), ends = std::min(until, seen.until);
+    if (begins - from <= kBodyHolds) begins = from;
+    if (until - ends <= kBodyHolds) ends = until;
+    if (ends - begins < std::min(kBodyShortest, until - from) - 1e-9 || !(ends > begins)) continue;
+    BodySpan span;
+    span.from = start + (begins - from) * fps;
+    span.until = start + (ends - from) * fps;
+    span.walk = walk;
+    span.use = use;
+    span.at = begins;
+    out->push_back(std::move(span));
+  }
+}
+
+// An angle the short way, in radians.
+double Wrapped(double angle) {
+  while (angle > kPi) angle -= 2.0 * kPi;
+  while (angle < -kPi) angle += 2.0 * kPi;
+  return angle;
+}
+
+// A heading as BodyWriter::Add is given it: a turn about the axis that points up.
+double HeadingOf(const BodyBone& body) { return 2.0 * std::atan2(static_cast<double>(body.turn[1]), static_cast<double>(body.turn[3])); }
+
+}  // namespace
+
+std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for) {
+  std::vector<BodySpan> spans;
+  if (actor.kind != ItemKind::Actor || !track_for) return spans;
+  fps = std::max(1, fps);
+  for (size_t i = 0; i < actor.walks.size() && i < blocks.size(); ++i) {
+    const Walk& walk = actor.walks[i];
+    if (IsTake(walk)) AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for);
+  }
+  if (actor.seat_body.has() && actor.seat_body.on) {
+    const BodyTrack* track = track_for(actor.seat_body);
+    const double ends = track ? actor.seat_body_at + (track->last() - actor.seat_body.from) * fps : 0;
+    for (const Ride& ride : RidesOf(actor)) {
+      const double from = std::max(ride.from, actor.seat_body_at);
+      BodyUse use = actor.seat_body;
+      use.from += static_cast<float>((from - actor.seat_body_at) / fps);
+      AddSpans(&spans, use, -1, from, (ride.until >= 0 ? std::min<double>(ride.until, ends) : ends) - from, fps, track_for);
+    }
+  }
+  std::stable_sort(spans.begin(), spans.end(), [](const BodySpan& a, const BodySpan& b) { return a.from < b.from; });
+  return spans;
+}
+
+BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps) {
+  BodyMoment now;
+  fps = std::max(1, fps);
+  if ((actor.dies_at >= 0 && time >= actor.dies_at) || DeathAt(actor, time)) return now;
+  float most = 0;
+  for (size_t i = 0; i < spans.size(); ++i) {
+    const BodySpan& span = spans[i];
+    const bool inside = time >= span.from && time < span.until;
+    // In a seat only while it is sat in: before it and after it he is on his feet.
+    const float reach = inside ? 1.0f : span.walk < 0 ? 0.0f : Reach(span.from, span.until, time, fps);
+    if (!(reach > most) && !(inside && !now.inside)) continue;
+    most = reach;
+    now.span = static_cast<int>(i);
+    now.inside = inside;
+    now.seconds = span.at + (std::clamp(time, span.from, span.until) - span.from) / fps;
+  }
+  if (now.span < 0) return now;
+  float whole = 0, upper = 0;
+  for (const Clip& clip : actor.clips) {
+    const float has = Reach(clip.start, clip.start + clip.length, time, fps);
+    if (clip.upper_body) upper = std::max(upper, has);
+    else whole = std::max(whole, has);
+  }
+  now.body = most * (1.0f - whole);
+  now.upper = now.body * (1.0f - upper);
+  now.face = FaceAt(actor.faces, time) ? 0.0f : now.body;
+  if (!now.any()) now = BodyMoment{};
+  return now;
+}
+
+bool RealUpTo(const std::vector<BodySpan>& spans, double frame) {
+  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.from < frame - 1 && std::fabs(span.until - frame) <= 2.0; });
+}
+
+bool RealFrom(const std::vector<BodySpan>& spans, double frame) {
+  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.until > frame + 1 && std::fabs(span.from - frame) <= 2.0; });
+}
+
+bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span, const BodyBone& body,
+               WalkPoint* place, float* heading) {
+  if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
+  // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
+  BodyPose first;
+  if (!reader->At(track, std::max(span.at, track.first()), &first) || first.body.place_is != BodyIs::Value || first.body.turn_is != BodyIs::Value) return false;
+  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, std::max(span.at, track.first()) - walk.body.from);
+  double turn = Wrapped(film.heading - HeadingOf(first.body));
+  // The track has the body's middle, a take where its feet are.
+  const double was[3] = {first.body.place[0], first.body.place[1] - static_cast<double>(track.feet_below), first.body.place[2]};
+  double by[3], apart = 0;
+  for (size_t i = 0; i < 3; ++i) {
+    by[i] = static_cast<double>(body.place[i]) - first.body.place[i];
+    apart += (film.position[i] - was[i]) * (film.position[i] - was[i]);
+  }
+  // A take's keys follow the recording to a centimetre and half a degree. One that is played where it was recorded is put
+  // exactly there.
+  const bool there = std::sqrt(apart) <= 2.0 * kTakeMetres && std::fabs(turn) <= 2.0 * kTakeRadians;
+  if (there) turn = 0;
+  // With y up a turn by h takes (x, z) to (x cos h + z sin h, z cos h - x sin h).
+  const double c = std::cos(turn), s = std::sin(turn);
+  const double at[3] = {by[0] * c + by[2] * s, by[1], by[2] * c - by[0] * s};
+  for (size_t i = 0; i < 3; ++i) (*place)[i] = static_cast<float>((there ? was[i] : static_cast<double>(film.position[i])) + at[i]);
+  *heading = static_cast<float>(Wrapped(HeadingOf(body) + turn));
+  return true;
+}
+
+bool PlayRealMovement(Document* doc, int actor, const std::string& file, bool on) {
+  const Item* item = nullptr;
+  for (const Item& one : doc->shot().items) {
+    if (one.id == actor && one.kind == ItemKind::Actor) item = &one;
+  }
+  if (!item || file.empty()) return false;
+  const auto changes = [&](const BodyUse& use) { return use.file == file && use.on != on; };
+  if (!changes(item->seat_body) && std::none_of(item->walks.begin(), item->walks.end(), [&](const Walk& walk) { return changes(walk.body); })) return false;
+  Item* edit = doc->EditItem(actor, on ? "Real movement" : "Walk again");
+  if (!edit) return false;
+  if (edit->seat_body.file == file) edit->seat_body.on = on;
+  for (Walk& walk : edit->walks) {
+    if (walk.body.file == file) walk.body.on = on;
+  }
+  return true;
+}
+
+std::vector<std::string> MovementFilesOf(const Film& film) {
+  std::vector<std::string> files;
+  const auto add = [&](const BodyUse& use) {
+    if (use.has() && std::find(files.begin(), files.end(), use.file) == files.end()) files.push_back(use.file);
+  };
+  for (const Shot& shot : film.shots) {
+    for (const Item& item : shot.items) {
+      add(item.seat_body);
+      for (const Walk& walk : item.walks) add(walk.body);
+    }
+  }
+  return files;
+}
+
+void FootSlide::Add(double seconds, const WalkPoint& body, float heading, const float left[3], const float right[3]) {
+  if (!last_.empty() && (seconds <= last_.back().seconds || seconds - last_.back().seconds > 0.2)) last_.clear();
+  One now;
+  now.seconds = seconds;
+  now.body = body;
+  now.heading = heading;
+  for (int i = 0; i < 3; ++i) {
+    now.feet[0][i] = left[i];
+    now.feet[1][i] = right[i];
+  }
+  last_.push_back(now);
+  if (last_.size() < 4) return;
+  if (last_.size() > 4) last_.erase(last_.begin());
+  // From the second of the four to the third, for each has one before it and one after it.
+  const One& a = last_[1];
+  const One& b = last_[2];
+  const double step = b.seconds - a.seconds;
+  if (std::hypot(b.body[0] - a.body[0], b.body[2] - a.body[2]) < 0.8 * step) return;   // standing says nothing
+  for (int shift = -1; shift <= 1; ++shift) {
+    double slowest = 1e9;
+    for (int foot = 0; foot < 2; ++foot) {
+      double at[2][3];
+      for (int k = 0; k < 2; ++k) {
+        const One& of_body = last_[static_cast<size_t>(1 + k)];
+        const float* f = last_[static_cast<size_t>(1 + k + shift)].feet[foot];
+        const double c = std::cos(of_body.heading), s = std::sin(of_body.heading);
+        at[k][0] = of_body.body[0] + f[0] * c + f[2] * s;
+        at[k][1] = of_body.body[1] + f[1];
+        at[k][2] = of_body.body[2] + f[2] * c - f[0] * s;
+      }
+      slowest = std::min(slowest, std::hypot(at[1][0] - at[0][0], at[1][1] - at[0][1], at[1][2] - at[0][2]));
+    }
+    slid_[shift + 1] += slowest;
+  }
+  walked_ += step;
+  ++steps_;
+}
+
+float FootSlide::Speed(int shift) const {
+  if (shift < -1 || shift > 1 || walked_ < 1.0) return -1;
+  return static_cast<float>(slid_[shift + 1] / walked_);
+}
+
+}  // namespace gta6d
