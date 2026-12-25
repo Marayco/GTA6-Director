@@ -1,8 +1,8 @@
 #pragma once
 
 // Keyframeable Look (DoF focus/blur, exposure shift, fade, and the picture's brightness, sharpness,
-// vignette and grain where the look is the editor's own pass) and Speed-Ramp (time-remap) curves
-// on a shot's timeline. Pure core math: nothing here touches the game or the UI.
+// vignette and grain where the look is the editor's own pass), the time of day (core/day_time.h) and
+// Speed-Ramp (time-remap) curves on a shot's timeline. Pure core math: nothing here touches the game or the UI.
 
 #include <cstdint>
 #include <string_view>
@@ -28,8 +28,10 @@ enum class LookChannel : uint8_t {
   Matte,          // blacks lifted and whites softened, as on faded film (0..100)
   Flare,          // the lens's ghosts and rays from bright lights (0..100)
   Streak,         // the line an anamorphic lens draws through them (0..100)
+  Lut,            // how much of the film's LUT shows (0..100, core/cube_lut.h)
+  Hour,           // the time of day (0..24), always forward from key to key (core/day_time.h)
 };
-inline constexpr int kLookChannelCount = 19;
+inline constexpr int kLookChannelCount = 21;
 
 struct LookKey {
   int frame = 0;

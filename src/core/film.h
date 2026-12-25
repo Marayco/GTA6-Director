@@ -31,6 +31,9 @@ enum class ItemKind { Actor, Vehicle, Camera, World, Light };
 // Own is none of the level's: a light of the film's own, which the host draws where the film has it
 // (core/own_light.h), in a game whose scripts can ask for a light at a place.
 enum class LightKind : uint8_t { Lamp, Spot, Sphere, Panel, Tube, Own };
+// What one of the film's own lights shines as: every way from its place and through everything, or, by the game's own studio
+// lights (core/studio_light.h), as a spot's cone or a softbox's soft sheet of light, both with shadows.
+enum class LightShape : uint8_t { Point, Spot, Soft };
 
 // What a camera sees from: where it is, the way it faces, and its lens. The angles are the
 // fly camera's (core/fly_camera.h), in radians; the field of view is in degrees. As a key of a
@@ -343,6 +346,23 @@ struct Item {
   float light_bright = 0.3f;
   float light_reach = 10.0f;
   bool light_camera = false;   // Follows the filming lens. Off until its first switch.
+  // What it shines as: every way, or in one direction with shadows (core/studio_light.h).
+  LightShape light_shape = LightShape::Point;
+  // An actor or a vehicle of the shot it goes with (core/light_place.h), 0 for none; whether it turns with it; and how far
+  // from it it is, metres: to its right, above it and ahead of it when it turns with it, else along the world's axes.
+  int light_follow = 0;
+  bool light_turns = true;
+  float light_offset[3] = {0, 0, 0};
+  // Which way it shines: at an actor or a vehicle of the shot, or with 0 its own direction, in degrees as a camera's (of
+  // the one it goes with, when it turns with it).
+  int light_target = 0;
+  float light_yaw = 0;
+  float light_pitch = -30;
+  float light_cone = 50;       // a spot's whole angle, degrees
+  float light_edge = 0.5f;     // how much of the cone is its soft edge, 0 to 1
+  float light_width = 1.0f;    // a softbox's sides, metres
+  float light_height = 1.0f;
+  bool light_shadows = true;
   // What of it changes over the film (core/own_light.h, LightKeysOf): with keys, the value above is only
   // what it was before them. A colour key's value is 0xRRGGBB as a number.
   std::vector<LookKey> light_bright_keys;
@@ -372,7 +392,8 @@ struct Shot {
   std::vector<LookKey> vignette_keys;
   std::vector<LookKey> grain_keys;
   std::vector<LookKey> contrast_keys, saturation_keys, temperature_keys, halation_keys, chromatic_keys, fisheye_keys;
-  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys;
+  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys, lut_keys;
+  std::vector<LookKey> hour_keys;   // the time of day (core/day_time.h)
   std::vector<SpeedKey> speed_keys;
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
@@ -414,6 +435,8 @@ inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
     case LookChannel::Matte: return shot.matte_keys;
     case LookChannel::Flare: return shot.flare_keys;
     case LookChannel::Streak: return shot.streak_keys;
+    case LookChannel::Lut: return shot.lut_keys;
+    case LookChannel::Hour: return shot.hour_keys;
     case LookChannel::Grain: return shot.grain_keys;
   }
   return shot.dof_focus_keys;
@@ -443,7 +466,8 @@ struct FilmWorld {
 struct FilmLook {
   bool kept = false;                  // it was saved with its look: a value not in `set` is as the page begins
   std::map<std::string, float> set;   // the others, by the page's own names and in its own units
-  bool operator==(const FilmLook& other) const { return kept == other.kept && set == other.set; }
+  std::string lut;                    // its LUT, a file's name in the LUTs folder beside the film (ui/luts.h); empty: none
+  bool operator==(const FilmLook& other) const { return kept == other.kept && set == other.set && lut == other.lut; }
 };
 
 struct Film {
@@ -531,9 +555,14 @@ class Document {
   // it). False for no such item.
   bool AmendItem(int item_id, const std::function<void(Item*)>& amend);
   // The world the film is set up in, as it is now: the World page's own controls have no undo, so this is no undo step
-  // either, and no undo brings another back. The film counts as changed. False when it is so already.
+  // either, and no undo brings back what it changes; what it leaves (the hour, which has its undo) each step keeps. The
+  // film counts as changed. False when it is so already.
   bool SetWorld(const FilmWorld& world);
-  // The Look page's values as they are now: the same way.
+  // The time of day the film is set at, as an edit with its undo step. `now`: the hour it is in the game, which Undo goes
+  // back to when the film had set none.
+  void SetHour(float hour, float now, std::string_view gesture = {});
+  // The Look page's values as they are now: the same way as SetWorld. The film's LUT is an edit of its own (EditFilm), and
+  // stays as each step has it.
   bool SetLook(const FilmLook& look);
   // Clips lasting to the end (Clip::to_end) made as long as the film has room for, in the film as it is now: no
   // undo step (each step was kept so when it was the film). True when one changed.
@@ -644,6 +673,8 @@ class Document {
   // The moment the film's people, vehicles and lights are where the film has them: the playhead's, or the frozen one.
   double scene_time() const { return shot().SceneAt(frozen() ? frozen_at_ : time()); }
   int scene_frame() const { return static_cast<int>(scene_time()); }
+  // The moment the time of day is at: the playhead's, as the look's keys, or the frozen one.
+  double hour_time() const { return frozen() ? frozen_at_ : time(); }
 
   bool CanUndo() const { return !undo_.empty(); }
   bool CanRedo() const { return !redo_.empty(); }

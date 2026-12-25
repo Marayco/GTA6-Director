@@ -8,6 +8,7 @@
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/climbs.h"
+#include "core/day_time.h"
 #include "core/drive_plan.h"
 #include "core/face_track.h"
 #include "core/pose_track.h"
@@ -574,8 +575,14 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   }
   for (int i = 0; i < kLookChannelCount; ++i) {
     const auto channel = static_cast<LookChannel>(i);
+    if (channel == LookChannel::Hour) continue;
     TrimValueKeys(&LookKeysOf(*shot, channel), first, end, channel == LookChannel::DofFocus && shot->optical_pull);
   }
+  // The hours cut as they run on past midnight, so that a night cut in two is still a night (core/day_time.h).
+  std::vector<LookKey> hours = HoursUnwound(shot->hour_keys);
+  TrimValueKeys(&hours, first, end);
+  WindHours(&hours);
+  shot->hour_keys = std::move(hours);
   TrimSpeedKeys(&shot->speed_keys, first, end);
   shot->length = end - first;
   return true;

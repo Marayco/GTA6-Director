@@ -499,20 +499,46 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
 }
 
 bool Document::SetWorld(const FilmWorld& world) {
-  if (state_.film.world == world) return false;
-  state_.film.world = world;
+  const FilmWorld before = state_.film.world;
+  if (before == world) return false;
+  const auto spread = [&](FilmWorld* to) {
+    if (world.hour != before.hour) to->hour = world.hour;
+    if (world.clock_runs != before.clock_runs) to->clock_runs = world.clock_runs;
+    if (world.weather != before.weather) to->weather = world.weather;
+    if (world.wetness != before.wetness) to->wetness = world.wetness;
+    if (world.people != before.people) to->people = world.people;
+    if (world.parked != before.parked) to->parked = world.parked;
+  };
+  spread(&state_.film.world);
   for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
-    for (Step& step : *steps) step.state.film.world = world;
+    for (Step& step : *steps) spread(&step.state.film.world);
   }
   state_.revision = ++next_revision_;
   return true;
 }
 
+void Document::SetHour(float hour, float now, std::string_view gesture) {
+  const auto clock = [](float value) { return std::isfinite(value) ? std::clamp(value, 0.0f, 23.999f) : 12.0f; };
+  if (state_.film.world.hour < 0) {
+    FilmWorld world = state_.film.world;
+    world.hour = clock(now);
+    SetWorld(world);
+  }
+  if (state_.film.world.hour == clock(hour)) return;
+  EditFilm("Time of day", gesture)->world.hour = clock(hour);
+}
+
 bool Document::SetLook(const FilmLook& look) {
-  if (state_.film.look == look) return false;
-  state_.film.look = look;
+  const auto put = [&](FilmLook* to) {
+    to->kept = look.kept;
+    to->set = look.set;
+  };
+  FilmLook now = state_.film.look;
+  put(&now);
+  if (state_.film.look == now) return false;
+  put(&state_.film.look);
   for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
-    for (Step& step : *steps) step.state.film.look = look;
+    for (Step& step : *steps) put(&step.state.film.look);
   }
   state_.revision = ++next_revision_;
   return true;

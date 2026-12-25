@@ -206,6 +206,8 @@ const char* LookChannelName(LookChannel channel) {
     case LookChannel::Matte: return "matte";
     case LookChannel::Flare: return "flare";
     case LookChannel::Streak: return "streak";
+    case LookChannel::Lut: return "lut";
+    case LookChannel::Hour: return "hour";
     case LookChannel::Grain: return "grain";
   }
   return "dof-focus";
@@ -272,8 +274,10 @@ float ClampLookValue(LookChannel channel, float value) {
     case LookChannel::Fisheye:
     case LookChannel::Flare:
     case LookChannel::Streak:
+    case LookChannel::Lut:
     case LookChannel::Matte: return std::clamp(value, 0.0f, 100.0f);
     case LookChannel::Grain: return std::clamp(value, 0.0f, 12.0f);
+    case LookChannel::Hour: return std::clamp(value, 0.0f, 24.0f);
   }
   return value;
 }

@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "core/camera_track.h"
+#include "core/day_time.h"
 #include "core/own_light.h"
 #include "core/pose_track.h"
 
@@ -68,6 +69,10 @@ const PoseTrack* JointIn(const Shot& shot, const GraphTrack& track) {
 bool Optical(const Shot& shot, const GraphTrack& track) {
   return track.kind == GraphKind::Look && track.value == static_cast<int>(LookChannel::DofFocus) && shot.optical_pull;
 }
+
+// The time of day, whose keys are drawn as it runs on past midnight (core/day_time.h).
+bool IsHour(const GraphTrack& track) { return track.kind == GraphKind::Look && track.value == static_cast<int>(LookChannel::Hour); }
+constexpr double kNearlyADay = 23.98;   // hours from a key to the next, past which it would be on the day before
 
 // The shot to change, once there is something to change: its look and speed are its own, the rest is on an item.
 Shot* Edited(Document* doc, const GraphTrack& track, const char* label, std::string_view gesture) {
@@ -177,6 +182,7 @@ GraphLimits LimitsOf(const GraphTrack& track) {
       break;
     case GraphKind::Look: {
       const LookChannel channel = static_cast<LookChannel>(track.value);
+      if (channel == LookChannel::Hour) return {0.0, kFar, 1.0, "%.1f h"};
       GraphLimits limits;
       limits.least = ClampLookValue(channel, -1e9f);
       limits.most = ClampLookValue(channel, 1e9f);
@@ -242,7 +248,7 @@ std::vector<GraphKey> GraphKeys(const Shot& shot, const GraphTrack& track, int f
   }
   std::vector<LookKey> keys;
   if (const PoseTrack* joint = JointIn(shot, track)) keys = NumberKeys(*joint, track.value);
-  if (const std::vector<LookKey>* look = LookKeysIn(shot, track)) keys = *look;
+  if (const std::vector<LookKey>* look = LookKeysIn(shot, track)) keys = IsHour(track) ? HoursUnwound(*look) : *look;
   for (size_t i = 0; i < keys.size(); ++i) {
     out.push_back({keys[i].frame, keys[i].value, keys[i].ease, keys[i].bend.bent(), keys[i].bend, LookHandles(keys, i, Optical(shot, track))});
   }
@@ -282,7 +288,7 @@ std::function<double(double)> GraphCurve(const Shot& shot, const GraphTrack& tra
   }
   std::vector<LookKey> keys;
   if (const PoseTrack* joint = JointIn(shot, track)) keys = NumberKeys(*joint, track.value);
-  if (const std::vector<LookKey>* look = LookKeysIn(shot, track)) keys = *look;
+  if (const std::vector<LookKey>* look = LookKeysIn(shot, track)) keys = IsHour(track) ? HoursUnwound(*look) : *look;
   return [keys = std::move(keys), optical = Optical(shot, track), limits](double frame) {
     float value = 0;
     SampleFocusCurve(keys, frame, optical, &value);
@@ -317,6 +323,14 @@ bool SetGraphValues(Document* doc, const GraphTrack& track, const std::vector<Gr
       if (i > 0) keys[i].value = std::clamp(keys[i].value, keys[i - 1].value - kNearlyHalfRound, keys[i - 1].value + kNearlyHalfRound);
       if (i + 1 < keys.size()) keys[i].value = std::clamp(keys[i].value, keys[i + 1].value - kNearlyHalfRound, keys[i + 1].value + kNearlyHalfRound);
     }
+    // Time goes forward from key to key: none is dragged past the one before or after it.
+    if (IsHour(track) && keys[i].value != before[i].value) {
+      const double least = i > 0 ? keys[i - 1].value : 0.0;
+      double most = i > 0 ? least + kNearlyADay : 23.999;
+      if (i + 1 < keys.size()) most = std::min(most, keys[i + 1].value);
+      const double from_next = i + 1 < keys.size() ? keys[i + 1].value - kNearlyADay : least;
+      keys[i].value = std::clamp(keys[i].value, std::min(most, std::max(least, from_next)), most);
+    }
     if (static_cast<float>(keys[i].value) != static_cast<float>(before[i].value)) changed.push_back(i);
   }
   if (changed.empty()) return false;
@@ -329,6 +343,13 @@ bool SetGraphValues(Document* doc, const GraphTrack& track, const std::vector<Gr
       if (Turns(track)) value = std::remainder(value, 360.0);
       *NumberOf(&item->views[i], track.value) = static_cast<float>(value / Scale(track));
     }
+    return true;
+  }
+  if (IsHour(track)) {
+    std::vector<LookKey> hours = HoursUnwound(shot->hour_keys);
+    for (const size_t i : changed) hours[i].value = static_cast<float>(keys[i].value);
+    WindHours(&hours);
+    shot->hour_keys = std::move(hours);
     return true;
   }
   OnKeys(shot, track, [&](auto* list) {
@@ -430,6 +451,7 @@ bool AddGraphKey(Document* doc, const GraphTrack& track, int frame) {
     case GraphKind::Pose: return InsertPoseKey(const_cast<PoseTrack*>(JointIn(*shot, track)), frame);
     default: break;
   }
+  if (IsHour(track)) return InsertHourKey(&shot->hour_keys, frame);
   std::vector<LookKey>* list = const_cast<std::vector<LookKey>*>(LookKeysIn(*shot, track));
   if (!InsertLookKey(list, frame, optical)) return false;
   const GraphLimits limits = LimitsOf(track);   // a handle can take the curve past what the value can be

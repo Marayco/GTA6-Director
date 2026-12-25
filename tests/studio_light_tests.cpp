@@ -1,0 +1,275 @@
+// The game's studio lights (core/studio_light.h) against a game that is as strict as the real one: presets read before the
+// lights are on, or past the last one, would end it, and so would a light it does not have. The film's lights come and go,
+// change their kind, are more than the game keeps, and the game refuses or switches them off itself.
+
+#include "core/studio_light.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "check.h"
+
+using namespace gta6d;
+
+namespace {
+
+struct Strict : StudioGame {
+  bool offers = true, comes = true, takes_player = true;
+  int frames = 4;          // until they are on
+  int presets = 6;
+  uint32_t names[6] = {kStageLightTitle, 1, 2, 3, kSoftboxTitle, 5};
+  int asked = -1;          // ticks since they were asked for
+  bool on = false, player = false;
+  bool wrong = false;      // something was asked that ends the game
+  int most_held = 0, puts = 0, begins = 0, switched_on = 0, switched_off = 0;
+  std::map<int, int> lights;   // number, preset
+  std::set<int> hidden;
+
+  void Tick() {
+    if (asked >= 0 && comes && ++asked >= frames) on = true;
+  }
+  void Need(bool ok) {
+    if (!ok) wrong = true;
+  }
+  bool Offers() override { return offers; }
+  void SwitchOn() override {
+    asked = 0;
+    ++switched_on;
+  }
+  bool On() override { return on; }
+  void SwitchOff() override {
+    Need(lights.empty() && !player);
+    on = false;
+    asked = -1;
+    ++switched_off;
+  }
+  bool ForThePlayer(bool is) override {
+    if (is) Need(on);
+    if (!takes_player) return false;
+    player = is;
+    return true;
+  }
+  int Presets() override {
+    Need(on);
+    return presets;
+  }
+  bool ReadPreset(int index, StudioPreset* out) override {
+    Need(on && index >= 0 && index < presets);
+    *out = {names[index], 100.0f * static_cast<float>(index + 1), index, index == 4};
+    return true;
+  }
+  int Add() override {
+    Need(on && player);
+    if (static_cast<int>(lights.size()) >= kMostStudioLights) return -1;
+    int number = 0;
+    while (lights.count(number)) ++number;
+    lights[number] = -1;
+    most_held = std::max(most_held, static_cast<int>(lights.size()));
+    return number;
+  }
+  bool Begin(int light, int preset) override {
+    Need(on && lights.count(light) && preset >= 0 && preset < presets);
+    lights[light] = preset;
+    ++begins;
+    return true;
+  }
+  void Put(int light, const StudioLight& as, const StudioPreset& preset) override {
+    Need(on && lights.count(light) && lights[light] >= 0);
+    CHECK((preset.title == names[4]) == as.soft);
+    hidden.erase(light);
+    ++puts;
+  }
+  void Hide(int light) override {
+    Need(on && lights.count(light));
+    hidden.insert(light);
+  }
+  void Remove(int light) override {
+    Need(on && lights.count(light));
+    lights.erase(light);
+    hidden.erase(light);
+  }
+};
+
+StudioLight Light(int key, bool soft = false, bool on = true) {
+  StudioLight light;
+  light.key = key;
+  light.soft = soft;
+  light.on = on;
+  return light;
+}
+
+// Ticks until the lights shine, or `most` of them.
+std::vector<int> Run(StudioRig* rig, Strict* game, const std::vector<StudioLight>& lights, int most = 40, double seconds = 0.02) {
+  std::vector<int> shine;
+  for (int i = 0; i < most; ++i) {
+    game->Tick();
+    shine = rig->Step(game, lights, seconds);
+    if (shine.size() == lights.size() && !lights.empty()) break;
+  }
+  return shine;
+}
+
+void TheyComeInOrder() {
+  Strict game;
+  StudioRig rig;
+  CHECK(rig.Step(&game, {}, 0.02).empty() && game.switched_on == 0);   // nobody wants one: nothing is switched on
+  CHECK(Run(&rig, &game, {Light(7), Light(9, true)}) == (std::vector<int>{7, 9}));
+  CHECK(!game.wrong && rig.state() == StudioRig::State::On && game.lights.size() == 2 && rig.why().empty());
+  CHECK(game.lights[0] == 0 && game.lights[1] == 4);
+  // Again each tick on the same lights.
+  const int begins = game.begins, puts = game.puts;
+  for (int i = 0; i < 10; ++i) rig.Step(&game, {Light(7), Light(9, true)}, 0.02);
+  CHECK(game.begins == begins && game.puts == puts + 20 && game.switched_on == 1);
+  // Off for a while it is only hidden; as a softbox it begins afresh; taken from the film it goes.
+  CHECK(rig.Step(&game, {Light(7, false, false), Light(9, true)}, 0.02).size() == 2 && game.hidden.count(0) == 1);
+  rig.Step(&game, {Light(7, true), Light(9, true)}, 0.02);
+  CHECK(game.hidden.empty() && game.lights[0] == 4 && game.begins == begins + 1);
+  rig.Step(&game, {Light(9, true)}, 0.02);
+  CHECK(game.lights.size() == 1 && game.lights.count(1) == 1);
+  rig.Release(&game);
+  CHECK(!game.wrong && game.lights.empty() && !game.player && !game.on && game.switched_off == 1);
+  CHECK(rig.state() == StudioRig::State::Off);
+  rig.Release(&game);
+  CHECK(game.switched_off == 1);
+}
+
+void WithoutALightTheyGo() {
+  Strict game;
+  StudioRig rig;
+  Run(&rig, &game, {Light(7)});
+  rig.Step(&game, {}, 1.0);
+  CHECK(game.lights.empty() && game.on);   // another may come at once
+  rig.Step(&game, {}, 1.0);
+  Run(&rig, &game, {Light(8)});
+  CHECK(game.switched_on == 1);
+  for (int i = 0; i < 5; ++i) rig.Step(&game, {}, 1.0);
+  CHECK(!game.on && game.switched_off == 1 && !game.wrong);
+  CHECK(Run(&rig, &game, {Light(8)}).size() == 1 && !game.wrong);
+  // Let go of while they are still coming.
+  Strict slow;
+  slow.frames = 100;
+  StudioRig early;
+  for (int i = 0; i < 5; ++i) {
+    slow.Tick();
+    early.Step(&slow, {Light(1)}, 0.02);
+  }
+  CHECK(early.state() == StudioRig::State::Coming);
+  early.Release(&slow);
+  CHECK(slow.switched_off == 1 && !slow.wrong && early.state() == StudioRig::State::Off);
+}
+
+void NoMoreThanTheGameKeeps() {
+  Strict game;
+  StudioRig rig;
+  std::vector<StudioLight> seven;
+  for (int i = 1; i <= 7; ++i) seven.push_back(Light(i));
+  CHECK(Run(&rig, &game, seven) == (std::vector<int>{1, 2, 3, 4, 5}));
+  CHECK(game.most_held == 5 && !game.wrong);
+  seven.erase(seven.begin());
+  CHECK(rig.Step(&game, seven, 0.02) == (std::vector<int>{2, 3, 4, 5, 6}) && !game.wrong);
+  // Someone else holds some of them.
+  Strict shared;
+  shared.lights = {{0, 0}, {1, 0}, {2, 0}};
+  shared.on = true;
+  StudioRig rest;
+  CHECK(Run(&rest, &shared, seven) == (std::vector<int>{2, 3}) && !shared.wrong);
+  CHECK(shared.switched_on == 0);
+  rest.Release(&shared);
+  CHECK(shared.lights.size() == 3 && shared.on && shared.switched_off == 0 && !shared.wrong);
+
+  Shot shot;
+  for (int i = 1; i <= 8; ++i) {
+    Item light;
+    light.id = i;
+    light.kind = ItemKind::Light;
+    light.light = LightKind::Own;
+    light.light_shape = i == 2 ? LightShape::Point : i % 2 ? LightShape::Spot : LightShape::Soft;
+    light.hidden = i == 3;
+    shot.items.push_back(light);
+  }
+  CHECK(StudioLightsOf(shot) == (std::vector<int>{1, 4, 5, 6, 7}));
+  CHECK(!OverTheStudio(shot, 1) && !OverTheStudio(shot, 2) && !OverTheStudio(shot, 3) && !OverTheStudio(shot, 7) && OverTheStudio(shot, 8));
+  CHECK(!OverTheStudio(shot, 99));
+}
+
+void AGameWithoutThem() {
+  Strict none;
+  none.offers = false;
+  StudioRig rig;
+  CHECK(Run(&rig, &none, {Light(1)}).empty() && rig.state() == StudioRig::State::Refused && !rig.why().empty());
+  CHECK(none.switched_on == 0 && !none.wrong);
+
+  // They never come: given up, put back, and not asked for again until everything is let go of.
+  Strict never;
+  never.comes = false;
+  StudioRig waits;
+  Run(&waits, &never, {Light(1)}, 1000);
+  CHECK(waits.state() == StudioRig::State::Refused && never.switched_on == 1 && never.switched_off == 1 && !never.wrong);
+  waits.Release(&never);
+  never.comes = true;
+  CHECK(Run(&waits, &never, {Light(1)}).size() == 1);
+
+  Strict nobody;
+  nobody.takes_player = false;
+  StudioRig alone;
+  Run(&alone, &nobody, {Light(1)}, 100);
+  CHECK(alone.state() == StudioRig::State::Refused && !nobody.on && !nobody.wrong);
+}
+
+void OtherPresets() {
+  // Other names: the places they had.
+  Strict renamed;
+  renamed.names[0] = 77;
+  renamed.names[4] = 78;
+  StudioRig rig;
+  CHECK(Run(&rig, &renamed, {Light(1), Light(2, true)}).size() == 2 && !renamed.wrong);
+  // In another order: by their names.
+  Strict moved;
+  std::swap(moved.names[0], moved.names[3]);
+  StudioRig by_name;
+  Run(&by_name, &moved, {Light(1)});
+  CHECK(moved.lights[0] == 3 && !moved.wrong);
+  // Too few, or none: never read past the last.
+  for (const int count : {0, 1, 4}) {
+    Strict few;
+    few.presets = count;
+    StudioRig other;
+    CHECK(Run(&other, &few, {Light(1)}, 60).empty() && other.state() == StudioRig::State::Refused);
+    CHECK(!few.wrong && !few.on && few.lights.empty());
+  }
+}
+
+void TheGameSwitchesThemOff() {
+  Strict game;
+  StudioRig rig;
+  Run(&rig, &game, {Light(1)});
+  const auto gone = [&]() {
+    game.on = game.player = false;
+    game.asked = -1;
+    game.lights.clear();
+  };
+  gone();
+  CHECK(rig.Step(&game, {Light(1)}, 0.02).empty());
+  CHECK(Run(&rig, &game, {Light(1)}).size() == 1 && game.switched_on == 2 && !game.wrong);
+  gone();
+  Run(&rig, &game, {Light(1)});
+  gone();
+  CHECK(Run(&rig, &game, {Light(1)}, 60).empty() && rig.state() == StudioRig::State::Refused && !game.wrong);
+  rig.Release(&game);
+  CHECK(Run(&rig, &game, {Light(1)}).size() == 1 && !game.wrong);
+}
+
+}  // namespace
+
+int main() {
+  TheyComeInOrder();
+  WithoutALightTheyGo();
+  NoMoreThanTheGameKeeps();
+  AGameWithoutThem();
+  OtherPresets();
+  TheGameSwitchesThemOff();
+  return test::Finish("studio_light_tests");
+}

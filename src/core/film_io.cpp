@@ -11,6 +11,7 @@
 
 #include "core/camera_rig.h"
 #include "core/car_paint.h"
+#include "core/cube_lut.h"
 #include "core/face_track.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
@@ -18,6 +19,7 @@
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/ride.h"
+#include "core/studio_light.h"
 #include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
@@ -31,9 +33,10 @@ constexpr const char* kFormat = "gta6-director-film";
 constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
-constexpr int kFeatures = 3;
+constexpr int kFeatures = 4;
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
+constexpr float kFarthestOffset = 1000.0f;   // metres, of a light from the one it goes with
 
 const std::vector<Value> kNoValues;
 
@@ -372,6 +375,26 @@ Value ItemValue(const Item& item) {
       out.Set("bright", Value::Number(item.light_bright));
       out.Set("reach", Value::Number(item.light_reach));
       if (item.light_camera) out.Set("camera_light", Value::Bool(true));
+      if (item.light_follow != 0) {
+        out.Set("follows", Value::Number(item.light_follow));
+        if (!item.light_turns) out.Set("turns_with", Value::Bool(false));
+        Value offset = Value::Array();
+        for (const float part : item.light_offset) offset.Push(Value::Number(part));
+        out.Set("offset", std::move(offset));
+      }
+      // One with a direction: what a point light does not have.
+      if (item.light_shape != LightShape::Point) {
+        const bool spot = item.light_shape == LightShape::Spot;
+        out.Set("shape", Value::String(spot ? "spot" : "softbox"));
+        if (item.light_target != 0) out.Set("shines_at", Value::Number(item.light_target));
+        out.Set("yaw", Value::Number(item.light_yaw));
+        out.Set("pitch", Value::Number(item.light_pitch));
+        out.Set("cone", Value::Number(item.light_cone));
+        out.Set("edge", Value::Number(item.light_edge));
+        out.Set("width", Value::Number(item.light_width));
+        out.Set("height", Value::Number(item.light_height));
+        if (!item.light_shadows) out.Set("shadows", Value::Bool(false));
+      }
       // Its keys, where it has any: how bright, how far and what colour over the film.
       if (!item.light_bright_keys.empty()) out.Set("bright_keys", LookKeysValue(item.light_bright_keys));
       if (!item.light_reach_keys.empty()) out.Set("reach_keys", LookKeysValue(item.light_reach_keys));
@@ -1130,6 +1153,23 @@ void ReadItem(const Value& object, Item* item) {
       item->light_camera = BoolField(object, "camera_light", false);
       item->light_bright = std::clamp(FloatField(object, "bright", defaults.light_bright), 0.0f, 1.0f);
       item->light_reach = std::clamp(FloatField(object, "reach", defaults.light_reach), kLightReachLeast, kLightReachMost);
+      // Whom it goes with and shines at is seen to once every item has its id (Rigs).
+      item->light_follow = std::max(0, IntField(object, "follows", 0));
+      item->light_turns = BoolField(object, "turns_with", true);
+      if (const std::vector<Value>& offset = ListField(object, "offset"); offset.size() == 3) {
+        for (size_t i = 0; i < 3; ++i) item->light_offset[i] = std::clamp(ToFloat(&offset[i], 0.0f), -kFarthestOffset, kFarthestOffset);
+      }
+      if (const std::string shape = TextField(object, "shape"); shape == "spot" || shape == "softbox") {
+        item->light_shape = shape == "spot" ? LightShape::Spot : LightShape::Soft;
+        item->light_target = std::max(0, IntField(object, "shines_at", 0));
+        item->light_yaw = static_cast<float>(std::remainder(static_cast<double>(FloatField(object, "yaw", defaults.light_yaw)), 360.0));
+        item->light_pitch = std::clamp(FloatField(object, "pitch", defaults.light_pitch), -90.0f, 90.0f);
+        item->light_cone = std::clamp(FloatField(object, "cone", defaults.light_cone), kConeLeast, kConeMost);
+        item->light_edge = std::clamp(FloatField(object, "edge", defaults.light_edge), 0.0f, 1.0f);
+        item->light_width = std::clamp(FloatField(object, "width", defaults.light_width), kSheetLeast, kSheetMost);
+        item->light_height = std::clamp(FloatField(object, "height", defaults.light_height), kSheetLeast, kSheetMost);
+        item->light_shadows = BoolField(object, "shadows", true);
+      }
       for (int i = 0; i < kLightValueCount; ++i) {
         const LightValue value = static_cast<LightValue>(i);
         for (const Value& entry : ListField(object, std::string(LightValueName(value)) + "_keys")) {
@@ -1300,6 +1340,7 @@ Value WorldValue(const FilmWorld& world) {
 FilmLook ReadLook(const Value& object) {
   FilmLook look;
   look.kept = true;
+  if (const std::string lut = TextField(object, "lut_file"); IsLutName(lut)) look.lut = lut;
   for (const auto& [name, value] : object.members()) {
     if (!value.is_number() || name.empty() || look.set.size() >= 64) continue;
     if (const float set = static_cast<float>(value.as_number()); std::isfinite(set)) look.set[name] = set;
@@ -1310,6 +1351,7 @@ FilmLook ReadLook(const Value& object) {
 Value LookPageValue(const FilmLook& look) {
   Value out = Value::Object();
   for (const auto& [name, value] : look.set) out.Set(name, Value::Number(value));
+  if (!look.lut.empty()) out.Set("lut_file", Value::String(look.lut));
   return out;
 }
 
@@ -1344,7 +1386,7 @@ void GiveIds(Film* film) {
 }
 
 // A camera works with an actor or a vehicle of its own shot (core/camera_rig.h RigSubject): one with neither is a camera
-// of its own.
+// of its own. A light goes with one and shines at one the same way.
 // Likewise an actor's aim_target must reference another item of its own shot.
 void Rigs(Film* film) {
   for (Shot& shot : film->shots) {
@@ -1357,6 +1399,14 @@ void Rigs(Film* film) {
           item.subject = 0;
           item.rig = CameraRig::Own;
         }
+      } else if (item.kind == ItemKind::Light) {
+        for (int* whom : {&item.light_follow, &item.light_target}) {
+          const bool there = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
+            return other.id == *whom && (other.kind == ItemKind::Actor || other.kind == ItemKind::Vehicle);
+          });
+          if (!there) *whom = 0;
+        }
+        if (item.light_follow != 0) item.light_camera = false;
       } else if (item.kind == ItemKind::Actor && item.aim_target != 0) {
         const bool valid = item.aim_target != item.id &&
                            std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
@@ -1442,7 +1492,7 @@ std::string FilmToText(const Film& film, const std::string* recovery_file) {
   if (recovery_file) root.Set("recovery_file", Value::String(*recovery_file));
   root.Set("fps", Value::Number(film.fps));
   if (!film.world.empty()) root.Set("world", WorldValue(film.world));
-  if (film.look.kept) root.Set("look", LookPageValue(film.look));
+  if (film.look.kept || !film.look.lut.empty()) root.Set("look", LookPageValue(film.look));
   Value shots = Value::Array();
   for (const Shot& shot : film.shots) shots.Push(ShotValue(shot));
   root.Set("shots", std::move(shots));
