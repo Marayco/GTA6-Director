@@ -1536,12 +1536,13 @@ float DriveSpeed(uint64_t id) {
   return 0.0f;
 }
 
-uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift) {
+uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift, bool wrecked) {
   if (!entity.valid()) return 0;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.entity == entity && !kept.leave) {
       kept.vehicle.tag = tag;
+      kept.vehicle.wrecked = kept.vehicle.wrecked || wrecked;
       return kept.vehicle.id;
     }
   }
@@ -1556,6 +1557,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.vehicle.landed = true;
   kept.vehicle.engine = true;
   kept.vehicle.there = true;
+  kept.vehicle.wrecked = wrecked;
   kept.made_at = g_frame;
   kept.driven = true;
   kept.adopted = true;

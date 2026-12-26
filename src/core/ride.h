@@ -41,6 +41,8 @@ const Item* VehicleRidden(const Shot& shot, const Item& actor);
 // Each time he rides, the first (Item::rides) and the later ones (Item::later_rides), in order; none when he
 // is on foot all along.
 std::vector<Ride> RidesOf(const Item& actor);
+// Whether two would sit on one seat at one time; one after the other they can have the same.
+bool SameSeatAtOnce(const Ride& a, const Ride& b);
 // The ride that matters at `frame`: the one he is in then, else the last he got out of by then, else the
 // first. False when he rides in none of the shot's vehicles.
 bool RideNear(const Shot& shot, const Item& actor, int frame, Ride* out);

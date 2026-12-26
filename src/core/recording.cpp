@@ -152,12 +152,15 @@ void ClearTheSeat(Document* doc, int vehicle, int seat, const std::function<bool
   }
 }
 
-// Of those taken off their seats: one of an earlier recording's (Item::passing) who is neither on foot nor in a vehicle
-// any more goes out of the film, unless the person dressed them.
+// Whether a recording put them into the film: who came with one, and who plays the person in one.
+bool OfARecording(const Item& item) { return item.passing || item.stands_in; }
+
+// Of those taken off their seats: one of an earlier recording's who is neither on foot nor in a vehicle any more goes out of
+// the film, unless the person dressed them or gave them something to do.
 void LeaveOut(Document* doc, const std::vector<int>& cleared) {
   for (const int id : cleared) {
     const Item* item = ItemOf(doc->shot(), id, ItemKind::Actor);
-    if (item && item->passing && !item->custom && item->walks.empty() && RidesOf(*item).empty()) doc->RemoveItem(id, kLabel, kGesture);
+    if (item && OfARecording(*item) && !item->custom && item->walks.empty() && item->clips.empty() && item->pose.empty() && RidesOf(*item).empty()) doc->RemoveItem(id, kLabel, kGesture);
   }
 }
 
@@ -185,16 +188,28 @@ std::vector<std::string> RecordingsOf(const Shot& shot, int id) {
 }
 
 // Those of the people of earlier recordings whose recording ends with this one, as it is made again with the actor and
-// the vehicles `again`: who went with the person then can be the same one now.
+// the vehicles `again`: who played the person and who went with them then can be the same ones now. A vehicle that only came by
+// in a recording is not what it was of; and one somebody still walks who has none of `again` is not over.
 std::vector<int> CompanyOf(const Shot& shot, const std::vector<int>& again) {
+  const auto one_of_them = [&again](int id) { return std::find(again.begin(), again.end(), id) != again.end(); };
   std::vector<std::string> over;
   for (const int id : again) {
+    const Item* vehicle = ItemOf(shot, id, ItemKind::Vehicle);
+    if (vehicle && vehicle->passing) continue;
     const std::vector<std::string> names = RecordingsOf(shot, id);
     over.insert(over.end(), names.begin(), names.end());
   }
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Actor || item.passing || one_of_them(item.id)) continue;
+    const std::vector<Ride> rides = RidesOf(item);
+    if (std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return one_of_them(ride.vehicle); })) continue;
+    for (const Walk& walk : item.walks) {
+      if (!walk.take.empty()) over.erase(std::remove(over.begin(), over.end(), walk.name), over.end());
+    }
+  }
   std::vector<int> company;
   for (const Item& item : shot.items) {
-    if (item.kind != ItemKind::Actor || !item.passing || std::find(again.begin(), again.end(), item.id) != again.end()) continue;
+    if (item.kind != ItemKind::Actor || !OfARecording(item) || item.custom || one_of_them(item.id)) continue;
     const std::vector<std::string> names = RecordingsOf(shot, item.id);
     if (std::any_of(names.begin(), names.end(), [&](const std::string& name) { return std::find(over.begin(), over.end(), name) != over.end(); })) {
       company.push_back(item.id);
@@ -203,14 +218,23 @@ std::vector<int> CompanyOf(const Shot& shot, const std::vector<int>& again) {
   return company;
 }
 
+// The one of `company` who has this model and played the person; else one who went with them. 0: none.
+int WhoWasIt(const Shot& shot, const std::vector<int>& company, const std::string& kit) {
+  int found = 0;
+  for (const int id : company) {
+    const Item* they = ItemOf(shot, id, ItemKind::Actor);
+    if (they && they->kit == kit && (found == 0 || they->stands_in)) found = id;
+  }
+  return found;
+}
+
 // What is left of a ride where another actor has that seat already: up to the frame the other one is on it from, or from
 // the one it is free again at. False when nothing is.
 bool FreeOf(const Shot& shot, int actor, Ride* ride) {
   for (const Item& other : shot.items) {
     if (other.kind != ItemKind::Actor || other.id == actor) continue;
     for (const Ride& has : RidesOf(other)) {
-      if (has.vehicle != ride->vehicle || has.seat != ride->seat) continue;
-      if ((has.until >= 0 && has.until <= ride->from) || (ride->until >= 0 && ride->until <= has.from)) continue;
+      if (!SameSeatAtOnce(has, *ride)) continue;
       if (ride->from < has.from) {
         ride->until = has.from;
       } else if (has.until >= 0 && (ride->until < 0 || has.until < ride->until)) {
@@ -302,7 +326,10 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     int id = 0;
     for (const int had : company) {
       const Item* they = ItemOf(doc->shot(), had, ItemKind::Actor);
-      if (id == 0 && !track.vehicle && track.with && they && they->kit == track.kit && std::find(made->begin(), made->end(), had) == made->end()) id = had;
+      if (id == 0 && !track.vehicle && track.with && had != person && they && they->kit == track.kit &&
+          std::find(made->begin(), made->end(), had) == made->end()) {
+        id = had;
+      }
     }
     const bool again = id != 0;
     if (!again) {
@@ -313,6 +340,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     if (!item) continue;
     if (again) {
       item->hidden = false;
+      item->stands_in = false;
       item->walks.clear();
       item->rides = item->seat = item->rides_from = 0;
       item->rides_until = -1;
@@ -378,7 +406,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     for (const PersonPart& part : kept_others[n].way.parts) {
       const int vehicle = part.car >= 0 ? item_of(part.car) : 0;
       if (vehicle == 0) continue;
-      ClearTheSeat(doc, vehicle, part.seat, [&](const Item& other) { return !of_this_one(other.id) && (other.passing || part.seat == 0); }, cleared);
+      ClearTheSeat(doc, vehicle, part.seat, [&](const Item& other) { return !of_this_one(other.id) && (OfARecording(other) || part.seat == 0); }, cleared);
     }
   }
   for (size_t n = 0; n < kept_others.size(); ++n) {
@@ -616,7 +644,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   if (driver) {
     int actor = driver->item;
     const Item* had = ItemOf(doc->shot(), actor, ItemKind::Actor);
-    if (!had || (!driver->picked && had->kit != driver->kit)) {
+    if (!had || (!driver->picked && had->kit != driver->kit)) actor = driver->picked ? 0 : WhoWasIt(doc->shot(), company, driver->kit);
+    if (actor == 0) {
       actor = doc->AddItem(ItemKind::Actor, driver->name.empty() ? std::string("You") : driver->name, kGesture, false);
       if (Item* made = doc->EditItem(actor, kLabel, kGesture)) {
         made->kit = driver->kit;
@@ -656,6 +685,11 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         rides.pop_back();
         on_foot.pop_back();
       }
+      // Out of it in the frame they were in it from, as when the recording began while they got out: on foot is what they were.
+      if (!after.empty() && frame_of(after.front().seconds) <= ride.from) {
+        on_foot.back().insert(on_foot.back().end(), after.begin(), after.end());
+        continue;
+      }
       if (!rides.empty() && (rides.back().until < 0 || ride.from < rides.back().until)) break;
       rides.push_back(ride);
       on_foot.push_back(after);
@@ -671,6 +705,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->marked = true;
       edit->faced = true;
       edit->hidden = false;
+      edit->passing = false;
+      edit->stands_in = !driver->picked && !edit->custom;
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
       if (!edit->custom && !driver->picked) edit->outfit = std::max(0, recording.outfit);
@@ -727,7 +763,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   std::vector<int> replaced = {item};
   for (const OtherTrack& track : recording.others) replaced.push_back(track.item);
   const std::vector<int> company = CompanyOf(doc->shot(), replaced);
-  if (!ItemOf(doc->shot(), item, ItemKind::Actor)) {
+  if (!ItemOf(doc->shot(), item, ItemKind::Actor)) item = WhoWasIt(doc->shot(), company, kit);
+  if (item == 0) {
     item = doc->AddItem(ItemKind::Actor, name.empty() ? std::string("You") : name, kGesture, false);
     if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
       made->kit = kit;
@@ -748,6 +785,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->heading = keys.front().heading * kDegrees;
     actor->faced = true;
     actor->hidden = false;
+    actor->passing = false;
+    actor->stands_in = !actor->custom;
     if (!actor->custom) actor->outfit = std::max(0, recording.outfit);   // a C Actor keeps its person
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));

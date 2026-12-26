@@ -211,6 +211,9 @@ struct Item {
   // recording after it began or left it before it ended, and is nowhere outside its take. An actor riding
   // a vehicle is in the scene while that vehicle is.
   bool passing = false;
+  // An actor a recording made to play the person's character: when what they were in is recorded again, whoever plays the
+  // person then is them, and they do not stay behind without a seat (core/recording.h).
+  bool stands_in = false;
   std::vector<Clip> clips;
   std::vector<int> keys;     // keyed frames, ascending, no duplicates
   std::vector<CameraView> views;   // a camera's view at each of its keys, in the order of `keys`

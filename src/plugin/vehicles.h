@@ -185,8 +185,9 @@ float DriveSpeed(uint64_t id);
 // A vehicle of the game's that the person drove becomes one of the director's (a recording's,
 // core/recording.h): kept by the game from now on, not held anywhere until Go or Move. `lift`: how far
 // its origin rests over the ground. It is never taken out of the game by the director: Remove and the
-// plugin's leaving only let it go. Returns its id; the id it has when it is the director's already.
-uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift);
+// plugin's leaving only let it go, but for one that is `wrecked`, burnt out: Remove takes it away. Returns its id; the id it
+// has when it is the director's already.
+uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift, bool wrecked = false);
 // The director's vehicle this entity is; 0 for none.
 uint64_t IdOf(const natives::Entity& entity);
 // How a drive goes, for the commands' state.

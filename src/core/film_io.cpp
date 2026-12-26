@@ -364,6 +364,7 @@ Value ItemValue(const Item& item) {
   out.Set("hidden", Value::Bool(item.hidden));
   out.Set("locked", Value::Bool(item.locked));
   if (item.passing) out.Set("passing", Value::Bool(true));
+  if (item.stands_in) out.Set("stands_in", Value::Bool(true));
   Value keys = Value::Array();
   for (const int key : item.keys) keys.Push(Value::Number(key));
   out.Set("keys", std::move(keys));
@@ -1218,6 +1219,7 @@ void ReadItem(const Value& object, Item* item) {
   item->hidden = BoolField(object, "hidden", defaults.hidden);
   item->locked = BoolField(object, "locked", defaults.locked);
   item->passing = (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) && BoolField(object, "passing", false);
+  item->stands_in = item->kind == ItemKind::Actor && BoolField(object, "stands_in", false);
   // An unknown kind of light is read as a lamp: the film still opens.
   if (item->kind == ItemKind::Light) {
     item->light = defaults.light;
@@ -1516,27 +1518,27 @@ void Rigs(Film* film) {
                            });
         if (!valid) item.aim_target = 0;
       }
-      // An actor rides in a vehicle of his own shot, and no two on one seat: the later one walks. A ride
+      // An actor rides in a vehicle of his own shot, and no two on one seat at one time: the later one walks. A ride
       // left out takes those after it along (SettleRides).
       if (item.kind == ItemKind::Actor && item.rides != 0) {
-        const auto keeps = [&](int vehicle_id, int seat) {
+        const auto keeps = [&](const Ride& wants) {
           const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
-            return other.id == vehicle_id && other.kind == ItemKind::Vehicle;
+            return other.id == wants.vehicle && other.kind == ItemKind::Vehicle;
           });
           const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
             if (&other >= &item || other.kind != ItemKind::Actor) return false;
             const std::vector<Ride> rides = RidesOf(other);
-            return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle_id && ride.seat == seat; });
+            return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return SameSeatAtOnce(ride, wants); });
           });
           return vehicle && !taken;
         };
-        if (!keeps(item.rides, item.seat)) {
+        if (!keeps(Ride{item.rides, item.seat, item.rides_from, item.rides_until})) {
           item.rides = item.seat = item.rides_from = 0;
           item.rides_until = -1;
           item.later_rides.clear();
         }
         for (size_t i = 0; i < item.later_rides.size(); ++i) {
-          if (!keeps(item.later_rides[i].vehicle, item.later_rides[i].seat)) {
+          if (!keeps(item.later_rides[i])) {
             item.later_rides.resize(i);
             break;
           }

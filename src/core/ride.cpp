@@ -51,6 +51,11 @@ std::vector<Ride> RidesOf(const Item& actor) {
   return rides;
 }
 
+bool SameSeatAtOnce(const Ride& a, const Ride& b) {
+  if (a.vehicle != b.vehicle || a.seat != b.seat) return false;
+  return !((a.until >= 0 && a.until <= b.from) || (b.until >= 0 && b.until <= a.from));
+}
+
 bool RidesAt(const Shot& shot, const Item& actor, int frame, Riding* out) {
   for (const Ride& ride : RidesOf(actor)) {
     if (frame < ride.from || (ride.until >= 0 && frame >= ride.until)) continue;

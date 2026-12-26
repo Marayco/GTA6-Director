@@ -117,6 +117,26 @@ int People(const Document& doc) {
   return people;
 }
 
+// The film as it is when it was saved and opened again.
+Document OpenedAgain(const Document& doc) {
+  Film film;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &film, &error));
+  return Document(film);
+}
+bool SameRides(const Document& a, const Document& b) {
+  for (const Item& item : a.shot().items) {
+    const Item* other = Find(b, item.id);
+    if (!other) return false;
+    const std::vector<Ride> had = RidesOf(item), has = RidesOf(*other);
+    if (had.size() != has.size()) return false;
+    for (size_t i = 0; i < had.size(); ++i) {
+      if (had[i].vehicle != has[i].vehicle || had[i].seat != has[i].seat || had[i].from != has[i].from || had[i].until != has[i].until) return false;
+    }
+  }
+  return true;
+}
+
 Recorded Drive(Document* doc, const Recording& recording) {
   RecordedDriver driver;
   driver.kit = kLucia;
@@ -267,6 +287,36 @@ void ACarIsTakenFromItsDriver() {
   }
   const Item* car = Find(doc, made.item);
   CHECK(car && car->drives.size() == 1 && car->drives[0].start == 2 * fps && std::fabs(car->position[2] - 230) < 1e-3f);
+  CHECK(SameRides(doc, OpenedAgain(doc)));
+}
+
+// The leads change seats on the way, and the film that was saved has both where they sat.
+void ChangedSeatsStayWhenTheFilmIsOpenedAgain() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = ADrive(0, 10, 10);
+  for (const BodySample& sample : recording.car) recording.seats.push_back({sample.seconds, -1, sample.seconds < 55 ? 0 : 1});
+  OtherTrack jason = Someone(0, kJason, "Jason", true);
+  InSeat(&jason.samples, 0, 5, kOwnCar, 1);
+  InSeat(&jason.samples, 5, 10, kOwnCar, 0);
+  recording.others = {jason};
+  const Recorded made = Drive(&doc, recording);
+  const Item* he = Named(doc, "Jason");
+  const Item* she = Find(doc, made.driver);
+  CHECK(he && she && RidesOf(*he).size() == 2 && RidesOf(*she).size() == 2 && RidesOf(*he)[1].seat == 0 && RidesOf(*he)[1].from == 5 * fps);
+  const Document again = OpenedAgain(doc);
+  CHECK(SameRides(doc, again));
+  // Two who would sit on one seat at one time do not: the one further down walks.
+  Document two(doc.film());
+  if (Item* also = two.EditItem(he ? he->id : 0, "Both at the wheel")) {
+    also->seat = 0;
+    also->rides_until = -1;
+    also->later_rides.clear();
+  }
+  const Document one = OpenedAgain(two);
+  int at_the_wheel = 0;
+  for (const Item& item : one.shot().items) at_the_wheel += item.kind == ItemKind::Actor && RidesAt(one.shot(), item, 10) ? 1 : 0;
+  CHECK(at_the_wheel == 1);
 }
 
 // Everybody in a car that passes comes with it, each on their own seat, and they do not take the places of the people on foot.
@@ -623,6 +673,110 @@ void AnotherActorsRecordingBringsItsOwnCompany() {
   CHECK(Named(doc, "Jason") && Named(doc, "Jason")->rides == before.item);
 }
 
+// The film was opened again, so nobody knows any more who played the person: they are the one the recording made for that,
+// and nobody is left standing in the road.
+void WhoPlayedThePersonIsKnownFromTheFilm() {
+  for (const bool other_lead : {false, true}) {
+    Document doc(GameFilm());
+    Recording first = ADrive(0, 10, 10);
+    OtherTrack jason = Someone(0, kJason, "Jason", true);
+    InSeat(&jason.samples, 0, 10, kOwnCar, 1);
+    first.others = {jason};
+    const Recorded before = Drive(&doc, first);
+    doc = OpenedAgain(doc);
+    // The same car once more: as Lucia again, or as Jason with her beside him.
+    Recording second = ADrive(0, 6, 6);
+    OtherTrack beside = Someone(0, other_lead ? kLucia : kJason, other_lead ? "Lucia 2" : "Jason 2", true);
+    InSeat(&beside.samples, 0, 6, kOwnCar, 1);
+    second.others = {beside};
+    RecordedDriver driver;
+    driver.kit = other_lead ? kJason : kLucia;
+    driver.name = other_lead ? "Jason 2" : "Lucia 2";
+    const Recorded made = AddRecordedDrive(&doc, before.item, "Vehicles/Sports/banshee/Banshee", "Banshee", "", second, MeasuredGaits(), &driver);
+    CHECK(made.item == before.item && People(doc) == 2);
+    const Item* lucia = Named(doc, "Lucia");
+    const Item* he = Named(doc, "Jason");
+    CHECK(lucia && he && lucia->rides == made.item && he->rides == made.item);
+    CHECK(lucia && he && lucia->seat == (other_lead ? 1 : 0) && he->seat == (other_lead ? 0 : 1));
+    CHECK(made.driver == (other_lead ? (he ? he->id : -1) : (lucia ? lucia->id : -1)));
+    // There all along whoever plays the person, and in the scene with them who goes along.
+    const Item* you = Find(doc, made.driver);
+    CHECK(you && !you->passing && InScene(doc.shot(), *you, 0, doc.film().fps, MeasuredGaits()));
+  }
+  // One the person seated by hand is theirs: she stays, on foot.
+  Document doc(GameFilm());
+  const Recorded before = Drive(&doc, ADrive(0, 10, 10));
+  const int by_hand = doc.AddItem(ItemKind::Actor, "Lucia by hand");
+  if (Item* edit = doc.EditItem(by_hand, "Kind")) {
+    edit->kit = kLucia;
+    edit->marked = true;
+  }
+  SeatActor(&doc, by_hand, before.item, 0);
+  RecordedDriver driver;
+  driver.kit = kLucia;
+  driver.name = "Lucia 2";
+  AddRecordedDrive(&doc, before.item, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(0, 6, 6), MeasuredGaits(), &driver);
+  const Item* hers = Find(doc, by_hand);
+  CHECK(hers && hers->rides == 0 && hers->marked);
+}
+
+// A car of the street that only came by in an earlier recording is driven off in: that recording stays whole.
+void ACarThatCameByIsNotTheRecording() {
+  Document doc(GameFilm());
+  Recording first;
+  first.seconds = 10;
+  first.body_key = 4;
+  for (int i = 0; i <= 10 * 30; ++i) first.body.push_back(Body(50 + i / 30.0, 100 + static_cast<float>(i) / 30, 200));
+  OtherTrack jason = Someone(0, kJason, "Jason", true);
+  OnFoot(&jason.samples, 0, 10, 101, 201, 1);
+  OtherTrack street = ThatCar(2, 8);
+  street.driver_kit = kStreet;
+  street.driver_name = "Driver";
+  first.others = {jason, street};
+  const Recorded before = AddRecordedWalk(&doc, 0, kLucia, "Lucia", "", first, MeasuredGaits());
+  const int car = before.Of(kThatCar);
+  const Item* passes = Find(doc, car);
+  CHECK(passes && passes->passing);
+  Recording second = ADrive(0, 6, 6);
+  jason = Someone(0, kJason, "Jason 2", true);
+  InSeat(&jason.samples, 0, 6, kOwnCar, 1);
+  second.others = {jason};
+  RecordedDriver driver;
+  driver.kit = kLucia;
+  driver.name = "Lucia 2";
+  AddRecordedDrive(&doc, car, "Vehicles/Sedans/allander/Allander", "Allander", "", second, MeasuredGaits(), &driver);
+  const Item* he = Named(doc, "Jason");
+  const Item* she = Named(doc, "Lucia");
+  CHECK(he && he->walks.size() == 1 && he->walks[0].name == before.name && he->rides == 0);
+  CHECK(she && she->walks.size() == 1 && she->walks[0].name == before.name);
+  CHECK(Named(doc, "Jason 2") && Named(doc, "Lucia 2"));
+}
+
+// Getting out as the recording begins, or trying a door on the way: on foot is what they are, and all of it is kept.
+void OutOfTheCarAtOnce() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Recorded made = Drive(&doc, ADrive(0, 0.2, 60));
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && RidesOf(*you).empty() && you->walks.size() == 1);
+  CHECK(you && !you->walks.empty() && you->walks[0].start <= 0.25 * fps && you->walks[0].take.back().seconds > 59);
+
+  // Two ticks in it, in the middle of a film with few frames, then on foot, and later in it for good.
+  Film film = GameFilm();
+  film.fps = 12;
+  Document slow(film);
+  Recording recording = ADrive(149 / 30.0, 151 / 30.0, 20);
+  for (int i = 0; i < 5 * 30; ++i) recording.car.push_back(Body(60 + i / 30.0, 80, 200 - static_cast<float>(i)));
+  recording.body.erase(std::remove_if(recording.body.begin(), recording.body.end(),
+                                      [](const BodySample& sample) { return sample.seconds >= 60 - 1e-6 && sample.seconds < 65; }),
+                       recording.body.end());
+  for (const BodySample& sample : recording.car) recording.seats.push_back({sample.seconds, -1, 0});
+  const Recorded again = Drive(&slow, recording);
+  you = Find(slow, again.driver);
+  CHECK(you && !RidesOf(*you).empty() && RidesOf(*you).back().from == 120 && RidesOf(*you).back().until == 180);
+  CHECK(you && !you->walks.empty() && you->walks.back().start == 180);
+}
+
 // The second lead drives a vehicle the film has: it is that one, with the new drive, and no other stands in it.
 void TheFilmsOwnVehicleStaysTheSame() {
   Document doc(GameFilm());
@@ -846,6 +1000,7 @@ int main() {
   ATickOnFootIsNoGettingOut();
   ThePersonSitsWhereTheySat();
   ACarIsTakenFromItsDriver();
+  ChangedSeatsStayWhenTheFilmIsOpenedAgain();
   EverybodyInAPassingCarComesWithIt();
   TheWheelHasOneDriver();
   WhoGoesWithThePersonIsAlwaysKept();
@@ -860,6 +1015,9 @@ int main() {
   TheSameCarRecordedAgainSeatsWhoIsInItNow();
   TheyChangedSeatsForTheSecondRecording();
   AnotherActorsRecordingBringsItsOwnCompany();
+  WhoPlayedThePersonIsKnownFromTheFilm();
+  ACarThatCameByIsNotTheRecording();
+  OutOfTheCarAtOnce();
   TheFilmsOwnVehicleStaysTheSame();
   AVehicleNotSeenForAWhileStands();
   WhoWaitsForASeatIsInTheScene();

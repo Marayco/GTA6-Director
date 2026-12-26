@@ -1717,7 +1717,8 @@ uint64_t g_drive_casts = 0;
 constexpr int kDriveCastsATick = 24;               // casts for the drives' ground in one tick of the scripts
 constexpr double kDriveCastMs = 2.0;               // and the time they may take of it
 constexpr size_t kStaleProfiles = 32;              // profiles of paths the film no longer has, kept for an undo
-int g_recorded_actor = 0;       // the actor that stands in for the person in their recordings on foot
+int g_recorded_actor = 0;       // the actor that stands in for the person in their recordings
+uint64_t g_recorded_in = 0;     // and the film it is of (Document::serial): another film has others under the same numbers
 
 // The vehicles the game takes along a drawn drive (core/vehicle_kinds.h): on wheels, and helicopters.
 bool DrivenKind(const std::string& kit) { return CityDrivenKind(kit); }
@@ -5737,6 +5738,7 @@ void KeepSeats() {
             return actors::Find(one.second.actor, &someone) && someone.ped == on_it;
           });
           if (other != g_leases.end()) {
+            if (other->second.ride == Lease::Ride::Probing) break;   // it tries the places, and is on the next in a moment
             const bool leaves = other->second.ride == Lease::Ride::In || other->second.ride == Lease::Ride::GettingOut;
             if (plays && leaves && !game::Down(on_it) && now - lease.ride_since < kSeatIsLeftMs) break;
             PutBesideTheSeat(on_it, car.entity, riding.seat);
@@ -15497,11 +15499,13 @@ void ClearTheSeats(const natives::Entity& car) {
   }
 }
 
-// The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it.
-void KeepRecordedVehicle(const natives::Entity& car, const std::string& model, int item, float lift) {
+// The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it. One that burnt out in
+// the recording is only kept to be cleared away: another is made in its place (KeepWrecks).
+void KeepRecordedVehicle(const record::Played& played, const natives::Entity& car, const std::string& model, int item, float lift) {
   const Item* vehicle = VehicleItem(item);
   if (!vehicle) return;
-  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift);
+  const bool wrecked = std::find(played.wrecked.begin(), played.wrecked.end(), car) != played.wrecked.end();
+  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift, wrecked);
   Parked parked;
   parked.vehicle = id;
   parked.kit = vehicle->kit;
@@ -15511,6 +15515,7 @@ void KeepRecordedVehicle(const natives::Entity& car, const std::string& model, i
   parked.visible = true;
   parked.engine = vehicle->engine;
   parked.driving = false;
+  parked.wrecked = wrecked;
   g_parked[item] = parked;
   g_vehicle_failed.erase(item);
   script_tick::Post([car] { ClearTheSeats(car); });
@@ -15603,7 +15608,7 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
     // One the game has taken away meanwhile is made again as the others are. One somebody played was in is not looked at any
     // more once it is empty, as the first one's are not: it is there still, and KeepVehicles notices when it is not.
     const bool sat_in = std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == car; });
-    if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) KeepRecordedVehicle(car, vehicle.model, item, vehicle.lift);
+    if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) KeepRecordedVehicle(played, car, vehicle.model, item, vehicle.lift);
   }
 }
 
@@ -15662,7 +15667,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     driver.item = picked;
     driver.picked = true;
   } else {
-    const Item* stood_in = ActorItem(g_recorded_actor);
+    const Item* stood_in = g_recorded_in == g_doc->serial() ? ActorItem(g_recorded_actor) : nullptr;
     // Never a C Actor, though its person be of the character's model: the recording's outfit would go over its clothes.
     driver.item = stood_in && stood_in->kit == driver.kit && !stood_in->custom ? g_recorded_actor : 0;
     driver.name = driver.item ? std::string() : PersonName(who.front().model);
@@ -15677,12 +15682,15 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     return 0;
   }
   // The character's own recordings go on with the actor they had; an actor's take is that actor's.
-  if (!driver.picked) g_recorded_actor = made.driver;
+  if (!driver.picked) {
+    g_recorded_actor = made.driver;
+    g_recorded_in = g_doc->serial();
+  }
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
-  KeepRecordedVehicle(car, drove.model, made.item, drove.lift);
+  KeepRecordedVehicle(played, car, drove.model, made.item, drove.lift);
   for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
-    if (made.cars[i] != 0) KeepRecordedVehicle(numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
+    if (made.cars[i] != 0) KeepRecordedVehicle(played, numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
   }
   KeepTheirVehicles(played, recording, made, first, numbers);
   size_t rides = 0;
@@ -15700,7 +15708,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
 int AddRecordedWalkLocked(const record::Played& played, const std::vector<PlayedOne>& who, Numbered* numbers, std::string* name, std::string* error) {
   const std::string model = PersonModel(who.front().model);
   const double first = BeginsAt(played, who.front());
-  const Item* had = ActorItem(g_recorded_actor);
+  const Item* had = g_recorded_in == g_doc->serial() ? ActorItem(g_recorded_actor) : nullptr;
   // Never a C Actor (its clothes are its own): a new actor walks the recording.
   const int item = had && had->kit == model && !had->custom ? g_recorded_actor : 0;
   const std::string title = item ? std::string() : PersonName(who.front().model);
@@ -15713,6 +15721,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
     return 0;
   }
   g_recorded_actor = made.item;
+  g_recorded_in = g_doc->serial();
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
   KeepTheirVehicles(played, recording, made, first, numbers);
