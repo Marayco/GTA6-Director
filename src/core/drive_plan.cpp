@@ -1100,12 +1100,15 @@ bool InSceneAt(const Vehicle& v, int frame) {
 }
 
 bool FromARecording(const Vehicle& v) { return !v.item->drives.empty() && IsTakeDrive(v.item->drives.front()); }
+bool OfOneRecording(const Vehicle& a, const Vehicle& b) {
+  return FromARecording(a) && FromARecording(b) && !a.item->drives.front().name.empty() && a.item->drives.front().name == b.item->drives.front().name;
+}
 
 // Whether one of two vehicles can hold the other at `frame`: never while either is a passer-by out of the
-// scene, nor two recorded ones when one of them is a passer-by, which went where they went (three cars
-// recorded queued at a crossing stood held on their marks, each inside the next one's, 2026-12-16).
+// scene, nor two recorded ones when one of them is a passer-by or both are of one recording, which went where they
+// went (three cars recorded queued at a crossing stood held on their marks, each inside the next one's, 2026-12-16).
 bool CanClash(const Vehicle& a, const Vehicle& b, int frame) {
-  if (!InSceneAt(a, frame) || !InSceneAt(b, frame)) return false;
+  if (!InSceneAt(a, frame) || !InSceneAt(b, frame) || OfOneRecording(a, b)) return false;
   return !((a.item->passing || b.item->passing) && FromARecording(a) && FromARecording(b));
 }
 

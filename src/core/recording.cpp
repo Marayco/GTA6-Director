@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include "core/climbs.h"
 #include "core/drive_plan.h"
@@ -128,6 +129,80 @@ void StoodBefore(std::vector<BodyKey>* keys, double seconds) {
   keys->insert(keys->begin(), stood);
 }
 
+// Takes everyone `goes` says so of off the vehicle's `seat`, each keeping their other rides, in the step under way; adds
+// them to `cleared`.
+void ClearTheSeat(Document* doc, int vehicle, int seat, const std::function<bool(const Item&)>& goes, std::vector<int>* cleared) {
+  std::vector<int> off;
+  for (const Item& item : doc->shot().items) {
+    if (item.kind != ItemKind::Actor || !goes(item)) continue;
+    const std::vector<Ride> rides = RidesOf(item);
+    if (std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; })) off.push_back(item.id);
+  }
+  for (const int id : off) {
+    Item* edit = doc->EditItem(id, kLabel, kGesture);
+    if (!edit) continue;
+    std::vector<Ride> rides = RidesOf(*edit);
+    rides.erase(std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
+                rides.end());
+    edit->rides = edit->seat = edit->rides_from = 0;
+    edit->rides_until = -1;
+    edit->later_rides = rides;
+    SettleRides(edit);
+    cleared->push_back(id);
+  }
+}
+
+// Of those taken off their seats: one of an earlier recording's (Item::passing) who is neither on foot nor in a vehicle
+// any more goes out of the film, unless the person dressed them.
+void LeaveOut(Document* doc, const std::vector<int>& cleared) {
+  for (const int id : cleared) {
+    const Item* item = ItemOf(doc->shot(), id, ItemKind::Actor);
+    if (item && item->passing && !item->custom && item->walks.empty() && RidesOf(*item).empty()) doc->RemoveItem(id, kLabel, kGesture);
+  }
+}
+
+// The recordings an item plays in this shot, by the names of its takes: a vehicle's drives; an actor's walks, and the
+// drives of the vehicles it rides in.
+std::vector<std::string> RecordingsOf(const Shot& shot, int id) {
+  std::vector<std::string> names;
+  const auto drives_of = [&](const Item& vehicle) {
+    for (const Drive& drive : vehicle.drives) {
+      if (!drive.take.empty() && !drive.name.empty()) names.push_back(drive.name);
+    }
+  };
+  for (const Item& item : shot.items) {
+    if (item.id != id) continue;
+    if (item.kind == ItemKind::Vehicle) drives_of(item);
+    if (item.kind != ItemKind::Actor) continue;
+    for (const Walk& walk : item.walks) {
+      if (!walk.take.empty() && !walk.name.empty()) names.push_back(walk.name);
+    }
+    for (const Ride& ride : RidesOf(item)) {
+      if (const Item* vehicle = ItemOf(shot, ride.vehicle, ItemKind::Vehicle)) drives_of(*vehicle);
+    }
+  }
+  return names;
+}
+
+// Those of the people of earlier recordings whose recording ends with this one, as it is made again with the actor and
+// the vehicles `again`: who went with the person then can be the same one now.
+std::vector<int> CompanyOf(const Shot& shot, const std::vector<int>& again) {
+  std::vector<std::string> over;
+  for (const int id : again) {
+    const std::vector<std::string> names = RecordingsOf(shot, id);
+    over.insert(over.end(), names.begin(), names.end());
+  }
+  std::vector<int> company;
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Actor || !item.passing || std::find(again.begin(), again.end(), item.id) != again.end()) continue;
+    const std::vector<std::string> names = RecordingsOf(shot, item.id);
+    if (std::any_of(names.begin(), names.end(), [&](const std::string& name) { return std::find(over.begin(), over.end(), name) != over.end(); })) {
+      company.push_back(item.id);
+    }
+  }
+  return company;
+}
+
 // What is left of a ride where another actor has that seat already: up to the frame the other one is on it from, or from
 // the one it is free again at. False when nothing is.
 bool FreeOf(const Shot& shot, int actor, Ride* ride) {
@@ -148,12 +223,39 @@ bool FreeOf(const Shot& shot, int actor, Ride* ride) {
   return true;
 }
 
+// Puts the vehicle `item` (0: a new one of `kit`, named `title`) where `drive`, a take, began, with that as its only
+// drive, in the step under way. Its item, or 0 when there is too little of it.
+int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version, Drive drive) {
+  if (drive.take.size() < 2) return 0;
+  if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
+    item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
+    if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
+      made->kit = kit;
+      made->detail = version;
+    }
+  }
+  if (Item* vehicle = doc->EditItem(item, kLabel, kGesture)) {
+    // It stands where the drive began: a take is played from where its vehicle stands.
+    for (int i = 0; i < 3; ++i) vehicle->position[i] = drive.take.front().place[static_cast<size_t>(i)];
+    vehicle->heading = drive.take.front().heading * kDegrees;
+    vehicle->hidden = false;
+    vehicle->passing = false;   // though it came into the film as one that only passed by
+    vehicle->engine = true;
+    vehicle->burnout_start = -1;
+    vehicle->drives.clear();
+    vehicle->drives.push_back(std::move(drive));
+  }
+  return item;
+}
+
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
 // way: each in the scene only while it was there (Item::passing), its takes named for the recording.
-// `cars`: the vehicles the person was in, the key of each (OtherSample::car) and its item. `made` gets the items, and
-// `by_key` each with its OtherTrack::key.
-void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, const std::vector<std::pair<int, int>>& cars,
-               std::vector<int>* made, std::vector<std::pair<int, int>>* by_key) {
+// `person`: the actor who plays the person; `company`: who went with them in the recording this one is made in place of
+// (CompanyOf). `cars`: the vehicles the person was in, the key of each (OtherSample::car) and its item. `made` gets the
+// items, `by_key` each with its OtherTrack::key, and `cleared` those taken off their seats (ClearTheSeat).
+void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, int person, const std::vector<int>& company,
+               const std::vector<std::pair<int, int>>& cars, std::vector<int>* cleared, std::vector<int>* made,
+               std::vector<std::pair<int, int>>* by_key) {
   if (recording.others.empty()) return;
   std::vector<BodySample> path = recording.body;
   path.insert(path.end(), recording.car.begin(), recording.car.end());
@@ -176,10 +278,53 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     const KeptOther& kept = kept_others[n];
     const OtherTrack& track = *kept.track;
     const BodySample& first = track.vehicle ? kept.part.front() : kept.way.parts.front().samples.front();
-    const int id = doc->AddItem(track.vehicle ? ItemKind::Vehicle : ItemKind::Actor,
-                                track.name.empty() ? std::string(track.vehicle ? "Vehicle" : "Actor") : track.name, kGesture, false);
+    Drive drive;
+    if (track.vehicle) {
+      const double from = kept.part.front().seconds;
+      drive = DriveOf(kept.part, starts(from), name);
+      if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
+        StoodBefore(&drive.take, from);
+        for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
+        for (float& at : drive.burnouts) at += static_cast<float>(from);
+        drive.start = 0;
+      }
+      // One of the film's own that the other lead drove: it is that one, with this drive.
+      if (ItemOf(doc->shot(), track.item, ItemKind::Vehicle)) {
+        const int same = PutRecordedVehicle(doc, track.item, track.kit, track.name, track.detail, drive);
+        if (same && track.key >= 0) {
+          by_key->push_back({track.key, same});
+          vehicles.push_back({track.key, same});
+        }
+        continue;
+      }
+    }
+    // Who goes with the person again is the one they were.
+    int id = 0;
+    for (const int had : company) {
+      const Item* they = ItemOf(doc->shot(), had, ItemKind::Actor);
+      if (id == 0 && !track.vehicle && track.with && they && they->kit == track.kit && std::find(made->begin(), made->end(), had) == made->end()) id = had;
+    }
+    const bool again = id != 0;
+    if (!again) {
+      id = doc->AddItem(track.vehicle ? ItemKind::Vehicle : ItemKind::Actor,
+                        track.name.empty() ? std::string(track.vehicle ? "Vehicle" : "Actor") : track.name, kGesture, false);
+    }
     Item* item = doc->EditItem(id, kLabel, kGesture);
     if (!item) continue;
+    if (again) {
+      item->hidden = false;
+      item->walks.clear();
+      item->rides = item->seat = item->rides_from = 0;
+      item->rides_until = -1;
+      item->later_rides.clear();
+      item->seat_body = {};
+      item->seat_body_at = 0;
+      item->perch = 0;
+      item->perch_spot.clear();
+      item->gun = {};
+      item->dies_at = -1;
+      item->killed_by = 0;
+    }
     items[n] = id;
     item->kit = track.kit;
     item->detail = track.detail;
@@ -198,14 +343,6 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     item->parts = track.parts;
     // One that somebody who goes with the person is in is there all along, as the person's own is.
     if (kept.with) item->passing = false;
-    double from = kept.part.front().seconds;
-    Drive drive = DriveOf(kept.part, starts(from), name);
-    if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
-      StoodBefore(&drive.take, from);
-      for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
-      for (float& at : drive.burnouts) at += static_cast<float>(from);
-      drive.start = 0;
-    }
     if (!drive.take.empty()) item->drives.push_back(std::move(drive));
     if (track.driver_kit.empty() || is_at_the_wheel(track.key)) continue;
     // Nobody was seen on its driver's seat, only what model they are: they ride it all along, there while it is.
@@ -233,6 +370,17 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     }
     return 0;
   };
+  // Their seats are theirs: whoever an earlier recording left there is off them, and whoever has the wheel of a vehicle this
+  // recording drove. One seated by hand on another seat rode along.
+  const auto of_this_one = [&](int id) { return id == person || std::find(made->begin(), made->end(), id) != made->end(); };
+  for (size_t n = 0; n < kept_others.size(); ++n) {
+    if (kept_others[n].track->vehicle || items[n] == 0) continue;
+    for (const PersonPart& part : kept_others[n].way.parts) {
+      const int vehicle = part.car >= 0 ? item_of(part.car) : 0;
+      if (vehicle == 0) continue;
+      ClearTheSeat(doc, vehicle, part.seat, [&](const Item& other) { return !of_this_one(other.id) && (other.passing || part.seat == 0); }, cleared);
+    }
+  }
   for (size_t n = 0; n < kept_others.size(); ++n) {
     const KeptOther& kept = kept_others[n];
     const OtherTrack& track = *kept.track;
@@ -309,47 +457,6 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   }
 }
 
-// Puts the vehicle `item` (0: a new one of `kit`, named `title`) where `samples` began, with them as its
-// only drive from the frame `start`, in the step under way. Its item, or 0 when they are too few.
-int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                       const std::vector<BodySample>& samples, int start, const std::string& name) {
-  Drive drive = DriveOf(samples, start, name);
-  if (drive.take.size() < 2) return 0;
-  if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
-    item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
-    if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
-      made->kit = kit;
-      made->detail = version;
-    }
-  }
-  if (Item* vehicle = doc->EditItem(item, kLabel, kGesture)) {
-    // It stands where the drive began: a take is played from where its vehicle stands.
-    for (int i = 0; i < 3; ++i) vehicle->position[i] = drive.take.front().place[static_cast<size_t>(i)];
-    vehicle->heading = drive.take.front().heading * kDegrees;
-    vehicle->hidden = false;
-    vehicle->engine = true;
-    vehicle->burnout_start = -1;
-    vehicle->drives.clear();
-    vehicle->drives.push_back(std::move(drive));
-  }
-  return item;
-}
-
-// Takes everyone but `actor` off the vehicle's `seat`, each keeping his other rides, in the step under way.
-void ClearTheSeat(Document* doc, int vehicle, int seat, int actor) {
-  while (const int other = RiderOn(doc->shot(), vehicle, seat, actor)) {
-    Item* edit = doc->EditItem(other, kLabel, kGesture);
-    if (!edit) return;
-    std::vector<Ride> rides = RidesOf(*edit);
-    rides.erase(std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
-                rides.end());
-    edit->rides = edit->seat = edit->rides_from = 0;
-    edit->rides_until = -1;
-    edit->later_rides = rides;
-    SettleRides(edit);
-  }
-}
-
 }  // namespace
 
 std::vector<RecordedRide> RecordedRides(const Recording& recording) {
@@ -420,6 +527,8 @@ static void AddGun(Document* doc, const std::vector<GunSample>& samples, int act
     if (id == 0 || std::find(victims.begin(), victims.end(), id) == victims.end()) continue;
     const Item* item = ItemOf(doc->shot(), id, ItemKind::Actor);
     if (!item || item->dies_at < 0) continue;
+    // Of two who aimed at them, the one whose shot it was.
+    if (item->killed_by != 0 && !ShotAt(gun, id, item->dies_at)) continue;
     if (Item* edit = doc->EditItem(id, kLabel, kGesture)) edit->killed_by = actor;
   }
 }
@@ -432,7 +541,10 @@ static void AddGuns(Document* doc, const Recording& recording, int actor, int fp
     if (by_key.size() <= static_cast<size_t>(key)) by_key.resize(static_cast<size_t>(key) + 1, 0);
     by_key[static_cast<size_t>(key)] = item;
   };
-  for (const auto& [key, item] : made.by_key) is(key, item);
+  // The film aims at people: at a vehicle it is the place the aim met.
+  for (const auto& [key, item] : made.by_key) {
+    if (ItemOf(doc->shot(), item, ItemKind::Actor)) is(key, item);
+  }
   is(recording.body_key, actor);
   if (actor) AddGun(doc, recording.gun, actor, fps, by_key);
   for (const OtherTrack& track : recording.others) {
@@ -484,13 +596,18 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   // clock, and those frames would stand as a gap before the bar.
   out.name = NextRecordingName(doc->shot());
   out.start = frame_of(recording.car.front().seconds);
-  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car, out.start, out.name);
+  std::vector<int> replaced = {item, driver ? driver->item : 0};
+  for (const RecordedCar& car : recording.other_cars) replaced.push_back(car.item);
+  const std::vector<int> company = CompanyOf(doc->shot(), replaced);
+  // Not seen for a while, a vehicle stands where it was last: it does not glide there.
+  const auto drive_of = [&](const std::vector<BodySample>& samples) { return DriveOf(WalkedOver(samples, true), frame_of(samples.front().seconds), out.name); };
+  item = PutRecordedVehicle(doc, item, kit, title, version, drive_of(recording.car));
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
+  std::vector<int> cleared;
   // The other vehicles they were in, each with its own drive.
   for (const RecordedCar& car : recording.other_cars) {
-    const int made = car.samples.size() >= 2 ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version,
-                                                                   car.samples, frame_of(car.samples.front().seconds), out.name)
-                                             : 0;
+    const int made =
+        car.samples.size() >= 2 ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, drive_of(car.samples)) : 0;
     out.cars.push_back(made);
     if (const Item* vehicle = made ? ItemOf(doc->shot(), made, ItemKind::Vehicle) : nullptr) {
       out.frames = std::max(out.frames, DrivesEnd(DriveBlocks(*vehicle, fps)));
@@ -534,12 +651,17 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         on_foot.back().insert(on_foot.back().end(), after.begin(), after.end());
         continue;
       }
+      // Two within one frame of the film, or in its first moments: the seat they had after it.
+      if (!rides.empty() && rides.back().until < 0 && on_foot.back().empty() && ride.from == rides.back().from) {
+        rides.pop_back();
+        on_foot.pop_back();
+      }
       if (!rides.empty() && (rides.back().until < 0 || ride.from < rides.back().until)) break;
       rides.push_back(ride);
       on_foot.push_back(after);
     }
     for (std::vector<BodySample>& part : on_foot) part = WalkedOver(part);
-    for (const Ride& ride : rides) ClearTheSeat(doc, ride.vehicle, ride.seat, actor);
+    for (const Ride& ride : rides) ClearTheSeat(doc, ride.vehicle, ride.seat, [&](const Item& other) { return other.id != actor; }, &cleared);
     const std::vector<BodySample>& before = on_foot.front();
     if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
       // He stands where the person began on foot; with nothing of that, where the vehicle does.
@@ -583,7 +705,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   }
   std::vector<std::pair<int, int>> cars = {{recording.car_key, item}};
   for (size_t c = 0; c < recording.other_cars.size(); ++c) cars.push_back({recording.other_cars[c].key, out.cars[c]});
-  AddOthers(doc, recording, out.name, fps, cars, &out.others, &out.by_key);
+  AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key);
+  LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
@@ -601,6 +724,9 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   const int fps = std::max(1, doc->film().fps);
   doc->Stop();
   doc->EditShot(kLabel, kGesture);
+  std::vector<int> replaced = {item};
+  for (const OtherTrack& track : recording.others) replaced.push_back(track.item);
+  const std::vector<int> company = CompanyOf(doc->shot(), replaced);
   if (!ItemOf(doc->shot(), item, ItemKind::Actor)) {
     item = doc->AddItem(ItemKind::Actor, name.empty() ? std::string("You") : name, kGesture, false);
     if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
@@ -632,8 +758,10 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->perch = 0;   // and off a vehicle's hood or roof: it walks the recording (core/car_perch.h)
     actor->perch_spot.clear();
   }
+  std::vector<int> cleared;
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
-  AddOthers(doc, recording, out.name, fps, {}, &out.others, &out.by_key);
+  AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key);
+  LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);

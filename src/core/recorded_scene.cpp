@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 
 #include "core/drive_plan.h"
 #include "core/ride.h"
@@ -160,12 +161,22 @@ std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool 
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
   PersonWay way;
   std::vector<Tick> ticks = TicksOf(track, cars);
+  std::deque<BodySample> waits;   // where they stand meanwhile, each tick of it
   if (!track.with) {
     ticks = LongestVisit(ticks);
   } else {
-    const size_t all = ticks.size();
-    ticks.erase(std::remove_if(ticks.begin(), ticks.end(), [](const Tick& tick) { return tick.car == kInNoVehicleOfTheFilm; }), ticks.end());
-    way.lost = ticks.size() < all && !ticks.empty();
+    for (size_t i = 0; i < ticks.size(); ++i) {
+      Tick& tick = ticks[i];
+      if (tick.car != kInNoVehicleOfTheFilm) continue;
+      BodySample stands = i > 0 ? *ticks[i - 1].body : *tick.body;
+      stands.seconds = tick.body->seconds;
+      stands.jumping = stands.climbing = false;
+      waits.push_back(stands);
+      tick.body = &waits.back();
+      tick.car = kOnFoot;
+      tick.seat = 0;
+      way.lost = true;
+    }
   }
   const auto one_tick_only = [](const PersonPart& part) { return part.car >= 0 && part.samples.size() < 2; };
   for (const Tick& tick : ticks) {
@@ -193,7 +204,7 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
     way.parts.back().samples.push_back(*tick.body);
   }
   if (!way.parts.empty() && one_tick_only(way.parts.back())) way.parts.pop_back();
-  if (way.parts.empty() || !(way.seconds() > 0)) way = {};
+  if (way.parts.empty() || !(way.seconds() > 0)) return {};
   for (PersonPart& part : way.parts) {
     if (track.with && part.car < 0) part.samples = WalkedOver(part.samples);
   }
@@ -331,7 +342,8 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
     const std::vector<Ride> rides = RidesOf(item);
     if (!rides.empty()) {
       // On foot before, between or after the rides: there from the first of it all to the last.
-      double begins = rides.front().from, ends = rides.back().until;
+      // A last ride without an end counts from its beginning on: they may stand and wait for the seat before it.
+      double begins = rides.front().from, ends = rides.back().until < 0 ? rides.back().from : rides.back().until;
       if (const Item* vehicle = ItemOf(shot, rides.front().vehicle); vehicle && vehicle->passing) {
         const std::vector<DriveBlock> drives = DriveBlocks(*vehicle, fps);
         if (!drives.empty()) begins = std::max(begins, static_cast<double>(drives.front().start));

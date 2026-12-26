@@ -611,6 +611,8 @@ class Document {
   // in use the one it was.
   int AddCopy(Item item, std::string_view label, std::string_view gesture = {}, bool select = true);
   bool RemoveSelected();
+  // Takes the item out of the shot, in the step of the gesture; false when there is none.
+  bool RemoveItem(int id, std::string_view label, std::string_view gesture = {});
   // Keys a camera at the playhead with what it sees: a new key, or the key there seen anew.
   bool KeyCamera(int item_id, const CameraView& view, std::string_view gesture = {});
   // The view of a camera's key at `frame`, or null when there is no such key.

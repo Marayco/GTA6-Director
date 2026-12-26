@@ -47,6 +47,8 @@ struct OtherTrack {
   // Which it is to a recording's gun (core/gunplay.h GunSample::target) and to its people's seats (OtherSample::car);
   // -1: none.
   int key = -1;
+  // A vehicle's: which of the film's it is already (one of the film's that the other lead drove); 0: none.
+  int item = 0;
   // A person's that the person played for a while: what they did with a weapon then (core/gunplay.h).
   std::vector<GunSample> gun;
   // A person's: the seconds it was first seen dead or dying; below 0: it lived. Its walk ends there, and the
@@ -86,7 +88,7 @@ struct PersonPart {
 };
 struct PersonWay {
   std::vector<PersonPart> parts;
-  bool lost = false;   // for a while in a vehicle the film has not: it stands where it got in meanwhile
+  bool lost = false;   // for a while in a vehicle the film has not: they stand on foot where they got in meanwhile
   double seconds() const { return parts.empty() ? 0.0 : parts.back().samples.back().seconds - parts.front().from(); }
 };
 // `cars`: the vehicles the film has. One of the street is there for the longest stretch without a gap, a jump or a ride in

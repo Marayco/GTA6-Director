@@ -625,15 +625,19 @@ int Document::AddCopy(Item item, std::string_view label, std::string_view gestur
 }
 
 bool Document::RemoveSelected() {
-  if (!FindItem(state_.selected)) return false;
-  BeginEdit("Remove " + FindItem(state_.selected)->name, {});
+  const Item* selected = FindItem(state_.selected);
+  return selected && RemoveItem(selected->id, "Remove " + selected->name);
+}
+
+bool Document::RemoveItem(int id, std::string_view label, std::string_view gesture) {
+  if (!FindItem(id)) return false;
+  BeginEdit(label, gesture);
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
-  const int id = state_.selected;
   if (current.dof_focus_actor == id) current.dof_focus_actor = 0;
   current.items.erase(std::remove_if(current.items.begin(), current.items.end(),
                                      [id](const Item& item) { return item.id == id; }),
                       current.items.end());
-  state_.selected = 0;
+  if (state_.selected == id) state_.selected = 0;
   return true;
 }
 
