@@ -46,16 +46,14 @@ It is for story mode only and does nothing online. No game files are included, a
 
 ## Features
 
-- Free camera and camera paths, keyed on a timeline, with curves you can bend
-- Cameras that follow somebody, keep them in frame or ride on a car
-- Handheld and vertical phone cameras
-- Actors with their own clothes, faces, poses, props, walks and animations
+- Free camera with mouse or controller, camera paths on a timeline, and ready-made moves
+- Cameras that follow somebody, keep them in frame or ride on a car, and handheld and vertical phone cameras
+- Actors with their own clothes, faces, poses, walks and animations, and props you can place
 - Cars, boats, planes and helicopters that follow a path you draw
-- Record yourself playing and use it as a take
-- The six lights of the game's photo mode, weather, time of day, speed ramps, colour and depth of field
-- Film burns, light leaks, dust, old tape, glitches, ink and paper over the picture, each on a row of the timeline
-- Stills, video with sound and a render queue
-- Saved scenes sorted into projects, with a picture of each
+- Record yourself playing and use it as a take, with your real body movement
+- The six lights of the game's photo mode, weather, time of day, speed ramps, LUTs, depth of field and overlays
+- Stills and video with sound, with depth, matte and green screen as files of their own
+- Saved scenes sorted into projects, and several scenes joined into one video
 
 ## Install
 
@@ -112,6 +110,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - After **Hold the mission** the game can load for up to two minutes and put you somewhere else. It goes on by itself.
 - `F3` does nothing: the camera needs two keys.
 - You opened a film and see nothing of it: **View > Jump camera to scene**.
+- The picture is far too bright or too dark after a jump on the timeline: press `Space` and let it play for a second.
 
 For anything else, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) with the end of `gta6director.log`. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says where it is and how to take your Windows user name out of it.
 
@@ -163,6 +162,8 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `F1` | List of all keys |
 | `F11` | Maximize within the desktop work area (keeps taskbar visible) |
 
+With an Xbox controller connected, it flies the free camera. `F1` then lists its buttons too, and **Settings > Flying** changes them.
+
 Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor in the picture for its context menu.
 
 </details>
@@ -175,6 +176,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 - **Look > Overlays** lays film burns, light leaks, dust, tape and other looks over the picture. Move and stretch one on the timeline, and pull its upper corners to fade it. At most four show at a time. A look you keep under your own name is in `overlays.json`, beside `settings.json`.
 - With **Overlays** lit under **Layers**, a still or a video has each overlay as a file of its own beside it, and the picture without them. A name ending in (Screen), (Add) or (Multiply) says how to lay it over that; the others are PNGs with transparency. Glitches, a photocopy and waves that follow the picture change the picture itself and get no file.
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
+- **One video** in the render queue joins the scenes in it into one file, with straight cuts or crossfades.
 - **Timeline > Time effects** freezes the scene between In and Out while the camera keeps moving.
 - **File > Open a film** lists the saved scenes by project. Drag scenes onto a project to move them, or right-click one to rename, duplicate or delete it (`F2`, `Ctrl+D`, `Delete`). Deleted scenes go to the recycle bin. Folders you make in `Films` yourself are projects too.
 - **File > Export camera motion** writes a camera script for Blender or After Effects. I have not opened either one there yet.
@@ -272,7 +274,6 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - A dark film can come out brighter or darker after the game was started again. I don't know why yet, so export the shots of one scene in one session.
 - In an exported video the wreck of an exploded car flies out of the picture. In the editor it plays right.
 - Aircraft can't take off or land, and helicopters fly into poles and wires.
-- Keyboard and mouse only. A controller still plays the game but does not fly the camera.
 - The log has your Windows user name in it. Look through it before you attach it to an issue.
 
 <details>
