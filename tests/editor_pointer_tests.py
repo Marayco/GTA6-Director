@@ -1564,6 +1564,8 @@ def test_the_photo_modes_rows() -> None:
     city = lab("wait", state="lights-city", size=size)
     on = lab(f"move {middle_of(named(city, 'light:visible'))}; down; up; wait", state="lights-city", size=size)
     check("one with keys is keyed", one(on).get("keys") == [[120, 0], [200, 1], [300, 1]])
+    bulb, missing = lab("wait", state="lighting-bulb", size=size), lab("wait", state="lighting-missing", size=size)
+    check("a preset the game does not have says so", named(missing, "light:snap")[1] > named(bulb, "light:snap")[1] + 20 and one(missing) == one(bulb))
     mode = lab("wait", state="lighting-mode", size=size)
     check("Mode is there where the game can do it", named(mode, "light:outer")[1] < named(mode, "light:mode")[1] < named(mode, "light:reach")[1])
 

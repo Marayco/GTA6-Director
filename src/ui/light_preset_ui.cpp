@@ -401,6 +401,8 @@ void DirectorUi::DrawLightRows(const Item& item) {
   std::string note;
   if (IsStudioLight(item) && !studio.why.empty()) {
     note = studio.why + ". This light shines every way, without shadows.";
+  } else if (const LightPresetInfo* info = LightPresetOf(item.light_preset); info && studio.missing.find(info->name) != std::string::npos) {
+    note = std::string("This version of the game has no ") + info->name + ". This light shines every way, without shadows.";
   } else if (OverTheStudio(doc_->shot(), item.id)) {
     note = "The game has " + std::to_string(kMostStudioLights) + " of these lights at once, and the film uses them. This one shines every way, without shadows.";
   }

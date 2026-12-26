@@ -768,7 +768,8 @@ class LabHost : public ui::Host {
   bool MakesLights() const override { return city_lights_; }
   // "lights-refused": the game does not offer its studio lights.
   std::string studio_why_;
-  ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, light_modes_, studio_why_}; }
+  std::string studio_missing_;   // "lighting-missing": its list has no bulb
+  ui::StudioLightsNow StudioLights() const override { return {city_lights_ && studio_why_.empty(), false, light_modes_, studio_why_, studio_missing_}; }
   bool light_modes_ = false;   // "lighting-mode": they can shine on people alone
   // A light flown: while the right button is held, W, A, S, D, E and Q and the wheel move it and the pointer turns it.
   bool CanFlyLight() const override { return city_lights_; }
@@ -2936,13 +2937,14 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // page shown. "lighting-page": a stage light in a colour of its own. "lighting-six": six lights, the sixth shown.
   // "lighting-old": a spot and a point light as films had them before the presets. "lighting-behind", "lighting-near" and
   // "lighting-close": a stage light behind the camera, half a metre and a metre in front of it. "lighting-mode": a game whose
-  // lights can shine on people alone. "lighting-empty": the actor and no light. "lighting-placing": a stage light the camera's
-  // controls move.
+  // lights can shine on people alone. "lighting-missing": a bulb in a game without one. "lighting-empty": the actor and no
+  // light. "lighting-placing": a stage light the camera's controls move.
   if (state.rfind("lighting-", 0) == 0) {
     const std::string kind = state.substr(9);
     const int selected = doc->selected_id();
     host->city_lights_ = true;
     host->light_modes_ = kind == "mode";
+    if (kind == "missing") host->studio_missing_ = "Bulb";
     host->view_.position[0] = -963.0f;
     host->view_.position[1] = 200.9f;
     host->view_.position[2] = 177.0f;
@@ -2974,7 +2976,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       PutLight(light, from, std::atan2(-to[0], -to[2]), std::atan2(to[1], std::hypot(to[0], to[2])), {});
       return light;
     };
-    LightPreset preset = LightPreset::Stage;
+    LightPreset preset = kind == "missing" ? LightPreset::Bulb : LightPreset::Stage;
     LightPresetFromWord(kind, &preset);
     if (kind == "six") {
       for (int i = 0; i < kLightPresets; ++i) put(LightPresetAt(i).preset, 0.08f + 0.16f * static_cast<float>(i), 0.2f, 3.4f);
@@ -3963,7 +3965,7 @@ int wmain(int argc, wchar_t** argv) {
                  "        lights-spot lights-softbox lights-full lights-refused world-hours look-lut look-lut-missing\n"
                  "        lighting-page lighting-stage lighting-reflector lighting-flash lighting-ring lighting-softbox lighting-bulb\n"
                  "        lighting-six lighting-old lighting-behind lighting-near lighting-close lighting-mode lighting-empty\n"
-                 "        lighting-placing\n"
+                 "        lighting-placing lighting-missing\n"
                  "        browser-shelf browser-poses\n"
                  "        props props-missing prop-picker marks marks-late marks-late-slow\n"
                  "        overlays-none overlays-one overlays overlays-many overlays-picked overlays-refused\n"

@@ -218,6 +218,7 @@ struct StudioLightsNow {
   bool coming = false;        // it is switching them on
   bool modes = false;         // they can shine on people or on the surroundings alone
   std::string why;            // why those of the film shine as plain lights; empty while they do not
+  std::string missing;        // the presets its own list does not have, by name; empty for none
 };
 
 // The film's LUT as the host has it (core/cube_lut.h).
