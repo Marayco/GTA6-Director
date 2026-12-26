@@ -16,14 +16,13 @@
 
 namespace gta6d {
 
-// The names the presets go by in the game ("photomode_lightpreset_stagelight" and so on), hashed. The first two are
-// read from the game; the others follow the same pattern.
-inline constexpr uint32_t kStageLightTitle = 0xE86B776Bu;
-inline constexpr uint32_t kSoftboxTitle = 0x05FCF8DEu;
-inline constexpr uint32_t kReflectorTitle = 0x8B228D7Fu;
-inline constexpr uint32_t kFlashTitle = 0x88C6A4A7u;
-inline constexpr uint32_t kRingLightTitle = 0xE3A00975u;
-inline constexpr uint32_t kBulbTitle = 0x1FA6C67Du;
+// What the game answers for the names of its presets, in its own order (read in 1.0.2.1, each seen shining as that one).
+inline constexpr uint32_t kStageLightTitle = 0xE28E7C37u;
+inline constexpr uint32_t kReflectorTitle = 0x2F3B2D23u;
+inline constexpr uint32_t kFlashTitle = 0x7F88E2C4u;
+inline constexpr uint32_t kRingLightTitle = 0x1E164ACAu;
+inline constexpr uint32_t kSoftboxTitle = 0x53EE94F4u;
+inline constexpr uint32_t kBulbTitle = 0x05C37C7Cu;
 
 inline constexpr int kMostStudioLights = 5;
 inline constexpr float kStudioReachMost = 50.0f;   // metres

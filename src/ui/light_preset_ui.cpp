@@ -339,7 +339,9 @@ void DirectorUi::DrawLightRows(const Item& item) {
   }
   if (HasSheet(item)) {
     float size = SheetSize(item);
-    if (slide("Size", "light:size", &size, kSheetLeast, kSheetMost, Format("%.2f m", size), "How large it is: a larger one is softer")) {
+    if (slide("Size", "light:size", &size, kSheetLeast, kSheetMost, Format("%.2f m", size),
+              item.light_preset == LightPreset::Reflector ? "How large it is: a larger one gives more light"
+                                                          : "How large it is: a larger one is softer")) {
       if (Item* to = doc_->EditItem(item.id, "Light size", "light-size")) SetSheetSize(to, std::round(size * 20.0f) / 20.0f);
     }
   }
@@ -409,6 +411,11 @@ void DirectorUi::DrawLightRows(const Item& item) {
   if (!note.empty()) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x, at.y, row_width_, note.c_str(), color::Accent());
+    ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
+  } else if (item.light_preset == LightPreset::Reflector) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    Note(fonts_.caption, at.x, at.y, row_width_, "A reflector is a weak light. A larger one gives more.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
     ImGui::Dummy(ImVec2(row_width_, 0));
   }

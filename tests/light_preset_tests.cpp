@@ -30,11 +30,10 @@ Item NewLight(LightPreset preset) {
 
 void TheSixInTheirOrder() {
   const char* names[] = {"Stage Light", "Reflector", "Camera Flash", "Ring Light", "Softbox", "Bulb"};
-  const char* titles[] = {"stagelight", "reflector", "cameraflash", "ringlight", "softbox", "bulb"};
   for (int i = 0; i < kLightPresets; ++i) {
     const LightPresetInfo& info = LightPresetAt(i);
     CHECK(std::string(info.name) == names[i] && LightPresetOf(info.preset) == &info);
-    CHECK(info.title == Joaat(std::string("photomode_lightpreset_") + titles[i]));
+    for (int j = 0; j < i; ++j) CHECK(info.title != LightPresetAt(j).title);
     LightPreset read = LightPreset::None;
     CHECK(LightPresetFromWord(info.word, &read) && read == info.preset);
     CHECK(NextLightPreset(info.preset, 1) == LightPresetAt((i + 1) % kLightPresets).preset);
