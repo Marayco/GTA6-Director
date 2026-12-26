@@ -877,6 +877,128 @@ void ASeatChangedAtTheStartIsTheSeatTheyHave() {
   CHECK(you && you->walks.size() == 1 && you->walks[0].start == 8 * fps);
 }
 
+// The person's character in and out of their vehicle, which stands there all along: each spell up to its second, on a seat, on
+// foot, or in the vehicle on no seat yet (getting in, or only at a door).
+constexpr int kNotIn = -2;
+constexpr int kGettingIn = -1;
+struct Spell {
+  double until = 0;
+  int seat = kNotIn;
+};
+Recording InAndOut(const std::vector<Spell>& spells) {
+  Recording recording;
+  recording.seconds = spells.back().until;
+  recording.car_key = kOwnCar;
+  size_t spell = 0;
+  for (int i = 0; i / 30.0 < recording.seconds - 1e-9; ++i) {
+    const double t = i / 30.0;
+    while (t >= spells[spell].until - 1e-9) ++spell;
+    recording.car.push_back(Body(50 + t, 100, 200));
+    if (spells[spell].seat == kNotIn) recording.body.push_back(Body(50 + t, 97, 200));
+    else recording.seats.push_back({50 + t, -1, spells[spell].seat});
+  }
+  return recording;
+}
+// Whether two of the film's people are on one seat at a frame of it.
+bool TwoOnASeat(const Document& doc) {
+  for (int frame = 0; frame < doc.shot().length; ++frame) {
+    std::vector<int> taken;
+    for (const Item& item : doc.shot().items) {
+      Riding riding;
+      if (item.kind != ItemKind::Actor || !RidesAt(doc.shot(), item, frame, &riding)) continue;
+      const int seat = riding.vehicle * kMostSeats + riding.seat;
+      if (std::find(taken.begin(), taken.end(), seat) != taken.end()) return true;
+      taken.push_back(seat);
+    }
+  }
+  return false;
+}
+
+// Both get out and change seats: getting in belongs to the seat they get to. Fails when it is on the one they had before,
+// which somebody else has by then.
+void GettingInIsOnTheSeatTheyGetTo() {
+  const Recording recording = InAndOut({{4, 1}, {8, kNotIn}, {9.5, kGettingIn}, {14, 0}});
+  const std::vector<RecordedRide> spans = RecordedRides(recording);
+  CHECK(spans.size() == 2 && spans[0].seat == 1 && spans[0].last < 54);
+  CHECK(spans.size() == 2 && spans[1].seat == 0 && std::fabs(spans[1].first - 58) < 1e-6);
+
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording both = recording;
+  OtherTrack jason = Someone(0, kJason, "Jason", true);
+  InSeat(&jason.samples, 0, 4, kOwnCar, 0);
+  OnFoot(&jason.samples, 4, 7.5, 103, 200, 0);
+  InSeat(&jason.samples, 7.5, 9, kOwnCar, -1);
+  InSeat(&jason.samples, 9, 14, kOwnCar, 1);
+  both.others = {jason};
+  const Recorded made = Drive(&doc, both);
+  const Item* you = Find(doc, made.driver);
+  const Item* he = Named(doc, "Jason");
+  const std::vector<Ride> yours = you ? RidesOf(*you) : std::vector<Ride>();
+  const std::vector<Ride> his = he ? RidesOf(*he) : std::vector<Ride>();
+  CHECK(yours.size() == 2 && yours[0].seat == 1 && yours[0].until == 4 * fps && yours[1].seat == 0 && yours[1].from == 8 * fps && yours[1].until == -1);
+  CHECK(his.size() == 2 && his[0].seat == 0 && his[0].until == 4 * fps && his[1].seat == 1 && his[1].from == static_cast<int>(7.5 * fps) &&
+        his[1].until == -1);
+  CHECK(!TwoOnASeat(doc) && SameRides(doc, OpenedAgain(doc)));
+
+  // Over to another seat without getting out: on the one they had until they are on the next.
+  const std::vector<RecordedRide> slid = RecordedRides(InAndOut({{4, 1}, {5, kGettingIn}, {8, 0}}));
+  CHECK(slid.size() == 2 && slid[0].seat == 1 && std::fabs(slid[0].last - 55) < 0.05 && slid[1].seat == 0);
+}
+
+// At a door and never on a seat: they were on foot, and whoever has the wheel keeps it. Fails when they are at the wheel.
+void WhoOnlyTriedADoorIsOnFoot() {
+  Document doc(GameFilm());
+  Recording recording = InAndOut({{5, kNotIn}, {6.5, kGettingIn}, {12, kNotIn}});
+  OtherTrack jason = Someone(0, kJason, "Jason", true);
+  InSeat(&jason.samples, 0, 12, kOwnCar, 0);
+  recording.others = {jason};
+  CHECK(RecordedRides(recording).empty());
+  const Recorded made = Drive(&doc, recording);
+  const Item* you = Find(doc, made.driver);
+  const Item* he = Named(doc, "Jason");
+  CHECK(you && RidesOf(*you).empty() && you->marked && you->position[0] == 97);
+  CHECK(he && he->rides == made.item && he->seat == 0 && he->rides_from == 0 && he->rides_until == -1);
+  // Out of a seat, and then at a door in vain: only the seat is one.
+  const std::vector<RecordedRide> once = RecordedRides(InAndOut({{4, 1}, {6, kNotIn}, {7, kGettingIn}, {9, kNotIn}}));
+  CHECK(once.size() == 1 && once[0].seat == 1 && once[0].last < 54);
+  // A recording that knows of no seats at all has the person at the wheel.
+  recording = ADrive(2, 8, 10);
+  const std::vector<RecordedRide> wheel = RecordedRides(recording);
+  CHECK(recording.seats.empty() && wheel.size() == 1 && wheel[0].seat == 0 && std::fabs(wheel[0].first - 52) < 1e-6);
+}
+
+// Who died as company in the last recording and is the person played in this one lives. Fails when they fall at the moment
+// of the last one.
+void WhoPlaysThePersonNowDoesNotDieOfTheLastRecording() {
+  for (const bool drives : {true, false}) {
+    Document doc(GameFilm());
+    Recording first = ADrive(0, 10, 10);
+    OtherTrack jason = Someone(0, kJason, "Jason", true);
+    InSeat(&jason.samples, 0, 10, kOwnCar, 1);
+    jason.died = 5;
+    first.others = {jason};
+    const Recorded before = Drive(&doc, first);
+    const int his = before.Of(0);
+    CHECK(Find(doc, his) && Find(doc, his)->dies_at == 5 * doc.film().fps);
+    if (Item* edit = doc.EditItem(his, "Killed")) edit->killed_by = before.driver;
+    Recorded made;
+    if (drives) {
+      RecordedDriver driver;
+      driver.kit = kJason;
+      driver.name = "Jason 2";
+      made = AddRecordedDrive(&doc, before.item, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(0, 8, 8), MeasuredGaits(), &driver);
+      CHECK(made.driver == his);
+    } else {
+      made = AddRecordedWalk(&doc, his, kJason, "Jason 2", "", ADrive(8, 8, 8), MeasuredGaits());
+      CHECK(made.item == his);
+    }
+    const Item* he = Find(doc, his);
+    CHECK(he && he->dies_at == -1 && he->killed_by == 0 && he->later_rides.empty());
+    CHECK(doc.Undo() && doc.Undo() && Find(doc, his) && Find(doc, his)->dies_at == 5 * doc.film().fps);
+  }
+}
+
 // --- guns ---
 
 GunSample AGun(double seconds, int target, bool shoots) {
@@ -1023,6 +1145,9 @@ int main() {
   WhoWaitsForASeatIsInTheScene();
   WhoNeverComesBackWaitsToTheEnd();
   ASeatChangedAtTheStartIsTheSeatTheyHave();
+  GettingInIsOnTheSeatTheyGetTo();
+  WhoOnlyTriedADoorIsOnFoot();
+  WhoPlaysThePersonNowDoesNotDieOfTheLastRecording();
   ACarAimedAtIsAPlace();
   WhoShotThemKilledThem();
   TheTwoLeadsHaveNames();

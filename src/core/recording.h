@@ -134,7 +134,9 @@ struct RecordedDriver {
 inline constexpr float kWalkedToTheVehicle = 0.5f;
 // The times the person was in a vehicle during a recording, in order: `car` -1 for Recording::car, else
 // the index of one of Recording::other_cars; the seat; the first and the last of its samples then (seconds on their
-// clock). One tick in a vehicle is none; on foot for less than kOutOfItAtLeast is no getting out.
+// clock). Getting in is on the seat they get to; with no seat known all that time they only tried a door, and it is none.
+// A recording without Recording::seats has them at the wheel. One tick in a vehicle is none; on foot for less than
+// kOutOfItAtLeast is no getting out.
 struct RecordedRide {
   int car = -1;
   double first = 0;

@@ -496,18 +496,6 @@ std::vector<RecordedRide> RecordedRides(const Recording& recording) {
     }
   }
   std::stable_sort(ticks.begin(), ticks.end(), [](const RecordedSeat& a, const RecordedSeat& b) { return a.seconds < b.seconds; });
-  // A seat that is not known is the one before it, or the first known one of that vehicle; the driver's when none is.
-  for (size_t i = 0; i < ticks.size();) {
-    size_t end = i;
-    int known = -1;
-    for (; end < ticks.size() && ticks[end].car == ticks[i].car; ++end) {
-      if (known < 0) known = ticks[end].seat;
-    }
-    for (; i < end; ++i) {
-      if (ticks[i].seat >= 0) known = ticks[i].seat;
-      ticks[i].seat = std::max(0, known);
-    }
-  }
   std::vector<double> foot;
   for (const BodySample& sample : recording.body) foot.push_back(sample.seconds);
   std::sort(foot.begin(), foot.end());
@@ -516,9 +504,24 @@ std::vector<RecordedRide> RecordedRides(const Recording& recording) {
     const auto at = std::upper_bound(foot.begin(), foot.end(), a);
     return at != foot.end() && *at < b;
   };
+  // A seat that is not known is the one before it, or, as they get in, the first known one; seen on foot between two ticks,
+  // they got in anew. With none known they were only at a door: no ride.
+  std::vector<RecordedSeat> sat;
+  for (size_t i = 0; i < ticks.size();) {
+    size_t end = i;
+    int known = -1;
+    for (; end < ticks.size() && ticks[end].car == ticks[i].car; ++end) {
+      if (end > i && seen_between(ticks[end - 1].seconds, ticks[end].seconds)) break;
+      if (known < 0) known = ticks[end].seat;
+    }
+    for (; i < end; ++i) {
+      if (ticks[i].seat >= 0) known = ticks[i].seat;
+      if (known >= 0) sat.push_back({ticks[i].seconds, ticks[i].car, known});
+    }
+  }
   std::vector<RecordedRide> rides;
   std::vector<int> counts;
-  for (const RecordedSeat& tick : ticks) {
+  for (const RecordedSeat& tick : sat) {
     // One tick on another seat between two on this one is none.
     const auto same = [&](const RecordedRide& ride) { return ride.car == tick.car && ride.seat == tick.seat; };
     if (rides.size() >= 2 && counts.back() == 1 && !same(rides.back()) && same(rides[rides.size() - 2])) {
@@ -730,6 +733,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->rides = edit->seat = edit->rides_from = 0;
       edit->rides_until = -1;
       edit->later_rides = rides;
+      edit->dies_at = -1;   // nor does it die of an earlier recording
+      edit->killed_by = 0;
       edit->seat_body = MovementFrom(recording, began + (rides.empty() ? 0.0 : static_cast<double>(rides.front().from) / fps));
       edit->seat_body_at = rides.empty() ? 0 : rides.front().from;
       SettleRides(edit);
@@ -792,6 +797,9 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove
     actor->rides_until = -1;
+    actor->later_rides.clear();
+    actor->dies_at = -1;   // and alive, whatever became of it there
+    actor->killed_by = 0;
     actor->seat_body = {};
     actor->seat_body_at = 0;
     actor->perch = 0;   // and off a vehicle's hood or roof: it walks the recording (core/car_perch.h)
