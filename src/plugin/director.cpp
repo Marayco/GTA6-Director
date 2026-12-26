@@ -9923,6 +9923,7 @@ constexpr uint64_t kPlaceMostMs = 20000;
 constexpr uint64_t kPlaceMostStillMs = 25000;
 std::atomic<bool> g_place_given_up{false};
 bool PlaceIsLoaded() { return g_place_given_up.load() || PlaceCalmFor() >= kPlaceCalm; }
+std::atomic<bool> g_still_early{false};   // the still's place was not all there when the wait for it was over
 
 // How long something is waited for, by the time the game goes on in: its scripts stood for 142 s after a film was opened
 // (seen 2026-12-24), and an export's patience was over before anyone was there. One that stands for good ends it too.
@@ -10044,6 +10045,7 @@ void SettleBeforeExport() {
   WaitForTicks(2);   // the camera has been seen where it is
   const auto began = std::chrono::steady_clock::now();
   bool waited = WaitForCalm(DetailMs());
+  const bool loads_on = !PlaceIsLoaded();
   if (g_exporting.load() && !ExportStopped()) {
     // Someone who died in the pass for the sound was made anew since, and stands there in the game's own clothes.
     if (!WaitForDressed()) log::Line("export: not everyone's look and clothes are on");
@@ -10054,6 +10056,7 @@ void SettleBeforeExport() {
   } else if (!ExportStopped()) {
     WaitForDressed();
     WaitForCalm(0);
+    g_still_early.store(loads_on && !PlaceIsLoaded());
   }
   g_export_settles.store(false);
   g_settle_asked.store(false, std::memory_order_release);
@@ -10791,6 +10794,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     }
   }
   const Clock::time_point began = Clock::now();
+  g_still_early.store(false);
   std::string error;
   if (g_exporting.load()) error = "a video is being made";
   else WaitForTheLut();
@@ -10959,6 +10963,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
                 settings.format == StillFormat::Png16 ? 16 : 8, std::chrono::duration<double>(Clock::now() - began).count());
   const bool stopped = !error.empty() && g_still_cancel.load();
   const std::string without = WithoutOverlays(Sampled(settings));
+  const bool early = g_still_early.load();
   std::lock_guard<std::mutex> lock(g_still_mutex);
   g_still_running.store(false);
   g_still.busy = false;
@@ -10968,6 +10973,8 @@ void TakeStill(const std::string& path, StillSettings settings) {
                  : error.empty() ? "Saved the still " + FileNameOf(path) + " " + where + detail +
                                        (layers_made.Any() ? ", and beside it its " + LayersWords(layers_made) : "") + "." +
                                        (no_layers.empty() ? "" : " Not all its layers: " + no_layers + ".") + apart +
+                                       (early ? " The game was still loading this place, and parts of it may be missing, such as a "
+                                                "road: take it again in a minute or two." : "") +
                                        (soft ? " Depth of field blurs some of those cut out, and a matte's edges are sharp: turn it "
                                                "off, or focus on them, for a clean cut." : "") +
                                        (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
@@ -10980,7 +10987,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     if (error.empty() && layer != Layer::Overlays && layers_made.Has(layer)) g_still.layers.push_back(LayerPath(path, layer));
   }
   if (error.empty()) g_still.layers.insert(g_still.layers.end(), overlay_files.begin(), overlay_files.end());
-  g_still.partly = error.empty() && (!no_layers.empty() || moved);
+  g_still.partly = error.empty() && (!no_layers.empty() || moved || early);
   ++g_still.serial;
   log::Line("still: %s (%u frames passed over, their light unsteady)", g_still.note.c_str(),
             g_frames_passed.load(std::memory_order_relaxed) - passed_before);

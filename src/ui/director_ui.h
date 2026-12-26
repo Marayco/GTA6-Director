@@ -491,7 +491,7 @@ struct StillNow {
   std::string note;           // the outcome, as a sentence
   std::string path;           // the file the last one went to, when it was saved
   std::vector<std::string> layers;   // and its layers' files
-  bool partly = false;        // it was saved, but a layer is missing or of another moment: `note` says so
+  bool partly = false;        // it was saved, but a layer or some of the place is missing, or one is of another moment: `note` says so
 };
 // The controller, for the settings, the hints and F1 (Host::Pad).
 struct PadNow {
