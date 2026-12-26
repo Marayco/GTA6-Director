@@ -194,15 +194,33 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
 // it stayed off whatever they did until the playhead left the clip (2026-12-17: after a long session the game took no
 // scene at all, and rebuilding the film did not help; after a restart of the game the same film played them at the
 // first tell). Nothing is asked again by itself:
-// thirty tells run the world for half a minute. But once when the place has come (`place_came`): a film opened in another
-// part of the map tells its scenes while the ground under them is still on its way, and the game took none of them there
-// (2026-12-26: kneeling, looking through binoculars and on patrol, all three stood about until the film was played).
+// thirty tells run the world for half a minute. But once when the place has come (`place_came`, SceneAndPlace).
 inline bool SceneTriedAgain(bool failed, bool mark_moved, bool runs_now, bool ran_then, int frame_now, int frame_then,
                             bool place_came = false) {
   if (!failed) return false;
   if (mark_moved || place_came || runs_now != ran_then) return true;
   return !runs_now && frame_now != frame_then;
 }
+
+// A film opened in another part of the map tells its scenes while the ground under them is still on its way, and the game
+// took none of them there (2026-12-26: kneeling, looking through binoculars and on patrol, all three stood about until the
+// film was played). Told again when the place had come, it took them all. This is one scene's round of tells, from the
+// first to where it is given up; with a place that was there from the first, another round would be no other.
+class SceneAndPlace {
+ public:
+  // Each tick of the round. `came`: how many places have come so far.
+  void Tick(bool place_comes, int came) {
+    if (!place_comes) return;
+    early_ = true;
+    came_ = came;
+  }
+  // Given up: it is asked for again now.
+  bool Again(bool runs, int came) const { return early_ && !runs && came != came_; }
+
+ private:
+  bool early_ = false;
+  int came_ = 0;
+};
 
 // A scene's way in (a ped sits down, lies down, takes out its phone) is played when the person plays it by hand from
 // the browser, or when its clip eases in (core/scene_ease.h) and the film plays into the frames before it. A clip

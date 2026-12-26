@@ -235,6 +235,24 @@ void AGivenUpSceneIsAskedAgain() {
   CHECK(start.tells == 1 && !start.failed && !start.straight);
 }
 
+// A scene refused while its place was on its way is asked for once more when that has come, and only then.
+void OnceMoreWhenThePlaceHasCome() {
+  SceneAndPlace round;
+  round.Tick(true, 3);
+  CHECK(!round.Again(false, 3));   // still on its way
+  CHECK(round.Again(false, 4));
+  CHECK(!round.Again(true, 4));    // not in the middle of a film that plays or a video
+  // It was begun when the place was there: another place the camera goes to is nothing to it.
+  round = SceneAndPlace();
+  round.Tick(false, 4);
+  CHECK(!round.Again(false, 4) && !round.Again(false, 5) && !round.Again(false, 9));
+  // The place came while it was being told: once more.
+  round = SceneAndPlace();
+  round.Tick(true, 5);
+  round.Tick(false, 6);
+  CHECK(round.Again(false, 6));
+}
+
 }  // namespace
 
 // Told as the film played, and the film stopped before the game played it: the world runs until it does, ten seconds of
@@ -263,5 +281,6 @@ int main() {
   ASceneWaitsForTheMark();
   ASeatHasAHeight();
   AGivenUpSceneIsAskedAgain();
+  OnceMoreWhenThePlaceHasCome();
   return test::Finish("scene_start_tests");
 }

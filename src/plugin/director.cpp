@@ -870,7 +870,7 @@ struct Lease {
   uint32_t scene_refused = 0; // the last one the game took neither way; 0 for none
   int scene_refused_frame = 0;      // the playhead then, and whether the film ran: it is asked again when that changes
   bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
-  int scene_refused_place = 0;      // g_places_came then
+  SceneAndPlace scene_round;        // whether its place was still on its way as it was told (core/scene_start.h)
   bool scene_entered = false;       // the scene was told with its way in (and so its way in can be timed)
   bool scene_timed = false;         // ... and with a time to leave it (a clip's ease out), so the game leaves it by itself
   SceneLeave scene_end;             // ... which one (core/scene_ease.h)
@@ -4745,12 +4745,15 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
   // picture's exposure takes, too: that had followed the bare ground of a place still on its way, and what came in after it
   // stayed burnt out for as long as the film stood.
   static ULONGLONG to_clear_from = 0;   // 0: nothing new to clear
+  static bool counted = true;           // the place it is for has been seen to come: once, in a frozen moment too
   g_place_owes = false;
-  if (run > 0 || g_view_settle.landed()) to_clear_from = GetTickCount64() + static_cast<ULONGLONG>(kPlaceCalm * 1000);   // its reads begin a moment later
+  if (run > 0 || g_view_settle.landed()) {
+    to_clear_from = GetTickCount64() + static_cast<ULONGLONG>(kPlaceCalm * 1000);   // its reads begin a moment later
+    counted = false;
+  }
   const bool there = to_clear_from && GetTickCount64() >= to_clear_from && PlaceCalmFor() >= kPlaceCalm;
-  g_place_comes = to_clear_from && !there;
-  if (!stands && there) {
-    to_clear_from = 0;   // the time that runs anyway does it
+  if (there && !counted) {
+    counted = true;
     ++g_places_came;
   }
   g_place_comes = to_clear_from && !counted;
@@ -4760,7 +4763,6 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
   const bool city_asked = g_city_asked.exchange(false);
   if (there && !busy) {
     to_clear_from = 0;
-    ++g_places_came;
     RunTheWorldFor(ViewSettle::kSeconds, "the place is there (the picture's exposure follows it, and the city's cars around are cleared away)");
   } else if (city_asked) {
     to_clear_from = 0;
@@ -7745,7 +7747,7 @@ void KeepScenes() {
       }
     }
     // Given up: asked for again once the person moves the mark, plays, stops, or moves the playhead.
-    const bool place_came = g_places_came != lease.scene_refused_place;
+    const bool place_came = lease.scene_round.Again(runs, g_places_came);
     if (SceneTriedAgain(lease.scene_start.failed && lease.scene_start.scene == wanted, !stands, runs, lease.scene_refused_ran, frame,
                         lease.scene_refused_frame, place_came)) {
       log::Pass("scene: actor %d: \"%s\" is asked for again (%s)", item_id, scenes::NameOf(wanted).c_str(),
@@ -7798,6 +7800,8 @@ void KeepScenes() {
     // The world stands and none of its time is being let run: a scene the game dropped will not come back by itself.
     // Not while a sample of a video's frame is read: the world stands for that between two moments of a film that runs.
     const bool world_stands = may_pose && g_world_stood && g_reveal_left <= 0;
+    if (lease.scene_start.scene != wanted) lease.scene_round = SceneAndPlace();   // a new round of tells
+    if (lease.scene_start.scene != wanted || !lease.scene_start.settled) lease.scene_round.Tick(g_place_comes, g_places_came);
     switch (NextSceneStep(&lease.scene_start, wanted, active, has_task, world_stands, known == g_scene_ways.end() ? SceneWay::None : known->second,
                           SceneIsForASeat(scenes::NameOf(wanted)), now)) {
       case SceneStep::TellInPlace: {
@@ -7846,11 +7850,10 @@ void KeepScenes() {
         lease.scene_refused = wanted;
         lease.scene_refused_frame = frame;
         lease.scene_refused_ran = runs;
-        lease.scene_refused_place = g_places_came;
         if (lease.scene_hand == wanted) lease.scene_hand = 0;
         log::Line("scenes: the game took \"%s\" neither in place nor at a seat for actor %d", scenes::NameOf(wanted).c_str(), item_id);
         log::Pass("scene: actor %d: the game took \"%s\" neither in place nor at a seat", item_id, scenes::NameOf(wanted).c_str());
-        if (!g_place_comes) {   // else it is asked for again by itself, and nothing is wrong
+        if (!film || !g_place_comes) {   // else it is asked for again by itself, and nothing is wrong
           const std::string name = scenes::NameOf(wanted);
           g_scene_notice = "The game did not start \"" + name + "\" on " + item->name + ".";
           // A scene the game keeps for women (or men) is refused on the other: its name says which.
@@ -14653,10 +14656,10 @@ void FlightStarted() {
   // whatever it did before. Left on, the editor said Camera 1 and showed (and took stills of) another view.
   if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
   if (g_ui) g_ui->ShowOnlyPicture(false);   // the editor opens with its panels, whatever it was left with
+  if (g_ui) g_ui->DropArrival();            // nobody waits any more for the scene that was on its way then
   // The game's clock ran while the camera was off: a film whose clock stands has its hour again.
   if (const FilmWorld& world = g_doc->film().world; world.clock_runs == 0) {
     g_clock_runs = false;
-  if (g_ui) g_ui->DropArrival();            // nobody waits any more for the scene that was on its way then
     if (world.hour >= 0) g_hour_wish = world.hour;
   }
   Apply(false);
