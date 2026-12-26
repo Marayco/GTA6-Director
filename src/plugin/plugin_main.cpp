@@ -8,8 +8,8 @@
 // freed code.
 //
 // The same file named gta6director.asi is a plugin of a mod loader (VISE and others load every .asi in
-// their plugins folder). It is in the process before the game is, so it waits for the game first, and
-// it leaves the reference the loader holds alone.
+// their plugins folder, some every .dll too). It is in the process before the game is, so it waits for the game first,
+// and it leaves the reference the loader holds alone.
 
 #include <windows.h>
 
@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "core/game_build.h"
+#include "core/plugin_file.h"
 #include "core/protocol.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -147,11 +148,11 @@ void StopWatchingTheWayOut() {
   }
 }
 
-// Loaded by a mod loader, which goes by the ending of the file's name.
+// Loaded by a mod loader: any file but a copy the launcher's tool made (core/plugin_file.h).
 bool LoadedAsMod() {
   wchar_t path[MAX_PATH * 2]{};
   const DWORD n = GetModuleFileNameW(g_self, path, static_cast<DWORD>(std::size(path)));
-  return n >= 4 && n < std::size(path) && _wcsicmp(path + n - 4, L".asi") == 0;
+  return n > 0 && n < std::size(path) && gta6d::IsLoadedAsMod({path, n});
 }
 
 // A mod loader starts its plugins with the program that runs the game: the game's image is mapped later, and its window

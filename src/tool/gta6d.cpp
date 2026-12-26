@@ -17,6 +17,7 @@
 #include "core/game_build.h"
 #include "core/game_hosts.h"
 #include "core/json.h"
+#include "core/plugin_file.h"
 #include "core/protocol.h"
 #include "tool/capture.h"
 #include "tool/input.h"
@@ -285,10 +286,7 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
     *error = "--tag takes up to 24 small letters and digits";
     return false;
   }
-  wchar_t name[96];
-  swprintf_s(name, L"gta6director-%lu-%llx%s%s.dll", pid, GetTickCount64(),
-             tag.empty() ? L"" : L"-", tag.c_str());
-  const std::wstring copy = live_dir + L"\\" + name;
+  const std::wstring copy = live_dir + L"\\" + gta6d::CopyName(pid, GetTickCount64(), tag);
   if (!CopyFileW(dll.c_str(), copy.c_str(), FALSE)) {
     // Most of Windows takes no path of this length, the game's own loader among it.
     if (copy.size() >= MAX_PATH) {
@@ -325,7 +323,7 @@ bool LoadCopy(DWORD pid, const std::wstring& dll, std::wstring live_dir, const s
       return false;
     }
     bool there = false;
-    for (const ModuleEntry& module : FindPlugins(pid)) there = there || _wcsicmp(module.name.c_str(), name) == 0;
+    for (const ModuleEntry& module : FindPlugins(pid)) there = there || _wcsicmp(module.path.c_str(), copy.c_str()) == 0;
     missing = there ? 0 : missing + 1;
     if (missing >= 3) {
       DeleteFileW(copy.c_str());
@@ -421,7 +419,7 @@ int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
   }
   // The private copies gta6d made, never the file in a mod loader's folder.
   for (const ModuleEntry& module : before.live) {
-    if (module.path.size() > 4 && _wcsicmp(module.path.c_str() + module.path.size() - 4, L".dll") == 0) DeleteFileW(module.path.c_str());
+    if (gta6d::IsCopyOfTheTool(module.path)) DeleteFileW(module.path.c_str());
   }
   return 0;
 }
