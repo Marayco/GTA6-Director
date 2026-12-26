@@ -124,6 +124,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - `F3` does nothing: the camera needs two keys.
 - You opened a film and see nothing of it: **View > Jump camera to scene**.
 - The picture is far too bright or too dark after a jump on the timeline: press `Space` and let it play for a second.
+- The whole picture is white or black after you load in: this can happen when the PC runs short of memory while the game starts. Close other programs and restart the game.
 
 For anything else, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) with the end of `gta6director.log`. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says where it is and how to take your Windows user name out of it.
 
