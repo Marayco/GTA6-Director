@@ -107,7 +107,8 @@ foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Ou
 $opt = if ($Config -eq 'Release') { '/O2 /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
 # /EHa: a fault that is caught (core/guarded_call.h) lets go of the locks it leaves; under /EHsc they stay taken and the
 # game stands. Of all of our own code: the parts are linked together, and tests\guarded_call_tests.cpp tries it.
-$common = "/nologo /c /MP /std:c++17 /EHa /W4 /WX /wd4100 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE $opt"
+# /bigobj: src\plugin\director.cpp has more sections than a plain object file holds, with some versions of the compiler.
+$common = "/nologo /c /MP /std:c++17 /EHa /bigobj /W4 /WX /wd4100 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE $opt"
 $inc = "/I`"$root\src`""
 
 function Sources([string]$dir) {
