@@ -84,20 +84,23 @@ int Print(const std::string& json) {
 
 int Fail(const std::string& message) { return Print(gta6d::protocol::Error(message)); }
 
-// The game's image among a process's modules: a layer maps the Xbox Series executable as
-// `<layer>-image-<hash>.dll`.
+// The game's image among a process's modules: a layer maps the Xbox Series executable as `<layer>-image-<hash>.dll`. The
+// title's own libraries are mapped under such names too, some of them before it: it is the largest, and none of them
+// comes near it (plugin/game_image.cpp).
+constexpr uint32_t kSmallestGame = 64u << 20;
+
 bool FindGameImage(DWORD pid, ModuleEntry* out) {
   std::vector<ModuleEntry> modules;
   if (!ListModules(pid, &modules)) return false;
+  const ModuleEntry* game = nullptr;
   for (const auto& m : modules) {
     std::wstring name = m.name;
     for (auto& c : name) c = static_cast<wchar_t>(towlower(c));
-    if (name.find(L"-image-") != std::wstring::npos && name.size() > 4 && name.compare(name.size() - 4, 4, L".dll") == 0) {
-      if (out) *out = m;
-      return true;
-    }
+    if (name.find(L"-image-") == std::wstring::npos || name.size() <= 4 || name.compare(name.size() - 4, 4, L".dll") != 0) continue;
+    if (m.size >= kSmallestGame && (!game || m.size > game->size)) game = &m;
   }
-  return false;
+  if (game && out) *out = *game;
+  return game != nullptr;
 }
 
 std::wstring DirectoryOf(const std::wstring& path) {

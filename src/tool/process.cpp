@@ -121,7 +121,7 @@ bool ListModules(DWORD pid, std::vector<ModuleEntry>* out) {
   MODULEENTRY32W entry{};
   entry.dwSize = sizeof(entry);
   for (BOOL more = Module32FirstW(snap, &entry); more; more = Module32NextW(snap, &entry)) {
-    out->push_back({entry.szModule, entry.szExePath, reinterpret_cast<uintptr_t>(entry.modBaseAddr)});
+    out->push_back({entry.szModule, entry.szExePath, reinterpret_cast<uintptr_t>(entry.modBaseAddr), entry.modBaseSize});
   }
   CloseHandle(snap);
   return true;

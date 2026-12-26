@@ -18,6 +18,7 @@ struct ModuleEntry {
   std::wstring name;
   std::wstring path;
   uintptr_t base{0};
+  uint32_t size{0};
 };
 
 struct WindowInfo {
