@@ -25,14 +25,24 @@ void DirectorUi::BeginArrival(const CameraView& to) {
   if (!host_->Arrival().can || !host_->View(&from)) return;
   arrival_.Begin(std::hypot(to.position[0] - from.position[0], to.position[1] - from.position[1], to.position[2] - from.position[2]));
   arrival_frame_ = doc_->playhead();
+  arrival_film_ = doc_->serial();
+  for (int i = 0; i < 3; ++i) arrival_to_[i] = to.position[i];
+  arrival_camera_ = CameraArrives();
   arrival_bar_ = 0;
 }
 
 void DirectorUi::FollowArrival() {
   if (!arrival_.on()) return;
   arrival_now_ = host_->Arrival();
-  // The picture is wanted: the person flies, the film has gone on, or something is being made of it.
-  if (!arrival_now_.can || in_->recording || in_->steering || in_->ram_preview || catalog_open_ || doc_->playhead() != arrival_frame_ ||
+  if (doc_->serial() != arrival_film_) {   // another film, that does not go anywhere
+    arrival_.Drop();
+    return;
+  }
+  CameraView view;
+  const bool elsewhere = host_->View(&view) && arrival_camera_.Leaves(std::hypot(view.position[0] - arrival_to_[0], view.position[1] - arrival_to_[1],
+                                                                                 view.position[2] - arrival_to_[2]));
+  // The picture is wanted: the person flies or goes to something, the film has gone on, or something is being made of it.
+  if (!arrival_now_.can || elsewhere || in_->recording || in_->steering || in_->ram_preview || catalog_open_ || doc_->playhead() != arrival_frame_ ||
       host_->VideoState().busy || host_->StillState().busy) {
     arrival_.Skip();
   }

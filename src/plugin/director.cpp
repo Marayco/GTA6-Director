@@ -14656,6 +14656,7 @@ void FlightStarted() {
   // The game's clock ran while the camera was off: a film whose clock stands has its hour again.
   if (const FilmWorld& world = g_doc->film().world; world.clock_runs == 0) {
     g_clock_runs = false;
+  if (g_ui) g_ui->DropArrival();            // nobody waits any more for the scene that was on its way then
     if (world.hour >= 0) g_hour_wish = world.hour;
   }
   Apply(false);

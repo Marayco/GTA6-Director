@@ -118,8 +118,47 @@ void AnotherOneBeginsAnew() {
   CHECK(arrival.place());
   arrival.Begin(900);
   CHECK(arrival.on() && !arrival.place() && arrival.since() == 0.0 && arrival.part() == 0.0f);
+  // The same film once more, or one next to it: the camera is there already, but the place is not.
+  Goes(&arrival, 5, [] { ArrivalNow now = Whole(); now.calm = 0; return now; }());
+  CHECK(arrival.on() && !arrival.place());
+  arrival.Begin(10);
+  CHECK(arrival.on() && arrival.shown() == 1.0f && arrival.since() == 0.0);
+  Goes(&arrival, 4, [] { ArrivalNow now = Whole(); now.vehicles_here = 0; return now; }());
+  CHECK(arrival.on() && arrival.place());
   arrival.Begin(10);
   CHECK(!arrival.on());
+  arrival.Begin(8000);
+  arrival.Skip();   // the person wanted to see it
+  arrival.Begin(10);
+  CHECK(!arrival.on());
+}
+
+// All is there but something that is told again and again: that is not waited out.
+void TheLastBitIsNotWaitedForLong() {
+  SceneArrival arrival;
+  arrival.Begin(8000);
+  ArrivalNow now = Whole();
+  now.more = true;
+  Goes(&arrival, SceneArrival::kReadsBegin + SceneArrival::kMoreMost - 0.5, now);
+  CHECK(arrival.shown() == 1.0f);
+  Goes(&arrival, 1.5, now);
+  CHECK(!arrival.on());
+  arrival.Begin(8000);
+  now.people_dressed = 2;   // people without their clothes are
+  Goes(&arrival, 40, now);
+  CHECK(arrival.shown() == 1.0f);
+}
+
+// The camera has come to the scene and is sent somewhere else.
+void TheCameraGoesElsewhere() {
+  CameraArrives camera;
+  CHECK(!camera.Leaves(8000));   // it has not come yet
+  CHECK(!camera.Leaves(7990));
+  CHECK(!camera.Leaves(0.02f));
+  CHECK(!camera.Leaves(0.4f));   // held in a hand
+  CHECK(camera.Leaves(60));
+  camera = CameraArrives();
+  CHECK(!camera.Leaves(60));
 }
 
 void OneOfAKind() {
@@ -139,6 +178,8 @@ int main() {
   ItWaitsForAllOfIt();
   ItEnds();
   AnotherOneBeginsAnew();
+  TheLastBitIsNotWaitedForLong();
+  TheCameraGoesElsewhere();
   OneOfAKind();
   return test::Finish("scene_arrival_tests");
 }

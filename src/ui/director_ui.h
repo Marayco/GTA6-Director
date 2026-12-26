@@ -1125,6 +1125,8 @@ class DirectorUi {
   // The picture on its own, over the whole window, or the panels back as they were. Never kept: the editor
   // starts with its panels. Outside the editor's frame too, to bring them back (no ImGui call then).
   void ShowOnlyPicture(bool only);
+  // Nothing is waited for any more: the picture is shown as it is (arrival_ui.cpp).
+  void DropArrival() { arrival_.Drop(); }
   void Notify(const std::string& text, int level = 0);   // 0 note, 1 done, 2 problem
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);
@@ -2683,6 +2685,9 @@ class DirectorUi {
   SceneArrival arrival_;               // the opened scene, while it comes in
   ArrivalNow arrival_now_;             // what of it is there in this frame
   int arrival_frame_ = 0;              // the playhead as it was opened
+  uint64_t arrival_film_ = 0;          // which film that was
+  float arrival_to_[3] = {};           // where its first view is
+  CameraArrives arrival_camera_;
   float arrival_bar_ = 0;              // how far its bar is drawn, 0 to 1
 
   bool queue_open_ = false;            // File > Render queue's window

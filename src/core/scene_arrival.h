@@ -27,13 +27,16 @@ class SceneArrival {
   static constexpr double kReadsBegin = 3.0;  // seconds: what was calm before that was the place the camera came from
   static constexpr double kCounts = 1.0;      // seconds: before that the people may be the last scene's
   static constexpr double kCalm = 3.0;        // without much being loaded: the place is there
+  static constexpr double kMoreMost = 8.0;    // seconds, with all of it there, that something else is waited for
   static constexpr double kMost = 120.0;      // it is never waited for longer
   static constexpr double kClears = 0.25;     // the preview gives way to the picture in this time
 
-  // A scene was opened whose first view is so many metres from the camera.
+  // A scene was opened whose first view is so many metres from the camera. While the last one's place is still on its way,
+  // the camera is there already and the place is not.
   void Begin(float metres) {
+    const bool still = on_ && !over_ && !place_;
     *this = SceneArrival();
-    on_ = !std::isfinite(metres) || metres >= kFar;
+    on_ = still || !std::isfinite(metres) || metres >= kFar;
   }
   // The person wants to see the picture as it is, or something else has it now.
   void Skip() { over_ = on_; }
@@ -49,7 +52,10 @@ class SceneArrival {
     }
     since_ += std::max(0.0, seconds);
     place_ = place_ || (since_ >= kReadsBegin && now.calm >= kCalm);
-    const bool whole = place_ && now.people_dressed >= now.people && now.vehicles_here >= now.vehicles && !now.more;
+    // A scene the game never takes is told thirty times, and is `more` all that while.
+    const bool here = place_ && now.people_dressed >= now.people && now.vehicles_here >= now.vehicles;
+    here_for_ = here ? here_for_ + std::max(0.0, seconds) : 0.0;
+    const bool whole = here && (!now.more || here_for_ >= kMoreMost);
     const double all = 2.0 + 2.0 * now.people + now.vehicles;
     const double has = (place_ ? 2.0 : 0.0) + std::min(now.people_here, now.people) + std::min(now.people_dressed, now.people) +
                        std::min(now.vehicles_here, now.vehicles);
@@ -65,8 +71,22 @@ class SceneArrival {
 
  private:
   bool on_ = false, over_ = false, place_ = false;
-  double since_ = 0, clearing_ = 0;
+  double since_ = 0, clearing_ = 0, here_for_ = 0;
   float part_ = 0;
+};
+
+// Whether the camera, once it has come to the opened scene's first view, has been sent somewhere else.
+class CameraArrives {
+ public:
+  static constexpr float kThere = 5.0f, kAway = 20.0f;   // metres from that view
+  // Each frame.
+  bool Leaves(float metres) {
+    there_ = there_ || metres <= kThere;
+    return there_ && metres >= kAway;
+  }
+
+ private:
+  bool there_ = false;
 };
 
 // What is still on its way, as one line: "Loading the map, 5 of 7 people dressed, 1 of 2 vehicles here".
