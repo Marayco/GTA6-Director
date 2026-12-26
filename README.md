@@ -289,7 +289,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
 - The game has five of its photo mode's lights at once. A sixth one in a film shines every way and casts no shadow.
 - Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
-- A still's depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, and their edges are sharp even where the lens blurs.
+- Depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, their edges are sharp even where the lens blurs, and leaves that move in the wind can leave thin lines in the matte.
 - The free camera passes through walls, and the world can't run faster than normal speed.
 
 </details>
