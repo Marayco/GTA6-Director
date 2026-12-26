@@ -108,27 +108,34 @@ void DirectorUi::KeepLightFlight() {
 std::string DirectorUi::LightFlightHint() const {
   const Item* light = OwnLightShown();
   const std::string key = ChordText(settings_.keys.Get("light-camera"));
-  return "Moving " + (light ? light->name : std::string("the light")) + (PadFlies() ? " with the controller, or hold" : ". Hold") +
-         " right mouse: WASD + Q/E move it, the mouse turns it, the wheel goes in and out. " + (key.empty() ? "" : key + " or ") +
-         "Esc: back to the camera.";
+  const bool pad = PadFlies();
+  return "Moving " + (light ? light->name : std::string("the light")) + (pad ? " with the controller, or hold" : ". Hold") +
+         " right mouse: WASD + Q/E move it, the mouse turns it, the wheel goes in and out. " +
+         (key.empty() ? "" : key + (pad ? ", " : " or ")) + (pad ? "Y or Esc" : "Esc") + ": back to the camera.";
 }
 
-// At the foot of the picture, where its corner is free: that the controls are the light's, and the key that changes it.
+// At the foot of the picture, where its corner is free: that the controls are the light's, what has to be held for them, and
+// the key that gives them back.
 void DirectorUi::DrawLightFlightChip(ImDrawList* list) {
   const Item* light = OwnLightShown();
   if (flown_light_ == 0 || !light) return;
   const std::string text = "Moving " + light->name, key = ChordText(settings_.keys.Get("light-camera")), back = "Camera";
+  const char* const hold = "hold right mouse";
   const float tall = KeyCapHeight(true) + px(8), icon = px(27);
   const float words = TextWidth(fonts_.body, text), cap = key.empty() ? TextWidth(fonts_.caption, "Esc") + px(12) : KeyCap(list, ImVec2(), key, false, true);
   const ImVec2 min(monitor_.x + px(10), monitor_.y + monitor_.h - tall - px(10));
-  const ImVec2 max(min.x + icon + words + px(14) + cap + px(6) + TextWidth(fonts_.caption, back) + px(10), min.y + tall);
+  const float hold_width = TextWidth(fonts_.caption, hold) + px(10);
+  ImVec2 max(min.x + icon + words + hold_width + px(14) + cap + px(6) + TextWidth(fonts_.caption, back) + px(10), min.y + tall);
+  const bool roomy = max.x <= monitor_.right() - px(10);
+  if (!roomy) max.x -= hold_width;
   Glass(list, min, max, px(5), 215);
   const uint32_t rgb = LightColourAt(*light, doc_->time());
   DrawLightIcon(list, light->light_preset, light->light_shape, ImVec2(min.x + px(14), (min.y + max.y) * 0.5f), px(16),
                 IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255));
   const auto middle = [&](const ImFont* font) { return min.y + std::round((tall - font->FontSize) * 0.5f); };
   list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(min.x + icon, middle(fonts_.body)), color::kText, text.c_str());
-  const float cap_x = min.x + icon + words + px(14);
+  if (roomy) list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + icon + words + px(10), middle(fonts_.caption)), color::kTextDim, hold);
+  const float cap_x = max.x - px(10) - TextWidth(fonts_.caption, back) - px(6) - cap;
   KeyCap(list, ImVec2(cap_x, min.y + px(4)), key.empty() ? "Esc" : key, true, true);
   list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(cap_x + cap + px(6), middle(fonts_.caption)), color::kTextDim, back.c_str());
   boxes_["light:flying"] = Rect{min.x, min.y, max.x - min.x, tall};
