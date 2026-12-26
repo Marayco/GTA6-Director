@@ -1856,7 +1856,7 @@ class LabHost : public ui::Host {
   }
   // The saved scenes. Off screen the lab waits for what the game's thread would do meanwhile, so that every run is the same.
   bool offscreen_ = false;
-  int late_ = 0;                                                     // frames until work on the files is done
+  int files_late_ = 0;                                               // frames until work on the files is done
   std::string bin_;                                                  // where deleted scenes go; empty: the recycle bin
   std::vector<std::pair<int, std::function<void()>>> waiting_;
   ID3D11ShaderResourceView* stills_view_ = nullptr;
@@ -1903,7 +1903,7 @@ class LabHost : public ui::Host {
   }
   bool InBackground(std::function<void()> work) override {
     if (!offscreen_) return previews_.Work(std::move(work));
-    if (late_) waiting_.emplace_back(late_, std::move(work));
+    if (files_late_) waiting_.emplace_back(files_late_, std::move(work));
     else work();
     return true;
   }
@@ -3813,7 +3813,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "save-as") editor->RunAction("save-film-as");   // its Save button is in the accent
   if (state.rfind("scenes-", 0) == 0) {
     const auto ends = [&state](std::string_view end) { return state.size() > end.size() && state.compare(state.size() - end.size(), end.size(), end) == 0; };
-    host->late_ = ends("-late") ? 3 : 0;
+    host->files_late_ = ends("-late") ? 3 : 0;
     host->video_.can = true;
     if (ends("-phone-queue")) {
       host->video_.finer = true;
