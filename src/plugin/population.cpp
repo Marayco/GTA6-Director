@@ -9,6 +9,7 @@
 
 #include <windows.h>
 
+#include "core/leads.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "plugin/actors.h"
@@ -195,7 +196,9 @@ void Sweep(double now) {
     for (int seat = -1; seat < 3; ++seat) {
       const Entity rider = game::InSeat(car, seat);
       if (!rider.valid()) continue;
-      if (kept(kept_people, rider) || game::IsPlayer(rider) || game::PopulationOf(rider) == kMission) carries_ours = true;
+      if (kept(kept_people, rider) || game::IsPlayer(rider) || game::PopulationOf(rider) == kMission || IsLeadModel(game::ModelOf(rider))) {
+        carries_ours = true;
+      }
       riders.push_back(rider);
     }
     if (carries_ours) continue;
@@ -216,7 +219,7 @@ void Sweep(double now) {
   // People on foot go; those in a vehicle that stays (parked with someone in it, a mission's) stay.
   for (Entity ped : people) {
     if (!held) break;
-    if (!game::Exists(ped) || game::IsPlayer(ped) || game::PopulationOf(ped) == kMission) continue;
+    if (!game::Exists(ped) || game::IsPlayer(ped) || game::PopulationOf(ped) == kMission || IsLeadModel(game::ModelOf(ped))) continue;
     if (game::VehicleOf(ped).valid() || !game::Human(ped)) continue;   // animals stay: no traffic
     game::DeletePed(&ped);
     ++people_gone;
