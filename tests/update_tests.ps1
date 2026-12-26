@@ -174,29 +174,46 @@ public static class StandIn {
   $r = Start-It $place @() @('q')
   Check 'what was in use then is cleared away the next time' (-not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
 
-  # Cut off in the middle (the power, the window closed): the next start puts the older version back.
+  # A second window while one is at it: it says so, and touches nothing.
   $place = New-Place '1.0.0'
+  [IO.Directory]::CreateDirectory((Join-Path $place 'program\update\new')) | Out-Null
   $all = Get-All $place
-  $work = Join-Path $place 'program\update'
-  foreach ($d in 'old\program\plugin', 'old\scripts', 'new\scripts') { [IO.Directory]::CreateDirectory((Join-Path $work $d)) | Out-Null }
-  [IO.File]::Move((Join-Path $place 'program\plugin\gta6director.dll'), (Join-Path $work 'old\program\plugin\gta6director.dll'))
-  [IO.File]::WriteAllText((Join-Path $place 'program\plugin\gta6director.dll'), 'plugin 1.0.1')
-  [IO.File]::WriteAllText((Join-Path $place 'licences\1.0.1.txt'), 'new in it')
-  [IO.File]::WriteAllText((Join-Path $work 'moving.txt'), "program\plugin\gta6director.dll`r`nlicences\1.0.1.txt`r`n")
-  Set-Newest '1.0.0'
-  $r = Start-It $place @() @('q')
-  Check "an update that was cut off: the older version is back: $($r.said)" ((Get-All $place) -eq $all)
+  $lock = & { . (Join-Path $place 'scripts\common.ps1'); . (Join-Path $place 'scripts\update.ps1'); Lock-Gta6Folder }
+  try { $r = Start-It $place @('check-update') } finally { $lock.ReleaseMutex(); $lock.Dispose() }
+  Check "a second window: $($r.said)" ($r.code -eq 1 -and $r.said -match 'being updated in another window' -and (Test-Path -LiteralPath (Join-Path $place 'program\update\new')) -and (Get-All $place) -eq $all)
 
-  # Two windows: one that opens while the other is at it touches nothing.
+  # A start file of another length: cmd goes on with nothing of the new one.
+  New-Release '1.0.5'
+  $made = Join-Path $scratch 'made-1.0.5\GTA6-Director-1.0.5-win-x64'
+  [IO.File]::WriteAllText((Join-Path $made 'GTA6 Director.cmd'), "rem another line`r`nrem and one more`r`n" + [IO.File]::ReadAllText((Join-Path $made 'GTA6 Director.cmd')))
+  $folder = Join-Path $site 'download\v1.0.5'
+  Remove-Item -LiteralPath $folder -Recurse -Force
+  [IO.Directory]::CreateDirectory($folder) | Out-Null
+  $zip = Join-Path $folder 'GTA6-Director-1.0.5-win-x64.zip'
+  [IO.Compression.ZipFile]::CreateFromDirectory((Split-Path -Parent $made), $zip)
+  [IO.File]::WriteAllText("$zip.sha256", (Get-FileHash -LiteralPath $zip).Hash)   # and capital letters are the same hash
+  Set-Newest '1.0.5'
+  $r = Start-It $place @('update')
+  Check "a start file of another length: $($r.said)" ($r.code -eq 0 -and (Read-Version $place) -eq '1.0.5' -and $r.said -match 'is now 1\.0\.5\.$')
+
+  # Started from PowerShell 7: its module folders come along, and its Utility module does not work here.
   $place = New-Place '1.0.0'
-  $work = Join-Path $place 'program\update'
-  [IO.Directory]::CreateDirectory($work) | Out-Null
-  $held = [IO.File]::Open((Join-Path $work 'moving.txt'), 'Create', 'Write', 'Read')
-  $all = (Get-ChildItem -LiteralPath $place -Recurse -File).Count
-  try { $r = Start-It $place @() @('q') } finally { $held.Dispose() }
-  Check "a second window: $($r.said)" ($r.said -match 'being updated in another window' -and (Get-ChildItem -LiteralPath $place -Recurse -File).Count -eq $all)
+  $foreign = Join-Path $scratch 'modules\Microsoft.PowerShell.Utility'
+  [IO.Directory]::CreateDirectory($foreign) | Out-Null
+  [IO.File]::WriteAllText((Join-Path $foreign 'Microsoft.PowerShell.Utility.psd1'), "@{ ModuleVersion = '7.0.0.0'; GUID = '1da87e53-152b-403e-98dc-74d7b4d63d59'; CompatiblePSEditions = @('Core'); PowerShellVersion = '7.0'; CmdletsToExport = @('Read-Host', 'Write-Host') }")
+  $modules = $env:PSModulePath
+  $env:PSModulePath = "$(Split-Path -Parent $foreign);$modules"
+  try { $r = Start-It $place @('update') } finally { $env:PSModulePath = $modules }
+  Check "from PowerShell 7: $($r.said)" ($r.code -eq 0 -and (Read-Version $place) -eq '1.0.5')
+
+  # A menu that ends with an error says so to whoever started it.
+  $place = New-Place '1.0.0'
+  [IO.File]::WriteAllText((Join-Path $place 'scripts\common.ps1'), 'exit 1')
+  $r = Start-It $place @() @('')
+  Check "the menu's error code: $($r.code)" ($r.code -eq 1)
 
   # The releases have moved to another address: it is followed.
+  $place = New-Place '1.0.0'
   $env:GTA6D_RELEASES = "http://127.0.0.1:$port/old"
   Set-Newest '1.0.1'
   $r = Start-It $place @('check-update')

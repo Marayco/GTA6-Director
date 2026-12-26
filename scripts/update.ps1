@@ -1,14 +1,19 @@
 # Puts the newest version into the ready-made download, where it is. Dot-sourced by gta6.ps1.
 #
 # The menu asks GitHub which release is the newest, and waits two and a half seconds for it at most. Only when the
-# person says so (U in the menu, or the update command) is its zip fetched, held against the SHA-256 beside it, unpacked
-# into program\update and moved over the files of this folder. What was there is kept until all of it is in place, and
-# goes back when something fails. Nothing else in the folder is touched: not program\live, not what a person put there.
+# person says so (U in the menu, or the update command) is its zip fetched, held against the SHA-256 beside it and
+# unpacked into program\update. Nothing else in the folder is touched: not program\live, not what a person put there.
+#
+# Then the files are put in one by one. Before the first of them, the older ones are copied to program\update as well, and
+# program\update\going.txt says which they are. Neither copy is used up on the way, so an update that fails or is cut off
+# at any point, in putting back too, can be put back from the start again: the next start of Director does it.
+# Clear-Gta6Update and Update-Gta6Download are called by the gta6.ps1 of the version before and after: keep their names.
 
 $script:Gta6Releases = if ($env:GTA6D_RELEASES) { $env:GTA6D_RELEASES.TrimEnd('/') } else { 'https://github.com/Marayco/GTA6-Director/releases' }
 
 # What an address answers, or nothing: no address, no net, or too late.
 function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly) {
+  if ($milliseconds -le 0) { return $null }
   Add-Type -AssemblyName System.Net.Http
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $handler = New-Object Net.Http.HttpClientHandler
@@ -29,10 +34,11 @@ function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly)
 
 # The version of the newest release, or nothing when it cannot be asked. GitHub answers "latest" with its address.
 function Get-Gta6Newest {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $address = "$script:Gta6Releases/latest"
     foreach ($step in 1..3) {   # a repository that was renamed answers with its new address first
-      $answer = Get-Gta6Web $address 2500 -HeadersOnly
+      $answer = Get-Gta6Web $address (2500 - $clock.ElapsedMilliseconds) -HeadersOnly
       if (-not $answer -or -not $answer.Headers.Location) { break }
       $address = "$($answer.Headers.Location)"
       if ($address -match '/tag/v(\d+\.\d+\.\d+)$') { return [version]$Matches[1] }
@@ -41,10 +47,11 @@ function Get-Gta6Newest {
   return $null
 }
 
+function Read-Gta6VersionText { "$(Get-Content -LiteralPath (Join-Path $script:Gta6Root 'program\version.txt') -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() }
+
 # The version of this folder. A trial build ("0.2.0-wip1") counts as the version it is a trial of.
 function Get-Gta6Version {
-  $text = Get-Content -LiteralPath (Join-Path $script:Gta6Root 'program\version.txt') -TotalCount 1 -ErrorAction SilentlyContinue
-  if ("$text" -match '^(\d+\.\d+\.\d+)') { return [version]$Matches[1] }
+  if ((Read-Gta6VersionText) -match '^(\d+\.\d+\.\d+)') { return [version]$Matches[1] }
   return $null
 }
 
@@ -56,104 +63,147 @@ function Get-Gta6Update {
   return $null
 }
 
-# What an update left: files that were still in use when it was done, or one that was cut off.
-function Clear-Gta6Update {
-  $work = Join-Path $script:Gta6Root 'program\update'
-  $list = Join-Path $work 'moving.txt'
-  if (Test-Path -LiteralPath $list) {
-    try { [IO.File]::Open($list, 'Open', 'Read', 'None').Dispose() } catch { throw 'Director is being updated in another window. Wait until it is done.' }
-    Undo-Gta6Move $work   # cut off in the middle: what was there goes back first
+# One window at a time changes this folder. Windows lets go of it when the window is closed, whatever it was doing.
+function Lock-Gta6Folder {
+  $name = Get-Gta6Hash ([Text.Encoding]::UTF8.GetBytes($script:Gta6Root.ToLowerInvariant()))
+  $lock = New-Object Threading.Mutex $false, "GTA6-Director-$name"
+  try { $mine = $lock.WaitOne(0) } catch { $mine = $true }   # the one that had it is gone: it is ours
+  if (-not $mine) {
+    $lock.Dispose()
+    throw 'Director is being updated in another window. Wait until it is done.'
   }
-  if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+  return $lock
+}
+function Unlock-Gta6Folder($lock) { $lock.ReleaseMutex(); $lock.Dispose() }
+
+# Makes `to` a copy of `from`. There is a whole file under that name all the time, the one before or the new one, and a
+# program that is running can be replaced as well: Windows puts it aside.
+function Set-Gta6File([string]$from, [string]$to, [string]$work) {
+  $there = [IO.File]::Exists($to)
+  if ($there -and (Get-Gta6Hash $to) -eq (Get-Gta6Hash $from)) { return }
+  $aside = Join-Path $work 'aside'
+  foreach ($folder in $aside, (Split-Path -Parent $to)) { [IO.Directory]::CreateDirectory($folder) | Out-Null }
+  $next = Join-Path $aside (New-Gta6Name)
+  [IO.File]::Copy($from, $next)
+  if (-not $there) { [IO.File]::Move($next, $to); return }
+  [IO.File]::SetAttributes($to, 'Normal')   # one that is read only cannot be replaced
+  try { [IO.File]::Replace($next, $to, "$next.before") }
+  catch {
+    # Not every disk can do it in one step. One that something holds open cannot be moved either, and stays.
+    if (-not [IO.File]::Exists($next)) { throw }
+    if ([IO.File]::Exists($to)) { [IO.File]::Move($to, "$next.moved") }
+    [IO.File]::Move($next, $to)
+  }
 }
 
-# Puts back what Update-Gta6Download moved. moving.txt has a line for each file, written before it is moved.
-function Undo-Gta6Move([string]$work) {
-  $list = Join-Path $work 'moving.txt'
-  $lines = @([IO.File]::ReadAllLines($list) | Where-Object { $_ })
-  [Array]::Reverse($lines)
-  foreach ($name in $lines) {
+function New-Gta6Name { [Guid]::NewGuid().ToString('N').Substring(0, 8) }   # short: paths have a limit
+
+# Puts the older files back. `files` are the lines of going.txt: "=name" for one that was there, "+name" for one that is
+# new in the version that was going in.
+function Undo-Gta6Update([string]$work, [string[]]$files) {
+  $files = @($files)
+  [Array]::Reverse($files)
+  foreach ($line in $files) {
+    $name = $line.Substring(1)
     $to = Join-Path $script:Gta6Root $name
     $old = Join-Path $work "old\$name"
-    $new = Join-Path $work "new\$name"
-    if (Test-Path -LiteralPath $old) {
-      if (Test-Path -LiteralPath $to) { [IO.File]::Move($to, "$old.undone") }
-      [IO.File]::Move($old, $to)
-    } elseif (-not (Test-Path -LiteralPath $new) -and (Test-Path -LiteralPath $to)) {
-      [IO.File]::Delete($to)   # it is new in this version, and had no older one
-    }
+    if ($line[0] -eq '+') { if ([IO.File]::Exists($to)) { [IO.File]::Delete($to) } }
+    elseif ([IO.File]::Exists($old)) { Set-Gta6File $old $to $work }
   }
-  [IO.File]::Delete($list)
+}
+
+# At every start: puts an update back that was cut off, and clears what one left.
+function Clear-Gta6Update {
+  $folder = Join-Path $script:Gta6Root 'program\update'
+  if (-not (Test-Path -LiteralPath $folder)) { return }
+  $lock = Lock-Gta6Folder
+  try {
+    $going = Join-Path $folder 'going.txt'
+    if ([IO.File]::Exists($going)) {
+      $lines = [IO.File]::ReadAllLines($going)   # the folder with the files, the version that was here, and the files
+      # version.txt goes in last. If it says another version, the update was through, or somebody unpacked a zip over it.
+      $now = Read-Gta6VersionText
+      if (-not $now -or $now -eq $lines[1]) {
+        try { Undo-Gta6Update (Join-Path $folder $lines[0]) @($lines | Select-Object -Skip 2) }
+        catch { throw "An update was cut off, and the older version could not be put back yet: $($_.Exception.GetBaseException().Message) Close Director's other windows and start it again." }
+      }
+      [IO.File]::Delete($going)
+    }
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue   # one that still runs stays until the next time
+  } finally { Unlock-Gta6Folder $lock }
 }
 
 function Update-Gta6Download([version]$version) {
   $name = "GTA6-Director-$version-win-x64"
   $byHand = "You can also get it yourself: $script:Gta6Releases/latest"
-  $work = Join-Path $script:Gta6Root 'program\update'
+  $folder = Join-Path $script:Gta6Root 'program\update'
+  $lock = Lock-Gta6Folder
   try {
     Clear-Gta6Update
-    [IO.Directory]::CreateDirectory($work) | Out-Null
-    [IO.File]::WriteAllText((Join-Path $work 'write.tmp'), '')
-  } catch { throw "Nothing can be written to $script:Gta6Root, so it cannot be updated. Unpack the new version into another folder: $script:Gta6Releases/latest" }
+    $work = Join-Path $folder (New-Gta6Name)
+    try { [IO.Directory]::CreateDirectory($work) | Out-Null }
+    catch { throw "Nothing can be written to $script:Gta6Root, so it cannot be updated. Unpack the new version into another folder: $script:Gta6Releases/latest" }
 
-  Write-Host "Downloading $version..."
-  $zip = Join-Path $work "$name.zip"
-  $sum = $null
-  try {
-    $bytes = Get-Gta6Web "$script:Gta6Releases/download/v$version/$name.zip" 300000
-    $said = Get-Gta6Web "$script:Gta6Releases/download/v$version/$name.zip.sha256" 30000
-    if ($bytes -and $said) { [IO.File]::WriteAllBytes($zip, $bytes); $sum = ([Text.Encoding]::ASCII.GetString($said) -split '\s+')[0] }
-  } catch { }
-  if (-not $sum) { Clear-Gta6Update; throw "$version could not be downloaded. Nothing was changed. $byHand" }
-  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sum) {
-    Clear-Gta6Update
-    throw "The download of $version came out damaged. Nothing was changed. Try again. $byHand"
-  }
-
-  $new = Join-Path $work 'new'
-  $files = @()
-  try {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $open = Join-Path $work 'zip'
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $open)
-    [IO.Directory]::Move((Join-Path $open $name), $new)
-    $files = @(Get-ChildItem -LiteralPath $new -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($new.Length + 1) })
-  } catch { }
-  $needed = 'GTA6 Director.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'program\version.txt', 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll'
-  if (@($needed | Where-Object { $_ -notin $files }).Count) {
-    Clear-Gta6Update
-    throw "Something is missing in the download of $version. An antivirus may have taken it. Nothing was changed. $byHand"
-  }
-
-  # Moved, not copied: a file that is in use can be moved aside, and nothing is ever half written. version.txt is the
-  # last: until it is there this is the older version.
-  $files = @($files | Where-Object { $_ -ne 'program\version.txt' }) + 'program\version.txt'
-  $list = Join-Path $work 'moving.txt'
-  $moving = $null
-  try {
-    $moving = New-Object IO.StreamWriter ([IO.File]::Open($list, 'Create', 'Write', 'Read'))   # held: see Clear-Gta6Update
-    foreach ($file in $files) {
-      $to = Join-Path $script:Gta6Root $file
-      $old = Join-Path $work "old\$file"
-      [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
-      [IO.Directory]::CreateDirectory((Split-Path -Parent $old)) | Out-Null
-      $moving.WriteLine($file)
-      $moving.Flush()
-      $moving.BaseStream.Flush($true)   # on the disk before the file moves
-      if (Test-Path -LiteralPath $to) { [IO.File]::Move($to, $old) }
-      [IO.File]::Move((Join-Path $new $file), $to)
+    Write-Host "Downloading $version..."
+    $bytes = $null
+    $said = $null
+    try {
+      $bytes = Get-Gta6Web "$script:Gta6Releases/download/v$version/$name.zip" 300000
+      $said = Get-Gta6Web "$script:Gta6Releases/download/v$version/$name.zip.sha256" 30000
+    } catch { }
+    if (-not $bytes -or -not $said) { throw "$version could not be downloaded. Nothing was changed. $byHand" }
+    if ((Get-Gta6Hash $bytes) -ne ([Text.Encoding]::ASCII.GetString($said).Trim() -split '\s+')[0]) {
+      throw "The download of $version came out damaged. Nothing was changed. Try again. $byHand"
     }
-    $moving.Dispose()
-    [IO.File]::Delete($list)
-  } catch {
-    $why = $_.Exception.GetBaseException().Message
-    if ($moving) { $moving.Dispose() }
-    try { Undo-Gta6Move $work } catch {
-      throw "The update stopped halfway, and the older files could not all be put back: $($_.Exception.GetBaseException().Message) Your films are safe. Unpack the new version into another folder: $script:Gta6Releases/latest"
+
+    $new = Join-Path $work 'new'
+    $files = @()
+    $why = ''
+    try {
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $zip = Join-Path $work 'new.zip'
+      [IO.File]::WriteAllBytes($zip, $bytes)
+      [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $work 'zip'))
+      [IO.Directory]::Move((Join-Path $work "zip\$name"), $new)
+      $files = @(Get-ChildItem -LiteralPath $new -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($new.Length + 1) })
+    } catch { $why = " ($($_.Exception.GetBaseException().Message))" }
+    $needed = 'GTA6 Director.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'program\version.txt', 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll'
+    if (@($needed | Where-Object { $_ -notin $files }).Count) {
+      throw "Something is missing in the download of $version$why. An antivirus may have taken it, or the disk is full. Nothing was changed. $byHand"
     }
-    Clear-Gta6Update
-    throw "$version could not be put in place: $why The older version is back. Close Director's other windows and try again. $byHand"
+
+    # The scripts are used by whatever starts next, also in the middle of this: those that gta6.ps1 needs go in before it,
+    # and version.txt last. Until that is there this is the older version.
+    $last = 'scripts\gta6.ps1', 'GTA6 Director.cmd', 'program\version.txt'
+    $files = @($files | Where-Object { $_ -notin $last } | Sort-Object { $_ -like 'scripts\*' }, { $_ }) + $last
+    $lines = @()
+    try {
+      foreach ($file in $files) {
+        $to = Join-Path $script:Gta6Root $file
+        if (-not [IO.File]::Exists($to)) { $lines += "+$file"; continue }
+        $old = Join-Path $work "old\$file"
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $old)) | Out-Null
+        [IO.File]::Copy($to, $old)
+        $lines += "=$file"
+      }
+      [IO.File]::WriteAllLines((Join-Path $work 'going.txt'), [string[]](@((Split-Path -Leaf $work), (Read-Gta6VersionText)) + $lines))
+    } catch { throw "$version could not be prepared: $($_.Exception.GetBaseException().Message) Nothing was changed. $byHand" }
+
+    $going = Join-Path $folder 'going.txt'
+    [IO.File]::Move((Join-Path $work 'going.txt'), $going)
+    try { foreach ($file in $files) { Set-Gta6File (Join-Path $new $file) (Join-Path $script:Gta6Root $file) $work } }
+    catch {
+      $why = $_.Exception.GetBaseException().Message
+      try { Undo-Gta6Update $work $lines } catch {
+        throw "$version could not be put in place: $why The older version could not all be put back yet either: $($_.Exception.GetBaseException().Message) Close Director's other windows and start it again."
+      }
+      [IO.File]::Delete($going)
+      throw "$version could not be put in place: $why The older version is back. Close Director's other windows and try again. $byHand"
+    }
+    [IO.File]::Delete($going)
+    Write-Host "GTA6 Director is now $version." -ForegroundColor Green
+  } finally {
+    if (-not [IO.File]::Exists((Join-Path $folder 'going.txt'))) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    Unlock-Gta6Folder $lock
   }
-  Clear-Gta6Update
-  Write-Host "GTA6 Director is now $version." -ForegroundColor Green
 }

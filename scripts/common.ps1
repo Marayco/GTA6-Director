@@ -5,6 +5,21 @@
 
 $script:Gta6Root = Split-Path -Parent $PSScriptRoot
 
+# Started from PowerShell 7, this one is given the module folders of that one, and finds none of its own commands there.
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+
+# The SHA-256 of a file (its path) or of bytes, in small letters.
+function Get-Gta6Hash($what) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    if ($what -is [string]) {
+      $file = [IO.File]::Open($what, 'Open', 'Read', 'ReadWrite, Delete')
+      try { $hash = $sha.ComputeHash($file) } finally { $file.Dispose() }
+    } else { $hash = $sha.ComputeHash([byte[]]$what) }
+  } finally { $sha.Dispose() }
+  return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+}
+
 function Get-Gta6Local {
   $path = Join-Path $script:Gta6Root 'local.json'
   if (Test-Path -LiteralPath $path) { return Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json }
@@ -43,7 +58,7 @@ function Get-Gta6Program {
       $from = Join-Path $own $name
       $to = Join-Path $copy $name
       if (-not (Test-Path -LiteralPath $from)) { continue }
-      if ((Test-Path -LiteralPath $to) -and (Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $from).Hash) { continue }
+      if ((Test-Path -LiteralPath $to) -and (Get-Gta6Hash $to) -eq (Get-Gta6Hash $from)) { continue }
       [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
       [IO.File]::Copy($from, $to, $true)
     }

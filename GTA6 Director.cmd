@@ -5,17 +5,15 @@ if not exist "%~dp0scripts\gta6.ps1" (
   exit /b 1
 )
 if "%~1"=="" goto menu
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\gta6.ps1" %*
-exit /b %errorlevel%
+rem An update replaces this file while it runs, so cmd has to have read all that is left of it: one line, or one block.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\gta6.ps1" %* & call exit /b %%errorlevel%%
 
 :menu
 title GTA6 Director
-rem One block, which cmd reads whole before it runs it: an update replaces this file meanwhile.
 (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\gta6.ps1" launcher
   if errorlevel 1 (
     pause
     exit /b 1
-  )
-  exit /b 0
+  ) else exit /b 0
 )

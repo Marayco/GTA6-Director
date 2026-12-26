@@ -34,6 +34,7 @@ trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
 
 $root = $script:Gta6Root
 $packaged = Test-Gta6Packaged
+if ($packaged) { Clear-Gta6Update }
 $program = if ($packaged) { Get-Gta6Program } else { Join-Path $root 'build' }
 $gta6d = Join-Path $program 'tool\gta6d.exe'
 $dll = Join-Path $program 'plugin\gta6director.dll'
@@ -223,7 +224,7 @@ function Get-ReportVersion {
 if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
   $newer = $null
-  if ($packaged) { Clear-Gta6Update; $newer = Show-DownloadVersion } else { Show-DirectorVersion }
+  if ($packaged) { $newer = Show-DownloadVersion } else { Show-DirectorVersion }
   Write-Host 'Start the game and wait until you can move.'
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {

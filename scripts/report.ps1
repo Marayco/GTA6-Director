@@ -139,7 +139,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
     # The files Director runs from: a virus scanner takes one out now and then.
     $files = foreach ($name in 'tool\gta6d.exe', 'plugin\gta6director.dll') {
       $path = Join-Path $program $name
-      if (Test-Path -LiteralPath $path) { "$name  $((Get-Item -LiteralPath $path).Length) bytes  $((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant())" } else { "$name  MISSING" }
+      if (Test-Path -LiteralPath $path) { "$name  $((Get-Item -LiteralPath $path).Length) bytes  $(Get-Gta6Hash $path)" } else { "$name  MISSING" }
     }
 
     $exe = Join-Path $program 'tool\gta6d.exe'
