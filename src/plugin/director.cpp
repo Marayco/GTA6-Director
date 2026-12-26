@@ -10806,7 +10806,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     no_layers = NoDepthHere();
     if (!no_layers.empty()) {
       LayerChoice asked = layers;
-      asked.clean = false;
+      asked.clean = asked.overlays = false;   // those are made all the same
       no_layers = "no " + LayersWords(asked) + ": " + no_layers;
       layers.depth = layers.green = layers.matte = false;
     }
@@ -10930,6 +10930,9 @@ void TakeStill(const std::string& path, StillSettings settings) {
       missing += (missing.empty() ? "" : "; ") + std::string(broke);
     }
     layers_made.overlays = !overlay_files.empty();
+    LayerChoice others = layers;
+    others.overlays = false;
+    if (layers.overlays && !layers_made.overlays && missing.empty() && !others.Any()) missing = "no overlay shows at this moment of the film";
     bare = {};
     no_overlays.Now();   // the graphics card has the room again
     if (!RunWork([&] {
