@@ -7,6 +7,7 @@
 #include <string>
 
 #include "core/film.h"
+#include "core/vehicle_kinds.h"
 
 namespace gta6d {
 
@@ -35,6 +36,12 @@ void PropCorners(const PropBox& box, const float position[3], float heading, con
 // every side; below 0 for none.
 float PropHit(const PropBox& box, const float position[3], float heading, const float tilt[2], const float from[3],
               const float along[3], float grown);
+
+// Whether a press that means a vehicle (core/vehicle_kinds.h VehicleHit: `vehicle` metres along the line of sight) and
+// meets a prop's box too, `prop` metres along it, is the vehicle's: only where the vehicle stands before the prop. A press
+// means a vehicle well beside it as well, and what is seen there is the prop.
+bool VehicleBeforeProp(VehicleSize size, const float position[3], float heading, const float origin[3],
+                       const float direction[3], float vehicle, float prop);
 
 // A tilt as the film keeps it: within a half turn either way.
 float ClampTilt(float degrees);

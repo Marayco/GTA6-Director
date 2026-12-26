@@ -101,6 +101,15 @@ float PropHit(const PropBox& box, const float position[3], float heading, const 
   return enters <= leaves ? enters : -1;
 }
 
+bool VehicleBeforeProp(VehicleSize size, const float position[3], float heading, const float origin[3],
+                       const float direction[3], float vehicle, float prop) {
+  if (vehicle < 0 || vehicle >= prop) return false;
+  const PropBox body{{-size.width / 2, -size.length / 2, 0}, {size.width / 2, size.length / 2, kVehicleUpright}};
+  constexpr float kUpright[2] = {0, 0};
+  const float meets = PropHit(body, position, heading / kDegree, kUpright, origin, direction, 0);
+  return meets >= 0 && meets < prop;
+}
+
 float ClampTilt(float degrees) { return std::isfinite(degrees) ? std::clamp(degrees, -180.0f, 180.0f) : 0.0f; }
 
 std::string FreePropName(const Shot& shot, const std::string& title) {

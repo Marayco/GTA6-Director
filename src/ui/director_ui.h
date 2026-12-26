@@ -2063,12 +2063,18 @@ class DirectorUi {
   void EndPlacingVehicle(bool keep);
   void DrawVehicleList(ImDrawList* list, float width);
   void DrawVehiclePage();
+  // A prop under the pointer (PropUnder).
+  struct PropPointed {
+    int id = 0;          // 0: none
+    float along = 0;     // metres along the line of sight
+    bool large = false;  // taken in the picture on the Prop page only
+  };
   // Rings at the film's vehicles, the one carried, and the drags that move and turn them. True when
   // it took the click (`over_actor`: an actor is under the pointer, and the click is his;
   // `over_walk_point`: a point of a walk is, and the click is the walk's, as it is anywhere while a walk
-  // is drawn).
+  // is drawn; `prop`: the prop under it, which has the click where it stands before the vehicle).
   bool VehiclesInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered,
-                         bool flying, bool over_actor, bool over_walk_point);
+                         bool flying, bool over_actor, bool over_walk_point, const PropPointed& prop);
   void MoveVehicle(int item_id, const float position[3], const char* label, const char* gesture);
   void TurnVehicle(int item_id, float degrees, const char* label, const char* gesture);
   void RemoveVehicle(int item_id);
@@ -2146,9 +2152,11 @@ class DirectorUi {
   void MarkProp(ImDrawList* list, const CameraView& view, int item, const PictureStand& stand, const float corners[8][3],
                 bool lit);
   // The marks of the props, the one carried, and the drags that move and turn them. True when it took the click. `blocked`:
-  // the pointer is somebody else's; they are only drawn.
+  // the pointer is somebody else's; they are only drawn. `pointed`: what PropUnder said.
   bool PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered, bool flying,
-                      bool blocked);
+                      bool blocked, const PropPointed& pointed);
+  // The prop under the pointer, the nearest to the camera of several.
+  PropPointed PropUnder(const CameraView& view, float aspect, float u, float v);
   void MoveProp(int item_id, const float position[3], const char* label, const char* gesture);
   void TurnProp(int item_id, float degrees, const char* label, const char* gesture);
   void RemoveProp(int item_id);

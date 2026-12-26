@@ -574,6 +574,22 @@ bool OnVehicleFootprint(const float point[3], const float position[3], float hea
   return std::fabs(along) <= size.length * 0.5f + margin && std::fabs(side) <= size.width * 0.5f + margin;
 }
 
+float VehicleHit(VehicleSize size, const float position[3], float heading, const float origin[3], const float direction[3]) {
+  constexpr float kReach = 2.4f;    // metres around its upright middle
+  constexpr float kMargin = 0.3f;   // and around its ground
+  float along = 0;
+  bool hit = DistanceToUpright(origin, direction, position, kVehicleUpright, &along) <= kReach;
+  if (direction[1] < -1e-4f) {
+    const float t = (position[1] - origin[1]) / direction[1];
+    const float ground[3] = {origin[0] + direction[0] * t, position[1], origin[2] + direction[2] * t};
+    if (t > 0 && OnVehicleFootprint(ground, position, heading, size, kMargin)) {
+      if (!hit || t < along) along = t;
+      hit = true;
+    }
+  }
+  return hit ? along : -1.0f;
+}
+
 std::vector<VehicleSpot> ClearVehicleSpots(const std::vector<VehicleSpot>& wanted, const std::vector<VehicleSpot>& given,
                                            std::vector<VehicleWait>* waiting) {
   if (waiting) waiting->clear();

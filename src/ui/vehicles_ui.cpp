@@ -28,9 +28,6 @@
 namespace gta6d::ui {
 namespace {
 
-constexpr float kReachMetres = 2.4f;      // a press this near its upright middle takes it
-constexpr float kGroundMargin = 0.3f;     // or one on its ground, this far around it
-constexpr float kUprightMetres = 2.6f;    // how high that middle reaches
 constexpr float kFrameMetres = 14.0f;     // a double click in the outliner brings the camera this far
 constexpr float kFarthest = 400.0f;
 constexpr double kKindsReadSeconds = 2.0;
@@ -1191,7 +1188,7 @@ void DirectorUi::DrawVehiclePage() {
 // --- the picture -------------------------------------------------------------------------------------
 
 bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered,
-                                   bool flying, bool over_actor, bool over_walk_point) {
+                                   bool flying, bool over_actor, bool over_walk_point, const PropPointed& prop) {
   const auto at = [&](const float world[3], ImVec2* out) {
     float pu = 0, pv = 0;
     if (!PictureOf(view, aspect, world, &pu, &pv)) return false;
@@ -1266,20 +1263,12 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     GroundMark on = *mark;
     if (std::fabs(LayOnGround(key, &on).height - place[1]) <= kOn) *mark = on;
   };
-  // Whether the pointer is on a vehicle at `place` turned `h`: on its ground or near its upright middle, and
-  // how far along the line of sight.
+  // Whether the pointer is on a vehicle at `place` turned `h`, and how far along the line of sight. One behind the prop
+  // that is under the pointer leaves the click to it, but for a large one: vehicles stand on those and in them.
   const auto hit_at = [&](const Item& item, const float place[3], float h, float* along) {
-    const float apart = DistanceToUpright(origin, direction, place, kUprightMetres, along);
-    bool hit = apart <= kReachMetres;
-    if (direction[1] < -1e-4f) {
-      const float t = (place[1] - origin[1]) / direction[1];
-      const float ground[3] = {origin[0] + direction[0] * t, place[1], origin[2] + direction[2] * t};
-      if (t > 0 && OnVehicleFootprint(ground, place, h, VehicleSizeOf(item.kit), kGroundMargin)) {
-        if (!hit || t < *along) *along = t;
-        hit = true;
-      }
-    }
-    return hit;
+    const VehicleSize size = VehicleSizeOf(item.kit);
+    *along = VehicleHit(size, place, h, origin, direction);
+    return *along >= 0 && (!prop.id || prop.large || VehicleBeforeProp(size, place, h, origin, direction, *along, prop.along));
   };
   // Each vehicle where it is at the playhead: lit when it is the one shown, carried or dragged, red where
   // it would stand inside another of the film's (the game wrecks vehicles made inside each other) or where

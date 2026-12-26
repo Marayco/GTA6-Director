@@ -1902,14 +1902,16 @@ void DirectorUi::DrawActorsInPicture() {
   const bool over_actor = soldier != 0;
   const bool over_walk_point = hovered && WalkPointUnder(view, aspect, u, v);
   const bool vehicles_free = !placing_ && !following_ && !lights_took && !picking_light_;
+  const PropPointed prop = hovered && !flying ? PropUnder(view, aspect, u, v) : PropPointed{};
   const bool vehicles_took = VehiclesInPicture(list, view, aspect, u, v, hovered && vehicles_free, flying || !vehicles_free,
-                                               over_actor, over_walk_point) && vehicles_free;
+                                               over_actor, over_walk_point, prop) && vehicles_free;
   if (vehicles_took) click_taken = true;
   // props_ui.cpp: the scene's props, after everybody else's.
   const bool drawing = over_walk_point || walk_actor_ != 0 || drive_vehicle_ != 0 || placing_vehicle_ || vehicle_following_ ||
                        (hovered && !flying && DrivePointUnder(view, aspect, u, v));
   const bool props_took = PropsInPicture(list, view, aspect, u, v, hovered, flying,
-                                         placing_ || following_ || lights_took || picking_light_ || vehicles_took || over_actor || drawing);
+                                         placing_ || following_ || lights_took || picking_light_ || vehicles_took || over_actor || drawing,
+                                         prop);
   if (props_took) click_taken = true;
   if (over_actor && !drawing && !flying && !placing_ && !following_ && !lights_took && !picking_light_) mark_under_ = soldier;
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) mark_under_ = 0;

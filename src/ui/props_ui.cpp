@@ -916,8 +916,29 @@ void DirectorUi::MarkProp(ImDrawList* list, const CameraView& view, int item, co
                 ImVec2(monitor_.x + uv[2] * monitor_.w, monitor_.y + uv[3] * monitor_.h), WithAlpha(color::Accent(), 130), 1.25f * s_);
 }
 
+DirectorUi::PropPointed DirectorUi::PropUnder(const CameraView& view, float aspect, float u, float v) {
+  float origin[3], direction[3];
+  RayThrough(view, aspect, u, v, origin, direction);
+  const bool on_page = page_ == Page::Prop && panels_.right;
+  PropPointed under;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind != ItemKind::Prop || item.hidden || item.id == props_.placing) continue;
+    const PropBox box = BoxOfProp(item);
+    const bool large = LongestSide(box) > kLarge;
+    if (large && !on_page) continue;
+    const PictureStand stand = ThingInPicture(item, item.id == props_.dragged || item.id == props_.following);
+    const float away = std::hypot(stand.place[0] - origin[0], stand.place[1] - origin[1], stand.place[2] - origin[2]);
+    // Zero: the camera is inside it, and every click would take it.
+    const float hit = PropHit(box, stand.place, stand.heading * 180.0f / kPi, stand.tilt, origin, direction,
+                              std::max(0.03f, away * 0.008f));
+    if (hit > 0 && (under.id == 0 || hit < under.along)) under = {item.id, hit, large};
+  }
+  return under;
+}
+
 bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float aspect, float u, float v, bool hovered,
-                                bool flying, bool blocked) {
+                                bool flying, bool blocked, const PropPointed& pointed) {
+  const int under = pointed.id;
   // One that an undo took out of the film is no longer carried, dragged or turned.
   if (props_.placing && !PropItem(props_.placing)) {
     props_.placing = 0;
@@ -940,8 +961,6 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
   RayThrough(view, aspect, u, v, origin, direction);
   const bool on_page = page_ == Page::Prop && panels_.right;
   const int shown = on_page ? ShownProp() : 0;
-  int under = 0;
-  float under_along = 1e30f;
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Prop || item.hidden) continue;
     const PropBox box = BoxOfProp(item);
@@ -964,14 +983,6 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     }
     if (lit) {
       if (ImVec2 point; at(top, &point)) NameChip(list, item.id, ImVec2(point.x, point.y - px(8)), item.name);
-    }
-    if (!hovered || flying || item.id == props_.placing || (!on_page && LongestSide(box) > kLarge)) continue;
-    const float away = std::hypot(middle[0] - origin[0], middle[1] - origin[1], middle[2] - origin[2]);
-    // Zero: the camera is inside it, and every click would take it.
-    const float along = PropHit(box, stand.place, degrees, stand.tilt, origin, direction, std::max(0.03f, away * 0.008f));
-    if (along > 0 && along < under_along) {
-      under = item.id;
-      under_along = along;
     }
   }
 
@@ -1041,7 +1052,7 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
     for (int i = 0; i < 3; ++i) props_.drag_from[i] = item->position[i];
     props_.drag_over = 0;
     props_.drag_floor = PropOverGround(item->position, &props_.drag_over);
-    const float height = origin[1] + direction[1] * under_along;
+    const float height = origin[1] + direction[1] * pointed.along;
     props_.drag_low = height - item->position[1] < kLowGrab;
     props_.drag_height = props_.drag_low ? item->position[1] - props_.drag_over : height;
     if (!ground_at(props_.drag_origin)) {
@@ -1074,7 +1085,7 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
       props_.moved = false;
     }
     ImGui::SetMouseCursor(turning_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeAll);
-  } else if (under && !blocked && !dragging_) {
+  } else if (under && !blocked && !dragging_ && (mark_under_ == 0 || mark_under_ == under)) {
     ImGui::SetMouseCursor(turning_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
     Tooltip(PropItem(under)->name + (turning_ ? ": drag sideways to turn it" : ": drag to move it, R turns it"), {});
   }

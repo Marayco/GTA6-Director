@@ -120,6 +120,33 @@ void TestALineMeetsIt() {
   CHECK(PropHit(box, at, 0, none, past, east, 0) < 0);   // behind where the line begins
 }
 
+// A press where a prop and a vehicle are both under the pointer takes the one that stands before the other.
+void TestAPressTakesWhatStandsBefore() {
+  const PropBox armchair{{-0.45f, -0.45f, 0.0f}, {0.45f, 0.45f, 1.0f}};
+  const VehicleSize truck{7.0f, 2.5f}, motorcycle{2.2f, 0.8f};
+  const float none[2] = {0, 0}, eye[3] = {0, 1.6f, 0}, parked[3] = {0, 0, -14};   // its side to the camera
+  const float side_on = 1.5707964f;
+  // The press at a point of the picture: whether it takes the vehicle.
+  const auto takes_vehicle = [&](VehicleSize size, const float chair[3], float height) {
+    float to[3] = {chair[0] - eye[0], height - eye[1], chair[2] - eye[2]};
+    const float length = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    for (float& axis : to) axis /= length;
+    const float vehicle = VehicleHit(size, parked, side_on, eye, to);
+    const float prop = PropHit(armchair, chair, 0, none, eye, to, 0.05f);
+    CHECK(vehicle > 0 && prop > 0);   // it means both
+    return VehicleBeforeProp(size, parked, side_on, eye, to, vehicle, prop);
+  };
+  // An armchair 3 m before a truck, at its foot, its seat and the top of its back.
+  const float before[3] = {0.6f, 0, -9.5f};
+  for (const float height : {0.1f, 0.5f, 0.95f}) CHECK(!takes_vehicle(truck, before, height));
+  // One the truck hides is not taken through it.
+  const float behind[3] = {0.6f, 0, -17.0f};
+  CHECK(takes_vehicle(truck, behind, 0.6f));
+  // One beside a motorcycle, a little farther off than its middle, is in full view.
+  const float beside[3] = {1.8f, 0, -14.6f};
+  CHECK(!takes_vehicle(motorcycle, beside, 0.5f));
+}
+
 void TestAPropInAFilm() {
   Document doc(GameFilm());
   CHECK(PropsIn(doc.shot()) == 0 && !FilmWorthCarrying(doc.film()));
@@ -195,6 +222,7 @@ int main() {
   TestTheListItCarries();
   TestTheBox();
   TestALineMeetsIt();
+  TestAPressTakesWhatStandsBefore();
   TestAPropInAFilm();
   TestWhatAFileMayNotSay();
   return test::Finish("scene_props_tests");

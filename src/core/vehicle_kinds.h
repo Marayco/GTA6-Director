@@ -146,6 +146,10 @@ std::vector<VehicleSpot> ClearVehicleSpots(const std::vector<VehicleSpot>& wante
 // comes to the upright from `base` up to `height` metres: a vehicle seen at its roof is as near the
 // pointer as one seen at its wheels. `along`: how far along the line that is.
 float DistanceToUpright(const float origin[3], const float direction[3], const float base[3], float height, float* along);
+// How far along that line of sight a press means the vehicle at `position`, turned to `heading` (radians): one near its
+// upright middle, or on its ground. Below 0 for none.
+inline constexpr float kVehicleUpright = 2.6f;   // metres that middle reaches up
+float VehicleHit(VehicleSize size, const float position[3], float heading, const float origin[3], const float direction[3]);
 
 // Where a vehicle's origin rests above the ground it stands on (measured live 2026-12-09: 0.07 to
 // 0.1 m for an Abrams, a CV90 and a UH-60 settled by the game).
