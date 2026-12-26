@@ -109,6 +109,8 @@ struct Played {
   // The director's own vehicles (plugin/vehicles.h ids) the person sat in: each was let go for them to
   // drive, and the film has to put it back where it belongs.
   std::vector<uint64_t> freed;
+  // Of the vehicles somebody played sat in, those that burnt out before it ended.
+  std::vector<natives::Entity> wrecked;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
   // The gun, each tick on foot (GunTick).

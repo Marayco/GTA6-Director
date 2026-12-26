@@ -24,6 +24,7 @@ using natives::Vec3;
 namespace id {
 constexpr uint64_t kPlayerPedId = 0x6471F11FF69D8A77ull;
 constexpr uint64_t kDoesEntityExist = 0xD1F0E9882BD42914ull;
+constexpr uint64_t kIsEntityDead = 0x18AFB44582A4E077ull;             // (entity): Kerosene's sandbox.cpp, of a wreck
 constexpr uint64_t kGetEntityCoords = 0x6C660BB25792A0F9ull;
 constexpr uint64_t kGetEntityHeading = 0x91D0AAF83DCF226Aull;
 constexpr uint64_t kGetEntityModel = 0x6DEF2C9A2589560Cull;
@@ -300,6 +301,8 @@ Entity Player() {
 bool Exists(const Entity& entity) {
   return entity.valid() && Call(id::kDoesEntityExist, Args().E(entity)).Bool();
 }
+
+bool Wreck(const Entity& vehicle) { return vehicle.valid() && Call(id::kIsEntityDead, Args().E(vehicle)).Bool(); }
 
 bool Where(const Entity& entity, float position[3], float* heading) {
   if (!entity.valid()) return false;

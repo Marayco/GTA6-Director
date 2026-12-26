@@ -49,6 +49,7 @@ void LearnCameraUnits();
 // The player's ped; none while there is none (a load, a cutscene of the game's own).
 Entity Player();
 bool Exists(const Entity& entity);
+bool Wreck(const Entity& vehicle);   // burnt out: it never drives again
 // Where an entity stands and its heading (radians).
 bool Where(const Entity& entity, float position[3], float* heading);
 // Puts it there, exactly (no settling on the ground).

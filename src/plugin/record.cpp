@@ -30,9 +30,11 @@ natives::Entity g_lift_car;
 uint64_t g_lift_model = 0;
 float g_lift = 0;
 int g_own_seat = -1;   // the character's in that car, at the last tick
+std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far, but those found burnt out
+uint64_t g_wreck_looks = 0;
 // ... and how far everyone's middle is above their feet, for this recording.
 FeetHeights g_feet(actors::kMiddleOverFeet);
-std::atomic<bool> g_feet_new{false};   // another recording has begun
+std::atomic<bool> g_new{false};   // another recording has begun
 
 float FeetBelow(const game::Entity& ped, bool on_foot, bool played) {
   return g_feet.Of(ped.a, ped.b, on_foot, played, [&] { return game::MiddleOverFeet(ped); });
@@ -281,10 +283,29 @@ void Protect(const game::Entity& player) {
   }
 }
 
+// On the script thread, about twice a second: which of the vehicles the person was in has burnt out.
+void LookForWrecks(const natives::Entity& in) {
+  if (in.valid() && std::find(g_sat_in.begin(), g_sat_in.end(), in) == g_sat_in.end()) g_sat_in.push_back(in);
+  if (g_wreck_looks++ % 30 != 0) return;
+  for (size_t i = 0; i < g_sat_in.size();) {
+    if (!game::Exists(g_sat_in[i]) || !game::Wreck(g_sat_in[i])) {
+      ++i;
+      continue;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_on) g_played.wrecked.push_back(g_sat_in[i]);
+    g_sat_in.erase(g_sat_in.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+}
+
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
   const double now = Seconds();
-  if (g_feet_new.exchange(false)) g_feet.Clear();
+  if (g_new.exchange(false)) {
+    g_feet.Clear();
+    g_sat_in.clear();
+    g_wreck_looks = 0;
+  }
   BodySample body;
   body.seconds = now;
   float place[3] = {};
@@ -403,6 +424,7 @@ void Step(float) {
     }
   }
   if (let_go) vehicles::Release(fleet);
+  LookForWrecks(car_read ? car.car : natives::Entity{});
   if (became_at >= 0) {
     const std::string name = LeadName(person_model);
     log::Line("record: the person went on as %s %.2f s in", name.empty() ? "another character" : name.c_str(), became_at);
@@ -441,7 +463,7 @@ void Begin() {
   g_ticks = 0;
   g_tick_before = -1;
   g_looks = 0;
-  g_feet_new = true;
+  g_new = true;
   g_on = true;
 }
 
