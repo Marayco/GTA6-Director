@@ -100,6 +100,8 @@ uint64_t PresentCount();
 bool InPresent();
 // The game's frame (game_clock::FrameOfTick) that is in the picture being presented (core/seen_pose.h).
 uint64_t FrameInPicture();
+// Whether the game's picture is made for an HDR screen (core/hdr_picture.h): what is kept of it is grey then.
+bool PictureIsHdr();
 // The DXGI swap chain's output HWND (the actual visible game window), or 0 before binding.
 uintptr_t OutputWindow();
 // The picture's grade (core/grade.h): done to each of the game's frames from the next one on, before

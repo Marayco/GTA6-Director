@@ -55,6 +55,7 @@
 #include "core/film_carry.h"
 #include "core/file_names.h"
 #include "core/film_io.h"
+#include "core/game_hosts.h"
 #include "core/game_walk.h"
 #include "core/floor_guess.h"
 #include "core/fly_camera.h"
@@ -101,6 +102,7 @@
 #include "plugin/game_clock.h"
 #include "core/grade.h"
 #include "core/guarded_work.h"
+#include "core/hdr_picture.h"
 #include "core/held_moment.h"
 #include "core/own_light.h"
 #include "core/read_again.h"
@@ -12582,6 +12584,14 @@ std::string g_fault_notice;
 std::vector<std::pair<std::string, int>> g_to_say;
 void Say(std::string text, int level) { g_to_say.emplace_back(std::move(text), level); }
 
+// What the program that runs the game is called; empty for one that is not known.
+std::string OwnHostName() {
+  char path[MAX_PATH * 2] = "";
+  const DWORD n = GetModuleFileNameA(nullptr, path, static_cast<DWORD>(std::size(path)));
+  const std::string full(path, n < std::size(path) ? n : 0);
+  return HostName(full.substr(full.find_last_of("\\/") + 1));
+}
+
 struct EditorFrameArgs {
   const ui::Fonts* fonts = nullptr;
   const FrameArgs* args = nullptr;
@@ -12880,6 +12890,14 @@ void EditorFrame(void* context) {
     tick_fault_told = true;
     g_ui->Notify("Director ran into an error. Save the film under a new name, then restart the game.", 2);
   }
+  // When the editor is first there, and again as a picture or a video is begun: that is what comes out wrong.
+  static bool hdr_told = false, was_making = false;
+  const bool making = g_exporting.load() || g_still_running.load();
+  if (overlay::PictureIsHdr() && (!hdr_told || (making && !was_making))) {
+    hdr_told = true;
+    g_ui->Notify(HdrText(OwnHostName()), 2);
+  }
+  was_making = making;
   for (std::string& text : film_movement::ToSay()) g_to_say.emplace_back(std::move(text), 2);
   for (const auto& [text, level] : g_to_say) g_ui->Notify(text, level);
   g_to_say.clear();

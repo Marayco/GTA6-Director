@@ -4,7 +4,7 @@
 #include <windows.h>
 
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +28,7 @@
 #include "core/game_start.h"
 #include "core/guarded_call.h"
 #include "core/guarded_work.h"
+#include "core/hdr_picture.h"
 #include "core/image_cell.h"
 #include "core/hands.h"
 #include "core/key_taps.h"
@@ -374,6 +375,7 @@ std::atomic<uint32_t> g_dpi{0};
 std::atomic<float> g_ui_scale{0};
 std::atomic<uint32_t> g_buffers{0};
 std::atomic<uint32_t> g_format{0};
+std::atomic<bool> g_hdr{false};   // PictureIsHdr
 
 void SetProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_text);
@@ -1058,6 +1060,18 @@ void SayOverlaysProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
   if (g_overlays_problem != text && !text.empty()) log::Line("overlays: not drawn: %s", text.c_str());
   g_overlays_problem = text;
+}
+
+// Whether the screen the picture goes to shows HDR (core/hdr_picture.h IsHdrPicture): 1, 0, or -1 when Windows does not say.
+int ScreenShowsHdr(IDXGISwapChain* swap) {
+  IDXGIOutput* output = nullptr;
+  if (FAILED(swap->GetContainingOutput(&output)) || !output) return -1;
+  IDXGIOutput6* screen = nullptr;
+  DXGI_OUTPUT_DESC1 desc{};
+  const bool said = SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&screen))) && SUCCEEDED(screen->GetDesc1(&desc));
+  if (screen) screen->Release();
+  output->Release();
+  return !said ? -1 : desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? 1 : 0;
 }
 
 // The frames the pass is written for: eight or ten bits a channel, display-coded.
@@ -2971,6 +2985,10 @@ void FrameBody(IDXGISwapChain* swap) {
       return;
     }
     SetProblem("");
+    const uint32_t format = static_cast<uint32_t>(desc.BufferDesc.Format);
+    // Windows is only asked when it matters: an ordinary picture has eight bits.
+    const bool hdr = IsHdrPicture(format, -1) && IsHdrPicture(format, ScreenShowsHdr(swap));
+    if (g_hdr.exchange(hdr) != hdr) log::Line("the game's picture %s for an HDR screen (format %u)", hdr ? "is" : "is no longer", format);
     // Asked for now, so that they are there by the time a look is put on.
     if (GradeFormat(desc.BufferDesc.Format) && EnsureGradeRoot(r)) r.pipelines.Ask(r.device, r.grade_root, desc.BufferDesc.Format);
   }
@@ -3511,6 +3529,8 @@ void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_secon
   const bool visible = trails || (g_last_smoke && present <= g_last_smoke + kMostPictureLag);
   g_grade_active.store(light_key || GradeActive(grade) || visible || phone_seconds >= 0 || portrait, std::memory_order_release);
 }
+
+bool PictureIsHdr() { return g_hdr.load(); }
 
 GradeNow GetGrade() {
   GradeNow now;
