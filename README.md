@@ -16,6 +16,19 @@ It is for story mode only and does nothing online. No game files are included, a
 </p>
 
 <p align="center">
+  <img src="assets/screenshots/airfield.jpg" width="100%" alt="A soldier with a rifle standing on a loader at an airfield in low evening sun, another lying in front of the camera, and five more beside an armoured truck"><br>
+  <sub>A still at 4K. The layers below were saved with it in one go.</sub>
+</p>
+
+<table><tr>
+  <td width="50%"><img src="assets/screenshots/airfield-depth.jpg" width="100%" alt="The same picture as depth, near things dark and far things light"><br><sub>Depth.</sub></td>
+  <td width="50%"><img src="assets/screenshots/airfield-green-screen.jpg" width="100%" alt="The soldiers and the truck of the same picture on plain green"><br><sub>Green screen.</sub></td>
+</tr><tr>
+  <td width="50%"><img src="assets/screenshots/airfield-matte.jpg" width="100%" alt="The soldiers and the truck of the same picture in white on black"><br><sub>Matte.</sub></td>
+  <td width="50%"><img src="assets/screenshots/airfield-clean-plate.jpg" width="100%" alt="The same airfield without the soldiers and the truck"><br><sub>Clean plate.</sub></td>
+</tr></table>
+
+<p align="center">
   <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
   <sub>The editor in the running game: cameras, actors, lights and vehicles on the left, properties on the right, and the timeline along the bottom.</sub>
 </p>
