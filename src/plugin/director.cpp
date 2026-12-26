@@ -17027,14 +17027,13 @@ bool SeatActorBy(int actor, int vehicle, int seat, int from, int until, std::str
     *error = "a seat is 0 (the driver's) to " + std::to_string(kMostSeats - 1);
     return false;
   }
-  const bool seated = SeatActor(g_doc.get(), actor, vehicle, seat);
-  bool timed = vehicle != 0 && SetRideStart(g_doc.get(), actor, from);
   if (vehicle != 0 && until >= 0 && until <= from) {
     *error = "it gets out after it gets in: until must be after from";
     return false;
   }
-  timed = (vehicle != 0 && SetRideEnd(g_doc.get(), actor, until)) || timed;
-  if (!seated && !timed) {
+  // The seat and its time in one: whoever has it at another time keeps it.
+  const bool seated = vehicle == 0 ? SeatActor(g_doc.get(), actor, 0, 0) : SeatActorDuring(g_doc.get(), actor, vehicle, seat, from, until);
+  if (!seated) {
     *error = vehicle == 0 ? "it is on foot already" : "it has that seat from that frame already";
     return false;
   }

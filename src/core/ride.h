@@ -63,23 +63,40 @@ bool RidesAt(const Shot& shot, const Item& actor, int frame, Riding* out = nullp
 // The actor that has a seat of a vehicle (at any time of the film), `except` left out: its item, or 0.
 int RiderOn(const Shot& shot, int vehicle, int seat, int except = 0);
 
-// Puts the actor on a seat of a vehicle of his shot for the whole film, in one undo step; who had the
-// seat is on foot again. A vehicle of 0 puts him on foot. His later rides (Item::later_rides) are over
-// either way. False, and no step, when nothing changes or there is no such actor, vehicle or seat.
-bool SeatActor(Document* doc, int actor, int vehicle, int seat);
+// One who made room for another on a seat (the calls below): out of it from the frame `out` now, or in it only from
+// `in`; -1 for both: their ride there is over altogether.
+struct MadeRoom {
+  int actor = 0;
+  int out = -1;
+  int in = -1;
+};
+// It in words: "Ann and Bob are on foot again. Cem gets out at 00:00:02:00." Empty for nobody.
+std::string MadeRoomText(const Shot& shot, const std::vector<MadeRoom>& others, int fps);
+
+// Puts the actor on a seat of a vehicle of his shot, in one undo step: for the whole film, or for the time of
+// his (first) ride when he rides already. Everybody who would be on it at that time too (SameSeatAtOnce) loses
+// that ride and keeps their others. A vehicle of 0 puts him on foot. His later rides (Item::later_rides) are
+// over either way. False, and no step, when nothing changes or there is no such actor, vehicle or seat.
+// `others`, here and below: gets who made room.
+bool SeatActor(Document* doc, int actor, int vehicle, int seat, std::vector<MadeRoom>* others = nullptr);
+// The same from the frame `from` until `until` (below 0: to the end), both kept inside the film. On the seat he
+// has, it changes when he is on it, as the two below do. False, too, for an end that is not after the start.
+bool SeatActorDuring(Document* doc, int actor, int vehicle, int seat, int from, int until, std::vector<MadeRoom>* others = nullptr);
 // The frame he is in the seat from (his first ride). False when he rides in nothing or it is that frame
 // already. A start at or after the frame he got out at has him ride to the end, and rides no more after.
-bool SetRideStart(Document* doc, int actor, int frame);
+// Whoever else has the seat then makes room, in the same step: they keep what is before his ride, or after it.
+bool SetRideStart(Document* doc, int actor, int frame, std::vector<MadeRoom>* others = nullptr);
 // The frame he is out of the seat from (his first ride); below 0, he rides to the film's end, and rides no
 // more after. Never at or before the frame he gets in at, nor past the film's last frame, nor at or after the
-// frame his next ride begins. False when he rides in nothing or it is that frame already.
-bool SetRideEnd(Document* doc, int actor, int frame);
+// frame his next ride begins. False when he rides in nothing or it is that frame already. The others make room
+// as for SetRideStart.
+bool SetRideEnd(Document* doc, int actor, int frame, std::vector<MadeRoom>* others = nullptr);
 
 // One more ride after his last (Item::later_rides), in one undo step: in `vehicle`'s `seat` from `from` until
 // `until` (-1: to the end). False, and no step, when he rides in nothing yet, his last ride does not end by
-// `from`, the end is not after the start, or there is no such vehicle or seat; who had the seat is out of
+// `from`, the end is not after the start, or there is no such vehicle or seat; who has the seat then is out of
 // it (SeatActor).
-bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int until);
+bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int until, std::vector<MadeRoom>* others = nullptr);
 
 // Where he stands once out of `seat` of a vehicle whose floor is at `floor` and that faces `heading`
 // (radians) and is `size` big: kOutBeside out from its side by the seat's door (the even seats on the

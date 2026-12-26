@@ -52,19 +52,19 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
                     "Where " + name + " sits: on a seat of one of the film's vehicles, going where it goes, or on foot", &chosen)) {
     const int vehicle = chosen ? (chosen - 1) / kMostSeats : 0;
     const int seat = chosen ? (chosen - 1) % kMostSeats : 0;
-    std::string taken;
     std::string car;
     for (const Item& one : shot.items) {
-      if (one.id == RiderOn(shot, vehicle, seat, item_id)) taken = one.name;
       if (one.id == vehicle) car = one.name;
     }
-    if (SeatActor(doc_, item_id, vehicle, seat)) {
+    std::vector<MadeRoom> others;
+    if (SeatActor(doc_, item_id, vehicle, seat, &others)) {
       host_->Recast();
       std::string where = SeatName(seat);
       where[0] = static_cast<char>(where[0] - 'A' + 'a');
+      const std::string taken = MadeRoomText(doc_->shot(), others, doc_->film().fps);
       Notify(vehicle == 0 ? name + " is on foot again."
              : taken.empty() ? name + " sits in the " + car + ": " + where + "."
-                             : name + " sits in the " + car + ": " + where + ". " + taken + " is on foot again.");
+                             : name + " sits in the " + car + ": " + where + ". " + taken);
     }
     return;
   }
@@ -80,7 +80,11 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   if (DropdownField("seat-from", "In it from", starts, from + 1,
                     "From when " + name + " is in the seat: before that " + name + " is where its mark and walks have it, and gets in when the film comes there",
                     &start)) {
-    if (SetRideStart(doc_, item_id, start - 1)) host_->Recast();
+    std::vector<MadeRoom> others;
+    if (SetRideStart(doc_, item_id, start - 1, &others)) {
+      host_->Recast();
+      if (!others.empty()) Notify(MadeRoomText(doc_->shot(), others, fps));
+    }
     return;
   }
   // Until when: the film's end, the frame he gets out at now, or the playhead (after he gets in).
@@ -92,9 +96,12 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   if (DropdownField("seat-until", "In it until", ends, until + 1,
                     "When " + name + " gets out: from then on " + name + " stands beside the door, and its walks after it set off from there",
                     &end)) {
-    if (SetRideEnd(doc_, item_id, end - 1)) {
+    std::vector<MadeRoom> others;
+    if (SetRideEnd(doc_, item_id, end - 1, &others)) {
       host_->Recast();
-      if (end > 0) Notify(name + " gets out at " + FormatTimecode(end - 1, fps) + ".");
+      std::string said = end > 0 ? name + " gets out at " + FormatTimecode(end - 1, fps) + "." : std::string();
+      if (!others.empty()) said += (said.empty() ? "" : " ") + MadeRoomText(doc_->shot(), others, fps);
+      if (!said.empty()) Notify(said);
     }
     return;
   }

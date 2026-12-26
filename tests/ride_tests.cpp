@@ -8,6 +8,7 @@
 #include "core/film_io.h"
 #include "core/recording.h"
 #include "core/ride.h"
+#include "core/timecode.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -43,6 +44,22 @@ BodySample At(double seconds, float x, float y, float z, float heading = 0) {
   sample.place = {x, y, z};
   sample.heading = heading;
   return sample;
+}
+
+// Has the actor ride so, whoever else is on those seats.
+void Sit(Document* doc, int actor, const std::vector<Ride>& rides) {
+  Item* edit = doc->EditItem(actor, "Rides");
+  if (!edit) return;
+  edit->rides = 0;
+  edit->later_rides = rides;
+  SettleRides(edit);
+}
+// Whether the film that is saved and opened again is the same.
+bool SameOnceOpened(const Document& doc) {
+  Film read;
+  std::string error;
+  const std::string text = FilmToText(doc.film());
+  return FilmFromText(text, &read, &error) && FilmToText(read) == text;
 }
 
 void TestAnActorIsSeatedInAVehicleOfTheFilm() {
@@ -81,6 +98,144 @@ void TestASeatHasOneActor() {
   CHECK(RiderOn(doc.shot(), stage.car, 0) == stage.bob && Find(doc, stage.ann)->rides == 0);
   doc.Undo();
   CHECK(RiderOn(doc.shot(), stage.car, 0) == stage.ann && RiderOn(doc.shot(), stage.car, 1) == stage.bob);
+}
+
+// Two who had a seat one after the other: who takes it for the whole film puts both on foot, in the one step. Who takes it
+// for the time between them leaves both on it.
+void TestWhoTakesASeatTakesItFromAll() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  const int cem = doc.AddItem(ItemKind::Actor, "Cem");
+  Sit(&doc, stage.ann, {Ride{stage.car, 0, 0, 100}});
+  Sit(&doc, cem, {Ride{stage.car, 0, 300, -1}});
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 0));
+  CHECK(Find(doc, stage.bob)->rides == stage.car && Find(doc, stage.ann)->rides == 0 && Find(doc, cem)->rides == 0);
+  CHECK(SameOnceOpened(doc));
+  doc.Undo();
+  CHECK(Find(doc, stage.bob)->rides == 0 && Find(doc, stage.ann)->rides_until == 100 && Find(doc, cem)->rides_from == 300);
+  // His own time, from another seat, is between the two.
+  Sit(&doc, stage.bob, {Ride{stage.van, 1, 100, 300}});
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 0) && Find(doc, stage.bob)->rides == stage.car);
+  CHECK(Find(doc, stage.ann)->rides_until == 100 && Find(doc, cem)->rides_from == 300);
+  CHECK(SameOnceOpened(doc));
+  // One more ride takes it the same way: only from who has it then.
+  Sit(&doc, stage.bob, {Ride{stage.van, 1, 0, 200}});
+  CHECK(RideAgain(&doc, stage.bob, stage.car, 0, 250, 400));
+  CHECK(Find(doc, stage.ann)->rides_until == 100 && Find(doc, cem)->rides == 0 && RidesOf(*Find(doc, stage.bob)).size() == 2);
+  CHECK(SameOnceOpened(doc));
+}
+
+// One after the other on a seat, and the time of one is changed: it is theirs, and what the other has left of it is before
+// or after, in the same step.
+void TestALongerRideTakesTheTimeOfTheOther() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  const auto as_before = [&] {
+    return Find(doc, stage.ann)->rides == stage.car && Find(doc, stage.ann)->rides_until == 90 && Find(doc, stage.bob)->rides == stage.car &&
+           Find(doc, stage.bob)->rides_from == 120 && Find(doc, stage.bob)->rides_until == -1;
+  };
+  Sit(&doc, stage.ann, {Ride{stage.car, 0, 0, 90}});
+  Sit(&doc, stage.bob, {Ride{stage.car, 0, 120, -1}});
+  CHECK(as_before());
+  // In it earlier: she gets out then.
+  CHECK(SetRideStart(&doc, stage.bob, 60));
+  CHECK(Find(doc, stage.bob)->rides_from == 60 && Find(doc, stage.ann)->rides == stage.car && Find(doc, stage.ann)->rides_until == 60);
+  CHECK(SameOnceOpened(doc) && doc.UndoLabel() == "In the vehicle from here");
+  doc.Undo();
+  CHECK(as_before());
+  // Out of it later: he gets in then.
+  CHECK(SetRideEnd(&doc, stage.ann, 150));
+  CHECK(Find(doc, stage.ann)->rides_until == 150 && Find(doc, stage.bob)->rides == stage.car && Find(doc, stage.bob)->rides_from == 150);
+  CHECK(SameOnceOpened(doc) && doc.UndoLabel() == "Out of the vehicle here");
+  doc.Undo();
+  CHECK(as_before());
+  // Up to where the other begins, nobody gives way.
+  CHECK(SetRideEnd(&doc, stage.ann, 120) && Find(doc, stage.bob)->rides_from == 120);
+  doc.Undo();
+  // In it from the film's start, or to its end: nothing of the other's is left.
+  CHECK(SetRideStart(&doc, stage.bob, 0) && Find(doc, stage.ann)->rides == 0 && Find(doc, stage.bob)->rides_from == 0);
+  CHECK(SameOnceOpened(doc));
+  doc.Undo();
+  CHECK(as_before());
+  CHECK(SetRideEnd(&doc, stage.ann, -1) && Find(doc, stage.bob)->rides == 0 && Find(doc, stage.ann)->rides_until == -1);
+  CHECK(SameOnceOpened(doc));
+  doc.Undo();
+  CHECK(as_before());
+  // In from after she got out is in to the end: that takes his time too.
+  CHECK(SetRideStart(&doc, stage.ann, 200) && Find(doc, stage.ann)->rides_until == -1);
+  CHECK(Find(doc, stage.bob)->rides_from == 120 && Find(doc, stage.bob)->rides_until == 200);
+  CHECK(SameOnceOpened(doc));
+  doc.Undo();
+  // The other's rides on other seats stay.
+  Sit(&doc, stage.ann, {Ride{stage.car, 0, 0, 90}, Ride{stage.van, 0, 200, -1}});
+  CHECK(SetRideStart(&doc, stage.bob, 0));
+  const Item* ann = Find(doc, stage.ann);
+  CHECK(ann && ann->rides == stage.van && ann->rides_from == 200 && ann->rides_until == -1 && ann->later_rides.empty());
+}
+
+// A seat for a time, as one step: the others keep it at every other time, and one already on it changes when he is.
+void TestASeatIsTakenForATime() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  const int cem = doc.AddItem(ItemKind::Actor, "Cem");
+  const int last = doc.shot().length - 1;
+  Sit(&doc, stage.ann, {Ride{stage.car, 0, 0, 100}});
+  Sit(&doc, cem, {Ride{stage.car, 0, 300, -1}});
+  std::vector<MadeRoom> others;
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.car, 0, 100, 300, &others) && others.empty());
+  const Item* bob = Find(doc, stage.bob);
+  CHECK(bob->rides == stage.car && bob->seat == 0 && bob->rides_from == 100 && bob->rides_until == 300);
+  CHECK(Find(doc, stage.ann)->rides_until == 100 && Find(doc, cem)->rides_from == 300);
+  CHECK(!SeatActorDuring(&doc, stage.bob, stage.car, 0, 100, 300));
+  // On the seat already: a later time that does not touch the others' leaves them theirs, one that does cuts it.
+  Sit(&doc, cem, {Ride{stage.car, 0, 300, 400}});
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.car, 0, 400, 450, &others) && others.empty());
+  CHECK(Find(doc, cem)->rides_from == 300 && Find(doc, cem)->rides_until == 400);
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.car, 0, 350, -1, &others) && others.size() == 1);
+  CHECK(others.size() == 1 && others[0].actor == cem && others[0].out == 350 && others[0].in == -1 && Find(doc, cem)->rides_until == 350);
+  doc.Undo();
+  CHECK(Find(doc, cem)->rides_until == 400 && Find(doc, stage.bob)->rides_from == 400 && Find(doc, stage.bob)->rides_until == 450);
+  // From another seat: who has it then is off it.
+  others.clear();
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.van, 0, 0, -1) && SeatActorDuring(&doc, stage.bob, stage.car, 0, 50, 90, &others));
+  CHECK(others.size() == 1 && others[0].actor == stage.ann && Find(doc, stage.ann)->rides == 0 && Find(doc, cem)->rides == stage.car);
+  CHECK(SameOnceOpened(doc));
+  // Inside the film, and an end after the start.
+  CHECK(!SeatActorDuring(&doc, stage.bob, stage.car, 1, 50, 50) && !SeatActorDuring(&doc, stage.bob, stage.bob, 1, 0, -1));
+  CHECK(!SeatActorDuring(&doc, stage.bob, stage.car, kMostSeats, 0, -1) && !SeatActorDuring(&doc, stage.car, stage.van, 0, 0, -1));
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.car, 1, -5, 1000000));
+  bob = Find(doc, stage.bob);
+  CHECK(bob->seat == 1 && bob->rides_from == 0 && bob->rides_until == last);
+  CHECK(SeatActorDuring(&doc, stage.bob, stage.car, 1, 1000000, 2000000));
+  bob = Find(doc, stage.bob);
+  CHECK(bob->rides_from == last && bob->rides_until == -1);
+}
+
+// Who made room, for the editor to say.
+void TestWhoMadeRoomIsSaid() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Stage stage = Set(&doc);
+  const int cem = doc.AddItem(ItemKind::Actor, "Cem");
+  const auto said = [&](const std::vector<MadeRoom>& others) { return MadeRoomText(doc.shot(), others, fps); };
+  const auto ride = [&](int from, int until) { return std::vector<Ride>{Ride{stage.car, 0, from, until}}; };
+  CHECK(said({}).empty());
+  Sit(&doc, stage.ann, ride(0, 60));
+  Sit(&doc, cem, ride(120, -1));
+  std::vector<MadeRoom> others;
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 0, &others) && said(others) == "Ann and Cem are on foot again.");
+  others.clear();
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 1, &others) && others.empty());
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 1, &others) && said(others) == "Bob is on foot again.");
+  CHECK(said({{stage.ann}, {stage.bob}, {cem}}) == "Ann, Bob and Cem are on foot again.");
+  // One goes, and another is out sooner; then she stays longer, and he is in later.
+  Sit(&doc, stage.ann, ride(0, 60));
+  Sit(&doc, stage.bob, ride(60, 120));
+  Sit(&doc, cem, ride(120, -1));
+  others.clear();
+  CHECK(SetRideStart(&doc, cem, 30, &others) && said(others) == "Bob is on foot again. Ann gets out at " + FormatTimecode(30, fps) + ".");
+  others.clear();
+  CHECK(SetRideEnd(&doc, stage.ann, 200, &others) && said(others) == "Cem gets in at " + FormatTimecode(200, fps) + ".");
 }
 
 // From a frame on: before it he is where his mark has him. The frame stays when he changes seats.
@@ -708,6 +863,10 @@ int main() {
   TestTheCabinsSeatsAreThoseAsHighAsTheDrivers();
   TestAnActorIsSeatedInAVehicleOfTheFilm();
   TestASeatHasOneActor();
+  TestWhoTakesASeatTakesItFromAll();
+  TestALongerRideTakesTheTimeOfTheOther();
+  TestASeatIsTakenForATime();
+  TestWhoMadeRoomIsSaid();
   TestHeRidesFromAFrame();
   TestHeGetsOutAtAFrame();
   TestAFreezeKeepsHimInHisSeat();

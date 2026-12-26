@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/timecode.h"
+
 namespace gta6d {
 namespace {
 
@@ -133,8 +135,102 @@ int RiderOn(const Shot& shot, int vehicle, int seat, int except) {
   return 0;
 }
 
-bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
+namespace {
+
+// Everybody but `actor` who would be on the seat of `wants` at its time makes room, in the step under way: their ride there
+// goes, or with `cut` only as much of it as is in the way.
+void MakeRoom(Document* doc, int actor, const Ride& wants, bool cut, const std::string& label, const char* gesture, std::vector<MadeRoom>* others) {
+  const auto in_the_way = [&](const Ride& ride) { return SameSeatAtOnce(ride, wants); };
+  std::vector<int> on_it;
+  for (const Item& item : doc->shot().items) {
+    const std::vector<Ride> rides = RidesOf(item);
+    if (item.id != actor && std::any_of(rides.begin(), rides.end(), in_the_way)) on_it.push_back(item.id);
+  }
+  for (const int id : on_it) {
+    Item* other = doc->EditItem(id, label, gesture);
+    if (!other) continue;
+    MadeRoom room;
+    room.actor = id;
+    std::vector<Ride> kept;
+    for (Ride ride : RidesOf(*other)) {
+      if (in_the_way(ride)) {
+        if (cut && ride.from < wants.from) {
+          ride.until = room.out = wants.from;
+        } else if (cut && wants.until >= 0 && (ride.until < 0 || ride.until > wants.until)) {
+          ride.from = room.in = wants.until;
+        } else {
+          continue;
+        }
+      }
+      kept.push_back(ride);
+    }
+    other->rides = other->seat = other->rides_from = 0;
+    other->rides_until = -1;
+    other->later_rides = kept;
+    SettleRides(other);
+    if (others) others->push_back(room);
+  }
+}
+
+// The actor on the seat of `wants` at its time and no ride after, in one undo step.
+bool TakeSeat(Document* doc, int actor, const Ride& wants, bool cut, std::vector<MadeRoom>* others) {
   constexpr char kGesture[] = "seat";
+  const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
+  const Item* car = ItemOf(doc->shot(), wants.vehicle, ItemKind::Vehicle);
+  if (!who || !car || wants.seat < 0 || wants.seat >= kMostSeats) return false;
+  const std::string label = "Seat " + who->name + " in the " + car->name;
+  MakeRoom(doc, actor, wants, cut, label, kGesture, others);
+  if (Item* edit = doc->EditItem(actor, label, kGesture)) {
+    if (edit->rides != wants.vehicle || edit->seat != wants.seat) {
+      edit->seat_body = {};   // recorded in another seat
+      edit->seat_body_at = 0;
+    }
+    edit->rides = wants.vehicle;
+    edit->seat = wants.seat;
+    edit->rides_from = wants.from;
+    edit->rides_until = wants.until;
+    edit->later_rides.clear();
+    // In a seat, not on the vehicle's hood or roof (core/car_perch.h).
+    edit->perch = 0;
+    edit->perch_spot.clear();
+  }
+  doc->EndGesture();
+  return true;
+}
+
+// When the actor is on the seat of his first ride, in one undo step; to the film's end, he rides no more after.
+void TimeRide(Document* doc, int actor, int from, int until, const std::string& label, std::vector<MadeRoom>* others) {
+  constexpr char kGesture[] = "ride-time";
+  if (Item* edit = doc->EditItem(actor, label, kGesture)) {
+    edit->rides_from = from;
+    edit->rides_until = until;
+    if (until < 0) edit->later_rides.clear();
+    const Ride wants{edit->rides, edit->seat, from, until};
+    MakeRoom(doc, actor, wants, true, label, kGesture, others);
+  }
+  doc->EndGesture();
+}
+
+}  // namespace
+
+std::string MadeRoomText(const Shot& shot, const std::vector<MadeRoom>& others, int fps) {
+  std::vector<std::string> on_foot;
+  std::string cut;
+  for (const MadeRoom& one : others) {
+    const Item* who = ItemOf(shot, one.actor, ItemKind::Actor);
+    if (!who) continue;
+    if (one.out < 0 && one.in < 0) on_foot.push_back(who->name);
+    if (one.out >= 0) cut += " " + who->name + " gets out at " + FormatTimecode(one.out, fps) + ".";
+    if (one.in >= 0) cut += " " + who->name + " gets in at " + FormatTimecode(one.in, fps) + ".";
+  }
+  std::string text;
+  for (size_t i = 0; i < on_foot.size(); ++i) text += (i == 0 ? "" : i + 1 == on_foot.size() ? " and " : ", ") + on_foot[i];
+  if (!text.empty()) text += on_foot.size() == 1 ? " is on foot again." : " are on foot again.";
+  text += cut;
+  return !text.empty() && text[0] == ' ' ? text.substr(1) : text;
+}
+
+bool SeatActor(Document* doc, int actor, int vehicle, int seat, std::vector<MadeRoom>* others) {
   const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
   if (!who) return false;
   if (vehicle == 0) {
@@ -148,59 +244,37 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat) {
     }
     return true;
   }
-  const Item* car = ItemOf(doc->shot(), vehicle, ItemKind::Vehicle);
-  if (!car || seat < 0 || seat >= kMostSeats) return false;
   if (who->rides == vehicle && who->seat == seat && who->later_rides.empty()) return false;
-  const std::string label = "Seat " + who->name + " in the " + car->name;
-  const int had = RiderOn(doc->shot(), vehicle, seat, actor);
-  if (had != 0) {
-    if (Item* other = doc->EditItem(had, label, kGesture)) {
-      // Out of every ride on that seat; his others are kept.
-      std::vector<Ride> rides = RidesOf(*other);
-      rides.erase(std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
-                  rides.end());
-      other->rides = other->seat = other->rides_from = 0;
-      other->rides_until = -1;
-      other->later_rides = rides;
-      SettleRides(other);
-    }
+  // From the frame he rode from before, and until he got out, when he only changes seats or vehicles.
+  Ride wants{vehicle, seat, 0, -1};
+  if (who->rides != 0) {
+    wants.from = who->rides_from;
+    wants.until = who->rides_until;
   }
-  if (Item* edit = doc->EditItem(actor, label, kGesture)) {
-    // From the frame he rode from before, and until he got out, when he only changes seats or vehicles.
-    if (edit->rides == 0) {
-      edit->rides_from = 0;
-      edit->rides_until = -1;
-    }
-    if (edit->rides != vehicle || edit->seat != seat) {
-      edit->seat_body = {};   // recorded in another seat
-      edit->seat_body_at = 0;
-    }
-    edit->rides = vehicle;
-    edit->seat = seat;
-    edit->later_rides.clear();
-    // In a seat, not on the vehicle's hood or roof (core/car_perch.h).
-    edit->perch = 0;
-    edit->perch_spot.clear();
-  }
-  doc->EndGesture();
-  return true;
+  return TakeSeat(doc, actor, wants, false, others);
 }
 
-bool SetRideStart(Document* doc, int actor, int frame) {
+bool SeatActorDuring(Document* doc, int actor, int vehicle, int seat, int from, int until, std::vector<MadeRoom>* others) {
+  const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
+  if (!who || (until >= 0 && until <= from)) return false;
+  const int last = std::max(0, doc->shot().length - 1);
+  Ride wants{vehicle, seat, std::max(0, std::min(from, last)), until < 0 ? -1 : std::min(until, last)};
+  if (wants.until <= wants.from) wants.until = -1;
+  const bool has_it = who->rides == vehicle && who->seat == seat;
+  if (has_it && who->later_rides.empty() && who->rides_from == wants.from && who->rides_until == wants.until) return false;
+  return TakeSeat(doc, actor, wants, has_it, others);
+}
+
+bool SetRideStart(Document* doc, int actor, int frame, std::vector<MadeRoom>* others) {
   const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
   frame = std::max(0, std::min(frame, std::max(0, doc->shot().length - 1)));
   if (!who || !VehicleRidden(doc->shot(), *who) || who->rides_from == frame) return false;
-  if (Item* edit = doc->EditItem(actor, frame == 0 ? "In the vehicle from the start" : "In the vehicle from here")) {
-    edit->rides_from = frame;
-    if (edit->rides_until >= 0 && edit->rides_until <= frame) {
-      edit->rides_until = -1;
-      edit->later_rides.clear();
-    }
-  }
+  const int until = who->rides_until <= frame ? -1 : who->rides_until;
+  TimeRide(doc, actor, frame, until, frame == 0 ? "In the vehicle from the start" : "In the vehicle from here", others);
   return true;
 }
 
-bool SetRideEnd(Document* doc, int actor, int frame) {
+bool SetRideEnd(Document* doc, int actor, int frame, std::vector<MadeRoom>* others) {
   const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
   if (!who || !VehicleRidden(doc->shot(), *who)) return false;
   if (frame < 0) {
@@ -211,14 +285,11 @@ bool SetRideEnd(Document* doc, int actor, int frame) {
     if (!who->later_rides.empty() && frame >= who->later_rides.front().from) return false;
   }
   if (who->rides_until == frame) return false;
-  if (Item* edit = doc->EditItem(actor, frame < 0 ? "In the vehicle to the end" : "Out of the vehicle here")) {
-    edit->rides_until = frame;
-    if (frame < 0) edit->later_rides.clear();
-  }
+  TimeRide(doc, actor, who->rides_from, frame, frame < 0 ? "In the vehicle to the end" : "Out of the vehicle here", others);
   return true;
 }
 
-bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int until) {
+bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int until, std::vector<MadeRoom>* others) {
   constexpr char kGesture[] = "ride-again";
   const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
   const Item* car = ItemOf(doc->shot(), vehicle, ItemKind::Vehicle);
@@ -226,19 +297,10 @@ bool RideAgain(Document* doc, int actor, int vehicle, int seat, int from, int un
   const std::vector<Ride> rides = RidesOf(*who);
   if (rides.empty() || rides.back().until < 0 || rides.back().until > from) return false;
   const std::string label = who->name + " gets in the " + car->name + " again";
-  while (const int had = RiderOn(doc->shot(), vehicle, seat, actor)) {
-    Item* other = doc->EditItem(had, label, kGesture);
-    if (!other) return false;
-    std::vector<Ride> theirs = RidesOf(*other);
-    theirs.erase(std::remove_if(theirs.begin(), theirs.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
-                 theirs.end());
-    other->rides = other->seat = other->rides_from = 0;
-    other->rides_until = -1;
-    other->later_rides = theirs;
-    SettleRides(other);
-  }
+  const Ride wants{vehicle, seat, from, until};
+  MakeRoom(doc, actor, wants, false, label, kGesture, others);
   if (Item* edit = doc->EditItem(actor, label, kGesture)) {
-    edit->later_rides.push_back(Ride{vehicle, seat, from, until});
+    edit->later_rides.push_back(wants);
     SettleRides(edit);
   }
   doc->EndGesture();
