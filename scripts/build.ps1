@@ -474,7 +474,8 @@ if ($NoTests) { Write-Times; Write-Host 'Build finished (tests not run).' -Foreg
 $jobs = New-Object Collections.Generic.List[object]
 $notRun = @()
 # A test that takes longer than this hangs: it is stopped and named, so that the build ends.
-$testLimitMinutes = 15
+# On a computer with few cores the longest ones take more than a quarter of an hour side by side.
+$testLimitMinutes = 30
 if ($wantTests) {
   $exeCopy = Get-ChildItem -Path (Join-Path $root 're') -Filter 'game_scarlett_*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   foreach ($exe in $testExes) {
