@@ -14,4 +14,8 @@ inline constexpr float kFollowMetres = 2.0f;    // ... and so much more takes an
 // Gives the place each has from now on, or -1.
 std::vector<int> PlacesOfTheNearest(const std::vector<float>& distance, const std::vector<int>& has, int places);
 
+// How far somebody is for that. One of the street is not followed while they sit in a vehicle (the game poses them there);
+// one who goes with the person (core/recorded_scene.h OtherTrack::with) is always the nearest, on a seat too.
+inline float DistanceToFollow(bool seated, bool with, float distance) { return with ? 0.0f : seated ? -1.0f : distance; }
+
 }  // namespace gta6d

@@ -2,10 +2,10 @@
 
 // The people and the traffic around the person while they recorded (record mode). On the recording's limits: the
 // traffic and the people of a recording were not in it. The
-// recorder follows the vehicles with a driver and the people on foot near the person (plugin/record.h);
-// when the recording becomes the film, those kept here become the film's own, each in the scene only while
-// its take plays (Item::passing): a vehicle with its drive and an actor of its driver's model at the
-// wheel, and a person an actor with its walk. So the film plays the street as it was, as the Rockstar
+// recorder follows the vehicles with somebody in them and the people near the person, on foot or on a seat
+// (plugin/record.h); when the recording becomes the film, those kept here become the film's own, each in the scene only
+// while its take plays (Item::passing): a vehicle with its drive, and a person an actor with its walks and its rides
+// (WayOf). So the film plays the street as it was, as the Rockstar
 // Editor's replays do, while the city's own traffic is held back (World > Game people).
 
 #include <string>
@@ -19,10 +19,13 @@ namespace gta6d {
 
 // One tick of one of them: as Recording::car has a vehicle (the ground under its origin, its heading,
 // pitch and roll) or Recording::body a person (the feet and the heading), the seconds counted from the
-// recording's start. `seated`: a person in a vehicle at the time.
+// recording's start. `seated`: a person in a vehicle at the time: in which (OtherTrack::key of a vehicle,
+// Recording::car_key or RecordedCar::key; -1 not known) and on which of its seats (core/ride.h; -1 not known).
 struct OtherSample {
   BodySample body;
   bool seated = false;
+  int car = -1;
+  int seat = -1;
 };
 
 struct OtherTrack {
@@ -30,14 +33,22 @@ struct OtherTrack {
   std::string kit;        // a vehicle's kind (its path, core/vehicle_kinds.h); a person's model
   std::string name;       // the item's name: a vehicle's title, an actor's name
   std::string detail;     // its line: a vehicle's version, a person's model as shown
-  // A vehicle's: the one at its wheel, an actor of the film from then on. An empty kit: none known.
+  // Goes with the person: one of the two leads (core/leads.h), somebody in a vehicle with the person, or a vehicle that
+  // somebody the person played was in. Always kept, a person from the start to the end.
+  bool with = false;
+  // A vehicle's: it stood where it was first seen all the time before (somebody got into a parked one).
+  bool stood = false;
+  // A vehicle's: the one at its wheel all along, when none of the people was seen there. An empty kit: none known.
   std::string driver_kit;
   std::string driver_name;
   std::string driver_detail;
   std::vector<VehiclePart> parts;     // a vehicle's look as it was seen (core/vehicle_parts.h); none: unknown
   std::vector<OtherSample> samples;   // in the order of their seconds
-  // Who it is to the recording's gun (core/gunplay.h GunSample::target); -1: none.
+  // Which it is to a recording's gun (core/gunplay.h GunSample::target) and to its people's seats (OtherSample::car);
+  // -1: none.
   int key = -1;
+  // A person's that the person played for a while: what they did with a weapon then (core/gunplay.h).
+  std::vector<GunSample> gun;
   // A person's: the seconds it was first seen dead or dying; below 0: it lived. Its walk ends there, and the
   // film has it die at that moment (Item::dies_at).
   double died = -1;
@@ -53,28 +64,64 @@ inline constexpr double kOtherMostGap = 0.75;         // seconds between two sam
 inline constexpr float kPersonFastest = 10.0f;        // m/s: faster is the game putting it elsewhere
 inline constexpr float kVehicleFastest = 70.0f;
 inline constexpr int kMostKeptVehicles = 8;
-inline constexpr int kMostKeptPeople = 10;
+inline constexpr int kMostKeptPeople = 10;            // on foot all along
+inline constexpr int kMostKeptRiders = 16;            // who are in a vehicle at some time
+// Two moments of a recording this close are the same tick, seconds.
+inline constexpr double kSameTick = 0.002;
+// How long somebody must have been on foot between two ticks on the same seat for it to be two rides, seconds:
+// a tick the game did not say which vehicle they were in, or a stall of the game's, is no getting out.
+inline constexpr double kOutOfItAtLeast = 1.0;
 
 // The part of a track the film can play: for a person only the ticks on foot; then the longest piece
 // with no gap and no jump. Empty when no piece is kOtherLeastSeconds long.
 std::vector<BodySample> PlayablePart(const OtherTrack& track);
 
-// The tracks the film keeps, each with only its playable part (a person who died, up to its death): at most
-// kMostKeptVehicles vehicles and kMostKeptPeople people, those the person aimed at or shot (`gun`) and those who
-// died first, then those that came nearest the way the person went (`path`: where they were, on foot and in
-// their vehicle).
+// A person's way through a recording: on foot, on a seat of a vehicle, on foot again. One after the other, each up to the
+// next.
+struct PersonPart {
+  int car = -1;                      // the vehicle's key; below 0: on foot
+  int seat = 0;
+  std::vector<BodySample> samples;   // its ticks
+  double from() const { return samples.front().seconds; }
+};
+struct PersonWay {
+  std::vector<PersonPart> parts;
+  bool lost = false;   // for a while in a vehicle the film has not: it stands where it got in meanwhile
+  double seconds() const { return parts.empty() ? 0.0 : parts.back().samples.back().seconds - parts.front().from(); }
+};
+// `cars`: the vehicles the film has. One of the street is there for the longest stretch without a gap, a jump or a ride in
+// a vehicle the film has not; none when that is shorter than kOtherLeastSeconds. One who goes with the person
+// (OtherTrack::with) is there for all of it: over a gap they walk on when they could have (WalkedOver), else they are
+// put where they are seen again.
+PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars);
+// The samples with somebody (or a `vehicle`) who was not seen for a while standing where they were until they are seen
+// again, when that is too far off to have walked there. One who was gone for longer than kLongGone walked no faster than
+// kWalksOnAt; a vehicle gone that long is always put there.
+inline constexpr double kLongGone = 3.0;           // seconds
+inline constexpr float kWalksOnAt = 2.5f;          // m/s
+inline constexpr float kHasNotMoved = 0.5f;        // metres
+inline constexpr double kPutThereWithin = 0.02;    // seconds: under two frames of a film of 60 a second
+std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool vehicle = false);
+
+// The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
+// death): those who go with the person and the vehicles they are in; at most kMostKeptVehicles vehicles; the people in
+// those, in all at most kMostKeptRiders; and of the people on foot at most kMostKeptPeople. Those the person aimed at or
+// shot (`gun`) and those who died first, then those that came nearest the way the person went (`path`: where they were, on
+// foot and in their vehicle). `own_cars`: the keys of the vehicles the person was in, which the film has anyway.
 struct KeptOther {
   const OtherTrack* track = nullptr;
-  std::vector<BodySample> part;
+  std::vector<BodySample> part;   // a vehicle's
+  PersonWay way;                  // a person's
+  bool with = false;              // goes with the person (OtherTrack::with), or a vehicle one of those is in
   float nearest = 0;   // metres from the person's way at the closest
 };
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
-                                  const std::vector<GunSample>& gun = {});
+                                  const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {});
 
 // Whether `item` is in the scene at `frame` of `shot`: always, but one Item::passing only while one of its
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's
-// start to the film's end (it lies where it fell); and an actor riding a vehicle, from the frame it rides it
-// on, while that vehicle is.
+// start to the film's end (it lies where it fell); an actor riding a vehicle, from the frame it rides it
+// on, while that vehicle is; and one who walks and rides, all the while between the two.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
 }  // namespace gta6d

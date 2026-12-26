@@ -1,0 +1,48 @@
+#include "core/played_people.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace gta6d {
+
+int PlayedAt(const std::vector<PlayedSpell>& spells, double seconds) {
+  int who = spells.empty() ? 0 : spells.front().who;
+  for (const PlayedSpell& spell : spells) {
+    if (spell.from > seconds) break;
+    who = spell.who;
+  }
+  return who;
+}
+
+std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const std::vector<RecordedSeat>& rode) {
+  std::vector<OtherSample> out;
+  out.reserve(body.size());
+  size_t next = 0;
+  for (const BodySample& sample : body) {
+    OtherSample one;
+    one.body = sample;
+    while (next < rode.size() && rode[next].seconds < sample.seconds - kSameTick) ++next;
+    if (next < rode.size() && std::fabs(rode[next].seconds - sample.seconds) <= kSameTick) {
+      one.seated = true;
+      one.car = rode[next].car;
+      one.seat = rode[next].seat;
+    }
+    out.push_back(one);
+  }
+  return out;
+}
+
+std::vector<OtherSample> JoinedWay(const std::vector<OtherSample>& played, const std::vector<OtherSample>& followed) {
+  std::vector<OtherSample> out;
+  out.reserve(played.size() + followed.size());
+  size_t at = 0;
+  for (const OtherSample& sample : played) {
+    while (at < followed.size() && followed[at].body.seconds < sample.body.seconds - kSameTick) out.push_back(followed[at++]);
+    while (at < followed.size() && followed[at].body.seconds <= sample.body.seconds + kSameTick) ++at;
+    out.push_back(sample);
+  }
+  out.insert(out.end(), followed.begin() + static_cast<std::ptrdiff_t>(at), followed.end());
+  return out;
+}
+
+}  // namespace gta6d
