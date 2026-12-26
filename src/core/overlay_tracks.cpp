@@ -14,7 +14,7 @@ namespace {
 constexpr size_t kLongestTitle = 32;   // bytes of a title in a file's name
 
 // The places of values in the shader's order (core/overlay_kinds.cpp).
-constexpr int kDustFlicker = 6, kWavesFollow = 7, kPaperTorn = 4, kPaperCopy = 5, kScopeGlass = 6, kScopeZoom = 7;
+constexpr int kDustFlicker = 6, kWavesFollow = 7, kPaperTorn = 4, kPaperCopy = 5, kScopeAround = 4, kScopeGlass = 6, kScopeZoom = 7;
 
 // A title as it is in a file's name: no dot, so that an end like .mp4 is never a part of it.
 std::string InAName(const std::string& title) {
@@ -73,6 +73,7 @@ OverlayGround GroundOf(const OverlayLook& look, std::string* says) {
       return look.value[kPaperTorn] > 0 || look.blend == OverlayBlend::Multiply ? OverlayGround::Cut : plain;
     case OverlayKind::Scope:
       if (look.value[kScopeGlass] > 0 || look.value[kScopeZoom] > 1) *says = "the bend and the magnifying of its glass";
+      if (look.value[kScopeAround] > 0) *says += says->empty() ? "the blur beside it" : ", and the blur beside it";
       return OverlayGround::Cut;
   }
   return OverlayGround::None;

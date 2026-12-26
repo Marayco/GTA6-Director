@@ -51,6 +51,19 @@ void WhichGiveALayer() {
   for (const OverlayKind kind : {OverlayKind::Dust, OverlayKind::Tape, OverlayKind::Scope}) {
     CHECK(ground(kind, OverlayInfo(kind).blend) == OverlayGround::Cut);
   }
+  // A scope's says what it does to the picture itself: in its glass, and beside it where the scene is seen there.
+  const auto scope = [&](float glass, float zoom, float around) {
+    OverlayLook look = StartOverlayLook(OverlayKind::Scope);
+    look.value[ValueAt(OverlayKind::Scope, "glass")] = glass;
+    look.value[ValueAt(OverlayKind::Scope, "zoom")] = zoom;
+    look.value[ValueAt(OverlayKind::Scope, "around")] = around;
+    CHECK(GroundOf(look, &says) == OverlayGround::Cut);
+    return says;
+  };
+  CHECK(scope(40, 1.5f, 70) == "the bend and the magnifying of its glass, and the blur beside it");
+  CHECK(scope(0, 1, 70) == "the blur beside it");
+  CHECK(scope(40, 1, 0) == "the bend and the magnifying of its glass");
+  CHECK(scope(0, 1, 0) == "");
   // Those that move the picture have none, and say why.
   CHECK(ground(OverlayKind::Glitch, OverlayBlend::Cover) == OverlayGround::None && !says.empty());
   CHECK(ground(OverlayKind::Glitch, OverlayBlend::Screen) == OverlayGround::None && !says.empty());
