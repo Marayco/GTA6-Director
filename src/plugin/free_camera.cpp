@@ -440,6 +440,10 @@ bool StopRecording(std::string* error) {
     }
     log::Line("wheels: %zu of %zu samples, peak %.2f rad/s", valid, played.car.size(), peak);
   }
+  for (size_t i = 0; i < played.spells.size() && played.characters.size() > 1; ++i) {
+    log::Line("  the person played 0x%016llX from %.1f s on",
+              static_cast<unsigned long long>(played.characters[static_cast<size_t>(played.spells[i].who)].model), played.spells[i].from - played.began);
+  }
   for (const record::Other& other : played.others) {
     if (other.samples.empty()) continue;
     double metres = 0;
@@ -449,7 +453,8 @@ bool StopRecording(std::string* error) {
       metres += std::hypot(b[0] - a[0], b[2] - a[2]);
     }
     log::Line("  %s 0x%016llX%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
-              static_cast<unsigned long long>(other.model), other.vehicle ? " with a driver" : "", other.samples.size(),
+              static_cast<unsigned long long>(other.model), other.vehicle ? (other.driver ? " with a driver" : other.stood ? " somebody got into" : "") : other.with ? " who goes with the person" : "",
+              other.samples.size(),
               other.samples.front().seconds - played.began, other.samples.back().seconds - played.began, metres);
   }
   if (!take && entered) {

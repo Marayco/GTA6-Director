@@ -101,8 +101,8 @@ struct Recorded {
   // The items made of Recording::others, each with its track's key (OtherTrack::key).
   std::vector<std::pair<int, int>> by_key;
   int Of(int key) const {   // 0: none
-    for (const auto& [its, item] : by_key) {
-      if (its == key) return item;
+    for (const auto& [its, made] : by_key) {
+      if (its == key) return made;
     }
     return 0;
   }

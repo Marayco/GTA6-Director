@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/played_people.h"
 #include "core/walk_plan.h"
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
@@ -29,17 +30,21 @@ struct CarSample {
   float place[3] = {};
   float turn[3] = {};
   float lift = 0;   // how far its origin was over the ground when the recorder first measured this car; 0 unknown
+  int seat = -1;    // the character's (core/ride.h: 0 the driver's); -1 on the way in or out, or not known
 };
 
-// One of the others around the person (core/recorded_scene.h): a vehicle someone drove or a person on foot,
-// found in the game's own lists of what is around the person's character (game::Nearby) and read by its
-// handle with each tick for as long as the game has it.
+// One of the others around the person (core/recorded_scene.h): a vehicle someone drove or got into, or a person,
+// found in the game's own lists of what is around the person's character (game::Nearby) and on the seats of the
+// vehicles followed, and read by its handle with each tick for as long as the game has it.
 struct OtherSample {
   double seconds = 0;
   float place[3] = {};   // a vehicle's origin; a person's feet
   float turn[3] = {};    // a vehicle's turn (nose up, leaning, heading); a person's heading in turn[2]
-  bool seated = false;   // a person: in a vehicle at this tick (not walking)
+  bool seated = false;   // a person: in a vehicle at this tick (not walking), or getting in or out: which, and on which
+  natives::Entity car;   // seat (core/ride.h; -1 not on one yet, or not known)
+  int seat = -1;
   bool jumping = false;  // a person: in a jump (IS_PED_JUMPING)
+  bool climbing = false; // one who goes with the person: climbing or vaulting
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
 };
 struct Other {
@@ -48,6 +53,11 @@ struct Other {
   uint64_t model = 0;
   uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
   natives::Entity driver_entity;
+  // A person who goes with the person's character: the game's other lead (core/leads.h), who was played before, or
+  // somebody in a vehicle with the character. Followed however many there are.
+  bool with = false;
+  bool walked = false;   // a person: seen on foot
+  bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
   float feet_below = 0;  // a person's: how far their middle is above their feet
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
@@ -55,7 +65,7 @@ struct Other {
 };
 // How many others a recording follows at most, and how near the person's character one must be when it is
 // first seen (metres).
-inline constexpr size_t kMostOthers = 40;
+inline constexpr size_t kMostOthers = 60;
 inline constexpr float kOthersWithin = 60.0f;
 
 // The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
@@ -71,11 +81,21 @@ struct GunTick {
   float at[3] = {};
 };
 
+// One of those the person played: the game has two leads and lets the person change between them at any time.
+struct Character {
+  natives::Entity ped;
+  uint64_t model = 0;
+};
+
 // What was recorded.
 struct Played {
   double seconds = 0;              // from Begin to End, by the clock
   double began = 0;                // the clock at Begin: a sample's seconds less this is how far in it is
   uint64_t person_model = 0;       // the person's character's model, read on the script thread; 0 unread
+  // Whom the person played, in the order they first did, and from which second of the clock on which of them
+  // (core/played_people.h): `body`, `car` and `gun` are of the one played at the time.
+  std::vector<Character> characters;
+  std::vector<PlayedSpell> spells;
   std::vector<BodySample> body;   // the character with each tick: its feet, the way it faced
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
   bool has_view = false;

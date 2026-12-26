@@ -85,7 +85,9 @@ struct At {
 struct Person {
   natives::Entity ped;
   bool own = false;
+  bool close = false;     // sampled as often as the person's own
   // The script thread's.
+  bool played = false;    // the person's character now
   int place = -1;
   std::shared_ptr<const body_rig::Rig> rig;
   uint32_t serial = 0;
@@ -274,9 +276,9 @@ void Sample(Person* person, bool limp) {
     raw = nullptr;
     ++person->without;
   }
-  const bool off_the_skeleton = limp || (person->own && person->without > kOwnWithout);
+  const bool off_the_skeleton = limp || (person->played && person->without > kOwnWithout);
   if (off_the_skeleton) at = &person->ticks.back();
-  if (!at || at->seconds < 0 || (person->last >= 0 && at->seconds - person->last < (person->own ? kOwnApart : kOthersApart))) return;
+  if (!at || at->seconds < 0 || (person->last >= 0 && at->seconds - person->last < (person->played || person->close ? kOwnApart : kOthersApart))) return;
   std::unique_ptr<Job> job = NewJob();
   if (!job) {
     ++g_dropped;
@@ -393,7 +395,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     const Person* person = find(seen);
     others.push_back(&seen);
-    distance.push_back(seen.seated ? -1.0f : seen.distance);
+    distance.push_back(DistanceToFollow(seen.seated, seen.with, seen.distance));
     has.push_back(person && person->place > 0 ? person->place - 1 : -1);
   }
   const std::vector<int> places = PlacesOfTheNearest(distance, has, static_cast<int>(kMostOthers));
@@ -411,6 +413,8 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     person->unseen = 0;
     person->feet_below = seen.feet_below;
+    person->played = seen.own;
+    person->close = person->close || seen.close;
     if (person->place != place) {
       Leave(person);
       person->place = place;
@@ -475,17 +479,13 @@ Captured End() {
   }
   out.zero = g_zero;
   auto file = std::make_shared<BodyFile>();
-  size_t samples = 0, own = 0;
+  size_t samples = 0;
   for (const auto& person : g_people) {
     person->writer->Finish();
     if (person->track.seen.empty() || file->tracks.size() >= kBodyMostTracks) continue;
     person->track.feet_below = person->feet_below;
     out.of.push_back({person->ped, static_cast<int>(file->tracks.size())});
-    // The longer one, had the person become another character meanwhile.
-    if (person->own && person->writer->samples() > own) {
-      own = person->writer->samples();
-      out.own = out.of.back().track;
-    }
+    if (person->own && out.own < 0) out.own = out.of.back().track;
     file->tracks.push_back(std::move(person->track));
     samples += person->writer->samples();
   }

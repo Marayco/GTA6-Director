@@ -23,6 +23,8 @@ inline constexpr size_t kMostOthers = 12;   // beside the person's character, at
 struct Seen {
   natives::Entity ped;
   bool own = false;            // the person's character
+  bool with = false;           // goes with them (core/recorded_scene.h OtherTrack::with): never without a place
+  bool close = false;          // sampled as often as that one: the other lead
   float place[3] = {};         // its middle
   float heading = 0;           // radians
   bool seated = false;         // in a vehicle: it has no place of its own
@@ -40,7 +42,7 @@ struct Captured {
     int track = 0;
   };
   std::vector<Of> of;
-  int own = -1;                           // the track of the person's character; -1: none
+  int own = -1;                           // the track of the person's character, the first they played; -1: none
   double until = -1;                      // from here on, on the tracks' clock, there was no more room; below 0: never
   std::string why;                        // why there is none
   int TrackOf(const natives::Entity& ped) const;   // -1 for none
