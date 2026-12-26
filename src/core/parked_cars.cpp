@@ -59,7 +59,9 @@ void ParkedCars::BeginSweep() {
 
 ParkedStays ParkedCars::Ask(const ParkedCar& car) {
   const bool streets = car.population >= kStreetFirst && car.population <= kStreetLast;
-  if (car.model == 0 || !(streets || (car.in_the_way && car.population != kMission))) return ParkedStays::kNotTheStreets;
+  // An aircraft or boat of the place is counted in other ways too; a car that is not the street's is the character's or a script's.
+  const bool the_places = car.in_the_way && car.belongs && car.population != kMission;
+  if (car.model == 0 || !(streets || the_places)) return ParkedStays::kNotTheStreets;
   if (car.someone) return ParkedStays::kOccupied;
   if (car.belongs && !car.in_the_way) return ParkedStays::kBelongs;
   if (car.sat_in) return ParkedStays::kSatIn;

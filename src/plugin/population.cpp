@@ -169,17 +169,17 @@ void Sweep(double now) {
     // Nothing of the city's stands in one of the film's vehicles. A car of the traffic that runs into one is traffic.
     bool touches = false;
     const uint64_t met = !driver.valid() || belongs ? vehicles::Meets(car, model, at, heading, &touches) : 0;
+    ParkedCar one;
+    one.model = model;
+    for (int i = 0; i < 3; ++i) one.place[i] = at[i];
+    one.population = kind;
+    one.belongs = belongs;
+    one.in_the_way = met != 0;
+    one.sat_in = sat_in;
+    one.under = std::min(me[1], eye[1]) - at[1];
     if (!driver.valid()) {
       if (!parked && met == 0) continue;
-      ParkedCar one;
-      one.model = model;
-      for (int i = 0; i < 3; ++i) one.place[i] = at[i];
-      one.population = kind;
       for (int seat = 0; seat < 3; ++seat) one.someone = one.someone || game::InSeat(car, seat).valid();
-      one.belongs = belongs;
-      one.in_the_way = met != 0;
-      one.sat_in = sat_in;
-      one.under = std::min(me[1], eye[1]) - at[1];
       const ParkedStays stays = g_parked_cars.Ask(one);
       if (met != 0) SayInTheWay(car, model, kind, met, touches, stays == ParkedStays::kGoes);
       if (stays != ParkedStays::kGoes) continue;
@@ -199,6 +199,11 @@ void Sweep(double now) {
       riders.push_back(rider);
     }
     if (carries_ours) continue;
+    // In a city that is not held back it is remembered as a parked one is: one the airfield puts there again stays.
+    if (!held && g_parked_cars.Ask(one) != ParkedStays::kGoes) {
+      SayInTheWay(car, model, kind, met, touches, false);
+      continue;
+    }
     for (Entity rider : riders) {
       game::DeletePed(&rider);
       ++people_gone;

@@ -68,8 +68,19 @@ void WhatStandsInTheFilmsVehicleGoes() {
     plane.in_the_way = true;
     CHECK(cars.Ask(plane) == ParkedStays::kGoes);
   }
+  // The character's own car, or one a script made, is nobody's to take, even there; one parked in the street goes.
+  for (const uint32_t kind : {0u, 1u, 3u, 8u, 9u}) {
+    ParkedCar own = StreetCar(kBanshee, x += 50);
+    own.population = kind;
+    own.in_the_way = true;
+    CHECK(cars.Ask(own) == ParkedStays::kNotTheStreets);
+  }
+  ParkedCar parked = StreetCar(kBanshee, x += 50);
+  parked.in_the_way = true;
+  CHECK(cars.Ask(parked) == ParkedStays::kGoes);
   ParkedCar other = StreetCar(kComo, x += 50);
   other.in_the_way = true;
+  other.belongs = true;
   other.population = 7;   // a mission's
   CHECK(cars.Ask(other) == ParkedStays::kNotTheStreets);
   other = StreetCar(0, x);

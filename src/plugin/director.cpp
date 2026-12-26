@@ -4753,7 +4753,8 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
     to_clear_from = 0;   // the time that runs anyway does it
     ++g_places_came;
   }
-  const population::State city = population::Get();
+  g_place_comes = to_clear_from && !counted;
+  if (!stands && there) to_clear_from = 0;   // the time that runs anyway does it
   if (!stands || !may || g_view_owes) return;
   g_place_owes = to_clear_from && !there && !busy;
   const bool city_asked = g_city_asked.exchange(false);
@@ -4761,7 +4762,7 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
     to_clear_from = 0;
     ++g_places_came;
     RunTheWorldFor(ViewSettle::kSeconds, "the place is there (the picture's exposure follows it, and the city's cars around are cleared away)");
-  } else if (city_asked && (city.held || city.parked_cleared)) {
+  } else if (city_asked) {
     to_clear_from = 0;
     RunTheWorldFor(kCityListed, "the city's cars around are found, to be cleared away");
   }
@@ -10071,7 +10072,8 @@ void WaitForTheCityToGo() {
   {
     FilmLock lock(g_mutex);
     const population::State city = population::Get();
-    if (!(city.held || city.parked_cleared) || StoodByHand()) return;
+    // Nothing of the city's may stand in the film's vehicles either (vehicles::Meets).
+    if (!(city.held || city.parked_cleared || !vehicles::List().empty()) || StoodByHand()) return;
   }
   for (int i = 0; i < kRounds && !ExportStopped(); ++i) {
     const auto gone = [] {

@@ -79,6 +79,8 @@ constexpr int kLetFallTimes = 2;         // near the camera, before one that han
 // mark exactly, upright, whatever is there.
 constexpr float kSlid = 0.3f;
 constexpr float kMeetsWithin = 60.0f;   // metres from its mark: what is farther off stands in none (Meets)
+constexpr float kStillAtItsStart = 1.0f;   // ... that one with a drive may be from it and still count as standing there
+constexpr float kSameGround = 1.5f;     // metres in height between two that stand on one ground
 constexpr float kLeaning = 0.35f;     // radians
 constexpr float kRestGuess = 0.6f;    // an origin's height over the ground when nothing says it
 constexpr float kAfloatLeast = 0.02f; // the least a boat's origin is held over the water's still surface
@@ -1398,8 +1400,11 @@ uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
-    if (!vehicle.there || vehicle.wrecked || kept.ghost || kept.leave || kept.sunk_at >= 0) continue;
-    if (kept.driven && (!kept.has_going || kept.going.moving)) continue;   // the person's to drive, or on its way
+    // Only where it stands to stay: one the person drags along a street is through every car parked there.
+    if (!vehicle.there || !vehicle.settled || vehicle.wrecked || kept.ghost || kept.leave || kept.sunk_at >= 0) continue;
+    // The person's to drive, on its way, or stopped somewhere on it: what it has run into there belongs to the film.
+    if (kept.driven && (!kept.has_going || kept.going.moving ||
+                        std::hypot(kept.going.place[0] - vehicle.mark[0], kept.going.place[2] - vehicle.mark[2]) > kStillAtItsStart)) continue;
     if (std::hypot(place[0] - vehicle.mark[0], place[2] - vehicle.mark[2]) > kMeetsWithin) continue;
     *touches = Call(kIsEntityTouchingEntity, Args().E(vehicle.entity).E(entity)).Bool();
     bool meets = *touches;
@@ -1407,7 +1412,9 @@ uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[
     float length = 0, width = 0, floor = 0;
     if (!meets && kept.pushed_off && Dimensions(model, &length, &width, &floor)) {
       const float ground[3] = {place[0], place[1] - floor, place[2]};
-      meets = VehiclesOverlap(vehicle.mark, vehicle.heading, {vehicle.length, vehicle.width}, ground, heading, {length, width}, 0.0f);
+      // On the same ground: not on the floor above in a car park.
+      meets = std::fabs(ground[1] - vehicle.mark[1]) < kSameGround &&
+              VehiclesOverlap(vehicle.mark, vehicle.heading, {vehicle.length, vehicle.width}, ground, heading, {length, width}, 0.0f);
     }
     if (meets) return vehicle.id;
   }
