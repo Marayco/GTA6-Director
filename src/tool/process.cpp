@@ -25,6 +25,8 @@ BOOL CALLBACK EnumProc(HWND hwnd, LPARAM param) {
   DWORD owner_pid = 0;
   GetWindowThreadProcessId(hwnd, &owner_pid);
   if (owner_pid != search->pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER)) return TRUE;
+  // The black window behind a picture that does not fill the screen is larger than the game's own.
+  if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
   RECT rect{};
   if (!GetClientRect(hwnd, &rect)) return TRUE;
   const long area = (rect.right - rect.left) * (rect.bottom - rect.top);
