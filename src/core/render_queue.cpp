@@ -132,11 +132,18 @@ ExportSource SourceOf(const Film& film, int shot, int camera) {
   source.film_length = one.length;
   if (const Item* used = ViewCamera(one, camera)) {
     source.portrait = used->phone_portrait;
+    source.viewfinder = used->phone_overlay;
     source.camera_keys = used->keys;
     if (int first = 0, last = 0; IsPlayerView(*used) && CameraSpan(*used, &first, &last)) source.camera_keys = {first, last};
     std::sort(source.camera_keys.begin(), source.camera_keys.end());
   }
   return source;
+}
+
+void LeaveOutWhatItHasNot(const Film& film, int shot, int camera, ExportSettings* settings) {
+  if (shot < 0 || shot >= static_cast<int>(film.shots.size())) return;
+  if (film.shots[static_cast<size_t>(shot)].overlays.empty()) settings->layers.overlays = false;
+  if (SourceOf(film, shot, camera).viewfinder) settings->lens = 0;
 }
 
 const RenderJob* RenderQueue::Find(int id) const {

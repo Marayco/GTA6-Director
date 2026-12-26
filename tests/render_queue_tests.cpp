@@ -201,6 +201,27 @@ void TheStretchIsTheScenesOwn() {
   CHECK(PlanExport(settings, source).frames == 151);
 }
 
+// Several films are added with one choice: each keeps of it what it can have.
+void WhatASceneCannotHaveIsLeftOut() {
+  Film film = TwoCameras();
+  ExportSettings chosen;
+  chosen.separate = true;
+  chosen.lens = 64;
+  CHECK(chosen.layers.overlays);
+  ExportSettings own = chosen;
+  LeaveOutWhatItHasNot(film, 0, 5, &own);
+  CHECK(own.lens == 64 && !own.layers.overlays && own.layers.depth && !SourceOf(film, 0, 5).viewfinder);
+  // Behind a phone's viewfinder there is no real lens, and so there are the layers.
+  for (Item& item : film.shots[0].items) item.phone_overlay = item.kind == ItemKind::Camera;
+  AddOverlay(&film.shots[0], NewOverlay(film.shots[0], film.fps, StartOverlayLook(OverlayKind::LightLeak), 0, 0));
+  own = chosen;
+  LeaveOutWhatItHasNot(film, 0, 5, &own);
+  CHECK(SourceOf(film, 0, 5).viewfinder && own.lens == 0 && own.layers == chosen.layers && Separate(own));
+  own = chosen;
+  LeaveOutWhatItHasNot(film, 3, 0, &own);
+  CHECK(own == chosen);
+}
+
 void TheLaterOfTheFileAndTheQueuedOneCounts() {
   const RenderJob job = Scene("Scene 1");
   CHECK(!SavedSince(job, 0) && !SavedSince(job, 1000) && SavedSince(job, 1001));
@@ -480,6 +501,7 @@ int main() {
   TheQueueComesBackFromItsFile();
   TheVideoHasTheScenesName();
   TheStretchIsTheScenesOwn();
+  WhatASceneCannotHaveIsLeftOut();
   TheLaterOfTheFileAndTheQueuedOneCounts();
   AVideoMadeAgainKeepsTheOneBefore();
   AVideoHeldForAMomentIsWaitedFor();

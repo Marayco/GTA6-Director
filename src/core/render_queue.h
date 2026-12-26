@@ -66,6 +66,9 @@ std::string RenderNameOf(const Film& film, int shot, int camera, std::string_vie
 void TakeCaptureRange(const Shot& shot, ExportSettings* settings);
 // What an export of the shot through this camera is, for a plan before the film is open (without the picture's size).
 ExportSource SourceOf(const Film& film, int shot, int camera);
+// What was chosen and this one cannot have: layers of overlays where there are none, and the real lens behind a phone's
+// viewfinder, which is in every frame.
+void LeaveOutWhatItHasNot(const Film& film, int shot, int camera, ExportSettings* settings);
 
 class RenderQueue {
  public:

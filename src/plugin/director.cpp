@@ -13436,7 +13436,7 @@ int AddToQueue(const Film& film, const std::string& source, uint64_t document, i
     *error = "Windows did not say where Documents is";
     return 0;
   }
-  if (film.shots[static_cast<size_t>(shot)].overlays.empty()) settings.layers.overlays = false;   // the queue says which layers there will be
+  LeaveOutWhatItHasNot(film, shot, camera, &settings);   // the queue says how it will be made
   const ExportPlan plan = PlanExport(settings, SourceOf(film, shot, camera));
   if (!plan.ok) {
     *error = plan.problem;

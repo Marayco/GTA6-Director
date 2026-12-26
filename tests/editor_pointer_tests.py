@@ -4816,6 +4816,8 @@ def test_the_queues_list_of_scenes() -> None:
     both = f"{click(spot(listed, 'queue:pick:Military/Dawn patrol'))}; {click(spot(listed, 'queue:pick:Miami street/Night watch'))}; wait"
     picked = lab(f"{add}; {both}", state="scenes-5-queue", size=SCENES)
     check("those picked are added", lab(f"{add}; {both}; {click(spot(picked, 'queue:add'))}; wait", state="scenes-5-queue", size=SCENES).get("queued") == 2)
+    lens = lab(f"{add}; {both}; {click(spot(picked, 'queue:add'))}; wait", state="scenes-5-phone-queue", size=SCENES)
+    check("the open film's camera does not take the real lens from them", lens.get("queued") == 2 and lens.get("queued_lens") == 64)
 
 
 def test_many_scenes_and_a_small_window() -> None:

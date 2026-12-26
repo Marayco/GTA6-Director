@@ -35,7 +35,8 @@
 // clean, collapsed, empty, toast, settings, settings-editor (Settings on its Editor page),
 // save-as (the Save as dialog), scenes-5 (the list of saved scenes with five of them; any number goes: they are files in a
 // home folder of the lab's own, see sample_scenes.h, or in the one GTA6D_HOME names), scenes-5-save (Save as over them),
-// scenes-5-queue (the render queue's list of them), scenes-5-late (what is done with the files takes three frames), recording (record mode: the picture and the take's timer), makes
+// scenes-5-queue (the render queue's list of them), scenes-5-phone-queue (the open film's camera with a phone's viewfinder, and the
+// real lens chosen for videos), scenes-5-late (what is done with the files takes three frames), recording (record mode: the picture and the take's timer), makes
 // (the stand-in makes soldiers, as the game does), makes-busy (and is busy with soldiers of its
 // own for its first frames), catalog (Select your actor, open), catalog-cast
 // (with actors in the film and a kind that cannot be made), catalog-preview (the one chosen shown
@@ -3814,6 +3815,16 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     const auto ends = [&state](std::string_view end) { return state.size() > end.size() && state.compare(state.size() - end.size(), end.size(), end) == 0; };
     host->late_ = ends("-late") ? 3 : 0;
     host->video_.can = true;
+    if (ends("-phone-queue")) {
+      host->video_.finer = true;
+      Settings settings = host->GetSettings();
+      settings.video.lens = 64;
+      std::string ignored;
+      host->SetSettings(settings, &ignored);
+      Shot* shot = doc->EditShot("Phone overlay", "lab-phone");
+      for (Item& item : shot->items) item.phone_overlay = item.kind == ItemKind::Camera;
+      doc->EndGesture();
+    }
     doc->MarkSaved();
     editor->RunAction(ends("-save") ? "save-film-as" : ends("-queue") ? "render-queue" : "open-film");
   }
@@ -4582,11 +4593,12 @@ int wmain(int argc, wchar_t** argv) {
               if (w.chosen.count(film.path)) chosen.push_back(shown.back());
             }
             std::printf("\"scenes\":{\"open\":%s,\"project\":\"%s\",\"projects\":%s,\"shown\":%s,\"chosen\":%s,\"search\":\"%s\","
-                        "\"said\":\"%s\",\"asks\":%d},\"film_path\":\"%s\",\"film_title\":\"%s\",\"film_changed\":%s,\"queued\":%d,",
+                        "\"said\":\"%s\",\"asks\":%d},\"film_path\":\"%s\",\"film_title\":\"%s\",\"film_changed\":%s,\"queued\":%d,\"queued_lens\":%d,",
                         flag(editor.films_open()), protocol::Escape(w.shown).c_str(), strings(w.list.projects).c_str(), strings(shown).c_str(),
                         strings(chosen).c_str(), protocol::Escape(w.search).c_str(), protocol::Escape(w.said).c_str(), static_cast<int>(w.ask),
                         protocol::Escape(document.file_path()).c_str(), protocol::Escape(document.film().title).c_str(), flag(document.dirty()),
-                        static_cast<int>(host.queue_.queue.jobs().size()));
+                        static_cast<int>(host.queue_.queue.jobs().size()),
+                        host.queue_.queue.jobs().empty() ? 0 : host.queue_.queue.jobs().back().settings.lens);
           }
           // The cameras' keys as they are, the ready-made move's window and how the camera flies.
           std::string paths;
