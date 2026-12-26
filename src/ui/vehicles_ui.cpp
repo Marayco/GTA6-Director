@@ -1147,7 +1147,7 @@ void DirectorUi::DrawVehiclePage() {
            (now.made ? "it waits at its last clear place." : "it is made once this place is clear.") +
            " Move it or turn it clear.";
   } else if (now.failed && !now.note.empty()) {
-    note = "The game did not make it: " + now.note + ". Refresh asks it again.";
+    note = "The game did not make it: " + now.note + ". Repair asks it again.";
   } else if ((now.made || now.stuck) && !now.note.empty()) {
     // What the keeper has to say of one that stands (plugin/vehicles.cpp): "the game keeps it 18 cm
     // off its place: something there is in its way".
@@ -1164,21 +1164,21 @@ void DirectorUi::DrawVehiclePage() {
     ImGui::Dummy(ImVec2(row_width_, 0));
   }
 
-  // Refresh (a wreck, or one a blast threw over, replaced by a new one). There is no Remove button: the Delete key
+  // Repair (a wreck, or one a blast threw over, replaced by a new one). There is no Remove button: the Delete key
   // and the remove-vehicle action stay.
   const ImVec2 button_at = ImGui::GetCursorScreenPos();
-  if (TextButton("##remake-vehicle", "Refresh", ImVec2(button_at.x, button_at.y + px(10)),
+  if (TextButton("##remake-vehicle", "Repair", ImVec2(button_at.x, button_at.y + px(10)),
                  ImVec2(button_at.x + row_width_, button_at.y + px(40)),
-                 "A new one in its place: for one that was wrecked or knocked over, or that the game did not make")) {
+                 "Puts a new one in its place: for one that is damaged, wrecked or knocked over, or that the game did not make")) {
     if (now.made && !item.hidden) {
       host_->RemakeVehicle(item.id);
-      Notify(item.name + " is refreshed.", 1);
+      Notify(item.name + " is repaired.", 1);
     } else if (now.failed && !item.hidden) {
       // One the game did not finish making (it streams slowly just after it starts): asked for again.
       host_->RemakeVehicle(item.id);
       Notify("The game is asked for " + item.name + " again.", 1);
     } else {
-      Notify(item.name + " is not made just now: nothing to refresh.", 2);
+      Notify(item.name + " is not made just now: nothing to repair.", 2);
     }
   }
   ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(48)));

@@ -1379,6 +1379,22 @@ def test_focus_pin() -> None:
     check("the aperture and tracking fields align", named(pinned, "lens-stop")[0] == named(pinned, "auto-focus")[0])
 
 
+def test_the_aperture_slider() -> None:
+    settled = "wait; wait; wait"
+    start = lab(settled, state="look-dof")
+    x0, y0, x1, y1 = named(start, "lens-stop")
+    y, middle = round((y0 + y1) / 2), round((x0 + x1) / 2)
+    slid = lab(f"{settled}; move {round(x0 + 12)},{y}; down; move {middle},{y}; up; wait; wait", state="look-dof")
+    # Halfway from f/1 to f/22 by stops is f/4.7, and a blur of 1 is f/1.4.
+    check("halfway along the aperture is f/4.7", abs(1.4 / slid["dof_blur"] - 4.69) < 0.06)
+    check("and the shot has it", abs(slid["blur_amount"] - slid["dof_blur"]) < 0.001)
+    wide = lab(f"{settled}; move {middle},{y}; down; move {round(x0 - 30)},{y}; up; wait; wait", state="look-dof")
+    check("its left end is f/1.0", abs(1.4 / wide["dof_blur"] - 1) < 0.01)
+    back = lab(f"{settled}; move {round(x0 + 12)},{y}; down; move {middle},{y}; move {round(x1 - 9)},{y}; up; wait; run undo; wait",
+               state="look-dof")
+    check("one undo takes back the whole slide", abs(back["blur_amount"] - start["blur_amount"]) < 0.001)
+
+
 def test_the_focus_view() -> None:
     # The lens is on and the shot does not say so ("look-dof-city"), as with focus keys alone: the row was missing, the
     # action said the lens was off, and the window was a row short, so its last switch was cut in half (found by
@@ -4907,7 +4923,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_aperture_slider, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

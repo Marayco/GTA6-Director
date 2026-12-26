@@ -109,6 +109,8 @@ uintptr_t OutputWindow();
 // nothing. From any thread.
 // True once the post-process has an aligned depth copy. Otherwise leave the native lens on.
 bool DepthLensReady();
+// Why the scene has no depth, as one sentence.
+std::string WhyNoDepth();
 // The editor's own lens (core/lens.h) as the grade pass does it. `most` 0 turns it off.
 struct EditorLens {
   BokehLens seen;

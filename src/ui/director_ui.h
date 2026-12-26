@@ -589,6 +589,8 @@ class Host {
   virtual bool CanShowFocus() const { return false; }
   virtual bool FocusShown() const { return false; }
   virtual void ShowFocus(bool shown) {}
+  // Why nothing is tinted although it is asked for, or empty.
+  virtual std::string FocusNote() const { return {}; }
   // The game's own interface (map, messages, ammo, subtitles) left out of the picture on the screen. False from
   // CanHideHud: the host has not made out yet how it is drawn, or cannot.
   virtual bool CanHideHud() const { return false; }

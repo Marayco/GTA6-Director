@@ -4552,6 +4552,8 @@ int wmain(int argc, wchar_t** argv) {
           std::printf("\"hour\":%.3f,\"film_hour\":%.3f,\"lut\":\"%s\",", static_cast<double>(host.Get(ui::Knob::WorldHour)),
                       static_cast<double>(document.film().world.hour), protocol::Escape(document.film().look.lut).c_str());
           std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");
+          std::printf("\"dof_blur\":%.4f,\"blur_amount\":%.4f,", static_cast<double>(host.Get(ui::Knob::LookDofBlur)),
+                      static_cast<double>(document.shot().blur_amount));
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
                       "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",

@@ -2332,6 +2332,7 @@ std::atomic<bool> g_still_taking{false};
 std::atomic<bool> g_still_held{false};
 bool StillHolds() { return g_still_taking.load(std::memory_order_acquire) || g_still_held.load(std::memory_order_acquire); }
 std::atomic<bool> g_focus_shown{false};   // the editor's focus view (overlay::EditorLens::shows_focus)
+std::atomic<uint64_t> g_focus_drawn_at{0};   // when it was asked for, or last seen to have a depth to tell it by
 // How many of the game's frames make each picture of the still or the video being written, and which is taken now.
 std::atomic<int> g_samples{1}, g_sample{0};
 std::mutex g_still_mutex;
@@ -3805,7 +3806,18 @@ class GtaHost : public ui::Host {
   bool DepthLensReady() const override { return overlay::DepthLensReady(); }
   bool CanShowFocus() const override { return true; }
   bool FocusShown() const override { return g_focus_shown.load(); }
-  void ShowFocus(bool shown) override { g_focus_shown.store(shown); }
+  void ShowFocus(bool shown) override {
+    g_focus_drawn_at.store(GetTickCount64());
+    g_focus_shown.store(shown);
+  }
+  std::string FocusNote() const override {
+    if (g_lens_told.camera < 0) return "Show focus needs a camera at the playhead.";
+    if (!(g_lens_now.blur > 0.02f)) return "Nothing is out of focus at this aperture.";
+    constexpr uint64_t kAwhile = 1500;   // ms: the first depth comes a few frames after it was asked for
+    if (overlay::DepthLensReady()) g_focus_drawn_at.store(GetTickCount64());
+    else if (GetTickCount64() - g_focus_drawn_at.load() > kAwhile) return overlay::WhyNoDepth();
+    return {};
+  }
   // A still or a video is the game's own frames, read before the editor is drawn into them. The game's interface is
   // left out of them once it was recognised (plugin/interface_layer.h). The game draws at one size only: the dialogs
   // leave that choice out, and the HUD's until then.

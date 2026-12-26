@@ -1369,24 +1369,25 @@ void DirectorUi::DrawLookCurves() {
   if (host_->Has(Knob::LookDofBlur)) {
     float blur = host_->Get(Knob::LookDofBlur);
     const bool animated = SampleLookCurve(shot.dof_blur_keys, doc_->time(), &blur);
+    // Along the slider a stop is always as far as the next one, f/1.0 at the left. The same number as Blur, told as a lens.
     const float aperture = FNumberOfBlur(blur);
-    int current = 0;
-    std::vector<DropdownOption> stops;
-    for (int stop : {10, 14, 20, 28, 40, 56, 80, 110, 160, 220}) {
-      if (std::fabs(aperture - stop * 0.1f) < 0.005f) current = stop;
-      stops.push_back({stop, Format("f/%.1f", stop * 0.1f), stop == 10 ? "Wide" : stop == 220 ? "Narrow" : ""});
-    }
-    if (!current) stops.insert(stops.begin(), {0, aperture == kSharpFNumber ? "Sharp" : Format("f/%.2f", aperture), "Current"});
-    int stop = current;
+    constexpr float kWidest = 1.0f, kSmallest = 22.0f;
+    float stop = std::log2(aperture);
     next();
-    if (DropdownField("lens-stop", "Aperture", stops, current,
-                      "Lower f-numbers give more blur. Uses the same keys as Blur.", &stop) && stop > 0) {
-      const float value = kBlurOfFNumber / (stop * 0.1f);
-      Shot* edit = doc_->EditShot("Set aperture");
+    const bool moved = SliderField("Aperture", &stop, std::log2(kWidest), std::log2(kSmallest),
+                                   aperture == kSharpFNumber ? "Sharp" : Format("f/%.1f", aperture));
+    boxes_["lens-stop"] = field_box_;
+    if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h)) &&
+        !ImGui::IsAnyItemActive())
+      Tooltip("Lower f-numbers give more blur. Uses the same keys as Blur.", {});
+    if (moved) {
+      const float value = kBlurOfFNumber / std::exp2(stop);
+      Shot* edit = doc_->EditShot("Set aperture", "look-key");
       edit->dof_enabled = true;
       edit->dof_bypass = false;
       if (animated) SetLookKey(&edit->dof_blur_keys, doc_->playhead(), value);
       else edit->blur_amount = value;
+      look_sliding_ = true;
       host_->Set(Knob::LookDofBlur, value);
       host_->Set(Knob::LookDof, 1.0f);
     }
@@ -1399,6 +1400,13 @@ void DirectorUi::DrawLookCurves() {
     if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h)))
       Tooltip("What is sharp keeps its colour. Warm is nearer than the focus, cool is farther. Never in a still or a video", {});
     if (changed) host_->ShowFocus(shown);
+    if (const std::string why = shown ? host_->FocusNote() : std::string(); !why.empty()) {
+      next();
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + row_width_);
+      ImGui::TextDisabled("%s", why.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::Dummy(ImVec2(0, px(5)));
+    }
   }
   if (host_->GradesItself()) {
     next();
@@ -2425,7 +2433,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
   const int target = doc_->shot().dof_focus_actor;
   int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
   if (knob == Knob::LookDof && host_->GradesItself()) extra += doc_->shot().bokeh_radius > 0 ? 5 : 1;
-  if (knob == Knob::LookDof && OffersFocusView()) ++extra;
+  if (knob == Knob::LookDof && OffersFocusView()) extra += host_->FocusShown() && !host_->FocusNote().empty() ? 3 : 1;
   const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size() + extra) + px(14);
   ImVec2 anchor = settings_anchor_[k];
   if (anchor.x <= 0 && anchor.y <= 0) {

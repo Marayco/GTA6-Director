@@ -3490,6 +3490,11 @@ bool DepthLensReady() {
   return last && scene_depth::requested.load() && GetTickCount64() - last < 250;
 }
 
+std::string WhyNoDepth() {
+  std::lock_guard<std::mutex> lock(scene_depth::mutex);
+  return scene_depth::WhyNone();
+}
+
 void SmallPasses(bool on) { g_small_passes.store(on, std::memory_order_relaxed); }
 bool SmallPassesOn() { return g_small_passes.load(std::memory_order_relaxed); }
 
