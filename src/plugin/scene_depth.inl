@@ -7,10 +7,10 @@ std::atomic<ULONGLONG> rendered{0};
 EditorLens lens;
 std::atomic<uint64_t> last_copy{0};
 // The graphics thread can record several lists ahead, or present twice
-// between copies. Sampling does not consume a texture. Expire it on a gap.
+// between copies, and frame generation shows more of its own. Sampling does not consume a texture. Expire it on a gap.
 bool Available() {
   const auto frame = last_copy.load();
-  return frame && PresentCount() - frame <= 2;
+  return frame && PresentCount() - frame <= 2 * static_cast<uint64_t>(game_clock::PicturesEachFrame());
 }
 ID3D12Resource* texture = nullptr;
 ID3D12Resource* retired = nullptr;      // the copy before a change of size, let go when no frame can read it

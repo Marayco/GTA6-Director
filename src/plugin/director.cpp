@@ -9869,8 +9869,10 @@ void Unforce() {
 }
 
 // Waits, without a lock, until the game has presented `count` frames since it had presented `since`
-// (overlay::State::presents), at most `most` seconds. False when it drew fewer.
+// (overlay::State::presents), at most `most` seconds. False when it drew fewer. The pictures that frame generation puts
+// between them are none of the game's.
 bool WaitForPresents(uint64_t since, uint64_t count, double most) {
+  count *= static_cast<uint64_t>(game_clock::PicturesEachFrame());
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
   while (overlay::PresentCount() < since + count) {
     if (ExportStopped()) return false;
@@ -9880,7 +9882,7 @@ bool WaitForPresents(uint64_t since, uint64_t count, double most) {
   return true;
 }
 
-// How many frames a second the game presents now, measured over a few of them; 0 when it draws none.
+// How many frames a second the game draws now, measured over a few of them; 0 when it draws none.
 double PresentRate() {
   // From one frame's arrival to the eighth after it: counted from any other moment, the part of a
   // frame before the first one makes the rate look higher than it is (34 for 30, seen live).
@@ -9891,7 +9893,7 @@ double PresentRate() {
   WaitForPresents(counted, 8, 2.0);
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   const uint64_t drawn = overlay::PresentCount() - counted;
-  return seconds > 0 && drawn > 0 ? drawn / seconds : 0.0;
+  return seconds > 0 && drawn > 0 ? drawn / seconds / game_clock::PicturesEachFrame() : 0.0;
 }
 
 // The game's own clock in milliseconds (it runs at the world's speed), asked on the script thread;
