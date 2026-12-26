@@ -194,10 +194,13 @@ inline SceneStep NextSceneStep(SceneStart* start, uint32_t wanted, bool active, 
 // it stayed off whatever they did until the playhead left the clip (2026-12-17: after a long session the game took no
 // scene at all, and rebuilding the film did not help; after a restart of the game the same film played them at the
 // first tell). Nothing is asked again by itself:
-// thirty tells run the world for half a minute.
-inline bool SceneTriedAgain(bool failed, bool mark_moved, bool runs_now, bool ran_then, int frame_now, int frame_then) {
+// thirty tells run the world for half a minute. But once when the place has come (`place_came`): a film opened in another
+// part of the map tells its scenes while the ground under them is still on its way, and the game took none of them there
+// (2026-12-26: kneeling, looking through binoculars and on patrol, all three stood about until the film was played).
+inline bool SceneTriedAgain(bool failed, bool mark_moved, bool runs_now, bool ran_then, int frame_now, int frame_then,
+                            bool place_came = false) {
   if (!failed) return false;
-  if (mark_moved || runs_now != ran_then) return true;
+  if (mark_moved || place_came || runs_now != ran_then) return true;
   return !runs_now && frame_now != frame_then;
 }
 

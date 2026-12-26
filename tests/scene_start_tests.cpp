@@ -220,6 +220,10 @@ void AGivenUpSceneIsAskedAgain() {
   CHECK(SceneTriedAgain(true, false, true, false, 188, 188));
   CHECK(SceneTriedAgain(true, false, false, true, 400, 188));
   CHECK(SceneTriedAgain(true, false, false, false, 189, 188));
+  // The place it was told in has come since: once more, without a hand on anything.
+  CHECK(SceneTriedAgain(true, false, false, false, 188, 188, true));
+  CHECK(SceneTriedAgain(true, false, true, true, 300, 188, true));
+  CHECK(!SceneTriedAgain(false, false, false, false, 188, 188, true));
   // From its first tell.
   SceneStart start;
   CHECK(NextSceneStep(&start, kDance, false, false, true, SceneWay::None, false, 0) == SceneStep::TellInPlace);

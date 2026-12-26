@@ -870,6 +870,7 @@ struct Lease {
   uint32_t scene_refused = 0; // the last one the game took neither way; 0 for none
   int scene_refused_frame = 0;      // the playhead then, and whether the film ran: it is asked again when that changes
   bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
+  int scene_refused_place = 0;      // g_places_came then
   bool scene_entered = false;       // the scene was told with its way in (and so its way in can be timed)
   bool scene_timed = false;         // ... and with a time to leave it (a clip's ease out), so the game leaves it by itself
   SceneLeave scene_end;             // ... which one (core/scene_ease.h)
@@ -7743,10 +7744,12 @@ void KeepScenes() {
       }
     }
     // Given up: asked for again once the person moves the mark, plays, stops, or moves the playhead.
+    const bool place_came = g_places_came != lease.scene_refused_place;
     if (SceneTriedAgain(lease.scene_start.failed && lease.scene_start.scene == wanted, !stands, runs, lease.scene_refused_ran, frame,
-                        lease.scene_refused_frame)) {
+                        lease.scene_refused_frame, place_came)) {
       log::Pass("scene: actor %d: \"%s\" is asked for again (%s)", item_id, scenes::NameOf(wanted).c_str(),
                 !stands                            ? "its mark moved"
+                : place_came                       ? "the place has come"
                 : runs != lease.scene_refused_ran ? (runs ? "the film plays" : "the film stopped")
                                                    : "the playhead moved");
       lease.scene_start = SceneStart{};
@@ -7842,16 +7845,17 @@ void KeepScenes() {
         lease.scene_refused = wanted;
         lease.scene_refused_frame = frame;
         lease.scene_refused_ran = runs;
+        lease.scene_refused_place = g_places_came;
         if (lease.scene_hand == wanted) lease.scene_hand = 0;
         log::Line("scenes: the game took \"%s\" neither in place nor at a seat for actor %d", scenes::NameOf(wanted).c_str(), item_id);
         log::Pass("scene: actor %d: the game took \"%s\" neither in place nor at a seat", item_id, scenes::NameOf(wanted).c_str());
-        {
+        if (!g_place_comes) {   // else it is asked for again by itself, and nothing is wrong
           const std::string name = scenes::NameOf(wanted);
           g_scene_notice = "The game did not start \"" + name + "\" on " + item->name + ".";
           // A scene the game keeps for women (or men) is refused on the other: its name says which.
           const auto ends = [&](std::string_view tail) { return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0; };
-          if (ends("(Female)")) g_scene_notice += " Its name says it is for women only.";
-          if (ends("(Male)")) g_scene_notice += " Its name says it is for men only.";
+          if (lease.dressed.male == 1 && ends("(Female)")) g_scene_notice += " Its name says it is for women only.";
+          if (lease.dressed.male == 0 && ends("(Male)")) g_scene_notice += " Its name says it is for men only.";
           // A clip of the film is asked for again; one played by hand from the browser is over.
           if (film) g_scene_notice += " It is asked for again when you move the playhead, play, or move " + item->name + ".";
         }
@@ -7867,7 +7871,7 @@ void KeepScenes() {
   // Every scene of the film refused: the game itself takes none now. On 2026-12-17, hours into a session, it dropped
   // every scene on every actor 0.67 s after its tell, anywhere in the city; a restart of the game was the only cure.
   if (played > 0) g_said_no_scenes = false;
-  if (wished >= 2 && refused == wished && !g_said_no_scenes) {
+  if (wished >= 2 && refused == wished && !g_said_no_scenes && !g_place_comes) {
     g_said_no_scenes = true;
     g_scene_notice = "The game is starting no scene for any actor. This has happened after a long session, and a "
                      "restart of the game brought them back (the film comes back with it).";
