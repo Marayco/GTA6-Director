@@ -47,11 +47,21 @@ void EachImageHasItsOwnFile() {
   CHECK(NativeCacheName(1794606036u, 0x0A1B2C3Eu) != NativeCacheName(1794606036u, 0x0A1B2C3Du));
 }
 
+// What tells a longer list that is kept from a shorter one found under another program.
+void ItsCountIsForItsImageAlone() {
+  const std::string text = NativeCacheText(Sample());
+  CHECK(CachedCount(text, 1794606036u, 0x0A1B2C3Du) == 2);
+  CHECK(CachedCount(text, 1794606037u, 0x0A1B2C3Du) == 0);
+  CHECK(CachedCount(text, 1794606036u, 0x0A1B2C3Eu) == 0);
+  CHECK(CachedCount(text.substr(0, text.size() - 30), 1794606036u, 0x0A1B2C3Du) == 0);
+}
+
 }  // namespace
 
 int main() {
   ItIsReadAsItWasWritten();
   AFileCutShortIsNotACache();
   EachImageHasItsOwnFile();
+  ItsCountIsForItsImageAlone();
   return test::Finish("native_cache_tests");
 }

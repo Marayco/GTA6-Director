@@ -28,6 +28,7 @@ struct NativeCache {
   std::vector<CachedNative> natives;
 };
 
+// The number goes up when handlers are told in another way: a longer list of the same image is never written over.
 inline constexpr char kNativeCacheHeader[] = "gta6director natives 1";
 
 // The file's name for an image.
@@ -81,6 +82,12 @@ inline bool ReadNativeCache(const std::string& text, NativeCache* out) {
   }
   *out = std::move(cache);
   return true;
+}
+
+// How many a cache of this image holds; 0 when it is none, or another image's.
+inline size_t CachedCount(const std::string& text, uint32_t timestamp, uint32_t size) {
+  NativeCache cache;
+  return ReadNativeCache(text, &cache) && cache.timestamp == timestamp && cache.size == size ? cache.natives.size() : 0;
 }
 
 }  // namespace gta6d

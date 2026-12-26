@@ -156,8 +156,14 @@ size_t Scan() {
     cache.natives.push_back(one);
   }
   log::Line("natives: the image scanned in %.0f ms", took_ms());
-  std::string error;
-  if (!path.empty() && !cache.natives.empty() && !ui::WriteText(path, NativeCacheText(cache), &error)) {
+  // A program that runs the game may put functions of its own in place of some handlers: what it leaves is not the list
+  // for all the others, where the one that is kept holds more.
+  std::string kept, error;
+  const size_t before = !path.empty() && ui::FileExists(path) && ui::ReadText(path, &kept, &error) ? CachedCount(kept, image.timestamp, image.size) : 0;
+  error.clear();
+  if (before > cache.natives.size()) {
+    log::Line("natives: %zu handlers here, and %zu in the list that is kept, which stays", cache.natives.size(), before);
+  } else if (!path.empty() && !cache.natives.empty() && !ui::WriteText(path, NativeCacheText(cache), &error)) {
     log::Line("natives: the handlers found could not be kept for the next plugin: %s", error.c_str());
   }
   std::lock_guard<std::mutex> lock(g_mutex);
