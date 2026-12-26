@@ -401,6 +401,7 @@ void DirectorUi::StartStill() {
   const bool viewfinder = camera && camera->phone_overlay;
   if (!still.finer || viewfinder) settings.lens = 0;
   if (!still.can_layer || settings.lens > 0) settings.layers = {};
+  if (!OverlaysToExport()) settings.layers.overlays = false;   // the window does not offer them then
   if (settings.layers.Hides()) {
     // Those of another scene are no one in this one.
     auto& who = settings.layers.who;

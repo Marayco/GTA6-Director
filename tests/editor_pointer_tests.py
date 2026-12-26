@@ -4376,6 +4376,17 @@ def test_overlays_as_layers() -> None:
         turned = lab(f"{on}; {click(boxes['cell:Layers:Overlays'])}; {click(start)}", state=state).get(asked) or {}
         check(f"a click turns the {what}'s over", isinstance(first.get("overlay-layers"), bool)
               and turned.get("overlay-layers") is (not first["overlay-layers"]) and turned.get("layers", "").startswith("depth,matte"))
+        if first.get("overlay-layers") is not True:
+            on += f"; {click(boxes['cell:Layers:Overlays'])}"
+        for layer in ("Depth", "Matte"):   # those that are lit beside it
+            on += f"; {click(boxes[f'cell:Layers:{layer}'])}"
+        gone = on + "; run undo; wait" * 4 + "; wait"   # the film's overlays, and what the state did after them
+        after = lab(gone, state=state).get("boxes") or {}
+        there = "cell:Layers:Overlays" not in after and f"{what}:start" in after
+        check(f"with the film's overlays taken out the {what}'s window does not offer them any more", there)
+        if there:
+            alone = lab(f"{gone}; {click(after[f'{what}:start'])}", state=state).get(asked) or {}
+            check(f"and the {what} is asked for without them, though they were chosen", alone.get("overlay-layers") is False and alone.get("layers") == "none")
 
 
 def test_a_still_through_the_real_lens() -> None:
