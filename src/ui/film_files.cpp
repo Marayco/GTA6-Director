@@ -176,7 +176,9 @@ bool DirectorUi::JumpToScene(bool notify) {
     if (notify) Notify("Nothing in this film has a location yet.", 2);
     return false;
   }
+  BeginArrival(opening);   // while the camera is still where it was
   const bool moved = host_->JumpCamera(opening, focus);
+  if (!moved) arrival_.Drop();
   if (lock_camera) doc_->SetLookingThrough(true);
   if (notify) Notify(moved || lock_camera ? "Moved camera to the scene." : "Could not move the camera to the scene.", moved || lock_camera ? 1 : 2);
   return moved || lock_camera;

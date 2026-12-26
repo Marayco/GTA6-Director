@@ -576,6 +576,7 @@ bool PlaceLoads() {
 }
 constexpr double kPlaceCalm = 3.0;   // seconds nothing much is read for before a place is taken to be there
 bool PlaceIsLoaded();
+ArrivalNow SceneArrives();
 std::atomic<uint64_t> g_steps_done{0};    // those the world has come to stand after, everything in its place
 std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
 std::atomic<bool> g_video_steps{true};    // `video steps off`: a video's world creeps from picture to picture, as until 2026-12-22
@@ -3851,6 +3852,7 @@ class GtaHost : public ui::Host {
     film_movement::Saved(path, g_doc->film());
   }
   ui::PreviewNow Preview(const std::string& film, double since) override { return PreviewShown(film, since); }
+  ArrivalNow Arrival() const override { return SceneArrives(); }
   ui::SmallPicture FilmPicture(const std::string& film) override { return SmallPictureShown(film); }
   bool InBackground(std::function<void()> work) override { return InTheBackground(std::move(work)); }
   void FilmsSettle() override { film_movement::Settle(); }
@@ -4710,10 +4712,16 @@ bool g_view_owes = false;                   // the world still has to run for th
 std::atomic<bool> g_city_asked{false};      // the world is to run for a moment, so that the game lists what is around
 std::atomic<bool> g_view_unsettled{false};  // it does, or runs for something just made or told (the end of Tick)
 
+// What SettleTheView knows of the place the camera was put in; under g_mutex.
+bool g_place_owes = false;    // the world is still to run once for a place that has just come
+bool g_place_comes = false;   // the place the camera was put in is still on its way
+int g_places_came = 0;        // how often one has come in whole
+
 // On the script thread, each tick. A film that stands stays still after a seek, a scrub or in a frozen moment, so
 // there the view waits: for an export, or for the camera to be put somewhere by hand.
 void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stands) {
   const fly::State view = fly::Get();
+  g_place_comes = false;
   if (!view.flying) return;
   const bool asked = g_settle_asked.load(std::memory_order_acquire);
   const bool busy = wants.exporting || g_still_taking.load(std::memory_order_acquire);
@@ -4732,16 +4740,30 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
   g_view_owes = may && g_view_settle.owed();
   // The cars and people of the city that are cleared away are found by the game's own lists of who is near whom, which it
   // makes only as its time runs. A place loaded while the world stood kept its parked cars until the film ran, and one was
-  // gone from a video's eighth picture on (seen 2026-12-24): so it runs once more when the place is there.
+  // gone from a video's eighth picture on (seen 2026-12-24): so it runs once more when the place is there. As long as the
+  // picture's exposure takes, too: that had followed the bare ground of a place still on its way, and what came in after it
+  // stayed burnt out for as long as the film stood.
   static ULONGLONG to_clear_from = 0;   // 0: nothing new to clear
+  g_place_owes = false;
   if (run > 0 || g_view_settle.landed()) to_clear_from = GetTickCount64() + static_cast<ULONGLONG>(kPlaceCalm * 1000);   // its reads begin a moment later
   const bool there = to_clear_from && GetTickCount64() >= to_clear_from && PlaceCalmFor() >= kPlaceCalm;
-  if (!stands && there) to_clear_from = 0;   // the time that runs anyway does it
+  g_place_comes = to_clear_from && !there;
+  if (!stands && there) {
+    to_clear_from = 0;   // the time that runs anyway does it
+    ++g_places_came;
+  }
   const population::State city = population::Get();
-  if (!stands || !may || g_view_owes || !(city.held || city.parked_cleared)) return;
-  if (!g_city_asked.exchange(false) && (!there || busy)) return;
-  to_clear_from = 0;
-  RunTheWorldFor(kCityListed, "the city's cars around are found, to be cleared away");
+  if (!stands || !may || g_view_owes) return;
+  g_place_owes = to_clear_from && !there && !busy;
+  const bool city_asked = g_city_asked.exchange(false);
+  if (there && !busy) {
+    to_clear_from = 0;
+    ++g_places_came;
+    RunTheWorldFor(ViewSettle::kSeconds, "the place is there (the picture's exposure follows it, and the city's cars around are cleared away)");
+  } else if (city_asked && (city.held || city.parked_cleared)) {
+    to_clear_from = 0;
+    RunTheWorldFor(kCityListed, "the city's cars around are found, to be cleared away");
+  }
 }
 
 // Temporary collision-streaming focus after jumping the camera across the map (e.g. opening a film or
@@ -8801,6 +8823,41 @@ bool SomeoneToCome() {
     if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
     return g_leases.count(item.id) == 0 && PersonNow(item) == NotMade::kAsk;
   });
+}
+
+// How much of the open scene has come (core/scene_arrival.h). Who the game would not make, and a vehicle that has no clear
+// place, are not waited for. With g_mutex held.
+ArrivalNow SceneArrives() {
+  ArrivalNow now;
+  if (!g_doc) return now;
+  now.can = true;
+  now.calm = PlaceCalmFor();
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind == ItemKind::Actor && item.marked && !item.kit.empty()) {
+      const auto lease = g_leases.find(item.id);
+      if (lease == g_leases.end()) {
+        now.people += PersonNow(item) != NotMade::kGivenUp;
+        continue;
+      }
+      ++now.people;
+      actors::Actor actor;
+      const bool here = lease->second.dead || (actors::Find(lease->second.actor, &actor) && actor.there);
+      now.people_here += here;
+      now.people_dressed += here && (lease->second.dead || !StillDresses(item, lease->second, actor));
+    } else if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
+      const auto parked = g_parked.find(item.id);
+      const bool here = parked != g_parked.end() && parked->second.vehicle != 0;
+      if (!here && (g_vehicle_failed.count(item.id) != 0 || std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(), [&](const VehicleWait& wait) { return wait.item == item.id; }))) continue;
+      ++now.vehicles;
+      now.vehicles_here += here;
+    }
+  }
+  // The world's run for the picture's exposure is part of it: without it the scene came out burnt or dark and settled
+  // before the person's eyes.
+  now.more = SomeoneToCome() || vehicles::LooksToCome() || g_view_owes || g_place_owes || (g_world_stood && g_reveal_left > 0);
+  MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
+  now.short_of_memory = GlobalMemoryStatusEx(&memory) && memory.ullAvailPhys < (1ull << 30);
+  return now;
 }
 
 // --- how far everything is from the film (`sync`, core/sync_watch.h) --------------------------------

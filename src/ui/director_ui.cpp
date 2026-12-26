@@ -2862,10 +2862,18 @@ void DirectorUi::DrawPicture() {
                   color::kTextFaint, text.c_str());
   }
 
+  // While an opened scene comes in there is nothing to point at yet; a notice of the game's must still be seen.
+  FollowArrival();
+  if (arrival_.shown() >= 1.0f) {
+    DrawArrival(list);
+    if (!panels_.clean) DrawNoticeChip(list, monitor_.y + px(10), fonts_.caption->FontSize + px(10));
+    return;
+  }
   // The marks go here, under all that is drawn over the picture from now on.
   BeginMarks(list);
   DrawOverPicture(list);
   DrawMarks(list);
+  DrawArrival(list);
 }
 
 void DirectorUi::DrawOverPicture(ImDrawList* list) {

@@ -57,6 +57,7 @@
 #include "core/prop_list.h"
 #include "core/ram_preview.h"
 #include "core/render_queue.h"
+#include "core/scene_arrival.h"
 #include "core/scene_props.h"
 #include "core/seen_stands.h"
 #include "core/settings_io.h"
@@ -958,6 +959,8 @@ class Host {
   virtual void FilmSaved(const std::string& path, const std::string& before) {}
   // The moving preview of the film in that file (core/scene_preview.h), `since` seconds after the pointer came to it.
   virtual PreviewNow Preview(const std::string& film, double since) { return {}; }
+  // How much of the open scene is there: its place, its people and their clothes, its vehicles (core/scene_arrival.h).
+  virtual ArrivalNow Arrival() const { return {}; }
   // The film's picture for a list, small (core/scene_preview.h): asked for each frame that it is in sight.
   virtual SmallPicture FilmPicture(const std::string& film) { return {}; }
   // Does what no frame may wait for (the films' folders read, films moved) on a thread of its own, one after another. False when
@@ -2324,6 +2327,11 @@ class DirectorUi {
   void CarryLut(const std::string& path);
   bool ReadFilm(const std::string& path);
   bool JumpToScene(bool notify = false);
+  // arrival_ui.cpp: what stands over the picture while a scene in another part of the map comes in (core/scene_arrival.h;
+  // boxes "arrival" and "arrival:show"). To be told before the camera goes to the scene's first view.
+  void BeginArrival(const CameraView& to);
+  void FollowArrival();
+  void DrawArrival(ImDrawList* list);
   void ShowFilmsFolder();
   void ShowProjectFolder(const std::string& project);
   std::string FilmsWhere() const;      // where the films are kept, in words
@@ -2672,6 +2680,10 @@ class DirectorUi {
     float shown = 0;                   // how far the preview has come in, 0 to 1
   };
   SceneHover scene_hover_;
+  SceneArrival arrival_;               // the opened scene, while it comes in
+  ArrivalNow arrival_now_;             // what of it is there in this frame
+  int arrival_frame_ = 0;              // the playhead as it was opened
+  float arrival_bar_ = 0;              // how far its bar is drawn, 0 to 1
 
   bool queue_open_ = false;            // File > Render queue's window
   bool queue_focus_ = false;
