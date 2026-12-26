@@ -1771,6 +1771,7 @@ void KeepVehicles() {
     std::memcpy(spot.position, item.position, sizeof(spot.position));
     spot.heading = Radians(item.heading);
     spot.size = VehicleSizeOf(item.kit);
+    if (!item.drives.empty() && !item.drives.front().take.empty()) spot.recording = item.drives.front().name;
     wanted.push_back(spot);
   }
   g_vehicle_waits.clear();
@@ -5517,6 +5518,17 @@ void KeepPerches() {
   }
 }
 
+// On the script thread: out of the vehicle and beside the door of its `seat`, where it is now. False when it is gone.
+bool PutBesideTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat) {
+  float at[3] = {}, turn[3] = {};
+  if (!game::Origin(car, at) || !game::Turn(car, turn)) return false;
+  const float side = seat % 2 == 0 ? 2.0f : -2.0f, back = seat / 2 * 1.0f;
+  const float beside[3] = {at[0] - std::cos(turn[2]) * side + std::sin(turn[2]) * back, at[1] + 0.6f,
+                           at[2] + std::sin(turn[2]) * side + std::cos(turn[2]) * back};
+  game::Put(ped, beside, turn[2]);
+  return true;
+}
+
 // On the script thread: each actor that rides at the playhead is in its seat (core/ride.h). While the
 // film plays at the world's own pace and comes to the frame an actor rides from, the actor gets in by
 // itself with the game's own moves (it is near the vehicle then: it walked there, or stands there); in
@@ -5714,14 +5726,19 @@ void KeepSeats() {
           vehicles::PersonOut(fleet);
           break;
         }
-        // Another of the film's people is only just leaving it: a moment later it is free.
-        if (const natives::Entity on_it = game::InSeat(car.entity, game_seat);
-            on_it.valid() && !(on_it == actor.ped) && now - lease.ride_since < kSeatIsLeftMs &&
-            std::any_of(g_leases.begin(), g_leases.end(), [&](const auto& other) {
-              actors::Actor someone;
-              return actors::Find(other.second.actor, &someone) && someone.ped == on_it;
-            })) {
-          break;
+        // Another of the film's people has it. While the film plays, one who is just leaving it has a moment for that. Else
+        // they make room now, and their own turn puts them where the film has them: two who changed seats in a film that
+        // stands waited for each other for good.
+        if (const natives::Entity on_it = game::InSeat(car.entity, game_seat); on_it.valid() && !(on_it == actor.ped)) {
+          const auto other = std::find_if(g_leases.begin(), g_leases.end(), [&](const auto& one) {
+            actors::Actor someone;
+            return actors::Find(one.second.actor, &someone) && someone.ped == on_it;
+          });
+          if (other != g_leases.end()) {
+            const bool leaves = other->second.ride == Lease::Ride::In || other->second.ride == Lease::Ride::GettingOut;
+            if (plays && leaves && !game::Down(on_it) && now - lease.ride_since < kSeatIsLeftMs) break;
+            PutBesideTheSeat(on_it, car.entity, riding.seat);
+          }
         }
         const float away = std::hypot(actor.position[0] - car.position[0], actor.position[2] - car.position[2]);
         if (gets_in && away < kGetsInFrom) {
@@ -15179,6 +15196,9 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
     if (played.movement.file && played.movement.own >= 0) {
       one.track = played.movement.TrackOf(characters[i].ped);
       if (one.track < 0 && i == 0) one.track = played.movement.own;
+      // Made anew by the game after a death, a lead has a track from each time.
+      const int longest = IsLeadModel(one.model) ? LongestTrackOf(played.movement.file->tracks, one.model) : -1;
+      if (longest >= 0) one.track = longest;
     }
     std::vector<RecordedSeat> rode;
     for (const record::CarSample& sample : PlayedBy(played.car, played.spells, number)) {
@@ -15304,6 +15324,16 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
   return out;
 }
 
+// The film's vehicle a game vehicle already is, when the person or the other lead drove one of the film's; else 0.
+int FilmVehicleOf(const natives::Entity& car) {
+  const uint64_t had = vehicles::IdOf(car);
+  int item = 0;
+  for (const auto& [item_id, parked] : g_parked) {
+    if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
+  }
+  return item;
+}
+
 // The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
 // (`who`), as tracks of the recording (core/recorded_scene.h): their seconds from `first`, the recording's start; a
 // person's model by its name in the cast list or else by its key; names no item of the shot has, nor `taken`. `own`: the
@@ -15382,6 +15412,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.kit = vehicle.kind->path;
     track.name = named(vehicle.kind->title);
     track.detail = vehicle.kind->version;
+    track.item = FilmVehicleOf(numbers->At(key));
     std::vector<OtherSample> samples(vehicle.samples.size());
     for (size_t i = 0; i < samples.size(); ++i) samples[i].body = vehicle.samples[i];
     track.samples = From(samples, first);
@@ -15430,36 +15461,21 @@ void SayHowItMoved(const body_capture::Captured& movement) {
   }
 }
 
-// The film's vehicle a game vehicle already is, when the person drove one of the film's; else 0.
-int FilmVehicleOf(const natives::Entity& car) {
-  const uint64_t had = vehicles::IdOf(car);
-  int item = 0;
-  for (const auto& [item_id, parked] : g_parked) {
-    if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
-  }
-  return item;
-}
-
 // On the script thread: who of the game's own still sits in a vehicle that is the film's now, whose seats are its people's.
-// The street's go; one of a mission's, or the other lead, stands beside the door. The person's character is KeepSeats' own.
-constexpr uint32_t kMissionPeople = 7;   // game::PopulationOf
+// The street's go; anybody else (a mission's, the other lead, one a script made) stands beside the door. The person's
+// character is KeepSeats' own.
+constexpr uint32_t kStreetPeopleUpTo = 6;   // game::PopulationOf, from 1 on
 void ClearTheSeats(const natives::Entity& car) {
   const std::vector<actors::Actor> cast = actors::List();
-  float at[3] = {}, turn[3] = {};
-  const bool placed = game::Origin(car, at) && game::Turn(car, turn);
   for (int seat = 0; seat < kMostSeats; ++seat) {
     natives::Entity ped = game::InSeat(car, seat - 1);
     if (!ped.valid() || game::IsPlayer(ped) || std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; })) continue;
-    if (game::PopulationOf(ped) != kMissionPeople && !IsLeadModel(game::ModelOf(ped))) {
+    const uint32_t population = game::PopulationOf(ped);
+    if (population >= 1 && population <= kStreetPeopleUpTo && !IsLeadModel(game::ModelOf(ped))) {
       game::DeletePed(&ped);
       continue;
     }
-    if (!placed) continue;
-    const float side = seat % 2 == 0 ? 2.0f : -2.0f, back = seat / 2 * 1.0f;
-    const float beside[3] = {at[0] - std::cos(turn[2]) * side + std::sin(turn[2]) * back, at[1] + 0.6f,
-                             at[2] + std::sin(turn[2]) * side + std::cos(turn[2]) * back};
-    game::Put(ped, beside, turn[2]);
-    log::Line("seats: one of the game's own, on seat %d of a vehicle that is the film's now, stands beside it", seat);
+    if (PutBesideTheSeat(ped, car, seat)) log::Line("seats: one of the game's own, on seat %d of a vehicle that is the film's now, stands beside it", seat);
   }
 }
 
@@ -15566,8 +15582,10 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
                         });
     const natives::Entity car = numbers->At(track.key);
     const RecordedVehicle vehicle = RecordedVehicleOf(played, car, numbers);
-    // One the game has taken away meanwhile is made again as the others are.
-    if (theirs && vehicle.seen_until >= first + played.seconds - 0.5) KeepRecordedVehicle(car, vehicle.model, item, vehicle.lift);
+    // One the game has taken away meanwhile is made again as the others are. One somebody played was in is not looked at any
+    // more once it is empty, as the first one's are not: it is there still, and KeepVehicles notices when it is not.
+    const bool sat_in = std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == car; });
+    if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) KeepRecordedVehicle(car, vehicle.model, item, vehicle.lift);
   }
 }
 

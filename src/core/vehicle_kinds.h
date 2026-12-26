@@ -133,6 +133,7 @@ struct VehicleSpot {
   float heading = 0;   // radians
   VehicleSize size;
   bool moving = false;
+  std::string recording;   // the one it drives as in (core/recording.h); two of the same never keep each other waiting
 };
 struct VehicleWait {
   int item = 0;

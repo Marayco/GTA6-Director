@@ -10,6 +10,7 @@
 #include "core/body_follow.h"
 #include "core/body_play.h"
 #include "core/drive_plan.h"
+#include "core/feet_height.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/leads.h"
@@ -780,6 +781,51 @@ void TheTwoLeadsHaveNames() {
   CHECK(LeadName(ModelKey(kStreet)).empty() && LeadName(0).empty());
 }
 
+// One height of the feet for each person from the recording's start to its end, whoever plays them when.
+void EachHasOneHeightOverTheirFeet() {
+  FeetHeights heights(1.0f);
+  int asked = 0;
+  float shows = 0.96f;
+  const auto measure = [&] { ++asked; return shows; };
+  // On a seat they are not measured, and the standard holds.
+  CHECK(heights.Of(1, 2, false, true, measure) == 1.0f && asked == 0);
+  for (int i = 0; i < 10; ++i) CHECK(std::fabs(heights.Of(1, 2, true, true, measure) - 0.96f) < 1e-6f);
+  // Another one is played now: they are somebody else, and do not begin with the first one's.
+  CHECK(heights.Of(3, 4, false, true, measure) == 1.0f);
+  shows = 1.05f;
+  CHECK(std::fabs(heights.Of(3, 4, true, true, measure) - 1.05f) < 1e-6f);
+  // The first goes on by themselves, with the height they had.
+  CHECK(std::fabs(heights.Of(1, 2, true, false, measure) - 0.96f) < 1e-6f && asked == 11);
+  // Followed before they were played: the height stays that too.
+  CHECK(std::fabs(heights.Of(5, 6, true, false, measure) - 1.05f) < 1e-6f && asked == 12);
+  shows = 0.9f;
+  CHECK(std::fabs(heights.Of(5, 6, true, true, measure) - 1.05f) < 1e-6f && asked == 12);
+  // It does not show in the first tick, on a step: asked again.
+  shows = 0;
+  CHECK(heights.Of(7, 8, true, false, measure) == 1.0f);
+  shows = 0.98f;
+  CHECK(std::fabs(heights.Of(7, 8, true, false, measure) - 0.98f) < 1e-6f && asked == 14);
+  // On a bench it never does: the asking has an end.
+  shows = 0;
+  for (int i = 0; i < 100; ++i) CHECK(heights.Of(9, 9, true, false, measure) == 1.0f);
+  CHECK(asked == 14 + FeetHeights::kMisses);
+  heights.Clear();
+  CHECK(heights.Of(1, 2, false, false, measure) == 1.0f);
+}
+
+// A lead the game made anew has two tracks of movement: the longer one is theirs.
+void TheLongerMovementOfALeadIsTheirs() {
+  const uint64_t jason = ModelKey(kJason), lucia = ModelKey(kLucia);
+  std::vector<BodyTrack> tracks(4);
+  tracks[0].model = lucia;
+  tracks[0].seen = {{0, 60}};
+  tracks[1].model = jason;
+  tracks[1].seen = {{0, 10}, {12, 30}};
+  tracks[2].model = jason;
+  tracks[2].seen = {{40, 45}};
+  CHECK(LongestTrackOf(tracks, jason) == 1 && LongestTrackOf(tracks, lucia) == 0 && LongestTrackOf(tracks, ModelKey(kStreet)) == -1);
+}
+
 // Whoever goes with the person keeps their place in the movement's capture while they sit; one of the street gives it up.
 void WhoGoesWithThePersonIsFollowedOnTheirSeat() {
   CHECK(DistanceToFollow(false, false, 12) == 12 && DistanceToFollow(true, false, 12) < 0);
@@ -822,6 +868,8 @@ int main() {
   ACarAimedAtIsAPlace();
   WhoShotThemKilledThem();
   TheTwoLeadsHaveNames();
+  EachHasOneHeightOverTheirFeet();
+  TheLongerMovementOfALeadIsTheirs();
   WhoGoesWithThePersonIsFollowedOnTheirSeat();
   return test::Finish("recorded_people_tests");
 }

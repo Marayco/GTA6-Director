@@ -377,6 +377,16 @@ void TheOneDraggedIntoAnotherWaits() {
   // Nothing given yet, two apart: both made where wanted.
   std::vector<VehicleSpot> given = ClearVehicleSpots({spot(1, 0, 0), spot(2, 10, 0)}, {}, &waiting);
   CHECK(given.size() == 2 && waiting.empty());
+  // Two of one recording went over the same spot one after the other: each stands where its take begins. One of another
+  // recording waits as any does.
+  const auto of = [&](int item, float x, const char* recording) {
+    VehicleSpot s = spot(item, x, 0);
+    s.recording = recording;
+    return s;
+  };
+  CHECK(ClearVehicleSpots({of(1, 0, "Recording 1"), of(2, 1, "Recording 1")}, {}, &waiting).size() == 2 && waiting.empty());
+  CHECK(ClearVehicleSpots({of(1, 0, "Recording 1"), of(2, 1, "Recording 2")}, {}, &waiting).size() == 1 && waiting.size() == 1);
+  CHECK(ClearVehicleSpots({of(1, 0, ""), of(2, 1, "")}, {}, &waiting).size() == 1 && waiting.size() == 1);
   // 2 dragged onto 1: 1 stays, 2 waits where it was.
   std::vector<VehicleSpot> now = ClearVehicleSpots({spot(1, 0, 0), spot(2, 1, 0)}, given, &waiting);
   CHECK(now.size() == 2);

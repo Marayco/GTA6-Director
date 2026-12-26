@@ -604,11 +604,13 @@ std::vector<VehicleSpot> ClearVehicleSpots(const std::vector<VehicleSpot>& wante
            a.heading == b.heading && a.size.length == b.size.length && a.size.width == b.size.width;
   };
   std::vector<VehicleSpot> out;
+  const auto overlap = [](const VehicleSpot& a, const VehicleSpot& b) {
+    if (!a.recording.empty() && a.recording == b.recording) return false;
+    return VehiclesOverlap(a.position, a.heading, a.size, b.position, b.heading, b.size);
+  };
   const auto meets = [&](const VehicleSpot& spot) {
     for (const VehicleSpot& other : out) {
-      if (VehiclesOverlap(spot.position, spot.heading, spot.size, other.position, other.heading, other.size)) {
-        return other.item;
-      }
+      if (overlap(spot, other)) return other.item;
     }
     return 0;
   };
@@ -641,10 +643,7 @@ std::vector<VehicleSpot> ClearVehicleSpots(const std::vector<VehicleSpot>& wante
     for (size_t j = 0; j < moved.size() && inside == 0; ++j) {
       if (j == i) continue;
       const VehicleSpot* stands = given_of(moved[j]->item);
-      if (stands && VehiclesOverlap(spot->position, spot->heading, spot->size, stands->position, stands->heading,
-                                    stands->size)) {
-        inside = stands->item;
-      }
+      if (stands && overlap(*spot, *stands)) inside = stands->item;
     }
     if (inside == 0) {
       out.push_back(*spot);
