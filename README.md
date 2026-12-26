@@ -305,6 +305,8 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - Depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, their edges are sharp even where the lens blurs, and leaves that move in the wind can leave thin lines in the matte.
 - After a jump far across the map, wait until the place looks complete before you take a still. The note that it was still loading can be missing.
 - The free camera passes through walls, and the world can't run faster than normal speed.
+- Actors who walk or run along a path can slide or limp in an exported video, most of all at 60 fps or with several blur samples. They look best at 100 % speed. People you recorded by playing them keep their real steps, as long as the take is set to **Real movement**.
+- An actor who is shot dead falls a little stiffly in an exported video.
 
 </details>
 
