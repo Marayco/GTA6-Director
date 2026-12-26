@@ -47,7 +47,7 @@ body:
     attributes:
       label: Director version
       description: The launcher shows it at the top, as "Version" or "Build". It is also in the name of the zip.
-      placeholder: 0.1.0, or 9e543f4
+      placeholder: 0.2.0, or 9e543f4
     validations:
       required: true
   - type: textarea

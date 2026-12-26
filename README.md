@@ -303,6 +303,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - The game has five of its photo mode's lights at once. A sixth one in a film shines every way and casts no shadow.
 - Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
 - Depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, their edges are sharp even where the lens blurs, and leaves that move in the wind can leave thin lines in the matte.
+- After a jump far across the map, wait until the place looks complete before you take a still. The note that it was still loading can be missing.
 - The free camera passes through walls, and the world can't run faster than normal speed.
 
 </details>

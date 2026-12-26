@@ -14,7 +14,7 @@
 
 namespace gta6d {
 
-inline constexpr char kPluginVersion[] = "0.1.0";
+inline constexpr char kPluginVersion[] = "0.2.0";
 
 struct Context {
   HMODULE self{nullptr};
