@@ -358,6 +358,21 @@ uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride) {
   return key;
 }
 
+int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model) {
+  int longest = -1;
+  double most = 0;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    if (tracks[i].model != model) continue;
+    double seen = 0;
+    for (const BodyStretch& stretch : tracks[i].seen) seen += stretch.until - stretch.from;
+    if (longest < 0 || seen > most) {
+      longest = static_cast<int>(i);
+      most = seen;
+    }
+  }
+  return longest;
+}
+
 bool FewBones(const BodyBone* bones, size_t count) {
   if (count < 300) return false;
   size_t rests = 0;

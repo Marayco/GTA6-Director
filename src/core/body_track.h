@@ -73,6 +73,9 @@ struct BodyTrack {
   size_t bytes() const;           // about as many as it takes in memory and in a file
 };
 
+// Of the tracks of one model's bodies, the one seen the longest; -1 when it has none.
+int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model);
+
 inline constexpr double kBodyTicks = 10000.0;     // BodyBlock::times in a second
 
 // The key of a group: from the first words of its bones as the game keeps them, `words` of `stride` 32-bit words a bone.

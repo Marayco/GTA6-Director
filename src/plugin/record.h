@@ -58,14 +58,14 @@ struct Other {
   bool with = false;
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
-  float feet_below = 0;  // a person's: how far their middle is above their feet
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<OtherSample> samples;
 };
 // How many others a recording follows at most, and how near the person's character one must be when it is
 // first seen (metres).
-inline constexpr size_t kMostOthers = 60;
+inline constexpr size_t kMostOthers = 60;   // vehicles, and people first seen on foot
+inline constexpr size_t kMostRiders = 60;   // and people first seen in one
 inline constexpr float kOthersWithin = 60.0f;
 
 // The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
