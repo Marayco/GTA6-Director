@@ -31,7 +31,7 @@ struct ProcessEntry {
   std::wstring name;
 };
 
-std::vector<DWORD> FindProcesses(const std::wstring& exe_name);
+std::vector<ProcessEntry> RunningProcesses();
 
 // Processes whose parent is `parent`, as of now.
 std::vector<ProcessEntry> ChildProcesses(DWORD parent);

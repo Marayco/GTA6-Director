@@ -15,6 +15,7 @@
 
 #include "core/attach_look.h"
 #include "core/game_build.h"
+#include "core/game_hosts.h"
 #include "core/json.h"
 #include "core/protocol.h"
 #include "tool/capture.h"
@@ -26,9 +27,6 @@ namespace {
 
 using gta6d::protocol::Reply;
 using namespace gta6d::tool;
-
-// The game runs inside a compatibility layer's process: Vodka's by default.
-constexpr wchar_t kDefaultProcess[] = L"vodka.exe";
 
 struct Args {
   std::wstring verb;
@@ -87,7 +85,7 @@ int Print(const std::string& json) {
 int Fail(const std::string& message) { return Print(gta6d::protocol::Error(message)); }
 
 // The game's image among a process's modules: a layer maps the Xbox Series executable as
-// `<layer>-image-<hash>.dll` (larp and Vodka, VIctory, darner).
+// `<layer>-image-<hash>.dll`.
 bool FindGameImage(DWORD pid, ModuleEntry* out) {
   std::vector<ModuleEntry> modules;
   if (!ListModules(pid, &modules)) return false;
@@ -100,43 +98,6 @@ bool FindGameImage(DWORD pid, ModuleEntry* out) {
     }
   }
   return false;
-}
-
-// The target process: --pid, or the running process named --name (default vodka.exe). Of several
-// with that name (the layer's launcher has it too) the one that holds the game's image is meant.
-bool ResolvePid(const Args& args, bool must_run, DWORD* pid, std::string* error) {
-  uint64_t value = 0;
-  if (args.options.count(L"--pid")) {
-    if (!args.GetNumber(L"--pid", 0, &value) || value == 0 || value > MAXDWORD) {
-      *error = "bad --pid";
-      return false;
-    }
-    *pid = static_cast<DWORD>(value);
-    if (must_run && !ProcessRunning(*pid)) {
-      *error = "process " + std::to_string(*pid) + " is not running";
-      return false;
-    }
-    return true;
-  }
-  const std::wstring name = args.Get(L"--name", kDefaultProcess);
-  auto pids = FindProcesses(name);
-  if (pids.empty()) {
-    *error = Narrow(name) + " is not running";
-    return false;
-  }
-  if (pids.size() > 1) {
-    std::vector<DWORD> with_game;
-    for (const DWORD candidate : pids) {
-      if (FindGameImage(candidate, nullptr)) with_game.push_back(candidate);
-    }
-    if (with_game.size() == 1) pids = with_game;
-  }
-  if (pids.size() > 1) {
-    *error = "more than one " + Narrow(name) + " is running; pass --pid";
-    return false;
-  }
-  *pid = pids[0];
-  return true;
 }
 
 std::wstring DirectoryOf(const std::wstring& path) {
@@ -164,6 +125,72 @@ const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
   gta6d::ImageIdentity identity;
   if (!gta6d::ReadImageIdentity(header, got, &identity)) return nullptr;
   return gta6d::MatchBuild(identity);
+}
+
+// Whether a process's own file was made out of the game.
+bool MadeOfTheGame(DWORD pid) {
+  const std::wstring path = ProcessImagePath(pid);
+  FILE* file = nullptr;
+  if (path.empty() || _wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return false;
+  const bool made = gta6d::NamesTheGame([&](uint64_t offset, void* out, size_t size) {
+    return _fseeki64(file, static_cast<long long>(offset), SEEK_SET) == 0 && std::fread(out, 1, size, file) == size;
+  });
+  std::fclose(file);
+  return made;
+}
+
+gta6d::HostSeen LookInto(DWORD pid, const std::wstring& exe) {
+  gta6d::HostSeen seen;
+  seen.pid = pid;
+  seen.exe = Narrow(exe);
+  seen.readable = ModulesReadable(pid);
+  seen.game = FindGameImage(pid, nullptr) || BuildOfProcess(pid) != nullptr;
+  seen.itself = !seen.game && MadeOfTheGame(pid);
+  return seen;
+}
+
+// The process that is meant: --pid, or of those named --name (without it: of all the programs that run the game) the one
+// that has the game in it.
+bool FindHost(const Args& args, gta6d::HostChoice* host, std::string* error) {
+  if (args.options.count(L"--pid")) {
+    uint64_t value = 0;
+    if (!args.GetNumber(L"--pid", 0, &value) || value == 0 || value > MAXDWORD) {
+      *error = "bad --pid";
+      return false;
+    }
+    const DWORD pid = static_cast<DWORD>(value);
+    if (!ProcessRunning(pid)) {
+      *error = "process " + std::to_string(pid) + " is not running";
+      return false;
+    }
+    const std::wstring path = ProcessImagePath(pid);
+    *host = gta6d::ChooseHost({LookInto(pid, path.substr(path.find_last_of(L"\\/") + 1))});
+    return true;
+  }
+  const std::wstring name = args.Get(L"--name");
+  std::vector<gta6d::HostSeen> seen;
+  for (const ProcessEntry& process : RunningProcesses()) {
+    if (name.empty() ? !gta6d::HostName(Narrow(process.name)).empty() : _wcsicmp(process.name.c_str(), name.c_str()) == 0) {
+      seen.push_back(LookInto(process.pid, process.name));
+    }
+  }
+  *host = gta6d::ChooseHost(seen);
+  return true;
+}
+
+// For the verbs that act on it. A program that was found by itself has to have the game in it: its launcher is none of
+// ours. Only its window may be waited for, or closed, before that.
+bool ResolvePid(const Args& args, DWORD* pid, std::string* error) {
+  gta6d::HostChoice host;
+  if (!FindHost(args, &host, error)) return false;
+  const bool named = args.options.count(L"--pid") || args.options.count(L"--name");
+  const bool early = args.verb == L"wait-window" || args.verb == L"close";
+  if (!host.pid || (!host.game && !named && !early)) {
+    *error = gta6d::WhyNotAttach(gta6d::LookAt(host));
+    return false;
+  }
+  *pid = host.pid;
+  return true;
 }
 
 // The copies of the plugin in a process: those that work (or are on their way in or out), and those that said they stay,
@@ -397,26 +424,26 @@ int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
 }
 
 int Status(const Args& args) {
-  DWORD pid = 0;
   std::string error;
-  gta6d::AttachLook look;
-  if (!ResolvePid(args, false, &pid, &error) || !ProcessRunning(pid)) {
-    if (!args.options.count(L"--pid")) {
-      const auto pids = FindProcesses(args.Get(L"--name", kDefaultProcess));
-      look.several = pids.size() > 1;
-      for (const DWORD candidate : pids) look.readable = look.readable && ModulesReadable(candidate);
-    }
-    return Print(Reply().Bool("ok", true).Bool("running", false).Str("why", gta6d::WhyNotAttach(look)).Done());
+  gta6d::HostChoice host;
+  FindHost(args, &host, &error);
+  gta6d::AttachLook look = gta6d::LookAt(host);
+  if (!look.running) {
+    return Print(Reply()
+                     .Bool("ok", true)
+                     .Bool("running", false)
+                     .Bool("several", look.several)
+                     .Bool("loading", gta6d::StillLoading(look))
+                     .Str("why", gta6d::WhyNotAttach(look))
+                     .Done());
   }
+  const DWORD pid = host.pid;
   const Copies copies = CopiesIn(pid);
   const bool has_plugin = !copies.live.empty();
   std::string reply;
   const bool pipe = has_plugin && PipeRequest(pid, "ping", 1000, &reply, &error);
   const PluginState state = pipe ? ReadPing(reply) : PluginState();
   const gta6d::KnownBuild* build = BuildOfProcess(pid);
-  look.running = true;
-  look.readable = ModulesReadable(pid);
-  look.image = FindGameImage(pid, nullptr);
   look.supported = build != nullptr;
   const std::string why = gta6d::WhyNotAttach(look);
   WindowInfo window;
@@ -426,6 +453,8 @@ int Status(const Args& args) {
       .Bool("running", true)
       .U64("pid", pid)
       .Str("exe", Narrow(ProcessImagePath(pid)))
+      .Str("host", look.host)
+      .Bool("loading", gta6d::StillLoading(look))
       .Bool("supported", build != nullptr)
       .Str("build", build ? build->version : "unknown")
       .Bool("access", look.readable)
@@ -740,8 +769,8 @@ std::string JoinCommand(const std::vector<std::wstring>& parts) {
 
 int Help() {
   std::puts(
-      "gta6d <verb> [options]      target: --pid N, or the one running --name (default vodka.exe: the\n"
-      "                            one that holds the game)\n"
+      "gta6d <verb> [options]      target: the program that has the game in it, among those that run it;\n"
+      "                            --name exe: among those of that name; --pid N: that one\n"
       "\n"
       "  status                              is the game running, is the plugin loaded\n"
       "  launch --exe <path> [--cwd <dir>] [--as-invoker] [--wait-window s] [-- args...]\n"
@@ -785,7 +814,7 @@ int wmain(int argc, wchar_t** argv) {
   if (verb == L"launch") return Launch(args);
 
   DWORD pid = 0;
-  if (!ResolvePid(args, true, &pid, &error)) return Fail(error);
+  if (!ResolvePid(args, &pid, &error)) return Fail(error);
 
   if (verb == L"inject") return Inject(args, pid);
   if (verb == L"eject") {

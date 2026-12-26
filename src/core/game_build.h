@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 namespace gta6d {
 
@@ -25,5 +26,9 @@ const KnownBuild* MatchBuild(const ImageIdentity& identity);
 // start of the file). Returns false for anything that is not a well-formed PE32+ header
 // inside the buffer.
 bool ReadImageIdentity(const uint8_t* header, size_t size, ImageIdentity* out);
+
+// Whether a PE32+ file's debug record names the game's own: true of the executable, and of a program made out of it,
+// whose date and size are its own. `read` gives `size` bytes of the file from `offset`, or says that it cannot.
+bool NamesTheGame(const std::function<bool(uint64_t offset, void* out, size_t size)>& read);
 
 }  // namespace gta6d

@@ -35,9 +35,13 @@ void SeveralAreNotNone() {
   AttachLook look;
   CHECK(Says(look, "The game is not running"));
   look.several = true;
-  CHECK(Says(look, "More than one Vodka"));
+  CHECK(Says(look, "More than one program that runs the game is open"));
+  look.host = "Vodka";
+  CHECK(Says(look, "More than one Vodka is open"));
   look.readable = false;
-  CHECK(Says(look, "as administrator"));
+  CHECK(Says(look, "Vodka runs as administrator"));
+  look.host.clear();
+  CHECK(Says(look, "the program that runs the game was started as administrator"));
 }
 
 }  // namespace

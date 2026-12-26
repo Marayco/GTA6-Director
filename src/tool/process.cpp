@@ -60,17 +60,17 @@ std::wstring Widen(const std::string& text) {
   return out;
 }
 
-std::vector<DWORD> FindProcesses(const std::wstring& exe_name) {
-  std::vector<DWORD> pids;
+std::vector<ProcessEntry> RunningProcesses() {
+  std::vector<ProcessEntry> running;
   const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snap == INVALID_HANDLE_VALUE) return pids;
+  if (snap == INVALID_HANDLE_VALUE) return running;
   PROCESSENTRY32W entry{};
   entry.dwSize = sizeof(entry);
   for (BOOL more = Process32FirstW(snap, &entry); more; more = Process32NextW(snap, &entry)) {
-    if (EqualNoCase(entry.szExeFile, exe_name)) pids.push_back(entry.th32ProcessID);
+    running.push_back({entry.th32ProcessID, entry.szExeFile});
   }
   CloseHandle(snap);
-  return pids;
+  return running;
 }
 
 std::vector<ProcessEntry> ChildProcesses(DWORD parent) {
@@ -150,7 +150,7 @@ bool InjectLibrary(DWORD pid, const std::wstring& dll_path, std::string* error) 
     const DWORD code = GetLastError();
     *error = code == ERROR_ACCESS_DENIED
                  ? std::string("Windows does not let Director into the game: the game runs as administrator, or an antivirus "
-                               "keeps Director out. Start Director as administrator too, or start Vodka without it.")
+                               "keeps Director out. Start Director as administrator too, or start the game without it.")
                  : "cannot open process (error " + std::to_string(code) + ")";
     return false;
   }

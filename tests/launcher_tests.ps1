@@ -53,13 +53,13 @@ public static class StandIn {
   # PowerShell breaks an error's text at the console's width, inside a word as well.
   function Says($r, [string]$text) { ($r.said -replace '\s', '').Contains(($text -replace '\s', '')) }
 
-  Answer 'status' '{"ok":true,"running":false,"why":"More than one Vodka is open."}'
+  Answer 'status' '{"ok":true,"running":false,"several":true,"loading":true,"why":"More than one Tequila is open."}'
   $r = Play
-  Check "no game: the reason is gta6d's own: $($r.said)" ($r.code -ne 0 -and (Says $r 'More than one Vodka is open.'))
+  Check "no game: the reason is gta6d's own: $($r.said)" ($r.code -ne 0 -and (Says $r 'More than one Tequila is open.'))
 
-  Answer 'status' '{"ok":true,"running":true,"supported":false,"build":"unknown","why":"Vodka runs as administrator."}'
+  Answer 'status' '{"ok":true,"running":true,"supported":false,"build":"unknown","why":"Tequila runs as administrator."}'
   $r = Play
-  Check "a game that cannot be seen into: $($r.said)" ($r.code -ne 0 -and (Says $r 'Vodka runs as administrator.') -and -not (Says $r 'unknown'))
+  Check "a game that cannot be seen into: $($r.said)" ($r.code -ne 0 -and (Says $r 'Tequila runs as administrator.') -and -not (Says $r 'unknown'))
 
   Answer 'status' '{"ok":true,"running":true,"supported":true,"build":"1.0","loaded":false,"pipe":false}'
   Answer 'inject' '{"ok":false,"error":"cannot copy the plugin (error 5)"}'
@@ -90,15 +90,26 @@ public static class StandIn {
   Check "the menu waits for the game: $($r.said)" ($r.code -eq 0 -and (Says $r 'The game is not running yet. Start it now.') -and
     (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
 
-  # Vodka's launcher has the game's name too, and the scripts run for a while behind the loading picture.
-  Answer 'status.first' '{"ok":true,"running":false,"why":"More than one Vodka is open, and it is not clear which one has the game."}'
+  # A launcher may have the game's name too, and the scripts run for a while behind the loading picture.
+  Answer 'status.first' '{"ok":true,"running":false,"several":true,"loading":true,"why":"More than one program that runs the game is open, and it is not clear which one has the game."}'
   Answer 'cmd-game-fade.first' '{"ok":true,"known":true,"out":true,"loading":true}'
   Answer 'cmd-game-fade' '{"ok":true,"known":true,"out":false,"loading":false}'
   $r = Play 'launcher'
   Check "the menu waits for the one of two that gets the game, and for the picture: $($r.said)" ($r.code -eq 0 -and
-    -not (Says $r 'More than one Vodka') -and (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
+    -not (Says $r 'More than one program') -and (Says $r 'The game is still loading.') -and (Says $r 'The game is still loading, or in a menu.') -and (Says $r 'Director is ready.'))
+
+  # The program is there, and the game is not in it yet.
+  Answer 'status.first' '{"ok":true,"running":true,"access":true,"game":false,"loading":true,"why":"The game is not loaded yet."}'
+  $r = Play 'launcher'
+  Check "the menu waits for the game to be loaded: $($r.said)" ($r.code -eq 0 -and (Says $r 'The game is still loading.') -and (Says $r 'Director is ready.'))
 
   # What waiting does not mend is not waited for.
+  Answer 'status' '{"ok":true,"running":true,"access":true,"game":false,"loading":false,"supported":false,"build":"unknown","why":"This program runs the game in a new way."}'
+  $r = Play 'launcher'
+  Check "the menu does not wait for a game that is a program of its own: $($r.said)" ($r.code -ne 0 -and (Says $r 'This program runs the game in a new way.') -and -not (Says $r 'still loading'))
+  Answer 'status' '{"ok":true,"running":false,"several":true,"loading":false,"why":"Tequila runs as administrator."}'
+  $r = Play 'launcher'
+  Check "the menu does not wait for what Windows closes: $($r.said)" ($r.code -ne 0 -and (Says $r 'Tequila runs as administrator.') -and -not (Says $r 'not running yet'))
   Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":false,"build":"unknown","why":"This version of the game is not one Director knows."}'
   $r = Play 'launcher'
   Check "the menu does not wait for another build: $($r.said)" ($r.code -ne 0 -and (Says $r 'This version of the game is not one Director knows.') -and -not (Says $r 'when you can move'))

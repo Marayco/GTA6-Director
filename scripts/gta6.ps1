@@ -103,14 +103,12 @@ function Wait-Game {
   $long = [DateTime]::UtcNow.AddMinutes(2)
   while ($true) {
     $status = Get-Status
-    $several = $status.why -match 'More than one Vodka'   # its launcher and the game, until the game is in one of them
-    $loading = $several -or ($status.running -and $status.access -and -not $status.game)
-    if (($status.running -and -not $loading) -or ($status.why -and -not $several -and $status.why -notmatch 'not running|not loaded yet')) { return }
+    $loading = [bool]$status.loading   # not in the program that runs it, or in none of several yet (its launcher may be one)
+    if (-not $loading -and ($status.running -or $status.several)) { return }
     $now = if ($loading) { 'The game is still loading.' } else { 'The game is not running yet. Start it now.' }
     if ($now -ne $told) { Write-Host "$now Director opens by itself when you can move. Close this window to stop waiting."; $told = $now }
     if ($long -and [DateTime]::UtcNow -ge $long) {
-      # Two games open at once never settle by themselves: gta6d says to close one.
-      Write-Host $(if ($several) { $status.why } else { 'Still waiting. Director only finds the game when it runs under Vodka.' })
+      Write-Host $(if ($loading) { $status.why } else { 'Still waiting. If you are in the game already, the program that runs it is not one Director knows.' })
       $long = $null
     }
     Start-Sleep -Seconds 2

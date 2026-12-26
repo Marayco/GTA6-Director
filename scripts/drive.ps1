@@ -15,7 +15,7 @@
 #   down <name> | up <name>             a key goes down or stays up
 #   wait <ms>
 [CmdletBinding(PositionalBinding = $false)]
-param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Steps, [string]$Name = 'vodka')
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Steps, [int]$ProcessId, [string]$Name)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -54,8 +54,15 @@ public static class Drive {
 }
 '@
 
-$process = Get-Process $Name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $process) { throw "no window of $Name" }
+# The process with this id, or of this name; without either, the one that has the game in it.
+if (-not $ProcessId -and -not $Name) {
+  $status = & (Join-Path $PSScriptRoot 'gta6.ps1') status | ConvertFrom-Json
+  if (-not $status.running) { throw $status.why }
+  $ProcessId = $status.pid
+}
+$process = $(if ($ProcessId) { Get-Process -Id $ProcessId -ErrorAction SilentlyContinue } else { Get-Process $Name -ErrorAction SilentlyContinue }) |
+  Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $process) { throw 'the game has no window yet' }
 $window = $process.MainWindowHandle
 if ([Drive]::GetForegroundWindow() -ne $window) {
   [Drive]::Key(0x12, $true, $false); [Drive]::Key(0x12, $false, $false)  # Alt: lets this process bring a window forward
