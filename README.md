@@ -129,7 +129,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - Looks, stills and videos come out grey: HDR is on. Turn it off in the settings of the program that runs the game and start the game again.
 - The whole picture is white or black after you load in: this can happen when the PC runs short of memory while the game starts. Close other programs and restart the game.
 
-For anything else, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) with the end of `gta6director.log`. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says where it is and how to take your Windows user name out of it.
+For anything else, press **R** then **Enter** in the launcher. It makes one zip with the logs, your settings, facts about your PC and, if you pick one, the film it happens in. Add it when you [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says what is in it.
 
 ## Before you run it
 
@@ -290,7 +290,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before.
 - A dark film can come out brighter or darker after the game was started again. I don't know why yet, so export the shots of one scene in one session.
 - Aircraft can't take off or land, and helicopters fly into poles and wires.
-- The log has your Windows user name in it. Look through it before you attach it to an issue.
+- The log has your Windows user name in it. The zip that **R** in the launcher makes does not.
 
 <details>
 <summary>More limits</summary>

@@ -41,8 +41,8 @@ IF IT DOES NOT START
 
 SOURCE, HELP AND BUGS
 https://github.com/Marayco/GTA6-Director
-Please add the end of the log to a bug report. It has your Windows user name in it, so look
-through it first.
+For a bug, press R in the menu and add the zip it makes. Your Windows user name is taken out of
+it, film names and folder names are not, so look through it first.
 
 Not affiliated with Take-Two Interactive or Rockstar Games. Licences are in the
 licences folder.

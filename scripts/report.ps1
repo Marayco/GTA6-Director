@@ -1,0 +1,226 @@
+# One zip for a bug report: what Director wrote down about its last sessions, what it says now if the game is open, this
+# PC in a few lines, and one film if the person picks it. Dot-sourced by gta6.ps1. It works without the game too, after a
+# crash above all. Nothing is sent anywhere: the zip is put into Documents\GTA6 Director\Reports and shown there.
+#
+# The Windows user name, the name of the PC and mail addresses are taken out of every text. No game files, no saves, no
+# crash dumps, no pictures.
+
+# Discord takes files up to 10 MB without a subscription, and GitHub up to 25.
+$script:Gta6ReportLimit = 9MB
+
+# The programs that run the game (src/core/game_hosts.h), for what Windows wrote down when one of them ended.
+$script:Gta6Hosts = 'vodka.exe', 'vodka-continued.exe', 'tequila.exe', 'larp.exe', 'larp-znver5.exe', 'clancy.exe', 'victory-suspect.exe', 'revive-runtime.exe', 'darner.exe'
+
+function Hide-Gta6Names([string]$text) {
+  $text = $text -replace '(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', '(mail address)'
+  $text = $text -replace '(?i)([\\/]+Users[\\/]+)[^\\/"<>|:*?\r\n]+', '$1USER'
+  $text = $text -replace '(?i)OneDrive - [^\\/"\r\n]+', 'OneDrive'
+  $names = @(@{ is = $env:USERNAME; says = 'USER' }, @{ is = "$(Split-Path $env:USERPROFILE -Leaf)"; says = 'USER' }, @{ is = $env:COMPUTERNAME; says = 'PC' })
+  foreach ($name in $names) {
+    # A very short name is part of many words: it goes only where it stands alone.
+    if ($name.is) { $text = $text -replace $(if ($name.is.Length -ge 4) { "(?i)$([regex]::Escape($name.is))" } else { "(?i)(?<![\w])$([regex]::Escape($name.is))(?![\w])" }), $name.says }
+  }
+  return $text
+}
+
+# The end of a file that may be large, and may be open in the game.
+function Read-Gta6Tail([string]$path, [long]$most) {
+  $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+  try {
+    if ($file.Length -gt $most) { $file.Position = $file.Length - $most }
+    $cut = $file.Position -gt 0
+    $text = (New-Object IO.StreamReader $file, (New-Object Text.UTF8Encoding $false)).ReadToEnd()
+  } finally { $file.Dispose() }
+  if ($cut) { $text = "(only the end)`r`n" + $text.Substring($text.IndexOf("`n") + 1) }
+  return $text
+}
+
+# What gta6d answers, within these seconds: a game that stands still must not hold the report up.
+function Read-Gta6Answer([string]$exe, [string]$words, [int]$seconds = 6) {
+  try {
+    $start = New-Object Diagnostics.ProcessStartInfo $exe, $words
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    $run = [Diagnostics.Process]::Start($start)
+    try {
+      $said = $run.StandardOutput.ReadToEndAsync()
+      if (-not $run.WaitForExit($seconds * 1000)) { $run.Kill(); return "(no answer in $seconds seconds)" }
+      $run.WaitForExit()
+      return $said.Result.Trim()
+    } finally { $run.Dispose() }
+  } catch { return "(could not be asked: $($_.Exception.GetBaseException().Message))" }
+}
+
+# Where films, settings and reports are: as src/ui/files.cpp finds it.
+function Get-Gta6Homes {
+  if ($env:GTA6D_HOME) { return @($env:GTA6D_HOME) }
+  @([Environment]::GetFolderPath('MyDocuments'), $env:LOCALAPPDATA) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'GTA6 Director' } | Where-Object { Test-Path -LiteralPath $_ }
+}
+
+# The films a report can take along: the one that was open last, as Director keeps it with its unsaved changes, and the
+# newest saved ones.
+function Get-Gta6ReportFilms {
+  $homes = @(Get-Gta6Homes)
+  $kept = $homes | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter 'kept-film*.json' -ErrorAction SilentlyContinue } |
+    Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($kept) { [pscustomobject]@{ file = $kept; name = 'The film that was open last, with what is not saved yet' } }
+  $homes | ForEach-Object { Join-Path $_ 'Films' } | Where-Object { Test-Path -LiteralPath $_ } |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Depth 1 -File -Filter '*.gta6film' -ErrorAction SilentlyContinue } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 8 |
+    ForEach-Object { [pscustomobject]@{ file = $_; name = $_.BaseName } }
+}
+
+# The movement files a film uses: in "<film> movement" beside it, or in the folder Movement.
+function Get-Gta6Movement([IO.FileInfo]$film, [string]$text) {
+  $places = @(Join-Path $film.DirectoryName "$($film.BaseName) movement") + @(Get-Gta6Homes | ForEach-Object { Join-Path $_ 'Movement' })
+  [regex]::Matches($text, '"file"\s*:\s*"([0-9a-f]{16})"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | ForEach-Object {
+    $id = $_
+    $places | ForEach-Object { Join-Path $_ "$id.g6move" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  } | ForEach-Object { Get-Item -LiteralPath $_ }
+}
+
+# This PC in a few lines. Each is asked for by itself: what cannot be read is left out, and the rest is still there.
+function Get-Gta6Pc {
+  $say = { param($name, $what) try { $value = & $what; if ($value) { "{0,-16}{1}" -f $name, ($value -join '; ') } } catch { "{0,-16}(could not be read)" -f $name } }
+  $gb = { param($bytes) '{0:0.0} GB' -f ($bytes / 1GB) }
+  $system = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+  & $say 'Windows' { "$($system.Caption) $($system.Version)" }
+  & $say 'Processor' { (Get-CimInstance Win32_Processor).Name.Trim() }
+  & $say 'Memory' { "$(& $gb ($system.TotalVisibleMemorySize * 1KB)), $(& $gb ($system.FreePhysicalMemory * 1KB)) free, with the page file $(& $gb ($system.FreeVirtualMemory * 1KB)) free" }
+  & $say 'Graphics card' { Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name), driver $($_.DriverVersion)$(if ($_.CurrentHorizontalResolution) { ", $($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution) at $($_.CurrentRefreshRate) Hz" })" } }
+  & $say 'Screens' { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)$(if ($_.Primary) { ' (main)' })" } }
+  & $say 'Scaling' { "$([int]((Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction Stop).AppliedDPI / 96 * 100)) %" }
+  & $say 'Keyboard' { [Windows.Forms.InputLanguage]::CurrentInputLanguage.LayoutName }
+  & $say 'Antivirus' { (Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop).displayName | Select-Object -Unique }
+  & $say 'Free disk space' { @(@($script:Gta6Root) + @(Get-Gta6Homes) | ForEach-Object { [IO.Path]::GetPathRoot($_) } | Select-Object -Unique) | ForEach-Object { "$_ $(& $gb (New-Object IO.DriveInfo $_).AvailableFreeSpace)" } }
+}
+
+# What Windows wrote down when a program that runs the game, or Director's own, crashed or was closed for not answering.
+function Get-Gta6Crashes {
+  $known = @($script:Gta6Hosts) + 'gta6d.exe', 'gta6director'
+  $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; StartTime = (Get-Date).AddDays(-3) } -ErrorAction SilentlyContinue)
+  $events | Where-Object { $text = $_.Message; @($known | Where-Object { $text -like "*$_*" }).Count } | Select-Object -First 8 |
+    ForEach-Object { "$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) $($_.ProviderName)`r`n$($_.Message.Trim())`r`n" }
+}
+
+# Programs beside the game that draw into it or hook it, and libraries in the game that are neither the game's nor Windows'.
+function Get-Gta6Others([int]$gamePid) {
+  $overlays = 'RTSS', 'MSIAfterburner', 'Discord', 'obs64', 'GameBar', 'NVIDIA Overlay', 'nvcontainer', 'Medal', 'steam', 'Overwolf', 'SpecialK', 'Lossless Scaling'
+  $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $overlays } | ForEach-Object ProcessName | Select-Object -Unique)
+  if ($running) { "Running beside it: $($running -join ', ')" }
+  if (-not $gamePid) { return }
+  try {
+    $game = Get-Process -Id $gamePid -ErrorAction Stop
+    $folder = Split-Path -Parent $game.MainModule.FileName
+    $foreign = @($game.Modules | Where-Object { $_.FileName -and -not $_.FileName.StartsWith("$env:WINDIR\", 'OrdinalIgnoreCase') -and -not $_.FileName.StartsWith("$folder\", 'OrdinalIgnoreCase') } | ForEach-Object FileName)
+    "In the game, from elsewhere: $(if ($foreign) { "`r`n  " + ($foreign -join "`r`n  ") } else { 'nothing' })"
+  } catch { 'In the game, from elsewhere: could not be read' }
+}
+
+# Makes the zip and gives its path. `film` is one of Get-Gta6ReportFilms, or nothing.
+function New-Gta6Report([string]$program, [string]$version, [string]$words, $film) {
+  $homes = @(Get-Gta6Homes)
+  $to = Join-Path $(if ($homes) { $homes[0] } else { $program }) 'Reports'
+  $stamp = Get-Date -Format 'yyyy-MM-dd HHmmss'
+  $work = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-$PID-$([DateTime]::UtcNow.Ticks)"
+  $utf8 = New-Object Text.UTF8Encoding $false
+  $left = @()
+  $put = { param($name, $text)
+    $path = Join-Path $work $name
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+    [IO.File]::WriteAllText($path, (Hide-Gta6Names $text), $utf8)
+  }
+  try {
+    [IO.Directory]::CreateDirectory($work) | Out-Null
+    [IO.Directory]::CreateDirectory($to) | Out-Null
+
+    # The files Director runs from: a virus scanner takes one out now and then.
+    $files = foreach ($name in 'tool\gta6d.exe', 'plugin\gta6director.dll') {
+      $path = Join-Path $program $name
+      if (Test-Path -LiteralPath $path) { "$name  $((Get-Item -LiteralPath $path).Length) bytes  $((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant())" } else { "$name  MISSING" }
+    }
+
+    $exe = Join-Path $program 'tool\gta6d.exe'
+    $status = $null
+    if (Test-Path -LiteralPath $exe) {
+      $said = Read-Gta6Answer $exe 'status'
+      try { $status = $said | ConvertFrom-Json } catch { }
+      $answers = @("> status", $said)
+      if ($status -and $status.pipe) {
+        # Only questions. The last ones need the game's own scripts, which stand still in a menu.
+        foreach ($ask in 'ping', 'ui state', 'freecam state', 'film state', 'record state', 'movement state', 'video state', 'overlay', 'mission state', 'scripts state', 'tick state', 'game state', 'game fade') {
+          $answers += "", "> $ask", (Read-Gta6Answer $exe "cmd $ask")
+        }
+      }
+      & $put 'now.txt' ($answers -join "`r`n")
+    }
+
+    $live = Join-Path $program 'live'
+    foreach ($log in @{ name = 'gta6director.log'; most = 6MB }, @{ name = 'gta6director.log.old'; most = 2MB }, @{ name = 'pass.log'; most = 2MB }) {
+      $path = Join-Path $live $log.name
+      if (Test-Path -LiteralPath $path) { try { & $put "log\$($log.name)" (Read-Gta6Tail $path $log.most) } catch { $left += "$($log.name): $($_.Exception.GetBaseException().Message)" } }
+    }
+    foreach ($place in $homes) {
+      Get-ChildItem -LiteralPath $place -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'settings.json' -or ($_.Name -like 'left-behind-*.txt' -and $_.LastWriteTime -gt (Get-Date).AddDays(-7)) } |
+        ForEach-Object { try { & $put "settings\$($_.Name)" (Read-Gta6Tail $_.FullName 1MB) } catch { $left += "$($_.Name): $($_.Exception.GetBaseException().Message)" } }
+    }
+    $crashes = @(Get-Gta6Crashes)
+    if ($crashes) { & $put 'crashes.txt' ($crashes -join "`r`n") }
+
+    $movement = @()
+    if ($film) {
+      $text = Read-Gta6Tail $film.file.FullName 64MB
+      & $put "film\$($film.file.Name)" $text
+      $movement = @(Get-Gta6Movement $film.file $text | Sort-Object Length)
+    }
+
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = Join-Path $to "GTA6 Director report $stamp.zip"
+    # The movement of a long recording is large. What does not fit is left out, the largest first, and the report says so.
+    while ($true) {
+      $summary = @('GTA6 Director report', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
+        "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
+        "Film            $(if ($film) { "$($film.file.Name), $($movement.Count) recorded movement file(s)" } else { 'none was added' })", '',
+        "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
+        "Crashes         $($crashes.Count) in the last three days", '') + @(Get-Gta6Pc) + '' + @(Get-Gta6Others $(if ($status -and $status.running) { [int]$status.pid } else { 0 })) + '' + @($files)
+      if ($left) { $summary += @('', 'Left out') + $left }
+      & $put 'report.txt' ($summary -join "`r`n")
+      if (Test-Path -LiteralPath $zip) { [IO.File]::Delete($zip) }
+      $open = [IO.Compression.ZipFile]::Open($zip, 'Create')
+      try {
+        foreach ($file in Get-ChildItem -LiteralPath $work -Recurse -File) {
+          [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($open, $file.FullName, $file.FullName.Substring($work.Length + 1).Replace('\', '/'))
+        }
+        foreach ($file in $movement) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($open, $file.FullName, "film/movement/$($file.Name)") }
+      } finally { $open.Dispose() }
+      if ((Get-Item -LiteralPath $zip).Length -le $script:Gta6ReportLimit -or -not $movement.Count) { return $zip }
+      $left += "film/movement/$($movement[-1].Name): too large ($([int]($movement[-1].Length / 1MB)) MB)"
+      $movement = @($movement | Select-Object -SkipLast 1)
+    }
+  } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# The menu's part: two questions, then the zip.
+function Start-Gta6Report([string]$program, [string]$version, [switch]$Ask) {
+  $words = ''
+  $film = $null
+  if ($Ask) {
+    $words = Read-Host 'What went wrong? One line is enough'
+    $films = @(Get-Gta6ReportFilms)
+    if ($films) {
+      Write-Host 'Films' -ForegroundColor Cyan
+      for ($i = 0; $i -lt $films.Count; $i++) { Write-Host "  $($i + 1)  $($films[$i].name)  $($films[$i].file.LastWriteTime.ToString('MMM d, HH:mm'))" }
+      do { $pick = Read-Host 'Which film does it happen in? Type its number to add it, or press Enter for none' } until ($pick -eq '' -or ($pick -match '^\d{1,2}$' -and [int]$pick -ge 1 -and [int]$pick -le $films.Count))
+      if ($pick) { $film = $films[[int]$pick - 1] }
+    }
+  }
+  Write-Host 'Making the report...'
+  $zip = New-Gta6Report $program $version $words $film
+  Write-Host "The report is ready ($([Math]::Max(1, [int]((Get-Item -LiteralPath $zip).Length / 1KB))) KB):" -ForegroundColor Green
+  Write-Host "  $zip"
+  Write-Host 'It has the logs, your settings and facts about your PC in it. Your Windows user name is taken out, but film names and folder names are not, so look through it before you post it in public.'
+  Write-Host 'Send it to whoever helps you, or add it to a bug report: https://github.com/Marayco/GTA6-Director/issues/new/choose'
+  if ($Ask -and -not $env:GTA6D_HOME) { Start-Process explorer.exe "/select,`"$zip`"" }
+}

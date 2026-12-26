@@ -61,10 +61,9 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: End of the log
+      label: Report zip
       description: |
-        The log is `gta6director.log` in `program\live` (zip) or `build\live` (source). It has your Windows user name in it. [This command](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug) takes the name out and keeps the last 300 lines.
-      render: text
+        Press **R** in the launcher and drag the zip it makes in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug).
   - type: textarea
     id: more
     attributes:
@@ -75,7 +74,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I read through the log and the files I added, and took out what I don't want public.
+        - label: I looked through the report and the files I added, and took out what I don't want public.
           required: true
         - label: It happened in story mode.
           required: true

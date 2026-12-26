@@ -13,6 +13,7 @@
 #   key|click|type|focus ... synthetic input to the game window (gta6d)
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #   update | check-update    get the newest version from GitHub; say whether there is one
+#   report                   one zip for a bug report: the logs, the settings and this PC in a few lines
 #
 # You start the game yourself; nothing here starts or closes it. Nothing is
 # ever written into the game's folder: the plugin is loaded from build\live, or from
@@ -29,6 +30,7 @@ $ErrorActionPreference = 'Stop'
 trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'update.ps1')
+. (Join-Path $PSScriptRoot 'report.ps1')
 
 $root = $script:Gta6Root
 $packaged = Test-Gta6Packaged
@@ -205,6 +207,19 @@ function Show-DownloadVersion {
   return $newer
 }
 
+# For a report: the download's version, or the commit of a source checkout and whether files of it were changed.
+function Get-ReportVersion {
+  if ($packaged) { return "$(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1 -ErrorAction SilentlyContinue), zip download" }
+  $version = if ((Get-Content -Raw -LiteralPath (Join-Path $root 'src\plugin\commands.h') -ErrorAction SilentlyContinue) -match 'kPluginVersion\[\]\s*=\s*"([^"]+)"') { $Matches[1] } else { 'unknown' }
+  $commit = 'no Git'
+  if (Get-Command git.exe -ErrorAction SilentlyContinue) {
+    $ErrorActionPreference = 'Continue'   # what git says on the side is no error here
+    $head = & git.exe -C $root rev-parse --short HEAD 2>$null
+    if ($head) { $commit = "commit $head$(if (& git.exe -C $root status --porcelain 2>$null) { ', with changes of its own' })" }
+  }
+  return "$version, built from source, $commit"
+}
+
 if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
   $newer = $null
@@ -223,7 +238,11 @@ if ($Verb -eq 'launcher') {
       }
   }
   do {
-    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[Q] Quit')
+    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[R] Report a bug    [Q] Quit')
+    if ($choice -eq 'r') {
+      try { Start-Gta6Report $program (Get-ReportVersion) -Ask } catch { Write-Host "The report could not be made: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
+      Write-Host ''
+    }
   } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and ($newer -or -not $packaged)))
   if ($choice -eq 'u' -and $packaged) {
     Update-Gta6Download $newer
@@ -240,7 +259,7 @@ if ($Verb -eq 'launcher') {
 
 switch ($Verb) {
   'help' {
-    $lines = Get-Content -LiteralPath $PSCommandPath -TotalCount 19 | ForEach-Object { $_ -replace '^# ?', '' }
+    $lines = Get-Content -LiteralPath $PSCommandPath -TotalCount 20 | ForEach-Object { $_ -replace '^# ?', '' }
     # The ready-made download builds nothing: it does not offer to.
     if ($packaged) {
       $lines = $lines | Where-Object { $_ -notmatch '^  (build \||package |reload )|was never built' } |
@@ -335,6 +354,7 @@ switch ($Verb) {
   'drive' { & (Join-Path $PSScriptRoot 'drive.ps1') (($Rest | ForEach-Object { [string]$_ }) -join ' ') }
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
+  'report' { Start-Gta6Report $program (Get-ReportVersion) }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }

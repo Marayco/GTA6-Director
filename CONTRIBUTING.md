@@ -11,20 +11,17 @@ Help is welcome, and a lot of it needs no code. For anything bigger than a small
 
 ## Report a bug
 
-Use the [bug form](https://github.com/Marayco/GTA6-Director/issues/new/choose). The end of the log helps the most:
+Open **GTA6 Director.cmd**, press **R** then **Enter**, and answer two questions: what went wrong, and which film it happens in. It makes one zip in `Documents\GTA6 Director\Reports` and shows it to you. Add it to the [bug form](https://github.com/Marayco/GTA6-Director/issues/new/choose). It also works after the game has crashed or while it hangs, and nothing is sent by itself.
 
-| How you run Director | Log |
-|---|---|
-| Built from source | `build\live\gta6director.log` |
-| Zip download | `program\live\gta6director.log` |
+In the zip:
 
-The log has your Windows user name in it. Run this in PowerShell, in the log's folder. It makes `log-to-share.txt`, with the last 300 lines and the name replaced:
+- the logs of the last sessions, and what Director says about itself if the game is open
+- your settings
+- Windows version, graphics card, memory, screens, antivirus, and overlay programs that are running
+- what Windows wrote down if the game crashed in the last three days
+- the film you picked, with its recorded movement if that is not too large
 
-```powershell
-(Get-Content gta6director.log -Tail 300 -Encoding UTF8) -replace [regex]::Escape((Split-Path $env:USERPROFILE -Leaf)), 'USER' | Set-Content log-to-share.txt -Encoding UTF8
-```
-
-Read it before you post it. It can still hold film names, folder names, dates and times. Please don't attach game files, saves or crash dumps.
+Your Windows user name, the name of your PC and mail addresses are taken out. Film names, folder names, dates and times are not, so look through it before you post it. Please don't attach game files, saves or crash dumps.
 
 ## Build it
 
