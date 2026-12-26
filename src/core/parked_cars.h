@@ -7,6 +7,10 @@
 // last thing before the game hung. So those are remembered and left alone, and any other car
 // that comes back where it was taken from is taken for one of them and stays.
 //
+// What stands in one of the film's vehicles goes whatever it is, but a mission's. An airfield puts aircraft of its own on
+// its tarmac the first time it is seen: an airliner stood in a film's helicopter, and the two knocked against each other for
+// as long as the world stood.
+//
 // Nothing here asks the game: plugin/population.cpp reads the cars, plugin/vehicles.cpp what the character sat in.
 
 #include <cstddef>
@@ -41,6 +45,7 @@ struct ParkedCar {
   bool someone = false;     // somebody sits in it
   bool belongs = false;     // a boat, an aircraft, a train or a trailer: it belongs to the place
   bool sat_in = false;      // the person's character has sat in it (CarsSatIn)
+  bool in_the_way = false;  // it stands in one of the film's vehicles
   float under = 0;          // how far it is under the lower of the character and the camera, metres
 };
 

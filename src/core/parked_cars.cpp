@@ -7,6 +7,7 @@ namespace {
 
 // The street's own cars, parked or driving, were 4 to 6.
 constexpr uint32_t kStreetFirst = 4, kStreetLast = 6;
+constexpr uint32_t kMission = 7;
 // A car is back at its place within this. Less than the width of a parking space: the same car beside it is another.
 constexpr float kSamePlace = 1.5f;
 constexpr float kSameHeight = 3.0f;
@@ -57,9 +58,10 @@ void ParkedCars::BeginSweep() {
 }
 
 ParkedStays ParkedCars::Ask(const ParkedCar& car) {
-  if (car.model == 0 || car.population < kStreetFirst || car.population > kStreetLast) return ParkedStays::kNotTheStreets;
+  const bool streets = car.population >= kStreetFirst && car.population <= kStreetLast;
+  if (car.model == 0 || !(streets || (car.in_the_way && car.population != kMission))) return ParkedStays::kNotTheStreets;
   if (car.someone) return ParkedStays::kOccupied;
-  if (car.belongs) return ParkedStays::kBelongs;
+  if (car.belongs && !car.in_the_way) return ParkedStays::kBelongs;
   if (car.sat_in) return ParkedStays::kSatIn;
   if (car.under > kFarUnder) return ParkedStays::kFarUnder;
   for (Gone& gone : gone_) {

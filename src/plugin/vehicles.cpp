@@ -41,6 +41,7 @@ constexpr uint64_t kGetModelDimensions = 0x2FAB58182347222Aull;         // (mode
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;
 constexpr uint64_t kIsEntityInWater = 0x53BB98DC221A3EDAull;   // (entity): as Kerosene's src/vehicles.cpp asks it
+constexpr uint64_t kIsEntityTouchingEntity = 0xB3C37BDC65DCFB59ull;   // (entity, entity) -> bool: Kerosene's sandbox.cpp
 constexpr uint64_t kExplodeVehicle = 0x13A896288A231261ull;   // (vehicle, audible, invisible, culprit): Kerosene's sandbox.cpp
 // A vehicle's switches (core/vehicle_switches.h): letilav0/VISE's trainer (MIT, plugins/vise-menu/src/trainer.cpp),
 // binary-verified on 1.0.2.1, as it calls them. Kerosene has none of these.
@@ -77,6 +78,7 @@ constexpr int kLetFallTimes = 2;         // near the camera, before one that han
 // made where a parked car stood), or at a height its model cannot rest at. It is then stood on its
 // mark exactly, upright, whatever is there.
 constexpr float kSlid = 0.3f;
+constexpr float kMeetsWithin = 60.0f;   // metres from its mark: what is farther off stands in none (Meets)
 constexpr float kLeaning = 0.35f;     // radians
 constexpr float kRestGuess = 0.6f;    // an origin's height over the ground when nothing says it
 constexpr float kAfloatLeast = 0.02f; // the least a boat's origin is held over the water's still surface
@@ -148,6 +150,7 @@ struct Kept {
   float let_go = 0;
   int drops = 0;
   VehicleFall fall;       // since then (core/vehicle_fall.h)
+  bool pushed_off = false;   // its last drop ended beside its mark: something stands there (Meets)
   int let_fall = 0;       // how often it was let go again after it hung (LetFall), since it was last carried
   int sunk_at = -1;       // the frame it was hidden and sunk at, on its way out of the game; -1 before
   int drop_at = -1;       // the frame it is to be let down at, while it is carried; -1 otherwise
@@ -273,6 +276,7 @@ void Hold(Kept* kept) {
   const natives::Vec3 turn = Call(kGetEntityRotation, Args().E(vehicle.entity).I(2)).Vector();
   const float along = std::hypot(vehicle.position[0] - vehicle.mark[0], vehicle.position[2] - vehicle.mark[2]);
   const float lift = vehicle.position[1] - vehicle.mark[1];
+  kept->pushed_off = false;
   const bool leaning = !(std::fabs(turn.x) < kLeaning && std::fabs(turn.y) < kLeaning);
   // A boat floats where the water holds it, which its floor does not say: a Como's origin is 0.68 m over its
   // floor and floated from 0.10 m under the still surface (its mark) to 0.18 m over it, as the waves had it
@@ -307,6 +311,7 @@ void Hold(Kept* kept) {
     game::Freeze(vehicle.entity, true);
     Stand(vehicle, rest);
     vehicle.landed = false;
+    kept->pushed_off = along > kSlid;
   } else {
     // A lift is known once it is over 0 (Vehicle::lift): one that floats lower is held a little higher.
     vehicle.lift = afloat ? std::max(lift, kAfloatLeast) : lift;
@@ -1387,6 +1392,36 @@ bool Owns(const natives::Entity& entity) {
 bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]) {
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_sat_in.Has(entity.a, entity.b, model, place);
+}
+
+uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[3], float heading, bool* touches) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    const Vehicle& vehicle = kept.vehicle;
+    if (!vehicle.there || vehicle.wrecked || kept.ghost || kept.leave || kept.sunk_at >= 0) continue;
+    if (kept.driven && (!kept.has_going || kept.going.moving)) continue;   // the person's to drive, or on its way
+    if (std::hypot(place[0] - vehicle.mark[0], place[2] - vehicle.mark[2]) > kMeetsWithin) continue;
+    *touches = Call(kIsEntityTouchingEntity, Args().E(vehicle.entity).E(entity)).Bool();
+    bool meets = *touches;
+    // Two that stand in each other need not be in touch by the game's word: one that was pushed off its mark was.
+    float length = 0, width = 0, floor = 0;
+    if (!meets && kept.pushed_off && Dimensions(model, &length, &width, &floor)) {
+      const float ground[3] = {place[0], place[1] - floor, place[2]};
+      meets = VehiclesOverlap(vehicle.mark, vehicle.heading, {vehicle.length, vehicle.width}, ground, heading, {length, width}, 0.0f);
+    }
+    if (meets) return vehicle.id;
+  }
+  return 0;
+}
+
+void LandAgain(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || !kept.vehicle.settled || kept.vehicle.landed || kept.driven) continue;
+    kept.vehicle.hung = true;
+    kept.pushed_off = false;
+    kept.let_fall = 0;
+  }
 }
 
 bool Move(uint64_t id, const float mark[3], float heading) {

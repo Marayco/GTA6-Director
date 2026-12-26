@@ -87,6 +87,12 @@ bool Owns(const natives::Entity& entity);
 // Whether the person's character has sat in this vehicle of the game's since the plugin came, or it is one of those made
 // again (its `model` near where one was last seen; `place` as game::Where has it). Never to be deleted: see Sink.
 bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);
+// On the script thread: the director's vehicle this one of the game's stands in (its `model`, where game::Where has it), 0 for
+// none. One on a drive, or the person's to drive, is met by what it drives into. `touches`: the game says they touch; else
+// the director's was pushed off its mark by something, and this one is there.
+uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[3], float heading, bool* touches);
+// What stood in it is gone: one that could not come to rest on its wheels there is let down again (LetFall).
+void LandAgain(uint64_t id);
 // Why this ask (Make's `asked`) made no vehicle; false when it did, or is still to be made.
 bool Failed(uint64_t ask, std::string* note);
 // The box of a model as the game has it, in metres (its length, its width, how far its origin is

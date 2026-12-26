@@ -56,6 +56,40 @@ void WhatIsSomebodysStays() {
   CHECK(cars.Ask(car) == ParkedStays::kGoes);
 }
 
+// An airfield's own airliner stood in a film's helicopter.
+void WhatStandsInTheFilmsVehicleGoes() {
+  ParkedCars cars;
+  cars.BeginSweep();
+  float x = 0;
+  for (const uint32_t kind : {0u, 1u, 4u, 5u, 6u, 8u}) {
+    ParkedCar plane = StreetCar(kComo, x += 50);
+    plane.population = kind;
+    plane.belongs = true;
+    plane.in_the_way = true;
+    CHECK(cars.Ask(plane) == ParkedStays::kGoes);
+  }
+  ParkedCar other = StreetCar(kComo, x += 50);
+  other.in_the_way = true;
+  other.population = 7;   // a mission's
+  CHECK(cars.Ask(other) == ParkedStays::kNotTheStreets);
+  other = StreetCar(0, x);
+  other.in_the_way = true;
+  CHECK(cars.Ask(other) == ParkedStays::kNotTheStreets);
+  other = StreetCar(kComo, x);
+  other.in_the_way = true;
+  other.sat_in = true;
+  CHECK(cars.Ask(other) == ParkedStays::kSatIn);
+  other.sat_in = false;
+  other.someone = true;
+  CHECK(cars.Ask(other) == ParkedStays::kOccupied);
+  // Taken out once: one that comes back stays, as any other.
+  other.someone = false;
+  other.belongs = true;
+  CHECK(cars.Ask(other) == ParkedStays::kGoes);
+  cars.BeginSweep();
+  CHECK(cars.Ask(other) == ParkedStays::kCameBack);
+}
+
 // The game makes the character's car again some seconds after each delete. Fails if a car that came back is taken out
 // again: three such deletes in a row were the last thing before the game hung.
 void OneThatComesBackIsLeftAlone() {
@@ -136,6 +170,7 @@ void TheListOfThoseSatInStaysShort() {
 int main() {
   OnlyTheStreetsOwnGo();
   WhatIsSomebodysStays();
+  WhatStandsInTheFilmsVehicleGoes();
   OneThatComesBackIsLeftAlone();
   AnotherCarThereGoes();
   OnlySoManyGoInOneSweep();

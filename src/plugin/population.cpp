@@ -90,6 +90,15 @@ bool BoatOrAircraft(uint64_t model) {
   return std::binary_search(models.begin(), models.end(), model);
 }
 
+// What stands in one of the film's vehicles, once each: one that stays is found in every sweep.
+void SayInTheWay(const Entity& car, uint64_t model, uint32_t population, uint64_t vehicle, bool touches, bool goes) {
+  static Entity said;
+  if (Same(said, car) && !goes) return;
+  said = car;
+  log::Line("population: %016llX of the city's (population %u) stands in vehicle %llu (%s): it %s", static_cast<unsigned long long>(model), population,
+            static_cast<unsigned long long>(vehicle), touches ? "they touch" : "that was pushed off its mark", goes ? "goes" : "stays");
+}
+
 void Sweep(double now) {
   const Entity player = game::Player();
   if (!game::Exists(player)) return;
@@ -152,27 +161,35 @@ void Sweep(double now) {
     const uint32_t kind = game::PopulationOf(car);
     if (kind == kMission || Train(model)) continue;
     // Never one the person's character has sat in: the game makes it again and again (core/parked_cars.h).
-    float at[3] = {};
-    if (!game::Where(car, at, nullptr)) continue;
+    float at[3] = {}, heading = 0;
+    if (!game::Where(car, at, &heading)) continue;
     const bool sat_in = vehicles::SatIn(car, model, at);
     const Entity driver = game::InSeat(car, -1);
+    const bool belongs = BoatOrAircraft(model);
+    // Nothing of the city's stands in one of the film's vehicles. A car of the traffic that runs into one is traffic.
+    bool touches = false;
+    const uint64_t met = !driver.valid() || belongs ? vehicles::Meets(car, model, at, heading, &touches) : 0;
     if (!driver.valid()) {
-      if (!parked) continue;
+      if (!parked && met == 0) continue;
       ParkedCar one;
       one.model = model;
       for (int i = 0; i < 3; ++i) one.place[i] = at[i];
       one.population = kind;
       for (int seat = 0; seat < 3; ++seat) one.someone = one.someone || game::InSeat(car, seat).valid();
-      one.belongs = BoatOrAircraft(model);
+      one.belongs = belongs;
+      one.in_the_way = met != 0;
       one.sat_in = sat_in;
       one.under = std::min(me[1], eye[1]) - at[1];
-      if (g_parked_cars.Ask(one) != ParkedStays::kGoes) continue;
+      const ParkedStays stays = g_parked_cars.Ask(one);
+      if (met != 0) SayInTheWay(car, model, kind, met, touches, stays == ParkedStays::kGoes);
+      if (stays != ParkedStays::kGoes) continue;
       game::DeleteVehicle(&car);
+      if (met != 0) vehicles::LandAgain(met);
       ++cars_gone;
       continue;
     }
     if (sat_in) continue;
-    if (!held || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
+    if ((!held && met == 0) || kept(kept_people, driver) || game::IsPlayer(driver) || game::PopulationOf(driver) == kMission) continue;
     bool carries_ours = false;
     std::vector<Entity> riders;
     for (int seat = -1; seat < 3; ++seat) {
@@ -186,7 +203,9 @@ void Sweep(double now) {
       game::DeletePed(&rider);
       ++people_gone;
     }
+    if (met != 0) SayInTheWay(car, model, kind, met, touches, true);
     game::DeleteVehicle(&car);
+    if (met != 0) vehicles::LandAgain(met);
     ++cars_gone;
   }
   // People on foot go; those in a vehicle that stays (parked with someone in it, a mission's) stay.
@@ -255,11 +274,12 @@ void Step(double now_seconds) {
     Hold(true);
     log::Line("population: held back, as the person left World > Game people");
   }
-  if (!g_held.load() && !g_parked.load()) return;
-  g_stepped.store(GetTickCount64());
+  const bool clears = g_held.load() || g_parked.load();
+  if (clears) g_stepped.store(GetTickCount64());
   if (g_held.load()) game::PopulationThisFrame(0.0f, 0.0f);
   if (!g_sweep_soon.exchange(false) && now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
   g_next = now_seconds + kEverySeconds;
+  if (!clears && vehicles::List().empty()) return;   // the film's vehicles are kept clear in any city (vehicles::Meets)
   Sweep(now_seconds);
 }
 
