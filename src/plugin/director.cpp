@@ -60,6 +60,7 @@
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/image_file.h"
+#include "core/leads.h"
 #include "core/left_behind.h"
 #include "core/joined_video.h"
 #include "core/json.h"
@@ -79,6 +80,7 @@
 #include "core/performance.h"
 #include "core/performance_carry.h"
 #include "core/place_loading.h"
+#include "core/played_people.h"
 #include "core/pose_track.h"
 #include "core/ram_preview.h"
 #include "core/way_ground.h"
@@ -620,6 +622,7 @@ bool WorldStands() {
 HeldMoment g_held;
 bool g_player_hidden = false;
 natives::Entity g_hidden_ped;
+std::vector<natives::Entity> g_hidden_company;   // the game's other lead, hidden with them (KeepCompanyAway)
 
 // The police leave the person's character alone while the director's camera is on: a trip to the Military Base
 // left it four stars, and a held, hidden character the police hunt is shot or arrested and taken away, the game
@@ -4798,6 +4801,50 @@ bool PreviewRuns() {
   return travel::Get().going;
 }
 
+// On the script thread: the game's other lead goes with the person, on foot or in a car, and stands about where they
+// stopped playing. In a film that has an actor of that one they are out of it, as the person's character is: a recording of
+// both would show them twice. Everybody hidden is given back when it is over (`away` false).
+constexpr float kCompanyWithin = 60.0f;   // metres
+void KeepCompanyAway(bool away) {
+  static uint64_t ticks = 0;
+  if (!away) {
+    for (const natives::Entity& ped : g_hidden_company) {
+      if (game::Exists(ped)) game::Ghost(ped, false);
+    }
+    g_hidden_company.clear();
+    return;
+  }
+  if (ticks++ % 30 != 0) return;
+  const auto in_the_film = [](const natives::Entity& ped) {
+    const uint64_t model = game::ModelOf(ped);
+    if (!IsLeadModel(model)) return false;
+    const std::vector<Item>& items = g_doc->shot().items;
+    return std::any_of(items.begin(), items.end(), [&](const Item& item) { return item.kind == ItemKind::Actor && ModelKey(item.kit) == model; });
+  };
+  const natives::Entity player = game::Player();
+  for (size_t i = g_hidden_company.size(); i-- > 0;) {
+    const natives::Entity ped = g_hidden_company[i];
+    if (game::Exists(ped) && !(ped == player) && in_the_film(ped)) continue;
+    if (game::Exists(ped) && !(ped == player)) game::Ghost(ped, false);
+    g_hidden_company.erase(g_hidden_company.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+  std::vector<natives::Entity> near_by;
+  float me[3] = {};
+  if (!game::Where(player, me, nullptr) || !game::Nearby(player, false, &near_by)) return;
+  const std::vector<actors::Actor> cast = actors::List();
+  for (const natives::Entity& ped : near_by) {
+    float at[3] = {};
+    if (ped == player || !game::Exists(ped) || std::find(g_hidden_company.begin(), g_hidden_company.end(), ped) != g_hidden_company.end() ||
+        std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; }) || !in_the_film(ped) || game::Down(ped) ||
+        !game::Where(ped, at, nullptr) || std::hypot(at[0] - me[0], at[1] - me[1], at[2] - me[2]) > kCompanyWithin) {
+      continue;
+    }
+    game::Ghost(ped, true);
+    g_hidden_company.push_back(ped);
+    log::Line("world: the game's own %s is out of the scene: the film has them", LeadName(game::ModelOf(ped)).c_str());
+  }
+}
+
 // On the script thread: the world's speed and the player's ped as the World page has them.
 // `passed`: the seconds since the last tick. What the game is told here it goes by in the frame that follows.
 void KeepWorld(const TickSeconds& passed) {
@@ -4930,6 +4977,7 @@ void KeepWorld(const TickSeconds& passed) {
     g_player_hidden = hide;
     g_hidden_ped = hide ? player : natives::Entity{};
   }
+  KeepCompanyAway(hide);
   // The picture's exposure follows a new hour in the world's time: with the world standing a night set at noon
   // stayed black (seen 2026-12-17), so it runs a moment.
   if (KeepSky()) RunTheWorldFor(2.5f, "the hour or the weather changed (the picture's exposure follows it)");
@@ -5185,6 +5233,7 @@ constexpr float kGetsInFrom = 15.0f;    // and from no further than this, metres
 // it get out with the game's own move (TASK_LEAVE_ANY_VEHICLE), given this long before it is put out.
 constexpr double kGetsOutWithin = 2.0;
 constexpr DWORD kGetsOutMs = 6000;
+constexpr DWORD kSeatIsLeftMs = 500;   // a seat another of the film's people has is waited for this long
 constexpr float kRunsFrom = 5.0f;       // from further than this it runs to the door
 // A drive goes, for those who are getting in, from this speed on (metres a second): a recorded car rocks
 // as the person gets in, which is no setting off (an actor was put on its seat at once for it, 2026-12-16).
@@ -5663,6 +5712,15 @@ void KeepSeats() {
         // The person's character on that seat: the film's people have the film's seats.
         if (game::InSeat(car.entity, game_seat) == game::Player()) {
           vehicles::PersonOut(fleet);
+          break;
+        }
+        // Another of the film's people is only just leaving it: a moment later it is free.
+        if (const natives::Entity on_it = game::InSeat(car.entity, game_seat);
+            on_it.valid() && !(on_it == actor.ped) && now - lease.ride_since < kSeatIsLeftMs &&
+            std::any_of(g_leases.begin(), g_leases.end(), [&](const auto& other) {
+              actors::Actor someone;
+              return actors::Find(other.second.actor, &someone) && someone.ped == on_it;
+            })) {
           break;
         }
         const float away = std::hypot(actor.position[0] - car.position[0], actor.position[2] - car.position[2]);
@@ -12962,7 +13020,15 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.studio) studio_lights::TakeAway(left.studio_lights);
   if (left.weather) game::FreeWeather(left.weather_before);
   if (left.wet) game::SetWetness(-1.0f);
-  if (left.hidden) game::Ghost(game::Player(), false);
+  if (left.hidden) {
+    game::Ghost(game::Player(), false);
+    std::vector<natives::Entity> near_by;   // and the other lead (KeepCompanyAway)
+    if (game::Nearby(game::Player(), false, &near_by)) {
+      for (const natives::Entity& ped : near_by) {
+        if (game::Exists(ped) && IsLeadModel(game::ModelOf(ped))) game::Ghost(ped, false);
+      }
+    }
+  }
   if (left.wanted_cap >= 0) {
     g_wanted_cap = left.wanted_cap;
     LetThePoliceBack();
@@ -14403,6 +14469,7 @@ void Shutdown() {
     GiveTheStepBack();
     GiveTheBodiesBack();
     if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
+    KeepCompanyAway(false);
     g_player_hidden = false;
     g_hidden_ped = natives::Entity{};
     LetThePoliceBack();
@@ -14674,6 +14741,7 @@ void GiveTheGameBack(bool for_a_recording) {
   GiveTheBodiesBack();
   // The one that was hidden: the game may have the person in another by now.
   if (g_player_hidden) game::Ghost(game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player(), false);
+  KeepCompanyAway(false);
   g_player_hidden = false;
   g_hidden_ped = natives::Entity{};
   // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
@@ -15008,12 +15076,12 @@ namespace {
 
 // A recording of the person driving: the vehicle they drove is the film's, standing where the drive
 // began, with the drive on its row. The game's vehicle itself stays in the scene as that one.
-// The model of the person's character, as the cast's list names it.
-std::string PersonModel(const record::Played& played) {
+
+// The model of one the person played, as the cast's list names it.
+std::string PersonModel(uint64_t key) {
   // As the recorder read it, else as KeepWorld reads it each tick. Never asked of a tick here: the film's lock is held
   // and the director's tick waits on it, so the ask ran out every time (the editor stood 1.5 s after each take) and
   // the model was always Lucia's.
-  uint64_t key = played.person_model;
   if (key == 0) key = g_player_model.load(std::memory_order_acquire);
   if (key == 0) log::Line("take: the character's model was not read: Lucia's is taken");
   std::string model = "player_story000_00";
@@ -15021,6 +15089,14 @@ std::string PersonModel(const record::Played& played) {
     if (key != 0 && ModelKey(kind.model) == key) model = kind.model;
   }
   return model;
+}
+
+// The name of an actor made of one of the leads, theirs when no actor of the shot has it; else the next "Actor N".
+std::string PersonName(uint64_t key) {
+  const std::string name = LeadName(key);
+  const std::vector<Item>& items = g_doc->shot().items;
+  const bool used = std::any_of(items.begin(), items.end(), [&](const Item& item) { return item.name == name; });
+  return name.empty() || used ? FreeActorName(g_doc->shot()) : name;
 }
 
 // A recording that brought the street's people and traffic into the film plays them alone: the city's own
@@ -15035,80 +15111,294 @@ void KeepTheSceneAlone(size_t made, size_t followed) {
   }
 }
 
-// The people and the traffic the recorder followed (record::Played::others) as tracks of the recording
-// (core/recorded_scene.h): their seconds from `first`, the recording's start; a vehicle's samples on the
-// ground under its origin, a person's model by its name in the cast list or else by its key; names no
-// item of the shot has. Which of them the film keeps is the recording's to say (KeptOthers).
-std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
+// The vehicles and people of a recording by a number each (core/recorded_scene.h OtherTrack::key): the others the recorder
+// followed by their place in record::Played::others, then the rest as they come.
+class Numbered {
+ public:
+  explicit Numbered(const record::Played& played) {
+    for (const record::Other& other : played.others) all_.push_back(other.entity);
+  }
+  int Of(const natives::Entity& entity) {
+    if (!entity.valid()) return -1;
+    const int has = Find(entity);
+    if (has >= 0) return has;
+    all_.push_back(entity);
+    return static_cast<int>(all_.size()) - 1;
+  }
+  int Find(const natives::Entity& entity) const {
+    const auto at = std::find(all_.begin(), all_.end(), entity);
+    return at == all_.end() ? -1 : static_cast<int>(at - all_.begin());
+  }
+  const natives::Entity& At(int key) const { return all_[static_cast<size_t>(key)]; }
+
+ private:
+  std::vector<natives::Entity> all_;
+};
+
+// One of those the person played in a recording (record::Played::characters): what they did while they were played and
+// what the recorder saw of them while they were not, one after the other, on the recorder's clock.
+struct PlayedOne {
+  uint64_t model = 0;
+  int key = -1;
+  int track = -1;                 // their movement's, of record::Played::movement
+  double died = -1;
+  std::vector<OtherSample> way;
+  std::vector<record::GunTick> gun;
+};
+
+// A tick of one of the others, on the recorder's clock; a vehicle's `lift` over the ground.
+OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, Numbered* numbers) {
+  OtherSample one;
+  one.body.seconds = sample.seconds;
+  one.body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
+  one.body.heading = sample.turn[2];
+  if (vehicle) {
+    one.body.pitch = sample.turn[0];
+    one.body.roll = sample.turn[1];
+  }
+  one.body.jumping = sample.jumping;
+  one.body.climbing = sample.climbing;
+  one.seated = sample.seated;
+  one.car = numbers->Of(sample.car);
+  one.seat = sample.seat;
+  return one;
+}
+
+// Whom the person played, the first they did first; one at least.
+std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numbers) {
+  std::vector<PlayedOne> who;
+  std::vector<record::Character> characters = played.characters;
+  if (characters.empty()) characters.push_back({{}, played.person_model});
+  for (size_t i = 0; i < characters.size(); ++i) {
+    const int number = static_cast<int>(i);
+    PlayedOne one;
+    one.model = characters[i].model;
+    one.key = numbers->Of(characters[i].ped);
+    if (played.movement.file && played.movement.own >= 0) {
+      one.track = played.movement.TrackOf(characters[i].ped);
+      if (one.track < 0 && i == 0) one.track = played.movement.own;
+    }
+    std::vector<RecordedSeat> rode;
+    for (const record::CarSample& sample : PlayedBy(played.car, played.spells, number)) {
+      rode.push_back({sample.seconds, numbers->Of(sample.car), sample.seat});
+    }
+    one.way = PlayedWay(PlayedBy(played.body, played.spells, number), rode);
+    one.gun = PlayedBy(played.gun, played.spells, number);
+    for (const record::Other& other : played.others) {
+      // The same lead, made anew by the game after a death, is the same one.
+      if (other.vehicle || !(other.entity == characters[i].ped || (other.model == one.model && IsLeadModel(one.model)))) continue;
+      std::vector<OtherSample> followed;
+      for (const record::OtherSample& sample : other.samples) {
+        followed.push_back(SeenAt(sample, false, 0, numbers));
+        if (sample.dead && one.died < 0) one.died = sample.seconds;
+      }
+      one.way = JoinedWay(one.way, followed);
+    }
+    if (one.way.size() >= 2 || (who.empty() && i + 1 == characters.size())) who.push_back(std::move(one));
+  }
+  return who;
+}
+
+// The second of the recorder's clock the recording begins at: the first tick the recorder had of the one it is of.
+double BeginsAt(const record::Played& played, const PlayedOne& one) {
+  return one.way.empty() ? played.began : std::max(played.began, one.way.front().body.seconds);
+}
+
+// Which of the vehicles the director knows a model is (its kind and model name); null when none.
+const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
+  for (const VehicleKind& known : vehicles::Kinds()) {
+    std::string name;
+    uint32_t preset = 0;
+    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != key) continue;
+    if (model) *model = name;
+    return &known;
+  }
+  return nullptr;
+}
+
+// A vehicle of the recording: its kind and model as the director knows them, how far its origin rests over the ground and
+// where it was, with somebody the person played in it and while the recorder followed it like the others around.
+struct RecordedVehicle {
+  const VehicleKind* kind = nullptr;   // null: the director has not this one
+  std::string model;
+  float lift = 0.6f;
+  std::vector<BodySample> samples;
+  double seen_until = 0;
+};
+RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::Entity& car, Numbered* numbers) {
+  RecordedVehicle out;
+  const record::Other* followed = nullptr;
+  uint64_t model = 0;
+  // How far its origin rests over the ground: as it was measured for one of the director's, else as the
+  // recorder measured it (record::CarSample::lift). Never asked of a tick here: the film's lock is held, and the tick
+  // waits on it, so the ask always ran out (1.5 s a car, 2026-12-18) and the lift was a guess.
+  float lift = 0;
+  const uint64_t had = vehicles::IdOf(car);
+  vehicles::Vehicle known;
+  if (had && vehicles::Find(had, &known)) lift = known.lift;
+  for (const record::CarSample& sample : played.car) {
+    if (!(sample.car == car)) continue;
+    if (model == 0) model = sample.model;
+    if (lift <= 0) lift = sample.lift;
+  }
+  for (const record::Other& other : played.others) {
+    if (!other.vehicle || !(other.entity == car)) continue;
+    followed = &other;
+    if (model == 0) model = other.model;
+    if (lift <= 0 && other.lift > 0.15f && other.lift < 1.5f) lift = other.lift;
+  }
+  if (lift <= 0 && known.floor > 0) lift = known.floor;
+  if (lift > 0) out.lift = lift;
+  out.kind = RecordedKind(model, &out.model);
+  std::vector<OtherSample> driven, seen;
+  for (const record::CarSample& sample : played.car) {
+    if (!(sample.car == car)) continue;
+    OtherSample one;
+    one.body.seconds = sample.seconds;
+    one.body.place = {sample.place[0], sample.place[1] - out.lift, sample.place[2]};
+    one.body.heading = sample.turn[2];
+    one.body.pitch = sample.turn[0];
+    one.body.roll = sample.turn[1];
+    one.body.burnout = sample.burnout;
+    one.body.wheels = sample.wheels;
+    driven.push_back(one);
+  }
+  if (followed) {
+    for (const record::OtherSample& sample : followed->samples) seen.push_back(SeenAt(sample, true, out.lift, numbers));
+  }
+  for (const OtherSample& sample : JoinedWay(driven, seen)) out.samples.push_back(sample.body);
+  if (!out.samples.empty()) out.seen_until = out.samples.back().seconds;
+  return out;
+}
+
+// The recording's ticks of `way` from `first` on, counted from there.
+std::vector<OtherSample> From(const std::vector<OtherSample>& way, double first) {
+  std::vector<OtherSample> out;
+  for (const OtherSample& sample : way) {
+    if (sample.body.seconds < first - kSameTick) continue;
+    out.push_back(sample);
+    out.back().body.seconds -= first;
+  }
+  return out;
+}
+
+// A gun of a recording (record::Played::gun, of one of those the person played) as the recording's (core/gunplay.h
+// GunSample): seconds from `first`, a target by its number.
+std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double first, const Numbered& numbers) {
+  std::vector<GunSample> out;
+  out.reserve(ticks.size());
+  for (const record::GunTick& tick : ticks) {
+    if (tick.seconds < first) continue;
+    GunSample sample;
+    sample.seconds = tick.seconds - first;
+    sample.weapon = tick.weapon;
+    sample.aiming = tick.aiming;
+    sample.shooting = tick.shooting;
+    if (tick.target.valid()) sample.target = numbers.Find(tick.target);
+    sample.has_at = tick.has_at;
+    for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
+    out.push_back(sample);
+  }
+  return out;
+}
+
+// The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
+// (`who`), as tracks of the recording (core/recorded_scene.h): their seconds from `first`, the recording's start; a
+// person's model by its name in the cast list or else by its key; names no item of the shot has, nor `taken`. `own`: the
+// numbers of the vehicles the first of `who` was in, which are the recording's own. Which of them the film keeps is the
+// recording's to say (KeptOthers).
+std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
+                                 std::vector<std::string> taken, Numbered* numbers) {
   std::vector<OtherTrack> out;
-  if (played.others.empty()) return out;
-  std::vector<std::string> taken;
   for (const Item& item : g_doc->shot().items) taken.push_back(item.name);
-  std::map<uint64_t, std::string> people;
-  for (const cast_list::Kind& kind : cast_list::All()) people.emplace(ModelKey(kind.model), kind.model);
-  const auto person = [&](uint64_t key) {
-    const auto found = people.find(key);
-    return found != people.end() ? found->second : KeyName(key);
+  std::map<uint64_t, std::string> models;
+  for (const cast_list::Kind& kind : cast_list::All()) models.emplace(ModelKey(kind.model), kind.model);
+  const auto model_of = [&](uint64_t key) {
+    const auto found = models.find(key);
+    return found != models.end() ? found->second : KeyName(key);
   };
   const auto named = [&](const std::string& base) {
     std::string name = NewVehicleName(taken, base);
     taken.push_back(name);
     return name;
   };
-  for (size_t index = 0; index < played.others.size(); ++index) {
-    const record::Other& other = played.others[index];
-    // A vehicle the person got into later (they took it from its driver) is the person's, not the street's.
-    if (other.vehicle && std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == other.entity; })) {
+  const auto person = [&](uint64_t model, int key, std::vector<OtherSample> samples) {
+    OtherTrack track;
+    track.key = key;
+    track.kit = model_of(model);
+    track.detail = cast_list::ShownName(track.kit);
+    track.samples = std::move(samples);
+    track.movement_from = first - played.movement.zero;
+    const std::string lead = LeadName(model);
+    const auto sits = std::find_if(track.samples.begin(), track.samples.end(), [](const OtherSample& sample) { return sample.seat >= 0; });
+    const bool came_sitting = !track.samples.empty() && track.samples.front().seated && sits != track.samples.end();
+    track.name = named(!lead.empty() ? lead : !came_sitting ? "Passer-by" : sits->seat == 0 ? "Driver" : "Passenger");
+    return track;
+  };
+  // Those the person played, but the first, whom the recording is of.
+  for (size_t i = 1; i < who.size(); ++i) {
+    OtherTrack track = person(who[i].model, who[i].key, From(who[i].way, first));
+    track.with = true;
+    track.movement = who[i].track;
+    track.gun = GunOf(who[i].gun, first, *numbers);
+    if (who[i].died >= first) track.died = who[i].died - first;
+    out.push_back(std::move(track));
+  }
+  std::vector<int> cars;   // the vehicles somebody played was in, but the recording's own
+  for (const record::CarSample& sample : played.car) {
+    const int key = numbers->Of(sample.car);
+    if (std::find(own.begin(), own.end(), key) == own.end() && std::find(cars.begin(), cars.end(), key) == cars.end()) cars.push_back(key);
+  }
+  const std::vector<int> theirs = cars;
+  for (const record::Other& other : played.others) {
+    const int key = numbers->Of(other.entity);
+    if (other.vehicle) {
+      if (std::find(own.begin(), own.end(), key) == own.end() && std::find(cars.begin(), cars.end(), key) == cars.end()) cars.push_back(key);
       continue;
     }
-    OtherTrack track;
-    track.vehicle = other.vehicle;
-    track.key = static_cast<int>(index);   // GunOf's targets
-    if (!other.vehicle && played.movement.file) {
-      track.movement = played.movement.TrackOf(other.entity);
-      track.movement_from = first - played.movement.zero;
+    if (std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return one.key == key || (one.model == other.model && IsLeadModel(one.model)); })) {
+      continue;
     }
-    float lift = 0;
-    if (other.vehicle) {
-      const VehicleKind* kind = nullptr;
-      std::string model;
-      for (const VehicleKind& known : vehicles::Kinds()) {
-        uint32_t preset = 0;
-        if (CityVehicle(known.path, &model, &preset) && preset == 0 && ModelKey(model) == other.model) {
-          kind = &known;
-          break;
-        }
-      }
-      if (!kind) continue;
-      track.kit = kind->path;
-      track.name = named(kind->title);
-      track.detail = kind->version;
-      if (other.driver != 0) {
-        track.driver_kit = person(other.driver);
-        track.driver_name = named("Driver");
-        track.driver_detail = cast_list::ShownName(track.driver_kit);
-      }
-      lift = other.lift > 0.15f && other.lift < 1.5f ? other.lift : 0.6f;
-      track.parts = other.parts;
-    } else {
-      track.kit = person(other.model);
-      track.name = named("Passer-by");
-      track.detail = cast_list::ShownName(track.kit);
-    }
+    std::vector<OtherSample> samples;
+    for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
+    OtherTrack track = person(other.model, key, From(samples, first));
+    track.with = other.with;
+    if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
+    // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
-      OtherSample one;
-      one.body.seconds = sample.seconds - first;
-      one.body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
-      one.body.heading = sample.turn[2];
-      if (other.vehicle) {
-        one.body.pitch = sample.turn[0];
-        one.body.roll = sample.turn[1];
+      if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
+    }
+    out.push_back(std::move(track));
+  }
+  for (const int key : cars) {
+    const RecordedVehicle vehicle = RecordedVehicleOf(played, numbers->At(key), numbers);
+    if (!vehicle.kind) continue;
+    OtherTrack track;
+    track.vehicle = true;
+    track.key = key;
+    track.with = std::find(theirs.begin(), theirs.end(), key) != theirs.end();
+    track.kit = vehicle.kind->path;
+    track.name = named(vehicle.kind->title);
+    track.detail = vehicle.kind->version;
+    std::vector<OtherSample> samples(vehicle.samples.size());
+    for (size_t i = 0; i < samples.size(); ++i) samples[i].body = vehicle.samples[i];
+    track.samples = From(samples, first);
+    if (static_cast<size_t>(key) < played.others.size()) {
+      const record::Other& other = played.others[static_cast<size_t>(key)];
+      track.parts = other.parts;
+      track.stood = other.stood;
+      if (other.driver != 0) {
+        // At its wheel all along, should nobody of the people be kept on that seat.
+        track.driver_kit = model_of(other.driver);
+        track.driver_detail = cast_list::ShownName(track.driver_kit);
+        for (const OtherTrack& someone : out) {
+          if (someone.vehicle || !track.driver_name.empty()) continue;
+          const bool drives = std::any_of(someone.samples.begin(), someone.samples.end(),
+                                          [&](const OtherSample& sample) { return sample.car == key && sample.seat == 0; });
+          if (drives) track.driver_name = someone.name;
+        }
+        if (track.driver_name.empty()) track.driver_name = named("Driver");
       }
-      one.seated = sample.seated;
-      one.body.jumping = sample.jumping;
-      // A person first seen dead or dying died then (core/gunplay.h).
-      if (!other.vehicle && sample.dead && track.died < 0 && one.body.seconds >= 0) track.died = one.body.seconds;
-      track.samples.push_back(one);
     }
     out.push_back(std::move(track));
   }
@@ -15116,10 +15406,10 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, double first) {
 }
 
 // How everyone moved in it (record::Played::movement), kept from now on under a name of its own.
-void BringMovement(const record::Played& played, Recording* recording) {
+void BringMovement(const record::Played& played, const PlayedOne& one, Recording* recording) {
   if (!played.movement.file) return;
   recording->movement = film_movement::Keep(played.movement.file);
-  recording->movement_track = played.movement.own;
+  recording->movement_track = one.track;
   recording->movement_from = played.movement.zero;
 }
 
@@ -15138,73 +15428,6 @@ void SayHowItMoved(const body_capture::Captured& movement) {
   }
 }
 
-// The person's gun in a recording (record::Played::gun) as the recording's (core/gunplay.h GunSample): seconds
-// from `first`, a target the index of the person of played.others it was (OthersOf's keys).
-std::vector<GunSample> GunOf(const record::Played& played, double first) {
-  std::vector<GunSample> out;
-  out.reserve(played.gun.size());
-  for (const record::GunTick& tick : played.gun) {
-    if (tick.seconds < first) continue;
-    GunSample sample;
-    sample.seconds = tick.seconds - first;
-    sample.weapon = tick.weapon;
-    sample.aiming = tick.aiming;
-    sample.shooting = tick.shooting;
-    if (tick.target.valid()) {
-      for (size_t i = 0; i < played.others.size(); ++i) {
-        if (!played.others[i].vehicle && played.others[i].entity == tick.target) sample.target = static_cast<int>(i);
-      }
-    }
-    sample.has_at = tick.has_at;
-    for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
-    out.push_back(sample);
-  }
-  return out;
-}
-
-// Which of the vehicles the director knows a model is (its kind and model name); null when none.
-const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
-  for (const VehicleKind& known : vehicles::Kinds()) {
-    std::string name;
-    uint32_t preset = 0;
-    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != key) continue;
-    if (model) *model = name;
-    return &known;
-  }
-  return nullptr;
-}
-
-// How far a vehicle's origin rests over the ground: as it was measured for one of the director's, else as the
-// recorder measured it (record::CarSample::lift). Never asked of a tick here: the film's lock is held, and the tick
-// waits on it, so the ask always ran out (1.5 s a car, 2026-12-18) and the lift was a guess.
-float RecordedLift(const natives::Entity& car, const std::vector<record::CarSample>& samples) {
-  const uint64_t had = vehicles::IdOf(car);
-  vehicles::Vehicle known;
-  const float lift = had && vehicles::Find(had, &known) ? known.lift : 0.0f;
-  if (lift > 0) return lift;
-  for (const record::CarSample& sample : samples) {
-    if (sample.lift > 0) return sample.lift;
-  }
-  return known.floor > 0 ? known.floor : 0.6f;
-}
-
-// A vehicle's samples as a drive's: the ground under its origin.
-std::vector<BodySample> RecordedGround(const std::vector<record::CarSample>& samples, float lift) {
-  std::vector<BodySample> out;
-  for (const record::CarSample& sample : samples) {
-    BodySample body;
-    body.seconds = sample.seconds;
-    body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
-    body.heading = sample.turn[2];
-    body.burnout = sample.burnout;
-      body.wheels = sample.wheels;
-    body.pitch = sample.turn[0];
-    body.roll = sample.turn[1];
-    out.push_back(body);
-  }
-  return out;
-}
-
 // The film's vehicle a game vehicle already is, when the person drove one of the film's; else 0.
 int FilmVehicleOf(const natives::Entity& car) {
   const uint64_t had = vehicles::IdOf(car);
@@ -15213,6 +15436,29 @@ int FilmVehicleOf(const natives::Entity& car) {
     if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
   }
   return item;
+}
+
+// On the script thread: who of the game's own still sits in a vehicle that is the film's now, whose seats are its people's.
+// The street's go; one of a mission's, or the other lead, stands beside the door. The person's character is KeepSeats' own.
+constexpr uint32_t kMissionPeople = 7;   // game::PopulationOf
+void ClearTheSeats(const natives::Entity& car) {
+  const std::vector<actors::Actor> cast = actors::List();
+  float at[3] = {}, turn[3] = {};
+  const bool placed = game::Origin(car, at) && game::Turn(car, turn);
+  for (int seat = 0; seat < kMostSeats; ++seat) {
+    natives::Entity ped = game::InSeat(car, seat - 1);
+    if (!ped.valid() || game::IsPlayer(ped) || std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; })) continue;
+    if (game::PopulationOf(ped) != kMissionPeople && !IsLeadModel(game::ModelOf(ped))) {
+      game::DeletePed(&ped);
+      continue;
+    }
+    if (!placed) continue;
+    const float side = seat % 2 == 0 ? 2.0f : -2.0f, back = seat / 2 * 1.0f;
+    const float beside[3] = {at[0] - std::cos(turn[2]) * side + std::sin(turn[2]) * back, at[1] + 0.6f,
+                             at[2] + std::sin(turn[2]) * side + std::cos(turn[2]) * back};
+    game::Put(ped, beside, turn[2]);
+    log::Line("seats: one of the game's own, on seat %d of a vehicle that is the film's now, stands beside it", seat);
+  }
 }
 
 // The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it.
@@ -15231,6 +15477,7 @@ void KeepRecordedVehicle(const natives::Entity& car, const std::string& model, i
   parked.driving = false;
   g_parked[item] = parked;
   g_vehicle_failed.erase(item);
+  script_tick::Post([car] { ClearTheSeats(car); });
 }
 
 // What the game showed while the person played, on the recording's clock from `first` (core/recording.h
@@ -15252,93 +15499,127 @@ std::vector<PlayedView> PlayerViewOf(const record::Played& played, double first)
   return out;
 }
 
-// `picked`: the actor a take was recorded for (Actor page): it is at the wheel, in its own model and look; else an
-// actor of the person's character.
-int AddRecordedDriveLocked(const record::Played& played, std::string* name, std::string* error, int picked = 0) {
-  // The vehicles they were in, the one they were in for longest first.
-  std::map<std::pair<uint64_t, uint64_t>, size_t> counts;
-  for (const record::CarSample& sample : played.car) ++counts[{sample.car.a, sample.car.b}];
-  std::vector<std::pair<size_t, natives::Entity>> cars;
-  for (const auto& [cells, count] : counts) cars.emplace_back(count, natives::Entity{cells.first, cells.second});
-  std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  const auto samples_of = [&](const natives::Entity& car) {
-    std::vector<record::CarSample> samples;
+// The vehicles of the recording's own that are the film's, the longest ridden in first: those `one` was in, of a kind the
+// director has.
+std::vector<int> VehiclesOf(const record::Played& played, const PlayedOne& one, const Numbered& numbers) {
+  std::map<int, size_t> counts;
+  for (const OtherSample& sample : one.way) {
+    if (sample.seated && sample.car >= 0) ++counts[sample.car];
+  }
+  std::vector<std::pair<size_t, int>> cars;
+  for (const auto& [key, count] : counts) {
+    uint64_t model = 0;
+    const natives::Entity& car = numbers.At(key);
     for (const record::CarSample& sample : played.car) {
-      if (sample.car == car) samples.push_back(sample);
+      if (sample.car == car) model = sample.model;
     }
-    return samples;
+    for (const record::Other& other : played.others) {
+      if (other.vehicle && other.entity == car) model = other.model;
+    }
+    if (count < 2) continue;
+    if (RecordedKind(model, nullptr)) cars.emplace_back(count, key);
+    else log::Line("recording: a vehicle the person was in is not in the director's list (model 0x%llX): left out", static_cast<unsigned long long>(model));
+  }
+  std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::vector<int> out;
+  for (const auto& [count, key] : cars) out.push_back(key);
+  return out;
+}
+
+// What a recording has beside its vehicles: the first of `who` on foot and on the seats of the vehicles `own`, all the
+// others, the guns, the movement and what the game showed.
+void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
+                    const std::vector<std::string>& taken, Numbered* numbers, Recording* recording) {
+  const PlayedOne& one = who.front();
+  recording->seconds = played.seconds;
+  recording->body_key = one.key;
+  for (const OtherSample& sample : one.way) {
+    if (!sample.seated) {
+      recording->body.push_back(sample.body);
+      continue;
+    }
+    const auto car = std::find(own.begin(), own.end(), sample.car);
+    // In a vehicle the director has not they wait where they got in.
+    if (car != own.end()) recording->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat});
+  }
+  // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
+  // a number, and the actor then wears what the game gives a new ped of the model.
+  recording->outfit = g_own_outfit.wish;
+  recording->others = OthersOf(played, who, first, own, taken, numbers);
+  recording->views = PlayerViewOf(played, first);
+  recording->gun = GunOf(one.gun, first, *numbers);
+  BringMovement(played, one, recording);
+}
+
+// Those of the game's vehicles that others who go with the person were in, or that somebody the person played drove, stay
+// in the scene as the film's own: another of the kind would stand in the same place.
+void KeepTheirVehicles(const record::Played& played, const Recording& recording, const Recorded& made, double first, Numbered* numbers) {
+  for (const OtherTrack& track : recording.others) {
+    const int item = track.vehicle ? made.Of(track.key) : 0;
+    if (!item) continue;
+    const bool theirs = track.with || std::any_of(recording.others.begin(), recording.others.end(), [&](const OtherTrack& one) {
+                          return !one.vehicle && one.with && std::any_of(one.samples.begin(), one.samples.end(), [&](const OtherSample& sample) {
+                                   return sample.car == track.key;
+                                 });
+                        });
+    const natives::Entity car = numbers->At(track.key);
+    const RecordedVehicle vehicle = RecordedVehicleOf(played, car, numbers);
+    // One the game has taken away meanwhile is made again as the others are.
+    if (theirs && vehicle.seen_until >= first + played.seconds - 0.5) KeepRecordedVehicle(car, vehicle.model, item, vehicle.lift);
+  }
+}
+
+// `picked`: the actor a take was recorded for (Actor page): it rides, in its own model and look; else an
+// actor of the person's character. `own`: the vehicles they were in (VehiclesOf), one at least.
+int AddRecordedDriveLocked(const record::Played& played, const std::vector<PlayedOne>& who, const std::vector<int>& own, Numbered* numbers,
+                           std::string* name, std::string* error, int picked = 0) {
+  // How far into the recording the drive began is counted from the first tick the recorder had: with the
+  // game at five ticks a second the first comes 0.4 s after Record, and a drive the person sat in from
+  // the start began at frame 26 (2026-12-16).
+  const double first = BeginsAt(played, who.front());
+  const auto of_the_recording = [&](const natives::Entity& car) {
+    RecordedVehicle vehicle = RecordedVehicleOf(played, car, numbers);
+    vehicle.samples.erase(std::remove_if(vehicle.samples.begin(), vehicle.samples.end(), [&](const BodySample& sample) { return sample.seconds < first - kSameTick; }),
+                          vehicle.samples.end());
+    return vehicle;
   };
-  const natives::Entity car = cars.empty() ? natives::Entity{} : cars.front().second;
-  const std::vector<record::CarSample> samples = samples_of(car);
-  if (samples.size() < 2) {
+  const natives::Entity car = numbers->At(own.front());
+  const RecordedVehicle drove = of_the_recording(car);
+  if (drove.samples.size() < 2 || !drove.kind) {
     *error = "the recording has too little of the vehicle";
     return 0;
   }
-  std::string model;
-  const VehicleKind* kind = RecordedKind(samples.front().model, &model);
-  if (!kind) {
-    char text[96];
-    std::snprintf(text, sizeof(text), "the vehicle you drove is not in the director's list (model 0x%llX)",
-                  static_cast<unsigned long long>(samples.front().model));
-    *error = text;
-    return 0;
-  }
-  const float lift = RecordedLift(car, samples);
   Recording recording;
-  recording.seconds = played.seconds;
-  // How far into the recording the drive began, counted from the first tick the recorder had: with the
-  // game at five ticks a second the first comes 0.4 s after Record, and a drive the person sat in from
-  // the start began at frame 26 (2026-12-16).
-  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
-  recording.car_from = std::max(0.0, samples.front().seconds - first);
-  recording.car = RecordedGround(samples, lift);
+  recording.car_key = own.front();
+  recording.car = drove.samples;
+  recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
   // The film's vehicle it already is, when the person drove one of the film's.
   const int item = FilmVehicleOf(car);
   std::vector<std::string> taken;
   for (const Item& other : g_doc->shot().items) {
     if (other.kind == ItemKind::Vehicle) taken.push_back(other.name);
   }
-  const std::string title = NewVehicleName(taken, kind->title);
+  const std::string title = NewVehicleName(taken, drove.kind->title);
   taken.push_back(title);
   // The other vehicles they got into (core/recording.h RecordedCar): each the film's too, with its drive.
-  struct Other {
-    natives::Entity car;
-    std::string model;
-    float lift = 0;
-  };
-  std::vector<Other> others;
-  for (size_t i = 1; i < cars.size(); ++i) {
-    const std::vector<record::CarSample> theirs = samples_of(cars[i].second);
-    if (theirs.size() < 2) continue;
-    Other other;
-    other.car = cars[i].second;
-    const VehicleKind* known = RecordedKind(theirs.front().model, &other.model);
-    if (!known) {
-      log::Line("recording: a vehicle the person was in is not in the director's list (model 0x%llX): left out",
-                static_cast<unsigned long long>(theirs.front().model));
-      continue;
-    }
-    other.lift = RecordedLift(other.car, theirs);
+  std::vector<RecordedVehicle> others;
+  for (size_t i = 1; i < own.size(); ++i) {
+    const natives::Entity theirs = numbers->At(own[i]);
+    others.push_back(of_the_recording(theirs));
     RecordedCar recorded;
-    recorded.samples = RecordedGround(theirs, other.lift);
-    recorded.item = FilmVehicleOf(other.car);
-    recorded.kit = known->path;
-    recorded.title = NewVehicleName(taken, known->title);
-    recorded.version = known->version;
+    recorded.key = own[i];
+    recorded.samples = others.back().samples;
+    recorded.item = FilmVehicleOf(theirs);
+    recorded.kit = others.back().kind->path;
+    recorded.title = NewVehicleName(taken, others.back().kind->title);
+    recorded.version = others.back().kind->version;
     taken.push_back(recorded.title);
     recording.other_cars.push_back(std::move(recorded));
-    others.push_back(std::move(other));
   }
-  // At its wheel: an actor of the person's character, in the outfit chosen for it, which walks what the
+  // On its seat: an actor of the person's character, in the outfit chosen for it, which walks what the
   // person walked before they got in (core/recording.h). The same actor as in their last recording.
-  recording.body = played.body;
-  recording.outfit = g_own_outfit.wish;
-  recording.others = OthersOf(played, first);
-  recording.views = PlayerViewOf(played, first);
-  recording.gun = GunOf(played, first);
-  BringMovement(played, &recording);
   RecordedDriver driver;
-  driver.kit = PersonModel(played);
+  driver.kit = PersonModel(who.front().model);
   if (picked && ActorItem(picked)) {
     driver.item = picked;
     driver.picked = true;
@@ -15346,10 +15627,13 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
     const Item* stood_in = ActorItem(g_recorded_actor);
     // Never a C Actor, though its person be of the character's model: the recording's outfit would go over its clothes.
     driver.item = stood_in && stood_in->kit == driver.kit && !stood_in->custom ? g_recorded_actor : 0;
-    driver.name = driver.item ? std::string() : FreeActorName(g_doc->shot());
+    driver.name = driver.item ? std::string() : PersonName(who.front().model);
     driver.detail = cast_list::ShownName(driver.kit);
   }
-  const Recorded made = AddRecordedDrive(g_doc.get(), item, kind->path, title, kind->version, recording, MeasuredGaits(), &driver, PlanNow);
+  taken.push_back(driver.name);
+  BringEverybody(played, who, first, own, taken, numbers, &recording);
+  const Recorded made =
+      AddRecordedDrive(g_doc.get(), item, drove.kind->path, title, drove.kind->version, recording, MeasuredGaits(), &driver, PlanNow);
   if (!made.item) {
     *error = "the recording has too little of the vehicle";
     return 0;
@@ -15358,40 +15642,34 @@ int AddRecordedDriveLocked(const record::Played& played, std::string* name, std:
   if (!driver.picked) g_recorded_actor = made.driver;
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
-  KeepRecordedVehicle(car, model, made.item, lift);
+  KeepRecordedVehicle(car, drove.model, made.item, drove.lift);
   for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
-    if (made.cars[i] != 0) KeepRecordedVehicle(others[i].car, others[i].model, made.cars[i], others[i].lift);
+    if (made.cars[i] != 0) KeepRecordedVehicle(numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
   }
+  KeepTheirVehicles(played, recording, made, first, numbers);
   size_t rides = 0;
   if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
   const Item* vehicle = VehicleItem(made.item);
   log::Line("recording: %s is the film's vehicle %d, %s from frame %d: %zu samples, %.1f s, its origin %.2f m over the ground; "
             "%zu other vehicles, the actor rides %zu times",
-            vehicle ? vehicle->name.c_str() : "?", made.item, made.name.c_str(), made.start, samples.size(), played.seconds,
-            static_cast<double>(lift), others.size(), rides);
+            vehicle ? vehicle->name.c_str() : "?", made.item, made.name.c_str(), made.start, drove.samples.size(), played.seconds,
+            static_cast<double>(drove.lift), others.size(), rides);
   return made.item;
 }
 
 // A recording on foot: an actor of the person's character's model stands where they began, with the walk
 // on its row, which the game walks while the film plays (KeepWalks).
-int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::string* error) {
-  const std::string model = PersonModel(played);
-  Recording recording;
-  recording.seconds = played.seconds;
-  recording.body = played.body;
-  // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
-  // a number, and the actor then wears what the game gives a new ped of the model.
-  recording.outfit = g_own_outfit.wish;
-  const double first = played.body.empty() ? played.began : std::max(played.began, played.body.front().seconds);
-  recording.others = OthersOf(played, first);
-  recording.views = PlayerViewOf(played, first);
-  recording.gun = GunOf(played, first);
-  BringMovement(played, &recording);
+int AddRecordedWalkLocked(const record::Played& played, const std::vector<PlayedOne>& who, Numbered* numbers, std::string* name, std::string* error) {
+  const std::string model = PersonModel(who.front().model);
+  const double first = BeginsAt(played, who.front());
   const Item* had = ActorItem(g_recorded_actor);
   // Never a C Actor (its clothes are its own): a new actor walks the recording.
   const int item = had && had->kit == model && !had->custom ? g_recorded_actor : 0;
-  const Recorded made = AddRecordedWalk(g_doc.get(), item, model, item ? std::string() : FreeActorName(g_doc->shot()),
-                                        cast_list::ShownName(model), recording, MeasuredGaits(), PlanNow);
+  const std::string title = item ? std::string() : PersonName(who.front().model);
+  Recording recording;
+  BringEverybody(played, who, first, {}, {title}, numbers, &recording);
+  const Recorded made =
+      AddRecordedWalk(g_doc.get(), item, model, title, cast_list::ShownName(model), recording, MeasuredGaits(), PlanNow);
   if (!made.item) {
     *error = "the recording has nothing of your character: the game showed none the recorder could read";
     return 0;
@@ -15399,7 +15677,8 @@ int AddRecordedWalkLocked(const record::Played& played, std::string* name, std::
   g_recorded_actor = made.item;
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
-  log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), played.body.size(), played.seconds);
+  KeepTheirVehicles(played, recording, made, first, numbers);
+  log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
   return made.item;
 }
 
@@ -15424,7 +15703,15 @@ int AddTake(const record::Played& recorded, std::string* error) {
     without = recorded;
     without.car = std::move(cars);
     without.movement.own = -1;   // it sat where the film has nothing to sit on
-    StandWhileLeftOut(recorded.car, without.car, &without.body);
+    // Each of those the person played, by themselves.
+    std::vector<BodySample> bodies;
+    for (int one = 0; one < std::max(1, static_cast<int>(recorded.characters.size())); ++one) {
+      std::vector<BodySample> theirs = PlayedBy(recorded.body, recorded.spells, one);
+      StandWhileLeftOut(recorded.car, without.car, &theirs);
+      bodies.insert(bodies.end(), theirs.begin(), theirs.end());
+    }
+    std::stable_sort(bodies.begin(), bodies.end(), [](const BodySample& a, const BodySample& b) { return a.seconds < b.seconds; });
+    without.body = std::move(bodies);
     // They sat in it all along: with nobody on foot there is nothing to hang what they saw and who was around on. Their
     // character stands where the vehicle was at first.
     if (without.car.size() < 2 && without.body.size() < 2) {
@@ -15453,6 +15740,9 @@ int AddTake(const record::Played& recorded, std::string* error) {
     if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = true;
   }
   const StandIn in = std::exchange(g_stand_in, StandIn{});
+  Numbered numbers(played);
+  std::vector<PlayedOne> who = WhoWasPlayed(played, &numbers);
+  const std::vector<int> rode = VehiclesOf(played, who.front(), numbers);
   // What Discard gives back (AnswerTake): the film before the take's one step, and the city as it was.
   TakeQuestionNow question;
   question.doc = g_doc->serial();
@@ -15464,15 +15754,15 @@ int AddTake(const record::Played& recorded, std::string* error) {
   if (const int actor = std::exchange(g_take_actor, 0); actor != 0) {
     // From its place: what came before is the person's character on the way there.
     const WalkPoint at{in.body[0], in.body[1], in.body[2]};
-    const std::vector<BodySample> taken = in.actor == actor ? FromArrival(played.body, at, kArrivedWithin) : played.body;
+    std::vector<BodySample> taken;
+    for (const OtherSample& sample : who.front().way) taken.push_back(sample.body);
+    if (in.actor == actor) taken = FromArrival(taken, at, kArrivedWithin);
     // They drove (an actor's take of a drift came back as the actor running the car's line):
-    // the take is the vehicle's drive, this actor at its wheel, walking to it first as the person did.
-    Recording drove;
-    for (const record::CarSample& sample : played.car) drove.car.push_back(BodySample{sample.seconds});
-    if (IsRecordedDrive(drove)) {
-      record::Played driven = played;
-      driven.body = taken;
-      const int vehicle = AddRecordedDriveLocked(driven, &question.name, error, actor);
+    // the take is the vehicle's drive, this actor in it, walking to it first as the person did.
+    if (!rode.empty()) {
+      std::vector<OtherSample>& way = who.front().way;
+      way.erase(way.begin(), way.begin() + static_cast<std::ptrdiff_t>(way.size() - taken.size()));
+      const int vehicle = AddRecordedDriveLocked(played, who, rode, &numbers, &question.name, error, actor);
       if (!vehicle) return 0;
       question.asking = true;
       question.step = g_doc->last_step();
@@ -15492,9 +15782,9 @@ int AddTake(const record::Played& recorded, std::string* error) {
       return actor;
     }
     BodyUse body;
-    if (played.movement.file && played.movement.own >= 0 && !taken.empty()) {
+    if (played.movement.file && who.front().track >= 0 && !taken.empty()) {
       body.file = film_movement::Keep(played.movement.file);
-      body.track = played.movement.own;
+      body.track = who.front().track;
       body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
     }
     if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, &question.name, error)) {
@@ -15520,11 +15810,9 @@ int AddTake(const record::Played& recorded, std::string* error) {
   }
   // The person played: what they drove, or where they went on foot, is the recording, and the film is as
   // long as it (core/recording.h). No camera is made of it.
-  Recording probe;
-  for (const record::CarSample& sample : played.car) probe.car.push_back(BodySample{sample.seconds});
   const auto add_from = std::chrono::steady_clock::now();
-  const int item = IsRecordedDrive(probe) ? AddRecordedDriveLocked(played, &question.name, error)
-                                          : AddRecordedWalkLocked(played, &question.name, error);
+  const int item = !rode.empty() ? AddRecordedDriveLocked(played, who, rode, &numbers, &question.name, error)
+                                 : AddRecordedWalkLocked(played, who, &numbers, &question.name, error);
   const double add_ms = ms_since(add_from);
   if (!item) return 0;
   question.asking = true;
