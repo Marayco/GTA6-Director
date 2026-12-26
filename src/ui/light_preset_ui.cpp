@@ -370,7 +370,7 @@ void DirectorUi::DrawLightRows(const Item& item) {
   }
   const float metres = std::min(LightReachAt(item, time), RangeMost(item));
   float range = RangeShare(item, metres) * 100.0f;
-  if (keyed(LightValue::Reach, "light:key:reach", "Range", "light:reach", &range, Format("%.0f%%", range) + Format("  %.0f m", metres), "How far the light goes")) {
+  if (keyed(LightValue::Reach, "light:key:reach", "Range", "light:reach", &range, Format("%.0f%%", range) + Format(metres < 9.95f ? "  %.1f m" : "  %.0f m", metres), "How far the light goes")) {
     Item to = item;
     to.light_reach = RangeMetres(item, std::round(range) / 100.0f);
     StoreLight(item, LightValue::Reach, to, "light-reach");
