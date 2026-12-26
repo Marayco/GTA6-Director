@@ -31,6 +31,7 @@
 #include "plugin/body_capture.h"
 #include "plugin/body_cloth.h"
 #include "plugin/faces.h"
+#include "plugin/falls.h"
 #include "plugin/film_movement.h"
 #include "plugin/fly.h"
 #include "plugin/frame_order.h"
@@ -281,6 +282,7 @@ DWORD WINAPI Worker(LPVOID) {
     fly::Init();
     vehicles::InitDrives();   // after the flight's step, in which the film moves on
     director::Init();
+    falls::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
     mission::Init();
     std::string error;

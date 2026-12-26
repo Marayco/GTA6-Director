@@ -119,6 +119,7 @@
 #include "plugin/clip_player.h"
 #include "plugin/commands.h"
 #include "plugin/faces.h"
+#include "plugin/falls.h"
 #include "plugin/film_lut.h"
 #include "plugin/film_movement.h"
 #include "plugin/fly.h"
@@ -6373,6 +6374,7 @@ void KeepGuns() {
         const Stand at = BodyAt(*item, *PlanNow(*item), item->dies_at, fps, gaits);
         game::Put(actor.ped, at.position.data(), at.heading);
       }
+      falls::Begin(actor.ped);
       game::Kill(actor.ped, killer);
       // Played through its frame: the shot that killed it, from its killer's weapon.
       const Item* by = item->killed_by > 0 ? ActorItem(item->killed_by) : nullptr;
