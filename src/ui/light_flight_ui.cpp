@@ -55,6 +55,7 @@ std::string DirectorUi::LightFlightRefused() const {
   if (!light) return "Choose a light on the Light page first.";
   if (light->light_camera) return light->name + " moves with the camera.";
   if (light->locked) return "Unlock the light first.";
+  if (!host_->CanFly()) return "Turn the free camera on first (" + FreeCamKey() + ").";
   if (!host_->CanFlyLight()) return "Lights cannot be flown here. Drag one in the picture instead.";
   if (ToolInPicture()) return "Finish placing first (Esc).";
   const auto queue = host_->Queue();
