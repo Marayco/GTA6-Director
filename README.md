@@ -272,7 +272,6 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - Walking actors slide while you drag the playhead, and when World speed is not 1.
 - A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before.
 - A dark film can come out brighter or darker after the game was started again. I don't know why yet, so export the shots of one scene in one session.
-- In an exported video the wreck of an exploded car flies out of the picture. In the editor it plays right.
 - Aircraft can't take off or land, and helicopters fly into poles and wires.
 - The log has your Windows user name in it. Look through it before you attach it to an issue.
 
