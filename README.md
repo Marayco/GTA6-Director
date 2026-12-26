@@ -115,7 +115,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 
 ## If something goes wrong
 
-- It keeps waiting although you can move: the launcher only finds the game when it runs under Vodka.
+- It keeps waiting although you can move: the program that runs your game is not one that Director knows. It looks for Vodka and the programs like it.
 - It says Windows does not let it see into the game: the game runs as administrator. Start **GTA6 Director.cmd** as administrator too.
 - Windows says it protected your PC: the files are not signed. Choose "More info", then "Run anyway". Smart App Control has no such button and blocks every unsigned program.
 - An antivirus program blocks `gta6d.exe`: it loads a DLL into the game, which is what cheats do too. The source is here if you want to check it or build it yourself.
@@ -124,6 +124,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - `F3` does nothing: the camera needs two keys.
 - You opened a film and see nothing of it: **View > Jump camera to scene**.
 - The picture is far too bright or too dark after a jump on the timeline: press `Space` and let it play for a second.
+- Looks, stills and videos come out grey: HDR is on. Turn it off in the settings of the program that runs the game and start the game again.
 - The whole picture is white or black after you load in: this can happen when the PC runs short of memory while the game starts. Close other programs and restart the game.
 
 For anything else, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) with the end of `gta6director.log`. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says where it is and how to take your Windows user name out of it.
