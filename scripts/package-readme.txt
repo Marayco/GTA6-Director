@@ -14,6 +14,11 @@ START
 4. Go back to the game. F2 shows and hides the editor. Hold the right mouse button to fly.
    K sets a camera key, F3 plays it, Ctrl+K finds everything else.
 
+UPDATE
+The menu says when a new version is out: press U, then Enter. It downloads the new version from
+GitHub into this folder. Films and settings stay. If the game is open, restart it afterwards.
+To know that, the menu asks GitHub for the newest version number each time you open it.
+
 TAKE IT OUT AGAIN
 Open PowerShell in this folder and run:  & ".\GTA6 Director.cmd" eject
 Closing the game does the same. Nothing is installed: delete the folder to remove it, and

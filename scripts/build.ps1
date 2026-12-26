@@ -501,6 +501,7 @@ if ($wantTests) {
 }
 if ($Target -eq 'all') {
   $jobs.Add([pscustomobject]@{ name = 'launcher_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\launcher_tests.ps1')`"" })
+  $jobs.Add([pscustomobject]@{ name = 'update_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\update_tests.ps1')`"" })
   $jobs.Add([pscustomobject]@{ name = 'package_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\package_tests.ps1')`"" })
   $jobs.Add([pscustomobject]@{ name = 'live_loop_tests.ps1'; line = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'tests\live_loop_tests.ps1')`"" })
 }

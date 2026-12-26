@@ -16,9 +16,11 @@ function Check([string]$name, $condition) {
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "gta6-launcher-$PID"
 $place = Join-Path $scratch ("my ga" + [char]0x00EF + "mes " + [char]0x0416)
 $answers = Join-Path $place 'program\tool\answers'
+$before = $env:GTA6D_RELEASES
+$env:GTA6D_RELEASES = 'nowhere'   # GitHub is not asked for a newer version here
 try {
   foreach ($d in $answers, (Join-Path $place 'program\plugin'), (Join-Path $place 'scripts')) { [IO.Directory]::CreateDirectory($d) | Out-Null }
-  foreach ($f in 'gta6.ps1', 'common.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
+  foreach ($f in 'gta6.ps1', 'common.ps1', 'update.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
   [IO.File]::WriteAllText((Join-Path $place 'program\version.txt'), '0.0.0')
   [IO.File]::WriteAllText((Join-Path $place 'program\plugin\gta6director.dll'), 'a stand-in')
   $exe = Join-Path $scratch 'stand-in.exe'
@@ -114,6 +116,7 @@ public static class StandIn {
   $r = Play 'launcher'
   Check "the menu does not wait for another build: $($r.said)" ($r.code -ne 0 -and (Says $r 'This version of the game is not one Director knows.') -and -not (Says $r 'when you can move'))
 } finally {
+  $env:GTA6D_RELEASES = $before
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($script:failures) { Write-Host "FAIL launcher_tests ($script:failures of $script:checks checks failed)"; exit 1 }

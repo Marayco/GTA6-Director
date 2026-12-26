@@ -40,7 +40,7 @@ try {
     $folder = $zip[0].BaseName
     Check 'everything is under one folder, with forward slashes' (@($names | Where-Object { -not $_.StartsWith("$folder/") -or $_.Contains('\') }).Count -eq 0)
     $wanted = 'GTA6 Director.cmd', 'READ ME FIRST.txt', 'program/tool/gta6d.exe', 'program/plugin/gta6director.dll', 'program/version.txt',
-      'scripts/gta6.ps1', 'scripts/common.ps1', 'LICENSE.txt', 'licences/THIRD_PARTY_NOTICES.md', 'licences/Dear ImGui.txt', 'licences/KinHook.txt', 'licences/Zydis.txt', 'licences/VISE.txt'
+      'scripts/gta6.ps1', 'scripts/common.ps1', 'scripts/update.ps1', 'LICENSE.txt', 'licences/THIRD_PARTY_NOTICES.md', 'licences/Dear ImGui.txt', 'licences/KinHook.txt', 'licences/Zydis.txt', 'licences/VISE.txt'
     Check 'it has what it needs' (@($wanted | Where-Object { "$folder/$_" -notin $names }).Count -eq 0)
     Check 'it has nothing of a session' (@($names | Where-Object { $_ -match '\.(log|map|pdb|gta6film|json|png|mp4|lib|obj)$|/live/' }).Count -eq 0)
 

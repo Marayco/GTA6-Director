@@ -6,7 +6,7 @@ A filmmaking editor drawn inside the running game: fly a free camera, key camera
 
 This is a work in progress. It already makes finished shots, but expect bugs, and expect some of it to change. I maintain it and I'm fixing bugs as they come up. If something breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-It is for story mode only and does nothing online. No game files are included, and you need your own copy of the game.
+It is for story mode only and has nothing for online play. No game files are included, and you need your own copy of the game.
 
 [Download the newest version](https://github.com/Marayco/GTA6-Director/releases/latest) and follow [Install](#install).
 
@@ -80,6 +80,8 @@ Get `GTA6-Director-<version>-win-x64.zip` from the [releases page](https://githu
 4. Go back to the game window. The editor is open.
 
 Inside the game, `F2` opens and closes the editor.
+
+The launcher says when a new version is out. Press **U** then **Enter** and it installs it; your films and settings stay. To know that, it asks GitHub for the newest version number each time you open it.
 
 <details>
 <summary>Build it from source</summary>

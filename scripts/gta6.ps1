@@ -12,6 +12,7 @@
 #   drive "<steps>"          real mouse and keyboard input to the game window (scripts/drive.ps1)
 #   key|click|type|focus ... synthetic input to the game window (gta6d)
 #   status | log             state of the game and the plugin; the end of the plugin's log
+#   update | check-update    get the newest version from GitHub; say whether there is one
 #
 # You start the game yourself; nothing here starts or closes it. Nothing is
 # ever written into the game's folder: the plugin is loaded from build\live, or from
@@ -27,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 # A person reads what went wrong, not where in this file it did.
 trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
 . (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'update.ps1')
 
 $root = $script:Gta6Root
 $packaged = Test-Gta6Packaged
@@ -195,10 +197,18 @@ function Update-DirectorSource {
   Write-Host 'Build ready. Reopen Director to load it.' -ForegroundColor Green
 }
 
+# The ready-made download: its version, and the newer one if there is one.
+function Show-DownloadVersion {
+  Write-Host "Version $(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1)" -ForegroundColor DarkGray
+  $newer = Get-Gta6Update
+  if ($newer) { Write-Host "Version $newer is out." -ForegroundColor Yellow }
+  return $newer
+}
+
 if ($Verb -eq 'launcher') {
   Write-Host 'GTA6 Director' -ForegroundColor Cyan
-  Show-DirectorVersion
-  if ($packaged) { Write-Host "Version $(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1)" -ForegroundColor DarkGray }
+  $newer = $null
+  if ($packaged) { Clear-Gta6Update; $newer = Show-DownloadVersion } else { Show-DirectorVersion }
   Write-Host 'Start the game and wait until you can move.'
   $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
   if (Test-Path -LiteralPath $films) {
@@ -213,8 +223,14 @@ if ($Verb -eq 'launcher') {
       }
   }
   do {
-    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if (-not $packaged) { '[U] Update    ' }) + '[Q] Quit')
-  } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and -not $packaged))
+    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[Q] Quit')
+  } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and ($newer -or -not $packaged)))
+  if ($choice -eq 'u' -and $packaged) {
+    Update-Gta6Download $newer
+    Write-Host ''
+    & $PSCommandPath launcher   # the new version's own menu
+    exit $LASTEXITCODE
+  }
   if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; exit 0 }
   if ($choice -eq 'q') { exit 0 }
   $Verb = if ($choice -eq 's') { 'scenes' } else { 'editor' }
@@ -224,7 +240,7 @@ if ($Verb -eq 'launcher') {
 
 switch ($Verb) {
   'help' {
-    $lines = Get-Content -LiteralPath $PSCommandPath -TotalCount 18 | ForEach-Object { $_ -replace '^# ?', '' }
+    $lines = Get-Content -LiteralPath $PSCommandPath -TotalCount 19 | ForEach-Object { $_ -replace '^# ?', '' }
     # The ready-made download builds nothing: it does not offer to.
     if ($packaged) {
       $lines = $lines | Where-Object { $_ -notmatch '^  (build \||package |reload )|was never built' } |
@@ -233,8 +249,12 @@ switch ($Verb) {
     }
     $lines
   }
-  'check-update' { Show-DirectorVersion }
-  'update' { Update-DirectorSource }
+  'check-update' { if ($packaged) { if (-not (Show-DownloadVersion)) { Write-Host 'No newer version was found.' } } else { Show-DirectorVersion } }
+  'update' {
+    if (-not $packaged) { Update-DirectorSource; break }
+    $newer = Show-DownloadVersion
+    if ($newer) { Update-Gta6Download $newer } else { Write-Host 'No newer version was found.' }
+  }
   'build' { Invoke-Build 'all' }
   'test' { Invoke-Build 'all' -tests }
   'package' {
@@ -258,6 +278,8 @@ switch ($Verb) {
       if (!$status.pipe) { throw 'Director is loaded but does not answer. Let the game finish loading and try again. If it stays like this, restart the game.' }
       if ($status.problem) { throw "Director is loaded, but it cannot work. $($status.problem)" }
       Write-Host 'The director is already in the game.'
+      $inside = if ($packaged) { "$((Read-Tool cmd ping).plugin)" }
+      if ($inside -and (Get-Gta6Version) -and $inside -ne "$(Get-Gta6Version)") { Write-Host "It is version $inside. Restart the game to use $(Get-Gta6Version)." -ForegroundColor Yellow }
     } else {
       Update-Build
       # One that could not be taken out cleanly stays, idle: a new one goes in beside it.
