@@ -8429,6 +8429,7 @@ bool LayViewfinder(double frame, bool portrait, Picture16* picture, std::string*
 // Those a still or a video of the film's frames `first` to `last` has, for its layers. `why`: there are none to be had, though
 // the film has some.
 std::vector<OverlayTrack> OverlayTracksNow(int first, int last, std::string* why) {
+  why->clear();   // of another layer's
   FilmLock lock(g_mutex);
   if (!g_doc || g_doc->shot().overlays.empty()) return {};
   if (!FilmHasOverlays()) *why = g_host.OverlayProblem();
