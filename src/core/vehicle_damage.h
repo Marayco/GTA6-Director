@@ -327,9 +327,20 @@ class DamageWatch {
     ran_ = plays;
     return Do::Wash;
   }
+  // The film did not have it for a while: its editor was closed, or the person drove it. It looks like this now. What the
+  // film did to it stays, and goes at the same moment as before. What came to it since is its look from now on; on one whose
+  // recording says how it was (`recorded`) it is damage that came where the film stands now.
+  void Back(const DamageLook& look, bool recorded) {
+    if (waits_) {   // the repair was cut short
+      waits_ = false;
+      due_ = true;
+    }
+    if (known_ && !due_ && !recorded && Worse(look, last_)) base_ = last_ = look;
+  }
   // How it looks now.
   void Looked(const DamageLook& look) {
     if (waits_) return;
+    last_ = look;
     if (!known_) {
       known_ = true;
       if (as_found_) {
@@ -364,13 +375,13 @@ class DamageWatch {
   void Mended() {
     waits_ = due_ = back_ = false;
     known_ = fresh_ = true;
-    base_ = whole_;
+    base_ = last_ = whole_;
     came_ = -1;
   }
   // The damage its recording began with was put back on: it is to look as `found` then.
   void Restored(const DamageLook& found) {
     known_ = fresh_ = true;
-    base_ = found;
+    base_ = last_ = found;
   }
   // A tyre was burst while the film stood, and it looked like this before and after: none of the film's damage.
   void TyreBurst(const DamageLook& before, const DamageLook& after) {
@@ -389,6 +400,7 @@ class DamageWatch {
   double from_ = 0;        // where the film was last put
   double came_ = -1;
   DamageLook whole_, base_;   // as one that is whole, and as it is to look now: some with the damage of their recording
+  DamageLook last_;           // as it was last seen
 };
 
 // Which recording's first damage is on a vehicle: the game's note of it (Drive::condition), 0 for none.

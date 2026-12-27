@@ -340,6 +340,71 @@ void TestOwnBurst() {
   CHECK(watch.came() > 1.9);
 }
 
+// The editor closed and open again, or the person out of it again: what the film did to it is still there, and goes when the
+// film is put before it, not at once.
+void TestStaysWhileTheFilmIsAway() {
+  for (const bool recorded : {false, true}) {
+    DamageWatch watch;
+    watch.Begin(false);
+    watch.Tick(0, false);
+    watch.Looked({});
+    CHECK(!Plays(&watch, 0, 5));
+    watch.Looked(kHit);
+    CHECK(!Plays(&watch, 5, 8));
+    CHECK(watch.Tick(8, false) == Do::Nothing);
+    watch.Back(kHit, recorded);
+    CHECK(watch.Tick(8, false) == Do::Nothing);
+    watch.Looked(kHit);
+    CHECK(watch.Tick(8, false) == Do::Nothing && watch.Tick(6, false) == Do::Nothing);
+    CHECK(watch.Tick(4, false) == Do::Mend);
+  }
+}
+
+// Run into something by hand while the film was away: a car without a recording keeps that wherever the film goes, one with
+// a recording until the film goes back.
+void TestDentedByHand() {
+  DamageWatch watch;
+  watch.Begin(false);
+  watch.Tick(0, false);
+  watch.Looked({});
+  watch.Back(kHit, false);
+  CHECK(watch.Tick(0, false) == Do::Nothing);
+  watch.Looked(kHit);
+  CHECK(!Plays(&watch, 0, 3));
+  watch.Looked(kHit);
+  CHECK(watch.came() < 0 && watch.Tick(0, false) == Do::Wash);
+  CHECK(!Plays(&watch, 0, 3));
+  watch.Looked({0.6f, 0.4f, true});
+  CHECK(watch.came() > 2.9 && watch.Tick(0, false) == Do::Mend);
+
+  watch.Begin(false);
+  watch.Tick(0, false);
+  watch.Looked({});
+  CHECK(watch.Tick(5, false) == Do::Nothing);
+  watch.Back(kHit, true);
+  CHECK(watch.Tick(5, false) == Do::Nothing);
+  watch.Looked(kHit);
+  CHECK(watch.Tick(5, false) == Do::Nothing && watch.Tick(6, false) == Do::Nothing);
+  CHECK(watch.Tick(2, false) == Do::Mend);
+}
+
+// A repair that was cut short is told again.
+void TestAwayUnderTheRepair() {
+  DamageWatch watch;
+  watch.Begin(false);
+  watch.Looked({});
+  CHECK(!Plays(&watch, 0, 2));
+  watch.Looked(kHit);
+  CHECK(watch.Tick(1, false) == Do::Mend);
+  watch.Told();
+  watch.Back(kHit, false);
+  CHECK(watch.Tick(1, false) == Do::Mend);
+  watch.Told();
+  watch.Mended();
+  watch.Looked({});
+  CHECK(watch.Tick(1, false) == Do::Nothing && watch.came() < 0);
+}
+
 // A car in the game, which does what it is told to its tyres `late` ticks after; -1: never. What is done to one that cannot
 // burst, or is shielded, is lost.
 struct FakeCar {
@@ -569,6 +634,9 @@ int main() {
   TestAnotherRecordingsDamage();
   TestItCameWithItsDamage();
   TestOwnBurst();
+  TestStaysWhileTheFilmIsAway();
+  TestDentedByHand();
+  TestAwayUnderTheRepair();
   TestBurstsLate();
   TestNeverBursts();
   TestStandingWorld();

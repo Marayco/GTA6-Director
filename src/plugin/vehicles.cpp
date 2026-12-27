@@ -222,6 +222,7 @@ struct Kept {
   // Its damage (core/vehicle_damage.h). `found`: it came with whatever happened to it, and is no measure of whole.
   DamageWatch damage;
   bool damage_watched = false, found = false;
+  bool damage_left = false;   // it was watched until the film or the person had it no more
   bool to_mend = false;    // for where the film is; `to_wash` its bullet holes only
   bool to_wash = false;
   bool mend_put_off = false;   // ... and said that it waits for the film to stand
@@ -1282,14 +1283,19 @@ void KeepDamage(Kept* kept) {
   if (!film || !drives || !kept->going.has_tyres || kept->leave) ReleaseTyres(kept);
   // Only the film's, while the film has them: not one the person drives.
   if (vehicle.tag == 0 || !film || (kept->driven && !kept->has_going)) {
-    if (kept->damage_watched) kept->found = true;
+    kept->damage_left = kept->damage_left || kept->damage_watched;
     kept->damage_watched = false;
     kept->to_mend = kept->to_wash = false;
     kept->mend_at = -1;
     return;
   }
   if (!kept->look_known && kept->look_at >= 0) return;   // still fitted
-  if (!kept->damage_watched) {
+  if (!kept->damage_watched && kept->damage_left) {
+    DamageLook look;
+    if (damage::Look(entity, &look)) kept->damage.Back(look, drives && (kept->going.has_tyres || kept->going.condition != 0));
+    kept->damage_watched = true;
+    kept->damage_left = false;
+  } else if (!kept->damage_watched) {
     kept->damage.Begin(kept->found);
     if (kept->found) kept->noted.Came();   // one of the recording's came with that damage
     else kept->noted.Off();
@@ -1900,6 +1906,9 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
       kept.vehicle.tag = tag;
       kept.vehicle.wrecked = kept.vehicle.wrecked || wrecked;
       kept.engine_known = false;   // the person drove it: the game may have stopped it since
+      kept.found = true;           // the recording says how it began, not how it is now
+      kept.damage_watched = kept.damage_left = kept.to_mend = kept.to_wash = false;
+      kept.mend_at = -1;
       return kept.vehicle.id;
     }
   }
