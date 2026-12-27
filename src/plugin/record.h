@@ -52,6 +52,7 @@ struct OtherSample {
   int seat = -1;
   bool jumping = false;  // a person: in a jump (IS_PED_JUMPING)
   bool climbing = false; // one who goes with the person: climbing or vaulting
+  ChuteState chute = ChuteState::None;   // the same: a parachute (core/chute.h); turn[0] and turn[1] are theirs with one
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
   bool engine = true;    // a vehicle's runs
   bool down = false;     // a person: limp (IS_PED_RAGDOLL), or still lying since they were

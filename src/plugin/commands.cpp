@@ -71,6 +71,7 @@
 #include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/overlay.h"
+#include "plugin/parachute.h"
 #include "plugin/picture.h"
 #include "plugin/record.h"
 #include "plugin/rotors.h"
@@ -3056,7 +3057,9 @@ std::string PropCommand(const Tokens& t) {
     return Reply().Bool("ok", true).Str("props", list).Done();
   }
   if (t.size() >= 5 && t[1] == "fit" && (t[3] == "right" || t[3] == "left")) {
-    if (!FindHandProp(t[2])) return protocol::Error("no prop \"" + t[2] + "\"");
+    // A parachute's two are tried as things of the right hand.
+    const bool chute = t[2] == "chute-bag" || t[2] == "chute-canopy";
+    if (!chute && !FindHandProp(t[2])) return protocol::Error("no prop \"" + t[2] + "\"");
     const float none[3] = {};
     if (t.size() == 5 && t[4] == "off") {
       director::TryFit(t[2], t[3] == "left", std::string(), none, none);
@@ -3317,12 +3320,19 @@ std::string SyncCommand(const Context& context, const Tokens& t) {
   return Reply().Bool("ok", true).Bool("on", now.on).U64("rows", now.rows).Raw("items", list).Done();
 }
 
+// movement chute: how the person's character is in the air and with a parachute (plugin/parachute.h).
 // movement [state] | movement capture|play|cloth|solid on|off | movement check start|stop | movement use <actor> real|walk: the
 // recorded movement of bodies: what is taken while a recording runs, how it plays, and, between check start and stop, how
 // far the skeletons are from it (core/body_channels.h PoseApart). Off and on are for checks in the game.
 std::string MovementCommand(const Tokens& t) {
-  const std::string usage = "usage: movement [state] | movement capture|play|cloth|solid on|off | movement check start|stop | movement use <actor> real|walk";
+  const std::string usage = "usage: movement [state] | movement capture|play|cloth|solid on|off | movement check start|stop | movement use <actor> real|walk | "
+                            "movement chute";
   std::string why;
+  if (t.size() == 2 && t[1] == "chute") {
+    std::string out;
+    if (!script_tick::Run([&] { out = parachute::State(game::Player()); }, 1500, &why)) return protocol::Error(why);
+    return out;
+  }
   if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "solid") && (t[2] == "on" || t[2] == "off")) {
     const bool on = t[2] == "on";
     if (t[1] == "capture") body_capture::Allow(on);

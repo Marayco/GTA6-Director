@@ -36,6 +36,7 @@
 #include "core/car_paint.h"
 #include "core/car_perch.h"
 #include "core/cast.h"
+#include "core/chute.h"
 #include "core/climbs.h"
 #include "core/hand_props.h"
 #include "core/act_clips.h"
@@ -157,6 +158,7 @@
 #include "plugin/lights.h"
 #include "plugin/body_cloth.h"
 #include "plugin/body_player.h"
+#include "plugin/parachute.h"
 #include "plugin/bones.h"
 #include "plugin/walker.h"
 #include "plugin/mission.h"
@@ -1062,6 +1064,7 @@ struct Lease {
     bool shown = false;       // it was in the picture since it was made; one who is dead then not before its body is there
     int unshown = 0;          // ... for so many ticks at most
     LimpWatch limp;           // the game's physics have it though it is held here (HoldUp)
+    bool tilted = false;      // it was put there risen or leaning (a parachute's take)
   } real;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
@@ -7301,6 +7304,17 @@ void KeepGrips() {
   }
 }
 
+// An actor's parachute at the playhead (core/chute.h ChuteOfWalks); its things are asked for a little before the first of it,
+// so that they are there. False: it has none.
+bool ChuteNow(const Item& item, const Lease& lease, ChuteState* now) {
+  constexpr double kChuteMadeBefore = 3.0;   // seconds
+  if (std::all_of(item.walks.begin(), item.walks.end(), [](const Walk& walk) { return walk.chute.empty(); })) return false;
+  const int fps = std::max(1, g_doc->film().fps);
+  const ChuteMoment at = ChuteOfWalks(item.walks, BlocksByPlan(item, *PlanNow(item), fps, MeasuredGaits()), g_doc->scene_time(), fps, kChuteMadeBefore);
+  *now = lease.ride != Lease::Ride::None || lease.dead ? ChuteState::None : at.now;
+  return at.soon;
+}
+
 void KeepProps() {
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
@@ -7345,6 +7359,19 @@ void KeepProps() {
         want.place[2] = item->position[2] - one.across * s + one.along * c;
         want.heading = turn + one.turn;
         wants.push_back(want);
+      }
+    }
+    if (ChuteState chute = ChuteState::None; ChuteNow(*item, lease, &chute)) {
+      const size_t from = wants.size();
+      parachute::AddWants(actor.ped, chute, &wants);
+      for (size_t i = from; i < wants.size(); ++i) {
+        const auto tried = g_tried_fits.find(wants[i].key + "/right");
+        if (tried == g_tried_fits.end()) continue;
+        wants[i].bone = tried->second.bone;
+        for (int k = 0; k < 3; ++k) {
+          wants[i].offset[k] = tried->second.offset[k];
+          wants[i].rotation[k] = tried->second.rotation[k] * 0.0174532925f;
+        }
       }
     }
     props::StandIn stand_in;
@@ -9203,6 +9230,19 @@ void GiveTheBodiesBack() {
   body_player::Clear();
 }
 
+// Turns someone the way a take on a parachute has them, or upright again after it. False when neither is needed: the
+// heading is all there is to tell then.
+bool Tilt(Lease::Real* real, const natives::Entity& ped, float pitch, float roll, float heading) {
+  const bool tilted = std::fabs(pitch) > kTakeRadians || std::fabs(roll) > kTakeRadians;
+  if (!std::exchange(real->tilted, tilted) && !tilted) return false;
+  const float turn[3] = {tilted ? pitch : 0, tilted ? roll : 0, heading};
+  float is[3] = {};
+  bool there = game::Turn(ped, is);
+  for (int i = 0; i < 3; ++i) there = there && std::fabs(std::remainder(is[i] - turn[i], 2 * kPi)) <= 5e-4f;
+  if (!there) game::SetTurn(ped, turn);
+  return true;
+}
+
 // Someone who was where the recording had them is the others' again.
 void LetGoOfTheBody(Lease* lease, const Item* item) {
   lease->real.place = false;
@@ -9214,10 +9254,12 @@ void LetGoOfTheBody(Lease* lease, const Item* item) {
     // Out of the scene it hits nothing either way (actors::SetGhost).
     if (lease->ghosted) g_bodies_apart.erase(lease->actor);
     else KeepApart(lease->actor, actor.ped, false);
+    Tilt(&lease->real, actor.ped, 0, 0, lease->heading);
     game::Freeze(actor.ped, false);
   } else {
     g_bodies_apart.erase(lease->actor);
   }
+  lease->real.tilted = false;
   Riding riding;
   // One who sits down now does so from where they are; everyone else is put where the film has them.
   if (!item || !RidesAt(g_doc->shot(), *item, static_cast<int>(g_doc->scene_time()), &riding)) lease->placed = false;
@@ -9372,7 +9414,9 @@ void KeepBodies() {
       const bool known = game::Where(actor.ped, is, &faces);
       const float off = known ? std::hypot(is[0] - own.place[0], is[1] - own.place[1], is[2] - own.place[2]) : kPutAnew;
       if (off > 5e-4f) game::Shift(actor.ped, own.place, off < kPutAnew);
-      if (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f) game::Face(actor.ped, heading);
+      if (!Tilt(&real, actor.ped, 0, 0, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {
+        game::Face(actor.ped, heading);
+      }
       lease.placed = true;
       lease.landing = lease.loose = false;
       lease.faces = NAN;
@@ -9397,7 +9441,11 @@ void KeepBodies() {
         const bool known = game::Where(actor.ped, is, &faces);
         const float off = known ? std::hypot(is[0] - middle[0], is[1] - middle[1], is[2] - middle[2]) : kPutAnew;
         if (off > 5e-4f) game::Shift(actor.ped, middle, off < kPutAnew);
-        if (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f) game::Face(actor.ped, heading);
+        float pitch = 0, roll = 0;
+        TakeTilt(item->walks[static_cast<size_t>(span.walk)].take, real.now.seconds - span.use.from, &pitch, &roll);
+        if (!Tilt(&real, actor.ped, pitch, roll, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {
+          game::Face(actor.ped, heading);
+        }
         std::copy(feet.begin(), feet.end(), lease.mark);
         lease.heading = heading;
         lease.placed = true;
@@ -15881,13 +15929,14 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   one.body.seconds = sample.seconds;
   one.body.place = {sample.place[0], sample.place[1] - lift, sample.place[2]};
   one.body.heading = sample.turn[2];
-  if (vehicle) {
+  if (vehicle || sample.chute != ChuteState::None) {
     one.body.pitch = sample.turn[0];
     one.body.roll = sample.turn[1];
   }
   one.body.jumping = sample.jumping;
   one.body.climbing = sample.climbing;
   one.body.engine = sample.engine;
+  one.body.chute = sample.chute;
   one.seated = sample.seated;
   one.car = numbers->Of(sample.car);
   one.seat = sample.seat;

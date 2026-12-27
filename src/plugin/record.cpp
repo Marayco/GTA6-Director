@@ -27,6 +27,7 @@
 #include "plugin/hunt.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
+#include "plugin/parachute.h"
 #include "plugin/pools.h"
 #include "plugin/population.h"
 #include "plugin/props.h"
@@ -255,6 +256,17 @@ bool HandIsUp(const natives::Entity& ped, const float ahead[3]) {
   float face[3], chest[3], pelvis[3], hand[3];
   return bones::CameraPoint(ped, 4, hand) && bones::CameraPoint(ped, 5, pelvis) && bones::CameraPoint(ped, 2, chest) &&
          bones::CameraPoint(ped, 1, face) && AimReachOf(face, chest, pelvis, hand, ahead).up();
+}
+
+// Someone on foot with a parachute: how it is, and how the body rises and leans with it, which is 0 of all others.
+ChuteState ReadChute(const natives::Entity& ped, float* pitch, float* roll) {
+  const ChuteState now = parachute::Now(ped);
+  float turn[3] = {};
+  if (now != ChuteState::None && game::Turn(ped, turn)) {
+    *pitch = turn[0];
+    *roll = turn[1];
+  }
+  return now;
 }
 
 // The gun of one of those followed, on foot at `feet`: a lead's with each tick, somebody else's when it is `looked` at,
@@ -724,6 +736,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (sample.seated) sample.seat = SeatOf(sample.car, entity, sample.car == followed[i].car ? followed[i].seat : -1);
       sample.jumping = !sample.seated && game::Jumping(entity);
       sample.climbing = followed[i].with && !sample.seated && game::Climbing(entity);
+      if (followed[i].with && !sample.seated) sample.chute = ReadChute(entity, &sample.turn[0], &sample.turn[1]);
       sample.dead = game::Down(entity);
       body_capture::Seen seen;
       seen.ped = entity;
@@ -942,6 +955,7 @@ void Step(float) {
     body.place = {place[0], place[1] - feet_below, place[2]};
     body.jumping = game::Jumping(player);
     body.climbing = game::Climbing(player);   // a climb or a vault (core/climbs.h)
+    if (!game::VehicleOf(player).valid()) body.chute = ReadChute(player, &body.pitch, &body.roll);
   }
   CarSample car;
   car.seconds = now;
@@ -1023,6 +1037,7 @@ void Step(float) {
   double shot_at = -1;     // and a shot
   double became_at = -1;   // the person went on as another character
   double set_down_after = -1;   // and was set down where the game has them, seconds after that
+  double chute_at = -1;    // it is otherwise with their parachute
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
@@ -1050,6 +1065,7 @@ void Step(float) {
       if (body.jumping && (g_played.body.empty() || !g_played.body.back().jumping)) {
         jumped_at = g_played.body.empty() ? 0.0 : now - g_played.body.front().seconds;
       }
+      if (body.chute != (g_played.body.empty() ? ChuteState::None : g_played.body.back().chute)) chute_at = now - g_played.began;
       g_played.body.push_back(body);
     }
     if (car_read) g_played.car.push_back(car);
@@ -1081,6 +1097,10 @@ void Step(float) {
   }
   if (set_down_after >= 0) log::Line("record: the game set them down %.2f s later", set_down_after);
   if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);
+  if (chute_at >= 0) {
+    log::Line("record: parachute %s %.2f s in, the body turned (%.3f, %.3f) at %.3f%s", ChuteName(body.chute), chute_at, body.pitch, body.roll,
+              body.heading, game::Limp(player) ? ", limp" : "");
+  }
   if (shot_at >= 0) {
     log::Line("record: a shot %.2f s in, weapon 0x%08X, aimed at %s, the line met %s", shot_at, gun.weapon,
               gun.target.valid() ? "someone" : "nobody", met ? "the world" : "nothing");
