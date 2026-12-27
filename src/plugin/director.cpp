@@ -2080,7 +2080,7 @@ void KeepDrives() {
   const double frame = g_doc->scene_time();
   // Where the game's next frame takes the film: they are told the speeds that take them there.
   const double comes_to = std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film));
-  vehicles::FilmAt(frame / fps, plays);
+  vehicles::FilmAt(frame / fps, plays, FilmRuns());
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0 || parked.wrecked) continue;
     const Item* item = VehicleItem(item_id);
@@ -2118,6 +2118,7 @@ void KeepDrives() {
       going.tyres = TyresAt(track->tyres, static_cast<float>(going.scene_seconds));
     }
     going.condition = track->condition;
+    going.found = track->found;
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
       going.spin = along.spin;
@@ -13361,6 +13362,11 @@ void TakeOutLeftBehind(const std::vector<LeftEntity>& left) {
       ++gone;
       continue;
     }
+    if (one.tyres || one.shield) {
+      vehicles::GiveTyresBack(entity, one.tyres, one.shield);
+      ++kept;
+      continue;
+    }
     if (!one.object && (one.vehicle ? same(entity, in) || same(entity, last) : same(entity, player))) {
       ++kept;
       continue;
@@ -13370,7 +13376,7 @@ void TakeOutLeftBehind(const std::vector<LeftEntity>& left) {
     else game::DeletePed(&entity);
     ++out;
   }
-  log::Line("left behind: %d taken out, %d gone already or another now, %d kept (the character's)", out, gone, kept);
+  log::Line("left behind: %d taken out, %d gone already or another now, %d stay (the character's, and vehicles of the game's)", out, gone, kept);
 }
 
 // On the script thread: what that plugin had told the game, and only that.

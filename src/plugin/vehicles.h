@@ -173,18 +173,23 @@ struct Going {
   DoorsOpen doors;
   bool doors_move = false;   // the film runs and the world with it, also at another speed, where `moving` is false
   // The tyres as the recording has them now, when it says anything of them, and the game's note of how damaged the vehicle
-  // was when that began (Drive::condition); 0: none.
+  // was when that began (Drive::condition, Drive::found); 0: none.
   bool has_tyres = false;
   TyresBurst tyres;
   int condition = 0;
+  DamageLook found;
 };
 // Steering a drive's front wheels: the sign the game takes TrackSteering's +1 with, 0 for none (car steering).
 void SetSteering(float sign, bool follow = false, float gain = 1.0f);
 float Steering();
-// Where the film is, each tick it has the scene: seconds, and whether it plays with the world. The damage a vehicle took
-// while it played goes when it is put back to before that came (core/vehicle_damage.h).
-void FilmAt(double seconds, bool plays);
-// One of them is still being made whole for where the film is.
+// Where the film is, each tick it has the scene, on the script thread: seconds, whether it plays with the world, and whether
+// it runs at all, at whatever speed. The damage a vehicle took while it played goes when it is put back to before that came
+// (core/vehicle_damage.h).
+void FilmAt(double seconds, bool plays, bool runs);
+// On the script thread: a vehicle a plugin before this one left in the game with its tyres held, or without its shield
+// (core/left_behind.h).
+void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield);
+// One of them is still being made whole for where the film is, or has a tyre to be put flat.
 bool MendsToCome();
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
 // given, one with every tick of the game (the latest one stays until the next). Move ends it.
