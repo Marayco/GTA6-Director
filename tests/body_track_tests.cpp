@@ -82,6 +82,98 @@ void TestMixGoesTheShortWay() {
   CHECK(std::fabs(DegreesApart(a, b) - 1.0f) < 0.001f);
 }
 
+// A body of which everything happens: values that move, stay, rest and come back, places that leave the small form, few bones
+// for a while, gaps, and a second set of clothes.
+BodyTrack Eventful() {
+  constexpr size_t kBody = 300;
+  BodyTrack track;
+  BodyWriter writer(&track);
+  double t = 0.3;
+  for (int i = 0; i < 900; ++i) {
+    t += i % 211 == 210 ? 0.8 : 0.012 + 0.001 * (i * 7 % 23);
+    const bool few = i / 25 % 5 == 3 || i > 860;
+    const BodyLayout layout = i / 140 % 2 ? LayoutOf({{7, kBody}, {9, 12}}) : LayoutOf({{7, kBody}, {8, 20}});
+    const auto bone_of = [&](size_t k) {
+      BodyBone bone;
+      const auto there = [&](size_t value) { return k % 7 < 5 || (static_cast<size_t>(i) / (9 + k % 11) + value) % 3 != 0; };
+      const double way = std::sin(t * (1 + static_cast<double>(k % 5)) + static_cast<double>(k));
+      if (k % 6 != 5 && there(0)) bone = Turned(k % 3 ? static_cast<float>(way * 50) : 17.0f);
+      if (k % 4 == 1 && there(1)) {
+        bone.place[k % 3] = static_cast<float>(way * (k % 8 == 1 ? 7 : 0.2));
+        bone.place_is = BodyIs::Value;
+      }
+      if (k % 10 == 3 && there(2)) {
+        bone.size[1] = static_cast<float>(1 + way * 0.2);
+        bone.size_is = BodyIs::Value;
+      }
+      return bone;
+    };
+    std::vector<BodyBone> bones(layout.bones());
+    for (size_t k = 0; k < (few ? 40 : bones.size()); ++k) bones[k] = bone_of(k);
+    CHECK(writer.Add(t, layout, i / 100 % 4 == 2 ? Nowhere() : bone_of(1), bones.data(), bones.size()));
+  }
+  writer.Finish();
+  return track;
+}
+
+// Read with what its blocks say kept, and of the body's own place alone, a track gives what it gives read anew each time, to
+// the last bit: played, both this moment and the next as the player asks, played backwards, and jumped about in.
+void TestWhatIsKeptReadsTheSame() {
+  const BodyTrack track = Eventful();
+  CHECK(track.layouts.size() == 2 && track.blocks.size() > 30);
+  BodyReader kept, place;
+  int moments = 0, differ = 0, few = 0;
+  const auto ask = [&](double seconds) {
+    BodyReader anew;
+    BodyPose is, was;
+    BodyBone body;
+    const bool read = anew.At(track, seconds, &was) && kept.AtKept(track, seconds, &is) && place.BodyAt(track, seconds, &body);
+    const bool same = read && is.layout == was.layout && is.bones.size() == was.bones.size() && std::memcmp(&is.body, &was.body, sizeof(BodyBone)) == 0 &&
+                      std::memcmp(&body, &was.body, sizeof(BodyBone)) == 0 &&
+                      std::memcmp(is.bones.data(), was.bones.data(), was.bones.size() * sizeof(BodyBone)) == 0;
+    ++moments;
+    differ += same ? 0 : 1;
+  };
+  for (const BodyBlock& block : track.blocks) few += block.low != 0 ? 1 : 0;
+  CHECK(few > 5 && few < static_cast<int>(track.blocks.size()));
+  const double from = track.first() - 0.1, until = track.last() + 0.1;
+  for (double at = from; at < until; at += 1 / 60.0) {
+    ask(at);
+    ask(at + 1 / 60.0);
+  }
+  for (double at = until; at > from; at -= 1 / 41.0) ask(at);
+  for (int i = 0; i < 1500; ++i) ask(from + (until - from) * (i * 7919 % 1500) / 1500.0);
+  for (size_t i = 0; i < track.blocks.size(); ++i) {
+    for (const uint32_t time : track.blocks[i * 17 % track.blocks.size()].times) ask(time / kBodyTicks);
+  }
+  CHECK(moments > 4000 && differ == 0);
+}
+
+// Let go of, the reader reads another track that is where the last one was.
+void TestAKeptTrackIsForgotten() {
+  BodyTrack track;
+  const auto fill = [&](float degrees) {
+    track.layouts.clear();
+    track.blocks.clear();
+    BodyWriter writer(&track);
+    for (int i = 0; i < 10; ++i) {
+      const BodyBone bone = Turned(degrees + static_cast<float>(i));
+      writer.Add(i * 0.1, LayoutOf({{7, 1}}), Nowhere(), &bone, 1);
+    }
+    writer.Finish();
+  };
+  BodyReader reader;
+  BodyPose pose;
+  fill(10);
+  CHECK(reader.AtKept(track, 0, &pose) && std::fabs(AngleOf(pose.bones[0]) - 10) < 0.05f);
+  fill(50);
+  reader.Forget();
+  CHECK(reader.AtKept(track, 0, &pose) && std::fabs(AngleOf(pose.bones[0]) - 50) < 0.05f);
+  const BodyTrack nothing;
+  BodyBone body;
+  CHECK(!reader.AtKept(nothing, 0, &pose) && !reader.BodyAt(nothing, 0, &body));
+}
+
 // Three bones: one swings, one never leaves its rest, one stands still at a value of its own.
 void TestWhatGoesInComesOut() {
   BodyTrack track;
@@ -467,6 +559,8 @@ int main() {
   TestWhatGoesInComesOut();
   TestWhereTheBodyWas();
   TestAMomentHasOnePose();
+  TestWhatIsKeptReadsTheSame();
+  TestAKeptTrackIsForgotten();
   TestRestAndValueAreNeverMixed();
   TestLayoutsAreNeverMixed();
   TestFewBonesAreFilled();

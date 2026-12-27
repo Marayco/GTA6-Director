@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace gta6d {
@@ -123,18 +124,29 @@ struct BodyPose {
   std::vector<BodyBone> bones;
 };
 
-// Reads poses out of one track. Keeps memory between two calls, and nothing else.
+// Reads poses out of one track. Keeps memory between two calls, and nothing else but what AtKept says.
 class BodyReader {
  public:
+  BodyReader();
+  ~BodyReader();
+
   // The pose at a moment; before the first sample and after the last one those hold. False for an empty track.
   bool At(const BodyTrack& track, double seconds, BodyPose* pose);
+  // Where the body was then, as At has it, without reading its bones.
+  bool BodyAt(const BodyTrack& track, double seconds, BodyBone* body);
+  // The same as At, for one that is asked for moments close together, as a film that plays does: what a block says is
+  // taken apart once and kept. A track asked for so has to stay as it is and where it is until Forget.
+  bool AtKept(const BodyTrack& track, double seconds, BodyPose* pose);
+  void Forget();
 
   struct Moment;
 
  private:
-  void FillIn(const BodyTrack& track, size_t block, const Moment& moment);
+  struct Kept;
+  bool Read(const BodyTrack& track, double seconds, size_t most, Moment* moment);
   std::vector<BodyBone> now_, before_, after_;
   std::vector<uint8_t> missing_, unused_;
+  std::unique_ptr<Kept> kept_;
 };
 
 // The times at which the body really was seen moving, joined over gaps of up to kBodyGap; none shorter than kBodyShortest.

@@ -212,74 +212,123 @@ bool Step(const Kind& kind, Way way, bool wide, size_t count, const uint8_t** at
   return true;
 }
 
-// A value at a sample (`from` == `to`) or between two that both have one.
-void ValueAt(const Kind& kind, const Laid& laid, const std::vector<uint32_t>& times, size_t from, size_t to, double ticks, float* out) {
-  if (laid.way == kStays) {
-    Unpack(kind, laid.wide, laid.values, out);
-    return;
-  }
-  size_t a = from, b = to;
-  while (a > 0 && !Has(laid.keys, a)) --a;
-  while (b + 1 < times.size() && !Has(laid.keys, b)) ++b;
-  const size_t size = SizeOf(kind, laid.wide);
-  const auto read = [&](size_t i, float* value) {
-    Unpack(kind, laid.wide, laid.values + size * static_cast<size_t>(CountBits(laid.keys & Bits(i))), value);
-  };
-  read(a, out);
-  if (a == b) return;
-  float other[4];
-  read(b, other);
-  const double way = static_cast<double>(times[b]) - times[a];
-  const float part = way > 0 ? static_cast<float>(std::clamp((ticks - times[a]) / way, 0.0, 1.0)) : 0.0f;
-  float mixed[4];
-  Mix(kind, out, other, part, mixed);
-  std::memcpy(out, mixed, sizeof(float) * static_cast<size_t>(kind.numbers));
+// The keys a value that moves has at the samples or beside them.
+void KeysAround(const Laid& laid, size_t count, size_t from, size_t to, size_t* a, size_t* b) {
+  *a = from;
+  *b = to;
+  while (*a > 0 && !Has(laid.keys, *a)) --*a;
+  while (*b + 1 < count && !Has(laid.keys, *b)) ++*b;
 }
 
-// What the value is at the moment. `missing`: a sample beside it was made with few of the bones and has none.
-BodyIs Tell(const Kind& kind, const Laid& laid, const Moment& moment, bool* missing, float* out) {
+void ReadKey(const Kind& kind, const Laid& laid, size_t key, float* value) {
+  Unpack(kind, laid.wide, laid.values + SizeOf(kind, laid.wide) * static_cast<size_t>(CountBits(laid.keys & Bits(key))), value);
+}
+
+void MixKeys(const Kind& kind, uint32_t from, uint32_t to, const float* a, const float* b, double ticks, float* out) {
+  const double way = static_cast<double>(to) - from;
+  const float part = way > 0 ? static_cast<float>(std::clamp((ticks - from) / way, 0.0, 1.0)) : 0.0f;
+  Mix(kind, a, b, part, out);
+}
+
+// A value at a sample (`from` == `to`) or between two that both have one.
+struct ReadValue {
+  const Kind& kind;
+  const Laid& laid;
+  void operator()(const std::vector<uint32_t>& times, size_t from, size_t to, double ticks, float* out) const {
+    if (laid.way == kStays) {
+      Unpack(kind, laid.wide, laid.values, out);
+      return;
+    }
+    size_t a = 0, b = 0;
+    KeysAround(laid, times.size(), from, to, &a, &b);
+    if (a == b) {
+      ReadKey(kind, laid, a, out);
+      return;
+    }
+    float one[4], other[4];
+    ReadKey(kind, laid, a, one);
+    ReadKey(kind, laid, b, other);
+    MixKeys(kind, times[a], times[b], one, other, ticks, out);
+  }
+};
+
+// The same of a value that moves, with the two keys kept that it was last between.
+struct Moves {
+  const Kind* kind = nullptr;
+  size_t bone = 0;
+  uint8_t bit = 0;           // kTurnMissing and the like
+  Laid laid;
+  size_t a = kBodyBlock, b = kBodyBlock;
+  float one[4] = {}, other[4] = {};
+
+  void operator()(const std::vector<uint32_t>& times, size_t from, size_t to, double ticks, float* out) {
+    size_t now_a = 0, now_b = 0;
+    KeysAround(laid, times.size(), from, to, &now_a, &now_b);
+    if (now_a != a) {
+      if (now_a == b) std::memcpy(one, other, sizeof one);
+      else ReadKey(*kind, laid, now_a, one);
+      a = now_a;
+    }
+    if (now_b != b) {
+      if (now_b == a) std::memcpy(other, one, sizeof other);
+      else ReadKey(*kind, laid, now_b, other);
+      b = now_b;
+    }
+    if (a == b) std::memcpy(out, one, sizeof(float) * static_cast<size_t>(kind->numbers));
+    else MixKeys(*kind, times[a], times[b], one, other, ticks, out);
+  }
+};
+
+// What the value is at the moment, `value` one of the two above. `missing`: a sample beside it was made with few of the
+// bones and has none.
+template <typename Value>
+BodyIs Tell(const Laid& laid, const Moment& moment, bool* missing, float* out, Value&& value) {
   const std::vector<uint32_t>& times = moment.block->times;
   const bool from_rests = Has(laid.rests, moment.from), to_rests = Has(laid.rests, moment.to);
   *missing = (from_rests && Has(moment.block->low, moment.from)) || (to_rests && Has(moment.block->low, moment.to));
   if (from_rests && to_rests) return BodyIs::Rest;
   if (!from_rests && !to_rests) {
-    ValueAt(kind, laid, times, moment.from, moment.to, moment.ticks, out);
+    value(times, moment.from, moment.to, moment.ticks, out);
     return BodyIs::Value;
   }
   const bool nearer_from = moment.ticks - times[moment.from] <= times[moment.to] - moment.ticks;
   if (!*missing && (nearer_from ? from_rests : to_rests)) return BodyIs::Rest;
   const size_t one = from_rests ? moment.to : moment.from;
-  ValueAt(kind, laid, times, one, one, times[one], out);
+  value(times, one, one, times[one], out);
   return BodyIs::Value;
 }
 
 constexpr uint8_t kTurnMissing = 1, kPlaceMissing = 2, kSizeMissing = 4;
 
-bool ReadMoment(const BodyTrack& track, const Moment& moment, std::vector<BodyBone>* out, std::vector<uint8_t>* missing) {
+// Steps over the three values of a block's next bone.
+bool StepBone(size_t count, const uint8_t** at, const uint8_t* end, Laid* turn, Laid* place, Laid* size) {
+  if (*at >= end) return false;
+  const uint8_t code = *(*at)++;
+  return Step(kTurnKind, static_cast<Way>(code & 3), false, count, at, end, turn) &&
+         Step(kPlaceKind, static_cast<Way>(code >> kPlaceShift & 3), (code & kPlaceWide) != 0, count, at, end, place) &&
+         Step(kSizeKind, static_cast<Way>(code >> kSizeShift & 3), (code & kSizeWide) != 0, count, at, end, size);
+}
+
+// The first `most` bones at the moment, the body's own place before them.
+bool ReadMoment(const BodyTrack& track, const Moment& moment, size_t most, std::vector<BodyBone>* out, std::vector<uint8_t>* missing) {
   const BodyBlock& block = *moment.block;
-  const size_t bones = track.layouts[block.layout].bones() + 1;
+  const size_t bones = std::min(most, track.layouts[block.layout].bones() + 1);
   out->resize(bones);
   missing->assign(bones, 0);
   const uint8_t* at = block.data.data();
   const uint8_t* const end = at + block.data.size();
   bool any = false;
   for (size_t i = 0; i < bones; ++i) {
-    if (at >= end) return false;
-    const uint8_t code = *at++;
     BodyBone& bone = (*out)[i];
     bone = BodyBone{};
     Laid turn, place, size;
-    if (!Step(kTurnKind, static_cast<Way>(code & 3), false, block.times.size(), &at, end, &turn) ||
-        !Step(kPlaceKind, static_cast<Way>(code >> kPlaceShift & 3), (code & kPlaceWide) != 0, block.times.size(), &at, end, &place) ||
-        !Step(kSizeKind, static_cast<Way>(code >> kSizeShift & 3), (code & kSizeWide) != 0, block.times.size(), &at, end, &size)) {
-      return false;
-    }
+    if (!StepBone(block.times.size(), &at, end, &turn, &place, &size)) return false;
     bool gone = false;
-    bone.turn_is = Tell(kTurnKind, turn, moment, &gone, bone.turn);
+    bone.turn_is = Tell(turn, moment, &gone, bone.turn, ReadValue{kTurnKind, turn});
     if (gone) (*missing)[i] |= kTurnMissing;
-    bone.place_is = Tell(kPlaceKind, place, moment, &gone, bone.place);
+    bone.place_is = Tell(place, moment, &gone, bone.place, ReadValue{kPlaceKind, place});
     if (gone) (*missing)[i] |= kPlaceMissing;
-    bone.size_is = Tell(kSizeKind, size, moment, &gone, bone.size);
+    bone.size_is = Tell(size, moment, &gone, bone.size, ReadValue{kSizeKind, size});
     if (gone) (*missing)[i] |= kSizeMissing;
     any = any || (*missing)[i] != 0;
   }
@@ -328,7 +377,110 @@ void Fill(const Kind& kind, BodyIs* is, float* value, const BodyIs* before_is, c
   std::memcpy(value, nearer_before ? before : after, sizeof(float) * static_cast<size_t>(kind.numbers));
 }
 
+// The whole samples before and after a moment, null where there is none.
+struct Around {
+  const std::vector<BodyBone>* before = nullptr;
+  const std::vector<BodyBone>* behind = nullptr;
+  double before_ticks = 0, behind_ticks = 0;
+};
+
+// Every value `missing` names, from those.
+template <typename BoneOf>
+void FillIn(const std::vector<uint8_t>& missing, const Around& around, double ticks, const BoneOf& bone_of) {
+  const double way = around.before && around.behind ? around.behind_ticks - around.before_ticks : 0;
+  const float part = way > 0 ? static_cast<float>(std::clamp((ticks - around.before_ticks) / way, 0.0, 1.0)) : 0.0f;
+  for (size_t i = 0; i < missing.size(); ++i) {
+    if (missing[i] == 0) continue;
+    BodyBone& bone = bone_of(i);
+    const BodyBone* a = around.before ? &(*around.before)[i] : nullptr;
+    const BodyBone* b = around.behind ? &(*around.behind)[i] : nullptr;
+    if (missing[i] & kTurnMissing) {
+      Fill(kTurnKind, &bone.turn_is, bone.turn, a ? &a->turn_is : nullptr, a ? a->turn : nullptr, b ? &b->turn_is : nullptr, b ? b->turn : nullptr, part);
+    }
+    if (missing[i] & kPlaceMissing) {
+      Fill(kPlaceKind, &bone.place_is, bone.place, a ? &a->place_is : nullptr, a ? a->place : nullptr, b ? &b->place_is : nullptr, b ? b->place : nullptr, part);
+    }
+    if (missing[i] & kSizeMissing) {
+      Fill(kSizeKind, &bone.size_is, bone.size, a ? &a->size_is : nullptr, a ? a->size : nullptr, b ? &b->size_is : nullptr, b ? b->size : nullptr, part);
+    }
+  }
+}
+
+// Which samples a second lies between, and their block.
+Moment MomentOf(const BodyTrack& track, double seconds, size_t* in) {
+  const double ticks = seconds * kBodyTicks;
+  const auto after = std::upper_bound(track.blocks.begin(), track.blocks.end(), ticks,
+                                      [](double at, const BodyBlock& block) { return at < static_cast<double>(block.times.front()); });
+  *in = after == track.blocks.begin() ? 0 : static_cast<size_t>(after - track.blocks.begin()) - 1;
+  const BodyBlock& here = track.blocks[*in];
+  if (ticks <= here.times.front()) return SampleOf(here, 0);
+  if (ticks >= here.times.back()) {
+    // Between two blocks that do not touch there is no pose of its own: the nearer one's.
+    if (*in + 1 < track.blocks.size() && track.blocks[*in + 1].times.front() - ticks < ticks - here.times.back()) {
+      ++*in;
+      return SampleOf(track.blocks[*in], 0);
+    }
+    return SampleOf(here, here.times.size() - 1);
+  }
+  const auto next = std::upper_bound(here.times.begin(), here.times.end(), ticks, [](double at, uint32_t time) { return at < time; });
+  const size_t to = static_cast<size_t>(next - here.times.begin());
+  return {&here, to - 1, ticks == here.times[to - 1] ? to - 1 : to, ticks};
+}
+
 }  // namespace
+
+// The block last read from: what is the same in all of its moments, and the values that move. And the whole samples the
+// last moment was filled in from.
+struct BodyReader::Kept {
+  const BodyBlock* block = nullptr;
+  std::vector<BodyBone> bones;   // the body's own place first
+  std::vector<uint8_t> rests;    // kTurnMissing and the like: the values that rest all through
+  std::vector<Moves> moves;
+
+  struct Whole {
+    const BodyBlock* block = nullptr;
+    size_t sample = 0;
+    std::vector<BodyBone> bones;
+  };
+  Whole before, behind;
+
+  bool TakeApart(const BodyTrack& track, const BodyBlock& from) {
+    block = nullptr;
+    bones.assign(track.layouts[from.layout].bones() + 1, BodyBone{});
+    rests.assign(bones.size(), 0);
+    moves.clear();
+    const uint8_t* at = from.data.data();
+    const uint8_t* const end = at + from.data.size();
+    for (size_t i = 0; i < bones.size(); ++i) {
+      Laid turn, place, size;
+      if (!StepBone(from.times.size(), &at, end, &turn, &place, &size)) return false;
+      const auto take = [&](const Kind& kind, uint8_t bit, const Laid& laid, BodyIs* is, float* value) {
+        if (laid.way == kRests) {
+          rests[i] |= bit;
+        } else if (laid.way == kStays) {
+          Unpack(kind, laid.wide, laid.values, value);
+          *is = BodyIs::Value;
+        } else {
+          Moves one;
+          one.kind = &kind;
+          one.bone = i;
+          one.bit = bit;
+          one.laid = laid;
+          moves.push_back(one);
+        }
+      };
+      take(kTurnKind, kTurnMissing, turn, &bones[i].turn_is, bones[i].turn);
+      take(kPlaceKind, kPlaceMissing, place, &bones[i].place_is, bones[i].place);
+      take(kSizeKind, kSizeMissing, size, &bones[i].size_is, bones[i].size);
+    }
+    block = &from;
+    return true;
+  }
+};
+
+BodyReader::BodyReader() = default;
+BodyReader::~BodyReader() = default;
+void BodyReader::Forget() { kept_.reset(); }
 
 size_t BodyLayout::bones() const {
   size_t count = 0;
@@ -592,59 +744,78 @@ void BodyWriter::Finish() {
   track_->ends = EndOf(*track_);
 }
 
-bool BodyReader::At(const BodyTrack& track, double seconds, BodyPose* pose) {
+bool BodyReader::Read(const BodyTrack& track, double seconds, size_t most, Moment* moment) {
   if (track.blocks.empty() || !std::isfinite(seconds)) return false;
-  const double ticks = seconds * kBodyTicks;
-  const auto after = std::upper_bound(track.blocks.begin(), track.blocks.end(), ticks,
-                                      [](double at, const BodyBlock& block) { return at < static_cast<double>(block.times.front()); });
-  size_t index = after == track.blocks.begin() ? 0 : static_cast<size_t>(after - track.blocks.begin()) - 1;
+  size_t index = 0;
+  *moment = MomentOf(track, seconds, &index);
+  if (!ReadMoment(track, *moment, most, &now_, &missing_)) return false;
+  if (missing_.empty()) return true;
+  Moment one, other;
+  Around around;
+  if (WholeSample(track, index, moment->from, -1, &one) && ReadMoment(track, one, most, &before_, &unused_)) around.before = &before_;
+  if (WholeSample(track, index, moment->to, 1, &other) && ReadMoment(track, other, most, &after_, &unused_)) around.behind = &after_;
+  around.before_ticks = one.ticks;
+  around.behind_ticks = other.ticks;
+  FillIn(missing_, around, moment->ticks, [&](size_t i) -> BodyBone& { return now_[i]; });
+  return true;
+}
+
+bool BodyReader::At(const BodyTrack& track, double seconds, BodyPose* pose) {
   Moment moment;
-  const BodyBlock& here = track.blocks[index];
-  if (ticks <= here.times.front()) {
-    moment = SampleOf(here, 0);
-  } else if (ticks >= here.times.back()) {
-    moment = SampleOf(here, here.times.size() - 1);
-    // Between two blocks that do not touch there is no pose of its own: the nearer one's.
-    if (index + 1 < track.blocks.size() && track.blocks[index + 1].times.front() - ticks < ticks - here.times.back()) {
-      ++index;
-      moment = SampleOf(track.blocks[index], 0);
-    }
-  } else {
-    const auto next = std::upper_bound(here.times.begin(), here.times.end(), ticks, [](double at, uint32_t time) { return at < time; });
-    const size_t to = static_cast<size_t>(next - here.times.begin());
-    moment = {&here, to - 1, to, ticks};
-    if (ticks == here.times[to - 1]) moment.to = to - 1;
-  }
-  if (!ReadMoment(track, moment, &now_, &missing_)) return false;
+  if (!Read(track, seconds, kBodyMostBones + 1, &moment)) return false;
   pose->layout = moment.block->layout;
-  if (!missing_.empty()) FillIn(track, index, moment);
   pose->body = now_[0];
   pose->bones.assign(now_.begin() + 1, now_.end());
   return true;
 }
 
-void BodyReader::FillIn(const BodyTrack& track, size_t index, const Moment& moment) {
-  const double ticks = moment.ticks;
-  Moment one, other;
-  const bool before = WholeSample(track, index, moment.from, -1, &one) && ReadMoment(track, one, &before_, &unused_);
-  const bool behind = WholeSample(track, index, moment.to, 1, &other) && ReadMoment(track, other, &after_, &unused_);
-  const double way = before && behind ? other.ticks - one.ticks : 0;
-  const float part = way > 0 ? static_cast<float>(std::clamp((ticks - one.ticks) / way, 0.0, 1.0)) : 0.0f;
-  for (size_t i = 0; i < missing_.size(); ++i) {
-    if (missing_[i] == 0) continue;
-    BodyBone& bone = now_[i];
-    const BodyBone* a = before ? &before_[i] : nullptr;
-    const BodyBone* b = behind ? &after_[i] : nullptr;
-    if (missing_[i] & kTurnMissing) {
-      Fill(kTurnKind, &bone.turn_is, bone.turn, a ? &a->turn_is : nullptr, a ? a->turn : nullptr, b ? &b->turn_is : nullptr, b ? b->turn : nullptr, part);
-    }
-    if (missing_[i] & kPlaceMissing) {
-      Fill(kPlaceKind, &bone.place_is, bone.place, a ? &a->place_is : nullptr, a ? a->place : nullptr, b ? &b->place_is : nullptr, b ? b->place : nullptr, part);
-    }
-    if (missing_[i] & kSizeMissing) {
-      Fill(kSizeKind, &bone.size_is, bone.size, a ? &a->size_is : nullptr, a ? a->size : nullptr, b ? &b->size_is : nullptr, b ? b->size : nullptr, part);
-    }
+bool BodyReader::BodyAt(const BodyTrack& track, double seconds, BodyBone* body) {
+  Moment moment;
+  if (!Read(track, seconds, 1, &moment)) return false;
+  *body = now_[0];
+  return true;
+}
+
+bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) {
+  if (track.blocks.empty() || !std::isfinite(seconds)) return false;
+  size_t index = 0;
+  const Moment moment = MomentOf(track, seconds, &index);
+  if (!kept_) kept_ = std::make_unique<Kept>();
+  Kept& kept = *kept_;
+  if (kept.block != moment.block && !kept.TakeApart(track, *moment.block)) return false;
+  pose->layout = moment.block->layout;
+  pose->body = kept.bones[0];
+  pose->bones.assign(kept.bones.begin() + 1, kept.bones.end());
+  const auto bone_of = [&](size_t i) -> BodyBone& { return i == 0 ? pose->body : pose->bones[i - 1]; };
+  // Of the values that rest none is missing where the game made all the bones.
+  const bool few = Has(moment.block->low, moment.from) || Has(moment.block->low, moment.to);
+  if (few) missing_ = kept.rests;
+  for (Moves& one : kept.moves) {
+    BodyBone& bone = bone_of(one.bone);
+    BodyIs* const is = one.bit == kTurnMissing ? &bone.turn_is : one.bit == kPlaceMissing ? &bone.place_is : &bone.size_is;
+    float* const value = one.bit == kTurnMissing ? bone.turn : one.bit == kPlaceMissing ? bone.place : bone.size;
+    bool gone = false;
+    *is = Tell(one.laid, moment, &gone, value, one);
+    if (gone) missing_[one.bone] |= one.bit;
   }
+  if (!few || std::all_of(missing_.begin(), missing_.end(), [](uint8_t one) { return one == 0; })) return true;
+  Around around;
+  const auto whole = [&](size_t sample, int step, Kept::Whole* had, double* ticks) -> const std::vector<BodyBone>* {
+    Moment one;
+    if (!WholeSample(track, index, sample, step, &one)) return nullptr;
+    if (had->block != one.block || had->sample != one.from) {
+      had->block = nullptr;
+      if (!ReadMoment(track, one, kBodyMostBones + 1, &had->bones, &unused_)) return nullptr;
+      had->block = one.block;
+      had->sample = one.from;
+    }
+    *ticks = one.ticks;
+    return &had->bones;
+  };
+  around.before = whole(moment.from, -1, &kept.before, &around.before_ticks);
+  around.behind = whole(moment.to, 1, &kept.behind, &around.behind_ticks);
+  FillIn(missing_, around, moment.ticks, bone_of);
+  return true;
 }
 
 std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
