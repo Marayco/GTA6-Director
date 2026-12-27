@@ -165,6 +165,17 @@ void TheFirstShutter() {
       else CHECK(apart >= 0.5 * usual && apart < usual);
     }
   }
+  // With a ramp the second frame may be longer than the first and opens earlier: the first has closed by then, unless that
+  // left it less than half its shutter. A shorter one leaves it all.
+  for (const int degrees : {90, 180, 240, 270, 360}) {
+    const float shutter = static_cast<float>(degrees) / 360.0f;
+    for (const double next : {0.0, 0.5, 1.0, 1.2, 1.5, 2.5, 4.0, 40.0}) {
+      const double last = FirstShutterOffset(15, 16, shutter, next), half = 0.5 * shutter * 15.5 / 16;
+      CHECK(last >= half - 1e-9 && last <= shutter);
+      CHECK(last <= half + 1e-9 || last < 1 + next * ShutterOffset(0, 16, shutter));
+    }
+  }
+  CHECK_NEAR(FirstShutterOffset(15, 16, 0.5f, 2.0), FirstShutterOffset(15, 16, 0.5f), 1e-12);
   CHECK_NEAR(FirstShutterOffset(0, 16, 0.5f), 0.015625, 1e-12);
   CHECK_NEAR(FirstShutterOffset(15, 16, 0.5f), 0.484375, 1e-12);
 }

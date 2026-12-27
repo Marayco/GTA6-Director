@@ -12988,7 +12988,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       // Where a sample of a frame is in the film: none before its first moment, which with a ramp the second frame may ask for.
       const auto moment = [&](int of, int j) {
         const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
-        const double into_it = of == 0 ? FirstShutterOffset(j, samples, shutter) : ShutterOffset(j, samples, shutter);
+        const double next = of == 0 && plan.frames > 1 && lasts > 0 ? std::max(0.0, film_at(2) - film_at(1)) / lasts : 1.0;
+        const double into_it = of == 0 ? FirstShutterOffset(j, samples, shutter, next) : ShutterOffset(j, samples, shutter);
         return std::max(opens + into_it * lasts, film_at(0));
       };
       // The first of the way: the others are set out on as soon as the one before is read.
