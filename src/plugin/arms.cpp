@@ -93,6 +93,25 @@ void Init() {
 
 const std::vector<std::string>& List() { return g_list; }
 
+const WeaponGroup* KindOf(uint32_t weapon) {
+  static const std::map<uint32_t, WeaponGroup> kinds = [] {
+    std::map<uint32_t, WeaponGroup> out;
+    for (const std::string& path : g_list) {
+      uint32_t hash = 0;
+      WeaponName name;
+      if (CityWeapon(path, &hash) && ParseWeapon(path, &name)) out.emplace(hash, name.group);
+    }
+    return out;
+  }();
+  const auto found = kinds.find(weapon);
+  return found == kinds.end() ? nullptr : &found->second;
+}
+
+bool Thrown(uint32_t weapon) {
+  const WeaponGroup* kind = KindOf(weapon);
+  return kind && *kind == WeaponGroup::Thrown;
+}
+
 void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {

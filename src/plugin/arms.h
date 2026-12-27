@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "core/weapon_names.h"
 #include "plugin/natives.h"
 
 namespace gta6d::arms {
@@ -24,6 +25,9 @@ namespace gta6d::arms {
 void Init();
 // The weapons there are, as paths. Empty when the list could not be read.
 const std::vector<std::string>& List();
+// The kind of a weapon of the list, by its hash; null for another thing somebody may hold.
+const WeaponGroup* KindOf(uint32_t weapon);
+bool Thrown(uint32_t weapon);
 
 // On the script thread, every tick, for each ped that is to hold something or was told to before:
 // `wish` is the weapon's hash, or 0 for empty hands. The weapon is given once (again when the ped

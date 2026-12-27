@@ -105,6 +105,7 @@ struct Followed {
   float away = 0;        // from the person's character, or from the picture while that is elsewhere
   bool pictured = false; // around the picture: their place goes to nobody who is not
   bool gave_way = false; // Other::gave_way
+  uint32_t let_go = 0;   // what was in the hand last, at most kThrownWithin ago
   bool gone() const { return !with && (gave_way || missed >= kGoneAfter); }
   // Out of reach: it counts no more, and is looked at now and then, as it may come back.
   bool out() const { return !with && !taken && away > (vehicle || rider ? kVehiclesWithin : kPeopleWithin) + 100.0f; }
@@ -112,21 +113,6 @@ struct Followed {
 
 // Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
 constexpr uint64_t kHandLooks = 6;
-
-// The kind of a weapon the director knows; null for another thing somebody may hold.
-const WeaponGroup* WeaponKind(uint32_t weapon) {
-  static const std::map<uint32_t, WeaponGroup> kinds = [] {
-    std::map<uint32_t, WeaponGroup> out;
-    for (const std::string& path : arms::List()) {
-      uint32_t hash = 0;
-      WeaponName name;
-      if (CityWeapon(path, &hash) && ParseWeapon(path, &name)) out.emplace(hash, name.group);
-    }
-    return out;
-  }();
-  const auto found = kinds.find(weapon);
-  return found == kinds.end() ? nullptr : &found->second;
-}
 
 // Whether the hand with the weapon is up along the way the ped faces.
 bool HandIsUp(const natives::Entity& ped, const float ahead[3]) {
@@ -142,9 +128,11 @@ bool GunOfOther(const Followed& one, const float feet[3], float heading, bool li
   out->guessed = true;
   looked = looked || lead || !one.has_gun;
   out->weapon = looked ? game::CarriedWeapon(one.entity) : one.gun.weapon;
-  const WeaponGroup* kind = WeaponKind(out->weapon);
+  const WeaponGroup* kind = arms::KindOf(out->weapon);
   if (!kind && !lead) out->weapon = 0;   // a phone or a cup is no weapon
-  if (out->weapon == 0 || out->weapon == kUnarmedWeapon || (!lead && ++*armed > kMostArmed)) return looked;
+  const bool empty = out->weapon == 0 || out->weapon == kUnarmedWeapon;
+  // The hand is empty when the game counts a throw: looked for shortly after it had something to throw.
+  if ((empty && !arms::Thrown(one.let_go)) || (!lead && ++*armed > kMostArmed)) return looked;
   out->shooting = game::Shooting(one.entity);
   const AimLine line = AimLineOf(feet, heading);
   out->aiming = out->shooting;
@@ -296,6 +284,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (!other.gun.empty()) {
         one.has_gun = true;
         one.gun = other.gun.back();
+        for (auto it = other.gun.rbegin(); one.let_go == 0 && it != other.gun.rend() && now - it->seconds <= kThrownWithin; ++it) {
+          if (it->weapon != kUnarmedWeapon) one.let_go = it->weapon;
+        }
       }
       followed.push_back(one);
     }
