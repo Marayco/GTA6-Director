@@ -9018,6 +9018,13 @@ std::string g_lut_said;   // the LUT the person was told of that it could not be
 // With g_mutex held.
 bool FilmHasOverlays() { return g_doc && !g_doc->shot().overlays.empty() && !switched_off::Is(SwitchedPart::Overlays); }
 
+// With g_mutex held. Whether something lies over the picture, which an export of several frames lays over each finished one:
+// the film's overlays, or the phone's viewfinder alone.
+bool HasLaterOverlays() {
+  const Item* camera = switched_off::Is(SwitchedPart::Overlays) ? nullptr : CameraInUse();
+  return FilmHasOverlays() || (camera && camera->phone_overlay);
+}
+
 // What the phone's viewfinder counts at a moment of the film, in seconds.
 int PhoneClock(const Item* camera, double seconds) {
   const double export_time = g_phone_export_seconds.load();
@@ -9085,12 +9092,13 @@ void KeepGrade(std::vector<DriftTrail> trails) {
 }
 
 // An export of several frames begins: it lays the film's overlays over each finished picture, up to NoOverlaysLater. Where
-// they are not to be had it is made without them (WithoutOverlays). Not under g_mutex.
+// they are not to be had it is made without them (WithoutOverlays), and the phone's viewfinder is in the game's frames.
+// Not under g_mutex.
 void OverlaysLater() {
   {
     FilmLock lock(g_mutex);
     g_overlays_missing.clear();
-    if (!FilmHasOverlays()) return;
+    if (!HasLaterOverlays()) return;
   }
   std::string why;
   if (overlay::LayOverReady(&why)) {
@@ -9104,7 +9112,7 @@ void OverlaysLater() {
 // phone's viewfinder is left out of the game's frames as it was the first time.
 void OverlaysNotAgain() {
   FilmLock lock(g_mutex);
-  if (FilmHasOverlays() && g_overlays_missing.empty()) g_overlays_later.store(true);
+  if (HasLaterOverlays() && g_overlays_missing.empty()) g_overlays_later.store(true);
 }
 void NoOverlaysLater() {
   if (g_overlays_later.exchange(false)) overlay::LayOverDone();
@@ -11704,11 +11712,12 @@ void WriteOverlayStills(const std::string& path, StillFormat format, double at, 
 // thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
-  bool portrait = false, no_overlays_there = false;
+  bool portrait = false, phone = false, no_overlays_there = false;
   {
     FilmLock lock(g_mutex);
     if (const Item* camera = CameraInUse()) {
       portrait = camera->phone_portrait;
+      phone = camera->phone_overlay;
       // A viewfinder drawn into every tile would be repeated in the join.
       if (portrait && camera->phone_overlay) settings.parts = 1;
       // And it is part of every frame: those of a glass would smear it.
@@ -11768,7 +11777,12 @@ void TakeStill(const std::string& path, StillSettings settings) {
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
     OverlaysLater();
-    if (!TakeFinerStill(settings, &views, &grade, &at, &frame, &why)) {
+    StillSettings taken = settings;
+    if (phone && !g_overlays_later.load() && taken.parts > 1) {
+      taken.parts = 1;   // the viewfinder is drawn into every view then
+      log::Line("still: with the phone's viewfinder in every view it is made of one");
+    }
+    if (!TakeFinerStill(taken, &views, &grade, &at, &frame, &why)) {
       error = why;
     } else {
       bool joined = false;
