@@ -245,8 +245,14 @@ void Sweep(double now) {
 
 }  // namespace
 
-void Hold(bool held) {
-  if (g_held.exchange(held) != held) log::Line("population: the city's people and traffic %s", held ? "held back" : "left to the game");
+void Hold(bool held, const std::string& by) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_state.by = by;
+  }
+  if (g_held.exchange(held) != held) {
+    log::Line("population: the city's people and traffic %s (%s)", held ? "held back" : "left to the game", by.c_str());
+  }
 }
 
 void ClearParked(bool cleared) {
@@ -256,7 +262,7 @@ void ClearParked(bool cleared) {
 std::atomic<bool> g_wish_read{false};
 
 void Choose(bool held) {
-  Hold(held);
+  Hold(held, "the person's choice in World > Game people");
   Settings next = keys::Get();
   if (next.hold_people == held) return;
   next.hold_people = held;
@@ -288,8 +294,7 @@ std::string Note(double elapsed) {
 void Step(double now_seconds) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.
   if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
-    Hold(true);
-    log::Line("population: held back, as the person left World > Game people");
+    Hold(true, "as the person last left World > Game people");
   }
   const bool clears = g_held.load() || g_parked.load();
   if (clears) g_stepped.store(GetTickCount64());

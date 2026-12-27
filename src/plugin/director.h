@@ -537,4 +537,13 @@ void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
 ui::StillNow StillState();
 
+// The World page as it is, from any thread but the script's. False when the film was in use for all of `longest_ms`.
+struct WorldNow {
+  float hour = 0;
+  bool clock_runs = true;
+  float wetness = 0;
+  std::string weather;   // the page's name for it
+};
+bool World(WorldNow* now, uint32_t longest_ms);
+
 }  // namespace gta6d::director

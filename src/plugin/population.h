@@ -25,6 +25,7 @@ struct State {
   bool held = false;            // the person wants the city's people and traffic held back
   bool parked_cleared = false;  // the parked cars around are cleared away
   bool working = false;         // ... and the director's camera is on, so it is done (a step within 0.5 s)
+  std::string by;               // who decided whether they are held back; empty while nobody did
   uint64_t sweeps = 0;          // sweeps since the plugin came
   uint64_t people_gone = 0;     // people taken out by them
   uint64_t vehicles_gone = 0;   // vehicles taken out by them
@@ -33,8 +34,8 @@ struct State {
   int last_seen = 0;            // people and vehicles the last sweep looked at
 };
 
-// The person's wish (any thread).
-void Hold(bool held);
+// The wish (any thread). `by` says who decided it, for the log and `health`.
+void Hold(bool held, const std::string& by);
 void ClearParked(bool cleared);
 // The person's choice (World > Game people, `game people on|off`): held or not, and kept in their settings
 // (Settings::hold_people), so the next plugin and the next start of the game hold them back too.

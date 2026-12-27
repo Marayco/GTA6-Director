@@ -8671,7 +8671,7 @@ void BringTheFilmsWorld() {
   if (world.clock_runs >= 0) g_clock_runs = world.clock_runs != 0;
   if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
   if (world.wetness >= 0) g_wetness = world.wetness;
-  if (world.people >= 0) population::Hold(world.people == 0);   // for this film: the person's settings stay as they are
+  if (world.people >= 0) population::Hold(world.people == 0, "the open film's own World page");   // for this film: the person's settings stay as they are
   log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d, parked cars %d", world.hour,
             world.clock_runs, world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people, world.parked);
 }
@@ -8702,8 +8702,7 @@ void HoldForTheFilmsScene() {
   const std::vector<Item>& items = g_doc->shot().items;
   if (std::none_of(items.begin(), items.end(), [](const Item& item) { return item.passing; })) return;
   if (population::Get().held) return;
-  population::Hold(true);
-  log::Line("population: the film holds a recorded street: the city's own are held back");
+  population::Hold(true, "the open film holds a recorded street");
   if (g_ui) g_ui->Notify(kCityHeldBack, 0);
 }
 
@@ -13830,7 +13829,7 @@ void SessionBack(const OwnSession& own) {
   g_clock_runs = own.clock_runs;
   g_weather = own.weather;
   g_grade = g_grade_now = own.grade;
-  if (population::Get().held != own.people_held) population::Hold(own.people_held);
+  if (population::Get().held != own.people_held) population::Hold(own.people_held, "as it was before the render queue");
   population::ClearParked(own.parked_cleared);
 }
 
@@ -14524,7 +14523,7 @@ bool AnswerTakeLocked(bool keep, std::string* said) {
   if (take.held_the_city && population::Get().held) {
     const auto& items = g_doc->shot().items;
     const bool passers_by = std::any_of(items.begin(), items.end(), [](const Item& item) { return item.passing; });
-    if (!passers_by) population::Hold(false);
+    if (!passers_by) population::Hold(false, "the recording that held them back was thrown away");
   }
   KeepCast();
   Apply();
@@ -15268,7 +15267,7 @@ void KeepTheSceneAlone(size_t made, size_t followed) {
   log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
   if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
   if (!population::Get().held) {
-    population::Hold(true);
+    population::Hold(true, "a recording brought the street's people and traffic into the film");
     if (g_ui) g_ui->Notify(kCityHeldBack, 0);
   }
 }
@@ -18341,6 +18340,21 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
   doc.EndGesture();
   KeepCast();
   return id;
+}
+
+bool World(WorldNow* now, uint32_t longest_ms) {
+  const std::unique_lock<std::mutex> lock = LockWithin(g_mutex, std::chrono::milliseconds(longest_ms));
+  if (!lock.owns_lock()) return false;
+  now->hour = PlainHour();
+  now->clock_runs = g_clock_runs;
+  now->wetness = g_wetness;
+  now->weather = g_weather >= 0 ? kWeatherKinds[g_weather].label : "the game's own";
+  if (g_weather < 0) {
+    for (const WeatherKind& kind : kWeatherKinds) {
+      if (g_weather_seen && Joaat(kind.id) == g_weather_seen) now->weather += std::string(", ") + kind.label;
+    }
+  }
+  return true;
 }
 
 }  // namespace gta6d::director
