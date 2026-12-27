@@ -109,8 +109,12 @@ uintptr_t OutputWindow();
 // nothing. From any thread.
 // True once the post-process has an aligned depth copy. Otherwise leave the native lens on.
 bool DepthLensReady();
+// The lens was given a while ago and there is still no such copy (core/scene_depth.h DepthIsLate).
+bool DepthLensLate();
 // Why the scene has no depth, as one sentence.
 std::string WhyNoDepth();
+// Whether the picture graded last has the focus view's tint in it. On the presenting thread.
+bool FocusInPicture();
 // The editor's own lens (core/lens.h) as the grade pass does it. `most` 0 turns it off.
 struct EditorLens {
   BokehLens seen;

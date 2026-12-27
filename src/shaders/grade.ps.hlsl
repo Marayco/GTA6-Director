@@ -81,12 +81,12 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
     c += (c - around) * k0.z;
   }
   [branch] if (iris.w > 0) {
-    // The focus view: sharp keeps its colour, warm is in front of it and cool behind. Full from a disc of about one
-    // pixel on: at f/2.8 and 5 m the farthest there is comes to no more than that.
+    // The focus view: sharp keeps its colour, warm is in front of it and cool behind. From a disc of iris.w pixels on
+    // (kFocusTintFrom in core/lens.h).
     float off = disk(sampleUV);
     float grey = dot(c, float3(.2126,.7152,.0722)) * .8 + .04;
     float3 tint = off < 0 ? float3(1.25,.92,.62) : float3(.66,.92,1.28);
-    c = lerp(c, grey*tint, smoothstep(.3,1.2,abs(off)) * .85);
+    c = lerp(c, grey*tint, smoothstep(iris.w,iris.w*4,abs(off)) * .85);
   }
   if (opt.x > 0.001) {
     float2 unit = float2(1.0 / (1080.0 * max(0.1, k3.z)), 1.0 / 1080.0);

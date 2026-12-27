@@ -4,6 +4,7 @@ namespace scene_depth {
 std::mutex mutex;
 std::atomic<bool> enabled{false}, requested{false};
 std::atomic<ULONGLONG> rendered{0};
+std::atomic<ULONGLONG> asked{0};        // when a lens that needs it came, 0 while there is none
 EditorLens lens;
 std::atomic<uint64_t> last_copy{0};
 // The graphics thread can record several lists ahead, or present twice

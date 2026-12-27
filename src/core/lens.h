@@ -103,6 +103,18 @@ inline float DiscOf(const BokehLens& lens, float power, float x, float y) {
   return std::clamp((lens.power - power / ahead) * lens.scale, -lens.most, lens.most) * ahead * std::sqrt(ahead);
 }
 
+// The focus view (grade.ps.hlsl) tints from a disc of this radius on, and fully from four times that, about one pixel: at
+// f/2.8 and 5 m the farthest there is comes to no more.
+inline constexpr float kFocusTintFrom = 0.3f;
+
+// From how many metres on that view tints nothing at the picture's middle. 0: it tints nothing at all. Below 0: some of what
+// is behind the focus is tinted.
+inline float SharpBeyond(const BokehLens& lens) {
+  if (!(lens.scale > 0) || !(lens.most > kFocusTintFrom)) return 0;
+  const float room = kFocusTintFrom / lens.scale;   // in 1/m, to either side of the focus
+  return lens.power > room ? -1 : 1 / (lens.power + room);
+}
+
 // The game's own lens for a view of the shot: the shot's opening in millimetres, not its f-number, and the shot's
 // plane of focus where the view's middle crosses it.
 struct NativeLens { float f_number = kSharpFNumber, focus = 0; };

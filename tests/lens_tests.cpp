@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "check.h"
 
@@ -98,6 +99,28 @@ void StillPartsKeepTheShotsLens() {
   CHECK(Near(DiscOf(lens, 1 / 2.2f, 0.9f, -0.9f), 0));
   CHECK(DiscOf(lens, 1, 0, 0) < 0);
 }
+// The disc of what is so many metres away, at the picture's middle.
+float DiscAt(const BokehLens& lens, float metres) { return std::fabs(DiscOf(lens, 1 / metres, 0, 0)); }
+
+void WhatTheFocusViewTints() {
+  const LensView view{FlyPose(), 50};
+  const auto at = [&](float f_number, float focus) { return BokehOf(24, kBlurOfFNumber / f_number, focus, view, view, 16.0f / 9); };
+  CHECK(SharpBeyond(at(2.8f, 5)) < 0 && DiscAt(at(2.8f, 5), 1e6f) > kFocusTintFrom);
+  CHECK(SharpBeyond(BokehLens()) == 0);   // no lens
+  for (const auto& [f_number, focus] : {std::pair(11.0f, 5.0f), std::pair(22.0f, 5.0f), std::pair(5.6f, 10.0f), std::pair(1.4f, 500.0f)}) {
+    const BokehLens lens = at(f_number, focus);
+    const float beyond = SharpBeyond(lens);
+    CHECK(beyond > 0 && beyond < focus);
+    CHECK(DiscAt(lens, 1e6f) < kFocusTintFrom && DiscAt(lens, beyond * 1.01f) < kFocusTintFrom && DiscAt(lens, beyond * 0.99f) > kFocusTintFrom);
+  }
+  CHECK(std::fabs(SharpBeyond(at(11, 5)) - 2.4f) < 0.05f);
+
+  CHECK(!DepthIsLate(100000, 0, 0));               // nothing asked for it
+  CHECK(!DepthIsLate(100000, 99000, 0));           // asked for a second ago, whenever the last one was
+  CHECK(DepthIsLate(100000, 98000, 0) && DepthIsLate(100000, 5000, 98000));
+  CHECK(!DepthIsLate(100000, 5000, 99990) && !DepthIsLate(100000, 5000, 100010));
+}
+
 }  // namespace
 
 int main() {
@@ -184,5 +207,6 @@ int main() {
   CHECK(std::fabs(street.Metres(.03891f) - street.Metres(.05254f) - 1.f) < .01f);
   CHECK(!DepthRange{}.Valid());
   StillPartsKeepTheShotsLens();
+  WhatTheFocusViewTints();
   return test::Finish("lens_tests");
 }

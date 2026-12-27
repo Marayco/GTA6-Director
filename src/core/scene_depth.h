@@ -35,6 +35,13 @@ inline bool TakesOver(uint64_t width, uint64_t width_in_use, uint64_t presents_a
   return width > width_in_use || presents_ago > 30;
 }
 
+// Whether a depth that was asked for at `asked` (0: none is) should have come by now. The first copy comes a few frames
+// later. `rendered`: when the picture last had one, 0 for never. All in milliseconds.
+inline constexpr uint64_t kDepthComesMs = 1500;
+inline bool DepthIsLate(uint64_t now, uint64_t asked, uint64_t rendered) {
+  return asked != 0 && now > std::max(asked, rendered) + kDepthComesMs;
+}
+
 struct DepthRange {
   float near_plane = 0, far_plane = 0;
   int inverted = 2;

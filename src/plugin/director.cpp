@@ -2333,7 +2333,7 @@ std::atomic<bool> g_still_taking{false};
 std::atomic<bool> g_still_held{false};
 bool StillHolds() { return g_still_taking.load(std::memory_order_acquire) || g_still_held.load(std::memory_order_acquire); }
 std::atomic<bool> g_focus_shown{false};   // the editor's focus view (overlay::EditorLens::shows_focus)
-std::atomic<uint64_t> g_focus_drawn_at{0};   // when it was asked for, or last seen to have a depth to tell it by
+float g_sharp_beyond = -1;   // what the lens leaves for it to tint (core/lens.h SharpBeyond), by the last tick; under g_mutex
 // How many of the game's frames make each picture of the still or the video being written, and which is taken now.
 std::atomic<int> g_samples{1}, g_sample{0};
 std::mutex g_still_mutex;
@@ -3807,17 +3807,19 @@ class GtaHost : public ui::Host {
   bool DepthLensReady() const override { return overlay::DepthLensReady(); }
   bool CanShowFocus() const override { return true; }
   bool FocusShown() const override { return g_focus_shown.load(); }
-  void ShowFocus(bool shown) override {
-    g_focus_drawn_at.store(GetTickCount64());
-    g_focus_shown.store(shown);
-  }
+  void ShowFocus(bool shown) override { g_focus_shown.store(shown); }
   std::string FocusNote() const override {
-    if (g_lens_told.camera < 0) return "Show focus needs a camera at the playhead.";
-    if (!(g_lens_now.blur > 0.02f)) return "Nothing is out of focus at this aperture.";
-    constexpr uint64_t kAwhile = 1500;   // ms: the first depth comes a few frames after it was asked for
-    if (overlay::DepthLensReady()) g_focus_drawn_at.store(GetTickCount64());
-    else if (GetTickCount64() - g_focus_drawn_at.load() > kAwhile) return overlay::WhyNoDepth();
-    return {};
+    if (g_exporting.load() || g_still_running.load()) return {};   // it is never in them
+    uint32_t width = 0, height = 0;
+    overlay::PictureSize(&width, &height);
+    if (!WideAsAFilm(width, height)) return "Show focus needs a game window of 16:9, as 1920 x 1080.";
+    if (g_lens_told.camera < 0) return "The camera is not ready yet.";
+    if (g_sharp_beyond == 0) return "Everything is sharp at this aperture.";
+    if (overlay::DepthLensLate()) return overlay::WhyNoDepth();
+    if (g_sharp_beyond < 0) return {};
+    char text[80];
+    std::snprintf(text, sizeof(text), "Everything beyond %.*f m is sharp at this aperture.", g_sharp_beyond < 10 ? 1 : 0, g_sharp_beyond);
+    return text;
   }
   // A still or a video is the game's own frames, read before the editor is drawn into them. The game's interface is
   // left out of them once it was recognised (plugin/interface_layer.h). The game draws at one size only: the dialogs
@@ -8317,6 +8319,7 @@ void KeepLens() {
   own.shows_focus = g_focus_shown.load() && !still && !video;
   if (camera >= 0 && lens.on && (own.blurs || own.shows_focus) && lens.blur > 0.02f && lens.focus > 0)
     own.seen = BokehOf(largest, lens.blur, lens.focus, whole, seen, g_picture_aspect);
+  g_sharp_beyond = own.shows_focus && lens.on ? SharpBeyond(own.seen) : -1;
   own.highlights = shot.bokeh_highlights;
   own.blades = shot.bokeh_blades;
   own.samples = g_still_taking.load() || video ? g_samples.load() : 1;
@@ -12852,6 +12855,7 @@ void WatchThePass(const FrameArgs& args) {
 // The open film plays through its camera: now and then a small copy of the picture is kept, for its preview.
 ScrubCaptureRequest PictureForPreview(const FrameArgs& args) {
   ScrubCaptureRequest want;
+  const bool tinted = overlay::FocusInPicture();   // no preview is made of the focus view: it waits until that is off
   const auto ask = [&](int slot, int gap) {
     // The game's own picture's shape; the window may stretch it (Vodka).
     PreviewSize(static_cast<uint32_t>(std::lround(args.picture_aspect * 1000)), 1000, &want.width, &want.height);
@@ -12867,7 +12871,7 @@ ScrubCaptureRequest PictureForPreview(const FrameArgs& args) {
     std::lock_guard<std::mutex> lock(g_reel_mutex);
     if (g_saved_unseen_serial != g_doc->serial()) g_saved_unseen.clear();
     if (!g_saved_unseen.empty()) {
-      ask(kOnePicture, 0);
+      if (!tinted) ask(kOnePicture, 0);
       return want;
     }
   }
@@ -12880,7 +12884,7 @@ ScrubCaptureRequest PictureForPreview(const FrameArgs& args) {
     const std::string& file = g_doc->file_path();
     if (!file.empty() && !g_queue_runs.load() && !ui::FileExists(PreviewPathOf(file))) KeepPreview(file, {});
   }
-  if (!g_doc->playing() || !g_doc->looking_through() || args.recording || g_exporting.load() || g_still_running.load() || g_queue_runs.load()) return want;
+  if (tinted || !g_doc->playing() || !g_doc->looking_through() || args.recording || g_exporting.load() || g_still_running.load() || g_queue_runs.load()) return want;
   const int frame = g_doc->playhead();
   const PreviewStretch stretch = StretchOfTheFilm();
   if (frame < stretch.first || frame > stretch.last || !CameraInUse()) return want;

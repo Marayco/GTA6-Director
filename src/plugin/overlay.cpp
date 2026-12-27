@@ -1265,6 +1265,8 @@ void ReadStamps(Renderer& r, FrameSlot& slot, UINT index) {
   r.stamps_read->Unmap(0, &wrote);
 }
 
+bool g_focus_in_picture = false;   // the picture of this present is tinted by the focus view; the presenting thread's
+
 // Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
 // commands of its own, given to the queue before anything else of this frame: a measurement and the
 // editor's copy of the picture then find the graded frame. The phone's viewfinder is drawn into it unless it comes
@@ -1393,7 +1395,8 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       alone = lens.alone;
       in_passes = small_passes && lens.passes && blurred;
       const float told[] = {s.most, s.power, s.scale, in_passes ? -looks : looks, s.axis[0], s.axis[1], s.axis[2], pattern.turn,
-                            lens.highlights, static_cast<float>(lens.blades), pattern.inside, lens.shows_focus ? 1.f : 0.f};
+                            lens.highlights, static_cast<float>(lens.blades), pattern.inside, lens.shows_focus ? kFocusTintFrom : 0.f};
+      g_focus_in_picture = lens.shows_focus && s.most > 0;
       std::copy_n(told, 12, values + 4);
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
     }
@@ -2687,6 +2690,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     overlays_come = r.overlays.Coming();
     over = OverlayPicture();
   }
+  g_focus_in_picture = false;
   if (!plain && (g_grade_active.load(std::memory_order_acquire) ||
                  (scene_depth::requested.load() && scene_depth::Available()))) {
     Grade grade;
@@ -3490,6 +3494,10 @@ bool DepthLensReady() {
   return last && scene_depth::requested.load() && GetTickCount64() - last < 250;
 }
 
+bool DepthLensLate() { return DepthIsLate(GetTickCount64(), scene_depth::asked.load(), scene_depth::rendered.load()); }
+
+bool FocusInPicture() { return g_focus_in_picture; }
+
 std::string WhyNoDepth() {
   std::lock_guard<std::mutex> lock(scene_depth::mutex);
   return scene_depth::WhyNone();
@@ -3500,7 +3508,10 @@ bool SmallPassesOn() { return g_small_passes.load(std::memory_order_relaxed); }
 
 bool DepthLens(const EditorLens& lens) {
   using namespace scene_depth;
-  if (!(lens.seen.most > 0 && enabled.load() && g_visible.load())) {
+  const bool wanted = lens.seen.most > 0 && g_visible.load();
+  if (!wanted) asked.store(0);
+  else if (!asked.load()) asked.store(GetTickCount64());
+  if (!wanted || !enabled.load()) {
     requested.store(false);
     rendered.store(0);
     return false;

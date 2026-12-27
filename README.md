@@ -182,7 +182,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 <summary>Tips for focus, camera moves and export</summary>
 
 - Focus: search for **DOF** on the Look page and pick a face, a vehicle or **Follow pin**. Lower the f-number for more blur. Key **Focus distance** twice for a focus pull.
-- **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export.
+- **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export or a preview.
 - **Look > Overlays** lays film burns, light leaks, dust, tape and other looks over the picture. Move and stretch one on the timeline, and pull its upper corners to fade it. At most four show at a time. A look you keep under your own name is in `overlays.json`, beside `settings.json`.
 - With **Overlays** lit under **Layers**, a still or a video has each overlay as a file of its own beside it, and the picture without them. A name ending in (Screen), (Add) or (Multiply) says how to lay it over that; the others are PNGs with transparency. Glitches, a photocopy and waves that follow the picture change the picture itself and get no file.
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
@@ -298,7 +298,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 - The default keys are for a QWERTY keyboard. On others you may want to change a few in Settings > Keys.
 - Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
 - The game has five of its photo mode's lights at once. A sixth one in a film shines every way and casts no shadow.
-- Depth bokeh needs a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
+- Depth bokeh and Show focus need a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
 - Depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, their edges are sharp even where the lens blurs, and leaves that move in the wind can leave thin lines in the matte.
 - After a jump far across the map, wait until the place looks complete before you take a still. The note that it was still loading can be missing.
 - The free camera passes through walls, and the world can't run faster than normal speed.
