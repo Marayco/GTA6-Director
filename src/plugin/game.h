@@ -124,6 +124,10 @@ bool Velocity(const Entity& entity, float velocity[3]);
 bool Spin(const Entity& entity, float spin[3]);
 void SpinAsRead(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
+// Whether the game's scripts have it drawn (IS_ENTITY_VISIBLE), and whether anything can run into it
+// (GET_ENTITY_COLLISION_DISABLED); true as well when the game does not say, for both are so of nearly everything.
+bool Shown(const Entity& entity);
+bool Solid(const Entity& entity);
 // Whether anything can run into it (SET_ENTITY_COLLISION).
 void Collides(const Entity& entity, bool solid);
 // Out of the scene without leaving it, as Kerosene hides the player's character: not drawn, met by
@@ -131,6 +135,8 @@ void Collides(const Entity& entity, bool solid);
 // still a body in the scene: a film vehicle driven over it killed it and the game took the person to
 // a hospital, with its fades and its mission's start (2026-12-16).
 void Ghost(const Entity& entity, bool gone);
+// A vehicle's engine at once: off, its driver does not start it again; on, it is the driver's.
+void Engine(const Entity& vehicle, bool on);
 // Whether a ped is dead or dying (IS_PED_DEAD_OR_DYING, as Kerosene's src calls it).
 bool Down(const Entity& ped);
 // A person, not an animal (IS_PED_HUMAN; Kerosene's src/peds.cpp asks it the same way).

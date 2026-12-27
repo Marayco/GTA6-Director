@@ -59,6 +59,8 @@ void AskToExit(int32_t thread);
 // The id of the thread the caller is in, and the thread that has an entity (0 for none).
 int32_t ThisThread();
 int32_t OwnerOf(const natives::Entity& entity);
+// Whether the game says of an entity that no thread has it; false as well when it does not say.
+bool Nobodys(const natives::Entity& entity);
 uint32_t HashOf(int32_t thread);
 
 }  // namespace gta6d::script_gate

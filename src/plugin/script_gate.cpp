@@ -215,6 +215,11 @@ int32_t ThisThread() { return natives::Call(kGetIdOfThisThread).Int(); }
 int32_t OwnerOf(const natives::Entity& entity) {
   return entity.valid() ? natives::Call(kGetEntityScript, natives::Args().E(entity)).Int() : 0;
 }
+bool Nobodys(const natives::Entity& entity) {
+  if (!entity.valid()) return false;
+  const natives::Result owner = natives::Call(kGetEntityScript, natives::Args().E(entity));
+  return owner.ok && owner.Int() == 0;
+}
 uint32_t HashOf(int32_t thread) {
   return static_cast<uint32_t>(natives::Call(kHashOfThread, natives::Args().I(thread)).cells[0]);
 }

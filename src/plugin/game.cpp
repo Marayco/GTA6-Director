@@ -94,6 +94,9 @@ constexpr uint64_t kGetEntitySpeedVector = 0x95BE623A0D24F67Eull;        // (ent
 constexpr uint64_t kGetEntityRotationVelocity = 0x9749C5EA51F1FB46ull;   // (entity): radians a second
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
 constexpr uint64_t kSetEntityCollision = 0xF6BAC47309907DF6ull;
+constexpr uint64_t kIsEntityVisible = 0x805BFB3500369134ull;             // (entity): the bit SET_ENTITY_VISIBLE sets, of all who may set it
+constexpr uint64_t kGetEntityCollisionDisabled = 0xF0BA562555D0522Cull;  // (entity)
+constexpr uint64_t kSetVehicleEngineOn = 0x3465D18749B305EBull;          // (vehicle, on, at once, no start by itself): as in vehicles.cpp
 constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
@@ -489,6 +492,20 @@ void Show(const Entity& entity, bool visible) {
 
 void Collides(const Entity& entity, bool solid) {
   if (entity.valid()) Call(id::kSetEntityCollision, Args().E(entity).B(solid).B(solid).B(false));
+}
+
+bool Shown(const Entity& entity) {
+  const natives::Result result = Call(id::kIsEntityVisible, Args().E(entity));
+  return !result.ok || result.Bool();
+}
+
+bool Solid(const Entity& entity) {
+  const natives::Result result = Call(id::kGetEntityCollisionDisabled, Args().E(entity));
+  return !result.ok || !result.Bool();
+}
+
+void Engine(const Entity& vehicle, bool on) {
+  if (vehicle.valid()) Call(id::kSetVehicleEngineOn, Args().E(vehicle).B(on).B(true).B(!on));
 }
 
 void Ghost(const Entity& entity, bool gone) {
