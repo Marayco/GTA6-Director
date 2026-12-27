@@ -191,7 +191,7 @@ void FollowDoors(const std::vector<DoorLook>& looks, uint64_t tick, double now) 
 }
 
 // What the game shows and who it has there, for the log: a scene of its own can be far from the person's character, or have
-// it wait unseen beside the one who plays it.
+// it wait unseen beside the one who plays it. The film's own actors are in none of the counts.
 struct PictureLooks {
   bool elsewhere = false;
   double from = 0;       // on the recorder's clock
@@ -216,11 +216,15 @@ void SayWhoThePictureHad(double now) {
 constexpr float kSceneWithin = 60.0f, kBesideWithin = 25.0f;   // metres from the camera
 
 // On the script thread: the people and the vehicles the game has around the picture (pools::Around), the nearest first and
-// without those something hides; `listed` are those of the character's lists. None where its stores cannot be read.
+// without those something hides and the film's own actors, who are hidden out of their takes; `listed` are those of the
+// character's lists. None where its stores cannot be read.
 std::vector<std::pair<natives::Entity, bool>> InThePicture(const game::Entity& player, const float picture[3], bool elsewhere,
                                                            const std::vector<game::Entity>& listed) {
   std::vector<std::pair<natives::Entity, bool>> out;   // the second: a vehicle
   if (!pools::Known(player)) return out;
+  std::vector<natives::Entity> own = props::StandIns();
+  for (const natives::Entity& made : spawn::Unclaimed()) own.push_back(made);   // hidden until who asked takes them
+  for (const actors::Actor& actor : actors::List()) own.push_back(actor.ped);
   std::vector<pools::Near> there;
   for (const pools::Kind kind : {pools::Kind::Vehicles, pools::Kind::People}) {
     if (!pools::Around(kind, picture, elsewhere ? kSceneWithin : kBesideWithin, &there)) continue;
@@ -235,6 +239,7 @@ std::vector<std::pair<natives::Entity, bool>> InThePicture(const game::Entity& p
         continue;
       }
       if (person) {
+        if (std::find(own.begin(), own.end(), one.entity) != own.end()) continue;
         ++people;
         hidden += one.shown ? 0 : 1;
         unlisted += std::find(listed.begin(), listed.end(), one.entity) == listed.end() ? 1 : 0;
