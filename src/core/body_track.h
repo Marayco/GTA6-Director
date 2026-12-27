@@ -73,8 +73,8 @@ struct BodyTrack {
   size_t bytes() const;           // about as many as it takes in memory and in a file
 };
 
-// Of the tracks of one model's bodies, the one seen the longest; -1 when it has none.
-int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model);
+// Of the tracks of one model's bodies, the one seen the longest, those of `but` left out; -1 when it has none.
+int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model, const std::vector<int>& but = {});
 
 inline constexpr double kBodyTicks = 10000.0;     // BodyBlock::times in a second
 

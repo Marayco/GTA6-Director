@@ -85,6 +85,7 @@
 #include "core/performance.h"
 #include "core/performance_carry.h"
 #include "core/place_loading.h"
+#include "core/picture_place.h"
 #include "core/played_people.h"
 #include "core/pose_track.h"
 #include "core/ram_preview.h"
@@ -15510,6 +15511,7 @@ struct PlayedOne {
   std::vector<OtherSample> way;
   std::vector<record::GunTick> gun;
   std::vector<wardrobe::Worn> worn;
+  std::vector<int> beside;        // others of the same lead's model who were there at the same time: a scene's of the game
 };
 
 // A tick of one of the others, on the recorder's clock; a vehicle's `lift` over the ground.
@@ -15551,29 +15553,43 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
     one.model = characters[i].model;
     one.key = numbers->Of(characters[i].ped);
     one.worn = characters[i].worn;
-    if (played.movement.file && played.movement.own >= 0) {
-      one.track = played.movement.TrackOf(characters[i].ped);
-      if (one.track < 0 && i == 0) one.track = played.movement.own;
-      // Made anew by the game after a death, a lead has a track from each time.
-      const int longest = IsLeadModel(one.model) ? LongestTrackOf(played.movement.file->tracks, one.model) : -1;
-      if (longest >= 0) one.track = longest;
-    }
     std::vector<RecordedSeat> rode;
     for (const record::CarSample& sample : PlayedBy(played.car, played.spells, number)) {
       rode.push_back({sample.seconds, numbers->Of(sample.car), sample.seat});
     }
     one.way = PlayedWay(PlayedBy(played.body, played.spells, number), rode);
     one.gun = PlayedBy(played.gun, played.spells, number);
-    for (const record::Other& other : played.others) {
-      // The same lead, made anew by the game after a death, is the same one.
-      if (other.vehicle || !(other.entity == characters[i].ped || (other.model == one.model && IsLeadModel(one.model)))) continue;
-      std::vector<OtherSample> followed;
-      for (const record::OtherSample& sample : other.samples) {
-        followed.push_back(SeenAt(sample, false, 0, numbers));
-        if (sample.dead && one.died < 0) one.died = sample.seconds;
+    std::vector<int> not_theirs;   // the tracks of those beside them
+    for (const bool themselves : {true, false}) {
+      for (const record::Other& other : played.others) {
+        // The same lead, made anew by the game after a death, is the same one.
+        if (other.vehicle || (other.entity == characters[i].ped) != themselves) continue;
+        if (!themselves && !(other.model == one.model && IsLeadModel(one.model))) continue;
+        std::vector<OtherSample> followed, alive;
+        double died = -1;
+        for (const record::OtherSample& sample : other.samples) {
+          followed.push_back(SeenAt(sample, false, 0, numbers));
+          if (sample.dead && died < 0) died = sample.seconds;
+          if (!sample.dead && !sample.put_away) alive.push_back(followed.back());
+        }
+        if (!themselves && SeenTogether(one.way, alive) >= kTwoPeopleFrom) {
+          one.beside.push_back(numbers->Of(other.entity));
+          not_theirs.push_back(played.movement.TrackOf(other.entity));
+          log::Line("recording: another of %s was there from %.2f s to %.2f s beside the one played: somebody else", LeadName(one.model).c_str(),
+                    followed.front().body.seconds - played.began, followed.back().body.seconds - played.began);
+          continue;
+        }
+        if (one.died < 0) one.died = died;
+        one.way = JoinedWay(one.way, followed);
+        one.gun = JoinedGun(one.gun, FollowedGunOf(other));
       }
-      one.way = JoinedWay(one.way, followed);
-      one.gun = JoinedGun(one.gun, FollowedGunOf(other));
+    }
+    if (played.movement.file && played.movement.own >= 0) {
+      one.track = played.movement.TrackOf(characters[i].ped);
+      if (one.track < 0 && i == 0) one.track = played.movement.own;
+      // Made anew by the game after a death, a lead has a track from each time.
+      const int longest = IsLeadModel(one.model) ? LongestTrackOf(played.movement.file->tracks, one.model, not_theirs) : -1;
+      if (longest >= 0) one.track = longest;
     }
     if (one.way.size() >= 2 || (who.empty() && i + 1 == characters.size())) who.push_back(std::move(one));
   }
@@ -15792,13 +15808,19 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       if (std::find(own.begin(), own.end(), key) == own.end() && std::find(cars.begin(), cars.end(), key) == cars.end()) cars.push_back(key);
       continue;
     }
-    if (std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return one.key == key || (one.model == other.model && IsLeadModel(one.model)); })) {
+    const bool beside = std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return std::find(one.beside.begin(), one.beside.end(), key) != one.beside.end(); });
+    if (!beside && std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return one.key == key || (one.model == other.model && IsLeadModel(one.model)); })) {
       continue;
     }
     std::vector<OtherSample> samples;
     for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
     OtherTrack track = person(other.model, key, From(samples, first));
-    track.with = other.with;
+    // Of several of one lead's model the one there longest is the lead; the rest are a scene's, there while they were seen.
+    const bool longer = IsLeadModel(other.model) && std::any_of(played.others.begin(), played.others.end(), [&](const record::Other& one) {
+                          return !one.vehicle && &one != &other && one.model == other.model &&
+                                 (one.samples.size() > other.samples.size() || (one.samples.size() == other.samples.size() && &one < &other));
+                        });
+    track.with = other.with && !beside && !longer;
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     if (g_wardrobe) track.dress = PiecesOf(*g_wardrobe, other.worn, true);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);

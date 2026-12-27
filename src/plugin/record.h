@@ -44,6 +44,7 @@ struct OtherSample {
   double seconds = 0;
   float place[3] = {};   // a vehicle's origin; a person's feet
   float turn[3] = {};    // a vehicle's turn (nose up, leaning, heading); a person's heading in turn[2]
+  bool put_away = false; // a lead the game has put away (core/leads.h): it stands where it last was
   bool seated = false;   // a person: in a vehicle at this tick (not walking), or getting in or out: which, and on which
   natives::Entity car;   // seat (core/ride.h; -1 not on one yet, or not known)
   int seat = -1;
@@ -74,7 +75,8 @@ struct Other {
   // which also says how they aim.
   std::vector<GunTick> gun;
 };
-// How near the person's character one must be when it is first seen (metres): a vehicle comes from far down the street.
+// How near the person's character, or the picture while that is elsewhere (core/picture_place.h), one must be when it is
+// first seen (metres): a vehicle comes from far down the street.
 inline constexpr float kVehiclesWithin = 250.0f;
 inline constexpr float kPeopleWithin = 80.0f;
 // How many are followed at a time: what they cost is natives with each tick, about four a vehicle, six a rider and ten

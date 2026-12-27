@@ -7,6 +7,7 @@
 
 #include "core/climbs.h"
 #include "core/drive_plan.h"
+#include "core/picture_place.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -304,6 +305,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   if (recording.others.empty()) return;
   std::vector<BodySample> path = recording.body;
   path.insert(path.end(), recording.car.begin(), recording.car.end());
+  path = WhereItWasSeen(std::move(path), recording.views);
   std::vector<int> own;
   for (const auto& [key, item] : cars) {
     if (key >= 0 && item != 0) own.push_back(key);
