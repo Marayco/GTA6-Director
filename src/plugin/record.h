@@ -13,6 +13,7 @@
 #include "core/door_track.h"
 #include "core/film.h"
 #include "core/played_people.h"
+#include "core/vehicle_damage.h"
 #include "core/walk_plan.h"
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
@@ -129,6 +130,14 @@ struct CarLook {
   std::vector<VehiclePart> parts;
 };
 
+// A vehicle's tyres, from the first look at it on, and the game's note of how damaged it was at that look
+// (core/vehicle_damage.h); 0: it was whole.
+struct VehicleDamage {
+  natives::Entity car;
+  TyreLog tyres;
+  int condition = 0;
+};
+
 // What was recorded.
 struct Played {
   double seconds = 0;              // from Begin to End, by the clock
@@ -168,6 +177,8 @@ struct Played {
   size_t missed_vehicles = 0;
   size_t missed_people = 0;
   size_t gave_way = 0;   // how often one gave its place to one much nearer
+  // The damage of the vehicles among them, and of those the person was in.
+  std::vector<VehicleDamage> damage;
   // The gun, each tick on foot (GunTick).
   std::vector<GunTick> gun;
   // How the bodies of the person's character and of the people around moved (plugin/body_capture.h).

@@ -15683,6 +15683,7 @@ struct RecordedVehicle {
   float lift = kLiftGuess;
   std::vector<BodySample> samples;
   std::vector<DoorSample> doors;
+  RecordedDamage damage;
   double seen_until = 0;
   std::vector<VehiclePart> parts;   // its look, the fuller of what was read of it
 };
@@ -15743,6 +15744,9 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
   if (!out.samples.empty()) out.seen_until = out.samples.back().seconds;
   for (const record::VehicleDoors& one : played.doors) {
     if (one.car == car) out.doors = one.log.samples();
+  }
+  for (const record::VehicleDamage& one : played.damage) {
+    if (one.car == car) out.damage = {one.tyres.samples(), one.condition};
   }
   return out;
 }
@@ -15909,6 +15913,8 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.samples = From(samples, first);
     track.doors = vehicle.doors;
     for (DoorSample& sample : track.doors) sample.seconds -= first;
+    track.damage = vehicle.damage;
+    for (TyreSample& sample : track.damage.tyres) sample.seconds -= first;
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
@@ -16120,6 +16126,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   recording.car_key = own.front();
   recording.car = drove.samples;
   recording.car_doors = drove.doors;
+  recording.car_damage = drove.damage;
   recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
   recording.car_parts = drove.parts;
   // The film's vehicle it already is, when the person drove one of the film's.
@@ -16139,6 +16146,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     recorded.key = own[i];
     recorded.samples = others.back().samples;
     recorded.doors = others.back().doors;
+    recorded.damage = others.back().damage;
     recorded.item = FilmVehicleOf(theirs);
     recorded.kit = others.back().kind->path;
     recorded.title = NewVehicleName(taken, others.back().kind->title);

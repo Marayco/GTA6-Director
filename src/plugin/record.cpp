@@ -21,6 +21,7 @@
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/bones.h"
+#include "plugin/damage.h"
 #include "plugin/game_clock.h"
 #include "plugin/hunt.h"
 #include "plugin/wheel_feed.h"
@@ -114,6 +115,80 @@ struct Followed {
 
 // Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
 constexpr uint64_t kHandLooks = 6;
+
+// The vehicles whose damage is followed, on the script thread; each as g_played.damage has it at the same place.
+struct DamageFollowed {
+  natives::Entity car;
+  uint8_t tyres_on = 0;
+  TyresBurst tyres;
+  bool read = false;   // they were read once
+  uint64_t next = 0;   // the tick of its next look
+};
+std::vector<DamageFollowed> g_damage;
+uint64_t g_damage_ticks = 0;
+int g_damage_notes = 0;
+// The person's vehicle is looked at with each tick, those near every third, the rest every tenth. A look is a native a wheel.
+constexpr float kTyresNear = 40.0f;   // metres
+constexpr uint64_t kTyreLooks = 3, kTyreLooksFar = 10;
+constexpr int kMostDamageNotes = 20;   // in one recording: the game keeps each until it ends
+
+void FollowDamage(const natives::Entity& own, const float place[3], double now) {
+  std::vector<std::pair<natives::Entity, bool>> cars;   // each with whether it is near
+  if (own.valid()) cars.emplace_back(own, true);
+  double began = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    began = g_played.began;
+    for (const Other& other : g_played.others) {
+      if (!other.vehicle || other.samples.empty() || other.samples.back().seconds != now || other.entity == own) continue;
+      const float* at = other.samples.back().place;
+      cars.emplace_back(other.entity, std::hypot(at[0] - place[0], at[1] - place[1], at[2] - place[2]) < kTyresNear);
+    }
+  }
+  const uint64_t tick = g_damage_ticks++;
+  std::vector<std::pair<size_t, VehicleDamage>> read;
+  for (const auto& [car, near_by] : cars) {
+    auto at = std::find_if(g_damage.begin(), g_damage.end(), [&](const DamageFollowed& one) { return one.car == car; });
+    const bool first = at == g_damage.end();
+    if (first) {
+      g_damage.push_back({car, damage::TyresOn(car), {}, false, 0});
+      at = g_damage.end() - 1;
+    }
+    if (tick < at->next) continue;
+    const size_t index = static_cast<size_t>(at - g_damage.begin());
+    at->next = tick + (car == own ? 1 : near_by ? kTyreLooks : kTyreLooksFar);
+    VehicleDamage look;
+    TyresBurst tyres;
+    const bool known = at->tyres_on != 0 && damage::ReadTyres(car, at->tyres_on, at->tyres, &tyres);
+    if (first) {
+      DamageLook found;
+      const bool damaged = (damage::Look(car, &found) && Worse(found, {})) || (known && tyres.flat != 0);
+      if (damaged && g_damage_notes < kMostDamageNotes) {
+        look.condition = damage::Note(car);
+        ++g_damage_notes;
+      }
+    }
+    if (known) {
+      if (tyres != at->tyres) {
+        log::Line("record: the tyres of a vehicle %.2f s in: flat 0x%02x, on the rim 0x%02x", now - began, tyres.flat, tyres.gone);
+      }
+      if (!at->read || tyres != at->tyres) look.tyres.Add(now, tyres);
+      at->tyres = tyres;
+      at->read = true;
+    }
+    if (first || !look.tyres.samples().empty()) read.emplace_back(index, std::move(look));
+  }
+  if (read.empty()) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on || g_new.load()) return;
+  while (g_played.damage.size() < g_damage.size()) g_played.damage.push_back({g_damage[g_played.damage.size()].car, {}, 0});
+  for (const auto& [index, look] : read) {
+    VehicleDamage& kept = g_played.damage[index];
+    if (look.condition != 0) kept.condition = look.condition;
+    for (const TyreSample& sample : look.tyres.samples()) kept.tyres.Add(sample.seconds, sample.tyres);
+  }
+}
 
 // Whether the hand with the weapon is up along the way the ped faces.
 bool HandIsUp(const natives::Entity& ped, const float ahead[3]) {
@@ -760,6 +835,9 @@ void Step(float) {
     g_look_reads.clear();
     g_dress_reads.clear();
     g_left_car = {};
+    g_damage.clear();
+    g_damage_ticks = 0;
+    g_damage_notes = 0;
     g_wreck_looks = 0;
     g_doors.clear();
     g_hop = 0;
@@ -935,6 +1013,7 @@ void Step(float) {
   }
   std::vector<DoorLook> doors;
   if (player.valid()) FollowOthers(player, car.car, view_read ? view.position : nullptr, now, &people, &doors);
+  if (player.valid()) FollowDamage(car.car, place, now);
   // The vehicles the person was in, also once they are out of them: a door is shut behind them, and a boot opened.
   for (const natives::Entity& own : g_sat_in) {
     auto had = std::find_if(doors.begin(), doors.end(), [&](const DoorLook& look) { return look.car == own; });
