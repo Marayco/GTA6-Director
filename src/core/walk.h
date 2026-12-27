@@ -89,6 +89,8 @@ struct Walk {
   bool apart = false;
   WalkPoint apart_place{};
   float apart_heading = 0;
+  // Of a take cut off after somebody began to fall in it: metres their feet had come down by then (core/take_fall.h).
+  float under = 0;
 };
 
 }  // namespace gta6d

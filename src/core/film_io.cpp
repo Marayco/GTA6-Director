@@ -168,6 +168,7 @@ Value WalksValue(const std::vector<Walk>& walks) {
         const float from[4] = {walk.apart_place[0], walk.apart_place[1], walk.apart_place[2], walk.apart_heading};
         entry.Set("apart", Numbers(from, 4));
       }
+      if (walk.under > 0) entry.Set("under", Value::Number(walk.under));
       list.Push(std::move(entry));
       continue;
     }
@@ -969,6 +970,7 @@ void ReadWalks(const Value& object, Item* item) {
         for (size_t i = 0; i < 3; ++i) walk.apart_place[i] = ToFloat(&from[i], 0.0f);
         walk.apart_heading = ToFloat(&from[3], 0.0f);
       }
+      walk.under = std::clamp(ToFloat(entry.Find("under"), 0.0f), 0.0f, 10.0f);
     }
     item->walks.push_back(std::move(walk));
   }
