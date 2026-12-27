@@ -32,6 +32,7 @@ trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'update.ps1')
 . (Join-Path $PSScriptRoot 'report.ps1')
+. (Join-Path $PSScriptRoot 'report-facts.ps1')
 
 $root = $script:Gta6Root
 $packaged = Test-Gta6Packaged

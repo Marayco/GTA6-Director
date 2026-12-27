@@ -23,7 +23,7 @@ try {
   foreach ($d in 'Films\Night movement', 'Films\Project', 'Movement') { [IO.Directory]::CreateDirectory((Join-Path $home6 $d)) | Out-Null }
   $env:GTA6D_HOME = $home6
   $env:GTA6D_RELEASES = 'nowhere'   # GitHub is not asked for a newer version here
-  foreach ($f in 'gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
+  foreach ($f in 'gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1', 'report-facts.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
   [IO.File]::WriteAllText((Join-Path $place 'program\version.txt'), "1.2.3`r`n")
   [IO.File]::WriteAllText((Join-Path $place 'program\plugin\gta6director.dll'), 'a stand-in')
   $exe = Join-Path $place 'program\tool\gta6d.exe'
@@ -33,7 +33,10 @@ using System;
 public static class StandIn {
   public static int Main(string[] args) {
     if (Environment.GetEnvironmentVariable("GTA6D_STANDS") == "1") System.Threading.Thread.Sleep(60000);
-    Console.WriteLine(args[0] == "status" ? "{\"ok\":true,\"running\":true,\"pid\":0,\"host\":\"Tequila\",\"build\":\"1.0\",\"loaded\":true,\"pipe\":true}" : "{\"ok\":true,\"asked\":\"" + string.Join(" ", args) + "\"}");
+    string asked = string.Join(" ", args), answers = Environment.GetEnvironmentVariable("GTA6D_ANSWERS");
+    string own = answers == null ? null : System.IO.Path.Combine(answers, asked.Replace(' ', '-') + ".json");
+    if (own != null && System.IO.File.Exists(own)) { Console.WriteLine(System.IO.File.ReadAllText(own)); return 0; }
+    Console.WriteLine(args[0] == "status" ? "{\"ok\":true,\"running\":true,\"pid\":0,\"host\":\"Tequila\",\"build\":\"1.0\",\"loaded\":true,\"pipe\":true}" : "{\"ok\":true,\"asked\":\"" + asked + "\"}");
     return 0;
   }
 }
@@ -173,7 +176,7 @@ public static class StandIn {
   try {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $shutPlace 'scripts\gta6.ps1') status | Out-Null
     $copied = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
-    Check 'the copy has the scripts' (-not @('gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $copied "scripts\$_")) }).Count)
+    Check 'the copy has the scripts' (-not @('gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1', 'report-facts.ps1' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $copied "scripts\$_")) }).Count)
     [IO.Directory]::CreateDirectory((Join-Path $copied 'program\live')) | Out-Null
     [IO.File]::WriteAllText((Join-Path $copied 'program\live\gta6director.log'), 'the log of the copy')
     $there = $place
@@ -258,12 +261,122 @@ public static class StandIn {
     [IO.File]::WriteAllText((Join-Path $live 'live\gta6director.log'), 'no line with a time')
     Check 'a log that cannot be read' (-not (Ended))
   }
+  # What the zip says of the setup and of what does not work, from answers and a log made up here.
+  $answers = Join-Path $scratch 'answers'
+  $hostFolder = Join-Path $scratch 'host [of] game'
+  foreach ($d in $answers, (Join-Path $hostFolder 'plugins')) { [IO.Directory]::CreateDirectory($d) | Out-Null }
+  [IO.File]::Copy($made, (Join-Path $hostFolder 'tequila.exe'))
+  [IO.File]::Copy($made, (Join-Path $hostFolder 'dxgi.dll'))
+  [IO.File]::WriteAllText((Join-Path $hostFolder 'plugins\another mod.asi'), 'nothing')
+  [IO.File]::WriteAllText((Join-Path $hostFolder 'plugins\readme.txt'), 'a secret of the other mod')
+  [IO.File]::WriteAllText((Join-Path $hostFolder 'CHANGELOG.md'), "# Changes`n`n## Unreleased`n`n## [3.4.5] - 2026-12-20`n`n## 3.4.4`n", $utf8)
+  $status = @{ ok = $true; running = $true; pid = 0; exe = (Join-Path $hostFolder 'tequila.exe'); host = 'Tequila'; build = '1.0'; loaded = $true; pipe = $true; title = 'TEQUILA 51 fps 19.6 ms/frame' }
+  $health = @{
+    ok = $true
+    parts = @(
+      @{ part = 'natives'; state = 'works'; why = '6000 bound' },
+      @{ part = 'skeleton pose'; state = 'off'; why = 'the routines are not as they are known'; routines = @(@{ name = 'pose'; at = 'game+0x4DA5740'; bytes = 'E9 01 02 03 04 90'; leads_to = 'another mod.asi' }) },
+      @{ part = 'faces'; state = 'not tried yet' },
+      @{ part = 'steering'; state = 'not tried yet'; routines = @(@{ name = 'steer bias'; at = 'game+0x4A9C210'; bytes = 'E9 05'; leads_to = 'no module' }) })
+    switched_off = 'overlays'
+    world = @{ people_and_traffic = 'held back'; by = 'a recording brought the street in'; parked_cars = 'left there'; hour = 21.5; clock_runs = $false; weather = 'Cloudy'; wetness = 0.25 }
+    camera = @{ on = $true; recording = $false }
+    scripts_run = $true
+    ticks_per_second = 50.5
+  }
+  function Answer([string]$name, $what) { [IO.File]::WriteAllText((Join-Path $answers "$name.json"), ($what | ConvertTo-Json -Depth 8 -Compress), $utf8) }
+  Answer 'status' $status
+  Answer 'cmd-health' $health
+  Answer 'defaults' @{ ok = $true; settings = @{ accent = '#FFB224'; hold_people = $false; interface_size = 1; keys = @{ pause = @('N', '') }; export = @{ fps = 0; height = 0 } } }
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), '{"accent": "#FFB224", "hold_people": true, "interface_size": 1.0000001, "keys": {"pause": ["P", ""]}, "export": {"fps": 60, "height": 0}, "panels": {"timeline": 266}}', $utf8)
+  $story = @'
+2026-12-26T10:00:00.000 [pid 100] loaded 0.2.0 in tequila.exe: game image.dll, build Xbox Series 1.0.2.1, base 0x7FF000000000
+2026-12-26T10:00:00.001 [pid 100] in the game: early.asi
+2026-12-26T10:01:00.000 [pid 100] take started
+2026-12-26T10:01:10.000 [pid 100] take: Recording 9 kept
+2026-12-26T10:02:00.000 [pid 100] unloading on request
+2026-12-26T11:00:00.000 [pid 200] loaded 0.2.1 in tequila.exe: game image.dll, build Xbox Series 1.0.2.1, base 0x7FF000000000
+2026-12-26T11:00:00.001 [pid 200] host: HOSTEXE
+2026-12-26T11:00:00.001 [pid 200] in the game: tequila-core.dll, another mod.asi
+2026-12-26T11:01:00.000 [pid 200] take started
+2026-12-26T11:01:00.010 [pid 200] poser: the game's skeleton routines are not where 1.0.2.1 has them
+2026-12-26T11:01:00.020 [pid 200] movement: not taken: it needs game build 1.0.2.1, with no other mod on its skeletons
+2026-12-26T11:01:05.000 [pid 200] record: a shot 3.10 s in, weapon 0x0000AAAA, aimed at nothing, the line met nothing
+2026-12-26T11:01:34.000 [pid 200] movement: 0 tracks, 0 samples, 0.0 MB in 0.0 s; 0 read off the skeleton
+2026-12-26T11:01:34.010 [pid 200] recording: Cypher is the film's vehicle 3, Recording 1 from frame 0: 1020 samples, 34.0 s, its origin 0.39 m over the ground; 0 other vehicles, the actor rides 1 times
+2026-12-26T11:01:34.020 [pid 200] recording: 2 of the 3 people and vehicles followed around came into the film
+2026-12-26T11:01:34.021 [pid 200] population: the city's people and traffic held back
+2026-12-26T11:01:34.030 [pid 200] take ended: 34.0 s, 1020 ticks, 1020 of the character, 1020 of a vehicle, 3 others around; on the timeline
+2026-12-26T11:01:34.031 [pid 200]   person 0x01: 386 samples from 0.0 s to 11.1 s, 13.9 m
+2026-12-26T11:01:34.031 [pid 200]   vehicle 0x02 with a driver: 386 samples from 0.0 s to 11.1 s, 138.9 m
+2026-12-26T11:01:34.031 [pid 200]   vehicle 0x03: 386 samples from 0.0 s to 11.1 s, 0.0 m
+2026-12-26T11:01:40.000 [pid 200] take: Recording 1 kept
+2026-12-26T11:02:00.000 [pid 200] take started
+2026-12-26T11:02:10.000 [pid 200] movement: 3 tracks, 900 samples, 2.0 MB in 10.0 s; 0 read off the skeleton
+2026-12-26T11:02:10.010 [pid 200] take ended: 10.0 s, 500 ticks, 500 of the character, 0 of a vehicle, 0 others around; on the timeline
+2026-12-26T11:02:12.000 [pid 200] take: Recording 2 discarded, the playhead back at frame 0
+2026-12-26T11:03:00.000 [pid 200] pass: notice: The recording is in the film.
+2026-12-26T11:04:00.000 [pid 200] tick: the camera faulted (0xC0000005)
+2026-12-26T11:05:00.000 [pid 200] tick: the camera faulted (0xC0000005)
+'@ -replace 'HOSTEXE', (Join-Path $hostFolder 'tequila.exe')
+  [IO.File]::WriteAllText($log, ($story -replace "`r?`n", "`r`n") + "`r`nhalf a li", $utf8)
+  $env:GTA6D_ANSWERS = $answers
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $r = Report @('report')
+  $t = $r.has['report.txt'] -replace '\s+', ' '
+  Check "in $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $clock.Elapsed.TotalSeconds -lt 20)
+  Check "the summary is above this PC: $($r.has['report.txt'])" ($t.IndexOf('Not working') -gt 0 -and $t.IndexOf('Not working') -lt $t.IndexOf('Processor') -and $t.IndexOf('Recordings') -lt $t.IndexOf('Not working'))
+  Check 'the game starts, each with its version and end' ($t -match '10:00 Director 0\.2\.0, [^.]*taken out' -and $t -match '11:00 Director 0\.2\.1')
+  Check 'a recording in a vehicle' ($t -match '11:01 34\.0 s, in a vehicle \(Cypher\); 1 person and 2 vehicles around, 2 of 3 came into the film; no body movement: it needs game build 1\.0\.2\.1[^!]*1 shot; 30 frames a second; kept')
+  Check 'a recording on foot' ($t -match '11:02 10\.0 s, on foot; nobody around; body movement of 3; no shots; 50 frames a second; discarded')
+  Check 'a recording without an end' ($t -match '10:01 [^!]*has no end in the log')
+  Check 'faults, once each' ($t -match 'the camera faulted \(0xC0000005\), 2 times')
+  Check 'frames per second' ($t -match '51 frames a second')
+  Check 'what is off, why, and who has the routine' ($t -match 'skeleton pose: the routines are not as they are known' -and $t -match 'pose at game\+0x4DA5740 begins with E9 01 02 03 04 90, a jump into another mod\.asi')
+  Check 'what will be off when it is tried, and what is switched off' ($t -match 'steering: not tried yet[^!]*no module' -and $t -match 'Switched off by the person: overlays' -and $t -notmatch 'faces: ')
+  Check 'the host' ($t -match 'Tequila \(tequila\.exe\)' -and $t -match '3\.4\.5' -and $t -match '\d+ bytes, made \d{4}-\d\d-\d\d' -and $t -match '[0-9a-f]{64}')
+  Check 'libraries beside it, by name' ($t -match 'dxgi\.dll[^!]*in place of Windows' -and $t -match 'plugins\\another mod\.asi' -and ($r.has.Values -join '') -notmatch 'a secret of')
+  Check 'the world' ($t -match 'People and traffic held back: a recording brought the street in' -and $t -match '21:30' -and $t -match 'Cloudy')
+  Check 'the camera' ($t -match "Editor's camera on")
+  Check 'settings that were changed, and only those' ($t -match 'hold_people = true' -and $t -match 'export\.fps = 60' -and $t -match 'keys\.pause = \["P",""\]' -and $t -notmatch 'accent =|interface_size =|panels|export\.height =')
+  Check 'notices with their time' ($t -match '11:03:00 The recording is in the film\.')
+
+  # What Windows writes down of a crash, and the options of a program, read by themselves.
+  . (Join-Path $root 'scripts\report-facts.ps1')
+  Check 'a process by its number and as Windows once wrote it' ((ConvertTo-Gta6ProcessId 39328) -eq 39328 -and (ConvertTo-Gta6ProcessId '8b30') -eq 35632 -and (ConvertTo-Gta6ProcessId '0x8B30') -eq 35632 -and (ConvertTo-Gta6ProcessId 'x') -eq 0)
+  $began = [pscustomobject]@{ at = [DateTime]'2026-12-26 15:29:30'; last = [DateTime]'2026-12-26 15:29:33'; id = 35632; refused = ''; fatal = ''; out = $false; closed = $false }
+  $crash = [pscustomobject]@{ at = [DateTime]'2026-12-26 15:29:35'; hang = $false; id = 35632; module = 'image.dll'; code = '0x80000003' }
+  Check 'a crash and its game start' ((Get-Gta6HowItEnded $began @($crash) $null) -eq '3 s: crashed in image.dll, 0x80000003')
+  $crash.id = 1
+  Check 'the crash of another one' ((Get-Gta6HowItEnded $began @($crash) $null) -notmatch 'crashed')
+  $options = @(Get-Gta6Options '"C:\Some One\tequila.exe" --game "C:\Users\Some One\Games\image.exe" --width=1920 -fps 120 --user someone --token=abc /session 12 0123456789abcdef0123456789 --vsync') -join ' '
+  Check "options without what is private: $options" ($options -eq '--game (a path)\image.exe --width=1920 -fps 120 --user (left out) --token=(left out) /session (left out) (left out) --vsync')
+
+  # The game is gone, as after a crash: the same from the log.
+  Answer 'status' @{ ok = $true; running = $false; why = 'no game is open' }
+  $r = Report @('report')
+  $t = $r.has['report.txt'] -replace '\s+', ' '
+  Check "without the game: $($r.has['report.txt'])" ($t -match '3\.4\.5' -and $t -match 'dxgi\.dll' -and $t -match 'held back' -and $t -match "Not working[^!]*skeleton routines are not where" -and $t -match 'another mod\.asi')
+  Check 'nothing old for something new' ($t -notmatch 'early\.asi')
+  # A plugin that does not know the question.
+  Answer 'status' $status
+  Answer 'cmd-health' @{ ok = $false; error = 'unknown command: health' }
+  $r = Report @('report')
+  $t = $r.has['report.txt'] -replace '\s+', ' '
+  Check 'an older plugin' ($r.zips.Count -eq 1 -and $t -match "Not working[^!]*skeleton routines are not where")
+  # Any text where the log is.
+  [IO.File]::WriteAllText($log, "2026-99-99T99:99:99.000 [pid 1] loaded  in : game`r`n2026-12-26T11:01:34.030 [pid 99999999999999] take ended: x`r`n[pid ] take started`r`n", $utf8)
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), 'not a setting', $utf8)
+  $r = Report @('report')
+  Check "a damaged log and settings: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['report.txt'] -match 'Processor')
+  [IO.File]::WriteAllText($log, "the last line`r`n", $utf8)
+  $env:GTA6D_ANSWERS = $null
 
   $env:GTA6D_STANDS = '1'
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $r = Report @('report')
   $env:GTA6D_STANDS = $null
-  Check "no answer from the game: after $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['now.txt'] -match 'no answer' -and $clock.Elapsed.TotalSeconds -lt 30)
+  Check "no answer from the game: after $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['now.txt'] -match 'no answer' -and $clock.Elapsed.TotalSeconds -lt 20)
 
   [IO.File]::Delete($exe)
   $r = Report @('report')
@@ -273,6 +386,7 @@ public static class StandIn {
   $env:GTA6D_HOME = $beforeHome
   $env:GTA6D_RELEASES = $beforeReleases
   $env:GTA6D_STANDS = $null
+  $env:GTA6D_ANSWERS = $null
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($script:failures) { Write-Host "FAIL report_tests ($script:failures of $script:checks checks failed)"; exit 1 }

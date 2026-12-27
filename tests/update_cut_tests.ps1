@@ -23,7 +23,7 @@ try {
   # A download of a version. Every file but the scripts says which version it is of.
   function New-Download([string]$version, [string]$to) {
     foreach ($d in 'scripts', 'program\tool', 'program\plugin', 'licences') { [IO.Directory]::CreateDirectory((Join-Path $to $d)) | Out-Null }
-    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') {
+    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\report-facts.ps1') {
       $mark = if ($f -like '*.cmd') { 'rem' } else { '#' }
       [IO.File]::WriteAllText((Join-Path $to $f), [IO.File]::ReadAllText((Join-Path $root $f)) + "`r`n$mark $version`r`n")
     }

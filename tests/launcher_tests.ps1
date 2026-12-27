@@ -21,7 +21,7 @@ $beforeHome = $env:GTA6D_HOME
 $env:GTA6D_RELEASES = 'nowhere'   # GitHub is not asked for a newer version here
 try {
   foreach ($d in $answers, (Join-Path $place 'program\plugin'), (Join-Path $place 'scripts')) { [IO.Directory]::CreateDirectory($d) | Out-Null }
-  foreach ($f in 'gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
+  foreach ($f in 'gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1', 'report-facts.ps1') { [IO.File]::Copy((Join-Path $root "scripts\$f"), (Join-Path $place "scripts\$f")) }
   [IO.File]::WriteAllText((Join-Path $place 'program\version.txt'), '0.0.0')
   [IO.File]::WriteAllText((Join-Path $place 'program\plugin\gta6director.dll'), 'a stand-in')
   $exe = Join-Path $scratch 'stand-in.exe'

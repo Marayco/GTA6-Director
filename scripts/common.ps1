@@ -60,7 +60,7 @@ function Get-Gta6Program {
   $own = Join-Path $script:Gta6Root 'program'
   if (Test-Gta6Writable (Join-Path $own 'live')) { return $own }
   $copy = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
-  foreach ($name in 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll', 'program\version.txt', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\gta6.ps1') {
+  foreach ($name in 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll', 'program\version.txt', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\report-facts.ps1', 'scripts\gta6.ps1') {
     $from = Join-Path $script:Gta6Root $name
     $to = Join-Path $copy $name
     if (-not (Test-Path -LiteralPath $from)) { continue }

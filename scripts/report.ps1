@@ -1,5 +1,5 @@
 # The diagnostic, one zip for a bug report: what Director wrote down about its last sessions, what it says now if the game is open, this
-# PC in a few lines, and one film if the person picks it. Dot-sourced by gta6.ps1. It works without the game too, after a
+# PC and the mods in a few lines (report-facts.ps1), and one film if the person picks it. Dot-sourced by gta6.ps1. It works without the game too, after a
 # crash above all. Nothing is sent anywhere: the zip is put into Documents\GTA6 Director\Diagnostics, or the folder chosen
 # in the editor (Help > Change diagnostic folder). The editor's own Help > Save diagnostic runs this too
 # (src/plugin/diagnostic.cpp), with the film as it is there.
@@ -153,18 +153,11 @@ function Test-Gta6EndedBadly([string]$program) {
   } catch { return $false }
 }
 
-# Programs beside the game that draw into it or hook it, and libraries in the game that are neither the game's nor Windows'.
-function Get-Gta6Others([int]$gamePid) {
+# Programs beside the game that draw into it or hook it.
+function Get-Gta6Others {
   $overlays = 'RTSS', 'MSIAfterburner', 'Discord', 'obs64', 'GameBar', 'NVIDIA Overlay', 'nvcontainer', 'Medal', 'steam', 'Overwolf', 'SpecialK', 'Lossless Scaling'
   $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $overlays } | ForEach-Object ProcessName | Select-Object -Unique)
   if ($running) { "Running beside it: $($running -join ', ')" }
-  if (-not $gamePid) { return }
-  try {
-    $game = Get-Process -Id $gamePid -ErrorAction Stop
-    $folder = Split-Path -Parent $game.MainModule.FileName
-    $foreign = @($game.Modules | Where-Object { $_.FileName -and -not $_.FileName.StartsWith("$env:WINDIR\", 'OrdinalIgnoreCase') -and -not $_.FileName.StartsWith("$folder\", 'OrdinalIgnoreCase') } | ForEach-Object FileName)
-    "In the game, from elsewhere: $(if ($foreign) { "`r`n  " + ($foreign -join "`r`n  ") } else { 'nothing' })"
-  } catch { 'In the game, from elsewhere: could not be read' }
 }
 
 # The folder for diagnostics that was chosen in the editor, or nothing.
@@ -214,19 +207,22 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
     }
 
     $exe = Join-Path $program 'tool\gta6d.exe'
+    $facts = Start-Gta6Facts $program
+    $health = $null
     $status = $null
     if (Test-Path -LiteralPath $exe) {
       $said = Read-Gta6Answer $exe 'status'
       try { $status = $said | ConvertFrom-Json } catch { }
+      Add-Gta6HostFacts $facts $status
       $answers = @("> status", $said)
       if ($status -and $status.pipe) {
-        # Only questions. The last ones need the game's own scripts, which stand still in a menu.
-        foreach ($ask in 'ping', 'ui state', 'freecam state', 'film state', 'record state', 'movement state', 'video state', 'overlay', 'mission state', 'scripts state', 'tick state', 'game state', 'game fade') {
-          $answers += "", "> $ask", (Read-Gta6Answer $exe "cmd $ask")
-        }
+        # Only questions (report-facts.ps1).
+        $asked = Read-Gta6Questions $exe
+        $answers += $asked.lines
+        $health = $asked.health
       }
       & $put 'now.txt' ($answers -join "`r`n")
-    }
+    } else { Add-Gta6HostFacts $facts $status }
 
     $live = Join-Path $program 'live'
     foreach ($log in @{ name = 'gta6director.log'; most = 6MB }, @{ name = 'gta6director.log.old'; most = 2MB }, @{ name = 'pass.log'; most = 2MB }) {
@@ -237,7 +233,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
       Get-ChildItem -LiteralPath $place -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'settings.json' -or ($_.Name -like 'left-behind-*.txt' -and $_.LastWriteTime -gt (Get-Date).AddDays(-7)) } |
         ForEach-Object { try { & $put "settings\$($_.Name)" (Read-Gta6Tail $_.FullName 1MB) } catch { $left += "$($_.Name): $($_.Exception.GetBaseException().Message)" } }
     }
-    $crashes = @(Get-Gta6Crashes)
+    $crashes = @(Receive-Gta6Part $facts.crashes)
     if ($crashes) { & $put 'crashes.txt' ($crashes -join "`r`n") }
 
     $movement = @()
@@ -247,7 +243,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
       $movement = @(Get-Gta6Movement $film.file $text | Sort-Object Length, Name)
     }
 
-    $facts = @(Get-Gta6Pc) + '' + @(Get-Gta6Others $(if ($status -and $status.running) { [int]$status.pid } else { 0 })) + '' + @($files)
+    $setup = Get-Gta6FactLines $facts $status $health
 
     # The zip is written once: the texts, then the movement, which hardly gets any smaller in it, the smallest file first and
     # for as long as the next one surely fits. The report goes in last and says what was left out.
@@ -274,7 +270,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
           "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
           "Film            $(if ($film) { "$($film.file.Name)$(if (Test-Gta6GivenFilm $film.file) { ', as it is in the editor' }), written $($film.file.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')), $added recorded movement file(s)" } else { 'none was added' })", '',
           "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
-          "Crashes         $($crashes.Count) in the last three days", '') + $facts
+          "Crashes         $($crashes.Count) in the last three days", '') + $setup.top + '' + $setup.rest + @($files)
         if ($left) { $summary += @('', 'Left out') + $left }
         & $put 'report.txt' ($summary -join "`r`n")
         & $pack (Join-Path $work 'report.txt') 'report.txt'

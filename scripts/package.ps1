@@ -50,6 +50,7 @@ $files = [ordered]@{
   'scripts\common.ps1'                = Join-Path $root 'scripts\common.ps1'
   'scripts\update.ps1'                = Join-Path $root 'scripts\update.ps1'
   'scripts\report.ps1'                = Join-Path $root 'scripts\report.ps1'
+  'scripts\report-facts.ps1'          = Join-Path $root 'scripts\report-facts.ps1'
   'scripts\drive.ps1'                 = Join-Path $root 'scripts\drive.ps1'
   'licences\THIRD_PARTY_NOTICES.md'   = Join-Path $root 'THIRD_PARTY_NOTICES.md'
   'licences\Dear ImGui.txt'           = Join-Path $root 'third_party\imgui\LICENSE.txt'

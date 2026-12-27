@@ -31,7 +31,7 @@ public static class StandIn {
   # A download of a version, unpacked into $to. Its plugin says which version it is of.
   function New-Download([string]$version, [string]$to) {
     foreach ($d in 'scripts', 'program\tool', 'program\plugin', 'licences') { [IO.Directory]::CreateDirectory((Join-Path $to $d)) | Out-Null }
-    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') { [IO.File]::Copy((Join-Path $root $f), (Join-Path $to $f)) }
+    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\report-facts.ps1') { [IO.File]::Copy((Join-Path $root $f), (Join-Path $to $f)) }
     [IO.File]::Copy($exe, (Join-Path $to 'program\tool\gta6d.exe'))
     [IO.File]::WriteAllText((Join-Path $to 'program\version.txt'), "$version`r`n")
     [IO.File]::WriteAllText((Join-Path $to 'program\plugin\gta6director.dll'), "plugin $version")
