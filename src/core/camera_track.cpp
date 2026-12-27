@@ -1,5 +1,6 @@
 #include "core/camera_track.h"
 #include "core/fly_camera.h"
+#include "core/view_cuts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,24 +30,29 @@ CameraPath PathOf(const Item& camera, int fps) {
   CameraPath path;
   if (camera.kind != ItemKind::Camera) return path;
   const float rate = static_cast<float>(std::max(1, fps));
-  // A player view's path is its moments, straight from one to the next (core/film.h PlayedView).
+  // A player view's path is its moments, straight from one to the next (core/film.h PlayedView), but where it cuts: there
+  // the one before is held (core/view_cuts.h).
   if (IsPlayerView(camera)) {
     const float smooth = std::clamp(camera.smooth, 0.0f, 1.0f);
     const KeyEase ease = camera.phone_seed ? KeyEase::Smooth : KeyEase::Linear;
     const size_t n = camera.played.size();
+    // A take of the phone is one shot: a jump in it is its tracking's, and is smoothed.
+    const std::vector<bool> cuts = camera.phone_seed ? std::vector<bool>(n, false) : CutsInto(camera.played, rate);
+    const auto leaves = [&](size_t i) { return i + 1 < n && cuts[i + 1] ? KeyEase::Hold : ease; };
     if (!(smooth > 0.0f) || n < 3) {
-      for (const PlayedView& seen : camera.played) {
+      for (size_t k = 0; k < n; ++k) {
+        const PlayedView& seen = camera.played[k];
         FlyPose pose;
         for (int i = 0; i < 3; ++i) pose.position[i] = seen.position[i];
         pose.yaw = seen.yaw;
         pose.pitch = seen.pitch;
         pose.roll = seen.roll;
-        path.Set(static_cast<float>(seen.frame / rate), pose, seen.fov, ease);
+        path.Set(static_cast<float>(seen.frame / rate), pose, seen.fov, leaves(k));
       }
       return path;
     }
     // Zero-phase Gaussian smoothing in film time: removes sharp mouse flicks,
-    // abrupt WASD starts/stops and hard roll edges without lagging behind the shot.
+    // abrupt WASD starts/stops and hard roll edges without lagging behind the shot. Each shot by itself: never over a cut.
     constexpr float kTurn = 6.28318530718f;
     const double sigma = static_cast<double>(smooth) * 0.28;
     const double radius = 3.2 * sigma;
@@ -63,9 +69,10 @@ CameraPath PathOf(const Item& camera, int fps) {
     size_t lo = 0, hi = 0;
     for (size_t i = 0; i < n; ++i) {
       const double ti = times[i];
+      if (cuts[i]) lo = hi = i;
       while (lo < i && ti - times[lo] > radius) ++lo;
       if (hi < i) hi = i;
-      while (hi + 1 < n && times[hi + 1] - ti <= radius) ++hi;
+      while (hi + 1 < n && !cuts[hi + 1] && times[hi + 1] - ti <= radius) ++hi;
       double wsum = 0, px = 0, py = 0, pz = 0, yw = 0, pt = 0, rl = 0, lf = 0;
       for (size_t j = lo; j <= hi; ++j) {
         const double dt = times[j] - ti;
@@ -87,7 +94,7 @@ CameraPath PathOf(const Item& camera, int fps) {
       pose.pitch = static_cast<float>(pt / wsum);
       pose.roll = static_cast<float>(std::remainder(rl / wsum, kTurn));
       const float fov = static_cast<float>(std::exp(lf / wsum));
-      path.Set(static_cast<float>(ti), pose, fov, ease);
+      path.Set(static_cast<float>(ti), pose, fov, leaves(i));
     }
     return path;
   }
