@@ -8600,6 +8600,7 @@ std::string WithoutOverlays(bool sampled) {
 // back after a crash) they are held back once, as right after its recording, and the person may let them in
 // again (World > Game people). With g_mutex held.
 uint64_t g_scene_serial = 0;
+constexpr char kCityHeldBack[] = "The game's own traffic is off in the editor so it does not drive through the scene. World > Game people turns it on.";
 
 // The film that became the film was set up at a time of day, in a weather...: they are there again (core/film.h
 // FilmWorld). What it does not say stays as it is.
@@ -8645,7 +8646,7 @@ void HoldForTheFilmsScene() {
   if (population::Get().held) return;
   population::Hold(true);
   log::Line("population: the film holds a recorded street: the city's own are held back");
-  if (g_ui) g_ui->Notify("This film holds a recorded street: the city's own people and traffic are held back (World > Game people).", 0);
+  if (g_ui) g_ui->Notify(kCityHeldBack, 0);
 }
 
 // On the script thread, each tick of the director's camera (Tick).
@@ -15187,13 +15188,13 @@ std::string PersonName(uint64_t key) {
 
 // A recording that brought the street's people and traffic into the film plays them alone: the city's own
 // are held back from now on (World > Game people, plugin/population.h), or its traffic would run into the
-// film's.
+// film's. Not when the person switched them on for this film. With g_mutex held.
 void KeepTheSceneAlone(size_t made, size_t followed) {
   log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
-  if (made == 0) return;
+  if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
   if (!population::Get().held) {
     population::Hold(true);
-    if (g_ui) g_ui->Notify("The street's people and traffic were recorded: the city's own are held back (World > Game people).", 0);
+    if (g_ui) g_ui->Notify(kCityHeldBack, 0);
   }
 }
 

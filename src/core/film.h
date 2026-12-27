@@ -486,6 +486,9 @@ struct FilmWorld {
            people == other.people && parked == other.parked;
   }
 };
+// Whether a street just recorded into the film has the city's own people and traffic held back: they would run into it. Not
+// when the person has them in this film.
+inline bool RecordedStreetHoldsTheCity(const FilmWorld& world, size_t recorded) { return recorded > 0 && world.people != 1; }
 
 // The Look page's values that are not keyed (a key holds its own, LookKeysOf): what the person set there was the
 // director's alone, so a film opened the next day, or after another in the render queue, had lost its look.

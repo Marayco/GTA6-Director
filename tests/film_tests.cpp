@@ -1007,6 +1007,17 @@ void TestFafLetGoIsPausedAtTheFrozenFrame() {
 
 }  // namespace
 
+void TestARecordedStreetAndTheCitysOwn() {
+  FilmWorld world;
+  CHECK(!RecordedStreetHoldsTheCity(world, 0));
+  CHECK(RecordedStreetHoldsTheCity(world, 3));   // nothing said of them
+  world.people = 0;
+  CHECK(RecordedStreetHoldsTheCity(world, 3));
+  world.people = 1;                              // switched on for this film: they stay after every recording
+  CHECK(!RecordedStreetHoldsTheCity(world, 3));
+  CHECK(!RecordedStreetHoldsTheCity(world, 0));
+}
+
 int main() {
   TestFreezeAtFrameGoesToTheStartPaused();
   TestFafLetGoIsPausedAtTheFrozenFrame();
@@ -1066,5 +1077,6 @@ int main() {
     CHECK(std::fabs(doc.scene_time() - 18) < .001);
   }
   TestWorkspaceAutoLoop();
+  TestARecordedStreetAndTheCitysOwn();
   return test::Finish("film_tests");
 }
