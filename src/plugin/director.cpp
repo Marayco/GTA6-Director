@@ -1643,7 +1643,7 @@ struct Parked {
   float heading = 0;          // radians
   bool visible = true;
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
-  bool present = true;        // in the scene (core/recorded_scene.h InScene); out, a ghost (vehicles::SetGhost)
+  bool present = true;        // in the scene (core/recorded_scene.h InScene) and not hidden; else a ghost (vehicles::SetGhost)
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
 };
 struct VehicleFailure {
@@ -1955,8 +1955,10 @@ void KeepVehicles() {
       log::Line("vehicles: the film's vehicle %d is vehicle %llu", item.id, static_cast<unsigned long long>(parked.vehicle));
     }
     // A passer-by of a recording outside its take is out of the scene: a ghost, once it has come to rest on
-    // its mark (how high it rests is measured then), which its drive holds where it is (KeepDrives).
-    const bool present = InSceneNow(item);
+    // its mark (how high it rests is measured then), which its drive holds where it is (KeepDrives). So is one that
+    // is hidden: those who ride in it are still seen, where its drive takes them. A wreck is held by nothing, and would
+    // fall through the ground.
+    const bool present = InSceneNow(item) && (!item.hidden || parked.wrecked);
     if (present != parked.present) {
       bool ready = parked.driving;
       for (const vehicles::Vehicle& vehicle : fleet) {
@@ -2134,7 +2136,7 @@ void KeepDrives() {
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0 || parked.wrecked) continue;
     const Item* item = VehicleItem(item_id);
-    const std::shared_ptr<const DriveTrack> track = item && !item->hidden ? TrackOf(*tracks, item_id) : nullptr;
+    const std::shared_ptr<const DriveTrack> track = item ? TrackOf(*tracks, item_id) : nullptr;
     if (!track || track->poses.empty()) {
       if (parked.driving && item) {
         // No drive any more: back on its mark.
@@ -2149,7 +2151,7 @@ void KeepDrives() {
     if (!vehicles::Find(parked.vehicle, &vehicle) || !vehicle.there) continue;
     if (!parked.driving && !vehicle.settled) continue;   // still coming to rest: how high it rests is not known
     const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : 0.6f;
-    // Out of the scene it stands where its drive has it, held, until its take brings it in.
+    // Out of the scene, or hidden, it stands where its drive has it, held, until its take brings it in or it is shown.
     const bool moving = plays && parked.present;
     const DriveStep along = StepAlong(*track, moving ? comes_to : frame, moving ? comes_to - frame : 0, g_ahead.world, fps);
     vehicles::Going going;
@@ -2163,7 +2165,7 @@ void KeepDrives() {
     going.afloat = MoverOf(item->kit) == VehicleMover::Water;
     going.moving = moving;
     going.shown = g_step.on && g_step.stands;
-    if (!track->tyres.empty()) {
+    if (!track->tyres.empty() && !item->hidden) {   // the game's burst is heard
       going.has_tyres = true;
       going.tyres = TyresAt(track->tyres, static_cast<float>(going.scene_seconds));
     }

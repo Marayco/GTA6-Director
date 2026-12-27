@@ -291,6 +291,14 @@ void Drop(Kept* kept) {
 void Carry(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
   const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
+  if (kept->ghost) {
+    // Out of the scene nothing holds it up: stood there and held, as one that is made so (Step).
+    game::Freeze(vehicle.entity, true);
+    Stand(vehicle, rest > 0 ? rest : kRestGuess);
+    vehicle.settled = true;
+    kept->put_at = kept->drop_at = -1;
+    return;
+  }
   if (!(rest > 0)) {
     Drop(kept);   // nothing says where its origin rests: only a drop finds out
     return;
@@ -1829,7 +1837,9 @@ bool Release(uint64_t id) {
     kept.put_at = -1;
     kept.drop_at = -1;
     const natives::Entity entity = kept.vehicle.entity;
-    script_tick::Post([entity] {
+    const bool ghost = kept.ghost;
+    script_tick::Post([entity, ghost] {
+      if (ghost) game::Collides(entity, true);   // let go without, it would fall through the ground with the person
       game::Freeze(entity, false);
       Call(kSetVehicleHandbrake, Args().E(entity).B(false));
       // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
