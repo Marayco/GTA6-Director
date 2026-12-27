@@ -15661,6 +15661,36 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
   }
 }
 
+// What the film has of each lead's recording: the weapons they held, their aims and shots, and whether their body moves as
+// it was recorded. For the log. `actor`: who plays the person.
+void SayWhatTheLeadsHave(const record::Played& played, const Recording& recording, const Recorded& made, int actor) {
+  const auto say = [&](const std::string& name, int item_id) {
+    const Item* item = ActorItem(item_id);
+    if (!item) {
+      log::Line("recording: %s did not come into the film", name.c_str());
+      return;
+    }
+    std::vector<uint32_t> weapons;
+    std::string held;
+    for (const GunHeld& one : item->gun.held) {
+      if (one.weapon == 0 || std::find(weapons.begin(), weapons.end(), one.weapon) != weapons.end()) continue;
+      weapons.push_back(one.weapon);
+      char text[16];
+      std::snprintf(text, sizeof(text), " 0x%08X", one.weapon);
+      held += text;
+    }
+    const std::string why = HasRealMovement(*item) ? "" : played.movement.why.empty() ? ": nothing was seen of it" : ": " + played.movement.why;
+    log::Line("recording: %s is actor %d: %zu weapons held%s, %zu aims, %zu shots; the movement was %s%s", name.c_str(), item_id, weapons.size(),
+              held.c_str(), item->gun.aims.size(), item->gun.shots.size(), HasRealMovement(*item) ? "taken" : "not taken", why.c_str());
+  };
+  const Item* person = ActorItem(actor);
+  const std::string lead = person ? LeadName(ModelKey(person->kit)) : std::string();
+  say(lead.empty() ? "the person's character" : lead, actor);
+  for (const OtherTrack& track : recording.others) {
+    if (const std::string other = track.vehicle ? std::string() : LeadName(ModelKey(track.kit)); !other.empty()) say(other, made.Of(track.key));
+  }
+}
+
 // `picked`: the actor a take was recorded for (Actor page): it rides, in its own model and look; else an
 // actor of the person's character. `own`: the vehicles they were in (VehiclesOf), one at least.
 int AddRecordedDriveLocked(const record::Played& played, const std::vector<PlayedOne>& who, const std::vector<int>& own, Numbered* numbers,
@@ -15742,6 +15772,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     if (made.cars[i] != 0) KeepRecordedVehicle(played, numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
   }
   KeepTheirVehicles(played, recording, made, first, numbers);
+  SayWhatTheLeadsHave(played, recording, made, made.driver);
   size_t rides = 0;
   if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
   const Item* vehicle = VehicleItem(made.item);
@@ -15774,6 +15805,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
   KeepTheirVehicles(played, recording, made, first, numbers);
+  SayWhatTheLeadsHave(played, recording, made, made.item);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
   return made.item;
 }
