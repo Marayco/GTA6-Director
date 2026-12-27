@@ -19,6 +19,7 @@
 #include "core/json.h"
 #include "core/plugin_file.h"
 #include "core/protocol.h"
+#include "core/settings_io.h"
 #include "tool/capture.h"
 #include "tool/input.h"
 #include "tool/pipe_client.h"
@@ -768,12 +769,21 @@ std::string JoinCommand(const std::vector<std::wstring>& parts) {
   return line;
 }
 
+// The settings of a new install, for the diagnostic: those that differ are listed in it.
+int Defaults() {
+  gta6d::json::Value value;
+  std::string error;
+  if (!gta6d::json::Parse(gta6d::SettingsToText(gta6d::Settings{}), &value, &error)) return Fail(error);
+  return Print(Reply().Bool("ok", true).Raw("settings", gta6d::json::WriteLine(value)).Done());
+}
+
 int Help() {
   std::puts(
       "gta6d <verb> [options]      target: the program that has the game in it, among those that run it;\n"
       "                            --name exe: among those of that name; --pid N: that one\n"
       "\n"
       "  status                              is the game running, is the plugin loaded\n"
+      "  defaults                            Director's settings as they are before anything is changed\n"
       "  launch --exe <path> [--cwd <dir>] [--as-invoker] [--wait-window s] [-- args...]\n"
       "                                      start an executable, print its pid; --as-invoker\n"
       "                                      declines a 'Run as administrator' flag;\n"
@@ -789,7 +799,7 @@ int Help() {
       "  focus | key <name>... [--hold ms] [--gap ms] | type <text> | click <x> <y> [--right]\n"
       "  close [--timeout s] [--kill]        ask the game to close; --kill ends it if it does not\n"
       "\n"
-      "Plugin commands (through cmd): ping, info, mods, r <addr> <len>, w <addr> <hex>,\n"
+      "Plugin commands (through cmd): ping, info, health, mods, r <addr> <len>, w <addr> <hex>,\n"
       "  str <addr> [max], q <addr>, scan <pattern> [section] [max],\n"
       "  find <hex> [max] [align] [rw|private|image|any], tick, native <id> [args],\n"
       "  game, cam, actor, log <text>, unload\n"
@@ -811,6 +821,7 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring& verb = args.verb;
 
   if (verb == L"help" || verb == L"--help" || verb == L"-h") return Help();
+  if (verb == L"defaults") return Defaults();
   if (verb == L"status") return Status(args);
   if (verb == L"launch") return Launch(args);
 

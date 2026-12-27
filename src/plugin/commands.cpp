@@ -37,6 +37,7 @@
 #include "plugin/body_cloth.h"
 #include "plugin/body_player.h"
 #include "plugin/bones.h"
+#include "plugin/health.h"
 #include "plugin/interface_layer.h"
 #include "plugin/scene_props.h"
 #include "plugin/scenes.h"
@@ -4649,6 +4650,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "ping") return Ping(context);
   if (name == "info") return Info(context);
   if (name == "mods") return Modules();
+  if (name == "health") return health::Report();
   if (name == "r") return Read(context, t);
   if (name == "w") return Write(context, t);
   if (name == "wq") return WriteTyped(context, t, WriteKind::kQword);

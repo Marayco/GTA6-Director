@@ -40,6 +40,7 @@
 #include "plugin/free_camera.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
+#include "plugin/health.h"
 #include "plugin/heat.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
@@ -259,6 +260,7 @@ DWORD WINAPI Worker(LPVOID) {
   } else {
     log::Line("loaded %s in %s: game %s, build %s, base 0x%llX", kPluginVersion, context.exe.name.c_str(),
               context.game.name.c_str(), context.build->version, static_cast<unsigned long long>(context.game.base));
+    health::SayModules();
   }
 
   const bool game = context.build != nullptr;
