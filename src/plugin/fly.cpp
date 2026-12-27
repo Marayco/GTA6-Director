@@ -26,6 +26,7 @@
 #include "plugin/light_hands.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 #include "kinhook/core/types.hpp"
 
@@ -213,7 +214,8 @@ constexpr ButtonKey kButtonKeys[] = {
     {RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, VK_XBUTTON2},
 };
 
-bool InFront() { return game_window::HasInputFocus(); }
+// While ReShade's menu is open the mouse and the keys are its own.
+bool InFront() { return game_window::HasInputFocus() && !reshade::MenuOpen(); }
 
 // The presses the editor may have missed (TakeTaps). Not those made while the right button steers: they are the flight's.
 std::mutex g_taps_mutex;
