@@ -80,6 +80,14 @@ void TestAClimbGetsTheClipForItsRise() {
   }
 }
 
+// A film that plays through a climb goes on in it; one that goes round, or whose playhead is moved, is elsewhere in it.
+void TestAClimbIsLeftByAMoveOfTheFilm() {
+  CHECK(!ClimbPutElsewhere(2.0, 2.0));
+  CHECK(!ClimbPutElsewhere(2.0, 2.033) && !ClimbPutElsewhere(2.0, 2.2));
+  CHECK(ClimbPutElsewhere(3.5, 2.0) && ClimbPutElsewhere(2.1, 2.0));
+  CHECK(ClimbPutElsewhere(2.0, 3.5));
+}
+
 // None is noted for a climb already under way when the recording began, for no samples, or for samples out of order.
 // Fails if one is made of them.
 void TestNoClimbFromHalfAClimb() {
@@ -155,6 +163,7 @@ void TestARecordedWalkKeepsItsClimbs() {
 int main() {
   TestAClimbIsWhereThePersonClimbed();
   TestAClimbGetsTheClipForItsRise();
+  TestAClimbIsLeftByAMoveOfTheFilm();
   TestNoClimbFromHalfAClimb();
   TestTheListIsTheGames();
   TestACutTakeKeepsItsClimbs();

@@ -218,6 +218,40 @@ void CamerasKeepTheirPathOverTheStretch() {
   for (size_t i = 1; i < view.played.size(); ++i) CHECK(view.played[i].frame > view.played[i - 1].frame);
 }
 
+// A Player view with few moments is cut between two of them on both sides: it goes on to the last frame, and one with none
+// inside the stretch is still a Player view.
+void APlayerViewGoesOnToTheLastFrame() {
+  Item player;
+  player.id = 3;
+  player.kind = ItemKind::Camera;
+  for (int frame = 0; frame <= 600; frame += 100) {
+    PlayedView seen;
+    seen.frame = frame;
+    seen.position[0] = 0.02f * static_cast<float>(frame);
+    player.played.push_back(seen);
+  }
+  for (const int last : {180, 350}) {
+    Shot shot = OneShot(700);
+    shot.items = {player};
+    CHECK(TrimShot(&shot, 120, last, kFps, MeasuredGaits()));
+    const Item& view = shot.items[0];
+    CHECK(IsPlayerView(view));
+    if (!IsPlayerView(view)) continue;
+    CHECK(view.played.size() == (last == 180 ? 2u : 4u));
+    CHECK(view.played.front().frame == 0.0);
+    CHECK_NEAR(view.played.front().position[0], 2.4, 1e-3);
+    CHECK(view.played.back().frame == last - 120.0);
+    CHECK_NEAR(view.played.back().position[0], 0.02 * last, 1e-3);
+  }
+  // Cut at a moment of its own, or after its end, it gets none more.
+  for (const int last : {300, 650}) {
+    Shot shot = OneShot(700);
+    shot.items = {player};
+    CHECK(TrimShot(&shot, 100, last, kFps, MeasuredGaits()));
+    CHECK(shot.items[0].played.size() == (last == 300 ? 3u : 6u));
+  }
+}
+
 // Keyed values and a light's switches: a side cut away leaves a key at the cut with the value there.
 void KeysOfValuesAndLights() {
   Shot shot = OneShot(600);
@@ -263,6 +297,34 @@ void RidesOverBeforeTheStretchGo() {
   const Item& kept = shot.items[0];
   CHECK(kept.rides == 8 && kept.seat == 1 && kept.rides_from == 50 && kept.rides_until == -1);
   CHECK(kept.later_rides.empty());
+}
+
+// A vehicle's burnout set by hand is where it was in the stretch, cut at its ends, and one outside of it is gone.
+void ABurnoutSetByHandGoesWithIt() {
+  const auto cut = [](int start, float seconds, int first, int last) {
+    Shot shot = OneShot(600);
+    Item car;
+    car.id = 2;
+    car.kind = ItemKind::Vehicle;
+    car.kit = "banshee";
+    car.burnout_start = start;
+    car.burnout_seconds = seconds;
+    shot.items = {car};
+    CHECK(TrimShot(&shot, first, last, kFps, MeasuredGaits()));
+    return shot.items[0];
+  };
+  Item car = cut(200, 2.0f, 150, 499);   // whole
+  CHECK(car.burnout_start == 50);
+  CHECK_NEAR(car.burnout_seconds, 2.0, 1e-4);
+  car = cut(200, 2.0f, 260, 499);        // the first second is cut off
+  CHECK(car.burnout_start == 0);
+  CHECK_NEAR(car.burnout_seconds, 1.0, 1e-4);
+  car = cut(200, 2.0f, 100, 229);        // the last one and a half
+  CHECK(car.burnout_start == 100);
+  CHECK_NEAR(car.burnout_seconds, 0.5, 1e-4);
+  CHECK(cut(200, 2.0f, 320, 499).burnout_start == -1);
+  CHECK(cut(200, 2.0f, 0, 199).burnout_start == -1);
+  CHECK(cut(-1, 4.5f, 100, 499).burnout_start == -1);
 }
 
 // A recorded drive cut at its start: the vehicle stands at frame 0 where the drive had it.
@@ -412,8 +474,10 @@ int main() {
   TheGunAndTheDeadGoWithIt();
   AThrowKeepsWhatWasThrown();
   CamerasKeepTheirPathOverTheStretch();
+  APlayerViewGoesOnToTheLastFrame();
   KeysOfValuesAndLights();
   RidesOverBeforeTheStretchGo();
+  ABurnoutSetByHandGoesWithIt();
   ADriveIsCutAndTheVehicleStartsThere();
   AVehicleStandsAsItsDriveLeftIt();
   AClipCutAtItsHead();

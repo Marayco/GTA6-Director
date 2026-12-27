@@ -869,10 +869,9 @@ bool Document::Redo() {
 }
 
 bool Document::Retract(uint64_t step) {
-  if (step == 0 || undo_.empty() || undo_.back().id != step) return false;
+  if (step == 0 || undo_.empty() || undo_.back().id != step || !redo_.empty()) return false;
   state_ = std::move(undo_.back().state);
   undo_.pop_back();
-  redo_.clear();
   gesture_.clear();
   gesture_redo_.clear();
   cut_gesture_.clear();

@@ -181,18 +181,19 @@ void TrimCamera(Item* camera, int first, int end, int fps) {
   };
   if (IsPlayerView(*camera)) {
     std::vector<PlayedView> kept;
-    CameraView view;
-    const bool cut_before = camera->played.front().frame < first;
-    if (cut_before && view_at(first, KeyEase::Linear, &view)) {
+    const auto keep_at = [&](int frame) {
+      CameraView view;
+      if (!view_at(frame, KeyEase::Linear, &view)) return;
       PlayedView seen;
       for (int i = 0; i < 3; ++i) seen.position[i] = view.position[i];
       seen.yaw = view.yaw;
       seen.pitch = view.pitch;
       seen.roll = view.roll;
       seen.fov = view.fov;
-      seen.frame = 0;
+      seen.frame = frame - first;
       kept.push_back(seen);
-    }
+    };
+    if (camera->played.front().frame < first) keep_at(first);
     for (const PlayedView& seen : camera->played) {
       if (seen.frame < first || seen.frame > end - 1) continue;
       PlayedView moved = seen;
@@ -200,6 +201,8 @@ void TrimCamera(Item* camera, int first, int end, int fps) {
       if (!kept.empty() && moved.frame <= kept.back().frame) continue;
       kept.push_back(moved);
     }
+    // It goes on past the cut: what is left goes on to the last frame.
+    if (camera->played.back().frame > end - 1 && !kept.empty() && kept.back().frame < end - 1 - first) keep_at(end - 1);
     camera->played = kept;
     return;
   }
@@ -594,6 +597,14 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       }
       item.cues = cues;
       if (item.spin_out >= 0) item.spin_out = item.spin_out >= end ? -1 : std::max(0, item.spin_out - first);
+      if (item.burnout_start >= 0) {
+        // What is left of a burnout set by hand.
+        const double rate = std::max(1, fps);
+        const int from = std::max(item.burnout_start, first);
+        const double until = std::min(item.burnout_start + item.burnout_seconds * rate, static_cast<double>(end));
+        item.burnout_start = until > from ? from - first : -1;
+        if (until > from) item.burnout_seconds = static_cast<float>((until - from) / rate);
+      }
       TrimFrames(&item.keys, first, end);
       break;
     }

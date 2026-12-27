@@ -86,8 +86,9 @@ uint64_t SeenFrame();   // ... and that frame
 // Called by the film tick on the flight thread before the camera step.
 // Negative stride selects live movement, including while recording a phone take.
 void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, bool phone, float rattle = 0.0f);
-// Reported by vehicles on the script thread when exhaust flames pop or tires burn out nearby.
-void PulseExhaust(const float position[3], float strength, double scene_seconds);
+// Reported by vehicles on the script thread when exhaust flames pop or tires burn out nearby. A pop is at the film's moment
+// PhoneWalk was last given: the timeline's, which goes on through a freeze of the shot.
+void PulseExhaust(const float position[3], float strength);
 void ReportBurnout(const float position[3], float slip_strength);
 // Current distance-attenuated exhaust flash pulse (0..1) and nearby burnout intensity (0..1)
 // at the camera, for phone auto-focus and auto-exposure breathing.

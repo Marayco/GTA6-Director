@@ -956,6 +956,12 @@ void TestAStepRetractedLeavesNothingToRedo() {
   doc.EditItem(second, "Move actor")->position[0] = 5.0f;
   CHECK(!doc.Retract(take2));
   CHECK(doc.UndoLabel() == "Move actor");
+  // Nor once that edit is undone: Redo still has it.
+  CHECK(doc.Undo() && doc.last_step() == take2);
+  CHECK(!doc.Retract(take2));
+  CHECK(doc.last_step() == take2 && doc.CanRedo());
+  CHECK(doc.Redo() && doc.UndoLabel() == "Move actor");
+  for (const Item& item : doc.shot().items) CHECK(item.id != second || item.position[0] == 5.0f);
 }
 
 // FAF: the scene stays at the moment played, the playhead goes to the start, and the film stands. Fails if the

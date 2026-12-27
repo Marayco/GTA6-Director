@@ -210,6 +210,27 @@ void ACompanionIsThereFromStartToEnd() {
   CHECK(kept);
 }
 
+// First seen a moment into the recording, they stand there before it, and climb when they climbed.
+void ACompanionSeenLateClimbsWhenTheyDid() {
+  Document doc(GameFilm());
+  OtherTrack jason = Someone(0, kJason, "Jason", true);
+  OnFoot(&jason.samples, 0.5, 8, 104, 200, 4);
+  for (OtherSample& one : jason.samples) {
+    const double into = one.body.seconds - 2.5;   // a climb of 1.8 s, 1.33 m up
+    if (into < -1e-6) continue;
+    one.body.climbing = into < 1.8;
+    one.body.place[1] += 1.33f * static_cast<float>(std::min(1.0, into / 1.8));
+  }
+  Recording recording = ADrive(0, 8, 8);
+  recording.others = {jason};
+  Drive(&doc, recording);
+  const Item* you = Named(doc, "Jason");
+  CHECK(you && you->walks.size() == 1 && you->walks[0].start == 0 && you->walks[0].climbs.size() == 1);
+  if (!you || you->walks.size() != 1 || you->walks[0].climbs.size() != 1) return;
+  CHECK(std::fabs(you->walks[0].climbs[0].from - 2.5f) < 0.05f);
+  CHECK(std::fabs(you->walks[0].climbs[0].until - 4.3f) < 0.05f);
+}
+
 // Beside the car without a step, in and out: they stand there, they are not gone.
 void WhoOnlyStandsBetweenRidesIsThere() {
   Document doc(GameFilm());
@@ -1781,6 +1802,7 @@ void WhoGoesWithThePersonIsFollowedOnTheirSeat() {
 int main() {
   WhoSitsBesideThePersonComesToo();
   ACompanionIsThereFromStartToEnd();
+  ACompanionSeenLateClimbsWhenTheyDid();
   WhoOnlyStandsBetweenRidesIsThere();
   ATickOnFootIsNoGettingOut();
   ThePersonSitsWhereTheySat();
