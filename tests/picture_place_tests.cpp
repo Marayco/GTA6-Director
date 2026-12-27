@@ -95,11 +95,40 @@ void WhoIsInThePictureComesIntoTheFilm() {
   CHECK(there);
 }
 
+// The picture goes elsewhere at the end only, and the recorder's clock is not the recording's: who was beside the person
+// before comes into the film, however many are where it ended.
+void WhoWasThereBeforeThePictureWentComesToo() {
+  Recording recording;
+  recording.seconds = 5;
+  for (int i = 0; i <= 50; ++i) {
+    recording.body.push_back(Body(500 + i * 0.1, 0, 0));
+    recording.views.push_back(View(i * 0.1, i < 42 ? 0.0f : 700.0f, 0));
+  }
+  const auto someone = [&](const std::string& name, int key, float x) {
+    OtherTrack track;
+    track.kit = "a_f_y_aa_hiphop_casual_mixed_mid_00";
+    track.name = name;
+    track.key = key;
+    for (int i = 0; i <= 50; ++i) track.samples.push_back(Seen(i * 0.1, x + static_cast<float>(i) * 0.1f, 0));
+    recording.others.push_back(track);
+  };
+  for (int i = 0; i < 80; ++i) someone("Passer-by " + std::to_string(i + 1), i, 700.0f + static_cast<float>(i) * 0.2f);
+  someone("Beside them", 200, 3);
+  Film film;
+  film.shots.resize(1);
+  Document doc(film);
+  CHECK(AddRecordedWalk(&doc, 0, "player_story000_01", "Jason", "", recording, {}, {}).item != 0);
+  bool there = false;
+  for (const Item& item : doc.shot().items) there = there || item.name == "Beside them";
+  CHECK(there);
+}
+
 }  // namespace
 
 int main() {
   ThePathIsThePicturesWhileThatIsElsewhere();
   TwoAtTheSameTimeAreTwo();
   WhoIsInThePictureComesIntoTheFilm();
+  WhoWasThereBeforeThePictureWentComesToo();
   return test::Finish("picture_place_tests");
 }

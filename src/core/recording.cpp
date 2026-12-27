@@ -317,6 +317,17 @@ void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
   actor->undress.clear();   // of the look under them, which is not known yet: the host finds what sticks out
 }
 
+// The way the person went, its seconds from the recording's start as those of the views and of the others are: the samples
+// have the recorder's clock.
+std::vector<BodySample> WayOf(const Recording& recording) {
+  std::vector<BodySample> way = recording.body;
+  way.insert(way.end(), recording.car.begin(), recording.car.end());
+  double began = way.empty() ? 0 : way.front().seconds;
+  for (const BodySample& sample : way) began = std::min(began, sample.seconds);
+  for (BodySample& sample : way) sample.seconds -= began;
+  return way;
+}
+
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
 // way: each in the scene only while it was there (Item::passing), its takes named for the recording.
 // `person`: the actor who plays the person; `company`: who went with them in the recording this one is made in place of
@@ -327,9 +338,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
                const std::vector<std::pair<int, int>>& cars, std::vector<int>* cleared, std::vector<int>* made,
                std::vector<std::pair<int, int>>* by_key, KeptCount* count) {
   if (recording.others.empty()) return;
-  std::vector<BodySample> path = recording.body;
-  path.insert(path.end(), recording.car.begin(), recording.car.end());
-  path = WhereItWasSeen(std::move(path), recording.views);
+  const std::vector<BodySample> path = WhereItWasSeen(WayOf(recording), recording.views);
   std::vector<int> own;
   for (const auto& [key, item] : cars) {
     if (key >= 0 && item != 0) own.push_back(key);
