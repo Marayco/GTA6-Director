@@ -537,6 +537,7 @@ State Get() {
 
 std::string Note() {
   const State state = Get();
+  if (!state.on && !state.why.empty()) return "Body movement is not recorded: " + state.why;
   if (state.full) return "No room left for body movement: walked again from here";
   if (!state.on || state.seconds_left < 0 || state.seconds_left > kSaidBefore) return {};
   char text[64];

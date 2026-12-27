@@ -74,7 +74,7 @@ struct State {
   float slide[3] = {-1, -1, -1};   // core/body_play.h FootSlide of the person's character
 };
 State Get();
-std::string Note();            // what the person has to know of it while they record: that its room runs out; else empty
+std::string Note();            // what the person has to know of it while they record: that nothing is taken, that its room runs out; else empty
 void Allow(bool on);           // for checks in the game
 void Shutdown();               // ends its thread
 

@@ -15529,12 +15529,13 @@ void BringMovement(const record::Played& played, const PlayedOne& one, Recording
   recording->movement_from = played.movement.zero;
 }
 
-// Of a recording whose bodies were not taken, or not to its end: said, the first once.
+// Of a recording whose bodies were not taken, or not to its end: said, the first once for each reason. The take's timer has
+// it in every recording (body_capture::Note).
 void SayHowItMoved(const body_capture::Captured& movement) {
-  static bool said = false;
-  if (!movement.file && !std::exchange(said, true)) {
-    Say("Recordings keep where people went, and walk them again: the movement of their bodies could not be taken (" +
-            (movement.why.empty() ? std::string("nothing was seen of it") : movement.why) + ").", 0);
+  static std::string said;
+  if (!movement.file && said != movement.why) {
+    said = movement.why;
+    Say("Body movement was not recorded: " + movement.why + ". Everyone walks where they went.", 0);
   }
   if (movement.file && movement.until >= 0) {
     char text[200];
