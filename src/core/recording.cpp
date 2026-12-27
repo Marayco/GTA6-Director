@@ -135,7 +135,7 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
 
 // ... and its tyres as in `damage`, on the clock of its samples, the first of which is at `zero`.
 Drive WithDamage(Drive drive, const RecordedDamage& damage, double zero) {
-  drive.tyres = KeysOfTyres(damage.tyres, zero);
+  if (!drive.take.empty()) drive.tyres = CutTyres(KeysOfTyres(damage.tyres, zero), 0, drive.take.back().seconds);
   drive.condition = damage.condition;
   return drive;
 }

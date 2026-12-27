@@ -70,13 +70,14 @@ inline TyresBurst TyresAt(const std::vector<TyreKey>& keys, float time) {
   return after == keys.begin() ? keys.front().tyres : (after - 1)->tyres;
 }
 
-// The keys of a drive cut so that it begins `from` seconds into it: the first says how they are then.
-inline std::vector<TyreKey> CutTyres(const std::vector<TyreKey>& keys, float from) {
-  if (keys.empty() || !(from > 0)) return keys;
-  std::vector<TyreKey> cut = {{0, TyresAt(keys, from)}};
+// The keys of a drive cut so that it begins `from` seconds into it and lasts `length` from there: the first says how they are
+// then, and none comes after its end.
+inline std::vector<TyreKey> CutTyres(const std::vector<TyreKey>& keys, float from, float length) {
+  if (keys.empty()) return keys;
+  std::vector<TyreKey> cut = {{0, TyresAt(keys, std::max(0.0f, from))}};
   for (TyreKey key : keys) {
-    key.time -= from;
-    if (key.time > 0) cut.push_back(key);
+    key.time -= std::max(0.0f, from);
+    if (key.time > 0 && key.time <= length) cut.push_back(key);
   }
   return cut;
 }

@@ -353,7 +353,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       const double from = std::max(0.0, (first - block.start) / rate);
       cut.take = CutTake(drive.take, from, (end - block.start) / rate);
       if (cut.take.size() < 2) continue;
-      cut.tyres = CutTyres(drive.tyres, static_cast<float>(from));
+      cut.tyres = CutTyres(drive.tyres, static_cast<float>(from), cut.take.back().seconds);
       cut.wheels.clear();
       for (auto w : drive.wheels) {
         w.time -= static_cast<float>(from);

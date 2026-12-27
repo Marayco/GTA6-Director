@@ -63,11 +63,14 @@ void TestAt() {
 // Cut at a moment: what was flat by then is flat from its start, the rest comes that much sooner.
 void TestCut() {
   const std::vector<TyreKey> keys = {{0, {}}, {2.0f, {0x01, 0}}, {5.0f, {0x03, 0}}};
-  CHECK(CutTyres(keys, 0) == keys);
-  const std::vector<TyreKey> cut = CutTyres(keys, 3.0f);
+  CHECK(CutTyres(keys, 0, 9.0f) == keys && CutTyres({}, 1.0f, 9.0f).empty());
+  const std::vector<TyreKey> cut = CutTyres(keys, 3.0f, 9.0f);
   CHECK(cut.size() == 2 && (cut[0] == TyreKey{0, {0x01, 0}}) && (cut[1] == TyreKey{2.0f, {0x03, 0}}));
-  const std::vector<TyreKey> on_it = CutTyres(keys, 2.0f);
+  const std::vector<TyreKey> on_it = CutTyres(keys, 2.0f, 9.0f);
   CHECK(on_it.size() == 2 && on_it[0].tyres.flat == 0x01);
+  // What comes after its end is not in it, at the start and in the middle.
+  CHECK(CutTyres(keys, 0, 2.0f).size() == 2 && CutTyres(keys, 0, 1.9f).size() == 1);
+  CHECK(CutTyres(keys, 3.0f, 1.5f).size() == 1);
 }
 
 // Two drives of one vehicle: the second begins with what its own recording says.

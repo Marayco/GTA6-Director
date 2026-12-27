@@ -944,6 +944,15 @@ void TestTheTyresOfARecording() {
   CHECK(TrimShot(&cut.shots.front(), 3 * fps, 5 * fps, fps, MeasuredGaits()));
   CHECK(tyres(cut, 0) == (TyresBurst{0x10, 0}) && tyres(cut, 0.95f) == (TyresBurst{0x10, 0}) && tyres(cut, 1.05f) == (TyresBurst{0x11, 0x10}));
 
+  // Its end cut off, what came after that never happens, however much longer the shot is made.
+  Film first = saved;
+  CHECK(TrimShot(&first.shots.front(), 0, 3 * fps, fps, MeasuredGaits()));
+  CHECK(tyres(first, 2.6f) == (TyresBurst{0x10, 0}) && tyres(first, 9) == (TyresBurst{0x10, 0}));
+  for (const Item& item : first.shots.front().items) {
+    if (item.id != made.item) continue;
+    CHECK(item.drives.front().tyres.size() == 2 && item.drives.front().tyres.back().time <= item.drives.front().take.back().seconds);
+  }
+
   // Recorded again without a burst it is whole all along, and known to be; with an undo the first is back.
   Recording whole = ADrive(6);
   whole.car_damage.tyres = {{500.0, {}}};
