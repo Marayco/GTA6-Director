@@ -525,6 +525,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.jumps = std::move(jumps);
       if (track.with) walk.climbs = ClimbsOfBody(samples);
       if (moves && !kept.way.lost) walk.body = movement_at(from);
+      // Only the first of it begins at the mark: the others where they were seen then.
+      if (i > 0) {
+        const Item& they = *ItemOf(doc->shot(), items[n], ItemKind::Actor);
+        SetApart(&walk, MarkOf(they), MarkHeading(they), walk.take.front().place, walk.take.front().heading);
+      }
       walks.push_back(std::move(walk));
     }
     Item* item = doc->EditItem(items[n], kLabel, kGesture);

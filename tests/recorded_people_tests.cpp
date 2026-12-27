@@ -753,6 +753,172 @@ void WhoIsShotDeadAtOnceIsThere() {
   CHECK(they && InScene(doc.shot(), *they, 11.9 * fps, fps, MeasuredGaits()) && !InScene(doc.shot(), *they, 5 * fps, fps, MeasuredGaits()));
 }
 
+// The farthest the film has the one of `track` from where they were seen, metres, over the ticks on foot they are in the
+// scene; and the widest their heading is off, radians.
+struct Off {
+  double metres = 0;
+  double turned = 0;
+  int ticks = 0;
+};
+Off OffTheirWay(const Shot& shot, const Item& they, const OtherTrack& track, int fps) {
+  Off off;
+  for (const OtherSample& sample : track.samples) {
+    // A take begins and ends on a frame, the ticks beside a jump may be between two.
+    const double frame = std::lround(sample.body.seconds * fps);
+    if (sample.seated || !InScene(shot, they, frame, fps, MeasuredGaits())) continue;
+    const Stand stand = StandOf(they, frame, fps, MeasuredGaits());
+    double apart = 0;
+    for (size_t i = 0; i < 3; ++i) apart += std::pow(stand.position[i] - sample.body.place[i], 2);
+    off.metres = std::max(off.metres, std::sqrt(apart));
+    off.turned = std::max(off.turned, std::fabs(std::remainder(static_cast<double>(stand.heading) - sample.body.heading, 2 * 3.14159265358979)));
+    ++off.ticks;
+  }
+  return off;
+}
+
+// Three ways to be there in more than one piece: a passer-by seen again elsewhere, one the game put elsewhere, and one
+// who was fought and in a vehicle the film has not.
+std::vector<OtherTrack> InPieces() {
+  std::vector<OtherTrack> all;
+  OtherTrack again = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&again.samples, 2, 12, 110, 210);
+  OnFoot(&again.samples, 20, 38, 300, 250);
+  for (OtherSample& sample : again.samples) {
+    if (sample.body.seconds < 15) continue;
+    sample.body.heading = 1.5f + static_cast<float>(sample.body.seconds) * 0.02f;
+    sample.body.place[1] = 9;
+  }
+  all.push_back(again);
+  OtherTrack put = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&put.samples, 0, 12, 110, 210);
+  OnFoot(&put.samples, 12, 25, 140, 210);
+  OnFoot(&put.samples, 25, 38, 90, 260);
+  all.push_back(put);
+  OtherTrack drove = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&drove.samples, 0, 10, 110, 210);
+  InSeat(&drove.samples, 10, 20, 77, 0);
+  OnFoot(&drove.samples, 20, 38, 300, 210);
+  drove.fought = true;
+  all.push_back(drove);
+  return all;
+}
+
+// Every piece is played where it was recorded, also when the film is opened again; the whole of it goes with the mark, and
+// the pieces left are where they were when the first is taken out or the shot is cut.
+void EachPieceIsWhereItWasRecorded() {
+  for (const OtherTrack& track : InPieces()) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = OnTheStreet(40);
+    recording.others = {track};
+    Walked(&doc, recording);
+    const Item* they = Named(doc, "Passer-by");
+    CHECK(they && they->walks.size() >= 2);
+    if (!they || they->walks.size() < 2) continue;
+    const Off off = OffTheirWay(doc.shot(), *they, track, fps);
+    CHECK(off.metres < 0.06 && off.turned < 0.02 && off.ticks > 25 * 30);
+    const Document opened = OpenedAgain(doc);
+    const Item* same = Named(opened, "Passer-by");
+    CHECK(same && OffTheirWay(opened.shot(), *same, track, fps).metres < 0.06);
+
+    // Moved and turned: all of it as one.
+    const float turn = 0.7f;
+    Item moved = *they;
+    for (int i = 0; i < 3; ++i) moved.position[i] += 5.0f;
+    moved.heading += turn * 57.29578f;
+    OtherTrack there = track;
+    for (OtherSample& sample : there.samples) {
+      const float x = sample.body.place[0] - they->position[0], z = sample.body.place[2] - they->position[2];
+      sample.body.place = {they->position[0] + 5 + x * std::cos(turn) + z * std::sin(turn), sample.body.place[1] + 5,
+                           they->position[2] + 5 - x * std::sin(turn) + z * std::cos(turn)};
+      sample.body.heading += turn;
+    }
+    const Off with = OffTheirWay(doc.shot(), moved, there, fps);
+    CHECK(with.metres < 0.06 && with.turned < 0.02);
+
+    // A film saved before the pieces had places of their own plays as it did: each goes on from the one before.
+    Item before = *they;
+    for (Walk& walk : before.walks) walk.apart = false;
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(before, fps, MeasuredGaits());
+    for (size_t i = 1; i < blocks.size(); ++i) {
+      const OnPath end = TakeAt(before.walks[i - 1].take, blocks[i - 1].from, blocks[i - 1].from_heading, blocks[i - 1].seconds);
+      CHECK(blocks[i].from == end.position && blocks[i].from_heading == end.heading);
+    }
+
+    Item left = *they;
+    left.walks.erase(left.walks.begin());
+    CHECK(OffTheirWay(doc.shot(), left, track, fps).metres < 0.06);
+
+    for (const int cut : {6, 15, 24}) {
+      Shot shot = doc.shot();
+      CHECK(TrimShot(&shot, cut * fps, shot.length - 2, fps, MeasuredGaits()));
+      OtherTrack rest = track;
+      rest.samples.erase(std::remove_if(rest.samples.begin(), rest.samples.end(), [&](const OtherSample& one) { return one.body.seconds < cut; }),
+                         rest.samples.end());
+      for (OtherSample& sample : rest.samples) sample.body.seconds -= cut;
+      const auto its = std::find_if(shot.items.begin(), shot.items.end(), [&](const Item& item) { return item.id == they->id; });
+      CHECK(its != shot.items.end());
+      if (its == shot.items.end()) continue;
+      const Off trimmed = OffTheirWay(shot, *its, rest, fps);
+      CHECK(trimmed.metres < 0.06 && trimmed.turned < 0.02 && trimmed.ticks > 10 * 30);
+    }
+  }
+}
+
+// The recorded movement of the body too: in every piece it is where the track has it.
+void EachPieceMovesWhereItWasRecorded() {
+  for (const OtherTrack& seen : InPieces()) {
+    BodyTrack track;
+    track.feet_below = 0.98f;
+    BodyWriter writer(&track);
+    BodyLayout layout;
+    layout.groups = {{1, 1}};
+    for (const OtherSample& sample : seen.samples) {
+      BodyBone body, bone;
+      for (size_t i = 0; i < 3; ++i) body.place[i] = sample.body.place[i];
+      body.place[1] += track.feet_below;
+      body.turn[1] = std::sin(sample.body.heading / 2);
+      body.turn[3] = std::cos(sample.body.heading / 2);
+      body.turn_is = body.place_is = sample.seated ? BodyIs::Rest : BodyIs::Value;
+      writer.Add(sample.body.seconds, layout, body, &bone, 1);
+    }
+    writer.Finish();
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = OnTheStreet(40);
+    recording.others = {seen};
+    recording.others[0].movement = 2;
+    recording.movement = kFile;
+    recording.movement_track = 0;
+    Walked(&doc, recording);
+    const Item* they = Named(doc, "Passer-by");
+    CHECK(they && they->walks.size() >= 2);
+    if (!they) continue;
+    const std::vector<WalkBlock> blocks = WalkBlocksOf(*they, fps, MeasuredGaits());
+    const std::vector<BodySpan> spans = BodySpansOf(*they, blocks, fps, [&](const BodyUse&) { return &track; });
+    BodyReader reader;
+    double worst = 0, turned = 0;
+    int ticks = 0;
+    for (const BodySpan& span : spans) {
+      if (span.walk < 0) continue;
+      const size_t walk = static_cast<size_t>(span.walk);
+      for (double at = span.at; at < span.at + (span.until - span.from) / fps; at += 0.1) {
+        BodyPose pose;
+        WalkPoint place{};
+        float heading = 0;
+        if (!reader.At(track, at, &pose) || pose.body.place_is != BodyIs::Value) continue;
+        CHECK(BodyPlace(track, &reader, they->walks[walk], blocks[walk], span, pose.body, &place, &heading));
+        double apart = std::pow(place[1] + track.feet_below - pose.body.place[1], 2);
+        for (const size_t i : {size_t{0}, size_t{2}}) apart += std::pow(place[i] - pose.body.place[i], 2);
+        worst = std::max(worst, std::sqrt(apart));
+        turned = std::max(turned, std::fabs(std::remainder(heading - 2.0 * std::atan2(pose.body.turn[1], pose.body.turn[3]), 2 * 3.14159265358979)));
+        ++ticks;
+      }
+    }
+    CHECK(ticks > 250 && worst < 0.02 && turned < 0.02);
+  }
+}
+
 // Knocked over and up again is not down; down until the end is, from when they last went down.
 void WhoNeverGetsUpIsDown() {
   std::vector<OtherSample> samples;
@@ -1440,6 +1606,8 @@ int main() {
   WhoIsThrownIsNotPutElsewhere();
   WhoFoughtIsAlwaysKept();
   WhoIsShotDeadAtOnceIsThere();
+  EachPieceIsWhereItWasRecorded();
+  EachPieceMovesWhereItWasRecorded();
   WhoNeverGetsUpIsDown();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();

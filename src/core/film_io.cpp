@@ -160,6 +160,11 @@ Value WalksValue(const std::vector<Walk>& walks) {
       }
       // Its real movement: only a take recorded with one writes it.
       if (walk.body.has()) entry.Set("movement", BodyUseValue(walk.body));
+      // One that does not go on from the walk before it: where it begins, [x, y, z, heading] from the mark.
+      if (walk.apart) {
+        const float from[4] = {walk.apart_place[0], walk.apart_place[1], walk.apart_place[2], walk.apart_heading};
+        entry.Set("apart", Numbers(from, 4));
+      }
       list.Push(std::move(entry));
       continue;
     }
@@ -953,6 +958,12 @@ void ReadWalks(const Value& object, Item* item) {
         walk.climbs.push_back(std::move(climb));
       }
       walk.body = ReadBodyUse(entry.Find("movement"));
+      if (const std::vector<Value>& from = ListField(entry, "apart");
+          from.size() == 4 && std::all_of(from.begin(), from.end(), [](const Value& v) { return v.is_number(); })) {
+        walk.apart = true;
+        for (size_t i = 0; i < 3; ++i) walk.apart_place[i] = ToFloat(&from[i], 0.0f);
+        walk.apart_heading = ToFloat(&from[3], 0.0f);
+      }
     }
     item->walks.push_back(std::move(walk));
   }

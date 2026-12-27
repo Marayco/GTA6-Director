@@ -55,7 +55,10 @@ bool Same(const Walk& a, const Walk& b) {
       if (!Exact(a.points[i][k], b.points[i][k])) return false;
     }
   }
-  return true;
+  for (size_t k = 0; k < 3; ++k) {
+    if (!Exact(a.apart_place[k], b.apart_place[k])) return false;
+  }
+  return a.apart == b.apart && Exact(a.apart_heading, b.apart_heading);
 }
 
 bool Same(const Drive& a, const Drive& b) {
@@ -807,10 +810,25 @@ void TestAnActorsTakeIsWrittenAndRead() {
   film.shots[0].items.push_back(actor);
   const std::string text = FilmToText(film);
   CHECK(Has(text, "\"take\": [") && Has(text, "\"name\": \"Take 2\"") && Has(text, "\"start\": 40"));
-  CHECK(!Has(text, "\"points\"") && !Has(text, "\"gait\""));
+  CHECK(!Has(text, "\"points\"") && !Has(text, "\"gait\"") && !Has(text, "\"apart\""));
   const Film back = Opened(text);
   const Item& read = ItemOf(back, 0, 1);
   CHECK(read.walks.size() == 1 && Same(read.walks[0], take));
+
+  // One with a place of its own keeps it; what is no place and heading is none.
+  Walk& placed = film.shots[0].items.back().walks[0];
+  placed.apart = true;
+  placed.apart_place = {12.5f, -0.25f, 300.0f};
+  placed.apart_heading = -1.5f;
+  const std::string with = FilmToText(film);
+  CHECK(Has(with, "\"apart\": ["));
+  const Film again = Opened(with);
+  CHECK(ItemOf(again, 0, 1).walks.size() == 1 && Same(ItemOf(again, 0, 1).walks[0], placed));
+  for (const char* odd : {"[1, 2, 3]", "[1, 2, 3, \"x\"]", "4", "{}"}) {
+    const Film none = Opened(OneShot("{\"id\": 2, \"kind\": \"actor\", \"walks\": [{\"take\": [[0, 0, 0, 0, 0], [1, 2, 0, 0, 1]], \"apart\": " +
+                                     std::string(odd) + "}]}"));
+    CHECK(ItemOf(none, 0, 0).walks.size() == 1 && !ItemOf(none, 0, 0).walks[0].apart);
+  }
 
   // Keys that are not five numbers, or do not come after the one before, are left out; a take left
   // with fewer than two keys is no walk at all.

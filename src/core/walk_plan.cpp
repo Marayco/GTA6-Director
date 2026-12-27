@@ -752,6 +752,22 @@ WalkRestart RestartOf(const Item& item) {
   return restart;
 }
 
+// Told as a take's places are turned (TakePlace): a turn of d takes (x, z) to (x cos d + z sin d, z cos d - x sin d).
+void SetApart(Walk* walk, const WalkPoint& mark, float heading, const WalkPoint& place, float facing) {
+  const double x = static_cast<double>(place[0]) - mark[0], z = static_cast<double>(place[2]) - mark[2];
+  const double c = std::cos(static_cast<double>(heading)), s = std::sin(static_cast<double>(heading));
+  walk->apart = true;
+  walk->apart_place = {static_cast<float>(x * c - z * s), place[1] - mark[1], static_cast<float>(x * s + z * c)};
+  walk->apart_heading = static_cast<float>(Wrapped(static_cast<double>(facing) - heading));
+}
+
+void ApartFrom(const Walk& walk, const WalkPoint& mark, float heading, WalkPoint* place, float* facing) {
+  const double x = walk.apart_place[0], z = walk.apart_place[2];
+  const double c = std::cos(static_cast<double>(heading)), s = std::sin(static_cast<double>(heading));
+  *place = {static_cast<float>(mark[0] + x * c + z * s), mark[1] + walk.apart_place[1], static_cast<float>(mark[2] + z * c - x * s)};
+  *facing = static_cast<float>(Wrapped(static_cast<double>(heading) + walk.apart_heading));
+}
+
 std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
                                   const GaitTable& gaits, const WalkRestart* restart) {
   std::vector<WalkBlock> blocks;
@@ -763,10 +779,20 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
   size_t next = 0;   // the first exit no walk has set off after yet
   int free_from = 0;
   bool after_take = false;
+  bool rode = false;
   for (const Walk& walk : walks) {
     const WalkExit* exit = nullptr;
-    while (next < exits.size() && walk.start >= exits[next].frame) exit = &exits[next++];
-    if (exit) {
+    while (next < exits.size() && walk.start >= exits[next].frame) {
+      exit = &exits[next++];
+      rode = rode || !exit->stays;
+    }
+    if (walk.apart && IsTake(walk)) {
+      ApartFrom(walk, mark, heading, &at, &facing);
+      if (rode) {
+        at = walk.take.front().place;
+        facing = walk.take.front().heading;
+      }
+    } else if (exit) {
       // The first after a ride: from the door, or a take from where it was recorded. After a performance: from where it
       // left them, a take too (it plays from wherever its actor stands).
       if (IsTake(walk) && !walk.take.empty() && !exit->stays) {
@@ -910,6 +936,20 @@ int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float 
 WalkPoint MarkOf(const Item& item) { return {item.position[0], item.position[1], item.position[2]}; }
 
 float MarkHeading(const Item& item) { return item.heading * 3.14159265f / 180.0f; }
+
+void MoveMarkAlone(Item* item, const WalkPoint& place, float degrees) {
+  const WalkPoint was = MarkOf(*item);
+  const float faced = MarkHeading(*item);
+  for (size_t i = 0; i < 3; ++i) item->position[i] = place[i];
+  item->heading = degrees;
+  for (Walk& walk : item->walks) {
+    if (!walk.apart) continue;
+    WalkPoint begins{};
+    float facing = 0;
+    ApartFrom(walk, was, faced, &begins, &facing);
+    SetApart(&walk, place, MarkHeading(*item), begins, facing);
+  }
+}
 
 std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   const WalkRestart own = restart ? *restart : RestartOf(item);

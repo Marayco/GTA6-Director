@@ -304,13 +304,17 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
       cut.gait_keys = keys;
       if (cut.points.empty()) continue;
     }
+    // Cut into, it goes on from the mark; else it begins where it did, though the ride before it may be cut away.
+    if (walk.apart && first > 0) {
+      cut.apart = block.start >= first;
+      if (cut.apart) SetApart(&cut, MarkOf(*item), MarkHeading(*item), block.from, block.from_heading);
+    }
     cut.start = std::max(block.start, first) - first;
     kept.push_back(cut);
   }
   item->walks = kept;
   if (first > 0) {
-    for (int i = 0; i < 3; ++i) item->position[i] = stand.position[i];
-    item->heading = static_cast<float>(stand.heading * 180.0 / kPi);
+    MoveMarkAlone(item, stand.position, static_cast<float>(stand.heading * 180.0 / kPi));
     item->marked = true;
   }
 }
@@ -529,8 +533,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
     const Stand body = taken ? BodyAt(item, *plan, action_first, fps, gaits) : Stand{};
     TrimItemForRange(item, action_first, action_end, fps, gaits, &plan->restart);
     if (taken) {
-      for (int i = 0; i < 3; ++i) item.position[i] = body.position[static_cast<size_t>(i)];
-      item.heading = static_cast<float>(body.heading * 180.0 / kPi);
+      MoveMarkAlone(&item, body.position, static_cast<float>(body.heading * 180.0 / kPi));
     }
   }
   auto markers = std::move(shot->markers);

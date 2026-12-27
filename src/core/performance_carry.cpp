@@ -98,6 +98,10 @@ uint64_t MadeOf(const Item& actor, int fps) {
     for (const WalkPoint& point : walk.points) add_point(point);
     add(walk.take.size());
     if (walk.take.empty()) continue;
+    if (walk.apart) {
+      add_point(walk.apart_place);
+      add(walk.apart_heading);
+    }
     add(reinterpret_cast<uintptr_t>(walk.take.data()));
     for (const BodyKey* key : {&walk.take.front(), &walk.take.back()}) {
       add(key->seconds);

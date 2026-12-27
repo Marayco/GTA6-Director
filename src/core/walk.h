@@ -83,6 +83,12 @@ struct Walk {
   std::vector<WalkClimb> climbs;
   // A take's real movement, when it was recorded with one: the body then moves as the person's did (core/body_play.h).
   BodyUse body;
+  // A take that does not go on from where the walk before it left him: a later piece of a recording, in which they were
+  // gone for a while. It begins at `apart_place`, facing `apart_heading`, both told from his mark (metres and radians, as
+  // one at the origin with heading 0 has them): it goes with the mark. core/walk_plan.h SetApart.
+  bool apart = false;
+  WalkPoint apart_place{};
+  float apart_heading = 0;
 };
 
 }  // namespace gta6d
