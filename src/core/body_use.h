@@ -14,10 +14,12 @@ struct BodyUse {
   // The track's second at which the body was where the take begins, of a take that is only the place somebody who fell lies
   // at (core/trim.cpp); below 0: `from`.
   float meets = -1;
+  // ... and at which they died, when that was before the take begins; below 0: it does not say.
+  float died = -1;
 
   bool has() const { return !file.empty(); }
   bool operator==(const BodyUse& other) const {
-    return file == other.file && track == other.track && from == other.from && on == other.on && meets == other.meets;
+    return file == other.file && track == other.track && from == other.from && on == other.on && meets == other.meets && died == other.died;
   }
 };
 

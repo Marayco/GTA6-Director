@@ -89,6 +89,9 @@ bool SeenWithin(const BodyTrack& track, double from, double until) {
   return seen;
 }
 
+// Whether the body was seen about a second at which a take ended or somebody died.
+bool SeenAt(const BodyTrack& track, double second) { return SeenWithin(track, second - kBodyHolds, second + kBodyGap); }
+
 constexpr double kFallAtLeast = 0.5;     // seconds a track goes on past a death with the fall in it
 constexpr double kHeldOn = 1e9;          // frames
 
@@ -106,17 +109,22 @@ void AddTheFall(std::vector<BodySpan>* spans, const Item& actor, size_t walk, co
   const BodyTrack* track = track_for(use);
   if (!track || track->empty()) return;
   const auto second = [&](double frame) { return use.from + (frame - block.start) / fps; };
-  const auto seen_at = [&](double frame) { return SeenWithin(*track, second(frame) - kBodyHolds, second(frame) + kBodyGap); };
+  // The track's seconds at which the take was over and they died, in a film cut after that too.
+  const double ended = use.meets >= 0 ? use.meets : second(ends);
+  const double died = use.died >= 0 ? use.died : use.meets >= 0 && actor.dies_at == 0 ? use.meets : second(actor.dies_at);
+  const bool seen = SeenAt(*track, ended);
   double from = ends;
   if (use.meets >= 0) {
     // Cut after they fell: the take is only the place, and all of it is the fall's.
-    from = block.start;
+    from = seen ? block.start : std::max(block.start, actor.dies_at);
     spans->erase(std::remove_if(spans->begin(), spans->end(), [&](const BodySpan& span) { return span.walk == static_cast<int>(walk); }), spans->end());
-  } else if (!seen_at(ends)) {
+  } else if (!seen) {
     from = actor.dies_at;
-    if (!seen_at(from)) return;
   }
-  if (!HasTheFall(*track, use.meets >= 0 ? use.meets : second(actor.dies_at))) return;
+  if (!seen && !SeenAt(*track, died)) return;
+  // Hurt, they may lie still long before they die: they are held as they lay.
+  const bool lay = track->ends == BodyEnd::Lies && track->last() >= ended - kBodyHolds;
+  if (!lay && !HasTheFall(*track, died)) return;
   // The span that reaches the take's end is the walk's last, and goes on.
   if (spans->empty() || spans->back().walk != static_cast<int>(walk) || std::fabs(spans->back().until - from) > 1e-6) {
     BodySpan span;
@@ -169,6 +177,10 @@ bool HasTheFall(const BodyTrack& track, double death) {
   // One who lay already may have been lost sight of as they died.
   if (track.ends == BodyEnd::Lies && track.last() >= death - kBodyHolds) return true;
   return track.ends != BodyEnd::Moves && track.last() >= death + kFallAtLeast;
+}
+
+double KeptFallSecond(int dies_at, double time, int fps, double last) {
+  return dies_at <= 0 ? last : std::clamp((time - dies_at) / std::max(1, fps), 0.0, last);
 }
 
 BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps) {
@@ -225,8 +237,12 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
   if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
   // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
   BodyPose first;
-  const double starts = walk.body.meets >= 0 ? walk.body.meets : walk.body.from;
-  const double meet = FirstPlace(track, reader, std::max(walk.body.meets >= 0 ? starts : span.at, track.first()), &first);
+  const BodyUse& use = walk.body;
+  const double starts = use.meets >= 0 ? use.meets : use.from;
+  double begins = span.at;
+  if (use.meets >= 0 && SeenAt(track, use.meets)) begins = use.meets;
+  else if (use.meets >= 0 && use.died >= 0) begins = use.died;   // lost sight of as the take ended
+  const double meet = FirstPlace(track, reader, std::max(begins, track.first()), &first);
   if (meet < 0) return false;
   const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
   double turn = Wrapped(film.heading - HeadingOf(first.body));

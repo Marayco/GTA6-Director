@@ -38,7 +38,7 @@ struct BodySpan {
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
-// still at its end.
+// still at its end. (One who was hurt and lay still at its end, however long before, is held so too: BodySpansOf.)
 bool HasTheFall(const BodyTrack& track, double death);
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
 // recording, no stretch shorter than kBodyShortest. In the order of time.
@@ -57,6 +57,9 @@ struct BodyMoment {
   bool fallen = false; // they are dead then, and the recording has their fall
   bool any() const { return span >= 0 && (body > 0 || upper > 0 || face > 0); }
 };
+// The second of a kept fall (plugin/kept_falls.h) to show at `time`, of one that lies still from `last` on. One who is dead
+// in the film's first frame lay there before it began, and is never seen to fall.
+double KeptFallSecond(int dies_at, double time, int fps, double last);
 BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps);
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out

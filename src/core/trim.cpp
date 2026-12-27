@@ -268,6 +268,12 @@ void TrimLight(Item* light, int first, int end) {
 
 constexpr float kLiesThere = 0.1f;   // seconds of a take that is only a place
 
+// One who died before the cut is dead from frame 0 on: when that was in the recording is kept with the movement.
+void SayWhenTheyDied(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, Walk* cut) {
+  if (item.dies_at < 0 || item.dies_at > first || cut->body.died >= 0 || (item.dies_at == 0 && walk.body.meets >= 0)) return;
+  cut->body.died = std::max(0.0f, walk.body.from + static_cast<float>((item.dies_at - block.start) / rate));
+}
+
 // The take somebody who fell is left with when it was over before the cut: where it ended, and the recorded movement from
 // the cut on (core/body_play.h BodySpan::falls). A passer-by would be gone without one.
 bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, Walk* cut) {
@@ -286,6 +292,7 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   if (cut->body.has()) {
     if (cut->body.meets < 0) cut->body.meets = walk.body.from + static_cast<float>(lasts);
     cut->body.from += static_cast<float>((first - block.start) / rate);
+    SayWhenTheyDied(item, walk, block, first, rate, cut);
   }
   cut->start = 0;
   return true;
@@ -302,10 +309,11 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
     const Walk& walk = item->walks[i];
     const WalkBlock& block = blocks[i];
     const int block_end = block.start + block.frames;
-    if (block_end <= first && i + 1 == item->walks.size()) {
+    const auto lies_on = [&] {
       Walk lies;
-      if (LiesOn(*item, walk, block, first, rate, &lies)) kept.push_back(lies);
-    }
+      if (i + 1 == item->walks.size() && LiesOn(*item, walk, block, first, rate, &lies)) kept.push_back(lies);
+    };
+    if (block_end <= first) lies_on();
     if (block_end <= first || block.start >= end) continue;
     Walk cut = walk;
     if (IsTake(walk)) {
@@ -314,8 +322,14 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
       cut.take = CutTake(walk.take, from, to);
       cut.jumps = CutJumps(walk.jumps, from, to);
       cut.climbs = CutClimbs(walk.climbs, from, to);
-      if (cut.body.has()) cut.body.from += static_cast<float>(from);
-      if (cut.take.size() < 2) continue;
+      if (cut.body.has()) {
+        cut.body.from += static_cast<float>(from);
+        SayWhenTheyDied(*item, walk, block, first, rate, &cut);
+      }
+      if (cut.take.size() < 2) {   // the cut is on its last frame
+        lies_on();
+        continue;
+      }
     } else if (block.start < first) {
       cut.points = PointsAhead(walk.points, stand.position);
       // Its gait keys are frames after its start: the one it goes by at the cut is how it sets off.
@@ -495,10 +509,10 @@ bool CanTrimShot(const Shot& shot, int first, int last) {
   return first >= 0 && last > first && last < shot.length && !(first == 0 && last == shot.length - 1);
 }
 
-// A passer-by who goes on lying where their last take ended, for a death that comes later, is in the scene only for that
-// death (core/recorded_scene.h InScene): it is kept, past the end as well.
+// Somebody who goes on lying where their last take ended, for a death that comes later, does so for that death alone, and a
+// passer-by is in the scene only for it (core/recorded_scene.h InScene): it is kept, past the end as well.
 static bool WaitsForDeath(const Item& item, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
-  if (!item.passing || item.walks.empty() || !IsTake(item.walks.back())) return false;
+  if (item.walks.empty() || !IsTake(item.walks.back())) return false;
   const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, gaits, restart);
   return blocks.size() == item.walks.size() && blocks.back().start + blocks.back().frames < end;
 }
