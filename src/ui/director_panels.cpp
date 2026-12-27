@@ -527,6 +527,13 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
         PickedAKey();
       }
     }
+    if (!hovered && !ImGui::IsRectVisible(at, ImVec2(at.x + width, at.y + height))) {
+      // Scrolled out of the panel: only its room.
+      ImGui::PopID();
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+      ImGui::Dummy(ImVec2(width, 0));
+      continue;
+    }
     const bool here = frame == doc_->playhead();
     const bool picked = Picked(key_picks_, camera.id, frame);
     RowPlate(list, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + width - px(6), at.y + height - px(1)), picked, hovered);
@@ -3968,6 +3975,7 @@ void DirectorUi::DrawTimeline() {
       const bool lifted = dragging && picked;
       const float r = lifted || (key == under && lane_hovered && !sweeping) ? px(6.5f) : px(5.5f);
       const ImVec2 centre(frame_x(key), cy);
+      if (centre.x < lane_min.x - px(16) || centre.x > lane_max.x + px(16)) continue;   // beside what the lane shows
       if (picked) {
         // A picked key: a rim in the accent colour around it.
         const float rim = r + px(2.5f);

@@ -535,7 +535,10 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
     const float y = std::round(y_of(v));
     HLine(list, plot.x, plot.right(), y, std::fabs(v) < step * 0.01 ? Hex(0x333333) : Hex(0x1F1F1F));
   }
-  for (const GraphKey& key : keys) VLine(list, std::round(x_of(key.frame)), plot.y, plot.bottom(), Hex(0x222222));
+  for (const GraphKey& key : keys) {
+    const float x = std::round(x_of(key.frame));
+    if (x >= plot.x - px(4) && x <= plot.right() + px(4)) VLine(list, x, plot.y, plot.bottom(), Hex(0x222222));
+  }
   const float x0 = std::max(plot.x, x_of(0)), x1 = std::min(plot.right(), x_of(length));
   const float first = std::clamp(x_of(keys.front().frame), x0, x1), last = std::clamp(x_of(keys.back().frame), x0, x1);
   // Before the first key and after the last the value stands.
@@ -586,6 +589,10 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
       }
     }
     const float r = under && near_handle == 0 ? px(6.5f) : px(5.5f);
+    if (!picked && !under && (c.x < plot.x - px(16) || c.x > plot.right() + px(16) || c.y < plot.y - px(16) || c.y > plot.bottom() + px(16))) {
+      boxes_["graph-key:" + std::to_string(i)] = Rect{c.x - r, c.y - r, r * 2, r * 2};   // outside the picture of the graph: not drawn
+      continue;
+    }
     if (picked) {
       const float rim = r + px(2.5f);
       list->AddQuadFilled(ImVec2(c.x, c.y - rim), ImVec2(c.x + rim, c.y), ImVec2(c.x, c.y + rim), ImVec2(c.x - rim, c.y), color::Accent());
