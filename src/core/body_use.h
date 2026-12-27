@@ -11,10 +11,13 @@ struct BodyUse {
   int track = 0;
   float from = 0;      // the track's second at which the take begins
   bool on = true;      // false: the take is walked again by the game, as one without
+  // The track's second at which the body was where the take begins, of a take that is only the place somebody who fell lies
+  // at (core/trim.cpp); below 0: `from`.
+  float meets = -1;
 
   bool has() const { return !file.empty(); }
   bool operator==(const BodyUse& other) const {
-    return file == other.file && track == other.track && from == other.from && on == other.on;
+    return file == other.file && track == other.track && from == other.from && on == other.on && meets == other.meets;
   }
 };
 

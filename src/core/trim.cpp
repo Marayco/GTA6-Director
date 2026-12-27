@@ -266,6 +266,31 @@ void TrimLight(Item* light, int first, int end) {
   TrimColourKeys(light, first, end);
 }
 
+constexpr float kLiesThere = 0.1f;   // seconds of a take that is only a place
+
+// The take somebody who fell is left with when it was over before the cut: where it ended, and the recorded movement from
+// the cut on (core/body_play.h BodySpan::falls). A passer-by would be gone without one.
+bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, Walk* cut) {
+  if (item.dies_at < 0 || !IsTake(walk) || walk.take.size() < 2 || (!item.passing && !walk.body.has())) return false;
+  for (const Ride& ride : RidesOf(item)) {
+    if (ride.until < 0 || ride.until > block.start + block.frames) return false;
+  }
+  const double lasts = TakeSeconds(walk.take);
+  *cut = walk;
+  cut->take = CutTake(walk.take, lasts, lasts);
+  cut->take.push_back(cut->take.front());
+  cut->take.back().seconds = kLiesThere;
+  cut->jumps.clear();
+  cut->climbs.clear();
+  cut->apart = false;   // it begins where he lies, which is the mark now
+  if (cut->body.has()) {
+    if (cut->body.meets < 0) cut->body.meets = walk.body.from + static_cast<float>(lasts);
+    cut->body.from += static_cast<float>((first - block.start) / rate);
+  }
+  cut->start = 0;
+  return true;
+}
+
 // An actor's walks; his mark becomes where the film has him at `first`.
 void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   if (item->walks.empty()) return;
@@ -277,6 +302,10 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
     const Walk& walk = item->walks[i];
     const WalkBlock& block = blocks[i];
     const int block_end = block.start + block.frames;
+    if (block_end <= first && i + 1 == item->walks.size()) {
+      Walk lies;
+      if (LiesOn(*item, walk, block, first, rate, &lies)) kept.push_back(lies);
+    }
     if (block_end <= first || block.start >= end) continue;
     Walk cut = walk;
     if (IsTake(walk)) {
@@ -466,8 +495,17 @@ bool CanTrimShot(const Shot& shot, int first, int last) {
   return first >= 0 && last > first && last < shot.length && !(first == 0 && last == shot.length - 1);
 }
 
+// A passer-by who goes on lying where their last take ended, for a death that comes later, is in the scene only for that
+// death (core/recorded_scene.h InScene): it is kept, past the end as well.
+static bool WaitsForDeath(const Item& item, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+  if (!item.passing || item.walks.empty() || !IsTake(item.walks.back())) return false;
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, gaits, restart);
+  return blocks.size() == item.walks.size() && blocks.back().start + blocks.back().frames < end;
+}
+
 static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   std::vector<Walk> walks;
+  bool waits = false;
   switch (item.kind) {
     case ItemKind::Camera:
       TrimCamera(&item, first, end, fps);
@@ -477,12 +515,13 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       break;
     case ItemKind::Actor:
       walks = item.walks;
+      waits = item.dies_at >= end && WaitsForDeath(item, end, fps, gaits, restart);
       TrimWalks(&item, first, end, fps, gaits, restart);
       TrimRides(&item, first, end, fps);
       TrimGun(&item, walks, first, end, fps);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);
-      if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);
+      if (item.dies_at >= 0) item.dies_at = item.dies_at >= end && !waits ? -1 : std::max(0, item.dies_at - first);
       TrimFrames(&item.keys, first, end);
       break;
     case ItemKind::Vehicle: {

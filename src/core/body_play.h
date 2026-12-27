@@ -31,8 +31,15 @@ struct BodySpan {
   int walk = -1;       // the walk whose take it is; -1: in a vehicle's seat
   BodyUse use;
   double at = 0;       // the track's second at `from`
+  // Of the last take of one who dies: the recorded movement goes on past the take, through the fall, up to the track's
+  // second `last`, whose pose is held from then on (HasTheFall).
+  bool falls = false;
+  double last = 0;
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
+// Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
+// still at its end.
+bool HasTheFall(const BodyTrack& track, double death);
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
 // recording, no stretch shorter than kBodyShortest. In the order of time.
 std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for);
@@ -42,10 +49,12 @@ struct BodyMoment {
   double seconds = 0;  // of its track
   bool inside = false; // within the span: the body is where the recording has it (BodyPlace)
   // How much of it is the recording's, 0 to 1. A performance of the whole body has it all, one of the upper body the back
-  // and the arms, a face of the film's the face; one who is shot dead falls as the game has them.
+  // and the arms, a face of the film's the face; one who is shot dead falls as recorded (BodySpan::falls), or else as the
+  // game has them.
   float body = 0;
   float upper = 0;
   float face = 0;
+  bool fallen = false; // they are dead then, and the recording has their fall
   bool any() const { return span >= 0 && (body > 0 || upper > 0 || face > 0); }
 };
 BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps);

@@ -542,6 +542,7 @@ void BodyWriter::Flush(bool goes_on) {
 void BodyWriter::Finish() {
   Flush(false);
   track_->seen = SeenStretches(*track_);
+  track_->ends = EndOf(*track_);
 }
 
 bool BodyReader::At(const BodyTrack& track, double seconds, BodyPose* pose) {
@@ -611,6 +612,47 @@ std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
   }
   out.erase(std::remove_if(out.begin(), out.end(), [](const BodyStretch& one) { return one.until - one.from < kBodyShortest; }), out.end());
   return out;
+}
+
+namespace {
+
+constexpr double kLiesStill = 0.3;          // seconds
+constexpr float kLiesStillWithin = 0.35f;   // metres a second
+constexpr float kLeansOver = 0.7f;          // the height of the upright axis of one who lies, at most
+constexpr float kDrops = 0.4f;              // metres
+constexpr double kDropsWithin = 10.0;       // seconds
+constexpr float kDropsNear = 2.5f;          // metres
+constexpr double kLookedAtEvery = 0.1;      // seconds
+
+bool Placed(const BodyPose& pose) { return pose.body.place_is == BodyIs::Value && pose.body.turn_is == BodyIs::Value; }
+
+// Whether the skeleton's first bone leans over, or is well below the middle of an upright body.
+bool Lies(const BodyPose& pose) {
+  if (pose.bones.empty()) return false;
+  const BodyBone& root = pose.bones.front();
+  const bool leans = root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kLeansOver;
+  return leans || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
+}
+
+}  // namespace
+
+BodyEnd EndOf(const BodyTrack& track) {
+  BodyReader reader;
+  BodyPose pose;
+  const double last = track.last();
+  if (!reader.At(track, last, &pose) || !Placed(pose)) return BodyEnd::Moves;
+  const bool lies = Lies(pose);
+  const BodyBone end = pose.body;
+  const double before = std::max(track.first(), last - kLiesStill);
+  if (!(before < last) || !reader.At(track, before, &pose) || !Placed(pose)) return BodyEnd::Moves;
+  const auto down = [&] { return pose.body.place[1] - end.place[1]; };
+  const auto across = [&] { return std::hypot(pose.body.place[0] - end.place[0], pose.body.place[2] - end.place[2]); };
+  if (std::hypot(across(), down()) > kLiesStillWithin * (last - before)) return BodyEnd::Moves;
+  if (lies) return BodyEnd::Lies;
+  for (double at = before; at >= std::max(track.first(), last - kDropsWithin); at -= kLookedAtEvery) {
+    if (reader.At(track, at, &pose) && Placed(pose) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
+  }
+  return BodyEnd::Moves;
 }
 
 bool BlockHolds(const BodyBlock& block, size_t bones) {

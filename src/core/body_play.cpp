@@ -71,6 +71,66 @@ double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyP
   return -1;
 }
 
+// The track's times from a second on up to another.
+template <typename Each>
+void EachTime(const BodyTrack& track, double from, double until, const Each& each) {
+  for (const BodyBlock& block : track.blocks) {
+    if (block.times.empty() || block.times.back() / kBodyTicks < from) continue;
+    for (const uint32_t time : block.times) {
+      const double at = time / kBodyTicks;
+      if (at > until) return;
+      if (at >= from) each(at);
+    }
+  }
+}
+bool SeenWithin(const BodyTrack& track, double from, double until) {
+  bool seen = false;
+  EachTime(track, from, until, [&](double) { seen = true; });
+  return seen;
+}
+
+constexpr double kFallAtLeast = 0.5;     // seconds a track goes on past a death with the fall in it
+constexpr double kHeldOn = 1e9;          // frames
+
+// The last take's span goes on through the fall of the actor: from the take's end on, or from their death on when the
+// recording lost sight of them between.
+void AddTheFall(std::vector<BodySpan>* spans, const Item& actor, size_t walk, const WalkBlock& block, int fps, const BodyTrackFor& track_for) {
+  const BodyUse& use = actor.walks[walk].body;
+  if (!use.has() || !use.on) return;
+  const double ends = block.start + TakeSeconds(actor.walks[walk].take) * fps;
+  // One the film has die within the take did not die in the recording.
+  if (actor.dies_at < ends - kBodyHolds * fps) return;
+  for (const Ride& ride : RidesOf(actor)) {
+    if (ride.until < 0 || ride.until > ends) return;   // in a seat then
+  }
+  const BodyTrack* track = track_for(use);
+  if (!track || track->empty()) return;
+  const auto second = [&](double frame) { return use.from + (frame - block.start) / fps; };
+  const auto seen_at = [&](double frame) { return SeenWithin(*track, second(frame) - kBodyHolds, second(frame) + kBodyGap); };
+  double from = ends;
+  if (use.meets >= 0) {
+    // Cut after they fell: the take is only the place, and all of it is the fall's.
+    from = block.start;
+    spans->erase(std::remove_if(spans->begin(), spans->end(), [&](const BodySpan& span) { return span.walk == static_cast<int>(walk); }), spans->end());
+  } else if (!seen_at(ends)) {
+    from = actor.dies_at;
+    if (!seen_at(from)) return;
+  }
+  if (!HasTheFall(*track, use.meets >= 0 ? use.meets : second(actor.dies_at))) return;
+  // The span that reaches the take's end is the walk's last, and goes on.
+  if (spans->empty() || spans->back().walk != static_cast<int>(walk) || std::fabs(spans->back().until - from) > 1e-6) {
+    BodySpan span;
+    span.from = from;
+    span.walk = static_cast<int>(walk);
+    span.use = use;
+    span.at = second(from);
+    spans->push_back(std::move(span));
+  }
+  spans->back().until = kHeldOn;
+  spans->back().falls = true;
+  spans->back().last = track->last();
+}
+
 }  // namespace
 
 bool SeenAllAlong(const BodyTrack& track, double from, double until) {
@@ -89,6 +149,7 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
   for (size_t i = 0; i < actor.walks.size() && i < blocks.size(); ++i) {
     const Walk& walk = actor.walks[i];
     if (IsTake(walk)) AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for);
+    if (IsTake(walk) && actor.dies_at >= 0 && i + 1 == std::min(actor.walks.size(), blocks.size())) AddTheFall(&spans, actor, i, blocks[i], fps, track_for);
   }
   if (actor.seat_body.has() && actor.seat_body.on) {
     const BodyTrack* track = track_for(actor.seat_body);
@@ -104,10 +165,26 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
   return spans;
 }
 
+bool HasTheFall(const BodyTrack& track, double death) {
+  // One who lay already may have been lost sight of as they died.
+  if (track.ends == BodyEnd::Lies && track.last() >= death - kBodyHolds) return true;
+  return track.ends != BodyEnd::Moves && track.last() >= death + kFallAtLeast;
+}
+
 BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps) {
   BodyMoment now;
   fps = std::max(1, fps);
-  if ((actor.dies_at >= 0 && time >= actor.dies_at) || DeathAt(actor, time)) return now;
+  if (DeathAt(actor, time)) return now;
+  if (actor.dies_at >= 0 && time >= actor.dies_at) {
+    for (size_t i = 0; i < spans.size(); ++i) {
+      if (!spans[i].falls || time < spans[i].from) continue;
+      now.span = static_cast<int>(i);
+      now.inside = now.fallen = true;
+      now.seconds = std::min(spans[i].at + (time - spans[i].from) / fps, spans[i].last);
+      now.body = now.upper = now.face = 1;
+    }
+    return now;
+  }
   float most = 0;
   for (size_t i = 0; i < spans.size(); ++i) {
     const BodySpan& span = spans[i];
@@ -119,6 +196,7 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
     now.span = static_cast<int>(i);
     now.inside = inside;
     now.seconds = span.at + (std::clamp(time, span.from, span.until) - span.from) / fps;
+    if (span.falls) now.seconds = std::min(now.seconds, span.last);
   }
   if (now.span < 0) return now;
   float whole = 0, upper = 0;
@@ -147,9 +225,10 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
   if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
   // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
   BodyPose first;
-  const double meet = FirstPlace(track, reader, std::max(span.at, track.first()), &first);
+  const double starts = walk.body.meets >= 0 ? walk.body.meets : walk.body.from;
+  const double meet = FirstPlace(track, reader, std::max(walk.body.meets >= 0 ? starts : span.at, track.first()), &first);
   if (meet < 0) return false;
-  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - walk.body.from);
+  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
   double turn = Wrapped(film.heading - HeadingOf(first.body));
   // The track has the body's middle, a take where its feet are.
   const double was[3] = {first.body.place[0], first.body.place[1] - static_cast<double>(track.feet_below), first.body.place[2]};

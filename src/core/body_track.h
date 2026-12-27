@@ -60,12 +60,17 @@ struct BodyStretch {
   double until = 0;
 };
 
+// How a track ends: with a body that moves or stands, or with one that lies still. Fell: its middle came down shortly before.
+// Lies: it leans over, or its hips are at its feet, whatever it did before.
+enum class BodyEnd : uint8_t { Moves, Fell, Lies };
+
 struct BodyTrack {
   uint64_t model = 0;             // whose body it is: the model's key
   float feet_below = 0;           // how far the body's middle is above its feet
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
   std::vector<BodyStretch> seen;  // SeenStretches, worked out when the track is made or read
+  BodyEnd ends = BodyEnd::Moves;  // EndOf, likewise
 
   bool empty() const { return blocks.empty(); }
   double first() const;           // seconds
@@ -129,6 +134,7 @@ class BodyReader {
 
 // The times at which the body really was seen moving, joined over gaps of up to kBodyGap; none shorter than kBodyShortest.
 std::vector<BodyStretch> SeenStretches(const BodyTrack& track);
+BodyEnd EndOf(const BodyTrack& track);
 
 // Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is
 // trusted.

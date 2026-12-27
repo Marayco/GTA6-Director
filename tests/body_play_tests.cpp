@@ -7,6 +7,7 @@
 #include "core/actor_copy.h"
 #include "core/body_play.h"
 #include "core/film_io.h"
+#include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/ride.h"
 #include "core/trim.h"
@@ -233,6 +234,172 @@ void TestAWalkFromASeat() {
   CHECK(off < 0.002f);
 }
 
+// Someone who walks for five seconds, falls within one and lies: leaning over at the end when `leans`, else only lower. Their
+// track goes on up to `until`.
+constexpr double kDies = 5;
+WalkPoint FallsAt(double t) {
+  WalkPoint at = BowAt(std::min(t, kDies + 1));
+  at[1] -= static_cast<float>(0.8 * std::clamp(t - kDies, 0.0, 1.0));
+  return at;
+}
+BodyTrack FallOver(double until, bool leans, double from = 0) {
+  BodyTrack track;
+  track.feet_below = kFeetBelow;
+  BodyWriter writer(&track);
+  BodyLayout layout;
+  layout.groups = {{1, 1}};
+  for (int i = 0; from + i / 30.0 <= until + 1e-9; ++i) {
+    const double t = from + i / 30.0;
+    BodyBone body = BodyOf(std::min(t, kDies + 1));
+    body.place[1] = FallsAt(t)[1] + kFeetBelow;
+    BodyBone bone;
+    const float lean = leans ? static_cast<float>(std::clamp(t - kDies, 0.0, 1.0)) * kPi / 4 : 0.0f;
+    bone.turn[0] = std::sin(lean);
+    bone.turn[3] = std::cos(lean);
+    bone.turn_is = BodyIs::Value;
+    writer.Add(t, layout, body, &bone, 1);
+  }
+  writer.Finish();
+  return track;
+}
+Item Falls() {
+  Item actor = Walker(kDies, 60);
+  actor.passing = true;
+  actor.dies_at = 360;
+  return actor;
+}
+
+void TestTheDeadFallAsTheyDid() {
+  const Item actor = Falls();
+  BodyReader reader, other;
+  BodyPose pose;
+  for (const bool leans : {true, false}) {
+    const BodyTrack track = FallOver(9, leans);
+    CHECK(track.ends == (leans ? BodyEnd::Lies : BodyEnd::Fell));
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+    CHECK(spans.size() == 1 && spans[0].falls);
+    float off = 0;
+    // On through the fall, and lying from then on, whichever way the playhead comes there.
+    for (const int frame : {60, 359, 360, 375, 390, 420, 560, 600, 5000, 380, 361}) {
+      const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+      CHECK(now.inside && now.body == 1 && now.face == 1 && now.fallen == (frame >= 360));
+      CHECK(std::fabs(now.seconds - std::min(9.0, (frame - 60) / 60.0)) < 1e-3);
+      CHECK(reader.At(track, now.seconds, &pose));
+      WalkPoint place{};
+      float heading = 0;
+      CHECK(BodyPlace(track, &other, actor.walks[0], BlocksOf(actor)[0], spans[0], pose.body, &place, &heading));
+      for (size_t i = 0; i < 3; ++i) off = std::max(off, std::fabs(place[i] - FallsAt(now.seconds)[i]));
+    }
+    CHECK(off < 0.03f);
+  }
+}
+
+void TestAFallNotSeenIsTheGames() {
+  const auto fallen = [](const Item& actor, const BodyTrack& track, double frame) {
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+    return RealBodyAt(actor, spans, frame, 60).fallen;
+  };
+  const Item actor = Falls();
+  CHECK(!fallen(actor, FallOver(5.0, true), 400));     // it ends with the death
+  CHECK(!fallen(actor, FallOver(5.6, true), 400));     // in the middle of the fall
+  CHECK(!fallen(actor, TrackOver({{0, 9}}), 400));     // they walk on
+  CHECK(!fallen(actor, FallOver(3, true), 400));
+  CHECK(fallen(actor, FallOver(9, true), 400));
+  // Seen again only as they died: from then on.
+  CHECK(fallen(actor, FallOver(9, true, 4.9), 360));
+  // The film has them die at another moment of the take, or in a seat.
+  Item other = actor;
+  other.dies_at = 200;
+  CHECK(!fallen(other, FallOver(9, true), 400));
+  other = actor;
+  other.rides = 9;
+  other.rides_from = 350;
+  CHECK(!fallen(other, FallOver(9, true), 400));
+}
+
+// Who lay hurt where their take ended moves on as recorded until they die, and after.
+void TestTheHurtLieUntilTheyDie() {
+  Item actor = Falls();
+  actor.dies_at = 60 + 60 * 8;
+  const BodyTrack track = FallOver(9, true);
+  const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+  for (const int frame : {370, 400, 539, 540, 900}) {
+    const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+    CHECK(now.inside && now.body == 1 && now.fallen == (frame >= 540) && std::fabs(now.seconds - std::min(9.0, (frame - 60) / 60.0)) < 1e-3);
+  }
+}
+
+// Cut after the fall began, once or twice, they lie where they lay in the whole.
+void TestACutAfterTheDeathKeepsTheBody() {
+  const BodyTrack track = FallOver(9, true);
+  const auto all = [&](const BodyUse&) { return &track; };
+  Shot shot;
+  shot.length = 1200;
+  shot.items.push_back(Falls());
+  BodyReader reader, other;
+  BodyPose pose;
+  const auto lies = [&](const Shot& cut, int gone) {
+    CHECK(cut.items.size() == 1);
+    if (cut.items.size() != 1) return;
+    const Item& actor = cut.items[0];
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, all);
+    for (const int frame : {0, 3, 30, 200}) {
+      CHECK(InScene(cut, actor, frame, 60, MeasuredGaits()));
+      const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+      const double second = std::min(9.0, (frame + gone - 60) / 60.0);
+      CHECK(now.inside && now.fallen && std::fabs(now.seconds - second) < 1e-3);
+      if (now.span < 0) continue;
+      WalkPoint place{};
+      float heading = 0;
+      CHECK(reader.At(track, now.seconds, &pose));
+      CHECK(BodyPlace(track, &other, actor.walks[0], BlocksOf(actor)[0], spans[static_cast<size_t>(now.span)], pose.body, &place, &heading));
+      for (size_t i = 0; i < 3; ++i) CHECK(std::fabs(place[i] - FallsAt(second)[i]) < 0.03f);
+    }
+  };
+  Shot cut = shot;
+  CHECK(TrimShot(&cut, 380, 1199, 60, MeasuredGaits()));
+  CHECK(cut.items.size() == 1 && cut.items[0].dies_at == 0 && cut.items[0].walks.size() == 1);
+  lies(cut, 380);
+  Shot again = cut;
+  CHECK(TrimShot(&again, 300, 700, 60, MeasuredGaits()));
+  lies(again, 680);
+  again = cut;
+  CHECK(TrimShot(&again, 2, 700, 60, MeasuredGaits()));
+  lies(again, 382);
+  // One whose take begins apart from the mark (Walk::apart).
+  Shot far = shot;
+  Item& moved = far.items[0];
+  const WalkBlock begins = BlocksOf(moved)[0];
+  for (float& at : moved.position) at += 7;
+  moved.heading += 50;
+  SetApart(&moved.walks[0], MarkOf(moved), MarkHeading(moved), begins.from, begins.from_heading);
+  CHECK(TrimShot(&far, 380, 1199, 60, MeasuredGaits()));
+  lies(far, 380);
+  CHECK(TrimShot(&far, 300, 700, 60, MeasuredGaits()));
+  lies(far, 680);
+  // Without a recorded movement the body is still there, where it fell.
+  shot.items[0].walks[0].body = {};
+  CHECK(TrimShot(&shot, 500, 1199, 60, MeasuredGaits()));
+  CHECK(shot.items.size() == 1 && shot.items[0].dies_at == 0 && InScene(shot, shot.items[0], 10, 60, MeasuredGaits()));
+}
+
+// Hurt, and cut out of the film before they die.
+void TestACutBeforeTheDeathKeepsTheHurt() {
+  const BodyTrack track = FallOver(9, true);
+  Shot shot;
+  shot.length = 1200;
+  shot.items.push_back(Falls());
+  shot.items[0].dies_at = 800;
+  CHECK(TrimShot(&shot, 420, 600, 60, MeasuredGaits()));
+  CHECK(shot.items.size() == 1);
+  if (shot.items.empty()) return;
+  const Item& actor = shot.items[0];
+  CHECK(actor.dies_at == 380 && InScene(shot, actor, 100, 60, MeasuredGaits()));
+  const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+  const BodyMoment now = RealBodyAt(actor, spans, 30, 60);
+  CHECK(now.inside && !now.fallen && std::fabs(now.seconds - 6.5) < 1e-3);
+}
+
 // Cut in two, the two halves go on as the whole did, and no blend shows where they meet.
 void TestATrimmedTakeGoesOn() {
   const BodyTrack track = TrackOver({{0, 10}});
@@ -351,6 +518,7 @@ void TestTheFilmsFile() {
   Item actor = Walker(10);
   actor.walks[0].body.track = 3;
   actor.walks[0].body.from = 1.25f;
+  actor.walks[0].body.meets = 0.75f;
   actor.rides = 7;
   actor.rides_from = 600;
   actor.seat_body.file = "fedcba9876543210";
@@ -379,7 +547,7 @@ void TestTheFilmsFile() {
   CHECK(!with("{\"file\": \"../../../etc/passwd\"}").has());
   CHECK(!with("7").has() && !with("{\"track\": 2}").has());
   const BodyUse use = with("{\"file\": \"0123456789abcdef\", \"track\": -4, \"from\": -3, \"walk_again\": 1}");
-  CHECK(use.has() && use.track == 0 && use.from == 0 && use.on);
+  CHECK(use.has() && use.track == 0 && use.from == 0 && use.on && use.meets == -1);
   CHECK(with("{\"file\": \"0123456789abcdef\", \"track\": 100000}").track == 63);
 }
 
@@ -499,6 +667,11 @@ int main() {
   TestTheBodyIsWhereItWas();
   TestAWalkFromASeat();
   TestATrimmedTakeGoesOn();
+  TestTheDeadFallAsTheyDid();
+  TestAFallNotSeenIsTheGames();
+  TestTheHurtLieUntilTheyDie();
+  TestACutAfterTheDeathKeepsTheBody();
+  TestACutBeforeTheDeathKeepsTheHurt();
   TestInASeat();
   TestGettingInByTheRecording();
   TestTheSwitchAndTheFilesOfAFilm();

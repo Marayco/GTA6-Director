@@ -177,6 +177,7 @@ bool Take(In* in, BodyFile* file) {
       last = block.times.back();
     }
     track.seen = SeenStretches(track);
+    track.ends = EndOf(track);
   }
   return in->left() == 0;
 }

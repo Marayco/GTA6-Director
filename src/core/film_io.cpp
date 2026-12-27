@@ -121,13 +121,14 @@ Value BodyKeysValue(const std::vector<BodyKey>& take) {
   return keys;
 }
 
-// A take's real movement (core/body_use.h): {"file": its name, "track", "from": seconds, "walk_again": true}.
+// A take's real movement (core/body_use.h): {"file": its name, "track", "from": seconds, "walk_again": true, "meets": seconds}.
 Value BodyUseValue(const BodyUse& use) {
   Value entry = Value::Object();
   entry.Set("file", Value::String(use.file));
   if (use.track > 0) entry.Set("track", Value::Number(use.track));
   if (use.from != 0.0f) entry.Set("from", Value::Number(use.from));
   if (!use.on) entry.Set("walk_again", Value::Bool(true));
+  if (use.meets >= 0) entry.Set("meets", Value::Number(use.meets));
   return entry;
 }
 
@@ -909,6 +910,7 @@ BodyUse ReadBodyUse(const Value* entry) {
   use.track = std::clamp(IntField(*entry, "track", 0), 0, static_cast<int>(kBodyMostTracks) - 1);
   use.from = std::clamp(ToFloat(entry->Find("from"), 0.0f), 0.0f, 1000000.0f);
   use.on = !BoolField(*entry, "walk_again", false);
+  if (const Value* meets = entry->Find("meets")) use.meets = std::clamp(ToFloat(meets, -1.0f), -1.0f, 1000000.0f);
   return use;
 }
 
