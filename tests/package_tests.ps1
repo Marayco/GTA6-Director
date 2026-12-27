@@ -84,7 +84,8 @@ try {
     try { $closed = (& $start status 2>&1) -join ' ' } finally { $env:LOCALAPPDATA = $own }
     Check "a closed folder: it runs from the local app data: $closed" ($closed -match '"ok":true' -and
       (Test-Path -LiteralPath (Join-Path $appData 'GTA6 Director\program\tool\gta6d.exe')) -and
-      (Test-Path -LiteralPath (Join-Path $appData 'GTA6 Director\program\plugin\gta6director.dll')))
+      (Test-Path -LiteralPath (Join-Path $appData 'GTA6 Director\program\plugin\gta6director.dll')) -and
+      (Test-Path -LiteralPath (Join-Path $appData 'GTA6 Director\scripts\gta6.ps1')) -and (Test-Path -LiteralPath (Join-Path $appData 'GTA6 Director\scripts\report.ps1')))
     [IO.File]::Delete($live)
 
     # A program an antivirus took away is said in words.

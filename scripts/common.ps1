@@ -40,30 +40,34 @@ function Get-Gta6Setting([string]$Key, [string]$EnvName, $Default = $null) {
 # Is this the ready-made download? Its version file says so, also when an antivirus took a program out of it.
 function Test-Gta6Packaged { Test-Path -LiteralPath (Join-Path $script:Gta6Root 'program\version.txt') }
 
-# Where the ready-made download (scripts\package.ps1) runs from: its own program folder, or, when nothing can be
-# written there (unpacked under Program Files, say), a copy of it in the person's local app data. The plugin
-# writes its log and loads from there, and finds gta6d.exe beside it.
-function Get-Gta6Program {
-  $own = Join-Path $script:Gta6Root 'program'
-  $live = Join-Path $own 'live'
+# Whether a file can be made in a folder, by making one. The folder is made when it is not there.
+function Test-Gta6Writable([string]$folder) {
   try {
-    [IO.Directory]::CreateDirectory($live) | Out-Null
-    $try = Join-Path $live "write-$PID.tmp"
+    [IO.Directory]::CreateDirectory($folder) | Out-Null
+    $try = [IO.Path]::Combine($folder, "write-$PID.tmp")
     [IO.File]::WriteAllText($try, '')
     [IO.File]::Delete($try)
-    return $own
-  } catch {
-    $copy = Join-Path $env:LOCALAPPDATA 'GTA6 Director\program'
-    foreach ($name in 'tool\gta6d.exe', 'plugin\gta6director.dll', 'version.txt') {
-      $from = Join-Path $own $name
-      $to = Join-Path $copy $name
-      if (-not (Test-Path -LiteralPath $from)) { continue }
-      if ((Test-Path -LiteralPath $to) -and (Get-Gta6Hash $to) -eq (Get-Gta6Hash $from)) { continue }
-      [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
-      [IO.File]::Copy($from, $to, $true)
-    }
-    return $copy
+    return $true
+  } catch { return $false }
+}
+
+# Where the ready-made download (scripts\package.ps1) runs from: its own program folder, or, when nothing can be
+# written there (unpacked under Program Files, say), a copy of it in the person's local app data. The plugin
+# writes its log and loads from there, and finds gta6d.exe beside it, and the scripts that make the diagnostic where they
+# are in the download (src\plugin\diagnostic.cpp).
+function Get-Gta6Program {
+  $own = Join-Path $script:Gta6Root 'program'
+  if (Test-Gta6Writable (Join-Path $own 'live')) { return $own }
+  $copy = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
+  foreach ($name in 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll', 'program\version.txt', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\gta6.ps1') {
+    $from = Join-Path $script:Gta6Root $name
+    $to = Join-Path $copy $name
+    if (-not (Test-Path -LiteralPath $from)) { continue }
+    if ((Test-Path -LiteralPath $to) -and (Get-Gta6Hash $to) -eq (Get-Gta6Hash $from)) { continue }
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
+    [IO.File]::Copy($from, $to, $true)
   }
+  return Join-Path $copy 'program'
 }
 
 function Get-Gta6Tool {
