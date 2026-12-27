@@ -165,6 +165,30 @@ void TestAHookThatIsUsedAsItIs() {
   CHECK(!LookAt(routine, 0x10000, false, pieces.As()).used);
 }
 
+// The plugin goes by the first 19 bytes of one that nobody has hooked (core/routine_start.h).
+void TestAChangeFurtherOnIsNoDifference() {
+  const std::vector<uint8_t> own = Whole();
+  const Routine routine{"pose", 0x100, own.data(), own.size()};
+  for (const size_t at : {19, 30, 47}) {
+    Pieces pieces;
+    pieces.at[0x10100] = own;
+    pieces.at[0x10100][at] ^= 0xFF;
+    CHECK(LookAt(routine, 0x10000, false, pieces.As()).same && LookAt(routine, 0x10000, true, pieces.As()).same);
+    CHECK(PartJson({"skeleton pose", Is::NotTried, {}, {routine}}, 0x10000, pieces.As()) == "{\"part\":\"skeleton pose\",\"state\":\"not tried yet\"}");
+  }
+  Pieces pieces;
+  pieces.at[0x10100] = own;
+  pieces.at[0x10100][18] ^= 0xFF;
+  const Seen seen = LookAt(routine, 0x10000, false, pieces.As());
+  CHECK(!seen.same && !seen.used && seen.leads_to.empty());
+  // Of one whose fewer bytes are known, all count.
+  const Routine shorter{"remove", 0x100, own.data(), 40};
+  CHECK(!LookAt(shorter, 0x10000, false, pieces.As()).same);
+  pieces.at[0x10100] = own;
+  pieces.at[0x10100][30] ^= 0xFF;
+  CHECK(!LookAt(shorter, 0x10000, false, pieces.As()).same);
+}
+
 void TestAHookOverAShorterStart() {
   const uint8_t own[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x85, 0xC9, 0x74, 0x48, 0x48};
   Pieces pieces;
@@ -199,6 +223,7 @@ void TestWhatIsSaidOfAPartThatIsOff() {
 
 int main() {
   TestAHookThatIsUsedAsItIs();
+  TestAChangeFurtherOnIsNoDifference();
   TestAHookOverAShorterStart();
   TestWhatIsSaidOfAPartThatIsOff();
   TestAVerdictKeepsWhatWasFoundLast();

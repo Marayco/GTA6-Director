@@ -105,7 +105,7 @@ uintptr_t LeadsTo(uintptr_t at, const Memory& memory);
 inline constexpr size_t kSaidBytes = 24;
 
 struct Seen {
-  bool same = true;       // its own bytes, or the plugin's own hook on them
+  bool same = true;       // its own bytes, as many as its part goes by, or the plugin's own hook on them
   std::string bytes;      // of one that is not: the first kSaidBytes, "E9 1B 00 ..."; empty where nothing can be read
   bool used = false;      // ... all the same: somebody else's hook, and the rest is its own
   std::string leads_to;   // ... and the module its jump leads to, "no module" for memory of none; empty for no jump

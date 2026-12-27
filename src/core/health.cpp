@@ -22,8 +22,8 @@ uintptr_t OneJump(uintptr_t at, const Memory& memory) {
   return have && JumpAt(at, code, have, memory.read, &jump) ? jump.to : 0;
 }
 
-// Somebody else's hook at `at`, and the routine's own bytes after it.
-bool HookedOnly(const Routine& routine, uintptr_t at, const Memory& memory) {
+// How a routine whose bytes are known begins now, as the part that uses it judges it.
+StartIs StartOf(const Routine& routine, uintptr_t at, const Memory& memory) {
   if (routine.count == kStartBytes) {
     uint8_t own[kStartBytes];
     std::memcpy(own, routine.starts, sizeof own);
@@ -31,13 +31,16 @@ bool HookedOnly(const Routine& routine, uintptr_t at, const Memory& memory) {
       uint8_t first = 0;
       return memory.read(to, &first, 1);
     };
-    return LookAtStart(at, own, memory.read, runs).is == StartIs::Hooked;
+    return LookAtStart(at, own, memory.read, runs).is;
   }
-  if (routine.rest_from < 5 || routine.rest_from >= routine.count) return false;
   std::vector<uint8_t> now(routine.count);
-  return memory.read(at, now.data(), now.size()) && now[0] == 0xE9 &&
-         std::all_of(now.begin() + 5, now.begin() + static_cast<std::ptrdiff_t>(routine.rest_from), [](uint8_t b) { return b == 0x90; }) &&
-         std::memcmp(now.data() + routine.rest_from, routine.starts + routine.rest_from, routine.count - routine.rest_from) == 0;
+  if (!memory.read(at, now.data(), now.size())) return StartIs::Unread;
+  if (std::memcmp(now.data(), routine.starts, routine.count) == 0) return StartIs::Own;
+  if (routine.rest_from < 5 || routine.rest_from >= routine.count) return StartIs::Changed;
+  const bool hooked = now[0] == 0xE9 &&
+                      std::all_of(now.begin() + 5, now.begin() + static_cast<std::ptrdiff_t>(routine.rest_from), [](uint8_t b) { return b == 0x90; }) &&
+                      std::memcmp(now.data() + routine.rest_from, routine.starts + routine.rest_from, routine.count - routine.rest_from) == 0;
+  return hooked ? StartIs::Hooked : StartIs::Changed;
 }
 
 const char* StateName(Is is) { return is == Is::Works ? "works" : is == Is::Off ? "off" : "not tried yet"; }
@@ -87,17 +90,14 @@ Seen LookAt(const Routine& routine, uintptr_t base, bool off, const Memory& memo
   Seen seen;
   const uintptr_t at = base + routine.rva;
   const bool known = routine.starts && routine.count;
-  if (known) {
-    std::vector<uint8_t> there(routine.count);
-    if (memory.read(at, there.data(), there.size()) &&
-        std::memcmp(there.data(), routine.starts, routine.count) == 0) return seen;
-  }
+  const StartIs is = known ? StartOf(routine, at, memory) : StartIs::Changed;
+  if (is == StartIs::Own) return seen;
   const uintptr_t to = LeadsTo(at, memory);
   std::string module = to ? memory.module(to) : std::string();
   if (to && !memory.own.empty() && module == memory.own) return seen;
   if (!known && !off && (!to || module == memory.game)) return seen;
   seen.same = false;
-  seen.used = known && HookedOnly(routine, at, memory);
+  seen.used = is == StartIs::Hooked;
   if (to) seen.leads_to = module.empty() ? "no module" : module;
   uint8_t bytes[kSaidBytes] = {};
   size_t have = sizeof(bytes);
