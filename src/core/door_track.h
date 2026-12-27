@@ -1,0 +1,164 @@
+#pragma once
+
+// How far a recorded vehicle's doors, bonnet and boot were open, and when: kept with its drive (core/drive.h Drive::doors)
+// and played back with it. A percentage a door, by core/vehicle_switches.h's numbers; 0 is shut. Nothing here knows the
+// game.
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+#include "core/vehicle_switches.h"
+
+namespace gta6d {
+
+struct DoorsOpen {
+  std::array<uint8_t, kVehicleDoors> open{};
+  bool AllShut() const { return open == decltype(open){}; }
+  bool operator==(const DoorsOpen& other) const { return open == other.open; }
+  bool operator!=(const DoorsOpen& other) const { return open != other.open; }
+};
+
+// How far the game says a door is open, 0 to 1, as a percentage: one that rattles in its lock is shut.
+inline uint8_t PercentOpen(float ratio) {
+  if (!(ratio > 0.02f)) return 0;
+  return ratio > 0.98f ? uint8_t{100} : static_cast<uint8_t>(ratio * 100.0f + 0.5f);
+}
+
+// The doors at one moment of a recording, on the recorder's clock.
+struct DoorSample {
+  double seconds = 0;
+  DoorsOpen doors;
+};
+// ... and of a drive, in seconds on the drive's own clock: before 0 when a door moved before the drive begins, past its
+// end when one was shut after it.
+struct DoorKey {
+  float time = 0;
+  DoorsOpen doors;
+};
+inline bool operator==(const DoorKey& a, const DoorKey& b) { return a.time == b.time && a.doors == b.doors; }
+
+inline constexpr int kDoorStep = 4;             // percent: a smaller move is no move
+inline constexpr double kDoorsUnseenFor = 1.0;  // seconds without a look
+inline constexpr double kDoorSwings = 0.25;     // seconds a door takes that moved meanwhile
+inline constexpr double kDoorStood = 0.1;       // seconds: for longer than this it stood before it moved
+
+// What a recorder saw of one vehicle's doors, only where they moved: shut or open all along is one sample.
+class DoorLog {
+ public:
+  void Add(double seconds, const DoorsOpen& now) {
+    if (!kept_.empty() && !(seconds > last_.seconds)) return;
+    if (kept_.empty()) {
+      kept_.push_back({seconds, now});
+    } else if (Moved(kept_.back().doors, now)) {
+      // They stood as they were until the last look; what moved while nobody looked, at the end of that.
+      if (seconds - last_.seconds > kDoorsUnseenFor) last_.seconds = seconds - kDoorSwings;
+      if (last_.seconds > kept_.back().seconds + kDoorStood) kept_.push_back(last_);
+      kept_.push_back({seconds, now});
+    }
+    last_ = {seconds, now};
+  }
+  const std::vector<DoorSample>& samples() const { return kept_; }
+  // Whether one stood open at the last look.
+  bool open() const { return !kept_.empty() && !last_.doors.AllShut(); }
+
+ private:
+  static bool Moved(const DoorsOpen& a, const DoorsOpen& b) {
+    for (size_t i = 0; i < a.open.size(); ++i) {
+      if (std::abs(static_cast<int>(a.open[i]) - b.open[i]) >= kDoorStep || (a.open[i] == 0) != (b.open[i] == 0) ||
+          (a.open[i] == 100) != (b.open[i] == 100)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  std::vector<DoorSample> kept_;
+  DoorSample last_;
+};
+
+// The same as a drive's keys, `zero` the moment on the recorder's clock the drive begins at. None when no door was ever
+// open.
+inline std::vector<DoorKey> KeysOfDoors(const std::vector<DoorSample>& samples, double zero) {
+  std::vector<DoorKey> keys;
+  if (std::all_of(samples.begin(), samples.end(), [](const DoorSample& sample) { return sample.doors.AllShut(); })) return keys;
+  for (const DoorSample& sample : samples) {
+    const float time = static_cast<float>(sample.seconds - zero);
+    if (keys.empty() || time > keys.back().time) keys.push_back({time, sample.doors});
+  }
+  return keys;
+}
+
+// The doors at `time`: between two keys on the way from the one to the other, before the first as at the first, after the
+// last as at the last.
+inline DoorsOpen DoorsAt(const std::vector<DoorKey>& keys, float time) {
+  if (keys.empty()) return {};
+  const auto after = std::upper_bound(keys.begin(), keys.end(), time, [](float at, const DoorKey& key) { return at < key.time; });
+  if (after == keys.begin()) return keys.front().doors;
+  if (after == keys.end()) return keys.back().doors;
+  const DoorKey& a = *(after - 1);
+  const float share = (time - a.time) / (after->time - a.time);
+  DoorsOpen now;
+  for (size_t i = 0; i < now.open.size(); ++i) {
+    const float from = a.doors.open[i], to = after->doors.open[i];
+    now.open[i] = static_cast<uint8_t>(from + (to - from) * share + 0.5f);
+  }
+  return now;
+}
+
+// The keys of a drive cut so that it begins `from` seconds into it.
+inline std::vector<DoorKey> CutDoors(const std::vector<DoorKey>& keys, float from) {
+  if (keys.empty() || !(from > 0)) return keys;
+  std::vector<DoorKey> cut = {{0, DoorsAt(keys, from)}};
+  for (DoorKey key : keys) {
+    key.time -= from;
+    if (key.time > 0) cut.push_back(key);
+  }
+  if (std::all_of(cut.begin(), cut.end(), [](const DoorKey& key) { return key.doors.AllShut(); })) cut.clear();
+  return cut;
+}
+
+// --- what the game is told ---
+
+// How the game has one door follow what was recorded. At once it can only be wide open or shut; a share of the way is
+// told as where the door is to go, and the game's physics take it there while the world runs.
+struct DoorOrder {
+  enum class Now { Nothing, Open, Shut } now = Now::Nothing;
+  bool go = false;
+  float share = 0;   // where to: 0 shut to 1 wide open
+};
+struct DoorTold {
+  int percent = -1;  // what was told last; below 0, nothing yet
+  int still = 0;     // ticks since
+};
+inline constexpr int kDoorJump = 40;         // percent in one tick, faster than a door moves: the playhead was put elsewhere
+inline constexpr int kDoorHalf = 50;         // from here on wide open, where it is told at once
+inline constexpr int kDoorAgainTicks = 15;   // an open one is told again this often, as the game lets it swing
+inline constexpr int kDoorLocksAfter = 20;   // ticks after it was told to shut, it is put in its lock
+// `wanted`: percent. `moves`: the film plays with the world; else it stands or is moved by hand.
+inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
+  DoorOrder order;
+  order.share = static_cast<float>(wanted) / 100.0f;
+  const int before = told->percent;
+  if (wanted == before) {
+    ++told->still;
+    if (moves && wanted > 0) order.go = told->still % kDoorAgainTicks == 0;
+    if (wanted == 0 && told->still == kDoorLocksAfter) order.now = DoorOrder::Now::Shut;
+    return order;
+  }
+  told->percent = wanted;
+  told->still = 0;
+  if (before < 0 || !moves || std::abs(wanted - before) > kDoorJump) {
+    const bool open = wanted >= kDoorHalf;
+    if (before < 0 || wanted == 0 || open != (before >= kDoorHalf)) order.now = open ? DoorOrder::Now::Open : DoorOrder::Now::Shut;
+    order.go = wanted > 0 && wanted < 100;
+    if (order.now == DoorOrder::Now::Shut && !order.go) told->still = kDoorLocksAfter;   // in its lock
+    return order;
+  }
+  order.go = true;
+  return order;
+}
+
+}  // namespace gta6d

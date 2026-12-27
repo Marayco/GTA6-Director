@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/door_track.h"
 #include "core/walk.h"
 
 namespace gta6d {
@@ -42,6 +43,15 @@ struct Drive {
   // Alternating start/end times in seconds on this drive's own clock.
   std::vector<float> burnouts;
   std::vector<WheelSample> wheels;
+  // A take's: how its doors, bonnet and boot moved (core/door_track.h). Empty: they stayed shut, or nobody looked.
+  std::vector<DoorKey> doors;
 };
+// Whether a recording says when a door of a vehicle with these drives was open.
+inline bool HasRecordedDoors(const std::vector<Drive>& drives) {
+  for (const Drive& drive : drives) {
+    if (!drive.doors.empty()) return true;
+  }
+  return false;
+}
 
 }  // namespace gta6d

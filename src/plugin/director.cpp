@@ -2092,6 +2092,10 @@ void KeepDrives() {
       going.rolling = going.burnout || DriveRolls(going.velocity, going.spin);
       if (MoverOf(item->kit) == VehicleMover::Ground) going.steer = TrackSteering(*track, frame, kSteerWheelbase);
     }
+    if (!track->doors.empty()) {
+      going.has_doors = true;
+      going.doors = DoorsAt(track->doors, static_cast<float>(going.scene_seconds));
+    }
     vehicles::Go(parked.vehicle, going);
     parked.driving = true;
   }
@@ -15399,6 +15403,7 @@ struct RecordedVehicle {
   std::string model;
   float lift = kLiftGuess;
   std::vector<BodySample> samples;
+  std::vector<DoorSample> doors;
   double seen_until = 0;
   std::vector<VehiclePart> parts;   // its look, the fuller of what was read of it
 };
@@ -15451,6 +15456,9 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
   }
   for (const OtherSample& sample : JoinedWay(driven, seen)) out.samples.push_back(sample.body);
   if (!out.samples.empty()) out.seen_until = out.samples.back().seconds;
+  for (const record::VehicleDoors& one : played.doors) {
+    if (one.car == car) out.doors = one.log.samples();
+  }
   return out;
 }
 
@@ -15600,6 +15608,8 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     std::vector<OtherSample> samples(vehicle.samples.size());
     for (size_t i = 0; i < samples.size(); ++i) samples[i].body = vehicle.samples[i];
     track.samples = From(samples, first);
+    track.doors = vehicle.doors;
+    for (DoorSample& sample : track.doors) sample.seconds -= first;
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
@@ -15830,6 +15840,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   Recording recording;
   recording.car_key = own.front();
   recording.car = drove.samples;
+  recording.car_doors = drove.doors;
   recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
   recording.car_parts = drove.parts;
   // The film's vehicle it already is, when the person drove one of the film's.
@@ -15848,6 +15859,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     RecordedCar recorded;
     recorded.key = own[i];
     recorded.samples = others.back().samples;
+    recorded.doors = others.back().doors;
     recorded.item = FilmVehicleOf(theirs);
     recorded.kit = others.back().kind->path;
     recorded.title = NewVehicleName(taken, others.back().kind->title);
@@ -17108,7 +17120,7 @@ bool SwitchVehicle(int item, const std::vector<std::string>& words, std::string*
     return false;
   }
   VehicleSwitches switches = found->vehicle_switches;
-  if (!SwitchByWords(words, &switches, error)) return false;
+  if (!SwitchByWords(words, &switches, error, HasRecordedDoors(found->drives))) return false;
   if (switches == found->vehicle_switches) return true;
   if (Item* edit = g_doc->EditItem(item, "Vehicle switches")) edit->vehicle_switches = switches;
   g_doc->EndGesture();

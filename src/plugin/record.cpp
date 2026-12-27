@@ -133,14 +133,53 @@ bool GunOfOther(const Followed& one, const float feet[3], float heading, bool li
   return true;
 }
 
+// The vehicles whose doors are read, on the script thread; each as g_played.doors has it at the same place.
+struct DoorWatch {
+  natives::Entity car;
+  uint8_t had = 0;     // the doors it has
+  bool open = false;   // one was open at the last look
+};
+std::vector<DoorWatch> g_doors;
+struct DoorLook {
+  natives::Entity car;
+  float away = 0;    // metres from the person's character
+  bool own = false;  // the person is in it
+};
+// The person's vehicle is read with each tick, those near every sixth, those farther off every twentieth, and every one
+// with a door open with each. A read is a native a door.
+constexpr float kDoorsNear = 40.0f;   // metres
+constexpr uint64_t kDoorLooks = 6, kDoorLooksFar = 20;
+
+void FollowDoors(const std::vector<DoorLook>& looks, uint64_t tick, double now) {
+  std::vector<std::pair<size_t, DoorsOpen>> read;
+  for (const DoorLook& look : looks) {
+    auto at = std::find_if(g_doors.begin(), g_doors.end(), [&](const DoorWatch& watch) { return watch.car == look.car; });
+    if (at == g_doors.end()) {
+      g_doors.push_back({look.car, vehicles::DoorsHad(look.car), true});
+      at = g_doors.end() - 1;
+    }
+    const size_t index = static_cast<size_t>(at - g_doors.begin());
+    const uint64_t every = at->open || look.own ? 1 : look.away < kDoorsNear ? kDoorLooks : kDoorLooksFar;
+    DoorsOpen doors;
+    if (at->had == 0 || (tick + index) % every != 0 || !vehicles::ReadDoors(look.car, at->had, &doors)) continue;
+    at->open = !doors.AllShut();
+    read.emplace_back(index, doors);
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on || g_new.load()) return;
+  while (g_played.doors.size() < g_doors.size()) g_played.doors.push_back({g_doors[g_played.doors.size()].car, {}});
+  for (const auto& [index, doors] : read) g_played.doors[index].log.Add(now, doors);
+}
+
 // On the script thread: the others around the person (Other). Every fifth tick the game's lists of what is
 // around the character are read for new ones: a vehicle with someone at its wheel (a parked one stays as the
 // world has it), a person on foot; and the seats of the vehicles followed and of the person's own for who is in
 // them. The game's other lead, and who was played before, are followed wherever they are, and so is a vehicle one of
 // those followed gets into. Never the person's own character or vehicle, nor one of the director's. Then each one
 // followed that the game still has is read.
-// `people`: they are added to it, as the movement's capture wants them.
-void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now, std::vector<body_capture::Seen>* people) {
+// `people`: they are added to it, as the movement's capture wants them. `doors`: the vehicles, for their doors.
+void FollowOthers(const game::Entity& player, const game::Entity& own_car, double now, std::vector<body_capture::Seen>* people,
+                  std::vector<DoorLook>* doors) {
   std::vector<Followed> followed;
   std::vector<Character> characters;
   std::vector<uint64_t> freed;
@@ -271,6 +310,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     sample.seconds = now;
     if (followed[i].vehicle) {
       if (!game::Origin(entity, sample.place) || !game::Turn(entity, sample.turn)) continue;
+      doors->push_back({entity, own_place ? std::hypot(sample.place[0] - own_place[0], sample.place[1] - own_place[1], sample.place[2] - own_place[2]) : 0.0f, false});
     } else {
       float at[3] = {};
       float heading = 0;
@@ -499,6 +539,7 @@ void Step(float) {
     g_look_reads.clear();
     g_dress_reads.clear();
     g_wreck_looks = 0;
+    g_doors.clear();
   }
   BodySample body;
   body.seconds = now;
@@ -656,7 +697,19 @@ void Step(float) {
     own.model = person_model;
     people.push_back(own);
   }
-  if (player.valid()) FollowOthers(player, car.car, now, &people);
+  std::vector<DoorLook> doors;
+  if (player.valid()) FollowOthers(player, car.car, now, &people, &doors);
+  // The vehicles the person was in, also once they are out of them: a door is shut behind them, and a boot opened.
+  for (const natives::Entity& own : g_sat_in) {
+    auto had = std::find_if(doors.begin(), doors.end(), [&](const DoorLook& look) { return look.car == own; });
+    if (had == doors.end()) {
+      if (!game::Exists(own)) continue;
+      doors.push_back({own, 0, false});
+      had = doors.end() - 1;
+    }
+    had->own = own == car.car;
+  }
+  FollowDoors(doors, g_wreck_looks, now);
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
   body_capture::Tick(now, people);

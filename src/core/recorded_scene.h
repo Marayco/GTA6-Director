@@ -45,6 +45,7 @@ struct OtherTrack {
   std::vector<VehiclePart> parts;     // a vehicle's look as it was seen (core/vehicle_parts.h); none: unknown
   std::vector<DressPiece> dress;      // a person's clothes and hair as they were seen (core/dress.h); none: unknown
   std::vector<OtherSample> samples;   // in the order of their seconds
+  std::vector<DoorSample> doors;      // a vehicle's (core/door_track.h), on the samples' clock
   // Which it is to a recording's gun (core/gunplay.h GunSample::target) and to its people's seats (OtherSample::car);
   // -1: none.
   int key = -1;

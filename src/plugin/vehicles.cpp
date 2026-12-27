@@ -52,6 +52,11 @@ constexpr uint64_t kSetVehicleFullbeam = 0x9408EC238C9C66B2ull;      // (vehicle
 constexpr uint64_t kSetVehicleInteriorLight = 0x0A0EB658A09199B2ull; // (vehicle, on)
 constexpr uint64_t kSetVehicleSiren = 0xBF8DB1700AE93DC1ull;         // (vehicle, on)
 constexpr uint64_t kDoesVehicleHaveDoor = 0x668E1BDBC2DA5019ull;     // (vehicle, door) -> bool
+// These three as the game's image has them (1.0.2.1): each finds its door as kDoesVehicleHaveDoor does, and they read, set
+// and clear the one ratio that kSetVehicleDoorOpen sets.
+constexpr uint64_t kGetVehicleDoorOpen = 0x098A5D55219FEBD4ull;      // (vehicle, door) -> float, 0 shut to 1 wide open
+constexpr uint64_t kSetVehicleDoorControl = 0x457EB1302A80EF14ull;   // (vehicle, door, 0, how far): where it goes to
+constexpr uint64_t kSetVehicleDoorShut = 0xE02F15F695C3DB46ull;      // (vehicle, door, instantly)
 constexpr uint64_t kIsVehicleAConvertible = 0x4393C2F18484220Cull;   // (vehicle, false) -> bool
 constexpr uint64_t kLowerConvertibleRoof = 0x2B04D92D74EB602Dull;    // (vehicle, instantly)
 constexpr uint64_t kRaiseConvertibleRoof = 0x7B979FB614C5499Eull;    // (vehicle, instantly)
@@ -203,6 +208,10 @@ struct Kept {
   VehicleSwitches told_switches;
   bool switches_told = false;
   int switches_at = -1;
+  // What the game was told of each door for the recording (core/door_track.h), while it is told anything.
+  bool doors_played = false;
+  bool doors_checked = false;
+  DoorTold doors_told[kVehicleDoors];
 };
 
 // How hard a vehicle that is off its drive is pulled back to it, and when it is put on it at once, let arrive or held
@@ -1035,11 +1044,7 @@ void KeepLook(Kept* kept) {
 void ReadKit(Kept* kept) {
   if (kept->vehicle.kit_known) return;
   const natives::Entity entity = kept->vehicle.entity;
-  uint8_t doors = 0;
-  for (int door = 0; door < kVehicleDoors; ++door) {
-    const natives::Result result = Call(kDoesVehicleHaveDoor, Args().E(entity).I(door));
-    if (result.ok && (result.cells[0] & 0xFF) != 0) doors = static_cast<uint8_t>(doors | (1u << door));
-  }
+  const uint8_t doors = DoorsHad(entity);
   const natives::Result roof = Call(kIsVehicleAConvertible, Args().E(entity).B(false));
   kept->vehicle.doors_had = doors;
   kept->vehicle.convertible = roof.ok && (roof.cells[0] & 0xFF) != 0;
@@ -1066,7 +1071,10 @@ void KeepSwitches(Kept* kept) {
     return;
   }
   const SwitchSteps steps = StepsTo(wanted, kept->switches_told ? &kept->told_switches : nullptr);
-  if (steps.shut_all) Call(kSetVehicleDoorsShut, Args().E(entity).B(true));
+  if (steps.shut_all) {
+    Call(kSetVehicleDoorsShut, Args().E(entity).B(true));
+    for (DoorTold& told : kept->doors_told) told = DoorTold{};
+  }
   for (int door = 0; door < kVehicleDoors; ++door) {
     if ((steps.open >> door) & 1u) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
   }
@@ -1093,6 +1101,48 @@ void KeepSwitches(Kept* kept) {
   kept->told_switches = wanted;
   kept->switches_told = true;
   kept->switches_at = -1;
+}
+
+// The doors of a vehicle on its drive, as they were recorded. A door switched by hand is left as it was switched.
+void KeepDoors(Kept* kept) {
+  const bool plays = kept->driven && kept->has_going && kept->going.has_doors;
+  const natives::Entity entity = kept->vehicle.entity;
+  if (!plays) {
+    if (!std::exchange(kept->doors_played, false)) return;
+    for (int door = 0; door < kVehicleDoors; ++door) {
+      DoorTold& told = kept->doors_told[door];
+      // One the person drives has its doors as they are.
+      if (told.percent > 0 && !(kept->driven && !kept->has_going) && !kept->told_switches.DoorOpen(door)) {
+        Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
+      }
+      told = DoorTold{};
+    }
+    return;
+  }
+  if (kept->ghost || !kept->vehicle.kit_known || (!kept->look_known && kept->look_at >= 0)) return;
+  if (!std::exchange(kept->doors_played, true)) {
+    log::Line("vehicles: vehicle %llu has its doors as they were recorded", static_cast<unsigned long long>(kept->vehicle.id));
+  }
+  for (int door = 0; door < kVehicleDoors; ++door) {
+    DoorTold& told = kept->doors_told[door];
+    if (!((kept->vehicle.doors_had >> door) & 1u)) continue;
+    if (kept->want_switches.DoorOpen(door)) {
+      told = DoorTold{};
+      continue;
+    }
+    const int wanted = kept->want_switches.DoorKeptShut(door) ? 0 : kept->going.doors.open[static_cast<size_t>(door)];
+    const DoorOrder order = NextDoorOrder(wanted, kept->going.moving, &told);
+    if (order.now == DoorOrder::Now::Open) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+    if (order.now == DoorOrder::Now::Shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
+    if (order.go) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
+    // Once for each vehicle: where the game has a door a second after it was told to open it.
+    if (!kept->doors_checked && wanted > 0 && told.still == 60) {
+      kept->doors_checked = true;
+      const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+      log::Line("vehicles: vehicle %llu, door %d: told %d%% open, the game has it at %.0f%%", static_cast<unsigned long long>(kept->vehicle.id), door,
+                wanted, ratio.ok ? static_cast<double>(ratio.Float()) * 100.0 : -1.0);
+    }
+  }
 }
 
 // The vehicle the person's character is in, and the one it was in last: remembered, with the director's camera on or off,
@@ -1249,6 +1299,7 @@ void Step(float) {
     if (vehicle.wrecked) continue;     // the game's physics have the wreck
     KeepLook(&kept);
     KeepSwitches(&kept);
+    KeepDoors(&kept);
     if (!kept.ghost && !kept.leave) Performance(kept, seconds);
     TireSmoke(kept);
     if (kept.driven) continue;   // on its drive: DriveStep, once the film has had its tick
@@ -1753,6 +1804,27 @@ bool SwitchesOf(uint64_t id, VehicleSwitches* switches) {
 
 std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle) {
   return vehicle.valid() ? Read(vehicle) : std::vector<VehiclePart>{};
+}
+
+uint8_t DoorsHad(const natives::Entity& vehicle) {
+  uint8_t doors = 0;
+  for (int door = 0; door < kVehicleDoors; ++door) {
+    const natives::Result result = Call(kDoesVehicleHaveDoor, Args().E(vehicle).I(door));
+    if (result.ok && (result.cells[0] & 0xFF) != 0) doors = static_cast<uint8_t>(doors | (1u << door));
+  }
+  return doors;
+}
+
+bool ReadDoors(const natives::Entity& vehicle, uint8_t had, DoorsOpen* doors) {
+  DoorsOpen now;
+  for (int door = 0; door < kVehicleDoors; ++door) {
+    if (!((had >> door) & 1u)) continue;
+    const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(vehicle).I(door));
+    if (!ratio.ok) return false;
+    now.open[static_cast<size_t>(door)] = PercentOpen(ratio.Float());
+  }
+  *doors = now;
+  return true;
 }
 
 bool Wreck(uint64_t id, bool seen) {

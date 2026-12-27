@@ -711,7 +711,59 @@ void TestARecordingKillsWhomItShot() {
   CHECK(again.item == made.item && Find(doc, made.item)->gun.empty());
 }
 
+// The doors of a recording's vehicles go with their drives: the person's own, another they got into and one of the street,
+// each at the moment it was seen so.
+void TestTheDoorsMoveAsTheyDid() {
+  DoorsOpen front, boot;
+  front.open[0] = 100;
+  boot.open[5] = 60;
+  Document doc(GameFilm());
+  Recording rec = ADrive(6);
+  const double clock = rec.car.front().seconds;
+  rec.car_doors = {{clock, front}, {clock + 1, front}, {clock + 1.5, {}}};
+  RecordedCar second;
+  second.kit = "Vehicles/Super/banshee/Banshee";
+  second.title = "Second";
+  for (int i = 0; i <= 30; ++i) {
+    BodySample sample;
+    sample.seconds = clock + 3 + i * 0.1;
+    sample.place = {100.0f + i, 0, 0};
+    second.samples.push_back(sample);
+  }
+  second.doors = {{clock + 4, {}}, {clock + 4.5, boot}};
+  rec.other_cars.push_back(second);
+  OtherTrack street;
+  street.vehicle = true;
+  street.key = 7;
+  street.kit = "Vehicles/Sports/carbonizzare/Carbonizzare";
+  street.name = "Street";
+  for (int i = 0; i <= 30; ++i) {
+    OtherSample sample;
+    sample.body.seconds = 2 + i * 0.1;
+    sample.body.place = {10.0f + i, 0, 20};
+    street.samples.push_back(sample);
+  }
+  street.doors = {{2, {}}, {3, {}}, {3.2, front}, {4, front}, {4.2, {}}};
+  rec.others.push_back(street);
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", rec, MeasuredGaits());
+  CHECK(made.cars.size() == 1 && made.others.size() == 1);
+  if (made.cars.size() != 1 || made.others.size() != 1) return;
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  const DriveTracks tracks = BakeDrives(saved.shots.front().items, saved.fps, DriveWorld());
+  const auto at = [&](int item, float seconds) {
+    const auto track = TrackOf(tracks, item);
+    CHECK(track != nullptr);
+    return track ? DoorsAt(track->doors, seconds) : DoorsOpen{};
+  };
+  CHECK(at(made.item, 0) == front && at(made.item, 0.9f) == front && at(made.item, 2).AllShut());
+  CHECK(at(made.cars[0], 3.5f).AllShut() && at(made.cars[0], 5) == boot);
+  CHECK(at(made.others[0], 2.5f).AllShut() && at(made.others[0], 3.6f) == front && at(made.others[0], 4.6f).AllShut());
+}
+
 int main() {
+  TestTheDoorsMoveAsTheyDid();
   {
     Document doc(GameFilm());
     Recording rec = ADrive(3);

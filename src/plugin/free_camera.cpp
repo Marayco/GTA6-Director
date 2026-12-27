@@ -431,6 +431,10 @@ bool StopRecording(std::string* error) {
   log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle, %zu others around; %s", played.seconds,
             static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(), played.others.size(),
             take ? "on the timeline" : take_error.c_str());
+  const auto opened = std::count_if(played.doors.begin(), played.doors.end(), [](const record::VehicleDoors& one) {
+    return std::any_of(one.log.samples().begin(), one.log.samples().end(), [](const DoorSample& sample) { return !sample.doors.AllShut(); });
+  });
+  log::Line("take: the doors of %zu vehicles were read, %td had one open", played.doors.size(), opened);
   if (!played.car.empty()) {
     size_t valid = 0;
     float peak = 0;

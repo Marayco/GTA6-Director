@@ -37,7 +37,7 @@ constexpr const char* kFormat = "gta6-director-film";
 constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
-constexpr int kFeatures = 4;
+constexpr int kFeatures = 5;
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
 constexpr float kFarthestOffset = 1000.0f;   // metres, of a light from the one it goes with
@@ -204,6 +204,15 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         entry.Set("wheel_rad_s", std::move(wheels));
       }
       if (!drive.burnouts.empty()) entry.Set("burnouts", Numbers(drive.burnouts.data(), drive.burnouts.size()));
+      if (!drive.doors.empty()) {
+        // The time, then how far each of the six is open, percent (core/door_track.h).
+        Value doors = Value::Array();
+        for (const DoorKey& key : drive.doors) {
+          doors.Push(Value::Number(key.time));
+          for (const uint8_t open : key.doors.open) doors.Push(Value::Number(open));
+        }
+        entry.Set("doors", std::move(doors));
+      }
       list.Push(std::move(entry));
       continue;
     }
@@ -555,6 +564,7 @@ Value ItemValue(const Item& item) {
   if (!item.vehicle_switches.Default()) {
     Value switches = Value::Object();
     switches.Set("doors_open", Value::Number(item.vehicle_switches.doors_open));
+    if (item.vehicle_switches.doors_shut) switches.Set("doors_shut", Value::Number(item.vehicle_switches.doors_shut));
     switches.Set("headlights", Value::Number(static_cast<int>(item.vehicle_switches.headlights)));
     switches.Set("cabin_light", Value::Bool(item.vehicle_switches.cabin_light));
     switches.Set("siren", Value::Bool(item.vehicle_switches.siren));
@@ -918,6 +928,7 @@ void ReadWalks(const Value& object, Item* item) {
 // a file never asks the impossible of a kind that may come later (core/drive_plan.h DriveSpeed holds each
 // kind to its own range).
 constexpr float kMostDriveSpeed = 400.0f;
+constexpr float kMostDoorSeconds = 1e6f;
 
 // A vehicle's drives, as an actor's walks are read: by their starts (none before frame 0), what is not a
 // drive left out, the curve inside 0..1 (a new drive's when it is no number), the speed inside 0..
@@ -956,6 +967,16 @@ void ReadDrives(const Value& object, Item* item) {
           drive.burnouts.push_back(start);
           drive.burnouts.push_back(end);
         }
+      }
+      const auto& doors = ListField(entry, "doors");
+      for (size_t j = 0; j + kVehicleDoors < doors.size(); j += 1 + kVehicleDoors) {
+        DoorKey key;
+        key.time = ToFloat(&doors[j], kMostDoorSeconds);
+        if (!(std::abs(key.time) < kMostDoorSeconds) || (!drive.doors.empty() && !(key.time > drive.doors.back().time))) continue;
+        for (size_t door = 0; door < key.doors.open.size(); ++door) {
+          key.doors.open[door] = static_cast<uint8_t>(std::lround(std::clamp(ToFloat(&doors[j + 1 + door], 0), 0.0f, 100.0f)));
+        }
+        drive.doors.push_back(key);
       }
     }
     item->drives.push_back(std::move(drive));
@@ -1380,6 +1401,8 @@ void ReadItem(const Value& object, Item* item) {
     item->engine = BoolField(object, "engine", true);
     if (const Value* switches = object.Find("vehicle_switches"); switches && switches->is_object()) {
       item->vehicle_switches.doors_open = static_cast<uint8_t>(std::clamp(IntField(*switches, "doors_open", 0), 0, (1 << kVehicleDoors) - 1));
+      item->vehicle_switches.doors_shut = static_cast<uint8_t>(std::clamp(IntField(*switches, "doors_shut", 0), 0, (1 << kVehicleDoors) - 1) &
+                                                               ~item->vehicle_switches.doors_open);
       item->vehicle_switches.headlights = static_cast<Headlights>(std::clamp(IntField(*switches, "headlights", 0), 0, 2));
       item->vehicle_switches.cabin_light = BoolField(*switches, "cabin_light", false);
       item->vehicle_switches.siren = BoolField(*switches, "siren", false);

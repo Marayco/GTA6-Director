@@ -123,6 +123,10 @@ bool SetSwitches(uint64_t id, const VehicleSwitches& switches);
 bool SwitchesOf(uint64_t id, VehicleSwitches* switches);
 // On the script thread: a vehicle's look read now (one of the game's, a recording's passer-by).
 std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle);
+// ... which doors it has, a bit each (core/vehicle_switches.h), and how far those (`had`) are open now. False when the game
+// did not say.
+uint8_t DoorsHad(const natives::Entity& vehicle);
+bool ReadDoors(const natives::Entity& vehicle, uint8_t had, DoorsOpen* doors);
 // Blows the vehicle up (EXPLODE_VEHICLE, as Kerosene's src/sandbox.cpp does): with `seen` the game's own blast
 // and its sound, without it a silent one that only leaves the wreck (the playhead put past an Explode cue).
 // A wreck is the game's from then on: no drive, no mark holds it. It cannot be made whole: Remove it and
@@ -161,6 +165,10 @@ struct Going {
   // How far its front wheels are turned for the drive's curve, -1 (full right) to +1 (full left)
   // (core/drive_plan.h TrackSteering); posted as its steering while it goes (plugin/steering.h).
   float steer = 0;
+  // How far its doors, bonnet and boot are open, when the recording says (core/door_track.h). Those switched by hand
+  // (SetSwitches) stay as they were switched.
+  bool has_doors = false;
+  DoorsOpen doors;
 };
 // Steering a drive's front wheels: the sign the game takes TrackSteering's +1 with, 0 for none (car steering).
 void SetSteering(float sign, bool follow = false, float gain = 1.0f);

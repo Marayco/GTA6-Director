@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/door_track.h"
 #include "core/film.h"
 #include "core/played_people.h"
 #include "core/walk_plan.h"
@@ -77,6 +78,12 @@ inline constexpr float kOthersWithin = 60.0f;
 // How many armed people beside the leads have their shots read, each tick. The rest only hold their weapon.
 inline constexpr size_t kMostArmed = 12;
 
+// The doors, bonnet and boot of a vehicle the person was in or that was followed (core/door_track.h), on the samples' clock.
+struct VehicleDoors {
+  natives::Entity car;
+  DoorLog log;
+};
+
 // The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
 // whether the person aimed and whether a shot left the weapon, whom the aim was on (the game's aimed-at entity,
 // else what the line from the camera met) and where that line met the world, or its far end when it met nothing.
@@ -117,6 +124,7 @@ struct Played {
   std::vector<BodySample> body;   // the character with each tick: its feet, the way it faced
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
   std::vector<CarLook> looks;      // and what each of those looked like
+  std::vector<VehicleDoors> doors;   // the doors of those and of the others
   bool has_view = false;
   game::View view;                 // what the game showed when it began
   // What the game showed with each tick, and when (the clock's seconds): the player view (core/film.h PlayedView).

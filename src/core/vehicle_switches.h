@@ -27,6 +27,7 @@ enum class Headlights : int8_t { Off = 0, On = 1, FullBeam = 2 };
 
 struct VehicleSwitches {
   uint8_t doors_open = 0;   // one bit a door, by the numbers above
+  uint8_t doors_shut = 0;   // those kept shut whatever the vehicle's recording has them do (core/door_track.h)
   Headlights headlights = Headlights::Off;
   bool cabin_light = false;
   bool siren = false;
@@ -37,10 +38,18 @@ struct VehicleSwitches {
     if (door < 0 || door >= kVehicleDoors) return;
     const uint8_t bit = static_cast<uint8_t>(1u << door);
     doors_open = static_cast<uint8_t>(open ? doors_open | bit : doors_open & ~bit);
+    doors_shut = static_cast<uint8_t>(doors_shut & ~bit);
   }
-  bool Default() const { return doors_open == 0 && headlights == Headlights::Off && !cabin_light && !siren && !roof_down; }
+  bool DoorKeptShut(int door) const { return door >= 0 && door < kVehicleDoors && (doors_shut >> door) & 1u; }
+  // A recorded vehicle's: shut, though the recording opens it.
+  void KeepDoorShut(int door) {
+    if (door < 0 || door >= kVehicleDoors) return;
+    SetDoor(door, false);
+    doors_shut = static_cast<uint8_t>(doors_shut | (1u << door));
+  }
+  bool Default() const { return doors_open == 0 && doors_shut == 0 && headlights == Headlights::Off && !cabin_light && !siren && !roof_down; }
   bool operator==(const VehicleSwitches& other) const {
-    return doors_open == other.doors_open && headlights == other.headlights && cabin_light == other.cabin_light &&
+    return doors_open == other.doors_open && doors_shut == other.doors_shut && headlights == other.headlights && cabin_light == other.cabin_light &&
            siren == other.siren && roof_down == other.roof_down;
   }
   bool operator!=(const VehicleSwitches& other) const { return !(*this == other); }
@@ -85,8 +94,9 @@ inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches*
 
 // Switches set by words, as a command gives them: "lights off|on|full", "door <0..5|fl|fr|rl|rr|bonnet|hood|boot|
 // trunk|all> open|shut", "cabin on|off", "siren on|off", "roof down|up"; several in a row. False with the reason
-// for words it does not know (nothing changed then).
-inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches* switches, std::string* error) {
+// for words it does not know (nothing changed then). `recorded`: a vehicle whose doors were recorded: one told to shut
+// stays shut, and "door <which> recorded" gives it back to the recording.
+inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches* switches, std::string* error, bool recorded = false) {
   VehicleSwitches out = *switches;
   auto on_off = [](const std::string& word, bool* value) {
     if (word == "on") *value = true;
@@ -107,7 +117,13 @@ inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches
     } else if (what == "door" && i + 2 < words.size()) {
       const std::string& which = words[i + 1];
       const std::string& how = words[i + 2];
-      if (how != "open" && how != "shut") return *error = "door <which> open|shut", false;
+      if (how != "open" && how != "shut" && (how != "recorded" || !recorded)) {
+        return *error = recorded ? "door <which> open|shut|recorded" : "door <which> open|shut", false;
+      }
+      const auto set = [&](int one) {
+        if (how == "shut" && recorded) out.KeepDoorShut(one);
+        else out.SetDoor(one, how == "open");
+      };
       static const char* const kNames[][2] = {{"0", "fl"}, {"1", "rl"}, {"2", "fr"}, {"3", "rr"}, {"4", "bonnet"}, {"5", "boot"}};
       int door = -1;
       for (int d = 0; d < kVehicleDoors; ++d) {
@@ -116,11 +132,11 @@ inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches
       if (which == "hood") door = 4;
       if (which == "trunk") door = 5;
       if (which == "all") {
-        out.doors_open = how == "open" ? static_cast<uint8_t>((1u << kVehicleDoors) - 1) : 0;
+        for (int d = 0; d < kVehicleDoors; ++d) set(d);
       } else if (door < 0) {
         return *error = "a door is 0..5, fl, fr, rl, rr, bonnet (hood), boot (trunk) or all", false;
       } else {
-        out.SetDoor(door, how == "open");
+        set(door);
       }
       i += 3;
     } else if (what == "cabin" && has_next && on_off(words[i + 1], &out.cabin_light)) {

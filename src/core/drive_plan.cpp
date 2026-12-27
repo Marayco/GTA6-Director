@@ -334,7 +334,7 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 }
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
-  if (a.burnout_frames != b.burnout_frames || a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
+  if (a.burnout_frames != b.burnout_frames || !(a.doors == b.doors) || a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
     return false;
@@ -1326,7 +1326,20 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->fps = rate;
     track->poses = std::move(poses[i]);
     for (const auto& plan : v.plans) {
+      const float starts = static_cast<float>(plan.block.start) / rate;
+      // What a drive before says of the doors ends where this one begins.
+      const float stands = starts - static_cast<float>(kDoorSwings);
+      const DoorsOpen left = DoorsAt(track->doors, stands);
+      while (!track->doors.empty() && track->doors.back().time >= stands) track->doors.pop_back();
+      if (!left.AllShut()) {
+        track->doors.push_back({stands, left});
+        if (!plan.take || plan.drive->doors.empty()) track->doors.push_back({starts, DoorsOpen{}});
+      }
       if (!plan.take) continue;
+      for (DoorKey key : plan.drive->doors) {
+        key.time += starts;
+        if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
+      }
       for (auto w : plan.drive->wheels) {
         w.time += static_cast<float>(plan.block.start) / rate;
         track->wheels.push_back(w);
@@ -1385,6 +1398,10 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
         for (float v : w.omega) h = MixFloat(h, v);
       }
       for (float t : drive.burnouts) h = MixFloat(h, t);
+      for (const DoorKey& key : drive.doors) {
+        h = MixFloat(h, key.time);
+        for (const uint8_t open : key.doors.open) h = MixInt(h, open);
+      }
       h = MixInt(h, static_cast<int64_t>(drive.take.size()));
       for (const BodyKey& key : drive.take) {
         h = MixFloat(h, key.seconds);

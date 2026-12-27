@@ -1426,6 +1426,7 @@ std::string SwitchesText(uint64_t id) {
   if (!vehicles::SwitchesOf(id, &switches)) return "null";
   return Reply()
       .Raw("doors_open", Number(switches.doors_open))
+      .Raw("doors_shut", Number(switches.doors_shut))
       .Raw("headlights", Number(static_cast<int>(switches.headlights)))
       .Bool("cabin_light", switches.cabin_light)
       .Bool("siren", switches.siren)
@@ -2307,7 +2308,7 @@ std::string FilmCommand(const Tokens& t) {
       "act <item> off | gun <actor> held|aim|shot|dies|lives|off ... | walk <item> <start> walk|run [pace <share>] [curve <0..1>] [key <frames in> walk|run] <x> <y> <z> [...] | "
       "walk <item> off | car <model> <x> <y> <z> [degrees] | drive <item> <start> [speed <m/s>] [curve <0..1>] "
       "[rolling none|start|end|both] <x> <y> <z> [...] | "
-      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] [stage|reflector|flash|ring|softbox|bulb] | "
+      "drive <item> off | explode|unexplode <vehicle> <frame> | switch <vehicle> lights off|on|full | door <which> open|shut|recorded | cabin|siren on|off | roof down|up ... | seat <actor> <vehicle> [seat [from <frame>] [until <frame>]] | seat <actor> again <vehicle> <seat> from <frame> [until <frame>] | seat <actor> off | perch <actor> <vehicle> <spot> | perch <actor> off | under <actor> <performance>|off | over <actor> <clip start> on|off | light add [<x> <y> <z>] [stage|reflector|flash|ring|softbox|bulb] | "
       "light <item> on|off|remove | light <item> move <x> <y> <z> | light <item> colour <name or RRGGBB> | "
       "light <item> bright <0..100> | light <item> reach <metres> | light <item> key bright|reach|colour <frame> [<value>] | "
       "light <item> follow none|<actor or vehicle> [turn|still] | light <item> shape point|spot|softbox | light <item> aim <actor or vehicle>|0 | "
@@ -2413,7 +2414,7 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "clear" && t.size() == 2) {
     director::Clear();
   } else if (verb == "switch" && t.size() >= 5 && protocol::ParseU64(t[2], &number)) {
-    // film switch <vehicle item> lights off|on|full | door <which> open|shut | cabin on|off | siren on|off | roof down|up ...
+    // film switch <vehicle item> lights off|on|full | door <which> open|shut|recorded | cabin on|off | siren on|off | roof down|up ...
     const std::vector<std::string> words(t.begin() + 3, t.end());
     if (!director::SwitchVehicle(static_cast<int>(number), words, &error)) return protocol::Error(error);
   } else if (verb == "refresh" && t.size() == 3 && protocol::ParseU64(t[2], &number)) {

@@ -1520,7 +1520,9 @@ void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) 
     }
   }
 
-  // The doors it has, as chips: lit is open. Until the game has said which it has, all six.
+  // The doors it has, as chips: lit is open. Until the game has said which it has, all six. One the vehicle's recording
+  // moves can be kept open, kept shut (its chip outlined) or left to the recording.
+  const bool recorded = HasRecordedDoors(item.drives);
   const float row_x = ImGui::GetCursorScreenPos().x;
   RowLabel("Open");
   ImDrawList* list = ImGui::GetWindowDrawList();
@@ -1546,10 +1548,15 @@ void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) 
     const bool open = item.vehicle_switches.DoorOpen(door);
     if (ImGui::InvisibleButton("##door", ImVec2(w, chip_h))) toggled = door;
     const bool hovered = ImGui::IsItemHovered();
-    if (hovered) Tooltip(std::string(open ? "Shut the " : "Open the ") + name + (door < 4 ? " door" : ""), {});
+    const bool kept_shut = recorded && item.vehicle_switches.DoorKeptShut(door);
+    if (hovered && !recorded) Tooltip(std::string(open ? "Shut the " : "Open the ") + name + (door < 4 ? " door" : ""), {});
+    if (hovered && recorded) {
+      Tooltip(name + (open ? ": open all the time. Click to keep it shut" : kept_shut ? ": shut all the time. Click for as recorded" : ": as recorded. Click to keep it open"), {});
+    }
     ImGui::PopID();
     Recessed(list, min, max, chip_h * 0.5f, open ? Hex(0x2A2A2A) : hovered ? Hex(0x262626) : Hex(0x1C1C1C));
     if (open) list->AddRect(min, max, color::Accent(), chip_h * 0.5f, 0, std::max(1.0f, px(1.5f)));
+    else if (kept_shut) list->AddRect(min, max, color::kTextFaint, chip_h * 0.5f, 0, std::max(1.0f, px(1.0f)));
     DrawTextFit(list, fonts_.caption, ImVec2(min.x + px(9), min.y + std::round((chip_h - fonts_.caption->FontSize) * 0.5f)), w - px(18),
                 open ? color::Accent() : hovered ? color::kText : color::kTextDim, name);
     x += w + gap;
@@ -1561,8 +1568,12 @@ void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) 
   ImGui::Dummy(ImVec2(row_width_, 0));
   if (toggled >= 0) {
     const bool open = !item.vehicle_switches.DoorOpen(toggled);
-    const std::string what = std::string(open ? "Open " : "Shut ") + VehicleDoorName(toggled) + (toggled < 4 ? " door" : "");
-    if (Item* edit = doc_->EditItem(item.id, what)) edit->vehicle_switches.SetDoor(toggled, open);
+    const bool as_recorded = recorded && item.vehicle_switches.DoorKeptShut(toggled);
+    const std::string what = std::string(as_recorded ? "As recorded: " : open ? "Open " : "Shut ") + VehicleDoorName(toggled) + (toggled < 4 ? " door" : "");
+    if (Item* edit = doc_->EditItem(item.id, what)) {
+      if (recorded && !open) edit->vehicle_switches.KeepDoorShut(toggled);
+      else edit->vehicle_switches.SetDoor(toggled, open && !as_recorded);
+    }
   }
 
   bool cabin = item.vehicle_switches.cabin_light;

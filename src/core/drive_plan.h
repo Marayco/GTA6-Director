@@ -267,6 +267,7 @@ struct DriveClash {
 struct DriveTrack {
   std::vector<WheelSample> wheels;
   std::vector<double> burnout_frames;
+  std::vector<DoorKey> doors;   // on the scene's clock, seconds; none when nothing was recorded of them
   bool Burning(double frame) const;
   int item = 0;
   int fps = 60;

@@ -109,6 +109,29 @@ void Words() {
   CHECK(s == before);
 }
 
+// A vehicle whose recording moves its doors: one kept shut by hand, and given back.
+void KeptShut() {
+  VehicleSwitches s;
+  std::string error;
+  CHECK(!SwitchByWords({"door", "fl", "recorded"}, &s, &error));
+  CHECK(SwitchByWords({"door", "fl", "shut"}, &s, &error) && s.Default());
+  CHECK(SwitchByWords({"door", "fl", "shut", "door", "boot", "open"}, &s, &error, true));
+  CHECK(s.DoorKeptShut(0) && !s.DoorOpen(0) && s.DoorOpen(5) && !s.DoorKeptShut(5) && !s.Default());
+  Film film;
+  film.shots.resize(1);
+  Item car;
+  car.id = 1;
+  car.kind = ItemKind::Vehicle;
+  car.vehicle_switches = s;
+  film.shots[0].items.push_back(car);
+  Film back;
+  CHECK(FilmFromText(FilmToText(film), &back, &error) && back.shots[0].items[0].vehicle_switches == s);
+  CHECK(SwitchByWords({"door", "all", "recorded"}, &s, &error, true) && s.Default());
+  s.KeepDoorShut(2);
+  s.SetDoor(2, true);
+  CHECK(s.DoorOpen(2) && !s.DoorKeptShut(2));
+}
+
 void Sirens() {
   CHECK(KitHasSiren("Coupes & Sedans/buffalo6/Police"));
   CHECK(KitHasSiren("Muscle/gauntlet4/Police 2"));
@@ -161,6 +184,7 @@ int main() {
   Changes();
   Doors();
   Words();
+  KeptShut();
   Sirens();
   FilmKeepsThem();
   return test::Finish("vehicle_switches_tests");
