@@ -274,6 +274,13 @@ bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& 
   if (!RigOf(&person, ped, &why)) return false;
   if (!TakePlace(&person)) return false;
   Place& place = g_places[static_cast<size_t>(person.place)];
+  // One who lies still, or whose film stands, has the pose of the last tick: it is there already.
+  if (const Written* had = place.pose.shown(); had && had->one && had->rig == person.rig && Same(now, person.now) && Same(now, ahead) && now.any()) {
+    if (own) *own = person.read.body;
+    person.asked = true;
+    person.idle = 0;
+    return true;
+  }
   auto next = place.pose.Spare();
   if (!next) next = std::make_unique<Written>();
   next->skeleton = person.rig->skeleton;
