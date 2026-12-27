@@ -52,8 +52,14 @@ float g_floor = 0;
 int g_own_seat = -1;   // the character's in that car, at the last tick
 natives::Entity g_left_car;   // the one the character was in last in this recording, and whether its engine ran
 bool g_left_runs = true;
-std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far, but those found burnt out
+std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far
 uint64_t g_wreck_looks = 0;
+// The vehicles looked at for that: seen whole, and found burnt out, after which they are not asked again.
+struct WreckLook {
+  bool whole = false;
+  bool wreck = false;
+};
+std::map<std::pair<uint64_t, uint64_t>, WreckLook> g_wreck_seen;
 // ... and how far everyone's middle is above their feet, for this recording.
 FeetHeights g_feet(actors::kMiddleOverFeet);
 std::atomic<bool> g_new{false};   // another recording has begun
@@ -912,18 +918,45 @@ void ReadClothes(double now) {
   }
 }
 
-// On the script thread, about twice a second: which of the vehicles the person was in has burnt out.
-void LookForWrecks(const natives::Entity& in) {
+// A wreck this far under the water's surface has sunk, metres: a boat that blew up is still near it.
+constexpr float kSunkBelow = 1.0f;
+bool HasSunk(const natives::Entity& car) {
+  float at[3] = {}, surface = 0;
+  // IS_ENTITY_IN_WATER: a tunnel under the sea is not.
+  return natives::Call(0x53BB98DC221A3EDAull, natives::Args().E(car)).Bool() && game::Origin(car, at) && game::Water(at, at[1], &surface) &&
+         surface - at[1] > kSunkBelow;
+}
+
+// On the script thread: which of the vehicles has burnt out, and when. Those the person was in are looked at with each tick, those
+// followed with every third.
+constexpr uint64_t kWreckLooks = 3;
+void LookForWrecks(const natives::Entity& in, double now) {
   if (in.valid() && std::find(g_sat_in.begin(), g_sat_in.end(), in) == g_sat_in.end()) g_sat_in.push_back(in);
-  if (g_wreck_looks++ % 30 != 0) return;
-  for (size_t i = 0; i < g_sat_in.size();) {
-    if (!game::Exists(g_sat_in[i]) || !game::Wreck(g_sat_in[i])) {
-      ++i;
+  const uint64_t tick = g_wreck_looks++;
+  std::vector<natives::Entity> cars = g_sat_in;
+  double began = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    began = g_played.began;
+    for (size_t i = 0; i < g_played.others.size(); ++i) {
+      const Other& other = g_played.others[i];
+      if (other.vehicle && !other.gave_way && other.missed < kGoneAfter && (tick + i) % kWreckLooks == 0) cars.push_back(other.entity);
+    }
+  }
+  for (const natives::Entity& car : cars) {
+    WreckLook& look = g_wreck_seen[{car.a, car.b}];
+    if (look.wreck || !game::Exists(car)) continue;
+    if (!game::Wreck(car)) {
+      look.whole = true;
       continue;
     }
+    look.wreck = true;
+    const bool blew_up = look.whole && !HasSunk(car);
+    log::Line("record: a vehicle is a wreck %.2f s in%s", now - began, blew_up ? "" : look.whole ? ": it sank" : " and was when first seen");
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_on) g_played.wrecked.push_back(g_sat_in[i]);
-    g_sat_in.erase(g_sat_in.begin() + static_cast<std::ptrdiff_t>(i));
+    if (!g_on) return;
+    g_played.wrecked.push_back({car, blew_up ? now : -1.0});
   }
 }
 
@@ -940,6 +973,7 @@ void Step(float) {
     g_damage_ticks = 0;
     g_damage_notes = 0;
     g_wreck_looks = 0;
+    g_wreck_seen.clear();
     g_doors.clear();
     g_hop = 0;
     g_not_now.clear();
@@ -1099,7 +1133,7 @@ void Step(float) {
     }
   }
   if (let_go) vehicles::Release(fleet);
-  LookForWrecks(car_read ? car.car : natives::Entity{});
+  LookForWrecks(car_read ? car.car : natives::Entity{}, now);
   if (became_at >= 0) {
     const std::string name = LeadName(person_model);
     log::Line("record: the person went on as %s %.2f s in", name.empty() ? "another character" : name.c_str(), became_at);

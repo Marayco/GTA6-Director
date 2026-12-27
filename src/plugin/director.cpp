@@ -16184,6 +16184,7 @@ struct RecordedVehicle {
   std::vector<BodySample> samples;
   std::vector<DoorSample> doors;
   RecordedDamage damage;
+  double blown = -1;   // when it blew up (record::Played::Wrecked)
   double seen_until = 0;
   std::vector<VehiclePart> parts;   // its look, the fuller of what was read of it
 };
@@ -16248,6 +16249,9 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
   }
   for (const record::VehicleDamage& one : played.damage) {
     if (one.car == car) out.damage = {one.tyres.samples(), one.condition, one.found};
+  }
+  for (const record::Played::Wrecked& one : played.wrecked) {
+    if (one.car == car) out.blown = one.seconds;
   }
   return out;
 }
@@ -16449,6 +16453,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (DoorSample& sample : track.doors) sample.seconds -= first;
     track.damage = vehicle.damage;
     for (TyreSample& sample : track.damage.tyres) sample.seconds -= first;
+    if (vehicle.blown >= 0) track.blown = vehicle.blown - first;
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
@@ -16495,11 +16500,11 @@ void SayHowItMoved(const body_capture::Captured& movement) {
 }
 
 // The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it. One that burnt out in
-// the recording is only kept to be cleared away: another is made in its place (KeepWrecks).
+// the recording is only kept to be cleared away: another is made in its place (KeepWrecks), which blows up when it did.
 void KeepRecordedVehicle(const record::Played& played, const natives::Entity& car, const std::string& model, int item, float lift) {
   const Item* vehicle = VehicleItem(item);
   if (!vehicle) return;
-  const bool wrecked = std::find(played.wrecked.begin(), played.wrecked.end(), car) != played.wrecked.end();
+  const bool wrecked = std::any_of(played.wrecked.begin(), played.wrecked.end(), [&](const record::Played::Wrecked& one) { return one.car == car; });
   const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift, wrecked);
   // One the film had already may have been hidden or out of the scene: as `parked` has it now, KeepVehicles goes on from there.
   vehicles::SetGhost(id, false);
@@ -16664,6 +16669,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   recording.car = drove.samples;
   recording.car_doors = drove.doors;
   recording.car_damage = drove.damage;
+  recording.car_blown = drove.blown;
   recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
   recording.car_parts = drove.parts;
   // The film's vehicle it already is, when the person drove one of the film's.
@@ -16684,6 +16690,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     recorded.samples = others.back().samples;
     recorded.doors = others.back().doors;
     recorded.damage = others.back().damage;
+    recorded.blown = others.back().blown;
     recorded.item = FilmVehicleOf(theirs);
     recorded.kit = others.back().kind->path;
     recorded.title = NewVehicleName(taken, others.back().kind->title);
