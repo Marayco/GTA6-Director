@@ -556,10 +556,15 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       if (keys.size() < 2) continue;
       std::vector<float> jumps = JumpsOfBody(samples);
       std::vector<ChuteKey> chute = ChuteOfBody(samples);
+      std::vector<WalkClimb> climbs = track.with ? ClimbsOfBody(samples) : std::vector<WalkClimb>();
       if (i == 0 && from >= kFromTheStart && from < kFoundLate) {
         StoodBefore(&keys, from);
         for (float& at : jumps) at += static_cast<float>(from);
         for (ChuteKey& key : chute) key.at += static_cast<float>(from);
+        for (WalkClimb& climb : climbs) {
+          climb.from += static_cast<float>(from);
+          climb.until += static_cast<float>(from);
+        }
         from = 0;
       }
       Walk walk;
@@ -569,7 +574,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.take = std::move(keys);
       walk.jumps = std::move(jumps);
       walk.chute = std::move(chute);
-      if (track.with) walk.climbs = ClimbsOfBody(samples);
+      walk.climbs = std::move(climbs);
       if (moves && !kept.way.lost) walk.body = movement_at(from);
       // Only the first of it begins at the mark: the others where they were seen then.
       if (i > 0) {
