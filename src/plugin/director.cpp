@@ -9345,12 +9345,18 @@ void KeepApart(uint64_t actor, const natives::Entity& ped, bool apart) {
 
 // On the script thread, as the director's camera goes: nobody is held or moved as recorded, until its next tick.
 void GiveTheBodiesBack() {
+  // One whose ped went meanwhile (another plays them, or they left the film) has nothing to be given back: the game may have
+  // something else under that ped's handle by now.
+  const auto theirs = [](uint64_t id, const natives::Entity& ped) {
+    actors::Actor actor;
+    return actors::Find(id, &actor) && actor.ped == ped && game::Exists(ped);
+  };
   for (const auto& [actor, ped] : g_bodies_held) {
-    if (game::Exists(ped)) game::Freeze(ped, false);
+    if (theirs(actor, ped)) game::Freeze(ped, false);
   }
   g_bodies_held.clear();
   for (const auto& [actor, ped] : g_bodies_apart) {
-    if (game::Exists(ped)) game::Collides(ped, true);
+    if (theirs(actor, ped)) game::Collides(ped, true);
   }
   g_bodies_apart.clear();
   body_player::Clear();
