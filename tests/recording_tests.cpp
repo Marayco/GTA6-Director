@@ -770,6 +770,11 @@ void TestTheGunOfARecording() {
   for (size_t i = 0; i < empty_handed.size(); ++i) empty_handed[i].seconds = static_cast<double>(i) / 30.0;
   CHECK(GunplayOf(empty_handed, 60, {}).empty());
   CHECK(DeadAt(210, 210) && !DeadAt(210, 209.9) && !DeadAt(-1, 5000));
+  CHECK(AliveAgain(210, 209.9, true, true) && AliveAgain(210, 209.9, false, true));
+  CHECK(!AliveAgain(210, 210, true, true) && !AliveAgain(210, 100, true, false));
+  // Its death was trimmed off, or it is another film's now: the one the film killed goes, and no other.
+  CHECK(AliveAgain(-1, 100, true, true));
+  CHECK(!AliveAgain(-1, 100, false, true) && !AliveAgain(-1, 100, true, false));
 }
 
 void TestAnAimAtTheSkyHasAPlace() {

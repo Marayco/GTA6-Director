@@ -142,5 +142,10 @@ std::vector<int> ShotsPlayedRound(const Gunplay& gun, double before, double last
 
 // Whether an actor that dies at `dies_at` (Item::dies_at; below 0: never) is dead at `frame`.
 inline bool DeadAt(int dies_at, double frame) { return dies_at >= 0 && frame >= dies_at; }
+// Whether an actor whose ped is dead (`down`) is to have a living one at `frame`: before its death, and when it has none (any
+// more) and it was the film that `killed` it. Who died of something else in a film without its death lies there.
+inline bool AliveAgain(int dies_at, double frame, bool killed, bool down) {
+  return down && (dies_at >= 0 ? !DeadAt(dies_at, frame) : killed);
+}
 
 }  // namespace gta6d

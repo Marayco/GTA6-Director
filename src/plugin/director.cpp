@@ -6914,13 +6914,21 @@ void KeepGuns() {
     const Item* item = ActorItem(it->first);
     Lease& lease = it->second;
     actors::Actor actor;
-    if (!item || item->dies_at < 0 || !actors::Find(lease.actor, &actor) || !actor.there) {
+    const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
+    const bool down = there && (item->dies_at >= 0 || lease.dead) && game::Down(actor.ped);
+    if (there && AliveAgain(item->dies_at, MomentToShow(frame), lease.dead, down)) {
+      // Back before its death, or without one now (trimmed off, or another film's): a new ped where the film has it (KeepCast).
+      log::Line("guns: actor %d is alive again at frame %.0f", it->first, frame);
+      actors::Remove(lease.actor);
+      it = g_leases.erase(it);
+      continue;
+    }
+    if (!there || item->dies_at < 0) {
       lease.dead = lease.falls = false;
       ++it;
       continue;
     }
     const bool due = DeadAt(item->dies_at, MomentToShow(frame));
-    const bool down = game::Down(actor.ped);
     // Played through its death, not put past it. One who is dead in the first frame of the film lies there.
     const bool through = acting && item->dies_at > 0 && frame - item->dies_at < kDiesWithin * fps;
     if (due && !down && ((lease.real.place && (lease.real.now.fallen || lease.real.kept)) || FallToCome(*item, lease))) {
@@ -6959,12 +6967,6 @@ void KeepGuns() {
         it = g_leases.erase(it);
         continue;
       }
-    } else if (down) {
-      // Back before its death: alive again, a new ped where the film has it (KeepCast).
-      log::Line("guns: actor %d is alive again at frame %.0f", it->first, frame);
-      actors::Remove(lease.actor);
-      it = g_leases.erase(it);
-      continue;
     } else {
       lease.dead = lease.falls = false;
       lease.real.falls_missed = 0;
