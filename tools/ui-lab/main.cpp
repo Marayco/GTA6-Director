@@ -3,7 +3,7 @@
 //   gta6-ui-lab                                   open the editor on the sample film
 //   gta6-ui-lab --shot out.png [--size 1920x1080] [--scale 1.0] [--dpi 96] [--state name]
 //                             [--backdrop picture.png] [--own-folder folder] [--hover x,y] [--click x,y]
-//                             [--accent RRGGBB or a name]
+//                             [--accent RRGGBB or a name] [--settle seconds]
 //                                                render one frame off screen to a PNG
 //
 // Without --scale the editor takes the scale the plugin gives it (core/settings_io.h
@@ -18,6 +18,9 @@
 // --accent draws the editor in that accent, as if chosen in Settings > Editor (core/accent.h):
 // six hex digits (PowerShell takes a # for a comment, so it may be left out) or amber, lime,
 // cyan, blue, violet, pink.
+//
+// --settle is how long the last frame of a script takes: half a second when it is not given, so that what moves has come to
+// rest in the shot. With less, a motion the script began is caught that far on its way.
 //
 // --click presses and lets go of the left button at x,y before the shot, as a click on a menu's
 // name would, so the menu it opens is in the picture.
@@ -173,6 +176,7 @@ struct Options {
   // enter, esc, left, right, arrow-up and arrow-down, each pressed by its name and let go of by
   // "<name> up".
   std::vector<std::string> script;
+  float settle = 0.5f;     // --settle: how long a script's last frame takes
   bool accent_given = false;
   uint32_t accent = 0;     // --accent: #RRGGBB, RRGGBB or a choice's name (core/accent.h)
 };
@@ -3949,6 +3953,9 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
         }
       }
       end_step();
+    } else if (arg == L"--settle" && has_value) {
+      options->settle = static_cast<float>(_wtof(argv[++i]));
+      if (!(options->settle >= 0 && options->settle <= 10)) return false;
     } else if (arg == L"--accent" && has_value) {
       std::string text;
       for (const wchar_t c : std::wstring(argv[++i])) text.push_back(c < 128 ? static_cast<char>(c) : '?');
@@ -3985,7 +3992,7 @@ int wmain(int argc, wchar_t** argv) {
                  "                             rename <file in Films> > <its new name>;\n"
                  "                             and the keys enter esc left right arrow-up arrow-down, each\n"
                  "                             key let go of with ' up' after its name\"]\n"
-                 "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink]\n"
+                 "                  [--accent RRGGBB or a name: amber lime cyan blue violet pink] [--settle seconds]\n"
                  "states: camera onkey eased update look look-city look-dof look-settings look-grain world world-ramp world-level\n"
                  "        world-level-stay world-level-refused actor browser browser-all browser-actor\n"
                  "        graph frozen window window-full window-resizing playing palette shortcuts shortcuts-changed clean\n"
@@ -4288,7 +4295,7 @@ int wmain(int argc, wchar_t** argv) {
       // later, a sixth of the way through its opening: smaller and faint, growing.
       if (i == 4) opened_late = OpenLate(options.state, &host, &editor);
       // Half a second once, so that what moves has come to rest in the shot: at the end of a script.
-      const float settle = scripted ? (i == frames - 1 ? 0.5f : 0.0f) : i == 3 ? 0.5f : 0.0f;
+      const float settle = scripted ? (i == frames - 1 ? options.settle : 0.0f) : i == 3 ? 0.5f : 0.0f;
       draw(width, height, (page_change && i == 5) ? 0.06f : (opened_late && i == 5) ? 0.03f : settle);
     }
     if (script_failed) return 2;

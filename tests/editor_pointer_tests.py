@@ -4162,6 +4162,8 @@ def test_the_graph() -> None:
     check("a click on a key goes to it", picked.get("playhead") == 150)
     check("and shows its two handles", "graph-handle:1:in" in picked["boxes"] and "graph-handle:1:out" in picked["boxes"])
     check("and changes nothing", picked.get("undo") == start.get("undo"))
+    big, small = picked["boxes"]["graph-key:1"], picked["boxes"]["graph-key:0"]
+    check("and is drawn larger than the others", 1.35 < big[2] / small[2] < 1.45)
 
     raised = lab(drag("wait; wait", (x, y), (x, y + 24)), state="graph")
     check("a key dragged down is one step", raised.get("undo") == "Change key" and raised.get("keys") == start.get("keys"))

@@ -48,6 +48,7 @@
 #include "core/phone_take.h"
 #include "core/pose_track.h"
 #include "core/key_picks.h"
+#include "core/key_watch.h"
 #include "core/keymap.h"
 #include "core/light_flight.h"
 #include "core/light_place.h"
@@ -78,6 +79,8 @@
 #include "ui/ui_style.h"
 
 namespace gta6d::ui {
+
+struct KeyLook;   // ui_parts.h
 
 // A value of the game that a properties page shows and changes. Switches read 0 or 1.
 // Each one was seen to change the game's picture before it went in (2026-12-06, measured on
@@ -2474,6 +2477,16 @@ class DirectorUi {
   // `seconds`; the first time an id is asked for, it starts at its target, so nothing slides in
   // when it is first drawn. With the motions off (Settings > Editor), the target at once.
   float Eased(ImGuiID id, float target, float seconds = 0.12f);
+  // The keys of one lane or graph as they are drawn in this frame: `where` it is, and which keys (core/key_watch.h).
+  // `steady`: it was drawn in the frame before too, so what changes on it moves.
+  struct KeyLane {
+    ImGuiID id = 0;
+    int keys = 0;
+    bool steady = false;
+  };
+  KeyLane LaneOfKeys(const char* where, int keys);
+  // How one of them is drawn. `at_once`: at its size without the way there, for one that is dragged from frame to frame.
+  KeyLook LookOfKey(const KeyLane& lane, int frame, bool hovered, bool picked, bool at_once = false);
   // Called first thing in a list that scrolls (a child window made with ImGuiWindowFlags_NoScrollWithMouse,
   // so that ImGui leaves the wheel to it): the wheel sets where the list is going and it glides there over
   // kScrollSeconds, notches adding up. Its scroll bar, and a jump to a row, move it at once. With the motions off,
@@ -2643,6 +2656,8 @@ class DirectorUi {
     int frame = 0;                     // the frame it was last asked for
   };
   std::unordered_map<ImGuiID, Motion> motions_;
+  std::unordered_map<ImGuiID, Motion> key_sizes_;   // of the keys that are not at rest
+  KeyWatch key_watch_;                 // the keys just added or updated
   int motion_frame_ = 0;
   Page shown_page_ = Page::Camera;     // the page the properties panel showed last
   float page_in_ = 1;                  // how far the page shown has come in since it was chosen, 0 to 1

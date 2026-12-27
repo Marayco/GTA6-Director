@@ -153,7 +153,7 @@ void DirectorUi::FaceKeyRow(ImDrawList* rows, int item_id, float left, float hea
   }
   if (frames.empty()) return;
   const std::string tail = std::to_string(item_id);
-  const KeyRowDid did = ValueKeyRow(rows, 500000 + item_id, "face-keys:" + tail, "face-key:" + tail, "Face", frames, {}, left, header,
+  const KeyRowDid did = ValueKeyRow(rows, FaceKeyList(item_id), "face-keys:" + tail, "face-key:" + tail, "Face", frames, {}, left, header,
                                     width, row, lane_x, lane_w, span);
   if (did.head) PickActor(item_id, false);
   if (did.to >= 0 && std::find(frames.begin(), frames.end(), did.to) == frames.end()) {
