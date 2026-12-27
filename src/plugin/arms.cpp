@@ -180,6 +180,12 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     if (changed) Tell();
     return;
   }
+  if (wish == 0 && part.held != 0) {   // put away at once, not only when what is drawn next has come
+    Hold(ped, kUnarmed);
+    part.held = 0;
+    part.told_at = 0;
+    changed = true;
+  }
   if (wish == 0 && (need == 0 || Carries(ped, need))) {
     Hold(ped, kUnarmed);
     part.held = 0;
