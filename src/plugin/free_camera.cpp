@@ -29,6 +29,7 @@ std::mutex g_mutex;   // Enter and Leave, one at a time
 bool g_supported = false;
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_recording{false};   // record mode: the person plays while a take is recorded (changed under g_mutex)
+uint64_t g_recording_since = 0;         // when it was started (GetTickCount64, under g_mutex)
 std::atomic<uint64_t> g_presses{0};
 std::atomic<uint64_t> g_open_at{0};     // the tick from which OpenOnceRunning opens it; 0: not asked
 std::atomic<uint64_t> g_open_by{0};     // when that is forgotten (GetTickCount64)
@@ -396,13 +397,14 @@ bool StartRecording(bool editor_shown, std::string* error) {
   }
   overlay::SetRecording(true, editor_shown);
   record::Begin();
+  g_recording_since = GetTickCount64();
   g_recording.store(true);
   log::Line(editor_shown ? "take started, the editor shown" : "take started");
   return true;
 }
 
-// The game's scripts may need this long for their first tick of a take, in seconds.
-constexpr double kShortestTake = 0.5;
+// The game's scripts may need this long for their first tick of a take.
+constexpr uint64_t kShortestTakeMs = 500;
 
 bool StopRecording(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -410,6 +412,8 @@ bool StopRecording(std::string* error) {
     *error = "no take is being recorded";
     return false;
   }
+  // By the machine's clock: the recorder's goes on with the game's scripts only, and stands while they do.
+  const uint64_t took_ms = GetTickCount64() - g_recording_since;
   const record::State taken = record::Get();
   const record::Played played = record::End();
   g_recording.store(false);
@@ -432,7 +436,7 @@ bool StopRecording(std::string* error) {
     // Nothing was read at all: Record was pressed twice in a row, or the game's scripts stood still from Record
     // to the stop, which is what a full-screen notice of the game's does (an autosave notice came up after a
     // drive, 2026-12-16).
-    take_error = played.seconds < kShortestTake
+    take_error = took_ms < kShortestTakeMs
                      ? "the recording was stopped before it began. Press Record again to start a new one"
                      : "the game stood still while you recorded: it shows a notice of its own. Answer it in the game, then record again";
   } else {
