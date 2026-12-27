@@ -610,25 +610,15 @@ std::vector<RecordedRide> RecordedRides(const Recording& recording) {
 
 // A gun of the recording on the actor `actor` that plays whom the person played then, in the step under way: what it
 // held, aimed and fired (core/gunplay.h), its targets the items made of the people (`by_key`); and those
-// of them who died, it shot dead when it aimed at or shot them. Where its aim is guessed (GunSample::guessed), only
-// when it shot at them before they were dead.
+// of them who died, it shot dead when it has the shot (ShotDead). The film adds a shot for a killer who has none, and an aim
+// is no shot.
 static void AddGun(Document* doc, const std::vector<GunSample>& samples, int actor, int fps, const std::vector<int>& by_key) {
   Gunplay gun = GunplayOf(samples, fps, by_key);
   if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) edit->gun = gun;
-  std::vector<GunSample> read;
-  std::copy_if(samples.begin(), samples.end(), std::back_inserter(read), [](const GunSample& tick) { return !tick.guessed; });
-  const Gunplay known = GunplayOf(read, fps, by_key);
-  std::vector<int> victims;
-  for (const GunAim& aim : known.aims) victims.push_back(aim.target);
-  for (const GunShot& shot : known.shots) victims.push_back(shot.target);
   for (const int id : by_key) {
     const Item* item = id == 0 ? nullptr : ItemOf(doc->shot(), id, ItemKind::Actor);
-    if (!item || item->dies_at < 0) continue;
-    // (A frame or two after it is the same moment: ShotAt.)
-    const bool shot_at = std::any_of(gun.shots.begin(), gun.shots.end(),
-                                     [&](const GunShot& shot) { return shot.target == id && shot.frame <= item->dies_at + 2; });
-    if (!shot_at && std::find(victims.begin(), victims.end(), id) == victims.end()) continue;
-    // Of two who aimed at them, the one whose shot it was.
+    if (!item || item->dies_at < 0 || !ShotDead(gun, id, item->dies_at, fps)) continue;
+    // Of two who shot at them, the one whose shot it was.
     if (item->killed_by != 0 && !ShotAt(gun, id, item->dies_at)) continue;
     if (Item* edit = doc->EditItem(id, kLabel, kGesture)) edit->killed_by = actor;
   }

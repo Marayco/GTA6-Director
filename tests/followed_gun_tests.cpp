@@ -273,8 +273,10 @@ void AnAimAloneKillsNobody() {
   CHECK(WhoKilled(30, 91, -1, false).by_nobody);    // on it all along, and never shot at
   CHECK(WhoKilled(40, 42, 60, false).by_nobody);    // the shot went by them
   CHECK(WhoKilled(200, 202, 201, false).by_nobody);   // shot at when they were dead
-  CHECK(WhoKilled(40, 42, 41, false).by_jason);     // shot at
-  CHECK(WhoKilled(40, 42, -1, true).by_jason);      // the aim of one who is played is as the game says
+  CHECK(WhoKilled(40, 42, 41, false).by_nobody);    // shot at long before
+  CHECK(WhoKilled(170, 172, 171, false).by_jason);  // shot at
+  CHECK(WhoKilled(40, 42, -1, true).by_nobody);     // nor does the aim of one who is played
+  CHECK(WhoKilled(170, 180, 175, true).by_jason);
 }
 
 }  // namespace

@@ -1000,6 +1000,30 @@ void WhoDiedFellBefore() {
   CHECK(FellAt(samples, 10) == 0);
 }
 
+// Somebody aimed at who dies of something else, or long after they were shot at: whoever aimed did not kill them, so the
+// film adds no shot of theirs (KeepGuns).
+void AnAimFiresNoShot() {
+  for (const bool shot_before : {false, true}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = OnTheStreet(12);
+    OtherTrack one = Someone(3, kStreet, "Passer-by", false);
+    OnFoot(&one.samples, 0, 12, 110, 210, 0);
+    one.died = 8;
+    for (int i = 0; i < 8 * 30; ++i) {
+      GunSample tick = AShot(i / 30.0, 3);
+      tick.shooting = shot_before && i == 60;
+      recording.gun.push_back(tick);
+    }
+    recording.others = {one};
+    const Recorded made = Walked(&doc, recording);
+    const Item* they = Named(doc, "Passer-by");
+    const Item* you = Find(doc, made.item);
+    CHECK(they && they->dies_at == 8 * fps && they->killed_by == 0);
+    CHECK(you && you->gun.shots.size() == (shot_before ? 1u : 0u) && !you->gun.aims.empty());
+  }
+}
+
 // Knocked over and up again is not down; down until the end is, from when they last went down.
 void WhoNeverGetsUpIsDown() {
   std::vector<OtherSample> samples;
@@ -1693,6 +1717,7 @@ int main() {
   WhoWasDeadBeforeDoesNotDieAgain();
   WhoLayThereIsNotShotDead();
   WhoDiedFellBefore();
+  AnAimFiresNoShot();
   WhoNeverGetsUpIsDown();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();
