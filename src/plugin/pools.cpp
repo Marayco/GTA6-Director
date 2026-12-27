@@ -38,7 +38,7 @@ struct Walk {
   bool fits = false;
   uint32_t all = 0;
   size_t most = 0, count = 0;
-  Found found[kMostAtAll];   // the nearest first
+  Found* found = nullptr;   // room for `most`, the nearest first
 };
 
 // The kind of population kept with a ped or a vehicle, as GET_ENTITY_POPULATION_TYPE gives it: 1 stays, 2 to 8 are one
@@ -110,11 +110,11 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   out->clear();
   if (all) *all = 0;
   if (g_faulted || !CodeFits()) return false;
-  static Walk walk;   // the script thread's; too large for its stack
-  walk.fits = false;
-  walk.all = 0;
-  walk.count = 0;
-  walk.most = most < kMostAtAll ? most : kMostAtAll;
+  // Gone with this call: where the game had somebody holds only while the lock is held. Too many for the thread's stack.
+  std::vector<Found> found(most < kMostAtAll ? most : kMostAtAll);
+  Walk walk;
+  walk.most = found.size();
+  walk.found = found.data();
   walk.base = game_image::Get().base;
   walk.kind = static_cast<uint32_t>(kind);
   const natives::Vec3 at = game::ToGame(place);
