@@ -26,19 +26,22 @@ It is for story mode only and has nothing for online play. No game files are inc
 
 These are in the newest release and I'm working on them:
 
-- People you fight can be missing from the recording or vanish partway through
-- People who died can stand up again or lie wrong when a recording is stopped and played again
-- Cars stay damaged when a recording starts over, and burst tyres show late
-- Police and enemies lose interest in you when a recording starts
-- Wheelies, helicopter rotors and parachutes don't play back right
-- People can be missing from recorded cutscenes
+- A vehicle that blows up while you record is whole in the film
+- Grenades you throw are not replayed
+- Parachutes and some cutscenes can still play back wrong
+- The wheels of a recorded car can sink into the road while it stands
+- Changing the field of view of a picked key is not saved until you press **K**
 - Loose objects that touch can fly off in an exported video
-- Horns, sirens and radios are not recorded
+- Horns, sirens, radios and animals are not recorded
 
 <details>
 <summary>Smaller bugs</summary>
 
-- People come in slowly after a film with a recorded street is opened
+- It can take about 20 seconds until everybody is there after a film with a recorded street is opened
+- Dents of a recorded car only show when the film plays through the crash, not after a jump past it
+- A drive that was recorded while the place was still loading can hit things when it plays
+- Climbing out of a car that lies on its side or roof looks wrong for a moment
+- A film can play up to 13 % too fast when the game stutters
 - A character recorded in a mission's clothes can wear their own clothes in the film
 - Walking actors slide while you drag the playhead, and when World speed is not 1
 - Actors who walk or run along a path can slide or limp in an exported video, most of all at 60 fps or with several blur samples. People you recorded by playing them keep their real steps, as long as the take is set to **Real movement**
