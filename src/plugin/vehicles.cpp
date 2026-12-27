@@ -716,7 +716,16 @@ constexpr DWORD kSunkMs = 1500;
 void Sink(const natives::Entity& vehicle) {
   float at[3] = {};
   if (!game::Origin(vehicle, at)) return;
+  // The game hides who sits in it with it. The film's people leave their seats only after this, and would stay unseen in
+  // the vehicle made in its place.
+  std::vector<natives::Entity> seen;
+  const int places = std::clamp(game::PlacesOn(game::ModelOf(vehicle)), 2, 32);
+  for (int seat = -1; seat < places - 1; ++seat) {
+    const natives::Entity rider = game::InSeat(vehicle, seat);
+    if (rider.valid() && game::Shown(rider)) seen.push_back(rider);
+  }
   game::Show(vehicle, false);
+  for (const natives::Entity& rider : seen) game::Show(rider, true);
   // One that stays in the game would be heard. It can be started again.
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   game::Freeze(vehicle, true);
