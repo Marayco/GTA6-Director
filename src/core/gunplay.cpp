@@ -280,4 +280,16 @@ std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, doub
   return out;
 }
 
+std::vector<int> ShotsPlayedRound(const Gunplay& gun, double before, double last, double first, double now, double within) {
+  std::vector<int> out = ShotsPlayed(gun, before, last, within);
+  if (now < first || now - first > within) return out;
+  for (size_t i = 0; i < gun.shots.size(); ++i) {
+    const int frame = gun.shots[i].frame, index = static_cast<int>(i);
+    // One at the film's first frame goes as the film leaves that (ShotsPlayed), in the next tick when it is there now.
+    if (frame < first || frame > now || (frame == 0 && !(now > 0))) continue;
+    if (std::find(out.begin(), out.end(), index) == out.end()) out.push_back(index);
+  }
+  return out;
+}
+
 }  // namespace gta6d

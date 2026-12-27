@@ -679,6 +679,8 @@ class Document {
   void SetLoopRange(int first, int last);
   void ClearLoopRange();
   int loop_first() const { return loop_in_; }   // below 0: none
+  // Whether a film that plays goes round from where it is, and from which frame to which.
+  bool GoesRound(int* from, int* to) const;
   // The playback speed, as host_timescale is: the film's clock runs at it, and everything the film carries
   // with it (the camera's path, the actors, the world). Not an edit and not saved.
   static constexpr float kSlowest = 0.05f;
@@ -767,7 +769,6 @@ class Document {
   bool cinematic_ = false;
   int stop_at_ = -1;         // PlayRange's last frame; -1: the shot's
   int loop_in_ = -1;         // workspace In frame for auto-loop; -1: disabled
-  bool GoesRound(int* from, int* to) const;
   int loop_out_ = -1;        // workspace Out frame for auto-loop; -1: disabled
   float speed_ = 1.0f;
   double frozen_at_ = -1.0;  // the moment the Freeze holds the scene at; negative: none

@@ -603,6 +603,48 @@ void TestAShotAtTheFirstFrameIsFiredOnce() {
   CHECK(ShotsPlayed(play, 39, 40, 30) == std::vector<int>{1} && ShotsPlayed(play, 40, 41, 30).empty());
 }
 
+// In a loop each shot in it is fired once a round, the first and the last frame's too, wherever the loop begins and however
+// far a tick goes; what is out of it never. Fails if the ticks that go round lose any.
+void TestEveryShotOfALoopIsFiredEachRound() {
+  for (const int first : {0, 100}) {
+    for (const double step : {0.4, 1.0, 4.0, 7.3, 26.0}) {
+      Document doc(GameFilm());
+      doc.EditShot("test")->length = 400;
+      Gunplay play;
+      const std::vector<int> frames = {first, first + 1, first + 50, first + 97, first + 99, first + 100, first + 130};
+      for (const int frame : frames) play.shots.push_back({frame, 0, {1, 2, 3}});
+      doc.SetLoopRange(first, first + 100);
+      doc.SetTime(first + 10);
+      doc.Play();
+      std::vector<int> fired(frames.size(), 0);
+      int rounds = 0;
+      double before = doc.time();
+      while (rounds < 5) {
+        doc.AdvanceFilm(step / doc.film().fps);
+        const double now = doc.time();
+        int lo = 0, hi = 0;
+        const bool round = now < before;
+        CHECK(doc.GoesRound(&lo, &hi) && lo == first && hi == first + 100);
+        for (const int index : round ? ShotsPlayedRound(play, before, hi, lo, now, 30) : ShotsPlayed(play, before, now, 30)) ++fired[static_cast<size_t>(index)];
+        if (round && ++rounds == 5) break;
+        before = now;
+      }
+      // Set off past its beginning: the two shots there are first fired as it goes round.
+      for (size_t i = 0; i + 1 < frames.size(); ++i) {
+        const bool to_come = i < 2 && frames[i] > doc.time();
+        const bool leaves = i == 0 && first == 0 && doc.time() == 0;
+        CHECK(fired[i] == 5 - (to_come || leaves ? 1 : 0));
+      }
+      CHECK(fired.back() == 0);
+    }
+  }
+  // The end of a film that is over is no loop's: what came since the last tick, the last frame in.
+  Gunplay play;
+  play.shots = {{596, 0, {}}, {598, 0, {}}, {599, 0, {}}};
+  CHECK((ShotsPlayed(play, 596, 599, 30) == std::vector<int>{1, 2}));
+  CHECK(ShotsPlayedRound(play, -1, 599, 100, 101, 30).empty());   // put near its end by hand
+}
+
 // Thrown at what is far away, it goes that way as far as an arm throws.
 void TestAThrowReachesAsFarAsAnArmThrows() {
   const float from[3] = {1, 2, 3}, near_by[3] = {11, 2, 3}, far_away[3] = {1, 2, 403};
@@ -1029,6 +1071,7 @@ int main() {
   TestAThrowIsOfWhatTheHandLetGoOf();
   TestAThrowReachesAsFarAsAnArmThrows();
   TestAShotAtTheFirstFrameIsFiredOnce();
+  TestEveryShotOfALoopIsFiredEachRound();
   TestHowNearAThrowComes();
   TestAnAimAtTheSkyHasAPlace();
   TestAKillHasOneShot();

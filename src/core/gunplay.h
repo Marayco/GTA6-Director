@@ -136,6 +136,9 @@ bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps);
 // first frame has no frame before it: it is passed as the film leaves that. None when the film went back, on by more than
 // `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);
+// The same for a film that came to the end of its loop at `last` and went on from `first` to `now`: those of the loop's end,
+// and those from its beginning on, `first` in.
+std::vector<int> ShotsPlayedRound(const Gunplay& gun, double before, double last, double first, double now, double within);
 
 // Whether an actor that dies at `dies_at` (Item::dies_at; below 0: never) is dead at `frame`.
 inline bool DeadAt(int dies_at, double frame) { return dies_at >= 0 && frame >= dies_at; }
