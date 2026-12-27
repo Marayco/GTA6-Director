@@ -118,11 +118,13 @@ void ToldAsThePlayheadIsMoved() {
   DoorTold told;
   NextDoorOrder(0, false, &told);
   DoorOrder order = NextDoorOrder(100, false, &told);
-  CHECK(order.now == Now::Open && !order.go);
+  CHECK(order.now == Now::Open && order.go && order.share == 1);
   order = NextDoorOrder(100, false, &told);
   CHECK(order.now == Now::Nothing && !order.go);
   order = NextDoorOrder(80, false, &told);
   CHECK(order.now == Now::Nothing && order.go);   // still wide open at once; where it goes when the world runs
+  order = NextDoorOrder(100, false, &told);
+  CHECK(order.now == Now::Nothing && order.go && order.share == 1);   // not left on its way to 80
   order = NextDoorOrder(30, false, &told);
   CHECK(order.now == Now::Shut && order.go);
   order = NextDoorOrder(0, false, &told);

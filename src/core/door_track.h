@@ -137,7 +137,7 @@ inline constexpr int kDoorJump = 40;         // percent in one tick, faster than
 inline constexpr int kDoorHalf = 50;         // from here on wide open, where it is told at once
 inline constexpr int kDoorAgainTicks = 15;   // an open one is told again this often, as the game lets it swing
 inline constexpr int kDoorLocksAfter = 20;   // ticks after it was told to shut, it is put in its lock
-// `wanted`: percent. `moves`: the film plays with the world; else it stands or is moved by hand.
+// `wanted`: percent. `moves`: the film runs and the world does not stand, at any speed; else it stands or is moved by hand.
 inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
   DoorOrder order;
   order.share = static_cast<float>(wanted) / 100.0f;
@@ -153,7 +153,7 @@ inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
   if (before < 0 || !moves || std::abs(wanted - before) > kDoorJump) {
     const bool open = wanted >= kDoorHalf;
     if (before < 0 || wanted == 0 || open != (before >= kDoorHalf)) order.now = open ? DoorOrder::Now::Open : DoorOrder::Now::Shut;
-    order.go = wanted > 0 && wanted < 100;
+    order.go = wanted > 0;   // wide open too, or it goes back to where it was sent last
     if (order.now == DoorOrder::Now::Shut && !order.go) told->still = kDoorLocksAfter;   // in its lock
     return order;
   }

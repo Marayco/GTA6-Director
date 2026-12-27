@@ -169,6 +169,7 @@ struct Going {
   // (SetSwitches) stay as they were switched.
   bool has_doors = false;
   DoorsOpen doors;
+  bool doors_move = false;   // the film runs and the world with it, also at another speed, where `moving` is false
 };
 // Steering a drive's front wheels: the sign the game takes TrackSteering's +1 with, 0 for none (car steering).
 void SetSteering(float sign, bool follow = false, float gain = 1.0f);

@@ -2116,6 +2116,7 @@ void KeepDrives() {
     }
     if (!track->doors.empty()) {
       going.has_doors = true;
+      going.doors_move = FilmRuns() && !WorldStands() && parked.present;
       going.doors = DoorsAt(track->doors, static_cast<float>(going.scene_seconds));
     }
     vehicles::Go(parked.vehicle, going);

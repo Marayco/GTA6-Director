@@ -1134,7 +1134,7 @@ void KeepDoors(Kept* kept) {
       continue;
     }
     const int wanted = kept->want_switches.DoorKeptShut(door) ? 0 : kept->going.doors.open[static_cast<size_t>(door)];
-    const DoorOrder order = NextDoorOrder(wanted, kept->going.moving, &told);
+    const DoorOrder order = NextDoorOrder(wanted, kept->going.doors_move, &told);
     if (order.now == DoorOrder::Now::Open) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
     if (order.now == DoorOrder::Now::Shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
     if (order.go) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
