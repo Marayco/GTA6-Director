@@ -1402,8 +1402,11 @@ def test_the_diagnostic() -> None:
         check("a diagnostic is saved beside the films",
               os.path.dirname(at) == os.path.join(home, "Diagnostics") and os.path.isdir(os.path.dirname(at)) and at.endswith(".zip"))
         check("and the editor says where", "The diagnostic is saved" in saved.get("said", "") and "Diagnostics" in saved.get("said", ""))
-        without = lab("wait; run save-diagnostic; wait; wait; wait; wait", state="no-launcher", home=home)
-        check("where the launcher's scripts are not there it is not offered", without != {} and not without.get("diagnostic"))
+        asked = subprocess.run([LAB, "--state", "no-launcher", "--shot", os.path.join(home, "shot.png"), "--script", "wait; run save-diagnostic; wait"],
+                               capture_output=True, text=True, timeout=300, encoding="utf-8", env={**os.environ, "GTA6D_HOME": home})
+        check("where the launcher's scripts are not there it is not offered",
+              asked.returncode == 2 and "not an action of the editor: save-diagnostic" in asked.stderr)
+        check("and the rest of the editor is", lab("wait; run shortcuts; wait", state="no-launcher", home=home) != {})
 
 
 def test_the_focus_view() -> None:
