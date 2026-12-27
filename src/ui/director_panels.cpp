@@ -1440,13 +1440,14 @@ void DirectorUi::DrawLookCurves() {
   }
   if (OffersFocusView()) {
     next();
-    bool shown = host_->FocusShown();
-    const bool changed = ToggleField("Show focus", &shown);
+    const bool closed = !host_->NoFocus().empty();
+    bool shown = host_->FocusShown() && !closed;
+    const bool changed = ToggleField("Show focus", &shown, closed);
     boxes_["look:show-focus"] = field_box_;
     if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h)))
       Tooltip("What is sharp keeps its colour. Warm is nearer than the focus, cool is farther. Never in a still or a video", {});
     if (changed) host_->ShowFocus(shown);
-    if (const std::string why = shown ? host_->FocusNote() : std::string(); !why.empty()) {
+    if (const std::string why = FocusWords(); !why.empty()) {
       next();
       ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + row_width_);
       ImGui::TextDisabled("%s", why.c_str());
@@ -2514,7 +2515,7 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
   const int target = doc_->shot().dof_focus_actor;
   int extra = knob != Knob::LookDof ? 0 : !doc_->shot().dof_focus_keys.empty() ? 3 : !target ? 2 : target == -1 ? 6 : 4;
   if (knob == Knob::LookDof && host_->GradesItself()) extra += doc_->shot().bokeh_radius > 0 ? 5 : 1;
-  if (knob == Knob::LookDof && OffersFocusView()) extra += host_->FocusShown() && !host_->FocusNote().empty() ? 3 : 1;
+  if (knob == Knob::LookDof && OffersFocusView()) extra += !FocusWords().empty() ? 3 : 1;
   const float height = strip + px(10) + px(34) * static_cast<float>(1 + rows.size() + extra) + px(14);
   ImVec2 anchor = settings_anchor_[k];
   if (anchor.x <= 0 && anchor.y <= 0) {

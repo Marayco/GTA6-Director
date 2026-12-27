@@ -312,7 +312,7 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 
 - Director works with game build `1.0.2.1`. I update it when the game changes.
 - A film can be up to one hour long, and an MP4 up to 4096 x 2304. PNG frames can be larger.
-- Depth, matte, green screen and depth bokeh need a 16:9 picture.
+- Depth, matte, green screen and depth bokeh need a picture from 16:10 to 32:9.
 - Windows N and KN need the Media Feature Pack for MP4. Game audio needs Windows 10 version 2004 or later.
 - While a film with a recorded street is open, the game's own people and traffic near you are hidden. They come back when you close the editor or start a recording.
 

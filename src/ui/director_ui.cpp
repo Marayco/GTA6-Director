@@ -628,6 +628,10 @@ void DirectorUi::BuildActions() {
   });
   add("show-focus", "Show focus: tint what is out of focus, or stop", "Look", ImGuiKey_None, 0, false, [this] {
     if (!host_->CanShowFocus()) return;
+    if (const std::string none = host_->NoFocus(); !none.empty() && !host_->FocusShown()) {
+      Notify(none, 0);
+      return;
+    }
     host_->ShowFocus(!host_->FocusShown());
     if (host_->FocusShown() && !OffersFocusView()) Notify("Depth of field is off: turn it on to see its focus.", 0);
   });

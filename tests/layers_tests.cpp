@@ -222,6 +222,33 @@ void TheSizesItIsReadAt() {
   CHECK(!DepthSizeTaken(8192, 4608) && !DepthTooSmall(8192, 4608));
 }
 
+// Behind every shape of picture that is taken, at each share an upscaler draws it at, however the size is rounded. And no
+// shadow map behind any of them, nor a target of another shape.
+void TheShapesItIsReadAt() {
+  struct Size {
+    uint32_t width, height;
+  };
+  constexpr Size kPictures[] = {{1920, 1080}, {2560, 1440}, {3840, 2160}, {1680, 1050}, {1920, 1200}, {2560, 1600}, {2560, 1280}, {2160, 1080}, {2560, 1072},
+                                {2560, 1080}, {3440, 1440}, {3840, 1600}, {5120, 2160}, {3840, 1080}, {5120, 1440}, {5120, 1369}, {7680, 2160}};
+  for (const Size& picture : kPictures) {
+    CHECK(PictureShapeTaken(picture.width, picture.height));
+    for (const double share : {1.0, 0.77, 2 / 3.0, 1 / 1.7, 0.5}) {
+      const double w = picture.width * share, h = picture.height * share;
+      const auto up = [](double v) { return static_cast<uint32_t>(std::ceil(v / 16)) * 16; };
+      for (const Size drawn : {Size{static_cast<uint32_t>(w), static_cast<uint32_t>(h)}, Size{static_cast<uint32_t>(std::ceil(w)), static_cast<uint32_t>(std::ceil(h))},
+                               Size{std::min(up(w), picture.width), std::min(up(h), picture.height)}}) {
+        CHECK(RenderedFor(drawn.width, drawn.height, picture.width, picture.height) && DepthSizeTaken(drawn.width, drawn.height));
+      }
+    }
+    for (uint32_t w = 512; w <= 8192; w *= 2) {
+      for (uint32_t h = 512; h <= 8192; h *= 2) CHECK(!RenderedFor(w, h, picture.width, picture.height));
+      CHECK(!RenderedFor(w * 3 / 2, w * 3 / 2, picture.width, picture.height));
+    }
+  }
+  CHECK(!RenderedFor(1920, 1080, 3440, 1440) && !RenderedFor(1280, 720, 2560, 1080) && !RenderedFor(1720, 720, 5120, 1440) && !RenderedFor(1720, 720, 2560, 1440));
+  CHECK(RenderedFor(2048, 1024, 2048, 1024));   // a window of that size, drawn as it is
+}
+
 void ThePackedDepth() {
   std::vector<float> raw;
   std::vector<double> metres;
@@ -587,6 +614,7 @@ int main() {
   TheirNames();
   OfOneMoment();
   TheSizesItIsReadAt();
+  TheShapesItIsReadAt();
   ThePackedDepth();
   TheMatte();
   OnlyWhatIsByThem();

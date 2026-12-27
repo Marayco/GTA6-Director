@@ -3349,7 +3349,7 @@ void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, 
       const auto d = b.pResource->GetDesc();
       if (d.Format != DXGI_FORMAT_R32G8X24_TYPELESS || d.MipLevels != 1 || d.DepthOrArraySize != 1 ||
           d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-          !WideAsAFilm(g_width.load(), g_height.load()) || !RenderedFor(d.Width, d.Height, g_width.load(), g_height.load())) continue;
+          !PictureShapeTaken(g_width.load(), g_height.load()) || !RenderedFor(d.Width, d.Height, g_width.load(), g_height.load())) continue;
       if (!DepthSizeTaken(d.Width, d.Height)) {
         if (DepthTooSmall(d.Width, d.Height)) NoteSmall(static_cast<uint32_t>(d.Width), d.Height);
         continue;

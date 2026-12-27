@@ -6,16 +6,21 @@
 
 namespace gta6d {
 
-// 16:9 to the pixel an upscaler rounds: two thirds of 2560 x 1440 are 1706 or 1707 x 960.
-inline bool WideAsAFilm(uint64_t width, uint32_t height) {
-  const int64_t off = static_cast<int64_t>(width) * 9 - static_cast<int64_t>(height) * 16;
-  return off >= -16 && off <= 16;
+// Whether the camera's depth is looked for behind a picture of that size: from 16:10, to a few pixels, to 4:1, which is a
+// 32:9 screen less a title bar and a taskbar. Narrower ones are as square as a shadow map.
+inline bool PictureShapeTaken(uint64_t width, uint32_t height) {
+  const int64_t w = static_cast<int64_t>(width), h = static_cast<int64_t>(height);
+  return (w + 16) * 10 >= h * 16 && w <= h * 4;
 }
 
 // Whether a target of that size is the camera's behind a picture of the other: both sides at one share of the picture's,
-// each rounded up to the sixteen pixels the game renders in (two thirds of 2560 x 1440 are 1712 x 960).
+// each rounded up to the sixteen pixels the game renders in (two thirds of 2560 x 1440 are 1712 x 960). One with a power
+// of two either way is a shadow map, which has the shape of a picture twice as wide as high: the camera's only if the
+// picture itself is of that size.
 inline bool RenderedFor(uint64_t width, uint32_t height, uint64_t picture_width, uint32_t picture_height) {
   if (!width || !height || width > picture_width || height > picture_height) return false;
+  if (width == picture_width && height == picture_height) return true;
+  if (!(width & (width - 1)) && !(height & (height - 1))) return false;
   const int64_t off = static_cast<int64_t>(width) * picture_height - static_cast<int64_t>(picture_width) * height;
   return off > -16 * static_cast<int64_t>(picture_width) && off < 16 * static_cast<int64_t>(picture_height);
 }

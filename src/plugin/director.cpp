@@ -4046,14 +4046,18 @@ class GtaHost : public ui::Host {
   bool CanShowFocus() const override { return true; }
   bool FocusShown() const override { return g_focus_shown.load(); }
   void ShowFocus(bool shown) override { g_focus_shown.store(shown); }
-  std::string FocusNote() const override {
+  std::string NoFocus() const override {
     if (g_exporting.load() || g_still_running.load()) return {};   // it is never in them
     uint32_t width = 0, height = 0;
     overlay::PictureSize(&width, &height);
-    if (!WideAsAFilm(width, height)) return "Show focus needs a game window of 16:9, as 1920 x 1080.";
+    if (!PictureShapeTaken(width, height)) return "Show focus needs a game window from 16:10 to 32:9, as 1920 x 1080.";
+    if (DepthTooSmall(width, height)) return "Show focus needs a larger game window, as 1920 x 1080.";
+    return overlay::DepthLensLate() ? overlay::WhyNoDepth() : std::string();
+  }
+  std::string FocusNote() const override {
+    if (g_exporting.load() || g_still_running.load()) return {};
     if (g_lens_told.camera < 0) return "The camera is not ready yet.";
     if (g_sharp_beyond == 0) return "Everything is sharp at this aperture.";
-    if (overlay::DepthLensLate()) return overlay::WhyNoDepth();
     if (g_sharp_beyond < 0) return {};
     char text[80];
     std::snprintf(text, sizeof(text), "Everything beyond %.*f m is sharp at this aperture.", g_sharp_beyond < 10 ? 1 : 0, g_sharp_beyond);
@@ -10828,7 +10832,8 @@ bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t
   return ReadWithoutANotice(*stats, [&] { return overlay::MeasureDeep(stats, why, deep); }, why);
 }
 
-// The depth of the game's next frame, packed. False with why: the game has none where its picture is not 16:9.
+// The depth of the game's next frame, packed. False with why: none is looked for behind a picture of another shape
+// than PictureShapeTaken has (core/scene_depth.h).
 bool ReadDepth(DepthFrame* out, std::string* why) {
   overlay::DepthStats depth;
   std::vector<float> raw;
@@ -11243,7 +11248,7 @@ std::vector<CutPlace> PlacesOf(const std::set<int>& ids, std::vector<CutPlace>* 
 std::string NoDepthHere() {
   uint32_t width = 0, height = 0;
   overlay::PictureSize(&width, &height);   // the editor asks as it is drawn, with the film's lock held
-  if (!WideAsAFilm(width, height)) return "they need a game window of 16:9, as 1920 x 1080";
+  if (!PictureShapeTaken(width, height)) return "they need a game window from 16:10 to 32:9, as 1920 x 1080";
   return DepthTooSmall(width, height) ? "they need a larger game window, as 1920 x 1080" : "";
 }
 
@@ -11251,14 +11256,16 @@ std::string NoDepthHere() {
 // 1080 lines high.
 float DiscOnThem(const std::vector<CutPlace>& places, const FlyPose& pose, float fov) {
   Lens lens;
+  float aspect = 0;
   {
     FilmLock lock(g_mutex);
     lens = g_lens_now;
+    aspect = g_picture_aspect;
   }
   if (!lens.on || !(lens.blur > 0.02f) || !(lens.focus > 0)) return 0;
-  constexpr float kAspect = 16.0f / 9, kAround = 1.0f;   // metres of them about their middle, which may be out of the picture
+  constexpr float kAround = 1.0f;   // metres of them about their middle, which may be out of the picture
   const LensView view{pose, fov};
-  const BokehLens seen = BokehOf(24.0f, lens.blur, lens.focus, view, view, kAspect);
+  const BokehLens seen = BokehOf(24.0f, lens.blur, lens.focus, view, view, aspect);
   const float tall = std::tan(fov * 0.00872664626f);
   float axes[16];
   WriteFlyMatrix(pose, axes);
@@ -11269,7 +11276,7 @@ float DiscOnThem(const std::vector<CutPlace>& places, const FlyPose& pose, float
       for (int i = 0; i < 3; ++i) on[row] += axes[row * 4 + i] * (place.at[i] - pose.position[i]);
     }
     const float ahead = -on[2];
-    if (ahead < 0.15f || std::fabs(on[0]) > ahead * tall * kAspect + kAround || std::fabs(on[1]) > ahead * tall + kAround) continue;
+    if (ahead < 0.15f || std::fabs(on[0]) > ahead * tall * aspect + kAround || std::fabs(on[1]) > ahead * tall + kAround) continue;
     most = std::max(most, std::fabs(DiscOf(seen, 1 / ahead, 0, 0)));
   }
   return most;

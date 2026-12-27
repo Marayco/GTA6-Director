@@ -3677,7 +3677,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "export-video-layers" || state == "export-video-no-depth" || state == "export-video-overlays") {
     // The same, of a host that writes layers beside it, in a scene of two actors and a car.
     host->video_.can = host->video_.finer = host->video_.can_layer = true;
-    if (state == "export-video-no-depth") host->video_.no_depth = "they need a game window of 16:9, as 1920 x 1080";
+    if (state == "export-video-no-depth") host->video_.no_depth = "they need a game window from 16:10 to 32:9, as 1920 x 1080";
     const int selected = doc->selected_id();
     host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Lead"), 0x1001);
     host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Dancer in the back row"), 0x1002);
@@ -3695,7 +3695,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     // The same, of a host that writes layers beside it, in a scene of two actors and a car; there may be no depth to make
     // them of.
     host->still_.can = host->still_.finer = host->still_.can_layer = true;
-    if (state == "export-still-no-depth") host->still_.no_depth = "they need a game window of 16:9, as 1920 x 1080";
+    if (state == "export-still-no-depth") host->still_.no_depth = "they need a game window from 16:10 to 32:9, as 1920 x 1080";
     const int selected = doc->selected_id();
     host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Lead"), 0x1001);
     host->GiveSoldier(doc->AddItem(ItemKind::Actor, "Dancer in the back row"), 0x1002);
@@ -3714,7 +3714,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     host->still_.path = "Night street 2026-12-20 21-14-05.png";
     host->still_.note = "Saved the still " + host->still_.path + " in Documents\\GTA6 Director\\Stills (3840 x 2160, 16 bits a channel; it took "
                         "31.2 s), and beside it its clean plate. Not all its layers: no depth, green screen and matte: they need a game "
-                        "window of 16:9, as 1920 x 1080.";
+                        "window from 16:10 to 32:9, as 1920 x 1080.";
     ++host->still_.serial;
   }
   if (state == "export-still-finer") {

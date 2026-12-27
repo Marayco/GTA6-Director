@@ -124,9 +124,10 @@ void WhatTheFocusViewTints() {
 }  // namespace
 
 int main() {
-  // The depth behind the picture is 16:9, to the pixel an upscaler rounds. Shadow maps are not.
-  CHECK(WideAsAFilm(1280, 720) && WideAsAFilm(1706, 960) && WideAsAFilm(1707, 960) && WideAsAFilm(1129, 635) && WideAsAFilm(853, 480));
-  CHECK(!WideAsAFilm(1024, 1024) && !WideAsAFilm(1720, 720) && !WideAsAFilm(1280, 800) && !WideAsAFilm(1280, 724));
+  // The pictures it is looked for behind: 16:10 to 32:9, windows of those screens too. Nothing upright, square or 4:3.
+  CHECK(PictureShapeTaken(1280, 720) && PictureShapeTaken(2560, 1440) && PictureShapeTaken(1680, 1050) && PictureShapeTaken(1278, 800));
+  CHECK(PictureShapeTaken(2560, 1080) && PictureShapeTaken(2560, 1072) && PictureShapeTaken(3440, 1440) && PictureShapeTaken(5120, 1440) && PictureShapeTaken(5120, 1369));
+  CHECK(!PictureShapeTaken(1024, 1024) && !PictureShapeTaken(1600, 1200) && !PictureShapeTaken(1280, 1024) && !PictureShapeTaken(1080, 1920) && !PictureShapeTaken(5120, 1080));
   // The camera's depth behind a picture, whatever the upscaler's quality, and none of the other depth targets.
   CHECK(RenderedFor(1280, 720, 1920, 1080) && RenderedFor(2560, 1440, 3840, 2160) && RenderedFor(1712, 960, 2560, 1440) && RenderedFor(1707, 960, 2560, 1440));
   CHECK(RenderedFor(1488, 848, 2560, 1440) && RenderedFor(1280, 720, 2560, 1440) && RenderedFor(864, 480, 2560, 1440) && RenderedFor(2560, 1440, 2560, 1440));

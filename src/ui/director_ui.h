@@ -596,6 +596,8 @@ class Host {
   virtual bool CanShowFocus() const { return false; }
   virtual bool FocusShown() const { return false; }
   virtual void ShowFocus(bool shown) {}
+  // Why this window has no depth to tell it by, or empty: the switch is closed then and shows Off, whatever was asked for.
+  virtual std::string NoFocus() const { return {}; }
   // Why nothing is tinted although it is asked for, or empty.
   virtual std::string FocusNote() const { return {}; }
   // The game's own interface (map, messages, ammo, subtitles) left out of the picture on the screen. False from
@@ -2290,6 +2292,10 @@ class DirectorUi {
   void DrawLookCurves();
   // The focus view can be switched on: the lens blurs now. Asked of the lens itself, which keys alone turn on too.
   bool OffersFocusView() const { return host_->CanShowFocus() && host_->Get(Knob::LookDof) > 0.5f; }
+  std::string FocusWords() const {   // the note under its switch, or empty
+    std::string none = host_->NoFocus();
+    return !none.empty() ? none : host_->FocusShown() ? host_->FocusNote() : std::string();
+  }
   void DrawSpeedRamp();
   // hour_ui.cpp: the time of day, keyed at the playhead once it has keys, else the film's; `slides`: a slider is dragged.
   void SetHourHere(float hour, bool slides);
