@@ -120,6 +120,42 @@ void TestACutKeepsTheFall() {
   CHECK(FilmToText(film).find("under\":") == std::string::npos);
 }
 
+// Hurt and still down where their take ends, they lie on after it, in a film cut there too; up again, or somebody who
+// passed by, not.
+void TestWhoIsHurtLiesOnInACutFilm() {
+  for (const bool up : {false, true}) {
+    for (const bool passing : {false, true}) {
+      Shot whole;
+      whole.length = 900;
+      Item actor;
+      actor.id = 2;
+      actor.kind = ItemKind::Actor;
+      actor.name = "Actor";
+      actor.marked = true;
+      actor.passing = passing;
+      actor.position[1] = 10;
+      actor.walks.push_back(up ? TakeOver({{0, 10}, {2, 10}, {2.8, 9.2}, {4, 9.2}, {5, 10}, {6, 10}}) : TakeOver({{0, 10}, {4, 10}, {4.8, 9.2}, {6, 9.2}}));
+      actor.walks[0].body.file = "Recording 1.g6b";
+      whole.items.push_back(actor);
+      for (const int first : {340, 360, 380, 700}) {
+        Shot cut = whole;
+        CHECK(TrimShot(&cut, first, 899, 60, MeasuredGaits()));
+        if (passing) {
+          CHECK(cut.items.empty() == (first >= 360));
+          continue;
+        }
+        CHECK(cut.items.size() == 1);
+        const Item& they = cut.items[0];
+        CHECK(Near(they.position[1], up ? 10 : 9.2, 0.01));
+        const bool lies = !they.walks.empty() && FallAt(FallsOf(they.walks[0]), TakeSeconds(they.walks[0].take));
+        CHECK(lies == !up);
+        CHECK(they.walks.empty() || Near(UnderAt(they.walks[0], TakeSeconds(they.walks[0].take)), up ? 0 : 0.8, 0.05));
+        CHECK(first < 360 || they.walks.empty() || !they.walks[0].body.has());
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -128,5 +164,6 @@ int main() {
   TestWhoDidNotFallIsLeftAlone();
   TestWhoCrawlsGoesInSteps();
   TestACutKeepsTheFall();
+  TestWhoIsHurtLiesOnInACutFilm();
   return test::Finish("take_fall_tests");
 }

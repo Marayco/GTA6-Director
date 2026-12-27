@@ -277,8 +277,17 @@ void SayWhenTheyDied(const Item& item, const Walk& walk, const WalkBlock& block,
 
 // The take somebody who fell is left with when it was over before the cut: where it ended, and the recorded movement from
 // the cut on (core/body_play.h BodySpan::falls). A passer-by would be gone without one.
-bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, Walk* cut) {
-  if (item.dies_at < 0 || !IsTake(walk) || walk.take.size() < 2 || (!item.passing && !walk.body.has())) return false;
+// One who is hurt and lives lies there by the way their feet came down (core/take_fall.h), unless something took them
+// elsewhere since: `stands` is where they are at the cut.
+bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, const WalkPoint& stands, Walk* cut) {
+  if (!IsTake(walk) || walk.take.size() < 2) return false;
+  if (item.dies_at < 0) {
+    constexpr float kStillThere = 0.5f;   // metres
+    const WalkPoint ended = TakeAt(walk.take, block.from, block.from_heading, TakeSeconds(walk.take)).position;
+    if (item.passing || Distance(stands, ended) > kStillThere || !FallAt(FallsOf(walk), TakeSeconds(walk.take))) return false;
+  } else if (!item.passing && !walk.body.has()) {
+    return false;
+  }
   for (const Ride& ride : RidesOf(item)) {
     if (ride.until < 0 || ride.until > block.start + block.frames) return false;
   }
@@ -292,6 +301,7 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   cut->apart = false;   // it begins where he lies, which is the mark now
   cut->chute.clear();
   cut->under = UnderAt(walk, lasts);
+  if (item.dies_at < 0) cut->body = {};   // it was over with the take
   if (cut->body.has()) {
     if (cut->body.meets < 0) cut->body.meets = walk.body.from + static_cast<float>(lasts);
     cut->body.from += static_cast<float>((first - block.start) / rate);
@@ -314,7 +324,7 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
     const int block_end = block.start + block.frames;
     const auto lies_on = [&] {
       Walk lies;
-      if (i + 1 == item->walks.size() && LiesOn(*item, walk, block, first, rate, &lies)) kept.push_back(lies);
+      if (i + 1 == item->walks.size() && LiesOn(*item, walk, block, first, rate, stand.position, &lies)) kept.push_back(lies);
     };
     if (block_end <= first) lies_on();
     if (block_end <= first || block.start >= end) continue;
