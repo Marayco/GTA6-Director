@@ -67,7 +67,7 @@ struct Other {
   int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   bool gave_way = false; // its place went to one much nearer (core/followed_places.h): not followed until it is near again
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
-  std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
+  std::vector<VehiclePart> parts;   // a vehicle's look, read soon after it was first seen (core/vehicle_parts.h)
   std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
   std::vector<OtherSample> samples;
   // A person's gun on foot: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),

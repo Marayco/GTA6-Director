@@ -62,7 +62,8 @@ constexpr uint64_t kLookEvery = 5, kFirstLooks = 10;
 // The game's lists have what is nearest to one ped, a dozen or two, parked cars among them: the person's says nothing of the
 // far end of a street. So with each look some of those followed are asked for theirs too, one after the other.
 constexpr size_t kHops = 4, kFirstHops = 12;
-// A vehicle new to a recording is asked for its look, some fifty natives: no more of them in one look.
+// A vehicle new to a recording is asked for its model, its driver, the ground under it, its seats and its doors: no more of
+// them in one look. Their looks are read one a tick (ReadALook).
 constexpr int kNewVehicles = 5, kNewVehiclesAtFirst = 10;
 // The script thread's own, for this recording: whose list is next, until which look one that was not followed (nobody in it,
 // too far off) is not asked again, and those there was no room for.
@@ -295,8 +296,6 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
         if (game::Probe(origin, down, hit, entity, 1)) other.lift = origin[1] - hit[1];
       }
       other.lift = LiftOf(other.lift, vehicles::FloorOf(other.model));
-      // Its paint, livery and the rest, so the film makes it again as it was seen.
-      other.parts = vehicles::ReadLook(entity);
     }
     const bool rider = !vehicle && game::VehicleOf(entity).valid();
     ++(vehicle ? cars : rider ? riders : people_on_foot);
@@ -563,7 +562,6 @@ void Protect(const game::Entity& player) {
 constexpr double kLookAgain = 0.5;   // seconds
 constexpr int kLookReads = 2, kMostLookReads = 6, kMostDressReads = 20;
 struct LookReads {
-  natives::Entity of;
   int reads = 0;
   double next = 0;
   size_t parts = 0;
@@ -574,29 +572,34 @@ struct LookReads {
     parts = std::max(parts, found);
   }
 };
-std::vector<LookReads> g_look_reads;    // the vehicles', on the script thread
-std::vector<LookReads> g_dress_reads;   // and the people's
-LookReads& ReadsOf(std::vector<LookReads>* all, const natives::Entity& of) {
-  for (LookReads& one : *all) {
-    if (one.of == of) return one;
-  }
-  all->push_back({of});
-  return all->back();
-}
+using AllReads = std::map<std::pair<uint64_t, uint64_t>, LookReads>;
+AllReads g_look_reads;    // the vehicles', on the script thread
+AllReads g_dress_reads;   // and the people's
+LookReads& ReadsOf(AllReads* all, const natives::Entity& of) { return (*all)[{of.a, of.b}]; }
+constexpr int kMostAsked = 4;   // in one tick, whether they are there to be read
 
-// On the script thread, each tick, one at the most: a vehicle's 163 slots are asked for one by one.
+// On the script thread, each tick, one at the most: a vehicle's 163 slots are asked for one by one. The one the person is in
+// first, then those followed that were not read yet, so that each has a look before it is gone.
 void ReadALook(double now, const natives::Entity& own_car) {
-  std::vector<natives::Entity> cars;
-  if (own_car.valid()) cars.push_back(own_car);
+  std::vector<natives::Entity> cars, again;
+  if (own_car.valid() && ReadsOf(&g_look_reads, own_car).Due(now)) cars.push_back(own_car);
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     for (const Other& other : g_played.others) {
-      if (other.vehicle && !(other.entity == own_car)) cars.push_back(other.entity);
+      if (!other.vehicle || other.entity == own_car || other.gave_way || other.missed >= kGoneAfter) continue;
+      const LookReads& reads = ReadsOf(&g_look_reads, other.entity);
+      if (reads.Due(now)) (reads.reads == 0 ? cars : again).push_back(other.entity);
     }
   }
+  cars.insert(cars.end(), again.begin(), again.end());
+  int asked = 0;
   for (const natives::Entity& car : cars) {
+    if (++asked > kMostAsked) return;
     LookReads& reads = ReadsOf(&g_look_reads, car);
-    if (!reads.Due(now) || !game::Exists(car) || game::Wreck(car)) continue;
+    if (!game::Exists(car) || game::Wreck(car)) {
+      reads.next = now + kLookAgain;
+      continue;
+    }
     std::vector<VehiclePart> parts = vehicles::ReadLook(car);
     reads.Had(now, parts.size());
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -625,9 +628,15 @@ void ReadClothes(double now) {
       if (!other.vehicle && other.with && other.worn.empty()) people.push_back(other.entity);
     }
   }
+  int asked = 0;
   for (const natives::Entity& ped : people) {
     LookReads& reads = ReadsOf(&g_dress_reads, ped);
-    if (now < reads.next || reads.reads >= kMostDressReads || !game::Exists(ped)) continue;
+    if (now < reads.next || reads.reads >= kMostDressReads) continue;
+    if (++asked > kMostAsked) return;
+    if (!game::Exists(ped)) {
+      reads.next = now + kLookAgain;
+      continue;
+    }
     std::vector<wardrobe::Worn> worn;
     std::string why;
     const bool read = wardrobe::Read(ped, &worn, &why);
