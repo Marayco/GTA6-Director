@@ -19,6 +19,7 @@
 #include "core/wardrobe_data.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 
@@ -376,9 +377,11 @@ int GuardedLookKey(uint32_t number, uint32_t index, uint8_t* key16) {
   }
 }
 int GuardedResident(const uint8_t* key16) {
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key16) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
     g_faulted.store(true);
     return -1;
   }
@@ -388,10 +391,12 @@ int GuardedRequest(const uint8_t* key16) {
   alignas(16) uint8_t out[16] = {};
   alignas(16) float place[4] = {};   // read with an aligned load
   alignas(16) Delegate none[2] = {};
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key16, 0, place, &none[0], &none[1]);
     return std::memcmp(out, key16, 12) == 0 ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
     g_faulted.store(true);
     return -1;
   }
@@ -416,29 +421,39 @@ uint64_t GuardedMeta(uint32_t ecs) {
   }
 }
 bool GuardedRemoveItem(uint32_t ecs, uint32_t item) {
+  const LockSeen dressing = game_lock::Look(game_lock::Lock::Dressing);
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     reinterpret_cast<RemoveItemFn>(g_base + kRemoveItemRva)(ecs, item, 0);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
+    game_lock::GiveBack(dressing, game_lock::Lock::Dressing);
     g_faulted.store(true);
     return false;
   }
 }
 bool GuardedRemove(uint64_t object, const uint32_t* categories, uint32_t count) {
   const Slice slice = {categories, count, 0};
+  const LockSeen dressing = game_lock::Look(game_lock::Lock::Dressing);
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     reinterpret_cast<RemoveFn>(g_base + kRemoveRva)(object, &slice, nullptr, kRemoveFlags);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
+    game_lock::GiveBack(dressing, game_lock::Lock::Dressing);
     g_faulted.store(true);
     return false;
   }
 }
 // 1 tied, 0 the game said no, -1 a fault.
 int GuardedAttach(uint64_t object, uint32_t collection) {
+  const LockSeen dressing = game_lock::Look(game_lock::Lock::Dressing);
   __try {
     return reinterpret_cast<AttachFn>(g_base + kAttachRva)(object, collection) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(dressing, game_lock::Lock::Dressing);
     g_faulted.store(true);
     return -1;
   }
@@ -450,9 +465,13 @@ int GuardedBuildLook(uint32_t collection, uint32_t ped_handle) {
   uint32_t failed_context = collection;
   alignas(16) Delegate on_built = {&built, g_base + kBuiltRva, g_base + kCopy20Rva, g_base + kNopRva};
   alignas(16) Delegate on_failed = {&failed_context, g_base + kFailedRva, g_base + kCopy4Rva, g_base + kNopRva};
+  const LockSeen dressing = game_lock::Look(game_lock::Lock::Dressing);
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     return reinterpret_cast<BuildLookFn>(g_base + kBuildLookRva)(collection, 1, &on_built, &on_failed) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
+    game_lock::GiveBack(dressing, game_lock::Lock::Dressing);
     g_faulted.store(true);
     return -1;
   }

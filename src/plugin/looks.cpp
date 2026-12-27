@@ -15,6 +15,7 @@
 #include "core/look_wait.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/script_tick.h"
 
 namespace gta6d::looks {
@@ -139,9 +140,11 @@ int GuardedLookKey(uint32_t number, uint32_t index, uint8_t* key16) {
   }
 }
 int GuardedResident(const uint8_t* key16) {
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key16) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
     g_faulted.store(true);
     return -1;
   }
@@ -151,10 +154,12 @@ int GuardedRequest(const uint8_t* key16) {
   alignas(16) uint8_t out[16] = {};
   alignas(16) float place[4] = {};   // read with an aligned load
   alignas(16) Delegate none[2] = {};
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key16, 0, place, &none[0], &none[1]);
     return std::memcmp(out, key16, 12) == 0 ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
     g_faulted.store(true);
     return -1;
   }
@@ -162,12 +167,16 @@ int GuardedRequest(const uint8_t* key16) {
 // 1 taken, 0 not yet, 2 no record yet (its files are not in), -1 a fault.
 int GuardedDress(uint64_t ped, const uint8_t* key16) {
   alignas(16) Delegate none[2] = {};
+  const LockSeen dressing = game_lock::Look(game_lock::Lock::Dressing);
+  const LockSeen looks = game_lock::Look(game_lock::Lock::Looks);
   __try {
     const uint64_t record = reinterpret_cast<RecordFn>(g_base + kRecordRva)(key16);
     uint64_t stamp = 0;
     if (!record || !kinhook::memory::ReadSafe(record + kStampOff, &stamp, sizeof stamp)) return 2;
     return reinterpret_cast<DressFn>(g_base + kDressRva)(ped, key16, kWholeLook, stamp, &none[0], &none[1]) ? 1 : 0;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    game_lock::GiveBack(looks, game_lock::Lock::Looks);
+    game_lock::GiveBack(dressing, game_lock::Lock::Dressing);
     g_faulted.store(true);
     return -1;
   }

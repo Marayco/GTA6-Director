@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -73,6 +74,9 @@ uint64_t IdOf(const game_image::Image& image, uint32_t begin, uint32_t end) {
   }
   return 0;
 }
+
+// The locks a native can hold when it faults, the one taken last first (plugin/game_lock.h).
+constexpr game_lock::Lock kLocks[] = {game_lock::Lock::Looks, game_lock::Lock::Dressing, game_lock::Lock::Tasks, game_lock::Lock::Natives};
 
 uint32_t Invoke(uintptr_t handler, Context* context) {
   __try {
@@ -211,10 +215,12 @@ Result Call(uint64_t id, const Args& args) {
   if (!handler) return result;
   Args copy = args;   // a native may write into its own argument cells
   Context context{copy.cells(), result.cells, copy.count(), 4};
-  const LockSeen before = game_lock::Look();
+  LockSeen before[std::size(kLocks)];
+  for (size_t i = 0; i < std::size(kLocks); ++i) before[i] = game_lock::Look(kLocks[i]);
   const uint32_t fault = Invoke(handler, &context);
   if (fault) {
-    game_lock::GiveBack(before);   // cut off in the middle, it kept the lock the whole game waits for
+    // Cut off in the middle, it kept what it had taken, and the whole game waits for that.
+    for (size_t i = 0; i < std::size(kLocks); ++i) game_lock::GiveBack(before[i], kLocks[i]);
     std::memset(result.cells, 0, sizeof(result.cells));
     result.fault = fault;
     g_last_faulted.store(id);
