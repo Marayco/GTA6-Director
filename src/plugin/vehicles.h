@@ -251,7 +251,8 @@ Driven DriveOf(uint64_t id);
 // a tick the film was left out of it is a step of its own.
 void DriveOnNow();
 // Writes the last ticks of the drives into the log, one line each (what was done, how far off, the
-// drive's speed, the game's speed before and after), and forgets them. How many there were.
+// drive's speed, the game's speed before and after), and forgets them. How many there were: none the first time, from which
+// on they are kept.
 int LogTheTrace();
 bool SetEngine(uint64_t id, bool on);
 void Tune(uint64_t id, CarTune tune, bool preview = false);

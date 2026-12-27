@@ -1559,7 +1559,7 @@ std::string CarCommand(const Tokens& t) {
     if (!protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
     return Reply().Bool("ok", true).Raw("shape", director::PerchState(static_cast<int>(item))).Done();
   }
-  // car trace: the drives' last ticks into the log.
+  // car trace: the drives' last ticks into the log. They are kept from the first time it is asked on.
   if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
   // car push <id> <m/s> [hold,put,forward]: a test of whether the game lets a vehicle take a speed (a boat it
   // anchors takes none): unheld and given the speed ahead once (hold: every tick, as a drive does; forward: its

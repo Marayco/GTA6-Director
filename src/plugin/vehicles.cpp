@@ -449,6 +449,7 @@ struct Traced {
   float turned = 0;   // its heading from the drive's, radians
 };
 std::vector<Traced> g_trace;
+bool g_tracing = false;   // from the first time it is asked for: what is read for it alone is not read before
 constexpr size_t kTraceTicks = 900;
 
 // One tick of a drive: the vehicle is where the drive has it, or on its way there. `passed`: the world's seconds since the
@@ -653,7 +654,7 @@ void TakeAlong(Kept* kept, float passed) {
     }
     kept->steered = going.steer != 0.0f || std::fabs(wheels) > 0.01f;
   }
-  if (going.moving) {
+  if (g_tracing && going.moving) {
     Traced traced;
     traced.frame = g_frame;
     traced.step = passed;
@@ -1989,6 +1990,7 @@ uint64_t IdOf(const natives::Entity& entity) {
 
 int LogTheTrace() {
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (!std::exchange(g_tracing, true)) log::Line("trace: the drives' ticks are kept from now on");
   int last = -10;
   for (const Traced& t : g_trace) {
     if (t.frame != last + 1) log::Line("trace: ----");
