@@ -77,6 +77,8 @@ void AParkedCarIsOnlyTakenOutForThePersonsWish() {
     CHECK(WhatBecomesOfAParked(CityHeld::kOut, true, kind, true, false) == CityAct::kStays);
     CHECK(WhatBecomesOfAParked(CityHeld::kOut, true, kind, false, false) != CityAct::kTakeOut);
   }
+  // An aircraft of the place that no script has makes room for the film's while a script is at work elsewhere.
+  CHECK(WhatBecomesOfAParked(CityHeld::kNo, false, 8, false, false) == CityAct::kHide);
 }
 
 void WhoMakesRoomForTheFilmsPeople() {
