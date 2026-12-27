@@ -367,6 +367,25 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
   }
 }
 
+// The take a vehicle is left with when all its drives were over before the cut: where it ended, with the tyres, the doors,
+// the damage and the engine it was left with. `last`: no drive came after the take. False when there is nothing of it to see.
+bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first, double rate, Drive* cut) {
+  if (drive.take.size() < 2) return false;
+  const float lasts = static_cast<float>(TakeSeconds(drive.take));
+  cut->start = 0;
+  cut->name = drive.name;
+  cut->take = CutTake(drive.take, lasts, lasts);
+  cut->take.push_back(cut->take.front());
+  cut->take.back().seconds = kLiesThere;
+  cut->tyres = CutTyres(drive.tyres, lasts, 0);
+  if (last) cut->doors = CutDoors(drive.doors, static_cast<float>((first - block.start) / rate));
+  cut->condition = drive.condition;
+  cut->found = drive.found;
+  if (!drive.engine_off.empty() && drive.engine_off.back() >= lasts - 0.01f) cut->engine_off = {0, kLiesThere};
+  if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
+  return cut->condition != 0 || !cut->doors.empty() || (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
+}
+
 // A vehicle's drives; its mark becomes where the film has it at `first`.
 void TrimDrives(Item* item, int first, int end, int fps) {
   if (item->drives.empty()) return;
@@ -438,6 +457,17 @@ void TrimDrives(Item* item, int first, int end, int fps) {
     }
     cut.start = std::max(block.start, first) - first;
     kept.push_back(cut);
+  }
+  if (!item->passing && (kept.empty() || kept.front().start > 0)) {
+    size_t before = 0;   // the drives over before the cut
+    while (before < item->drives.size() && before < blocks.size() && blocks[before].start + blocks[before].frames <= first) ++before;
+    size_t take = before;
+    while (take > 0 && item->drives[take - 1].take.empty()) --take;
+    Drive stands;
+    if (take > 0 && StandsOn(item->drives[take - 1], blocks[take - 1], take == before, first, rate, &stands)) {
+      if (!kept.empty()) stands.take.back().seconds = std::min(kLiesThere, static_cast<float>(kept.front().start / rate));
+      kept.insert(kept.begin(), std::move(stands));
+    }
   }
   item->drives = kept;
   if (first > 0) {

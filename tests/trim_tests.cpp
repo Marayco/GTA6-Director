@@ -293,6 +293,71 @@ void ADriveIsCutAndTheVehicleStartsThere() {
   CHECK(kept.cues.size() == 1 && kept.cues[0].frame == 0);
 }
 
+// Cut after its recorded drive it stands as the drive left it: the tyre flat, the door open, the damage it was found with,
+// its engine off. One that passed by is gone, and one with nothing to show stands on its mark without a drive.
+void AVehicleStandsAsItsDriveLeftIt() {
+  Item car;
+  car.id = 2;
+  car.kind = ItemKind::Vehicle;
+  car.kit = "Vehicles/Sedans/allander/Allander";
+  Drive drive;
+  drive.start = 60;
+  drive.take = StraightTake(8.0);
+  drive.take.back().roll = 0.1f;
+  drive.tyres = {{0, {}}, {6, Sound(1, 0)}};
+  DoorsOpen open;
+  open.open[0] = 100;
+  drive.doors = {{0, {}}, {7.4f, {}}, {7.6f, open}};
+  drive.condition = 77;
+  drive.found.dents = 0.4f;
+  drive.engine_off = {7, 8};
+  car.drives.push_back(drive);
+  Shot whole = OneShot(1200);
+  whole.items = {car};
+  Item other = car;
+  other.id = 3;
+  Drive later;
+  later.start = 900;
+  later.points = {{40, 0, 20}};
+  other.position[2] = 20;
+  other.drives.push_back(later);
+  whole.items.push_back(other);
+  Item gone = car;
+  gone.id = 4;
+  gone.passing = true;
+  gone.position[2] = 40;
+  whole.items.push_back(gone);
+  Item plain = car;
+  plain.id = 5;
+  plain.position[2] = 60;
+  plain.drives[0].tyres = {{0, {}}};
+  plain.drives[0].doors.clear();
+  plain.drives[0].condition = 0;
+  whole.items.push_back(plain);
+  for (const int first : {700, 897}) {
+    Shot shot = whole;
+    CHECK(TrimShot(&shot, first, 1199, kFps, MeasuredGaits()));
+    CHECK(shot.items.size() == 3 && shot.items[2].id == 5 && shot.items[2].drives.empty());
+    const auto before = BakeDrives(whole.items, kFps, {}), after = BakeDrives(shot.items, kFps, {});
+    for (const int id : {2, 3}) {
+      const auto was = TrackOf(before, id), is = TrackOf(after, id);
+      CHECK(was && is);
+      if (!was || !is) continue;
+      CHECK(is->condition == 77 && is->found.dents == 0.4f);
+      for (const int frame : {first, first + 1, 898, 899}) {
+        const float then = frame / static_cast<float>(kFps), now = (frame - first) / static_cast<float>(kFps);
+        CHECK(TyresAt(is->tyres, now) == TyresAt(was->tyres, then) && TyresAt(is->tyres, now).flat == 1);
+        if (id == 2 || first == 700) CHECK(DoorsAt(is->doors, now) == DoorsAt(was->doors, then));
+        CHECK(is->EngineOff(frame - first) && was->EngineOff(frame));
+        const VehiclePose a = TrackAt(*was, frame), b = TrackAt(*is, frame - first);
+        CHECK_NEAR(a.position[0], b.position[0], 1e-3);
+        CHECK_NEAR(a.bank, b.bank, 1e-3);
+      }
+      if (id == 3) CHECK(shot.items[1].drives.size() == 2 && shot.items[1].drives[1].start == 900 - first);
+    }
+  }
+}
+
 // A clip cut at its head begins later in its cue.
 void AClipCutAtItsHead() {
   Shot shot = OneShot(600);
@@ -350,6 +415,7 @@ int main() {
   KeysOfValuesAndLights();
   RidesOverBeforeTheStretchGo();
   ADriveIsCutAndTheVehicleStartsThere();
+  AVehicleStandsAsItsDriveLeftIt();
   AClipCutAtItsHead();
   NothingToTrim();
   return test::Finish("trim_tests");
