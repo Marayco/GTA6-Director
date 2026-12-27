@@ -499,7 +499,7 @@ void TestResetAllPutsEveryBindingBack() {
 
 void TestTheWatcherPollsTheDirectorKeysAndThePressedFlightKeys() {
   const Keymap keymap;
-  const std::vector<int> expected = {kF2,      'N',    kF3,       kF4,          'R', kPlus,
+  const std::vector<int> expected = {kF2,      'N',    kF3,       kF4, 0x7B /* F12 */, 'R', kPlus,
                                      kNumPlus, kMinus, kNumMinus, kMiddleMouse, 'L', kLeft, kRight};
   const std::vector<int> keys = keymap.PressedKeys();
   CHECK(keys == expected);
