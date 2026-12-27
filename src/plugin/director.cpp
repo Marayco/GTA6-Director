@@ -99,6 +99,7 @@
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
 #include "core/still_settings.h"
+#include "core/take_fall.h"
 #include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_lift.h"
@@ -974,6 +975,20 @@ struct Lease {
   // Hurt, it lies where its last take ended until it dies (LiesLow), and where that was last looked at.
   bool low = false;
   float low_at[3] = {NAN, NAN, NAN};
+  // Hurt or knocked over in a take whose movement was not recorded (DecideWhoLies, core/take_fall.h): the falls of its walks'
+  // takes, the one last looked at and whether the ground says it is one, and where it lies now.
+  struct Fell {
+    std::shared_ptr<const ActorPlan> plan;        // what `takes` were read from
+    std::vector<std::vector<TakeFall>> takes;     // by walk; empty when nobody fell in any
+    int walk = -1;
+    double lands = -1;
+    bool is = false;
+    uint64_t looked = 0;
+    bool now = false;
+    float under = 0;
+    float place[3] = {};
+    float heading = 0;
+  } fell;
   // A weapon move (KeepAims, core/weapon_moves.h): the one it is in, the clip's start (-1 for one played by hand), told,
   // the point it aims at; `weapon_hand` the move the animation browser plays on it by hand.
   WeaponMove weapon_move = WeaponMove::None;
@@ -1043,6 +1058,8 @@ struct Lease {
     double posed_for = -1;    // the moment whose pose it last had, or the world was run for, and how often it was
     int posed_again = 0;
     int rests = 0;            // ticks until it is tried again, once it could not be put
+    bool shown = false;       // it was in the picture since it was made; one who is dead then not before its body is there
+    int unshown = 0;          // ... for so many ticks at most
   } real;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
@@ -1169,6 +1186,11 @@ Standing StandingOf(const Item& item) {
   if (!g_doc) {
     std::memcpy(standing.place, item.position, sizeof(standing.place));
     standing.heading = Radians(item.heading);
+    return standing;
+  }
+  if (const auto lease = g_leases.find(item.id); lease != g_leases.end() && lease->second.fell.now) {
+    std::memcpy(standing.place, lease->second.fell.place, sizeof(standing.place));
+    standing.heading = lease->second.fell.heading;
     return standing;
   }
   const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
@@ -1400,6 +1422,7 @@ std::optional<LayerChoice> g_layer_follows;   // a video's: whoever is of it at 
 bool HiddenForLayer(int item) { return g_layer_hides.load(std::memory_order_acquire) && g_layer_hidden.count(item) != 0; }
 
 bool LiesLow(const Item& item, const float feet[3], const natives::Entity& ped, float* ground);
+void OntoTheGroundOverThem(const float under, const natives::Entity& ped, float place[3]);
 // An actor's ped goes, for another to play it: on foot and alive, the next ped of this actor takes its place as the
 // game has it (PumpMaking). Returns the lease after it.
 std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
@@ -1508,7 +1531,10 @@ void KeepCast() {
       actors::SetGhost(lease.actor, ghost);
       lease.ghosted = ghost;
     }
-    const bool visible = ((!item.hidden && present) || stored) && !HiddenForLayer(item.id);
+    // Just made for one who is dead by now: not seen on its feet before its body comes.
+    const bool to_come = !lease.real.shown && !lease.corpse() && !stored && DeadAt(item.dies_at, g_doc->scene_time());
+    lease.real.shown = lease.real.shown || !to_come;
+    const bool visible = ((!item.hidden && present) || stored) && !to_come && !HiddenForLayer(item.id);
     if (visible != lease.visible) {
       actors::SetVisible(lease.actor, visible);
       lease.visible = visible;
@@ -1571,7 +1597,10 @@ void KeepCast() {
         actors::Actor walked;
         if (actors::Find(lease.actor, &walked) && walked.there && script_tick::OnThread()) GroundAtTheFeet(stands.place, walked.ped, &place[1], true);
       }
-      if (actors::Actor low; script_tick::OnThread() && actors::Find(lease.actor, &low) && low.there) LiesLow(item, stands.place, low.ped, &place[1]);
+      if (actors::Actor low; script_tick::OnThread() && actors::Find(lease.actor, &low) && low.there) {
+        if (lease.fell.now) OntoTheGroundOverThem(lease.fell.under, low.ped, place);
+        else LiesLow(item, stands.place, low.ped, &place[1]);
+      }
       actors::Move(lease.actor, place, stands.heading);
       lease.loose = false;
       lease.act_told = false;   // put on its mark it stands still: an act begins again from there
@@ -6267,7 +6296,7 @@ void PrepareStride(const TickSeconds& passed) {
       const auto lease = g_leases.find(item.id);
       const bool due = lease == g_leases.end() && !item.kit.empty() && PersonNow(item) == NotMade::kAsk;
       if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
-      if (!due && RealBodyAt(item, lease->second.real.spans, frame, fps).inside) continue;   // no stride to find
+      if (!due && (lease->second.fell.now || RealBodyAt(item, lease->second.real.spans, frame, fps).inside)) continue;   // no stride to find
       const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
       const Stand at = StandByPlan(item, *plan, frame, fps, MeasuredGaits());
       if (at.walk < 0 || at.metres < .1) continue;
@@ -6359,6 +6388,82 @@ bool LiesLow(const Item& item, const float feet[3], const natives::Entity& ped, 
   if (!game::Probe(from, to, hit, ped, game::kProbeFixed)) return false;
   *ground = hit[1];
   return true;
+}
+
+// Someone who lies there with their feet kept under the ground (Lease::Fell), about so far under it: put on it.
+void OntoTheGroundOverThem(const float under, const natives::Entity& ped, float place[3]) {
+  const float from[3] = {place[0], place[1] + under + 2 * kFellOnto, place[2]};
+  const float to[3] = {place[0], place[1] - kFellOnto, place[2]};
+  float hit[3] = {};
+  if (game::Probe(from, to, hit, ped, game::kProbeFixed)) place[1] = hit[1];
+}
+
+// Those who fell in a take that is walked for want of their recorded movement, and lie on the ground at the playhead: hurt,
+// or knocked over, whether they die in the film or not. It takes the way their feet came down (core/take_fall.h) and
+// ground as high over them as they stood on before. Everyone else stands or walks as ever, one who sits too. On the
+// script thread, once it is decided whose body moves as recorded.
+void DecideWhoLies() {
+  constexpr uint64_t kLookAgain = 1000;   // milliseconds, where no ground was found
+  constexpr float kStillThere = 0.5f;     // metres
+  const int fps = std::max(1, g_doc->film().fps);
+  const GaitTable gaits = MeasuredGaits();
+  const double time = g_doc->scene_time();
+  for (auto& [item_id, lease] : g_leases) {
+    Lease::Fell& fell = lease.fell;
+    fell.now = false;
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (!item || !item->marked || item->walks.empty() || lease.corpse() || lease.real.place || lease.real.waits || lease.ride != Lease::Ride::None ||
+        lease.put_away || lease.at_store || lease.perched || lease.climbing) continue;
+    const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+    if (fell.plan != plan) {
+      fell = Lease::Fell{};
+      fell.plan = plan;
+      bool any = false;
+      for (const Walk& walk : item->walks) {
+        fell.takes.push_back(IsTake(walk) ? FallsOf(walk) : std::vector<TakeFall>{});
+        any = any || !fell.takes.back().empty();
+      }
+      if (!any) fell.takes.clear();
+    }
+    if (fell.takes.empty() || (HasRealMovement(*item) && film_movement::Loading())) continue;
+    // The walk it is on, or the last one that is over.
+    const std::vector<WalkBlock> blocks = BlocksByPlan(*item, *plan, fps, gaits);
+    int on = WalkAt(blocks, time);
+    const bool over = on < 0;
+    for (size_t i = 0; over && i < blocks.size(); ++i) {
+      if (blocks[i].start + blocks[i].frames <= time) on = static_cast<int>(i);
+    }
+    if (on < 0 || static_cast<size_t>(on) >= fell.takes.size()) continue;
+    const WalkBlock& block = blocks[static_cast<size_t>(on)];
+    const std::vector<BodyKey>& take = item->walks[static_cast<size_t>(on)].take;
+    const double lasts = TakeSeconds(take), second = std::clamp((time - block.start) / fps, 0.0, lasts);
+    const TakeFall* fall = FallAt(fell.takes[static_cast<size_t>(on)], second);
+    if (!fall) continue;
+    if (over) {   // taken elsewhere since by a vehicle or a performance
+      const Stand stand = BodyAt(*item, *plan, time, fps, gaits);
+      const WalkPoint last = TakeAt(take, block.from, block.from_heading, lasts).position;
+      if (std::hypot(stand.position[0] - last[0], stand.position[1] - last[1], stand.position[2] - last[2]) > kStillThere) continue;
+    }
+    if (!actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (fell.walk != on || fell.lands != fall->lands || (!fell.is && GetTickCount64() - fell.looked >= kLookAgain)) {
+      const WalkPoint feet = TakeAt(take, block.from, block.from_heading, fall->lands).position;
+      const float from[3] = {feet[0], feet[1] + fall->under + kFellOnto, feet[2]};
+      const float to[3] = {feet[0], feet[1] + fall->under - kFellOnto, feet[2]};
+      float hit[3] = {};
+      fell.is = game::Probe(from, to, hit, actor.ped, game::kProbeFixed);
+      if (fell.is) log::Pass("lies: actor %d fell %.1f s into its walk %d, and lies there", item_id, fall->lands, on);
+      fell.walk = on;
+      fell.lands = fall->lands;
+      fell.looked = GetTickCount64();
+    }
+    if (!fell.is) continue;
+    const OnPath lies = TakeAt(take, block.from, block.from_heading, std::min(LiesWhere(*fall, second), lasts));
+    std::copy(lies.position.begin(), lies.position.end(), fell.place);
+    fell.heading = lies.heading;
+    fell.under = fall->under;
+    fell.now = true;
+  }
 }
 
 // Someone who walks, `moving` along `walk`, put where the plan (`stand`) has them, past its end too while they come to a
@@ -6470,6 +6575,8 @@ void KeepWalks() {
     // Nor while it is on a vehicle's hood or roof (KeepPerches), or carried through a climb (KeepClimbs), or where the
     // recording had it (KeepBodies).
     if (lease->second.perched || lease->second.climbing || lease->second.real.place) return 0;
+    // Nor while it lies on the ground (DecideWhoLies).
+    if (lease->second.fell.now) return 0;
     // Nor once a clip that goes somewhere has it, however far from the walk's end it still is (KeepPerformances).
     if (const Item* actor = ActorItem(item); actor && CarriedAt(*PlanNow(*actor), time)) return 0;
     return lease->second.actor;
@@ -6496,6 +6603,7 @@ void KeepWalks() {
         lease->second.landing = true;
         lease->second.halted = g_ticks_done.load() + 1;
         lease->second.scene_still = 0;   // a scene waits until it stands again (KeepScenes)
+        if (lease->second.fell.now) lease->second.landing = lease->second.placed = false;   // put where it lies by KeepCast
       }
       continue;
     }
@@ -6836,7 +6944,7 @@ void KeepGuns() {
     const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
     // A clip of its track is what the person wants to see it do.
     const bool free = there && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store &&
-                      !lease.perched && !lease.climbing && !lease.real.place && ClipAt(item->clips, frame) < 0;
+                      !lease.perched && !lease.climbing && !lease.real.place && !lease.fell.now && ClipAt(item->clips, frame) < 0;
     const AimNow was = lease.aim;
     AimNow now = free ? AimToPlay(item->gun, frame, fps, acting, was, g_aims_fight.load(std::memory_order_relaxed)) : AimNow{};
     const GunAim* aim = now.by != AimBy::None ? &item->gun.aims[static_cast<size_t>(now.aim)] : nullptr;
@@ -7787,8 +7895,13 @@ void KeepStanding() {
       const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
       in_walk = WalkAt(BlocksByPlan(*item, *plan, fps, MeasuredGaits()), frame) >= 0;
     }
-    // One who dies later, and lay where its last take ended (LiesLow): looked at once for each place.
-    if (item->dies_at < 0 || in_walk || lease.dead || lease.perched || !lease.placed) {
+    // One who fell in a take lies there in the middle of it too (DecideWhoLies). One who dies later, and lay where its last
+    // take ended (LiesLow): looked at once for each place.
+    const bool fell = lease.fell.now && !lease.dead && !lease.perched;
+    if (fell) {
+      lease.low = true;
+      lease.low_at[0] = NAN;
+    } else if (item->dies_at < 0 || in_walk || lease.dead || lease.perched || !lease.placed) {
       lease.low = false;
       lease.low_at[0] = NAN;
     } else if (!std::equal(lease.mark, lease.mark + 3, lease.low_at)) {
@@ -7796,7 +7909,7 @@ void KeepStanding() {
       std::copy(lease.mark, lease.mark + 3, lease.low_at);
       lease.low = LiesLow(*item, lease.mark, actor.ped, &ground);
     }
-    const GamePerformance* under = in_walk ? nullptr : UnderneathNow(*item, lease);
+    const GamePerformance* under = in_walk && !fell ? nullptr : UnderneathNow(*item, lease);
     const StandingWay* way = under || lease.perched ? nullptr : StandingWayOf(*item, lease, actor.ped);
     const bool ready = under ? UnderneathReady(*under) : way && StandingReady(*way);
     if (HasSomethingToDo(*item, lease)) {   // whoever has it told the game so: there is nothing to end
@@ -7807,7 +7920,7 @@ void KeepStanding() {
     // Cleared and told in the same frame, the game drops the tell: it stands from the next one.
     if (std::exchange(lease.stand_waits, false)) continue;
     // On a walk the game does not walk it (KeepWalks): it is moved along the walk's plan, step by step.
-    const bool on_its_way = runs && in_walk;
+    const bool on_its_way = runs && in_walk && !fell;
     if ((!way && !under) || (!item->marked && !lease.perched) || on_its_way) {
       if (lease.stand.path.empty()) continue;
       natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
@@ -7875,7 +7988,8 @@ void KeepStanding() {
       // Around the height they were put at: on the way of a drawn walk that is the ground's already (KeepCast).
       float mark[3] = {want.place[0], want.place[1], want.place[2]};
       if (actor.mark[0] == mark[0] && actor.mark[2] == mark[2]) mark[1] = actor.mark[1];
-      if (lease.low) LiesLow(*item, want.place, actor.ped, &mark[1]);
+      if (fell) OntoTheGroundOverThem(lease.fell.under, actor.ped, mark);
+      else if (lease.low) LiesLow(*item, want.place, actor.ped, &mark[1]);
       float ground = mark[1];
       lease.stand_on_ground = GroundUnder(mark, actor.ped, &ground);
       lease.stand_height = ground + actor.feet_below;
@@ -9051,6 +9165,7 @@ constexpr float kPutAnew = 3.0f;         // metres: further away it is put there
 constexpr int kPosedAgain = 3;           // times the world is run for one pose while the film stands
 constexpr int kBodyWaits = 4;            // ticks a video's picture waits for the bodies in it
 constexpr int kWaitedInVain = 5;         // pictures in a row after which none waits any more
+constexpr int kUnshownWithin = 30;       // ticks one who is dead may be out of the picture until their body comes
 constexpr int kBodyComesWithin = 150;    // ticks a video waits for the skeleton of someone just made
 
 bool g_bodies_late = false;              // someone in view does not have this moment's pose yet
@@ -9116,7 +9231,7 @@ void ShowTheFallKept(const Item& item, Lease* lease, double time, double next, i
   const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, &why);
   real.waits = fit == body_player::Fit::NotYet;
   if (fit != body_player::Fit::Yes) return;
-  const auto second = [&](double at) { return std::min((at - item.dies_at) / fps, fall->last); };
+  const auto second = [&](double at) { return KeptFallSecond(item.dies_at, at, fps, fall->last); };
   real.spans.clear();
   real.now = real.ahead = BodyMoment{};
   real.kept = fall->file;
@@ -9181,6 +9296,7 @@ void DecideBodies() {
     }
     if (item && !real.place && !real.waits) ShowTheFallKept(*item, &lease, time, next, fps);
     real.waited = real.waits ? real.waited + 1 : 0;
+    real.shown = real.shown || real.place || ++real.unshown > kUnshownWithin;
     if (!real.place) LetGoOfTheBody(&lease, item);
   }
 }
@@ -10196,7 +10312,10 @@ void Tick(float seconds) {
   g_played_to = g_doc->playing() ? g_doc->time() : -1;
   if (g_sync.on()) timed("director: how far off everything is", [&] { WatchSync(video_picture); });
   film_movement::Follow(*g_doc);
-  timed("director: recorded bodies", [] { DecideBodies(); });
+  timed("director: recorded bodies", [] {
+    DecideBodies();
+    DecideWhoLies();
+  });
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
   if (g_held.holding() && ++g_seat_ticks % 10 == 0) KeepTheStreetOffItsSeats();
   if (!g_held.holding()) {
