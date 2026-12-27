@@ -168,6 +168,10 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
 // soonest first, then those that were in it before.
 double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
+// Whether the actor `item` is one of the street's people of a recording: one Item::passing that is neither one of the two
+// leads nor ever sits in a vehicle that is not Item::passing itself, the person's own or one of those who go with them.
+bool OfTheStreet(const Shot& shot, const Item& item);
+
 // Whether the actor `item` was recorded in vehicles' seats alone and has no movement of its body there (Item::seat_body):
 // it has no take of its own that could tell. `take`: the recording's name, as the vehicle's drive has it; empty when no
 // vehicle it rides drives one.

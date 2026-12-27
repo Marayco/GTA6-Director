@@ -8991,7 +8991,8 @@ uint64_t g_pictures_late = 0;            // of videos, made all the same
 std::map<uint64_t, natives::Entity> g_bodies_held;   // who is held where the recording has them, by actor; the script thread's
 // Those of them that push nothing. Somebody put along their recorded way each tick, frozen, goes through whatever stands
 // loose there now, and the game throws it off them: a box somebody carried or walked round, a container door. The street's
-// people alone; who dies has to be hit. `movement solid on` has them all solid.
+// people alone (OfTheStreet), not the leads and who rides with them; who dies has to be hit. `movement solid on` has them
+// all solid.
 std::map<uint64_t, natives::Entity> g_bodies_apart;
 std::atomic<bool> g_bodies_solid{false};
 void KeepApart(uint64_t actor, const natives::Entity& ped, bool apart) {
@@ -9133,7 +9134,7 @@ void KeepBodies() {
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
         }
         game::Freeze(actor.ped, true);
-        KeepApart(lease.actor, actor.ped, item->passing && item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed));
+        KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) && OfTheStreet(g_doc->shot(), *item));
         g_bodies_held[lease.actor] = actor.ped;
         const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         float is[3] = {}, faces = 0;

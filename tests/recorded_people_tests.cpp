@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -353,6 +354,32 @@ void EverybodyInAPassingCarComesWithIt() {
           !InScene(doc.shot(), *item, 10 * fps, fps, MeasuredGaits()));
   }
   CHECK(riders == 4 && walkers == kMostKeptPeople);
+}
+
+// The street's people are those who came by, on foot or in a vehicle that did: neither a lead nor who sat with the person.
+void TheStreetIsNotWhoGoesWithThePerson() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(0, 10, 10);
+  recording.others.push_back(ThatCar(2, 9));
+  OtherTrack driver = Someone(10, kStreet, "Driver", false), jason = Someone(11, kJason, "Jason", true);
+  OtherTrack rider = Someone(12, kStreet, "Passenger", true), walker = Someone(13, kStreet, "Passer-by", false);
+  InSeat(&driver.samples, 2, 9, kThatCar, 0, 104);
+  OnFoot(&jason.samples, 0, 10, 100, 190);
+  OnFoot(&rider.samples, 0, 4, 100, 195);
+  InSeat(&rider.samples, 4, 10, kOwnCar, 1);
+  OnFoot(&walker.samples, 0, 10, 101, 192);
+  recording.others.insert(recording.others.end(), {driver, jason, rider, walker});
+  const Recorded made = Drive(&doc, recording);
+  const Document again = OpenedAgain(doc);
+  for (const Document* film : {static_cast<const Document*>(&doc), &again}) {
+    for (const auto& [name, street] : {std::pair<const char*, bool>{"Driver", true}, {"Passer-by", true}, {"Jason", false}, {"Passenger", false}}) {
+      const Item* item = Named(*film, name);
+      CHECK(item && item->passing && OfTheStreet(film->shot(), *item) == street);
+    }
+    const Item* person = Find(*film, made.driver);
+    const Item* car = Named(*film, "Allander");
+    CHECK(person && !OfTheStreet(film->shot(), *person) && car && !OfTheStreet(film->shot(), *car));
+  }
 }
 
 // A driver known by their model alone (nobody was seen on that seat) is there as before, and not twice when they were seen.
@@ -1194,6 +1221,7 @@ int main() {
   ACarIsTakenFromItsDriver();
   ChangedSeatsStayWhenTheFilmIsOpenedAgain();
   EverybodyInAPassingCarComesWithIt();
+  TheStreetIsNotWhoGoesWithThePerson();
   TheWheelHasOneDriver();
   WhoGoesWithThePersonIsAlwaysKept();
   InAVehicleTheFilmHasNotTheyWait();

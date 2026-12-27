@@ -5,6 +5,7 @@
 #include <deque>
 
 #include "core/drive_plan.h"
+#include "core/leads.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -495,6 +496,15 @@ double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const
     if (!item.walks.empty()) from = rides.empty() ? item.walks.front().start : std::min(from, item.walks.front().start);
   }
   return from >= frame ? from - frame : 1e9 + from;
+}
+
+bool OfTheStreet(const Shot& shot, const Item& item) {
+  if (item.kind != ItemKind::Actor || !item.passing || IsLeadModel(ModelKey(item.kit))) return false;
+  const std::vector<Ride> rides = RidesOf(item);
+  return std::none_of(rides.begin(), rides.end(), [&](const Ride& ride) {
+    const Item* vehicle = ItemOf(shot, ride.vehicle);
+    return vehicle && !vehicle->passing;
+  });
 }
 
 bool OnlySatInARecording(const Shot& shot, const Item& item, std::string* take) {
