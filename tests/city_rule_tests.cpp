@@ -38,11 +38,11 @@ void ThePersonsChoice() {
 
 void NothingIsTakenOutUnlessItIsCertain() {
   for (uint32_t kind = 0; kind <= 9; ++kind) {
-    CHECK(WhatBecomes(CityHeld::kNo, kind, false, true) == CityAct::kStays);
+    CHECK(WhatBecomes(CityHeld::kNo, kind, false, true, true) == CityAct::kStays);
     for (const bool scripts : {false, true}) {
       for (const bool free : {false, true}) {
-        CHECK(WhatBecomes(CityHeld::kHidden, kind, scripts, free) != CityAct::kTakeOut);
-        const bool goes = WhatBecomes(CityHeld::kOut, kind, scripts, free) == CityAct::kTakeOut;
+        CHECK(WhatBecomes(CityHeld::kHidden, kind, scripts, free, false) != CityAct::kTakeOut);
+        const bool goes = WhatBecomes(CityHeld::kOut, kind, scripts, free, false) == CityAct::kTakeOut;
         CHECK(goes == (free && !scripts && kind >= 3 && kind <= 6));
       }
     }
@@ -52,15 +52,16 @@ void NothingIsTakenOutUnlessItIsCertain() {
 void WhatAScriptHasIsOnlyNotDrawn() {
   // A recorded street has the mission's cast of its own. Where only the street is to be empty, the mission's stays.
   for (const bool scripts : {false, true}) {
-    CHECK(WhatBecomes(CityHeld::kHidden, 7, scripts, true) == CityAct::kNotDrawn);
-    CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, true) == CityAct::kStays);
-    CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, false) == CityAct::kStays);
+    CHECK(WhatBecomes(CityHeld::kHidden, 7, scripts, false, true) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, false, true) == CityAct::kStays);
+    // Without a mission it is a shop's keeper, and out of the picture with the street.
+    for (const bool free : {false, true}) CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, free, false) == CityAct::kNotDrawn);
   }
   for (const CityHeld held : {CityHeld::kHidden, CityHeld::kOut}) {
-    CHECK(WhatBecomes(held, 8, false, true) == CityAct::kNotDrawn);
-    CHECK(WhatBecomes(held, 6, true, true) == CityAct::kNotDrawn);
-    CHECK(WhatBecomes(held, 0, false, true) == CityAct::kStays);   // the game did not say
-    CHECK(WhatBecomes(held, 6, false, false) == CityAct::kHide);
+    CHECK(WhatBecomes(held, 8, false, true, false) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(held, 6, true, true, false) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(held, 0, false, true, false) == CityAct::kStays);   // the game did not say
+    CHECK(WhatBecomes(held, 6, false, false, false) == CityAct::kHide);
   }
 }
 

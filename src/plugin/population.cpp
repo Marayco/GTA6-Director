@@ -213,6 +213,7 @@ struct Round {
   CityHeld held = CityHeld::kNo;
   bool parked = false;
   bool free = true;        // nobody of a script's was found; what is deleted goes by it
+  bool mission = false;    // a script of the game's has the person's character
   size_t owners = 0;       // of so many it is known
   bool owners_known = false;
   int came_back = 0;
@@ -342,13 +343,13 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   if (sat_in) return;
   if ((round->held == CityHeld::kNo && met == 0) || Has(around.kept_people, driver) || game::IsPlayer(driver)) return;
   // One that stands in a film's vehicle is hidden whatever is held; a script's stays.
-  CityAct act = WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free);
+  CityAct act = WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free, round->mission);
   bool carries_ours = false;
   const std::vector<Entity> riders = RidersOf(car, model);
   for (const Entity& rider : riders) {
     if (Has(around.kept_people, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
     const uint32_t theirs = game::PopulationOf(rider);
-    if (round->held == CityHeld::kOut && AMissions(theirs)) carries_ours = true;   // it stays with its rider (WhatBecomes)
+    if (round->held == CityHeld::kOut && round->mission && AMissions(theirs)) carries_ours = true;   // it stays with its rider (WhatBecomes)
     if (!StreetsOwn(theirs) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
   }
   if (carries_ours || act == CityAct::kStays || (round->held == CityHeld::kNo && act == CityAct::kNotDrawn)) return;
@@ -387,7 +388,7 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
     return;
   }
   if (round->held == CityHeld::kNo || !game::Human(ped)) return;   // animals stay: no traffic
-  const CityAct act = WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free);
+  const CityAct act = WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free, round->mission);
   if (act == CityAct::kStays) return;
   budget->Spend(8);
   if (act == CityAct::kTakeOut) {
@@ -470,6 +471,8 @@ void GoOn(double now, const Around& around) {
   // Nothing is deleted unless it is certain that no script of the game is at work here: a mission has the person's character
   // (measured), a cutscene has nobody for a character, and what a script has around it may be waited for.
   round->free = round->free && script_gate::Nobodys(around.player);
+  const int32_t owner = script_gate::OwnerOf(around.player);
+  round->mission = owner > 0 && owner != script_gate::ThisThread();
   if (!round->owners_known) {
     if (round->held == CityHeld::kOut || round->parked) {
       const std::vector<CityRound::Found>& found = round->of.found();

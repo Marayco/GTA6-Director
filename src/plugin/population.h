@@ -10,7 +10,8 @@
 // Taken out of the game, as Kerosene's sweep does (src/world.cpp), are only the street's own (core/city_rule.h StreetsOwn),
 // only for one who switched World > Game people or Parked cars off, and only when it is certain that no script of the game
 // has the person's character or anything around. While a mission runs nothing is deleted. What a script of the game has is
-// at most not drawn: held, it could be waited for. A mission's cast stays in the picture for one who switched Game people off.
+// at most not drawn: held, it could be waited for. While a mission has the person's character its cast stays in the
+// picture for one who switched Game people off.
 //
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
 // for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked). Only the street's own

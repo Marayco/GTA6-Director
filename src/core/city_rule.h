@@ -48,6 +48,7 @@ inline const char* HeldBy(const CityWish& wish) {
 }
 
 inline bool StreetsOwn(uint32_t population) { return population >= 3 && population <= 6; }
+// ... or a shop's keeper: only while a mission has the person's character is it told that it is one's.
 inline bool AMissions(uint32_t population) { return population == 7; }
 
 enum class CityAct {
@@ -58,11 +59,12 @@ enum class CityAct {
 };
 
 // What becomes of one of them that is to be out of the picture. `scripts`: a script of the game has it, or the game did not
-// say. `free`: it is certain that no script has the person's character. A mission's cast is none of the street that somebody
-// wants empty; a film's recorded street has the cast of its own.
-inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, bool free) {
+// say. `free`: it is certain that no script has the person's character. `mission`: it is certain that one has, a mission: its
+// cast is none of the street that somebody wants empty. Without one, those of that kind are the people of shops and of places;
+// a film's recorded street has the cast of its own.
+inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, bool free, bool mission) {
   if (held == CityHeld::kNo || population == 0) return CityAct::kStays;
-  if (held == CityHeld::kOut && AMissions(population)) return CityAct::kStays;
+  if (held == CityHeld::kOut && mission && AMissions(population)) return CityAct::kStays;
   if (scripts || !StreetsOwn(population)) return CityAct::kNotDrawn;
   return held == CityHeld::kOut && free ? CityAct::kTakeOut : CityAct::kHide;
 }
