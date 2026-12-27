@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "core/stand_step.h"
+#include "core/turn_quat.h"
 #include "core/vehicle_kinds.h"
 
 namespace gta6d {
@@ -81,20 +82,20 @@ inline void DriveGoesOn(float place[3], float* heading, float velocity[3], float
 class DriveLoss {
  public:
   // `told`, with the vehicle at `at`, facing `heading`: for the game's next frames.
-  // `turns` false: its nose is so far up that its heading says nothing of how it turned (core/whole_turn.h), and nothing is
-  // learnt of that.
-  void Told(const DriveTold& told, const float at[3], float heading, bool turns = true) {
+  // `whole`: its rise, lean and heading, for one that is told the spin of its whole attitude (core/whole_turn.h): the part
+  // of that about the upright is no change of its heading while its nose is up or down and it rolls.
+  void Told(const DriveTold& told, const float at[3], float heading, const float* whole = nullptr) {
     told_ = told;
-    if (!turns) spin_ = 0;
-    turns_ = seconds_ > 0 ? turns_ && turns : turns;
     if (seconds_ > 0) return;   // the ticks before were too short to see anything in: they are looked at together
     for (int i = 0; i < 3; ++i) from_[i] = at[i];
     heading_ = heading;
+    whole_ = whole != nullptr;
+    for (int i = 0; whole && i < 3; ++i) turn_[i] = whole[i];
     waits_ = true;
   }
   // Where it is `seconds` of the world's later. Under a slow film a tick is 2 to 3 ms, in which a place 7 km from the world's
   // middle is right to a sixth of what is looked for: such ticks are taken together until there are kLeastSeconds of them.
-  void Learn(const float at[3], float heading, float seconds) {
+  void Learn(const float at[3], float heading, float seconds, const float* whole = nullptr) {
     if (!waits_ || !WorldWentOn(seconds)) return;
     seconds_ += seconds;
     way_[0] += told_.velocity[0] * seconds;
@@ -103,7 +104,9 @@ class DriveLoss {
     if (seconds_ < kLeastSeconds) return;
     seconds = seconds_;
     const float x = (way_[0] - (at[0] - from_[0])) / seconds, z = (way_[1] - (at[2] - from_[2])) / seconds;
-    const float turns = (turned_ - std::remainder(heading - heading_, 6.28318531f)) / seconds;
+    float made[3] = {0, 0, std::remainder(heading - heading_, 6.28318531f)};
+    if (whole && whole_) TurnBetween(turn_, whole, made);
+    const float turns = (turned_ - made[2]) / seconds;
     Put();
     const float c = std::cos(heading_), n = std::sin(heading_);
     const auto learn = [](float* lost, float seen, float most) {
@@ -112,7 +115,7 @@ class DriveLoss {
     };
     learn(&along_, -n * x - c * z, kMostSpeed);
     learn(&aside_, c * x - n * z, kMostSpeed);
-    if (turns_) learn(&spin_, turns, kMostSpin);
+    learn(&spin_, turns, kMostSpin);
   }
   // It is put a little further along its drive: what it did since it was told says nothing, what was learnt before holds.
   void Put() {
@@ -135,9 +138,9 @@ class DriveLoss {
 
  private:
   DriveTold told_;
-  float from_[3] = {0, 0, 0}, heading_ = 0;
+  float from_[3] = {0, 0, 0}, heading_ = 0, turn_[3] = {0, 0, 0};
   float seconds_ = 0, way_[2] = {0, 0}, turned_ = 0;   // since then, and what it was told for them
-  bool waits_ = false, turns_ = true;
+  bool waits_ = false, whole_ = false;
   float along_ = 0, aside_ = 0, spin_ = 0;
 };
 

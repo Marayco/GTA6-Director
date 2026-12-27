@@ -32,7 +32,7 @@ void TestATurnIsTheGamesRiseLeanAndHeading() {
       for (const float heading : {-3.0f, -1.0f, 0.0f, 2.2f}) {
         const float turn[3] = {rise, lean, heading};
         float back[3];
-        TurnOfQuat(QuatOfTurn(turn), back);
+        TurnOfQuat(TurnQuatOf(turn), back);
         for (int i = 0; i < 3; ++i) CHECK(std::fabs(back[i] - turn[i]) < 2e-3f);
       }
     }
@@ -74,13 +74,20 @@ Pose Wheelie(float t) {
   return {{0, 0, -20.0f * t}, {up, 0.25f * std::sin(5 * t), 0.4f * std::sin(3 * t)}};
 }
 
+// One that rolls from side to side with its nose this far up or down.
+struct Rolling {
+  float nose;
+  Pose operator()(float t) const { return {{0, 0, -30.0f * t}, {nose, 0.7f * std::sin(2 * t), 0}}; }
+};
+
 struct Followed {
-  float off_mean = 0, off_most = 0;   // radians, with the nose over 0.6 up
+  float off_mean = 0, off_most = 0;   // radians, with the nose over `above`
   int puts = 0, pushed = 0, ticks = 0;
 };
-// A body no ground touches, told each tick what TakeAlong tells it.
+// A body no ground touches, told each tick what TakeAlong tells it. `slips`: radians a second of its turn about the upright
+// that it does not make.
 template <typename PoseAt>
-Followed Follow(PoseAt at, float seconds, int fps, bool whole) {
+Followed Follow(PoseAt at, float seconds, int fps, bool whole, float above = 0.6f, float slips = 0) {
   Followed out;
   const float dt = 1.0f / fps;
   Pose now = at(0);
@@ -91,12 +98,12 @@ Followed Follow(PoseAt at, float seconds, int fps, bool whole) {
     for (int k = 0; k < 3; ++k) velocity[k] = (to.place[k] - from.place[k]) / dt;
     TurnBetween(from.turn, to.turn, turning);
     for (float& v : turning) v /= dt;
-    if (i) loss.Learn(now.place, now.turn[2], dt);
+    if (i) loss.Learn(now.place, now.turn[2], dt, whole ? now.turn : nullptr);
     float off[3];
     TurnBetween(now.turn, from.turn, off);
     const bool steep = whole && std::fabs(from.turn[0]) > kRearedUp;
     const float turned = whole ? off[2] : std::remainder(from.turn[2] - now.turn[2], 6.2831853f);
-    if (from.turn[0] > 0.6f) {
+    if (from.turn[0] > above) {
       ++out.ticks;
       out.off_mean += Length(off);
       out.off_most = std::max(out.off_most, Length(off));
@@ -105,7 +112,7 @@ Followed Follow(PoseAt at, float seconds, int fps, bool whole) {
       if (std::fabs(side) > 2.0f && (!whole || from.turn[0] < kRearedUp)) ++out.pushed;
     }
     if (DriveShownOff(0, turned, false)) {
-      if (from.turn[0] > 0.6f) ++out.puts;
+      if (from.turn[0] > above) ++out.puts;
       now.turn[2] = from.turn[2];
       if (steep) std::copy_n(from.turn, 3, now.turn);
       loss.Put();
@@ -114,7 +121,8 @@ Followed Follow(PoseAt at, float seconds, int fps, bool whole) {
                            : DriveTell(now.place, now.turn, from.place, from.turn, velocity,
                                        std::remainder(to.turn[2] - from.turn[2], 6.2831853f) / dt);
     loss.AddTo(&told, now.turn[2]);
-    loss.Told(told, now.place, now.turn[2], !steep);
+    loss.Told(told, now.place, now.turn[2], whole ? now.turn : nullptr);
+    told.spin[2] -= std::copysign(std::min(std::fabs(told.spin[2]), slips), told.spin[2]);
     for (int k = 0; k < 3; ++k) now.place[k] += told.velocity[k] * dt;
     TurnOn(now.turn, told.spin, dt);
   }
@@ -132,6 +140,26 @@ void TestAWheelieIsFollowedByItsWholeAttitude() {
     CHECK(whole.puts == 0 && whole.pushed == 0);
     // By its heading it slides sideways when it only wobbles.
     CHECK(parts.pushed > whole.ticks / 4);
+  }
+}
+
+// With the nose a little up or down a roll is a change of the heading too, and no turn about the upright that was lost.
+void TestARollWithTheNoseUpOrDownIsFollowed() {
+  for (const float nose : {-0.35f, -0.33f, -0.2f, -0.1f, 0.1f, 0.2f, 0.33f, 0.35f}) {
+    for (const int fps : {30, 60, 120, 400}) {
+      const Followed whole = Follow(Rolling{nose}, 10, fps, true, -2);
+      CHECK(whole.ticks > 9 * fps && whole.puts == 0);
+      CHECK(whole.off_mean < 1e-3f && whole.off_most < 2e-3f);
+    }
+  }
+}
+
+// What it does not make of that turn is still learnt, with the nose far up as well.
+void TestWhatAWholeTurnLosesIsMadeGood() {
+  const auto round = [](float nose) { return [nose](float t) { return Pose{{0, 0, 0}, {nose, 0.3f, std::remainder(0.5f * t, 6.2831853f)}}; }; };
+  for (const float nose : {0.0f, 0.3f, 1.0f}) {
+    const Followed slips = Follow(round(nose), 10, 60, true, -2, 0.28f);
+    CHECK(slips.off_mean < 1e-3f && slips.puts == 0);
   }
 }
 
@@ -247,6 +275,8 @@ int main(int argc, char** argv) {
   TestATurnIsTheGamesRiseLeanAndHeading();
   TestASpinMakesTheTurnItWasReadFrom();
   TestAWheelieIsFollowedByItsWholeAttitude();
+  TestARollWithTheNoseUpOrDownIsFollowed();
+  TestWhatAWholeTurnLosesIsMadeGood();
   TestOneThatIsOffComesBack();
   TestAFlightIsHeldToItsHeight();
   TestTheSideIsTheVehiclesOwn();

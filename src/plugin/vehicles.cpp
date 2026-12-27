@@ -480,7 +480,7 @@ void TakeAlong(Kept* kept, float passed) {
     if (kept->has_last && passed > 0.001f) kept->drive.speed = std::hypot(at[0] - kept->last[0], at[2] - kept->last[2]) / passed;
     for (int i = 0; i < 3; ++i) kept->last[i] = at[i];
     kept->has_last = true;
-    if (kept->was_moving && (going.whole || !Tumbles(turn))) kept->loss.Learn(at, turn[2], passed);
+    if (kept->was_moving && (going.whole || !Tumbles(turn))) kept->loss.Learn(at, turn[2], passed, going.whole ? turn : nullptr);
   }
   kept->drive.moving = going.moving;
   DriveTick tick;
@@ -593,7 +593,7 @@ void TakeAlong(Kept* kept, float passed) {
     if (!going.whole) told.spin[2] = going.spin;
     game::SetSpin(entity, told.spin);
     kept->loss.Forget();
-    kept->loss.Told(told, going.place, going.turn[2], !steep);
+    kept->loss.Told(told, going.place, going.turn[2], going.whole ? faces : nullptr);
   } else {
     // Put where it should be by now, as high and as leaning as it rides, when the step it made was not the one it was told
     // its speed for; then the drive's own speed, and more toward where it should be.
@@ -620,7 +620,7 @@ void TakeAlong(Kept* kept, float passed) {
       kept->loss.Put();   // no tyre holds it: nothing is learnt, and nothing told on top
     } else if (read) {
       kept->loss.AddTo(&told, turn[2]);
-      kept->loss.Told(told, at, turn[2], !steep);
+      kept->loss.Told(told, at, turn[2], going.whole ? turn : nullptr);
     }
     if (!going.burnout && !going.wheels.valid && !tumbles) Forward(entity, told.velocity, read ? turn[2] : going.turn[2]);
     game::SetVelocity(entity, told.velocity);
