@@ -1454,6 +1454,8 @@ class DirectorUi {
   uint64_t made_serial_ = 0;           // the host's serial when it was asked
   std::vector<SoldierKind> kinds_;     // as last read for the catalog
   double kinds_read_at_ = -1;
+  std::vector<std::string> catalog_searched_;   // what a search looks through, of each of kinds_; empty until one is typed
+  void ReadKinds();
   bool placing_ = false;               // a kind was selected: its actor is carried by the pointer until a click
   uint64_t placing_kind_ = 0;
   std::string placing_name_;
