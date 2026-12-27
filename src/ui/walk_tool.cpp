@@ -585,6 +585,13 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
         break;
       }
       at = ImGui::GetCursorScreenPos();
+    } else if (open && IsTake(walk)) {
+      const std::string why = host_->WhyNotTaken(walk.name);
+      Note(fonts_.caption, at.x, at.y, row_width_,
+           ("The game walks this take: its movement was not recorded" + (why.empty() ? std::string() : ": " + why) + ".").c_str());
+      NoteBox("walk:movement-problem");
+      ImGui::Dummy(ImVec2(row_width_, px(4)));
+      at = ImGui::GetCursorScreenPos();
     }
     // Walk, run or crouch: one lit, as the rest of the editor's rows of choices.
     if (open && !IsTake(walk)) {

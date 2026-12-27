@@ -473,6 +473,9 @@ struct TakeQuestionNow {
   bool held_the_city = false;  // the take's passers-by held the city's own people back (KeepTheSceneAlone)
 };
 TakeQuestionNow g_take_question;
+// Why the movement of the bodies was not taken, of the recordings of this run of the game: by Document::serial and the
+// recording's name. The Actor page says it under the take.
+std::map<std::pair<uint64_t, std::string>, std::string> g_not_taken;
 // The person in an actor's place for its take (StepIntoTheActor): the actor's ped waits, hidden, where
 // the person's character stood, and both go back when the take ends (StepOutOfTheActor).
 struct StandIn {
@@ -4282,6 +4285,10 @@ class GtaHost : public ui::Host {
     const auto lease = g_leases.find(actor_item);
     now.problem = lease == g_leases.end() ? std::string() : lease->second.real.why;
     return now;
+  }
+  std::string WhyNotTaken(const std::string& take) const override {
+    const auto why = g_not_taken.find({g_doc->serial(), take});
+    return why == g_not_taken.end() ? std::string() : why->second;
   }
   bool CanBlowUp() const override { return script_tick::Get().hooked; }
   // Not here: the editor is drawn inside the present call, and taking it down from there would
@@ -15861,6 +15868,9 @@ int AddTake(const record::Played& recorded, std::string* error) {
   // Said once the take is in the film.
   const auto say_left_out = [&left_out, &recorded] {
     SayHowItMoved(recorded.movement);
+    const std::pair<uint64_t, std::string> it{g_take_question.doc, g_take_question.name};
+    if (recorded.movement.file) g_not_taken.erase(it);
+    else g_not_taken[it] = recorded.movement.why;
     if (left_out.empty()) return;
     char text[160];
     std::snprintf(text, sizeof(text), "The recording is without a vehicle you were in: the director does not have it (model 0x%llX).",

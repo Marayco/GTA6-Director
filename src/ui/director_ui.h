@@ -613,6 +613,8 @@ class Host {
   virtual std::string SeatProblem(int actor_item) const { return {}; }
   // The recorded movement of a take of an actor's (core/body_use.h), by its file.
   virtual TakeMovement MovementOf(int actor_item, const std::string& file) const { return {}; }
+  // Why a take, by its name, has none; empty when that is not known (any more).
+  virtual std::string WhyNotTaken(const std::string& take) const { return {}; }
   // An actor on one of the film's vehicles (core/car_perch.h, Item::perch): whether the game can put one there, and
   // the spots the vehicle `item` has (its hood, its roof...), where they are in the level now. Empty until the host
   // has looked at the vehicle's shape.
