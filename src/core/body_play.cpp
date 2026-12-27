@@ -54,10 +54,10 @@ double Wrapped(double angle) {
 // A heading as BodyWriter::Add is given it: a turn about the axis that points up.
 double HeadingOf(const BodyBone& body) { return 2.0 * std::atan2(static_cast<double>(body.turn[1]), static_cast<double>(body.turn[3])); }
 
-// The first pose from a second on that has the body's place, and its second; below 0: none for kBodyHolds. The last pose in a
-// seat has none, and a take may begin with it.
-double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyPose* pose) {
-  const auto placed = [&](double at) { return reader->At(track, at, pose) && pose->body.place_is == BodyIs::Value && pose->body.turn_is == BodyIs::Value; };
+// The first moment from a second on that has the body's place, and its second; below 0: none for kBodyHolds. The last pose in
+// a seat has none, and a take may begin with it.
+double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyBone* body) {
+  const auto placed = [&](double at) { return reader->BodyAt(track, at, body) && body->place_is == BodyIs::Value && body->turn_is == BodyIs::Value; };
   if (placed(from)) return from;
   for (const BodyBlock& block : track.blocks) {
     if (block.times.back() / kBodyTicks <= from) continue;
@@ -74,9 +74,9 @@ double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyP
 // The track's times from a second on up to another.
 template <typename Each>
 void EachTime(const BodyTrack& track, double from, double until, const Each& each) {
-  for (const BodyBlock& block : track.blocks) {
-    if (block.times.empty() || block.times.back() / kBodyTicks < from) continue;
-    for (const uint32_t time : block.times) {
+  const auto first = std::partition_point(track.blocks.begin(), track.blocks.end(), [&](const BodyBlock& block) { return block.times.back() / kBodyTicks < from; });
+  for (auto block = first; block != track.blocks.end(); ++block) {
+    for (const uint32_t time : block->times) {
       const double at = time / kBodyTicks;
       if (at > until) return;
       if (at >= from) each(at);
@@ -236,7 +236,7 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
                WalkPoint* place, float* heading) {
   if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
   // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
-  BodyPose first;
+  BodyBone first;
   const BodyUse& use = walk.body;
   const double starts = use.meets >= 0 ? use.meets : use.from;
   double begins = span.at;
@@ -245,12 +245,12 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
   const double meet = FirstPlace(track, reader, std::max(begins, track.first()), &first);
   if (meet < 0) return false;
   const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
-  double turn = Wrapped(film.heading - HeadingOf(first.body));
+  double turn = Wrapped(film.heading - HeadingOf(first));
   // The track has the body's middle, a take where its feet are.
-  const double was[3] = {first.body.place[0], first.body.place[1] - static_cast<double>(track.feet_below), first.body.place[2]};
+  const double was[3] = {first.place[0], first.place[1] - static_cast<double>(track.feet_below), first.place[2]};
   double by[3], apart = 0;
   for (size_t i = 0; i < 3; ++i) {
-    by[i] = static_cast<double>(body.place[i]) - first.body.place[i];
+    by[i] = static_cast<double>(body.place[i]) - first.place[i];
     apart += (film.position[i] - was[i]) * (film.position[i] - was[i]);
   }
   // A take's keys follow the recording to a centimetre and half a degree. One that is played where it was recorded is put
