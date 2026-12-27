@@ -29,6 +29,9 @@ LockSeen Look(Lock lock = Lock::Natives);
 // After a native or routine that faulted: gives back what it took of the lock since `before`. Returns how often. Of
 // several the last in the order above goes first.
 uint32_t GiveBack(const LockSeen& before, Lock lock = Lock::Natives);
+// Calls `what` with the natives' lock taken, and gives it back. False when that faulted, which ends it where it was, or
+// when the game's routines are not known and it was not called. Nothing in it may need its destructor.
+bool Under(void (*what)(void*), void* with);
 
 // Whether IS_PED_ON_FOOT may be asked of the ped: it reads part 0x46 of one with a part 0x47 and does not look whether it
 // is there. This avoids the usual case only: the game can take a part away right after the look, and then GiveBack is what

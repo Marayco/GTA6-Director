@@ -64,6 +64,15 @@ bool Guarded(uintptr_t routine, uintptr_t lock) {
   }
 }
 
+bool CallGuarded(void (*what)(void*), void* with) {
+  __try {
+    what(with);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
 // The ped's parts, a bit for each; -1 the look faulted.
 constexpr int kThere = 1, kHas46 = 2, kHas47 = 4;
 int PartsGuarded(uintptr_t base, const natives::Entity& ped) {
@@ -98,6 +107,20 @@ int PartsOf(uintptr_t base, const natives::Entity& ped) {
 }  // namespace
 
 bool Known() { return Base() != 0; }
+
+bool Under(void (*what)(void*), void* with) {
+  const uintptr_t base = Base();
+  if (!base) return false;
+  const uintptr_t lock = base + static_cast<uint32_t>(Lock::Natives);
+  const LockSeen before = Read(lock);
+  if (!Guarded(base + kTake.rva, lock)) return false;
+  if (!CallGuarded(what, with)) {
+    GiveBack(before);
+    return false;
+  }
+  Guarded(base + kGive.rva, lock);
+  return true;
+}
 
 LockSeen Look(Lock lock) {
   const uintptr_t base = Base();
