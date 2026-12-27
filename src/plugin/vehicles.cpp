@@ -1224,7 +1224,12 @@ struct TyresInGame {
   }
   bool Read(uint8_t on, const TyresBurst& had, TyresBurst* out) { return damage::ReadTyres(entity, on, had, out); }
   void Burst(int wheel, bool to_the_rim) { damage::BurstTyre(entity, wheel, to_the_rim); }
-  void Mend(int wheel) { damage::MendTyre(entity, wheel); }
+  // The game mends none on a vehicle that is invincible.
+  void Mend(int wheel) {
+    Shield(false);
+    damage::MendTyre(entity, wheel);
+    if (!kept->tyres.open()) Shield(true);
+  }
 };
 
 // The tyres as they were before the film had them, and the shield back: a vehicle that goes back to the game or to the
