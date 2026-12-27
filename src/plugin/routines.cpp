@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -18,6 +19,7 @@ namespace {
 
 constexpr uint32_t kBuild = 1794606036u;   // Xbox Series 1.0.2.1
 constexpr uint64_t kLookAgainMs = 1000;
+constexpr double kQuietSeconds = 0.5;      // of the world's, without a call of a routine that is called in every frame
 constexpr int kMostPuts = 4;               // against somebody who takes it out again and again
 
 std::mutex g_mutex;
@@ -57,6 +59,46 @@ StartLook Look(const Routine& routine) {
 }
 
 std::string Quoted(const Routine& routine) { return std::string("the game's ") + routine.name + " routine"; }
+
+double WorldNow(const Site& site) { return site.world ? site.world() : static_cast<double>(GetTickCount64()) / 1000.0; }
+
+void NobodyOver(Site* site) {
+  site->over.clear();
+  site->passed_by = false;
+}
+
+// Somebody else's bytes, `look`, are over the plugin's hook: whether calls still come through them.
+bool ComesThrough(Site* site, const StartLook& look) {
+  const std::string name = Quoted(site->routine);
+  const uint64_t calls = site->calls.load(std::memory_order_acquire);
+  const double world = WorldNow(*site);
+  if (site->over.empty() || site->over != look.now) {
+    // First seen now: the calls until here came before it, or through it.
+    site->over = look.now;
+    site->over_calls = calls;
+    site->over_world = world;
+    // The very jump the plugin's went over leads past it: were it to lead into it, the two would call each other without end.
+    const Hook& hook = *site->hook.load();
+    const std::vector<uint8_t>& under = hook.inline_hook.Receipt().original_bytes;
+    site->passed_by = under.size() <= look.now.size() && std::equal(under.begin(), under.end(), look.now.begin()) &&
+                      (hook.goes_on == 0 || (!look.jumps.empty() && look.jumps.front().to == hook.goes_on));
+    log::Line("routines: %s was changed after the plugin's hook went in%s: %s", name.c_str(),
+              site->passed_by ? ", back to the jump that was there before it" : "", SayStart(look, PlaceOf).c_str());
+    return !site->passed_by;
+  }
+  if (calls != site->over_calls) {
+    site->over_calls = calls;
+    site->over_world = world;
+    if (std::exchange(site->passed_by, false)) log::Line("routines: calls of %s come to the plugin all the same", name.c_str());
+    return true;
+  }
+  // None since the last look. In a paused game that says nothing: the world has to have moved.
+  if (!site->passed_by && world - site->over_world >= kQuietSeconds) {
+    site->passed_by = true;
+    log::Line("routines: no call of %s has come to the plugin in %.1f s of the world", name.c_str(), world - site->over_world);
+  }
+  return !site->passed_by;
+}
 
 }  // namespace
 
@@ -122,12 +164,17 @@ bool PutIn(Site* site, std::string* why) {
     return false;
   };
   if (in) {
-    if (site->hook.load()->inline_hook.VerifyIntegrity()) return true;
-    if (const StartLook now_there = Look(site->routine); now_there.is != StartIs::Own) {
-      // Hooked after the plugin: that one goes on into the plugin's.
-      if (!std::exchange(site->said_changed, true)) log::Line("routines: %s was changed after the plugin's hook went in: %s", name.c_str(), SayStart(now_there, PlaceOf).c_str());
+    if (site->hook.load()->inline_hook.VerifyIntegrity()) {
+      NobodyOver(site);
+      site->why.clear();
       return true;
     }
+    if (const StartLook now_there = Look(site->routine); now_there.is != StartIs::Own) {
+      if (!ComesThrough(site, now_there)) return refuse("another mod has taken the plugin's hook out of " + name, false);
+      site->why.clear();
+      return true;
+    }
+    NobodyOver(site);
     if (site->puts >= kMostPuts) {
       log::Line("routines: the plugin's hook on %s was taken out %d times: it stays out", name.c_str(), site->puts);
       return refuse("something else keeps taking the plugin's hook out of " + name, true);
@@ -156,7 +203,7 @@ bool PutIn(Site* site, std::string* why) {
   }
   ++site->puts;
   site->why.clear();
-  site->said_changed = false;
+  NobodyOver(site);
   return true;
 }
 

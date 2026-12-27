@@ -17,6 +17,7 @@
 #include "plugin/body_capture.h"
 #include "plugin/body_player.h"
 #include "plugin/bones.h"
+#include "plugin/game_clock.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/routines.h"
@@ -71,7 +72,7 @@ std::vector<float> g_watch_seen;
 std::ofstream g_record;                 // the script thread's
 
 uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c);
-routines::Site g_site(kPose, reinterpret_cast<void*>(&OnPose));
+routines::Site g_site(kPose, reinterpret_cast<void*>(&OnPose), &game_clock::WorldSeconds);
 uintptr_t g_rebuild = 0;                // set before the hook goes in
 std::atomic<bool> g_faulted{false};
 

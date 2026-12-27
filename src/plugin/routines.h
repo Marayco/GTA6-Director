@@ -9,6 +9,9 @@
 //  - It hooks after the plugin: its hook goes on into the plugin's. While it is there the plugin's stays in, and with it
 //    the plugin (TakeOut). With a jump of more than five or six bytes it writes over the place where the plugin's original
 //    goes on in the routine: nothing here can keep it from that.
+//  - Or its jump, back over the plugin's, leads past it: it was made before the plugin's. The bytes do not tell the two
+//    apart, the calls that come do (PutIn). The plugin does not go on top once more: were its own hook under there after
+//    all, it would call itself without end.
 //  - It takes its hook out from under the plugin's: one that looks first leaves it there; one that just writes the
 //    routine's own bytes back takes the plugin's jump out with them. PutIn sees that and hooks the routine anew. The hook
 //    from before is kept in memory: a thread may still be on its way through it.
@@ -16,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <kinhook/hooks/hook_engine.hpp>
 
@@ -44,25 +48,32 @@ struct Hook {
 
 // A routine the plugin hooks. `detour` has its own type and makes a Passing first.
 struct Site {
-  Site(const Routine& of, void* with) : routine(of), detour(with) {}
+  // `moved`: the seconds the world has moved so far. Null: the clock on the wall.
+  Site(const Routine& of, void* with, double (*moved)() = nullptr) : routine(of), detour(with), world(moved) {}
   Site(const Site&) = delete;
   Site& operator=(const Site&) = delete;
 
   const Routine& routine;
   void* const detour;
+  double (*const world)();
   std::atomic<Hook*> hook{nullptr};   // never freed
   std::atomic<uintptr_t> target{0};
   std::atomic<bool> gone{true};
   std::atomic<int> inside{0};
+  std::atomic<uint64_t> calls{0};     // that came to the detour
   // The script thread's.
   uint64_t looked = 0;         // GetTickCount64
   int puts = 0;                // how often it went in
-  bool said_changed = false;
-  std::string why;             // why it is not in
+  std::vector<uint8_t> over;   // what the routine begins with while somebody else's bytes are over the plugin's; else empty
+  uint64_t over_calls = 0;     // calls, and the world's seconds, when the last call was seen to come through those
+  double over_world = 0;
+  bool passed_by = false;      // no call comes through them
+  std::string why;             // why it is not in, or in vain
   bool for_good = false;       // and is not tried again
 };
 
-// On the script thread. The hook goes in when it is not in yet, or no longer. False with the reason.
+// On the script thread. The hook goes in when it is not in yet, or no longer. False with the reason, also when it is in and
+// no call comes to it: to be asked again now and then.
 bool PutIn(Site* site, std::string* why);
 bool In(const Site& site);
 // False when it had to stay, and with it the plugin.
@@ -77,6 +88,7 @@ class Passing {
  public:
   explicit Passing(Site* site) : site_(site) {
     site->inside.fetch_add(1, std::memory_order_acq_rel);
+    site->calls.fetch_add(1, std::memory_order_relaxed);
     Hook* hook = site->hook.load(std::memory_order_acquire);
     // The original first: where there is one the hook is in, and its rundown counts.
     original_ = hook ? hook->inline_hook.Original<Fn>() : nullptr;

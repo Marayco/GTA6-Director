@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "plugin/body_player.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/routines.h"
 #include "plugin/switched_off.h"
@@ -22,7 +23,7 @@ constexpr uint32_t kMostFrameBytes = 1u << 20;
 using JobFn = uintptr_t (*)(uintptr_t job);
 
 uintptr_t OnJob(uintptr_t job);
-routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob));
+routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob), &game_clock::WorldSeconds);
 std::atomic<bool> g_faulted{false}, g_allowed{true};
 std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0};
 
