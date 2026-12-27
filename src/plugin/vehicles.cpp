@@ -967,7 +967,7 @@ void Performance(Kept& k, float seconds) {
   if ((slowing || spinning) && now - k.last_flash >= tune.interval * .001 && Exhaust(car, tune)) {
     k.last_flash = now;
     const float pop_strength = std::clamp((tune.flames == 2 ? 1.0f : 0.65f) * (tune.size * 0.006f + 0.4f), 0.3f, 1.5f);
-    fly::PulseExhaust(k.vehicle.position, pop_strength, now);
+    if (playing) fly::PulseExhaust(k.vehicle.position, pop_strength);   // driven by the person, no film's camera sees it
   }
   k.last_sample = now;
   k.last_speed = speed;

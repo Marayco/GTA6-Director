@@ -1027,12 +1027,12 @@ void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, boo
   g_phone = {pace, seed, film_seconds, stride, phone, std::clamp(rattle, 0.0f, 1.0f)};
 }
 
-void PulseExhaust(const float position[3], float strength, double scene_seconds) {
+void PulseExhaust(const float position[3], float strength) {
   ExhaustPulse& p = g_pulses[g_pulse_next];
   g_pulse_next = (g_pulse_next + 1) % kMaxPulses;
   for (int i = 0; i < 3; ++i) p.position[i] = position[i];
   p.strength = std::clamp(strength, 0.0f, 1.5f);
-  p.time = scene_seconds;
+  p.time = g_phone.time;
   p.seed = ++g_pulse_seq;
 }
 
