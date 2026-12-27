@@ -8017,8 +8017,10 @@ void KeepStanding() {
       // Around the height they were put at: on the way of a drawn walk that is the ground's already (KeepCast).
       float mark[3] = {want.place[0], want.place[1], want.place[2]};
       if (actor.mark[0] == mark[0] && actor.mark[2] == mark[2]) mark[1] = actor.mark[1];
-      if (fell) OntoTheGroundOverThem(lease.fell.under, actor.ped, mark);
-      else if (lease.low) LiesLow(*item, want.place, actor.ped, &mark[1]);
+      if (fell) {
+        mark[1] = want.place[1];   // their feet as the take has them, not the ground they were put on
+        OntoTheGroundOverThem(lease.fell.under, actor.ped, mark);
+      } else if (lease.low) LiesLow(*item, want.place, actor.ped, &mark[1]);
       float ground = mark[1];
       lease.stand_on_ground = GroundUnder(mark, actor.ped, &ground);
       lease.stand_height = ground + actor.feet_below;
