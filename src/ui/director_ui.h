@@ -569,7 +569,8 @@ struct StoreNow {
 class Host {
  public:
   virtual ~Host() = default;
-  virtual std::string Version() const { return {}; }   // the editor's own, for the Help menu
+  virtual std::string Version() const { return {}; }   // the editor's own, for the Help menu and the bar at the bottom
+  virtual std::string RunsIn() const { return {}; }    // the program that runs the game, with its version where it is known
   virtual bool Has(Knob knob) const = 0;             // it can be reached: the editor shows it
   virtual float Get(Knob knob) const = 0;
   virtual void Set(Knob knob, float value) = 0;

@@ -3859,7 +3859,25 @@ void DirectorUi::DrawStatus() {
   } else {
     hint = std::string(PadFlies() ? "K, or A on the controller," : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
-  DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), right - px(24) - bar.x, color::kTextDim, hint);
+  // Middle: what is running, this and the program with the game. Left out where the window is too narrow for all three.
+  float hint_ends = right - px(12);
+  if (const std::string version = host_->Version(); !version.empty()) {
+    const std::string own = "Director " + version;
+    const std::string runs_in = host_->RunsIn();
+    const float own_wide = TextWidth(fonts_.caption, own);
+    const float all = own_wide + (runs_in.empty() ? 0.0f : px(21) + TextWidth(fonts_.caption, runs_in));
+    float x = std::round(bar.x + (bar.w - all) * 0.5f);
+    if (x - bar.x > px(420) && x + all + px(24) < right) {
+      hint_ends = x - px(24);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, y), color::kTextFaint, own.c_str());
+      if (!runs_in.empty()) {
+        x += own_wide + px(10);
+        EtchV(list, x, bar.y + px(6), bar.bottom() - px(5));
+        list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x + px(11), y), color::kTextFaint, runs_in.c_str());
+      }
+    }
+  }
+  DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), hint_ends - px(12) - bar.x, color::kTextDim, hint);
 }
 
 // --- toasts ----------------------------------------------------------------------------------

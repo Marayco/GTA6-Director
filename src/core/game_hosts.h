@@ -31,6 +31,9 @@ inline constexpr GameHost kGameHosts[] = {
 // Empty for any other program.
 std::string HostName(const std::string& exe);
 
+// The newest version a host's change log names: the first heading that begins with one ("## 0.8.1 - ..."). Empty for none.
+std::string NewestInChangelog(const std::string& text);
+
 // One of them as it is seen from outside.
 struct HostSeen {
   uint32_t pid = 0;

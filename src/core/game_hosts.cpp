@@ -43,6 +43,28 @@ std::string HostName(const std::string& exe) {
   return std::string();
 }
 
+std::string NewestInChangelog(const std::string& text) {
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  for (size_t begin = 0; begin < text.size();) {
+    const size_t end = std::min(text.find('\n', begin), text.size());
+    const std::string line = text.substr(begin, end - begin);
+    begin = end + 1;
+    size_t at = 0;
+    while (at < line.size() && line[at] == '#') ++at;
+    if (at == 0) continue;
+    while (at < line.size() && (line[at] == ' ' || line[at] == '[')) ++at;
+    for (const char* word : {"Version ", "version "}) {
+      if (line.compare(at, 8, word) == 0) at += 8;
+    }
+    if (at < line.size() && (line[at] == 'v' || line[at] == 'V')) ++at;
+    size_t last = at;
+    while (last < line.size() && (digit(line[last]) || (line[last] == '.' && last > at && last + 1 < line.size() && digit(line[last + 1])))) ++last;
+    const std::string found = line.substr(at, last - at);
+    if (found.find('.') != std::string::npos && found.size() <= 16) return found;
+  }
+  return std::string();
+}
+
 HostChoice ChooseHost(const std::vector<HostSeen>& seen) {
   const auto those = [&](auto&& which) {
     std::vector<HostSeen> out;

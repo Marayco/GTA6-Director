@@ -3630,10 +3630,12 @@ bool SampleCameraLocked(const Shot& shot, const Item* camera, double time, int f
 }
 
 void StreamAroundLocked(const float point[3]);
+const std::string& OwnHost();
 
 class GtaHost : public ui::Host {
  public:
   std::string Version() const override { return kPluginVersion; }
+  std::string RunsIn() const override { return OwnHost(); }
   bool Has(Knob knob) const override {
     switch (knob) {
       case Knob::CameraFov: {
@@ -12682,6 +12684,22 @@ std::string OwnHostName() {
   const DWORD n = GetModuleFileNameA(nullptr, path, static_cast<DWORD>(std::size(path)));
   const std::string full(path, n < std::size(path) ? n : 0);
   return HostName(full.substr(full.find_last_of("\\/") + 1));
+}
+
+// The same with its version, as its own change log beside it has it: such a program's file often says none. Read once.
+const std::string& OwnHost() {
+  static const std::string host = [] {
+    std::string name = OwnHostName();
+    wchar_t path[MAX_PATH * 2] = L"";
+    const DWORD n = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (name.empty() || n == 0 || n >= std::size(path)) return name;
+    std::string text, error;
+    const std::filesystem::path log = std::filesystem::path(path).parent_path() / L"CHANGELOG.md";
+    if (!ui::ReadText(log.u8string(), &text, &error)) return name;
+    const std::string version = NewestInChangelog(text);
+    return version.empty() ? name : name + " " + version;
+  }();
+  return host;
 }
 
 struct EditorFrameArgs {

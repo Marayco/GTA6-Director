@@ -521,6 +521,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 // sees from one fixed view.
 class LabHost : public ui::Host {
  public:
+  std::string Version() const override { return "0.2.3"; }
+  std::string RunsIn() const override { return "Vodka 0.8.1"; }
   LabHost() {
     const float defaults[] = {55.0f, 0.0f, 6.0f,                      // fov, roll, fly speed
                               0.0f, 0.0f, 0.0f,                       // contrast, saturation, temperature

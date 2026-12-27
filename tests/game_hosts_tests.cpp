@@ -125,6 +125,18 @@ void TheWordsNameWhatWasFound() {
   CHECK(look.image && WhyNotAttach(look).empty());
 }
 
+// The newest version of a change log is its first heading with one, however that is written.
+void TheChangelogNamesTheVersion() {
+  CHECK(NewestInChangelog("# Changelog\n\n## 0.8.1 - A crash fix\n\n**Upgrade from v0.8.0.**\n\n## 0.8.0 - Gains\n") == "0.8.1");
+  CHECK(NewestInChangelog("# Changelog\r\n## [v1.2.3] 2026-12-26\r\n") == "1.2.3");
+  CHECK(NewestInChangelog("### Version 0.9") == "0.9");
+  CHECK(NewestInChangelog("## 0.7.1.\n") == "0.7.1");
+  // Not a year, a step or a number in the text.
+  CHECK(NewestInChangelog("## 2026\nNeeds 1.0.2.1\n## 3 fixes\n").empty());
+  CHECK(NewestInChangelog("").empty());
+  CHECK(NewestInChangelog("##").empty());
+}
+
 }  // namespace
 }  // namespace gta6d
 
@@ -138,5 +150,6 @@ int main() {
   gta6d::OneThatWindowsClosesIsNamed();
   gta6d::AGameMadeIntoAProgramIsToldApart();
   gta6d::TheWordsNameWhatWasFound();
+  gta6d::TheChangelogNamesTheVersion();
   return test::Finish("game_hosts_tests");
 }
