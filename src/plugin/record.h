@@ -39,7 +39,7 @@ struct CarSample {
   int seat = -1;    // the character's (core/ride.h: 0 the driver's); -1 on the way in or out, or not known
 };
 
-// One of the others around the person (core/recorded_scene.h): a vehicle someone drove or got into, or a person,
+// One of the others around the person (core/recorded_scene.h): a vehicle someone drove, got into or got out of, or a person,
 // found in the game's own lists of what is around the person's character (game::Nearby) and on the seats of the
 // vehicles followed, and read by its handle with each tick for as long as the game has it.
 struct OtherSample {

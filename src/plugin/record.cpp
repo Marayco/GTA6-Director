@@ -155,7 +155,7 @@ struct Followed {
   bool has_gun = false;  // a person's Other::gun has a tick: the last of them
   GunTick gun;
   OtherSample last{};    // the last of its samples; at 0 seconds when it has none
-  bool taken = false;    // a vehicle somebody who goes with the person, or whom they fought, is in: followed as they are
+  bool taken = false;    // a vehicle the person was in, or somebody who goes with them or whom they fought is: followed as they are
   int missed = 0;        // Other::missed
   float away = 0;        // from the person's character, or from the picture while that is elsewhere
   bool pictured = false; // around the picture: their place goes to nobody who is not
@@ -406,8 +406,9 @@ std::vector<std::pair<natives::Entity, bool>> InThePicture(const game::Entity& p
 // around the character, and around some of those followed, and its stores of who is around the picture, are read for new
 // ones: a vehicle with someone at its wheel (a parked one stays as the world has it), a person on foot; and the seats of
 // the vehicles followed and of the person's own for who is in them. The game's other lead, and who was played before, are
-// followed wherever they are, and so is a vehicle one of those followed gets into. Never the person's own character or
-// vehicle, nor one of the director's. Then each one followed that the game still has is read.
+// followed wherever they are, and so is a vehicle one of those followed gets into, and one the person got out of, which may
+// be rolling yet. Never the person's own character or vehicle, nor one of the director's. Then each one followed that the
+// game still has is read.
 // `people`: they are added to it, as the movement's capture wants them. `doors`: the vehicles, for their doors.
 // `picture`: where the game's camera is; null when it was not read.
 void FollowOthers(const game::Entity& player, const game::Entity& own_car, const float* picture, double now, std::vector<body_capture::Seen>* people,
@@ -468,7 +469,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   }
   size_t cars = 0, people_on_foot = 0, riders = 0;
   for (Followed& one : followed) {
-    one.taken = one.vehicle && std::any_of(followed.begin(), followed.end(), [&](const Followed& by) { return (by.with || by.fought) && by.car == one.entity; });
+    one.taken = one.vehicle && (Has(g_sat_in, one.entity) || std::any_of(followed.begin(), followed.end(), [&](const Followed& by) {
+                                  return (by.with || by.fought) && by.car == one.entity;
+                                }));
     if (one.last.seconds > 0) {
       one.away = away(one.last.place);
       one.pictured = around_picture(one.last.place);
@@ -581,6 +584,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   // Who was played until now goes on by themselves.
   for (const Character& one : characters) {
     if (!(one.ped == player)) follow(one.ped, false, true, false);
+  }
+  // And so does a vehicle the person is out of: they may have jumped out of it, or been thrown off.
+  for (const natives::Entity& one : g_sat_in) {
+    if (!(one == own_car)) follow(one, true, false, false);
   }
   if (samples < kMostSamples) {   // however many others there are
     for (const natives::Entity& one : g_fought) follow(one, false, false, false);

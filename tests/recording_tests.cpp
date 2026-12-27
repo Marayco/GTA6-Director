@@ -393,6 +393,38 @@ void TestADrivesWalksKeepTheirJumps() {
   }
 }
 
+// The person jumps out at 10 m/s, and the vehicle's samples go on: it rolls out in the film, without them and with no
+// wheels of its own any more. Fails when it stands from where they left it, or keeps them on their seat.
+void TestAVehicleRollsOnWithoutItsDriver() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(8.0);
+  recording.seconds = 8;
+  for (BodySample& sample : recording.car) {
+    const double t = sample.seconds - 500;
+    if (t <= 4) {
+      recording.seats.push_back({sample.seconds, -1, 0});
+      sample.wheels.valid = true;
+      continue;
+    }
+    const double rolled = std::min(t - 4, 2.0);   // to a stand within two seconds
+    sample.place[2] = 170 - static_cast<float>(10 * rolled - 2.5 * rolled * rolled);
+    recording.body.push_back(At(sample.seconds, 100, 5, 170));
+  }
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  driver.name = "You";
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  const int fps = doc.film().fps;
+  const auto track = TrackOf(BakeDrives(doc.shot().items, fps, DriveWorld()), made.item);
+  CHECK(track != nullptr);
+  if (!track) return;
+  const auto at = [&](double seconds) { return TrackAt(*track, seconds * fps).position[2]; };
+  CHECK(std::fabs(at(4) - 170) < 0.2f && std::fabs(at(5) - 162.5f) < 0.2f && std::fabs(at(6) - 160) < 0.2f && std::fabs(at(7.5) - 160) < 0.1f);
+  CHECK(WheelAt(track->wheels, 3.5f).valid && !WheelAt(track->wheels, 5.0f).valid);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && std::abs(you->rides_until - 4 * fps) <= 2);
+}
+
 // Regression: minutes of recording were thrown away whole, because the vehicle the person sat in longest was one
 // the director has no entry for. It is left out, and the others stay.
 void TestAVehicleTheDirectorHasNotIsLeftOut() {
@@ -1066,6 +1098,7 @@ int main() {
   TestAJumpIsPlayedWhenTheFilmGoesOverIt();
   TestARecordedWalkKeepsItsJumps();
   TestADrivesWalksKeepTheirJumps();
+  TestAVehicleRollsOnWithoutItsDriver();
   TestARecordingHasItsPlayerView();
   TestTheGunOfARecording();
   TestAThrowIsOfWhatTheHandLetGoOf();

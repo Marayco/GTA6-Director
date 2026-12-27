@@ -16500,8 +16500,8 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
                         });
     const natives::Entity car = numbers->At(track.key);
     const RecordedVehicle vehicle = RecordedVehicleOf(played, car, numbers);
-    // One the game has taken away meanwhile is made again as the others are. One somebody played was in is not looked at any
-    // more once it is empty, as the first one's are not: it is there still, and KeepVehicles notices when it is not.
+    // One the game has taken away meanwhile is made again as the others are. One somebody played was in is taken for being
+    // there still, as the first one's are: KeepVehicles notices when it is not.
     const bool sat_in = std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == car; });
     if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) KeepRecordedVehicle(played, car, vehicle.model, item, vehicle.lift);
   }
