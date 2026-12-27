@@ -16410,6 +16410,9 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   if (!vehicle) return;
   const bool wrecked = std::find(played.wrecked.begin(), played.wrecked.end(), car) != played.wrecked.end();
   const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift, wrecked);
+  // One the film had already may have been hidden or out of the scene: as `parked` has it now, KeepVehicles goes on from there.
+  vehicles::SetGhost(id, false);
+  vehicles::SetVisible(id, true);
   Parked parked;
   parked.vehicle = id;
   parked.kit = vehicle->kit;
@@ -16727,9 +16730,10 @@ int AddTake(const record::Played& recorded, std::string* error) {
     Say(text, 2);
   };
   // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
-  // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving.
+  // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving. One that was out of the
+  // scene is met by things since it was let go (vehicles::Release), until KeepVehicles puts it out again.
   for (auto& [item_id, parked] : g_parked) {
-    if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = true;
+    if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = parked.present = true;
   }
   const StandIn in = std::exchange(g_stand_in, StandIn{});
   Numbered numbers(played);

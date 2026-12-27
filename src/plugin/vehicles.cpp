@@ -1844,9 +1844,13 @@ bool Release(uint64_t id) {
     kept.put_at = -1;
     kept.drop_at = -1;
     const natives::Entity entity = kept.vehicle.entity;
-    const bool ghost = kept.ghost;
-    script_tick::Post([entity, ghost] {
-      if (ghost) game::Collides(entity, true);   // let go without, it would fall through the ground with the person
+    const bool ghost = kept.ghost, shown = kept.vehicle.visible;
+    kept.ghost = false;   // as it is from now on: whoever has it out of the scene says so again
+    script_tick::Post([entity, ghost, shown] {
+      if (ghost) {
+        game::Collides(entity, true);   // let go without, it would fall through the ground with the person
+        game::Show(entity, shown);
+      }
       game::Freeze(entity, false);
       Call(kSetVehicleHandbrake, Args().E(entity).B(false));
       // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
