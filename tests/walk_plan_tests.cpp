@@ -1057,6 +1057,64 @@ void ATakeGoesAsFastAsThePersonWent() {
   CHECK_NEAR(TakeSpeed({Key(0, 0, 0, 0, 0)}, 0.0), 0.0, 1e-9);
 }
 
+// A moment of a long take is found as it is by going through its keys one after another, to the last bit: before it, on a
+// key, between two, two keys at one time, after it, and with one, two or three keys.
+void AMomentOfALongTakeIsFound() {
+  const auto ground = [](const BodyKey& a, const BodyKey& b) {
+    return std::hypot(static_cast<double>(b.place[0]) - a.place[0], static_cast<double>(b.place[2]) - a.place[2]);
+  };
+  const auto metres = [&](const std::vector<BodyKey>& take, double seconds) {
+    if (take.size() < 2) return 0.0;
+    size_t k = 0;
+    while (k + 2 < take.size() && take[k + 1].seconds <= seconds) ++k;
+    const double span = static_cast<double>(take[k + 1].seconds) - take[k].seconds;
+    const double f = span > 0 ? std::clamp((seconds - take[k].seconds) / span, 0.0, 1.0) : 1.0;
+    double way = 0;
+    for (size_t i = 0; i < k; ++i) way += ground(take[i], take[i + 1]);
+    return way + ground(take[k], take[k + 1]) * f;
+  };
+  for (const int count : {0, 1, 2, 3, 4, 500}) {
+    std::vector<BodyKey> take;
+    float at = 0;
+    for (int i = 0; i < count; ++i) {
+      take.push_back(Key(at, 40 * std::sin(0.13f * i), 0.02f * i, 25 * std::cos(0.31f * i), 0.1f * i));
+      if (i % 7 != 3) at += 0.05f + 0.01f * (i % 5);
+    }
+    const double end = TakeSeconds(take);
+    std::vector<double> moments;
+    for (double t = -0.5; t < end + 0.7; t += 0.0173) moments.push_back(t);
+    for (const BodyKey& key : take) moments.push_back(key.seconds);
+    for (const double t : moments) {
+      CHECK_EQ(TakeMetres(take, t), metres(take, t));
+      double speed = 0;
+      if (take.size() >= 2 && end > 0 && t >= 0 && t <= end) {
+        const double from = std::max(0.0, t - 0.25), to = std::min(end, t + 0.25);
+        speed = (metres(take, to) - metres(take, from)) / (to - from);
+      }
+      CHECK_EQ(TakeSpeed(take, t), speed);
+    }
+  }
+}
+
+// Of two takes in a row the game is asked for each once, from where the first left them, and for nothing in between.
+void TakesInARowAreAskedForOnce() {
+  const GaitTable table = Table();
+  const Shot shot = ShotWith({MakeTake(10, {Key(0, 0, 0, 0, 0), Key(1.0f, 0, 0, -2, 0), Key(2.0f, 0, 0, -4, 0)}),
+                              MakeTake(200, {Key(0, 5, 0, 5, 0), Key(1.0f, 5, 0, 3, 0), Key(2.0f, 5, 0, 1, 0)})});
+  WalkFollower follower;
+  for (int frame = 0; frame < 400; ++frame) {
+    const std::vector<WalkOrder> orders = follower.Tick(shot, frame, 60, true, Soldier, table);
+    int go = 0;
+    for (const WalkOrder& order : orders) go += order.what == WalkOrder::What::Go ? 1 : 0;
+    CHECK_EQ(go, frame == 10 || frame == 200 ? 1 : 0);
+    if (frame != 200 || orders.empty()) continue;
+    CHECK_EQ(orders.back().walk, 1);
+    CHECK_NEAR(orders.back().from[2], -4.0, 1e-5);
+    CHECK(!orders.back().points.empty());
+    if (!orders.back().points.empty()) CHECK_NEAR(orders.back().points.back()[2], -8.0, 1e-4);
+  }
+}
+
 // Where a take next stands: the place the person stood at for a moment, in metres along the way; the
 // stand it is in counts, one that is over does not, a slow step is no stand, and after the last the take's
 // end is the place.
@@ -1441,6 +1499,8 @@ int main() {
   ATakeIsWalkedByTheGameToo();
   ATakesPathIsItsPlaces();
   ATakeGoesAsFastAsThePersonWent();
+  AMomentOfALongTakeIsFound();
+  TakesInARowAreAskedForOnce();
   ATakesPausesAreKnownAhead();
   ATakesLegsWalkAndRunAsHeDid();
   AStraightWalkKeepsItsCorners();
