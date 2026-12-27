@@ -289,7 +289,7 @@ bool Check(std::string* why) {
     g_base = image.base;
     if (!g_base) {
       g_why = "the game's image was not found";
-    } else if (image.timestamp != kBuild || image.size != kImageSize) {
+    } else if (image.timestamp != kBuild || image.build_size != kImageSize) {
       g_why = "dressing piece by piece needs the game's build 1.0.2.1";
     } else {
       // Each one checked and said, not only the first that differs.

@@ -17,9 +17,12 @@ namespace gta6d::game_image {
 struct Image {
   uintptr_t base = 0;
   uint32_t size = 0;          // SizeOfImage
+  uint32_t build_size = 0;    // original SizeOfImage before any native wrapper sections
   uint32_t timestamp = 0;     // the PE header's: 1794606036 is Xbox Series 1.0.2.1
   uintptr_t text_begin = 0;   // the .text section, as addresses
   uintptr_t text_end = 0;
+  uintptr_t nvi_begin = 0;    // scarlett-gut .nvi thunk section, when present (Larp More Better v0.9+)
+  uintptr_t nvi_end = 0;
   std::string name;           // the module's file name
 };
 
@@ -31,5 +34,10 @@ bool Find(Image* out);
 const Image& Get();
 // Whether `address` lies in it.
 bool Contains(uintptr_t address);
+
+// If `address` has a scarlett-gut `.nvi` detour (`E9 <rel32>` into `.nvi` -> `FF 25 <disp32>`
+// reading a non-null pointer slot inside the image) and the bytes right after the 5-byte jump
+// match `after_jump[0..after_size)`, returns that pointer slot; otherwise nullptr.
+void** NativeDetourSlot(uintptr_t address, const uint8_t* after_jump, size_t after_size);
 
 }  // namespace gta6d::game_image

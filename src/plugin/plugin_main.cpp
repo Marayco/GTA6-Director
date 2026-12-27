@@ -236,7 +236,7 @@ DWORD WINAPI Worker(LPVOID) {
   context.pid = GetCurrentProcessId();
   kinhook::target::QueryMainModule(&context.exe);
   if (game_image::Find(&context.game)) {
-    context.build = MatchBuild({context.game.timestamp, context.game.size});
+    context.build = MatchBuild({context.game.timestamp, context.game.build_size});
   }
 
   if (!context.build) {
