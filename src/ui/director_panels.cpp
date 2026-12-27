@@ -536,6 +536,13 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
         PickedAKey();
       }
     }
+    if (!hovered && !ImGui::IsRectVisible(at, ImVec2(at.x + width, at.y + height))) {
+      // Scrolled out of the panel: only its room.
+      ImGui::PopID();
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+      ImGui::Dummy(ImVec2(width, 0));
+      continue;
+    }
     const bool here = frame == doc_->playhead();
     const bool picked = Picked(key_picks_, camera.id, frame);
     const ImVec2 plate_min(at.x + px(6), at.y + px(1)), plate_max(at.x + width - px(6), at.y + height - px(1));
@@ -4005,10 +4012,12 @@ void DirectorUi::DrawTimeline() {
       const int key = item.keys[k];
       const bool here = key == doc_->playhead() && current;
       const bool picked = Picked(key_picks_, item.id, key);
+      const float x = frame_x(key);
+      if (x < lane_min.x - px(40) || x > lane_max.x + px(40)) continue;   // beside what the lane shows, a flash and all
       const bool over = key == under && lane_hovered && !sweeping;
       // A light's key that switches it off is dark.
       const bool off = light && k < item.switches.size() && item.switches[k] == 0;
-      pile.Put(ImVec2(frame_x(key), cy), px(5.5f),
+      pile.Put(ImVec2(x, cy), px(5.5f),
                picked ? color::Accent() : here ? color::kText : off ? Hex(0x4A4A4A) : Tape(item.tape),
                LookOfKey(lane, key, over, picked, picked && dragging && key_press_moved_));
     }

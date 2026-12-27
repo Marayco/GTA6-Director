@@ -127,7 +127,7 @@ void DirectorUi::OpenVehiclePicker() {
     Notify("The game's vehicles cannot be read yet. Try again in a moment.", 2);
     return;
   }
-  vehicle_kinds_ = std::move(kinds);
+  vehicle_shelf_.Set(std::move(kinds));
   if (catalog_open_) CloseCatalog();
   if (placing_) EndPlacing(false);
   if (placing_vehicle_) EndPlacingVehicle(false);
@@ -139,9 +139,9 @@ void DirectorUi::OpenVehiclePicker() {
   palette_open_ = false;
   menu_open_ = -1;
   // The tab shown last, unless it has nothing: then the first that has something.
-  if (ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_)).empty()) {
-    for (const VehicleGroup tab : VehicleTabs(vehicle_kinds_)) {
-      if (!ModelsOf(vehicle_kinds_, tab).empty()) {
+  if (vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_)).empty()) {
+    for (const VehicleGroup tab : vehicle_shelf_.tabs()) {
+      if (!vehicle_shelf_.Of(tab).empty()) {
         vehicle_tab_ = static_cast<int>(tab);
         vehicle_model_ = 0;
         vehicle_version_ = 0;
@@ -192,7 +192,7 @@ void DirectorUi::ChooseVehicle(int tab, int model, int version) {
 
 std::vector<VehicleModel> DirectorUi::PickerModels() const {
   if (vehicle_filter_[0] == 0) {
-    std::vector<VehicleModel> models = ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_));
+    std::vector<VehicleModel> models = vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_));
     if (!vehicle_category_.empty()) {
       models.erase(std::remove_if(models.begin(), models.end(), [&](const VehicleModel& m) { return CategoryOf(m) != vehicle_category_; }),
                    models.end());
@@ -205,9 +205,9 @@ std::vector<VehicleModel> DirectorUi::PickerModels() const {
   };
   const std::string wanted = lower(vehicle_filter_);
   std::vector<VehicleModel> found;
-  for (const VehicleGroup tab : VehicleTabs(vehicle_kinds_)) {
-    for (VehicleModel& model : ModelsOf(vehicle_kinds_, tab)) {
-      if (lower(model.title + " " + model.model).find(wanted) != std::string::npos) found.push_back(std::move(model));
+  for (const VehicleGroup tab : vehicle_shelf_.tabs()) {
+    for (const VehicleModel& model : vehicle_shelf_.Of(tab)) {
+      if (lower(model.title + " " + model.model).find(wanted) != std::string::npos) found.push_back(model);
     }
   }
   std::stable_sort(found.begin(), found.end(), [](const VehicleModel& a, const VehicleModel& b) { return a.title < b.title; });
@@ -224,10 +224,10 @@ void DirectorUi::DrawVehiclePicker() {
   const double now = ImGui::GetTime();
   if (now - vehicle_kinds_at_ > kKindsReadSeconds) {
     std::vector<VehicleKind> kinds = host_->VehicleKinds();
-    if (!kinds.empty()) vehicle_kinds_ = std::move(kinds);
+    if (!kinds.empty()) vehicle_shelf_.Set(std::move(kinds));
     vehicle_kinds_at_ = now;
   }
-  if (vehicle_kinds_.empty()) {
+  if (vehicle_shelf_.empty()) {
     CloseVehiclePicker();
     return;
   }
@@ -235,7 +235,7 @@ void DirectorUi::DrawVehiclePicker() {
   vehicle_picker_age_ += std::max(in_->dt, 1e-4f);
 
   // The tabs this game's kinds have (core/vehicle_kinds.h VehicleTabs), and where the one shown is among them.
-  const std::vector<VehicleGroup> tabs = VehicleTabs(vehicle_kinds_);
+  const std::vector<VehicleGroup>& tabs = vehicle_shelf_.tabs();
   const int tab_count = static_cast<int>(tabs.size());
   vehicle_tab_ = std::max(0, std::min(kVehicleGroups - 1, vehicle_tab_));
   int tab_at = 0;
@@ -258,7 +258,7 @@ void DirectorUi::DrawVehiclePicker() {
   std::vector<std::pair<std::string, int>> categories;
   int tab_models = 0;
   if (wide) {
-    for (const VehicleModel& m : ModelsOf(vehicle_kinds_, static_cast<VehicleGroup>(vehicle_tab_))) {
+    for (const VehicleModel& m : vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_))) {
       ++tab_models;
       const std::string category = CategoryOf(m);
       if (category.empty()) continue;
@@ -329,7 +329,7 @@ void DirectorUi::DrawVehiclePicker() {
   int most_models = 0;
   int most_lines = 1;
   for (const VehicleGroup tab : tabs) {
-    const std::vector<VehicleModel> of = ModelsOf(vehicle_kinds_, tab);
+    const std::vector<VehicleModel>& of = vehicle_shelf_.Of(tab);
     most_models = std::max(most_models, static_cast<int>(of.size()));
     for (const VehicleModel& m : of) most_lines = std::max(most_lines, chip_lines(m));
   }
@@ -362,7 +362,7 @@ void DirectorUi::DrawVehiclePicker() {
       DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + search_h * 0.5f), px(14), color::kTextDim);
       if (!searching) {
         size_t all = 0;
-        for (const VehicleGroup tab : tabs) all += ModelsOf(vehicle_kinds_, tab).size();
+        for (const VehicleGroup tab : tabs) all += vehicle_shelf_.Of(tab).size();
         const std::string hint = "Search " + std::to_string(all) + " vehicles by name";
         list->AddText(fonts_.body, fonts_.body->FontSize,
                       ImVec2(min.x + px(30), min.y + std::round((search_h - fonts_.body->FontSize) * 0.5f)), color::kTextFaint,
@@ -392,7 +392,7 @@ void DirectorUi::DrawVehiclePicker() {
       for (int i = 0; i < tab_count; ++i) {
         const float cell = cells[static_cast<size_t>(i)];
         const VehicleGroup group = tabs[static_cast<size_t>(i)];
-        const bool empty = ModelsOf(vehicle_kinds_, group).empty();
+        const bool empty = vehicle_shelf_.Of(group).empty();
         ImGui::SetCursorScreenPos(ImVec2(x, at.y));
         ImGui::PushID(i);
         if (ImGui::InvisibleButton("##vehicle-tab", ImVec2(std::max(1.0f, cell), tab_h)) && (i != tab_at || searching)) {
@@ -508,6 +508,7 @@ void DirectorUi::DrawVehiclePicker() {
         const bool hovered = ImGui::IsItemHovered();
         if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) twice = i;
         ImGui::PopID();
+        if (!ImGui::IsRectVisible(at, ImVec2(at.x + row_w, at.y + row_h))) continue;   // scrolled out of the list: only its room
         const bool current = i == vehicle_model_;
         RowPlate(rows, ImVec2(at.x, at.y + px(1)), ImVec2(at.x + row_w, at.y + row_h - px(1)), current, hovered);
         const Icon model_icon = m.versions.empty() ? Icon::Vehicle : VehicleIcon(m.versions.front().path);
@@ -992,14 +993,14 @@ void DirectorUi::DrawVehiclePage() {
   }
 
   // Its version: the other versions of its model, as chips; another one is made in its place.
-  if (vehicle_kinds_.empty() || ImGui::GetTime() - vehicle_kinds_at_ > kKindsReadSeconds) {
+  if (vehicle_shelf_.empty() || ImGui::GetTime() - vehicle_kinds_at_ > kKindsReadSeconds) {
     std::vector<VehicleKind> kinds = host_->VehicleKinds();
-    if (!kinds.empty()) vehicle_kinds_ = std::move(kinds);
+    if (!kinds.empty()) vehicle_shelf_.Set(std::move(kinds));
     vehicle_kinds_at_ = ImGui::GetTime();
   }
   VehicleKind own;
   if (ParseVehicleKind(item.kit, &own)) {
-    const std::vector<VehicleModel> models = ModelsOf(vehicle_kinds_, own.group);
+    const std::vector<VehicleModel>& models = vehicle_shelf_.Of(own.group);
     const VehicleModel* model = nullptr;
     for (const VehicleModel& m : models) {
       if (m.model == own.model) model = &m;

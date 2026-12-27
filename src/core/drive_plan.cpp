@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -268,6 +269,31 @@ uint64_t MixInt(uint64_t hash, int64_t value) { return Mix(hash, &value, sizeof(
 uint64_t MixText(uint64_t hash, const std::string& text) {
   hash = MixInt(hash, static_cast<int64_t>(text.size()));
   return Mix(hash, text.data(), text.size());
+}
+// The same for much at once, eight bytes a step. The upper half is folded back in after each: a change in the topmost bit
+// alone would stay there, and a second one take it back.
+uint64_t MixWords(uint64_t hash, const void* data, size_t size) {
+  const unsigned char* bytes = static_cast<const unsigned char*>(data);
+  const auto mix = [&hash](uint64_t word) {
+    hash = (hash ^ word) * 1099511628211ull;
+    hash ^= hash >> 32;
+  };
+  for (; size >= sizeof(uint64_t); size -= sizeof(uint64_t), bytes += sizeof(uint64_t)) {
+    uint64_t word;
+    std::memcpy(&word, bytes, sizeof(word));
+    mix(word);
+  }
+  if (size > 0) {
+    uint64_t word = 0;
+    std::memcpy(&word, bytes, size);
+    mix(word);
+  }
+  return hash;
+}
+// A recording's keys, every number of them.
+uint64_t MixTake(uint64_t hash, const std::vector<BodyKey>& take) {
+  static_assert(sizeof(BodyKey) == 7 * sizeof(float));   // nothing between its numbers
+  return MixWords(MixInt(hash, static_cast<int64_t>(take.size())), take.data(), take.size() * sizeof(BodyKey));
 }
 constexpr uint64_t kHashStart = 1469598103934665603ull;
 
@@ -766,6 +792,72 @@ std::vector<DriveBlock> DriveBlocks(const Item& item, int fps) {
     facing = block.to_heading;
   }
   return blocks;
+}
+
+std::vector<DriveBlock> DriveTimes(const Item& item, int fps) {
+  if (!std::all_of(item.drives.begin(), item.drives.end(), IsTakeDrive)) return DriveBlocks(item, fps);
+  // Only takes: each lasts as long as it was recorded, wherever it sets off.
+  std::vector<DriveBlock> blocks;
+  blocks.reserve(item.drives.size());
+  const int rate = std::max(1, fps);
+  for (const Drive& drive : item.drives) {
+    DriveBlock block;
+    block.start = drive.start;
+    block.seconds = TakeSeconds(drive.take);
+    block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
+    blocks.push_back(block);
+  }
+  return blocks;
+}
+
+namespace {
+
+// What a vehicle's blocks are worked out from. Of a take: how long it is, where it lies in memory, and its ends (it is only
+// ever replaced as a whole).
+uint64_t BlocksMadeOf(const Item& item, int fps) {
+  uint64_t h = MixText(MixInt(kHashStart, fps), item.kit);
+  h = MixFloat(h, VehicleSizeOf(item.kit).length);     // the city's sizes are read while the game runs
+  h = MixFloat(h, DriveTimingOf(item.kit).cruise);   // and with them what is a drone
+  for (const float v : item.position) h = MixFloat(h, v);
+  h = MixFloat(h, item.heading);
+  for (const Drive& drive : item.drives) {
+    h = MixInt(h, drive.start);
+    h = MixFloat(h, drive.curve);
+    h = MixFloat(h, drive.speed);
+    h = MixInt(h, (drive.rolling_start ? 1 : 0) | (drive.rolling_end ? 2 : 0));
+    h = MixInt(h, static_cast<int64_t>(drive.points.size()));
+    for (const WalkPoint& point : drive.points) {
+      for (const float v : point) h = MixFloat(h, v);
+    }
+    h = MixInt(h, static_cast<int64_t>(drive.take.size()));
+    if (drive.take.empty()) continue;
+    h = MixInt(h, static_cast<int64_t>(reinterpret_cast<uintptr_t>(drive.take.data())));
+    for (const BodyKey* key : {&drive.take.front(), &drive.take.back()}) {
+      h = MixFloat(h, key->seconds);
+      for (const float v : key->place) h = MixFloat(h, v);
+      h = MixFloat(h, key->heading);
+    }
+  }
+  return h;
+}
+
+}  // namespace
+
+std::vector<DriveBlock> KeptDriveBlocks::Of(const Document& doc, const Item& item, int fps) {
+  if (doc.serial() != serial_ || doc.revision() != revision_ || doc.shot_index() != shot_) {
+    kept_.clear();
+    serial_ = doc.serial();
+    revision_ = doc.revision();
+    shot_ = doc.shot_index();
+  }
+  const uint64_t made_of = BlocksMadeOf(item, fps);
+  const auto [kept, fresh] = kept_.try_emplace(item.id);
+  if (fresh || kept->second.made_of != made_of) {
+    kept->second.blocks = DriveBlocks(item, fps);
+    kept->second.made_of = made_of;
+    ++made_;
+  }
+  return kept->second.blocks;
 }
 
 int DrivesEnd(const std::vector<DriveBlock>& blocks) {
@@ -1467,10 +1559,8 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
         for (const float v : point) h = MixFloat(h, v);
       }
       h = MixInt(h, static_cast<int64_t>(drive.burnouts.size()));
-      for (const auto& w : drive.wheels) {
-        h = MixFloat(h, w.time);
-        for (float v : w.omega) h = MixFloat(h, v);
-      }
+      static_assert(offsetof(WheelSample, valid) == (1 + kSampledWheels) * sizeof(float));   // its time and speeds come first
+      for (const WheelSample& wheels : drive.wheels) h = MixWords(h, &wheels, offsetof(WheelSample, valid));
       for (float t : drive.burnouts) h = MixFloat(h, t);
       for (const DoorKey& key : drive.doors) {
         h = MixFloat(h, key.time);
@@ -1487,14 +1577,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       h = MixFloat(h, drive.found.dents);
       h = MixInt(h, drive.found.glass ? 1 : 0);
       for (const RotorKey& key : drive.rotors) h = MixFloat(MixFloat(h, key.time), key.speed);
-      h = MixInt(h, static_cast<int64_t>(drive.take.size()));
-      for (const BodyKey& key : drive.take) {
-        h = MixFloat(h, key.seconds);
-        for (const float v : key.place) h = MixFloat(h, v);
-        h = MixFloat(h, key.heading);
-        h = MixFloat(h, key.pitch);
-        h = MixFloat(h, key.roll);
-      }
+      h = MixTake(h, drive.take);
     }
     h = MixInt(h, static_cast<int64_t>(item.walks.size()));
     for (const Walk& walk : item.walks) {
@@ -1509,11 +1592,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       for (const WalkPoint& point : walk.points) {
         for (const float v : point) h = MixFloat(h, v);
       }
-      for (const BodyKey& key : walk.take) {
-        h = MixFloat(h, key.seconds);
-        for (const float v : key.place) h = MixFloat(h, v);
-        h = MixFloat(h, key.heading);
-      }
+      h = MixTake(h, walk.take);
     }
     if (item.kind == ItemKind::Actor) {
       for (const int one : {item.dies_at, item.perch, item.rides, item.rides_from, item.rides_until}) h = MixInt(h, one);

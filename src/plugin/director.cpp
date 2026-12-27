@@ -1055,6 +1055,7 @@ struct Lease {
   // now and at the film's next step.
   struct Real {
     std::vector<BodySpan> spans;
+    KeptBodyPlace where;
     BodyMoment now, ahead;
     std::shared_ptr<const BodyFile> kept;   // the fall it shows, of an earlier pass (plugin/kept_falls.h), and its moment
     double kept_now = 0, kept_ahead = 0;    // now and at the film's next step
@@ -4603,8 +4604,16 @@ class GtaHost : public ui::Host {
     // Only while it can be dressed: without the wardrobe (a fault switched it off, the plugin leaving) it would be
     // the plain person, named a C Actor.
     custom.ready = CanDress();
+    std::unordered_map<std::string, int> in_film;   // the film's other actors by their model
     if (g_doc) {
-      for (const Item& item : g_doc->shot().items) custom.in_film += item.kind == ItemKind::Actor && item.custom ? 1 : 0;
+      for (const Item& item : g_doc->shot().items) {
+        if (item.kind != ItemKind::Actor) continue;
+        if (item.custom) {
+          ++custom.in_film;
+        } else {
+          ++in_film[item.kit];
+        }
+      }
     }
     out.push_back(std::move(custom));
     for (const cast_list::Kind& kind : cast_list::Offered()) {
@@ -4614,11 +4623,7 @@ class GtaHost : public ui::Host {
       one.kit = kind.model;
       one.group = kind.category;
       one.ready = true;
-      if (g_doc) {
-        for (const Item& item : g_doc->shot().items) {
-          one.in_film += item.kind == ItemKind::Actor && item.kit == kind.model && !item.custom ? 1 : 0;
-        }
-      }
+      if (const auto had = in_film.find(kind.model); had != in_film.end()) one.in_film = had->second;
       out.push_back(std::move(one));
     }
     return out;
@@ -9545,7 +9550,8 @@ void KeepBodies() {
       WalkPoint feet{};
       float heading = 0;
       if (track && static_cast<size_t>(span.walk) < blocks.size() &&
-          BodyPlace(*track, &reader, item->walks[static_cast<size_t>(span.walk)], blocks[static_cast<size_t>(span.walk)], span, own, &feet, &heading)) {
+          real.where.Of(*g_doc, *track, &reader, item->walks[static_cast<size_t>(span.walk)], blocks[static_cast<size_t>(span.walk)], span, own, &feet,
+                        &heading)) {
         if (!std::exchange(real.held, true) && lease.perf.path.empty()) {
           // What it was told before would go on moving it.
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));

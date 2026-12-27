@@ -3,6 +3,7 @@
 // When and how much an actor's body moves as it was recorded (core/body_track.h), and where the body is then. All of it
 // follows from the film's time, so the playhead can go anywhere and an export asks for the same twice.
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -77,6 +78,37 @@ bool RealFrom(const std::vector<BodySpan>& spans, double frame);
 // (`block`). `reader` reads the track; false when the recording has no place there.
 bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span, const BodyBone& body,
                WalkPoint* place, float* heading);
+
+// Where a take and its body's track meet (BodyPlace): the same for every moment of a span.
+struct BodyMeeting {
+  bool found = false;           // false: the recording has no place there
+  float first[3] = {};          // the body's middle there, as it was recorded
+  double was[3] = {};           // and where its feet were
+  WalkPoint film{};             // where the film has them
+  bool there = false;           // it is played where it was recorded
+  double turn = 0, cos_turn = 1, sin_turn = 0;
+};
+// BodyPlace for one body that is asked for tick by tick: where the two meet is worked out once, and anew when anything it
+// follows from changes. A track is known by its use: a file's name is made of what is in it (core/body_file.h).
+class KeptBodyPlace {
+ public:
+  bool Of(const Document& doc, const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span,
+          const BodyBone& body, WalkPoint* place, float* heading);
+  // How many times it was worked out (for tests).
+  uint64_t made() const { return made_; }
+
+ private:
+  uint64_t serial_ = 0, revision_ = 0;
+  int shot_ = -1;
+  BodyUse played_, use_;        // the span's and the walk's
+  double at_ = 0;               // the span's
+  WalkPoint from_{};            // the block's
+  float from_heading_ = 0;
+  const BodyKey* take_ = nullptr;
+  size_t keys_ = 0;
+  BodyMeeting meeting_;
+  uint64_t made_ = 0;
+};
 
 // A take's switch: whether the actor's takes and seats of the movement file `file` play it, in one undo step. False when
 // nothing changed.

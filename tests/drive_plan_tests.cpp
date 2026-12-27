@@ -924,6 +924,40 @@ void ATakeDrivesTheTrack() {
   CHECK_NEAR(blocks[0].metres, TakeMetres(drive.take, 2.0), 1e-9);
 }
 
+// The times alone are those of the blocks, whatever the drives are. Where they all are takes the way is not measured.
+void TheTimesOfDrivesAreThoseOfTheirBlocks() {
+  Drive one;
+  one.start = 30;
+  one.take.resize(3);
+  one.take[1].seconds = 1.0f;
+  one.take[1].place = {0, 0, -20};
+  one.take[2].seconds = 2.51f;
+  one.take[2].place = {9, 0, -30};
+  Drive two = one;
+  two.start = 400;
+  two.take.pop_back();
+  Drive stub;   // one key is no take
+  stub.start = 900;
+  stub.take.resize(1);
+  const Drive drawn = Through(200, {{40, 0, 0}, {40, 0, 50}});
+  const std::vector<std::vector<Drive>> lists = {{}, {one}, {one, two}, {one, drawn, two}, {drawn}, {one, stub}};
+  for (const std::vector<Drive>& drives : lists) {
+    for (const int fps : {24, 60, 0}) {
+      Item car = Vehicle(2, kCar, 10, 0, 0, 30);
+      car.drives = drives;
+      const std::vector<DriveBlock> blocks = DriveBlocks(car, fps);
+      const std::vector<DriveBlock> times = DriveTimes(car, fps);
+      CHECK(times.size() == blocks.size());
+      for (size_t i = 0; i < std::min(times.size(), blocks.size()); ++i) {
+        CHECK(times[i].start == blocks[i].start && times[i].frames == blocks[i].frames && times[i].seconds == blocks[i].seconds);
+      }
+    }
+  }
+  Item car = Vehicle(2, kCar, 10, 0, 0, 30);
+  car.drives = {one, two};
+  for (const DriveBlock& block : DriveTimes(car, 60)) CHECK(block.metres == 0);
+}
+
 // A recorded flight leans and dives as it was flown, also in the frames before it sets off, and through a whole roll. A
 // drawn flight before it leans as it does alone, but for the half second it goes into the recorded lean in. Fails if a recorded flight is eased as a drawn one is.
 void ARecordedFlightKeepsItsLean() {
@@ -1150,6 +1184,172 @@ void TheBakeIsTheSameEveryTime() {
       for (int i = 0; i < 4; ++i) CHECK(track->poses[f].rotation[i] == other->poses[f].rotation[i]);
     }
   }
+}
+
+// Any one number of a recording is enough for the tracks to be baked again, wherever in it the change is, and two numbers that
+// change the same way do not cancel out. An edit that changes nothing of it bakes nothing.
+void TheBakerySeesEveryNumberOfARecording() {
+  Film film;
+  film.fps = 60;
+  Shot shot;
+  shot.id = 1;
+  shot.length = 2000;
+  Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+  Drive drive;
+  for (int i = 0; i < 31; ++i) {
+    BodyKey key;
+    key.seconds = 0.1f * i;
+    key.place = {0.1f * i, 1, 5.0f + i};
+    key.heading = 0.01f * i;
+    key.pitch = 0.02f;
+    key.roll = 0.03f;
+    drive.take.push_back(key);
+    WheelSample wheels;
+    wheels.time = 0.1f * i;
+    for (float& omega : wheels.omega) omega = 3.0f + i;
+    wheels.valid = true;
+    drive.wheels.push_back(wheels);
+  }
+  car.drives = {drive};
+  Item walker;
+  walker.id = 3;
+  walker.kind = ItemKind::Actor;
+  walker.marked = true;
+  walker.position[0] = 60;
+  Walk walk;
+  walk.take = drive.take;
+  walker.walks = {walk};
+  shot.items = {car, walker};
+  film.shots = {shot};
+  Document doc(film);
+  DriveBakery bakery;
+  const DriveWorld world;
+  bakery.Get(doc, world);
+  uint64_t bakes = bakery.bakes();
+  CHECK(bakes == 1);
+  const auto changed = [&](int item, const auto& change) {
+    change(doc.EditItem(item, "Change"));
+    bakery.Get(doc, world);
+    CHECK(bakery.bakes() == bakes + 1);
+    bakes = bakery.bakes();
+  };
+  for (const size_t at : {size_t{0}, size_t{14}, size_t{15}, size_t{30}}) {
+    changed(2, [&](Item* item) { item->drives[0].take[at].seconds += 0.01f; });
+    for (size_t i = 0; i < 3; ++i) changed(2, [&](Item* item) { item->drives[0].take[at].place[i] = -item->drives[0].take[at].place[i] + 0.5f; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].heading += 0.1f; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].pitch = -item->drives[0].take[at].pitch; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].roll = -item->drives[0].take[at].roll; });
+    changed(2, [&](Item* item) { item->drives[0].wheels[at].time += 0.001f; });
+    changed(2, [&](Item* item) { item->drives[0].wheels[at].omega[3] = -item->drives[0].wheels[at].omega[3]; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].seconds += 0.01f; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].place[2] -= 1; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].heading += 0.1f; });
+  }
+  // Only signs, of any two numbers of two keys next to each other.
+  for (int first = 0; first < 12; ++first) {
+    for (int second = first + 1; second < 12; ++second) {
+      changed(2, [&](Item* item) {
+        for (const int one : {first, second}) {
+          BodyKey& key = item->drives[0].take[static_cast<size_t>(20 + one / 6)];
+          float* numbers[6] = {&key.place[0], &key.place[1], &key.place[2], &key.heading, &key.pitch, &key.roll};
+          *numbers[one % 6] = -*numbers[one % 6];
+        }
+      });
+      CHECK(doc.Undo());
+      bakery.Get(doc, world);
+      bakes = bakery.bakes();
+    }
+  }
+  changed(2, [](Item* item) { item->drives[0].take.pop_back(); });
+  changed(3, [](Item* item) { item->walks[0].take.pop_back(); });
+  doc.EditItem(2, "Rename")->name = "Other";
+  doc.EditItem(3, "Rename")->name = "Someone";
+  bakery.Get(doc, world);
+  CHECK(bakery.bakes() == bakes);
+}
+
+// The kept blocks are always those DriveBlocks gives, worked out once while nothing changes and anew after a change of
+// anything they are made of, also of one made through the pointer of an edit after they were asked for in it.
+void TheKeptBlocksAreMadeAnewAfterAnyChange() {
+  Film film;
+  film.fps = 60;
+  Shot shot;
+  shot.id = 1;
+  shot.length = 2000;
+  Item plane = Vehicle(2, kCityPlane, -40, 0, 0, -90);
+  plane.drives = {Through(5, {{-10, 0, 0}, {30, 40, 60}}, 0.5f)};
+  Item car = Vehicle(3, kCar, 0, 0, 40, 0);
+  Drive recorded;
+  recorded.start = 10;
+  recorded.take.resize(3);
+  recorded.take[1].seconds = 1.0f;
+  recorded.take[1].place = {0, 0, -9};
+  recorded.take[2].seconds = 2.0f;
+  recorded.take[2].place = {3, 0, -20};
+  recorded.take[2].heading = 0.4f;
+  car.drives = {recorded, Through(300, {{0, 0, 90}})};
+  shot.items = {plane, car};
+  film.shots = {shot, shot};
+  Document doc(film);
+  KeptDriveBlocks kept;
+  uint64_t made = 0;
+  int fps = 60;
+  // Whether both vehicles' blocks are right, and how many were worked out for it.
+  const auto anew = [&]() {
+    for (const Item& item : doc.shot().items) {
+      const std::vector<DriveBlock> should = DriveBlocks(item, fps);
+      const std::vector<DriveBlock> is = kept.Of(doc, item, fps);
+      CHECK(is.size() == should.size());
+      for (size_t i = 0; i < std::min(is.size(), should.size()); ++i) {
+        CHECK(is[i].start == should[i].start && is[i].frames == should[i].frames && is[i].metres == should[i].metres);
+        CHECK(is[i].seconds == should[i].seconds && is[i].from == should[i].from && is[i].to == should[i].to);
+        CHECK(is[i].from_heading == should[i].from_heading && is[i].to_heading == should[i].to_heading);
+      }
+    }
+    const uint64_t more = kept.made() - made;
+    made = kept.made();
+    return more;
+  };
+  CHECK(anew() == 2);
+  CHECK(anew() == 0);
+  fps = 30;
+  CHECK(anew() == 2);
+  // Another edit, another shot, an undo.
+  doc.EditItem(2, "Rename")->name = "Other";
+  CHECK(anew() == 2 && anew() == 0);
+  doc.SelectShot(1);
+  CHECK(anew() == 2);
+  CHECK(doc.Undo());
+  CHECK(anew() == 2 && anew() == 0);
+  // Each thing they are made of, changed while the document counts no further edit.
+  Item* edit = doc.EditItem(2, "Change");
+  CHECK(anew() == 2);
+  const auto changed = [&](const auto& change) {
+    change();
+    CHECK(anew() == 1 && anew() == 0);
+  };
+  changed([&] { edit->position[1] = 3; });
+  changed([&] { edit->heading = 20; });
+  changed([&] { edit->drives[0].start = 9; });
+  changed([&] { edit->drives[0].curve = 0.25f; });
+  changed([&] { edit->drives[0].speed = 33; });
+  changed([&] { edit->drives[0].rolling_start = !edit->drives[0].rolling_start; });
+  changed([&] { edit->drives[0].rolling_end = !edit->drives[0].rolling_end; });
+  changed([&] { edit->drives[0].points[0][2] = 7; });
+  changed([&] { edit->drives[0].points.push_back({80, 20, 80}); });
+  changed([&] { edit->drives.push_back(Through(900, {{0, 0, 0}})); });
+  // The sizes of the city's vehicles are read while the film is open: the longer plane, and what turns out to be a drone.
+  changed([&] { KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||28.61|10.60\n")); });
+  changed([&] { KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||0.23|0.23\n")); });
+  KnowVehicleSizes({});
+  changed([&] { edit->kit = kHeli; });
+  // A take put in the place of another, longer or not.
+  edit = doc.EditItem(3, "Change the take");
+  CHECK(anew() == 2);
+  std::vector<BodyKey> other = edit->drives[0].take;
+  other[1].place = {0, 0, -30};
+  changed([&] { edit->drives[0].take = std::vector<BodyKey>(other); });
+  changed([&] { edit->drives[0].take.pop_back(); });
 }
 
 // The baker the director and the editor share: the same film and world give the same tracks without a
@@ -1494,6 +1694,7 @@ int main() {
   WorldVelocityTurnsIntoVehicleLocal();
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
+  TheTimesOfDrivesAreThoseOfTheirBlocks();
   ARecordedFlightKeepsItsLean();
   ADrawnFlightMeetsTheRecordedLean();
   TwoMoversNeverMeet();
@@ -1501,6 +1702,8 @@ int main() {
   AClashAtOnceStaysOnItsMark();
   AnActorInTheWayIsOnlyToldOf();
   TheBakeIsTheSameEveryTime();
+  TheBakerySeesEveryNumberOfARecording();
+  TheKeptBlocksAreMadeAnewAfterAnyChange();
   TheBakeryKeepsWhatDidNotChange();
   NoSceneEverHasTwoVehiclesInOnePlace();
   AFlightsPointIsOverTheGroundUnderThePointer();

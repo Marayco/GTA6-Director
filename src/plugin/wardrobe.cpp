@@ -273,6 +273,8 @@ bool MatchesOrDetoured(const char* name, uint32_t rva, const uint8_t* bytes, siz
 }
 
 bool Check(std::string* why) {
+  // Asked for every ped many times a tick: once it is ready the lock is not needed to say so.
+  if (g_state.load() > 0 && !g_down.load() && !g_faulted.load()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_down.load()) {
     if (why) *why = "the plugin is leaving";

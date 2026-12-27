@@ -122,6 +122,28 @@ struct DriveBlock {
 // Each of a vehicle's drives, in the order of their starts, each setting off where the one before left
 // it; the first from its mark, facing its heading. Frames: max(1, ceil(seconds * fps)).
 std::vector<DriveBlock> DriveBlocks(const Item& item, int fps);
+// When each of them begins and how long it lasts, as DriveBlocks has it. Of these blocks only start, frames and seconds
+// are to be read: where every drive is a take, neither its way nor its places are worked out.
+std::vector<DriveBlock> DriveTimes(const Item& item, int fps);
+// The drives' blocks of a film's vehicles, worked out once and kept while the document, the vehicle's drives, mark and kind,
+// what is known of its size, and the film's frames a second stay as they are.
+class KeptDriveBlocks {
+ public:
+  std::vector<DriveBlock> Of(const Document& doc, const Item& item, int fps);
+  // How many times they were worked out (for tests).
+  uint64_t made() const { return made_; }
+
+ private:
+  struct Kept {
+    uint64_t made_of = 0;
+    std::vector<DriveBlock> blocks;
+  };
+  std::map<int, Kept> kept_;   // by item
+  uint64_t serial_ = 0;
+  uint64_t revision_ = 0;
+  int shot_ = -1;
+  uint64_t made_ = 0;
+};
 // The frame after its last drive ends (the shot must be at least that long); 0 for none.
 int DrivesEnd(const std::vector<DriveBlock>& blocks);
 // The drive the time (frames) is in, from its start up to, not including, its end; -1 for none.

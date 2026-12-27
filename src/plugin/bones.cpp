@@ -64,32 +64,38 @@ void Look(const routines::Routine& routine, health::Verdict* found) {
 
 }  // namespace
 
-static int Locate(const natives::Entity& ped, const std::string& name, std::string* why, uintptr_t* skel) {
-  const game_image::Image& image = game_image::Get();
-  if (!image.base) {
+bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* why) {
+  if (!game_image::Get().base) {
     *why = "it needs game build 1.0.2.1";
-    return -1;
+    return false;
   }
   if (g_found.is() == health::Is::NotTried) Look(kBoneIndex, &g_found);
   if (g_found.is() == health::Is::Off) {
     *why = g_found.why();
-    return -1;
+    return false;
   }
   const uintptr_t object = static_cast<uintptr_t>(wardrobe::ObjectOf(ped));
   uintptr_t table = 0, getter = 0;
   if (!object || !kinhook::memory::ReadSafe(object, &table, sizeof table) || !InImage(table) ||
       !kinhook::memory::ReadSafe(table + kSkeletonGetter, &getter, sizeof getter) || !InImage(getter)) {
     *why = "the ped is not readable";
-    return -1;
+    return false;
   }
-  const uintptr_t skeleton = GuardedSkeleton(getter, object);
+  const uintptr_t has = GuardedSkeleton(getter, object);
   uintptr_t first = 0;
-  if (skeleton < 0x10000 || !kinhook::memory::ReadSafe(skeleton, &first, sizeof first)) {
+  if (has < 0x10000 || !kinhook::memory::ReadSafe(has, &first, sizeof first)) {
     *why = "the ped has no skeleton yet";
-    return -1;
+    return false;
   }
+  *skeleton = has;
+  return true;
+}
+
+static int Locate(const natives::Entity& ped, const std::string& name, std::string* why, uintptr_t* skel) {
+  uintptr_t skeleton = 0;
+  if (!SkeletonNow(ped, &skeleton, why)) return -1;
   int index = -1;
-  const int found = GuardedIndex(image.base + kBoneIndex.rva, skeleton, clip_player::Joaat(name), &index);
+  const int found = GuardedIndex(game_image::Get().base + kBoneIndex.rva, skeleton, clip_player::Joaat(name), &index);
   if (found < 0) {
     log::Line("bones: asking for \"%s\" faulted", name.c_str());
     *why = "asking the skeleton faulted";

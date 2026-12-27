@@ -140,6 +140,10 @@ void ApartFrom(const Walk& walk, const WalkPoint& mark, float heading, WalkPoint
 // own place, and after a ride, as every take there, from where it was recorded.
 std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
                                   const GaitTable& gaits, const WalkRestart* restart = nullptr);
+// When each of the walks begins and how long it lasts, as WalkBlocks has it. Of these blocks only start, frames and
+// seconds are to be read: where every walk is a take, neither its way nor its places are worked out.
+std::vector<WalkBlock> WalkTimes(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
+                                 const GaitTable& gaits, const WalkRestart* restart = nullptr);
 // The walk the time (frames) is in, from its start up to, not including, its end; -1 when none.
 int WalkAt(const std::vector<WalkBlock>& blocks, double time);
 
@@ -241,9 +245,10 @@ WalkPoint MarkOf(const Item& item);
 float MarkHeading(const Item& item);
 // Puts the mark at `place`, `degrees` its heading, and leaves the takes that are Walk::apart where they are.
 void MoveMarkAlone(Item* item, const WalkPoint& place, float degrees);
-// WalkBlocks and StandAt of an actor's own walks, from his mark, going on after a ride as `restart` has it
+// WalkBlocks, WalkTimes and StandAt of an actor's own walks, from his mark, going on after a ride as `restart` has it
 // (null: RestartOf the item, no place).
 std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
+std::vector<WalkBlock> WalkTimesOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
 Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits, const WalkRestart* restart = nullptr);
 // The frame after the last walk ends (the shot must be at least that long); 0 for none.
 int WalksEnd(const std::vector<WalkBlock>& blocks);

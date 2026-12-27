@@ -443,7 +443,7 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
       const DriveTiming timing = DriveTimingOf(item.kit);
       if (timing.mover == VehicleMover::Fixed) continue;
       const float length = VehicleSizeOf(item.kit).length;
-      const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
+      const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
       for (size_t d = 0; d < item.drives.size() && d < blocks.size(); ++d) {
         CachedDriveCurve entry;
         entry.item = item.id;
@@ -1011,7 +1011,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
   }
   if (removable) NoteBox("drive:remove");
   at.y += px(42);
-  const std::vector<DriveBlock> blocks = DriveBlocks(vehicle, fps);
+  const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, vehicle, fps);
   if (vehicle.drives.empty()) {
     Note(fonts_.caption, at.x, at.y, row_width_,
          air ? "It flies through the points you click, as high over the ground as the tool says, from the playhead."
@@ -1227,7 +1227,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
   const auto x_of = [&](double frame) { return lane_x + lane_w * static_cast<float>(frame) / span; };
   const bool air = DriveTimingOf(item.kit).mover == VehicleMover::Air;
   if (activated && !item.drives.empty()) {
-    const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
+    const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
     for (size_t i = 0; i < blocks.size(); ++i) {
       const float x0 = x_of(blocks[i].start), x1 = std::max(x0 + px(3), x_of(blocks[i].start + blocks[i].frames));
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
@@ -1255,7 +1255,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
   }
   const bool mine = drive_bar_item_ == item.id && drive_index_ >= 0 && drive_index_ < static_cast<int>(item.drives.size());
   if (mine && active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3))) {
-    const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
+    const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
     const size_t index = static_cast<size_t>(drive_index_);
     const int frames = blocks[index].frames;
     // Near a clip's, a walk's or another drive's edge, a camera key, the playhead or an end of the film, it
@@ -1299,7 +1299,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
     drive_bar_item_ = 0;
   }
   if (hovered && drive_bar_item_ == 0 && !item.drives.empty()) {
-    const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
+    const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
     for (size_t i = 0; i < blocks.size() && i < item.drives.size(); ++i) {
       const float x0 = x_of(blocks[i].start), x1 = std::max(x0 + px(3), x_of(blocks[i].start + blocks[i].frames));
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
@@ -1319,7 +1319,7 @@ void DirectorUi::DrawDriveBars(ImDrawList* rows, const Item& item, float top, fl
   const int fps = std::max(1, doc_->film().fps);
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
-  const std::vector<DriveBlock> blocks = DriveBlocks(item, fps);
+  const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
   const bool air = DriveTimingOf(item.kit).mover == VehicleMover::Air;
   const ImU32 tape = Tape(item.tape);
   // Where it stops, if it does (from that frame on it holds).

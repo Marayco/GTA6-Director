@@ -232,10 +232,11 @@ bool RealFrom(const std::vector<BodySpan>& spans, double frame) {
   return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.until > frame + 1 && std::fabs(span.from - frame) <= 2.0; });
 }
 
-bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span, const BodyBone& body,
-               WalkPoint* place, float* heading) {
-  if (body.place_is != BodyIs::Value || body.turn_is != BodyIs::Value) return false;
-  // Where the two meet: the take's place where the span begins, as the film has it and as it was recorded.
+namespace {
+
+// The take's place where the span begins, as the film has it and as it was recorded.
+BodyMeeting MeetingOf(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span) {
+  BodyMeeting out;
   BodyBone first;
   const BodyUse& use = walk.body;
   const double starts = use.meets >= 0 ? use.meets : use.from;
@@ -243,26 +244,71 @@ bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, con
   if (use.meets >= 0 && SeenAt(track, use.meets)) begins = use.meets;
   else if (use.meets >= 0 && use.died >= 0) begins = use.died;   // lost sight of as the take ended
   const double meet = FirstPlace(track, reader, std::max(begins, track.first()), &first);
-  if (meet < 0) return false;
+  if (meet < 0) return out;
   const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
-  double turn = Wrapped(film.heading - HeadingOf(first));
+  out.found = true;
+  out.film = film.position;
+  out.turn = Wrapped(film.heading - HeadingOf(first));
   // The track has the body's middle, a take where its feet are.
   const double was[3] = {first.place[0], first.place[1] - static_cast<double>(track.feet_below), first.place[2]};
-  double by[3], apart = 0;
+  double apart = 0;
   for (size_t i = 0; i < 3; ++i) {
-    by[i] = static_cast<double>(body.place[i]) - first.place[i];
+    out.first[i] = first.place[i];
+    out.was[i] = was[i];
     apart += (film.position[i] - was[i]) * (film.position[i] - was[i]);
   }
   // A take's keys follow the recording to a centimetre and half a degree. One that is played where it was recorded is put
   // exactly there.
-  const bool there = std::sqrt(apart) <= 2.0 * kTakeMetres && std::fabs(turn) <= 2.0 * kTakeRadians;
-  if (there) turn = 0;
+  out.there = std::sqrt(apart) <= 2.0 * kTakeMetres && std::fabs(out.turn) <= 2.0 * kTakeRadians;
+  if (out.there) out.turn = 0;
+  out.cos_turn = std::cos(out.turn);
+  out.sin_turn = std::sin(out.turn);
+  return out;
+}
+
+bool HasPlace(const BodyBone& body) { return body.place_is == BodyIs::Value && body.turn_is == BodyIs::Value; }
+
+bool PlaceFrom(const BodyMeeting& meeting, const BodyBone& body, WalkPoint* place, float* heading) {
+  if (!meeting.found) return false;
+  double by[3];
+  for (size_t i = 0; i < 3; ++i) by[i] = static_cast<double>(body.place[i]) - meeting.first[i];
   // With y up a turn by h takes (x, z) to (x cos h + z sin h, z cos h - x sin h).
-  const double c = std::cos(turn), s = std::sin(turn);
+  const double c = meeting.cos_turn, s = meeting.sin_turn;
   const double at[3] = {by[0] * c + by[2] * s, by[1], by[2] * c - by[0] * s};
-  for (size_t i = 0; i < 3; ++i) (*place)[i] = static_cast<float>((there ? was[i] : static_cast<double>(film.position[i])) + at[i]);
-  *heading = static_cast<float>(Wrapped(HeadingOf(body) + turn));
+  for (size_t i = 0; i < 3; ++i) (*place)[i] = static_cast<float>((meeting.there ? meeting.was[i] : static_cast<double>(meeting.film[i])) + at[i]);
+  *heading = static_cast<float>(Wrapped(HeadingOf(body) + meeting.turn));
   return true;
+}
+
+}  // namespace
+
+bool BodyPlace(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span, const BodyBone& body,
+               WalkPoint* place, float* heading) {
+  return HasPlace(body) && PlaceFrom(MeetingOf(track, reader, walk, block, span), body, place, heading);
+}
+
+bool KeptBodyPlace::Of(const Document& doc, const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block,
+                       const BodySpan& span, const BodyBone& body, WalkPoint* place, float* heading) {
+  if (!HasPlace(body)) return false;
+  // A take is only ever replaced as a whole: where it lies in memory and the document's count say whether it is the same.
+  const bool same = made_ > 0 && serial_ == doc.serial() && revision_ == doc.revision() && shot_ == doc.shot_index() && played_ == span.use &&
+                    use_ == walk.body && at_ == span.at && from_ == block.from && from_heading_ == block.from_heading &&
+                    take_ == walk.take.data() && keys_ == walk.take.size();
+  if (!same) {
+    meeting_ = MeetingOf(track, reader, walk, block, span);
+    serial_ = doc.serial();
+    revision_ = doc.revision();
+    shot_ = doc.shot_index();
+    played_ = span.use;
+    use_ = walk.body;
+    at_ = span.at;
+    from_ = block.from;
+    from_heading_ = block.from_heading;
+    take_ = walk.take.data();
+    keys_ = walk.take.size();
+    ++made_;
+  }
+  return PlaceFrom(meeting_, body, place, heading);
 }
 
 bool PlayRealMovement(Document* doc, int actor, const std::string& file, bool on) {

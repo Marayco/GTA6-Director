@@ -97,7 +97,7 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
 bool Still(const Rig& rig) {
   uintptr_t skeleton = 0;
   std::string why;
-  return bones::SkeletonOf(rig.ped, &skeleton, &why) && skeleton == rig.skeleton &&
+  return bones::SkeletonNow(rig.ped, &skeleton, &why) && skeleton == rig.skeleton &&
          GuardedHasGroups(skeleton, rig.groups.data(), rig.counts.data(), rig.groups.size());
 }
 

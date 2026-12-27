@@ -23,6 +23,8 @@ bool FacePosition(const natives::Entity& ped, float out[3]);
 bool Place(const natives::Entity& ped, const std::string& name, float out[3]);
 // The ped's skeleton in the game's memory (plugin/poser.h turns its bones). False with the reason.
 bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
+// The same without asking it for a bone: whether the ped still has the skeleton that SkeletonOf gave.
+bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]);   // where a bone of it is, by its number
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why);
 
