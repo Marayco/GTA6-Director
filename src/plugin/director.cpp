@@ -9380,8 +9380,8 @@ uint64_t g_pictures_late = 0;            // of videos, made all the same
 std::map<uint64_t, natives::Entity> g_bodies_held;   // who is held where the recording has them, by actor; the script thread's
 // Those of them that push nothing. Somebody put along their recorded way each tick, frozen, goes through whatever stands
 // loose there now, and the game throws it off them: a box somebody carried or walked round, a container door. The street's
-// people alone (OfTheStreet), not the leads and who rides with them; who dies has to be hit. `movement solid on` has them
-// all solid.
+// people alone (OfTheStreet), not the leads and who rides with them, but on their way out of a vehicle, which they begin
+// inside it (LeavesItsSeat); who dies has to be hit. `movement solid on` has them all solid.
 std::map<uint64_t, natives::Entity> g_bodies_apart;
 std::atomic<bool> g_bodies_solid{false};
 void KeepApart(uint64_t actor, const natives::Entity& ped, bool apart) {
@@ -9391,6 +9391,12 @@ void KeepApart(uint64_t actor, const natives::Entity& ped, bool apart) {
   } else if (g_bodies_apart.erase(actor) != 0) {
     game::Collides(ped, true);
   }
+}
+
+bool LeavesItsSeat(const Item& item, double frame, int fps) {
+  constexpr double kOutWithin = 3.0;   // seconds
+  const std::vector<Ride> rides = RidesOf(item);
+  return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.until >= 0 && frame >= ride.until && frame < ride.until + kOutWithin * fps; });
 }
 
 // On the script thread, as the director's camera goes: nobody is held or moved as recorded, until its next tick.
@@ -9619,7 +9625,8 @@ void KeepBodies() {
         }
         HoldUp(&real, item_id, actor.ped);
         game::Freeze(actor.ped, true);
-        KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) && OfTheStreet(g_doc->shot(), *item));
+        KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) &&
+                                              (OfTheStreet(g_doc->shot(), *item) || LeavesItsSeat(*item, g_doc->scene_time(), fps)));
         g_bodies_held[lease.actor] = actor.ped;
         const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         float is[3] = {}, faces = 0;
@@ -16186,6 +16193,7 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   one.car = numbers->Of(sample.car);
   one.seat = sample.seat;
   one.down = sample.down;
+  one.off = sample.off;
   return one;
 }
 
@@ -16211,7 +16219,7 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
     one.worn = characters[i].worn;
     std::vector<RecordedSeat> rode;
     for (const record::CarSample& sample : PlayedBy(played.car, played.spells, number)) {
-      rode.push_back({sample.seconds, numbers->Of(sample.car), sample.seat});
+      rode.push_back({sample.seconds, numbers->Of(sample.car), sample.seat, sample.off});
     }
     one.way = PlayedWay(PlayedBy(played.body, played.spells, number), rode);
     one.gun = PlayedBy(played.gun, played.spells, number);
@@ -16367,6 +16375,17 @@ std::vector<OtherSample> From(const std::vector<OtherSample>& way, double first)
   return out;
 }
 
+// The way of the person's character, or of one who goes with them, whose recorded body has the `track`: out of a vehicle as
+// they left its seat (core/played_people.h). Who has no such body walks once the game has them out.
+std::vector<OtherSample> OutOfTheirSeats(const record::Played& played, std::vector<OtherSample> way, int track, const std::string& who) {
+  if (!played.movement.file || track < 0) return way;
+  const auto seated = [&] { return std::count_if(way.begin(), way.end(), [](const OtherSample& sample) { return sample.seated; }); };
+  const auto had = seated();
+  OutAtTheSeat(&way);
+  if (const auto off = had - seated(); off > 0) log::Line("recording: %s is off a vehicle's seat for %td ticks before the game has them out", who.c_str(), off);
+  return way;
+}
+
 // A gun of a recording (record::Played::gun, of one of those the person played) as the recording's (core/gunplay.h
 // GunSample): seconds from `first`, a target by its number. `way`: where they were meanwhile, on the recorder's clock.
 std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double first, const Numbered& numbers, const std::vector<OtherSample>& way = {}) {
@@ -16482,7 +16501,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
   };
   // Those the person played, but the first, whom the recording is of.
   for (size_t i = 1; i < who.size(); ++i) {
-    OtherTrack track = person(who[i].model, who[i].key, From(who[i].way, first));
+    OtherTrack track = person(who[i].model, who[i].key, From(OutOfTheirSeats(played, who[i].way, who[i].track, LeadName(who[i].model)), first));
     track.with = true;
     track.movement = who[i].track;
     track.gun = GunOf(who[i].gun, first, *numbers, who[i].way);
@@ -16519,6 +16538,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     if (g_wardrobe) track.dress = PiecesOf(*g_wardrobe, other.worn, true);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
+    if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name);
     // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
@@ -16676,7 +16696,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   const PlayedOne& one = who.front();
   recording->seconds = played.seconds;
   recording->body_key = one.key;
-  for (const OtherSample& sample : one.way) {
+  for (const OtherSample& sample : OutOfTheirSeats(played, one.way, one.track, "the person's character")) {
     if (!sample.seated) {
       recording->body.push_back(sample.body);
       continue;

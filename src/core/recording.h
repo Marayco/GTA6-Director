@@ -42,6 +42,7 @@ struct RecordedSeat {
   double seconds = 0;
   int car = -1;    // -1: Recording::car, else the index of one of Recording::other_cars
   int seat = -1;   // core/ride.h; -1: not known at that tick
+  bool off = false;   // OtherSample::off
 };
 
 struct Recording {

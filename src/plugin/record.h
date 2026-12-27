@@ -37,6 +37,7 @@ struct CarSample {
   float lift = 0;   // how far its origin was over the ground when the recorder first measured this car; 0 unknown
   float floor = 0;  // how far its model's is over the model's lowest point; 0 unknown
   int seat = -1;    // the character's (core/ride.h: 0 the driver's); -1 on the way in or out, or not known
+  bool off = false; // off that seat, though the game has them in it (core/seat_watch.h): their body has its place, and the gun is read
 };
 
 // One of the others around the person (core/recorded_scene.h): a vehicle someone drove, got into or got out of, or a person,
@@ -56,6 +57,7 @@ struct OtherSample {
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
   bool engine = true;    // a vehicle's runs
   bool down = false;     // a person: limp (IS_PED_RAGDOLL), or still lying since they were
+  bool off = false;      // one who goes with the person: CarSample::off
 };
 struct GunTick;
 struct Other {

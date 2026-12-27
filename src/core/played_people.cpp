@@ -33,6 +33,7 @@ std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const st
       one.seated = true;
       one.car = rode[next].car;
       one.seat = rode[next].seat;
+      one.off = rode[next].off;
     }
     out.push_back(one);
   }
@@ -50,6 +51,31 @@ std::vector<OtherSample> JoinedWay(const std::vector<OtherSample>& played, const
   }
   out.insert(out.end(), followed.begin() + static_cast<std::ptrdiff_t>(at), followed.end());
   return out;
+}
+
+void OutAtTheSeat(std::vector<OtherSample>* way) {
+  for (size_t begins = 0; begins < way->size();) {
+    const bool seated = (*way)[begins].seated;
+    const int car = (*way)[begins].car;
+    size_t ends = begins;
+    bool sat = false, on_a_seat = false;
+    for (; ends < way->size() && (*way)[ends].seated == seated && (*way)[ends].car == car; ++ends) {
+      sat = sat || !(*way)[ends].off;
+      on_a_seat = on_a_seat || (*way)[ends].seat >= 0;
+    }
+    size_t leaves = ends;
+    if (seated && (sat || !on_a_seat)) {
+      while (leaves > begins && (*way)[leaves - 1].off) --leaves;
+    }
+    if (ends - leaves >= 2) {   // one tick alone is none
+      for (size_t i = leaves; i < ends; ++i) {
+        OtherSample& sample = (*way)[i];
+        sample.seated = sample.off = false;
+        sample.car = sample.seat = -1;
+      }
+    }
+    begins = ends;
+  }
 }
 
 }  // namespace gta6d

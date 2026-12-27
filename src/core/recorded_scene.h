@@ -27,6 +27,7 @@ struct OtherSample {
   int car = -1;
   int seat = -1;
   bool down = false;   // a person: thrown off their feet, and not up again yet
+  bool off = false;    // seated, but off the seat: on the way in or out (core/seat_watch.h)
 };
 
 struct OtherTrack {

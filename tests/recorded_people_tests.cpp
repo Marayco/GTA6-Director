@@ -20,6 +20,7 @@
 #include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/ride.h"
+#include "core/seat_watch.h"
 #include "core/trim.h"
 #include "core/walk_plan.h"
 
@@ -1797,9 +1798,155 @@ void WhoGoesWithThePersonIsFollowedOnTheirSeat() {
   CHECK(places.back() >= 0);
 }
 
+// A vehicle's own axes: whoever sits in it stays where they are in them, however it stands and wherever it goes.
+void ASeatIsInTheVehiclesOwnAxes() {
+  const float car[3] = {10, 2, -30}, level[3] = {};
+  const float left_of_it[3] = {9.5f, 2.4f, -30.2f};
+  std::array<float, 3> at = WithinVehicle(car, level, left_of_it);
+  CHECK(std::fabs(at[0] + 0.5f) < 1e-4f && std::fabs(at[1] - 0.2f) < 1e-4f && std::fabs(at[2] - 0.4f) < 1e-4f);
+  // Turned a quarter to the left it points along -x: what was ahead of it by a metre is at -x now.
+  const float left[3] = {0, 0, 1.5707963f}, ahead[3] = {9, 2, -30};
+  at = WithinVehicle(car, left, ahead);
+  CHECK(std::fabs(at[0]) < 1e-4f && std::fabs(at[1] - 1) < 1e-4f && std::fabs(at[2]) < 1e-4f);
+  // Its nose up by a quarter: a metre over it is ahead of it. Leaning to its right by one: on its left.
+  const float up[3] = {1.5707963f, 0, 0}, right[3] = {0, 1.5707963f, 0}, over[3] = {10, 3, -30};
+  at = WithinVehicle(car, up, over);
+  CHECK(std::fabs(at[1] - 1) < 1e-4f && std::fabs(at[2]) < 1e-4f);
+  at = WithinVehicle(car, right, over);
+  CHECK(std::fabs(at[0] + 1) < 1e-4f && std::fabs(at[2]) < 1e-4f);
+}
+
+// When somebody is off their seat, the game having them in the vehicle all the while.
+void WhoLeavesTheSeatIsOffIt() {
+  constexpr double kTick = 1 / 60.0;
+  SeatWatch watch;
+  double now = 100;
+  const auto stay = [&](double seconds, int seat, std::array<float, 3> at, float heading) {
+    int off = 0, ticks = 0;
+    for (double until = now + seconds; now < until - 1e-9; now += kTick, ++ticks) off += watch.Off(now, seat, at, heading) ? 1 : 0;
+    return static_cast<double>(off) / std::max(1, ticks);
+  };
+  const std::array<float, 3> sits = {-0.4f, 0.1f, 0.3f}, beside = {-1.4f, 0.0f, 0.4f};
+  // Getting in on no seat yet, then sitting and swaying a little.
+  CHECK(stay(1.5, -1, beside, 1) == 1);
+  CHECK(stay(5, 0, sits, 0) == 0 && stay(5, 0, {-0.35f, 0.15f, 0.3f}, 0.1f) == 0);
+  // Out: off it at the first tick away, and still so at the door, as the last step ends.
+  CHECK(stay(0.5, 0, {-0.7f, 0.1f, 0.35f}, 0.1f) == 1 && stay(1.2, 0, beside, 2) == 1);
+  // Only turned on the seat towards the door.
+  SeatWatch turned;
+  for (int i = 0; i < 60; ++i) turned.Off(i * kTick, 0, sits, 0);
+  CHECK(turned.Off(1.1, 0, sits, 0.2f) == false && turned.Off(1.2, 0, sits, -0.4f) == true && turned.Off(1.3, 0, sits, 6.2831853f) == false);
+  // Back on it: they sit. On no seat they never do.
+  CHECK(stay(1, 0, sits, 0) == 0 && stay(1, -1, sits, 0) == 1);
+  // Over to the next seat: there, once they are on it.
+  CHECK(stay(0.2, 0, {0, 0.1f, 0.3f}, 0) == 1 && stay(3, 1, {0.4f, 0.1f, 0.3f}, 0) == 0);
+  // Taken for sitting while they stood at the door for a moment: put right as they sit on.
+  SeatWatch wrong;
+  for (int i = 0; i < 30; ++i) wrong.Off(i * kTick, 0, beside, 1);
+  bool off = true;
+  for (int i = 30; i < 60 * 5; ++i) off = wrong.Off(i * kTick, 0, sits, 0);
+  CHECK(!off);
+}
+
+// The game has them in the vehicle until the move out is over; in the film they are on foot as they leave the seat, and their
+// recorded body plays the move where it was. Fails when they are held on the seat for it and then jump.
+void OutOfTheSeatIsOnFoot() {
+  // In the seat up to 6, the move out up to 7.2, then on foot.
+  const auto a_way = [](double first, bool off, double ends) {
+    std::vector<OtherSample> way;
+    for (int i = 0; i / 30.0 < ends - 1e-9; ++i) {
+      const double t = i / 30.0;
+      OtherSample one;
+      const float out = static_cast<float>(std::clamp((t - 6) / 1.2, 0.0, 1.0));
+      one.body = Body(first + t, 100 - 1.3f * out - static_cast<float>(std::max(0.0, t - 7.2)) * 1.5f, 200);
+      one.seated = t < 7.2 - 1e-9;
+      one.car = one.seated ? kOwnCar : -1;
+      one.seat = one.seated ? 0 : -1;
+      one.off = off && one.seated && t > 6 + 1e-9;
+      way.push_back(one);
+    }
+    return way;
+  };
+  const auto film_of = [&](std::vector<OtherSample> way, std::vector<OtherSample> theirs, double ends) {
+    OutAtTheSeat(&way);
+    OutAtTheSeat(&theirs);
+    Recording recording;
+    recording.seconds = ends;
+    recording.car_key = kOwnCar;
+    recording.movement = kFile;
+    recording.movement_track = 0;
+    recording.movement_from = 50;
+    for (int i = 0; i / 30.0 < ends - 1e-9; ++i) recording.car.push_back(Body(50 + i / 30.0, 100, 200));
+    for (const OtherSample& sample : way) {
+      if (sample.seated) recording.seats.push_back({sample.body.seconds, -1, sample.seat});
+      else recording.body.push_back(sample.body);
+    }
+    OtherTrack jason = Someone(0, kJason, "Jason", true);
+    jason.movement = 1;
+    jason.samples = std::move(theirs);
+    for (OtherSample& sample : jason.samples) {
+      if (sample.seated) sample.seat = 1;
+    }
+    recording.others = {jason};
+    return recording;
+  };
+  for (const double ends : {10.0, 6.8}) {   // and a recording that is over in the middle of it
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    const Recorded made = Drive(&doc, film_of(a_way(50, true, ends), a_way(0, true, ends), ends));
+    const Item* they[] = {Find(doc, made.driver), Named(doc, "Jason")};
+    for (const Item* one : they) {
+      CHECK(one && one->rides == made.item && std::abs(one->rides_until - 6 * fps) <= 2 && one->later_rides.empty() && one->walks.size() == 1);
+      if (!one || one->walks.empty()) continue;
+      const Walk& walk = one->walks[0];
+      CHECK(walk.start == one->rides_until && std::fabs(walk.take.front().place[0] - 100) < 0.06f);
+      CHECK(walk.body.has() && std::fabs(walk.body.from - 6.03f) < 0.05f);
+      CHECK(std::fabs(TakeAt(walk.take, walk.take.front().place, walk.take.front().heading, 0.6).position[0] - 99.35f) < 0.06f);
+    }
+  }
+  // One whose way does not say (a recording's of before): out when the game has them out.
+  {
+    Document doc(GameFilm());
+    const Recorded made = Drive(&doc, film_of(a_way(50, false, 10), a_way(0, false, 10), 10));
+    const Item* you = Find(doc, made.driver);
+    CHECK(you && std::abs(you->rides_until - static_cast<int>(7.2 * doc.film().fps)) <= 1);
+  }
+  // Off the seat for a moment and back on it: no getting out.
+  std::vector<OtherSample> way = a_way(0, false, 5);
+  for (size_t i = 60; i < 90; ++i) way[i].off = true;
+  OutAtTheSeat(&way);
+  CHECK(std::all_of(way.begin(), way.end(), [](const OtherSample& sample) { return sample.seated; }));
+  // Getting in stays the seat's they get to. At a vehicle and never on a seat of it, they are on foot; on one seat of it that
+  // was never known as sat on, they are not.
+  way = a_way(0, false, 5);
+  for (size_t i = 0; i < 30; ++i) way[i].off = true, way[i].seat = -1;
+  OutAtTheSeat(&way);
+  CHECK(way.front().seated && way.back().seated);
+  for (OtherSample& sample : way) sample.off = true, sample.seat = -1;
+  OutAtTheSeat(&way);
+  CHECK(!way.front().seated && !way.back().seated && way.back().car == -1);
+  way = a_way(0, false, 5);
+  for (OtherSample& sample : way) sample.off = true;
+  OutAtTheSeat(&way);
+  CHECK(way.front().seated && way.back().seated);
+  // Straight into the next vehicle: out of the first, and getting into the second as before.
+  way = a_way(0, true, 7.2);
+  for (OtherSample sample : a_way(7.2, false, 3)) {
+    sample.car = kThatCar;
+    sample.off = sample.body.seconds < 8;
+    if (sample.off) sample.seat = -1;
+    way.push_back(sample);
+  }
+  OutAtTheSeat(&way);
+  for (const OtherSample& sample : way) CHECK(sample.seated == (sample.body.seconds < 6.01 || sample.body.seconds > 7.19));
+}
+
 }  // namespace
 
 int main() {
+  ASeatIsInTheVehiclesOwnAxes();
+  WhoLeavesTheSeatIsOffIt();
+  OutOfTheSeatIsOnFoot();
   WhoSitsBesideThePersonComesToo();
   ACompanionIsThereFromStartToEnd();
   ACompanionSeenLateClimbsWhenTheyDid();

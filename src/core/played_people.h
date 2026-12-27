@@ -45,5 +45,8 @@ std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const st
 // Somebody's ticks while they were played and while they were not, in the order of time. At a moment that both have it is
 // the played one.
 std::vector<OtherSample> JoinedWay(const std::vector<OtherSample>& played, const std::vector<OtherSample>& followed);
+// The way of somebody whose recorded body has its place off the seat too (OtherSample::off): on foot from the moment they left
+// the seat for good, not from the one the game said so, and all the while they were at a vehicle without ever being on a seat.
+void OutAtTheSeat(std::vector<OtherSample>* way);
 
 }  // namespace gta6d

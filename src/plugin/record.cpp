@@ -15,6 +15,7 @@
 #include "core/picture_place.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
+#include "core/seat_watch.h"
 #include "core/vehicle_lift.h"
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
@@ -147,6 +148,21 @@ int SeatOf(const game::Entity& car, const game::Entity& ped, int had) {
     if (seat != had && game::InSeat(car, seat - 1) == ped) return seat;
   }
   return -1;
+}
+
+// Whether the ped is off its seat in `car` (core/seat_watch.h), of the person's character and of those who go with them: `at`
+// its middle, `car_at` and `car_turn` the vehicle's origin and turn in the same tick.
+struct Sits {
+  natives::Entity ped, car;
+  SeatWatch watch;
+};
+std::vector<Sits> g_sits;   // the script thread's own, for this recording
+bool OffTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat, double now, const float at[3], float heading, const float car_at[3],
+                const float car_turn[3]) {
+  auto one = std::find_if(g_sits.begin(), g_sits.end(), [&](const Sits& sits) { return sits.ped == ped; });
+  if (one == g_sits.end()) one = g_sits.insert(one, Sits{ped, car, {}});
+  if (!(one->car == car)) *one = Sits{ped, car, {}};
+  return one->watch.Off(now, seat, WithinVehicle(car_at, car_turn, at), heading - car_turn[2]);
 }
 
 // One of the others as the script thread goes through them in a tick, in the order of g_played.others.
@@ -749,6 +765,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       sample.place[2] = at[2];
       sample.turn[2] = heading;
       if (sample.seated) sample.seat = SeatOf(sample.car, entity, sample.car == followed[i].car ? followed[i].seat : -1);
+      if (float car_at[3], car_turn[3]; sample.seated && followed[i].with && game::Origin(sample.car, car_at) && game::Turn(sample.car, car_turn)) {
+        sample.off = OffTheSeat(entity, sample.car, sample.seat, now, at, heading, car_at, car_turn);
+      }
+      const bool sits = sample.seated && !sample.off;
       sample.jumping = !sample.seated && game::Jumping(entity);
       sample.climbing = followed[i].with && !sample.seated && game::Climbing(entity);
       if (followed[i].with && !sample.seated) sample.chute = ReadChute(entity, &sample.turn[0], &sample.turn[1]);
@@ -759,9 +779,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.close = followed[i].with && IsLeadModel(followed[i].model);
       std::memcpy(seen.place, at, sizeof seen.place);
       seen.heading = heading;
-      seen.seated = sample.seated;
-      seen.limp = !sample.seated && game::Limp(entity);
-      sample.down = !sample.seated && IsDown(entity, at, seen.limp);
+      seen.seated = sits;
+      seen.limp = !sits && game::Limp(entity);
+      sample.down = !sits && IsDown(entity, at, seen.limp);
       if (!followed[i].seen && !sample.seated && (sample.dead || seen.limp) && IsUpright(entity) != Upright::Yes) lying.push_back(i);
       seen.distance = away(at);
       if (followed[i].fought) seen.distance *= kFoughtNearer;
@@ -770,7 +790,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.dead = sample.dead;
       seen.matters = followed[i].fought || sample.dead || sample.down || (elsewhere && around_picture(at));
       if (!followed[i].out()) people->push_back(seen);
-      if (!sample.seated && !sample.dead) {
+      if (!sits && !sample.dead) {
         GunTick gun;
         gun.seconds = now;
         if (GunOfOther(followed[i], sample.place, heading, seen.limp, (tick + i) % kHandLooks == 0, &armed, &gun)) guns.emplace_back(i, gun);
@@ -969,6 +989,7 @@ void Step(float) {
   if (g_new.exchange(false)) {
     g_feet.Clear();
     g_sat_in.clear();
+    g_sits.clear();
     g_look_reads.clear();
     g_dress_reads.clear();
     g_left_car = {};
@@ -1026,6 +1047,7 @@ void Step(float) {
       g_own_seat = -1;
     }
     car.seat = g_own_seat = SeatOf(car.car, player, g_own_seat);
+    car.off = body_read && OffTheSeat(player, car.car, car.seat, now, place, body.heading, car.place, car.turn);
     if (g_lift <= 0) {
       const float down[3] = {car.place[0], car.place[1] - 3.0f, car.place[2]};
       float hit[3] = {};
@@ -1050,11 +1072,12 @@ void Step(float) {
   // are the player view.
   game::View view;
   const bool view_read = game::RenderedView(&view);
-  // The gun, on foot: what is in the hand, the aim and the shots; while aiming or shooting, whom at and where
+  // The gun, off a vehicle's seat: what is in the hand, the aim and the shots; while aiming or shooting, whom at and where
   // the line from the camera met the world. One that met nothing, at the sky or far away, went to its end.
   GunTick gun;
   bool met = false;
-  const bool gun_read = body_read && !car.car.valid();
+  const bool sits = car.car.valid() && !car.off;   // not on the way in or out, nor at a vehicle's boot
+  const bool gun_read = body_read && !sits;
   if (gun_read) {
     gun.seconds = now;
     gun.weapon = game::CarriedWeapon(player);
@@ -1158,7 +1181,7 @@ void Step(float) {
     own.own = own.with = true;
     std::memcpy(own.place, place, sizeof own.place);
     own.heading = body.heading;
-    own.seated = car.car.valid();
+    own.seated = sits;
     own.limp = !own.seated && game::Limp(player);
     own.feet_below = feet_below;
     own.model = person_model;
