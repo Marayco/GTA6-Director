@@ -506,7 +506,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     if (!entity.valid() || entity == player || !game::Exists(entity)) return;
     if (Followed* had = place_of(entity)) {
       had->with = had->with || (with && !vehicle);
-      if (std::exchange(had->gave_way, false)) {   // near again: counted by where it is now
+      if (had->gave_way && !population::HiddenNow(entity)) {   // near again: counted by where it is now
+        had->gave_way = false;
         float at[3] = {};
         if (game::Where(entity, at, nullptr)) {
           had->away = away(at);
