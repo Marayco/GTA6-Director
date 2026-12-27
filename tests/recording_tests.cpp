@@ -606,6 +606,18 @@ void TestAnAimAtTheSkyHasAPlace() {
   CHECK(AimToPlay(play, 60, 60, true, {}, false).by == AimBy::Hold);
 }
 
+void TestAKillHasOneShot() {
+  Gunplay gun;
+  gun.shots = {{100, 7, {}}, {190, 8, {}}, {200, 0, {1, 2, 3}}};
+  // Hit at frame 100, they are dead some time later: that shot was it.
+  CHECK(ShotDead(gun, 7, 100, 60) && ShotDead(gun, 7, 103, 60) && ShotDead(gun, 7, 160, 60) && ShotDead(gun, 7, 220, 60));
+  // Seen dead a frame or two before the shot was, as before.
+  CHECK(ShotDead(gun, 7, 98, 60) && !ShotDead(gun, 7, 97, 60));
+  // Too long ago, at a film of fewer frames a second too; at somebody else, or at nobody.
+  CHECK(!ShotDead(gun, 7, 221, 60) && ShotDead(gun, 7, 160, 30) && !ShotDead(gun, 7, 161, 30));
+  CHECK(!ShotDead(gun, 9, 200, 60) && !ShotDead({}, 7, 100, 60));
+}
+
 void TestARecordingKillsWhomItShot() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
@@ -708,6 +720,7 @@ int main() {
   TestARecordingHasItsPlayerView();
   TestTheGunOfARecording();
   TestAnAimAtTheSkyHasAPlace();
+  TestAKillHasOneShot();
   TestARecordingKillsWhomItShot();
   TestAVehicleTheDirectorHasNotIsLeftOut();
   return test::Finish("recording_tests");

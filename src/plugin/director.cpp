@@ -6514,8 +6514,8 @@ void KeepGuns() {
       bool armed = false;
       const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
       float chest[3] = {}, hand[3] = {};
-      // (Its own, when its gun has one here.)
-      if (acting && killer.valid() && weapon != 0 && !ShotAt(by->gun, item->id, item->dies_at) && ChestOf(actor.ped, chest) && HandOf(killer, chest, hand)) {
+      // (Its own, when its gun has one shortly before.)
+      if (acting && killer.valid() && weapon != 0 && !ShotDead(by->gun, item->id, item->dies_at, fps) && ChestOf(actor.ped, chest) && HandOf(killer, chest, hand)) {
         ShootAt(killer, hand, chest, weapon, 200);
       }
       lease.dead = true;

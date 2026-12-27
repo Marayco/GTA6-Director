@@ -114,6 +114,12 @@ inline constexpr double kFightLate = 0.25;
 AimNow AimToPlay(const Gunplay& gun, double frame, int fps, bool runs, const AimNow& was, bool fights = true);
 // Whether `gun` fires at the actor `target` at `frame`, or a frame or two from it: the shot that kills them is its own.
 bool ShotAt(const Gunplay& gun, int target, int frame);
+// How long before their death a shot at somebody is the one that killed them (seconds): they were hit more than once, or
+// were first seen dead when they had fallen.
+inline constexpr double kKilledWithin = 2.0;
+// Whether `gun` has the shot that kills the actor `target`, who dies at `dies_at`: at them, up to kKilledWithin before it
+// (or a frame or two after). The film adds a shot of its own only to a gun that has none.
+bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps);
 // The film playing from `before` to `now` (frames): the shots it passed, `before` left out and `now` in. None
 // when it went back, on by more than `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);

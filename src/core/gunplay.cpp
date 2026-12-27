@@ -230,6 +230,13 @@ bool ShotAt(const Gunplay& gun, int target, int frame) {
                      [&](const GunShot& shot) { return shot.target == target && std::abs(shot.frame - frame) <= 2; });
 }
 
+bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps) {
+  const int within = static_cast<int>(std::lround(kKilledWithin * std::max(1, fps)));
+  return std::any_of(gun.shots.begin(), gun.shots.end(), [&](const GunShot& shot) {
+    return shot.target == target && shot.frame >= dies_at - within && shot.frame <= dies_at + 2;
+  });
+}
+
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within) {
   std::vector<int> out;
   if (before < 0 || !(now > before) || now - before > within) return out;
