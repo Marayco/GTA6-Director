@@ -13,6 +13,7 @@
 #include "core/leads.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
+#include "core/vehicle_lift.h"
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "plugin/actors.h"
@@ -36,6 +37,7 @@ double g_tick_before = -1;   // the moment of the recording's last tick; below 0
 natives::Entity g_lift_car;
 uint64_t g_lift_model = 0;
 float g_lift = 0;
+float g_floor = 0;
 int g_own_seat = -1;   // the character's in that car, at the last tick
 std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far, but those found burnt out
 uint64_t g_wreck_looks = 0;
@@ -211,6 +213,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
         const float down[3] = {origin[0], origin[1] - 3.0f, origin[2]};
         if (game::Probe(origin, down, hit, entity, 1)) other.lift = origin[1] - hit[1];
       }
+      other.lift = LiftOf(other.lift, vehicles::FloorOf(other.model));
       // Its paint, livery and the rest, so the film makes it again as it was seen.
       other.parts = vehicles::ReadLook(entity);
     }
@@ -413,6 +416,7 @@ void Step(float) {
       g_lift_car = car.car;
       g_lift_model = car.model;
       g_lift = 0;
+      g_floor = vehicles::FloorOf(car.model);
       g_own_seat = -1;
     }
     car.seat = g_own_seat = SeatOf(car.car, player, g_own_seat);
@@ -421,10 +425,11 @@ void Step(float) {
       float hit[3] = {};
       if (game::Probe(car.place, down, hit, car.car, 1)) {
         const float found = car.place[1] - hit[1];
-        if (found > 0.15f && found < 1.5f) g_lift = found;   // a car in the air or on a ramp tries again next tick
+        if (LiftFits(found, g_floor)) g_lift = found;   // a car in the air or on a ramp tries again next tick
       }
     }
     car.lift = g_lift;
+    car.floor = g_floor;
   }
   const uint64_t person_model = body_read ? game::ModelOf(player) : 0;
   // What the game shows, each tick: the first is where the director's camera comes back to, and all of them

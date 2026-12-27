@@ -188,6 +188,8 @@ float DriveSpeed(uint64_t id);
 // plugin's leaving only let it go, but for one that is `wrecked`, burnt out: Remove takes it away. Returns its id; the id it
 // has when it is the director's already.
 uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t preset, uint64_t tag, float lift, bool wrecked = false);
+// How far a model's origin is over its lowest point, as the game has the model; 0 when it does not say. Script thread.
+float FloorOf(uint64_t model);
 // The director's vehicle this entity is; 0 for none.
 uint64_t IdOf(const natives::Entity& entity);
 // How a drive goes, for the commands' state.

@@ -1594,6 +1594,11 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   return id;
 }
 
+float FloorOf(uint64_t model) {
+  float length = 0, width = 0, floor = 0;
+  return Dimensions(model, &length, &width, &floor) && floor > 0.05f && floor < 5.0f ? floor : 0.0f;
+}
+
 uint64_t IdOf(const natives::Entity& entity) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {

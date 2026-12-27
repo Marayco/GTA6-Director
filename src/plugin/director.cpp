@@ -98,6 +98,7 @@
 #include "core/weapon_moves.h"
 #include "core/still_settings.h"
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_lift.h"
 #include "core/overlay_tracks.h"
 #include "core/video_layers.h"
 #include "core/video_writer.h"
@@ -15344,7 +15345,7 @@ const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
 struct RecordedVehicle {
   const VehicleKind* kind = nullptr;   // null: the director has not this one
   std::string model;
-  float lift = 0.6f;
+  float lift = kLiftGuess;
   std::vector<BodySample> samples;
   double seen_until = 0;
 };
@@ -15359,18 +15360,20 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
   const uint64_t had = vehicles::IdOf(car);
   vehicles::Vehicle known;
   if (had && vehicles::Find(had, &known)) lift = known.lift;
+  float floor = known.floor;
   for (const record::CarSample& sample : played.car) {
     if (!(sample.car == car)) continue;
     if (model == 0) model = sample.model;
     if (lift <= 0) lift = sample.lift;
+    if (floor <= 0) floor = sample.floor;
   }
   for (const record::Other& other : played.others) {
     if (!other.vehicle || !(other.entity == car)) continue;
     followed = &other;
     if (model == 0) model = other.model;
-    if (lift <= 0 && other.lift > 0.15f && other.lift < 1.5f) lift = other.lift;
+    if (lift <= 0) lift = other.lift;
   }
-  if (lift <= 0 && known.floor > 0) lift = known.floor;
+  if (lift <= 0) lift = floor;
   if (lift > 0) out.lift = lift;
   out.kind = RecordedKind(model, &out.model);
   std::vector<OtherSample> driven, seen;
@@ -15898,7 +15901,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
     if (without.car.size() < 2 && without.body.size() < 2) {
       const record::CarSample& from = recorded.car.front();
       BodySample stood{from.seconds};
-      stood.place = {from.place[0], from.place[1] - (from.lift > 0 ? from.lift : 0.6f), from.place[2]};
+      stood.place = {from.place[0], from.place[1] - (from.lift > 0 ? from.lift : from.floor > 0 ? from.floor : kLiftGuess), from.place[2]};
       stood.heading = from.turn[2];
       without.body = {stood, stood};
       without.body.back().seconds = std::max(recorded.car.back().seconds, from.seconds + 0.1);

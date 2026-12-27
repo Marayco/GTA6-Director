@@ -30,6 +30,7 @@ struct CarSample {
   float place[3] = {};
   float turn[3] = {};
   float lift = 0;   // how far its origin was over the ground when the recorder first measured this car; 0 unknown
+  float floor = 0;  // how far its model's is over the model's lowest point; 0 unknown
   int seat = -1;    // the character's (core/ride.h: 0 the driver's); -1 on the way in or out, or not known
 };
 
@@ -59,7 +60,7 @@ struct Other {
   bool with = false;
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
-  float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
+  float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<OtherSample> samples;
   // A person's gun on foot: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
