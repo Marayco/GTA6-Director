@@ -12,6 +12,7 @@
 #include "core/gunplay.h"
 #include "core/recording.h"
 #include "core/take_gun.h"
+#include "core/trim.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -634,6 +635,42 @@ void ATakeWithoutAGunFollowsTheGivenWeaponAgain() {
   CHECK(actor.gun.empty());
 }
 
+// A film trimmed: a take cut at its end leaves what it left before, one that is gone leaves neither its gun nor its last moment.
+void ATrimmedTakeKeepsItsGun() {
+  const auto trim = [](const Item& actor, int first, int last) {
+    Shot shot;
+    shot.length = 2000;
+    shot.items = {actor};
+    CHECK(TrimShot(&shot, first, last, kFps, MeasuredGaits()));
+    return shot.items[0];
+  };
+  Item actor = AnActor();
+  actor.weapon = kGivenRifle;
+  PlaceTake(&actor, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  Item cut = trim(actor, 0, 199);
+  CHECK(cut.walks.size() == 1 && Holds(cut.gun, 99) == kRifle && Holds(cut.gun, 199) == kPistol);
+  MoveWalk(&cut, 0, 20);
+  CHECK(HeldIs(cut.gun, {{0, kRifle}, {20, kPistol}, {120, kRifle}}));
+  // From inside it to inside it, and one cut where the take ends.
+  cut = trim(actor, 150, 249);
+  CHECK(HeldIs(cut.gun, {{0, kPistol}, {100, kRifle}}) && cut.gun.shots.empty());
+  cut = trim(actor, 0, 339);
+  CHECK(HeldIs(cut.gun, {{0, kRifle}, {100, kPistol}, {340, kRifle}}));
+  // After it, and before it.
+  CHECK(trim(actor, 400, 1000).gun.empty());
+  CHECK(trim(actor, 340, 1000).gun.empty());
+  CHECK(trim(actor, 0, 80).gun.empty());
+  // Nothing given: what the take left in the hand stays in it.
+  Item recorded = RecordedToTheLast();
+  cut = trim(recorded, 240, 600);
+  CHECK(cut.walks.empty() && cut.gun.aims.empty() && cut.gun.shots.empty() && HeldIs(cut.gun, {{0, kPistol}}));
+  // Cut inside the last aim it goes on to the cut, and all of the take keeps the last moment.
+  cut = trim(recorded, 60, 219);
+  CHECK(cut.gun.aims.size() == 1 && cut.gun.aims[0].from == 120 && cut.gun.aims[0].until == 159 && ShotFrames(cut.gun) == std::vector<int>{140});
+  cut = trim(recorded, 60, 600);
+  CHECK(cut.gun.aims.size() == 1 && cut.gun.aims[0].until == 180 && ShotFrames(cut.gun) == (std::vector<int>{140, 180}));
+}
+
 }  // namespace
 
 int main() {
@@ -654,5 +691,6 @@ int main() {
   AllMovedAndBackIsAsItWas();
   AWalkRemovedBeforeATakeLeavesNothing();
   ATakeWithoutAGunFollowsTheGivenWeaponAgain();
+  ATrimmedTakeKeepsItsGun();
   return test::Finish("take_gun_tests");
 }

@@ -14,6 +14,7 @@
 #include "core/pose_track.h"
 #include "core/own_light.h"
 #include "core/ride.h"
+#include "core/take_gun.h"
 
 namespace gta6d {
 namespace {
@@ -414,41 +415,6 @@ void TrimRides(Item* item, int first, int end, int fps) {
   item->later_rides.assign(kept.begin() + 1, kept.end());
 }
 
-void TrimGun(Gunplay* gun, int first, int end) {
-  std::vector<GunHeld> held;
-  for (const GunHeld& h : gun->held) {
-    if (h.frame <= first) {
-      if (held.empty()) held.push_back(GunHeld{0, h.weapon});
-      else held.front().weapon = h.weapon;
-    } else if (h.frame < end) {
-      held.push_back(GunHeld{h.frame - first, h.weapon});
-    }
-  }
-  // Each another weapon than the one before.
-  std::vector<GunHeld> distinct;
-  for (const GunHeld& h : held) {
-    if (distinct.empty() || distinct.back().weapon != h.weapon) distinct.push_back(h);
-  }
-  gun->held = distinct;
-  std::vector<GunAim> aims;
-  for (GunAim aim : gun->aims) {
-    const int from = std::max(aim.from, first);
-    const int until = std::min(aim.until, end - 1);
-    if (until < from) continue;
-    aim.from = from - first;
-    aim.until = until - first;
-    aims.push_back(aim);
-  }
-  gun->aims = aims;
-  std::vector<GunShot> shots;
-  for (GunShot shot : gun->shots) {
-    if (shot.frame < first || shot.frame >= end) continue;
-    shot.frame -= first;
-    shots.push_back(shot);
-  }
-  gun->shots = shots;
-}
-
 void TrimClips(std::vector<Clip>* clips, int first, int end, int fps) {
   std::vector<Clip> kept;
   for (Clip clip : *clips) {
@@ -482,6 +448,7 @@ bool CanTrimShot(const Shot& shot, int first, int last) {
 }
 
 static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+  std::vector<Walk> walks;
   switch (item.kind) {
     case ItemKind::Camera:
       TrimCamera(&item, first, end, fps);
@@ -490,9 +457,10 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       TrimLight(&item, first, end);
       break;
     case ItemKind::Actor:
+      walks = item.walks;
       TrimWalks(&item, first, end, fps, gaits, restart);
       TrimRides(&item, first, end, fps);
-      TrimGun(&item.gun, first, end);
+      TrimGun(&item, walks, first, end, fps);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);
       if (item.dies_at >= 0) item.dies_at = item.dies_at >= end ? -1 : std::max(0, item.dies_at - first);

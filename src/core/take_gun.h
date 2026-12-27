@@ -35,4 +35,8 @@ void GiveWeapon(Item* actor, const std::string& weapon, int fps);
 // does with them: moved back by as much it is what it was. Returns the frames they moved by.
 int ShiftWithGun(Item* actor, int delta, int fps);
 
+// Cuts an actor's gun to the frames from `first` up to `end`, which is left out, `first` its frame 0 then. Its walks were `was`
+// and are cut already.
+void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int fps);
+
 }  // namespace gta6d

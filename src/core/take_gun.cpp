@@ -386,4 +386,39 @@ int ShiftWithGun(Item* actor, int delta, int fps) {
   return moved;
 }
 
+void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int fps) {
+  Gunplay& gun = actor->gun;
+  if (gun.empty()) return;
+  const Gunplay before = gun;
+  const Parted parts = Apart(before, was, fps, actor);
+  gun = {};
+  if (!before.held.empty()) Hold(&gun.held, 0, HeldAt(before, first, nullptr));
+  for (const GunHeld& held : before.held) {
+    if (held.frame > first && held.frame < end) Hold(&gun.held, held.frame - first, held.weapon);
+  }
+  // A take cut at `end` leaves in the hand what it left there before.
+  for (const Part& part : parts.takes) {
+    if (!HasWeapon(before) || part.at.from >= end || part.at.end < end || part.at.end <= first) continue;
+    for (size_t i = 0; i < actor->walks.size(); ++i) {
+      if (!IsTake(actor->walks[i]) || actor->walks[i].start != std::max(part.at.from, first) - first) continue;
+      Hold(&gun.held, StretchOf(actor->walks, i, fps).end, part.after.own ? part.after.weapon : parts.given.value_or(HeldAt(before, end - 1, nullptr)));
+    }
+  }
+  // The last moment of a take that ends at `first` goes with it.
+  const bool ended = std::any_of(parts.takes.begin(), parts.takes.end(), [&](const Part& part) { return part.at.last && part.at.end == first; });
+  for (GunAim aim : before.aims) {
+    if (ended && aim.until == first) continue;
+    aim.from = std::max(aim.from, first) - first;
+    aim.until = std::min(aim.until, end - 1) - first;
+    if (aim.from <= aim.until) gun.aims.push_back(aim);
+  }
+  for (GunShot shot : before.shots) {
+    if (shot.frame < first || shot.frame >= end || (ended && shot.frame == first)) continue;
+    shot.frame -= first;
+    gun.shots.push_back(shot);
+  }
+  const auto takes = std::count_if(actor->walks.begin(), actor->walks.end(), IsTake);
+  if (static_cast<size_t>(takes) < parts.takes.size() && OnlyGiven(gun, parts.given)) gun.held.clear();
+}
+
 }  // namespace gta6d
