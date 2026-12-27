@@ -122,6 +122,9 @@ struct DriveBlock {
 // Each of a vehicle's drives, in the order of their starts, each setting off where the one before left
 // it; the first from its mark, facing its heading. Frames: max(1, ceil(seconds * fps)).
 std::vector<DriveBlock> DriveBlocks(const Item& item, int fps);
+// When each of them begins and how long it lasts, as DriveBlocks has it. Of these blocks only start, frames and seconds
+// are to be read: where every drive is a take, neither its way nor its places are worked out.
+std::vector<DriveBlock> DriveTimes(const Item& item, int fps);
 // The frame after its last drive ends (the shot must be at least that long); 0 for none.
 int DrivesEnd(const std::vector<DriveBlock>& blocks);
 // The drive the time (frames) is in, from its start up to, not including, its end; -1 for none.

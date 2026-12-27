@@ -924,6 +924,40 @@ void ATakeDrivesTheTrack() {
   CHECK_NEAR(blocks[0].metres, TakeMetres(drive.take, 2.0), 1e-9);
 }
 
+// The times alone are those of the blocks, whatever the drives are. Where they all are takes the way is not measured.
+void TheTimesOfDrivesAreThoseOfTheirBlocks() {
+  Drive one;
+  one.start = 30;
+  one.take.resize(3);
+  one.take[1].seconds = 1.0f;
+  one.take[1].place = {0, 0, -20};
+  one.take[2].seconds = 2.51f;
+  one.take[2].place = {9, 0, -30};
+  Drive two = one;
+  two.start = 400;
+  two.take.pop_back();
+  Drive stub;   // one key is no take
+  stub.start = 900;
+  stub.take.resize(1);
+  const Drive drawn = Through(200, {{40, 0, 0}, {40, 0, 50}});
+  const std::vector<std::vector<Drive>> lists = {{}, {one}, {one, two}, {one, drawn, two}, {drawn}, {one, stub}};
+  for (const std::vector<Drive>& drives : lists) {
+    for (const int fps : {24, 60, 0}) {
+      Item car = Vehicle(2, kCar, 10, 0, 0, 30);
+      car.drives = drives;
+      const std::vector<DriveBlock> blocks = DriveBlocks(car, fps);
+      const std::vector<DriveBlock> times = DriveTimes(car, fps);
+      CHECK(times.size() == blocks.size());
+      for (size_t i = 0; i < std::min(times.size(), blocks.size()); ++i) {
+        CHECK(times[i].start == blocks[i].start && times[i].frames == blocks[i].frames && times[i].seconds == blocks[i].seconds);
+      }
+    }
+  }
+  Item car = Vehicle(2, kCar, 10, 0, 0, 30);
+  car.drives = {one, two};
+  for (const DriveBlock& block : DriveTimes(car, 60)) CHECK(block.metres == 0);
+}
+
 // A recorded flight leans and dives as it was flown, also in the frames before it sets off, and through a whole roll. A
 // drawn flight before it leans as it does alone, but for the half second it goes into the recorded lean in. Fails if a recorded flight is eased as a drawn one is.
 void ARecordedFlightKeepsItsLean() {
@@ -1494,6 +1528,7 @@ int main() {
   WorldVelocityTurnsIntoVehicleLocal();
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
+  TheTimesOfDrivesAreThoseOfTheirBlocks();
   ARecordedFlightKeepsItsLean();
   ADrawnFlightMeetsTheRecordedLean();
   TwoMoversNeverMeet();

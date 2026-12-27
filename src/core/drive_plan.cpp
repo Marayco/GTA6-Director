@@ -768,6 +768,22 @@ std::vector<DriveBlock> DriveBlocks(const Item& item, int fps) {
   return blocks;
 }
 
+std::vector<DriveBlock> DriveTimes(const Item& item, int fps) {
+  if (!std::all_of(item.drives.begin(), item.drives.end(), IsTakeDrive)) return DriveBlocks(item, fps);
+  // Only takes: each lasts as long as it was recorded, wherever it sets off.
+  std::vector<DriveBlock> blocks;
+  blocks.reserve(item.drives.size());
+  const int rate = std::max(1, fps);
+  for (const Drive& drive : item.drives) {
+    DriveBlock block;
+    block.start = drive.start;
+    block.seconds = TakeSeconds(drive.take);
+    block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
+    blocks.push_back(block);
+  }
+  return blocks;
+}
+
 int DrivesEnd(const std::vector<DriveBlock>& blocks) {
   int end = 0;
   for (const DriveBlock& block : blocks) end = std::max(end, block.start + block.frames);

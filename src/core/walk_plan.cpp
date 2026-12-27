@@ -830,6 +830,23 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
   return blocks;
 }
 
+std::vector<WalkBlock> WalkTimes(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
+                                 const GaitTable& gaits, const WalkRestart* restart) {
+  if (!std::all_of(walks.begin(), walks.end(), IsTake)) return WalkBlocks(walks, mark, heading, fps, gaits, restart);
+  // Only takes: each keeps its own start and lasts as long as it was recorded, wherever it sets off.
+  std::vector<WalkBlock> blocks;
+  blocks.reserve(walks.size());
+  const int rate = std::max(1, fps);
+  for (const Walk& walk : walks) {
+    WalkBlock block;
+    block.start = walk.start;
+    block.seconds = TakeSeconds(walk.take);
+    block.frames = std::max(1, static_cast<int>(std::ceil(block.seconds * rate - 1e-9)));
+    blocks.push_back(block);
+  }
+  return blocks;
+}
+
 int WalkAt(const std::vector<WalkBlock>& blocks, double time) {
   for (size_t i = 0; i < blocks.size(); ++i) {
     if (time >= blocks[i].start && time < static_cast<double>(blocks[i].start) + blocks[i].frames) {
@@ -954,6 +971,11 @@ void MoveMarkAlone(Item* item, const WalkPoint& place, float degrees) {
 std::vector<WalkBlock> WalkBlocksOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   const WalkRestart own = restart ? *restart : RestartOf(item);
   return WalkBlocks(item.walks, MarkOf(item), MarkHeading(item), fps, gaits, &own);
+}
+
+std::vector<WalkBlock> WalkTimesOf(const Item& item, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+  const WalkRestart own = restart ? *restart : RestartOf(item);
+  return WalkTimes(item.walks, MarkOf(item), MarkHeading(item), fps, gaits, &own);
 }
 
 Stand StandOf(const Item& item, double time, int fps, const GaitTable& gaits, const WalkRestart* restart) {

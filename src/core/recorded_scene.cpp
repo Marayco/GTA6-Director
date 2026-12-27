@@ -719,20 +719,20 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
   }
   if (!item.passing) return true;
   if (item.kind == ItemKind::Vehicle) {
-    for (const DriveBlock& block : DriveBlocks(item, fps)) {
+    for (const DriveBlock& block : DriveTimes(item, fps)) {
       if (frame >= block.start && frame <= block.start + block.frames) return true;
     }
     return false;
   }
   if (item.kind == ItemKind::Actor) {
-    const std::vector<WalkBlock> blocks = WalkBlocksOf(item, fps, gaits);
+    const std::vector<WalkBlock> blocks = WalkTimesOf(item, fps, gaits);
     const std::vector<Ride> rides = RidesOf(item);
     if (!rides.empty()) {
       // On foot before, between or after the rides: there from the first of it all to the last.
       // A last ride without an end counts from its beginning on: they may stand and wait for the seat before it.
       double begins = rides.front().from, ends = rides.back().until < 0 ? rides.back().from : rides.back().until;
       if (const Item* vehicle = ItemOf(shot, rides.front().vehicle); vehicle && vehicle->passing) {
-        const std::vector<DriveBlock> drives = DriveBlocks(*vehicle, fps);
+        const std::vector<DriveBlock> drives = DriveTimes(*vehicle, fps);
         if (!drives.empty()) begins = std::max(begins, static_cast<double>(drives.front().start));
       }
       if (!blocks.empty()) {

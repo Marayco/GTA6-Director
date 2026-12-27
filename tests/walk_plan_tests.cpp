@@ -954,6 +954,38 @@ void ATakeIsABlockAsLongAsItWasRecorded() {
   CHECK_EQ(crowded[1].start, 180);
 }
 
+// The times alone are those of the blocks, whatever the walks are. Where they all are takes the way is not measured.
+void TheTimesOfWalksAreThoseOfTheirBlocks() {
+  const GaitTable table = Table();
+  const Walk one = MakeTake(30, {Key(0, 0, 0, 0, 0), Key(1.0f, 0, 0, -1.5f, 0), Key(2.51f, 0, 0, -1.5f, kPi / 2)});
+  const Walk two = MakeTake(90, {Key(0, 4, 0, 0, 0), Key(3.3f, 9, 0, -1.5f, 1)});   // begins inside the first
+  const Walk stub = MakeTake(500, {Key(0, 4, 0, 0, 0)});
+  const Walk drawn = MakeWalk(40, Gait::Walk, {{-3, 0, -1.5f}, {-9, 0, 4}});
+  const Walk late = MakeWalk(700, Gait::Run, {{30, 0, 0}});
+  WalkRestart rode;
+  rode.frame = 60;
+  const std::vector<std::vector<Walk>> lists = {{}, {one}, {one, two, stub}, {one, drawn, late}, {drawn, two, stub}, {drawn, late}};
+  for (const std::vector<Walk>& walks : lists) {
+    for (const int fps : {24, 60, 0}) {
+      for (const WalkRestart* restart : {static_cast<const WalkRestart*>(nullptr), static_cast<const WalkRestart*>(&rode)}) {
+        const std::vector<WalkBlock> blocks = WalkBlocks(walks, {5, 1, 2}, 0.4f, fps, table, restart);
+        const std::vector<WalkBlock> times = WalkTimes(walks, {5, 1, 2}, 0.4f, fps, table, restart);
+        CHECK_EQ(times.size(), blocks.size());
+        for (size_t i = 0; i < std::min(times.size(), blocks.size()); ++i) {
+          CHECK_EQ(times[i].start, blocks[i].start);
+          CHECK_EQ(times[i].frames, blocks[i].frames);
+          CHECK_EQ(times[i].seconds, blocks[i].seconds);
+        }
+      }
+    }
+  }
+  for (const WalkBlock& block : WalkTimes({one, two}, {0, 0, 0}, 0.0f, 60, table)) CHECK_EQ(block.metres, 0.0);
+  const Shot shot = ShotWith({one, drawn});
+  const std::vector<WalkBlock> own = WalkTimesOf(shot.items[0], 60, table);
+  CHECK_EQ(own.size(), size_t{2});
+  CHECK_EQ(own.back().start, WalkBlocksOf(shot.items[0], 60, table).back().start);
+}
+
 // He plays it from where he stands when it begins, turned as he faces then: on his mark, the take
 // is where it was recorded only when the mark is the take's first place. Heights follow it too.
 // A take's own clock, as a vehicle's drive recorded by hand uses it too (core/drive_plan.h): how long it
@@ -1388,6 +1420,7 @@ int main() {
   AKeyedWalkHasAStrideForEachGait();
   ATakeIsThinnedToTheKeysItNeeds();
   ATakeIsABlockAsLongAsItWasRecorded();
+  TheTimesOfWalksAreThoseOfTheirBlocks();
   ATakeIsPlayedWhereHeStandsWhenItBegins();
   ATakesClockIsOpenToADrive();
   ATakeIsWalkedByTheGameToo();
