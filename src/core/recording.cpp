@@ -133,6 +133,13 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
   return drive;
 }
 
+// ... and its tyres as in `damage`, on the clock of its samples, the first of which is at `zero`.
+Drive WithDamage(Drive drive, const RecordedDamage& damage, double zero) {
+  drive.tyres = KeysOfTyres(damage.tyres, zero);
+  drive.condition = damage.condition;
+  return drive;
+}
+
 // Everything of a drive or a walk this many seconds later, and until then where it begins.
 void StoodBefore(std::vector<BodyKey>* keys, double seconds) {
   for (BodyKey& key : *keys) key.seconds += static_cast<float>(seconds);
@@ -330,8 +337,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     Drive drive;
     if (track.vehicle) {
       const double from = kept.part.front().seconds;
-      drive = DriveOf(kept.part, track.doors, starts(from), name);
+      drive = WithDamage(DriveOf(kept.part, track.doors, starts(from), name), track.damage, from);
       if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
+        for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
         StoodBefore(&drive.take, from);
         for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
         for (float& at : drive.burnouts) at += static_cast<float>(from);
@@ -668,17 +676,17 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   for (const RecordedCar& car : recording.other_cars) replaced.push_back(car.item);
   const std::vector<int> company = CompanyOf(doc->shot(), replaced);
   // Not seen for a while, a vehicle stands where it was last: it does not glide there.
-  const auto drive_of = [&](const std::vector<BodySample>& samples, const std::vector<DoorSample>& doors) {
-    return DriveOf(WalkedOver(samples, true), doors, frame_of(samples.front().seconds), out.name);
+  const auto drive_of = [&](const std::vector<BodySample>& samples, const std::vector<DoorSample>& doors, const RecordedDamage& damage) {
+    return WithDamage(DriveOf(WalkedOver(samples, true), doors, frame_of(samples.front().seconds), out.name), damage, samples.front().seconds);
   };
-  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car, recording.car_doors));
+  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car, recording.car_doors, recording.car_damage));
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
   std::vector<int> cleared;
   // The other vehicles they were in, each with its own drive.
   for (const RecordedCar& car : recording.other_cars) {
     const int made =
         car.samples.size() >= 2
-            ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples, car.doors))
+            ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples, car.doors, car.damage))
             : 0;
     out.cars.push_back(made);
     if (const Item* vehicle = made ? ItemOf(doc->shot(), made, ItemKind::Vehicle) : nullptr) {

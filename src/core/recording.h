@@ -28,6 +28,7 @@ struct RecordedCar {
   int key = -1;   // which it is to the seats of the people around (core/recorded_scene.h OtherSample::car)
   std::vector<BodySample> samples;
   std::vector<DoorSample> doors;
+  RecordedDamage damage;
   int item = 0;
   std::string kit;
   std::string title;
@@ -51,6 +52,7 @@ struct Recording {
   std::vector<BodySample> car;
   double car_from = 0;
   std::vector<DoorSample> car_doors;   // its doors, bonnet and boot (core/door_track.h), on the clock of `car`
+  RecordedDamage car_damage;   // its tyres and how it was found (core/vehicle_damage.h), on the clock of `car`
   int car_key = -1;   // which it is to the seats of the people around (OtherSample::car)
   std::vector<VehiclePart> car_parts;   // its look, as RecordedCar::parts
   // When they were in which of the vehicles, and on which seat. Empty: at the wheel at each tick a vehicle has a sample

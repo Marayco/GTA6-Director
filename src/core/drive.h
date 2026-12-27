@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/door_track.h"
+#include "core/vehicle_damage.h"
 #include "core/walk.h"
 
 namespace gta6d {
@@ -48,6 +49,11 @@ struct Drive {
   std::vector<WheelSample> wheels;
   // A take's: how its doors, bonnet and boot moved (core/door_track.h). Empty: they stayed shut, or nobody looked.
   std::vector<DoorKey> doors;
+  // A take's: which tyre was flat from when on (core/vehicle_damage.h). Empty: nobody looked.
+  std::vector<TyreKey> tyres;
+  // A take's: the game's own note of how damaged the vehicle was when its recording began, which the game keeps for as long
+  // as it runs. 0: it was whole, or nobody looked.
+  int condition = 0;
 };
 // Whether a recording says when a door of a vehicle with these drives was open.
 inline bool HasRecordedDoors(const std::vector<Drive>& drives) {

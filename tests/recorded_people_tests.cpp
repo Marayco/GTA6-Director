@@ -475,8 +475,11 @@ void AParkedCarStoodThereBefore() {
   Recording recording = ADrive(0, 12, 12);
   recording.others.push_back(ThatCar(5, 12));
   recording.others.back().stood = true;
+  recording.others.back().damage.tyres = {{4, {}}, {7, {0x20, 0}}};
   Drive(&doc, recording);
   const Item* car = Named(doc, "Allander");
+  // Its tyre goes at the second of the recording it went, though the drive begins with the film.
+  CHECK(car && !TyresAt(car->drives[0].tyres, 6.9f).flat && TyresAt(car->drives[0].tyres, 7.01f).flat == 0x20);
   CHECK(car && car->drives.size() == 1 && car->drives[0].start == 0 && InScene(doc.shot(), *car, fps, fps, MeasuredGaits()));
   if (car && !car->drives.empty()) {
     CHECK(TakeAt(car->drives[0].take, {104, 2, 200}, 0, 4.9).position[2] == 200);

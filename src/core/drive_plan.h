@@ -268,6 +268,8 @@ struct DriveTrack {
   std::vector<WheelSample> wheels;
   std::vector<double> burnout_frames;
   std::vector<DoorKey> doors;   // on the scene's clock, seconds; none when nothing was recorded of them
+  std::vector<TyreKey> tyres;   // on the scene's clock, seconds; none when no recording says anything of them
+  int condition = 0;            // Drive::condition of its first take
   bool Burning(double frame) const;
   std::vector<double> engine_off_frames;   // alternating: off from, on again from (Drive::engine_off)
   bool EngineOff(double frame) const;

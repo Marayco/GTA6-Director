@@ -42,6 +42,7 @@ struct OtherTrack {
   std::string driver_kit;
   std::string driver_name;
   std::string driver_detail;
+  RecordedDamage damage;              // a vehicle's (core/vehicle_damage.h), on the samples' clock
   std::vector<VehiclePart> parts;     // a vehicle's look as it was seen (core/vehicle_parts.h); none: unknown
   std::vector<DressPiece> dress;      // a person's clothes and hair as they were seen (core/dress.h); none: unknown
   std::vector<OtherSample> samples;   // in the order of their seconds

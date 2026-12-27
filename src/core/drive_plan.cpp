@@ -335,6 +335,7 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
   if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames || !(a.doors == b.doors) ||
+      !(a.tyres == b.tyres) || a.condition != b.condition ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
@@ -1330,6 +1331,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->item = v.item->id;
     track->fps = rate;
     track->poses = std::move(poses[i]);
+    bool recorded = false;
     for (size_t p = 0; p < v.plans.size(); ++p) {
       const auto& plan = v.plans[p];
       const float starts = static_cast<float>(plan.block.start) / rate;
@@ -1346,6 +1348,9 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         key.time += starts;
         if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
       }
+      AddTyres(plan.drive->tyres, static_cast<float>(plan.block.start) / rate, &track->tyres);
+      if (!recorded) track->condition = plan.drive->condition;
+      recorded = true;
       for (auto w : plan.drive->wheels) {
         w.time += static_cast<float>(plan.block.start) / rate;
         track->wheels.push_back(w);
@@ -1419,6 +1424,11 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       }
       h = MixInt(h, static_cast<int64_t>(drive.engine_off.size()));
       for (float t : drive.engine_off) h = MixFloat(h, t);
+      for (const TyreKey& key : drive.tyres) {
+        h = MixFloat(h, key.time);
+        h = MixInt(h, key.tyres.flat << 8 | key.tyres.gone);
+      }
+      h = MixInt(h, drive.condition);
       h = MixInt(h, static_cast<int64_t>(drive.take.size()));
       for (const BodyKey& key : drive.take) {
         h = MixFloat(h, key.seconds);

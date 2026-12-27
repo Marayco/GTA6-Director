@@ -10,6 +10,7 @@
 #include "core/gunplay.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
+#include "core/trim.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -919,8 +920,53 @@ void TestTheEngineIsRecordedWithTheDrive() {
   }
 }
 
+// Which tyre went when is in the drive, on its clock, and stays right through the file, a trim, an undo and a second recording.
+void TestTheTyresOfARecording() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(6);
+  recording.car_damage.tyres = {{500.0, {}}, {502.5, {0x10, 0}}, {504.0, {0x11, 0x10}}};
+  recording.car_damage.condition = -77;
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  const int fps = saved.fps;
+  const auto tyres = [&](const Film& film, float seconds) {
+    const auto tracks = BakeDrives(film.shots.front().items, fps, DriveWorld());
+    const auto track = TrackOf(tracks, made.item);
+    return track ? TyresAt(track->tyres, seconds) : Sound(0xFF, 0xFF);
+  };
+  CHECK(tyres(saved, 0) == TyresBurst{} && tyres(saved, 2.49f) == TyresBurst{});
+  CHECK(tyres(saved, 2.51f) == (TyresBurst{0x10, 0}) && tyres(saved, 5) == (TyresBurst{0x11, 0x10}));
+  CHECK(TrackOf(BakeDrives(saved.shots.front().items, fps, DriveWorld()), made.item)->condition == -77);
+
+  Film cut = saved;
+  CHECK(TrimShot(&cut.shots.front(), 3 * fps, 5 * fps, fps, MeasuredGaits()));
+  CHECK(tyres(cut, 0) == (TyresBurst{0x10, 0}) && tyres(cut, 0.95f) == (TyresBurst{0x10, 0}) && tyres(cut, 1.05f) == (TyresBurst{0x11, 0x10}));
+
+  // Recorded again without a burst it is whole all along, and known to be; with an undo the first is back.
+  Recording whole = ADrive(6);
+  whole.car_damage.tyres = {{500.0, {}}};
+  CHECK(AddRecordedDrive(&doc, made.item, "", "", "", whole, MeasuredGaits()).item == made.item);
+  CHECK(Find(doc, made.item)->drives.front().tyres.size() == 1 && tyres(doc.film(), 5) == TyresBurst{});
+  CHECK(doc.Undo() && tyres(doc.film(), 5) == (TyresBurst{0x11, 0x10}));
+
+  // A film without them: nobody looked. What is no list of them is left out.
+  std::string text = FilmToText(doc.film());
+  const size_t at = text.find("\"tyres\": [");
+  CHECK(at != std::string::npos);
+  const size_t end = text.find(']', at);
+  Film read;
+  CHECK(FilmFromText(text.substr(0, at) + "\"tyres\": [0, 0, 0, 2, 300, 64, 1, 1, 1, 3, 1" + text.substr(end), &read, &why));
+  for (const Item& item : read.shots.front().items) {
+    if (item.id != made.item) continue;
+    CHECK(item.drives.front().tyres.size() == 2 && item.drives.front().tyres[1].tyres.flat == Sound(255, 64).flat);
+  }
+}
+
 int main() {
   TestTheDoorsMoveAsTheyDid();
+  TestTheTyresOfARecording();
   {
     Document doc(GameFilm());
     Recording rec = ADrive(3);

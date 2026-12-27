@@ -214,6 +214,17 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         entry.Set("doors", std::move(doors));
       }
       if (!drive.engine_off.empty()) entry.Set("engine_off", Numbers(drive.engine_off.data(), drive.engine_off.size()));
+      if (!drive.tyres.empty()) {
+        // The time, then the flat ones and those on the rim, a bit a wheel (core/vehicle_damage.h).
+        Value tyres = Value::Array();
+        for (const TyreKey& key : drive.tyres) {
+          tyres.Push(Value::Number(key.time));
+          tyres.Push(Value::Number(key.tyres.flat));
+          tyres.Push(Value::Number(key.tyres.gone));
+        }
+        entry.Set("tyres", std::move(tyres));
+      }
+      if (drive.condition != 0) entry.Set("condition", Value::Number(drive.condition));
       list.Push(std::move(entry));
       continue;
     }
@@ -941,6 +952,7 @@ void ReadWalks(const Value& object, Item* item) {
 // kind to its own range).
 constexpr float kMostDriveSpeed = 400.0f;
 constexpr float kMostDoorSeconds = 1e6f;
+constexpr float kMostTyreSeconds = 1e6f;
 
 // A vehicle's drives, as an actor's walks are read: by their starts (none before frame 0), what is not a
 // drive left out, the curve inside 0..1 (a new drive's when it is no number), the speed inside 0..
@@ -999,6 +1011,16 @@ void ReadDrives(const Value& object, Item* item) {
           drive.engine_off.push_back(end);
         }
       }
+      const auto& tyres = ListField(entry, "tyres");
+      for (size_t j = 0; j + 2 < tyres.size(); j += 3) {
+        TyreKey key;
+        key.time = ToFloat(&tyres[j], -1);
+        if (!(key.time >= 0 && key.time < kMostTyreSeconds) || (!drive.tyres.empty() && !(key.time > drive.tyres.back().time))) continue;
+        const auto bits = [&](size_t at) { return static_cast<int>(std::clamp(ToFloat(&tyres[at], 0), 0.0f, 255.0f)); };
+        key.tyres = Sound(bits(j + 1), bits(j + 2));
+        drive.tyres.push_back(key);
+      }
+      drive.condition = IntField(entry, "condition", 0);
     }
     item->drives.push_back(std::move(drive));
   }
