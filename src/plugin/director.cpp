@@ -4788,9 +4788,24 @@ void Apply(bool place = true, bool scene_tick = false) {
   // thousands of samples every playback tick and every export subsample.
   static uint64_t recorded_serial = 0, recorded_revision = 0;
   static int recorded_rate = 0;
+  // What its path is made of (PathOf): an edit of anything else leaves it as it is.
+  static std::vector<PlayedView> recorded_views;
+  static float recorded_smooth = 0;
+  static int recorded_seed = 0;
+  const auto same_view = [](const PlayedView& a, const PlayedView& b) {
+    return a.frame == b.frame && std::equal(a.position, a.position + 3, b.position) && a.yaw == b.yaw && a.pitch == b.pitch &&
+           a.roll == b.roll && a.fov == b.fov;
+  };
   const bool recorded = camera && IsPlayerView(*camera);
   const bool cached = recorded && id == g_path_camera && recorded_rate == fps && recorded_serial == doc.serial() &&
-                      recorded_revision == doc.revision();
+                      (recorded_revision == doc.revision() ||
+                       (recorded_smooth == camera->smooth && recorded_seed == camera->phone_seed &&
+                        std::equal(recorded_views.begin(), recorded_views.end(), camera->played.begin(), camera->played.end(), same_view)));
+  if (recorded && !cached) {
+    recorded_views = camera->played;
+    recorded_smooth = camera->smooth;
+    recorded_seed = camera->phone_seed;
+  }
   CameraPath path = camera && !cached ? PathOf(*camera, fps) : CameraPath();
   recorded_rate = recorded ? fps : 0;
   recorded_serial = doc.serial();
@@ -15792,6 +15807,7 @@ void TicksEnded() {
     FilmLock lock(g_mutex);
     for (const WalkOrder& order : g_walk_follower.Leave()) LetGoOfTheWalk(order);
     g_stride = {};
+    g_film_was = -1;   // the next flight does not go on from here: its first tick puts everybody on their place
   }
   walker::Hold(false);
   travel::Cancel();   // here and not in FlightEnded: until the camera was off another trip could set off
