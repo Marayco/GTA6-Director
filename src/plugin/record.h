@@ -54,6 +54,7 @@ struct OtherSample {
   bool climbing = false; // one who goes with the person: climbing or vaulting
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
   bool engine = true;    // a vehicle's runs
+  bool down = false;     // a person: limp (IS_PED_RAGDOLL), or still lying since they were
 };
 struct GunTick;
 struct Other {
@@ -181,6 +182,8 @@ struct Played {
   size_t gave_way = 0;   // how often one gave its place to one much nearer
   // The damage of the vehicles among them, and of those the person was in.
   std::vector<VehicleDamage> damage;
+  // Whom the person aimed at or shot at, and who fought them: followed from that tick on, however many others there are.
+  std::vector<natives::Entity> fought;
   // The gun, each tick on foot (GunTick).
   std::vector<GunTick> gun;
   // How the bodies of the person's character and of the people around moved (plugin/body_capture.h).

@@ -139,6 +139,12 @@ uint32_t GiveBack(const LockSeen& before, Lock which) {
   return times;
 }
 
+bool IsPed(const natives::Entity& entity) {
+  if (!entity.valid()) return false;
+  const uintptr_t base = Base();
+  return base && (PartsOf(base, entity) & kThere);
+}
+
 bool HasFooting(const natives::Entity& ped) {
   if (!ped.valid()) return false;
   const uintptr_t base = Base();

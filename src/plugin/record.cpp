@@ -23,6 +23,7 @@
 #include "plugin/bones.h"
 #include "plugin/damage.h"
 #include "plugin/game_clock.h"
+#include "plugin/game_lock.h"
 #include "plugin/hunt.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
@@ -55,6 +56,48 @@ uint64_t g_wreck_looks = 0;
 // ... and how far everyone's middle is above their feet, for this recording.
 FeetHeights g_feet(actors::kMiddleOverFeet);
 std::atomic<bool> g_new{false};   // another recording has begun
+
+// The script thread's own, for this recording: Played::fought, the vehicles the person aimed at, and who is down.
+std::vector<natives::Entity> g_fought, g_aimed_cars;
+struct Down {
+  natives::Entity ped;
+  float at[3] = {};   // where they were last limp
+};
+std::vector<Down> g_down;
+natives::Entity g_met;   // what the aim was on in the last tick
+
+bool Has(const std::vector<natives::Entity>& all, const natives::Entity& one) { return std::find(all.begin(), all.end(), one) != all.end(); }
+
+// The person aims at it, or it fights the person.
+void Fought(const natives::Entity& who) {
+  if (!who.valid() || Has(g_fought, who) || Has(g_aimed_cars, who)) return;
+  if (game_lock::IsPed(who)) g_fought.push_back(who);
+  else if (game::IsVehicle(who)) g_aimed_cars.push_back(who);
+}
+void AimsAt(const natives::Entity& what) {
+  if (!(what == g_met)) Fought(what);
+  g_met = what;
+}
+
+// Whether somebody is down: while they are limp, and after that until their eyes are over their hips again. On the stairs
+// the eyes of one who lies with their head up are some 35 cm over them, standing they are 65. Whose skeleton is not there to
+// be read is up once they are elsewhere.
+constexpr float kEyesOverHips = 0.45f;
+constexpr float kWentAway = 2.0f;   // metres
+bool IsDown(const natives::Entity& ped, const float at[3], bool limp) {
+  auto was = std::find_if(g_down.begin(), g_down.end(), [&](const Down& one) { return one.ped == ped; });
+  if (limp) {
+    if (was == g_down.end()) was = g_down.insert(was, Down{ped, {}});
+    std::memcpy(was->at, at, sizeof was->at);
+    return true;
+  }
+  if (was == g_down.end()) return false;
+  float eyes[3], hips[3];
+  const bool read = bones::CameraPoint(ped, 1, eyes) && bones::CameraPoint(ped, 5, hips);
+  if (read ? eyes[1] - hips[1] < kEyesOverHips : std::hypot(at[0] - was->at[0], at[2] - was->at[2]) < kWentAway) return true;
+  g_down.erase(was);
+  return false;
+}
 
 float FeetBelow(const game::Entity& ped, bool on_foot, bool played) {
   return g_feet.Of(ped.a, ped.b, on_foot, played, [&] { return game::MiddleOverFeet(ped); });
@@ -103,16 +146,20 @@ struct Followed {
   bool has_gun = false;  // a person's Other::gun has a tick: the last of them
   GunTick gun;
   OtherSample last{};    // the last of its samples; at 0 seconds when it has none
-  bool taken = false;    // a vehicle somebody who goes with the person is in: followed as they are
+  bool taken = false;    // a vehicle somebody who goes with the person, or whom they fought, is in: followed as they are
   int missed = 0;        // Other::missed
   float away = 0;        // from the person's character, or from the picture while that is elsewhere
   bool pictured = false; // around the picture: their place goes to nobody who is not
   bool gave_way = false; // Other::gave_way
   uint32_t let_go = 0;   // what was in the hand last, at most kThrownWithin ago
+  bool fought = false;   // one of Played::fought: takes no place, and gives none
   bool gone() const { return !with && (gave_way || missed >= kGoneAfter); }
   // Out of reach: it counts no more, and is looked at now and then, as it may come back.
-  bool out() const { return !with && !taken && away > (vehicle || rider ? kVehiclesWithin : kPeopleWithin) + 100.0f; }
+  bool out() const { return !with && !taken && !fought && away > (vehicle || rider ? kVehiclesWithin : kPeopleWithin) + 100.0f; }
 };
+
+// Whom the person fights counts as this much nearer where the movement of only so many bodies is taken.
+constexpr float kFoughtNearer = 0.25f;
 
 // Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
 constexpr uint64_t kHandLooks = 6;
@@ -361,6 +408,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       samples += other.samples.size();
       Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, {}, -1, false, {}, {}, false, other.missed, 0};
       one.gave_way = other.gave_way;
+      one.fought = !other.vehicle && Has(g_fought, other.entity);
       if (!other.samples.empty()) {
         one.rider = !other.vehicle && other.samples.front().seated;
         one.car = other.samples.back().car;
@@ -399,7 +447,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   }
   size_t cars = 0, people_on_foot = 0, riders = 0;
   for (Followed& one : followed) {
-    one.taken = one.vehicle && std::any_of(followed.begin(), followed.end(), [&](const Followed& by) { return by.with && by.car == one.entity; });
+    one.taken = one.vehicle && std::any_of(followed.begin(), followed.end(), [&](const Followed& by) { return (by.with || by.fought) && by.car == one.entity; });
     if (one.last.seconds > 0) {
       one.away = away(one.last.place);
       one.pictured = around_picture(one.last.place);
@@ -407,7 +455,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   }
   const auto count_of = [&](const Followed& one) -> size_t& { return one.vehicle ? cars : one.rider ? riders : people_on_foot; };
   for (const Followed& one : followed) {
-    if (!one.gone() && !one.out()) ++count_of(one);
+    if (!one.gone() && !one.out() && !one.fought) ++count_of(one);
   }
   std::vector<Other> found;
   std::vector<actors::Actor> cast;
@@ -444,7 +492,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           had->pictured = around_picture(at);
         }
         had->missed = 0;
-        if (!had->out()) ++count_of(*had);
+        if (!had->out() && !had->fought) ++count_of(*had);
       }
       return;
     }
@@ -472,9 +520,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       other.lift = LiftOf(other.lift, vehicles::FloorOf(other.model));
     }
     const bool rider = !vehicle && game::VehicleOf(entity).valid();
-    ++(vehicle ? cars : rider ? riders : people_on_foot);
+    const bool fought = !vehicle && Has(g_fought, entity);
+    if (!fought) ++(vehicle ? cars : rider ? riders : people_on_foot);
     g_no_room.erase({entity.a, entity.b});
     followed.push_back({entity, vehicle, other.model, other.with, false, rider, {}, -1, false, {}, {}, false, 0, 0});
+    followed.back().fought = fought;
     found.push_back(std::move(other));
   };
   // The one of `followed` whose place a vehicle, or somebody on foot, `off` metres off may have; -1: none. The dead stay, and
@@ -488,7 +538,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (one.vehicle != vehicle || one.rider || one.gone() || one.out()) continue;
       const bool from_there = elsewhere && pictured && !one.pictured && one.last.seconds > 0;
       held.push_back({from_there ? from_to(one.last.place, picture) : one.away,
-                      one.with || one.taken || one.last.dead || one.car.valid() || (one.pictured && !pictured)});
+                      one.with || one.taken || one.fought || one.last.dead || one.last.down || one.car.valid() || (one.pictured && !pictured)});
       which.push_back(static_cast<int>(i));
     }
     const int given = PlaceGiven(held, off);
@@ -500,7 +550,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     const natives::Entity entity = followed[index].entity;
     const bool vehicle = followed[index].vehicle;
     for (Followed& one : followed) {
-      if (one.with || one.gone() || !(one.entity == entity || (vehicle && !one.vehicle && one.car == entity))) continue;
+      if (one.with || one.fought || one.gone() || !(one.entity == entity || (vehicle && !one.vehicle && one.car == entity))) continue;
       if (!one.out()) --count_of(one);
       one.gave_way = true;
     }
@@ -509,6 +559,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   // Who was played until now goes on by themselves.
   for (const Character& one : characters) {
     if (!(one.ped == player)) follow(one.ped, false, true, false);
+  }
+  if (samples < kMostSamples) {   // however many others there are
+    for (const natives::Entity& one : g_fought) follow(one, false, false, false);
+    for (const natives::Entity& one : g_aimed_cars) {
+      if (one == own_car || place_of(one) || !game::Exists(one)) continue;
+      if (const game::Entity driver = game::InSeat(one, -1); driver.valid() && !(driver == player)) follow(one, true, false, false);
+    }
   }
   if (look && own_place) {
     if (own_car.valid()) {
@@ -666,7 +723,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.heading = heading;
       seen.seated = sample.seated;
       seen.limp = !sample.seated && game::Limp(entity);
+      sample.down = !sample.seated && IsDown(entity, at, seen.limp);
       seen.distance = away(at);
+      if (followed[i].fought) seen.distance *= kFoughtNearer;
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
       if (!followed[i].out()) people->push_back(seen);
@@ -674,6 +733,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         GunTick gun;
         gun.seconds = now;
         if (GunOfOther(followed[i], sample.place, heading, seen.limp, (tick + i) % kHandLooks == 0, &armed, &gun)) guns.emplace_back(i, gun);
+        if (gun.target == player && gun.shooting) Fought(entity);
       }
       if (sample.seated && !(sample.car == own_car)) follow(sample.car, true, false, followed[i].walked);
       if (!sample.seated) followed[i].walked = true;
@@ -683,6 +743,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_on || g_played.others.size() != known) return;
   for (Other& other : found) g_played.others.push_back(std::move(other));
+  g_played.fought = g_fought;
   for (const auto& [index, sample] : read) {
     Other& other = g_played.others[index];
     other.with = other.with || followed[index].with;
@@ -849,11 +910,16 @@ void Step(float) {
     g_not_now.clear();
     g_not_from_picture.clear();
     g_no_room.clear();
+    g_fought.clear();
+    g_aimed_cars.clear();
+    g_down.clear();
+    g_met = {};
   }
   BodySample body;
   body.seconds = now;
   float place[3] = {};
   const game::Entity player = game::Player();
+  for (const game::Entity& ped : hunt::Fighters(player)) Fought(ped);   // before the recording has them leave the person alone
   hunt::WhileRecording(player);
   const bool body_read = player.valid() && game::Where(player, place, &body.heading);
   float feet_below = actors::kMiddleOverFeet;
@@ -932,6 +998,7 @@ void Step(float) {
         gun.has_at = true;
         if (!gun.target.valid() && met && (struck[0] || struck[1])) gun.target = natives::Entity{struck[0], struck[1]};
       }
+      AimsAt(gun.target);
     }
   }
   // One of the director's own vehicles is held where the film has it, frozen, its engine off for good: the

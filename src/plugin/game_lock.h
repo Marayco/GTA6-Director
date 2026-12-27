@@ -33,6 +33,10 @@ uint32_t GiveBack(const LockSeen& before, Lock lock = Lock::Natives);
 // when the game's routines are not known and it was not called. Nothing in it may need its destructor.
 bool Under(void (*what)(void*), void* with);
 
+// Whether the reference is to a ped; false as well where the game's routines are not known. The natives about peds do not
+// say: of a wall IS_PED_HUMAN and IS_PED_DEAD_OR_DYING both give true.
+bool IsPed(const natives::Entity& entity);
+
 // Whether IS_PED_ON_FOOT may be asked of the ped: it reads part 0x46 of one with a part 0x47 and does not look whether it
 // is there. This avoids the usual case only: the game can take a part away right after the look, and then GiveBack is what
 // keeps it running. True as well where the game's routines are not known.

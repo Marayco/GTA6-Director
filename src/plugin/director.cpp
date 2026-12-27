@@ -15607,6 +15607,7 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   one.seated = sample.seated;
   one.car = numbers->Of(sample.car);
   one.seat = sample.seat;
+  one.down = sample.down;
   return one;
 }
 
@@ -15827,6 +15828,28 @@ int FilmVehicleOf(const natives::Entity& car) {
   return item;
 }
 
+// How one of those the person fought fared, for the log: when they were followed, their fall, and where the game moved them
+// faster than anybody runs.
+void SayHowTheyFared(const OtherTrack& track, double down) {
+  if (track.samples.empty()) return;
+  int jumps = 0;
+  double at = 0;
+  float farthest = 0;
+  for (size_t i = 1; i < track.samples.size(); ++i) {
+    const BodySample& was = track.samples[i - 1].body;
+    const BodySample& now = track.samples[i].body;
+    const float far_off = std::hypot(now.place[0] - was.place[0], now.place[1] - was.place[1], now.place[2] - was.place[2]);
+    if (track.samples[i].seated || track.samples[i - 1].seated || far_off <= kPersonFastest * (now.seconds - was.seconds)) continue;
+    ++jumps;
+    if (far_off > farthest) {
+      farthest = far_off;
+      at = now.seconds;
+    }
+  }
+  log::Line("recording: fought %s: followed from %.2f s to %.2f s, down for good at %.2f, died at %.2f (-1: no); %d steps faster than a run, the longest %.2f m at %.2f s",
+            track.kit.c_str(), track.samples.front().body.seconds, track.samples.back().body.seconds, down, track.died, jumps, farthest, at);
+}
+
 // The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
 // (`who`), as tracks of the recording (core/recorded_scene.h): their seconds from `first`, the recording's start; a
 // person's model by its name in the cast list or else by its key; names no item of the shot has, nor `taken`. `own`: the
@@ -15884,6 +15907,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     if (std::find(own.begin(), own.end(), key) == own.end() && std::find(cars.begin(), cars.end(), key) == cars.end()) cars.push_back(key);
   }
   const std::vector<int> theirs = cars;
+  const double ends = played.began + played.seconds - first;
   for (const record::Other& other : played.others) {
     const int key = numbers->Of(other.entity);
     if (other.vehicle) {
@@ -15910,6 +15934,13 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (const record::OtherSample& sample : other.samples) {
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
     }
+    track.fought = std::find(played.fought.begin(), played.fought.end(), other.entity) != played.fought.end();
+    // Down until the end, though the game never called them dead: their recorded body shows it, else they die there.
+    const double down = track.with || track.died >= 0 ? -1 : DownSince(track.samples);
+    const bool body = down >= 0 && track.movement >= 0 && track.samples.back().body.seconds >= ends - kBodyHolds &&
+                      SeenAllAlong(played.movement.file->tracks[static_cast<size_t>(track.movement)], down + track.movement_from, ends + track.movement_from);
+    if (down >= 0 && !body) track.died = down;
+    if (track.fought) SayHowTheyFared(track, down);
     out.push_back(std::move(track));
   }
   for (const int key : cars) {
