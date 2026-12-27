@@ -21,6 +21,7 @@ namespace {
 constexpr uint32_t kBuild = 1794606036u;   // Xbox Series 1.0.2.1
 constexpr uint64_t kLookAgainMs = 1000;
 constexpr double kQuietSeconds = 0.5;      // of the world's, without a call of a routine that is called in every frame
+constexpr size_t kTrampolineBytes = 4096;  // KinHook keeps a hook's copy of the routine and its relay in a page of their own
 constexpr int kMostPuts = 4;               // against somebody who takes it out again and again
 
 std::mutex g_mutex;
@@ -72,6 +73,17 @@ std::string HexOf(const std::vector<uint8_t>& bytes) {
 }
 
 double WorldNow(const Site& site) { return site.world ? site.world() : static_cast<double>(GetTickCount64()) / 1000.0; }
+
+// Waits for the calls that came to the detour, and for one that is only about to leave it.
+bool NobodyInside(const Site& site) {
+  const uint64_t deadline = GetTickCount64() + 2000;
+  while (site.inside.load(std::memory_order_acquire) != 0) {
+    if (GetTickCount64() >= deadline) return false;
+    Sleep(5);
+  }
+  Sleep(50);
+  return site.inside.load(std::memory_order_acquire) == 0;
+}
 
 void NobodyOver(Site* site) {
   site->over.clear();
@@ -128,6 +140,7 @@ bool ComesThrough(Site* site, const StartLook& look) {
   const std::string name = Quoted(site->routine);
   const uint64_t calls = site->calls.load(std::memory_order_acquire);
   const double world = WorldNow(*site);
+  site->was_over = true;
   if (site->over.empty() || site->over != look.now) {
     // First seen now: the calls until here came before it, or through it.
     site->over = look.now;
@@ -277,26 +290,46 @@ bool PutIn(Site* site, std::string* why) {
 }
 
 bool TakeOut(Site* site) {
-  if (!In(*site)) return true;
-  kinhook::hooks::InlineHook& hook = site->hook.load()->inline_hook;
+  if (!site->hook.load()) return true;
+  if (!In(*site)) return NobodyInside(*site);
+  Hook& ours = *site->hook.load();
+  kinhook::hooks::InlineHook& hook = ours.inline_hook;
   const std::string name = Quoted(site->routine);
-  // Another mod that hooked it after us calls on into ours: taking it out would take theirs out with it.
-  if (!hook.VerifyIntegrity()) {
-    log::Line("routines: %s was changed again by somebody else: the plugin's hook is left in", name.c_str());
+  if (hook.VerifyIntegrity()) {
+    const kinhook::Status status = hook.Remove(2000);
+    if (status) {
+      site->gone.store(true, std::memory_order_release);
+      return NobodyInside(*site);
+    }
+    if (status.code != kinhook::StatusCode::ForeignHookDetected) {
+      if (hook.installed()) hook.Rundown().Reset();   // still in: calls go through it as before
+      else site->gone.store(true, std::memory_order_release);
+      log::Line("routines: %s could not be given back cleanly: %s", name.c_str(), kinhook::StatusCodeName(status.code));
+      return false;
+    }
+  }
+  const StartLook look = Look(site->routine);
+  if (look.is != StartIs::Own) {
+    // One that hooked it after the plugin calls on into the plugin's: that has to stay for it.
+    site->was_over = true;
+    log::Line("routines: %s has somebody else's hook over the plugin's, which stays, and the plugin with it: %s", name.c_str(), SayStart(look, PlaceOf).c_str());
     return false;
   }
-  if (const kinhook::Status status = hook.Remove(2000); !status) {
-    if (hook.installed()) hook.Rundown().Reset();   // still in: calls go through it as before
-    else site->gone.store(true, std::memory_order_release);
-    log::Line("routines: %s could not be given back cleanly: %s", name.c_str(), kinhook::StatusCodeName(status.code));
+  if (site->was_over) {
+    log::Line("routines: %s has its own bytes back, but another mod that was over the plugin's hook may still go on into it: the plugin stays", name.c_str());
     return false;
   }
+  // Whoever was there before the plugin has put the routine's own bytes back, over the plugin's jump.
+  hook.Rundown().BeginRetire();
   site->gone.store(true, std::memory_order_release);
-  const uint64_t deadline = GetTickCount64() + 2000;
-  while (site->inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
-  const bool clean = site->inside.load(std::memory_order_acquire) == 0;
-  if (clean) Sleep(50);
-  return clean;
+  const uintptr_t page = hook.trampoline();
+  if (!NobodyInside(*site) || !kinhook::hooks::WaitUntilNoThreadInRange(page, page + kTrampolineBytes) || !NobodyInside(*site)) {
+    log::Line("routines: the plugin's hook on %s was taken out by somebody else, but a thread is still in it: the plugin stays", name.c_str());
+    return false;
+  }
+  ours.dropped.store(true, std::memory_order_release);
+  log::Line("routines: the plugin's hook on %s was taken out by somebody else already", name.c_str());
+  return true;
 }
 
 }  // namespace gta6d::routines

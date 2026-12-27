@@ -75,6 +75,7 @@ struct Site {
   uint64_t over_calls = 0;     // calls, and the world's seconds, when the last call was seen to come through those
   double over_world = 0;
   bool passed_by = false;      // no call comes through them
+  bool was_over = false;       // somebody else's were, at any time: that one may go on into the plugin's for good
   std::string why;             // why it is not in, or in vain
   bool for_good = false;       // and is not tried again
 };
@@ -83,7 +84,8 @@ struct Site {
 // no call comes to it: to be asked again now and then.
 bool PutIn(Site* site, std::string* why);
 bool In(const Site& site);
-// False when it had to stay, and with it the plugin.
+// Takes it out, or finds that somebody else has: true when no thread is in it any more. False when it had to stay, and with
+// it the plugin.
 bool TakeOut(Site* site);
 
 // A call that is not admitted has to wait: until the hook is out, or in.
