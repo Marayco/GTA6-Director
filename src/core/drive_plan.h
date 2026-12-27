@@ -271,6 +271,7 @@ struct DriveTrack {
   std::vector<TyreKey> tyres;   // on the scene's clock, seconds; none when no recording says anything of them
   int condition = 0;            // Drive::condition of its first take, and Drive::found
   DamageLook found;
+  std::vector<RotorKey> rotors;   // recorded, on the scene's clock
   bool Burning(double frame) const;
   std::vector<double> engine_off_frames;   // alternating: off from, on again from (Drive::engine_off)
   bool EngineOff(double frame) const;
@@ -285,6 +286,9 @@ struct DriveTrack {
   float RotorDrive(double frame) const {
     return touchdown < 0 || frame < touchdown ? 1.0f : 0.0f;
   }
+  // How fast a helicopter's rotors turn at `frame`, 0 to 1: as they were recorded, or full. -1 where the drive says nothing
+  // of them: before it sets off (it is parked), after its impact, and for what does not fly.
+  float RotorSpeed(double frame) const;
   bool flies = false;     // a helicopter's, a jet's or a drone's (VehicleMover::Air): held all along (HoldWayOf)
 };
 // The pose at `frame` (with a part of a frame): between the frames' poses, the position straight and

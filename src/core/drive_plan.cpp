@@ -1003,6 +1003,13 @@ DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, d
   return step;
 }
 
+float DriveTrack::RotorSpeed(double frame) const {
+  if (!flies || poses.empty() || frame < moves_from || RotorDrive(frame) <= 0) return -1.0f;
+  const float seconds = static_cast<float>(frame / std::max(1, fps));
+  // Seen before someone flew it, or after, it stands or hovers as it did when that began or ended.
+  return rotors.empty() ? 1.0f : RotorAt(rotors, std::clamp(seconds, rotors.front().time, rotors.back().time));
+}
+
 void WorldToVehicleLocal(const float rotation[4], const float world[3], float local[3]) {
   const double len = std::sqrt(static_cast<double>(rotation[0]) * rotation[0] +
                                static_cast<double>(rotation[1]) * rotation[1] +
@@ -1344,7 +1351,14 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         track->doors.push_back({stands, left});
         if (!plan.take || plan.drive->doors.empty()) track->doors.push_back({starts, DoorsOpen{}});
       }
-      if (!plan.take) continue;
+      if (!plan.take) {
+        // A drawn flight among recorded ones: at full speed.
+        if (v.timing.mover == VehicleMover::Air) {
+          AddRotorKey(&track->rotors, starts, 1.0f);
+          AddRotorKey(&track->rotors, starts + static_cast<float>(plan.block.frames) / rate, 1.0f);
+        }
+        continue;
+      }
       for (DoorKey key : plan.drive->doors) {
         key.time += starts;
         if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
@@ -1358,6 +1372,10 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       for (auto w : plan.drive->wheels) {
         w.time += static_cast<float>(plan.block.start) / rate;
         track->wheels.push_back(w);
+      }
+      for (RotorKey key : plan.drive->rotors) {
+        key.time += static_cast<float>(plan.block.start) / rate;
+        if (track->rotors.empty() || key.time > track->rotors.back().time) track->rotors.push_back(key);
       }
       for (float time : plan.drive->burnouts)
         track->burnout_frames.push_back(plan.block.start + static_cast<double>(time) * rate);
@@ -1436,6 +1454,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       h = MixFloat(h, drive.found.damage);
       h = MixFloat(h, drive.found.dents);
       h = MixInt(h, drive.found.glass ? 1 : 0);
+      for (const RotorKey& key : drive.rotors) h = MixFloat(MixFloat(h, key.time), key.speed);
       h = MixInt(h, static_cast<int64_t>(drive.take.size()));
       for (const BodyKey& key : drive.take) {
         h = MixFloat(h, key.seconds);

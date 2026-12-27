@@ -360,6 +360,13 @@ void TrimDrives(Item* item, int first, int end, int fps) {
         if (w.time >= 0 && w.time <= cut.take.back().seconds) cut.wheels.push_back(w);
       }
       cut.doors = CutDoors(drive.doors, static_cast<float>(from));
+      const float ends = cut.take.back().seconds, before = static_cast<float>(from);
+      cut.rotors.clear();
+      if (const float speed = RotorAt(drive.rotors, before); speed >= 0) cut.rotors.push_back({0, speed});
+      for (const RotorKey& key : drive.rotors) {
+        if (key.time > before && key.time < before + ends) cut.rotors.push_back({key.time - before, key.speed});
+      }
+      if (const float speed = RotorAt(drive.rotors, before + ends); speed >= 0) cut.rotors.push_back({ends, speed});
       cut.burnouts.clear();
       for (size_t j = 1; j < drive.burnouts.size(); j += 2) {
         const float start = std::max(0.f, static_cast<float>(drive.burnouts[j - 1] - from));

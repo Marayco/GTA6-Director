@@ -214,6 +214,7 @@ std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool 
         stands.seconds = sample.seconds - kPutThereWithin;
         stands.jumping = stands.climbing = stands.burnout = false;
         stands.wheels = {};
+        stands.rotor = -1;
         out.push_back(stands);
       }
     }
@@ -245,6 +246,7 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
       stands.engine = read.on;
       stands.jumping = stands.climbing = stands.burnout = false;
       stands.wheels = {};
+      stands.rotor = -1;
       out.push_back(stands);
     }
   }

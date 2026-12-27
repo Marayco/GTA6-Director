@@ -2121,6 +2121,7 @@ void KeepDrives() {
     going.found = track->found;
     going.flies = track->flies;
     going.whole = track->flies || LeansToTurn(item->kit);
+    if (item->engine && TurnsRotors(item->kit)) going.rotor = track->RotorSpeed(frame);
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
       going.spin = along.spin;
@@ -15744,6 +15745,7 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     one.body.burnout = sample.burnout;
     one.body.wheels = sample.wheels;
     one.body.engine = sample.engine;
+    one.body.rotor = sample.rotor;
     driven.push_back(one);
   }
   if (followed) {

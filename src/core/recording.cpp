@@ -114,6 +114,7 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
       drive.wheels.push_back(sample.wheels);
       drive.wheels.back().time = at;
     }
+    if (at <= ends) AddRotorKey(&drive.rotors, at, sample.rotor);
     if (sample.burnout == active) continue;
     if (at < 0 || at >= ends || (!drive.burnouts.empty() && at <= drive.burnouts.back())) continue;
     drive.burnouts.push_back(at);
@@ -343,6 +344,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
         StoodBefore(&drive.take, from);
         for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
+        for (RotorKey& key : drive.rotors) key.time += static_cast<float>(from);
         for (float& at : drive.burnouts) at += static_cast<float>(from);
         for (DoorKey& key : drive.doors) key.time += static_cast<float>(from);
         const bool off_before = !drive.engine_off.empty() && drive.engine_off.front() <= 0;

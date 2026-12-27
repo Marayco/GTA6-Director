@@ -73,6 +73,7 @@
 #include "plugin/overlay.h"
 #include "plugin/picture.h"
 #include "plugin/record.h"
+#include "plugin/rotors.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -1493,7 +1494,7 @@ std::string VehiclesReply() {
 // under the vehicle's middle; the heading is in radians.
 std::string CarCommand(const Tokens& t) {
   const std::string usage = "usage: car list | car size <model> | car make <model> <x> <y> <z> [heading [preset]] | "
-                            "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car remove <id> | "
+                            "car move <id> <x> <y> <z> [heading] | car show <id> on|off | car engine <id> on|off | car rotor <id> | car remove <id> | "
                             "car free <id> | car seat <id> [seat] | car trace | car look <id> | car push <id> <m/s> [hold,put,forward] | car steer <id> <-1..1> [ticks] | car steer <id> read | car steering [sign] | "
                             "car spots <film vehicle item>";
   if (t.size() < 2) return protocol::Error(usage);
@@ -1648,6 +1649,18 @@ std::string CarCommand(const Tokens& t) {
       ++posted;
     }
     return Reply().Bool("ok", posted > 0).U64("posted", posted).Raw("before", Number(before)).Raw("after", Number(after)).Str("why", why).Done();
+  }
+  // car rotor <id>: a helicopter's rotors as the game has them (plugin/rotors.h).
+  if (t[1] == "rotor" && t.size() == 3) {
+    uint64_t id = 0;
+    vehicles::Vehicle vehicle;
+    if (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle) || !vehicle.there) return protocol::Error("no such vehicle");
+    rotors::State now;
+    bool ok = false;
+    if (!script_tick::Run([&] { ok = rotors::Read(vehicle.entity, &now); }, kTickWaitMs, &error)) return protocol::Error(error);
+    return Reply().Bool("ok", ok).Bool("engine", now.engine).Bool("held", now.held).U64("rotors", static_cast<uint64_t>(now.count))
+        .Raw("speed", Number(now.speed)).Raw("turning", Number(now.turning)).Raw("full", Number(now.full))
+        .Raw("bent", Number(now.bent)).Raw("bent_most", Number(now.bent_most)).Done();
   }
   // car engine <id> on|off
   if (t[1] == "engine" && t.size() == 4 && (t[3] == "on" || t[3] == "off")) {

@@ -29,6 +29,7 @@
 #include "plugin/pools.h"
 #include "plugin/population.h"
 #include "plugin/props.h"
+#include "plugin/rotors.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/vehicles.h"
@@ -870,6 +871,8 @@ void Step(float) {
   if (car_read) {
     car.model = game::ModelOf(car.car);
     car.wheels = wheel_feed::Read(car.car);
+    rotors::State turns;
+    if (rotors::Read(car.car, &turns)) car.rotor = !turns.engine ? 0.0f : std::clamp(turns.speed, 0.0f, 1.0f);
     // IS_VEHICLE_IN_BURNOUT reports the vehicle's state regardless of input device.
     const auto spin = natives::Call(0x03F9F3B7C0AFD657ull, natives::Args().E(car.car));
     car.burnout = spin.ok && spin.Bool();

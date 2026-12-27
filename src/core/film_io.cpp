@@ -203,6 +203,14 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         }
         entry.Set("wheel_rad_s", std::move(wheels));
       }
+      if (!drive.rotors.empty()) {
+        Value rotors = Value::Array();
+        for (const RotorKey& key : drive.rotors) {
+          rotors.Push(Value::Number(key.time));
+          rotors.Push(Value::Number(key.speed));
+        }
+        entry.Set("rotors", std::move(rotors));
+      }
       if (!drive.burnouts.empty()) entry.Set("burnouts", Numbers(drive.burnouts.data(), drive.burnouts.size()));
       if (!drive.doors.empty()) {
         // The time, then how far each of the six is open, percent (core/door_track.h).
@@ -985,6 +993,12 @@ void ReadDrives(const Value& object, Item* item) {
           if (!(std::abs(w.omega[k]) < 800.f)) w.valid = false;
         }
         if (w.valid) drive.wheels.push_back(w);
+      }
+      const auto& turns = ListField(entry, "rotors");
+      for (size_t j = 1; j < turns.size(); j += 2) {
+        const RotorKey key{ToFloat(&turns[j - 1], -1), ToFloat(&turns[j], -1)};
+        if (key.time >= 0 && key.time <= drive.take.back().seconds && key.speed >= 0 && key.speed <= 1 &&
+            (drive.rotors.empty() || key.time > drive.rotors.back().time)) drive.rotors.push_back(key);
       }
       const auto& times = ListField(entry, "burnouts");
       for (size_t i = 1; i < times.size(); i += 2) {

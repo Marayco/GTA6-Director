@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rotor_track.h"
 #include "core/wheel_sample.h"
 
 // A film vehicle's drive, as the film keeps it. How long it
@@ -55,6 +56,7 @@ struct Drive {
   // as it runs. 0: it was whole, or nobody looked.
   int condition = 0;
   DamageLook found;   // how damaged the game said it was then
+  std::vector<RotorKey> rotors;   // a helicopter's
 };
 // Whether a recording says when a door of a vehicle with these drives was open.
 inline bool HasRecordedDoors(const std::vector<Drive>& drives) {

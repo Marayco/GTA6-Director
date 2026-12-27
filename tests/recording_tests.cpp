@@ -982,6 +982,7 @@ int main() {
     Document doc(GameFilm());
     Recording rec = ADrive(3);
     for (auto& s : rec.car) s.wheels = {0, {1, 2, -31, -47}, true};
+    for (size_t i = 0; i < rec.car.size(); ++i) rec.car[i].rotor = i < 8 ? 0.25f : 1.0f;
     for (size_t i = 0; i < rec.car.size(); ++i)
       rec.car[i].burnout = (i >= 3 && i < 12) || (i >= 16 && i < 25);
     const auto made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", rec, MeasuredGaits());
@@ -996,6 +997,10 @@ int main() {
       const auto w = WheelAt(track->wheels, .25f);
       CHECK(w.valid && w.omega[0] == 1 && w.omega[3] == -47);
       CHECK(!WheelAt(track->wheels, 10).valid);
+      // The rotors' speed goes with the recording into the film and back; a run at one speed is two keys.
+      CHECK(track->rotors.size() == 4);
+      CHECK(RotorAt(track->rotors, 0.1f) == 0.25f && RotorAt(track->rotors, 1.0f) == 1.0f && RotorAt(track->rotors, 10) == -1);
+      CHECK(track->RotorSpeed(10) == -1);   // a car's are nobody's business
       CHECK(track->Burning(0.25 * saved.fps));
       CHECK(!track->Burning(0.5 * saved.fps));
       CHECK(track->Burning(0.7 * saved.fps));

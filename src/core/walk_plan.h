@@ -165,6 +165,7 @@ struct BodySample {
   bool jumping = false;   // a person's: in a jump at that moment (the game's IS_PED_JUMPING)
   bool burnout = false;
   WheelSample wheels{};   // vehicle state sampled before pose compression
+  float rotor = -1;       // a helicopter's rotors, 0 to 1 (core/rotor_track.h); -1 for none
   bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
   bool engine = true;     // a vehicle's: its engine ran
 };

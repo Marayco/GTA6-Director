@@ -21,6 +21,7 @@
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
+#include "plugin/rotors.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/steering.h"
@@ -151,6 +152,7 @@ struct Kept {
   bool preview = false;
   double last_flash = -10, last_sample = -1;
   float last_speed = 0;
+  int rotor_ticks = 0;    // since its rotors were first turned for its flight
   bool steered = false;   // its wheels were turned by its drive and are not straight again yet
   int made_at = 0;        // the frame it came
   int put_at = -1;        // the frame it was last put over its mark; -1 once it is held
@@ -1532,6 +1534,30 @@ bool Slides(const Going& g) {
   return std::fabs(g.turn[0]) < kRearedUp && std::fabs(SidewaysSpeed(g.velocity, g.turn)) > kSlides;
 }
 
+// A helicopter's rotors as its flight has them, its engine on. It is said in the log as that begins and two seconds later.
+void TurnRotors(Kept* kept) {
+  const Vehicle& vehicle = kept->vehicle;
+  if (kept->going.rotor < 0 || !vehicle.engine || kept->leave || kept->ghost) {
+    kept->rotor_ticks = 0;
+    return;
+  }
+  constexpr int kEngineAgain = 60, kSaidAgain = 120;   // ticks
+  rotors::State now;
+  const bool read = rotors::Read(vehicle.entity, &now);
+  // Started at once, or, where the game holds the rotors as they are, not at once: that alone lets go of them.
+  if (read && (!now.engine || now.held) && kept->going.rotor > 0 && kept->rotor_ticks % kEngineAgain == 0) {
+    Call(kSetVehicleEngineOn, Args().E(vehicle.entity).B(true).B(!now.held).B(false));
+  }
+  if (read && (kept->rotor_ticks == 0 || kept->rotor_ticks == kSaidAgain)) {
+    log::Line("rotors: vehicle %llu is to turn at %.2f; engine %s at %.2f, rotor at %.1f of %.1f%s, blades up %.3f of at most %.3f",
+              static_cast<unsigned long long>(vehicle.id), kept->going.rotor, now.engine ? "on" : "off", now.speed, now.turning,
+              now.full, now.held ? " (held)" : "", now.bent, now.bent_most);
+  }
+  if (kept->rotor_ticks <= kSaidAgain) ++kept->rotor_ticks;
+  else kept->rotor_ticks = kSaidAgain + 1 + (kept->rotor_ticks - kSaidAgain) % kEngineAgain;
+  rotors::Turn(vehicle.entity, kept->going.rotor);
+}
+
 void DriveOn(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_drove_at == game_clock::Ticks()) return;
@@ -1542,6 +1568,7 @@ void DriveOn(float) {
     if (!kept.driven || !kept.has_going || !vehicle.there || vehicle.wrecked || kept.sunk_at >= 0) continue;
     TakeAlong(&kept, passed);
     KeepTyres(&kept, passed > 0);
+    TurnRotors(&kept);
     if (!kept.going.moving || kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
     if (g.wheels.valid) wheel_feed::Play(vehicle.entity, g.wheels);

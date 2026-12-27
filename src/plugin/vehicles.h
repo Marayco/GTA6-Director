@@ -153,6 +153,8 @@ struct Going {
   float turning[3] = {};
   bool whole = false;
   bool flies = false;
+  // How fast its rotors turn, 0 to 1 (core/drive_plan.h RotorSpeed); -1 leaves them to the game. Also while the film stands.
+  float rotor = -1;
   WheelSample wheels{};
   bool burnout = false;
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the

@@ -28,6 +28,7 @@ struct CarSample {
   bool burnout = false;
   bool engine = true;   // it runs (game::EngineRuns)
   WheelSample wheels{};
+  float rotor = -1;   // a helicopter's rotors, 0 to 1 (plugin/rotors.h); -1 for none
   double seconds = 0;
   natives::Entity car;
   uint64_t model = 0;
