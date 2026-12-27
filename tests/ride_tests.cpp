@@ -542,7 +542,8 @@ void TestARecordedDriveHasItsDriver() {
   const Recorded again = AddRecordedDrive(&doc, made.item, "", "", "", seated, MeasuredGaits(), &driver);
   you = Find(doc, again.driver);
   CHECK(again.item == made.item && again.driver == made.driver);
-  CHECK(you && you->walks.empty() && you->rides == made.item && you->rides_from == 0 && you->outfit == 0);
+  // This one says no outfit and saw no clothes: the actor keeps what they wear.
+  CHECK(you && you->walks.empty() && you->rides == made.item && you->rides_from == 0 && you->outfit == 7);
   CHECK(you && you->position[0] == 100 && you->position[2] == 200);
 }
 
