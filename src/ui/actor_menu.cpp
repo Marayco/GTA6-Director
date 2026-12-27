@@ -532,9 +532,8 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   const Item* actor = ActorIn(doc_->shot(), item_id);
   if (!actor || frames == 0) return;
   Item moved = *actor;
-  if (ShiftPerformances(&moved, frames) == 0) return;
   const int fps = std::max(1, doc_->film().fps);
-  CarryGun(&moved.gun, actor->walks, moved.walks, fps, &moved);
+  if (ShiftWithGun(&moved, frames, fps) == 0) return;
   const WalkRestart restart = RestartOfActor(moved);
   const int end = std::max(ClipsEnd(moved.clips), WalksEnd(WalkBlocksOf(moved, fps, MeasuredGaits(), &restart)));
   const char* step = gesture && *gesture ? gesture : "shift-actor";

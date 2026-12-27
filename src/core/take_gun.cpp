@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <utility>
 
+#include "core/actor_copy.h"
 #include "core/weapon_names.h"
 
 namespace gta6d {
@@ -34,7 +36,8 @@ bool SameTake(const Walk& a, const Walk& b) {
 }
 
 // Where a take is on the timeline: from its start up to `end`, which is left out. A recording that stops while the person aims
-// or fires has that at `end` itself, its last moment (`last`), unless another walk begins there.
+// or fires has that at `end` itself, its last moment (`last`), unless another take begins there. A drawn walk does nothing with
+// the gun: one that begins there leaves it to the take.
 struct Stretch {
   int from = 0;
   int end = 0;
@@ -45,7 +48,7 @@ Stretch StretchOf(const std::vector<Walk>& walks, size_t index, int fps) {
   at.from = walks[index].start;
   at.end = at.from + TakeFrames(walks[index], fps);
   for (const Walk& other : walks) {
-    if (other.start <= at.from || other.start > at.end) continue;
+    if (!IsTake(other) || other.start <= at.from || other.start > at.end) continue;
     at.end = other.start;
     at.last = false;
   }
@@ -105,17 +108,17 @@ void PutFire(Gunplay* gun, const Gunplay& taken, Stretch at) {
   std::stable_sort(gun->shots.begin(), gun->shots.end(), [](const GunShot& a, const GunShot& b) { return a.frame < b.frame; });
 }
 
-// What is in the hand from the end of a take, or from the film's start, up to the next take. Not `own`: what follows from the
-// takes and the weapon the actor was given (Rebuild).
+// What the gun says is in the hand from the end of a take, or from the film's start, up to the next take. Not `own`: what
+// follows from the takes and the weapon the actor was given (HeldOf).
 struct Between {
   bool own = false;
   uint32_t weapon = 0;
 };
 
 struct Part {
-  int to = -1;   // the walk it is now; -1: the take is not there any more
-  Stretch at;    // where it was, and then where it is
-  Gunplay gun;   // counted from its start
+  size_t walk = 0;   // the take
+  Stretch at;
+  Gunplay gun;       // counted from its start
   Between after;
 };
 
@@ -123,189 +126,264 @@ uint32_t FirstOf(const Gunplay& gun) { return gun.held.empty() ? 0 : gun.held.fr
 uint32_t LastOf(const Gunplay& gun) { return gun.held.empty() ? 0 : gun.held.back().weapon; }
 
 // The weapon an actor was given (Item::weapon), 0 for empty hands; none when nothing was chosen.
-std::optional<uint32_t> GivenTo(const Item& actor) {
-  if (actor.weapon == kUnarmed) return 0;
+std::optional<uint32_t> GivenTo(const std::string& chosen) {
+  if (chosen == kUnarmed) return 0;
   uint32_t weapon = 0;
-  if (!CityWeapon(actor.weapon, &weapon)) return std::nullopt;
+  if (!CityWeapon(chosen, &weapon)) return std::nullopt;
   return weapon == kUnarmedWeapon ? 0 : weapon;
 }
 
-// Whether an actor does something before `frame`, a walk or a performance.
-bool ActsBefore(const std::vector<Walk>& walks, const Item* actor, int frame) {
-  return std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return walk.start < frame; }) ||
-         (actor && std::any_of(actor->clips.begin(), actor->clips.end(), [&](const Clip& clip) { return clip.start < frame; }));
+// An actor's gun taken apart: what each take has, and what there is outside them.
+struct Parted {
+  std::optional<uint32_t> given;   // in the hand outside the takes
+  std::vector<Part> takes;         // in the order of their starts
+  Between first;                   // before the first take, or all along without one
+  std::vector<GunHeld> changes;    // within the gaps
+  Gunplay rest;                    // the aims and shots of no take
+};
+
+// What is in the hand before the first take when the gun says nothing of its own for there: the weapon given, or that take's
+// first one, or nothing with a drawn walk before it.
+uint32_t BeforeTakes(const Parted& gun, const std::vector<Walk>& walks) {
+  if (gun.given) return *gun.given;
+  const int start = gun.takes.front().at.from;
+  const bool walks_before = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return walk.start < start; });
+  return walks_before ? 0 : FirstOf(gun.takes.front().gun);
 }
 
-// The gun of an actor whose walks were `was` and are `now`, made anew from two things kept apart: what each take has, which goes
-// where the take is, and what is in the hand outside them. That is the weapon the actor was given, or without one what the take
-// before left in it (before the first: that one's first weapon, or nothing when the actor does something before). So a gap
-// between two takes that closes and opens again has the same in it as before. Where the gun says something else for a gap, as a
-// recording or an edit does, that stays: at the take's end, and at its frame within the gap. `added` is the walk of `now` that
-// `brought` was recorded in, -1 for none; with `anew` nothing the gun says outside the takes stays.
-void Rebuild(Gunplay* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps, const Item* actor, int added,
-             const Gunplay* brought, bool anew) {
-  const Gunplay before = *gun;
-  const bool had = HasWeapon(before), brings = brought && HasWeapon(*brought);
-  std::optional<uint32_t> given = actor ? GivenTo(*actor) : std::nullopt;
-
-  // What each take has.
-  std::vector<Part> parts;
-  std::vector<bool> found(now.size(), false);
-  if (added >= 0) found[static_cast<size_t>(added)] = true;
-  for (size_t i = 0; i < was.size(); ++i) {
-    if (!IsTake(was[i])) continue;
+// `gun` of an actor with `walks`, taken apart. Without the actor its given weapon is what all the gaps have, when that is not what
+// the takes leave.
+Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const Item* actor) {
+  Parted out;
+  if (actor) out.given = GivenTo(actor->weapon);
+  out.rest.aims = gun.aims;
+  out.rest.shots = gun.shots;
+  const bool had = HasWeapon(gun);
+  for (size_t i = 0; i < walks.size(); ++i) {
+    if (!IsTake(walks[i])) continue;
     Part part;
-    part.at = StretchOf(was, i, fps);
-    for (size_t j = 0; j < now.size() && part.to < 0; ++j) {
-      if (found[j] || !SameTake(was[i], now[j])) continue;
-      found[j] = true;
-      part.to = static_cast<int>(j);
-    }
-    part.gun = TakeFire(gun, part.at);
-    Hold(&part.gun.held, 0, had ? HeldAt(before, part.at.from, nullptr) : given.value_or(0));
-    for (const GunHeld& held : before.held) {
+    part.walk = i;
+    part.at = StretchOf(walks, i, fps);
+    // An aim of this take that ends as the next one begins is its last moment too: that one's begin there or later.
+    part.at.last = part.at.last || std::any_of(gun.aims.begin(), gun.aims.end(), [&](const GunAim& aim) {
+      return aim.from >= part.at.from && aim.from < part.at.end && aim.until == part.at.end;
+    });
+    part.gun = TakeFire(&out.rest, part.at);
+    Hold(&part.gun.held, 0, had ? HeldAt(gun, part.at.from, nullptr) : out.given.value_or(0));
+    for (const GunHeld& held : gun.held) {
       if (had && held.frame > part.at.from && held.frame < part.at.end) Hold(&part.gun.held, held.frame - part.at.from, held.weapon);
     }
-    parts.push_back(std::move(part));
+    out.takes.push_back(std::move(part));
   }
-  const auto in_order = [&parts] {
-    std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.at.from < b.at.from; });
+  std::stable_sort(out.takes.begin(), out.takes.end(), [](const Part& a, const Part& b) { return a.at.from < b.at.from; });
+  if (!had) return out;
+
+  const auto read = [&](int from, int until) {   // of a gap: what it begins with
+    for (const GunHeld& held : gun.held) {
+      if (held.frame > from && held.frame < until) out.changes.push_back(held);
+    }
+    return Between{true, HeldAt(gun, from, nullptr)};
   };
-  in_order();
-
-  // What is in the hand outside them.
-  Between first;
-  std::vector<GunHeld> changes;   // within the gaps
-  if (had && !anew) {
-    const auto read = [&](int from, int until) {   // of a gap: what it begins with
-      uint32_t weapon = HeldAt(before, from, nullptr);
-      for (const GunHeld& held : before.held) {
-        if (held.frame <= from || held.frame >= until) continue;
-        if (from > 0 && held.frame == from + 1) {
-          weapon = held.weapon;   // a take's end in a film whose frame rate was changed may be a frame off
-        } else {
-          changes.push_back(held);
-        }
-      }
-      return weapon;
-    };
-    const int never = std::max(before.held.back().frame, parts.empty() ? 0 : parts.back().at.end) + 1;
-    const int first_from = parts.empty() ? never : parts.front().at.from;
-    if (first_from > 0) first = {true, read(0, first_from)};
-    for (size_t i = 0; i < parts.size(); ++i) {
-      const int until = i + 1 < parts.size() ? parts[i + 1].at.from : never;
-      if (until > parts[i].at.end) parts[i].after = {true, read(parts[i].at.end, until)};
-    }
-    // Without the actor, its given weapon is what all gaps have, when that is not what the takes leave.
-    if (!actor && !parts.empty() && parts.back().after.own) {
-      const uint32_t all = parts.back().after.weapon;
-      bool same = !first.own || first.weapon == all;
-      bool left = !first.own || first.weapon == FirstOf(parts.front().gun);
-      for (const Part& part : parts) {
-        same = same && (!part.after.own || part.after.weapon == all);
-        left = left && (!part.after.own || part.after.weapon == LastOf(part.gun));
-      }
-      if (same && !left) given = all;
-    }
-    // One that has what follows anyway says nothing of its own.
-    if (!parts.empty()) {
-      const uint32_t follows = given ? *given : ActsBefore(was, actor, first_from) ? 0 : FirstOf(parts.front().gun);
-      if (first.weapon == follows) first.own = false;
-      for (Part& part : parts) {
-        if (part.after.weapon == given.value_or(LastOf(part.gun))) part.after.own = false;
-      }
-    }
+  constexpr int kNever = std::numeric_limits<int>::max();
+  const int first = out.takes.empty() ? kNever : out.takes.front().at.from;
+  if (first > 0) out.first = read(0, first);
+  for (size_t i = 0; i < out.takes.size(); ++i) {
+    const int until = i + 1 < out.takes.size() ? out.takes[i + 1].at.from : kNever;
+    if (until > out.takes[i].at.end) out.takes[i].after = read(out.takes[i].at.end, until);
   }
-
-  // Where the takes are now.
-  parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Part& part) { return part.to < 0; }), parts.end());
-  for (Part& part : parts) part.at = StretchOf(now, static_cast<size_t>(part.to), fps);
-  in_order();
-  if (added >= 0) {
-    Part part;
-    part.to = added;
-    part.at = StretchOf(now, static_cast<size_t>(added), fps);
-    part.at.last = false;
-    if (brought) part.gun = *brought;
-    if (!brings) part.gun.held.clear();
-    // After it the hand has what the gun says for there, when it says something of its own.
-    const auto next = std::find_if(parts.begin(), parts.end(), [&](const Part& other) { return other.at.from > part.at.from; });
-    part.after = next == parts.begin() ? first : std::prev(next)->after;
-    for (const GunHeld& held : changes) {
-      if (held.frame <= part.at.end && (next == parts.begin() || held.frame > std::prev(next)->at.end)) part.after = {true, held.weapon};
+  if (out.takes.empty()) return out;
+  if (!actor) {
+    const uint32_t all = out.takes.back().after.weapon;
+    bool same = !out.first.own || out.first.weapon == all;
+    bool left = !out.first.own || out.first.weapon == BeforeTakes(out, walks);
+    for (const Part& part : out.takes) {
+      same = same && (!part.after.own || part.after.weapon == all);
+      left = left && (!part.after.own || part.after.weapon == LastOf(part.gun));
     }
-    parts.insert(next, std::move(part));
+    if (same && !left) out.given = all;
   }
-  for (const Part& part : parts) PutFire(gun, part.gun, part.at);
-
-  // What is in the hand all along.
-  gun->held.clear();
-  if (!had && !brings) return;
-  if (parts.empty()) {
-    if (gun->aims.empty() && gun->shots.empty()) return;   // the weapon it was given counts (Item::weapon)
-    const int fires = std::min(gun->aims.empty() ? gun->shots.front().frame : gun->aims.front().from,
-                               gun->shots.empty() ? gun->aims.front().from : gun->shots.front().frame);
-    Hold(&gun->held, 0, anew && given ? *given : HeldAt(before, fires, nullptr));
-    for (const GunHeld& held : changes) {
-      if (held.frame > fires) Hold(&gun->held, held.frame, held.weapon);
-    }
-  } else {
-    const auto change = [&](int from, int until) {
-      for (const GunHeld& held : changes) {
-        if (held.frame > from && (held.frame < until || until < 0)) Hold(&gun->held, held.frame, held.weapon);
-      }
-    };
-    const int start = parts.front().at.from;
-    if (start > 0) {
-      const bool acts = ActsBefore(now, actor, start);
-      const uint32_t follows = given ? *given : acts ? 0 : FirstOf(parts.front().gun);
-      Hold(&gun->held, 0, first.own ? first.weapon : follows);
-      change(0, start);
-    }
-    for (size_t i = 0; i < parts.size(); ++i) {
-      const Part& part = parts[i];
-      if (part.at.end <= part.at.from) continue;
-      Hold(&gun->held, part.at.from, FirstOf(part.gun));
-      for (const GunHeld& held : part.gun.held) {
-        if (held.frame > 0 && part.at.from + held.frame < part.at.end) Hold(&gun->held, part.at.from + held.frame, held.weapon);
-      }
-      const int next = i + 1 < parts.size() ? parts[i + 1].at.from : -1;
-      if (next >= 0 && next <= part.at.end) continue;
-      Hold(&gun->held, part.at.end, part.after.own ? part.after.weapon : given.value_or(LastOf(part.gun)));
-      change(part.at.end, next);
-    }
+  // A gap that has what follows anyway says nothing of its own.
+  if (out.first.weapon == BeforeTakes(out, walks)) out.first.own = false;
+  for (Part& part : out.takes) {
+    if (part.after.weapon == out.given.value_or(LastOf(part.gun))) part.after.own = false;
   }
-  if (!HasWeapon(*gun)) gun->held.clear();
+  return out;
+}
+
+// What is in the hand all along, of a gun taken apart whose takes are where they are among `walks` now: in a take what it has,
+// outside them what the gun says for there, or the weapon given, or without one what the take before left in it.
+std::vector<GunHeld> HeldOf(const Parted& gun, const std::vector<Walk>& walks) {
+  std::vector<GunHeld> held;
+  const auto change = [&](int from, int until) {
+    for (const GunHeld& one : gun.changes) {
+      if (one.frame > from && (one.frame < until || until < 0)) Hold(&held, one.frame, one.weapon);
+    }
+  };
+  if (gun.takes.empty()) {
+    if (!gun.first.own) return held;
+    Hold(&held, 0, gun.first.weapon);
+    change(0, -1);
+  } else if (const int start = gun.takes.front().at.from; start > 0) {
+    Hold(&held, 0, gun.first.own ? gun.first.weapon : BeforeTakes(gun, walks));
+    change(0, start);
+  }
+  for (size_t i = 0; i < gun.takes.size(); ++i) {
+    const Part& part = gun.takes[i];
+    if (part.at.end <= part.at.from) continue;
+    Hold(&held, part.at.from, FirstOf(part.gun));
+    for (const GunHeld& one : part.gun.held) {
+      if (one.frame > 0 && part.at.from + one.frame < part.at.end) Hold(&held, part.at.from + one.frame, one.weapon);
+    }
+    const int next = i + 1 < gun.takes.size() ? gun.takes[i + 1].at.from : -1;
+    if (next >= 0 && next <= part.at.end) continue;
+    Hold(&held, part.at.end, part.after.own ? part.after.weapon : gun.given.value_or(LastOf(part.gun)));
+    change(part.at.end, next);
+  }
+  const bool any = std::any_of(held.begin(), held.end(), [](const GunHeld& one) { return one.weapon != 0; });
+  return any ? held : std::vector<GunHeld>{};
+}
+
+// Puts the takes of a gun taken apart, which were in `was`, where they are among `now`; one that is not there any more goes.
+// `added` is a walk of `now` that is none of them, -1 for none. Returns whether one of them begins at another frame.
+bool Follow(Parted* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps, int added) {
+  std::vector<bool> found(now.size(), false);
+  if (added >= 0) found[static_cast<size_t>(added)] = true;
+  std::vector<Part> there;
+  bool moved = false;
+  for (Part& part : gun->takes) {
+    size_t to = 0;
+    while (to < now.size() && (found[to] || !SameTake(was[part.walk], now[to]))) ++to;
+    if (to == now.size()) continue;
+    found[to] = true;
+    moved = moved || now[to].start != part.at.from;
+    part.walk = to;
+    part.at = StretchOf(now, to, fps);
+    there.push_back(std::move(part));
+  }
+  std::stable_sort(there.begin(), there.end(), [](const Part& a, const Part& b) { return a.at.from < b.at.from; });
+  gun->takes = std::move(there);
+  return moved;
+}
+
+// All of a gun taken apart, its takes where they are among `walks` now.
+Gunplay Together(const Parted& gun, const std::vector<Walk>& walks) {
+  Gunplay out = gun.rest;
+  for (const Part& part : gun.takes) PutFire(&out, part.gun, part.at);
+  out.held = HeldOf(gun, walks);
+  return out;
+}
+
+// An actor given nothing has its hands empty for a performance it was to do before its first take.
+void FreeHandsForPerformances(Parted* gun, const Item& actor) {
+  if (gun->given || gun->takes.empty()) return;
+  const int start = gun->takes.front().at.from;
+  if (std::any_of(actor.clips.begin(), actor.clips.end(), [&](const Clip& clip) { return clip.start < start; })) gun->first = {true, 0};
+}
+
+// Whether all `gun` does is hold the weapon the actor was given.
+bool OnlyGiven(const Gunplay& gun, std::optional<uint32_t> given) {
+  return given && gun.aims.empty() && gun.shots.empty() &&
+         std::all_of(gun.held.begin(), gun.held.end(), [&](const GunHeld& held) { return held.weapon == *given; });
+}
+
+// What an actor holds once it has the weapon `chosen`: outside its takes that one.
+std::vector<GunHeld> HeldWhenGiven(const Item& actor, const std::string& chosen, int fps) {
+  if (!HasWeapon(actor.gun)) return actor.gun.held;
+  const std::optional<uint32_t> given = GivenTo(chosen);
+  Parted gun = Apart(actor.gun, actor.walks, fps, &actor);
+  gun.given = given;
+  const bool fires = !gun.rest.aims.empty() || !gun.rest.shots.empty();
+  if (gun.takes.empty() && fires && !given) return actor.gun.held;   // it goes on firing with what it had
+  gun.changes.clear();
+  gun.first = {gun.takes.empty() && fires, given.value_or(0)};
+  for (Part& part : gun.takes) part.after.own = false;
+  FreeHandsForPerformances(&gun, actor);
+  return HeldOf(gun, actor.walks);
 }
 
 }  // namespace
 
 void CarryGun(Gunplay* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps, const Item* actor) {
-  if (gun->empty()) return;
-  // Nothing to do when each take is where it was.
-  std::vector<bool> found(now.size(), false);
-  const bool moved = std::any_of(was.begin(), was.end(), [&](const Walk& walk) {
-    if (!IsTake(walk)) return false;
-    for (size_t i = 0; i < now.size(); ++i) {
-      if (found[i] || !SameTake(walk, now[i])) continue;
-      found[i] = true;
-      return walk.start != now[i].start;
+  if (gun->empty() || std::none_of(was.begin(), was.end(), IsTake)) return;
+  const Gunplay before = *gun;
+  Parted parts = Apart(before, was, fps, actor);
+  const size_t had = parts.takes.size();
+  const bool moved = Follow(&parts, was, now, fps, -1);
+  const bool gone = parts.takes.size() < had;
+  if (!moved && !gone) {
+    if (HasWeapon(before)) gun->held = HeldOf(parts, now);   // a walk was drawn or removed before them
+    return;
+  }
+  if (parts.takes.empty()) {
+    // Aims and shots of no take keep the weapon they are fired with; without any, the weapon given counts (Item::weapon).
+    const std::vector<GunAim>& aims = parts.rest.aims;
+    const std::vector<GunShot>& shots = parts.rest.shots;
+    parts.first.own = HasWeapon(before) && (!aims.empty() || !shots.empty());
+    if (parts.first.own) {
+      const int fires = std::min(aims.empty() ? shots.front().frame : aims.front().from, shots.empty() ? aims.front().from : shots.front().frame);
+      parts.first.weapon = HeldAt(before, fires, nullptr);
+      parts.changes.erase(std::remove_if(parts.changes.begin(), parts.changes.end(), [&](const GunHeld& held) { return held.frame <= fires; }),
+                          parts.changes.end());
     }
-    return true;
-  });
-  if (moved) Rebuild(gun, was, now, fps, actor, -1, nullptr, false);
+  }
+  *gun = Together(parts, now);
+  if (gone && OnlyGiven(*gun, parts.given)) gun->held.clear();
 }
 
 int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   const std::vector<Walk> was = actor->walks;
   const int index = PlaceWalk(&actor->walks, std::move(take), MarkOf(*actor), MarkHeading(*actor), fps, gaits, restart);
-  Rebuild(&actor->gun, was, actor->walks, fps, actor, index, &gun, false);
+  const bool had = HasWeapon(actor->gun), brings = HasWeapon(gun);
+  Parted parts = Apart(actor->gun, was, fps, actor);
+  Follow(&parts, was, actor->walks, fps, index);
+  Part part;
+  part.walk = static_cast<size_t>(index);
+  part.at = StretchOf(actor->walks, part.walk, fps);
+  part.at.last = false;
+  part.gun = gun;
+  if (!brings) part.gun.held.clear();
+  // After it the hand has what the gun says for there, when it says something of its own.
+  const auto next = std::find_if(parts.takes.begin(), parts.takes.end(), [&](const Part& other) { return other.at.from > part.at.from; });
+  part.after = next == parts.takes.begin() ? parts.first : std::prev(next)->after;
+  for (const GunHeld& held : parts.changes) {
+    if (held.frame <= part.at.end && (next == parts.takes.begin() || held.frame > std::prev(next)->at.end)) part.after = {true, held.weapon};
+  }
+  parts.takes.insert(next, std::move(part));
+  if (!had) FreeHandsForPerformances(&parts, *actor);
+  actor->gun = Together(parts, actor->walks);
+  if (!had && !brings) actor->gun.held.clear();
   return index;
 }
 
 void GiveWeapon(Item* actor, const std::string& weapon, int fps) {
+  actor->gun.held = HeldWhenGiven(*actor, weapon, fps);
   actor->weapon = weapon;
-  if (HasWeapon(actor->gun)) Rebuild(&actor->gun, actor->walks, actor->walks, fps, actor, -1, nullptr, true);
+}
+
+int ShiftWithGun(Item* actor, int delta, int fps) {
+  if (actor->gun.empty()) return ShiftPerformances(actor, delta);
+  Gunplay& gun = actor->gun;
+  Parted parts = Apart(gun, actor->walks, fps, actor);
+  // What the gun does stops at the film's start as well, and what it says of its own for before the takes keeps a frame there.
+  int room = std::numeric_limits<int>::max();
+  if (!gun.aims.empty()) room = std::min(room, gun.aims.front().from);
+  if (!gun.shots.empty()) room = std::min(room, gun.shots.front().frame);
+  if (!parts.changes.empty()) room = std::min(room, parts.changes.front().frame - 1);
+  if (parts.first.own && !parts.takes.empty()) room = std::min(room, parts.takes.front().at.from - 1);
+  const int moved = ShiftPerformances(actor, std::max(delta, -room));
+  if (moved == 0) return 0;
+  for (GunAim& aim : gun.aims) {
+    aim.from += moved;
+    aim.until += moved;
+  }
+  for (GunShot& shot : gun.shots) shot.frame += moved;
+  for (GunHeld& held : parts.changes) held.frame += moved;
+  for (Part& part : parts.takes) {
+    part.at.from += moved;
+    part.at.end += moved;
+  }
+  if (HasWeapon(gun)) gun.held = HeldOf(parts, actor->walks);
+  return moved;
 }
 
 }  // namespace gta6d

@@ -433,34 +433,35 @@ void TheGunAloneTellsWhatIsHeldBetween() {
   CHECK(SameGun(actor.gun, before));
 }
 
-// A recording that stops while the person aims and fires: its last tick is one frame after the last of its block.
+// The actor of a recording that stops while the person aims and fires: its last tick is one frame after the last of its block.
+Item RecordedToTheLast() {
+  Recording recording;
+  recording.seconds = 4;
+  for (int i = 0; i <= 120; ++i) {
+    BodySample body;
+    body.seconds = i / 30.0;
+    body.place = {static_cast<float>(body.seconds), 0, 0};
+    recording.body.push_back(body);
+    GunSample sample;
+    sample.seconds = body.seconds;
+    sample.weapon = kPistol;
+    sample.aiming = i >= 90;
+    sample.shooting = i == 100 || i == 120;
+    sample.has_at = true;
+    sample.at[0] = 9;
+    recording.gun.push_back(sample);
+  }
+  Document doc(GameFilm());
+  doc.EditFilm("fps")->fps = kFps;
+  const int item = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits()).item;
+  for (const Item& one : doc.shot().items) {
+    if (one.id == item) return one;
+  }
+  return Item{};
+}
+
 void TheLastMomentGoesWithItsTake() {
-  const auto recorded = [] {
-    Recording recording;
-    recording.seconds = 4;
-    for (int i = 0; i <= 120; ++i) {
-      BodySample body;
-      body.seconds = i / 30.0;
-      body.place = {static_cast<float>(body.seconds), 0, 0};
-      recording.body.push_back(body);
-      GunSample sample;
-      sample.seconds = body.seconds;
-      sample.weapon = kPistol;
-      sample.aiming = i >= 90;
-      sample.shooting = i == 100 || i == 120;
-      sample.has_at = true;
-      sample.at[0] = 9;
-      recording.gun.push_back(sample);
-    }
-    Document doc(GameFilm());
-    doc.EditFilm("fps")->fps = kFps;
-    const int item = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits()).item;
-    for (const Item& one : doc.shot().items) {
-      if (one.id == item) return one;
-    }
-    return Item{};
-  };
-  const Item was = recorded();
+  const Item was = RecordedToTheLast();
   CHECK(was.walks.size() == 1 && was.gun.aims.size() == 1 && was.gun.aims[0].from == 180 && was.gun.aims[0].until == 240);
   CHECK(ShotFrames(was.gun) == (std::vector<int>{200, 240}));
   Item moved = was;
@@ -481,6 +482,158 @@ void TheLastMomentGoesWithItsTake() {
   CHECK(ShotFrames(followed.gun) == (std::vector<int>{200, 239, 415}) && followed.gun.aims.size() == 2 && followed.gun.aims[0].until == 239);
 }
 
+Walk ADrawnWalk(int start, float to) {
+  Walk walk;
+  walk.start = start;
+  walk.name = "Walk";
+  walk.points = {{to, 0, 6}};
+  return walk;
+}
+void DrawWalk(Item* actor, const Walk& walk) {
+  std::vector<Walk> now = actor->walks;
+  PlaceWalk(&now, walk, MarkOf(*actor), MarkHeading(*actor), kFps, MeasuredGaits());
+  CarryGun(&actor->gun, actor->walks, now, kFps, actor);
+  actor->walks = std::move(now);
+}
+
+// A walk drawn directly behind a recording has none of its last moment, wherever the two go then.
+void TheLastMomentStaysWithItsTakeBeforeAWalk() {
+  for (const char* given : {"", kGivenRifle}) {
+    Item actor = RecordedToTheLast();
+    actor.weapon = given;
+    DrawWalk(&actor, ADrawnWalk(200, 9));
+    CHECK(actor.walks.size() == 2 && actor.walks[1].start == 240);
+    CHECK(ShotFrames(actor.gun) == (std::vector<int>{200, 240}));
+    Item behind = actor;
+    MoveWalk(&behind, 0, 800);
+    CHECK(behind.walks.size() == 2 && behind.walks[1].start == 800);
+    CHECK(behind.gun.aims.size() == 1 && behind.gun.aims[0].from == 980 && behind.gun.aims[0].until == 1040);
+    CHECK(ShotFrames(behind.gun) == (std::vector<int>{1000, 1040}));
+    SetWalks(&actor, {actor.walks[1]});
+    CHECK(actor.gun.empty());
+  }
+  // As a film has it in which the take behind it was recorded without its gun.
+  Item film = RecordedToTheLast();
+  film.walks.push_back(ATake("Take 1", 240, 2));
+  Item moved = film;
+  MoveWalk(&moved, 1, 400);
+  CHECK(SameGun(moved.gun, film.gun));
+  SetWalks(&film, {film.walks[1]});
+  CHECK(film.gun.aims.empty() && film.gun.shots.empty() && HeldIs(film.gun, {{0, kPistol}}));
+}
+
+Clip AClip(int start, int length) {
+  Clip clip;
+  clip.start = start;
+  clip.length = length;
+  return clip;
+}
+
+// All an actor does moved in time, and back: its gun is what it was, however far it went.
+void AllMovedAndBackIsAsItWas() {
+  std::vector<Item> actors;
+  for (const char* given : {"", kGivenRifle, "none"}) {
+    Item one = AnActor();
+    one.weapon = given;
+    PlaceTake(&one, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+    actors.push_back(one);
+    Item clip = one;   // a performance before the take, put there after it
+    clip.clips = {AClip(0, 60)};
+    actors.push_back(clip);
+    Item first = AnActor();   // and one that was there before
+    first.weapon = given;
+    first.clips = {AClip(20, 60)};
+    PlaceTake(&first, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+    actors.push_back(first);
+    first.clips.clear();
+    actors.push_back(first);
+    Item two = one;
+    PlaceTake(&two, ATake("Take 2", 500, 2), Taken(), kFps, MeasuredGaits());
+    actors.push_back(two);
+    DrawWalk(&two, ADrawnWalk(30, 1));
+    actors.push_back(two);
+    Item recorded = RecordedToTheLast();
+    recorded.weapon = given;
+    actors.push_back(recorded);
+    DrawWalk(&recorded, ADrawnWalk(240, 9));
+    actors.push_back(recorded);
+    recorded.walks[0].start = 100;   // moved without its gun
+    recorded.walks[1].start = 500;
+    actors.push_back(recorded);
+    recorded.walks.clear();
+    recorded.clips = {AClip(30, 60)};
+    recorded.gun.held = {{0, kPistol}, {90, 0}, {130, kRifle}};
+    actors.push_back(recorded);
+  }
+  int other = 0, apart = 0;
+  for (const Item& was : actors) {
+    for (int by : {1, 7, 40, 59, 60, 99, 100, 101, 200, 239, 240, 241, 700, 5000}) {
+      Item late = was;
+      CHECK(ShiftWithGun(&late, by, kFps) == by);
+      if (!was.gun.shots.empty() && late.gun.shots.size() == was.gun.shots.size()) {
+        for (size_t i = 0; i < was.gun.shots.size(); ++i) apart += late.gun.shots[i].frame == was.gun.shots[i].frame + by ? 0 : 1;
+      } else {
+        ++apart;
+      }
+      Item steps = was;
+      for (int i = 0; i < by && by < 300; ++i) ShiftWithGun(&steps, 1, kFps);
+      other += by >= 300 || SameGun(steps.gun, late.gun) ? 0 : 1;
+      ShiftWithGun(&late, -by, kFps);
+      other += SameGun(late.gun, was.gun) ? 0 : 1;
+      Item early = was;
+      const int went = ShiftWithGun(&early, -by, kFps);
+      CHECK(went <= 0 && went >= -by && early.gun.shots.front().frame >= 0);
+      ShiftWithGun(&early, -went, kFps);
+      other += SameGun(early.gun, was.gun) ? 0 : 1;
+    }
+  }
+  CHECK(other == 0);
+  CHECK(apart == 0);
+  // The performances may be handed over moved already.
+  Item clip = AnActor();
+  PlaceTake(&clip, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  clip.clips = {AClip(0, 60)};
+  const Gunplay before = clip.gun;
+  for (int by : {200, -200}) {
+    const std::vector<Walk> walks = clip.walks;
+    ShiftPerformances(&clip, by);
+    CarryGun(&clip.gun, walks, clip.walks, kFps, &clip);
+    CHECK(HeldIs(clip.gun, {{0, kPistol}}));
+  }
+  CHECK(SameGun(clip.gun, before));
+}
+
+// A walk drawn before a take and removed again leaves the hand before the take as it was.
+void AWalkRemovedBeforeATakeLeavesNothing() {
+  for (int start : {0, 50}) {
+    Item actor = AnActor();
+    PlaceTake(&actor, ATake("Take 1", 600, 4), Holding(kPistol), kFps, MeasuredGaits());
+    const Gunplay before = actor.gun;
+    DrawWalk(&actor, ADrawnWalk(start, 1));
+    CHECK(actor.walks.size() == 2 && actor.walks[1].start == 600);
+    CHECK(HeldIs(actor.gun, {{0, 0}, {600, kPistol}}));
+    SetWalks(&actor, {actor.walks[1]});
+    CHECK(SameGun(actor.gun, before));
+    DrawWalk(&actor, ADrawnWalk(595, 1));
+    CHECK(actor.walks[1].start > 600);
+    SetWalks(&actor, {actor.walks[1]});
+    MoveWalk(&actor, 0, 600);
+    CHECK(SameGun(actor.gun, before));
+  }
+}
+
+// An actor with its given weapon in a take recorded without one: another take put beside it and removed leaves that as it was.
+void ATakeWithoutAGunFollowsTheGivenWeaponAgain() {
+  Item actor = AnActor();
+  actor.weapon = kGivenRifle;
+  PlaceTake(&actor, ATake("Take 1", 100, 4), {}, kFps, MeasuredGaits());
+  CHECK(actor.gun.empty());
+  PlaceTake(&actor, ATake("Take 2", 500, 2), Holding(kPistol), kFps, MeasuredGaits());
+  CHECK(HeldIs(actor.gun, {{0, kRifle}, {500, kPistol}, {620, kRifle}}));
+  SetWalks(&actor, {actor.walks[0]});
+  CHECK(actor.gun.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -497,5 +650,9 @@ int main() {
   WhatAGunSaysOutsideTheTakesStays();
   ADrawnWalkPushesTheGunAlong();
   TheGunAloneTellsWhatIsHeldBetween();
+  TheLastMomentStaysWithItsTakeBeforeAWalk();
+  AllMovedAndBackIsAsItWas();
+  AWalkRemovedBeforeATakeLeavesNothing();
+  ATakeWithoutAGunFollowsTheGivenWeaponAgain();
   return test::Finish("take_gun_tests");
 }
