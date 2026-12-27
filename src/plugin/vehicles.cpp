@@ -164,6 +164,7 @@ struct Kept {
   bool leave = false;     // to be taken out once it is old enough
   bool driven = false;    // on a drive (Go) or the person's (Release, Adopt): not held on its mark
   bool adopted = false;   // the game's own, which the person drove: let go, never taken out
+  bool engine_known = true;   // Vehicle::engine is what the game was told last; false: not told since it was adopted
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool ghost = false;     // out of the scene (SetGhost)
   bool has_going = false;
@@ -672,6 +673,8 @@ void Sink(const natives::Entity& vehicle) {
   float at[3] = {};
   if (!game::Origin(vehicle, at)) return;
   game::Show(vehicle, false);
+  // One that stays in the game would be heard. It can be started again.
+  Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   game::Freeze(vehicle, true);
   // Nothing can hit it either: one that stays in the game (Kept::sat) was brought back up to its drive's
   // place by the drive's own hold in the ticks before the plugin went, unseen and solid, and the next car
@@ -1559,6 +1562,7 @@ bool Release(uint64_t id) {
     if (kept.vehicle.id != id || kept.leave) continue;
     kept.driven = true;
     kept.sat = true;  // let go for the person, who drives it
+    kept.vehicle.engine = true;   // below
     kept.has_going = false;
     kept.drive = Driven{};
     kept.put_at = -1;
@@ -1613,6 +1617,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
     if (kept.vehicle.entity == entity && !kept.leave) {
       kept.vehicle.tag = tag;
       kept.vehicle.wrecked = kept.vehicle.wrecked || wrecked;
+      kept.engine_known = false;   // the person drove it: the game may have stopped it since
       return kept.vehicle.id;
     }
   }
@@ -1626,6 +1631,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.vehicle.settled = true;
   kept.vehicle.landed = true;
   kept.vehicle.engine = true;
+  kept.engine_known = false;
   kept.vehicle.there = true;
   kept.vehicle.wrecked = wrecked;
   kept.made_at = g_frame;
@@ -1910,10 +1916,12 @@ bool SetEngine(uint64_t id, bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
-    if (kept.vehicle.engine != on) {
+    if (kept.vehicle.engine != on || !kept.engine_known) {
       kept.vehicle.engine = on;
+      kept.engine_known = true;
       const natives::Entity entity = kept.vehicle.entity;
-      script_tick::Post([entity, on] { Call(kSetVehicleEngineOn, Args().E(entity).B(on).B(true).B(true)); });
+      const bool keep_off = !kept.adopted;   // the game's own is let go again: who gets in can start it
+      script_tick::Post([entity, on, keep_off] { Call(kSetVehicleEngineOn, Args().E(entity).B(on).B(true).B(keep_off)); });
     }
     return true;
   }

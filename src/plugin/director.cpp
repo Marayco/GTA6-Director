@@ -1585,7 +1585,6 @@ struct Parked {
   float mark[3] = {};
   float heading = 0;          // radians
   bool visible = true;
-  bool engine = false;
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
   bool present = true;        // in the scene (core/recorded_scene.h InScene); out, a ghost (vehicles::SetGhost)
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
@@ -1835,6 +1834,8 @@ void KeepVehicles() {
   }
 
   const std::vector<vehicles::Vehicle> fleet = vehicles::List();
+  const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
+  const double frame = g_doc->scene_time();
   // The game makes them one after the other, in the order they are asked for.
   for (const Item* next : TheSoonestFirst(ItemKind::Vehicle)) {
     const Item& item = *next;
@@ -1918,10 +1919,9 @@ void KeepVehicles() {
     KeepLook(item, parked.vehicle);
     vehicles::SetSwitches(parked.vehicle, item.vehicle_switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
-    if (item.engine != parked.engine) {
-      vehicles::SetEngine(parked.vehicle, item.engine);
-      parked.engine = item.engine;
-    }
+    // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
+    const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
+    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && parked.present && !(track && track->EngineOff(frame)));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
@@ -15731,7 +15731,6 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   std::memcpy(parked.mark, vehicle->position, sizeof(parked.mark));
   parked.heading = Radians(vehicle->heading);
   parked.visible = true;
-  parked.engine = vehicle->engine;
   parked.driving = false;
   parked.wrecked = wrecked;
   g_parked[item] = parked;
