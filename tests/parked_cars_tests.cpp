@@ -103,7 +103,7 @@ void WhatStandsInTheFilmsVehicleGoes() {
 
 // The game makes the character's car again some seconds after each delete. Fails if a car that came back is taken out
 // again: three such deletes in a row were the last thing before the game hung.
-void OneThatComesBackIsLeftAlone() {
+void OneThatComesBackIsNotTakenOutAgain() {
   ParkedCars cars;
   int taken = 0;
   for (int sweep = 0; sweep < 100; ++sweep) {
@@ -201,7 +201,7 @@ int main() {
   OnlyTheStreetsOwnGo();
   WhatIsSomebodysStays();
   WhatStandsInTheFilmsVehicleGoes();
-  OneThatComesBackIsLeftAlone();
+  OneThatComesBackIsNotTakenOutAgain();
   OneThatWasOnlyHiddenGoesAgain();
   AnotherCarThereGoes();
   OnlySoManyGoInOneSweep();

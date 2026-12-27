@@ -5,7 +5,7 @@
 // Only what the street put there, and each only once. A car the person's character has sat in is the character's to the
 // game, which makes it again some seconds after it is deleted, with another handle: three such deletes in a row were the
 // last thing before the game hung. So those are remembered and left alone, and any other car
-// that comes back where it was taken from is taken for one of them and stays.
+// that comes back where it was taken from is taken for one of them: it is hidden at most, never deleted.
 //
 // What stands in one of the film's vehicles goes whatever it is, but a mission's. An airfield puts aircraft of its own on
 // its tarmac the first time it is seen: an airliner stood in a film's helicopter, and the two knocked against each other for
@@ -56,7 +56,7 @@ enum class ParkedStays {
   kBelongs,
   kSatIn,
   kFarUnder,       // where the director hides a car the game keeps
-  kCameBack,       // one like it was taken from this very place before
+  kCameBack,       // one like it was taken from this very place before: at most hidden
   kEnough,         // as many went in this sweep as go in one: its turn comes
 };
 
@@ -68,7 +68,7 @@ class ParkedCars {
   ParkedStays Ask(const ParkedCar& car);
   // One that was only hidden is there again by the director's doing: it is as if it had never gone.
   void PutBack(uint64_t model, const float place[3]);
-  // How many of those taken came back and were left there since.
+  // How many of those taken came back since.
   int came_back() const { return came_back_; }
 
  private:

@@ -80,6 +80,12 @@ void AParkedCarIsOnlyTakenOutForThePersonsWish() {
   }
   // An aircraft of the place that no script has makes room for the film's while a script is at work elsewhere.
   CHECK(WhatBecomesOfAParked(CityHeld::kNo, false, 8, false, false) == CityAct::kHide);
+  // One like it was taken from this place before. Fails if it is deleted again (the game may make it again each time) or left
+  // in the picture (the game parks another there once the camera was away).
+  for (const CityHeld held : {CityHeld::kNo, CityHeld::kHidden, CityHeld::kOut}) {
+    for (const bool free : {false, true}) CHECK(WhatBecomesOfAParked(held, true, 6, false, free, true) == CityAct::kHide);
+    CHECK(WhatBecomesOfAParked(held, true, 6, true, false, true) == CityAct::kStays);   // a script's, while it may be at work
+  }
 }
 
 void WhoMakesRoomForTheFilmsPeople() {

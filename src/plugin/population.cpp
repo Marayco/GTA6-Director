@@ -71,6 +71,7 @@ struct Hidden {
   float place[3] = {};
   float velocity[3] = {}, spin[3] = {};   // a vehicle's
   bool driven = false;  // a vehicle with somebody at its wheel
+  bool again = false;   // one like it was taken from its place before, which stays remembered
   Entity with;          // a rider's vehicle: they are back together
   int seat = -1;        // the seat they were taken from for one of the film's (core/ride.h), and are put back on
   double due = -1;      // since when nothing hides it any more, with the camera off (core/city_back.h); below 0 not
@@ -110,7 +111,7 @@ std::vector<Entity> RidersOf(const Entity& car, uint64_t model) {
 
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
 // kRides, or 0 for one of a script's).
-bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Entity{}) {
+bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Entity{}, bool again = false) {
   if (IsHidden(entity) || !game::Shown(entity)) return false;
   Hidden one;
   one.entity = entity;
@@ -118,6 +119,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   one.how = how;
   one.why = why;
   one.with = with;
+  one.again = again;
   if (one.model == 0 || !game::Where(entity, one.place, nullptr)) return false;
   if (how & LeftHidden::kVehicle) one.driven = game::InSeat(entity, -1).valid();
   if (how & LeftHidden::kHeld) {
@@ -324,8 +326,11 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     if (!round->parked && met == 0) return;
     one.someone = !RidersOf(car, model).empty();
     const ParkedStays stays = g_parked_cars.Ask(one);
-    const CityAct act = WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free);
-    const bool goes = stays == ParkedStays::kGoes && act != CityAct::kStays;
+    // The game parks another where one was taken out or left with its street: that one is hidden, and never deleted.
+    const bool came_back = stays == ParkedStays::kCameBack;
+    if (came_back && !game::Shown(car)) return;   // not drawn yet: it is looked at again in the next sweep
+    const CityAct act = WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free, came_back);
+    const bool goes = (stays == ParkedStays::kGoes || came_back) && act != CityAct::kStays;
     if (met != 0) SayInTheWay(car, model, kind, met, touches, goes);
     if (!goes) {
       if (stays == ParkedStays::kGoes) g_parked_cars.PutBack(one.model, one.place);
@@ -334,7 +339,7 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     if (act == CityAct::kTakeOut) {
       game::DeleteVehicle(&car);
       ++round->cars_gone;
-    } else if (Hide(car, LeftHidden::kVehicle | LeftHidden::kHeld, met != 0 ? Why::kInTheWay : Why::kParked)) {
+    } else if (Hide(car, LeftHidden::kVehicle | LeftHidden::kHeld, met != 0 ? Why::kInTheWay : Why::kParked, Entity{}, came_back)) {
       ++round->cars_hidden;
     }
     if (met != 0) vehicles::LandAgain(met);
@@ -433,7 +438,7 @@ void EndRound(double now) {
   g_first = false;
   g_next = now + kEverySeconds;
   if (g_parked_cars.came_back() != round.came_back) {
-    log::Line("population: %d parked cars taken out were there again: they are left there", g_parked_cars.came_back());
+    log::Line("population: %d parked cars taken out were there again: they are only hidden", g_parked_cars.came_back());
   }
   if (round.drawn_again > 0) log::Line("population: %d of those hidden were drawn by the game again: they are hidden once more", round.drawn_again);
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -746,7 +751,7 @@ void Return(double now, double seconds, bool leaving) {
         }
         (vehicle ? solids->vehicles : solids->people).push_back(box);
       }
-      if (vehicle && one.why != Why::kCity) g_parked_cars.PutBack(one.model, one.place);
+      if (vehicle && one.why != Why::kCity && !one.again) g_parked_cars.PutBack(one.model, one.place);
       done.push_back(one.entity);
       if (!Undo(one)) {
         ++gone;

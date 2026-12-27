@@ -70,12 +70,13 @@ inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, boo
 }
 
 // ... of a parked vehicle that is to go (core/parked_cars.h), for itself or because one of the film's stands in it.
-// `cleared`: the person wants no parked cars (World > Parked cars).
-inline CityAct WhatBecomesOfAParked(CityHeld held, bool cleared, uint32_t population, bool scripts, bool free) {
+// `cleared`: the person wants no parked cars (World > Parked cars). `came_back`: one like it was taken from this very place
+// before (ParkedStays::kCameBack). It may be one the game makes again after each delete, so it is never deleted.
+inline CityAct WhatBecomesOfAParked(CityHeld held, bool cleared, uint32_t population, bool scripts, bool free, bool came_back = false) {
   const bool streets = StreetsOwn(population) && !scripts;
   // Else an aircraft or a boat of the place: hidden, but not one that a script has while it may be at work.
   if (!streets && scripts && !free) return CityAct::kStays;
-  return streets && free && (cleared || held == CityHeld::kOut) ? CityAct::kTakeOut : CityAct::kHide;
+  return streets && free && !came_back && (cleared || held == CityHeld::kOut) ? CityAct::kTakeOut : CityAct::kHide;
 }
 
 // Whether one of the game's own makes room for one of the film's in a vehicle that is the film's now: hidden, and back on the
