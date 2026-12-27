@@ -2096,7 +2096,8 @@ void KeepWrecks() {
       continue;
     }
     const std::vector<VehicleCue>& cues = PlaybackCues(*item, TrackOf(*tracks, item->id).get());
-    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested, false, item->hidden);
+    // Out of the scene it is met by nothing, and its wreck would fall through the ground: it goes up once it is in it.
+    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested, false, item->hidden || !parked.present);
     if (parked.wrecked && !WreckedAt(cues, MomentToShow(time))) g_wreck_goes = true;
     if (want == parked.wrecked) {
       ++it;

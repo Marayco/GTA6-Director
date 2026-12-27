@@ -136,7 +136,7 @@ bool ReadDoors(const natives::Entity& vehicle, uint8_t had, DoorsOpen* doors);
 bool Wreck(uint64_t id, bool seen);
 // Out of the scene without leaving it (a passer-by of a recording outside its take, core/recorded_scene.h):
 // not drawn and met by nothing; and back, drawn as SetVisible has it. Held where it is only by its drive:
-// the director has it stand (Go, not moving) while it is out.
+// the director has it stand (Go, not moving) while it is out. A wreck, which has none, is frozen meanwhile.
 bool SetGhost(uint64_t id, bool gone);
 // Where a vehicle is on a drive at one moment: its origin, its turn as the game has it (nose up,
 // leaning, heading; radians), how fast it goes (metres a second, the director's axes) and how fast its

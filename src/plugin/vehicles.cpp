@@ -2211,7 +2211,9 @@ bool SetGhost(uint64_t id, bool gone) {
       kept.ghost = gone;
       const natives::Entity entity = kept.vehicle.entity;
       const bool shown = kept.vehicle.visible && !gone;
-      script_tick::Post([entity, gone, shown] {
+      const bool wreck = kept.vehicle.wrecked;   // no drive holds it
+      script_tick::Post([entity, gone, shown, wreck] {
+        if (wreck) game::Freeze(entity, gone);
         game::Collides(entity, !gone);
         game::Show(entity, shown);
       });
