@@ -1024,6 +1024,26 @@ void TestARecordedStreetAndTheCitysOwn() {
   CHECK(!RecordedStreetHoldsTheCity(world, 0));
 }
 
+// A preset or a Reset of the look: the keys and the LUT go in one step, and one undo brings all of them back.
+void TestClearingTheLook() {
+  Document doc(TwoShots());
+  CHECK(!doc.ClearLook({LookChannel::Fade, LookChannel::Lut}, true, "Look preset") && !doc.CanUndo());
+  Shot* shot = doc.EditShot("Keys");
+  SetLookKey(&shot->fade_keys, 0, 1.0f);
+  SetLookKey(&shot->fade_keys, 24, 0.0f);
+  SetLookKey(&shot->lut_keys, 10, 100.0f);
+  SetLookKey(&shot->dof_blur_keys, 10, 1.0f);
+  doc.EditFilm("LUT")->look.lut = "Warm.cube";
+  CHECK(doc.ClearLook({LookChannel::Exposure, LookChannel::Fade, LookChannel::Lut}, true, "Look preset"));
+  CHECK(doc.shot().fade_keys.empty() && doc.shot().lut_keys.empty() && doc.film().look.lut.empty());
+  CHECK(doc.shot().dof_blur_keys.size() == 1);   // not one of those asked for
+  CHECK(doc.UndoLabel() == "Look preset");
+  CHECK(doc.Undo());
+  CHECK(doc.shot().fade_keys.size() == 2 && doc.shot().lut_keys.size() == 1 && doc.film().look.lut == "Warm.cube");
+  CHECK(doc.ClearLook({LookChannel::Exposure}, true, "Reset Picture") && doc.UndoLabel() == "Remove LUT");
+  CHECK(doc.shot().fade_keys.size() == 2);
+}
+
 int main() {
   TestFreezeAtFrameGoesToTheStartPaused();
   TestFafLetGoIsPausedAtTheFrozenFrame();
@@ -1031,6 +1051,7 @@ int main() {
   TestAStepRetractedLeavesNothingToRedo();
   TestAnItemAddedBesideTheSelection();
   TestSettingTheTime();
+  TestClearingTheLook();
   TestSelectionAndPlayhead();
   TestEditUndoRedo();
   TestGesturesCoalesce();

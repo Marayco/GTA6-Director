@@ -122,7 +122,7 @@ void DirectorUi::OpenExportDialog() {
   const int fps = settings_.video.fps;
   custom_rate_ = fps != 0 && fps != 24 && fps != 25 && fps != 30 && fps != 50 && fps != 60 && fps != 120 && fps != 240;
   const Item* camera = Camera();
-  export_phone_range_ = camera && camera->phone_seed > 0 && IsPlayerView(*camera);
+  export_phone_range_ = camera && IsPhoneTake(*camera);
   export_open_ = true;
   export_focus_ = true;
 }
@@ -204,6 +204,11 @@ void DirectorUi::ExportMotion(bool blender) {
 }
 
 void DirectorUi::DrawExportDialog() {
+  // From or To was dragged: the stretch is one step of undo, ended when the button is let go.
+  if (range_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    doc_->EndGesture();
+    range_sliding_ = false;
+  }
   if (!export_open_) return;
   const VideoNow video = host_->VideoState();
   if (video.busy) {
@@ -212,6 +217,7 @@ void DirectorUi::DrawExportDialog() {
   }
   ForgetWhoOfAnotherFilm();
   ExportSettings chosen = settings_.video;
+  if (const Item* camera = Camera(); !camera || !IsPhoneTake(*camera)) export_phone_range_ = false;   // another one was chosen meanwhile
   if (export_phone_range_) chosen.range = ExportRange::CameraKeys;
   const ExportSource source = ExportSourceNow();
   if (chosen.width == 0) {
@@ -269,7 +275,7 @@ void DirectorUi::DrawExportDialog() {
 
     constexpr Choice phone_ranges[] = {{0, "Phone take", "Just the recorded camera movement"}, kRanges[1], kRanges[2]};
     const Item* active_camera = Camera();
-    const bool phone = active_camera && active_camera->phone_seed > 0 && IsPlayerView(*active_camera);
+    const bool phone = active_camera && IsPhoneTake(*active_camera);
     const int range = ChoiceField("Range", phone ? phone_ranges : kRanges, 3, ValueOf(chosen.range));
     if (range >= 0) {
       export_phone_range_ = phone && range == 0;
@@ -282,7 +288,8 @@ void DirectorUi::DrawExportDialog() {
       }
     }
     if (chosen.range == ExportRange::Custom) {
-      const float last = static_cast<float>(std::max(1, source.film_length - 1));
+      const int last_frame = std::max(1, source.film_length - 1);
+      const float last = static_cast<float>(last_frame);
       float in = static_cast<float>(chosen.in);
       float out = static_cast<float>(chosen.out);
       const auto at = [&](float frame) {
@@ -291,9 +298,17 @@ void DirectorUi::DrawExportDialog() {
         return std::string(text);
       };
       row();
-      if (SliderField("From", &in, 0, last, at(in))) chosen.in = static_cast<int>(std::lround(in));
+      if (SliderField("From", &in, 0, last, at(in))) {
+        MoveCustomIn(&chosen, static_cast<int>(std::lround(in)), last_frame);
+        range_sliding_ = true;
+      }
+      boxes_["video:from"] = field_box_;
       row();
-      if (SliderField("To", &out, 0, last, at(out))) chosen.out = static_cast<int>(std::lround(out));
+      if (SliderField("To", &out, 0, last, at(out))) {
+        MoveCustomOut(&chosen, static_cast<int>(std::lround(out)), last_frame);
+        range_sliding_ = true;
+      }
+      boxes_["video:to"] = field_box_;
     }
 
     row();
@@ -509,7 +524,7 @@ void DirectorUi::DrawExportDialog() {
   if (chosen != settings_.video) {
     Settings next = settings_;
     next.video = chosen;
-    ChangeSettings(next);
+    ChangeSettings(next, range_sliding_ ? "capture-range" : "");
   }
   if (queue) {
     AddToQueue();

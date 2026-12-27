@@ -1441,6 +1441,12 @@ def test_the_focus_view() -> None:
     wide = lab(f"{settled}; move {middle_of(bokeh)}; down; up; wait; wait", state="look-dof-city")
     check("with depth bokeh on the window has room for its rows too",
           named(wide, "bokeh-shape")[3] + 60 < named(wide, "effect-window:Depth of field")[3])
+    key_it = f"{settled}; {click(middle_of(named(start, 'look:key:dof-blur')))}; wait"
+    reset = click(middle_of(named(start, "effect-reset:Depth of field")))
+    keyed, gone = lab(key_it, state="look-dof-city"), lab(f"{key_it}; {reset}; wait", state="look-dof-city")
+    check("the window's Reset takes the keys away", len(look_keys(keyed, "dof-blur")) == 1 and look_keys(gone, "dof-blur") == [])
+    check("and one undo brings them back", look_keys(lab(f"{key_it}; {reset}; wait; run undo; wait", state="look-dof-city"), "dof-blur")
+          == look_keys(keyed, "dof-blur"))
 
 
 def test_a_citys_look() -> None:
@@ -1521,7 +1527,13 @@ def test_a_films_lut() -> None:
     check("the cross takes it out, as a step of undo", gone.get("lut") == "" and gone.get("undo") == "Remove LUT"
           and lab(f"{away}; run undo; wait", state="look-lut", size="1920x1080").get("lut") == "Warm evening.cube")
     plain = lab(f"move {middle_of(named(start, 'look:preset:Game'))}; down; up; wait", state="look-lut", size="1920x1080")
-    check("the game's own look has none", plain.get("lut") == "")
+    check("the game's own look has none, nor keys of its strength", plain.get("lut") == "" and look_keys(plain, "lut") == [])
+    for name, button in (("the preset", "look:preset:Game"), ("the section's Reset", "section-reset:Picture")):
+        gone = lab(f"{click(middle_of(named(start, button)))}; wait", state="look-lut", size="1920x1080")
+        back = lab(f"{click(middle_of(named(start, button)))}; wait; run undo; wait", state="look-lut", size="1920x1080")
+        check(f"{name} takes both away", gone.get("lut") == "" and look_keys(gone, "lut") == [])
+        check(f"{name}: one undo brings both back", back.get("lut") == "Warm evening.cube" and look_keys(back, "lut") == look_keys(start, "lut")
+              and back.get("undo") == start.get("undo"))
     missing = lab("wait", state="look-lut-missing", size="1920x1080")
     gap = lambda result: named(result, "look:value:lut")[1] - named(result, "look:lut")[3]
     check("a film whose LUT is not there says so under it", gap(missing) > gap(start) + 10)
@@ -4402,6 +4414,35 @@ def test_the_layers_of_a_video() -> None:
         check("and those chosen before can be put out there", asked.get("layers") == "clean")
 
 
+def test_the_range_of_a_video() -> None:
+    state = "export-video-layers"
+    whole = named(lab("wait; wait", state=state), "cell:Range:Custom")
+    on = f"wait; wait; move {middle_of(whole)}; wait; down; wait; up; wait; wait"
+    start = lab(on, state=state)
+    first, last = named(start, "video:from"), named(start, "video:to")
+    check("one's own stretch has its two sliders", first[2] > first[0] and last[2] > last[0])
+    if first[2] <= first[0] or last[2] <= last[0]:
+        return
+    end = start["length"] - 1
+
+    def slide(rect: tuple, *parts: float) -> str:
+        return (f"move {along(rect, parts[0])}; wait; down; wait; " +
+                "; ".join(f"move {along(rect, part)}; wait" for part in parts[1:]) + "; up; wait; wait")
+
+    half = f"{on}; {slide(last, 0.9, 0.7, 0.5)}"
+    before = lab(half, state=state)
+    check("To is dragged", before["capture"][0] == start["capture"][0] and near(before["capture"][1], round(end * 0.5), 5))
+    past = f"{half}; {slide(first, 0.1, 0.3, 0.6, 0.8)}"
+    after = lab(past, state=state)
+    check("From dragged past To takes it along", near(after["capture"][0], round(end * 0.8), 5) and after["capture"][1] == after["capture"][0] + 1)
+    check("and the sliders stay", named(after, "video:from") == first and named(after, "video:to") == last)
+    back = lab(f"{past}; run undo; wait", state=state)
+    check("the whole drag is one step of undo", back["capture"] == before["capture"] and back.get("undo") == "Change capture range")
+    check("and so is the one before it", lab(f"{past}; run undo; wait; run undo; wait", state=state)["capture"] == start["capture"])
+    below = lab(f"{past}; {slide(last, 0.8, 0.5, 0.2)}", state=state)
+    check("To dragged below From takes it along", near(below["capture"][1], round(end * 0.2), 5) and below["capture"][0] == below["capture"][1] - 1)
+
+
 def test_overlays_as_layers() -> None:
     def click(box: list[float]) -> str:
         x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
@@ -4858,6 +4899,18 @@ def test_saving_after_explorer() -> None:
               and renamed.get("film_changed") is False and renamed.get("film_path", "").endswith("Test ride.gta6film"))
 
 
+def test_the_range_of_a_phone_take() -> None:
+    # The window offers the take of a phone take's camera; with another camera the film's own range counts again.
+    start = lab("wait; wait", state="phone-take")
+    rows = sorted((int(name.split(":")[1]), name) for name in (start.get("boxes") or {}) if name.startswith("outliner-camera:"))
+    take, other = (click(middle_of(named(start, row[1]))) for row in (rows[-1], rows[0]))
+    opened = f"wait; {take}; wait; wait; run export-video; wait; wait"
+    asked = lambda script: lab(f"{script}; run queue-add; wait", state="phone-take").get("queued_range")
+    check("the open window of a phone take exports the take", asked(opened) == 0)
+    check("another camera chosen has the range of the film", asked(f"{opened}; run export-video; wait; {other}; wait; wait") == 1)
+    check("so has one chosen while the window is open", asked(f"{opened}; {other}; wait; wait") == 1)
+
+
 def test_the_queues_list_of_scenes() -> None:
     start = lab("wait", state="scenes-5-queue", size=SCENES)
     add = f"{click(spot(start, 'queue:add-saved'))}; wait; wait"
@@ -4968,9 +5021,9 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_the_range_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
              test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
-             test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
+             test_the_queues_list_of_scenes, test_the_range_of_a_phone_take, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]

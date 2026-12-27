@@ -326,6 +326,12 @@ Chord WithShift(int key) {
   return chord;
 }
 
+Chord WithAlt(int key) {
+  Chord chord = KeyOnly(key);
+  chord.alt = true;
+  return chord;
+}
+
 Chord WithCtrlShift(int key) {
   Chord chord = WithCtrl(key);
   chord.shift = true;
@@ -399,10 +405,23 @@ std::vector<KeyBinding> MakeDefaults() {
       EditorKey("play", "Play or pause", KeyOnly(kVkSpace)),
       EditorKey("step-back", "Step back one frame", KeyOnly(kVkLeft)),
       EditorKey("step-forward", "Step forward one frame", KeyOnly(kVkRight)),
+      EditorKey("prev-second", "Back one second", WithShift(kVkLeft)),
+      EditorKey("next-second", "Forward one second", WithShift(kVkRight)),
       EditorKey("to-start", "Go to the start", KeyOnly(kVkHome)),
       EditorKey("to-end", "Go to the end", KeyOnly(kVkEnd)),
       EditorKey("prev-key", "Go to the previous key", KeyOnly(kVkOpenBracket)),
       EditorKey("next-key", "Go to the next key", KeyOnly(kVkCloseBracket)),
+      EditorKey("prev-marker", "Go to the previous marker", WithCtrl(kVkLeft)),
+      EditorKey("next-marker", "Go to the next marker", WithCtrl(kVkRight)),
+      EditorKey("cine-here", "Play cinematic from the playhead", WithShift(kVkSpace)),
+      EditorKey("cine-segment", "Preview the picked keys, or this segment", WithCtrl(kVkSpace)),
+      EditorKey("workspace-in", "Set In at the playhead", KeyOnly('I')),
+      EditorKey("workspace-out", "Set Out at the playhead", KeyOnly('O')),
+      EditorKey("trim-start", "Trim the start to the playhead", WithAlt(kVkOpenBracket)),
+      EditorKey("trim-end", "Trim the end to the playhead", WithAlt(kVkCloseBracket)),
+      EditorKey("marker", "Add a marker", KeyOnly('M')),
+      EditorKey("remove-marker", "Remove the marker at the playhead", WithAlt('M')),
+      EditorKey("bullet-time", "Bullet time at the playhead", WithShift('B')),
       EditorKey("key", "Key the camera at the playhead", KeyOnly('K')),
       EditorKey("camera-view", "Look through the film's camera, or fly your own", KeyOnly('V')),
       EditorKey("light-camera", "Move the light, or the camera", KeyOnly('X')),

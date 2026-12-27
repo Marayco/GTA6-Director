@@ -55,6 +55,7 @@ int main() {
   if (!doc.selected() || doc.selected()->played.size() != 2) return 1;
   const auto& recorded = *doc.selected();
   CHECK(recorded.phone_seed == 2 && recorded.phone_overlay && recorded.phone_walk && recorded.phone_portrait);
+  CHECK(IsPhoneTake(recorded) && !IsPhoneTake(doc.shot().items[0]));
   CHECK(recorded.phone_pace == 0.75f && recorded.keys.empty());
   CHECK(recorded.played.front().frame == 51 && recorded.played.front().yaw == 0.7f);
   CHECK(recorded.played.front().fov == 65 && recorded.played.front().position[0] == 15);

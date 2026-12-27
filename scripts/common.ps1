@@ -56,18 +56,22 @@ function Test-Gta6Writable([string]$folder) {
 # written there (unpacked under Program Files, say), a copy of it in the person's local app data. The plugin
 # writes its log and loads from there, and finds gta6d.exe beside it, and the scripts that make the diagnostic where they
 # are in the download (src\plugin\diagnostic.cpp).
+# Another window may be making the same copy, or run a program of it: the files go in as an update's do (update.ps1, which
+# gta6.ps1 loads too).
 function Get-Gta6Program {
   $own = Join-Path $script:Gta6Root 'program'
   if (Test-Gta6Writable (Join-Path $own 'live')) { return $own }
   $copy = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
-  foreach ($name in 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll', 'program\version.txt', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\report-facts.ps1', 'scripts\gta6.ps1') {
-    $from = Join-Path $script:Gta6Root $name
-    $to = Join-Path $copy $name
-    if (-not (Test-Path -LiteralPath $from)) { continue }
-    if ((Test-Path -LiteralPath $to) -and (Get-Gta6Hash $to) -eq (Get-Gta6Hash $from)) { continue }
-    [IO.Directory]::CreateDirectory((Split-Path -Parent $to)) | Out-Null
-    [IO.File]::Copy($from, $to, $true)
-  }
+  $work = Join-Path $copy 'program\update'
+  $names = 'program\tool\gta6d.exe', 'program\plugin\gta6director.dll', 'program\version.txt', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1', 'scripts\report-facts.ps1', 'scripts\gta6.ps1'
+  $lock = Lock-Gta6Folder $copy 60000
+  try {
+    foreach ($name in $names) {
+      $from = Join-Path $script:Gta6Root $name
+      if (Test-Path -LiteralPath $from) { Set-Gta6File $from (Join-Path $copy $name) $work }
+    }
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue   # one that still runs stays until the next time
+  } finally { Unlock-Gta6Folder $lock }
   return Join-Path $copy 'program'
 }
 

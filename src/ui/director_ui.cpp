@@ -3077,14 +3077,14 @@ void DirectorUi::DrawOverPicture(ImDrawList* list) {
   }
 }
 
-void DirectorUi::RememberRange() {
+void DirectorUi::RememberRange(std::string_view gesture) {
   const auto& v = settings_.video;
   const auto& shot = doc_->shot();
   const bool custom = v.range == ExportRange::Custom && v.out > v.in;
   const int first = custom ? v.in : -1, last = custom ? v.out : -1;
   const bool whole = v.range == ExportRange::WholeFilm;
   if (first == shot.capture_in && last == shot.capture_out && whole == shot.capture_whole) return;
-  Shot* changed = doc_->EditShot("Change capture range");
+  Shot* changed = doc_->EditShot("Change capture range", gesture);
   changed->capture_in = first;
   changed->capture_out = last;
   changed->capture_whole = whole;

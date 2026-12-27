@@ -537,6 +537,17 @@ void Document::SetHour(float hour, float now, std::string_view gesture) {
   EditFilm("Time of day", gesture)->world.hour = clock(hour);
 }
 
+bool Document::ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label) {
+  const bool keyed = std::any_of(channels.begin(), channels.end(),
+                                 [this](LookChannel channel) { return !LookKeysOf(shot(), channel).empty(); });
+  lut = lut && !film().look.lut.empty();
+  if (!keyed && !lut) return false;
+  Film* edit = EditFilm(keyed ? label : std::string_view("Remove LUT"));
+  if (lut) edit->look.lut.clear();
+  for (const LookChannel channel : channels) LookKeysOf(edit->shots[static_cast<size_t>(state_.shot)], channel).clear();
+  return true;
+}
+
 bool Document::SetLook(const FilmLook& look) {
   const auto put = [&](FilmLook* to) {
     to->kept = look.kept;

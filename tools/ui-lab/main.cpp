@@ -3353,7 +3353,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   // "record-question": Record pressed, its Hide or Show director question up (Settings ask, as they start).
   if (state == "record-question") editor->RunAction("record");
   // "player-view": a recording's Player view among the cameras, the director's own camera in the picture.
-  if (state == "player-view") {
+  // "phone-take": it is one recorded with a phone, in a film whose videos are of all of it.
+  if (state == "player-view" || state == "phone-take") {
     const int selected = doc->selected_id();
     const int id = doc->AddItem(ItemKind::Camera, "Player view", "lab-player-view", false);
     Item* item = doc->EditItem(id, "Record", "lab-player-view");
@@ -3365,6 +3366,11 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       view.position[1] = 201.0f;
       view.position[2] = 150.0f;
       item->played.push_back(view);
+    }
+    if (state == "phone-take") {
+      item->phone_seed = 1;
+      doc->EditShot("Record", "lab-player-view")->capture_whole = true;
+      host->video_.can = true;
     }
     doc->EndGesture();
     doc->Select(selected);
@@ -4581,6 +4587,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             look_keys += std::string(look_keys.empty() ? "\"" : ",\"") + LookChannelName(channel) + "\":[" + channel_keys + "]";
           }
+          std::printf("\"capture\":[%d,%d],", document.shot().capture_in, document.shot().capture_out);
           std::printf("\"hour\":%.3f,\"film_hour\":%.3f,\"lut\":\"%s\",", static_cast<double>(host.Get(ui::Knob::WorldHour)),
                       static_cast<double>(document.film().world.hour), protocol::Escape(document.film().look.lut).c_str());
           std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");
@@ -4628,12 +4635,13 @@ int wmain(int argc, wchar_t** argv) {
               if (w.chosen.count(film.path)) chosen.push_back(shown.back());
             }
             std::printf("\"scenes\":{\"open\":%s,\"project\":\"%s\",\"projects\":%s,\"shown\":%s,\"chosen\":%s,\"search\":\"%s\","
-                        "\"said\":\"%s\",\"asks\":%d},\"film_path\":\"%s\",\"film_title\":\"%s\",\"film_changed\":%s,\"queued\":%d,\"queued_lens\":%d,",
+                        "\"said\":\"%s\",\"asks\":%d},\"film_path\":\"%s\",\"film_title\":\"%s\",\"film_changed\":%s,\"queued\":%d,\"queued_lens\":%d,\"queued_range\":%d,",
                         flag(editor.films_open()), protocol::Escape(w.shown).c_str(), strings(w.list.projects).c_str(), strings(shown).c_str(),
                         strings(chosen).c_str(), protocol::Escape(w.search).c_str(), protocol::Escape(w.said).c_str(), static_cast<int>(w.ask),
                         protocol::Escape(document.file_path()).c_str(), protocol::Escape(document.film().title).c_str(), flag(document.dirty()),
                         static_cast<int>(host.queue_.queue.jobs().size()),
-                        host.queue_.queue.jobs().empty() ? 0 : host.queue_.queue.jobs().back().settings.lens);
+                        host.queue_.queue.jobs().empty() ? 0 : host.queue_.queue.jobs().back().settings.lens,
+                        host.queue_.queue.jobs().empty() ? -1 : static_cast<int>(host.queue_.queue.jobs().back().settings.range));
           }
           // The cameras' keys as they are, the ready-made move's window and how the camera flies.
           std::string paths;

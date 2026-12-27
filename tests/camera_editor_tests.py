@@ -244,9 +244,9 @@ def test_the_picked_keys_roll_and_reset() -> None:
 
     start = lab("wait; wait")
     lens, tilt = drag(named(start, "camera:fov")), drag(named(start, "camera:roll"))
-    reset = f"move {middle_of(named(start, 'reset:Lens'))}; down; up; wait; wait"
+    reset = f"move {middle_of(named(start, 'section-reset:Lens'))}; down; up; wait; wait"
     level = [0, 0, 0, 0]
-    check("the Lens section is found", named(start, "camera:roll")[2] > 0 and named(start, "reset:Lens")[2] > 0 and rolls(start) == level)
+    check("the Lens section is found", named(start, "camera:roll")[2] > 0 and named(start, "section-reset:Lens")[2] > 0 and rolls(start) == level)
 
     # The roll goes by the same rule as the field of view.
     free = lab(f"wait; {tilt}")

@@ -535,6 +535,8 @@ constexpr size_t kCinematicKeys = 2;
 const Item* CinematicCamera(const Shot& shot, int selected_id);
 // Whether a camera is a player view (Item::played): it has two moments of it or more.
 bool IsPlayerView(const Item& camera);
+// Whether it is one recorded with a phone (core/phone_take.h).
+inline bool IsPhoneTake(const Item& camera) { return camera.phone_seed > 0 && IsPlayerView(camera); }
 inline bool EmptyPhone(const Item& camera) {
   return camera.kind == ItemKind::Camera && camera.keys.empty() && camera.played.empty() &&
          (camera.phone_overlay || camera.phone_walk);
@@ -595,6 +597,9 @@ class Document {
   // The Look page's values as they are now: the same way as SetWorld. The film's LUT is an edit of its own (EditFilm), and
   // stays as each step has it.
   bool SetLook(const FilmLook& look);
+  // The keys of these look channels of the shot, and with `lut` the film's LUT, taken away as one undo step. False, and no
+  // step, when there is none of it.
+  bool ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label);
   // Clips and overlays lasting to the end (Clip::to_end, Overlay::to_end) made as long as the film has room for, in the film as it is now: no
   // undo step (each step was kept so when it was the film). True when one changed.
   bool KeepClipsToTheEnd();

@@ -240,6 +240,46 @@ public static class StandIn {
   $r = Start-It $place @() @('q')
   Check 'what was in use then is cleared away the next time' (-not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
 
+  # Folders nothing can be written to (a file stands where the live folder would be made) run from one copy in the local
+  # app data. A program of that copy that runs is replaced by another version's all the same.
+  $ownData = $env:LOCALAPPDATA
+  $env:LOCALAPPDATA = Join-Path $scratch 'app data'
+  $copied = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
+  try {
+    function New-Closed([string]$version) {
+      $closed = New-Place $version
+      Remove-Item -LiteralPath (Join-Path $closed 'program\live') -Recurse -Force
+      [IO.File]::WriteAllText((Join-Path $closed 'program\live'), '')
+      return $closed
+    }
+    function Copy-It([string]$closed) { & { . (Join-Path $closed 'scripts\common.ps1'); . (Join-Path $closed 'scripts\update.ps1'); Get-Gta6Program } }
+    $older = New-Closed '1.0.0'
+    $newer = New-Closed '1.0.1'
+    [IO.File]::Copy($sleeper, (Join-Path $older 'program\tool\gta6d.exe'), $true)
+    Check 'a closed folder runs from its copy' ((Copy-It $older) -eq (Join-Path $copied 'program') -and (Read-Version $copied) -eq '1.0.0')
+    [IO.Directory]::CreateDirectory((Join-Path $copied 'program\live')) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $copied 'program\live\gta6director.log'), 'a log')
+    $running = Start-Process -FilePath (Join-Path $copied 'program\tool\gta6d.exe') -WindowStyle Hidden -PassThru
+    try {
+      $why = ''
+      try { [void](Copy-It $newer) } catch { $why = $_.Exception.GetBaseException().Message }
+      Check "a running gta6d of the copy: $why" (-not $why -and (Read-Version $copied) -eq '1.0.1' -and
+        (Get-FileHash -LiteralPath (Join-Path $copied 'program\tool\gta6d.exe')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $newer 'program\tool\gta6d.exe')).Hash)
+    } finally { Stop-Process -Id $running.Id -Force; $running.WaitForExit() }
+    $r = Start-It $newer @('status')
+    Check "what was in use in the copy is cleared away the next time, and its log stays: $($r.said)" ($r.code -eq 0 -and $r.said -match '"ok":true' -and
+      -not (Test-Path -LiteralPath (Join-Path $copied 'program\update')) -and (Test-Path -LiteralPath (Join-Path $copied 'program\live\gta6director.log')))
+
+    # Several windows at once, with no copy there yet: each waits for the one before it.
+    Remove-Item -LiteralPath $copied -Recurse -Force
+    [IO.File]::WriteAllBytes((Join-Path $newer 'program\plugin\gta6director.dll'), (New-Object byte[] 40000000))
+    $windows = 1..4 | ForEach-Object { Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$newer\scripts\gta6.ps1`" status" -WindowStyle Hidden -PassThru }
+    $windows | ForEach-Object { [void]$_.Handle }   # kept, or there is no exit code
+    $windows | ForEach-Object { $_.WaitForExit() }
+    Check "four windows at once: $(($windows | ForEach-Object { $_.ExitCode }) -join ' ')" (@($windows | Where-Object { $_.ExitCode -ne 0 }).Count -eq 0 -and
+      (Get-FileHash -LiteralPath (Join-Path $copied 'program\plugin\gta6director.dll')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $newer 'program\plugin\gta6director.dll')).Hash)
+  } finally { $env:LOCALAPPDATA = $ownData }
+
   # A second window while one is at it: it says so, and touches nothing.
   $place = New-Place '1.0.0'
   [IO.Directory]::CreateDirectory((Join-Path $place 'program\update\new')) | Out-Null

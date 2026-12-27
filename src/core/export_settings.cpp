@@ -190,6 +190,17 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->hide_interface = true;
 }
 
+void MoveCustomIn(ExportSettings* settings, int frame, int last) {
+  last = std::max(1, last);
+  settings->in = std::clamp(frame, 0, last - 1);
+  settings->out = std::clamp(settings->out, settings->in + 1, last);
+}
+
+void MoveCustomOut(ExportSettings* settings, int frame, int last) {
+  settings->out = std::clamp(frame, 1, std::max(1, last));
+  settings->in = std::clamp(settings->in, 0, settings->out - 1);
+}
+
 bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
   for (const ExportPreset preset : {ExportPreset::Quick, ExportPreset::Best, ExportPreset::Editing}) {
     const PresetValues values = ValuesOf(preset);

@@ -459,6 +459,32 @@ void TheBandOnTheTimeline() {
   CHECK(!BandOf(ExportSettings{}, PlanExport(ExportSettings{}, one), 600, true).shown);
 }
 
+// An end of one's own stretch dragged past the other takes it along: with no frame between them the stretch is none.
+void TheEndsOfOnesOwnStretch() {
+  ExportSettings settings;
+  settings.range = ExportRange::Custom;
+  settings.in = 50;
+  settings.out = 150;
+  MoveCustomIn(&settings, 100, 599);
+  CHECK(settings.in == 100 && settings.out == 150);
+  MoveCustomIn(&settings, 150, 599);
+  CHECK(settings.in == 150 && settings.out == 151);
+  MoveCustomIn(&settings, 200, 599);
+  CHECK(settings.in == 200 && settings.out == 201);
+  MoveCustomOut(&settings, 300, 599);
+  CHECK(settings.in == 200 && settings.out == 300);
+  MoveCustomOut(&settings, 40, 599);
+  CHECK(settings.in == 39 && settings.out == 40);
+  // At the film's ends there is still room for the other.
+  MoveCustomIn(&settings, 599, 599);
+  CHECK(settings.in == 598 && settings.out == 599);
+  MoveCustomOut(&settings, 0, 599);
+  CHECK(settings.in == 0 && settings.out == 1);
+  MoveCustomIn(&settings, 5, 0);   // a film of one frame
+  CHECK(settings.in == 0 && settings.out == 1);
+  CHECK(PlanExport(settings, Source()).ok);
+}
+
 // Where a saved file went, as its note says it (regression, 2026-12-08: a still saved by command in
 // another folder was said to be "in Documents\GTA6 Director\Stills").
 void TheNoteNamesTheFolderItWentTo() {
@@ -733,6 +759,7 @@ int main() {
   TheNoteNamesTheFolderItWentTo();
   AFailedVideoSaysWhatIsLeft();
   TheBandOnTheTimeline();
+  TheEndsOfOnesOwnStretch();
   TheDefaultIsTheCamerasPath();
   TheStretchIsChosen();
   AnMp4HasRoomForSoMuch();

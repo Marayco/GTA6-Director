@@ -125,6 +125,10 @@ int VideoSamples(const ExportSettings& settings);
 // A preset sets the file, its quality, how long each frame settles and the interface; the stretch,
 // the rate and the size stay the person's.
 void ApplyPreset(ExportPreset preset, ExportSettings* settings);
+// An end of one's own stretch moved to `frame`, in a film whose last frame is `last`: the other end goes before it, so that
+// there is always a frame or more between them.
+void MoveCustomIn(ExportSettings* settings, int frame, int last);
+void MoveCustomOut(ExportSettings* settings, int frame, int last);
 // Whether H.264 has room for a picture of this size: 36,864 blocks of 16 x 16 (level 5.2), as 4096 x 2304 or 5120 x 1440.
 // Windows' encoders refuse more.
 bool FitsH264(uint32_t width, uint32_t height);

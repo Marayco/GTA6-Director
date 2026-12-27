@@ -186,6 +186,7 @@ void DirectorUi::QueueScenes(std::vector<std::string> films) {
   settings.layers.who.clear();   // people of the open film
   settings.layers.overlays = settings_.video.layers.overlays;   // and whether it has overlays
   settings.lens = host_->VideoState().finer ? settings_.video.lens : 0;   // or a phone's viewfinder
+  settings.range = settings_.video.range;   // or a phone take's
   DoScenes([host, films = std::move(films), settings](FilmFiles*) {
     ScenesDone done;
     done.well = host->QueueFilms(films, settings, &done.said);

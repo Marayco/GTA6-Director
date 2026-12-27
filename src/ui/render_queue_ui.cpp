@@ -57,7 +57,7 @@ void DirectorUi::OpenRenderQueue() {
 ExportSettings DirectorUi::ExportAsked() const {
   const VideoNow video = host_->VideoState();
   ExportSettings settings = settings_.video;
-  if (export_phone_range_) settings.range = ExportRange::CameraKeys;
+  if (const Item* camera = Camera(); export_phone_range_ && camera && IsPhoneTake(*camera)) settings.range = ExportRange::CameraKeys;
   if (!host_->StillState().supersample) settings.supersample = 1.0f;   // only the game draws larger
   if (!video.finer) {
     settings.samples = 1;
