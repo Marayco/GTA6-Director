@@ -12,6 +12,7 @@
 #include "core/drive_hold.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
+#include "core/stand_step.h"
 #include "core/vehicle_fall.h"
 #include "core/vehicle_shop.h"
 #include "core/whole_turn.h"
@@ -1581,7 +1582,7 @@ void DriveOn(float) {
     const Vehicle& vehicle = kept.vehicle;
     if (!kept.driven || !kept.has_going || !vehicle.there || vehicle.wrecked || kept.sunk_at >= 0) continue;
     TakeAlong(&kept, passed);
-    KeepTyres(&kept, passed > 0);
+    KeepTyres(&kept, WorldWentOn(passed));
     TurnRotors(&kept);
     if (!kept.going.moving || kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
