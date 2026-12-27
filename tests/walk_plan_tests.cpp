@@ -487,6 +487,41 @@ void ATimeMovedByHandSendsHimAgain() {
   CHECK(orders[0].what == WalkOrder::What::Go);
 }
 
+// A take that has nothing left to walk, for the time was moved past its last step or the person only stood in it, is no
+// walk of the game's: he is let go of the one he was on, and stands where the plan has him.
+void WhereNothingIsLeftToWalkHeIsLetGo() {
+  const GaitTable table = Table();
+  const auto key = [](float seconds, float x) {
+    BodyKey at;
+    at.seconds = seconds;
+    at.place = {x, 0, 0};
+    return at;
+  };
+  Walk goes, stands;
+  goes.start = 0;
+  goes.take = {key(0, 0), key(3, 4.5f), key(10, 4.5f)};
+  stands.start = 600;
+  stands.take = {key(0, 4.5f), key(5, 4.5f)};
+  const Shot shot = ShotWith({goes, stands});
+  WalkFollower moved;
+  CHECK_EQ(moved.Tick(shot, 60, 60, true, Soldier, table).size(), size_t{1});
+  CHECK(moved.Walking(7));
+  std::vector<WalkOrder> orders = moved.Tick(shot, 400, 60, true, Soldier, table);
+  CHECK_EQ(orders.size(), size_t{1});
+  CHECK(!orders.empty() && orders[0].what == WalkOrder::What::Halt && orders[0].walk == 0);
+  CHECK(!moved.Walking(7));
+  CHECK(moved.Tick(shot, 401, 60, true, Soldier, table).empty());
+  // Played into the take in which they stand.
+  WalkFollower played;
+  CHECK_EQ(played.Tick(shot, 60, 60, true, Soldier, table).size(), size_t{1});
+  for (int frame = 61; frame < 600; ++frame) CHECK(played.Tick(shot, frame, 60, true, Soldier, table).empty());
+  CHECK(played.Walking(7));
+  orders = played.Tick(shot, 600, 60, true, Soldier, table);
+  CHECK_EQ(orders.size(), size_t{1});
+  CHECK(!orders.empty() && orders[0].what == WalkOrder::What::Halt);
+  CHECK(!played.Walking(7));
+}
+
 void TheNextWalkTakesOverAndLeavingLetsGo() {
   const GaitTable table = Table();
   std::vector<Walk> walks = {MakeWalk(0, Gait::Walk, {{3, 0, 0}}), MakeWalk(0, Gait::Run, {{3, 0, 9}})};
@@ -1416,6 +1451,7 @@ int main() {
   AtTheWalksEndHeIsLetGoAfterAMoment();
   OnceHeStandsHeIsLetGoAtTheWalksEnd();
   ATimeMovedByHandSendsHimAgain();
+  WhereNothingIsLeftToWalkHeIsLetGo();
   TheNextWalkTakesOverAndLeavingLetsGo();
   AWalkTheGameGivesUpIsGlided();
   TheMeasuredGaitsTakeTheTimesMeasured();

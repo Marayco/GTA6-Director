@@ -1037,7 +1037,13 @@ std::vector<WalkOrder> WalkFollower::Tick(const Shot& shot, double time, int fps
     const WalkPoint& from = blocks[static_cast<size_t>(w)].from;
     // A take's places too: the game walks the way the person went (PathOfWalk).
     std::vector<WalkPoint> ahead = PointsAhead(from, PathOfWalk(walk, blocks[static_cast<size_t>(w)]), stand.metres);
-    if (ahead.empty()) continue;   // nothing left to walk: the keeper stands him at its end
+    if (ahead.empty()) {   // nothing left to walk: the keeper stands him at its end
+      if (going != going_.end()) {
+        halt(item.id, going->second);
+        going_.erase(going);
+      }
+      continue;
+    }
     WalkOrder order;
     order.item = item.id;
     order.soldier = soldier;
