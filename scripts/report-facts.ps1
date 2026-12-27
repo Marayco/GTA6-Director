@@ -415,7 +415,7 @@ function Get-Gta6ChangedSettings([string]$exe) {
 
 # The questions a diagnostic asks, their answers for now.txt, and the plugin's `health` among them. All of them together have
 # `limit` seconds: a game that stood still for one may answer the next.
-function Read-Gta6Questions([string]$exe, [int]$limit = 20) {
+function Read-Gta6Questions([string]$exe, [int]$limit = 30) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $lines = @()
   $health = $null

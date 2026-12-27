@@ -488,7 +488,7 @@ public static class StandIn {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $r = Report @('report')
   $env:GTA6D_STANDS = $null
-  Check "no answer from the game: after $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['now.txt'] -match 'no answer' -and $clock.Elapsed.TotalSeconds -lt 30)
+  Check "no answer from the game: after $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['now.txt'] -match 'no answer' -and $clock.Elapsed.TotalSeconds -lt 40)
 
   $env:GTA6D_STANDS_AT = 'cmd ui state'
   $r = Report @('report')
