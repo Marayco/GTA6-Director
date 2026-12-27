@@ -714,7 +714,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
       if (!edit->custom && !driver->picked) edit->outfit = std::max(0, recording.outfit);
       edit->walks.clear();
-      // On foot before the first ride: from the film's start; after each, from the frame he is out at.
+      // On foot before the first ride: from when they were first seen on foot; after each, from the frame he is out at.
       for (size_t i = 0; i <= rides.size(); ++i) {
         if (i > 0 && rides[i - 1].until < 0) break;
         const std::vector<BodySample>& part = on_foot[i];
@@ -722,7 +722,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         std::vector<BodyKey> walked = WalkedKeys(part, movement.has());
         if (walked.empty()) continue;
         Walk walk;
-        walk.start = i == 0 ? 0 : rides[i - 1].until;
+        walk.start = i == 0 ? frame_of(part.front().seconds) : rides[i - 1].until;
         walk.name = out.name;   // one recording: the walks and the drives have its name
         walk.take = std::move(walked);
         walk.jumps = JumpsOfBody(part);

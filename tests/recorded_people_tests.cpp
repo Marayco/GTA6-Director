@@ -959,6 +959,12 @@ void WhoOnlyTriedADoorIsOnFoot() {
   const Item* he = Named(doc, "Jason");
   CHECK(you && RidesOf(*you).empty() && you->marked && you->position[0] == 97);
   CHECK(he && he->rides == made.item && he->seat == 0 && he->rides_from == 0 && he->rides_until == -1);
+  // At the door as the recording begins: their walk has the time it was recorded at. Fails when it starts with the film.
+  Recording at_a_door = InAndOut({{1.5, kGettingIn}, {8, kNotIn}});
+  for (BodySample& sample : at_a_door.body) sample.place[0] += static_cast<float>((sample.seconds - 51.5) * 1.5);
+  Document late(GameFilm());
+  const Item* walker = Find(late, Drive(&late, at_a_door).driver);
+  CHECK(walker && RidesOf(*walker).empty() && walker->walks.size() == 1 && walker->walks[0].start == late.film().fps * 3 / 2);
   // Out of a seat, and then at a door in vain: only the seat is one.
   const std::vector<RecordedRide> once = RecordedRides(InAndOut({{4, 1}, {6, kNotIn}, {7, kGettingIn}, {9, kNotIn}}));
   CHECK(once.size() == 1 && once[0].seat == 1 && once[0].last < 54);
