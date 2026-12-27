@@ -318,10 +318,22 @@ void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
 }
 
 // The way the person went, its seconds from the recording's start as those of the views and of the others are: the samples
-// have the recorder's clock.
+// have the recorder's clock. A vehicle has some from before they got in and after they got out too: those are not theirs.
 std::vector<BodySample> WayOf(const Recording& recording) {
   std::vector<BodySample> way = recording.body;
-  way.insert(way.end(), recording.car.begin(), recording.car.end());
+  const auto ride = [&](int car, const std::vector<BodySample>& samples) {
+    std::vector<double> sat;
+    for (const RecordedSeat& seat : recording.seats) {
+      if (seat.car == car) sat.push_back(seat.seconds);
+    }
+    std::sort(sat.begin(), sat.end());
+    for (const BodySample& sample : samples) {
+      const auto tick = std::lower_bound(sat.begin(), sat.end(), sample.seconds - kSameTick);
+      if (recording.seats.empty() || (tick != sat.end() && *tick <= sample.seconds + kSameTick)) way.push_back(sample);
+    }
+  };
+  ride(-1, recording.car);
+  for (size_t i = 0; i < recording.other_cars.size(); ++i) ride(static_cast<int>(i), recording.other_cars[i].samples);
   double began = way.empty() ? 0 : way.front().seconds;
   for (const BodySample& sample : way) began = std::min(began, sample.seconds);
   for (BodySample& sample : way) sample.seconds -= began;

@@ -556,7 +556,44 @@ void AFullStreetComesInQuickly() {
   CHECK(ms < 1000);
 }
 
+// The person jumps out after two seconds and the vehicle rolls on by itself: who is around is looked for where the person
+// is, not at the vehicle. The same for one of the other vehicles they were in.
+void WhoIsAroundIsLookedForWhereThePersonIs() {
+  for (const bool other : {false, true}) {
+    Document doc(GameFilm());
+    Recording recording;
+    recording.seconds = 20;
+    std::vector<BodySample> rolls;
+    for (int i = 0; i <= 200; ++i) {
+      BodySample sample;
+      sample.seconds = 500 + i / 10.0;
+      sample.place = {0, 2, 0};
+      if (i > 20) recording.body.push_back(sample);
+      else recording.seats.push_back({sample.seconds, other ? 0 : -1, 0});
+      sample.place[0] = static_cast<float>(i) * 2.0f;
+      if (i > 20) sample.place[0] = std::min(sample.place[0], 200.0f);
+      rolls.push_back(sample);
+    }
+    if (other) {
+      recording.other_cars.resize(1);
+      recording.other_cars[0].samples = rolls;
+    } else {
+      recording.car = rolls;
+    }
+    for (int i = 0; i < 80; ++i) {
+      recording.others.push_back(APerson(11, 9, 3.0f + static_cast<float>(i) * 0.1f));
+      for (OtherSample& sample : recording.others.back().samples) sample.body.place[0] += 200;
+    }
+    recording.others.push_back(APerson(11, 9, 4));
+    recording.others.back().name = "Beside them";
+    AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+    const std::vector<Item>& items = doc.shot().items;
+    CHECK(std::any_of(items.begin(), items.end(), [](const Item& item) { return item.name == "Beside them"; }));
+  }
+}
+
 int main() {
+  WhoIsAroundIsLookedForWhereThePersonIs();
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();
   NeverTooManyOfThem();
