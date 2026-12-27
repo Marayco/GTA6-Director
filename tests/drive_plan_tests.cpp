@@ -925,7 +925,7 @@ void ATakeDrivesTheTrack() {
 }
 
 // A recorded flight leans and dives as it was flown, also in the frames before it sets off, and through a whole roll. A
-// drawn flight before it leans as it does alone. Fails if a recorded flight is eased as a drawn one is.
+// drawn flight before it leans as it does alone, but for the half second it goes into the recorded lean in. Fails if a recorded flight is eased as a drawn one is.
 void ARecordedFlightKeepsItsLean() {
   std::vector<BodyKey> take;
   for (int i = 0; i <= 40; ++i) {
@@ -961,7 +961,7 @@ void ARecordedFlightKeepsItsLean() {
     const std::shared_ptr<const DriveTrack> both = TrackOf(BakeDrives({drawn}, 60, DriveWorld{}), 2);
     CHECK(alone && both && both->poses.size() > alone->poses.size());
     if (!alone || !both || both->poses.size() <= alone->poses.size()) continue;
-    for (size_t f = 0; f + 1 < alone->poses.size(); ++f) {
+    for (size_t f = 0; f + 1 + 30 < alone->poses.size(); ++f) {
       CHECK(both->poses[f].pitch == alone->poses[f].pitch && both->poses[f].bank == alone->poses[f].bank);
     }
     CHECK_NEAR(both->poses.back().pitch, take.back().pitch, 1e-5);
@@ -972,6 +972,49 @@ void ARecordedFlightKeepsItsLean() {
   roll.poses[0].bank = 3.1f;
   roll.poses[1].bank = -3.1f;
   CHECK(std::fabs(TrackAt(roll, 0.5).bank) > 3.1f);
+}
+
+// Where a recorded flight and a drawn one meet the lean goes over from the one to the other in the drawn frames, and does not
+// jump, whichever comes first, with a short one between two takes, and with the tilt off.
+void ADrawnFlightMeetsTheRecordedLean() {
+  std::vector<BodyKey> take;
+  for (int i = 0; i <= 20; ++i) {
+    BodyKey key;
+    key.seconds = i / 10.0f;
+    key.place = {0, 60, -30 * key.seconds};
+    key.pitch = -0.4f;
+    key.roll = 0.6f;
+    take.push_back(key);
+  }
+  for (const bool tilt : {true, false}) {
+    for (const int order : {0, 1, 2}) {   // the take first, the drawn flight first, a short one between two takes
+      Item heli = Vehicle(2, kHeli, 0, 60, 0, 0);
+      Drive recorded;
+      recorded.take = take;
+      Drive drawn = Through(0, {order == 1 ? WalkPoint{0, 60, -200} : order == 0 ? WalkPoint{0, 60, -300} : WalkPoint{0, 60, -61}});
+      const auto add = [&](Drive drive) {
+        drive.start = DrivesEnd(DriveBlocks(heli, 60));
+        heli.drives.push_back(drive);
+      };
+      if (order != 1) add(recorded);
+      add(drawn);
+      if (order != 0) add(recorded);
+      DriveWorld world;
+      world.tilt = tilt;
+      const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives({heli}, 60, world), 2);
+      CHECK(track && track->poses.size() > 130);
+      if (!track) continue;
+      float most = 0;
+      for (size_t f = 1; f < track->poses.size(); ++f) {
+        const VehiclePose &a = track->poses[f - 1], &b = track->poses[f];
+        most = std::max(most, std::hypot(b.pitch - a.pitch, b.bank - a.bank));
+      }
+      CHECK(most < 0.06f);
+      const auto as_recorded = [&](size_t frame) { return std::fabs(track->poses[frame].pitch + 0.4f) < 1e-5f && std::fabs(track->poses[frame].bank - 0.6f) < 1e-5f; };
+      if (order != 1) CHECK(as_recorded(0) && as_recorded(119));
+      if (order != 0) CHECK(as_recorded(track->poses.size() - 1) && as_recorded(track->poses.size() - 121));
+    }
+  }
 }
 
 // --- vehicles meeting ---
@@ -1452,6 +1495,7 @@ int main() {
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
   ARecordedFlightKeepsItsLean();
+  ADrawnFlightMeetsTheRecordedLean();
   TwoMoversNeverMeet();
   SomethingStillInTheWayHoldsIt();
   AClashAtOnceStaysOnItsMark();

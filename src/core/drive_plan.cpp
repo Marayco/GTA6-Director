@@ -479,6 +479,32 @@ void EaseFlight(std::vector<VehiclePose>* poses, const std::vector<double>& ramp
   }
 }
 
+// Where a drawn flight meets a recorded one it comes out of the recorded lean, or goes into it, over kEaseSeconds: in its own
+// frames, half of them each for a short one between two recorded.
+void MeetTheRecorded(std::vector<VehiclePose>* poses, const std::vector<bool>& recorded, int fps) {
+  const size_t n = poses->size(), most = static_cast<size_t>(std::max(1L, std::lround(kEaseSeconds * fps)));
+  for (size_t from = 0; from < n;) {
+    size_t end = from;
+    while (end < n && recorded[end] == recorded[from]) ++end;
+    const bool after = from > 0, before = end < n;
+    if (!recorded[from] && (after || before)) {
+      const size_t reach = std::min(most, after && before ? (end - from) / 2 : end - from);
+      const auto lean = [&](size_t frame, const VehiclePose& met, size_t away) {
+        const double near_it = 1.0 - static_cast<double>(away) / static_cast<double>(reach + 1);
+        const double share = near_it * near_it * (3.0 - 2.0 * near_it);
+        VehiclePose& pose = (*poses)[frame];
+        pose.pitch += static_cast<float>(share * (met.pitch - pose.pitch));
+        pose.bank = static_cast<float>(Wrapped(pose.bank + share * Wrapped(met.bank - pose.bank)));
+      };
+      for (size_t k = 0; k < reach; ++k) {
+        if (after) lean(from + k, (*poses)[from - 1], k + 1);
+        if (before) lean(end - 1 - k, (*poses)[end], k + 1);
+      }
+    }
+    from = end;
+  }
+}
+
 // Bake the loss of control and the frame where the helicopter hits the ground.
 void SpinOut(Vehicle* v, int fps) {
   const int start = v->item->spin_out;
@@ -554,6 +580,7 @@ void WantedPoses(Vehicle* v, int fps, bool tilt) {
     recorded[static_cast<size_t>(f)] = plan.take;
   }
   if (v->timing.mover == VehicleMover::Air && tilt) EaseFlight(&v->wanted, ramps, recorded, fps, v->timing.bank_cap);
+  if (v->timing.mover == VehicleMover::Air) MeetTheRecorded(&v->wanted, recorded, fps);
   if (v->timing.mover == VehicleMover::Air) SpinOut(v, fps);
   for (VehiclePose& pose : v->wanted) VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
 }
