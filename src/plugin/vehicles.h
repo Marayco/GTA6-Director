@@ -148,7 +148,11 @@ struct Going {
   float turn[3] = {};
   float velocity[3] = {};
   float spin = 0;
-  float turning[3] = {};   // all of it, about the game's axes
+  // The spin of its whole attitude, about the game's axes, and whether it is taken along by that (core/whole_turn.h): what
+  // leans, rears up or flies. A car keeps the lean and the rise its springs give it.
+  float turning[3] = {};
+  bool whole = false;
+  bool flies = false;
   WheelSample wheels{};
   bool burnout = false;
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the

@@ -467,6 +467,11 @@ bool CityDrivenKind(const std::string& path) {
   return MoverOf(kind) != VehicleMover::Fixed;
 }
 
+bool LeansToTurn(const std::string& path) {
+  VehicleKind kind;
+  return ParseVehicleKind(path, &kind) && kind.group == VehicleGroup::Bikes;
+}
+
 bool IsCityDrone(const std::string& path) {
   VehicleKind kind;
   if (!IsCityPath(path) || !ParseVehicleKind(path, &kind) || kind.group != VehicleGroup::Planes) return false;

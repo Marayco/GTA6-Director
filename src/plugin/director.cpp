@@ -2119,6 +2119,8 @@ void KeepDrives() {
     }
     going.condition = track->condition;
     going.found = track->found;
+    going.flies = track->flies;
+    going.whole = track->flies || LeansToTurn(item->kit);
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
       going.spin = along.spin;

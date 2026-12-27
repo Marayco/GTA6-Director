@@ -76,6 +76,8 @@ VehicleMover MoverOf(const std::string& path);
 // Whether the game takes a vehicle of this kind along a drawn drive: one on wheels, a boat, a helicopter or a
 // plane, which its physics carry by the speed it is given each tick as they carry a car. Not a gun.
 bool CityDrivenKind(const std::string& path);
+// Whether a kind is one of the motorcycles and bicycles: they lean into their bends and rear up.
+bool LeansToTurn(const std::string& path);
 // Whether a city vehicle is one of the drones its list has among the planes (the DZY 80 and 200): a plane
 // shorter than kCityDroneLongest, by the list's sizes (KnowVehicleSizes). It flies as a drone does.
 inline constexpr float kCityDroneLongest = 3.0f;

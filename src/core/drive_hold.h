@@ -81,8 +81,12 @@ inline void DriveGoesOn(float place[3], float* heading, float velocity[3], float
 class DriveLoss {
  public:
   // `told`, with the vehicle at `at`, facing `heading`: for the game's next frames.
-  void Told(const DriveTold& told, const float at[3], float heading) {
+  // `turns` false: its nose is so far up that its heading says nothing of how it turned (core/whole_turn.h), and nothing is
+  // learnt of that.
+  void Told(const DriveTold& told, const float at[3], float heading, bool turns = true) {
     told_ = told;
+    if (!turns) spin_ = 0;
+    turns_ = seconds_ > 0 ? turns_ && turns : turns;
     if (seconds_ > 0) return;   // the ticks before were too short to see anything in: they are looked at together
     for (int i = 0; i < 3; ++i) from_[i] = at[i];
     heading_ = heading;
@@ -108,7 +112,7 @@ class DriveLoss {
     };
     learn(&along_, -n * x - c * z, kMostSpeed);
     learn(&aside_, c * x - n * z, kMostSpeed);
-    learn(&spin_, turns, kMostSpin);
+    if (turns_) learn(&spin_, turns, kMostSpin);
   }
   // It is put a little further along its drive: what it did since it was told says nothing, what was learnt before holds.
   void Put() {
@@ -133,7 +137,7 @@ class DriveLoss {
   DriveTold told_;
   float from_[3] = {0, 0, 0}, heading_ = 0;
   float seconds_ = 0, way_[2] = {0, 0}, turned_ = 0;   // since then, and what it was told for them
-  bool waits_ = false;
+  bool waits_ = false, turns_ = true;
   float along_ = 0, aside_ = 0, spin_ = 0;
 };
 

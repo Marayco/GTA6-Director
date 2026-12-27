@@ -10,6 +10,7 @@
 #include "core/performance.h"
 #include "core/performance_carry.h"
 #include "core/walk_plan.h"
+#include "core/whole_turn.h"
 
 namespace gta6d {
 namespace {
