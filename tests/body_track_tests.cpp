@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 #include "check.h"
@@ -403,6 +404,47 @@ void TestDamagedBlocks() {
   CHECK(held > 0);
 }
 
+// One who died and was made anew has a track from before and one from after: put together they are seen in both.
+void TestTheTracksOfOneAreJoined() {
+  const BodyLayout before = LayoutOf({{7, 2}}), after = LayoutOf({{8, 1}, {7, 2}});
+  const auto add = [](BodyTrack* track, uint64_t model, double from, double until, const BodyLayout& layout, float degrees) {
+    track->model = model;
+    BodyWriter writer(track);
+    for (int i = 0; from + i / 30.0 <= until; ++i) {
+      BodyBone body = Turned(0);
+      body.place[0] = degrees;
+      body.place_is = BodyIs::Value;
+      const std::vector<BodyBone> bones(layout.bones(), Turned(degrees));
+      CHECK(writer.Add(from + i / 30.0, layout, body, bones.data(), bones.size()));
+    }
+    writer.Finish();
+  };
+  std::vector<BodyTrack> tracks(5);
+  add(&tracks[0], 1, 18, 60, after, 30);
+  add(&tracks[1], 2, 0, 60, before, 50);     // somebody else
+  add(&tracks[2], 1, 0, 17.5, before, 10);
+  add(&tracks[3], 1, 10, 20, before, 70);    // there with both of the first one's: not of that body
+  const std::vector<int> of_one = TracksOfOne(tracks, 1);
+  CHECK(of_one == std::vector<int>({0, 2}));
+  CHECK(TracksOfOne(tracks, 1, {0}) == std::vector<int>({2}));
+  CHECK(TracksOfOne(tracks, 3).empty());
+  JoinTracks(&tracks, of_one);
+  CHECK(tracks[2].empty() && tracks[2].seen.empty() && !tracks[1].empty() && !tracks[3].empty());
+  const BodyTrack& joined = tracks[0];
+  CHECK(joined.model == 1 && joined.first() == 0 && std::fabs(joined.last() - 60) < 0.05);
+  CHECK(joined.layouts.size() == 2 && joined.seen.size() == 1);   // half a second without the body is no gap
+  for (size_t i = 0; i < joined.blocks.size(); ++i) {
+    CHECK(BlockHolds(joined.blocks[i], joined.layouts[joined.blocks[i].layout].bones()));
+    if (i > 0) CHECK(joined.blocks[i].times.front() >= joined.blocks[i - 1].times.back());
+  }
+  BodyReader reader;
+  BodyPose pose;
+  for (const auto& [at, degrees, bones] : {std::make_tuple(5.0, 10.0f, size_t{2}), std::make_tuple(12.0, 10.0f, size_t{2}), std::make_tuple(30.0, 30.0f, size_t{3})}) {
+    CHECK(reader.At(joined, at, &pose) && pose.bones.size() == bones);
+    CHECK(std::fabs(AngleOf(pose.bones.back()) - degrees) < 0.05f && std::fabs(pose.body.place[0] - degrees) < 0.001f);
+  }
+}
+
 void TestGroupKeys() {
   // Two bones of twenty words; the fourth of the turn and of the place do not count, nor what comes after.
   uint32_t bones[40] = {};
@@ -432,6 +474,7 @@ int main() {
   TestQuietBonesTakeNoRoom();
   TestWhatIsNotTaken();
   TestDamagedBlocks();
+  TestTheTracksOfOneAreJoined();
   TestGroupKeys();
   return test::Finish("body_track_tests");
 }

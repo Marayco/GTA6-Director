@@ -16044,9 +16044,15 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
     if (played.movement.file && played.movement.own >= 0) {
       one.track = played.movement.TrackOf(characters[i].ped);
       if (one.track < 0 && i == 0) one.track = played.movement.own;
-      // Made anew by the game after a death, a lead has a track from each time.
-      const int longest = IsLeadModel(one.model) ? LongestTrackOf(played.movement.file->tracks, one.model, not_theirs) : -1;
-      if (longest >= 0) one.track = longest;
+      // Made anew by the game after a death, a lead has a track from each time. They are one, but for somebody who dies in
+      // the film: of theirs it is the longest, which may end with the fall. The first one goes on (AddRecordedWalk).
+      std::vector<BodyTrack>& tracks = played.movement.file->tracks;
+      const std::vector<int> theirs = IsLeadModel(one.model) ? TracksOfOne(tracks, one.model, not_theirs) : std::vector<int>();
+      if (!theirs.empty()) one.track = theirs.front();
+      if (theirs.size() > 1 && (who.empty() || one.died < 0)) {
+        JoinTracks(&tracks, theirs);
+        log::Line("recording: the movement of %s is from %zu bodies, one after the other", LeadName(one.model).c_str(), theirs.size());
+      }
     }
     if (one.way.size() >= 2 || (who.empty() && i + 1 == characters.size())) who.push_back(std::move(one));
   }

@@ -80,6 +80,11 @@ struct BodyTrack {
 
 // Of the tracks of one model's bodies, the one seen the longest, those of `but` left out; -1 when it has none.
 int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model, const std::vector<int>& but = {});
+// The tracks of one whose body the game made anew during the recording (a lead after a death), as their model's: the one seen
+// the longest first, then each that has nothing of the time of those before it. Two that share some are not of one body.
+std::vector<int> TracksOfOne(const std::vector<BodyTrack>& tracks, uint64_t model, const std::vector<int>& but = {});
+// Puts them together in the first of them, which has them in the order of time then; the others are left empty.
+void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one);
 
 inline constexpr double kBodyTicks = 10000.0;     // BodyBlock::times in a second
 

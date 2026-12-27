@@ -373,6 +373,53 @@ int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model, const s
   return longest;
 }
 
+std::vector<int> TracksOfOne(const std::vector<BodyTrack>& tracks, uint64_t model, const std::vector<int>& but) {
+  std::vector<int> out, asked = but;
+  size_t layouts = 0;
+  for (int next = 0; (next = LongestTrackOf(tracks, model, asked)) >= 0;) {
+    asked.push_back(next);
+    const BodyTrack& track = tracks[static_cast<size_t>(next)];
+    const bool apart = std::all_of(out.begin(), out.end(), [&](int had) {
+      const BodyTrack& other = tracks[static_cast<size_t>(had)];
+      return track.last() <= other.first() || track.first() >= other.last();
+    });
+    if (track.empty() || !apart || layouts + track.layouts.size() > kBodyMostLayouts) continue;
+    layouts += track.layouts.size();
+    out.push_back(next);
+  }
+  return out;
+}
+
+void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) {
+  if (of_one.size() < 2) return;
+  std::vector<int> order = of_one;
+  std::sort(order.begin(), order.end(), [&](int a, int b) { return (*tracks)[static_cast<size_t>(a)].first() < (*tracks)[static_cast<size_t>(b)].first(); });
+  std::vector<BodyLayout> layouts;
+  std::vector<BodyBlock> blocks;
+  for (const int part : order) {
+    BodyTrack& track = (*tracks)[static_cast<size_t>(part)];
+    std::vector<uint16_t> now;   // where each of its layouts is among all
+    for (BodyLayout& layout : track.layouts) {
+      const auto known = std::find(layouts.begin(), layouts.end(), layout);
+      now.push_back(static_cast<uint16_t>(known - layouts.begin()));
+      if (known == layouts.end()) layouts.push_back(std::move(layout));
+    }
+    for (BodyBlock& block : track.blocks) {
+      block.layout = now[block.layout];
+      blocks.push_back(std::move(block));
+    }
+    track.layouts.clear();
+    track.blocks.clear();
+    track.seen.clear();
+    track.ends = BodyEnd::Moves;
+  }
+  BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
+  joined.layouts = std::move(layouts);
+  joined.blocks = std::move(blocks);
+  joined.seen = SeenStretches(joined);
+  joined.ends = EndOf(joined);
+}
+
 bool FewBones(const BodyBone* bones, size_t count) {
   if (count < 300) return false;
   size_t rests = 0;

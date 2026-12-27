@@ -37,7 +37,7 @@ struct Seen {
 };
 
 struct Captured {
-  std::shared_ptr<const BodyFile> file;   // null: nobody's movement
+  std::shared_ptr<BodyFile> file;         // null: nobody's movement. Changed no more once a film keeps it (film_movement::Keep)
   double zero = 0;                        // the second (game_clock::FrameSeconds) the tracks count from
   struct Of {
     natives::Entity ped;
