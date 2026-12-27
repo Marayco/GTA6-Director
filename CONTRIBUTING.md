@@ -4,10 +4,10 @@ Help is welcome, and a lot of it needs no code. For anything bigger than a small
 
 ## What helps most
 
-1. Trying it on another PC. It has been tested on one so far. Open an issue with your graphics card, screen size and Windows scaling, and what did and did not work.
+1. Trying it on your PC. Open an issue with your graphics card, screen size and Windows scaling, and what did and did not work.
 2. Bug reports with steps that make the bug happen again.
 3. Fixes to the interface. You can build and test it without the game.
-4. Anything under [Known problems](README.md#known-problems).
+4. Anything under [Active bugs](README.md#active-bugs).
 
 ## Report a bug
 

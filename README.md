@@ -4,15 +4,14 @@
 
 A filmmaking editor drawn inside the running game: fly a free camera, key camera paths on a timeline, stage actors and vehicles, record live takes, and export stills or video.
 
-This is a work in progress. It already makes finished shots, but expect bugs, and expect some of it to change. I maintain it and I'm fixing bugs as they come up. If something breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+It already makes finished shots, but expect bugs. The ones I'm working on are under [Active bugs](#active-bugs). If something else breaks, [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 It is for story mode only and has nothing for online play. No game files are included, and you need your own copy of the game.
 
 [Download the newest version](https://github.com/Marayco/GTA6-Director/releases/latest) and follow [Install](#install).
 
 <p align="center">
-  <img src="assets/showcase.gif" width="100%" alt="Five shots: a man sitting beside a red convertible, two people on a dock, a man running on the beach, a white supercar doing a burnout, and two cars parked on a neon street at night"><br>
-  <sub>Shots filmed with Director and cut together afterwards.</sub>
+  <img src="assets/showcase.gif" width="100%" alt="Five shots: a man sitting beside a red convertible, two people on a dock, a man running on the beach, a white supercar doing a burnout, and two cars parked on a neon street at night">
 </p>
 
 <table><tr>
@@ -22,6 +21,33 @@ It is for story mode only and has nothing for online play. No game files are inc
   <td width="20%"><img src="assets/screenshots/airfield-matte.jpg" width="100%" alt="The soldiers and the truck of the same picture in white on black"><br><sub>Matte.</sub></td>
   <td width="20%"><img src="assets/screenshots/airfield-clean-plate.jpg" width="100%" alt="The same airfield without the soldiers and the truck"><br><sub>Clean plate.</sub></td>
 </tr></table>
+
+## Active bugs
+
+These are in the newest release and I'm working on them:
+
+- Opening the editor or starting a recording can remove people and cars of a running mission, and the mission can fail
+- The street stays empty after a recording until **World > Game people** is switched on again
+- People you fight can be missing from the recording or vanish partway through
+- People who died can stand up again or lie wrong when a recording is stopped and played again
+- Cars stay damaged when a recording starts over, and burst tyres show late
+- Police and enemies lose interest in you when a recording starts
+- Wheelies, helicopter rotors and parachutes don't play back right
+- People can be missing from recorded cutscenes, and loose objects can fly off
+- Car doors, horns, sirens and radios are not recorded
+
+<details>
+<summary>Smaller bugs</summary>
+
+- Walking actors slide while you drag the playhead, and when World speed is not 1
+- Actors who walk or run along a path can slide or limp in an exported video, most of all at 60 fps or with several blur samples. People you recorded by playing them keep their real steps, as long as the take is set to **Real movement**
+- An actor who is shot dead falls a little stiffly in an exported video
+- A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before
+- A dark film can come out brighter or darker after the game was started again. Export the shots of one scene in one session
+- The game's own messages, like the autosave notice, can end up in a still or a video, or make its brightness jump. Check your exports
+- After a jump far across the map, the note that the place is still loading can be missing. Wait until it looks complete before you take a still
+
+</details>
 
 ## Features
 
@@ -35,8 +61,7 @@ It is for story mode only and has nothing for online play. No game files are inc
 - Saved scenes sorted into projects, and several scenes joined into one video
 
 <p align="center">
-  <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
-  <sub>The editor in the running game.</sub>
+  <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom">
 </p>
 
 <details>
@@ -117,6 +142,9 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - The editor stands still: the game is in its own menu, loading or showing a message. It goes on when that is gone.
 - After **Hold the mission** the game can load for up to two minutes and put you somewhere else. It goes on by itself.
 - `F3` does nothing: the camera needs two keys.
+- An export stands still at first: it waits up to two minutes for the place to load, then goes on by itself.
+- An export is very slow or stops: the PC is short of memory. Close other programs.
+- Actors stop playing their scenes after a few hours: restart the game and the film comes back.
 - You opened a film and see nothing of it: **View > Jump camera to scene**.
 - The picture is far too bright or too dark after a jump on the timeline: press `Space` and let it play for a second.
 - Looks, stills and videos come out grey: HDR is on. Turn it off in the settings of the program that runs the game and start the game again.
@@ -132,7 +160,7 @@ Use it in story mode only. It has no online features, and nothing in the code st
 
 While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before do not come back. The game may autosave during that, so use a spare save.
 
-It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher, in `plugins\gta6director` with a mod loader and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
+It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher, in `plugins\gta6director` with a mod loader and in `build\live` when you built it yourself. The logs have your Windows user name in them; the zip from **Help > Save diagnostic** does not. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
 
 ## Controls
 
@@ -272,40 +300,12 @@ Session activity and per-second entity drift diagnostics are written to `build\l
 
 </details>
 
-## Known problems
+## Good to know
 
-- Only game build `1.0.2.1` works. After a game update, Director will not load until I port it.
-- It has been tested on one PC so far.
-- The game's own messages, like the autosave notice, can end up in a still or a video, or make its brightness jump. Director answers them, but check your exports.
-- After a few hours the game can refuse to start scenes for actors. Restart it and the film comes back.
-- Exports are slow. 30 seconds at 60 fps takes about 8 to 10 minutes at 720p. Before the first frame an export can wait up to two minutes for the game to load the place. It goes on by itself.
-- Walking actors slide while you drag the playhead, and when World speed is not 1.
-- A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before.
-- A dark film can come out brighter or darker after the game was started again. I don't know why yet, so export the shots of one scene in one session.
-- Aircraft can't take off or land, and helicopters fly into poles and wires.
-- The log has your Windows user name in it. The zip from **Help > Save diagnostic** does not.
-
-<details>
-<summary>More limits</summary>
-
-- Another mod that hooks the game's script function can't run at the same time. The launcher says so.
-- A crash can cost the last few seconds of work, and a recording still being made is lost.
-- An MP4 is finished only at its end. If the game closes during an export, that file does not play. PNG frames are kept.
-- With less than about 1 GB of memory free, an export is slow or stops with a message. Free disk space is not checked.
+- Director works with game build `1.0.2.1`. I update it when the game changes.
+- A film can be up to one hour long, and an MP4 up to 4096 x 2304. PNG frames can be larger.
+- Depth, matte, green screen and depth bokeh need a 16:9 picture.
 - Windows N and KN need the Media Feature Pack for MP4. Game audio needs Windows 10 version 2004 or later.
-- A film is at most one hour long.
-- An MP4 can be up to 4096 x 2304. Larger pictures have to be PNG.
-- The default keys are for a QWERTY keyboard. On others you may want to change a few in Settings > Keys.
-- Hugs, kisses and handshakes don't work yet, and neither do animals as actors.
-- The game has five of its photo mode's lights at once. A sixth one in a film shines every way and casts no shadow.
-- Depth bokeh and Show focus need a 16:9 picture. Glass, smoke and rain are blurred like whatever is behind them.
-- Depth, matte and green screen need a 16:9 picture too. Glass, smoke, rain and fine hair are not in them, their edges are sharp even where the lens blurs, and leaves that move in the wind can leave thin lines in the matte.
-- After a jump far across the map, wait until the place looks complete before you take a still. The note that it was still loading can be missing.
-- The free camera passes through walls, and the world can't run faster than normal speed.
-- Actors who walk or run along a path can slide or limp in an exported video, most of all at 60 fps or with several blur samples. They look best at 100 % speed. People you recorded by playing them keep their real steps, as long as the take is set to **Real movement**.
-- An actor who is shot dead falls a little stiffly in an exported video.
-
-</details>
 
 ## Notices
 

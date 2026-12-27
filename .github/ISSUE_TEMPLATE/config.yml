@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Known problems
-    url: https://github.com/Marayco/GTA6-Director#known-problems
+  - name: Active bugs
+    url: https://github.com/Marayco/GTA6-Director#active-bugs
     about: Have a look here first. It may be listed already.
   - name: Report a security problem in private
     url: https://github.com/Marayco/GTA6-Director/security/advisories/new
