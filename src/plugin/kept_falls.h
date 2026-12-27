@@ -5,6 +5,7 @@
 // (core/body_track.h keeps it, plugin/body_player.h shows it). The script thread's.
 
 #include <memory>
+#include <string>
 
 #include "core/body_file.h"
 #include "core/walk_plan.h"
@@ -12,10 +13,12 @@
 
 namespace gta6d::kept_falls {
 
-// Whose fall it is: the actor and where and when the film has it die. At another place it is another fall.
+// Whose fall it is: the actor, as whom it is cast, and where and when the film has it die. At another place, or with another
+// body, it is another fall.
 struct Of {
   uint64_t film = 0;
   int item = 0;
+  std::string kit;   // Item::kit
   int dies_at = 0;
   WalkPoint at{};
 };

@@ -6843,6 +6843,7 @@ kept_falls::Of FallOf(const Item& item) {
   kept_falls::Of of;
   of.film = g_doc->serial();
   of.item = item.id;
+  of.kit = item.kit;
   of.dies_at = item.dies_at;
   of.at = BodyAt(item, *PlanNow(item), item.dies_at, std::max(1, g_doc->film().fps), MeasuredGaits()).position;
   return of;

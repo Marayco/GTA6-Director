@@ -55,7 +55,7 @@ struct Kept {
 std::map<int, Kept> g_kept;    // by item
 
 bool Same(const Of& a, const Of& b) {
-  return a.film == b.film && a.item == b.item && a.dies_at == b.dies_at &&
+  return a.film == b.film && a.item == b.item && a.kit == b.kit && a.dies_at == b.dies_at &&
          std::hypot(a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]) < kSamePlace;
 }
 
