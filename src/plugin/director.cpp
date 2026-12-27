@@ -169,6 +169,7 @@
 #include "plugin/props.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
@@ -11699,6 +11700,9 @@ void WriteOverlayStills(const std::string& path, StillFormat format, double at, 
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
   bool portrait = false, no_overlays_there = false;
+  // ReShade draws its effects for the whole screen: a border, grain or a blur in each part would not be the whole picture's.
+  const bool in_one = settings.parts > 1 && reshade::Effects();
+  if (in_one) settings.parts = 1;
   {
     FilmLock lock(g_mutex);
     if (const Item* camera = CameraInUse()) {
@@ -11902,6 +11906,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
                                                "off, or focus on them, for a clean cut." : "") +
                                        (replaced.Any() ? " It replaced an earlier still's " + LayersWords(replaced) + "." : "") +
                                        (stale.Any() ? " An earlier still's " + LayersWords(stale) + " is left beside it." : "") +
+                                       (in_one ? " It is one view and not several joined: ReShade's effects need the whole picture." : "") +
                                        (overlays_less.empty() ? "" : " " + overlays_less) + without
                                  : "The still could not be saved: " + error + ".";
   g_still.path = error.empty() ? path : std::string();
