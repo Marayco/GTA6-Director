@@ -26,12 +26,10 @@ It is for story mode only and has nothing for online play. No game files are inc
 
 These are in the newest release and I'm working on them:
 
-- A vehicle that blows up while you record is whole in the film
-- An actor whose death you set in the editor can sink into the ground instead of falling
 - Grenades you throw are not replayed
+- Parked cars nobody drove are not recorded, so blowing one up is missing from the film
 - Parachutes and some cutscenes can still play back wrong
 - The wheels of a recorded car can sink into the road while it stands
-- Changing the field of view of a picked key is not saved until you press **K**
 - Loose objects that touch can fly off in an exported video
 - Horns, sirens, radios and animals are not recorded
 
@@ -40,6 +38,7 @@ These are in the newest release and I'm working on them:
 
 - It can take about 20 seconds until everybody is there after a film with a recorded street is opened
 - Dents of a recorded car only show when the film plays through the crash, not after a jump past it
+- Loose tyres and small flames of an exploded car can still lie there when the film plays again
 - A drive that was recorded while the place was still loading can hit things when it plays
 - Climbing out of a car that lies on its side or roof looks wrong for a moment
 - A film can play up to 13 % too fast when the game stutters
@@ -50,6 +49,7 @@ These are in the newest release and I'm working on them:
 - A car's wheels and number plate can change when a film is opened again, unless you picked them yourself, and people can stand up to 10 cm higher or lower than before
 - A dark film can come out brighter or darker after the game was started again. Export the shots of one scene in one session
 - The game's own messages, like the autosave notice, can end up in a still or a video, or make its brightness jump. Check your exports
+- With strong ReShade colours the game's own full-screen notices may not close by themselves. Press **Shift** to close them
 - After a jump far across the map, the note that the place is still loading can be missing. Wait until it looks complete before you take a still
 
 </details>
@@ -216,6 +216,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 
 - Focus: search for **DOF** on the Look page and pick a face, a vehicle or **Follow pin**. Lower the f-number for more blur. Key **Focus distance** twice for a focus pull.
 - **Depth bokeh**, in **Look > Depth of field**, blurs by real depth instead of using the game's lens. Turn on **Show focus** to see what is sharp while you set it. It never shows in an export or a preview.
+- ReShade works with Director. Its effects are in your stills and videos, and its menu is not.
 - **Look > Overlays** lays film burns, light leaks, dust, tape and other looks over the picture. Move and stretch one on the timeline, and pull its upper corners to fade it. At most four show at a time. A look you keep under your own name is in `overlays.json`, beside `settings.json`.
 - With **Overlays** lit under **Layers**, a still or a video has each overlay as a file of its own beside it, and the picture without them. A name ending in (Screen), (Add) or (Multiply) says how to lay it over that; the others are PNGs with transparency. Glitches, a photocopy and waves that follow the picture change the picture itself and get no file.
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
