@@ -3962,6 +3962,8 @@ class GtaHost : public ui::Host {
     }
   }
 
+  float GameFov() const override { return g_game_fov; }
+
   void Reset(Knob knob) override {
     switch (knob) {
       case Knob::CameraFov: fly::SetFov(g_game_fov); return;
@@ -4707,21 +4709,6 @@ GtaHost g_host;
 
 // --- the camera along the film -----------------------------------------------------------------------
 
-bool SameKeys(const CameraPath& a, const CameraPath& b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    const PathKey& x = a.keys()[i];
-    const PathKey& y = b.keys()[i];
-    if (x.time != y.time || x.fov != y.fov || x.ease != y.ease || x.pose.yaw != y.pose.yaw || x.pose.pitch != y.pose.pitch ||
-        x.pose.roll != y.pose.roll || x.pose.position[0] != y.pose.position[0] ||
-        x.pose.position[1] != y.pose.position[1] || x.pose.position[2] != y.pose.position[2] ||
-        !std::equal(std::begin(x.bends), std::end(x.bends), std::begin(y.bends))) {
-      return false;
-    }
-  }
-  return true;
-}
-
 const Item* CameraInUse() { return g_doc ? ViewCamera(g_doc->shot(), g_doc->selected_id()) : nullptr; }
 
 // Whether the view flies the camera's path: while the person looks through the film's camera, and
@@ -4790,8 +4777,11 @@ void Apply(bool place = true, bool scene_tick = false) {
   const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
   const CameraRig rig = camera ? camera->rig : CameraRig::Own;
   const int subject = camera ? camera->subject : 0;
-  const bool changed = id != g_path_camera || (!cached && !SameKeys(path, g_path)) || shake != shown_shake ||
-                       pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const bool other_way = id != g_path_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const PathChange change = cached ? PathChange() : ChangeOf(g_path, path);
+  const bool changed = other_way || change.any();
+  // Only fields of view or rolls changed: the camera stays where it was flown to since, and takes those alone.
+  const bool stays = changed && !other_way && !change.flight && doc.time() == g_placed_time;
   shown_shake = shake;
   shown_pace = pace;
   shown_rig = rig;
@@ -4830,6 +4820,12 @@ void Apply(bool place = true, bool scene_tick = false) {
   // added is kept, so a key made from this view is made without it (KeyView).
   const FlyPose steady = pose;
   if (camera) pose = WithHandheld(pose, HandheldAt(camera->shake, camera->shake_pace, time / fps, static_cast<uint32_t>(camera->id)));
+  if (stays) {
+    // At the same moment: the shake is the one put into the camera then.
+    if (change.lens) fly::SetFov(fov);
+    if (change.roll) fly::SetRoll(pose.roll);
+    return;
+  }
   g_shook.Push(game_clock::FrameOfTick(), ShiftOf(steady, pose));
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
   fly::Place(pose.position, angles, fov);

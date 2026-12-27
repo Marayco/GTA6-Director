@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -264,6 +265,84 @@ void KeysAreMovedChangedAndTaken() {
   CHECK(pan[3].value > pan[2].value && pan[3].value - pan[2].value < 180);
 }
 
+// The Camera page's field of view with keys picked: theirs, and nothing else of them.
+void PickedKeysTakeOneFieldOfView() {
+  Sample sample = Make();
+  CHECK(SetGraphBend(&sample.doc, sample.View(ViewValue::Fov), 40, {-0.1f, 0.4f, -0.2f, 0.5f}));
+  Item* camera = sample.doc.EditItem(Sample::camera, "Set up");
+  camera->rig = CameraRig::Follow;
+  camera->subject = Sample::actor;
+  camera->views[1].ease = KeyEase::Linear;
+  camera->views[1].anchored = true;
+  camera->views[1].anchor[0] = 3.0f;
+  camera->views[1].anchor_heading = 0.5f;
+  sample.doc.EndGesture();
+  const std::vector<CameraView> before = sample.doc.shot().items[0].views;
+  const uint64_t step = sample.doc.last_step();
+
+  // Dragged over two of the four, and over a frame whose key is gone: one step of undo.
+  const auto set = [&](double value) { return SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {40, 55, 120}, value, "key-fov"); };
+  for (const double value : {60.0, 70.0, 72.5}) CHECK(set(value));
+  CHECK(!set(72.5));   // held still
+  sample.doc.EndGesture();
+  const std::vector<CameraView>& after = sample.doc.shot().items[0].views;
+  CHECK(after.size() == before.size() && sample.doc.shot().items[0].keys.size() == before.size());
+  CHECK(after[0].fov == 50.0f && after[1].fov == 72.5f && after[2].fov == 40.0f && after[3].fov == 72.5f);
+  for (size_t i = 0; i < after.size() && i < before.size(); ++i) {
+    CHECK(std::equal(std::begin(after[i].position), std::end(after[i].position), std::begin(before[i].position)));
+    CHECK(after[i].yaw == before[i].yaw && after[i].pitch == before[i].pitch && after[i].roll == before[i].roll);
+    CHECK(after[i].ease == before[i].ease && after[i].anchored == before[i].anchored && after[i].anchor_heading == before[i].anchor_heading);
+    CHECK(std::equal(std::begin(after[i].anchor), std::end(after[i].anchor), std::begin(before[i].anchor)));
+    CHECK(std::equal(std::begin(after[i].bends), std::end(after[i].bends), std::begin(before[i].bends)));
+  }
+  CHECK(sample.doc.Undo() && sample.doc.last_step() == step);
+  CHECK(sample.doc.shot().items[0].views[1].fov == before[1].fov && sample.doc.shot().items[0].views[3].fov == before[3].fov);
+
+  // No wider than a lens goes, and none for a camera that is gone or is what the game showed.
+  CHECK(SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, 400) && sample.doc.shot().items[0].views[0].fov == 150.0f);
+  CHECK(!SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {}, 30));
+  CHECK(!SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, std::nan("")));
+  CHECK(!SetCameraKeys(&sample.doc, 77, ViewValue::Fov, {0}, 30) && !SetCameraKeys(&sample.doc, Sample::light, ViewValue::Fov, {0}, 30));
+  sample.doc.EditItem(Sample::camera, "Set up")->played.resize(2);
+  CHECK(!SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, 30));
+}
+
+// Their roll likewise, whatever that of the keys beside them is, and both put back in one step of undo.
+void PickedKeysTakeOneRoll() {
+  constexpr double kRadians = 0.017453292519943295;
+  Sample sample = Make();
+  const auto roll = [&](size_t i) { return sample.doc.shot().items[0].views[i].roll; };
+  const auto set = [&](const std::vector<int>& frames, double degrees, std::string_view gesture = {}) {
+    return SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Roll, frames, degrees, gesture);
+  };
+  CHECK(set({0}, 170) && set({40, 120}, -170));   // more than half a turn from the key before, by the numbers
+  CHECK_NEAR(roll(0), 170 * kRadians, 1e-5);
+  CHECK_NEAR(roll(1), -170 * kRadians, 1e-5);
+  CHECK_NEAR(roll(3), -170 * kRadians, 1e-5);
+  CHECK(roll(2) == 0.0f);
+
+  const std::vector<CameraView> before = sample.doc.shot().items[0].views;
+  const uint64_t step = sample.doc.last_step();
+  for (const double value : {-90.0, 0.0, 25.0}) CHECK(set({40, 120}, value, "key-roll"));
+  CHECK(!set({40, 120}, 25.0, "key-roll"));
+  sample.doc.EndGesture();
+  const std::vector<CameraView>& after = sample.doc.shot().items[0].views;
+  CHECK_NEAR(after[1].roll, 25 * kRadians, 1e-5);
+  CHECK(after[1].roll == after[3].roll && after[0].roll == before[0].roll && after[2].roll == before[2].roll);
+  for (size_t i = 0; i < after.size() && i < before.size(); ++i) {
+    CHECK(std::equal(std::begin(after[i].position), std::end(after[i].position), std::begin(before[i].position)));
+    CHECK(after[i].yaw == before[i].yaw && after[i].pitch == before[i].pitch && after[i].fov == before[i].fov && after[i].ease == before[i].ease);
+  }
+  CHECK(sample.doc.Undo() && sample.doc.last_step() == step && roll(1) == before[1].roll && roll(3) == before[3].roll);
+
+  // Reset: the field of view and the roll.
+  CHECK(SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {40, 120}, 55, "key-lens-reset") && set({40, 120}, 0, "key-lens-reset"));
+  sample.doc.EndGesture();
+  CHECK(roll(1) == 0.0f && roll(3) == 0.0f && sample.doc.shot().items[0].views[1].fov == 55.0f);
+  CHECK(sample.doc.Undo() && sample.doc.last_step() == step && roll(1) == before[1].roll);
+  CHECK(sample.doc.shot().items[0].views[1].fov == before[1].fov);
+}
+
 void HandlesAreSavedAndReadBack() {
   Sample sample = Make();
   for (const GraphTrack& track : sample.Each()) {
@@ -315,6 +394,8 @@ int main() {
   AHandleBendsOnlyItsOwnStretch();
   AKeyPutOnABentCurveLeavesItAsItIs();
   KeysAreMovedChangedAndTaken();
+  PickedKeysTakeOneFieldOfView();
+  PickedKeysTakeOneRoll();
   HandlesAreSavedAndReadBack();
   ATrimKeepsTheCurve();
   return test::Finish("graph_track_tests");

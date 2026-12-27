@@ -63,6 +63,8 @@ FlyPose g_move;
 bool g_place_pending = false;    // a Place for the next step
 FlyPose g_place;
 float g_place_fov = 0;
+bool g_roll_pending = false;     // a SetRoll for the next step, asked for after any place or turn that waits with it
+float g_roll = 0;
 // The order the move and the place were asked in: a step takes them in that order.
 unsigned long long g_asked = 0, g_move_asked = 0, g_place_asked = 0;
 
@@ -543,6 +545,11 @@ void Step(Session* session, float seconds) {
       g_move_pending = false;
       g_place_pending = false;
     }
+    if (g_roll_pending) {
+      session->pose.roll = g_roll;
+      session->roll.Reset();
+      g_roll_pending = false;
+    }
   }
 
   if (keys::Revision() != session->keys_revision) {
@@ -900,6 +907,7 @@ void Run(HANDLE ready, bool* started, std::string* error) {
     std::lock_guard<std::mutex> lock(g_path_mutex);
     g_move_pending = false;
     g_place_pending = false;
+    g_roll_pending = false;
   }
   g_held_wheel.store(0.0f);
   g_steering.store(false);
@@ -1203,6 +1211,13 @@ bool SetFov(float degrees) {
   return true;
 }
 
+void SetRoll(float radians) {
+  if (!std::isfinite(radians) || !g_flying.load()) return;
+  std::lock_guard<std::mutex> lock(g_path_mutex);
+  g_roll = radians;
+  g_roll_pending = true;
+}
+
 bool MoveTo(const float position[3], const float* angles, std::string* error) {
   if (!g_flying.load()) {
     *error = "not flying: there is no camera to move";
@@ -1218,6 +1233,7 @@ bool MoveTo(const float position[3], const float* angles, std::string* error) {
       g_move.yaw = angles[0];
       g_move.pitch = std::max(-limit, std::min(limit, angles[1]));
       g_move.roll = angles[2];
+      g_roll_pending = false;   // the later word
     }
     g_move_pending = true;
     g_move_asked = ++g_asked;
@@ -1253,6 +1269,7 @@ void Place(const float position[3], const float angles[3], float fov) {
   g_place_fov = std::isfinite(fov) && fov > 0 ? fov : 0.0f;
   if (g_place_fov > 0) g_fov_request.store(kNoRequest);   // and a place's field of view over one asked before it
   g_place_pending = true;
+  g_roll_pending = false;   // its roll is the later word
   g_place_asked = ++g_asked;
 }
 

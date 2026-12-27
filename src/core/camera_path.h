@@ -74,4 +74,13 @@ class CameraPath {
   float segment_seconds_ = 3.0f;
 };
 
+// What the keys of a path have become since it was another.
+struct PathChange {
+  bool flight = false;   // when, where or how it flies: a key more or less, a time, a place, a look, an ease, a handle
+  bool lens = false;     // a key's field of view
+  bool roll = false;     // a key's roll
+  bool any() const { return flight || lens || roll; }
+};
+PathChange ChangeOf(const CameraPath& before, const CameraPath& now);
+
 }  // namespace gta6d

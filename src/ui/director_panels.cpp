@@ -207,6 +207,14 @@ const Choice kTones[] = {
     {0.0f, "Flat", "Less contrast: brighter shadows, softer highlights"},
 };
 
+// The field of view or the roll of a key, in degrees as the sliders have them.
+float KeyKnob(const CameraView& view, Knob knob) {
+  if (knob != Knob::CameraRoll) return view.fov;
+  const double roll = view.roll * 57.29577951308232;
+  // A camera rolled on past half a turn; a key at half a turn itself keeps its side.
+  return static_cast<float>(std::fabs(roll) > 180.01 ? std::remainder(roll, 360.0) : roll);
+}
+
 const char* KnobTip(Knob knob, bool phone_zoom) {
   switch (knob) {
     case Knob::CameraFov: return phone_zoom ? "Phone optical/digital zoom factor (scroll wheel also zooms)"
@@ -806,6 +814,7 @@ bool DirectorUi::Section(const char* title, bool with_reset) {
     ImGui::PushID(title);
     clicked = ImGui::InvisibleButton("##reset", ImVec2(width, fonts_.caption->FontSize + px(8)));
     const bool hovered = ImGui::IsItemHovered();
+    NoteBox(std::string("reset:") + title);
     ImGui::PopID();
     if (hovered) list->AddRectFilled(min, ImVec2(min.x + width, min.y + fonts_.caption->FontSize + px(8)), color::kRaised, px(4));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(6), min.y + px(4)),
@@ -1268,9 +1277,15 @@ void DirectorUi::DrawPage(Page page) {
         if (page == Page::Look && std::strcmp(section, "Picture") == 0 && !doc_->film().look.lut.empty()) {
           doc_->EditFilm("Remove LUT")->look.lut.clear();
         }
+        bool of_keys = false;
         for (const KnobRow& other : kRows) {
-          if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
+          if (other.page != page || std::strcmp(other.section, section) != 0 || !host_->Has(other.knob)) continue;
+          // The picked keys' too, as with the sliders, in one step of undo.
+          if (other.knob == Knob::CameraFov) of_keys = SetPickedKeys(other.knob, host_->GameFov(), "key-lens-reset") || of_keys;
+          if (other.knob == Knob::CameraRoll) of_keys = SetPickedKeys(other.knob, 0.0f, "key-lens-reset") || of_keys;
+          host_->Reset(other.knob);
         }
+        if (of_keys) doc_->EndGesture();
       }
     }
     any = true;
@@ -1887,7 +1902,8 @@ void DirectorUi::DrawOwnOutfit() {
 
 void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   KnobRow row = kRows[index];
-  const Item* lens = row.knob == Knob::CameraFov ? Camera() : nullptr;
+  const Item* camera = row.knob == Knob::CameraFov || row.knob == Knob::CameraRoll ? Camera() : nullptr;
+  const Item* lens = row.knob == Knob::CameraFov ? camera : nullptr;
   const bool phone_zoom = lens && (lens->phone_overlay || lens->phone_walk || lens->phone_portrait);
   if (phone_zoom) {
     row.label = "Phone zoom";
@@ -1951,7 +1967,12 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     if (SliderField(row.label, &value, row.low, row.high, HourText(value))) SetHourHere(value, true);
     boxes_["world:hour"] = field_box_;
   } else if (row.format) {
-    float value = animated ? key_value : host_->Get(row.knob);
+    // With the playhead on a picked key of the camera the field of view and the roll are the picked keys': the first one's
+    // is shown, and all of them take what is set.
+    const std::vector<int> camera_keys = camera ? PickedKeysHere(*camera) : std::vector<int>();
+    const CameraView* first_key = camera_keys.empty() ? nullptr : doc_->KeyView(camera->id, camera_keys.front());
+    const bool of_keys = first_key != nullptr;
+    float value = animated ? key_value : of_keys ? KeyKnob(*first_key, row.knob) : host_->Get(row.knob);
     const bool levels_own = value < row.low;
     const bool focus = row.knob == Knob::LookDofFocus;
     float position = phone_zoom ? PhoneZoom(value) : focus ? std::log(std::max(row.low, value)) : value;
@@ -1969,13 +1990,20 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
         } else edit->blur_amount = value;
         look_sliding_ = true;
       }
-      host_->Set(row.knob, value);
+      if (of_keys) {
+        SetPickedKeys(row.knob, value, row.knob == Knob::CameraRoll ? "key-roll" : "key-fov");
+        look_sliding_ = true;
+      }
+      // Looked through, the view takes the changed key by itself, with the hands' shake in its roll.
+      if (!of_keys || !doc_->looking_through()) host_->Set(row.knob, value);
       if (animated) {
         Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
         SetLookKey(&LookKeysOf(*edit, keyed->channel), doc_->playhead(), ClampLookValue(keyed->channel, value));
         look_sliding_ = true;
       }
     }
+    if (row.knob == Knob::CameraFov) boxes_["camera:fov"] = field_box_;
+    if (row.knob == Knob::CameraRoll) boxes_["camera:roll"] = field_box_;
     if (keyed) boxes_[std::string("look:value:") + LookChannelName(keyed->channel)] = field_box_;
     // The grain's colour: a swatch of the hue at full strength, at the right end of its well.
     if (row.knob == Knob::LookGrainHue) {

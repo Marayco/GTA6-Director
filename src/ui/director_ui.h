@@ -29,6 +29,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -576,6 +577,7 @@ class Host {
   virtual float Get(Knob knob) const = 0;
   virtual void Set(Knob knob, float value) = 0;
   virtual void Reset(Knob knob) = 0;                 // back to the game's own
+  virtual float GameFov() const { return 55.0f; }    // the field of view Reset gives back, in degrees
   virtual bool View(CameraView* view) const = 0;     // what the camera sees now; false with none to read
   // The view as a camera key is made of it: without a shake the film put into the camera (core/handheld.h).
   virtual bool KeyView(CameraView* view) const { return View(view); }
@@ -2790,6 +2792,13 @@ class DirectorUi {
   // The keys the Camera page's ease is about: the picked ones of `camera`, else its key under
   // the playhead; none when there is neither.
   std::vector<int> KeysToEase(const Item& camera) const;
+  // The keys the Camera page's field of view and roll are about: the picked ones of `camera`, ascending, while the
+  // playhead stands on one of them and the film does not play. None: they are the flown camera's.
+  std::vector<int> PickedKeysHere(const Item& camera) const;
+  // Gives them that field of view or roll, in degrees, and changes nothing else of them. False when there are none.
+  bool SetPickedKeys(Knob knob, float value, std::string_view gesture);
+  // The camera's keys picked or let go of in the graph are so everywhere.
+  void PickedInGraph();
   void DrawKeyEase(const Item& camera);
   // The Camera page's Actor section: the way the camera works with an actor, and whom
   // (core/camera_rig.h). SetRig makes it so, in one undo step.

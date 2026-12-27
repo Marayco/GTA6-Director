@@ -1065,6 +1065,22 @@ std::vector<int> DirectorUi::KeysToEase(const Item& camera) const {
   return {};
 }
 
+std::vector<int> DirectorUi::PickedKeysHere(const Item& camera) const {
+  if (doc_->playing() || IsPlayerView(camera) || !Picked(key_picks_, camera.id, doc_->playhead()) ||
+      !doc_->KeyView(camera.id, doc_->playhead())) {
+    return {};
+  }
+  return key_picks_.frames;
+}
+
+bool DirectorUi::SetPickedKeys(Knob knob, float value, std::string_view gesture) {
+  const Item* camera = Camera();
+  const std::vector<int> frames = camera ? PickedKeysHere(*camera) : std::vector<int>();
+  if (frames.empty()) return false;
+  SetCameraKeys(doc_, camera->id, knob == Knob::CameraRoll ? ViewValue::Roll : ViewValue::Fov, frames, value, gesture);
+  return true;
+}
+
 void DirectorUi::RemoveCamera(int item_id) {
   int count = 0;
   for (const Item& item : doc_->shot().items) count += item.kind == ItemKind::Camera ? 1 : 0;

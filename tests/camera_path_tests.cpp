@@ -471,9 +471,39 @@ void TestAnEaseHasAName() {
   CHECK(!KeyEaseFromName("", &kept) && kept == KeyEase::Linear);
 }
 
+void TestAChangeSaysWhatItIs() {
+  CameraPath before;
+  before.Set(0.0f, At(1, 2, 3, 0.5f, -0.2f, 0.1f), 40.0f);
+  before.Set(2.0f, At(4, 5, 6, 0.7f, 0.2f, 0.3f), 50.0f);
+  const auto with = [&](const FlyPose& pose, float fov, KeyEase ease = KeyEase::Smooth) {
+    CameraPath now = before;
+    now.Set(2.0f, pose, fov, ease);
+    return ChangeOf(before, now);
+  };
+  const FlyPose same = At(4, 5, 6, 0.7f, 0.2f, 0.3f), rolled = At(4, 5, 6, 0.7f, 0.2f, 0.0f);
+  CHECK(!with(same, 50.0f).any() && !ChangeOf(CameraPath(), CameraPath()).any());
+  // Of the lens or the roll alone, and both: a camera flown off its path can take them where it is.
+  PathChange change = with(same, 20.0f);
+  CHECK(change.any() && change.lens && !change.roll && !change.flight);
+  change = with(rolled, 50.0f);
+  CHECK(change.any() && change.roll && !change.lens && !change.flight);
+  change = with(rolled, 20.0f);
+  CHECK(change.lens && change.roll && !change.flight);
+  // Anything else is another flight, with a new lens too.
+  CHECK(with(At(4, 5, 7, 0.7f, 0.2f, 0.3f), 20.0f).flight && with(At(4, 5, 6, 0.8f, 0.2f, 0.3f), 50.0f).flight);
+  CHECK(with(At(4, 5, 6, 0.7f, 0.1f, 0.3f), 50.0f).flight && with(same, 50.0f, KeyEase::Hold).flight);
+  CameraPath other = before;
+  other.Bend(2.0f, ViewValue::Fov, {1.0f, 0.5f, 1.0f, 0.5f});
+  CHECK(ChangeOf(before, other).flight);
+  other = before;
+  other.Set(3.0f, same, 50.0f);
+  CHECK(ChangeOf(before, other).flight && ChangeOf(other, before).flight);
+}
+
 }  // namespace
 
 int main() {
+  TestAChangeSaysWhatItIs();
   TestAnEmptyPathHasNothingToShow();
   TestOneKeyIsAStillShot();
   TestKeysAreOneSegmentApart();

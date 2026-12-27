@@ -92,9 +92,25 @@ void TestPicksFollowTheFilm() {
   CHECK(picks.frames.empty() && picks.item == 0 && picks.anchor == -1);
 }
 
+void TestKeysPickedInTheGraph() {
+  KeyPicks picks;
+  ClickKey(&picks, 3, kKeys, 60, false, false);
+  PickThese(&picks, 3, {90, 60, 0});                  // in the order they were clicked
+  CHECK(picks.item == 3 && picks.frames == Frames({0, 60, 90}) && picks.anchor == 60);
+  PickThese(&picks, 3, {30});
+  CHECK(picks.frames == Frames({30}) && picks.anchor == 30);
+  PickThese(&picks, 4, {});                           // none of another camera's
+  CHECK(picks.item == 3 && picks.frames == Frames({30}));
+  PickThese(&picks, 3, {});                           // let go of
+  CHECK(picks.item == 0 && picks.frames.empty() && picks.anchor == -1);
+  PickThese(&picks, 4, {20});
+  CHECK(picks.item == 4 && picks.frames == Frames({20}) && picks.anchor == 20);
+}
+
 }  // namespace
 
 int main() {
+  TestKeysPickedInTheGraph();
   TestAClickPicksOneKey();
   TestCtrlAddsAKeyOrDropsIt();
   TestShiftPicksTheRunFromTheLastClick();

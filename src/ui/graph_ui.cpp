@@ -219,6 +219,13 @@ void DirectorUi::FollowGraphTrack(const std::vector<GraphTrack>& tracks) {
   }
 }
 
+void DirectorUi::PickedInGraph() {
+  if (graph_track_.kind != GraphKind::Camera) return;
+  PickThese(&key_picks_, graph_track_.item, graph_picks_);
+  // Delete takes them after a click on the Camera page too; the graph asks first while it has the keyboard.
+  key_focus_ = !key_picks_.frames.empty();
+}
+
 std::string DirectorUi::GraphName(const GraphTrack& track) const {
   return track.kind == GraphKind::Look ? LookLabel(static_cast<LookChannel>(track.value)) : GraphValueName(track);
 }
@@ -282,6 +289,8 @@ void DirectorUi::DrawGraphNames(const Rect& area, const std::vector<GraphTrack>&
   if (chosen != graph_track_) {
     graph_track_ = chosen;
     graph_picks_.clear();
+    // Another value of the same keys: the picked ones stay picked.
+    if (chosen.kind == GraphKind::Camera && key_picks_.item == chosen.item) graph_picks_ = key_picks_.frames;
     graph_low_ = graph_high_ = 0;
   }
 }
@@ -520,11 +529,13 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
     }
     graph_drag_ = GraphDrag::None;
   }
+  if (activated || active || let_go) PickedInGraph();
   if (hovered && near_key >= 0 && near_handle == 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
     const int frame = keys[static_cast<size_t>(near_key)].frame;
     if (!In(graph_picks_, frame)) graph_picks_ = {frame};
     graph_focus_ = true;
     key_focus_ = actor_focus_ = clip_focus_ = walk_focus_ = drive_focus_ = false;
+    PickedInGraph();
     ImGui::OpenPopup("##graph-key");
   }
 
