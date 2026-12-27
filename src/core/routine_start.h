@@ -5,6 +5,8 @@
 // Its first bytes are the routine's own; or they are a jump, with the routine's own bytes after it: another mod has hooked
 // it, and calls still end up in the routine. Then it can be called, and hooked once more on top (plugin/routines.h). Anything
 // else is no routine to touch.
+//
+// The game's host puts a call of its own in place of a read of the thread's block, so those nine bytes are not compared.
 
 #include <cstddef>
 #include <cstdint>
@@ -36,7 +38,7 @@ struct StartJump {
 struct StartLook {
   StartIs is = StartIs::Unread;
   std::vector<uint8_t> now;       // kStartBytes of it
-  size_t differs = 0;             // the first byte that is another; kStartBytes for none
+  size_t differs = 0;             // the first byte that is another and may not be; kStartBytes for none
   std::vector<StartJump> jumps;   // the first, then those of the relays it leads through
   const char* against = "";       // why one that begins with a jump is Changed all the same
 };

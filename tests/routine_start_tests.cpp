@@ -73,6 +73,40 @@ void ItsOwn() {
   CHECK(!SayStart(memory.Look(), Place).empty());
 }
 
+// The game's clip lock as its host leaves it: the read of the thread's block, nine bytes from byte 18 on, is a call.
+void ChangedByTheHost() {
+  constexpr uint8_t own[kStartBytes] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x69, 0x1C, 0x48,
+                                        0x8B, 0x19, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48, 0x8B,
+                                        0x00, 0x8B, 0xB8, 0x54, 0x14, 0x00, 0x00, 0x83, 0xFF, 0xFF, 0x0F, 0x84, 0x83, 0x00, 0x00, 0x00};
+  Memory memory;
+  const auto look = [&] {
+    return LookAtStart(kAt, own, [&](uintptr_t at, void* out, size_t size) { return memory.Read(at, out, size); },
+                       [&](uintptr_t at) { uint8_t one = 0; return at < kPlainMemory && memory.Read(at, &one, 1); });
+  };
+  const auto put = [&] {
+    memory.Put(kAt, 0, std::vector<uint8_t>(own, own + kStartBytes));
+    memory.Put(kAt, 18, {0xE8, 0xA9, 0xB4, 0xFE, 0xFF, 0x0F, 0x1F, 0x40, 0x00});
+  };
+  put();
+  CHECK(look().is == StartIs::Own);
+  CHECK(look().differs == kStartBytes);
+  memory.Put(kAt, 17, {0x1A});   // one byte before it
+  CHECK(look().is == StartIs::Changed);
+  CHECK(look().differs == 17);
+  put();
+  memory.Put(kAt, 0, Near(kAt, kRelay));   // hooked by a mod too, with nothing filled up after the jump
+  CHECK(look().is == StartIs::Hooked);
+  memory.Put(kAt, 5, {0x90});
+  CHECK(look().is == StartIs::Hooked);
+  memory.Put(kAt, 27, {0x49});   // one byte after it
+  CHECK(look().is == StartIs::Changed);
+  put();
+  memory.Put(kAt, 0, Far(kMod));   // a long jump, up to byte 14
+  CHECK(look().is == StartIs::Hooked);
+  memory.Put(kAt, 16, {0x8C});
+  CHECK(look().is == StartIs::Changed);
+}
+
 void HookedInTheKnownWays() {
   {
     Memory memory;   // five bytes, the sixth is what is left of the instruction they cut
@@ -178,6 +212,7 @@ void NothingToTouch() {
 
 int main() {
   ItsOwn();
+  ChangedByTheHost();
   HookedInTheKnownWays();
   NothingToTouch();
   return test::Finish("routine_start_tests");

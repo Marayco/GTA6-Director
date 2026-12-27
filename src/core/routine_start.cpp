@@ -11,12 +11,23 @@ constexpr size_t kPatch = 5;         // what a hook on top writes: a jump at the
 constexpr size_t kMostFill = 14;     // after a jump, up to the end of the instruction it cut
 constexpr size_t kLeastAfter = 16;   // of the routine's own bytes after it
 constexpr size_t kMostJumps = 8;
+constexpr uint8_t kThreadBlock[] = {0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00};   // mov rax, gs:[58h]
 
 template <typename T>
 T ValueAt(const uint8_t* bytes) {
   T value{};
   std::memcpy(&value, bytes, sizeof value);
   return value;
+}
+
+// The first byte from `from` on that is not the routine's own, reads of the thread's block left out; kStartBytes for none.
+size_t FirstOther(const std::vector<uint8_t>& now, const uint8_t (&own)[kStartBytes], size_t from) {
+  size_t may_end = 0;   // up to here the bytes may be others
+  for (size_t i = 0; i < kStartBytes; ++i) {
+    if (kStartBytes - i >= sizeof kThreadBlock && std::memcmp(own + i, kThreadBlock, sizeof kThreadBlock) == 0) may_end = i + sizeof kThreadBlock;
+    if (i >= from && i >= may_end && now[i] != own[i]) return i;
+  }
+  return kStartBytes;
 }
 
 }  // namespace
@@ -62,7 +73,7 @@ StartLook LookAtStart(uintptr_t at, const uint8_t (&own)[kStartBytes], const Rea
     look.now.clear();
     return look;
   }
-  look.differs = static_cast<size_t>(std::mismatch(look.now.begin(), look.now.end(), own).first - look.now.begin());
+  look.differs = FirstOther(look.now, own, 0);
   if (look.differs >= kOwnStartBytes) {
     look.is = StartIs::Own;
     return look;
@@ -90,7 +101,7 @@ StartLook LookAtStart(uintptr_t at, const uint8_t (&own)[kStartBytes], const Rea
   }
   size_t after = patched;
   while (after < patched + kMostFill && after < kStartBytes && look.now[after] != own[after] && (look.now[after] == 0x90 || look.now[after] == 0xCC)) ++after;
-  if (kStartBytes - after < kLeastAfter || std::memcmp(look.now.data() + after, own + after, kStartBytes - after) != 0) {
+  if (kStartBytes - after < kLeastAfter || FirstOther(look.now, own, after) != kStartBytes) {
     look.against = "what comes after the jump is not the routine";
     return look;
   }
