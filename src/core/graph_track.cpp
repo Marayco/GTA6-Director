@@ -370,6 +370,24 @@ bool SetGraphValues(Document* doc, const GraphTrack& track, const std::vector<Gr
   return true;
 }
 
+bool SetCameraKeys(Document* doc, int camera, ViewValue value, const std::vector<int>& frames, double number,
+                   std::string_view gesture) {
+  const Item* item = ItemOf(doc->shot(), camera);
+  if (!item || item->kind != ItemKind::Camera || IsPlayerView(*item) || !std::isfinite(number)) return false;
+  const GraphTrack track{GraphKind::Camera, camera, static_cast<int>(value), {}};
+  const GraphLimits limits = LimitsOf(track);
+  const float own = static_cast<float>(std::clamp(number, limits.least, limits.most) / Scale(track));
+  std::vector<size_t> changed;
+  for (size_t i = 0; i < std::min(item->keys.size(), item->views.size()); ++i) {
+    if (Asked(frames, item->keys[i]) && *NumberOf(&item->views[i], track.value) != own) changed.push_back(i);
+  }
+  if (changed.empty()) return false;
+  Item* edit = doc->EditItem(camera, "Change key", gesture);
+  if (!edit) return false;
+  for (const size_t i : changed) *NumberOf(&edit->views[i], track.value) = own;
+  return true;
+}
+
 bool SetGraphBend(Document* doc, const GraphTrack& track, int frame, const KeyBend& bend, std::string_view gesture) {
   const KeyBend clean = CleanBend(Scaled(bend, 1.0 / Scale(track)));
   const std::vector<GraphKey> keys = GraphKeys(doc->shot(), track, doc->film().fps);

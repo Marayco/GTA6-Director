@@ -59,6 +59,10 @@ struct GraphValueAt {
   double value = 0;
 };
 bool SetGraphValues(Document* doc, const GraphTrack& track, const std::vector<GraphValueAt>& values, std::string_view gesture = {});
+// The same number for that value of a camera's keys at `frames`, as a slider sets it: no neighbour holds it back, and nothing
+// else of the keys changes. Not for a player's view.
+bool SetCameraKeys(Document* doc, int camera, ViewValue value, const std::vector<int>& frames, double number,
+                   std::string_view gesture = {});
 // `bend`: a side without reach has no handle, and runs as the key's ease says.
 bool SetGraphBend(Document* doc, const GraphTrack& track, int frame, const KeyBend& bend, std::string_view gesture = {});
 // How the keys at `frames` are come to and left, their handles on this value let go of.

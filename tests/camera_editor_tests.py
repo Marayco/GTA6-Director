@@ -222,6 +222,90 @@ def test_the_picked_keys_field_of_view() -> None:
     check("keys let go of keep theirs", let_go.get("picked") == [] and lenses(let_go) == lenses(start))
 
 
+def test_the_picked_keys_roll_and_reset() -> None:
+    # The keys as in the test above, all of them level. "flown": the free camera's field of view and roll.
+    def values(result: dict, column: int) -> list:
+        return [key[column] for key in path(result, "Camera 1")]
+
+    def lenses(result: dict) -> list:
+        return values(result, 7)
+
+    def rolls(result: dict) -> list:
+        return values(result, 6)
+
+    def flown(result: dict) -> list:
+        return result.get("flown") or [0, 0]
+
+    def pick(index: int) -> str:
+        return f"move {editor.row(index)}; down; up; wait"
+
+    def drag(slider: tuple) -> str:
+        return f"move {along(slider, 0.2)}; down; move {along(slider, 0.4)}; wait; move {along(slider, 0.6)}; wait; up; wait; wait"
+
+    start = lab("wait; wait")
+    lens, tilt = drag(named(start, "camera:fov")), drag(named(start, "camera:roll"))
+    reset = f"move {middle_of(named(start, 'reset:Lens'))}; down; up; wait; wait"
+    level = [0, 0, 0, 0]
+    check("the Lens section is found", named(start, "camera:roll")[2] > 0 and named(start, "reset:Lens")[2] > 0 and rolls(start) == level)
+
+    # The roll goes by the same rule as the field of view.
+    free = lab(f"wait; {tilt}")
+    check("with no key picked the roll is the flown camera's", path(free, "Camera 1") == path(start, "Camera 1") and
+          free.get("undo") == start.get("undo") and 30 < flown(free)[1] < 42)
+    one = lab(f"wait; {pick(2)}; {tilt}")
+    check("a picked key takes the roll", 0.52 < (rolls(one) + level)[2] < 0.74 and 30 < flown(one)[1] < 42)
+    check("and no other key does", [rolls(one)[i] for i in (0, 1, 3)] == [0, 0, 0])
+    check("nor anything else of it", [key[:6] + key[7:] for key in path(one, "Camera 1")] ==
+          [key[:6] + key[7:] for key in path(start, "Camera 1")] and one.get("eases") == start.get("eases"))
+    undone = lab(f"wait; {pick(2)}; {tilt}; run undo; wait")
+    check("the drag is one step to undo", one.get("undo") == "Change key" and undone.get("undo") == start.get("undo") and
+          path(undone, "Camera 1") == path(start, "Camera 1"))
+    more = lab(f"wait; move {editor.row(1)}; down; up; ctrl on; move {editor.row(3)}; down; up; ctrl off; wait; {tilt}")
+    check("all of the picked keys take the roll", rolls(more)[1] == rolls(more)[3] > 0.5 and rolls(more)[0] == rolls(more)[2] == 0)
+    through = lab(f"wait; run camera-view; wait; {pick(2)}; {lens}; {tilt}")
+    check("looked through they take both", through.get("looking_through") is True and 88 < lenses(through)[2] < 96 and rolls(through)[2] > 0.5)
+
+    # The picks count while the playhead stands on one of them.
+    for what, slider, at in (("field of view", lens, 0), ("roll", tilt, 1)):
+        off = lab(f"wait; {pick(1)}; seek 240; wait; {slider}")
+        check(f"with the playhead off the picked key its {what} stays", off.get("picked") == [150] and
+              path(off, "Camera 1") == path(start, "Camera 1") and off.get("undo") == start.get("undo"))
+        check(f"and the flown camera's is set ({what})", flown(off)[at] == flown(lab(f"wait; {slider}"))[at] != flown(start)[at])
+        other = lab(f"wait; {pick(1)}; seek 330; wait; {slider}")
+        check(f"on a key that is not picked as well ({what})", path(other, "Camera 1") == path(start, "Camera 1"))
+        back = lab(f"wait; {pick(1)}; seek 240; wait; seek 150; wait; {slider}")
+        check(f"back on it the key takes it ({what})", back.get("undo") == "Change key")
+
+    # Reset: the picked keys' in one step, and always the picture's.
+    for view in ("", "run camera-view; wait; "):
+        said = "looked through" if view else "free"
+        again = lab(f"wait; {view}{lens}; {tilt}; {pick(0)}; {reset}")
+        check(f"Reset on a key that has the game's own brings the lens back ({said})", flown(again) == [55, 0] and
+              path(again, "Camera 1") == path(start, "Camera 1") and again.get("undo") == start.get("undo"))
+        both = f"wait; {view}{pick(2)}; {lens}; {tilt}; {reset}"
+        done = lab(both)
+        check(f"Reset puts the key's own back ({said})", lenses(done) == [55, 50, 55, 38] and rolls(done) == level and flown(done) == [55, 0])
+        taken_back = lab(f"{both}; run undo; wait")
+        check(f"as one step to undo ({said})", 88 < lenses(taken_back)[2] < 96 and rolls(taken_back)[2] > 0.5)
+    away = lab(f"wait; {lens}; {tilt}; {pick(1)}; seek 240; wait; {reset}")
+    check("Reset off the picked key is the flown camera's", flown(away) == [55, 0] and path(away, "Camera 1") == path(start, "Camera 1"))
+
+    # Picked and let go of in the graph: so for the sliders and the key list too.
+    graph = f"wait; {pick(1)}; run timeline-graph; wait; wait; wait; wait"
+    opened = lab(graph)
+    plot, key = named(opened, "graph"), middle_of(named(opened, "graph-key:2"))
+    empty = f"move {plot[0] + (plot[2] - plot[0]) * 0.4:.0f},{plot[1] + 4:.0f}; down; up; wait"
+    kept = lab(f"{graph}; {lens}")
+    check("the graph opened leaves the key picked", kept.get("picked") == [150] and 88 < lenses(kept)[1] < 96)
+    for what, more_steps in (("", ""), (", the graph closed too", "run timeline-graph; wait; ")):
+        let_go = lab(f"{graph}; {empty}; {more_steps}seek 150; wait; {lens}; {tilt}")
+        check(f"a key let go of in the graph is let go of{what}", let_go.get("picked") == [] and
+              path(let_go, "Camera 1") == path(start, "Camera 1") and let_go.get("undo") == start.get("undo"))
+    in_graph = lab(f"{graph}; move {key}; down; up; wait; {lens}")
+    check("one picked in the graph takes it", in_graph.get("picked") == [330] and in_graph.get("playhead") == 330 and
+          lenses(in_graph)[1] == 50 and 88 < lenses(in_graph)[2] < 96)
+
+
 def test_the_flight_page() -> None:
     page = run("wait; wait", "settings-flight-pad")
     check("the page shows the controller's rows", named(page, "settings:pad-rows")[2] > 0)
@@ -261,7 +345,7 @@ def main() -> int:
         print("SKIP camera_editor_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_a_move, test_its_settings, test_the_other_moves, test_with_something_in_hand,
-             test_the_picked_keys_field_of_view, test_the_flight_page]
+             test_the_picked_keys_field_of_view, test_the_picked_keys_roll_and_reset, test_the_flight_page]
 
     def one(test) -> list[str]:
         editor._test.lines = []

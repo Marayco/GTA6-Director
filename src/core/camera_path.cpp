@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace gta6d {
 namespace {
@@ -281,6 +282,26 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   *pose = out;
   *fov = std::max(kLongestLens, std::min(kWidestLens, at(ViewValue::Fov)));
   return true;
+}
+
+PathChange ChangeOf(const CameraPath& before, const CameraPath& now) {
+  PathChange change;
+  if (before.size() != now.size()) {
+    change.flight = change.lens = change.roll = true;
+    return change;
+  }
+  for (size_t i = 0; i < now.size(); ++i) {
+    const PathKey& a = before.keys()[i];
+    const PathKey& b = now.keys()[i];
+    if (a.time != b.time || a.ease != b.ease || a.pose.yaw != b.pose.yaw || a.pose.pitch != b.pose.pitch ||
+        !std::equal(std::begin(a.pose.position), std::end(a.pose.position), std::begin(b.pose.position)) ||
+        !std::equal(std::begin(a.bends), std::end(a.bends), std::begin(b.bends))) {
+      change.flight = true;
+    }
+    if (a.fov != b.fov) change.lens = true;
+    if (a.pose.roll != b.pose.roll) change.roll = true;
+  }
+  return change;
 }
 
 }  // namespace gta6d

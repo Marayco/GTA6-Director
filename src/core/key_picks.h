@@ -35,4 +35,8 @@ void ShiftPicks(KeyPicks* picks, int delta);
 
 void ClearPicks(KeyPicks* picks);
 
+// The keys of `item` picked elsewhere, in the graph: `frames`, in any order, in place of what was. With none those of
+// `item` are let go of, and another item's stay.
+void PickThese(KeyPicks* picks, int item, std::vector<int> frames);
+
 }  // namespace gta6d

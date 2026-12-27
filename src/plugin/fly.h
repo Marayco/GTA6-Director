@@ -144,6 +144,8 @@ bool SetKeyMessages(bool legacy);
 bool KeyMessages();
 // Zooms to this field of view. False when not flying, or flying without one.
 bool SetFov(float degrees);
+// Rolls the camera to this, in radians, where it is or where a Place still to come puts it. Ignored when not flying.
+void SetRoll(float radians);
 // Puts the camera somewhere. `angles` is its heading, pitch and roll in radians, or null to
 // keep the way it faces. Returns once the flight has taken it. False when not flying.
 bool MoveTo(const float position[3], const float* angles, std::string* error);

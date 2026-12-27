@@ -1,6 +1,7 @@
 #include "core/key_picks.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace gta6d {
 namespace {
@@ -95,6 +96,17 @@ void KeepPicks(KeyPicks* picks, const std::vector<int>& keys) {
 void ShiftPicks(KeyPicks* picks, int delta) {
   for (int& frame : picks->frames) frame += delta;
   if (picks->anchor >= 0) picks->anchor += delta;
+}
+
+void PickThese(KeyPicks* picks, int item, std::vector<int> frames) {
+  if (frames.empty() || item == 0) {
+    if (picks->item == item) ClearPicks(picks);
+    return;
+  }
+  std::sort(frames.begin(), frames.end());
+  if (picks->item != item || !Has(frames, picks->anchor)) picks->anchor = frames.front();
+  picks->item = item;
+  picks->frames = std::move(frames);
 }
 
 }  // namespace gta6d

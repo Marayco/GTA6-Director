@@ -1024,7 +1024,6 @@ void DirectorUi::RemoveKeyAtPlayhead() {
 
 void DirectorUi::PickedAKey() {
   key_focus_ = true;      // Delete is the keys' now
-  graph_picked_last_ = false;
   actor_focus_ = false;
   clip_focus_ = false;
   walk_focus_ = false;
@@ -1066,32 +1065,19 @@ std::vector<int> DirectorUi::KeysToEase(const Item& camera) const {
   return {};
 }
 
-std::vector<int> DirectorUi::KeysOfFov(const Item& camera) const {
-  std::vector<int> frames;
-  if (IsPlayerView(camera)) return frames;
-  const bool on_graph = graph_open_ && graph_picked_last_ && !graph_picks_.empty() &&
-                        graph_track_.kind == GraphKind::Camera && graph_track_.item == camera.id;
-  if (on_graph) {
-    frames = graph_picks_;
-  } else if (key_picks_.item == camera.id) {
-    frames = key_picks_.frames;
+std::vector<int> DirectorUi::PickedKeysHere(const Item& camera) const {
+  if (doc_->playing() || IsPlayerView(camera) || !Picked(key_picks_, camera.id, doc_->playhead()) ||
+      !doc_->KeyView(camera.id, doc_->playhead())) {
+    return {};
   }
-  const int id = camera.id;
-  frames.erase(std::remove_if(frames.begin(), frames.end(), [&](int frame) { return !doc_->KeyView(id, frame); }), frames.end());
-  std::sort(frames.begin(), frames.end());
-  return frames;
+  return key_picks_.frames;
 }
 
-bool DirectorUi::SetPickedFov(float fov, std::string_view gesture) {
+bool DirectorUi::SetPickedKeys(Knob knob, float value, std::string_view gesture) {
   const Item* camera = Camera();
-  const std::vector<int> frames = camera ? KeysOfFov(*camera) : std::vector<int>();
+  const std::vector<int> frames = camera ? PickedKeysHere(*camera) : std::vector<int>();
   if (frames.empty()) return false;
-  std::vector<GraphValueAt> values;
-  for (const int frame : frames) values.push_back({frame, fov});
-  SetGraphValues(doc_, {GraphKind::Camera, camera->id, static_cast<int>(ViewValue::Fov), {}}, values, gesture);
-  // A view that flies the camera's path follows the keys by itself. The free camera shows it on one of them.
-  const bool on_path = doc_->looking_through() || (doc_->playing() && doc_->cinematic());
-  if (!on_path && std::find(frames.begin(), frames.end(), doc_->playhead()) != frames.end()) host_->Set(Knob::CameraFov, fov);
+  SetCameraKeys(doc_, camera->id, knob == Knob::CameraRoll ? ViewValue::Roll : ViewValue::Fov, frames, value, gesture);
   return true;
 }
 

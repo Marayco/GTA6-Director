@@ -4651,6 +4651,7 @@ int wmain(int argc, wchar_t** argv) {
                       flight.mouse, flag(flight.invert_mouse), flag(flight.gentle), flag(flight.pad.on),
                       flag(flight.pad.layout == PadLayout::Drone), flight.pad.dead_zone, flight.pad.response,
                       flight.pad.look_speed, flag(flight.pad.invert_look));
+          std::printf("\"flown\":[%.3f,%.3f],", host.Get(ui::Knob::CameraFov), host.Get(ui::Knob::CameraRoll));
           std::printf("\"late\":%s,", host.late_.Json(document).c_str());
           std::printf("\"drive_tool\":%d,\"drive_picked\":[%d,%d],%s,", editor.DriveToolItem(), picked_drive_item, picked_drive,
                       host.DriveNotesJson().c_str());
