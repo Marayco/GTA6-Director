@@ -10,6 +10,7 @@
 
 #include "core/native_cache.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/log.h"
 #include "ui/files.h"
 
@@ -210,8 +211,10 @@ Result Call(uint64_t id, const Args& args) {
   if (!handler) return result;
   Args copy = args;   // a native may write into its own argument cells
   Context context{copy.cells(), result.cells, copy.count(), 4};
+  const LockSeen before = game_lock::Look();
   const uint32_t fault = Invoke(handler, &context);
   if (fault) {
+    game_lock::GiveBack(before);   // cut off in the middle, it kept the lock the whole game waits for
     std::memset(result.cells, 0, sizeof(result.cells));
     result.fault = fault;
     g_last_faulted.store(id);

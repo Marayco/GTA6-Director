@@ -12,6 +12,7 @@
 #include "core/model_key.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/log.h"
 
 namespace gta6d::game {
@@ -504,9 +505,11 @@ bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, 
 
 bool Limp(const Entity& ped) { return ped.valid() && Call(id::kIsPedRagdoll, Args().E(ped)).Bool(); }
 
+bool OnFoot(const Entity& ped) { return game_lock::HasFooting(ped) && Call(id::kIsPedOnFoot, Args().E(ped)).Bool(); }
+
 bool OnItsFeet(const Entity& ped) {
   return ped.valid() && !Jumping(ped) && !Call(id::kIsEntityInAir, Args().E(ped)).Bool() &&
-         !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && Call(id::kIsPedOnFoot, Args().E(ped)).Bool();
+         !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && OnFoot(ped);
 }
 
 float MiddleOverFeet(const Entity& ped) {
