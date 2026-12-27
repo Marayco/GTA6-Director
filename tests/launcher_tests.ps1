@@ -17,6 +17,7 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) "gta6-launcher-$PID"
 $place = Join-Path $scratch ("my ga" + [char]0x00EF + "mes " + [char]0x0416)
 $answers = Join-Path $place 'program\tool\answers'
 $before = $env:GTA6D_RELEASES
+$beforeHome = $env:GTA6D_HOME
 $env:GTA6D_RELEASES = 'nowhere'   # GitHub is not asked for a newer version here
 try {
   foreach ($d in $answers, (Join-Path $place 'program\plugin'), (Join-Path $place 'scripts')) { [IO.Directory]::CreateDirectory($d) | Out-Null }
@@ -44,6 +45,14 @@ public static class StandIn {
   [IO.File]::Copy($exe, (Join-Path $place 'program\tool\gta6d.exe'))
 
   function Answer([string]$verb, [string]$json) { [IO.File]::WriteAllText((Join-Path $answers "$verb.json"), "$json`n", (New-Object Text.UTF8Encoding $false)) }
+  # The menu with these keys: its lines as they are on the screen.
+  function Menu([string[]]$keys) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { return @($keys | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') launcher 2>&1 | ForEach-Object { "$_" }) }
+    finally { $ErrorActionPreference = $old }
+  }
+  function Same([string]$name, $is, $wanted) { Check "${name}:`n$(@($is) -join "`n")" ((@($is) -join "`n").TrimEnd() -ceq (@($wanted) -join "`n").TrimEnd()) }
   # What `play` (or another word) says, and how it ends. In the menu, Enter is pressed.
   function Play([string]$verb = 'play') {
     $old = $ErrorActionPreference
@@ -54,6 +63,30 @@ public static class StandIn {
   }
   # PowerShell breaks an error's text at the console's width, inside a word as well.
   function Says($r, [string]$text) { ($r.said -replace '\s', '').Contains(($text -replace '\s', '')) }
+
+  # The first screen, line by line.
+  $env:GTA6D_HOME = Join-Path $scratch 'home'
+  [IO.Directory]::CreateDirectory($env:GTA6D_HOME) | Out-Null
+  $name = 'GTA6 Director  0.0.0'
+  $menu = '[Enter] Open Director    [S] Saved scenes    [D] Save diagnostic', "[N] What's new           [Q] Quit: q"
+  Same 'without films it says what to do first' (Menu 'q') (@($name, '', 'Start the game and wait until you can move.', '') + $menu)
+  $films = Join-Path $env:GTA6D_HOME 'Films'
+  foreach ($f in 'Beach run', 'Downtown\Night drive', 'Previews\not this') {
+    $path = Join-Path $films "$f.gta6film"
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+    [IO.File]::WriteAllText($path, '{}')
+    [IO.File]::SetLastWriteTime($path, [DateTime]::new(2026, 12, 26, $(if ($f -eq 'Beach run') { 18 } else { 17 }), 40, 0))
+  }
+  $day = [DateTime]::new(2026, 12, 26).ToString('MMM d')
+  $recent = 'Recent films', "  Beach run  $day, 18:40", "  Downtown/Night drive  $day, 17:40", ''
+  Same 'with films' (Menu 'q') (@($name, '') + $recent + $menu)
+  Same 'a key that is no choice asks again' (Menu 'x', 'q') (@($name, '') + $recent + $menu[0] + ($menu[1] -replace 'q$', 'x') + '' + $menu)
+  # With a newer version: the list is put in place of GitHub's answer.
+  $update = Join-Path $place 'scripts\update.ps1'
+  $whole = [IO.File]::ReadAllText($update)
+  [IO.File]::WriteAllText($update, "$whole`r`nfunction Get-Gta6Update { `$script:Gta6News = @([pscustomobject]@{ version = [version]'0.2.2'; date = 'Dec 26'; notes = @('Fixed the game freezing during a recording with people nearby') }); return [version]'0.2.2' }`r`n")
+  try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($update, $whole) }
+  Same 'an update is out' $said (@($name, '', '0.2.2 is out', '  - Fixed the game freezing during a recording with people nearby', '') + $recent + $menu[0] + "[U] Update to 0.2.2      [N] What's new      [Q] Quit: q")
 
   Answer 'status' '{"ok":true,"running":false,"several":true,"loading":true,"why":"More than one Tequila is open."}'
   $r = Play
@@ -117,6 +150,7 @@ public static class StandIn {
   Check "the menu does not wait for another build: $($r.said)" ($r.code -ne 0 -and (Says $r 'This version of the game is not one Director knows.') -and -not (Says $r 'when you can move'))
 } finally {
   $env:GTA6D_RELEASES = $before
+  $env:GTA6D_HOME = $beforeHome
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($script:failures) { Write-Host "FAIL launcher_tests ($script:failures of $script:checks checks failed)"; exit 1 }

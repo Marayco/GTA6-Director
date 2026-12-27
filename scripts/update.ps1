@@ -1,8 +1,8 @@
 # Puts the newest version into the ready-made download, where it is. Dot-sourced by gta6.ps1.
 #
-# The menu asks GitHub which release is the newest, and waits two and a half seconds for it at most. Only when the
-# person says so (U in the menu, or the update command) is its zip fetched, held against the SHA-256 beside it and
-# unpacked into program\update. Nothing else in the folder is touched: not program\live, not what a person put there.
+# The menu asks GitHub for its list of releases, which has their notes too, and waits two and a half seconds for it at
+# most. Only when the person says so (U in the menu, or the update command) is the newest one's zip fetched, held against
+# the SHA-256 beside it and unpacked into program\update. Nothing else in the folder is touched: not program\live, not what a person put there.
 #
 # Then the files are put in one by one. Before the first of them, the older ones are copied to program\update as well, and
 # program\update\going.txt says which they are. Neither copy is used up on the way, so an update that fails or is cut off
@@ -11,9 +11,11 @@
 
 $script:Gta6Releases = if ($env:GTA6D_RELEASES) { $env:GTA6D_RELEASES.TrimEnd('/') } else { 'https://github.com/Marayco/GTA6-Director/releases' }
 
-# What an address answers, or nothing: no address, no net, or too late.
-function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly) {
-  if ($milliseconds -le 0) { return $null }
+$script:Gta6ReleaseList = if ($env:GTA6D_RELEASES) { "$script:Gta6Releases/list.json" } else { 'https://api.github.com/repos/Marayco/GTA6-Director/releases?per_page=10' }
+$script:Gta6News = @()   # the last releases once GitHub gave them, the newest first (ConvertTo-Gta6News)
+
+# Asks an address without waiting for the answer.
+function Start-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly) {
   Add-Type -AssemblyName System.Net.Http
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $handler = New-Object Net.Http.HttpClientHandler
@@ -21,20 +23,94 @@ function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly)
   $client = New-Object Net.Http.HttpClient $handler
   $client.Timeout = [TimeSpan]::FromMilliseconds($milliseconds)
   $client.DefaultRequestHeaders.UserAgent.ParseAdd('GTA6-Director')
+  if ($HeadersOnly) { return $client.GetAsync($address, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) }
+  return $client.GetByteArrayAsync($address)
+}
+
+# What an address answers, or nothing: no address, no net, or too late.
+function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly) {
+  if ($milliseconds -le 0) { return $null }
+  $asked = Start-Gta6Web $address $milliseconds -HeadersOnly:$HeadersOnly
   # Waited for from outside as well: a name that is not found takes longer than the client's own limit.
-  if ($HeadersOnly) {
-    $asked = $client.GetAsync($address, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-    if (-not $asked.Wait($milliseconds)) { return $null }
-    return $asked.Result
-  }
-  $asked = $client.GetByteArrayAsync($address)
   if (-not $asked.Wait($milliseconds)) { return $null }
   return , $asked.Result
 }
 
+# Text from the web for the console: in one line, without escape codes, control characters and signs that cannot be seen.
+function Limit-Gta6Text([string]$text) {
+  $text = $text -replace '\x1b\][^\x07\x1b]*(\x07|\x1b\\)?', '' -replace '(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]', ''
+  return ($text -replace '[\s\p{Z}]+', ' ' -replace '\p{C}', '').Trim()
+}
+
+# The "- " lines of a release's text, without the marks of Markdown and HTML. The rest of the text is left out.
+function Get-Gta6Notes([string]$body) {
+  $block = $false
+  foreach ($line in $body -split '\r?\n') {
+    if ($line -match '^\s*```') { $block = -not $block; continue }
+    if ($block -or -not ($line -match '^- +(.+)$')) { continue }
+    $text = Limit-Gta6Text $Matches[1]
+    # Code and escaped signs stay as they are: they are put aside, each behind its number between two signs of no meaning.
+    $kept = New-Object Collections.Generic.List[string]
+    $text = [regex]::Replace($text, '(`+)(.+?)\1|\\([!-/:-@\[-`{-~])', { param($m)
+        $kept.Add($(if ($m.Groups[3].Success) { $m.Groups[3].Value } else { $m.Groups[2].Value.Trim() }))
+        "$([char]0xE000)$($kept.Count - 1)$([char]0xE001)" })
+    $text = $text -replace '!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)', '$1' -replace '<(https?://[^>\s]+)>', '$1' -replace '</?[A-Za-z][^>]*>|<!--.*?-->', ''
+    $text = $text -replace '\*\*|~~', '' -replace '\*(?=\S)(.+?)(?<=\S)\*', '$1' -replace '(?<!\w)(__?)(?=\S)(.+?)(?<=\S)\1(?!\w)', '$2'
+    $text = [regex]::Replace([Net.WebUtility]::HtmlDecode($text), '\uE000(\d{1,4})\uE001', { param($m) if ([int]$m.Groups[1].Value -lt $kept.Count) { $kept[[int]$m.Groups[1].Value] } })
+    $text = Limit-Gta6Text $text
+    if ($text) { $text }
+  }
+}
+
+# GitHub's list of releases as the last three versions, the newest first, with the day and the notes of each.
+function ConvertTo-Gta6News([string]$json) {
+  $all = $json | ConvertFrom-Json
+  $all | Where-Object { $_.tag_name -match '^v?\d+\.\d+\.\d+$' -and -not $_.draft -and -not $_.prerelease } |
+    Sort-Object { [version]$_.tag_name.TrimStart('v') } -Descending | Select-Object -First 3 | ForEach-Object {
+      $day = try { [DateTimeOffset]::Parse($_.published_at, [Globalization.CultureInfo]::InvariantCulture).LocalDateTime.ToString('MMM d') } catch { '' }
+      [pscustomobject]@{ version = [version]$_.tag_name.TrimStart('v'); date = $day; notes = @(Get-Gta6Notes $_.body) }
+    }
+}
+
+# Waits this long for the list that was asked for. True when it came and there is a release in it.
+function Wait-Gta6News($asked, [int]$milliseconds) {
+  try {
+    if (-not $asked -or -not $asked.Wait([Math]::Max(0, $milliseconds))) { return $false }
+    $script:Gta6News = @(ConvertTo-Gta6News ([Text.Encoding]::UTF8.GetString($asked.Result)))
+  } catch { return $false }   # no net, or GitHub refuses: it answers so many questions an hour
+  if ($script:Gta6News) { $script:Gta6Answered = $true }
+  return [bool]$script:Gta6News
+}
+
+# The last releases with their notes, asked for if they are not here yet.
+function Get-Gta6News([int]$most) {
+  if (-not $script:Gta6News) {
+    $asked = try { Start-Gta6Web $script:Gta6ReleaseList $most } catch { $null }
+    [void](Wait-Gta6News $asked $most)
+  }
+  return $script:Gta6News
+}
+
+# A line that fits into this many characters, cut at a word.
+function Limit-Gta6Line([string]$line, [int]$most) {
+  if ($line.Length -le $most) { return $line }
+  $short = $line.Substring(0, $most - 2)   # one more than there is room for, in case a word ends there
+  $space = $short.LastIndexOf(' ')
+  if ($space -le 0) { $space = $most - 3 }
+  return $short.Substring(0, $space).TrimEnd(' ', ',', ';', ':', '-', '(') + '...'
+}
+
+# The notes of a release under its version: five at most, each in one line of the window.
+function Show-Gta6Notes([string[]]$notes) {
+  $wide = try { [Console]::WindowWidth } catch { 0 }   # none when the output goes to a file
+  $wide = if ($wide -gt 0) { [Math]::Max(20, [Math]::Min(100, $wide - 1)) } else { 100 }
+  $notes = @($notes | Where-Object { $_ })
+  $notes | Select-Object -First 5 | ForEach-Object { Write-Host (Limit-Gta6Line "  - $_" $wide) }
+  if ($notes.Count -gt 5) { Write-Host "  - and $($notes.Count - 5) more" }
+}
+
 # The version of the newest release, or nothing when it cannot be asked. GitHub answers "latest" with its address.
 function Get-Gta6Newest([int]$most = 2500) {
-  $script:Gta6Answered = $false
   $clock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $address = "$script:Gta6Releases/latest"
@@ -58,8 +134,18 @@ function Get-Gta6Version {
 
 # The newer version there is, or nothing. $script:Gta6Answered is false when GitHub said nothing within `most` milliseconds.
 function Get-Gta6Update([int]$most = 2500) {
+  $script:Gta6Answered = $false
+  $clock = [Diagnostics.Stopwatch]::StartNew()
   $here = Get-Gta6Version
-  $newest = Get-Gta6Newest $most
+  $asked = try { Start-Gta6Web $script:Gta6ReleaseList $most } catch { $null }
+  if (Wait-Gta6News $asked ([Math]::Min(1000, $most))) { $newest = $script:Gta6News[0].version }
+  else {
+    # Refused, or slow: the version alone is asked for in another way, and the list has the time that is left.
+    $newest = Get-Gta6Newest ($most - $clock.ElapsedMilliseconds)
+    if (-not $newest -or $newest -gt $here) {
+      if ((Wait-Gta6News $asked ($most - $clock.ElapsedMilliseconds)) -and -not $newest) { $newest = $script:Gta6News[0].version }
+    }
+  }
   if ($here -and $newest -and $newest -gt $here) { return $newest }
   return $null
 }

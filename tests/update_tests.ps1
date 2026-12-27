@@ -107,6 +107,46 @@ public static class StandIn {
     finally { $ErrorActionPreference = $old }
     [pscustomobject]@{ code = $LASTEXITCODE; said = ($said -replace '\s+', ' ') }
   }
+  # The list of releases as GitHub's API gives it: its body, and what else is not the usual.
+  function New-Entry([string]$version, [string]$body, [hashtable]$other = @{}) {
+    $entry = @{ tag_name = "v$version"; name = $version; draft = $false; prerelease = $false; published_at = '2026-12-26T12:00:00Z'; body = $body }
+    foreach ($key in $other.Keys) { $entry[$key] = $other[$key] }
+    return $entry
+  }
+  function Set-List($entries) { [IO.File]::WriteAllText((Join-Path $site 'list.json'), (ConvertTo-Json @($entries) -Depth 4), (New-Object Text.UTF8Encoding $false)) }
+
+  # The notes by themselves: what is read out of a release, and how a line is cut.
+  & {
+    . (Join-Path $root 'scripts\common.ps1')
+    . (Join-Path $root 'scripts\update.ps1')
+    function Same([string]$name, $is, $wanted) { Check "${name}: $(@($is) -join ' | ')" ((@($is) -join "`n") -ceq (@($wanted) -join "`n")) }
+    $esc = [char]27
+    Same 'only the lines of the list' (Get-Gta6Notes "What is new:`r`n`r`n- First`r`n  - a part of it`r`n- Second`r`n`r`nTo update, press U.`r`n1. Not this`r`n---`r`n-nor this`r`n") @('First', 'Second')
+    Same 'none' (Get-Gta6Notes "Only text`n") @()
+    Same 'no text at all' (Get-Gta6Notes $null) @()
+    Same 'what stands in a block of code' (Get-Gta6Notes "- a`n``````text`n- not a note`n```````n- b") @('a', 'b')
+    Same 'bold, italic, code and links' (Get-Gta6Notes ('- **U** installs *it*, __see__ _here_ and ~~not~~ `a_b*c*`, [the page](https://example.com/a_(b)) ![a picture](x.png) <https://example.com>')) @('U installs it, see here and not a_b*c*, the page a picture https://example.com')
+    Same 'names and sums stay' (Get-Gta6Notes '- my_long_name, 2 * 3 * 4, [U] and `C:\GTA6` or C:\\GTA6 \*here\*') @('my_long_name, 2 * 3 * 4, [U] and C:\GTA6 or C:\GTA6 *here*')
+    Same 'control characters and escape codes' (Get-Gta6Notes "- a$esc[31mred$esc[0m b$esc]0;title$([char]7)c$([char]8)`td &#27;[2Je &amp; f$([char]0x202E)g$([char]0x9B)5mh") @('ared bc d e & fgh')
+    Same 'marks alone are no note' (Get-Gta6Notes "- ****`n- $esc[0m`n- x") @('x')
+    Same 'a line that fits' (Limit-Gta6Line 'one two three' 13) @('one two three')
+    Same 'one that does not, cut at a word' (Limit-Gta6Line 'one two, three' 13) @('one two...')
+    Same 'a word that is too long' (Limit-Gta6Line ('x' * 50) 13) @(('x' * 10) + '...')
+    $news = @(ConvertTo-Gta6News (ConvertTo-Json @((New-Entry '1.0.9' '- nine'), (New-Entry '1.0.11' '- trial' @{ prerelease = $true }), (New-Entry '1.0.12' '- draft' @{ draft = $true }), (New-Entry '1.0.10' '- ten'), (New-Entry 'x' '- no version' @{ tag_name = 'together' }))))
+    Same 'the newest first, without drafts and trials' @($news | ForEach-Object { "$($_.version) $($_.notes)" }) @('1.0.10 ten', '1.0.9 nine')
+    Check 'a text that is no list' (-not @(ConvertTo-Gta6News '{"message": "API rate limit exceeded"}').Count -and -not @(ConvertTo-Gta6News '[]').Count)
+    # Somebody who takes the connection and never answers: the limit counts for all of it.
+    $mute = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0
+    $mute.Start()
+    try {
+      $script:Gta6Releases = "http://127.0.0.1:$($mute.LocalEndpoint.Port)"
+      $script:Gta6ReleaseList = "$script:Gta6Releases/list.json"
+      [void](Get-Gta6Update 200)   # the first one loads what it needs
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      $none = Get-Gta6Update 2500
+      Check "no answer in time: after $($clock.ElapsedMilliseconds) ms" ($null -eq $none -and -not $script:Gta6Answered -and $clock.ElapsedMilliseconds -lt 2900)
+    } finally { $mute.Stop() }
+  }
 
   New-Release '1.0.1'
   New-Release '1.0.2' -Damaged
@@ -123,7 +163,7 @@ public static class StandIn {
   $r = Start-It $place @('update')
   Check "never an older one: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found')
   $r = Start-It $place @() @('q')
-  Check "the menu does not offer what is not there: $($r.said)" ($r.said -match 'Version 1\.0\.1' -and $r.said -notmatch 'is out|Update')
+  Check "the menu does not offer what is not there: $($r.said)" ($r.said -match 'GTA6 Director 1\.0\.1' -and $r.said -notmatch 'is out|Update')
   Check 'nothing was changed' ((Get-All $place) -eq $all)
 
   # The menu says so, and U puts it in: the files of this version are the new ones, a person's own stay.
@@ -133,11 +173,34 @@ public static class StandIn {
   Check "a newer one is said: $($r.said)" ($r.code -eq 0 -and $r.said -match 'Version 1\.0\.1 is out')
   Check 'and only said' ((Read-Version $place) -eq '1.0.0')
   $r = Start-It $place @() @('u', 'q')
-  Check "U updates, and the new menu comes up: $($r.said)" ($r.said -match 'is now 1\.0\.1' -and $r.said -match 'is now 1\.0\.1.*Version 1\.0\.1' -and (Read-Version $place) -eq '1.0.1')
+  Check "U updates, and the new menu comes up: $($r.said)" ($r.said -match 'is now 1\.0\.1' -and $r.said -match 'is now 1\.0\.1\..*GTA6 Director 1\.0\.1' -and (Read-Version $place) -eq '1.0.1')
   Check 'the plugin is the new one' ([IO.File]::ReadAllText((Join-Path $place 'program\plugin\gta6director.dll')) -eq 'plugin 1.0.1')
   Check 'a file that is new in it is there' (Test-Path -LiteralPath (Join-Path $place 'licences\1.0.1.txt'))
   Check 'the log and the notes stay' ((Test-Path -LiteralPath (Join-Path $place 'program\live\gta6director.log')) -and (Test-Path -LiteralPath (Join-Path $place 'my notes.txt')))
   Check 'nothing is left of the update' (-not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
+
+  # The list of releases: the newest one's notes are on the first screen, and N shows the last three.
+  $place = New-Place '1.0.0'
+  Set-Newest '1.0.0'   # not asked for when the list is there
+  Set-List @((New-Entry '1.0.3' '- Fixed **this**'), (New-Entry '1.0.2' (@('New:', '') + (1..8 | ForEach-Object { "- note $_" }) -join "`n") @{ published_at = '2026-11-05T12:00:00Z' }),
+    (New-Entry '1.0.1' '- the third'), (New-Entry '1.0.0' '- the fourth'))
+  $r = Start-It $place @() @('q')
+  Check "several versions behind: the notes of the newest: $($r.said)" ($r.said -match 'GTA6 Director 1\.0\.0 1\.0\.3 is out - Fixed this (?!- )' -and $r.said -match '\[U\] Update to 1\.0\.3' -and $r.said -notmatch 'note|third|did not answer')
+  $r = Start-It $place @() @('n', '', 'q')
+  $dates = [DateTime]::new(2026, 12, 26).ToString('MMM d'), [DateTime]::new(2026, 11, 5).ToString('MMM d') | ForEach-Object { [regex]::Escape($_) }
+  Check "N has the last three: $($r.said)" ($r.said -match "What's new 1\.0\.3 $($dates[0]) - Fixed this 1\.0\.2 $($dates[1]) - note 1 - note 2 - note 3 - note 4 - note 5 - and 3 more 1\.0\.1 $($dates[0]) - the third Press Enter to go back")
+  Check 'and goes back to the first screen' ($r.code -eq 0 -and $r.said -notmatch 'fourth' -and $r.said -match 'go back.*GTA6 Director 1\.0\.0 1\.0\.3 is out.*Quit')
+
+  $place = New-Place '1.0.3'
+  $r = Start-It $place @() @('q')
+  Check "the newest already: nothing extra: $($r.said)" ($r.said -match "GTA6 Director 1\.0\.3 (?!.*is out)" -and $r.said -notmatch 'Fixed|\[U\]' -and $r.said -match "\[N\] What's new")
+
+  # GitHub refuses the list (too many questions from one address): the version is found all the same, without notes.
+  [IO.File]::Delete((Join-Path $site 'list.json'))
+  $place = New-Place '1.0.0'
+  Set-Newest '1.0.1'
+  $r = Start-It $place @() @('n', '', 'q')
+  Check "no list: $($r.said)" ($r.code -eq 0 -and $r.said -match 'GTA6 Director 1\.0\.0 1\.0\.1 is out (?!- )' -and $r.said -match "What's new GitHub did not answer\. The releases are at $([regex]::Escape($env:GTA6D_RELEASES)) Press Enter to go back")
 
   # 10 comes after 9, and a trial build counts as its version.
   $place = New-Place '1.0.9-wip1'
@@ -225,7 +288,7 @@ public static class StandIn {
   Check "no answer is not taken for no news: $($r.said)" ($r.said -match 'GitHub did not answer' -and $r.said -notmatch 'No newer version')
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $r = Start-It $place @() @('q')
-  Check "no net: $($r.said)" ($r.code -eq 0 -and $r.said -match 'Version 1\.0\.0' -and $r.said -notmatch 'is out')
+  Check "no net: $($r.said)" ($r.code -eq 0 -and $r.said -match 'GTA6 Director 1\.0\.0' -and $r.said -notmatch 'is out|did not answer|rror')
   Check "no net: the menu is there after $($clock.Elapsed.TotalSeconds) s" ($clock.Elapsed.TotalSeconds -lt 15)
 } finally {
   $env:GTA6D_RELEASES = $before

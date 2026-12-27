@@ -158,12 +158,21 @@ function Test-DirectorOrigin {
   return $LASTEXITCODE -eq 0 -and $url -match '^https://github\.com/Marayco/GTA6-Director(\.git)?/?$'
 }
 
-function Show-DirectorVersion {
+# What is built here, by its commit.
+function Get-DirectorBuild {
+  try {
+    if (-not (Test-DirectorOrigin)) { return }
+    $local = & git.exe -C $root rev-parse HEAD
+    if ($LASTEXITCODE -eq 0) { "Build $($local.Substring(0,7))" }
+  } catch { }
+}
+
+# Whether GitHub has another commit: a line to show and its color, or nothing.
+function Get-DirectorHint {
   try {
     if (-not (Test-DirectorOrigin)) { return }
     $local = & git.exe -C $root rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { return }
-    Write-Host "Build $($local.Substring(0,7))" -ForegroundColor DarkGray
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = 'git.exe'
     $info.Arguments = 'ls-remote --heads origin main'
@@ -180,10 +189,17 @@ function Show-DirectorVersion {
       if ($check.ExitCode -ne 0) { return }
       $remote = ($check.StandardOutput.ReadToEnd() -split '\s+')[0]
       if ($remote -match '^[a-f0-9]{40}$' -and $remote -ne $local) {
-        Write-Host "GitHub main differs ($($remote.Substring(0,7))). Press U to check and update." -ForegroundColor Yellow
+        @{ text = "GitHub main differs ($($remote.Substring(0,7))). Press U to check and update."; color = 'Yellow' }
       }
     } finally { $check.Dispose() }
-  } catch { Write-Host 'Version check unavailable.' -ForegroundColor DarkGray }
+  } catch { @{ text = 'Version check unavailable.'; color = 'DarkGray' } }
+}
+
+function Show-DirectorVersion {
+  $build = Get-DirectorBuild
+  if ($build) { Write-Host $build -ForegroundColor DarkGray }
+  $hint = Get-DirectorHint
+  if ($hint) { Write-Host $hint.text -ForegroundColor $hint.color }
 }
 
 function Update-DirectorSource {
@@ -227,28 +243,97 @@ function Get-ReportVersion {
   return "$version, built from source, $commit"
 }
 
-if ($Verb -eq 'launcher') {
-  Write-Host 'GTA6 Director' -ForegroundColor Cyan
-  $newer = $null
-  if ($packaged) { $newer = Show-DownloadVersion } else { Show-DirectorVersion }
-  Write-Host 'Start the game and wait until you can move.'
-  $films = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director\Films'
-  if (Test-Path -LiteralPath $films) {
-    Write-Host 'Recent films' -ForegroundColor Cyan
+# The menu's D.
+function Save-Diagnostic {
+  try { Start-Gta6Report $program (Get-ReportVersion) -Ask; return }
+  catch { Write-Host "The diagnostic could not be saved: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
+}
+
+function Clear-Screen {
+  try { if (-not [Console]::IsOutputRedirected) { Clear-Host; return } } catch { }
+  Write-Host ''
+}
+
+function Show-Title([string]$here) {
+  Write-Host 'GTA6 Director' -ForegroundColor Cyan -NoNewline
+  Write-Host $(if ($here) { "  $here" }) -ForegroundColor DarkGray
+}
+
+# What is under the title: each part with an empty line above it, and only if there is something to say.
+function Show-Start($newer, $hint) {
+  if ($newer) {
+    Write-Host ''
+    Write-Host "$newer is out" -ForegroundColor Yellow
+    Show-Gta6Notes ($script:Gta6News | Where-Object { $_.version -eq $newer }).notes
+  }
+  if ($hint) {
+    Write-Host ''
+    Write-Host $hint.text -ForegroundColor $hint.color
+  }
+  Write-Host ''
+  $films = Join-Path "$(@(Get-Gta6Homes)[0])" 'Films'
+  $recent = @(if (Test-Path -LiteralPath $films) {
     # A folder in Films is a project; the previews and the LUTs have folders of their own there.
     $folders = @($films) + @(Get-ChildItem -LiteralPath $films -Directory | Where-Object Name -notin 'Previews', 'LUTs' | ForEach-Object FullName)
-    $folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter '*.gta6film' } |
-      Sort-Object LastWriteTime -Descending | Select-Object -First 5 |
-      ForEach-Object {
-        $project = if ($_.DirectoryName -ne $films) { "$($_.Directory.Name)/" }
-        Write-Host "  $project$($_.BaseName)  $($_.LastWriteTime.ToString('MMM d, HH:mm'))"
-      }
+    $folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter '*.gta6film' } | Sort-Object LastWriteTime -Descending | Select-Object -First 5
+  })
+  if ($recent) {
+    Write-Host 'Recent films' -ForegroundColor Cyan
+    foreach ($film in $recent) {
+      $project = if ($film.DirectoryName -ne $films) { "$($film.Directory.Name)/" }
+      Write-Host "  $project$($film.BaseName)  $($film.LastWriteTime.ToString('MMM d, HH:mm'))"
+    }
+  } else { Write-Host 'Start the game and wait until you can move.' }   # the first time; with films the menu says it when it waits
+}
+
+# The keys in two rows of three, in columns.
+function Read-Menu($newer) {
+  $keys = @('[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic')
+  if ($newer) { $keys += "[U] Update to $newer" } elseif (-not $packaged) { $keys += '[U] Update' }
+  $keys += "[N] What's new", '[Q] Quit'
+  $wide = 0..1 | ForEach-Object { [Math]::Max($keys[$_].Length, $keys[$_ + 3].Length) + 4 }
+  $rows = 0, 3 | ForEach-Object { "$($keys[$_].PadRight($wide[0]))$("$($keys[$_ + 1])".PadRight($wide[1]))$($keys[$_ + 2])".TrimEnd() }
+  Write-Host ''
+  Write-Host $rows[0]
+  Write-Host "$($rows[1]): " -NoNewline
+  return Read-Host
+}
+
+# The last three versions with their notes, until Enter is pressed.
+function Show-News {
+  if (-not $script:Gta6News) { Write-Host 'Asking GitHub...' }
+  $news = @(Get-Gta6News 12000)
+  Clear-Screen
+  Write-Host "What's new" -ForegroundColor Cyan
+  Write-Host ''
+  foreach ($one in $news) {
+    Write-Host $one.version -ForegroundColor Cyan -NoNewline
+    Write-Host "  $($one.date)" -ForegroundColor DarkGray
+    Show-Gta6Notes $one.notes
+    Write-Host ''
   }
+  if (-not $news) {
+    Write-Host "GitHub did not answer. The releases are at $script:Gta6Releases"
+    Write-Host ''
+  }
+  Write-Host 'Press Enter to go back: ' -NoNewline
+  Read-Host | Out-Null
+}
+
+if ($Verb -eq 'launcher') {
+  $here = if ($packaged) { Read-Gta6VersionText } else { Get-DirectorBuild }
+  Show-Title $here
+  $newer = if ($packaged) { Get-Gta6Update }
+  $hint = if (-not $packaged) { Get-DirectorHint }
+  Show-Start $newer $hint
   do {
-    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[D] Save diagnostic    [Q] Quit')
-    if ($choice -in 'd', 'r') {   # R until 0.2.1
-      try { Start-Gta6Report $program (Get-ReportVersion) -Ask } catch { Write-Host "The diagnostic could not be saved: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
-      Write-Host ''
+    $choice = Read-Menu $newer
+    if ($choice -in 'd', 'r') { Save-Diagnostic }   # R until 0.2.1
+    if ($choice -eq 'n') {
+      Show-News
+      Clear-Screen
+      Show-Title $here
+      Show-Start $newer $hint
     }
   } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and ($newer -or -not $packaged)))
   if ($choice -eq 'u' -and $packaged) {
