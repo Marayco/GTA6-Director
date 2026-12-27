@@ -141,6 +141,7 @@
 #include "plugin/gamepad.h"
 #include "plugin/glass.h"
 #include "plugin/heat.h"
+#include "plugin/hunt.h"
 #include "plugin/interface_layer.h"
 #include "plugin/keys.h"
 #include "plugin/light_hands.h"
@@ -637,17 +638,6 @@ bool g_player_hidden = false;
 natives::Entity g_hidden_ped;
 std::vector<natives::Entity> g_hidden_company;   // the game's other lead, hidden with them (KeepCompanyAway)
 
-// The police leave the person's character alone while the director's camera is on: a trip to the Military Base
-// left it four stars, and a held, hidden character the police hunt is shot or arrested and taken away, the game
-// loading the whole while (2026-12-16). As Kerosene's Never Wanted (src/player.cpp): the game's cap of stars at 0
-// and any stars cleared; the cap the game had goes back when the camera goes off, so a recording is played with
-// the police as the game has them. Below 0: not held.
-constexpr uint64_t kGetPlayerWantedLevel = 0xF6740262543ACD06ull;       // (player ped)
-constexpr uint64_t kClearPlayerWantedLevel = 0x6D738559B1B46693ull;     // (player ped)
-constexpr uint64_t kGetMaxWantedLevel = 0x1D4867B52FB3052Eull;          // ()
-constexpr uint64_t kSetMaxWantedLevel = 0x11DC91E6D75B42D3ull;          // (stars)
-constexpr uint64_t kSetDisablePlayerWantedLevel = 0xC6E004E4798B2EC7ull;// (player ped, bool)
-int g_wanted_cap = -1;
 uint64_t g_heat_cleared_seen = 0;
 std::atomic<ULONGLONG> g_exhaust_until{0};
 
@@ -4008,6 +3998,8 @@ class GtaHost : public ui::Host {
     now.held = now.wish && state.held;
     return now;
   }
+  int StarsKept() const override { return hunt::Get().stars; }
+  void ForgetStars() override { hunt::Forget(); }
   ui::NoticeNow NoticeState() const override {
     const notices::State state = notices::Get();
     ui::NoticeNow now;
@@ -8893,36 +8885,6 @@ void HoldForTheFilmsScene() {
   TellTheCity();
 }
 
-// On the script thread, each tick of the director's camera (Tick).
-void KeepThePoliceAway() {
-  const natives::Entity player = game::Player();
-  if (g_wanted_cap < 0) {
-    g_wanted_cap = natives::Call(kGetMaxWantedLevel).Int();
-    natives::Call(kSetMaxWantedLevel, natives::Args().I(0));
-    if (player.valid()) natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(true));
-    log::Line("police: the character is wanted by nobody while the camera is on (the game's cap was %d)", g_wanted_cap);
-    heat::ClearAsync();
-  }
-  if (!player.valid()) return;
-  natives::Call(kSetMaxWantedLevel, natives::Args().I(0));
-  natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(true));
-  const int stars = natives::Call(kGetPlayerWantedLevel, natives::Args().E(player)).Int();
-  if (stars > 0) {
-    natives::Call(kClearPlayerWantedLevel, natives::Args().E(player));
-    log::Line("police: %d stars taken away", stars);
-    heat::ClearAsync();
-  }
-}
-
-// The game's own cap back (script thread): a cap of 0 found is put back as the game's usual 5.
-void LetThePoliceBack() {
-  if (g_wanted_cap < 0) return;
-  const natives::Entity player = game::Player();
-  if (player.valid()) natives::Call(kSetDisablePlayerWantedLevel, natives::Args().E(player).B(false));
-  natives::Call(kSetMaxWantedLevel, natives::Args().I(g_wanted_cap > 0 ? std::min(g_wanted_cap, 5) : 5));
-  g_wanted_cap = -1;
-}
-
 // The game plays the film now: it plays (or is made into a video) and the world runs at its own pace, so the game
 // walks and drives its people.
 bool GamePlays() {
@@ -9943,7 +9905,7 @@ void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   LookAtLoading();
   travel::Step();   // a trip to a place has its own lock: it goes on while the editor holds the film's
-  KeepThePoliceAway();
+  hunt::KeepAway();
   if (g_exporting.load(std::memory_order_acquire) || StillHolds()) {
     std::lock_guard<std::mutex> force(g_force_mutex);
     if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
@@ -13433,10 +13395,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
       }
     }
   }
-  if (left.wanted_cap >= 0) {
-    g_wanted_cap = left.wanted_cap;
-    LetThePoliceBack();
-  }
+  hunt::GiveBackLeft(left);
   std::string said = LeftGameText(left);
   std::replace(said.begin(), said.end(), '\n', ';');
   log::Line("left behind: given back: %s (%d of %zu cameras taken out)", said.c_str(), cameras, left.cameras.size());
@@ -14863,7 +14822,7 @@ LeftGame StillHeld() {
   left.wet = g_wetness_told > 0.0f;
   left.city = population::StillHidden();
   left.hidden = g_player_hidden;
-  left.wanted_cap = g_wanted_cap;
+  hunt::Left(&left);
   return left;
 }
 
@@ -14887,7 +14846,7 @@ void Shutdown() {
     g_player_hidden = false;
     LetBeHurt();
     g_hidden_ped = natives::Entity{};
-    LetThePoliceBack();
+    hunt::LetGoNow();
     if (g_clock_stopped) game::StopClock(false);
     g_clock_stopped = false;
     if (g_hour_before >= 0) game::SetClockHours(g_hour_before);
@@ -15167,8 +15126,7 @@ void GiveTheGameBack(bool for_a_recording) {
   KeepCompanyAway(false);
   g_player_hidden = false;
   g_hidden_ped = natives::Entity{};
-  // A recording is a scene acted out: a shot fired in it brings no police (the cap stays at 0).
-  if (!for_a_recording) LetThePoliceBack();
+  hunt::LetGo(for_a_recording);
   g_lens_told = LensTold();   // the camera went with the flight, and its lens with it
   // The game's clock runs again; the time of day and the weather stay as they were set. Not for a recording: the light
   // of a scene whose clock stands would move on while it is acted out.

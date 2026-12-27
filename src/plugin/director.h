@@ -79,8 +79,8 @@ void TakeDropped();
 
 // A flight has started: the camera starts where it is, not where the film was left.
 void FlightStarted();
-// The free camera is left: the film stops, the world runs at its own speed, the player is drawn. For a
-// recording the police stay away (nobody wants the character).
+// The free camera is left: the film stops, the world runs at its own speed, the player is drawn, and the
+// police and the enemies are as before the camera (plugin/hunt.h).
 void FlightEnded(bool for_a_recording = false);
 // Called once the flight has ended and no tick of the director's comes any more: whoever stood still for one is let go.
 void TicksEnded();

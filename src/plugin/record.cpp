@@ -22,6 +22,7 @@
 #include "plugin/arms.h"
 #include "plugin/bones.h"
 #include "plugin/game_clock.h"
+#include "plugin/hunt.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
 #include "plugin/pools.h"
@@ -635,37 +636,6 @@ int WhoIs(const natives::Entity& ped, uint64_t model) {
   return static_cast<int>(who);
 }
 
-// On the script thread, once a tick: the player's ped and the vehicle it is in.
-// Base guards can fight even with zero wanted stars. Kerosene player.cpp
-// uses both the ped and the player index on this build.
-game::Entity protected_player;
-void Ignore(const game::Entity& player, bool on) {
-  const auto index = natives::Call(0x26A8372BB81C7A4Full);
-  for (const auto id : {0x76DA47ADCB9CF589ull, 0x3CDC5451252F7504ull}) {
-    if (game::Exists(player)) natives::Call(id, natives::Args().E(player).B(on));
-    if (index.ok) natives::Call(id, natives::Args().I(index.Int()).B(on));
-  }
-}
-void Protect(const game::Entity& player) {
-  if (protected_player != player) {
-    if (protected_player.valid()) Ignore(protected_player, false);
-    protected_player = player;
-    log::Line("take: security protection %s", player.valid() ? "on" : "off");
-  }
-  if (!player.valid()) return;
-  Ignore(player, true);
-  if (natives::Call(0xF6740262543ACD06ull, natives::Args().E(player)).Int() > 0)
-    natives::Call(0x6D738559B1B46693ull, natives::Args().E(player));
-  std::vector<game::Entity> nearby;
-  if (!game::Nearby(player, false, &nearby)) return;
-  for (const auto& ped : nearby) {
-    if (ped == player || !game::Exists(ped) || game::IsPlayer(ped) ||
-        !natives::Call(0x9959D871B7A60E03ull, natives::Args().E(ped).E(player)).Bool()) continue;
-    natives::Call(0xC2735C01B8F8163Dull, natives::Args().E(ped).E(player));
-    natives::Call(0xE9500D321E10C3EDull, natives::Args().E(ped).B(false).B(false));
-  }
-}
-
 // The look of a vehicle is read as it is first noticed and again half a second later, the fuller of the two kept: a part
 // shows in its slot a moment after it was fitted. One that still says nothing is asked a few times more.
 constexpr double kLookAgain = 0.5;   // seconds
@@ -801,7 +771,7 @@ void Step(float) {
   body.seconds = now;
   float place[3] = {};
   const game::Entity player = game::Player();
-  Protect(player);
+  hunt::WhileRecording(player);
   const bool body_read = player.valid() && game::Where(player, place, &body.heading);
   float feet_below = actors::kMiddleOverFeet;
   if (body_read) {
@@ -1006,7 +976,7 @@ Played End() {
   body_capture::Captured movement = body_capture::End();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played.movement = std::move(movement);
-  script_tick::Post([] { if (!g_on.load()) Protect({}); });
+  script_tick::Post([] { if (!g_on.load()) hunt::RecordingEnded(); });
   script_tick::Post([] { if (!g_on.load()) SayWhoThePictureHad(Seconds()); });
   return std::exchange(g_played, Played{});
 }

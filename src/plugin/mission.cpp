@@ -8,6 +8,7 @@
 #include "core/load_fade.h"
 #include "plugin/game.h"
 #include "plugin/heat.h"
+#include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "core/health.h"
 #include "plugin/log.h"
@@ -104,6 +105,7 @@ void Step(float) {
     g_asked = 0;
     state.ended++;
     g_settle_until = now + kSettleMs;
+    hunt::Forget();   // the stars kept from before were the mission's
   }
   if (now < g_settle_until && player.valid() && !mission) {
     if (natives::Call(kGetPlayerWantedLevel, natives::Args().E(player)).Int() > 0) {

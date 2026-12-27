@@ -60,6 +60,7 @@
 #include "plugin/upscale_tap.h"
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
+#include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -4089,6 +4090,30 @@ std::string ArmsCommand(const Tokens& t) {
   return Reply().Bool("ok", true).Raw("parts", list).Done();
 }
 
+// police [state] | clear | ignore on|off: the stars kept while the director's camera is on (plugin/hunt.h), and whether nobody
+// goes after the character during a recording (Settings::ignore_while_recording).
+std::string PoliceCommand(const Tokens& t) {
+  if (t.size() == 3 && t[1] == "ignore" && (t[2] == "on" || t[2] == "off")) {
+    Settings next = keys::Get();
+    next.ignore_while_recording = t[2] == "on";
+    std::string error;
+    if (!keys::Set(next, &error)) return protocol::Error(error);
+  } else if (t.size() == 2 && t[1] == "clear") {
+    hunt::Forget();
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error("usage: police [state] | clear | ignore on|off");
+  }
+  const hunt::State s = hunt::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("held", s.held)
+      .Bool("ignored", s.ignored)
+      .U64("stars_kept", static_cast<uint64_t>(s.stars))
+      .U64("fighters_kept", static_cast<uint64_t>(s.fighters))
+      .Bool("ignore_while_recording", keys::Get().ignore_while_recording)
+      .Done();
+}
+
 // mission [state] | hold | run: the game's mission, held (ended and not started again) or let run.
 std::string MissionCommand(const Tokens& t) {
   const std::string usage = "usage: mission [state] | hold | run";
@@ -4705,6 +4730,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(t);
+  if (name == "police") return PoliceCommand(t);
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
   if (name == "anim") return AnimCommand(t);

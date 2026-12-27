@@ -32,7 +32,10 @@ std::mutex g_mutex;
 std::thread g_worker;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stop{false};
+std::atomic<bool> g_cancel{false};   // the scan under way only
 std::atomic<uint64_t> g_cleared_serial{0};
+
+bool Ends() { return g_stop.load(std::memory_order_acquire) || g_cancel.load(std::memory_order_acquire); }
 
 bool IsTier(uint32_t v) {
   for (uint32_t t : kTiers) {
@@ -118,14 +121,14 @@ void RunClear() {
   uintptr_t at = kScanFrom;
   uintptr_t end = 0;
   bool searchable = false;
-  while (!g_stop.load(std::memory_order_acquire) && at < kScanTo && found_count < kMaxRecords &&
+  while (!Ends() && at < kScanTo && found_count < kMaxRecords &&
          QueryRegion(at, &end, &searchable)) {
     for (uintptr_t p = searchable ? at : end;
-         !g_stop.load(std::memory_order_acquire) && p < end && p < kScanTo && found_count < kMaxRecords;
+         !Ends() && p < end && p < kScanTo && found_count < kMaxRecords;
          p += kChunk) {
       const size_t len = static_cast<size_t>(std::min<uintptr_t>(kChunk, end - p));
       const int h = ScanChunk(p, len, hits, kMaxHits);
-      for (int k = 0; k < h && found_count < kMaxRecords; ++k) {
+      for (int k = 0; k < h && found_count < kMaxRecords && !Ends(); ++k) {
         if (p + hits[k] < kTierOff) continue;
         const uintptr_t r = p + hits[k] - kTierOff;
         uint32_t tier = 0;
@@ -160,8 +163,10 @@ void ClearAsync() {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) return;
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_stop.load(std::memory_order_acquire) || g_running.load(std::memory_order_acquire)) return;
+  // One that was cancelled is at its end, some milliseconds away.
+  if (g_stop.load(std::memory_order_acquire) || (g_running.load(std::memory_order_acquire) && !g_cancel.load(std::memory_order_acquire))) return;
   if (g_worker.joinable()) g_worker.join();
+  g_cancel.store(false, std::memory_order_release);
   g_running.store(true, std::memory_order_release);
   const bool runs = RunWork([] {
     g_worker = std::thread([] {
@@ -171,6 +176,8 @@ void ClearAsync() {
   });
   if (!runs) g_running.store(false, std::memory_order_release);
 }
+
+void Cancel() { g_cancel.store(true, std::memory_order_release); }
 
 uint64_t ClearedSerial() { return g_cleared_serial.load(std::memory_order_acquire); }
 

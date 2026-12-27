@@ -42,6 +42,7 @@
 #include "plugin/game_window.h"
 #include "plugin/health.h"
 #include "plugin/heat.h"
+#include "plugin/hunt.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
@@ -289,6 +290,7 @@ DWORD WINAPI Worker(LPVOID) {
     falls::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
     mission::Init();
+    hunt::Init();     // after the recorder and the director
     std::string error;
     script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();

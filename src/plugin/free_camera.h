@@ -40,6 +40,7 @@ void OpenOnceRunning();
 // shows and their character are recorded (plugin/record.h); ending it goes back into the free camera
 // and puts the take on the timeline (plugin/director.h AddTake), as a camera of its own or, asked for
 // an actor (director::RecordTakeFor, the Actor page's Record a take), as a take on that actor's track.
+// The police and the enemies go after the person as the game has them (plugin/hunt.h).
 // `editor_shown` (Show director) keeps the whole editor on screen through the take, the game in its
 // picture; it listens to nothing until the take ends.
 bool StartRecording(bool editor_shown, std::string* error);

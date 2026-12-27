@@ -16,6 +16,9 @@ void ClearAsync();
 // Incremented each time a background clear actually cleared one or more active heat records.
 uint64_t ClearedSerial();
 
+// Ends a scan under way, before the character may be wanted again: it would clear the heat of the new chase.
+void Cancel();
+
 // Stops any active scan and joins the worker thread before plugin unload.
 void Shutdown();
 
