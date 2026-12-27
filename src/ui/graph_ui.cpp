@@ -220,7 +220,10 @@ void DirectorUi::FollowGraphTrack(const std::vector<GraphTrack>& tracks) {
 }
 
 void DirectorUi::PickedInGraph() {
-  if (graph_track_.kind == GraphKind::Camera) PickThese(&key_picks_, graph_track_.item, graph_picks_);
+  if (graph_track_.kind != GraphKind::Camera) return;
+  PickThese(&key_picks_, graph_track_.item, graph_picks_);
+  // Delete takes them after a click on the Camera page too; the graph asks first while it has the keyboard.
+  key_focus_ = !key_picks_.frames.empty();
 }
 
 std::string DirectorUi::GraphName(const GraphTrack& track) const {
