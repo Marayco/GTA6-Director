@@ -253,6 +253,25 @@ void OnceMoreWhenThePlaceHasCome() {
   CHECK(round.Again(false, 6));
 }
 
+// Told before what they stand on had come, the game sets them down on the ground under it: told again.
+void OutOfTheGroundWhenThePlaceHasCome() {
+  SceneAndPlace round;
+  round.Tick(true, 3);
+  const float deck = 4.22f, ground = 2.52f;
+  CHECK(!round.Sank(false, 3, ground, deck, false, 0));   // nothing to stand on there yet
+  CHECK(round.Sank(false, 3, ground, deck, true, 0));     // the deck is there, though the place is not whole
+  CHECK(round.Sank(false, 4, ground, deck, false, 0));    // the place has come, whatever a ray finds
+  CHECK(round.Sank(false, 4, 2.93f, deck, false, 0));     // pushed up a little as the deck came
+  CHECK(!round.Sank(false, 4, deck - 0.05f, deck, true, 0) && !round.Sank(false, 4, deck, deck, true, 0));   // it stands right
+  CHECK(!round.Sank(false, 4, deck + 0.45f, deck, true, 0));   // on a seat
+  CHECK(!round.Sank(true, 4, ground, deck, true, 0));     // not in the middle of a film that plays or a video
+  CHECK(round.Sank(false, 4, ground, deck, true, 2) && !round.Sank(false, 4, ground, deck, true, SceneAndPlace::kMostLifts));   // not for ever
+  // A place that was there from the first: a scene that goes down (off a ledge) is meant to.
+  round = SceneAndPlace();
+  round.Tick(false, 4);
+  CHECK(!round.Sank(false, 5, ground, deck, true, 0) && !round.MaySink(false, ground, deck, 0));
+}
+
 }  // namespace
 
 // Told as the film played, and the film stopped before the game played it: the world runs until it does, ten seconds of
@@ -269,6 +288,7 @@ void AnUnfinishedTellGetsTheWorldsTime() {
 
 int main() {
   AnUnfinishedTellGetsTheWorldsTime();
+  OutOfTheGroundWhenThePlaceHasCome();
   ASceneStartsInPlace();
   ASeatsSceneIsToldAtASeat();
   LyingDownTakesItsTime();

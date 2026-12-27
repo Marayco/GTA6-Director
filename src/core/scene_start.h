@@ -216,6 +216,19 @@ class SceneAndPlace {
   }
   // Given up: it is asked for again now.
   bool Again(bool runs, int came) const { return early_ && !runs && came != came_; }
+  // It plays, but its ped sank: a scene begun before what it stands on had come (the deck of a loader, a roof, a bridge)
+  // has the game set the ped down on the ground there is, and there it stays (2026-12-26: a man 1.7 m deep in the deck,
+  // in two of three openings from 9 km away). Told again as soon as there is something to stand on at its place
+  // (`ground`), and at the latest when the place has come. `told_again`: how often it was for this.
+  bool Sank(bool runs, int came, float ped_y, float place_y, bool ground, int told_again) const {
+    return early_ && !runs && told_again < kMostLifts && ped_y < place_y - kSunk && (ground || came != came_);
+  }
+  // Whether it is worth looking for the ground: it sank, and may be told again.
+  bool MaySink(bool runs, float ped_y, float place_y, int told_again) const {
+    return early_ && !runs && told_again < kMostLifts && ped_y < place_y - kSunk;
+  }
+  static constexpr float kSunk = 0.3f;     // metres: more than a scene's own way of standing (3 to 5 cm)
+  static constexpr int kMostLifts = 3;
 
  private:
   bool early_ = false;

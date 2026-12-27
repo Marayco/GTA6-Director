@@ -883,6 +883,7 @@ struct Lease {
   int scene_refused_frame = 0;      // the playhead then, and whether the film ran: it is asked again when that changes
   bool scene_refused_ran = false;   // (core/scene_start.h, SceneTriedAgain)
   SceneAndPlace scene_round;        // whether its place was still on its way as it was told (core/scene_start.h)
+  int scene_lifts = 0;              // how often it was told again as its ped had sunk (SceneAndPlace::Sank)
   bool scene_entered = false;       // the scene was told with its way in (and so its way in can be timed)
   bool scene_timed = false;         // ... and with a time to leave it (a clip's ease out), so the game leaves it by itself
   SceneLeave scene_end;             // ... which one (core/scene_ease.h)
@@ -7607,6 +7608,14 @@ float FlatApart(const float a[3], const float b[3]) {
   return std::sqrt(x * x + z * z);
 }
 
+// Whether there is something to stand on at a place itself, not only under it.
+bool GroundIsAt(const float place[3], const natives::Entity& ped) {
+  const float from[3] = {place[0], place[1] + 0.3f, place[2]};
+  const float to[3] = {place[0], place[1] - 0.3f, place[2]};
+  float hit[3] = {};
+  return game::Probe(from, to, hit, ped, game::kProbeStanding);
+}
+
 std::map<uint32_t, SceneWay> g_scene_ways;   // the way each scene was started by, once it played
 
 // Whether a mark is on a seat itself: the floor in front of it is lower.
@@ -7839,6 +7848,7 @@ void KeepScenes() {
     if (wanted != lease.scene_told) {
       lease.scene_start = SceneStart{};
       lease.scene_refused = 0;
+      lease.scene_lifts = 0;
     }
     // A clip that eases out: how long the game has until it leaves it, in the world's time (which runs `per_film` of a
     // second in each of the film's). Played on from a tell with none (told while the film stood), or with one that is no
@@ -7875,6 +7885,17 @@ void KeepScenes() {
       lease.scene_anchored = true;
     }
     lease.scene_told = wanted;
+    // It plays, but was told before what it stands on had come (core/scene_start.h).
+    if (stands && lease.scene_start.scene == wanted && lease.scene_start.settled && !lease.scene_start.failed &&
+        lease.scene_round.MaySink(runs, actor.position[1], lease.scene_anchor[1], lease.scene_lifts) &&
+        lease.scene_round.Sank(runs, g_places_came, actor.position[1], lease.scene_anchor[1], GroundIsAt(lease.scene_anchor, actor.ped),
+                               lease.scene_lifts)) {
+      log::Pass("scene: actor %d stands %.2f m under its place, begun before that had come: \"%s\" is told again", item_id,
+                lease.scene_anchor[1] - actor.position[1], scenes::NameOf(wanted).c_str());
+      ++lease.scene_lifts;
+      game::Put(actor.ped, lease.scene_anchor, lease.heading);
+      lease.scene_start = SceneStart{};
+    }
     // A scene at a seat is where it was told: with the mark moved or turned it is told again there,
     // once the mark stands (a drag moves it every frame).
     if (lease.scene_seated && lease.scene_start.settled && !lease.scene_start.failed && lease.scene_still >= 10 &&
