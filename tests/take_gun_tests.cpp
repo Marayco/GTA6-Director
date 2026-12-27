@@ -1,4 +1,8 @@
+#include <algorithm>
+#include <cstdlib>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -6,6 +10,7 @@
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/gunplay.h"
+#include "core/recording.h"
 #include "core/take_gun.h"
 #include "core/walk_plan.h"
 
@@ -134,8 +139,13 @@ void AGunIsReplacedInTheStretchAlone() {
   gun.held = {{0, kRifle}, {200, 0}, {300, kRifle}, {500, 0}};
   gun.aims = {{10, 20, 0, {1, 1, 1}}, {90, 150, 4, {}}, {200, 210, 4, {}}, {330, 400, 4, {}}, {600, 610, 4, {}}};
   gun.shots = {{99, 4, {}}, {100, 4, {}}, {339, 4, {}}, {340, 4, {}}, {605, 4, {}}};
-  Gunplay placed = gun;
-  PlaceGun(&placed, Taken(), 100, 240);
+  const auto with = [](const Gunplay& has, const Gunplay& taken) {
+    Item actor = AnActor();
+    actor.gun = has;
+    PlaceTake(&actor, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+    return actor.gun;
+  };
+  const Gunplay placed = with(gun, Taken());
   CHECK(InOrder(placed));
   CHECK(Holds(placed, 99) == kRifle && Holds(placed, 100) == 0 && Holds(placed, 160) == kPistol && Holds(placed, 339) == kPistol);
   CHECK(Holds(placed, 340) == kRifle && Holds(placed, 499) == kRifle && Holds(placed, 500) == 0);
@@ -147,16 +157,14 @@ void AGunIsReplacedInTheStretchAlone() {
   Gunplay long_aim;
   long_aim.held = {{0, kRifle}};
   long_aim.aims = {{50, 400, 4, {}}};
-  PlaceGun(&long_aim, {}, 100, 240);
+  long_aim = with(long_aim, {});
   CHECK(long_aim.aims.size() == 2 && long_aim.aims[0].until == 99 && long_aim.aims[1].from == 340 && long_aim.aims[1].until == 400);
   CHECK(Holds(long_aim, 99) == kRifle && Holds(long_aim, 100) == 0 && Holds(long_aim, 339) == 0 && Holds(long_aim, 340) == kRifle);
   // What was taken in the very last frame stays inside the stretch.
   Gunplay last;
   last.held = {{0, kPistol}};
   last.shots = {{240, 7, {}}};
-  Gunplay ends;
-  PlaceGun(&ends, last, 100, 240);
-  CHECK(ShotFrames(ends) == std::vector<int>{339});
+  CHECK(ShotFrames(with({}, last)) == std::vector<int>{339});
 }
 
 void AGunGoesWithItsTakes() {
@@ -215,6 +223,264 @@ void AGunGoesWithAllTheActorDoes() {
   CHECK(actor.walks[0].start == 0 && ShotFrames(actor.gun) == (std::vector<int>{150, 210}) && Holds(actor.gun, 60) == kPistol && Holds(actor.gun, 59) == 0);
 }
 
+constexpr char kGivenRifle[] = "Weapons/rifle/Wortham W-14/0x77080f3e";
+
+bool HeldIs(const Gunplay& gun, const std::vector<std::pair<int, uint32_t>>& held) {
+  if (gun.held.size() != held.size()) return false;
+  for (size_t i = 0; i < held.size(); ++i) {
+    if (gun.held[i].frame != held[i].first || gun.held[i].weapon != held[i].second) return false;
+  }
+  return true;
+}
+
+bool SameGun(const Gunplay& a, const Gunplay& b) {
+  if (a.held.size() != b.held.size() || a.aims.size() != b.aims.size() || ShotFrames(a) != ShotFrames(b)) return false;
+  for (size_t i = 0; i < a.held.size(); ++i) {
+    if (a.held[i].frame != b.held[i].frame || a.held[i].weapon != b.held[i].weapon) return false;
+  }
+  for (size_t i = 0; i < a.aims.size(); ++i) {
+    if (a.aims[i].from != b.aims[i].from || a.aims[i].until != b.aims[i].until || a.aims[i].target != b.aims[i].target) return false;
+  }
+  return true;
+}
+
+// The walks of an actor become `now`, settled, as a drag of the timeline does it.
+void SetWalks(Item* actor, std::vector<Walk> now) {
+  SettleWalks(&now, MarkOf(*actor), MarkHeading(*actor), kFps, MeasuredGaits());
+  CarryGun(&actor->gun, actor->walks, now, kFps, actor);
+  actor->walks = std::move(now);
+}
+void MoveWalk(Item* actor, size_t index, int start) {
+  std::vector<Walk> now = actor->walks;
+  now[index].start = start;
+  SetWalks(actor, std::move(now));
+}
+
+// A weapon held all along, aimed and fired once.
+Gunplay Holding(uint32_t weapon) {
+  Gunplay gun;
+  gun.held = {{0, weapon}};
+  gun.aims = {{10, 20, 0, {1, 1, 1}}};
+  gun.shots = {{15, 0, {1, 1, 1}}};
+  return gun;
+}
+
+void TheGivenWeaponCountsAgainWithoutTakes() {
+  for (const char* given : {"", kGivenRifle}) {
+    Item actor = AnActor();
+    actor.weapon = given;
+    PlaceTake(&actor, ATake("Take 1", 100, 4), Taken(), kFps, MeasuredGaits());
+    CHECK(!actor.gun.empty());
+    SetWalks(&actor, {});
+    CHECK(actor.gun.empty());
+    // Two of them, removed one after the other, once they were moved.
+    PlaceTake(&actor, ATake("Take 1", 100, 4), Taken(), kFps, MeasuredGaits());
+    PlaceTake(&actor, ATake("Take 2", 500, 2), Holding(kRifle), kFps, MeasuredGaits());
+    MoveWalk(&actor, 0, 180);
+    SetWalks(&actor, {actor.walks[1]});
+    CHECK(ShotFrames(actor.gun) == std::vector<int>{515} && Holds(actor.gun, 510) == kRifle);
+    SetWalks(&actor, {});
+    CHECK(actor.gun.empty());
+  }
+}
+
+void ADragPastAnotherTakeKeepsTheHandBetween() {
+  Item actor = AnActor();
+  actor.weapon = kGivenRifle;
+  PlaceTake(&actor, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  PlaceTake(&actor, ATake("Take 2", 500, 2), Holding(kPistol), kFps, MeasuredGaits());
+  const std::vector<std::pair<int, uint32_t>> apart = {{0, kRifle}, {100, kPistol}, {340, kRifle}, {500, kPistol}, {620, kRifle}};
+  CHECK(HeldIs(actor.gun, apart));
+  const Gunplay before = actor.gun;
+  for (int start = 499; start >= 340; --start) MoveWalk(&actor, 1, start);
+  CHECK(HeldIs(actor.gun, {{0, kRifle}, {100, kPistol}, {460, kRifle}}));
+  for (int start = 341; start <= 500; ++start) MoveWalk(&actor, 1, start);
+  CHECK(HeldIs(actor.gun, apart) && SameGun(actor.gun, before));
+  // The first one to the film's start and against the other, and back.
+  for (int start = 99; start >= 0; --start) MoveWalk(&actor, 0, start);
+  for (int start = 1; start <= 260; ++start) MoveWalk(&actor, 0, start);
+  for (int start = 259; start >= 100; --start) MoveWalk(&actor, 0, start);
+  CHECK(SameGun(actor.gun, before));
+}
+
+// Takes moved about at random, one at a time, pushing each other along: each keeps its own gun, the hand has the given weapon
+// between them, and back in their places all is as it was.
+void RandomMovesLoseNothing() {
+  std::mt19937 random(7);
+  const auto up_to = [&random](int most) { return static_cast<int>(random() % static_cast<unsigned>(most + 1)); };
+  int lost = 0, wrong = 0, mixed = 0;
+  for (int round = 0; round < 300; ++round) {
+    Item actor = AnActor();
+    const int gives = round % 3;   // nothing, the rifle, empty hands
+    if (gives == 1) actor.weapon = kGivenRifle;
+    if (gives == 2) actor.weapon = "none";
+    const int count = 1 + up_to(3);
+    int at = up_to(60);
+    for (int i = 0; i < count; ++i) {
+      const std::string name = "Take " + std::to_string(i + 1);
+      const Gunplay gun = i == 0 || up_to(3) > 0 ? (up_to(1) ? Taken() : Holding(up_to(1) ? kPistol : kRifle)) : Gunplay{};
+      const int index = PlaceTake(&actor, ATake(name.c_str(), at, 4), gun, kFps, MeasuredGaits());
+      at = actor.walks[static_cast<size_t>(index)].start + 240 + (up_to(2) ? up_to(200) : 0);
+    }
+    const std::vector<Walk> walks = actor.walks;
+    const Gunplay before = actor.gun;
+    std::vector<std::vector<uint32_t>> hands;
+    for (const Walk& walk : walks) {
+      hands.emplace_back();
+      for (int frame = 0; frame < 240; frame += 20) hands.back().push_back(Holds(before, walk.start + frame));
+    }
+    for (int step = 0; step < 60; ++step) {
+      const size_t index = static_cast<size_t>(up_to(count - 1));
+      MoveWalk(&actor, index, std::max(0, actor.walks[index].start + (up_to(3) ? up_to(80) - 40 : up_to(1200) - 600)));
+      mixed += InOrder(actor.gun) && actor.gun.shots.size() == before.shots.size() && actor.gun.aims.size() == before.aims.size() ? 0 : 1;
+      std::vector<bool> taken(4000, false);
+      for (const Walk& walk : actor.walks) {
+        const size_t which = static_cast<size_t>(std::atoi(walk.name.c_str() + 5) - 1);
+        for (int frame = 0; frame < 240; frame += 20) wrong += Holds(actor.gun, walk.start + frame) == hands[which][static_cast<size_t>(frame / 20)] ? 0 : 1;
+        for (int frame = walk.start; frame < walk.start + 240 && frame < 4000; ++frame) taken[static_cast<size_t>(frame)] = true;
+      }
+      for (int frame = 0; gives != 0 && frame < 4000; frame += 7) {
+        if (!taken[static_cast<size_t>(frame)] && Holds(actor.gun, frame) != (gives == 1 ? kRifle : 0)) ++wrong;
+      }
+    }
+    SetWalks(&actor, walks);
+    lost += SameGun(actor.gun, before) ? 0 : 1;
+  }
+  CHECK(mixed == 0);
+  CHECK(wrong == 0);
+  CHECK(lost == 0);
+}
+
+void AChosenWeaponIsHeldOutsideTheTakes() {
+  Item actor = AnActor();
+  PlaceTake(&actor, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  PlaceTake(&actor, ATake("Take 2", 500, 2), Holding(kPistol), kFps, MeasuredGaits());
+  CHECK(HeldIs(actor.gun, {{0, kPistol}}));
+  const Gunplay left = actor.gun;
+  GiveWeapon(&actor, kGivenRifle, kFps);
+  CHECK(actor.weapon == kGivenRifle);
+  CHECK(HeldIs(actor.gun, {{0, kRifle}, {100, kPistol}, {340, kRifle}, {500, kPistol}, {620, kRifle}}));
+  CHECK(ShotFrames(actor.gun) == (std::vector<int>{115, 515}) && actor.gun.aims.size() == 2);
+  GiveWeapon(&actor, "none", kFps);
+  CHECK(HeldIs(actor.gun, {{0, 0}, {100, kPistol}, {340, 0}, {500, kPistol}, {620, 0}}));
+  GiveWeapon(&actor, "", kFps);
+  CHECK(SameGun(actor.gun, left));
+  // With no take, and with no gun, the weapon alone says it; shots of no take are fired with it.
+  Item alone = AnActor();
+  GiveWeapon(&alone, kGivenRifle, kFps);
+  CHECK(alone.weapon == kGivenRifle && alone.gun.empty());
+  alone.gun.held = {{0, 0}, {50, kPistol}};
+  GiveWeapon(&alone, kGivenRifle, kFps);
+  CHECK(alone.gun.empty());
+  alone.gun = Holding(kPistol);
+  GiveWeapon(&alone, kGivenRifle, kFps);
+  CHECK(HeldIs(alone.gun, {{0, kRifle}}) && ShotFrames(alone.gun) == std::vector<int>{15});
+}
+
+void WhatAGunSaysOutsideTheTakesStays() {
+  // A change between two takes stays at its frame, and one at a take's end goes with it.
+  Item actor = AnActor();
+  actor.walks = {ATake("Take 1", 100, 4), ATake("Take 2", 700, 2)};
+  actor.gun.held = {{0, kPistol}, {340, kRifle}, {500, 0}, {700, kPistol}};
+  actor.gun.aims = {{600, 610, 0, {1, 1, 1}}};
+  actor.gun.shots = {{650, 0, {1, 1, 1}}};
+  MoveWalk(&actor, 0, 120);
+  CHECK(HeldIs(actor.gun, {{0, kPistol}, {360, kRifle}, {500, 0}, {700, kPistol}}));
+  MoveWalk(&actor, 1, 800);
+  CHECK(HeldIs(actor.gun, {{0, kPistol}, {360, kRifle}, {500, 0}, {800, kPistol}}));
+  CHECK(ShotFrames(actor.gun) == std::vector<int>{650} && actor.gun.aims.size() == 1 && actor.gun.aims[0].from == 600);
+  // Shots of no take keep the weapon they are fired with.
+  actor.gun.held = {{0, kPistol}, {360, kRifle}, {800, kPistol}};
+  SetWalks(&actor, {});
+  CHECK(HeldIs(actor.gun, {{0, kRifle}}) && ShotFrames(actor.gun) == std::vector<int>{650});
+  // An aim of no take goes on after a take put over its middle, or its first half.
+  Item aims = AnActor();
+  aims.gun.held = {{0, kRifle}};
+  aims.gun.aims = {{300, 400, 0, {1, 1, 1}}};
+  PlaceTake(&aims, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  MoveWalk(&aims, 0, 0);
+  CHECK(InOrder(aims.gun) && aims.gun.aims.size() == 2 && aims.gun.aims[1].from == 340 && aims.gun.aims[1].until == 400);
+  CHECK(Holds(aims.gun, 239) == kPistol && Holds(aims.gun, 240) == kRifle);
+}
+
+void ADrawnWalkPushesTheGunAlong() {
+  Item actor = AnActor();
+  PlaceTake(&actor, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  Walk way;
+  way.start = 50;
+  way.points = {{0, 0, 6}};
+  std::vector<Walk> now = actor.walks;
+  CHECK(PlaceWalk(&now, way, MarkOf(actor), MarkHeading(actor), kFps, MeasuredGaits()) == 0);
+  const int start = now[1].start;
+  CHECK(start > 100);
+  CarryGun(&actor.gun, actor.walks, now, kFps, &actor);
+  CHECK(ShotFrames(actor.gun) == std::vector<int>{start + 15} && actor.gun.aims.size() == 1 && actor.gun.aims[0].from == start + 10);
+  CHECK(HeldIs(actor.gun, {{0, 0}, {start, kPistol}}));
+}
+
+// Without the actor the gun tells what is held outside the takes.
+void TheGunAloneTellsWhatIsHeldBetween() {
+  Item actor = AnActor();
+  actor.weapon = kGivenRifle;
+  PlaceTake(&actor, ATake("Take 1", 100, 4), Holding(kPistol), kFps, MeasuredGaits());
+  PlaceTake(&actor, ATake("Take 2", 500, 2), Holding(kPistol), kFps, MeasuredGaits());
+  const Gunplay before = actor.gun;
+  std::vector<Walk> touching = actor.walks;
+  touching[1].start = 340;
+  CarryGun(&actor.gun, actor.walks, touching, kFps);
+  CHECK(HeldIs(actor.gun, {{0, kRifle}, {100, kPistol}, {460, kRifle}}));
+  CarryGun(&actor.gun, touching, actor.walks, kFps);
+  CHECK(SameGun(actor.gun, before));
+}
+
+// A recording that stops while the person aims and fires: its last tick is one frame after the last of its block.
+void TheLastMomentGoesWithItsTake() {
+  const auto recorded = [] {
+    Recording recording;
+    recording.seconds = 4;
+    for (int i = 0; i <= 120; ++i) {
+      BodySample body;
+      body.seconds = i / 30.0;
+      body.place = {static_cast<float>(body.seconds), 0, 0};
+      recording.body.push_back(body);
+      GunSample sample;
+      sample.seconds = body.seconds;
+      sample.weapon = kPistol;
+      sample.aiming = i >= 90;
+      sample.shooting = i == 100 || i == 120;
+      sample.has_at = true;
+      sample.at[0] = 9;
+      recording.gun.push_back(sample);
+    }
+    Document doc(GameFilm());
+    doc.EditFilm("fps")->fps = kFps;
+    const int item = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits()).item;
+    for (const Item& one : doc.shot().items) {
+      if (one.id == item) return one;
+    }
+    return Item{};
+  };
+  const Item was = recorded();
+  CHECK(was.walks.size() == 1 && was.gun.aims.size() == 1 && was.gun.aims[0].from == 180 && was.gun.aims[0].until == 240);
+  CHECK(ShotFrames(was.gun) == (std::vector<int>{200, 240}));
+  Item moved = was;
+  for (int start = 1; start <= 100; ++start) MoveWalk(&moved, 0, start);
+  CHECK(moved.gun.aims.size() == 1 && moved.gun.aims[0].from == 280 && moved.gun.aims[0].until == 340);
+  CHECK(ShotFrames(moved.gun) == (std::vector<int>{300, 340}));
+  MoveWalk(&moved, 0, 0);
+  CHECK(SameGun(moved.gun, was.gun));
+  Item removed = was;
+  SetWalks(&removed, {});
+  CHECK(removed.gun.empty());
+  // Another walk that begins there has that frame.
+  Item followed = was;
+  PlaceTake(&followed, ATake("Take 1", 240, 2), Holding(kRifle), kFps, MeasuredGaits());
+  CHECK(Holds(followed.gun, 239) == kPistol && Holds(followed.gun, 240) == kRifle && InOrder(followed.gun));
+  CHECK(ShotFrames(followed.gun) == (std::vector<int>{200, 239, 255}));
+  MoveWalk(&followed, 1, 400);
+  CHECK(ShotFrames(followed.gun) == (std::vector<int>{200, 239, 415}) && followed.gun.aims.size() == 2 && followed.gun.aims[0].until == 239);
+}
+
 }  // namespace
 
 int main() {
@@ -223,5 +489,13 @@ int main() {
   AGunIsReplacedInTheStretchAlone();
   AGunGoesWithItsTakes();
   AGunGoesWithAllTheActorDoes();
+  TheGivenWeaponCountsAgainWithoutTakes();
+  ADragPastAnotherTakeKeepsTheHandBetween();
+  RandomMovesLoseNothing();
+  TheLastMomentGoesWithItsTake();
+  AChosenWeaponIsHeldOutsideTheTakes();
+  WhatAGunSaysOutsideTheTakesStays();
+  ADrawnWalkPushesTheGunAlong();
+  TheGunAloneTellsWhatIsHeldBetween();
   return test::Finish("take_gun_tests");
 }

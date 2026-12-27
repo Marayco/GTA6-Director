@@ -16867,7 +16867,7 @@ bool ClearWalks(int item, std::string* error) {
     return false;
   }
   if (Item* edit = g_doc->EditItem(item, "Remove walk")) {
-    CarryGun(&edit->gun, edit->walks, {}, std::max(1, g_doc->film().fps));
+    CarryGun(&edit->gun, edit->walks, {}, std::max(1, g_doc->film().fps), edit);
     edit->walks.clear();
   }
   KeepCast();

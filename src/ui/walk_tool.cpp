@@ -71,7 +71,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   // The walks and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-walks";
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
-    CarryGun(&edit->gun, edit->walks, walks, fps);   // what was aimed at and fired in a take goes with it
+    CarryGun(&edit->gun, edit->walks, walks, fps, edit);   // what was aimed at and fired in a take goes with it
     edit->walks = std::move(walks);
   }
   // The shot grows with the walks.
