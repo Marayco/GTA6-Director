@@ -1186,6 +1186,88 @@ void TheBakeIsTheSameEveryTime() {
   }
 }
 
+// Any one number of a recording is enough for the tracks to be baked again, wherever in it the change is, and two numbers that
+// change the same way do not cancel out. An edit that changes nothing of it bakes nothing.
+void TheBakerySeesEveryNumberOfARecording() {
+  Film film;
+  film.fps = 60;
+  Shot shot;
+  shot.id = 1;
+  shot.length = 2000;
+  Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+  Drive drive;
+  for (int i = 0; i < 31; ++i) {
+    BodyKey key;
+    key.seconds = 0.1f * i;
+    key.place = {0.1f * i, 1, 5.0f + i};
+    key.heading = 0.01f * i;
+    key.pitch = 0.02f;
+    key.roll = 0.03f;
+    drive.take.push_back(key);
+    WheelSample wheels;
+    wheels.time = 0.1f * i;
+    for (float& omega : wheels.omega) omega = 3.0f + i;
+    wheels.valid = true;
+    drive.wheels.push_back(wheels);
+  }
+  car.drives = {drive};
+  Item walker;
+  walker.id = 3;
+  walker.kind = ItemKind::Actor;
+  walker.marked = true;
+  walker.position[0] = 60;
+  Walk walk;
+  walk.take = drive.take;
+  walker.walks = {walk};
+  shot.items = {car, walker};
+  film.shots = {shot};
+  Document doc(film);
+  DriveBakery bakery;
+  const DriveWorld world;
+  bakery.Get(doc, world);
+  uint64_t bakes = bakery.bakes();
+  CHECK(bakes == 1);
+  const auto changed = [&](int item, const auto& change) {
+    change(doc.EditItem(item, "Change"));
+    bakery.Get(doc, world);
+    CHECK(bakery.bakes() == bakes + 1);
+    bakes = bakery.bakes();
+  };
+  for (const size_t at : {size_t{0}, size_t{14}, size_t{15}, size_t{30}}) {
+    changed(2, [&](Item* item) { item->drives[0].take[at].seconds += 0.01f; });
+    for (size_t i = 0; i < 3; ++i) changed(2, [&](Item* item) { item->drives[0].take[at].place[i] = -item->drives[0].take[at].place[i] + 0.5f; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].heading += 0.1f; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].pitch = -item->drives[0].take[at].pitch; });
+    changed(2, [&](Item* item) { item->drives[0].take[at].roll = -item->drives[0].take[at].roll; });
+    changed(2, [&](Item* item) { item->drives[0].wheels[at].time += 0.001f; });
+    changed(2, [&](Item* item) { item->drives[0].wheels[at].omega[3] = -item->drives[0].wheels[at].omega[3]; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].seconds += 0.01f; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].place[2] -= 1; });
+    changed(3, [&](Item* item) { item->walks[0].take[at].heading += 0.1f; });
+  }
+  // Only signs, of any two numbers of two keys next to each other.
+  for (int first = 0; first < 12; ++first) {
+    for (int second = first + 1; second < 12; ++second) {
+      changed(2, [&](Item* item) {
+        for (const int one : {first, second}) {
+          BodyKey& key = item->drives[0].take[static_cast<size_t>(20 + one / 6)];
+          float* numbers[6] = {&key.place[0], &key.place[1], &key.place[2], &key.heading, &key.pitch, &key.roll};
+          *numbers[one % 6] = -*numbers[one % 6];
+        }
+      });
+      CHECK(doc.Undo());
+      bakery.Get(doc, world);
+      bakes = bakery.bakes();
+    }
+  }
+  changed(2, [](Item* item) { item->drives[0].take.pop_back(); });
+  changed(3, [](Item* item) { item->walks[0].take.pop_back(); });
+  doc.EditItem(2, "Rename")->name = "Other";
+  doc.EditItem(3, "Rename")->name = "Someone";
+  bakery.Get(doc, world);
+  CHECK(bakery.bakes() == bakes);
+}
+
 // The kept blocks are always those DriveBlocks gives, worked out once while nothing changes and anew after a change of
 // anything they are made of, also of one made through the pointer of an edit after they were asked for in it.
 void TheKeptBlocksAreMadeAnewAfterAnyChange() {
@@ -1620,6 +1702,7 @@ int main() {
   AClashAtOnceStaysOnItsMark();
   AnActorInTheWayIsOnlyToldOf();
   TheBakeIsTheSameEveryTime();
+  TheBakerySeesEveryNumberOfARecording();
   TheKeptBlocksAreMadeAnewAfterAnyChange();
   TheBakeryKeepsWhatDidNotChange();
   NoSceneEverHasTwoVehiclesInOnePlace();
