@@ -17,6 +17,7 @@
 // its wheel, and its people go with it, so nobody is left standing in the road.
 
 #include <cstdint>
+#include <string>
 
 namespace gta6d::population {
 
@@ -44,6 +45,9 @@ State Get();
 void Step(double now_seconds);
 // The next Step sweeps, however long ago the last was. Any thread.
 void SweepSoon();
+// Under a recording's timer, `elapsed` seconds in: the street was empty as it began, for it was held back until then, and
+// fills again; else empty. Any thread.
+std::string Note(double elapsed);
 // When the director's camera goes off the game makes its people and traffic again: nothing to call, the
 // natives hold only for the frame they are called in.
 }  // namespace gta6d::population

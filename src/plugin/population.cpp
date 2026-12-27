@@ -5,6 +5,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -275,6 +276,14 @@ State Get() {
 
 std::atomic<bool> g_sweep_soon{false};
 void SweepSoon() { g_sweep_soon.store(true); }
+
+std::string Note(double elapsed) {
+  constexpr double kFillsAgain = 8;   // seconds it is said for
+  const uint64_t stepped = g_stepped.load();
+  if (!g_held.load() || stepped == 0 || elapsed > kFillsAgain) return {};
+  const double since = static_cast<double>(GetTickCount64() - stepped) / 1000;
+  return since < kFillsAgain + 4 ? "The game's people and traffic are coming back" : std::string();
+}
 
 void Step(double now_seconds) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.

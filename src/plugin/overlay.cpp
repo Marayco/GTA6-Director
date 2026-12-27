@@ -59,6 +59,7 @@
 #include "plugin/marks_pass.h"
 #include "plugin/overlay_pass.h"
 #include "plugin/native_cursor.h"
+#include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/script_tick.h"
 #include "plugin/studio_lights.h"
@@ -2817,6 +2818,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (taking) {
     args.recording_seconds = record::Get().elapsed;
     args.recording_note = body_capture::Note();
+    if (args.recording_note.empty()) args.recording_note = population::Note(args.recording_seconds);
     args.recording_stop = StopKey();
   }
   args.picture_aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 16.0f / 9.0f;
