@@ -113,6 +113,7 @@
 #include "core/render_samples.h"
 #include "core/ride.h"
 #include "core/take.h"
+#include "core/take_gun.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
@@ -15111,10 +15112,12 @@ void StepOutOfTheActor() {
 
 namespace {
 
-// A take on an actor's track from `start`, one undo step. An actor with no mark gets the take's first
-// place as its mark.
+// A take on an actor's track from `start`, one undo step, with what the person did with a weapon in it (`gun`, seconds from
+// the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf). An actor with no mark gets
+// the take's first place as its mark.
 bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps,
-                        const std::vector<WalkClimb>& climbs, const BodyUse& body, std::string* name, std::string* error) {
+                        const std::vector<WalkClimb>& climbs, const BodyUse& body, const std::vector<GunSample>& gun,
+                        const std::vector<int>& people, std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -15143,17 +15146,16 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, c
     actor = ActorItem(item);
   }
   const int fps = std::max(1, g_doc->film().fps);
-  std::vector<Walk> walks = actor->walks;
   const WalkRestart restart = RestartNow(*actor);
-  PlaceWalk(&walks, std::move(take), MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
-  g_doc->EditItem(item, kLabel, kGesture)->walks = std::move(walks);
+  const Gunplay fired = GunplayOf(gun, fps, people);
+  PlaceTake(g_doc->EditItem(item, kLabel, kGesture), std::move(take), fired, fps, MeasuredGaits(), &restart);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
   if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
   g_doc->EndGesture();
-  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s", item, std::max(0, start), keys.size(),
-            static_cast<double>(keys.back().seconds));
+  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots", item, std::max(0, start), keys.size(),
+            static_cast<double>(keys.back().seconds), fired.aims.size(), fired.shots.size());
   return true;
 }
 
@@ -15405,6 +15407,20 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     out.push_back(sample);
   }
   return out;
+}
+
+// The film's actors that a gun was aimed at, each at its number (core/gunplay.h GunplayOf); `own`, whose take it is, is none.
+std::vector<int> FilmPeopleAimedAt(const std::vector<record::GunTick>& ticks, int own, Numbered* numbers) {
+  std::vector<int> items;
+  for (const auto& [item, lease] : g_leases) {
+    actors::Actor actor;
+    if (item == own || !ActorItem(item) || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (std::none_of(ticks.begin(), ticks.end(), [&](const record::GunTick& tick) { return tick.target.valid() && tick.target == actor.ped; })) continue;
+    const size_t number = static_cast<size_t>(numbers->Of(actor.ped));
+    if (items.size() <= number) items.resize(number + 1, 0);
+    items[number] = item;
+  }
+  return items;
 }
 
 // The film's vehicle a game vehicle already is, when the person or the other lead drove one of the film's; else 0.
@@ -15934,7 +15950,10 @@ int AddTake(const record::Played& recorded, std::string* error) {
       body.track = who.front().track;
       body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
     }
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, &question.name, error)) {
+    const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
+    const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers);
+    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, gun, people,
+                            &question.name, error)) {
       return 0;
     }
     question.asking = true;
@@ -16847,7 +16866,10 @@ bool ClearWalks(int item, std::string* error) {
     *error = "the film has no actor " + std::to_string(item);
     return false;
   }
-  if (Item* edit = g_doc->EditItem(item, "Remove walk")) edit->walks.clear();
+  if (Item* edit = g_doc->EditItem(item, "Remove walk")) {
+    CarryGun(&edit->gun, edit->walks, {}, std::max(1, g_doc->film().fps));
+    edit->walks.clear();
+  }
   KeepCast();
   return true;
 }
