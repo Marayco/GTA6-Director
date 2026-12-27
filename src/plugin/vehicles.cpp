@@ -477,7 +477,8 @@ void TakeAlong(Kept* kept, float passed) {
     tick.stands = kept->was_moving && speed.ok && DriveLeftStanding(before, kept->given, going.afloat);
   }
   tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
-  const DriveHeld held = DriveHoldOf(tick);
+  DriveHeld held = DriveHoldOf(tick);
+  if (held.what == DriveHold::HoldAsIs && tumbles) held.what = DriveHold::Put;
   kept->arriving = held.arriving;
   kept->drive.left = held.what == DriveHold::Nudge || (held.what == DriveHold::Start && kept->was_moving);
   const auto seen_there = [&](const float place[3], float heading) {
@@ -538,7 +539,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   if (held.what == DriveHold::Start || held.what == DriveHold::Nudge) {
     // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
-    const bool nudged = held.what == DriveHold::Nudge;
+    const bool nudged = held.what == DriveHold::Nudge && !tumbles;
     const float place[3] = {going.place[0], nudged ? at[1] : going.place[1], going.place[2]};
     const float faces[3] = {nudged ? turn[0] : going.turn[0], nudged ? turn[1] : going.turn[1], going.turn[2]};
     game::SetTurn(entity, faces);
