@@ -39,4 +39,7 @@ int ShiftWithGun(Item* actor, int delta, int fps);
 // and are cut already.
 void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int fps);
 
+// Takes a gun to another frame rate; the walks were `was`, and are `now` at the new one.
+void GunToFrameRate(Gunplay* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int from_fps, int to_fps);
+
 }  // namespace gta6d

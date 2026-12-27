@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <random>
 #include <string>
@@ -671,6 +672,41 @@ void ATrimmedTakeKeepsItsGun() {
   CHECK(cut.gun.aims.size() == 1 && cut.gun.aims[0].until == 180 && ShotFrames(cut.gun) == (std::vector<int>{140, 180}));
 }
 
+// An actor taken into a film of another frame rate: each take still has its own gun, from its first frame to its last.
+void AGunKeepsToItsTakesAtAnotherFrameRate() {
+  std::mt19937 random(5);
+  int wrong = 0;
+  for (int i = 0; i < 1200; ++i) {
+    const int rates[] = {24, 25, 30, 60};
+    const int from = rates[random() % 4], to = rates[random() % 4];
+    const float seconds = static_cast<float>(60 + random() % 400) / 60.0f;
+    Item actor = AnActor();
+    actor.weapon = kGivenRifle;
+    const int index = PlaceTake(&actor, ATake("Take 1", static_cast<int>(random() % 300), seconds), Holding(kPistol), from, MeasuredGaits());
+    const int second = PlaceTake(&actor, ATake("Take 2", actor.walks[static_cast<size_t>(index)].start + 700, seconds), Holding(kPistol), from, MeasuredGaits());
+    ToFrameRate(&actor, from, to);
+    const auto end = [&](int walk) {
+      return actor.walks[static_cast<size_t>(walk)].start + static_cast<int>(std::ceil(static_cast<double>(seconds) * to - 1e-9));
+    };
+    const int a = actor.walks[static_cast<size_t>(index)].start, b = actor.walks[static_cast<size_t>(second)].start;
+    std::vector<std::pair<int, uint32_t>> held = {{0, kRifle}, {a, kPistol}, {end(index), kRifle}, {b, kPistol}, {end(second), kRifle}};
+    if (a == 0) held.erase(held.begin());
+    wrong += HeldIs(actor.gun, held) ? 0 : 1;
+    GiveWeapon(&actor, "", to);
+    wrong += HeldIs(actor.gun, {{0, kPistol}}) ? 0 : 1;
+  }
+  CHECK(wrong == 0);
+  // The last moment is still the frame after its block.
+  Item recorded = RecordedToTheLast();
+  recorded.walks[0].start = 0;
+  MoveWalk(&recorded, 0, 1);
+  ToFrameRate(&recorded, 60, 24);
+  const int end = recorded.walks[0].start + 96;
+  CHECK(recorded.gun.aims.size() == 1 && recorded.gun.aims[0].until == end && ShotFrames(recorded.gun).back() == end);
+  SetWalks(&recorded, {});
+  CHECK(recorded.gun.aims.empty() && recorded.gun.shots.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -692,5 +728,6 @@ int main() {
   AWalkRemovedBeforeATakeLeavesNothing();
   ATakeWithoutAGunFollowsTheGivenWeaponAgain();
   ATrimmedTakeKeepsItsGun();
+  AGunKeepsToItsTakesAtAnotherFrameRate();
   return test::Finish("take_gun_tests");
 }

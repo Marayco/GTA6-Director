@@ -421,4 +421,27 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
   if (static_cast<size_t>(takes) < parts.takes.size() && OnlyGiven(gun, parts.given)) gun.held.clear();
 }
 
+void GunToFrameRate(Gunplay* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int from_fps, int to_fps) {
+  // A take's block is as long as its seconds take at each rate: its frames stay within it, and what is at its end stays there.
+  const auto to = [&](int frame) {
+    int out = static_cast<int>(std::lround(static_cast<double>(frame) * to_fps / from_fps));
+    for (size_t i = 0; i < was.size(); ++i) {
+      if (!IsTake(was[i]) || frame < was[i].start) continue;
+      const Stretch old = StretchOf(was, i, from_fps), at = StretchOf(now, i, to_fps);
+      if (frame < old.end) return std::clamp(out, at.from, std::max(at.from, at.end - 1));
+      out = frame == old.end ? at.end : std::max(out, at.end);
+    }
+    return out;
+  };
+  std::vector<GunHeld> held;
+  for (const GunHeld& one : gun->held) Hold(&held, to(one.frame), one.weapon);
+  gun->held = std::move(held);
+  for (GunAim& aim : gun->aims) {
+    const int end = to(aim.until + 1);   // where the next stretch of a long aim begins
+    aim.from = to(aim.from);
+    aim.until = std::max(aim.from, end - 1);
+  }
+  for (GunShot& shot : gun->shots) shot.frame = to(shot.frame);
+}
+
 }  // namespace gta6d

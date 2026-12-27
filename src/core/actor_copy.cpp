@@ -8,6 +8,7 @@
 #include "core/act_clips.h"
 #include "core/performance.h"
 #include "core/pose_track.h"
+#include "core/take_gun.h"
 #include "core/vehicle_kinds.h"
 
 namespace gta6d {
@@ -94,6 +95,7 @@ void ToFrameRate(Item* actor, int from_fps, int to_fps) {
     clip.start = now(clip.start);
     clip.length = std::max(1, end - clip.start);
   }
+  const std::vector<Walk> walks = actor->walks;
   for (Walk& walk : actor->walks) {
     walk.start = now(walk.start);
     for (GaitKey& key : walk.gait_keys) key.at = std::max(1, now(key.at));
@@ -111,14 +113,7 @@ void ToFrameRate(Item* actor, int from_fps, int to_fps) {
     }
     one_a_frame(&track.keys);
   }
-  for (GunHeld& held : actor->gun.held) held.frame = now(held.frame);
-  one_a_frame(&actor->gun.held);
-  for (GunAim& aim : actor->gun.aims) {
-    const int end = now(aim.until + 1);   // where the next stretch of a long aim begins
-    aim.from = now(aim.from);
-    aim.until = std::max(aim.from, end - 1);
-  }
-  for (GunShot& shot : actor->gun.shots) shot.frame = now(shot.frame);
+  GunToFrameRate(&actor->gun, walks, actor->walks, from_fps, to_fps);
   actor->dies_at = now(actor->dies_at);
 }
 
