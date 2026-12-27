@@ -639,6 +639,9 @@ class LabHost : public ui::Host {
     error->clear();
     return ++diagnostic_asks_ == 2;
   }
+  // "no-launcher": as the edition for a mod loader, which has no scripts to make that zip.
+  std::string log_folder_;
+  std::string LogFolder() const override { return log_folder_; }
   bool CanShowFocus() const override { return grades_itself_; }
   bool FocusShown() const override { return focus_shown_; }
   void ShowFocus(bool shown) override { focus_shown_ = shown; }
@@ -4075,6 +4078,7 @@ int wmain(int argc, wchar_t** argv) {
       document.MarkSaved();
     }
   }
+  if (options.state == "no-launcher") host.log_folder_ = "C:\\plugins\\gta6director";
   ui::DirectorUi editor(&document, &host);
 
   float scale = 0;

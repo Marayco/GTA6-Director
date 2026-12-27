@@ -1402,6 +1402,8 @@ def test_the_diagnostic() -> None:
         check("a diagnostic is saved beside the films",
               os.path.dirname(at) == os.path.join(home, "Diagnostics") and os.path.isdir(os.path.dirname(at)) and at.endswith(".zip"))
         check("and the editor says where", "The diagnostic is saved" in saved.get("said", "") and "Diagnostics" in saved.get("said", ""))
+        without = lab("wait; run save-diagnostic; wait; wait; wait; wait", state="no-launcher", home=home)
+        check("where the launcher's scripts are not there it is not offered", without != {} and not without.get("diagnostic"))
 
 
 def test_the_focus_view() -> None:

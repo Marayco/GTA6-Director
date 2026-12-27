@@ -133,7 +133,7 @@ function Get-Gta6DiagnosticFolder([string]$program) {
   return Join-Path $(if ($homes) { $homes[0] } else { $program }) 'Diagnostics'
 }
 
-# Where the editor writes its film for this: a folder of its own among the temporary files (src/core/report_leftovers.h).
+# Where the editor writes its film for this: a folder of its own among the temporary files (src/core/diagnostic_files.h).
 function Test-Gta6GivenFilm([IO.FileInfo]$file) {
   $file.Directory.Name -like 'gta6-report-film-*' -and $file.Directory.Parent.FullName.TrimEnd('\') -eq (New-Object IO.DirectoryInfo ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
 }

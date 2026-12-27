@@ -122,7 +122,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - Looks, stills and videos come out grey: HDR is on. Turn it off in the settings of the program that runs the game and start the game again.
 - The whole picture is white or black after you load in: this can happen when the PC runs short of memory while the game starts. Close other programs and restart the game.
 
-For anything else, use **Help > Save diagnostic** right after it happens. It saves one zip with the logs, your settings, facts about your PC and the film you have open, and **Help > Open diagnostic folder** shows it. If the game has crashed or hangs, press **D** in the launcher instead. Add it when you [open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says what is in it.
+For anything else, use **Help > Save diagnostic** right after it happens. It saves one zip with the logs, your settings, facts about your PC and the film you have open, and **Help > Open diagnostic folder** shows it. If the game has crashed or hangs, press **D** in the launcher instead. The plugin zip for a mod loader has no launcher and can't make that zip: add the end of `gta6director.log` from **Help > Open log folder**. [Open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) and add it there. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says what is in the zip.
 
 ## Before you run it
 
@@ -132,7 +132,7 @@ Use it in story mode only. It has no online features, and nothing in the code st
 
 While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before do not come back. The game may autosave during that, so use a spare save.
 
-It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
+It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher, in `plugins\gta6director` with a mod loader and in `build\live` when you built it yourself. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
 
 ## Controls
 

@@ -22,6 +22,11 @@ bool WriteText(const std::string& path, const std::string& text, std::string* er
 bool RenameFile(const std::string& from, const std::string& to, std::string* error);
 bool FileExists(const std::string& path);
 bool FolderExists(const std::string& path);
+// Whether the folder is there now: made when it was not. Not the folders it is in.
+bool MakeFolder(const std::string& path);
+// Whether a file can be made in it, by making one: a folder Windows keeps the game out of is there all the same. The folder
+// is made when it is not there. Asked again before the answer is no, for that sends everything elsewhere until the game closes.
+bool CanWriteIn(const std::string& folder);
 // When it was last written, in seconds since 1970 (UTC); 0 when it is not there.
 int64_t FileWritten(const std::string& path);
 // Seconds since 1970 from the 100 ns steps since 1601 that Windows counts in.

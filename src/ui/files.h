@@ -32,7 +32,7 @@ std::string QueueFolder();
 std::string VideosFolder();
 std::string PickVideoFolder();
 // Where diagnostics go: `chosen`, or Documents\GTA6 Director\Diagnostics when that is empty. Made when it is not there;
-// empty when it cannot be.
+// empty when it cannot be, or takes no files.
 std::string DiagnosticsFolder(const std::string& chosen);
 std::string PickDiagnosticsFolder();
 // A .cube file the person chooses, or empty: in the same window, on a thread of its own as well.

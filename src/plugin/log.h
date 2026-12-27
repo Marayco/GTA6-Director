@@ -7,6 +7,8 @@
 namespace gta6d::log {
 
 void Open(const std::wstring& path);
+// The folder of that file; empty before it was opened.
+std::wstring Folder();
 void Line(const char* format, ...);
 // The person's passes: pass.log beside the log, one line for each thing done in the editor and for how the film's
 // people

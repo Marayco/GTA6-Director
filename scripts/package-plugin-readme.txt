@@ -26,7 +26,8 @@ there, and the folder plugins\gta6director.
 
 WHERE THINGS ARE
 - Films, stills, videos and settings: Documents\GTA6 Director
-- The logs: plugins\gta6director\gta6director.log and pass.log beside it
+- The logs: plugins\gta6director\gta6director.log and pass.log beside it. Help > Open log
+  folder in Director shows them.
 
 IF F2 DOES NOTHING
 - Look at the end of gta6director.log. Another script mod, such as the original ViceHook.dll,
@@ -37,8 +38,8 @@ IF F2 DOES NOTHING
 
 SOURCE, HELP AND BUGS
 https://github.com/Marayco/GTA6-Director
-Please add the end of the log to a bug report. It has your Windows user name in it, so look
-through it first.
+Please add the end of gta6director.log to a bug report. It has your Windows user name in it,
+so look through it first. This edition has no launcher and cannot make the diagnostic zip.
 
 Not affiliated with VISE, Take-Two Interactive or Rockstar Games. Licences are in
 plugins\gta6director\licences.

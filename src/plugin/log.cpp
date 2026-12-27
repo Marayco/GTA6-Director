@@ -16,6 +16,7 @@ namespace {
 std::mutex g_mutex;
 HANDLE g_file = INVALID_HANDLE_VALUE;
 HANDLE g_pass = INVALID_HANDLE_VALUE;   // pass.log, under g_mutex
+std::wstring g_folder;                  // the logs', under g_mutex
 
 // The game threads never wait for the disk. Swap buffers under a short
 // lock, count dropped samples and bound each session to 64 MiB.
@@ -105,7 +106,8 @@ void Open(const std::wstring& path) {
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   const size_t slash = path.find_last_of(L"\\/");
-  const std::wstring pass = (slash == std::wstring::npos ? std::wstring(L".") : path.substr(0, slash)) + L"\\pass.log";
+  g_folder = slash == std::wstring::npos ? std::wstring(L".") : path.substr(0, slash);
+  const std::wstring pass = g_folder + L"\\pass.log";
   PutAsideWhenLong(pass);
   g_pass = CreateFileW(pass.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -133,6 +135,11 @@ void Open(const std::wstring& path) {
   LARGE_INTEGER hz{};
   QueryPerformanceFrequency(&hz);
   Trace("start pid=%lu frequency=%lld", GetCurrentProcessId(), hz.QuadPart);
+}
+
+std::wstring Folder() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_folder;
 }
 
 namespace {

@@ -120,6 +120,26 @@ bool FolderExists(const std::string& path) {
   return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+bool MakeFolder(const std::string& path) {
+  if (CreateDirectoryW(WideText(path).c_str(), nullptr)) return true;
+  // For the root of a drive or of a share Windows says that it may not be made, and not that it is there.
+  return GetLastError() == ERROR_ALREADY_EXISTS || FolderExists(path);
+}
+
+bool CanWriteIn(const std::string& folder) {
+  const std::wstring probe = WideText(folder) + L"\\writing-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+  for (int again = 0; again < 3; ++again) {
+    if (again) Sleep(50);
+    if (!MakeFolder(folder)) continue;
+    const HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) continue;
+    CloseHandle(file);
+    return true;
+  }
+  return false;
+}
+
 int64_t FileWritten(const std::string& path) {
   WIN32_FILE_ATTRIBUTE_DATA found = {};
   return GetFileAttributesExW(WideText(path).c_str(), GetFileExInfoStandard, &found) ? UnixSeconds(Ticks(found.ftLastWriteTime)) : 0;

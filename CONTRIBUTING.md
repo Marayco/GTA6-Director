@@ -15,13 +15,15 @@ Right after it happens, choose **Help > Save diagnostic** in Director. It saves 
 
 If the game has crashed or hangs, open **GTA6 Director.cmd** and press **D** then **Enter**. It asks what went wrong and which film it happens in, and makes the same zip. Nothing is sent by itself.
 
+The plugin zip for a mod loader has no launcher and can't make that zip. Choose **Help > Open log folder** and add the end of `gta6director.log`. It has your Windows user name in it, so look through it first.
+
 In the zip:
 
 - the logs of the last sessions, and what Director says about itself if the game is open
 - your settings
 - Windows version, graphics card, memory, screens, antivirus, and overlay programs that are running
 - what Windows wrote down if the game crashed in the last three days
-- the film you had open or picked, with its recorded movement if that is not too large
+- the film you had open or picked, with as much of its recorded movement as fits
 
 Your Windows user name, the name of your PC and mail addresses are taken out. Film names, folder names, dates and times are not, so look through it before you post it. Please don't attach game files, saves or crash dumps.
 

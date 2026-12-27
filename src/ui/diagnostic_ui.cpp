@@ -1,5 +1,5 @@
 // Help > Save diagnostic, Open diagnostic folder and Change diagnostic folder: one zip for a bug report, made by the host
-// (Host::SaveDiagnostic) while the editor goes on.
+// (Host::SaveDiagnostic) while the editor goes on. Or Help > Open log folder, where the host cannot make one.
 
 #include <chrono>
 #include <cstdio>
@@ -29,8 +29,8 @@ std::string DirectorUi::DiagnosticsFolderOrSay() {
   const std::string folder = DiagnosticsFolder(settings_.diagnostics_folder);
   if (!folder.empty()) return folder;
   Notify(settings_.diagnostics_folder.empty() ? "Windows does not let the game write to Documents. Choose another folder with Help > Change diagnostic folder."
-                                              : "The diagnostic folder " + settings_.diagnostics_folder +
-                                                    " cannot be opened. Choose another with Help > Change diagnostic folder.",
+                                              : "The game cannot write to the diagnostic folder " + settings_.diagnostics_folder +
+                                                    ". Choose another with Help > Change diagnostic folder.",
          2);
   return {};
 }
@@ -55,6 +55,11 @@ void DirectorUi::ShowDiagnostics() {
   if (!folder.empty() && !ShowFolder(folder, &error)) Notify("The diagnostic folder cannot be shown: " + error, 2);
 }
 
+void DirectorUi::ShowLogs() {
+  std::string error;
+  if (!ShowFolder(host_->LogFolder(), &error)) Notify("The log folder cannot be shown: " + error, 2);
+}
+
 void DirectorUi::ChooseDiagnosticsFolder() {
   if (diagnostics_pick_.valid() || lut_pick_.valid() || export_folder_.valid()) return;   // one such window at a time
   diagnostics_pick_ = std::async(std::launch::async, PickDiagnosticsFolder);
@@ -63,7 +68,10 @@ void DirectorUi::ChooseDiagnosticsFolder() {
 // Each frame: the folder chosen in Windows' window, and the zip, once they are there.
 void DirectorUi::FollowDiagnostics() {
   if (diagnostics_pick_.valid() && diagnostics_pick_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    if (const std::string chosen = diagnostics_pick_.get(); !chosen.empty()) {
+    const std::string chosen = diagnostics_pick_.get();
+    if (!chosen.empty() && DiagnosticsFolder(chosen).empty()) {
+      Notify("The game cannot write to " + chosen + ". Choose another folder.", 2);
+    } else if (!chosen.empty()) {
       Settings next = settings_;
       next.diagnostics_folder = chosen;
       ChangeSettings(next);

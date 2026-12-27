@@ -39,6 +39,7 @@ body:
       label: How do you run Director
       options:
         - Zip download
+        - Plugin zip for a mod loader
         - Built from source
     validations:
       required: true
@@ -63,7 +64,7 @@ body:
     attributes:
       label: Diagnostic zip
       description: |
-        Choose **Help > Save diagnostic** in Director, or press **D** in the launcher if the game has crashed. Drag the zip in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug).
+        Choose **Help > Save diagnostic** in Director, or press **D** in the launcher if the game has crashed. Drag the zip in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug). With the plugin zip, add the end of `gta6director.log` from **Help > Open log folder** instead.
   - type: textarea
     id: more
     attributes:

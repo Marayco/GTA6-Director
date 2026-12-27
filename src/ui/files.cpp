@@ -16,11 +16,6 @@
 namespace gta6d::ui {
 namespace {
 
-bool MakeFolder(const std::wstring& folder) {
-  if (CreateDirectoryW(folder.c_str(), nullptr)) return true;
-  return GetLastError() == ERROR_ALREADY_EXISTS;
-}
-
 // "GTA6 Director" in one of Windows' own folders; empty when Windows does not say where that is.
 std::string OursIn(REFKNOWNFOLDERID id) {
   PWSTR where = nullptr;
@@ -38,23 +33,6 @@ std::string OwnFolder() {
   wchar_t value[MAX_PATH]{};
   const DWORD n = GetEnvironmentVariableW(L"GTA6D_HOME", value, MAX_PATH);
   return n > 0 && n < MAX_PATH ? NarrowText(value) : std::string();
-}
-
-// Whether a file can be made in it, by making one: a folder Windows keeps the game out of is there all the same.
-// Asked again before the answer is no, for that sends everything elsewhere until the game closes.
-bool CanWriteIn(const std::string& folder) {
-  const std::wstring wide = WideText(folder);
-  const std::wstring probe = wide + L"\\writing-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-  for (int again = 0; again < 3; ++again) {
-    if (again) Sleep(50);
-    if (!MakeFolder(wide)) continue;
-    const HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                    CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (file == INVALID_HANDLE_VALUE) continue;
-    CloseHandle(file);
-    return true;
-  }
-  return false;
 }
 
 constexpr ULONGLONG kAskHomeAgainMs = 5000;
@@ -106,21 +84,21 @@ std::string FilmsFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string films = home + "\\Films";
-  return MakeFolder(WideText(films)) ? films : std::string();
+  return MakeFolder(films) ? films : std::string();
 }
 
 std::string StillsFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string stills = home + "\\Stills";
-  return MakeFolder(WideText(stills)) ? stills : std::string();
+  return MakeFolder(stills) ? stills : std::string();
 }
 
 std::string QueueFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string queue = home + "\\Render Queue";
-  return MakeFolder(WideText(queue)) ? queue : std::string();
+  return MakeFolder(queue) ? queue : std::string();
 }
 
 // Called on a dedicated STA so the editor continues to draw during selection.
@@ -195,14 +173,14 @@ std::string DiagnosticsFolder(const std::string& chosen) {
     if (home.empty()) return {};
     folder = home + "\\Diagnostics";
   }
-  return MakeFolder(WideText(folder)) ? folder : std::string();
+  return CanWriteIn(folder) ? folder : std::string();
 }
 
 std::string VideosFolder() {
   const std::string home = HomeFolder();
   if (home.empty()) return {};
   const std::string videos = home + "\\Videos";
-  return MakeFolder(WideText(videos)) ? videos : std::string();
+  return MakeFolder(videos) ? videos : std::string();
 }
 
 std::vector<std::string> FilmsFolders() {

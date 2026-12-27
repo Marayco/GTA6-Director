@@ -832,6 +832,9 @@ class Host {
     return false;
   }
   virtual bool DiagnosticDone(std::string* error) { return false; }
+  // An edition that comes without the launcher's scripts cannot make that zip: Help shows this folder with its logs
+  // instead. Empty: it can. The same for as long as the editor is there.
+  virtual std::string LogFolder() const { return {}; }
   // The scene's props (core/scene_props.h): objects of the game, made where the film has them for as long as they are in
   // it and shown. PropModels: what the picker offers; any other model can be asked for by its name. PropBoxOf: how big a
   // model is; false while the host does not know. PropInHand, every frame: the prop the pointer has (0: none), which is
@@ -2342,6 +2345,7 @@ class DirectorUi {
   std::string DiagnosticsFolderOrSay();
   void SaveDiagnostic();
   void ShowDiagnostics();
+  void ShowLogs();
   void ChooseDiagnosticsFolder();
   void FollowDiagnostics();
   // arrival_ui.cpp: what stands over the picture while a scene in another part of the map comes in (core/scene_arrival.h;

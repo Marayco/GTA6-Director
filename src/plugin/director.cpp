@@ -17,6 +17,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2357,6 +2358,7 @@ struct VideoGoes {
 bool StartVideo(const VideoGoes& goes, const ExportSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 std::string PeopleNotMade();
+std::function<std::string()> OpenFilmText();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
 bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
@@ -4159,8 +4161,9 @@ class GtaHost : public ui::Host {
     return switched_off::Is(SwitchedPart::Overlays) ? "they are switched off in switched-off.txt" : overlay::OverlaysProblem();
   }
   std::string OwnFolder() const override { return ui::HomeFolder(); }
-  bool SaveDiagnostic(const std::string& path, std::string* error) override { return diagnostic::Start(path, error); }
+  bool SaveDiagnostic(const std::string& path, std::string* error) override { return diagnostic::Start(path, OpenFilmText(), error); }
   bool DiagnosticDone(std::string* error) override { return diagnostic::Done(error); }
+  std::string LogFolder() const override { return diagnostic::Offered() ? std::string() : NarrowText(log::Folder()); }
   bool CanFlyLight() const override { return light_hands::Allowed() && fly::Get().flying; }
   LightMove FlyLight() override { return light_hands::Take(); }
   void LetLight() override { light_hands::Let(); }
@@ -13753,6 +13756,21 @@ struct PutAside {
   FreePose camera;
 };
 PutAside g_aside;
+
+// The open film for a diagnostic, as it is at this moment: a copy, whose text is made by whoever calls it, for that of a long
+// recording takes a while. Nothing when there is no memory for it. With g_mutex held.
+std::function<std::string()> OpenFilmText() {
+  std::function<std::string()> text;
+  char broke[kWhyRoom] = "";
+  if (!RunWork([&] {
+        const Document& doc = g_aside.doc ? *g_aside.doc : *g_doc;
+        text = [film = doc.film(), name = RecoveryName(doc.file_path(), ui::FilmsFolders())] { return FilmToText(film, &name); };
+      }, broke)) {
+    log::Line("diagnostic: the open film is not in it: %s", broke);
+    return nullptr;
+  }
+  return text;
+}
 
 // Films' files were moved, renamed or deleted: what was kept by their names follows them. With g_mutex held.
 void FilmFilesMoved(const std::vector<FilmChange>& changes) {

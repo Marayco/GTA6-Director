@@ -308,12 +308,17 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("shortcuts", "Keyboard shortcuts");
       MenuAction("palette", "Search actions");
       ImGui::Separator();
-      MenuAction("save-diagnostic", diagnostic_saving_.empty() ? "Save diagnostic" : "Saving diagnostic...", false, diagnostic_saving_.empty());
-      NoteBox("help:save-diagnostic");
-      MenuAction("show-diagnostics", "Open diagnostic folder");
-      NoteBox("help:show-diagnostics");
-      MenuAction("choose-diagnostics", "Change diagnostic folder...");
-      NoteBox("help:choose-diagnostics");
+      if (FindAction("show-logs")) {   // in place of the zip, which this edition cannot make
+        MenuAction("show-logs", "Open log folder");
+        NoteBox("help:show-logs");
+      } else {
+        MenuAction("save-diagnostic", diagnostic_saving_.empty() ? "Save diagnostic" : "Saving diagnostic...", false, diagnostic_saving_.empty());
+        NoteBox("help:save-diagnostic");
+        MenuAction("show-diagnostics", "Open diagnostic folder");
+        NoteBox("help:show-diagnostics");
+        MenuAction("choose-diagnostics", "Change diagnostic folder...");
+        NoteBox("help:choose-diagnostics");
+      }
       // Which one it is, for somebody who says what went wrong.
       const std::string version = host_->Version();
       if (!version.empty()) {
