@@ -273,18 +273,34 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 static constexpr double kDiesAfter = 0.05;
 static constexpr double kShotBefore = 0.5;
 
-double DownSince(const std::vector<OtherSample>& samples) {
+// Whether somebody who fell at `samples[fell]` lived on after it, up to `samples[end]` (kStillFires, kGoesOn).
+static bool LivedOn(const std::vector<OtherSample>& samples, const std::vector<GunSample>& gun, size_t fell, size_t end) {
+  const double from = samples[fell].body.seconds, until = samples[end].body.seconds;
+  if (std::any_of(gun.begin(), gun.end(), [&](const GunSample& shot) { return shot.shooting && shot.seconds > from + kStillFires && shot.seconds <= until; })) return true;
+  const BodySample* lay = nullptr;
+  for (size_t i = fell; i <= end; ++i) {
+    const BodySample& body = samples[i].body;
+    if (body.seconds < from + kFallTakes) continue;
+    if (!lay) lay = &body;
+    if (std::hypot(body.place[0] - lay->place[0], body.place[2] - lay->place[2]) > kGoesOn) return true;
+  }
+  return false;
+}
+
+double DownSince(const std::vector<OtherSample>& samples, const std::vector<GunSample>& gun) {
   size_t first = samples.size();
   while (first > 0 && samples[first - 1].down) --first;
   if (first == samples.size() || samples.back().body.seconds - samples[first].body.seconds < kDownAtLeast) return -1;
+  if (LivedOn(samples, gun, first, samples.size() - 1)) return -1;
   return samples[first].body.seconds;
 }
 
-double FellAt(const std::vector<OtherSample>& samples, double dead) {
-  size_t first = samples.size();
-  while (first > 0 && samples[first - 1].body.seconds > dead + kSameTick) --first;
-  while (first > 0 && samples[first - 1].down) dead = std::min(dead, samples[--first].body.seconds);
-  return dead;
+double FellAt(const std::vector<OtherSample>& samples, const std::vector<GunSample>& gun, double dead) {
+  size_t end = samples.size();
+  while (end > 0 && samples[end - 1].body.seconds > dead + kSameTick) --end;
+  size_t fell = end;
+  while (fell > 0 && samples[fell - 1].down) --fell;
+  return fell == end || LivedOn(samples, gun, fell, end - 1) ? dead : std::min(dead, samples[fell].body.seconds);
 }
 
 namespace {
@@ -473,7 +489,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     for (const Fighter& one : fighters) {
       const OtherTrack& track = tracks[one.track];
       const std::vector<const OtherTrack*> more = more_cars(track);
-      const bool lay_dead = track.died >= 0 && FellAt(track.samples, track.died) <= track.samples.front().body.seconds && !lived(track);
+      const bool lay_dead = track.died >= 0 && FellAt(track.samples, track.gun, track.died) <= track.samples.front().body.seconds && !lived(track);
       const int needs = places_of_all(more) + (lay_dead ? 0 : 1);   // who lay there dead does not come into the film
       if (taken + needs > room.most) {
         no_room[one.track] = true;
@@ -577,7 +593,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       whole.fought = true;
       if (track.died >= 0) {
         // What they did until they fell: after that they lie there.
-        const double fell = FellAt(track.samples, track.died);
+        const double fell = FellAt(track.samples, track.gun, track.died);
         whole.samples.erase(std::remove_if(whole.samples.begin(), whole.samples.end(),
                                            [&](const OtherSample& sample) { return sample.body.seconds > fell; }),
                             whole.samples.end());

@@ -140,12 +140,18 @@ struct PersonWay {
 // while they are in a vehicle the film has not.
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars);
 // The second since when somebody has been down (OtherSample::down), up to the last of `samples` and for kDownAtLeast; below
-// 0 when they are not. The game does not call everybody dead who lies there until the end.
+// 0 when they are not, or when they lived on after that fall. The game does not call everybody dead who lies there until the
+// end.
 inline constexpr double kDownAtLeast = 1.0;
-double DownSince(const std::vector<OtherSample>& samples);
+double DownSince(const std::vector<OtherSample>& samples, const std::vector<GunSample>& gun);
 // The second somebody who was `dead` at that second fell: since when they were down then without a break; `dead` itself when
-// they were not down before.
-double FellAt(const std::vector<OtherSample>& samples, double dead);
+// they were not down before, or lived on after that fall.
+double FellAt(const std::vector<OtherSample>& samples, const std::vector<GunSample>& gun, double dead);
+// Who fires (`gun`) or goes on their way after a fall did not die of it: a shot later than kStillFires after it, or further
+// than kGoesOn from where they lay kFallTakes after it.
+inline constexpr double kStillFires = 0.5;   // seconds
+inline constexpr double kFallTakes = 2.0;    // seconds
+inline constexpr float kGoesOn = 1.0f;       // metres
 // The samples with somebody (or a `vehicle`) who was not seen for a while standing where they were until they are seen
 // again, when that is too far off to have walked there. One who was gone for longer than kLongGone walked no faster than
 // kWalksOnAt; a vehicle gone that long is always put there.

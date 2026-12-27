@@ -547,7 +547,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       SettleRides(item);
     }
     // One who died in the recording dies at the frame they fell, and lies there or stays on their seat.
-    if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.died) * fps)));
+    if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.gun, track.died) * fps)));
   }
 }
 

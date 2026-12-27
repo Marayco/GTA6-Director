@@ -993,11 +993,50 @@ void WhoLayThereIsNotShotDead() {
 void WhoDiedFellBefore() {
   std::vector<OtherSample> samples;
   OnFoot(&samples, 0, 12, 100, 200, 0);
-  CHECK(FellAt(samples, 6) == 6 && FellAt({}, 6) == 6);
+  CHECK(FellAt(samples, {}, 6) == 6 && FellAt({}, {}, 6) == 6);
   for (OtherSample& sample : samples) sample.down = sample.body.seconds > 7.99;
-  CHECK(FellAt(samples, 6) == 6 && std::fabs(FellAt(samples, 10) - 8) < 1e-6 && std::fabs(FellAt(samples, 8.1) - 8) < 1e-6);
+  CHECK(FellAt(samples, {}, 6) == 6 && std::fabs(FellAt(samples, {}, 10) - 8) < 1e-6 && std::fabs(FellAt(samples, {}, 8.1) - 8) < 1e-6);
   for (OtherSample& sample : samples) sample.down = true;
-  CHECK(FellAt(samples, 10) == 0);
+  CHECK(FellAt(samples, {}, 10) == 0);
+}
+
+// Down, but still firing, or making their way: that fall was not their death. A shot that goes as they fall and the way they
+// are thrown or slide in it say nothing.
+void WhoFightsOnAfterAFallDidNotDieOfIt() {
+  std::vector<OtherSample> samples;
+  OnFoot(&samples, 0, 20, 100, 200, 0);
+  for (OtherSample& sample : samples) sample.down = sample.body.seconds > 7.99;
+  const auto fell_at = [&](const std::vector<OtherSample>& way, const std::vector<GunSample>& gun) {
+    const double fell = FellAt(way, gun, 15), down = DownSince(way, gun);
+    CHECK(fell == 15 || std::fabs(fell - 8) < 1e-6);
+    CHECK((down < 0) == (fell == 15) && (down < 0 || std::fabs(down - 8) < 1e-6));
+    return fell;
+  };
+  CHECK(fell_at(samples, {}) < 9);
+  CHECK(fell_at(samples, {AShot(5, 3), AShot(8.3, 3)}) < 9);
+  CHECK(fell_at(samples, {AShot(5, 3), AShot(11, 3)}) == 15);
+  GunSample aims = AShot(11, 3);
+  aims.shooting = false;
+  CHECK(fell_at(samples, {aims}) < 9);
+  CHECK(FellAt(samples, {AShot(17, 3)}, 15) < 9);   // the game called them dead before
+  std::vector<OtherSample> thrown = samples, crawls = samples;
+  for (OtherSample& sample : thrown) sample.body.place[0] += 4 * static_cast<float>(std::clamp(sample.body.seconds - 8, 0.0, 1.5));
+  for (OtherSample& sample : crawls) sample.body.place[2] += 0.4f * static_cast<float>(std::max(0.0, sample.body.seconds - 9));
+  CHECK(fell_at(thrown, {}) < 9);
+  CHECK(fell_at(crawls, {}) == 15);
+
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnTheStreet(20);
+  OtherTrack guard = Someone(3, kStreet, "Passer-by", false);
+  guard.samples = samples;
+  guard.died = 15;
+  guard.gun = {AShot(11, -1)};
+  recording.gun = {AShot(7.9, 3)};
+  recording.others = {guard};
+  Walked(&doc, recording);
+  const Item* they = Named(doc, "Passer-by");
+  CHECK(they && they->dies_at == 15 * fps && !they->walks.empty() && TakeSeconds(they->walks.back().take) > 14.9);
 }
 
 // Somebody aimed at who dies of something else, or long after they were shot at: whoever aimed did not kill them, so the
@@ -1066,13 +1105,13 @@ void FightersLeaveTheDriversTheirSeats() {
 void WhoNeverGetsUpIsDown() {
   std::vector<OtherSample> samples;
   OnFoot(&samples, 0, 12, 100, 200, 0);
-  CHECK(DownSince(samples) < 0 && DownSince({}) < 0);
+  CHECK(DownSince(samples, {}) < 0 && DownSince({}, {}) < 0);
   for (OtherSample& sample : samples) sample.down = sample.body.seconds > 2 && sample.body.seconds < 4;
-  CHECK(DownSince(samples) < 0);
+  CHECK(DownSince(samples, {}) < 0);
   for (OtherSample& sample : samples) sample.down = sample.down || sample.body.seconds > 7.99;
-  CHECK(std::fabs(DownSince(samples) - 8) < 1e-6);
+  CHECK(std::fabs(DownSince(samples, {}) - 8) < 1e-6);
   for (OtherSample& sample : samples) sample.down = sample.body.seconds > 11.5;
-  CHECK(DownSince(samples) < 0);
+  CHECK(DownSince(samples, {}) < 0);
 }
 
 // The one played first is far away for a while and back: they are put there, they do not run a kilometre.
@@ -1755,6 +1794,7 @@ int main() {
   WhoWasDeadBeforeDoesNotDieAgain();
   WhoLayThereIsNotShotDead();
   WhoDiedFellBefore();
+  WhoFightsOnAfterAFallDidNotDieOfIt();
   AnAimFiresNoShot();
   FightersLeaveTheDriversTheirSeats();
   WhoNeverGetsUpIsDown();

@@ -16186,7 +16186,7 @@ void SayHowTheyFared(const OtherTrack& track, double down, double dead) {
   }
   log::Line("recording: fought %s: followed from %.2f s to %.2f s, down for good at %.2f, dead for the game at %.2f, dies in the film at %.2f (-1: no)%s; %d steps faster than a run, the longest %.2f m at %.2f s",
             track.kit.c_str(), track.samples.front().body.seconds, track.samples.back().body.seconds, down, dead,
-            track.died >= 0 ? FellAt(track.samples, track.died) : -1.0, track.lay ? ", lay there when first seen" : "", jumps, farthest, at);
+            track.died >= 0 ? FellAt(track.samples, track.gun, track.died) : -1.0, track.lay ? ", lay there when first seen" : "", jumps, farthest, at);
 }
 
 // The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
@@ -16277,7 +16277,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.lay = other.lay;
     // Down until the end, though the game never called them dead: their recorded body shows it, else they die there.
     const double dead = track.died;
-    const double down = track.with && dead < 0 ? -1 : dead >= 0 ? FellAt(track.samples, dead) : DownSince(track.samples);
+    const double down = track.with && dead < 0 ? -1 : dead >= 0 ? FellAt(track.samples, track.gun, dead) : DownSince(track.samples, track.gun);
     const bool body = dead < 0 && down >= 0 && track.movement >= 0 && track.samples.back().body.seconds >= ends - kBodyHolds &&
                       SeenAllAlong(played.movement.file->tracks[static_cast<size_t>(track.movement)], down + track.movement_from, ends + track.movement_from);
     if (dead < 0 && down >= 0 && !body) track.died = down;
