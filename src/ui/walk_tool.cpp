@@ -11,6 +11,7 @@
 #include "core/cast.h"
 #include "core/recorded_scene.h"
 #include "core/ride.h"
+#include "core/take_gun.h"
 #include "core/timeline_snap.h"
 #include "core/walk_plan.h"
 #include "ui/director_ui.h"
@@ -69,7 +70,10 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   const int end = WalksEnd(WalkBlocksOf(copy, fps, MeasuredGaits(), &restart));
   // The walks and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-walks";
-  if (Item* edit = doc_->EditItem(item_id, label, step)) edit->walks = std::move(walks);
+  if (Item* edit = doc_->EditItem(item_id, label, step)) {
+    CarryGun(&edit->gun, edit->walks, walks, fps);   // what was aimed at and fired in a take goes with it
+    edit->walks = std::move(walks);
+  }
   // The shot grows with the walks.
   if (end > doc_->shot().length) {
     if (Shot* shot = doc_->EditShot(label, step)) shot->length = end;
