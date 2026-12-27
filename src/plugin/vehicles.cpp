@@ -18,6 +18,7 @@
 #include "core/vehicle_shop.h"
 #include "core/whole_turn.h"
 #include "core/wreck_motion.h"
+#include "plugin/actors.h"
 #include "plugin/damage.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -177,6 +178,8 @@ struct Kept {
   bool lent = false;      // the person's to drive in their own game, until TakeBack (core/lent_car.h)
   bool lent_drives = false;   // ... from a drive the film has it on
   bool was_lent = false;      // ... and back since, its damage not looked at yet
+  bool stood = false;         // ... from where it had come to rest: there, for the mark and heading it had then
+  float stood_at[3] = {}, stood_turn[3] = {}, stood_mark[3] = {}, stood_heading = 0;
   bool has_going = false;
   bool new_going = false;  // `going` was given since the last tick
   float untold = 0;        // the world's seconds since it was
@@ -697,6 +700,32 @@ void Beside(const float at[3], float heading, float width, float beside[3]) {
   beside[2] = at[2] + std::sin(heading) * side;
 }
 
+// The height of the ground, or of the water over it, under a vehicle at `at`. False when nothing was found there.
+bool GroundUnder(const natives::Entity& vehicle, const float at[3], float* floor) {
+  constexpr float kDown = 2000.0f;    // metres
+  constexpr float kDeepest = -30.0f;  // game::Water gives no surface that is far over the ground it is asked with
+  const float under[3] = {at[0], at[1] - kDown, at[2]};
+  float hit[3] = {}, water = 0;
+  const bool ground = game::Probe(at, under, hit, vehicle, game::kProbeStanding);
+  const bool wet = game::Water(at, ground ? std::max(hit[1], kDeepest) : kDeepest, &water);
+  if (!ground && !wet) return false;
+  *floor = !wet ? hit[1] : !ground ? water : std::max(hit[1], water);
+  return true;
+}
+
+// Where somebody stands who is let out of a vehicle at `at`, wherever it is by now: on the ground or the water under it when
+// that is far down. False when nothing was found there.
+constexpr float kFarDown = 3.0f;   // metres
+bool StandsUnder(const natives::Entity& vehicle, const float at[3], float stands[3]) {
+  constexpr float kFeet = 0.02f;   // metres
+  float floor = 0;
+  if (!GroundUnder(vehicle, at, &floor)) return false;
+  stands[0] = at[0];
+  stands[1] = at[1] - floor > kFarDown ? floor + kFeet : at[1] + kPersonOver;
+  stands[2] = at[2];
+  return true;
+}
+
 bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   const natives::Entity player = game::Player();
   if (!player.valid() || !vehicle.valid() || !(game::VehicleOf(player) == vehicle)) return false;
@@ -704,6 +733,8 @@ bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   if (!game::Origin(vehicle, at)) return false;
   game::Turn(vehicle, turn);
   Beside(at, turn[2], width, beside);
+  // Out of one that is in the air they would fall: on the ground under it.
+  if (float under[3] = {}; StandsUnder(vehicle, at, under) && under[1] < at[1]) std::copy_n(under, 3, beside);
   game::LetGoFromSeat(player, false);
   game::Put(player, beside, turn[2]);
   log::Line("vehicles: the person stands beside the vehicle");
@@ -1129,8 +1160,8 @@ void KeepSwitches(Kept* kept) {
   const natives::Entity entity = kept->vehicle.entity;
   const VehicleSwitches& wanted = kept->want_switches;
   if (kept->switches_at < 0 || g_frame < kept->switches_at) {
-    // Doors held open: the game lets one that was opened swing on its hinge.
-    if (kept->switches_told && wanted.doors_open && g_frame % kDoorsAgainFrames == 0) {
+    // Doors held open: the game lets one that was opened swing on its hinge. Not on one the person drives in their own game.
+    if (!kept->lent && kept->switches_told && wanted.doors_open && g_frame % kDoorsAgainFrames == 0) {
       for (int door = 0; door < kVehicleDoors; ++door) {
         if (wanted.DoorOpen(door)) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
       }
@@ -1450,7 +1481,25 @@ void Lend() {
     car.held = !kept.driven || kept.has_going;
     if (!LendIt(car)) return;
     const bool drives = kept.driven;
+    float at[3] = {}, turn[3] = {};
+    if (!game::Origin(in, at) || !game::Turn(in, turn)) return;
+    if (drives) {
+      // Its drive may have it in the air, over a jump or in flight, or where the ground is not loaded: it stays held there.
+      float floor = 0;
+      if (!GroundUnder(in, at, &floor) || at[1] - floor > kFarDown) return;
+    }
+    kept.stood = !drives && kept.vehicle.settled && kept.vehicle.landed;
+    std::copy_n(at, 3, kept.stood_at);
+    std::copy_n(turn, 3, kept.stood_turn);
+    std::copy_n(kept.vehicle.mark, 3, kept.stood_mark);
+    kept.stood_heading = kept.vehicle.heading;
     LetGo(&kept);
+    if (drives) {
+      script_tick::Post([in] {   // not on with the speed of its drive
+        constexpr float kStands[3] = {};
+        game::SetVelocity(in, kStands);
+      });
+    }
     kept.lent = true;
     kept.lent_drives = drives;
     log::Line("vehicles: vehicle %llu is the person's to drive until the editor opens", static_cast<unsigned long long>(kept.vehicle.id));
@@ -1936,22 +1985,37 @@ void PersonPlays(bool plays) {
   g_persons_game = plays;
 }
 
-// Where somebody stands who is let out of a vehicle at `at`, wherever it is by now: on the ground or the water under it when
-// that is far down. False when nothing was found there.
-bool StandsUnder(const natives::Entity& vehicle, const float at[3], float stands[3]) {
-  constexpr float kDown = 2000.0f, kFar = 3.0f, kFeet = 0.02f;   // metres
-  const float under[3] = {at[0], at[1] - kDown, at[2]};
-  float hit[3] = {}, water = 0;
-  if (!game::Probe(at, under, hit, vehicle, game::kProbeStanding)) return false;
-  float floor = hit[1];
-  if (game::Water(at, floor, &water)) floor = std::max(floor, water);
-  stands[0] = at[0];
-  stands[1] = at[1] - floor > kFar ? floor + kFeet : at[1] + kPersonOver;
-  stands[2] = at[2];
-  return true;
+// Held at a place, with this turn.
+void HeldAt(Kept* kept, const float place[3], const float turn[3]) {
+  const natives::Entity entity = kept->vehicle.entity;
+  game::Freeze(entity, true);
+  game::SetTurn(entity, turn);
+  game::PutOrigin(entity, place, turn[2]);
+  game::SetTurn(entity, turn);
+  kept->put_at = kept->drop_at = -1;
+  kept->vehicle.settled = true;
+}
+
+// Whoever else sits in a vehicle that goes back without the person, beside it where it is. Not the film's people.
+void OthersOut(const natives::Entity& vehicle, const float at[3], float heading, float width, const natives::Entity& player,
+               const std::vector<actors::Actor>& cast) {
+  float stands[3] = {};
+  const bool found = StandsUnder(vehicle, at, stands);
+  const int places = std::clamp(game::PlacesOn(game::ModelOf(vehicle)), 2, 32);
+  for (int seat = -1; seat < places - 1; ++seat) {
+    const natives::Entity rider = game::InSeat(vehicle, seat);
+    if (!rider.valid() || rider == player) continue;
+    if (std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == rider; })) continue;
+    float beside[3] = {};
+    Beside(at, seat % 2 == 0 ? heading + 3.14159265f : heading, width, beside);   // on the seat's own side
+    if (found) beside[1] = stands[1];
+    game::LetGoFromSeat(rider, false);
+    game::Put(rider, beside, heading);
+  }
 }
 
 void TakeBack() {
+  const std::vector<actors::Actor> cast = actors::List();
   std::lock_guard<std::mutex> lock(g_mutex);
   if (std::none_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) { return kept.lent; })) return;
   const natives::Entity player = game::Player();
@@ -1995,14 +2059,28 @@ void TakeBack() {
     kept.driven = false;
     kept.has_going = false;
     kept.drive = Driven{};
-    Carry(&kept);
+    if (!in_it || behind) OthersOut(vehicle.entity, at, turn[2], vehicle.width, player, cast);
+    // Where nothing of it changed it stands as it had come to rest, not let down once more: a take may begin at once.
+    const bool as_it_stood = kept.stood && !kept.ghost && vehicle.heading == kept.stood_heading && std::equal(vehicle.mark, vehicle.mark + 3, kept.stood_mark);
+    if (kept.lent_drives) {
+      HeldAt(&kept, kept.going.place, kept.going.turn);
+    } else if (as_it_stood) {
+      HeldAt(&kept, kept.stood_at, kept.stood_turn);
+    } else {
+      Carry(&kept);
+    }
     if (behind) {
       game::Put(player, left, turn[2]);
       std::copy_n(left, 3, person);
       faces = turn[2];
       on_foot = true;
     }
-    if (kept.lent_drives) kept.vehicle.settled = kept.driven = true;
+    if (kept.lent_drives) kept.driven = true;
+    if (!kept.want_look.empty()) {   // it may have been to one of the game's shops
+      kept.look_tries = 0;
+      kept.look_known = false;
+      kept.look_at = g_frame;
+    }
     // What the person switched on it, and an engine the game stopped as they got out: told again.
     kept.engine_known = false;
     kept.told_switches = SwitchedByHand(kept.want_switches, kept.switches_told ? &kept.told_switches : nullptr);
