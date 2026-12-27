@@ -16665,7 +16665,8 @@ int AddTake(const record::Played& recorded, std::string* error) {
   if (!all) {
     without = recorded;
     without.car = std::move(cars);
-    without.movement.own = -1;   // it sat where the film has nothing to sit on
+    // They sat where the film has nothing to sit on. Not for a single tick in a vehicle it does have: that is no ride.
+    if (!left_out.empty()) without.movement.own = -1;
     // Each of those the person played, by themselves.
     std::vector<BodySample> bodies;
     for (int one = 0; one < std::max(1, static_cast<int>(recorded.characters.size())); ++one) {
