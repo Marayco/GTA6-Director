@@ -1139,10 +1139,10 @@ void TestTheTrafficBlowsUpWhenItDid() {
   CHECK(blast(1) == 4 * fps && driver_dies(1) == 4 * fps);
   CHECK(blast(2) == static_cast<int>(std::lround(5.5 * fps)));
   CHECK(blast(3) == -1 && driver_dies(3) == -1);
-  CHECK(blast(4) == 3 * fps);
+  CHECK(blast(4) == static_cast<int>(std::lround(2.9 * fps)));
   CHECK(blast(5) == -1 && blast(6) == -1);
   const Item* there = Find(doc, made.Of(4));
-  CHECK(there && InScene(doc.shot(), *there, blast(4), fps, MeasuredGaits()));
+  CHECK(there && InScene(doc.shot(), *there, blast(4) + 2, fps, MeasuredGaits()));   // a film that plays does not step over it
   // One step takes it all back.
   CHECK(doc.Undo() && !doc.CanUndo());
 }

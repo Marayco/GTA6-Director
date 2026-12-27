@@ -69,6 +69,8 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 
 // Seconds into a recording under which what it holds counts as there from its start.
 const double kFromTheStart = 0.25;
+// A vehicle that goes up as it leaves the scene does so this long before: its last frame alone is passed by in a film that plays.
+const double kSeenToGoUp = 0.1;
 // The recorder looks around in turn, so someone there all along may be found a little into the recording:
 // a person found in its first second stood where it was found from the start (the people of a street
 // popped in 0.67 s into its film, 2026-12-16). Not a vehicle: one going at speed would stand, then leap.
@@ -388,8 +390,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     int blast = -1;
     if (track.vehicle) {
       const double from = kept.part.front().seconds, until = kept.part.back().seconds;
-      // Gone as it went up, it does so in its last frame.
-      const double blown = track.blown > until && track.blown <= until + kFromTheStart ? until : track.blown;
+      const bool at_the_end = track.blown > until - kSeenToGoUp && track.blown <= until + kFromTheStart;
+      const double blown = at_the_end ? std::max(from, until - kSeenToGoUp) : track.blown;
       blast = BlastFrame(blown, from, starts(from), fps);
       drive = WithDamage(DriveOf(kept.part, track.doors, starts(from), name), track.damage, from);
       if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
