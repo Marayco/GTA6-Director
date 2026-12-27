@@ -31,6 +31,7 @@ struct RecordedCar {
   std::string kit;
   std::string title;
   std::string version;
+  std::vector<VehiclePart> parts;   // its look as it was seen (core/vehicle_parts.h); none: unknown
 };
 
 // The person's character on a seat of a vehicle at one tick, on the clock of Recording::car.
@@ -49,6 +50,7 @@ struct Recording {
   std::vector<BodySample> car;
   double car_from = 0;
   int car_key = -1;   // which it is to the seats of the people around (OtherSample::car)
+  std::vector<VehiclePart> car_parts;   // its look, as RecordedCar::parts
   // When they were in which of the vehicles, and on which seat. Empty: at the wheel at each tick a vehicle has a sample
   // (a vehicle may have some from before they got in and after they got out: it was seen like the others around).
   std::vector<RecordedSeat> seats;
@@ -59,6 +61,8 @@ struct Recording {
   // The outfit the person's character wore, as an actor's outfit is counted (Item::outfit: from 1, 0 as the
   // game dressed it): the actor that walks a recording on foot wears the same.
   int outfit = 0;
+  // Their clothes and hair as they were seen (core/dress.h), over that outfit; none: unknown.
+  std::vector<DressPiece> dress;
   // The people and the traffic around them (core/recorded_scene.h), their seconds counted from the
   // recording's start: those KeptOthers keeps come into the film with it, in the same undo step.
   std::vector<OtherTrack> others;

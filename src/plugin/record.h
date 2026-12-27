@@ -16,6 +16,7 @@
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
 #include "plugin/natives.h"
+#include "plugin/wardrobe.h"
 
 namespace gta6d::record {
 
@@ -62,6 +63,7 @@ struct Other {
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
+  std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
   std::vector<OtherSample> samples;
   // A person's gun on foot: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
   // which also says how they aim.
@@ -93,6 +95,14 @@ struct GunTick {
 struct Character {
   natives::Entity ped;
   uint64_t model = 0;
+  std::vector<wardrobe::Worn> worn;   // their clothes and hair, as they were when the recording began; none: not read
+};
+
+// The look of a vehicle somebody the person played sat in, read while they did: once the recording is over the game may
+// have taken it away, or it has burnt out.
+struct CarLook {
+  natives::Entity car;
+  std::vector<VehiclePart> parts;
 };
 
 // What was recorded.
@@ -106,6 +116,7 @@ struct Played {
   std::vector<PlayedSpell> spells;
   std::vector<BodySample> body;   // the character with each tick: its feet, the way it faced
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
+  std::vector<CarLook> looks;      // and what each of those looked like
   bool has_view = false;
   game::View view;                 // what the game showed when it began
   // What the game showed with each tick, and when (the clock's seconds): the player view (core/film.h PlayedView).

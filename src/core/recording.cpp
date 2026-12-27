@@ -250,7 +250,8 @@ bool FreeOf(const Shot& shot, int actor, Ride* ride) {
 
 // Puts the vehicle `item` (0: a new one of `kit`, named `title`) where `drive`, a take, began, with that as its only
 // drive, in the step under way. Its item, or 0 when there is too little of it.
-int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version, Drive drive) {
+int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
+                       const std::vector<VehiclePart>& parts, Drive drive) {
   if (drive.take.size() < 2) return 0;
   if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
     item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
@@ -266,11 +267,19 @@ int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const st
     vehicle->hidden = false;
     vehicle->passing = false;   // though it came into the film as one that only passed by
     vehicle->engine = true;
+    if (vehicle->parts.empty()) vehicle->parts = parts;   // the film's own keeps its look: it knows more of it than the game says
     vehicle->burnout_start = -1;
     vehicle->drives.clear();
     vehicle->drives.push_back(std::move(drive));
   }
   return item;
+}
+
+// The clothes of a recording, over the look the actor has. A C Actor keeps its own; with nothing read, so does anybody.
+void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
+  if (actor->custom || dress.empty()) return;
+  actor->dress = dress;
+  actor->undress.clear();   // of the look under them, which is not known yet: the host finds what sticks out
 }
 
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
@@ -315,7 +324,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       }
       // One of the film's own that the other lead drove: it is that one, with this drive.
       if (ItemOf(doc->shot(), track.item, ItemKind::Vehicle)) {
-        const int same = PutRecordedVehicle(doc, track.item, track.kit, track.name, track.detail, drive);
+        const int same = PutRecordedVehicle(doc, track.item, track.kit, track.name, track.detail, track.parts, drive);
         if (same && track.key >= 0) {
           by_key->push_back({track.key, same});
           vehicles.push_back({track.key, same});
@@ -365,6 +374,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     if (!track.vehicle) {
       item->marked = true;
       item->faced = true;
+      WearRecorded(item, track.dress);
       continue;
     }
     if (track.key >= 0) vehicles.push_back({track.key, id});
@@ -640,13 +650,13 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   const std::vector<int> company = CompanyOf(doc->shot(), replaced);
   // Not seen for a while, a vehicle stands where it was last: it does not glide there.
   const auto drive_of = [&](const std::vector<BodySample>& samples) { return DriveOf(WalkedOver(samples, true), frame_of(samples.front().seconds), out.name); };
-  item = PutRecordedVehicle(doc, item, kit, title, version, drive_of(recording.car));
+  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car));
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
   std::vector<int> cleared;
   // The other vehicles they were in, each with its own drive.
   for (const RecordedCar& car : recording.other_cars) {
     const int made =
-        car.samples.size() >= 2 ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, drive_of(car.samples)) : 0;
+        car.samples.size() >= 2 ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples)) : 0;
     out.cars.push_back(made);
     if (const Item* vehicle = made ? ItemOf(doc->shot(), made, ItemKind::Vehicle) : nullptr) {
       out.frames = std::max(out.frames, DrivesEnd(DriveBlocks(*vehicle, fps)));
@@ -720,7 +730,10 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->stands_in = !driver->picked && !edit->custom;
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
-      if (!edit->custom && !driver->picked) edit->outfit = std::max(0, recording.outfit);
+      if (!edit->custom && !driver->picked) {
+        if (recording.outfit > 0) edit->outfit = recording.outfit;
+        WearRecorded(edit, recording.dress);
+      }
       edit->walks.clear();
       // On foot before the first ride: from when they were first seen on foot; after each, from the frame he is out at.
       for (size_t i = 0; i <= rides.size(); ++i) {
@@ -800,7 +813,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->hidden = false;
     actor->passing = false;
     actor->stands_in = !actor->custom;
-    if (!actor->custom) actor->outfit = std::max(0, recording.outfit);   // a C Actor keeps its person
+    if (!actor->custom && recording.outfit > 0) actor->outfit = recording.outfit;   // a C Actor keeps its person
+    WearRecorded(actor, recording.dress);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove

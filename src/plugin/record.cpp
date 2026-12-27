@@ -385,6 +385,96 @@ void Protect(const game::Entity& player) {
   }
 }
 
+// The look of a vehicle is read as it is first noticed and again half a second later, the fuller of the two kept: a part
+// shows in its slot a moment after it was fitted. One that still says nothing is asked a few times more.
+constexpr double kLookAgain = 0.5;   // seconds
+constexpr int kLookReads = 2, kMostLookReads = 6, kMostDressReads = 20;
+struct LookReads {
+  natives::Entity of;
+  int reads = 0;
+  double next = 0;
+  size_t parts = 0;
+  bool Due(double now) const { return now >= next && reads < (parts == 0 ? kMostLookReads : kLookReads); }
+  void Had(double now, size_t found) {
+    ++reads;
+    next = now + kLookAgain;
+    parts = std::max(parts, found);
+  }
+};
+std::vector<LookReads> g_look_reads;    // the vehicles', on the script thread
+std::vector<LookReads> g_dress_reads;   // and the people's
+LookReads& ReadsOf(std::vector<LookReads>* all, const natives::Entity& of) {
+  for (LookReads& one : *all) {
+    if (one.of == of) return one;
+  }
+  all->push_back({of});
+  return all->back();
+}
+
+// On the script thread, each tick, one at the most: a vehicle's 163 slots are asked for one by one.
+void ReadALook(double now, const natives::Entity& own_car) {
+  std::vector<natives::Entity> cars;
+  if (own_car.valid()) cars.push_back(own_car);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const Other& other : g_played.others) {
+      if (other.vehicle && !(other.entity == own_car)) cars.push_back(other.entity);
+    }
+  }
+  for (const natives::Entity& car : cars) {
+    LookReads& reads = ReadsOf(&g_look_reads, car);
+    if (!reads.Due(now) || !game::Exists(car) || game::Wreck(car)) continue;
+    std::vector<VehiclePart> parts = vehicles::ReadLook(car);
+    reads.Had(now, parts.size());
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    for (Other& other : g_played.others) {
+      if (other.vehicle && other.entity == car && parts.size() > other.parts.size()) other.parts = parts;
+    }
+    if (!(car == own_car)) return;
+    const auto had = std::find_if(g_played.looks.begin(), g_played.looks.end(), [&](const CarLook& look) { return look.car == car; });
+    if (had == g_played.looks.end()) g_played.looks.push_back({car, std::move(parts)});
+    else if (parts.size() > had->parts.size()) had->parts = std::move(parts);
+    return;
+  }
+}
+
+// On the script thread, each tick, one person at the most: what those the person plays, and those who go with them, have on.
+// As it was when the recording began: somebody who changes in the middle of it is seen in what they had on.
+void ReadClothes(double now) {
+  std::vector<natives::Entity> people;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const Character& one : g_played.characters) {
+      if (one.worn.empty()) people.push_back(one.ped);
+    }
+    for (const Other& other : g_played.others) {
+      if (!other.vehicle && other.with && other.worn.empty()) people.push_back(other.entity);
+    }
+  }
+  for (const natives::Entity& ped : people) {
+    LookReads& reads = ReadsOf(&g_dress_reads, ped);
+    if (now < reads.next || reads.reads >= kMostDressReads || !game::Exists(ped)) continue;
+    std::vector<wardrobe::Worn> worn;
+    std::string why;
+    const bool read = wardrobe::Read(ped, &worn, &why);
+    reads.Had(now, worn.size());
+    if (!read || worn.empty()) {
+      if (reads.reads == kMostDressReads) log::Line("record: what somebody has on could not be read: %s", why.c_str());
+      return;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    for (Character& one : g_played.characters) {
+      if (one.ped == ped && one.worn.empty()) one.worn = worn;
+    }
+    for (Other& other : g_played.others) {
+      if (other.entity == ped && other.worn.empty()) other.worn = worn;
+    }
+    return;
+  }
+}
+
 // On the script thread, about twice a second: which of the vehicles the person was in has burnt out.
 void LookForWrecks(const natives::Entity& in) {
   if (in.valid() && std::find(g_sat_in.begin(), g_sat_in.end(), in) == g_sat_in.end()) g_sat_in.push_back(in);
@@ -406,6 +496,8 @@ void Step(float) {
   if (g_new.exchange(false)) {
     g_feet.Clear();
     g_sat_in.clear();
+    g_look_reads.clear();
+    g_dress_reads.clear();
     g_wreck_looks = 0;
   }
   BodySample body;
@@ -553,6 +645,8 @@ void Step(float) {
     people.push_back(own);
   }
   if (player.valid()) FollowOthers(player, car.car, now, &people);
+  ReadALook(now, car_read ? car.car : natives::Entity{});
+  ReadClothes(now);
   body_capture::Tick(now, people);
 }
 

@@ -198,6 +198,40 @@ void TestARecordingOnFootIsAnActorsWalk() {
   CHECK(doc.shot().length == 3 * fps);
 }
 
+// They come into the film in the clothes, and the vehicles in the paint, the recording saw. What the film knows already of a
+// vehicle of its own stays: the game does not say all of it.
+void TestARecordingBringsClothesAndPaint() {
+  Document doc(GameFilm());
+  const std::vector<DressPiece> shirt = {DressPiece{0x11u, kDefaultPack}, DressPiece{0x12u, kDefaultPack}};
+  const std::vector<DressPiece> suit = {DressPiece{0x21u, kDefaultPack}};
+  const std::vector<VehiclePart> red = {{1, 2}, {3, 4}}, blue = {{1, 5}};
+  Recording walked = AWalk(7.0);
+  walked.outfit = 12;
+  walked.dress = shirt;
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  CHECK(Find(doc, made.item) && Find(doc, made.item)->dress == shirt && Find(doc, made.item)->undress.empty());
+  if (Item* edit = doc.EditItem(made.item, "x")) edit->undress = {0x99u};   // learnt of the look under them
+  // Recorded again in other clothes; and with nothing read, they and the outfit stay.
+  walked.dress = suit;
+  AddRecordedWalk(&doc, made.item, "", "", "", walked, MeasuredGaits());
+  CHECK(Find(doc, made.item)->dress == suit && Find(doc, made.item)->undress.empty());
+  AddRecordedWalk(&doc, made.item, "", "", "", AWalk(3.0), MeasuredGaits());
+  CHECK(Find(doc, made.item)->dress == suit && Find(doc, made.item)->outfit == 12);
+  // The vehicle and who drives it.
+  Recording drive = ADrive(9.0);
+  drive.car_parts = red;
+  drive.dress = suit;
+  RecordedDriver driver;
+  driver.kit = "player_story000_01";
+  driver.name = "Jason";
+  const Recorded drove = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", drive, MeasuredGaits(), &driver);
+  CHECK(Find(doc, drove.item) && Find(doc, drove.item)->parts == red);
+  CHECK(Find(doc, drove.driver) && Find(doc, drove.driver)->dress == suit);
+  drive.car_parts = blue;
+  AddRecordedDrive(&doc, drove.item, "", "", "", drive, MeasuredGaits(), &driver);
+  CHECK(Find(doc, drove.item)->parts == red);
+}
+
 // A C Actor's look is its person, chosen in the store (core/dress.h): an actor's take recorded as it keeps that look
 // and its clothes, whatever the person's character wore.
 void TestARecordingKeepsACActorsPerson() {
@@ -709,6 +743,7 @@ int main() {
   TestADriveBegunWithTheRecordingStartsTheFilm();
   TestAVehicleStandsAsItStoodBeforeItsDrive();
   TestARecordingOnFootIsAnActorsWalk();
+  TestARecordingBringsClothesAndPaint();
   TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();
   TestARecordingWithNothingInItChangesNothing();

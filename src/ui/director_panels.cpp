@@ -2705,7 +2705,13 @@ void DirectorUi::DrawActorPage() {
       const int current = std::min(chosen->outfit, outfit.count);
       int next = current;
       if (OutfitRows("actor-outfit", outfit, current, name, &next)) {
-        if (Item* item = doc_->EditItem(id, "Change " + name + "'s outfit")) item->outfit = next;
+        if (Item* item = doc_->EditItem(id, "Change " + name + "'s outfit")) {
+          item->outfit = next;
+          if (!item->custom) {   // a recording's clothes were over the last one
+            item->dress.clear();
+            item->undress.clear();
+          }
+        }
       }
     }
   }
