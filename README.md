@@ -26,19 +26,20 @@ It is for story mode only and has nothing for online play. No game files are inc
 
 These are in the newest release and I'm working on them:
 
-- Opening the editor or starting a recording can remove people and cars of a running mission, and the mission can fail
-- The street stays empty after a recording until **World > Game people** is switched on again
 - People you fight can be missing from the recording or vanish partway through
 - People who died can stand up again or lie wrong when a recording is stopped and played again
 - Cars stay damaged when a recording starts over, and burst tyres show late
 - Police and enemies lose interest in you when a recording starts
 - Wheelies, helicopter rotors and parachutes don't play back right
-- People can be missing from recorded cutscenes, and loose objects can fly off
-- Car doors, horns, sirens and radios are not recorded
+- People can be missing from recorded cutscenes
+- Loose objects that touch can fly off in an exported video
+- Horns, sirens and radios are not recorded
 
 <details>
 <summary>Smaller bugs</summary>
 
+- People come in slowly after a film with a recorded street is opened
+- A character recorded in a mission's clothes can wear their own clothes in the film
 - Walking actors slide while you drag the playhead, and when World speed is not 1
 - Actors who walk or run along a path can slide or limp in an exported video, most of all at 60 fps or with several blur samples. People you recorded by playing them keep their real steps, as long as the take is set to **Real movement**
 - An actor who is shot dead falls a little stiffly in an exported video
