@@ -774,7 +774,19 @@ void TestFeetTellTheMoment() {
 
 }  // namespace
 
+namespace {
+
+// Those who have fallen lie there to the end of the film: who comes later has as much room as if they were not there.
+void TestTheFallenTakeNoRoomOfTheOthers() {
+  CHECK(RoomForABody(false, 0, kMostFallenPlayed) && RoomForABody(false, kMostUpPlayed - 1, 24));
+  CHECK(!RoomForABody(false, kMostUpPlayed, 0));
+  CHECK(RoomForABody(true, kMostUpPlayed, 24) && !RoomForABody(true, 0, kMostFallenPlayed));
+}
+
+}  // namespace
+
 int main() {
+  TestTheFallenTakeNoRoomOfTheOthers();
   TestATakePlaysItsBody();
   TestWhatWasNotSeenIsWalked();
   TestWhatElseMovesTheBody();

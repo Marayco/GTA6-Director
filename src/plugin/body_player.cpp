@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "core/body_handover.h"
+#include "core/body_play.h"
 #include "plugin/body_rig.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
@@ -48,7 +49,7 @@ struct Place {
   std::atomic<bool> mixing{false};        // a thread is at that
   std::atomic<uint64_t> clothed{0};
 };
-std::array<Place, kMostPlayed> g_places;
+std::array<Place, kMostUpPlayed + kMostFallenPlayed> g_places;
 std::atomic<int> g_played{0};
 std::atomic<bool> g_faulted{false};
 std::atomic<bool> g_allowed{true};
@@ -71,6 +72,7 @@ struct Person {
   BodyReader reader;
   BodyPose read;
   int place = -1;
+  bool fallen = false;                    // FitOf's
   bool asked = false;
   int idle = 0;                           // ticks since it was last asked for
   Moment now;
@@ -212,8 +214,18 @@ void LetGo(Person* person) {
   g_played.fetch_sub(1);
 }
 
+// Whether there is room for one more like this one, beside the others who have a place.
+bool Room(const Person& person) {
+  int up = 0, lying = 0;
+  for (const auto& [item, one] : g_people) {
+    if (&one != &person && one.place >= 0) ++(one.fallen ? lying : up);
+  }
+  return RoomForABody(person.fallen, up, lying);
+}
+
 bool TakePlace(Person* person) {
   if (person->place >= 0) return true;
+  if (!Room(*person)) return false;
   for (size_t i = 0; i < g_places.size(); ++i) {
     if (std::any_of(g_people.begin(), g_people.end(), [&](const auto& one) { return one.second.place == static_cast<int>(i); })) continue;
     Place& place = g_places[i];
@@ -231,7 +243,7 @@ bool TakePlace(Person* person) {
 
 }  // namespace
 
-Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, std::string* why) {
+Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, bool fallen, std::string* why) {
   if (!Allowed()) {
     *why = "it is switched off";
     return Fit::No;
@@ -244,8 +256,9 @@ Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const Body
   Person& person = g_people[item];
   person.idle = 0;
   if (!RigOf(&person, ped, why)) return Fit::NotYet;
-  if (person.place < 0 && g_played.load() >= static_cast<int>(kMostPlayed)) {
-    *why = std::to_string(kMostPlayed) + " others move as recorded already, and more cannot at once";
+  const bool same = std::exchange(person.fallen, fallen) == fallen;
+  if ((person.place < 0 || !same) && !Room(person)) {
+    *why = std::to_string(fallen ? kMostFallenPlayed : kMostUpPlayed) + (fallen ? " others lie as recorded already" : " others move as recorded already") + ", and more cannot at once";
     return Fit::No;
   }
   if (Match(&person, file, track)) return Fit::Yes;

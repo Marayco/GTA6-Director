@@ -62,6 +62,12 @@ struct BodyMoment {
 double KeptFallSecond(int dies_at, double time, int fps, double last);
 BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, double time, int fps);
 
+// So many bodies can move as recorded at once. Those who have fallen lie there to the end of the film, and take no room of
+// those who are still to come.
+inline constexpr int kMostUpPlayed = 24;
+inline constexpr int kMostFallenPlayed = 40;
+inline bool RoomForABody(bool fallen, int up, int lying) { return fallen ? lying < kMostFallenPlayed : up < kMostUpPlayed; }
+
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
 // of it does so in the recording.
 bool RealUpTo(const std::vector<BodySpan>& spans, double frame);

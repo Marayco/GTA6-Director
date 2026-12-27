@@ -19,11 +19,10 @@
 
 namespace gta6d::body_player {
 
-inline constexpr size_t kMostPlayed = 24;
-
-// Whether a track's movement is this body's: another person's skeleton has other bones.
+// Whether a track's movement is this body's: another person's skeleton has other bones. `fallen`: they are dead and fall or
+// lie as recorded (core/body_play.h RoomForABody).
 enum class Fit { Yes, NotYet, No };
-Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, std::string* why);
+Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, bool fallen, std::string* why);
 
 struct Moment {
   std::shared_ptr<const BodyFile> file;

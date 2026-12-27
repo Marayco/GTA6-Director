@@ -9394,7 +9394,7 @@ void ShowTheFallKept(const Item& item, Lease* lease, double time, double next, i
   const kept_falls::Fall* fall = kept_falls::Find(FallOf(item));
   if (!fall) return;
   std::string why;
-  const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, &why);
+  const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, true, &why);
   real.waits = fit == body_player::Fit::NotYet;
   if (fit != body_player::Fit::Yes) return;
   const auto second = [&](double at) { return KeptFallSecond(item.dies_at, at, fps, fall->last); };
@@ -9443,8 +9443,9 @@ void DecideBodies() {
       real.ahead = next > time ? RealBodyAt(*item, real.spans, next, fps) : real.now;
       if (const int span = real.now.span >= 0 ? real.now.span : real.ahead.span; span >= 0) {
         const BodyUse& use = real.spans[static_cast<size_t>(span)].use;
+        const bool fallen = real.now.span >= 0 ? real.now.fallen : real.ahead.fallen;
         std::string why;
-        const body_player::Fit fit = body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, &why);
+        const body_player::Fit fit = body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, fallen, &why);
         if (fit != body_player::Fit::Yes) {
           real.waits = fit == body_player::Fit::NotYet;
           real.spans.clear();
