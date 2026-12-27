@@ -343,6 +343,20 @@ void TestTheMissionIsHeldOnlyWhenAsked() {
   CHECK(!Read(R"({"format": "gta6-director-settings", "hold_mission": "yes"})").hold_mission);
 }
 
+// The police and the enemies are the game's in a recording unless the person says otherwise, and that is kept.
+void TestWhetherTheyIgnoreYouWhileRecordingIsKept() {
+  bool ok = false;
+  CHECK(!Settings().ignore_while_recording);
+  CHECK(!Read(SettingsToText(Settings()), &ok).ignore_while_recording);
+  Settings ignored;
+  ignored.ignore_while_recording = true;
+  CHECK(SettingsToText(ignored).find("\"ignore_while_recording\": true") != std::string::npos);
+  CHECK(Read(SettingsToText(ignored), &ok).ignore_while_recording);
+  CHECK(ok);
+  CHECK(!Read(R"({"format": "gta6-director-settings", "version": 1})").ignore_while_recording);
+  CHECK(!Read(R"({"format": "gta6-director-settings", "ignore_while_recording": "yes"})").ignore_while_recording);
+}
+
 // Where diagnostics go is kept when the person chose it, and the file says nothing of it before.
 void TestTheDiagnosticFolderIsKept() {
   CHECK(SettingsToText(Settings()).find("diagnostics_folder") == std::string::npos);
@@ -643,6 +657,7 @@ int main() {
   TestHowRTurnsActorsComesBack();
   TestTheCatalogsPreviewComesBack();
   TestTheMissionIsHeldOnlyWhenAsked();
+  TestWhetherTheyIgnoreYouWhileRecordingIsKept();
   TestTheDiagnosticFolderIsKept();
   TestTheNoticesAreAnsweredUnlessSwitchedOff();
   TestPerformStaysFolded();

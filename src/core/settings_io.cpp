@@ -71,6 +71,7 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("record_director", json::Value::String(settings.record_director == RecordDirector::Hide   ? "hide"
                                                   : settings.record_director == RecordDirector::Show ? "show"
                                                                                                      : "ask"));
+  root.Set("ignore_while_recording", json::Value::Bool(settings.ignore_while_recording));
   root.Set("perform_open", json::Value::Bool(settings.perform_open));
   root.Set("export", ExportSettingsValue(settings.video));
   root.Set("still", StillSettingsValue(settings.still));
@@ -148,6 +149,7 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     if (choice == "hide") read.record_director = RecordDirector::Hide;
     if (choice == "show") read.record_director = RecordDirector::Show;
   }
+  if (const json::Value* ignore = root.Find("ignore_while_recording"); ignore && ignore->is_bool()) read.ignore_while_recording = ignore->as_bool();
   if (const json::Value* perform = root.Find("perform_open"); perform && perform->is_bool()) {
     read.perform_open = perform->as_bool();
   }

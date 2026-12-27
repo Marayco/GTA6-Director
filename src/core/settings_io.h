@@ -66,6 +66,9 @@ struct Settings {
   bool hold_people = false;
   // Record's choice, remembered ("record_director": "ask", "hide" or "show").
   RecordDirector record_director = RecordDirector::Ask;
+  // During a recording the police and everybody else leave the person's character alone (plugin/hunt.h), as they do while
+  // the director's camera is on. Off: the game has them as it always does.
+  bool ignore_while_recording = false;
   // The Actor page's Perform section is unfolded; folded, only its title (and Stop) is there.
   bool perform_open = true;
   // The last choices of File > Export video (core/export_settings.h), "export" in the file.
