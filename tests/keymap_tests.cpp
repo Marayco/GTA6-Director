@@ -564,7 +564,7 @@ void TestATextFieldKeepsTheKeysItEditsWith() {
 
 void TestTheDefaultsAreMgsvDirectorsBinds() {
   const std::vector<KeyBinding>& defaults = DefaultBindings();
-  CHECK(defaults.size() == 56);
+  CHECK(defaults.size() == 69);
   if (defaults.empty()) return;
   CHECK(defaults.front().id == "free-camera" && defaults.back().id == "full-screen");
   const Keymap keymap;
@@ -603,6 +603,34 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(fast != nullptr && fast->held && fast->title == "Fly four times faster (held)");
   const KeyBinding* play = keymap.Find("play");
   CHECK(play != nullptr && play->scope == KeyScope::Editor && !play->held);
+}
+
+// The timeline's keys: each can be changed, and another binding can be given one of them.
+void TestTheTimelinesKeysCanBeChanged() {
+  Keymap keymap;
+  const struct { const char* id; Chord chord; } keys[] = {
+      {"workspace-in", Key('I')},
+      {"workspace-out", Key('O')},
+      {"trim-start", Key(0xDB, false, false, true)},
+      {"trim-end", Key(0xDD, false, false, true)},
+      {"cine-here", Key(kSpace, false, true)},
+      {"cine-segment", Key(kSpace, true)},
+      {"marker", Key('M')},
+      {"remove-marker", Key('M', false, false, true)},
+      {"next-marker", Key(kRight, true)},
+      {"prev-marker", Key(kLeft, true)},
+      {"next-second", Key(kRight, false, true)},
+      {"prev-second", Key(kLeft, false, true)},
+      {"bullet-time", Key('B', false, true)},
+  };
+  for (const auto& one : keys) {
+    const KeyBinding* binding = keymap.Find(one.id);
+    CHECK(binding != nullptr && binding->scope == KeyScope::Editor && !binding->held && !binding->title.empty());
+    CHECK(keymap.Get(one.id) == one.chord && keymap.Get(one.id, 1) == Chord());
+    std::string taken;
+    CHECK(keymap.Set("guides", 0, one.chord, &taken));
+    CHECK(taken == one.id && keymap.Get(one.id) == Chord());
+  }
 }
 
 // P takes a still and H leaves only the picture: plain letters, so a text field keeps them, and the editor's
@@ -734,6 +762,7 @@ int main() {
   TestTheRevisionMovesOnlyWhenSomethingChanges();
   TestTheDefaultsAreMgsvDirectorsBinds();
   TestATextFieldKeepsTheKeysItEditsWith();
+  TestTheTimelinesKeysCanBeChanged();
   TestPAndHAreTheEditorsAlone();
   TestEveryDefaultCanBeShownAndBound();
   TestTheDefaultsHaveNoClashWhereScopesMeet();

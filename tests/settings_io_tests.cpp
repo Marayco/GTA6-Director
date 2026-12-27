@@ -166,6 +166,20 @@ void TestAKeyItCannotReadLeavesTheBindingAsItWas() {
   CHECK(back.keys.IsDefault("stop"));
 }
 
+// A file from before the timeline's keys were in it: they are as they come, but for one the person had given to something else.
+void TestAnOlderFileKeepsAKeyOfTheTimelines() {
+  bool ok = false;
+  const Settings back = Read(R"({"format": "gta6-director-settings", "version": 2,
+                                "keys": {"guides": ["M", ""], "play": ["Space", "Shift+Right"]}})",
+                             &ok);
+  CHECK(ok);
+  CHECK(back.keys.Get("guides") == (Chord{'M', false, false, false}));
+  CHECK(back.keys.Get("marker") == Chord());
+  CHECK(back.keys.Get("play", 1) == (Chord{0x27, false, true, false}) && back.keys.Get("next-second") == Chord());
+  CHECK(back.keys.Get("workspace-in") == (Chord{'I', false, false, false}) && back.keys.IsDefault("remove-marker"));
+  CHECK(SameKeys(Read(SettingsToText(back)).keys, back.keys));
+}
+
 void TestAKeyGivenTwiceGoesToTheLaterBinding() {
   bool ok = false;
   const Settings back = Read(R"({"format": "gta6-director-settings", "version": 1,
@@ -643,6 +657,7 @@ int main() {
   TestTheFileNamesTheKeys();
   TestWhatTheFileDoesNotSayStaysAsItWas();
   TestAKeyItCannotReadLeavesTheBindingAsItWas();
+  TestAnOlderFileKeepsAKeyOfTheTimelines();
   TestAKeyGivenTwiceGoesToTheLaterBinding();
   TestAnOlderFilesFreezeKeyIsThePauseKey();
   TestTheInterfaceSizeStaysInItsRange();
