@@ -44,6 +44,16 @@ void WhatStandsBesideOrAbove() {
   CHECK(!PlaceIsFree(mine, {beside}));
 }
 
+// Hidden for a film's vehicle that has its mark there, and back when that is moved or gone.
+void ItIsBackWhenTheFilmsVehicleLeaves() {
+  const SolidBox mine = Car(0, 0, 0);
+  CHECK(InTheWayOf(mine, {Car(0.5f, 0, 0.5f)}));
+  CHECK(InTheWayOf(mine, {Car(0, 2.5f, 0)}));     // stood on its roof
+  CHECK(InTheWayOf(mine, {Car(2.0f, 0, 0)}));     // touching, about: not back yet
+  CHECK(!InTheWayOf(mine, {Car(2.6f, 0, 0), Car(0, 0, 8)}));
+  CHECK(!InTheWayOf(mine, {}));                   // deleted, or another film
+}
+
 void ItWaitsForItsPlace() {
   CityWait wait;
   wait.free = true;
@@ -99,6 +109,7 @@ void ThePlacesCloseByAreClearOfIt() {
 int main() {
   SomethingStandsThere();
   WhatStandsBesideOrAbove();
+  ItIsBackWhenTheFilmsVehicleLeaves();
   ItWaitsForItsPlace();
   TheWaitEnds();
   ThePlacesCloseByAreClearOfIt();

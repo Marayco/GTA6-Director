@@ -15,7 +15,8 @@
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
 // for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked). Only the street's own
 // go, some at a time, and none twice: a car that comes back where it was taken from stays (core/parked_cars.h).
-// What stands in one of the film's vehicles goes in any case, an airfield's own aircraft too (vehicles::Meets).
+// What stands in one of the film's vehicles goes in any case, an airfield's own aircraft too (vehicles::Meets), and is back
+// once that vehicle has its mark elsewhere or is gone.
 //
 // What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), everything the film
 // made (its actors and vehicles), empty vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals.

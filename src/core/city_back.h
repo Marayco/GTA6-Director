@@ -33,6 +33,15 @@ inline bool PlaceIsFree(const SolidBox& mine, const std::vector<SolidBox>& other
   return std::none_of(others.begin(), others.end(), [&](const SolidBox& other) { return StandInEachOther(mine, other); });
 }
 
+// With the editor open one that stood in a film's vehicle is out of its way for as long as that has its mark there, also
+// while it is away on its drive. Clear of the mark is a little more than not touching, or it would come and go for ever.
+inline constexpr float kClearOfAMark = 0.3f;
+inline bool InTheWayOf(const SolidBox& mine, const std::vector<SolidBox>& marks) {
+  return std::any_of(marks.begin(), marks.end(), [&](const SolidBox& mark) {
+    return VehiclesOverlap(mine.ground, mine.heading, mine.size, mark.ground, mark.heading, mark.size, kClearOfAMark);
+  });
+}
+
 enum class CityBack {
   kWaits,    // it stays hidden
   kHere,     // it is there again where it is

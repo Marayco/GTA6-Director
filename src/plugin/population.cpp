@@ -68,6 +68,7 @@ struct Hidden {
   Why why = Why::kCity;
   float place[3] = {};
   float velocity[3] = {}, spin[3] = {};   // a vehicle's
+  bool driven = false;  // a vehicle with somebody at its wheel
   Entity with;          // a rider's vehicle: they are back together
   double due = -1;      // since when nothing hides it any more, with the camera off (core/city_back.h); below 0 not
   double looked = -1;   // when its place was last looked at; below 0 not since it was due
@@ -115,6 +116,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   one.why = why;
   one.with = with;
   if (one.model == 0 || !game::Where(entity, one.place, nullptr)) return false;
+  if (how & LeftHidden::kVehicle) one.driven = game::InSeat(entity, -1).valid();
   if (how & LeftHidden::kHeld) {
     if (!game::Solid(entity)) one.how |= LeftHidden::kNotSolid;
     if (how & LeftHidden::kVehicle) {
@@ -471,7 +473,7 @@ bool Due(const Hidden& one) {
   switch (one.why) {
     case Why::kCity: return g_does == CityHeld::kNo;
     case Why::kParked: return !g_parked.load();
-    case Why::kInTheWay: break;
+    case Why::kInTheWay: return one.driven ? g_does == CityHeld::kNo : !g_parked.load();   // once it is clear of the film's (IsFree)
   }
   return false;
 }
@@ -581,6 +583,17 @@ bool AThingStandsIn(const Entity& car, const SolidBox& box, float over) {
 }
 
 bool IsFree(const Hidden& one, const SolidBox& box, const Solids& solids) {
+  if (g_camera && (one.how & LeftHidden::kVehicle)) {
+    std::vector<SolidBox> marks;
+    for (const vehicles::Vehicle& vehicle : vehicles::List()) {
+      SolidBox mark;
+      std::copy_n(vehicle.mark, 3, mark.ground);
+      mark.heading = vehicle.heading;
+      mark.size = {vehicle.length, vehicle.width};
+      marks.push_back(mark);
+    }
+    if (InTheWayOf(box, marks)) return false;
+  }
   if (!PlaceIsFree(box, solids.vehicles)) return false;
   if (!(one.how & LeftHidden::kVehicle)) return true;
   return PlaceIsFree(box, solids.people) && !AThingStandsIn(one.entity, box, 0.8f);
