@@ -559,6 +559,16 @@ void TestUnlistedClothesAreWornAsALook() {
   CHECK(search.over);
   CHECK(UnlistedOutfits("player_story000_00") == looks);
   CHECK(UnlistedOutfits("player_story000_01").empty());
+
+  // Recorded again in clothes the wardrobe lists: they go on over the model's first look, not over the uniform. A look
+  // that is not of such clothes stays, and so does the uniform's under the same clothes or none.
+  const char* kLucia = "player_story000_00";
+  CHECK(OutfitUnder(Data(), kLucia, 4, uniform, {kHair, kTee, kShorts}) == 1);
+  CHECK(OutfitUnder(Data(), kLucia, 7, uniform, {kTee, kShorts}) == 7);
+  CHECK(OutfitUnder(Data(), kLucia, 4, uniform, {kTop, kBottom, kFeet}) == 4);
+  CHECK(OutfitUnder(Data(), kLucia, 4, uniform, {}) == 4);
+  CHECK(OutfitUnder(Data(), kLucia, 4, {}, {kTee, kShorts}) == 4);
+  CHECK(OutfitUnder(Data(), "player_story000_01", 4, uniform, {kTee, kShorts}) == 4);
 }
 
 // A C Actor's list is kept in the film file, in order; a film without one is written as before, a camera's is not

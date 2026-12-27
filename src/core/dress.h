@@ -90,6 +90,10 @@ struct OutfitSearch {
 // the whole list, then the best of them. `now` when nothing is left to do, as when the look it begins with has the clothes.
 int NextOutfit(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                const std::vector<int>& outfits, int now, OutfitSearch* search);
+// The look an actor in `outfit` is to have under `dress`, a new recording's clothes, when those it had `before` were not
+// listed: such clothes are the look itself, and what is listed does not take all of it off, so the model's first look.
+int OutfitUnder(const WardrobeData& data, std::string_view kit, int outfit, const std::vector<DressPiece>& before,
+                const std::vector<DressPiece>& dress);
 
 // The store's camera (the creator's framing buttons): where it stands to show a part of an actor whose feet are at
 // `feet` (x, y up, z: the director's axes), facing `heading` (radians; it faces (-sin h, 0, -cos h)).

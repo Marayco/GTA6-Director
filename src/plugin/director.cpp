@@ -3060,6 +3060,20 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     log::Line("dress: actor %d is made again: %s", item_id, why.c_str());
     remade->push_back(item_id);
   };
+  if (!item->custom && item->undress.empty() && item->dress != keep.dress_seen) {
+    const int was = item->outfit;
+    const int under = OutfitUnder(book, item->kit, was, keep.dress_seen, item->dress);
+    if (under != was) {
+      const std::string kit = item->kit;
+      const std::vector<DressPiece> dress = item->dress;
+      g_doc->AmendItem(item_id, [&](Item* one) {
+        if (!one->custom && one->kit == kit && one->dress == dress && one->outfit == was) one->outfit = under;
+      });
+      log::Line("dress: actor %d: look %d was the last recording's clothes: these go on over look %d", item_id, was - 1, under - 1);
+      item = ActorItem(item_id);
+      if (!item) return;
+    }
+  }
   SeeLists(*item, &keep);
   if (keep.gave_up) return;
   actors::Actor actor;

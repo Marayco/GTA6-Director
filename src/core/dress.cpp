@@ -329,6 +329,13 @@ int NextOutfit(const WardrobeData& data, const std::vector<uint32_t>& worn, cons
   return search->best;
 }
 
+int OutfitUnder(const WardrobeData& data, std::string_view kit, int outfit, const std::vector<DressPiece>& before,
+                const std::vector<DressPiece>& dress) {
+  if (dress.empty() || !UnlistedClothes(data, before) || UnlistedClothes(data, dress)) return outfit;
+  const std::vector<int> outfits = UnlistedOutfits(kit);
+  return std::find(outfits.begin(), outfits.end(), outfit) != outfits.end() ? 1 : outfit;
+}
+
 DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side, float across, float aspect) {
   const Framing framing = FramingOf(view);
   const float half_fov = framing.fov * 0.5f * kPi / 180.0f;
