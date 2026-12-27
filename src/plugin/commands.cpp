@@ -3360,7 +3360,8 @@ std::string MovementCommand(const Tokens& t) {
     const float shares[3] = {one.body, one.upper, one.face};
     actors += "{\"item\":" + std::to_string(one.item) + ",\"name\":" + quoted(one.name) + ",\"file\":" + quoted(one.file) +
               ",\"track\":" + std::to_string(one.track) + ",\"real\":" + yes(one.on) + ",\"state\":" + quoted(one.state) + ",\"why\":" + quoted(one.why) +
-              ",\"now\":" + yes(one.now) + ",\"placed\":" + yes(one.placed) + ",\"waits\":" + yes(one.waits) + ",\"seconds\":" + Number(one.seconds) +
+              ",\"now\":" + yes(one.now) + ",\"placed\":" + yes(one.placed) + ",\"waits\":" + yes(one.waits) + ",\"limp\":" + yes(one.limp) +
+              ",\"limp_times\":" + std::to_string(one.limp_times) + ",\"limp_asks\":" + std::to_string(one.limp_asks) + ",\"seconds\":" + Number(one.seconds) +
               ",\"shares\":" + Floats(shares, 3) + "}";
   }
   actors.push_back(']');

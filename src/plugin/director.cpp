@@ -73,6 +73,7 @@
 #include "core/lens.h"
 #include "core/light_place.h"
 #include "core/light_preset.h"
+#include "core/limp_watch.h"
 #include "core/lock_within.h"
 #include "core/look_track.h"
 #include "core/model_key.h"
@@ -1060,6 +1061,7 @@ struct Lease {
     int rests = 0;            // ticks until it is tried again, once it could not be put
     bool shown = false;       // it was in the picture since it was made; one who is dead then not before its body is there
     int unshown = 0;          // ... for so many ticks at most
+    LimpWatch limp;           // the game's physics have it though it is held here (HoldUp)
   } real;
 };
 std::map<int, Lease> g_leases;            // by the film's actor item
@@ -9167,6 +9169,8 @@ constexpr int kBodyWaits = 4;            // ticks a video's picture waits for th
 constexpr int kWaitedInVain = 5;         // pictures in a row after which none waits any more
 constexpr int kUnshownWithin = 30;       // ticks one who is dead may be out of the picture until their body comes
 constexpr int kBodyComesWithin = 150;    // ticks a video waits for the skeleton of someone just made
+// (ped, false, false): CLEAR_PED_TASKS_IMMEDIATELY, as plugin/scenes.cpp calls it.
+constexpr uint64_t kClearPedTasksAtOnce = 0x834CDF67555CB075ull;
 
 bool g_bodies_late = false;              // someone in view does not have this moment's pose yet
 uint64_t g_pictures_late = 0;            // of videos, made all the same
@@ -9202,6 +9206,7 @@ void GiveTheBodiesBack() {
 // Someone who was where the recording had them is the others' again.
 void LetGoOfTheBody(Lease* lease, const Item* item) {
   lease->real.place = false;
+  lease->real.limp.LetGo();
   g_bodies_held.erase(lease->actor);
   if (!std::exchange(lease->real.held, false)) return;
   actors::Actor actor;
@@ -9314,6 +9319,23 @@ body_player::Moment PlayedMoment(const Lease::Real& real, const BodyMoment& mome
   return out;
 }
 
+// Someone held where the recording had them, in the air perhaps, may go limp all the same: the game's physics have the body
+// then, and it may not take the recording's pose. The game is asked to clear their tasks at once. Read from the handlers
+// (1.0.2.1): IS_PED_RAGDOLL (game+0x4BD1410) is whether the state of the ped's physics is 6, and CLEAR_PED_TASKS_IMMEDIATELY
+// (game+0x44BD5C0) comes to a routine that sets a 6 to 2 (0x2D8FFD0). CLEAR_PED_TASKS only asks each task to end, and one may
+// refuse. Whether they are out of it is looked at some ticks later.
+void HoldUp(Lease::Real* real, int item_id, const natives::Entity& ped) {
+  constexpr int kLimpLines = 8;   // asks that are logged
+  const LimpWatch::Step step = real->limp.Tick(game::Limp(ped));
+  const bool said = real->limp.asks() <= kLimpLines;
+  if (step.looked && said) {
+    log::Line("movement: actor %d is %s %d ticks after its tasks were cleared", item_id, real->limp.limp() ? "still limp" : "not limp", LimpWatch::kLookAfter);
+  }
+  if (!step.ask) return;
+  if (said) log::Line("movement: actor %d is limp %.2f s into its track: the game is asked to clear its tasks at once", item_id, real->now.seconds);
+  natives::Call(kClearPedTasksAtOnce, natives::Args().E(ped).B(false).B(false));
+}
+
 // Those of DecideBodies: their pose is left for the game's threads, and they are put where the recording had them. After
 // everyone else who moves people.
 void KeepBodies() {
@@ -9342,6 +9364,7 @@ void KeepBodies() {
     }
     if (real.kept) {
       if (!std::exchange(real.held, true) && lease.perf.path.empty()) natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
+      HoldUp(&real, item_id, actor.ped);
       game::Freeze(actor.ped, true);
       g_bodies_held[lease.actor] = actor.ped;
       const float heading = 2 * std::atan2(own.turn[1], own.turn[3]);
@@ -9365,6 +9388,7 @@ void KeepBodies() {
           // What it was told before would go on moving it.
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
         }
+        HoldUp(&real, item_id, actor.ped);
         game::Freeze(actor.ped, true);
         KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) && OfTheStreet(g_doc->shot(), *item));
         g_bodies_held[lease.actor] = actor.ped;
@@ -15287,6 +15311,9 @@ MovementNow MovementState() {
         if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].walk == static_cast<int>(i) - 1) {
           one.now = true;
           one.placed = real.place;
+          one.limp = real.limp.limp();
+          one.limp_times = real.limp.times();
+          one.limp_asks = real.limp.asks();
           one.seconds = real.now.seconds;
           one.body = real.now.body;
           one.upper = real.now.upper;

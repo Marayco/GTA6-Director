@@ -525,6 +525,8 @@ struct MovementNow {
     int track = 0;
     bool on = false;                 // switched to it
     bool now = false, placed = false, waits = false;
+    bool limp = false;               // the game's physics have it though it is held, how often that began, and how often
+    int limp_times = 0, limp_asks = 0;   // the game was asked to end it
     double seconds = 0;              // of its track
     float body = 0, upper = 0, face = 0;
     std::string why;                 // why it walks again all the same
