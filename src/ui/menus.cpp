@@ -307,6 +307,13 @@ void DirectorUi::DrawMenu(int menu) {
     case 6: {   // Help
       MenuAction("shortcuts", "Keyboard shortcuts");
       MenuAction("palette", "Search actions");
+      ImGui::Separator();
+      MenuAction("save-diagnostic", diagnostic_saving_.empty() ? "Save diagnostic" : "Saving diagnostic...", false, diagnostic_saving_.empty());
+      NoteBox("help:save-diagnostic");
+      MenuAction("show-diagnostics", "Open diagnostic folder");
+      NoteBox("help:show-diagnostics");
+      MenuAction("choose-diagnostics", "Change diagnostic folder...");
+      NoteBox("help:choose-diagnostics");
       // Which one it is, for somebody who says what went wrong.
       const std::string version = host_->Version();
       if (!version.empty()) {

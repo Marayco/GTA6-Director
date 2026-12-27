@@ -221,6 +221,8 @@ public static class StandIn {
 
   # No net: the menu comes up all the same, and soon.
   $env:GTA6D_RELEASES = 'http://127.0.0.1:9'
+  $r = Start-It $place @('check-update')
+  Check "no answer is not taken for no news: $($r.said)" ($r.said -match 'GitHub did not answer' -and $r.said -notmatch 'No newer version')
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $r = Start-It $place @() @('q')
   Check "no net: $($r.said)" ($r.code -eq 0 -and $r.said -match 'Version 1\.0\.0' -and $r.said -notmatch 'is out')

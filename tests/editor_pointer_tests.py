@@ -1395,6 +1395,15 @@ def test_the_aperture_slider() -> None:
     check("one undo takes back the whole slide", abs(back["blur_amount"] - start["blur_amount"]) < 0.001)
 
 
+def test_the_diagnostic() -> None:
+    with tempfile.TemporaryDirectory() as home:
+        saved = lab("wait; run save-diagnostic; wait; wait; wait; wait", home=home)
+        at = saved.get("diagnostic", "")
+        check("a diagnostic is saved beside the films",
+              os.path.dirname(at) == os.path.join(home, "Diagnostics") and os.path.isdir(os.path.dirname(at)) and at.endswith(".zip"))
+        check("and the editor says where", "The diagnostic is saved" in saved.get("said", "") and "Diagnostics" in saved.get("said", ""))
+
+
 def test_the_focus_view() -> None:
     # The lens is on and the shot does not say so ("look-dof-city"), as with focus keys alone: the row was missing, the
     # action said the lens was off, and the window was a row short, so its last switch was cut in half (found by
@@ -4923,7 +4932,7 @@ def main() -> int:
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
-             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_aperture_slider, test_the_focus_view, test_a_citys_recording, test_records_question,
+             test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_aperture_slider, test_the_diagnostic, test_the_focus_view, test_a_citys_recording, test_records_question,
              test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,

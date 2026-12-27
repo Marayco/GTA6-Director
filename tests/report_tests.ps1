@@ -54,9 +54,10 @@ public static class StandIn {
   (New-Object Random 1).NextBytes($noise)
   [IO.File]::WriteAllBytes((Join-Path $home6 "Films\Night movement\$large.g6move"), $noise)
 
+  $script:to = Join-Path $home6 'Diagnostics'
   # What the menu or a command says, and the zip it made: its entries with their texts.
   function Report([string[]]$words, [string[]]$keys = @('')) {
-    $folder = Join-Path $home6 'Reports'
+    $folder = $script:to
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -78,8 +79,8 @@ public static class StandIn {
     [pscustomobject]@{ code = $code; said = ($said -replace '\s+', ' '); zips = $zips; has = $has }
   }
 
-  $r = Report @('launcher') @('r', 'the car lost its paint', '9', '1', 'q')
-  Check "the menu makes one zip and goes on: $($r.said)" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'The report is ready')
+  $r = Report @('launcher') @('d', 'the car lost its paint', '9', '1', 'q')
+  Check "the menu makes one zip and goes on: $($r.said)" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'The diagnostic is saved' -and $r.zips[0].Name -like 'GTA6 Director diagnostic *.zip')
   Check 'what the person wrote, the version and the game are in it' ($r.has['report.txt'] -match 'the car lost its paint' -and $r.has['report.txt'] -match '1\.2\.3, zip download' -and $r.has['report.txt'] -match 'Tequila 1\.0, Director answers')
   Check 'what this PC is' ($r.has['report.txt'] -match 'Windows  +\S' -and $r.has['report.txt'] -match 'Memory  +\d')
   Check 'Director is asked, and only asked' ($r.has['now.txt'] -match 'cmd film state' -and $r.has['now.txt'] -match 'cmd tick state')
@@ -95,6 +96,23 @@ public static class StandIn {
   $held = [IO.File]::Open($log, 'Open', 'Write', 'Read')   # as the plugin holds it
   try { $r = Report @('launcher') @('r', '', '', 'q') } finally { $held.Dispose() }
   Check "a log that is being written, no words and no film: $($r.said) $($r.has.Keys -join ', ')" ($r.zips.Count -eq 1 -and $r.has['log/gta6director.log'] -match 'the last line' -and -not @($r.has.Keys -like 'film/*').Count)
+
+  # As the editor asks for it (src/plugin/diagnostic.cpp): the file by its name, and the open film with it.
+  [IO.File]::WriteAllText((Join-Path $home6 'kept-film.json'), '{"open": "now"}')
+  $script:to = Join-Path $home6 ('B' + [char]0x00FC + 'cher [x]')
+  $named = Join-Path $script:to 'GTA6 Director diagnostic now.zip'
+  $r = Report @('diagnostic', $named)
+  Check "the editor's own: $($r.said) $($r.has.Keys -join ', ')" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.zips[0].FullName -eq $named -and $r.has['film/kept-film.json'] -match 'now')
+
+  $chosen = Join-Path $home6 'My bugs'
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), (@{ diagnostics_folder = $chosen } | ConvertTo-Json), $utf8)
+  $script:to = $chosen
+  $r = Report @('diagnostic')
+  Check "the folder chosen in the editor: $($r.said)" ($r.zips.Count -eq 1 -and -not @($r.has.Keys -like 'film/*').Count)
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), (@{ diagnostics_folder = '?:\gone' } | ConvertTo-Json), $utf8)
+  $script:to = Join-Path $home6 'Diagnostics'
+  $r = Report @('report')
+  Check "one that is not there any more, and the command's old name: $($r.said)" ($r.zips.Count -eq 1)
 
   $env:GTA6D_STANDS = '1'
   $clock = [Diagnostics.Stopwatch]::StartNew()

@@ -1,6 +1,8 @@
-# One zip for a bug report: what Director wrote down about its last sessions, what it says now if the game is open, this
+# The diagnostic, one zip for a bug report: what Director wrote down about its last sessions, what it says now if the game is open, this
 # PC in a few lines, and one film if the person picks it. Dot-sourced by gta6.ps1. It works without the game too, after a
-# crash above all. Nothing is sent anywhere: the zip is put into Documents\GTA6 Director\Reports and shown there.
+# crash above all. Nothing is sent anywhere: the zip is put into Documents\GTA6 Director\Diagnostics, or the folder chosen
+# in the editor (Help > Change diagnostic folder). The editor's own Help > Save diagnostic runs this too
+# (src/plugin/diagnostic.cpp), with the film that is open.
 #
 # The Windows user name, the name of the PC and mail addresses are taken out of every text. No game files, no saves, no
 # crash dumps, no pictures.
@@ -119,11 +121,22 @@ function Get-Gta6Others([int]$gamePid) {
   } catch { 'In the game, from elsewhere: could not be read' }
 }
 
-# Makes the zip and gives its path. `film` is one of Get-Gta6ReportFilms, or nothing.
-function New-Gta6Report([string]$program, [string]$version, [string]$words, $film) {
+# The folder the person chose for them in the editor, or Diagnostics beside the films.
+function Get-Gta6DiagnosticFolder([string]$program) {
   $homes = @(Get-Gta6Homes)
-  $to = Join-Path $(if ($homes) { $homes[0] } else { $program }) 'Reports'
-  $stamp = Get-Date -Format 'yyyy-MM-dd HHmmss'
+  foreach ($place in $homes) {
+    try { $chosen = "$(([IO.File]::ReadAllText((Join-Path $place 'settings.json')) | ConvertFrom-Json).diagnostics_folder)" } catch { continue }
+    # A drive that is not there now must not keep a report from being made.
+    if ($chosen) { try { [IO.Directory]::CreateDirectory($chosen) | Out-Null; return $chosen } catch { } }
+  }
+  return Join-Path $(if ($homes) { $homes[0] } else { $program }) 'Diagnostics'
+}
+
+# Makes the zip, `zip` when the editor named it, and gives its path. `film` is one of Get-Gta6ReportFilms, or nothing.
+function New-Gta6Report([string]$program, [string]$version, [string]$words, $film, [string]$zip) {
+  $homes = @(Get-Gta6Homes)
+  if (-not $zip) { $zip = Join-Path (Get-Gta6DiagnosticFolder $program) "GTA6 Director diagnostic $(Get-Date -Format 'yyyy-MM-dd HHmmss').zip" }
+  $to = Split-Path -Parent $zip
   $work = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-$PID-$([DateTime]::UtcNow.Ticks)"
   $utf8 = New-Object Text.UTF8Encoding $false
   $left = @()
@@ -177,10 +190,9 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
     }
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    $zip = Join-Path $to "GTA6 Director report $stamp.zip"
     # The movement of a long recording is large. What does not fit is left out, the largest first, and the report says so.
     while ($true) {
-      $summary = @('GTA6 Director report', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
+      $summary = @('GTA6 Director diagnostic', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
         "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
         "Film            $(if ($film) { "$($film.file.Name), $($movement.Count) recorded movement file(s)" } else { 'none was added' })", '',
         "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
@@ -203,7 +215,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
 }
 
 # The menu's part: two questions, then the zip.
-function Start-Gta6Report([string]$program, [string]$version, [switch]$Ask) {
+function Start-Gta6Report([string]$program, [string]$version, [string]$zip, [switch]$Ask) {
   $words = ''
   $film = $null
   if ($Ask) {
@@ -216,9 +228,11 @@ function Start-Gta6Report([string]$program, [string]$version, [switch]$Ask) {
       if ($pick) { $film = $films[[int]$pick - 1] }
     }
   }
-  Write-Host 'Making the report...'
-  $zip = New-Gta6Report $program $version $words $film
-  Write-Host "The report is ready ($([Math]::Max(1, [int]((Get-Item -LiteralPath $zip).Length / 1KB))) KB):" -ForegroundColor Green
+  # From the editor: the film that is open there.
+  if ($zip) { $film = Get-Gta6ReportFilms | Select-Object -First 1 | Where-Object { $_.file.Name -like 'kept-film*' } }
+  Write-Host 'Saving the diagnostic...'
+  $zip = New-Gta6Report $program $version $words $film $zip
+  Write-Host "The diagnostic is saved ($([Math]::Max(1, [int]((Get-Item -LiteralPath $zip).Length / 1KB))) KB):" -ForegroundColor Green
   Write-Host "  $zip"
   Write-Host 'It has the logs, your settings and facts about your PC in it. Your Windows user name is taken out, but film names and folder names are not, so look through it before you post it in public.'
   Write-Host 'Send it to whoever helps you, or add it to a bug report: https://github.com/Marayco/GTA6-Director/issues/new/choose'

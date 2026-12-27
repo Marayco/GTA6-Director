@@ -28,6 +28,7 @@
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/commands.h"
+#include "plugin/diagnostic.h"
 #include "plugin/director.h"
 #include "plugin/body_capture.h"
 #include "plugin/body_cloth.h"
@@ -319,6 +320,8 @@ DWORD WINAPI Worker(LPVOID) {
   free_camera::Shutdown();
   Leaving("the police heat watch");
   heat::Shutdown();
+  Leaving("the diagnostic");
+  diagnostic::Shutdown();
   Leaving("the film");
   director::Shutdown();
   Leaving("the recorded movement");

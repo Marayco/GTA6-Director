@@ -58,6 +58,9 @@ struct Settings {
   // has the game's keys (core/game_notice.h; World > Answer the game's notices). On unless the person
   // says no: a notice stops the game's scripts, and a film that plays, until its key is pressed.
   bool answer_notices = true;
+  // Where Help > Save diagnostic puts its zips, chosen by the person; empty: Documents\GTA6 Director\Diagnostics. The
+  // launcher reads it too (scripts/report.ps1).
+  std::string diagnostics_folder;
   // World > Game people off: the city's own people and traffic held back while the director's camera is on
   // (plugin/population.h), remembered so a set stays clear after a reload or a restart of the game.
   bool hold_people = false;

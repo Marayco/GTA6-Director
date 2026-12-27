@@ -166,6 +166,7 @@ static std::string PickPath(const wchar_t* title, bool cube) {
 }
 
 std::string PickVideoFolder() { return PickPath(L"Choose video output folder", false); }
+std::string PickDiagnosticsFolder() { return PickPath(L"Choose where diagnostics are saved", false); }
 std::string PickCubeFile() { return PickPath(L"Choose a LUT", true); }
 
 bool CloseFolderPicker(uint32_t wait_ms) {
@@ -185,6 +186,16 @@ bool CloseFolderPicker(uint32_t wait_ms) {
     Sleep(100);
   }
   return true;
+}
+
+std::string DiagnosticsFolder(const std::string& chosen) {
+  std::string folder = chosen;
+  if (folder.empty()) {
+    const std::string home = HomeFolder();
+    if (home.empty()) return {};
+    folder = home + "\\Diagnostics";
+  }
+  return MakeFolder(WideText(folder)) ? folder : std::string();
 }
 
 std::string VideosFolder() {

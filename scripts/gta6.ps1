@@ -13,7 +13,7 @@
 #   key|click|type|focus ... synthetic input to the game window (gta6d)
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #   update | check-update    get the newest version from GitHub; say whether there is one
-#   report                   one zip for a bug report: the logs, the settings and this PC in a few lines
+#   diagnostic [file.zip]    one zip for a bug report: the logs, the settings and this PC in a few lines
 #
 # You start the game yourself; nothing here starts or closes it. Nothing is
 # ever written into the game's folder: the plugin is loaded from build\live, or from
@@ -201,11 +201,16 @@ function Update-DirectorSource {
 }
 
 # The ready-made download: its version, and the newer one if there is one.
-function Show-DownloadVersion {
+function Show-DownloadVersion([int]$most = 2500) {
   Write-Host "Version $(Get-Content -LiteralPath (Join-Path $root 'program\version.txt') -TotalCount 1)" -ForegroundColor DarkGray
-  $newer = Get-Gta6Update
+  $newer = Get-Gta6Update $most
   if ($newer) { Write-Host "Version $newer is out." -ForegroundColor Yellow }
   return $newer
+}
+
+# Asked for by name, GitHub gets longer to answer than the menu waits for it, and no answer is not taken for no news.
+function Say-NothingNewer {
+  Write-Host $(if ($script:Gta6Answered) { 'No newer version was found.' } else { 'GitHub did not answer. Check your connection and try again, or look at https://github.com/Marayco/GTA6-Director/releases' })
 }
 
 # For a report: the download's version, or the commit of a source checkout and whether files of it were changed.
@@ -239,9 +244,9 @@ if ($Verb -eq 'launcher') {
       }
   }
   do {
-    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[R] Report a bug    [Q] Quit')
-    if ($choice -eq 'r') {
-      try { Start-Gta6Report $program (Get-ReportVersion) -Ask } catch { Write-Host "The report could not be made: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
+    $choice = Read-Host ('[Enter] Open Director    [S] Saved scenes    ' + $(if ($newer) { "[U] Update to $newer    " } elseif (-not $packaged) { '[U] Update    ' }) + '[D] Save diagnostic    [Q] Quit')
+    if ($choice -in 'd', 'r') {   # R until 0.2.1
+      try { Start-Gta6Report $program (Get-ReportVersion) -Ask } catch { Write-Host "The diagnostic could not be saved: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
       Write-Host ''
     }
   } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and ($newer -or -not $packaged)))
@@ -269,11 +274,11 @@ switch ($Verb) {
     }
     $lines
   }
-  'check-update' { if ($packaged) { if (-not (Show-DownloadVersion)) { Write-Host 'No newer version was found.' } } else { Show-DirectorVersion } }
+  'check-update' { if ($packaged) { if (-not (Show-DownloadVersion 12000)) { Say-NothingNewer } } else { Show-DirectorVersion } }
   'update' {
     if (-not $packaged) { Update-DirectorSource; break }
-    $newer = Show-DownloadVersion
-    if ($newer) { Update-Gta6Download $newer } else { Write-Host 'No newer version was found.' }
+    $newer = Show-DownloadVersion 12000
+    if ($newer) { Update-Gta6Download $newer } else { Say-NothingNewer }
   }
   'build' { Invoke-Build 'all' }
   'test' { Invoke-Build 'all' -tests }
@@ -355,7 +360,7 @@ switch ($Verb) {
   'drive' { & (Join-Path $PSScriptRoot 'drive.ps1') (($Rest | ForEach-Object { [string]$_ }) -join ' ') }
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
-  'report' { Start-Gta6Report $program (Get-ReportVersion) }
+  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }

@@ -1,4 +1,5 @@
 #include "ui/dialog_input.h"
+#include "plugin/diagnostic.h"
 #include "plugin/director.h"
 
 #include <windows.h>
@@ -4156,6 +4157,8 @@ class GtaHost : public ui::Host {
     return switched_off::Is(SwitchedPart::Overlays) ? "they are switched off in switched-off.txt" : overlay::OverlaysProblem();
   }
   std::string OwnFolder() const override { return ui::HomeFolder(); }
+  bool SaveDiagnostic(const std::string& path, std::string* error) override { return diagnostic::Start(path, error); }
+  bool DiagnosticDone(std::string* error) override { return diagnostic::Done(error); }
   bool CanFlyLight() const override { return light_hands::Allowed() && fly::Get().flying; }
   LightMove FlyLight() override { return light_hands::Take(); }
   void LetLight() override { light_hands::Let(); }

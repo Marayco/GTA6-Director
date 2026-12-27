@@ -11,7 +11,9 @@ Help is welcome, and a lot of it needs no code. For anything bigger than a small
 
 ## Report a bug
 
-Open **GTA6 Director.cmd**, press **R** then **Enter**, and answer two questions: what went wrong, and which film it happens in. It makes one zip in `Documents\GTA6 Director\Reports` and shows it to you. Add it to the [bug form](https://github.com/Marayco/GTA6-Director/issues/new/choose). It also works after the game has crashed or while it hangs, and nothing is sent by itself.
+Right after it happens, choose **Help > Save diagnostic** in Director. It saves one zip in `Documents\GTA6 Director\Diagnostics`, and **Help > Open diagnostic folder** shows it. **Help > Change diagnostic folder** puts it somewhere else. Add the zip to the [bug form](https://github.com/Marayco/GTA6-Director/issues/new/choose) and write what went wrong.
+
+If the game has crashed or hangs, open **GTA6 Director.cmd** and press **D** then **Enter**. It asks what went wrong and which film it happens in, and makes the same zip. Nothing is sent by itself.
 
 In the zip:
 
@@ -19,7 +21,7 @@ In the zip:
 - your settings
 - Windows version, graphics card, memory, screens, antivirus, and overlay programs that are running
 - what Windows wrote down if the game crashed in the last three days
-- the film you picked, with its recorded movement if that is not too large
+- the film you had open or picked, with its recorded movement if that is not too large
 
 Your Windows user name, the name of your PC and mail addresses are taken out. Film names, folder names, dates and times are not, so look through it before you post it. Please don't attach game files, saves or crash dumps.
 

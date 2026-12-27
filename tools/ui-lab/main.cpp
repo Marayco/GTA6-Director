@@ -627,6 +627,18 @@ class LabHost : public ui::Host {
   bool GradesItself() const override { return grades_itself_; }
   // The focus view, in the lab of a host that has the scene's depth: only the switch, nothing is tinted.
   bool focus_shown_ = false;
+  // Help > Save diagnostic, in the lab: where to, and over a frame later.
+  std::string diagnostic_;
+  int diagnostic_asks_ = 0;
+  bool SaveDiagnostic(const std::string& path, std::string*) override {
+    diagnostic_ = path;
+    diagnostic_asks_ = 0;
+    return true;
+  }
+  bool DiagnosticDone(std::string* error) override {
+    error->clear();
+    return ++diagnostic_asks_ == 2;
+  }
   bool CanShowFocus() const override { return grades_itself_; }
   bool FocusShown() const override { return focus_shown_; }
   void ShowFocus(bool shown) override { focus_shown_ = shown; }
@@ -4554,6 +4566,7 @@ int wmain(int argc, wchar_t** argv) {
           std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");
           std::printf("\"dof_blur\":%.4f,\"blur_amount\":%.4f,", static_cast<double>(host.Get(ui::Knob::LookDofBlur)),
                       static_cast<double>(document.shot().blur_amount));
+          std::printf("\"diagnostic\":\"%s\",", protocol::Escape(host.diagnostic_).c_str());
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
                       "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",

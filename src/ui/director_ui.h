@@ -825,6 +825,13 @@ class Host {
   virtual std::string OverlayProblem() const { return {}; }
   // The folder settings.json lies in, where the person's own overlays are kept too; empty: only until the editor goes.
   virtual std::string OwnFolder() const { return {}; }
+  // Help > Save diagnostic: one zip for a bug report, written to `path` while the game goes on. False, with the reason,
+  // when it cannot begin. DiagnosticDone says once how it ended: with an empty reason when the zip is there.
+  virtual bool SaveDiagnostic(const std::string& path, std::string* error) {
+    *error = "not from here";
+    return false;
+  }
+  virtual bool DiagnosticDone(std::string* error) { return false; }
   // The scene's props (core/scene_props.h): objects of the game, made where the film has them for as long as they are in
   // it and shown. PropModels: what the picker offers; any other model can be asked for by its name. PropBoxOf: how big a
   // model is; false while the host does not know. PropInHand, every frame: the prop the pointer has (0: none), which is
@@ -2331,6 +2338,12 @@ class DirectorUi {
   void CarryLut(const std::string& path);
   bool ReadFilm(const std::string& path);
   bool JumpToScene(bool notify = false);
+  // diagnostic_ui.cpp: the Help menu's zip for a bug report.
+  std::string DiagnosticsFolderOrSay();
+  void SaveDiagnostic();
+  void ShowDiagnostics();
+  void ChooseDiagnosticsFolder();
+  void FollowDiagnostics();
   // arrival_ui.cpp: what stands over the picture while a scene in another part of the map comes in (core/scene_arrival.h;
   // boxes "arrival" and "arrival:show"). To be told before the camera goes to the scene's first view.
   void BeginArrival(const CameraView& to);
@@ -2670,6 +2683,8 @@ class DirectorUi {
   void ChooseLut();
   void TakeChosenLut();
   void DrawLutFile();
+  std::future<std::string> diagnostics_pick_;   // the folder being chosen for them
+  std::string diagnostic_saving_;               // the zip on its way; empty: none
   std::future<LutPicked> lut_pick_;   // the one being chosen, and for which film
   uint64_t lut_pick_film_ = 0;
   bool export_open_ = false;           // File > Export video's window

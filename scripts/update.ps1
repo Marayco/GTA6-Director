@@ -33,15 +33,16 @@ function Get-Gta6Web([string]$address, [int]$milliseconds, [switch]$HeadersOnly)
 }
 
 # The version of the newest release, or nothing when it cannot be asked. GitHub answers "latest" with its address.
-function Get-Gta6Newest {
+function Get-Gta6Newest([int]$most = 2500) {
+  $script:Gta6Answered = $false
   $clock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $address = "$script:Gta6Releases/latest"
     foreach ($step in 1..3) {   # a repository that was renamed answers with its new address first
-      $answer = Get-Gta6Web $address (2500 - $clock.ElapsedMilliseconds) -HeadersOnly
+      $answer = Get-Gta6Web $address ($most - $clock.ElapsedMilliseconds) -HeadersOnly
       if (-not $answer -or -not $answer.Headers.Location) { break }
       $address = "$($answer.Headers.Location)"
-      if ($address -match '/tag/v(\d+\.\d+\.\d+)$') { return [version]$Matches[1] }
+      if ($address -match '/tag/v(\d+\.\d+\.\d+)$') { $script:Gta6Answered = $true; return [version]$Matches[1] }
     }
   } catch { }
   return $null
@@ -55,10 +56,10 @@ function Get-Gta6Version {
   return $null
 }
 
-# The newer version there is, or nothing.
-function Get-Gta6Update {
+# The newer version there is, or nothing. $script:Gta6Answered is false when GitHub said nothing within `most` milliseconds.
+function Get-Gta6Update([int]$most = 2500) {
   $here = Get-Gta6Version
-  $newest = Get-Gta6Newest
+  $newest = Get-Gta6Newest $most
   if ($here -and $newest -and $newest -gt $here) { return $newest }
   return $null
 }

@@ -343,6 +343,17 @@ void TestTheMissionIsHeldOnlyWhenAsked() {
   CHECK(!Read(R"({"format": "gta6-director-settings", "hold_mission": "yes"})").hold_mission);
 }
 
+// Where diagnostics go is kept when the person chose it, and the file says nothing of it before.
+void TestTheDiagnosticFolderIsKept() {
+  CHECK(SettingsToText(Settings()).find("diagnostics_folder") == std::string::npos);
+  Settings chosen;
+  chosen.diagnostics_folder = "D:\\My \xC3\xA9t\xC3\xA9\\Bugs";
+  bool ok = false;
+  CHECK(Read(SettingsToText(chosen), &ok).diagnostics_folder == chosen.diagnostics_folder);
+  CHECK(ok);
+  CHECK(Read(R"({"format": "gta6-director-settings", "diagnostics_folder": 5})").diagnostics_folder.empty());
+}
+
 // The game's notices are answered unless the person says no (World > Answer the game's notices), and
 // what they said is kept.
 void TestTheNoticesAreAnsweredUnlessSwitchedOff() {
@@ -632,6 +643,7 @@ int main() {
   TestHowRTurnsActorsComesBack();
   TestTheCatalogsPreviewComesBack();
   TestTheMissionIsHeldOnlyWhenAsked();
+  TestTheDiagnosticFolderIsKept();
   TestTheNoticesAreAnsweredUnlessSwitchedOff();
   TestPerformStaysFolded();
   TestTheExportsChoicesComeBack();

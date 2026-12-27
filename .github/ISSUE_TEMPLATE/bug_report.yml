@@ -61,9 +61,9 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: Report zip
+      label: Diagnostic zip
       description: |
-        Press **R** in the launcher and drag the zip it makes in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug).
+        Choose **Help > Save diagnostic** in Director, or press **D** in the launcher if the game has crashed. Drag the zip in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug).
   - type: textarea
     id: more
     attributes:
@@ -74,7 +74,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I looked through the report and the files I added, and took out what I don't want public.
+        - label: I looked through the diagnostic and the files I added, and took out what I don't want public.
           required: true
         - label: It happened in story mode.
           required: true

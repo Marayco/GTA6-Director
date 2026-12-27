@@ -773,6 +773,9 @@ void DirectorUi::BuildActions() {
     std::string error;
     if (folder.empty() || !ShowFolder(folder, &error)) Notify("The videos folder cannot be shown: " + error, 2);
   });
+  add("save-diagnostic", "Save diagnostic: a zip for a bug report", "Help", ImGuiKey_None, 0, false, [this] { SaveDiagnostic(); });
+  add("show-diagnostics", "Open the diagnostic folder", "Help", ImGuiKey_None, 0, false, [this] { ShowDiagnostics(); });
+  add("choose-diagnostics", "Change the diagnostic folder", "Help", ImGuiKey_None, 0, false, [this] { ChooseDiagnosticsFolder(); });
   add("settings", "Settings", "Settings", ImGuiKey_Comma, 1, false, [this] { OpenSettingsWindow(SettingsPage::Editor); });
   add("settings-keys", "Keys", "Settings", ImGuiKey_None, 0, false, [this] { OpenSettingsWindow(SettingsPage::Keys); });
   add("settings-flight", "Flying: speed, mouse and controller", "Settings", ImGuiKey_None, 0, false,
@@ -2772,6 +2775,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawPlaces();          // places_ui.cpp
   DrawSettingsWindow();
   TakeChosenLut();
+  FollowDiagnostics();
   TakeScenes();   // scenes_ui.cpp
   DrawExportDialog();
   DrawRenderQueue();   // render_queue_ui.cpp

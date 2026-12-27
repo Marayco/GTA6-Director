@@ -41,8 +41,9 @@ IF IT DOES NOT START
 
 SOURCE, HELP AND BUGS
 https://github.com/Marayco/GTA6-Director
-For a bug, press R in the menu and add the zip it makes. Your Windows user name is taken out of
-it, film names and folder names are not, so look through it first.
+For a bug, choose Help > Save diagnostic in Director, or press D in the menu if the game has
+crashed, and add the zip it makes. Your Windows user name is taken out of it, film names and folder
+names are not, so look through it first.
 
 Not affiliated with Take-Two Interactive or Rockstar Games. Licences are in the
 licences folder.

@@ -31,6 +31,10 @@ std::string QueueFolder();
 // Where videos go: Documents\GTA6 Director\Videos, made when it is not there. Empty when it cannot be.
 std::string VideosFolder();
 std::string PickVideoFolder();
+// Where diagnostics go: `chosen`, or Documents\GTA6 Director\Diagnostics when that is empty. Made when it is not there;
+// empty when it cannot be.
+std::string DiagnosticsFolder(const std::string& chosen);
+std::string PickDiagnosticsFolder();
 // A .cube file the person chooses, or empty: in the same window, on a thread of its own as well.
 std::string PickCubeFile();
 // The plugin goes: the picker is closed as its cross would, and none opens after it. False when it is still open after
