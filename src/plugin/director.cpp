@@ -12710,6 +12710,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         way = std::move(g_sound_pass.way);
         g_sound_pass = SoundPass{};
       }
+      way.Thin();
       for (int i = 0; i <= plan.frames; ++i) {
         const double film = i < plan.frames ? film_at(i) : film_at(plan.frames - 1) + tail;
         out.boundaries.push_back(std::max(0.0, (way.SecondsAt(film, film_fps) - their_clock) * 48000.0));

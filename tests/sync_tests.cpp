@@ -737,6 +737,7 @@ void TestAVideoIsTheSameTwice(bool print) {
 }
 
 // The sound of a video, recorded on a PC that hitches: each picture takes the sound that was heard as the film was at it.
+// To a few milliseconds where the frames are even, and exactly at both ends of a stall; never off by more than 50 ms.
 void TestAPictureHasTheSoundOfItsMoment() {
   for (const Frames& frames : EveryKind()) {
     SoundWay way;
@@ -748,9 +749,19 @@ void TestAPictureHasTheSoundOfItsMoment() {
       wall += seconds;
       film += GameStepOf(static_cast<float>(seconds), 1, kLeastGameStep, 0) * kFps;
     }
+    way.Thin();
+    CHECK(way.size() < heard.size() / 4);
+    const auto off = [&](size_t i) { return std::fabs(way.SecondsAt(heard[i].first, kFps) - heard[i].second); };
     double most = 0;
-    for (const auto& [at, when] : heard) most = std::max(most, std::fabs(way.SecondsAt(at, kFps) - when));
-    CHECK(most < 1e-9);
+    for (size_t i = 0; i < heard.size(); ++i) {
+      most = std::max(most, off(i));
+      const bool stall = i + 1 < heard.size() && frames.seconds[i] > kLongestGameStep + 0.051f;
+      if (stall) CHECK(off(i) < 1e-9 && off(i + 1) < 1e-9);
+    }
+    const bool even = *std::max_element(frames.seconds.begin(), frames.seconds.end()) ==
+                      *std::min_element(frames.seconds.begin(), frames.seconds.end());
+    CHECK(most <= (even ? 0.003 : 0.051));
+    CHECK(off(0) < 1e-9 && off(heard.size() - 1) < 1e-9);
     CHECK(std::fabs(way.SecondsAt(heard.back().first + kFps, kFps) - heard.back().second - 1) < 1e-9);
     for (double at = 0, last = -1; at < heard.back().first; at += 0.37) {
       const double seconds = way.SecondsAt(at, kFps);
@@ -766,6 +777,54 @@ void TestAPictureHasTheSoundOfItsMoment() {
   way.Add(3, 90);    // a mark of a moment that is taken
   CHECK(way.SecondsAt(3, kFps) == 2);
   CHECK(way.SecondsAt(40, kFps) == 2.5);
+}
+
+// Marks a little early and late, as every tick's are: fitted to each, a sound goes up and down by several percent from one
+// picture to the next. On the thinned way it keeps its pitch, in slow motion too, and beside a stall.
+void TestASoundKeepsItsPitch() {
+  for (const double speed : {1.0, 0.25}) {
+    for (const double stall : {0.0, 0.8}) {
+      Uneven uneven;
+      SoundWay raw;
+      for (int i = 0; i < 720; ++i) {
+        const double late = 0.002 * (uneven.Next() - 0.5);
+        raw.Add(50 + i / 60.0 + (i > 300 ? stall : 0) + late, i / 60.0 * speed * kFps);
+      }
+      SoundWay thin = raw;
+      thin.Thin();
+      // The most a picture's piece is longer or shorter than it should be, in parts of its length; without the stall's own.
+      const auto wobble = [&](const SoundWay& way) {
+        double most = 0;
+        for (int i = 1; i < 11 * 60; ++i) {
+          if (i >= 299 && i <= 302) continue;
+          const double from = i / 60.0 * speed * kFps, to = (i + 1) / 60.0 * speed * kFps;
+          most = std::max(most, std::fabs((way.SecondsAt(to, kFps) - way.SecondsAt(from, kFps)) * 60 - 1));
+        }
+        return most;
+      };
+      CHECK(wobble(raw) > 0.05);
+      CHECK(wobble(thin) < 0.01);
+    }
+  }
+}
+
+// What is too short to thin stays, and one that stands without a long frame is not smoothed over.
+void TestAThinnedWayKeepsWhatItNeeds() {
+  SoundWay none;
+  none.Thin();
+  CHECK(none.empty() && none.SecondsAt(5, kFps) == 0);
+  SoundWay two;
+  two.Add(1, 0);
+  two.Add(1.2, 6);
+  two.Thin();
+  CHECK(two.size() == 2 && std::fabs(two.SecondsAt(3, kFps) - 1.1) < 1e-9);
+  SoundWay stands;   // the film waits 0.4 s in ticks of 1/60 s
+  for (int i = 0; i < 600; ++i) stands.Add(i / 60.0, (i < 200 ? i : std::max(200, i - 24)) / 60.0 * kFps);
+  stands.Thin();
+  for (int i = 0; i < 600; i += 5) {
+    if (i >= 200 && i <= 224) continue;
+    CHECK(std::fabs(stands.SecondsAt((i < 200 ? i : i - 24) / 60.0 * kFps, kFps) - i / 60.0) <= 0.051);
+  }
 }
 
 // What `sync` says of the game: the most of each thing, and a video's pictures as a table that is the same for the same.
@@ -1141,6 +1200,8 @@ int main(int argc, char** argv) {
   gta6d::TestByTheWallItDoesNot(print);
   gta6d::TestARecordingIsEvenWhateverTheFramesWere(print);
   gta6d::TestAPictureHasTheSoundOfItsMoment();
+  gta6d::TestASoundKeepsItsPitch();
+  gta6d::TestAThinnedWayKeepsWhatItNeeds();
   gta6d::TestTheWatchKeepsTheMostOfEach();
   gta6d::TestAStepIsMadeOnceAndItsRestMadeUpFor();
   gta6d::TestAVideoIsTheSameTwice(print);
