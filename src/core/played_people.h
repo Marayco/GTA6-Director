@@ -5,6 +5,7 @@
 // character belong to one or the other (PlayedBy), and what the recorder saw of the same one while they were not played
 // goes with them (JoinedWay): each is one person from the recording's start to its end.
 
+#include <functional>
 #include <vector>
 
 #include "core/recorded_scene.h"
@@ -47,6 +48,8 @@ std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const st
 std::vector<OtherSample> JoinedWay(const std::vector<OtherSample>& played, const std::vector<OtherSample>& followed);
 // The way of somebody whose recorded body has its place off the seat too (OtherSample::off): on foot from the moment they left
 // the seat for good, not from the one the game said so, and all the while they were at a vehicle without ever being on a seat.
-void OutAtTheSeat(std::vector<OtherSample>* way);
+// `moves`: whether that body was recorded from the one second to the other; where it was not they stay in the vehicle. Those
+// samples of `way` that became ones on foot are returned, by where they are in it.
+std::vector<size_t> OutAtTheSeat(std::vector<OtherSample>* way, const std::function<bool(double from, double until)>& moves = {});
 
 }  // namespace gta6d

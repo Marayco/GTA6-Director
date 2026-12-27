@@ -16414,13 +16414,21 @@ std::vector<OtherSample> From(const std::vector<OtherSample>& way, double first)
 }
 
 // The way of the person's character, or of one who goes with them, whose recorded body has the `track`: out of a vehicle as
-// they left its seat (core/played_people.h). Who has no such body walks once the game has them out.
-std::vector<OtherSample> OutOfTheirSeats(const record::Played& played, std::vector<OtherSample> way, int track, const std::string& who) {
+// they left its seat (core/played_people.h). Who has no such body then walks once the game has them out.
+// `first`: the second of the recorder's clock that the way counts from.
+std::vector<OtherSample> OutOfTheirSeats(const record::Played& played, std::vector<OtherSample> way, int track, const std::string& who, double first = 0) {
   if (!played.movement.file || track < 0) return way;
-  const auto seated = [&] { return std::count_if(way.begin(), way.end(), [](const OtherSample& sample) { return sample.seated; }); };
-  const auto had = seated();
-  OutAtTheSeat(&way);
-  if (const auto off = had - seated(); off > 0) log::Line("recording: %s is off a vehicle's seat for %td ticks before the game has them out", who.c_str(), off);
+  const BodyTrack& body = played.movement.file->tracks[static_cast<size_t>(track)];
+  const double zero = played.movement.zero - first;
+  const std::vector<size_t> out = OutAtTheSeat(&way, [&](double from, double until) { return SeenAllAlong(body, from - zero, until - zero); });
+  // How high their middle is over their feet may not have been measured yet, for that they have to stand: the track has it.
+  BodyReader reader;
+  for (const size_t i : out) {
+    BodyBone at;
+    BodySample& sample = way[i].body;
+    if (reader.BodyAt(body, sample.seconds - zero, &at) && at.place_is == BodyIs::Value) sample.place[1] = at.place[1] - body.feet_below;
+  }
+  if (!out.empty()) log::Line("recording: %s is off a vehicle's seat for %zu ticks before the game has them out", who.c_str(), out.size());
   return way;
 }
 
@@ -16577,7 +16585,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     if (g_wardrobe) track.dress = PiecesOf(*g_wardrobe, other.worn, true);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
-    if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name);
+    if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name, first);
     // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
@@ -16735,6 +16743,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   const PlayedOne& one = who.front();
   recording->seconds = played.seconds;
   recording->body_key = one.key;
+  recording->seats_known = true;
   for (const OtherSample& sample : OutOfTheirSeats(played, one.way, one.track, "the person's character")) {
     if (!sample.seated) {
       recording->body.push_back(sample.body);
@@ -16743,7 +16752,6 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
     const auto car = std::find(own.begin(), own.end(), sample.car);
     // In a vehicle the director has not they wait where they got in.
     if (car != own.end()) recording->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat});
-  recording->seats_known = true;
   }
   // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
   // a number, and the actor then wears what the game gives a new ped of the model.

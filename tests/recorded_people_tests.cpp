@@ -1941,6 +1941,12 @@ void OutOfTheSeatIsOnFoot() {
   for (OtherSample& sample : way) sample.off = true;
   OutAtTheSeat(&way);
   CHECK(way.front().seated && way.back().seated);
+  // Whose body was not recorded meanwhile stays in the vehicle until the game has them out.
+  way = a_way(50, true, 10);
+  CHECK(OutAtTheSeat(&way, [](double from, double until) { return !(std::fabs(from - 56.03) < 0.02 && std::fabs(until - 57.17) < 0.02); }).empty());
+  CHECK(way[200].seated && !way[220].seated);
+  const std::vector<size_t> out = OutAtTheSeat(&way, [](double, double) { return true; });
+  CHECK(out.size() == 35 && out.front() == 181 && out.back() == 215 && !way[200].seated && way[180].seated);
   // Straight into the next vehicle: out of the first, and getting into the second as before.
   way = a_way(0, true, 7.2);
   for (OtherSample sample : a_way(7.2, false, 3)) {

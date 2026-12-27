@@ -53,7 +53,8 @@ std::vector<OtherSample> JoinedWay(const std::vector<OtherSample>& played, const
   return out;
 }
 
-void OutAtTheSeat(std::vector<OtherSample>* way) {
+std::vector<size_t> OutAtTheSeat(std::vector<OtherSample>* way, const std::function<bool(double from, double until)>& moves) {
+  std::vector<size_t> out;
   for (size_t begins = 0; begins < way->size();) {
     const bool seated = (*way)[begins].seated;
     const int car = (*way)[begins].car;
@@ -67,15 +68,18 @@ void OutAtTheSeat(std::vector<OtherSample>* way) {
     if (seated && (sat || !on_a_seat)) {
       while (leaves > begins && (*way)[leaves - 1].off) --leaves;
     }
-    if (ends - leaves >= 2) {   // one tick alone is none
+    // One tick alone is none.
+    if (ends - leaves >= 2 && (!moves || moves((*way)[leaves].body.seconds, (*way)[ends - 1].body.seconds))) {
       for (size_t i = leaves; i < ends; ++i) {
         OtherSample& sample = (*way)[i];
         sample.seated = sample.off = false;
         sample.car = sample.seat = -1;
+        out.push_back(i);
       }
     }
     begins = ends;
   }
+  return out;
 }
 
 }  // namespace gta6d
