@@ -72,6 +72,16 @@ int main() {
   const LeftGame two = ReadLeftGame(both + "weather 7\npolice 0\ncamera 518 4 5 6\n");
   CHECK(two.weather_before == 0x97AA0A79u && two.wanted_cap == 3 && two.cameras.size() == 3);
   CHECK(LeftGameText(ReadLeftGame("camera\ncamera 5\ncamera x 1 2 3\ncamera 5 1 2 z\ncamera 5 1 2 nan\nclock 1\nweather\npolice 9\npolice -1\n")).empty());
+  // The stars from before, with their place, and that people ignore the character.
+  LeftGame hunted;
+  hunted.stars = 3;
+  hunted.stars_at[0] = -233.5f;
+  hunted.stars_at[2] = 12.25f;
+  hunted.ignored = true;
+  CHECK(LeftGameText(hunted) == "stars 3 -233.500 0.000 12.250\nignored\n");
+  const LeftGame wanted = ReadLeftGame(LeftGameText(hunted) + "stars 5 1 2 3\n");
+  CHECK(wanted.stars == 3 && wanted.stars_at[0] == -233.5f && wanted.stars_at[2] == 12.25f && wanted.ignored && wanted.cameras.empty());
+  CHECK(LeftGameText(ReadLeftGame("stars\nstars 3\nstars 0 1 2 3\nstars 7 1 2 3\nstars 3 1 2 x\nignored 1\n")).empty());
   // The game's studio lights and the hour it had: only where the film had them.
   LeftGame lit;
   lit.studio = true;

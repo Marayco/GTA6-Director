@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 
 #include "core/protocol.h"
 
@@ -79,6 +80,11 @@ std::string LeftGameText(const LeftGame& left) {
   }
   if (left.hidden) out += "hidden\n";
   if (left.wanted_cap >= 0) out += "police " + std::to_string(left.wanted_cap) + "\n";
+  if (left.stars > 0) {
+    std::snprintf(line, sizeof(line), "stars %d %.3f %.3f %.3f\n", left.stars, left.stars_at[0], left.stars_at[1], left.stars_at[2]);
+    out += line;
+  }
+  if (left.ignored) out += "ignored\n";
   return out;
 }
 
@@ -109,6 +115,7 @@ LeftGame ReadLeftGame(std::string_view text) {
       if (words[0] == "clock") out.clock = true;
       if (words[0] == "wet") out.wet = true;
       if (words[0] == "hidden") out.hidden = true;
+      if (words[0] == "ignored") out.ignored = true;
       continue;
     }
     if (words.size() < 2 || !protocol::ParseU64(words[1], &number)) continue;
@@ -118,7 +125,7 @@ LeftGame ReadLeftGame(std::string_view text) {
     }
     if (words[0] == "hour" && words.size() == 2 && number < 24 * 3600 && out.hour < 0) out.hour = static_cast<int>(number);
     if (words[0] == "police" && words.size() == 2 && number <= 5 && out.wanted_cap < 0) out.wanted_cap = static_cast<int>(number);
-    if (words[0] != "camera" || words.size() != 5 || number > 0x7FFFFFFF) continue;
+    if (words.size() != 5 || number > 0x7FFFFFFF) continue;
     LeftCamera camera;
     camera.handle = static_cast<int>(number);
     bool read = true;
@@ -127,7 +134,12 @@ LeftGame ReadLeftGame(std::string_view text) {
       camera.at[i] = std::strtof(words[2 + i].c_str(), &end);
       read = read && end != words[2 + i].c_str() && *end == '\0' && std::isfinite(camera.at[i]);
     }
-    if (read) out.cameras.push_back(camera);
+    if (!read) continue;
+    if (words[0] == "camera") out.cameras.push_back(camera);
+    if (words[0] == "stars" && number >= 1 && number <= 6 && out.stars == 0) {
+      out.stars = static_cast<int>(number);
+      std::copy(std::begin(camera.at), std::end(camera.at), std::begin(out.stars_at));
+    }
   }
   return out;
 }
