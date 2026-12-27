@@ -4909,6 +4909,7 @@ def test_the_range_of_a_phone_take() -> None:
     check("the open window of a phone take exports the take", asked(opened) == 0)
     check("another camera chosen has the range of the film", asked(f"{opened}; run export-video; wait; {other}; wait; wait") == 1)
     check("so has one chosen while the window is open", asked(f"{opened}; {other}; wait; wait") == 1)
+    check("and the take chosen again there exports the take", asked(f"{opened}; {other}; wait; wait; {take}; wait; wait") == 0)
 
 
 def test_the_queues_list_of_scenes() -> None:

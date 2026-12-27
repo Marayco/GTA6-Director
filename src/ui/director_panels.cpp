@@ -3511,6 +3511,10 @@ void DirectorUi::DrawTimeline() {
     const bool in_ruler_y = mouse.y >= body_top && mouse.y <= bottom && mouse.x >= lanes.x;
     const float cur_head_x = time_x(doc_->time());
     const bool on_playhead_cap = in_ruler_y && mouse.y < bottom - bar_h && std::fabs(mouse.x - cur_head_x) <= px(6.0f);
+    const auto keys_of = [&](const char* id) {
+      const Action* action = FindAction(id);
+      return action ? ShortcutText(*action) : std::string();
+    };
     const bool on_left = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x0) <= hit_half;
     const bool on_right = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x1) <= hit_half && !on_left;
     const bool on_bar = shown && in_ruler_y && mouse.y >= bottom - bar_h && mouse.y <= bottom &&
@@ -3611,7 +3615,7 @@ void DirectorUi::DrawTimeline() {
         const double dur = static_cast<double>(d_out - d_in) / static_cast<double>(fps);
         std::snprintf(tip, sizeof(tip), "Workspace %s - %s (%.2f s · auto-loops). Drag handles, slide bar, or double-click to clear.",
                       FormatTimecode(d_in, fps).c_str(), FormatTimecode(d_out, fps).c_str(), dur);
-        Tooltip(tip, left_hot ? "I" : right_hot ? "O" : "");
+        Tooltip(tip, left_hot ? keys_of("workspace-in") : right_hot ? keys_of("workspace-out") : std::string());
       }
     } else if (on_left || on_right) {
       // Subtle hover hint at the timeline edges when no custom workspace is set yet.
@@ -3619,7 +3623,7 @@ void DirectorUi::DrawTimeline() {
       const float hx = on_left ? lane_x : lane_x + lane_w;
       list->AddRectFilled(ImVec2(hx - px(2), top), ImVec2(hx + px(2), bottom), accent, px(1.5f));
       Tooltip(on_left ? "Drag to set workspace In (auto-loops at Out)" : "Drag to set workspace Out (auto-loops to In)",
-              on_left ? "I" : "O");
+              keys_of(on_left ? "workspace-in" : "workspace-out"));
     }
   }
 

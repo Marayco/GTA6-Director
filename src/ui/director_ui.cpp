@@ -141,7 +141,7 @@ void DirectorUi::BuildActions() {
       [this] { TrimFilm(0, doc_->playhead()); });
   add("trim-work-area", "Trim film to work area", "Playback", ImGuiKey_None, 0, false, [this] {
     if (settings_.video.range != ExportRange::Custom || settings_.video.out <= settings_.video.in) {
-      Notify("Set the work area first: I at its first frame, O at its last.", 2);
+      Notify("Set the work area first: In at its first frame, Out at its last.", 2);
       return;
     }
     TrimFilm(settings_.video.in, settings_.video.out);
@@ -213,7 +213,7 @@ void DirectorUi::BuildActions() {
   }
   add("freeze-range", "Freeze scene from In to Out", "Timeline", ImGuiKey_None, 0, false, [this] {
     const auto& v = settings_.video;
-    if (v.range != ExportRange::Custom || v.out <= v.in) { Notify("Set In and Out with I and O."); return; }
+    if (v.range != ExportRange::Custom || v.out <= v.in) { Notify("Set In and Out on the timeline first."); return; }
     doc_->EditShot("Freeze scene")->HoldSpan(v.in, v.out);
     Notify("Camera keeps moving. Scene resumes at Out.");
   });

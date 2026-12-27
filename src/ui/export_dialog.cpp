@@ -217,8 +217,12 @@ void DirectorUi::DrawExportDialog() {
   }
   ForgetWhoOfAnotherFilm();
   ExportSettings chosen = settings_.video;
-  if (const Item* camera = Camera(); !camera || !IsPhoneTake(*camera)) export_phone_range_ = false;   // another one was chosen meanwhile
-  if (export_phone_range_) chosen.range = ExportRange::CameraKeys;
+  // Only while the camera chosen is a phone take: another one may be chosen with the window open, and the take again.
+  const auto takes_own_range = [&] {
+    const Item* camera = Camera();
+    return export_phone_range_ && camera && IsPhoneTake(*camera);
+  };
+  if (takes_own_range()) chosen.range = ExportRange::CameraKeys;
   const ExportSource source = ExportSourceNow();
   if (chosen.width == 0) {
     if (chosen.height <= 0) chosen.height = 1080;
@@ -520,7 +524,7 @@ void DirectorUi::DrawExportDialog() {
     }
   }
   EndPopOut();
-  if (export_phone_range_) chosen.range = settings_.video.range;
+  if (takes_own_range()) chosen.range = settings_.video.range;
   if (chosen != settings_.video) {
     Settings next = settings_;
     next.video = chosen;
