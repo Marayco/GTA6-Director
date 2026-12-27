@@ -218,6 +218,40 @@ void CamerasKeepTheirPathOverTheStretch() {
   for (size_t i = 1; i < view.played.size(); ++i) CHECK(view.played[i].frame > view.played[i - 1].frame);
 }
 
+// A Player view with few moments is cut between two of them on both sides: it goes on to the last frame, and one with none
+// inside the stretch is still a Player view.
+void APlayerViewGoesOnToTheLastFrame() {
+  Item player;
+  player.id = 3;
+  player.kind = ItemKind::Camera;
+  for (int frame = 0; frame <= 600; frame += 100) {
+    PlayedView seen;
+    seen.frame = frame;
+    seen.position[0] = 0.02f * static_cast<float>(frame);
+    player.played.push_back(seen);
+  }
+  for (const int last : {180, 350}) {
+    Shot shot = OneShot(700);
+    shot.items = {player};
+    CHECK(TrimShot(&shot, 120, last, kFps, MeasuredGaits()));
+    const Item& view = shot.items[0];
+    CHECK(IsPlayerView(view));
+    if (!IsPlayerView(view)) continue;
+    CHECK(view.played.size() == (last == 180 ? 2u : 4u));
+    CHECK(view.played.front().frame == 0.0);
+    CHECK_NEAR(view.played.front().position[0], 2.4, 1e-3);
+    CHECK(view.played.back().frame == last - 120.0);
+    CHECK_NEAR(view.played.back().position[0], 0.02 * last, 1e-3);
+  }
+  // Cut at a moment of its own, or after its end, it gets none more.
+  for (const int last : {300, 650}) {
+    Shot shot = OneShot(700);
+    shot.items = {player};
+    CHECK(TrimShot(&shot, 100, last, kFps, MeasuredGaits()));
+    CHECK(shot.items[0].played.size() == (last == 300 ? 3u : 6u));
+  }
+}
+
 // Keyed values and a light's switches: a side cut away leaves a key at the cut with the value there.
 void KeysOfValuesAndLights() {
   Shot shot = OneShot(600);
@@ -412,6 +446,7 @@ int main() {
   TheGunAndTheDeadGoWithIt();
   AThrowKeepsWhatWasThrown();
   CamerasKeepTheirPathOverTheStretch();
+  APlayerViewGoesOnToTheLastFrame();
   KeysOfValuesAndLights();
   RidesOverBeforeTheStretchGo();
   ADriveIsCutAndTheVehicleStartsThere();

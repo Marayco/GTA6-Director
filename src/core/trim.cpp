@@ -181,18 +181,19 @@ void TrimCamera(Item* camera, int first, int end, int fps) {
   };
   if (IsPlayerView(*camera)) {
     std::vector<PlayedView> kept;
-    CameraView view;
-    const bool cut_before = camera->played.front().frame < first;
-    if (cut_before && view_at(first, KeyEase::Linear, &view)) {
+    const auto keep_at = [&](int frame) {
+      CameraView view;
+      if (!view_at(frame, KeyEase::Linear, &view)) return;
       PlayedView seen;
       for (int i = 0; i < 3; ++i) seen.position[i] = view.position[i];
       seen.yaw = view.yaw;
       seen.pitch = view.pitch;
       seen.roll = view.roll;
       seen.fov = view.fov;
-      seen.frame = 0;
+      seen.frame = frame - first;
       kept.push_back(seen);
-    }
+    };
+    if (camera->played.front().frame < first) keep_at(first);
     for (const PlayedView& seen : camera->played) {
       if (seen.frame < first || seen.frame > end - 1) continue;
       PlayedView moved = seen;
@@ -200,6 +201,8 @@ void TrimCamera(Item* camera, int first, int end, int fps) {
       if (!kept.empty() && moved.frame <= kept.back().frame) continue;
       kept.push_back(moved);
     }
+    // It goes on past the cut: what is left goes on to the last frame.
+    if (camera->played.back().frame > end - 1 && !kept.empty() && kept.back().frame < end - 1 - first) keep_at(end - 1);
     camera->played = kept;
     return;
   }
