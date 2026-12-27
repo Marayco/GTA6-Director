@@ -36,8 +36,9 @@ struct Near {
 bool Known(const natives::Entity& player);
 
 // On the script thread, once Known: the nearest within `within` metres of `place`, at most kMostNear, the nearest first.
-// `all`: how many the game has. False when nothing could be read.
-inline constexpr size_t kMostNear = 48;
-bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr);
+// `all`: how many the game has. `most`: more than kMostNear, where more are wanted, up to kMostAtAll. False when nothing
+// could be read.
+inline constexpr size_t kMostNear = 48, kMostAtAll = 1024;
+bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr, size_t most = kMostNear);
 
 }  // namespace gta6d::pools

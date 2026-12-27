@@ -10353,14 +10353,17 @@ bool WaitForCalm(uint64_t detail) {
 
 // What the film clears away of the city is gone, before a video's first picture.
 void WaitForTheCityToGo() {
-  constexpr int kRounds = 4;   // only some go at a time (core/parked_cars.h)
+  constexpr int kRounds = 12;   // only some go at a time (core/parked_cars.h)
+  constexpr std::chrono::seconds kAtMost{12};
   {
     FilmLock lock(g_mutex);
     const population::State city = population::Get();
     // Nothing of the city's may stand in the film's vehicles either (vehicles::Meets).
     if (!(city.held || city.parked_cleared || !vehicles::List().empty()) || StoodByHand()) return;
   }
-  for (int i = 0; i < kRounds && !ExportStopped(); ++i) {
+  const auto end = std::chrono::steady_clock::now() + kAtMost;
+  const auto time_left = [&] { return !ExportStopped() && std::chrono::steady_clock::now() < end; };
+  for (int i = 0; i < kRounds && time_left(); ++i) {
     const auto gone = [] {
       const population::State now = population::Get();
       return now.people_gone + now.vehicles_gone + now.put_out;
@@ -10369,8 +10372,8 @@ void WaitForTheCityToGo() {
     g_city_asked.store(true);
     WaitForTicks(1);
     WaitForCalm(0);
-    population::SweepSoon();
-    WaitForTicks(2);
+    const uint64_t asked = population::SweepSoon();
+    while (population::Get().answered < asked && time_left()) WaitForTicks(1);
     if (gone() == before) break;
   }
   g_city_asked.store(false);

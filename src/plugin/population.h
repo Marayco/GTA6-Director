@@ -36,7 +36,8 @@ struct State {
   bool parked_cleared = false;  // the parked cars around are cleared away
   bool working = false;         // ... and the director's camera is on, so it is done (a step within 0.5 s)
   std::string by;               // who decided whether they are held back; empty while nobody did
-  uint64_t sweeps = 0;          // sweeps since the plugin came
+  uint64_t sweeps = 0;          // whole sweeps since the plugin came
+  uint64_t answered = 0;        // the last SweepSoon a whole sweep was made for
   uint64_t people_gone = 0;     // people taken out by them
   uint64_t vehicles_gone = 0;   // vehicles taken out by them
   uint64_t put_out = 0;         // people and vehicles hidden since the plugin came
@@ -56,10 +57,10 @@ void ClearParked(bool cleared);
 void Choose(bool held);
 State Get();
 // On the script thread, each tick the director's camera is on (director::Tick): the natives that hold
-// the game's own back for this frame, and a sweep each second.
+// the game's own back for this frame, and a sweep each second, over as many ticks as it takes (core/city_sweep.h).
 void Step(double now_seconds);
-// The next Step sweeps, however long ago the last was. Any thread.
-void SweepSoon();
+// The next Step begins a sweep, however long ago the last was. The number State::answered has once it is through. Any thread.
+uint64_t SweepSoon();
 // On the script thread, as the camera goes: everybody hidden is as they were.
 void GiveBack();
 // Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread:

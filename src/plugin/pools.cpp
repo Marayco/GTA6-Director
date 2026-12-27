@@ -37,8 +37,8 @@ struct Walk {
   float within = 0;
   bool fits = false;
   uint32_t all = 0;
-  size_t count = 0;
-  Found found[kMostNear];   // the nearest first
+  size_t most = 0, count = 0;
+  Found found[kMostAtAll];   // the nearest first
 };
 
 // The kind of population kept with a ped or a vehicle, as GET_ENTITY_POPULATION_TYPE gives it: 1 stays, 2 to 8 are one
@@ -73,12 +73,12 @@ void Go(void* with) {
     }
     if (!(square <= walk.within * walk.within)) continue;   // nor one that is nowhere
     const float away = std::sqrt(square);
-    size_t to = walk.count < kMostNear ? walk.count++ : kMostNear;
+    size_t to = walk.count < walk.most ? walk.count++ : walk.most;
     while (to > 0 && walk.found[to - 1].away > away) {
-      if (to < kMostNear) walk.found[to] = walk.found[to - 1];
+      if (to < walk.most) walk.found[to] = walk.found[to - 1];
       --to;
     }
-    if (to < kMostNear) walk.found[to] = Found{object, away, {}, 0, 0};
+    if (to < walk.most) walk.found[to] = Found{object, away, {}, 0, 0};
   }
   for (size_t i = 0; i < walk.count; ++i) {
     Found& one = walk.found[i];
@@ -106,12 +106,15 @@ bool g_said = false;
 
 }  // namespace
 
-bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all) {
+bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all, size_t most) {
   out->clear();
   if (all) *all = 0;
   if (g_faulted || !CodeFits()) return false;
-  static Walk walk;   // the script thread's
-  walk = Walk{};
+  static Walk walk;   // the script thread's; too large for its stack
+  walk.fits = false;
+  walk.all = 0;
+  walk.count = 0;
+  walk.most = most < kMostAtAll ? most : kMostAtAll;
   walk.base = game_image::Get().base;
   walk.kind = static_cast<uint32_t>(kind);
   const natives::Vec3 at = game::ToGame(place);
