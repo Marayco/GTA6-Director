@@ -7,8 +7,9 @@
 //   game+0xABBE7C0   a store's address by its kind, 8 bytes each: 2 the vehicles, 3 the peds
 //     store +0x00 the first, +0x08 the size of one, +0x0C how many there is room for, +0x10 how many there are,
 //           +0x28 a state each, 4 bytes: in use when all bits of the mask at +0x30 are set
-//   each     +0x30 its kind, +0x34 bit 0 that nothing hides it, +0x70 where it is, +0xE8 bits 18 to 21 its population,
-//            not yet as the native has it (game::PopulationOf)
+//   each     +0x30 its kind, +0x34 bit 0 that nothing hides it, +0x70 where it is, +0x9C its number: bits 0 to 16
+//            its place in the store, 17 to 21 its kind; +0xE8 bits 18 to 21 its population, not yet as the native has it
+//            (game::PopulationOf)
 //   game+0x1FBBAC0   the reference scripts have of it (it, out, 2)
 //
 // The natives that give a ped's lists look an entry up in the same stores by the same state and mask, and make its

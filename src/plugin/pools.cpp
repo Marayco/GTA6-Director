@@ -24,6 +24,10 @@ constexpr uint8_t kTakesThem[7] = {0x48, 0x8D, 0x2D, 0x83, 0x39, 0xFD, 0x05};
 // A store that is not within these is not one.
 constexpr uint32_t kLeastSize = 0xF0, kMostSize = 0x10000, kMostRoom = 0x4000;
 
+// An entry's number: its place in the store, and its kind above that.
+constexpr uint32_t kKindFrom = 17, kNumberBits = (1u << 22) - 1;
+static_assert(kMostRoom <= 1u << kKindFrom);
+
 struct Found {
   uintptr_t object = 0;
   float away = 0;
@@ -66,6 +70,8 @@ void Go(void* with) {
     if ((At<uint32_t>(states + i * 4ull) & mask) != mask) continue;
     const uintptr_t object = first + static_cast<uintptr_t>(i) * size;
     if (At<uint8_t>(object + 0x30) != walk.kind) continue;
+    // The natives come by a number they were given; here the entry has to have the number of its place itself.
+    if ((At<uint32_t>(object + 0x9C) & kNumberBits) != (walk.kind << kKindFrom | i)) continue;
     float square = 0;
     for (uint32_t k = 0; k < 3; ++k) {
       const float by = At<float>(object + 0x70 + k * 4) - walk.at[k];
