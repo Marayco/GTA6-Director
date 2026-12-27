@@ -75,7 +75,6 @@ constexpr uint64_t kGetEntityPopulationType = 0x492847A4521D779Dull;   // (entit
 constexpr uint64_t kIsPedAPlayer = 0x73934974EDACB3CBull;             // (ped)
 constexpr uint64_t kIsPedDeadOrDying = 0x7736AFC7CCE82124ull;         // (ped, bool)
 constexpr uint64_t kIsPedHuman = 0x566D8862467FF9E2ull;              // (ped)
-constexpr uint64_t kIsEntityVisible = 0x805BFB3500369134ull;         // (entity)
 constexpr uint64_t kIsEntityFrozen = 0xA848BFF0F7C2B682ull;          // (entity)
 constexpr uint64_t kIsPedMale = 0x8B7745B99260A055ull;               // (ped): Kerosene's src/wardrobe.cpp asks it so
 constexpr uint64_t kGetPlayersLastVehicle = 0xF4F4E615D069188Dull;    // ()
