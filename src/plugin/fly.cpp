@@ -788,8 +788,11 @@ void Step(Session* session, float seconds) {
   game::camera::KeepUp(view);
   // The world is loaded around the camera, and the player stays where the flight found him.
   game::Focus(view.position);
-  g_frozen = game::Player();
-  game::Freeze(g_frozen, true);
+  // While the game has nobody for the person, as between two characters, the one held before is still to be let go.
+  if (const natives::Entity player = game::Player(); player.valid()) {
+    g_frozen = player;
+    game::Freeze(g_frozen, true);
+  }
 }
 
 // Every frame of the game, on its script thread (script_tick): the film's tick, then the flight's
