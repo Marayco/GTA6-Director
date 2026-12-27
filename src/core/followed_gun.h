@@ -1,0 +1,74 @@
+#pragma once
+
+// The gun of the people a recording follows, whom nobody plays: the other lead, and who else has a weapon. The recorder
+// reads the weapon in their hand and whether a shot left it as it does for the person's character (core/gunplay.h). The
+// game does not say where they aim: they do while the hand with a firearm is up (core/weapon_moves.h AimReach) or while
+// they shoot, and along the way they face. A tick is any type with `seconds`, `weapon`, `aiming` and `shooting`.
+
+#include <cstdint>
+#include <vector>
+
+#include "core/gunplay.h"
+#include "core/recorded_scene.h"
+#include "core/weapon_names.h"
+
+namespace gta6d {
+
+// Whether a weapon of the kind is aimed and fired: none that is thrown or struck with, and no tool.
+bool Fires(WeaponGroup kind);
+
+// Where the aim of somebody goes who stands at `feet` (y up) and faces `heading` (radians, 0 looks along -z): level from
+// their chest. It begins past the weapon in their hands, and ends kFollowedAim metres from them.
+inline constexpr float kPastTheWeapon = 1.2f;
+inline constexpr float kFollowedAim = 50.0f;
+struct AimLine {
+  float from[3] = {};
+  float to[3] = {};
+};
+AimLine AimLineOf(const float feet[3], float heading);
+
+// Whether a tick says something the ones before it (`had`) do not: the first one, each with a weapon in the hand or a
+// shot, and the one that has another weapon than the last, such as none. `every`: all of them (a lead's).
+template <typename Tick>
+bool TellsOfAGun(const std::vector<Tick>& had, const Tick& tick, bool every) {
+  const bool armed = tick.weapon != 0 && tick.weapon != kUnarmedWeapon;
+  return every || had.empty() || armed || tick.shooting || (had.back().weapon != 0 && had.back().weapon != kUnarmedWeapon);
+}
+
+// A hand that is up for a moment, as it swings in a run, is no aim: an aim lasts this long (seconds), or has a shot in it.
+inline constexpr double kRaisedAtLeast = 0.3;
+template <typename Tick>
+void DropShortAims(std::vector<Tick>* ticks) {
+  for (size_t i = 0; i < ticks->size();) {
+    size_t end = i;
+    bool shot = false;
+    for (; end < ticks->size() && (*ticks)[end].aiming; ++end) {
+      if (end > i && (*ticks)[end].seconds - (*ticks)[end - 1].seconds > kAimGap) break;
+      shot = shot || (*ticks)[end].shooting;
+    }
+    if (end == i) {
+      ++i;
+      continue;
+    }
+    const bool brief = (*ticks)[end - 1].seconds - (*ticks)[i].seconds < kRaisedAtLeast;
+    for (; i < end; ++i) (*ticks)[i].aiming = (*ticks)[i].aiming && (shot || !brief);
+  }
+}
+
+// Somebody's ticks while the person played them (`played`) and while they went on by themselves (`followed`), in the order
+// of time. At a moment both have it is the played one.
+template <typename Tick>
+std::vector<Tick> JoinedGun(const std::vector<Tick>& played, const std::vector<Tick>& followed) {
+  std::vector<Tick> out;
+  out.reserve(played.size() + followed.size());
+  auto at = followed.begin();
+  for (const Tick& tick : played) {
+    for (; at != followed.end() && at->seconds < tick.seconds - kSameTick; ++at) out.push_back(*at);
+    while (at != followed.end() && at->seconds <= tick.seconds + kSameTick) ++at;
+    out.push_back(tick);
+  }
+  out.insert(out.end(), at, followed.end());
+  return out;
+}
+
+}  // namespace gta6d

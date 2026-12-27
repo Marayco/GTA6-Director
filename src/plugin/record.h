@@ -47,6 +47,7 @@ struct OtherSample {
   bool climbing = false; // one who goes with the person: climbing or vaulting
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
 };
+struct GunTick;
 struct Other {
   natives::Entity entity;
   bool vehicle = false;
@@ -61,12 +62,17 @@ struct Other {
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen; 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<OtherSample> samples;
+  // A person's gun on foot: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
+  // which also says how they aim.
+  std::vector<GunTick> gun;
 };
 // How many others a recording follows at most, and how near the person's character one must be when it is
 // first seen (metres).
 inline constexpr size_t kMostOthers = 60;   // vehicles, and people first seen on foot
 inline constexpr size_t kMostRiders = 60;   // and people first seen in one
 inline constexpr float kOthersWithin = 60.0f;
+// How many armed people beside the leads have their shots read, each tick. The rest only hold their weapon.
+inline constexpr size_t kMostArmed = 12;
 
 // The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
 // whether the person aimed and whether a shot left the weapon, whom the aim was on (the game's aimed-at entity,

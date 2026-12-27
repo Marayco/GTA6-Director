@@ -4,13 +4,19 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <utility>
 
 #include "core/feet_height.h"
 #include "core/leads.h"
+#include "core/followed_gun.h"
 #include "core/ride.h"
+#include "core/weapon_moves.h"
+#include "core/weapon_names.h"
 #include "plugin/actors.h"
+#include "plugin/arms.h"
+#include "plugin/bones.h"
 #include "plugin/game_clock.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
@@ -68,7 +74,62 @@ struct Followed {
   bool rider = false;    // a person first seen in a vehicle
   natives::Entity car;   // a person's, at the last tick
   int seat = -1;
+  bool has_gun = false;  // a person's Other::gun has a tick: the last of them
+  GunTick gun;
 };
+
+// Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
+constexpr uint64_t kHandLooks = 6;
+
+// The kind of a weapon the director knows; null for another thing somebody may hold.
+const WeaponGroup* WeaponKind(uint32_t weapon) {
+  static const std::map<uint32_t, WeaponGroup> kinds = [] {
+    std::map<uint32_t, WeaponGroup> out;
+    for (const std::string& path : arms::List()) {
+      uint32_t hash = 0;
+      WeaponName name;
+      if (CityWeapon(path, &hash) && ParseWeapon(path, &name)) out.emplace(hash, name.group);
+    }
+    return out;
+  }();
+  const auto found = kinds.find(weapon);
+  return found == kinds.end() ? nullptr : &found->second;
+}
+
+// Whether the hand with the weapon is up along the way the ped faces.
+bool HandIsUp(const natives::Entity& ped, const float ahead[3]) {
+  float face[3], chest[3], pelvis[3], hand[3];
+  return bones::CameraPoint(ped, 4, hand) && bones::CameraPoint(ped, 5, pelvis) && bones::CameraPoint(ped, 2, chest) &&
+         bones::CameraPoint(ped, 1, face) && AimReachOf(face, chest, pelvis, hand, ahead).up();
+}
+
+// The gun of one of those followed, on foot at `feet`: a lead's with each tick, somebody else's when it is `looked` at,
+// and in between the shots of those armed, at most kMostArmed of them (`armed` counts them). False when nothing was read.
+bool GunOfOther(const Followed& one, const float feet[3], float heading, bool limp, bool looked, size_t* armed, GunTick* out) {
+  const bool lead = one.with && IsLeadModel(one.model);
+  looked = looked || lead || !one.has_gun;
+  out->weapon = looked ? game::HeldWeapon(one.entity) : one.gun.weapon;
+  const WeaponGroup* kind = WeaponKind(out->weapon);
+  if (!kind && !lead) out->weapon = 0;   // a phone or a cup is no weapon
+  if (out->weapon == 0 || out->weapon == kUnarmedWeapon || (!lead && ++*armed > kMostArmed)) return looked;
+  out->shooting = game::Shooting(one.entity);
+  const AimLine line = AimLineOf(feet, heading);
+  out->aiming = out->shooting;
+  if (!out->aiming && !limp && kind && Fires(*kind)) out->aiming = looked ? HandIsUp(one.entity, line.to) : one.gun.aiming;
+  if (!out->aiming) return true;
+  if (!looked && !out->shooting && one.gun.has_at) {
+    out->target = one.gun.target;
+    out->has_at = true;
+    std::memcpy(out->at, one.gun.at, sizeof out->at);
+    return true;
+  }
+  // Where the line meets nothing it is the direction that counts.
+  uint64_t struck[2] = {};
+  if (!game::Probe(line.from, line.to, out->at, one.entity, game::kProbeAll, struck)) std::memcpy(out->at, line.to, sizeof out->at);
+  else if (struck[0] || struck[1]) out->target = natives::Entity{struck[0], struck[1]};
+  out->has_at = true;
+  return true;
+}
 
 // On the script thread: the others around the person (Other). Every fifth tick the game's lists of what is
 // around the character are read for new ones: a vehicle with someone at its wheel (a parked one stays as the
@@ -82,17 +143,23 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
   std::vector<Character> characters;
   std::vector<uint64_t> freed;
   bool look = false;
+  uint64_t tick = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
-    look = g_looks++ % 5 == 0;
+    tick = g_looks++;
+    look = tick % 5 == 0;
     followed.reserve(g_played.others.size() + 16);
     for (const Other& other : g_played.others) {
-      Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, {}, -1};
+      Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, {}, -1, false, {}};
       if (!other.samples.empty()) {
         one.rider = !other.vehicle && other.samples.front().seated;
         one.car = other.samples.back().car;
         one.seat = other.samples.back().seat;
+      }
+      if (!other.gun.empty()) {
+        one.has_gun = true;
+        one.gun = other.gun.back();
       }
       followed.push_back(one);
     }
@@ -150,7 +217,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     }
     const bool rider = !vehicle && game::VehicleOf(entity).valid();
     riders += rider ? 1 : 0;
-    followed.push_back({entity, vehicle, other.model, other.with, false, rider, {}, -1});
+    followed.push_back({entity, vehicle, other.model, other.with, false, rider, {}, -1, false, {}});
     found.push_back(std::move(other));
   };
   // Who was played until now goes on by themselves.
@@ -191,6 +258,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
   const float* own_place = game::Where(player, own_at, nullptr) ? own_at : nullptr;
   std::vector<std::pair<size_t, OtherSample>> read;
   read.reserve(followed.size());
+  std::vector<std::pair<size_t, GunTick>> guns;
+  size_t armed = 0;
   for (size_t i = 0; i < followed.size(); ++i) {   // a vehicle somebody got into comes after them all
     const natives::Entity entity = followed[i].entity;
     if (entity == player || !game::Exists(entity)) continue;   // who is played now is no other
@@ -225,6 +294,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
       people->push_back(seen);
+      if (!sample.seated && !sample.dead) {
+        GunTick gun;
+        gun.seconds = now;
+        if (GunOfOther(followed[i], sample.place, heading, seen.limp, (tick + i) % kHandLooks == 0, &armed, &gun)) guns.emplace_back(i, gun);
+      }
       if (sample.seated && !(sample.car == own_car)) follow(sample.car, true, false, followed[i].walked);
       if (!sample.seated) followed[i].walked = true;
     }
@@ -238,6 +312,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     other.with = other.with || followed[index].with;
     other.walked = other.walked || followed[index].walked;
     other.samples.push_back(sample);
+  }
+  for (const auto& [index, gun] : guns) {
+    Other& other = g_played.others[index];
+    if (TellsOfAGun(other.gun, gun, other.with && IsLeadModel(other.model))) other.gun.push_back(gun);
   }
 }
 

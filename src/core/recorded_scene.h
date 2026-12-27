@@ -49,7 +49,7 @@ struct OtherTrack {
   int key = -1;
   // A vehicle's: which of the film's it is already (one of the film's that the other lead drove); 0: none.
   int item = 0;
-  // A person's that the person played for a while: what they did with a weapon then (core/gunplay.h).
+  // A person's: what they did with a weapon (core/gunplay.h), played for a while or not (core/followed_gun.h).
   std::vector<GunSample> gun;
   // A person's: the seconds it was first seen dead or dying; below 0: it lived. Its walk ends there, and the
   // film has it die at that moment (Item::dies_at).

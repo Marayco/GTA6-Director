@@ -60,6 +60,7 @@
 #include "core/game_hosts.h"
 #include "core/game_walk.h"
 #include "core/floor_guess.h"
+#include "core/followed_gun.h"
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/image_file.h"
@@ -15240,6 +15241,15 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   return one;
 }
 
+// The gun of one of the others, as the recorder saw it (core/followed_gun.h); nothing of one who never had a weapon.
+std::vector<record::GunTick> FollowedGunOf(const record::Other& other) {
+  std::vector<record::GunTick> gun = other.gun;
+  const bool armed = std::any_of(gun.begin(), gun.end(), [](const record::GunTick& tick) { return tick.weapon != 0 && tick.weapon != kUnarmedWeapon; });
+  if (!armed) gun.clear();
+  DropShortAims(&gun);
+  return gun;
+}
+
 // Whom the person played, the first they did first; one at least.
 std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numbers) {
   std::vector<PlayedOne> who;
@@ -15272,6 +15282,7 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
         if (sample.dead && one.died < 0) one.died = sample.seconds;
       }
       one.way = JoinedWay(one.way, followed);
+      one.gun = JoinedGun(one.gun, FollowedGunOf(other));
     }
     if (one.way.size() >= 2 || (who.empty() && i + 1 == characters.size())) who.push_back(std::move(one));
   }
@@ -15452,6 +15463,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
     OtherTrack track = person(other.model, key, From(samples, first));
     track.with = other.with;
+    track.gun = GunOf(FollowedGunOf(other), first, *numbers);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
