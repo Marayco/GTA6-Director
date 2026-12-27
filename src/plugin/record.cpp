@@ -793,7 +793,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       sample.place[2] = at[2];
       sample.turn[2] = heading;
       if (sample.seated) sample.seat = SeatOf(sample.car, entity, sample.car == followed[i].car ? followed[i].seat : -1);
-      if (float car_at[3], car_turn[3]; sample.seated && followed[i].with && game::Origin(sample.car, car_at) && game::Turn(sample.car, car_turn)) {
+      if (float car_at[3], car_turn[3]; sample.seated && followed[i].with && !game::Down(entity) && game::Origin(sample.car, car_at) && game::Turn(sample.car, car_turn)) {
         sample.off = OffTheSeat(entity, sample.car, sample.seat, now, at, heading, car_at, car_turn);
       }
       const bool sits = sample.seated && !sample.off;

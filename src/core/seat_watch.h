@@ -36,6 +36,8 @@ class SeatWatch {
       waits_ = false;
       return true;
     }
+    if (seconds - last_ > kSitsAfter) waits_ = false;   // out of the vehicle since
+    last_ = seconds;
     if (seat != seat_) {
       seat_ = seat;
       sat_ = waits_ = false;
@@ -69,7 +71,7 @@ class SeatWatch {
   int seat_ = -1;
   bool sat_ = false, waits_ = false;   // `sits_` is known; they are elsewhere, since `since_` at `stays_`
   Place sits_, stays_;
-  double since_ = 0;
+  double since_ = 0, last_ = 0;
 };
 
 }  // namespace gta6d

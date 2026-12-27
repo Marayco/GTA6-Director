@@ -1847,6 +1847,11 @@ void WhoLeavesTheSeatIsOffIt() {
   CHECK(stay(1, 0, sits, 0) == 0 && stay(1, -1, sits, 0) == 1);
   // Over to the next seat: there, once they are on it.
   CHECK(stay(0.2, 0, {0, 0.1f, 0.3f}, 0) == 1 && stay(3, 1, {0.4f, 0.1f, 0.3f}, 0) == 0);
+  // Out by the door, and in again there after a while: that place was not where they sat all along.
+  SeatWatch again;
+  for (int i = 0; i < 60; ++i) again.Off(i * kTick, 0, sits, 0);
+  for (int i = 60; i < 70; ++i) again.Off(i * kTick, 0, beside, 1);
+  CHECK(again.Off(8, 0, beside, 1) && !again.Off(8.5, 0, sits, 0));
   // Taken for sitting while they stood at the door for a moment: put right as they sit on.
   SeatWatch wrong;
   for (int i = 0; i < 30; ++i) wrong.Off(i * kTick, 0, beside, 1);
