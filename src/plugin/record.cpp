@@ -581,6 +581,7 @@ void Step(float) {
   double jumped_at = -1;   // seconds into the recording a jump began in this tick
   double shot_at = -1;     // and a shot
   double became_at = -1;   // the person went on as another character
+  double set_down_after = -1;   // and was set down where the game has them, seconds after that
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
@@ -593,6 +594,16 @@ void Step(float) {
         if (!g_played.spells.empty()) became_at = now - g_played.began;
         g_played.spells.push_back({now, who});
       }
+    }
+    if (body_read && g_played.spells.size() > 1 && !g_played.body.empty() && IsLeadModel(person_model) &&
+        SetDownAnew(g_played.spells.back(), g_played.body.back(), body)) {
+      PlayedSpell& spell = g_played.spells.back();
+      ForgetFrom(&g_played.body, spell.from);
+      ForgetFrom(&g_played.car, spell.from);
+      ForgetFrom(&g_played.gun, spell.from);
+      ForgetFrom(&g_played.views, spell.from);
+      set_down_after = now - spell.from;
+      spell.from = now;
     }
     if (body_read) {
       if (body.jumping && (g_played.body.empty() || !g_played.body.back().jumping)) {
@@ -626,6 +637,7 @@ void Step(float) {
     const std::string name = LeadName(person_model);
     log::Line("record: the person went on as %s %.2f s in", name.empty() ? "another character" : name.c_str(), became_at);
   }
+  if (set_down_after >= 0) log::Line("record: the game set them down %.2f s later", set_down_after);
   if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);
   if (shot_at >= 0) {
     log::Line("record: a shot %.2f s in, weapon 0x%08X, aimed at %s, the line met %s", shot_at, gun.weapon,

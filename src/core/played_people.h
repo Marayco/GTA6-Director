@@ -31,6 +31,14 @@ std::vector<Sample> PlayedBy(const std::vector<Sample>& samples, const std::vect
   return out;
 }
 
+// A lead who was put away (core/leads.h) is played for a moment where the game had put them, and is then set down where it
+// has them: `now` is the first tick there. That moment is none of theirs. `before`: the tick before `now`.
+bool SetDownAnew(const PlayedSpell& spell, const BodySample& before, const BodySample& now);
+template <typename Sample>
+void ForgetFrom(std::vector<Sample>* samples, double seconds) {
+  while (!samples->empty() && samples->back().seconds >= seconds) samples->pop_back();
+}
+
 // The person's ticks as the others' are: in a seat at those moments that `rode` has (RecordedSeat::car is then the
 // vehicle's key), else on foot. Both in the order of time, on one clock.
 std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const std::vector<RecordedSeat>& rode);

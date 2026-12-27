@@ -493,6 +493,21 @@ void ASwitchMakesTwoPeople() {
   CHECK(way.parts.size() == 2 && way.parts[0].car < 0 && way.parts[1].car == 7);
 }
 
+// The game had put her away: for a few ticks she is played there, then she is set down where she stands. Fails when her part
+// of the film begins under the far corner of the map.
+void TheGameSetsALeadDown() {
+  const PlayedSpell spell{55, 1};
+  const BodySample away = Body(55.1, 4000, -4000), there = Body(55.13, -2350, 5530), after = Body(55.16, -2350.1f, 5530);
+  CHECK(SetDownAnew(spell, away, there) && !SetDownAnew(spell, there, after));
+  CHECK(!SetDownAnew(spell, Body(54.97, 100, 200), away));             // from the one to the other is no such thing
+  CHECK(!SetDownAnew(spell, Body(70, 4000, -4000), Body(70.03, 0, 0)));   // nor is a jump over the map later on
+  std::vector<BodySample> body = {Body(54.97, 100, 200), Body(55, 4000, -4000), away};
+  ForgetFrom(&body, spell.from);
+  CHECK(body.size() == 1 && body.back().place[0] == 100);
+  ForgetFrom(&body, 0);
+  CHECK(body.empty());
+}
+
 // Both in one car, the person goes from the wheel to the one beside: each stays on their seat all along.
 void ASwitchInTheCarChangesNoSeat() {
   Document doc(GameFilm());
@@ -1185,6 +1200,7 @@ int main() {
   OneWhoDiesOnASeatStaysOnIt();
   AParkedCarStoodThereBefore();
   ASwitchMakesTwoPeople();
+  TheGameSetsALeadDown();
   ASwitchInTheCarChangesNoSeat();
   WhoWasFarAwayMeanwhileIsPutThere();
   WhomTheOtherOneAimedAtIsTheActor();

@@ -14,6 +14,13 @@ int PlayedAt(const std::vector<PlayedSpell>& spells, double seconds) {
   return who;
 }
 
+bool SetDownAnew(const PlayedSpell& spell, const BodySample& before, const BodySample& now) {
+  constexpr double kSoon = 10.0;   // seconds after the switch
+  constexpr float kFar = 50.0f;    // metres within a tick
+  if (before.seconds < spell.from || now.seconds - spell.from > kSoon) return false;
+  return std::hypot(now.place[0] - before.place[0], now.place[1] - before.place[1], now.place[2] - before.place[2]) > kFar;
+}
+
 std::vector<OtherSample> PlayedWay(const std::vector<BodySample>& body, const std::vector<RecordedSeat>& rode) {
   std::vector<OtherSample> out;
   out.reserve(body.size());
