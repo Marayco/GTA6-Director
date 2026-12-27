@@ -87,7 +87,7 @@ struct Person {
   natives::Entity ped;
   bool own = false;
   bool close = false;     // sampled as often as the person's own
-  bool cast = false;      // the person's character, or one who goes with them
+  bool cast = false;      // the person's character, one who goes with them, or one who matters (Seen)
   // The script thread's.
   bool played = false;    // the person's character now
   int place = -1;
@@ -477,7 +477,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     person->feet_below = seen.feet_below;
     person->played = seen.own;
     person->close = person->close || seen.close;
-    person->cast = person->cast || seen.own || seen.with;
+    person->cast = person->cast || seen.own || seen.with || seen.matters;
     if (person->place != place) {
       Leave(person);
       person->place = place;

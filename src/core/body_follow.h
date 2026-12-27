@@ -22,7 +22,7 @@ inline float DistanceToFollow(bool seated, bool with, float distance) { return w
 // A film keeps the movement of a limited number of people, and on a long way through a busy street more than that get a
 // place for a while.
 struct TrackWorth {
-  bool cast = false;     // the person's character, or one who goes with them: never given up for one of the street
+  bool cast = false;     // the person's character, one who goes with them or who matters to the scene: never given up for one of the street
   bool free = true;      // has no place now and nothing on its way to it: may be given up at once
   size_t samples = 0;
 };

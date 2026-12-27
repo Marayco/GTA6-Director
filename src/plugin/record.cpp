@@ -754,6 +754,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
       seen.dead = sample.dead;
+      seen.matters = followed[i].fought || sample.dead || sample.down || (elsewhere && around_picture(at));
       if (!followed[i].out()) people->push_back(seen);
       if (!sample.seated && !sample.dead) {
         GunTick gun;
