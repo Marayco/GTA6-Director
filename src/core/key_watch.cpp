@@ -9,6 +9,7 @@
 #include "core/key_flash.h"
 #include "core/overlays.h"
 #include "core/pose_track.h"
+#include "core/walk_plan.h"
 
 namespace gta6d {
 namespace {
@@ -82,10 +83,39 @@ void AddPoseKeys(std::vector<WatchedKeys>* all, const Item& item) {
   all->push_back(std::move(watched));
 }
 
+// The gait keys of all the walks an actor has, at their frames of the film.
+void AddGaitKeys(std::vector<WatchedKeys>* all, const Item& item) {
+  std::vector<std::pair<int, uint64_t>> keys;
+  for (const Walk& walk : item.walks) {
+    if (IsTake(walk)) continue;
+    for (const GaitKey& key : walk.gait_keys) keys.emplace_back(walk.start + key.at, static_cast<uint64_t>(key.gait));
+  }
+  std::sort(keys.begin(), keys.end());
+  WatchedKeys watched;
+  watched.list = GaitKeyList(item.id);
+  for (const auto& [frame, gait] : keys) {
+    if (!watched.frames.empty() && watched.frames.back() == frame) continue;
+    watched.frames.push_back(frame);
+    if (watched.held.size() < KeyWatch::kMostHeld) watched.held.push_back(Mixed(kSeed, gait));
+  }
+  all->push_back(std::move(watched));
+}
+
+void AddSpeedKeys(std::vector<WatchedKeys>* all, const std::vector<SpeedKey>& keys) {
+  WatchedKeys watched;
+  watched.list = SpeedKeyList();
+  for (const SpeedKey& key : keys) {
+    watched.frames.push_back(key.frame);
+    if (watched.held.size() < KeyWatch::kMostHeld) watched.held.push_back(Mixed(kSeed, key.speed));
+  }
+  all->push_back(std::move(watched));
+}
+
 }  // namespace
 
 std::vector<WatchedKeys> KeysToWatch(const Shot& shot) {
   std::vector<WatchedKeys> all;
+  AddSpeedKeys(&all, shot.speed_keys);
   for (int i = 0; i < kLookChannelCount; ++i) {
     const LookChannel channel = static_cast<LookChannel>(i);
     AddValueKeys(&all, LookKeyList(channel), LookKeysOf(shot, channel));
@@ -115,6 +145,7 @@ std::vector<WatchedKeys> KeysToWatch(const Shot& shot) {
     } else if (item.kind == ItemKind::Actor) {
       AddFaceKeys(&all, item);
       AddPoseKeys(&all, item);
+      AddGaitKeys(&all, item);
     }
   }
   for (const Overlay& overlay : shot.overlays) AddValueKeys(&all, OverlayKeyList(overlay.id), overlay.amount_keys);
@@ -123,11 +154,17 @@ std::vector<WatchedKeys> KeysToWatch(const Shot& shot) {
 
 void KeyWatch::Follow(const Document& doc, float dt, bool tell) {
   if (dt > 0) {
-    for (Set& one : set_) one.seconds += dt;
+    for (Set& one : set_) {
+      one.seconds += dt;
+      one.still += dt;
+    }
+    for (WatchedKeys& list : lists_) list.settled += dt;
   }
-  // One of the step still being made is kept, so that it does not flash again while that goes on.
+  // One that is still being changed is kept, so that it does not flash again while that goes on.
   set_.erase(std::remove_if(set_.begin(), set_.end(),
-                            [&](const Set& one) { return one.seconds >= kKeyRowFlashSeconds && one.step != doc.last_step(); }),
+                            [&](const Set& one) { return one.seconds >= kKeyRowFlashSeconds && one.step != doc.last_step() &&
+                                     one.still >= kOneChangeSeconds;
+                            }),
              set_.end());
   const bool same = doc.serial() == serial_ && doc.shot_index() == shot_;
   if (!tell) set_.clear();
@@ -162,6 +199,8 @@ void KeyWatch::Compare(std::vector<WatchedKeys>* now, uint64_t step) {
       continue;
     }
     list.since = before->since;
+    list.quiet = before->quiet;
+    list.settled = before->settled;
     if (list.frames == before->frames && list.held == before->held) continue;
     fresh.clear();
     bool gone = false;
@@ -182,17 +221,24 @@ void KeyWatch::Compare(std::vector<WatchedKeys>* now, uint64_t step) {
                                          std::find(list.frames.begin(), list.frames.end(), one.frame) == list.frames.end();
                                 }),
                  set_.end());
+      list.quiet = step;
+      list.settled = 0;
+      continue;
+    }
+    if (list.quiet == step || list.settled < kOneChangeSeconds) {   // the same move, at a frame where only the value changed
+      list.settled = 0;
       continue;
     }
     if (list.since == step || fresh.size() > kMostAtOnce) continue;
     for (const int frame : fresh) {
       const auto at = std::find_if(set_.begin(), set_.end(), [&](const Set& one) { return one.list == list.list && one.frame == frame; });
       if (at == set_.end()) {
-        set_.push_back({list.list, frame, step, 0.0f});
-      } else if (at->step != step) {
-        at->step = step;
-        at->seconds = 0;
+        set_.push_back({list.list, frame, step, 0.0f, 0.0f});
+        continue;
       }
+      if (at->step != step && at->still >= kOneChangeSeconds) at->seconds = 0;
+      at->step = step;
+      at->still = 0;
     }
   }
   if (set_.size() > kMostAtOnce) set_.erase(set_.begin(), set_.end() - static_cast<std::ptrdiff_t>(kMostAtOnce));

@@ -988,6 +988,8 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
 
   // The walks' stretches and their keys.
   rows->PushClipRect(lane_min, lane_max, true);
+  const KeyLane lane = LaneOfKeys("timeline", GaitKeyList(item.id));
+  KeyPile pile(rows);
   for (size_t w = 0; w < item.walks.size() && w < blocks.size(); ++w) {
     const Walk& walk = item.walks[w];
     if (IsTake(walk)) continue;
@@ -1000,19 +1002,18 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
       const GaitKey& key = walk.gait_keys[k];
       const float x = x_of(blocks[w].start + key.at);
       const bool picked = gait_key_item_ == item.id && gait_key_walk_ == static_cast<int>(w) && gait_key_at_ == key.at;
-      const bool lit = picked || (hovered && under_walk == static_cast<int>(w) && under_at == key.at);
-      const float r = lit ? px(6.0f) : px(5.0f);
-      if (picked) {
-        const float rim = r + px(2.5f);
-        rows->AddQuadFilled(ImVec2(x, cy - rim), ImVec2(x + rim, cy), ImVec2(x, cy + rim), ImVec2(x - rim, cy), color::Accent());
-      }
-      KeyDiamond(rows, ImVec2(x, cy), r, key.gait == Gait::Run ? Hex(0xE8E8E8) : key.gait == Gait::Crouch ? Hex(0x8A8A8A) : tape);
+      const bool over = hovered && under_walk == static_cast<int>(w) && under_at == key.at;
+      const bool lit = picked || over;
+      // It keeps its gait's colour.
+      const float r = pile.Put(ImVec2(x, cy), px(5.0f), key.gait == Gait::Run ? Hex(0xE8E8E8) : key.gait == Gait::Crouch ? Hex(0x8A8A8A) : tape,
+                               LookOfKey(lane, walk.start + key.at, over, picked, picked && gait_key_dragging_));
       DrawTextFit(rows, fonts_.caption, ImVec2(x + px(8), std::round(at.y + px(1))), px(60), lit ? color::kText : color::kTextDim,
                   key.gait == Gait::Run ? "Run" : key.gait == Gait::Crouch ? "Crouch" : "Walk");
       boxes_["gait-key:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(k)] =
           Rect{x - r, cy - r, r * 2, r * 2};
     }
   }
+  pile.Finish();
   rows->PopClipRect();
   ImGui::PopID();
 }

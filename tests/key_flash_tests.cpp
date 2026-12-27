@@ -201,6 +201,84 @@ void TestOneFlashForAGesture() {
   CHECK(film.watch.Since(list, 30) == 0.0f);
 }
 
+// Dragged in time and value at once: at some frames of that only the value changes.
+void TestADragInTimeAndValue() {
+  Filmed film;
+  int at = 50;
+  for (int i = 0; i < 90; ++i) {
+    if (i % 3 == 0) {
+      film.doc.MoveKeys(film.camera, {at}, 1, "drag-graph");
+      ++at;
+    } else {
+      Item* camera = film.doc.EditItem(film.camera, "Move key", "drag-graph");
+      for (size_t k = 0; k < camera->keys.size(); ++k) {
+        if (camera->keys[k] == at) camera->views[k].pitch = static_cast<float>(i);
+      }
+    }
+    film.watch.Follow(film.doc, i == 40 ? 0.4f : kFrame, true);   // held still for a moment on the way
+    CHECK(!film.Lit(at));
+  }
+  film.doc.EndGesture();
+  film.watch.Follow(film.doc, 0.5f, true);
+  film.Key(at, 9);
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(TrackKeyList(film.camera), at) == 0.0f);
+}
+
+// The Camera move window takes its keys back and makes them anew at each change of a slider: every one is a step of its own.
+void TestStepsWithoutAPause() {
+  Filmed film;
+  const int list = TrackKeyList(film.camera);
+  uint64_t step = 0;
+  for (int i = 0; i < 120; ++i) {
+    film.doc.AbandonGesture("move");
+    Item* camera = film.doc.EditItem(film.camera, "Camera move", "move");
+    camera->views[2].yaw = static_cast<float>(i + 1);
+    CHECK(film.doc.last_step() != step);
+    step = film.doc.last_step();
+    film.watch.Follow(film.doc, kFrame, true);
+    if (i < 60) CHECK(Near(film.watch.Since(list, 100), static_cast<float>(i) * kFrame, 5e-3f));
+    if (i > 80) CHECK(!film.Lit(100));
+    CHECK(!film.Lit(0) && !film.Lit(50));
+  }
+  film.doc.EndGesture();
+  film.watch.Follow(film.doc, 0.5f, true);
+  film.Key(100, 4);
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(list, 100) == 0.0f);
+}
+
+void TestGaitAndSpeed() {
+  Filmed film;
+  const int actor = film.doc.AddItem(ItemKind::Actor, "Actor 1");
+  Walk walk;
+  walk.start = 30;
+  film.doc.EditItem(actor, "Walk")->walks.push_back(walk);
+  film.watch.Follow(film.doc, kFrame, true);
+  film.doc.EditItem(actor, "Gait")->walks[0].gait_keys.push_back({12, Gait::Run});
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(GaitKeyList(actor), 42) == 0.0f);
+  film.watch.Follow(film.doc, 0.8f, true);
+  film.watch.Follow(film.doc, 0.8f, true);
+  film.doc.EditItem(actor, "Gait")->walks[0].gait_keys[0].gait = Gait::Walk;
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(GaitKeyList(actor), 42) == 0.0f);
+  film.doc.EditItem(actor, "Move walk")->walks[0].start = 40;
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(GaitKeyList(actor), 42) < 0 && film.watch.Since(GaitKeyList(actor), 52) < 0);
+
+  SpeedKey slow;
+  slow.frame = 25;
+  slow.speed = 0.2f;
+  film.doc.EditShot("Speed")->speed_keys.push_back(slow);
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(SpeedKeyList(), 25) == 0.0f);
+  film.watch.Follow(film.doc, 0.5f, true);
+  film.doc.EditShot("Ease")->speed_keys[0].ease = KeyEase::Hold;
+  film.watch.Follow(film.doc, kFrame, true);
+  CHECK(film.watch.Since(SpeedKeyList(), 25) > 0.4f);
+}
+
 void TestALightAndAPose() {
   Filmed film;
   const int light = film.doc.AddItem(ItemKind::Light, "Light 1");
@@ -294,6 +372,9 @@ int main() {
   TestAnUndoWithAChangeAfterIt();
   TestAnotherFilm();
   TestOneFlashForAGesture();
+  TestADragInTimeAndValue();
+  TestStepsWithoutAPause();
+  TestGaitAndSpeed();
   TestALightAndAPose();
   TestQuietWhenAskedAndAfterALongFrame();
   TestALongList();

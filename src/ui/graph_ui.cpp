@@ -44,7 +44,7 @@ int KeysOf(const GraphTrack& track) {
     case GraphKind::Light: return LightKeyList(track.item, static_cast<LightValue>(track.value));
     case GraphKind::Pose: return PoseKeyList(track.item);
     case GraphKind::Overlay: return OverlayKeyList(track.item);
-    case GraphKind::Speed: break;
+    case GraphKind::Speed: return SpeedKeyList();
   }
   return 0;
 }
