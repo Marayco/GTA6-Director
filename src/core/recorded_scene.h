@@ -26,6 +26,7 @@ struct OtherSample {
   bool seated = false;
   int car = -1;
   int seat = -1;
+  bool down = false;   // a person: thrown off their feet, and not up again yet
 };
 
 struct OtherTrack {
@@ -36,6 +37,9 @@ struct OtherTrack {
   // Goes with the person: one of the two leads (core/leads.h), somebody in a vehicle with the person, or a vehicle that
   // somebody the person played was in. Always kept, a person from the start to the end.
   bool with = false;
+  // A person's: the person aimed at them or shot at them, or was fought by them. Always kept, from when they were first
+  // seen to when they were last seen.
+  bool fought = false;
   // A vehicle's: it stood where it was first seen all the time before (somebody got into a parked one).
   bool stood = false;
   // A vehicle's: the one at its wheel all along, when none of the people was seen there. An empty kit: none known.
@@ -66,17 +70,21 @@ struct OtherTrack {
 // What a track has to be for the film to keep it, and how many.
 inline constexpr double kOtherLeastSeconds = 1.0;     // followed at least this long, in one piece
 inline constexpr double kOtherMostGap = 0.75;         // seconds between two samples of one piece
-inline constexpr float kPersonFastest = 10.0f;        // m/s: faster is the game putting it elsewhere
+inline constexpr float kPersonFastest = 10.0f;        // m/s: faster than anybody runs
 inline constexpr float kVehicleFastest = 70.0f;
+// Somebody hit by a car, falling or carried along is faster than kPersonFastest, 10 to 35 m/s as measured. So up to this
+// far between two samples, metres, they are taken for moved up to kVehicleFastest; more is the game putting them elsewhere.
+inline constexpr float kThrownAtMost = 4.0f;
 // All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. So these are
 // what one recording adds to the game's vehicles and people, 60 together, while the city's own are held back, which were
-// up to kSeenInTheCity within 120 m where they were counted. How many the game has room for it does not say.
+// up to kSeenInTheCity within 120 m where they were counted. How many the game has room for it does not say. Those the
+// person fought and those who died are kept over that, with the vehicles they are in.
 inline constexpr int kSeenInTheCity = 74;
 inline constexpr int kMostKeptVehicles = 20;
 inline constexpr int kMostKeptPeople = 16;            // on foot all along
 inline constexpr int kMostKeptRiders = 24;            // who are in a vehicle at some time, drivers nobody saw among them
 // ... and what a recording adds to a film that has another's already; with so many of them in it, only those who go with
-// the person.
+// the person and those who are kept over that.
 inline constexpr int kMostFurtherVehicles = 8;
 inline constexpr int kMostFurtherPeople = 10;
 inline constexpr int kMostFurtherRiders = 16;
@@ -106,11 +114,12 @@ inline constexpr double kOutOfItAtLeast = 1.0;
 std::vector<BodySample> PlayablePart(const OtherTrack& track);
 
 // A person's way through a recording: on foot, on a seat of a vehicle, on foot again. One after the other, each up to the
-// next.
+// next, but for one PersonPart::after_gone.
 struct PersonPart {
   int car = -1;                      // the vehicle's key; below 0: on foot
   int seat = 0;
   std::vector<BodySample> samples;   // its ticks
+  bool after_gone = false;           // they were not there between the part before it and this one
   double from() const { return samples.front().seconds; }
 };
 struct PersonWay {
@@ -118,11 +127,16 @@ struct PersonWay {
   bool lost = false;   // for a while in a vehicle the film has not: they stand on foot where they got in meanwhile
   double seconds() const { return parts.empty() ? 0.0 : parts.back().samples.back().seconds - parts.front().from(); }
 };
-// `cars`: the vehicles the film has. One of the street is there for the longest stretch without a gap, a jump or a ride in
-// a vehicle the film has not; none when that is shorter than kOtherLeastSeconds. One who goes with the person
-// (OtherTrack::with) is there for all of it: over a gap they walk on when they could have (WalkedOver), else they are
-// put where they are seen again.
+// `cars`: the vehicles the film has. One of the street is there for each stretch of kOtherLeastSeconds without a gap, a
+// jump or a ride in a vehicle the film has not; one who is in a vehicle in one of them for the longest alone. One who goes
+// with the person (OtherTrack::with) is there for all of it: over a gap they walk on when they could have (WalkedOver),
+// else they are put where they are seen again. So is one the person fought (OtherTrack::fought), and one who died, but
+// while they are in a vehicle the film has not.
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars);
+// The second since when somebody has been down (OtherSample::down), up to the last of `samples` and for kDownAtLeast; below
+// 0 when they are not. The game does not call everybody dead who lies there until the end.
+inline constexpr double kDownAtLeast = 1.0;
+double DownSince(const std::vector<OtherSample>& samples);
 // The samples with somebody (or a `vehicle`) who was not seen for a while standing where they were until they are seen
 // again, when that is too far off to have walked there. One who was gone for longer than kLongGone walked no faster than
 // kWalksOnAt; a vehicle gone that long is always put there.
@@ -142,12 +156,12 @@ inline constexpr double kEngineStopsWithin = 5.0;   // seconds
 std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const std::vector<EngineRead>& reads);
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
-// death): those who go with the person and the vehicles they are in, and of the others as many as there is `room` for: the
-// vehicles, the people in those, and the people on foot. Those the person aimed at or shot (`gun`) and those who died
-// first, then those that were longest and nearest around the person (`path`: where they were, on foot and in their vehicle;
-// it begins with the recording), one who is there while few others are before one more of a crowd, so that no part of a
-// long recording is left empty. In the order of those three, each by how near they came. `own_cars`: the keys of the
-// vehicles the person was in, which the film has anyway.
+// death): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
+// all these are in, and of the others as many as there is `room` for: the vehicles, one that was shot at first, the people
+// in those, and the people on foot: those that were longest and nearest around the person (`path`: where they were, on foot
+// and in their vehicle; it begins with the recording), one who is there while few others are before one more of a crowd, so
+// that no part of a long recording is left empty. In the order of those three, each by how near they came. `own_cars`: the
+// keys of the vehicles the person was in, which the film has anyway.
 struct KeptOther {
   const OtherTrack* track = nullptr;
   std::vector<BodySample> part;   // a vehicle's

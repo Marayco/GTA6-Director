@@ -73,6 +73,10 @@ double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyP
 
 }  // namespace
 
+bool SeenAllAlong(const BodyTrack& track, double from, double until) {
+  return std::any_of(track.seen.begin(), track.seen.end(), [&](const BodyStretch& seen) { return seen.from <= from + kBodyHolds && seen.until >= until - kBodyHolds; });
+}
+
 bool HasRealMovement(const Item& actor) {
   const auto plays = [](const BodyUse& use) { return use.has() && use.on; };
   return plays(actor.seat_body) || std::any_of(actor.walks.begin(), actor.walks.end(), [&](const Walk& walk) { return plays(walk.body); });

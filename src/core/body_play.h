@@ -18,6 +18,8 @@ inline constexpr double kBodyBlend = 0.25;
 // A take whose body was first seen this much after it began, or last seen this much before it ended, holds the first or
 // the last pose for that long.
 inline constexpr double kBodyHolds = 0.3;
+// Whether it was seen moving from the one second of its track to the other, but for kBodyHolds at each end.
+bool SeenAllAlong(const BodyTrack& track, double from, double until);
 
 // The track a take plays; null: its file is not there, or not read yet.
 using BodyTrackFor = std::function<const BodyTrack*(const BodyUse&)>;

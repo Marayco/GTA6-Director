@@ -435,7 +435,7 @@ void WhoGoesWithThePersonIsAlwaysKept() {
 }
 
 // A vehicle the film has not (the director has no such model): who went with the person waits where they got in and goes on
-// where they got out; one of the street is there for the piece on foot, as before.
+// where they got out; one of the street is there for each piece on foot, and gone between them.
 void InAVehicleTheFilmHasNotTheyWait() {
   OtherTrack jason = Someone(0, kJason, "Jason", true);
   OnFoot(&jason.samples, 0, 3, 100, 200);
@@ -450,7 +450,8 @@ void InAVehicleTheFilmHasNotTheyWait() {
   }
   jason.with = false;
   const PersonWay street = WayOf(jason, {});
-  CHECK(!street.lost && street.parts.size() == 1 && street.parts[0].samples.front().seconds >= 8);
+  CHECK(!street.lost && street.parts.size() == 2 && !street.parts[0].after_gone && street.parts[1].after_gone);
+  if (street.parts.size() == 2) CHECK(street.parts[0].samples.back().seconds < 3 && street.parts[1].from() >= 8);
 }
 
 // One of the street who dies on their seat stays on it, dead from that frame.
@@ -601,6 +602,168 @@ void ASwitchInTheCarChangesNoSeat() {
   CHECK(you && you->seat == 0 && you->rides_from == 0 && you->rides_until == -1 && you->later_rides.empty());
   CHECK(he && he->seat == 1 && he->rides == made.item && he->rides_from == 0 && he->rides_until == -1 && he->later_rides.empty());
   CHECK(he && !he->gun.held.empty() && he->gun.held.front().weapon == 0x1B06D571u && you && you->gun.empty());
+}
+
+// --- a fight ---
+
+// Moves every sample from `from` on.
+void Shift(OtherTrack* track, double from, float x) {
+  for (OtherSample& sample : track->samples) {
+    if (sample.body.seconds >= from - 1e-9) sample.body.place[0] += x;
+  }
+}
+GunSample AShot(double seconds, int target) {
+  GunSample shot;
+  shot.seconds = seconds;
+  shot.weapon = 0x1B06D571u;
+  shot.aiming = shot.shooting = true;
+  shot.target = target;
+  return shot;
+}
+Recorded Walked(Document* doc, const Recording& recording) {
+  return AddRecordedWalk(doc, 0, kJason, "You", "Jason", recording, MeasuredGaits());
+}
+Recording OnTheStreet(double seconds) {
+  Recording recording;
+  recording.seconds = seconds;
+  for (int i = 0; i / 30.0 < seconds - 1e-9; ++i) recording.body.push_back(Body(i / 30.0, 100, 200));
+  return recording;
+}
+
+// Somebody shot who is put three metres on by the game after the fight, and lies there for longer than it took: they are in
+// the film from the first sample. Fails when the longest piece alone is kept.
+void WhoWasFoughtIsThereFromTheStart() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnTheStreet(40);
+  OtherTrack guard = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&guard.samples, 0, 10, 110, 210);
+  OnFoot(&guard.samples, 10, 40, 125, 210, 0);
+  Shift(&guard, 10, 3);
+  guard.movement = 2;
+  recording.movement = kFile;
+  recording.movement_track = 0;
+  recording.gun = {AShot(4, 3)};
+  recording.others = {guard};
+  Walked(&doc, recording);
+  const Item* they = Named(doc, "Passer-by");
+  CHECK(they && they->walks.size() == 1 && they->walks[0].start == 0 && they->dies_at == -1);
+  if (they && they->walks.size() == 1) {
+    CHECK(they->walks[0].body.track == 2 && they->walks[0].body.from == 0);
+    CHECK(std::fabs(TakeAt(they->walks[0].take, {110, 2, 210}, 0, 9.9).position[0] - 124.85f) < 0.1f);
+    CHECK(std::fabs(TakeAt(they->walks[0].take, {110, 2, 210}, 0, 10.1).position[0] - 128) < 0.1f);
+    CHECK(InScene(doc.shot(), *they, 39.9 * fps, fps, MeasuredGaits()));
+  }
+}
+
+// Nobody of the street loses what they did before the game put them elsewhere: they are there, gone for no longer than the
+// tick between, and there again. Under a second is no piece of its own.
+void APasserByKeepsEachPiece() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnTheStreet(40);
+  OtherTrack one = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&one.samples, 2, 12, 110, 210);
+  OnFoot(&one.samples, 12, 12.5, 500, 210);
+  OnFoot(&one.samples, 20, 38, 300, 210);
+  one.movement = 2;
+  recording.movement = kFile;
+  recording.movement_track = 0;
+  recording.others = {one};
+  Walked(&doc, recording);
+  const Item* they = Named(doc, "Passer-by");
+  CHECK(they && they->walks.size() == 2);
+  if (they && they->walks.size() == 2) {
+    CHECK(they->walks[0].start == 2 * fps && they->walks[1].start == 20 * fps);
+    CHECK(std::fabs(they->walks[0].body.from - 2) < 1e-4f && std::fabs(they->walks[1].body.from - 20) < 1e-4f);
+    CHECK(InScene(doc.shot(), *they, 11 * fps, fps, MeasuredGaits()) && !InScene(doc.shot(), *they, 15 * fps, fps, MeasuredGaits()));
+    CHECK(InScene(doc.shot(), *they, 21 * fps, fps, MeasuredGaits()) && !InScene(doc.shot(), *they, 39 * fps, fps, MeasuredGaits()));
+  }
+}
+
+// Thrown by a car at 14 m/s, falling at 20 m/s, or moved half a metre by the game in a short tick: one piece.
+void WhoIsThrownIsNotPutElsewhere() {
+  OtherTrack hit = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&hit.samples, 0, 4, 100, 200);
+  OnFoot(&hit.samples, 4, 6, 106.3f, 200, 14);
+  OnFoot(&hit.samples, 6, 9, 134.2f, 200, 0);
+  float down = 0;
+  for (OtherSample& sample : hit.samples) {
+    if (sample.body.seconds > 5 && sample.body.seconds <= 5.5) down += 20 / 30.0f;
+    sample.body.place[1] -= down;
+  }
+  const PersonWay way = WayOf(hit, {});
+  CHECK(way.parts.size() == 1 && way.seconds() > 8.9);
+  OtherTrack moved = Someone(3, kStreet, "Passer-by", false);
+  for (int i = 0; i < 600; ++i) {
+    OtherSample one;
+    one.body = Body(i / 200.0, i < 300 ? 100.0f : 100.45f, 200);
+    moved.samples.push_back(one);
+  }
+  CHECK(WayOf(moved, {}).parts.size() == 1 && WayOf(moved, {}).seconds() > 2.9);
+  Shift(&moved, 1.8, 9);
+  CHECK(WayOf(moved, {}).parts.size() == 2);
+}
+
+// However many others came nearer, and however far off: whom the person shot at, who fought them and who died, in the
+// vehicle they were in. Whom somebody else's gun is on is not among them.
+void WhoFoughtIsAlwaysKept() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < kMostKeptPeople + 5; ++i) {
+    tracks.push_back(Someone(i, kStreet, "Passer-by", false));
+    OnFoot(&tracks.back().samples, 0, 8, 100, 199);
+  }
+  for (int i = 0; i < kMostKeptVehicles + 3; ++i) {
+    tracks.push_back(ThatCar(0, 8, 101));
+    tracks.back().key = 40 + i;
+  }
+  for (int i = 0; i < kMostKeptPeople + 2; ++i) {
+    tracks.push_back(Someone(200 + i, kStreet, "Guard", false));
+    OnFoot(&tracks.back().samples, 5, 5.5, 150, 199);   // seen for half a second
+    if (i % 2 == 0) tracks.back().fought = true;
+  }
+  tracks.push_back(ThatCar(0, 8, 190));
+  tracks.push_back(Someone(70, kStreet, "Driver", false));
+  InSeat(&tracks.back().samples, 0, 8, kThatCar, 0, 190);
+  tracks.back().died = 6;
+  std::vector<GunSample> gun;
+  for (int i = 1; i < kMostKeptPeople + 2; i += 2) gun.push_back(AShot(i, 200 + i));
+  std::vector<BodySample> path;
+  for (int i = 0; i < 90; ++i) path.push_back(Body(i / 30.0, 100, 200));
+  const std::vector<KeptOther> kept = KeptOthers(tracks, path, gun);
+  const auto has = [&](int key) { return std::any_of(kept.begin(), kept.end(), [&](const KeptOther& one) { return one.track->key == key; }); };
+  for (int i = 0; i < kMostKeptPeople + 2; ++i) CHECK(has(200 + i));
+  CHECK(has(70) && has(kThatCar));
+  CHECK(std::none_of(kept.begin(), kept.end(), [](const KeptOther& one) { return one.with; }));
+}
+
+// First followed in the tick they were shot dead in: they are there to die.
+void WhoIsShotDeadAtOnceIsThere() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnTheStreet(12);
+  OtherTrack guard = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&guard.samples, 6, 12, 110, 210, 0);
+  guard.died = 6;
+  recording.gun = {AShot(6, 3)};
+  recording.others = {guard};
+  Walked(&doc, recording);
+  const Item* they = Named(doc, "Passer-by");
+  CHECK(they && they->dies_at == 6 * fps && they->killed_by != 0 && they->walks.size() == 1);
+  CHECK(they && InScene(doc.shot(), *they, 11.9 * fps, fps, MeasuredGaits()) && !InScene(doc.shot(), *they, 5 * fps, fps, MeasuredGaits()));
+}
+
+// Knocked over and up again is not down; down until the end is, from when they last went down.
+void WhoNeverGetsUpIsDown() {
+  std::vector<OtherSample> samples;
+  OnFoot(&samples, 0, 12, 100, 200, 0);
+  CHECK(DownSince(samples) < 0 && DownSince({}) < 0);
+  for (OtherSample& sample : samples) sample.down = sample.body.seconds > 2 && sample.body.seconds < 4;
+  CHECK(DownSince(samples) < 0);
+  for (OtherSample& sample : samples) sample.down = sample.down || sample.body.seconds > 7.99;
+  CHECK(std::fabs(DownSince(samples) - 8) < 1e-6);
+  for (OtherSample& sample : samples) sample.down = sample.body.seconds > 11.5;
+  CHECK(DownSince(samples) < 0);
 }
 
 // The one played first is far away for a while and back: they are put there, they do not run a kilometre.
@@ -1272,6 +1435,12 @@ int main() {
   OneWhoDiesOnASeatStaysOnIt();
   AParkedCarStoodThereBefore();
   AParkedHelicoptersRotorsStand();
+  WhoWasFoughtIsThereFromTheStart();
+  APasserByKeepsEachPiece();
+  WhoIsThrownIsNotPutElsewhere();
+  WhoFoughtIsAlwaysKept();
+  WhoIsShotDeadAtOnceIsThere();
+  WhoNeverGetsUpIsDown();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();
   ASwitchInTheCarChangesNoSeat();

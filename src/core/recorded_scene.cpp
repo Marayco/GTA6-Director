@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iterator>
 
 #include "core/drive_plan.h"
 #include "core/leads.h"
@@ -90,6 +91,13 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
 constexpr float kVehicleHalfAt = 60.0f;
 constexpr float kPersonHalfAt = 25.0f;
 
+// Whether the game put somebody or something elsewhere between two samples, and they did not move there.
+bool PutElsewhere(const BodySample& was, const BodySample& now, bool on_foot) {
+  const float gap = static_cast<float>(now.seconds - was.seconds), far_off = Apart(was.place, now.place);
+  if (!on_foot) return far_off > kVehicleFastest * gap;
+  return far_off > std::max({kPersonFastest * gap, std::min(kVehicleFastest * gap, kThrownAtMost), kHasNotMoved});
+}
+
 const Item* ItemOf(const Shot& shot, int id) {
   for (const Item& item : shot.items) {
     if (item.id == id) return &item;
@@ -100,7 +108,6 @@ const Item* ItemOf(const Shot& shot, int id) {
 }  // namespace
 
 std::vector<BodySample> PlayablePart(const OtherTrack& track) {
-  const float fastest = track.vehicle ? kVehicleFastest : kPersonFastest;
   std::vector<BodySample> best, piece;
   const auto done = [&] {
     const double length = piece.size() < 2 ? 0.0 : piece.back().seconds - piece.front().seconds;
@@ -117,7 +124,7 @@ std::vector<BodySample> PlayablePart(const OtherTrack& track) {
       const BodySample& last = piece.back();
       const double gap = sample.body.seconds - last.seconds;
       if (!(gap > 0)) continue;   // not after the one before: left out
-      if (gap > kOtherMostGap || Apart(sample.body.place, last.place) > fastest * gap) done();
+      if (gap > kOtherMostGap || PutElsewhere(last, sample.body, !track.vehicle)) done();
     }
     piece.push_back(sample.body);
   }
@@ -174,11 +181,14 @@ std::vector<Tick> TicksOf(const OtherTrack& track, const std::vector<int>& cars)
 
 double Lasts(const std::vector<Tick>& ticks) { return ticks.size() < 2 ? 0.0 : ticks.back().body->seconds - ticks.front().body->seconds; }
 
-// The longest stretch without a gap, a jump or a vehicle the film has not.
-std::vector<Tick> LongestVisit(const std::vector<Tick>& ticks) {
-  std::vector<Tick> best, piece;
+// The stretches without a vehicle the film has not and, but for one who is there for `all` of it, without a gap or a jump.
+// Those are kOtherLeastSeconds long; with somebody who is in a vehicle in one of them only the longest is given, as the
+// film has who rides there from the first of it to the last (InScene).
+std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all) {
+  std::vector<std::vector<Tick>> visits;
+  std::vector<Tick> piece;
   const auto done = [&] {
-    if (Lasts(piece) > Lasts(best)) best = piece;
+    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds)) visits.push_back(piece);
     piece.clear();
   };
   for (const Tick& tick : ticks) {
@@ -186,16 +196,21 @@ std::vector<Tick> LongestVisit(const std::vector<Tick>& ticks) {
       done();
       continue;
     }
-    if (!piece.empty()) {
-      const double gap = tick.body->seconds - piece.back().body->seconds;
-      const float fastest = tick.car == kOnFoot && piece.back().car == kOnFoot ? kPersonFastest : kVehicleFastest;
-      if (gap > kOtherMostGap || Apart(tick.body->place, piece.back().body->place) > fastest * gap) done();
+    if (!piece.empty() && !all) {
+      const Tick& last = piece.back();
+      if (tick.body->seconds - last.body->seconds > kOtherMostGap || PutElsewhere(*last.body, *tick.body, tick.car == kOnFoot && last.car == kOnFoot)) done();
     }
     piece.push_back(tick);
   }
   done();
-  if (Lasts(best) < kOtherLeastSeconds) best.clear();
-  return best;
+  const bool rides = std::any_of(visits.begin(), visits.end(), [](const std::vector<Tick>& visit) {
+    return std::any_of(visit.begin(), visit.end(), [](const Tick& tick) { return tick.car >= 0; });
+  });
+  if (!all && rides) {
+    const auto longest = std::max_element(visits.begin(), visits.end(), [](const auto& a, const auto& b) { return Lasts(a) < Lasts(b); });
+    visits = {std::vector<Tick>(*longest)};
+  }
+  return visits;
 }
 
 }  // namespace
@@ -253,13 +268,58 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
   return out;
 }
 
+// How long one who was seen for a single tick before they died is there alive, seconds.
+static constexpr double kDiesAfter = 0.05;
+
+double DownSince(const std::vector<OtherSample>& samples) {
+  size_t first = samples.size();
+  while (first > 0 && samples[first - 1].down) --first;
+  if (first == samples.size() || samples.back().body.seconds - samples[first].body.seconds < kDownAtLeast) return -1;
+  return samples[first].body.seconds;
+}
+
+namespace {
+
+// One visit's ticks as parts.
+std::vector<PersonPart> PartsOf(const std::vector<Tick>& ticks) {
+  std::vector<PersonPart> parts;
+  const auto one_tick_only = [](const PersonPart& part) { return part.car >= 0 && part.samples.size() < 2; };
+  for (const Tick& tick : ticks) {
+    const bool goes_on = !parts.empty() && parts.back().car == tick.car && (tick.car < 0 || parts.back().seat == tick.seat);
+    if (!goes_on) {
+      // One tick in a vehicle, or on another of its seats, is none.
+      if (!parts.empty() && one_tick_only(parts.back())) {
+        const BodySample alone = parts.back().samples.front();
+        parts.pop_back();
+        if (!parts.empty()) parts.back().samples.push_back(alone);
+      }
+      // On foot for a moment between two ticks on the same seat: they never got out.
+      const size_t n = parts.size();
+      if (n >= 2 && tick.car >= 0 && parts[n - 1].car < 0 && parts[n - 2].car == tick.car && parts[n - 2].seat == tick.seat &&
+          tick.body->seconds - parts[n - 2].samples.back().seconds <= kOutOfItAtLeast) {
+        parts.pop_back();
+      }
+    }
+    if (parts.empty() || parts.back().car != tick.car || (tick.car >= 0 && parts.back().seat != tick.seat)) {
+      PersonPart part;
+      part.car = tick.car;
+      part.seat = tick.seat;
+      parts.push_back(part);
+    }
+    parts.back().samples.push_back(*tick.body);
+  }
+  if (!parts.empty() && one_tick_only(parts.back())) parts.pop_back();
+  return parts;
+}
+
+}  // namespace
+
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
   PersonWay way;
+  const bool all = track.with || track.fought || track.died >= 0;
   std::vector<Tick> ticks = TicksOf(track, cars);
   std::deque<BodySample> waits;   // where they stand meanwhile, each tick of it
-  if (!track.with) {
-    ticks = LongestVisit(ticks);
-  } else {
+  if (track.with) {
     for (size_t i = 0; i < ticks.size(); ++i) {
       Tick& tick = ticks[i];
       if (tick.car != kInNoVehicleOfTheFilm) continue;
@@ -273,35 +333,14 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
       way.lost = true;
     }
   }
-  const auto one_tick_only = [](const PersonPart& part) { return part.car >= 0 && part.samples.size() < 2; };
-  for (const Tick& tick : ticks) {
-    const bool goes_on = !way.parts.empty() && way.parts.back().car == tick.car && (tick.car < 0 || way.parts.back().seat == tick.seat);
-    if (!goes_on) {
-      // One tick in a vehicle, or on another of its seats, is none.
-      if (!way.parts.empty() && one_tick_only(way.parts.back())) {
-        const BodySample alone = way.parts.back().samples.front();
-        way.parts.pop_back();
-        if (!way.parts.empty()) way.parts.back().samples.push_back(alone);
-      }
-      // On foot for a moment between two ticks on the same seat: they never got out.
-      const size_t n = way.parts.size();
-      if (n >= 2 && tick.car >= 0 && way.parts[n - 1].car < 0 && way.parts[n - 2].car == tick.car && way.parts[n - 2].seat == tick.seat &&
-          tick.body->seconds - way.parts[n - 2].samples.back().seconds <= kOutOfItAtLeast) {
-        way.parts.pop_back();
-      }
-    }
-    if (way.parts.empty() || way.parts.back().car != tick.car || (tick.car >= 0 && way.parts.back().seat != tick.seat)) {
-      PersonPart part;
-      part.car = tick.car;
-      part.seat = tick.seat;
-      way.parts.push_back(part);
-    }
-    way.parts.back().samples.push_back(*tick.body);
+  for (const std::vector<Tick>& visit : VisitsOf(ticks, all)) {
+    std::vector<PersonPart> parts = PartsOf(visit);
+    if (!parts.empty() && !way.parts.empty()) parts.front().after_gone = true;
+    way.parts.insert(way.parts.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
   }
-  if (!way.parts.empty() && one_tick_only(way.parts.back())) way.parts.pop_back();
   if (way.parts.empty() || !(way.seconds() > 0)) return {};
   for (PersonPart& part : way.parts) {
-    if (track.with && part.car < 0) part.samples = WalkedOver(part.samples);
+    if (all && part.car < 0) part.samples = WalkedOver(part.samples);
   }
   return way;
 }
@@ -311,7 +350,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   KeptCount counted;
   const std::vector<BodySample> went = InTime(path);
   std::vector<KeptOther> all;   // the vehicles, then the people
-  std::vector<int> first;       // in the order of `all`: 2 goes with the person, 1 aimed at, shot or dead
+  std::vector<int> first;       // in the order of `all`: 3 goes with the person, 2 fought or dead, 1 a vehicle shot at
   const auto in_order = [&] {
     std::vector<size_t> order(all.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -329,21 +368,33 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     first = std::move(firsts);
   };
 
-  // The vehicles: those of the ones who go with the person, then the nearest.
-  std::vector<int> theirs;
-  for (const OtherTrack& track : tracks) {
-    if (track.vehicle || !track.with) continue;
+  // Those the person fought, and those who died.
+  const auto aimed_at = [&](const OtherTrack& track) {
+    return track.key >= 0 && std::any_of(gun.begin(), gun.end(), [&](const GunSample& sample) {
+             return sample.target == track.key && (sample.shooting || (sample.aiming && !track.vehicle));
+           });
+  };
+  std::vector<bool> fought(tracks.size(), false);
+  for (size_t i = 0; i < tracks.size(); ++i) fought[i] = !tracks[i].vehicle && (tracks[i].fought || tracks[i].died >= 0 || aimed_at(tracks[i]));
+
+  // The vehicles: those of the ones who go with the person, of the ones they fought, then the nearest.
+  std::vector<int> theirs, foes;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const OtherTrack& track = tracks[i];
+    if (track.vehicle || (!track.with && !fought[i])) continue;
+    std::vector<int>& cars = track.with ? theirs : foes;
     for (const OtherSample& sample : track.samples) {
-      if (sample.seated && sample.car >= 0 && (theirs.empty() || theirs.back() != sample.car)) theirs.push_back(sample.car);
+      if (sample.seated && sample.car >= 0 && (cars.empty() || cars.back() != sample.car)) cars.push_back(sample.car);
     }
   }
   for (const OtherTrack& track : tracks) {
     if (!track.vehicle || track.kit.empty()) continue;
     const bool with = track.with || (track.key >= 0 && std::find(theirs.begin(), theirs.end(), track.key) != theirs.end());
+    const bool foe = track.key >= 0 && std::find(foes.begin(), foes.end(), track.key) != foes.end();
     KeptOther kept;
     kept.track = &track;
     kept.with = with;
-    if (with) {
+    if (with || foe) {
       std::vector<BodySample> samples;
       for (const OtherSample& sample : track.samples) {
         if (samples.empty() || sample.body.seconds > samples.back().seconds) samples.push_back(sample.body);
@@ -357,7 +408,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       continue;
     }
     kept.nearest = Nearest(kept.part, path);
-    first.push_back(with ? 2 : 0);
+    first.push_back(with ? 3 : foe ? 2 : aimed_at(track) ? 1 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
@@ -378,7 +429,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     std::vector<size_t> others;
     int left = room.vehicles;
     for (size_t i = 0; i < all.size(); ++i) {
-      if (all[i].with) {
+      if (first[i] >= 2 || (first[i] == 1 && left > 0)) {
         stays[i] = true;
         --left;
         continue;
@@ -397,18 +448,27 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   }
 
   // The people.
-  for (const OtherTrack& track : tracks) {
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const OtherTrack& track = tracks[i];
     if (track.vehicle || track.kit.empty()) continue;
     KeptOther kept;
     kept.track = &track;
     kept.with = track.with;
-    if (track.died >= 0) {
-      // What they did until they died: after that they lie where they fell.
-      OtherTrack alive = track;
-      alive.samples.erase(std::remove_if(alive.samples.begin(), alive.samples.end(),
-                                         [&](const OtherSample& sample) { return sample.body.seconds > track.died; }),
-                          alive.samples.end());
-      kept.way = WayOf(alive, cars);
+    if (fought[i]) {
+      OtherTrack whole = track;
+      whole.fought = true;
+      if (track.died >= 0) {
+        // What they did until they died: after that they lie where they fell.
+        whole.samples.erase(std::remove_if(whole.samples.begin(), whole.samples.end(),
+                                           [&](const OtherSample& sample) { return sample.body.seconds > track.died; }),
+                            whole.samples.end());
+        // Who was followed from the shot that killed them on was seen alive for one tick only.
+        if (whole.samples.size() == 1 && (track.fought || aimed_at(track))) {
+          whole.samples.push_back(whole.samples.front());
+          whole.samples.back().body.seconds += kDiesAfter;
+        }
+      }
+      kept.way = WayOf(whole, cars);
     } else {
       kept.way = WayOf(track, cars);
     }
@@ -421,10 +481,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     }
     kept.nearest = 1e9f;
     for (const PersonPart& part : kept.way.parts) kept.nearest = std::min(kept.nearest, Nearest(part.samples, path));
-    const bool shot = track.key >= 0 && std::any_of(gun.begin(), gun.end(), [&](const GunSample& sample) {
-                        return sample.target == track.key && (sample.aiming || sample.shooting);
-                      });
-    first.push_back(track.with ? 2 : shot || track.died >= 0 ? 1 : 0);
+    first.push_back(track.with ? 3 : fought[i] ? 2 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
@@ -448,15 +505,9 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   for (size_t i = 0; i < all.size(); ++i) {
     const KeptOther& kept = all[i];
     const bool in_a_car = rides(kept, false);
-    if (kept.track->vehicle || kept.with) {
+    if (kept.track->vehicle || first[i] >= 2) {
       stays[i] = true;
       if (!kept.track->vehicle) ++(in_a_car ? riders : walking);
-      continue;
-    }
-    if (first[i] == 1) {   // aimed at, shot or dead: before the rest
-      int& taken = in_a_car ? riders : walking;
-      stays[i] = taken < (in_a_car ? room.riders : room.people);
-      taken += stays[i] ? 1 : 0;
       continue;
     }
     for (const PersonPart& part : kept.way.parts) AddTo(&around[i], part.samples, went, in_a_car ? kVehicleHalfAt : kPersonHalfAt);

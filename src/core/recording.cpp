@@ -484,6 +484,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     for (size_t i = 0; i < parts.size(); ++i) {
       const PersonPart& part = parts[i];
       const bool last = i + 1 == parts.size();
+      const bool goes_on = !last && !parts[i + 1].after_gone;
       double from = part.from();
       if (part.car >= 0) {
         Ride ride;
@@ -491,7 +492,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         ride.seat = part.seat;
         // Found on the seat, they came with the vehicle; last seen on it, they stay.
         ride.from = i == 0 ? 0 : starts(from);
-        ride.until = last ? -1 : starts(parts[i + 1].from());
+        ride.until = last ? -1 : starts(goes_on ? parts[i + 1].from() : part.samples.back().seconds);
         if (i == 0) starts_at = starts(from);
         if (ride.vehicle == 0 || (ride.until >= 0 && ride.until <= ride.from) || !FreeOf(doc->shot(), items[n], &ride)) continue;
         if (!rides.empty() && (rides.back().until < 0 || rides.back().until > ride.from)) continue;
@@ -499,8 +500,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         continue;
       }
       std::vector<BodySample> samples = part.samples;
-      // Up to the next of it, or, seen until the recording was over, to its end.
-      const double until = last ? (recording.seconds - samples.back().seconds <= kFromTheStart ? recording.seconds : 0.0) : parts[i + 1].from();
+      // Up to the next of it, or, seen until the recording was over, to its end; who was gone before the next, to where
+      // they went.
+      const double until = last ? (recording.seconds - samples.back().seconds <= kFromTheStart ? recording.seconds : 0.0) : goes_on ? parts[i + 1].from() : 0.0;
       if (until > samples.back().seconds + kSameTick) {
         BodySample stands = samples.back();
         stands.seconds = until;
