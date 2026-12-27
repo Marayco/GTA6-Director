@@ -919,6 +919,87 @@ void EachPieceMovesWhereItWasRecorded() {
   }
 }
 
+// Down for good at 5 s, called dead by the game at 12 s: they fall at 5 s, for whoever shot them then. Up again in between,
+// they fall when they went down for the last time.
+void WhoIsCalledDeadLaterFallsWhenTheyFell() {
+  for (const bool up_again : {false, true}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = OnTheStreet(20);
+    OtherTrack guard = Someone(3, kStreet, "Passer-by", false);
+    OnFoot(&guard.samples, 0, 20, 110, 210, 0);
+    for (OtherSample& sample : guard.samples) {
+      sample.down = sample.body.seconds > 4.99 && !(up_again && sample.body.seconds > 7 && sample.body.seconds < 8.99);
+    }
+    guard.died = 12;
+    recording.gun = {AShot(4.9, 3)};
+    recording.others = {guard};
+    const Recorded made = Walked(&doc, recording);
+    const Item* they = Named(doc, "Passer-by");
+    CHECK(they && they->dies_at == (up_again ? 9 : 5) * fps);
+    CHECK(they && they->killed_by == (up_again ? 0 : made.item));
+    CHECK(they && !they->walks.empty() && TakeSeconds(they->walks.back().take) < (up_again ? 9.1 : 5.1));
+    CHECK(they && InScene(doc.shot(), *they, 0, fps, MeasuredGaits()) && InScene(doc.shot(), *they, 19 * fps, fps, MeasuredGaits()));
+  }
+}
+
+// Passed over by the aim, first followed then or there from the start: no living actor is made of a body.
+void WhoWasDeadBeforeDoesNotDieAgain() {
+  for (const double from : {6.0, 0.0}) {
+    for (const bool down : {false, true}) {
+      Document doc(GameFilm());
+      Recording recording = OnTheStreet(12);
+      OtherTrack body = Someone(3, kStreet, "Passer-by", false);
+      OnFoot(&body.samples, from, 12, 110, 210, 0);
+      for (OtherSample& sample : body.samples) sample.down = down;
+      body.died = from;
+      body.fought = true;
+      GunSample aim = AShot(6, 3);
+      aim.shooting = false;
+      recording.gun = {aim};
+      recording.others = {body};
+      const Recorded made = Walked(&doc, recording);
+      CHECK(Named(doc, "Passer-by") == nullptr);
+      const Item* you = Find(doc, made.item);
+      CHECK(you && you->gun.shots.empty() && you->gun.aims.size() == 1 && you->gun.aims[0].target == 0);
+    }
+  }
+}
+
+// Down already when they were first seen: shot at then they are left out when they lay there, and who the game calls dead
+// only later lived until then.
+void WhoLayThereIsNotShotDead() {
+  for (const bool lay : {false, true}) {
+    for (const double died : {6.0, 9.0}) {
+      Document doc(GameFilm());
+      const int fps = doc.film().fps;
+      Recording recording = OnTheStreet(12);
+      OtherTrack one = Someone(3, kStreet, "Passer-by", false);
+      OnFoot(&one.samples, 6, 12, 110, 210, 0);
+      for (OtherSample& sample : one.samples) sample.down = true;
+      one.lay = lay;
+      one.died = died;
+      recording.gun = {AShot(6, 3)};
+      recording.others = {one};
+      Walked(&doc, recording);
+      const Item* they = Named(doc, "Passer-by");
+      CHECK((they != nullptr) == (died > 6 || !lay));
+      CHECK(!they || they->dies_at == 6 * fps);
+    }
+  }
+}
+
+// The fall of one who died: from when they were down without a break; none before it, the moment they died.
+void WhoDiedFellBefore() {
+  std::vector<OtherSample> samples;
+  OnFoot(&samples, 0, 12, 100, 200, 0);
+  CHECK(FellAt(samples, 6) == 6 && FellAt({}, 6) == 6);
+  for (OtherSample& sample : samples) sample.down = sample.body.seconds > 7.99;
+  CHECK(FellAt(samples, 6) == 6 && std::fabs(FellAt(samples, 10) - 8) < 1e-6 && std::fabs(FellAt(samples, 8.1) - 8) < 1e-6);
+  for (OtherSample& sample : samples) sample.down = true;
+  CHECK(FellAt(samples, 10) == 0);
+}
+
 // Knocked over and up again is not down; down until the end is, from when they last went down.
 void WhoNeverGetsUpIsDown() {
   std::vector<OtherSample> samples;
@@ -1608,6 +1689,10 @@ int main() {
   WhoIsShotDeadAtOnceIsThere();
   EachPieceIsWhereItWasRecorded();
   EachPieceMovesWhereItWasRecorded();
+  WhoIsCalledDeadLaterFallsWhenTheyFell();
+  WhoWasDeadBeforeDoesNotDieAgain();
+  WhoLayThereIsNotShotDead();
+  WhoDiedFellBefore();
   WhoNeverGetsUpIsDown();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();

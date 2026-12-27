@@ -79,10 +79,18 @@ void AimsAt(const natives::Entity& what) {
   g_met = what;
 }
 
-// Whether somebody is down: while they are limp, and after that until their eyes are over their hips again. On the stairs
-// the eyes of one who lies with their head up are some 35 cm over them, standing they are 65. Whose skeleton is not there to
-// be read is up once they are elsewhere.
+// Whether somebody's eyes are over their hips. On the stairs the eyes of one who lies with their head up are some 35 cm over
+// them, standing they are 65. Unknown: their skeleton is not there to be read.
 constexpr float kEyesOverHips = 0.45f;
+enum class Upright { No, Yes, Unknown };
+Upright IsUpright(const natives::Entity& ped) {
+  float eyes[3], hips[3];
+  if (!bones::CameraPoint(ped, 1, eyes) || !bones::CameraPoint(ped, 5, hips)) return Upright::Unknown;
+  return eyes[1] - hips[1] < kEyesOverHips ? Upright::No : Upright::Yes;
+}
+
+// Whether somebody is down: while they are limp, and after that until they are upright again. Who cannot be looked at is up
+// once they are elsewhere.
 constexpr float kWentAway = 2.0f;   // metres
 bool IsDown(const natives::Entity& ped, const float at[3], bool limp) {
   auto was = std::find_if(g_down.begin(), g_down.end(), [&](const Down& one) { return one.ped == ped; });
@@ -92,9 +100,8 @@ bool IsDown(const natives::Entity& ped, const float at[3], bool limp) {
     return true;
   }
   if (was == g_down.end()) return false;
-  float eyes[3], hips[3];
-  const bool read = bones::CameraPoint(ped, 1, eyes) && bones::CameraPoint(ped, 5, hips);
-  if (read ? eyes[1] - hips[1] < kEyesOverHips : std::hypot(at[0] - was->at[0], at[2] - was->at[2]) < kWentAway) return true;
+  const Upright is = IsUpright(ped);
+  if (is == Upright::No || (is == Upright::Unknown && std::hypot(at[0] - was->at[0], at[2] - was->at[2]) < kWentAway)) return true;
   g_down.erase(was);
   return false;
 }
@@ -141,6 +148,7 @@ struct Followed {
   uint64_t model = 0;
   bool with = false, walked = false;
   bool rider = false;    // a person first seen in a vehicle
+  bool seen = false;     // it has a tick already
   natives::Entity car;   // a person's, at the last tick
   int seat = -1;
   bool has_gun = false;  // a person's Other::gun has a tick: the last of them
@@ -406,10 +414,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     followed.reserve(g_played.others.size() + 16);
     for (const Other& other : g_played.others) {
       samples += other.samples.size();
-      Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, {}, -1, false, {}, {}, false, other.missed, 0};
+      Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, false, {}, -1, false, {}, {}, false, other.missed, 0};
       one.gave_way = other.gave_way;
       one.fought = !other.vehicle && Has(g_fought, other.entity);
       if (!other.samples.empty()) {
+        one.seen = true;
         one.rider = !other.vehicle && other.samples.front().seated;
         one.car = other.samples.back().car;
         one.seat = other.samples.back().seat;
@@ -523,7 +532,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     const bool fought = !vehicle && Has(g_fought, entity);
     if (!fought) ++(vehicle ? cars : rider ? riders : people_on_foot);
     g_no_room.erase({entity.a, entity.b});
-    followed.push_back({entity, vehicle, other.model, other.with, false, rider, {}, -1, false, {}, {}, false, 0, 0});
+    followed.push_back({entity, vehicle, other.model, other.with, false, rider, false, {}, -1, false, {}, {}, false, 0, 0});
     followed.back().fought = fought;
     found.push_back(std::move(other));
   };
@@ -656,6 +665,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   std::vector<std::pair<size_t, int>> missed;
   read.reserve(followed.size());
   std::vector<std::pair<size_t, GunTick>> guns;
+  std::vector<size_t> lying;   // of those first seen now
   size_t armed = 0;
   for (size_t i = 0; i < followed.size(); ++i) {   // a vehicle somebody got into comes after them all
     const natives::Entity entity = followed[i].entity;
@@ -724,6 +734,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.seated = sample.seated;
       seen.limp = !sample.seated && game::Limp(entity);
       sample.down = !sample.seated && IsDown(entity, at, seen.limp);
+      if (!followed[i].seen && !sample.seated && (sample.dead || seen.limp) && IsUpright(entity) != Upright::Yes) lying.push_back(i);
       seen.distance = away(at);
       if (followed[i].fought) seen.distance *= kFoughtNearer;
       seen.feet_below = feet_below;
@@ -760,6 +771,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   for (const auto& [index, count] : missed) g_played.others[index].missed = count;
   g_played.missed_vehicles = static_cast<size_t>(std::count_if(g_no_room.begin(), g_no_room.end(), [](const auto& one) { return one.second; }));
   g_played.missed_people = g_no_room.size() - g_played.missed_vehicles;
+  for (const size_t index : lying) g_played.others[index].lay = true;
   for (const auto& [index, gun] : guns) {
     Other& other = g_played.others[index];
     if (TellsOfAGun(other.gun, gun, other.with && IsLeadModel(other.model))) other.gun.push_back(gun);

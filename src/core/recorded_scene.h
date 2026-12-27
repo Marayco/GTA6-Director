@@ -58,9 +58,11 @@ struct OtherTrack {
   int item = 0;
   // A person's: what they did with a weapon (core/gunplay.h), played for a while or not (core/followed_gun.h).
   std::vector<GunSample> gun;
-  // A person's: the seconds it was first seen dead or dying; below 0: it lived. Its walk ends there, and the
-  // film has it die at that moment (Item::dies_at).
+  // A person's: the seconds it was first seen dead or dying; below 0: it lived. In the film it dies then, or when it fell
+  // (FellAt), and its walk ends there (Item::dies_at).
   double died = -1;
+  // A person's: it lay there already when it was first seen.
+  bool lay = false;
   // A person's movement, when it was captured (core/recording.h Recording::movement): its track, -1 for none, and what
   // makes a sample's seconds that track's.
   int movement = -1;
@@ -137,6 +139,9 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars);
 // 0 when they are not. The game does not call everybody dead who lies there until the end.
 inline constexpr double kDownAtLeast = 1.0;
 double DownSince(const std::vector<OtherSample>& samples);
+// The second somebody who was `dead` at that second fell: since when they were down then without a break; `dead` itself when
+// they were not down before.
+double FellAt(const std::vector<OtherSample>& samples, double dead);
 // The samples with somebody (or a `vehicle`) who was not seen for a while standing where they were until they are seen
 // again, when that is too far off to have walked there. One who was gone for longer than kLongGone walked no faster than
 // kWalksOnAt; a vehicle gone that long is always put there.
@@ -156,12 +161,13 @@ inline constexpr double kEngineStopsWithin = 5.0;   // seconds
 std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const std::vector<EngineRead>& reads);
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
-// death): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
+// fall): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
 // all these are in, and of the others as many as there is `room` for: the vehicles, one that was shot at first, the people
-// in those, and the people on foot: those that were longest and nearest around the person (`path`: where they were, on foot
-// and in their vehicle; it begins with the recording), one who is there while few others are before one more of a crowd, so
-// that no part of a long recording is left empty. In the order of those three, each by how near they came. `own_cars`: the
-// keys of the vehicles the person was in, which the film has anyway.
+// in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot: those that
+// were longest and nearest around the person (`path`: where they were, on foot and in their vehicle; it begins with the
+// recording), one who is there while few others are before one more of a crowd, so that no part of a long recording is left
+// empty. In the order of those three, each by how near they came. Who was dead when they were first seen is not kept.
+// `own_cars`: the keys of the vehicles the person was in, which the film has anyway.
 struct KeptOther {
   const OtherTrack* track = nullptr;
   std::vector<BodySample> part;   // a vehicle's

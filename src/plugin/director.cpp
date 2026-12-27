@@ -15828,9 +15828,9 @@ int FilmVehicleOf(const natives::Entity& car) {
   return item;
 }
 
-// How one of those the person fought fared, for the log: when they were followed, their fall, and where the game moved them
-// faster than anybody runs.
-void SayHowTheyFared(const OtherTrack& track, double down) {
+// How one of those the person fought fared, for the log: when they were followed, since when they were `down` for good, when
+// the game called them `dead`, and where it moved them faster than anybody runs.
+void SayHowTheyFared(const OtherTrack& track, double down, double dead) {
   if (track.samples.empty()) return;
   int jumps = 0;
   double at = 0;
@@ -15846,8 +15846,9 @@ void SayHowTheyFared(const OtherTrack& track, double down) {
       at = now.seconds;
     }
   }
-  log::Line("recording: fought %s: followed from %.2f s to %.2f s, down for good at %.2f, died at %.2f (-1: no); %d steps faster than a run, the longest %.2f m at %.2f s",
-            track.kit.c_str(), track.samples.front().body.seconds, track.samples.back().body.seconds, down, track.died, jumps, farthest, at);
+  log::Line("recording: fought %s: followed from %.2f s to %.2f s, down for good at %.2f, dead for the game at %.2f, dies in the film at %.2f (-1: no)%s; %d steps faster than a run, the longest %.2f m at %.2f s",
+            track.kit.c_str(), track.samples.front().body.seconds, track.samples.back().body.seconds, down, dead,
+            track.died >= 0 ? FellAt(track.samples, track.died) : -1.0, track.lay ? ", lay there when first seen" : "", jumps, farthest, at);
 }
 
 // The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
@@ -15935,12 +15936,14 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
     }
     track.fought = std::find(played.fought.begin(), played.fought.end(), other.entity) != played.fought.end();
+    track.lay = other.lay;
     // Down until the end, though the game never called them dead: their recorded body shows it, else they die there.
-    const double down = track.with || track.died >= 0 ? -1 : DownSince(track.samples);
-    const bool body = down >= 0 && track.movement >= 0 && track.samples.back().body.seconds >= ends - kBodyHolds &&
+    const double dead = track.died;
+    const double down = track.with && dead < 0 ? -1 : dead >= 0 ? FellAt(track.samples, dead) : DownSince(track.samples);
+    const bool body = dead < 0 && down >= 0 && track.movement >= 0 && track.samples.back().body.seconds >= ends - kBodyHolds &&
                       SeenAllAlong(played.movement.file->tracks[static_cast<size_t>(track.movement)], down + track.movement_from, ends + track.movement_from);
-    if (down >= 0 && !body) track.died = down;
-    if (track.fought) SayHowTheyFared(track, down);
+    if (dead < 0 && down >= 0 && !body) track.died = down;
+    if (track.fought) SayHowTheyFared(track, down, dead);
     out.push_back(std::move(track));
   }
   for (const int key : cars) {

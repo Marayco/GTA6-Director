@@ -268,14 +268,23 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
   return out;
 }
 
-// How long one who was seen for a single tick before they died is there alive, seconds.
+// How long one who was seen for a single tick before they died is there alive, seconds; and how long before that tick a shot
+// at them may have been the one that killed them.
 static constexpr double kDiesAfter = 0.05;
+static constexpr double kShotBefore = 0.5;
 
 double DownSince(const std::vector<OtherSample>& samples) {
   size_t first = samples.size();
   while (first > 0 && samples[first - 1].down) --first;
   if (first == samples.size() || samples.back().body.seconds - samples[first].body.seconds < kDownAtLeast) return -1;
   return samples[first].body.seconds;
+}
+
+double FellAt(const std::vector<OtherSample>& samples, double dead) {
+  size_t first = samples.size();
+  while (first > 0 && samples[first - 1].body.seconds > dead + kSameTick) --first;
+  while (first > 0 && samples[first - 1].down) dead = std::min(dead, samples[--first].body.seconds);
+  return dead;
 }
 
 namespace {
@@ -377,6 +386,20 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   std::vector<bool> fought(tracks.size(), false);
   for (size_t i = 0; i < tracks.size(); ++i) fought[i] = !tracks[i].vehicle && (tracks[i].fought || tracks[i].died >= 0 || aimed_at(tracks[i]));
 
+  // First seen in the tick they went down in: they lived until then when the game called them dead later, or when they were
+  // shot just then and did not lie there yet.
+  const auto lived = [&](const OtherTrack& track) {
+    const double at = track.samples.front().body.seconds;
+    if (track.died > at + kSameTick) return true;
+    if (track.lay || (!track.fought && !aimed_at(track))) return false;
+    const auto shot = [&](const std::vector<GunSample>& samples) {
+      return std::any_of(samples.begin(), samples.end(), [&](const GunSample& sample) {
+        return sample.shooting && sample.target == track.key && sample.seconds >= at - kShotBefore && sample.seconds <= at + kDiesAfter;
+      });
+    };
+    return track.key >= 0 && (shot(gun) || std::any_of(tracks.begin(), tracks.end(), [&](const OtherTrack& other) { return shot(other.gun); }));
+  };
+
   // The vehicles: those of the ones who go with the person, of the ones they fought, then the nearest.
   std::vector<int> theirs, foes;
   for (size_t i = 0; i < tracks.size(); ++i) {
@@ -458,12 +481,12 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       OtherTrack whole = track;
       whole.fought = true;
       if (track.died >= 0) {
-        // What they did until they died: after that they lie where they fell.
+        // What they did until they fell: after that they lie there.
+        const double fell = FellAt(track.samples, track.died);
         whole.samples.erase(std::remove_if(whole.samples.begin(), whole.samples.end(),
-                                           [&](const OtherSample& sample) { return sample.body.seconds > track.died; }),
+                                           [&](const OtherSample& sample) { return sample.body.seconds > fell; }),
                             whole.samples.end());
-        // Who was followed from the shot that killed them on was seen alive for one tick only.
-        if (whole.samples.size() == 1 && (track.fought || aimed_at(track))) {
+        if (whole.samples.size() == 1 && lived(track)) {
           whole.samples.push_back(whole.samples.front());
           whole.samples.back().body.seconds += kDiesAfter;
         }
