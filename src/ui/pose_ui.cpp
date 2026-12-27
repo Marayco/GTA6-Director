@@ -249,7 +249,7 @@ void DirectorUi::PoseKeyRow(ImDrawList* rows, int item_id, float left, float hea
   if (!actor || actor->pose.empty()) return;
   const std::vector<int> frames = PoseFrames(actor->pose);
   const std::string tail = std::to_string(item_id);
-  const KeyRowDid did = ValueKeyRow(rows, 600000 + item_id, "pose-keys:" + tail, "pose-key:" + tail, "Pose", frames, {}, left, header,
+  const KeyRowDid did = ValueKeyRow(rows, PoseKeyList(item_id), "pose-keys:" + tail, "pose-key:" + tail, "Pose", frames, {}, left, header,
                                     width, row, lane_x, lane_w, span);
   if (did.head) PickActor(item_id, false);
   if (did.to >= 0) MovePoseKeys(doc_, item_id, did.from, did.to, "drag-value-key");

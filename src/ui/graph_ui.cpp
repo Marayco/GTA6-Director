@@ -36,6 +36,19 @@ double NiceStep(double least) {
   return ten * 10.0;
 }
 
+// The keys a graph shows, as the timeline has them.
+int KeysOf(const GraphTrack& track) {
+  switch (track.kind) {
+    case GraphKind::Camera: return TrackKeyList(track.item);
+    case GraphKind::Look: return LookKeyList(static_cast<LookChannel>(track.value));
+    case GraphKind::Light: return LightKeyList(track.item, static_cast<LightValue>(track.value));
+    case GraphKind::Pose: return PoseKeyList(track.item);
+    case GraphKind::Overlay: return OverlayKeyList(track.item);
+    case GraphKind::Speed: break;
+  }
+  return 0;
+}
+
 }  // namespace
 
 // --- the stretch of time shown -------------------------------------------------------------------
@@ -570,6 +583,8 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
   }
   const float head_x = std::round(x_of(doc_->time())), head_w = std::max(1.0f, std::round(s_));
   list->AddLine(ImVec2(head_x, plot.y), ImVec2(head_x, plot.bottom()), color::Accent(), head_w);
+  const KeyLane lane = LaneOfKeys("graph", KeysOf(graph_track_));
+  KeyPile pile(list);
   for (size_t i = 0; i < keys.size(); ++i) {
     const ImVec2 c(x_of(keys[i].frame), y_of(keys[i].value));
     const bool picked = In(graph_picks_, keys[i].frame), under = near_key == static_cast<int>(i) && !active;
@@ -585,13 +600,14 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
         boxes_["graph-handle:" + std::to_string(i) + (out ? ":out" : ":in")] = Rect{end.x - px(4), end.y - px(4), px(8), px(8)};
       }
     }
-    const float r = under && near_handle == 0 ? px(6.5f) : px(5.5f);
-    if (picked) {
-      const float rim = r + px(2.5f);
-      list->AddQuadFilled(ImVec2(c.x, c.y - rim), ImVec2(c.x + rim, c.y), ImVec2(c.x, c.y + rim), ImVec2(c.x - rim, c.y), color::Accent());
-    }
-    KeyDiamond(list, c, r, picked ? color::kText : tint);
+    const bool dragged = picked && graph_moved_ && graph_drag_ == GraphDrag::Key;
+    const float r = pile.Put(c, px(5.5f), picked ? color::Accent() : tint, LookOfKey(lane, keys[i].frame, under && near_handle == 0, picked, dragged));
     boxes_["graph-key:" + std::to_string(i)] = Rect{c.x - r, c.y - r, r * 2, r * 2};
+  }
+  pile.Finish();
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const ImVec2 c(x_of(keys[i].frame), y_of(keys[i].value));
+    const bool picked = In(graph_picks_, keys[i].frame), under = near_key == static_cast<int>(i) && !active;
     // What a key is at: beside the one picked, and beside the one the pointer is on.
     if ((picked && graph_picks_.size() == 1) || (under && near_handle == 0)) {
       const std::string text = Format(limits.format, keys[i].value) + "   " + FormatTimecode(keys[i].frame, fps);

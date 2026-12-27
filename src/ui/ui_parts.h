@@ -7,6 +7,7 @@
 
 #include "imgui.h"
 #include "core/film.h"
+#include "core/key_flash.h"
 #include "core/ui_layout.h"
 
 namespace gta6d::ui {
@@ -45,5 +46,33 @@ void FadePathVertices(ImDrawList* list, int first);
 
 // A key on the timeline: a small lit diamond of radius `r` in `fill`, with a dark rim, so it reads on any lane.
 void KeyDiamond(ImDrawList* list, ImVec2 c, float r, ImU32 fill);
+
+// How a key that can be picked is drawn (core/key_flash.h): its size, a white ring and a dark seam around it while it is
+// picked, and the flash of one just added or updated.
+struct KeyLook {
+  float size = kKeyAtRest;
+  bool picked = false;
+  KeyFlash flash;
+};
+
+// The keys of one lane, or of a graph. Those at rest are drawn as they come and the others over them at the end, the picked
+// ones last, so that they can be told among keys close together.
+class KeyPile {
+ public:
+  explicit KeyPile(ImDrawList* list) : list_(list) {}
+  // `rest`: its radius at rest. Returns the one it is drawn with.
+  float Put(ImVec2 c, float rest, ImU32 fill, const KeyLook& look);
+  void Finish();
+
+ private:
+  struct Above {
+    ImVec2 c;
+    float r;
+    ImU32 fill;
+    KeyLook look;
+  };
+  ImDrawList* list_;
+  std::vector<Above> above_;
+};
 
 }  // namespace gta6d::ui

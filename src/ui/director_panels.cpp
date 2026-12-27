@@ -498,6 +498,7 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
   const ImGuiIO& io = ImGui::GetIO();
   int remove_key = -1;
   int go_to = -1;
+  const int listed = TrackKeyList(camera.id);
   for (size_t i = 0; i < camera.keys.size(); ++i) {
     const int frame = camera.keys[i];
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -529,7 +530,13 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
     }
     const bool here = frame == doc_->playhead();
     const bool picked = Picked(key_picks_, camera.id, frame);
-    RowPlate(list, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + width - px(6), at.y + height - px(1)), picked, hovered);
+    const ImVec2 plate_min(at.x + px(6), at.y + px(1)), plate_max(at.x + width - px(6), at.y + height - px(1));
+    RowPlate(list, plate_min, plate_max, picked, hovered);
+    if (picked) list->AddRectFilled(plate_min, plate_max, WithAlpha(color::Accent(), 46), px(5));
+    // Just added or updated: the row flashes with its key on the timeline.
+    if (const float lit = settings_.motion ? KeyRowFlashAt(key_watch_.Since(listed, frame)) : 0.0f; lit > 0) {
+      list->AddRectFilled(plate_min, plate_max, WithAlpha(color::Accent(), static_cast<uint32_t>(lit * 255.0f)), px(5));
+    }
     if (here) {
       // Where the playhead is: a bar in the accent colour.
       list->AddRectFilled(ImVec2(at.x + px(6), at.y + px(8)), ImVec2(at.x + px(9), at.y + height - px(8)), color::Accent(),
@@ -1543,19 +1550,22 @@ DirectorUi::KeyRowDid DirectorUi::ValueKeyRow(ImDrawList* rows, int slot, const 
     rows->AddLine(ImVec2(x_of(frames.front()), cy), ImVec2(x_of(frames.back()), cy), Hex(0x3A3A3A), std::max(1.0f, Pixel()));
   }
   const int playhead = doc_->playhead();
+  const KeyLane lane = LaneOfKeys("timeline", slot);
+  KeyPile pile(rows);
+  // The one held: where it is drawn, as the caller moves it only after this.
+  const int held_at = did.to >= 0 ? did.from : look_key_frame_;
   for (size_t k = 0; k < frames.size(); ++k) {
     const float x = x_of(frames[k]);
-    const bool held = mine && frames[k] == look_key_frame_;
-    const bool lit = held || under == frames[k];
-    const float r = lit ? px(6.0f) : px(5.0f);
-    if (held) {
-      const float rim = r + px(2.5f);
-      rows->AddQuadFilled(ImVec2(x, cy - rim), ImVec2(x + rim, cy), ImVec2(x, cy + rim), ImVec2(x - rim, cy), color::Accent());
-    }
+    const bool held = mine && frames[k] == held_at;
+    const bool over = under == frames[k];
+    // A colour's key keeps its own colour.
     const ImU32 tint = k < tints.size() ? tints[k] : color::Accent();
-    KeyDiamond(rows, ImVec2(x, cy), r, k >= tints.size() && (frames[k] == playhead || lit) ? color::kText : tint);
+    const bool white = k >= tints.size() && !held && (frames[k] == playhead || over);
+    const float r = pile.Put(ImVec2(x, cy), px(5.0f), white ? color::kText : tint,
+                             LookOfKey(lane, frames[k], over, held, held && look_key_dragging_));
     boxes_[key_box + ":" + std::to_string(k)] = Rect{x - r, cy - r, r * 2, r * 2};
   }
+  pile.Finish();
   rows->PopClipRect();
   ImGui::PopID();
   ImGui::PopID();
@@ -1600,7 +1610,7 @@ void DirectorUi::LookKeyRows(ImDrawList* rows, float left, float header, float w
     if (frames.empty()) continue;
     const char* name = LookChannelName(channel);
     const char* label = LookLabel(channel);
-    const KeyRowDid did = ValueKeyRow(rows, static_cast<int>(channel), std::string("look-keys:") + name, std::string("look-key:") + name,
+    const KeyRowDid did = ValueKeyRow(rows, LookKeyList(channel), std::string("look-keys:") + name, std::string("look-key:") + name,
                                       label, frames, {}, left, header, width, row, lane_x, lane_w, span);
     if (did.head) {
       page_ = channel == LookChannel::Hour ? Page::World : Page::Look;
@@ -1638,7 +1648,7 @@ void DirectorUi::LightKeyRows(ImDrawList* rows, const Item& item, float left, fl
     }
     const std::string tail = std::to_string(item_id) + ":" + LightValueName(value);
     const std::string title = LightValueTitle(value);
-    const KeyRowDid did = ValueKeyRow(rows, 1000 + item_id * 4 + i, "light-keys:" + tail, "light-key:" + tail, title.c_str(),
+    const KeyRowDid did = ValueKeyRow(rows, LightKeyList(item_id, value), "light-keys:" + tail, "light-key:" + tail, title.c_str(),
                                       FramesOf(keys), tints, left, header, width, row, lane_x, lane_w, span);
     if (did.head) {
       light_ = item_id;
@@ -3961,23 +3971,20 @@ void DirectorUi::DrawTimeline() {
       rows->AddRectFilled(sweep_min, sweep_max, WithAlpha(color::Accent(), 34), px(2));
       rows->AddRect(sweep_min, sweep_max, WithAlpha(color::Accent(), 150), px(2), 0, Pixel());
     }
+    const KeyLane lane = LaneOfKeys("timeline", TrackKeyList(item.id));
+    KeyPile pile(rows);
     for (size_t k = 0; k < item.keys.size(); ++k) {
       const int key = item.keys[k];
       const bool here = key == doc_->playhead() && current;
       const bool picked = Picked(key_picks_, item.id, key);
-      const bool lifted = dragging && picked;
-      const float r = lifted || (key == under && lane_hovered && !sweeping) ? px(6.5f) : px(5.5f);
-      const ImVec2 centre(frame_x(key), cy);
-      if (picked) {
-        // A picked key: a rim in the accent colour around it.
-        const float rim = r + px(2.5f);
-        rows->AddQuadFilled(ImVec2(centre.x, centre.y - rim), ImVec2(centre.x + rim, centre.y), ImVec2(centre.x, centre.y + rim),
-                            ImVec2(centre.x - rim, centre.y), color::Accent());
-      }
+      const bool over = key == under && lane_hovered && !sweeping;
       // A light's key that switches it off is dark.
       const bool off = light && k < item.switches.size() && item.switches[k] == 0;
-      KeyDiamond(rows, centre, r, here || lifted ? color::kText : off ? Hex(0x4A4A4A) : Tape(item.tape));
+      pile.Put(ImVec2(frame_x(key), cy), px(5.5f),
+               picked ? color::Accent() : here ? color::kText : off ? Hex(0x4A4A4A) : Tape(item.tape),
+               LookOfKey(lane, key, over, picked, picked && dragging && key_press_moved_));
     }
+    pile.Finish();
     rows->PopClipRect();
   };
   for (const Item& item : shot.items) {

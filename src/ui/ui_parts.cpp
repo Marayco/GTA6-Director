@@ -139,4 +139,43 @@ void KeyDiamond(ImDrawList* list, ImVec2 c, float r, ImU32 fill) {
                           Hex(0xFFFFFF, 46));
 }
 
+namespace {
+
+void PlainDiamond(ImDrawList* list, ImVec2 c, float r, ImU32 fill) {
+  list->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), fill);
+}
+
+}  // namespace
+
+float KeyPile::Put(ImVec2 c, float rest, ImU32 fill, const KeyLook& look) {
+  const float r = KeyRadius(rest, look.size);
+  if (look.picked || look.size > kKeyAtRest || look.flash.shown()) {
+    above_.push_back({c, r, fill, look});
+  } else {
+    KeyDiamond(list_, c, r, fill);
+  }
+  return r;
+}
+
+void KeyPile::Finish() {
+  for (const bool picked : {false, true}) {
+    for (const Above& key : above_) {
+      if (key.look.picked != picked) continue;
+      const KeyFlash& flash = key.look.flash;
+      if (flash.ring > 0) {
+        PlainDiamond(list_, key.c, KeyRimRadius(key.r, flash.reach), WithAlpha(color::Accent(), static_cast<uint32_t>(flash.ring * 255.0f)));
+      }
+      const ImU32 fill = Blend(key.fill, color::Accent(), flash.lit);
+      if (!picked) {
+        KeyDiamond(list_, key.c, key.r, fill);
+        continue;
+      }
+      PlainDiamond(list_, key.c, KeyRimRadius(key.r, kKeySeam), Hex(0x050505));
+      PlainDiamond(list_, key.c, KeyRimRadius(key.r, kKeyRing), Hex(0xFFFFFF));
+      PlainDiamond(list_, key.c, key.r, fill);
+    }
+  }
+  above_.clear();
+}
+
 }  // namespace gta6d::ui

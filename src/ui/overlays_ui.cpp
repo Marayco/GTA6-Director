@@ -807,7 +807,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
     std::vector<int> frames;
     for (const LookKey& key : one->amount_keys) frames.push_back(key.frame);
     const std::string tail = std::to_string(id), label = OverlayTitle(*one) + " amount";
-    const KeyRowDid did = ValueKeyRow(rows, 700000 + id, "overlay-keys:" + tail, "overlay-key:" + tail, label.c_str(), frames, {}, left, header,
+    const KeyRowDid did = ValueKeyRow(rows, OverlayKeyList(id), "overlay-keys:" + tail, "overlay-key:" + tail, label.c_str(), frames, {}, left, header,
                                       width, row, lane_x, lane_w, span);
     if (did.head) TakeOverlay(id);
     if (did.to >= 0) {

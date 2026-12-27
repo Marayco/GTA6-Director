@@ -2420,6 +2420,36 @@ float DirectorUi::Eased(ImGuiID id, float target, float seconds) {
   return motion.value;
 }
 
+DirectorUi::KeyLane DirectorUi::LaneOfKeys(const char* where, int keys) {
+  KeyLane lane;
+  lane.keys = keys;
+  lane.id = ImHashData(&keys, sizeof(keys), ImHashStr(where));
+  auto [it, fresh] = motions_.try_emplace(lane.id);
+  lane.steady = !fresh && it->second.frame == motion_frame_ - 1;
+  it->second.frame = motion_frame_;
+  return lane;
+}
+
+KeyLook DirectorUi::LookOfKey(const KeyLane& lane, int frame, bool hovered, bool picked, bool at_once) {
+  KeyLook look;
+  look.picked = picked;
+  if (settings_.motion) look.flash = KeyFlashAt(key_watch_.Since(lane.keys, frame));
+  const float target = KeySize(hovered, picked);
+  // Of thousands of keys only the few that are not at rest are kept.
+  if (target == kKeyAtRest && key_sizes_.empty()) return look;
+  const ImGuiID id = ImHashData(&frame, sizeof(frame), lane.id);
+  const auto kept = key_sizes_.find(id);
+  const float before = kept != key_sizes_.end() && kept->second.frame == motion_frame_ - 1 ? kept->second.value : kKeyAtRest;
+  const bool moves = settings_.motion && lane.steady && !at_once;
+  look.size = moves ? Approach(before, target, in_ ? in_->dt : 0.0f, kKeySizeSeconds) : target;
+  if (look.size != kKeyAtRest) {
+    key_sizes_[id] = {look.size, motion_frame_};
+  } else if (kept != key_sizes_.end()) {
+    key_sizes_.erase(kept);
+  }
+  return look;
+}
+
 namespace {
 
 // How long the wheel's glide takes to come most of the way (Approach).
@@ -2476,6 +2506,13 @@ void DirectorUi::ForgetOldMotions() {
   for (auto it = motions_.begin(); it != motions_.end();) {
     if (motion_frame_ - it->second.frame > 2) {
       it = motions_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = key_sizes_.begin(); it != key_sizes_.end();) {
+    if (motion_frame_ - it->second.frame > 2) {
+      it = key_sizes_.erase(it);
     } else {
       ++it;
     }
@@ -2718,6 +2755,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   ReadCapturedKey();
   FollowOnlyPicture();
   FollowKeyPicks();   // an undo or a removed camera may have taken picked keys away
+  key_watch_.Follow(*doc_, input.dt, settings_.motion);
   // A click anywhere but on an actor (or on the Actor page) gives Delete back to the camera's keys;
   // picking an actor in the drawing below takes it again. The picked keys keep it the same way
   // through a click on the Camera page, where their ease is chosen.
