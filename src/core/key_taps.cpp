@@ -38,4 +38,17 @@ bool SeenKeys::Missed(const KeyTap& tap) const {
   return !ever_[tap.key] || static_cast<int32_t>(tap.down_ms - at_[tap.key]) > 0;
 }
 
+std::vector<int> HeldKeys::Read(const bool (&now)[256], bool (&down)[256]) {
+  std::vector<int> held;
+  if (!away_) return held;
+  away_ = false;
+  for (int key = 1; key < 256; ++key) {
+    const bool modifier = (key >= 0x10 && key <= 0x12) || (key >= 0xA0 && key <= 0xA5);
+    if (!now[key] || down[key] || modifier) continue;
+    down[key] = true;
+    held.push_back(key);
+  }
+  return held;
+}
+
 }  // namespace gta6d

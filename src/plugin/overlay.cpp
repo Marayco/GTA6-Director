@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -284,6 +285,9 @@ struct Renderer {
   bool down[256] = {};
   SeenKeys seen_keys;   // when a frame last found each key down (GiveTaps)
   double repeat_at[256] = {};
+  HeldKeys held_keys;   // down already as the editor got the keyboard: no presses of its own
+  uint64_t keys_showing = 0;   // g_showings as the keys were last read
+  bool told_held[256] = {};    // a line in the log for each, once
   // Whether the editor hears the pointer and the keys this frame (core/screen_pointer.h).
   PointerGate gate;
   // The hands (core/hands.h) as their steps left them: where the pointer is, what is held, and the
@@ -2189,6 +2193,7 @@ void LetGoOfKeys(Renderer& r, ImGuiIO& io) {
   io.AddKeyEvent(ImGuiKey_ModShift, false);
   io.AddKeyEvent(ImGuiKey_ModAlt, false);
   std::fill(std::begin(r.down), std::end(r.down), false);
+  r.held_keys.Away();
 }
 
 // The mouse, the buttons and the keys all let go of, for the editor: the pointer is away.
@@ -2402,6 +2407,18 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
     return;
   }
 
+  if (const uint64_t showing = g_showings.load(std::memory_order_acquire); r.keys_showing != showing) {
+    r.keys_showing = showing;
+    r.held_keys.Away();   // it was hidden
+  }
+  for (const int vk : r.held_keys.Read(now, r.down)) {
+    r.repeat_at[vk] = std::numeric_limits<double>::infinity();   // it types nothing either
+    if (r.told_held[vk]) continue;
+    r.told_held[vk] = true;
+    Chord chord;
+    chord.key = vk;
+    log::Line("keys: %s was held already as the editor got the keyboard: not a press of it", ChordText(chord).c_str());
+  }
   const bool ctrl = now[VK_LCONTROL] || now[VK_RCONTROL];
   const bool shift = now[VK_LSHIFT] || now[VK_RSHIFT];
   const bool alt = now[VK_LMENU] || now[VK_RMENU];

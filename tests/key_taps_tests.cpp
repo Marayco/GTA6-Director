@@ -87,6 +87,44 @@ void TestTheClockGoesRound() {
   CHECK(!seen.Missed(At('K', 0xFFFFFFF8u)));
 }
 
+// A key that Windows takes for held all the time is no press each time the editor gets the keyboard back.
+void TestAKeyHeldFromBeforeIsNoPress() {
+  HeldKeys held;
+  bool now[256] = {}, down[256] = {};
+  const auto presses = [&] {   // as the editor tells them, and what it keeps for the next reading
+    int count = 0;
+    for (int key = 0; key < 256; ++key) {
+      count += now[key] && !down[key];
+      down[key] = now[key];
+    }
+    return count;
+  };
+  now[0x7A] = true;   // F11
+  CHECK(held.Read(now, down) == std::vector<int>{0x7A});   // at the start as after a flight
+  CHECK(presses() == 0);
+  CHECK(held.Read(now, down).empty());
+  CHECK(presses() == 0);
+  for (bool& key : down) key = false;   // the editor let go of everything
+  held.Away();
+  now['K'] = true;
+  CHECK(held.Read(now, down) == (std::vector<int>{'K', 0x7A}));
+  CHECK(presses() == 0);
+  now['K'] = false;
+  CHECK(held.Read(now, down).empty());
+  CHECK(presses() == 0);
+  now['K'] = true;    // let go of and pressed again: this one counts
+  CHECK(held.Read(now, down).empty());
+  CHECK(presses() == 1);
+}
+
+void TestShiftHeldFromBeforeStillCounts() {
+  HeldKeys held;
+  bool now[256] = {}, down[256] = {};
+  now[0x10] = now[0xA0] = now[0xA3] = now[0xA4] = true;
+  CHECK(held.Read(now, down).empty());
+  CHECK(!down[0xA0] && !down[0xA3]);
+}
+
 }  // namespace
 
 int main() {
@@ -96,5 +134,7 @@ int main() {
   TestTheOrderIsKeptAndWhatWasHeldWithIt();
   TestThereIsAnEndToIt();
   TestTheClockGoesRound();
+  TestAKeyHeldFromBeforeIsNoPress();
+  TestShiftHeldFromBeforeStillCounts();
   return test::Finish("key_taps_tests");
 }

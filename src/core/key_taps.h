@@ -47,4 +47,19 @@ class SeenKeys {
   std::array<bool, 256> ever_{};
 };
 
+// The keys that are down already as the editor gets the keyboard: when it opens, after a take or a flight, and back from
+// another window. None of them is a press of the editor's before it was let go of. A key that Windows takes for held all
+// the time (a program sent it down and never up) would otherwise be pressed anew at each of these.
+class HeldKeys {
+ public:
+  // The editor does not hear the keyboard. So it is at the start.
+  void Away() { away_ = true; }
+  // One reading of the keyboard, `now`, before its presses are told from `down`, the reading before it. In the first one
+  // after Away the keys held go into `down`, and are returned. Shift, Ctrl and Alt stay as they are: held, they count.
+  std::vector<int> Read(const bool (&now)[256], bool (&down)[256]);
+
+ private:
+  bool away_ = true;
+};
+
 }  // namespace gta6d
