@@ -7132,7 +7132,7 @@ void KeepGuns() {
   // and the game holds their sound back. A video's frames are told one by one.
   const int ends = acting && !moved && !g_exporting.load() && !g_step.on && !g_sound_pass.on ? g_doc->EndsWithin(1.5 * g_ahead.film) : -1;
   const double last = ends >= 0 ? g_doc->shot().SceneAt(ends) : -1;
-  g_last_shots_gone = ends >= 0;
+  g_last_shots_gone = ends >= 0 || (last_gone && acting && !moved && !round);   // a shorter step than the last may not reach it
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
