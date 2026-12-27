@@ -120,6 +120,15 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
   }
   if (active) drive.burnouts.push_back(ends);
   drive.doors = KeysOfDoors(doors, samples.front().seconds);
+  bool off = false;
+  for (const auto& sample : samples) {
+    if (sample.engine != off) continue;
+    const float at = static_cast<float>(sample.seconds - samples.front().seconds);
+    if (at < 0 || at >= ends || (!drive.engine_off.empty() && at <= drive.engine_off.back())) continue;
+    drive.engine_off.push_back(at);
+    off = !sample.engine;
+  }
+  if (off) drive.engine_off.push_back(ends);
   return drive;
 }
 
@@ -325,6 +334,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
         for (float& at : drive.burnouts) at += static_cast<float>(from);
         for (DoorKey& key : drive.doors) key.time += static_cast<float>(from);
+        const bool off_before = !drive.engine_off.empty() && drive.engine_off.front() <= 0;
+        for (float& at : drive.engine_off) at += static_cast<float>(from);
+        if (off_before) drive.engine_off.front() = 0;
         drive.start = 0;
       }
       // One of the film's own that the other lead drove: it is that one, with this drive.

@@ -269,6 +269,8 @@ struct DriveTrack {
   std::vector<double> burnout_frames;
   std::vector<DoorKey> doors;   // on the scene's clock, seconds; none when nothing was recorded of them
   bool Burning(double frame) const;
+  std::vector<double> engine_off_frames;   // alternating: off from, on again from (Drive::engine_off)
+  bool EngineOff(double frame) const;
   int item = 0;
   int fps = 60;
   std::vector<VehiclePose> poses;

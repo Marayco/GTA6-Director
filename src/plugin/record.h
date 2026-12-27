@@ -25,6 +25,7 @@ namespace gta6d::record {
 // leaning, heading; radians).
 struct CarSample {
   bool burnout = false;
+  bool engine = true;   // it runs (game::EngineRuns)
   WheelSample wheels{};
   double seconds = 0;
   natives::Entity car;
@@ -49,6 +50,7 @@ struct OtherSample {
   bool jumping = false;  // a person: in a jump (IS_PED_JUMPING)
   bool climbing = false; // one who goes with the person: climbing or vaulting
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
+  bool engine = true;    // a vehicle's runs
 };
 struct GunTick;
 struct Other {
@@ -137,6 +139,13 @@ struct Played {
   std::vector<CarSample> car;      // the vehicle it was in, with each tick it was in one
   std::vector<CarLook> looks;      // and what each of those looked like
   std::vector<VehicleDoors> doors;   // the doors of those and of the others
+  // When the engine of the vehicle it was in last stopped or started after it got out.
+  struct EngineTick {
+    double seconds = 0;
+    natives::Entity car;
+    bool on = true;
+  };
+  std::vector<EngineTick> engines;
   bool has_view = false;
   game::View view;                 // what the game showed when it began
   // What the game showed with each tick, and when (the clock's seconds): the player view (core/film.h PlayedView).

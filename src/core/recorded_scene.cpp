@@ -221,6 +221,35 @@ std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool 
   return out;
 }
 
+std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const std::vector<EngineRead>& reads) {
+  std::vector<BodySample> out;
+  out.reserve(samples.size() + reads.size());
+  size_t next = 0;
+  for (size_t i = 0; i < samples.size(); ++i) {
+    while (next < reads.size() && reads[next].seconds <= samples[i].seconds) ++next;
+    out.push_back(samples[i]);
+    const bool last = i + 1 == samples.size();
+    for (; next < reads.size() && (last || reads[next].seconds < samples[i + 1].seconds); ++next) {
+      const EngineRead& read = reads[next];
+      if (read.on == out.back().engine) continue;
+      if (last) {
+        if (!read.on && read.seconds - samples[i].seconds <= kEngineStopsWithin) {
+          out.back().engine = false;
+          if (out.size() > 1) out[out.size() - 2].engine = false;
+        }
+        return out;
+      }
+      BodySample stands = out.back();
+      stands.seconds = read.seconds;
+      stands.engine = read.on;
+      stands.jumping = stands.climbing = stands.burnout = false;
+      stands.wheels = {};
+      out.push_back(stands);
+    }
+  }
+  return out;
+}
+
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
   PersonWay way;
   std::vector<Tick> ticks = TicksOf(track, cars);

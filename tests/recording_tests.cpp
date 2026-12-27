@@ -762,6 +762,76 @@ void TestTheDoorsMoveAsTheyDid() {
   CHECK(at(made.others[0], 2.5f).AllShut() && at(made.others[0], 3.6f) == front && at(made.others[0], 4.6f).AllShut());
 }
 
+// When a vehicle's engine ran is recorded with its drive (core/drive.h Drive::engine_off).
+void TestTheEngineIsRecordedWithTheDrive() {
+  const auto track_of = [](const Document& doc, int item) {
+    Film saved;
+    std::string why;
+    CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+    return TrackOf(BakeDrives(saved.shots.front().items, saved.fps, DriveWorld()), item);
+  };
+  const auto drive = [&](const Recording& rec, Document* doc) {
+    return AddRecordedDrive(doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", rec, MeasuredGaits()).item;
+  };
+  {
+    // Nothing recorded of it: it runs all along, and the film says nothing of it.
+    Document doc(GameFilm());
+    const auto track = track_of(doc, drive(ADrive(3), &doc));
+    CHECK(track && track->engine_off_frames.empty() && !track->EngineOff(0));
+    CHECK(FilmToText(doc.film()).find("engine_off") == std::string::npos);
+  }
+  {
+    // Started half a second in, stopped for the last half second: off before the drive and after it too.
+    Document doc(GameFilm());
+    Recording rec = ADrive(3);
+    for (size_t i = 0; i < rec.car.size(); ++i) rec.car[i].engine = i >= 15 && i < 76;
+    const int item = drive(rec, &doc);
+    const int start = Find(doc, item)->drives.front().start;
+    const double fps = doc.film().fps;
+    const auto track = track_of(doc, item);
+    CHECK(track && track->EngineOff(start - 10) && track->EngineOff(start) && track->EngineOff(start + 0.4 * fps));
+    CHECK(track && !track->EngineOff(start + 0.6 * fps) && !track->EngineOff(start + 2.4 * fps));
+    CHECK(track && track->EngineOff(start + 2.7 * fps) && track->EngineOff(start + 100 * fps));
+  }
+  {
+    // Left standing for four seconds and driven on: the engine stopped 0.2 s after it was left. It stands meanwhile.
+    Recording rec = ADrive(3);
+    const double left = rec.car.back().seconds;
+    for (const BodySample& sample : ADrive(3).car) {
+      rec.car.push_back(sample);
+      rec.car.back().seconds += 7;
+      rec.car.back().place = rec.car[90].place;
+    }
+    const size_t many = rec.car.size();
+    rec.car = WithEngine(rec.car, {{left + 0.2, false}});
+    CHECK(rec.car.size() == many + 1 && !rec.car[91].engine && rec.car[91].place == rec.car[90].place && rec.car[92].engine);
+    rec.seconds = 10;
+    Document doc(GameFilm());
+    const int item = drive(rec, &doc);
+    const int start = Find(doc, item)->drives.front().start;
+    const double fps = doc.film().fps;
+    const auto track = track_of(doc, item);
+    CHECK(track && !track->EngineOff(start + 3.1 * fps) && track->EngineOff(start + 3.3 * fps));
+    CHECK(track && track->EngineOff(start + 6.9 * fps) && !track->EngineOff(start + 7.1 * fps));
+  }
+  {
+    // Stopped by who left it at the end: off from there on. Long after it, that is nothing of the drive's.
+    const Recording rec = ADrive(3);
+    const double left = rec.car.back().seconds;
+    const auto stopped = WithEngine(rec.car, {{left + 1, false}});
+    CHECK(stopped.size() == rec.car.size() && !stopped.back().engine && stopped[88].engine);
+    CHECK(WithEngine(rec.car, {{left + 60, false}}).back().engine);
+    CHECK(WithEngine(rec.car, {}).size() == rec.car.size());
+    Recording whole = rec;
+    whole.car = stopped;
+    Document doc(GameFilm());
+    const int item = drive(whole, &doc);
+    const int start = Find(doc, item)->drives.front().start;
+    const auto track = track_of(doc, item);
+    CHECK(track && !track->EngineOff(start + 2.9 * doc.film().fps) && track->EngineOff(start + 3.1 * doc.film().fps));
+  }
+}
+
 int main() {
   TestTheDoorsMoveAsTheyDid();
   {
@@ -788,6 +858,7 @@ int main() {
       CHECK(!track->Burning(0.95 * saved.fps));
     }
   }
+  TestTheEngineIsRecordedWithTheDrive();
   TestTheFilmIsAsLongAsTheRecording();
   TestARecordingIsOneBarAndNoKeys();
   TestTheVehicleGoesWhereThePersonDroveIt();

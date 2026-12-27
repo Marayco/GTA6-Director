@@ -41,6 +41,7 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 // As Kerosene's src/engine_vicehook.cpp leaveVehicle calls it.
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
+constexpr uint64_t kGetIsVehicleEngineRunning = 0xD33613CFE552CF8Aull;   // (vehicle)
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
 constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;          // (ped)
 constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;           // (ped)
@@ -511,6 +512,10 @@ int Male(const Entity& ped) {
   if (!ped.valid()) return -1;
   const natives::Result male = Call(id::kIsPedMale, Args().E(ped));
   return male.ok ? (male.Bool() ? 1 : 0) : -1;
+}
+bool EngineRuns(const Entity& vehicle) {
+  const natives::Result runs = Call(id::kGetIsVehicleEngineRunning, Args().E(vehicle));
+  return !runs.ok || runs.Bool();
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 

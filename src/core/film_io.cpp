@@ -213,6 +213,7 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         }
         entry.Set("doors", std::move(doors));
       }
+      if (!drive.engine_off.empty()) entry.Set("engine_off", Numbers(drive.engine_off.data(), drive.engine_off.size()));
       list.Push(std::move(entry));
       continue;
     }
@@ -977,6 +978,15 @@ void ReadDrives(const Value& object, Item* item) {
           key.doors.open[door] = static_cast<uint8_t>(std::lround(std::clamp(ToFloat(&doors[j + 1 + door], 0), 0.0f, 100.0f)));
         }
         drive.doors.push_back(key);
+      }
+      const auto& off = ListField(entry, "engine_off");
+      for (size_t i = 1; i < off.size(); i += 2) {
+        const float start = ToFloat(&off[i - 1], -1), end = std::min(ToFloat(&off[i], -1), drive.take.back().seconds);
+        if (start >= 0 && end > start &&
+            (drive.engine_off.empty() || start > drive.engine_off.back())) {
+          drive.engine_off.push_back(start);
+          drive.engine_off.push_back(end);
+        }
       }
     }
     item->drives.push_back(std::move(drive));

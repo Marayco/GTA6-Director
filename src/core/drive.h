@@ -42,6 +42,9 @@ struct Drive {
   std::vector<BodyKey> take;
   // Alternating start/end times in seconds on this drive's own clock.
   std::vector<float> burnouts;
+  // The same of when its engine was off. Off from the first second it was off before the drive too, off to the last it
+  // stays off after it. Empty: it runs, as in every film made before this was recorded.
+  std::vector<float> engine_off;
   std::vector<WheelSample> wheels;
   // A take's: how its doors, bonnet and boot moved (core/door_track.h). Empty: they stayed shut, or nobody looked.
   std::vector<DoorKey> doors;

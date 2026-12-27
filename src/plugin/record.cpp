@@ -39,6 +39,8 @@ uint64_t g_lift_model = 0;
 float g_lift = 0;
 float g_floor = 0;
 int g_own_seat = -1;   // the character's in that car, at the last tick
+natives::Entity g_left_car;   // the one the character was in last in this recording, and whether its engine ran
+bool g_left_runs = true;
 std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far, but those found burnt out
 uint64_t g_wreck_looks = 0;
 // ... and how far everyone's middle is above their feet, for this recording.
@@ -381,6 +383,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     if (followed[i].vehicle) {
       if (!game::Origin(entity, sample.place) || !game::Turn(entity, sample.turn)) continue;
       doors->push_back({entity, own_place ? std::hypot(sample.place[0] - own_place[0], sample.place[1] - own_place[1], sample.place[2] - own_place[2]) : 0.0f, false});
+      sample.engine = game::EngineRuns(entity);
     } else {
       float at[3] = {};
       float heading = 0;
@@ -611,6 +614,7 @@ void Step(float) {
     g_sat_in.clear();
     g_look_reads.clear();
     g_dress_reads.clear();
+    g_left_car = {};
     g_wreck_looks = 0;
     g_doors.clear();
     g_hop = 0;
@@ -641,6 +645,7 @@ void Step(float) {
     // IS_VEHICLE_IN_BURNOUT reports the vehicle's state regardless of input device.
     const auto spin = natives::Call(0x03F9F3B7C0AFD657ull, natives::Args().E(car.car));
     car.burnout = spin.ok && spin.Bool();
+    car.engine = game::EngineRuns(car.car);
     // How far its origin rests over the ground, measured here on the script thread: asked of a tick after the
     // recording, with the film's lock held, the tick waited on that lock and the ask always ran out (1.5 s a car).
     if (!(car.car == g_lift_car) || car.model != g_lift_model) {
@@ -661,6 +666,14 @@ void Step(float) {
     }
     car.lift = g_lift;
     car.floor = g_floor;
+    g_left_car = car.car;
+    g_left_runs = car.engine;
+  }
+  bool engine_changed = false;   // of the vehicle the character got out of
+  if (!car.car.valid() && g_left_car.valid() && game::Exists(g_left_car)) {
+    const bool runs = game::EngineRuns(g_left_car);
+    engine_changed = runs != g_left_runs;
+    g_left_runs = runs;
   }
   const uint64_t person_model = body_read ? game::ModelOf(player) : 0;
   // What the game shows, each tick: the first is where the director's camera comes back to, and all of them
@@ -729,6 +742,7 @@ void Step(float) {
       g_played.body.push_back(body);
     }
     if (car_read) g_played.car.push_back(car);
+    if (engine_changed) g_played.engines.push_back({now, g_left_car, g_left_runs});
     if (fleet && std::find(g_played.freed.begin(), g_played.freed.end(), fleet) == g_played.freed.end()) {
       g_played.freed.push_back(fleet);
       let_go = true;

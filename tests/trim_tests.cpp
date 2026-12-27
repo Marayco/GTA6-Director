@@ -260,6 +260,7 @@ void ADriveIsCutAndTheVehicleStartsThere() {
   Drive drive;
   drive.start = 60;
   drive.take = StraightTake(8.0);
+  drive.engine_off = {0, 1, 1.5f, 3, 6, 8};
   car.drives.push_back(drive);
   car.cues = {VehicleCue{100, VehicleCueKind::Explode}};
   shot.items = {car};
@@ -268,6 +269,7 @@ void ADriveIsCutAndTheVehicleStartsThere() {
   CHECK_NEAR(kept.position[0], 2.0, 1e-3);
   CHECK(kept.drives.size() == 1 && kept.drives[0].start == 0);
   CHECK_NEAR(TakeSeconds(kept.drives[0].take), 6.0, 1e-3);
+  CHECK((kept.drives[0].engine_off == std::vector<float>{0, 1, 4, 6}));
   CHECK(kept.cues.size() == 1 && kept.cues[0].frame == 0);
 }
 

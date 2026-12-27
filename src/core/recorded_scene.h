@@ -130,6 +130,15 @@ inline constexpr float kWalksOnAt = 2.5f;          // m/s
 inline constexpr float kHasNotMoved = 0.5f;        // metres
 inline constexpr double kPutThereWithin = 0.02;    // seconds: under two frames of a film of 60 a second
 std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool vehicle = false);
+// A vehicle's engine as it was read while nobody recorded was in it: from `seconds` on it ran, or did not.
+struct EngineRead {
+  double seconds = 0;
+  bool on = true;
+};
+// The samples of a vehicle with those. It stands where it was last while its engine stops or starts in a gap; one that
+// stops within kEngineStopsWithin after the last sample was stopped by who left it: the last samples have it off.
+inline constexpr double kEngineStopsWithin = 5.0;   // seconds
+std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const std::vector<EngineRead>& reads);
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
 // death): those who go with the person and the vehicles they are in, and of the others as many as there is `room` for: the

@@ -15353,6 +15353,7 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   }
   one.body.jumping = sample.jumping;
   one.body.climbing = sample.climbing;
+  one.body.engine = sample.engine;
   one.seated = sample.seated;
   one.car = numbers->Of(sample.car);
   one.seat = sample.seat;
@@ -15478,12 +15479,18 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     one.body.roll = sample.turn[1];
     one.body.burnout = sample.burnout;
     one.body.wheels = sample.wheels;
+    one.body.engine = sample.engine;
     driven.push_back(one);
   }
   if (followed) {
     for (const record::OtherSample& sample : followed->samples) seen.push_back(SeenAt(sample, true, out.lift, numbers));
   }
   for (const OtherSample& sample : JoinedWay(driven, seen)) out.samples.push_back(sample.body);
+  std::vector<EngineRead> engines;
+  for (const record::Played::EngineTick& tick : played.engines) {
+    if (tick.car == car) engines.push_back({tick.seconds, tick.on});
+  }
+  out.samples = WithEngine(out.samples, engines);
   if (!out.samples.empty()) out.seen_until = out.samples.back().seconds;
   for (const record::VehicleDoors& one : played.doors) {
     if (one.car == car) out.doors = one.log.samples();

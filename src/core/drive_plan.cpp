@@ -334,7 +334,8 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 }
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
-  if (a.burnout_frames != b.burnout_frames || !(a.doors == b.doors) || a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
+  if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames || !(a.doors == b.doors) ||
+      a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
     return false;
@@ -906,6 +907,10 @@ bool DriveTrack::Burning(double frame) const {
   return (std::upper_bound(burnout_frames.begin(), burnout_frames.end(), frame) - burnout_frames.begin()) % 2 != 0;
 }
 
+bool DriveTrack::EngineOff(double frame) const {
+  return (std::upper_bound(engine_off_frames.begin(), engine_off_frames.end(), frame) - engine_off_frames.begin()) % 2 != 0;
+}
+
 VehiclePose TrackAt(const DriveTrack& track, double frame) {
   if (track.poses.empty()) return {};
   if (!(frame > 0)) return track.poses.front();
@@ -1325,7 +1330,8 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->item = v.item->id;
     track->fps = rate;
     track->poses = std::move(poses[i]);
-    for (const auto& plan : v.plans) {
+    for (size_t p = 0; p < v.plans.size(); ++p) {
+      const auto& plan = v.plans[p];
       const float starts = static_cast<float>(plan.block.start) / rate;
       // What a drive before says of the doors ends where this one begins.
       const float stands = starts - static_cast<float>(kDoorSwings);
@@ -1346,6 +1352,15 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       }
       for (float time : plan.drive->burnouts)
         track->burnout_frames.push_back(plan.block.start + static_cast<double>(time) * rate);
+      constexpr double kEver = 1e12;   // before the film's first frame, and after its last
+      const std::vector<float>& off = plan.drive->engine_off;
+      for (size_t k = 1; k < off.size(); k += 2) {
+        const bool from_before = p == 0 && off[k - 1] <= 0;
+        const bool stays_off = off[k] >= plan.drive->take.back().seconds - 0.01f;
+        const double next = p + 1 < v.plans.size() ? static_cast<double>(v.plans[p + 1].block.start) : kEver;
+        track->engine_off_frames.push_back(from_before ? -kEver : plan.block.start + static_cast<double>(off[k - 1]) * rate);
+        track->engine_off_frames.push_back(stays_off ? next : plan.block.start + static_cast<double>(off[k]) * rate);
+      }
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());
@@ -1402,6 +1417,8 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
         h = MixFloat(h, key.time);
         for (const uint8_t open : key.doors.open) h = MixInt(h, open);
       }
+      h = MixInt(h, static_cast<int64_t>(drive.engine_off.size()));
+      for (float t : drive.engine_off) h = MixFloat(h, t);
       h = MixInt(h, static_cast<int64_t>(drive.take.size()));
       for (const BodyKey& key : drive.take) {
         h = MixFloat(h, key.seconds);

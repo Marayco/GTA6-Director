@@ -166,6 +166,7 @@ struct BodySample {
   bool burnout = false;
   WheelSample wheels{};   // vehicle state sampled before pose compression
   bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
+  bool engine = true;     // a vehicle's: its engine ran
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by
 // more than these, and one at least every kTakeMostSeconds.
