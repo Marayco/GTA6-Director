@@ -27,6 +27,7 @@ It is for story mode only and has nothing for online play. No game files are inc
 These are in the newest release and I'm working on them:
 
 - A vehicle that blows up while you record is whole in the film
+- An actor whose death you set in the editor can sink into the ground instead of falling
 - Grenades you throw are not replayed
 - Parachutes and some cutscenes can still play back wrong
 - The wheels of a recorded car can sink into the road while it stands
