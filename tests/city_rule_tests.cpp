@@ -74,6 +74,13 @@ void AParkedCarIsOnlyTakenOutForThePersonsWish() {
   }
 }
 
+void WhoMakesRoomForTheFilmsPeople() {
+  CHECK(MakesRoom(4, false, false, true) && MakesRoom(4, false, false, false));
+  for (uint32_t kind = 0; kind <= 9; ++kind) CHECK(!MakesRoom(kind, true, false, true));   // a script's
+  CHECK(!MakesRoom(7, false, false, true) && !MakesRoom(0, false, false, true));
+  CHECK(MakesRoom(8, true, true, true) && !MakesRoom(8, true, true, false));               // the other lead, a mission at work or not
+}
+
 // Whatever seat they are on.
 void WhoRidesInAHiddenVehicleIsHiddenWithIt() {
   CHECK(WhatBecomesOfARider(CityAct::kHide, 4, false) == CityAct::kHide);
@@ -92,6 +99,7 @@ int main() {
   NothingIsTakenOutUnlessItIsCertain();
   WhatAScriptHasIsOnlyNotDrawn();
   AParkedCarIsOnlyTakenOutForThePersonsWish();
+  WhoMakesRoomForTheFilmsPeople();
   WhoRidesInAHiddenVehicleIsHiddenWithIt();
   return test::Finish("city_rule_tests");
 }

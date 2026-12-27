@@ -39,6 +39,7 @@ struct Vehicle {
   bool visible = true;
   bool engine = false;        // its engine runs
   bool there = false;         // the game still has it
+  bool of_the_game = false;   // the game's own, which the person drove (Adopt)
   bool wrecked = false;       // blown up (Wreck): the game's physics have it, nothing holds it
   // What it has, read once it is there (kit_known): a bit a door (core/vehicle_switches.h's numbers), a roof that
   // comes down.

@@ -73,6 +73,13 @@ inline CityAct WhatBecomesOfAParked(CityHeld held, bool cleared, uint32_t popula
   return streets && free && (cleared || held == CityHeld::kOut) ? CityAct::kTakeOut : CityAct::kHide;
 }
 
+// Whether one of the game's own makes room for one of the film's in a vehicle that is the film's now: hidden, and back on the
+// seat later. The street's own do, and the other lead while no script has the person's character (`free`); whom a script has
+// sits where the script wants them.
+inline bool MakesRoom(uint32_t population, bool scripts, bool lead, bool free) {
+  return lead ? !scripts || free : !scripts && StreetsOwn(population);
+}
+
 // ... and of somebody found in a vehicle that was hidden (`vehicle`: what became of it): the street's own are hidden with it.
 inline CityAct WhatBecomesOfARider(CityAct vehicle, uint32_t population, bool scripts) {
   if (vehicle == CityAct::kStays || population == 0) return CityAct::kStays;

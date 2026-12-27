@@ -1637,6 +1637,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.made_at = g_frame;
   kept.driven = true;
   kept.adopted = true;
+  kept.vehicle.of_the_game = true;
   kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
   const uint64_t id = kept.vehicle.id;

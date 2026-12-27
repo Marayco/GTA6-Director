@@ -5707,7 +5707,22 @@ void KeepSeats() {
       });
       if (seats_people) vehicles::PersonOut(own);
     }
+    // Nor does the street ride along in it.
+    std::set<uint64_t> sat_in;
+    for (const auto& [item_id, lease] : g_leases) {
+      if (lease.ride != Lease::Ride::None && lease.ride_vehicle != 0) sat_in.insert(lease.ride_vehicle);
+    }
+    for (const uint64_t fleet : sat_in) {
+      vehicles::Vehicle car;
+      if (vehicles::Find(fleet, &car) && car.of_the_game && car.there) population::SeatsOfTheFilm(car.entity);
+    }
   }
+  // One of the game's own, on a seat.
+  const auto of_the_game = [](const natives::Entity& ped) {
+    if (!ped.valid() || ped == game::Player()) return false;
+    const std::vector<actors::Actor> cast = actors::List();
+    return std::none_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; });
+  };
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
@@ -5815,6 +5830,14 @@ void KeepSeats() {
       wants = false;
     } else if (wants) {
       lease.seat_problem.clear();
+      // The game puts nobody on a seat that is taken.
+      if (car.of_the_game && lease.ride != Lease::Ride::In) {
+        const natives::Entity on_it = game::InSeat(car.entity, game_seat);
+        if (of_the_game(on_it) && !population::LeavesTheSeat(on_it)) {
+          lease.seat_problem = "Somebody the game needs there has the seat in the " + ridden->name + ": " + item->name + " stays on foot.";
+          wants = false;
+        }
+      }
     }
     if (!wants && lease.ride == Lease::Ride::In && lease.ride_vehicle == fleet && gets_out) {
       // Out with the game's own move: the door, the step down.
@@ -5888,6 +5911,8 @@ void KeepSeats() {
             const bool leaves = other->second.ride == Lease::Ride::In || other->second.ride == Lease::Ride::GettingOut;
             if (plays && leaves && !game::Down(on_it) && now - lease.ride_since < kSeatIsLeftMs) break;
             PutBesideTheSeat(on_it, car.entity, riding.seat);
+          } else if (car.of_the_game && population::LeavesTheSeat(on_it) && PutBesideTheSeat(on_it, car.entity, riding.seat)) {
+            population::HideOffTheSeat(on_it, car.entity, riding.seat);
           }
         }
         const float away = std::hypot(actor.position[0] - car.position[0], actor.position[2] - car.position[2]);
@@ -15059,12 +15084,51 @@ void PutTheStreetAway() {
   }
 }
 
+// Those of the film's in a seat that `leaves` says are put where the film has them on foot, out of sight and met by nothing,
+// until the camera is on again (KeepSeats). How many. With g_mutex held.
+size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
+  struct Away {
+    natives::Entity ped;
+    float place[3];
+    float heading;
+  };
+  std::vector<Away> away;
+  for (auto& [item_id, lease] : g_leases) {
+    actors::Actor actor;
+    if (lease.ride == Lease::Ride::None || !leaves(lease) || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    if (g_seat_probe.item == item_id) g_seat_probe = SeatProbe{};
+    Away one;
+    one.ped = actor.ped;
+    std::memcpy(one.place, lease.mark, sizeof(one.place));
+    one.heading = lease.heading;
+    away.push_back(one);
+    lease.put_away = true;
+    lease.ride = Lease::Ride::None;
+    lease.ride_vehicle = 0;
+  }
+  if (away.empty()) return 0;
+  script_tick::Post([away] {
+    for (const Away& one : away) {
+      game::Put(one.ped, one.place, one.heading);
+      game::Freeze(one.ped, true);
+      game::Show(one.ped, false);
+      game::Collides(one.ped, false);
+    }
+  });
+  return away.size();
+}
+
 void FlightEnded(bool for_a_recording) {
   g_left_to_record.store(for_a_recording);
   {
     FilmLock lock(g_mutex);
     if (g_doc) g_doc->Stop();
     PutTheStreetAway();
+    // The game's own have their seats back.
+    PutOffTheirSeats([](const Lease& lease) {
+      vehicles::Vehicle car;
+      return vehicles::Find(lease.ride_vehicle, &car) && population::SeatIsTheirs(car.entity, lease.ride_seat);
+    });
     // A take for an actor begins on that actor's mark (StepIntoTheActor).
     if (const Item* asked = for_a_recording && g_take_asked != 0 ? ActorItem(g_take_asked) : nullptr; asked && asked->marked) {
       population::KeepClear(StandingOf(*asked).place);
@@ -15161,36 +15225,8 @@ void RecordingStarted() {
   // recording is over (KeepSeats brings it back; the film's keeper does not run meanwhile). Who sits
   // beside or behind stays, and rides with the person.
   if (!g_take_actor) {
-    struct Away {
-      natives::Entity ped;
-      float place[3];
-      float heading;
-    };
-    std::vector<Away> away;
-    for (auto& [item_id, lease] : g_leases) {
-      actors::Actor actor;
-      if (lease.ride == Lease::Ride::None || lease.ride_seat != 0 || !actors::Find(lease.actor, &actor) || !actor.there) continue;
-      if (g_seat_probe.item == item_id) g_seat_probe = SeatProbe{};
-      Away one;
-      one.ped = actor.ped;
-      std::memcpy(one.place, lease.mark, sizeof(one.place));
-      one.heading = lease.heading;
-      away.push_back(one);
-      lease.put_away = true;
-      lease.ride = Lease::Ride::None;
-      lease.ride_vehicle = 0;
-    }
-    if (!away.empty()) {
-      script_tick::Post([away] {
-        for (const Away& one : away) {
-          game::Put(one.ped, one.place, one.heading);
-          game::Freeze(one.ped, true);
-          game::Show(one.ped, false);
-          game::Collides(one.ped, false);
-        }
-      });
-      log::Line("seats: %zu at the wheel put away while the person records", away.size());
-    }
+    const size_t away = PutOffTheirSeats([](const Lease& lease) { return lease.ride_seat == 0; });
+    if (away > 0) log::Line("seats: %zu at the wheel put away while the person records", away);
   }
 }
 
@@ -15815,24 +15851,6 @@ void SayHowItMoved(const body_capture::Captured& movement) {
   }
 }
 
-// On the script thread: who of the game's own still sits in a vehicle that is the film's now, whose seats are its people's.
-// The street's go; anybody else (a mission's, the other lead, one a script made) stands beside the door. The person's
-// character is KeepSeats' own.
-constexpr uint32_t kStreetPeopleUpTo = 6;   // game::PopulationOf, from 1 on
-void ClearTheSeats(const natives::Entity& car) {
-  const std::vector<actors::Actor> cast = actors::List();
-  for (int seat = 0; seat < kMostSeats; ++seat) {
-    natives::Entity ped = game::InSeat(car, seat - 1);
-    if (!ped.valid() || game::IsPlayer(ped) || std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; })) continue;
-    const uint32_t population = game::PopulationOf(ped);
-    if (population >= 1 && population <= kStreetPeopleUpTo && !IsLeadModel(game::ModelOf(ped))) {
-      game::DeletePed(&ped);
-      continue;
-    }
-    if (PutBesideTheSeat(ped, car, seat)) log::Line("seats: one of the game's own, on seat %d of a vehicle that is the film's now, stands beside it", seat);
-  }
-}
-
 // The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it. One that burnt out in
 // the recording is only kept to be cleared away: another is made in its place (KeepWrecks).
 void KeepRecordedVehicle(const record::Played& played, const natives::Entity& car, const std::string& model, int item, float lift) {
@@ -15851,7 +15869,6 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   parked.wrecked = wrecked;
   g_parked[item] = parked;
   g_vehicle_failed.erase(item);
-  script_tick::Post([car] { ClearTheSeats(car); });
 }
 
 // What the game showed while the person played, on the recording's clock from `first` (core/recording.h

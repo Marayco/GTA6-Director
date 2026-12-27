@@ -29,6 +29,7 @@
 
 #include "core/city_rule.h"
 #include "core/left_behind.h"
+#include "plugin/natives.h"
 
 namespace gta6d::population {
 
@@ -71,6 +72,16 @@ uint64_t SweepSoon();
 void GiveBack();
 // Nothing that was hidden comes back here for a while: the person's character is about to be put there. Any thread.
 void KeepClear(const float place[3]);
+// A vehicle of the game's that is the film's now (vehicles::Adopt), whose seats its people have; on the script thread, seats
+// as core/ride.h counts them. The street's own in it are hidden while the film's people sit there: SeatsOfTheFilm is told so
+// again and again. The game puts nobody on a seat that is taken, so one who sits where one of the film's is to sit
+// makes room: where LeavesTheSeat, put beside the door and hidden by HideOffTheSeat, and back on the seat afterwards. Whom a
+// script has stays.
+void SeatsOfTheFilm(const natives::Entity& car);
+bool LeavesTheSeat(const natives::Entity& ped);
+void HideOffTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat);
+// Whether somebody hidden is to be put back there. Any thread.
+bool SeatIsTheirs(const natives::Entity& car, int seat);
 // As the plugin goes, once the film's people and vehicles are out of the game: everybody hidden still is back now. Waits.
 void LeaveNow();
 // Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread: they
