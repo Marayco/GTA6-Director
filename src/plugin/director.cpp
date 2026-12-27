@@ -8890,6 +8890,19 @@ constexpr int kBodyComesWithin = 150;    // ticks a video waits for the skeleton
 bool g_bodies_late = false;              // someone in view does not have this moment's pose yet
 uint64_t g_pictures_late = 0;            // of videos, made all the same
 std::map<uint64_t, natives::Entity> g_bodies_held;   // who is held where the recording has them, by actor; the script thread's
+// Those of them that push nothing. Somebody put along their recorded way each tick, frozen, goes through whatever stands
+// loose there now, and the game throws it off them: a box somebody carried or walked round, a container door. The street's
+// people alone; who dies has to be hit. `movement solid on` has them all solid.
+std::map<uint64_t, natives::Entity> g_bodies_apart;
+std::atomic<bool> g_bodies_solid{false};
+void KeepApart(uint64_t actor, const natives::Entity& ped, bool apart) {
+  if (apart) {
+    game::Collides(ped, false);   // with each tick: shown again it is made solid
+    g_bodies_apart[actor] = ped;
+  } else if (g_bodies_apart.erase(actor) != 0) {
+    game::Collides(ped, true);
+  }
+}
 
 // On the script thread, as the director's camera goes: nobody is held or moved as recorded, until its next tick.
 void GiveTheBodiesBack() {
@@ -8897,6 +8910,10 @@ void GiveTheBodiesBack() {
     if (game::Exists(ped)) game::Freeze(ped, false);
   }
   g_bodies_held.clear();
+  for (const auto& [actor, ped] : g_bodies_apart) {
+    if (game::Exists(ped)) game::Collides(ped, true);
+  }
+  g_bodies_apart.clear();
   body_player::Clear();
 }
 
@@ -8906,7 +8923,14 @@ void LetGoOfTheBody(Lease* lease, const Item* item) {
   g_bodies_held.erase(lease->actor);
   if (!std::exchange(lease->real.held, false)) return;
   actors::Actor actor;
-  if (actors::Find(lease->actor, &actor) && actor.there) game::Freeze(actor.ped, false);
+  if (actors::Find(lease->actor, &actor) && actor.there) {
+    // Out of the scene it hits nothing either way (actors::SetGhost).
+    if (lease->ghosted) g_bodies_apart.erase(lease->actor);
+    else KeepApart(lease->actor, actor.ped, false);
+    game::Freeze(actor.ped, false);
+  } else {
+    g_bodies_apart.erase(lease->actor);
+  }
   Riding riding;
   // One who sits down now does so from where they are; everyone else is put where the film has them.
   if (!item || !RidesAt(g_doc->shot(), *item, static_cast<int>(g_doc->scene_time()), &riding)) lease->placed = false;
@@ -9010,6 +9034,7 @@ void KeepBodies() {
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
         }
         game::Freeze(actor.ped, true);
+        KeepApart(lease.actor, actor.ped, item->passing && item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed));
         g_bodies_held[lease.actor] = actor.ped;
         const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         float is[3] = {}, faces = 0;
@@ -14849,6 +14874,8 @@ std::string SyncCsv(bool pictures) {
   FilmLock lock(g_mutex);
   return g_sync.Csv(pictures);
 }
+
+void SolidBodies(bool on) { g_bodies_solid.store(on); }
 
 MovementNow MovementState() {
   FilmLock lock(g_mutex);

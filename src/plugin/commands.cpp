@@ -3302,17 +3302,18 @@ std::string SyncCommand(const Context& context, const Tokens& t) {
   return Reply().Bool("ok", true).Bool("on", now.on).U64("rows", now.rows).Raw("items", list).Done();
 }
 
-// movement [state] | movement capture|play|cloth on|off | movement check start|stop | movement use <actor> real|walk: the
+// movement [state] | movement capture|play|cloth|solid on|off | movement check start|stop | movement use <actor> real|walk: the
 // recorded movement of bodies: what is taken while a recording runs, how it plays, and, between check start and stop, how
 // far the skeletons are from it (core/body_channels.h PoseApart). Off and on are for checks in the game.
 std::string MovementCommand(const Tokens& t) {
-  const std::string usage = "usage: movement [state] | movement capture|play|cloth on|off | movement check start|stop | movement use <actor> real|walk";
+  const std::string usage = "usage: movement [state] | movement capture|play|cloth|solid on|off | movement check start|stop | movement use <actor> real|walk";
   std::string why;
-  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth") && (t[2] == "on" || t[2] == "off")) {
+  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "solid") && (t[2] == "on" || t[2] == "off")) {
     const bool on = t[2] == "on";
     if (t[1] == "capture") body_capture::Allow(on);
     if (t[1] == "play") body_player::Allow(on);
     if (t[1] == "cloth") body_cloth::Allow(on);
+    if (t[1] == "solid") director::SolidBodies(on);
   } else if (t.size() == 3 && t[1] == "check" && (t[2] == "start" || t[2] == "stop")) {
     if (!script_tick::Run([&] { body_player::Measure(t[2] == "start"); }, 1500, &why)) return protocol::Error(why);
   } else if (t.size() == 4 && t[1] == "use" && (t[3] == "real" || t[3] == "walk")) {

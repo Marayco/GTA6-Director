@@ -532,6 +532,8 @@ struct MovementNow {
   uint64_t pictures_late = 0;        // a video's, made without the bodies' poses of their moment
 };
 MovementNow MovementState();
+// Whether the street's people of a recording push what stands loose in their way as they are put along it. Off at first.
+void SolidBodies(bool on);
 bool UseMovement(int item, bool on, std::string* error);
 void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);
