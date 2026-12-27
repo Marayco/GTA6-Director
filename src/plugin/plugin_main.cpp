@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "core/film_io.h"
 #include "core/game_build.h"
 #include "core/plugin_file.h"
 #include "core/protocol.h"
@@ -265,6 +266,10 @@ DWORD WINAPI Worker(LPVOID) {
   const bool game = context.build != nullptr;
   if (game) {
     switched_off::Load();
+    FILETIME made{}, left{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &made, &left, &kernel, &user)) {
+      NameTheRun(((static_cast<uint64_t>(made.dwHighDateTime) << 32) | made.dwLowDateTime) / 10000);
+    }
     const size_t bound = natives::Scan();
     log::Line("natives: %zu bound", bound);
     if (!bound) log::Off(health::part::kNatives, "none of the game's natives was found");

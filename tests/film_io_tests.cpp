@@ -1394,6 +1394,30 @@ void TestAThrowIsWrittenAndRead() {
   CHECK(FilmFromText(head + "}}]}]}", &film, &error) && FilmToText(film).find("thrown") == std::string::npos);
 }
 
+// The game numbers its notes of damaged vehicles anew each time it runs: a film's number is read in the run that wrote it.
+void TestADamageNoteIsOfOneRun() {
+  Film film;
+  film.shots.emplace_back();
+  Item car;
+  car.id = 1;
+  car.kind = ItemKind::Vehicle;
+  Drive drive;
+  drive.take = {{0, 0, 0, 0, 0}, {1, 2, 0, 0, 0}};
+  drive.condition = 7;
+  drive.found = {0.5f, 0.25f, true};
+  car.drives.push_back(drive);
+  film.shots[0].items.push_back(car);
+  NameTheRun(13411234567890);
+  const std::string text = FilmToText(Opened(FilmToText(film)));
+  Film back = Opened(text);
+  CHECK(ItemOf(back, 0, 0).drives.size() == 1 && ItemOf(back, 0, 0).drives[0].condition == 7 && ItemOf(back, 0, 0).drives[0].found == drive.found);
+  CHECK(FilmToText(back) == text);
+  NameTheRun(13411234567891);
+  back = Opened(text);
+  CHECK(ItemOf(back, 0, 0).drives.size() == 1 && ItemOf(back, 0, 0).drives[0].condition == 0 && ItemOf(back, 0, 0).drives[0].found == DamageLook{});
+  NameTheRun(0);
+}
+
 void TestNumbersPastAFloatAreLeftOut() {
   const Film film = Opened(OneShot("{\"id\": 2, \"kind\": \"camera\", \"played\": [[0, 1, 2, 3, 0, 0, 0, 50], [1, 1, 2, 3, 1e300, 0, 0, 50], "
                                    "[2, 1, 2, 3, 0, 0, 0, 50]]}, {\"id\": 3, \"kind\": \"actor\", \"pose\": [{\"joint\": \"head\", \"keys\": "
@@ -1547,6 +1571,7 @@ int main() {
   TestClipUpperBodyRoundTrip();
   TestOpeningViewOf();
   TestNumbersPastAFloatAreLeftOut();
+  TestADamageNoteIsOfOneRun();
   TestAThrowIsWrittenAndRead();
   return test::Finish("film_io_tests");
 }

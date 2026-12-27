@@ -38,6 +38,7 @@ constexpr int kVersion = 1;       // raised only when an older director could no
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
 constexpr int kFeatures = 6;
+uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
 constexpr float kFarthestOffset = 1000.0f;   // metres, of a light from the one it goes with
@@ -254,6 +255,7 @@ Value DrivesValue(const std::vector<Drive>& drives) {
       }
       if (drive.condition != 0) {
         entry.Set("condition", Value::Number(drive.condition));
+        entry.Set("run", Value::Number(static_cast<double>(g_run)));
         const float found[3] = {drive.found.damage, drive.found.dents, drive.found.glass ? 1.0f : 0.0f};
         entry.Set("found", Numbers(found, 3));
       }
@@ -1076,7 +1078,8 @@ void ReadDrives(const Value& object, Item* item) {
         key.tyres = Sound(bits(j + 1), bits(j + 2));
         drive.tyres.push_back(key);
       }
-      drive.condition = IntField(entry, "condition", 0);
+      // Of another run of the game the number is another vehicle's by now, or nobody's.
+      if (const Value* run = entry.Find("run"); run && run->as_number(-1) == static_cast<double>(g_run)) drive.condition = IntField(entry, "condition", 0);
       const auto& found = ListField(entry, "found");
       if (drive.condition != 0 && found.size() == 3) {
         drive.found.damage = std::clamp(ToFloat(&found[0], 0), 0.0f, 1.0f);
@@ -1720,6 +1723,8 @@ bool Refuse(std::string* error, const std::string& reason) {
 }
 
 }  // namespace
+
+void NameTheRun(uint64_t run) { g_run = run; }
 
 std::string FilmToText(const Film& film, const std::string* recovery_file) {
   Value root = Value::Object();

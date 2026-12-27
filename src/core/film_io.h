@@ -5,6 +5,7 @@
 // written out, so that a person can read it and an editor of another version can tell what it is.
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -22,6 +23,10 @@ inline constexpr int kMostFilmFrames = kMostFilmSeconds * 240;
 
 // The film as the text of a .gta6film file: JSON.
 std::string FilmToText(const Film& film, const std::string* recovery_file = nullptr);
+
+// Names this run of the game, by when it began: the notes it keeps of vehicles (Drive::condition) are numbered anew in the
+// next, so a film's number means something in the run it was written in alone. Told once, before any film is read.
+void NameTheRun(uint64_t run);
 
 // Reads such a text. False, with a reason a person can act on in *error, when it is not one;
 // *film is untouched then. It is not one when it is not JSON (the reason says where it goes
